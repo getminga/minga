@@ -464,8 +464,12 @@ defmodule MingaEditor.Commands.Editing do
   # ── Comment toggling ────────────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :comment_line) when is_pid(buf) do
-    {line, _col} = Buffer.cursor(buf)
-    toggle_comment_range({state, buf, {line, line}})
+    execute(state, {:comment_line, 1})
+  end
+
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:comment_line, count})
+      when is_pid(buf) do
+    state |> counted_line_target(buf, count) |> toggle_comment_range()
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:comment_motion, motion})
@@ -532,12 +536,7 @@ defmodule MingaEditor.Commands.Editing do
   defp toggle_comment_range({state, buf, {start_line, end_line}}) do
     prefix = comment_prefix_for_line(buf, start_line)
 
-    raw = Buffer.content_on_lines(buf, start_line, end_line)
-    lines = String.split(raw, "\n")
-
-    edits = Minga.Editing.Comment.compute_toggle_edits(lines, prefix, start_line)
-
-    case apply_comment_edits(buf, edits) do
+    case Buffer.toggle_comment_lines(buf, start_line, end_line, prefix) do
       :ok -> state
       {:error, reason} -> edit_failed_notice(state, "Comment toggle", reason)
     end
@@ -551,18 +550,6 @@ defmodule MingaEditor.Commands.Editing do
       Buffer.language_at_line(buf, line),
       &language_comment_token/1
     )
-  end
-
-  # Stops at the first rejected edit; the buffer leaves that edit unapplied.
-  @spec apply_comment_edits(pid(), [Minga.Editing.Comment.edit()]) ::
-          :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
-  defp apply_comment_edits(_buf, []), do: :ok
-
-  defp apply_comment_edits(buf, [edit | rest]) do
-    case apply_comment_edit(buf, edit) do
-      :ok -> apply_comment_edits(buf, rest)
-      {:error, _reason} = error -> error
-    end
   end
 
   @spec edit_failed_notice(state(), String.t(), term()) :: state()
@@ -579,17 +566,6 @@ defmodule MingaEditor.Commands.Editing do
       %{comment_token: token} when is_binary(token) -> token
       _ -> nil
     end
-  end
-
-  @spec apply_comment_edit(pid(), Minga.Editing.Comment.edit()) ::
-          :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
-  defp apply_comment_edit(buf, {:insert, line, col, text}) do
-    Buffer.move_to(buf, {line, col})
-    Buffer.insert_text(buf, text)
-  end
-
-  defp apply_comment_edit(buf, {:delete, line, col, len}) do
-    Buffer.apply_edit(buf, line, col, line, col + len - 1, "")
   end
 
   # ── Private block-pair helpers ────────────────────────────────────────────

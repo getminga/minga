@@ -380,6 +380,13 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:wrap_selection, kind, anchor, open, close})
   end
 
+  @doc "Toggles comments on an inclusive line range as one undo step."
+  @spec toggle_comment_lines(GenServer.server(), non_neg_integer(), non_neg_integer(), String.t()) ::
+          :ok | {:error, :read_only | Operation.edit_error()}
+  def toggle_comment_lines(server, start_line, end_line, prefix) do
+    GenServer.call(server, {:toggle_comment_lines, start_line, end_line, prefix})
+  end
+
   @doc "Atomically replaces a half-open byte range as its own undo entry when the buffer version is current."
   @spec replace_byte_range_if_version(
           GenServer.server(),
@@ -2600,6 +2607,29 @@ defmodule Minga.Buffer.Process do
       |> record_delta_batch(state, deltas, source)
 
     {:reply, :ok, new_state}
+  end
+
+  def handle_call({:toggle_comment_lines, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:toggle_comment_lines, start_line, end_line, prefix}, _from, state) do
+    case Operation.toggle_comment_lines(state.document, start_line, end_line, prefix) do
+      :unchanged ->
+        {:reply, :ok, state}
+
+      {:ok, doc, deltas, patches} ->
+        source = EditSource.user()
+
+        new_state =
+          state
+          |> push_undo_batch(doc, EditSource.to_undo_source(source), patches)
+          |> record_delta_batch(state, deltas, source)
+
+        {:reply, :ok, new_state}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
   end
 
   def handle_call(

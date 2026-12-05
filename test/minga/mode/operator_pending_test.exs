@@ -72,6 +72,8 @@ defmodule Minga.Mode.OperatorPendingTest do
         {:delete, ?d, 3, {:delete_lines_counted, 3}, :normal},
         {:change, ?c, 1, {:change_lines_counted, 1}, :insert},
         {:yank, ?y, 1, {:yank_lines_counted, 1}, :normal},
+        {:comment, ?c, 1, {:comment_line, 1}, :normal},
+        {:comment, ?c, 3, {:comment_line, 3}, :normal},
         {:indent, ?>, 1, {:indent_lines, 1}, :normal},
         {:indent, ?>, 3, {:indent_lines, 3}, :normal},
         {:dedent, ?<, 1, {:dedent_lines, 1}, :normal},
@@ -84,6 +86,13 @@ defmodule Minga.Mode.OperatorPendingTest do
         assert {:execute_then_transition, [^command], ^mode, _state} =
                  OperatorPending.handle_key({key, 0}, op_state(operator, count))
       end
+    end
+
+    test "comment multiplies counts on both sides of the operator" do
+      {:continue, state} = OperatorPending.handle_key({?3, 0}, op_state(:comment, 2))
+
+      assert {:execute_then_transition, [{:comment_line, 6}], :normal, %Mode.State{count: nil}} =
+               OperatorPending.handle_key({?c, 0}, state)
     end
 
     test "escape returns base mode state and unknown keys continue unchanged" do

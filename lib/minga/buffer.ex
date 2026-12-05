@@ -705,6 +705,11 @@ defmodule Minga.Buffer do
           :ok | {:error, :read_only}
   defdelegate wrap_selection(server, kind, anchor, open, close), to: BufferProcess
 
+  @doc "Toggles comments on an inclusive line range as one undo step."
+  @spec toggle_comment_lines(t(), non_neg_integer(), non_neg_integer(), String.t()) ::
+          :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
+  defdelegate toggle_comment_lines(server, start_line, end_line, prefix), to: BufferProcess
+
   @doc "Apply a batch of edits atomically (for LSP workspace edits)."
   @spec apply_edits(t(), [text_edit()], Minga.Buffer.EditSource.t()) ::
           :ok | {:error, :read_only | Minga.Buffer.Operation.batch_error()}
