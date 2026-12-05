@@ -402,38 +402,28 @@ defmodule Minga.Buffer.Document do
   @spec delete_before(t()) :: t()
   def delete_before(%__MODULE__{before: ""} = buf), do: buf
 
-  def delete_before(
-        %__MODULE__{
-          before: before,
-          cursor_line: line,
-          cursor_col: _col,
-          line_count: lc,
-          line_offsets: ls
-        } = buf
-      ) do
+  def delete_before(%__MODULE__{before: before} = buf) do
     {new_before, removed} = Cursor.previous_character(before)
-    newline? = removed in ["\n", "\r\n"]
+    drop_before(buf, new_before, byte_size(removed), removed in ["\n", "\r\n"])
+  end
 
-    {new_line, new_col, new_lc} =
-      if newline? do
-        {line - 1, Lines.last_line_width(new_before), lc - 1}
-      else
-        {line, Lines.last_line_width(new_before), lc}
-      end
+  @spec drop_before(t(), String.t(), non_neg_integer(), boolean()) :: t()
+  defp drop_before(buf, new_before, size, newline?) do
+    col = Lines.last_line_width(new_before)
 
-    new_ls =
-      case ls do
-        nil -> nil
-        _ -> Lines.update_after_delete_before(ls, line, byte_size(removed), newline?)
-      end
+    {line, lc} =
+      if newline?,
+        do: {buf.cursor_line - 1, buf.line_count - 1},
+        else: {buf.cursor_line, buf.line_count}
 
     %{
       buf
       | before: new_before,
-        cursor_line: new_line,
-        cursor_col: new_col,
-        line_count: new_lc,
-        line_offsets: new_ls,
+        cursor_line: line,
+        cursor_col: col,
+        line_count: lc,
+        line_offsets:
+          Lines.update_after_delete_before(buf.line_offsets, buf.cursor_line, size, newline?),
         append_anchor: nil
     }
   end
@@ -445,32 +435,38 @@ defmodule Minga.Buffer.Document do
   @spec delete_at(t()) :: t()
   def delete_at(%__MODULE__{after: ""} = buf), do: buf
 
-  def delete_at(
-        %__MODULE__{after: after_, cursor_line: line, line_count: lc, line_offsets: ls} =
-          buf
-      ) do
+  def delete_at(%__MODULE__{after: after_} = buf) do
     case Cursor.next_character(after_) do
-      {newline, rest} when newline in ["\n", "\r\n"] ->
-        new_ls =
-          case ls do
-            nil -> nil
-            _ -> Lines.update_after_delete_at(ls, line, byte_size(newline), true)
-          end
-
-        %{buf | after: rest, line_count: lc - 1, line_offsets: new_ls, append_anchor: nil}
-
       {grapheme, rest} ->
-        new_ls =
-          case ls do
-            nil -> nil
-            _ -> Lines.update_after_delete_at(ls, line, byte_size(grapheme), false)
-          end
-
-        %{buf | after: rest, line_offsets: new_ls, append_anchor: nil}
+        drop_after(buf, rest, byte_size(grapheme), grapheme in ["\n", "\r\n"])
 
       nil ->
         buf
     end
+  end
+
+  @spec drop_after(t(), String.t(), non_neg_integer(), boolean()) :: t()
+  defp drop_after(buf, rest, size, newline?) do
+    %{
+      buf
+      | after: rest,
+        line_count: if(newline?, do: buf.line_count - 1, else: buf.line_count),
+        line_offsets:
+          Lines.update_after_delete_at(buf.line_offsets, buf.cursor_line, size, newline?),
+        append_anchor: nil
+    }
+  end
+
+  @doc "Removes a resolved span of whole graphemes adjacent to the caret, without crossing a line separator."
+  @spec delete_row_bytes(t(), :at | :before, pos_integer()) :: t()
+  def delete_row_bytes(%__MODULE__{after: after_} = buf, :at, size) when size > 0 do
+    rest = binary_part(after_, size, byte_size(after_) - size)
+    drop_after(buf, rest, size, false)
+  end
+
+  def delete_row_bytes(%__MODULE__{before: before} = buf, :before, size) when size > 0 do
+    rest = binary_part(before, 0, byte_size(before) - size)
+    drop_before(buf, rest, size, false)
   end
 
   @doc """

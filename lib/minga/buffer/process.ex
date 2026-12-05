@@ -2816,9 +2816,8 @@ defmodule Minga.Buffer.Process do
 
   def handle_call({:delete_row_chars, direction, count, undo}, _from, state) do
     state = if undo == :separate, do: break_operator_coalescing(state), else: state
-    {state, chunks} = collect_deleted_row_chars(state, direction, count, [])
-    text = if direction == :at, do: Enum.reverse(chunks), else: chunks
-    {:reply, {:ok, IO.iodata_to_binary(text)}, state}
+    {text, result} = Operation.delete_row_chars(state.document, direction, count)
+    {:reply, {:ok, text}, record_operation(state, result, EditSource.user())}
   end
 
   def handle_call({:move, direction}, _from, state) do
@@ -7591,38 +7590,6 @@ defmodule Minga.Buffer.Process do
       %{state | document: Cursor.place(state.document, {line, min(col, end_col)})}
     else
       state
-    end
-  end
-
-  @spec collect_deleted_row_chars(state(), :at | :before, non_neg_integer(), [String.t()]) ::
-          {state(), [String.t()]}
-  defp collect_deleted_row_chars(state, _direction, 0, chunks), do: {state, chunks}
-
-  defp collect_deleted_row_chars(state, direction, count, chunks) do
-    doc = state.document
-    {line, col} = Document.cursor(doc)
-
-    result =
-      case direction do
-        :at ->
-          if col < Lines.content_length(doc, line),
-            do: Operation.delete_forward(doc),
-            else: :unchanged
-
-        :before ->
-          if col > 0, do: Operation.backspace(doc), else: :unchanged
-      end
-
-    case result do
-      {:edited, _, delta} ->
-        deleted =
-          Document.slice_byte_range(doc, delta.start_byte, delta.old_end_byte - delta.start_byte)
-
-        state = record_operation(state, result, EditSource.user())
-        collect_deleted_row_chars(state, direction, count - 1, [deleted | chunks])
-
-      :unchanged ->
-        {state, chunks}
     end
   end
 

@@ -66,6 +66,44 @@ defmodule MingaEditor.Commands.CharacterDeleteTest do
     end
   end
 
+  test "a large counted multibyte deletion publishes one delta and undoes as one edit" do
+    removed = String.duplicate("e\u0301界🇦🇧", 64)
+    stop = 3 + byte_size(removed)
+    source = "pre" <> removed <> "post\r\nnext"
+    expected_delta = Minga.Buffer.EditDelta.deletion(3, stop, {0, 3}, {0, stop})
+
+    for {keys, col} <- [{"192x", 3}, {"192X", stop}] do
+      ctx = start_editor(source)
+      :ok = Buffer.move_to(ctx.buffer, {0, col})
+      version = Buffer.version(ctx.buffer)
+
+      send_keys_sync(ctx, keys)
+      assert Buffer.version(ctx.buffer) == version + 1
+      assert {:ok, [^expected_delta]} = Buffer.consume_edit_deltas(ctx.buffer, :test)
+      assert buffer_content(ctx) == "prepost\r\nnext"
+      assert buffer_cursor(ctx) == {0, 3}
+      assert register(ctx, "") == {removed, :charwise}
+
+      send_keys_sync(ctx, "u")
+      assert buffer_content(ctx) == source
+    end
+  end
+
+  test "counted deletion groups odd regional indicator runs in their original reading order" do
+    source = "a🇦🇧🇨🇩🇪z\r\nnext"
+
+    for {keys, content, cursor, removed} <- [
+          {"l2x", "a🇪z\r\nnext", {0, 1}, "🇦🇧🇨🇩"},
+          {"llll2X", "a🇦🇧z\r\nnext", {0, 9}, "🇨🇩🇪"}
+        ] do
+      ctx = start_editor(source)
+      send_keys_sync(ctx, keys)
+      assert buffer_content(ctx) == content
+      assert buffer_cursor(ctx) == cursor
+      assert register(ctx, "") == {removed, :charwise}
+    end
+  end
+
   test "s substitutes counted graphemes without removing the CRLF separator" do
     ctx = start_editor("e\u0301界z\r\nnext")
     send_keys_sync(ctx, "l9s")

@@ -15,6 +15,7 @@ defmodule MingaEditor.KeyDispatch do
   alias Minga.Editing, as: CoreEditing
 
   alias Minga.Editing.Model.Vim, as: VimModel
+  alias MingaEditor.ChangeRecorder
   alias MingaEditor.ChangeTracking
   alias MingaEditor.Commands
   alias MingaEditor.Editing
@@ -363,7 +364,8 @@ defmodule MingaEditor.KeyDispatch do
     case CoreEditing.mode(state) do
       :normal ->
         normal_state = if new_mode == :normal, do: mode_state, else: Mode.initial_state()
-        {:normal, [command], normal_state, clear_pending_change_keys(state), true}
+        recorder = ChangeRecorder.clear_pending(Editing.change_recorder(state))
+        {:normal, [command], normal_state, Editing.set_change_recorder(state, recorder), true}
 
       mode ->
         {mode, [command], Editing.mode_state(state), state, true}
