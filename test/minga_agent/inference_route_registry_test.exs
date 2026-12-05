@@ -174,7 +174,7 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
              GenServer.call(
                registry,
                {:refreshed, "fixture", entry.registration, entry.availability_version,
-                Status.unknown(), {:error, :kept}}
+                Status.unknown(), {:error, :kept}, nil}
              )
 
     assert InferenceRouteRegistry.list(registry) == []
@@ -368,7 +368,7 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
         GenServer.call(
           registry,
           {:refreshed, "fixture", old.registration, old.availability_version, unavailable,
-           {:ok, [FixtureInferenceRoute.model(id: "stale")]}}
+           {:ok, [FixtureInferenceRoute.model(id: "stale")]}, nil}
         )
 
       assert {:ok, %Entry{models: [%{id: "fresh"}], status: %Status{availability: :unknown}}} =
@@ -387,7 +387,7 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
         GenServer.call(
           registry,
           {:refreshed, "fixture", before_report.registration, before_report.availability_version,
-           unavailable, {:ok, [FixtureInferenceRoute.model(id: "listed")]}}
+           unavailable, {:ok, [FixtureInferenceRoute.model(id: "listed")]}, nil}
         )
 
       assert {:ok,

@@ -113,6 +113,13 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
+  @doc "Prepares the exact model lookup index for the current catalog epoch, off the Editor."
+  @spec prepare_catalog() :: :ok
+  def prepare_catalog do
+    _index = model_index([])
+    :ok
+  end
+
   @doc "Checks the Apple system model without generating text."
   @spec apple_availability(keyword()) :: apple_availability()
   def apple_availability(opts \\ []) do
@@ -141,10 +148,16 @@ defmodule MingaAgent.ModelResolver do
   def apple_unavailable_message(_reason),
     do: "Could not check the on-device Apple Intelligence model. Reopen /model to retry."
 
+  @typep catalog_index :: %{
+           by_key: %{{String.t(), String.t()} => map()},
+           by_bare_id: %{String.t() => map() | :ambiguous},
+           by_provider: %{String.t() => [map()]}
+         }
+
   @spec candidate_catalog_options(Config.t(), Snapshot.t(), keyword()) :: keyword()
   defp candidate_catalog_options(_config, snapshot, opts) do
-    if catalog_discovery_available?(snapshot) or explicit_route_id?(Keyword.get(opts, :current)) do
-      opts
+    if catalog_discovery_available?(snapshot) do
+      Keyword.put(opts, :catalog_index, model_index(opts))
     else
       Keyword.put(opts, :models, [])
     end
@@ -158,15 +171,6 @@ defmodule MingaAgent.ModelResolver do
       provider != "openai_codex" and Map.has_key?(sources, provider)
     end)
   end
-
-  @spec explicit_route_id?(term()) :: boolean()
-  defp explicit_route_id?(%ModelSelection{route: %{request_provider: :apple}}), do: false
-
-  defp explicit_route_id?(%ModelSelection{} = selection),
-    do: explicit_route_id?(ModelSelection.id(selection))
-
-  defp explicit_route_id?("ms2_" <> _id), do: true
-  defp explicit_route_id?(_current), do: false
 
   @spec canonical_favorites(
           [String.t()],
@@ -747,19 +751,33 @@ defmodule MingaAgent.ModelResolver do
           {:ok, ModelSelection.t()} | {:error, resolution_error()}
   defp resolve_hosted(exact_model, intent, context) do
     with {:ok, requested_provider, model_id} <-
-           exact_model_identity(exact_model, models(context.opts)),
+           exact_model_identity(exact_model, context.opts),
          source_provider = catalog_provider(requested_provider),
          {:ok, source} <- model_source(source_provider, model_id, context.opts),
          {:ok, credential} <-
            choose_credential(requested_provider, source_provider, intent, context),
-         :ok <- credential_available(credential, context.snapshot, context.opts),
-         route_input = %{
-           source: source,
-           provider: source_provider,
-           model_id: model_id,
-           credential: credential
-         },
-         {:ok, route} <- build_route(route_input, context),
+         :ok <- credential_available(credential, context.snapshot, context.opts) do
+      build_hosted_selection(source, source_provider, model_id, credential, intent, context)
+    end
+  end
+
+  @spec build_hosted_selection(
+          source(),
+          String.t(),
+          String.t(),
+          ModelSelection.credential_ref(),
+          map(),
+          context()
+        ) :: {:ok, ModelSelection.t()} | {:error, resolution_error()}
+  defp build_hosted_selection(source, source_provider, model_id, credential, intent, context) do
+    route_input = %{
+      source: source,
+      provider: source_provider,
+      model_id: model_id,
+      credential: credential
+    }
+
+    with {:ok, route} <- build_route(route_input, context),
          {:ok, policy} <- build_policy(source, intent, context.config.max_tokens),
          evidence = Evidence.new(),
          {:ok, selection} <-
@@ -1210,35 +1228,15 @@ defmodule MingaAgent.ModelResolver do
 
   @spec build_candidates(map()) :: [ModelCandidate.t()]
   defp build_candidates(context) do
-    catalog = models(context.opts)
     inventory = Keyword.get(context.opts, :codex_models, :unchecked)
 
-    opts =
-      context.opts
-      |> Keyword.put(:model_index, model_index(context.opts, catalog))
-      |> Keyword.put(:models, catalog)
-      |> Keyword.put(:candidate_resolution, true)
-
-    resolution_context = %{
-      spec: context.spec,
-      config: context.config,
-      snapshot: context.snapshot,
-      opts: opts
-    }
-
-    intents = Enum.flat_map(catalog, &catalog_candidate_intents(&1, context.snapshot))
-
-    intents
-    |> Enum.reduce(apple_candidates(resolution_context), fn intent, selections ->
-      with {:ok, selection} <- resolve_raw_intent(intent, resolution_context),
-           true <- candidate_available?(selection, inventory) do
-        [selection | selections]
-      else
-        _unavailable -> selections
-      end
+    context.opts
+    |> candidate_models(context.snapshot)
+    |> Enum.reduce(apple_candidates(context), fn model, selections ->
+      catalog_candidate_selections(model, context, inventory, selections)
     end)
     |> Enum.map(&{&1, nil})
-    |> Kernel.++(contributed_candidates(resolution_context))
+    |> Kernel.++(contributed_candidates(context))
     |> Enum.uniq_by(fn {selection, _route} -> ModelSelection.id(selection) end)
     |> Enum.map(fn {selection, route} ->
       ModelCandidate.new(selection, context.favorites, context.current_id, route)
@@ -1290,22 +1288,59 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
-  @spec catalog_candidate_intents(map(), Snapshot.t()) :: [map()]
-  defp catalog_candidate_intents(model, snapshot) do
-    if selectable_catalog_model?(model) do
-      provider = provider_string(model)
-      model_id = canonical_model_id(model)
-      profiles = catalog_credential_profiles(provider, snapshot)
+  # The epoch index groups selectable models by provider, so listing never
+  # traverses unrelated providers or rechecks the catalog's static metadata.
+  @spec candidate_models(keyword(), Snapshot.t()) :: [map()]
+  defp candidate_models(opts, snapshot) do
+    index = model_index(opts)
 
-      Enum.map(profiles, fn credential ->
-        %{
-          "model" => "#{provider}:#{model_id}",
-          "selection_credential" => ModelSelection.credential_id(credential),
-          "auth_mode" => Atom.to_string(credential_auth_mode(credential))
-        }
-      end)
+    @request_provider_names
+    |> Enum.reject(&(&1 == "openai_codex"))
+    |> Enum.flat_map(fn provider ->
+      if catalog_credential_profiles(provider, snapshot) == [],
+        do: [],
+        else: Map.get(index.by_provider, provider, [])
+    end)
+  end
+
+  @spec catalog_candidate_selections(
+          map(),
+          context(),
+          CodexModels.result() | :unchecked,
+          [ModelSelection.t()]
+        ) :: [ModelSelection.t()]
+  defp catalog_candidate_selections(model, context, inventory, selections) do
+    provider = provider_string(model)
+    model_id = canonical_model_id(model)
+    # Use the same exact lookup as manual resolution, including alias precedence.
+    {:ok, source} = model_source(provider, model_id, context.opts)
+
+    Enum.reduce(
+      catalog_credential_profiles(provider, context.snapshot),
+      selections,
+      fn credential, acc ->
+        maybe_catalog_selection(source, provider, model_id, credential, context, inventory, acc)
+      end
+    )
+  end
+
+  @spec maybe_catalog_selection(
+          source(),
+          String.t(),
+          String.t(),
+          ModelSelection.credential_ref(),
+          context(),
+          CodexModels.result() | :unchecked,
+          [ModelSelection.t()]
+        ) :: [ModelSelection.t()]
+  defp maybe_catalog_selection(source, provider, model_id, credential, context, inventory, acc) do
+    if candidate_available?(credential, source, model_id, inventory) do
+      case build_hosted_selection(source, provider, model_id, credential, %{}, context) do
+        {:ok, selection} -> [selection | acc]
+        {:error, _unavailable} -> acc
+      end
     else
-      []
+      acc
     end
   end
 
@@ -1493,15 +1528,15 @@ defmodule MingaAgent.ModelResolver do
 
   defp apply_legacy_provider_hint(model, _provider), do: model
 
-  @spec exact_model_identity(String.t(), [map()]) ::
+  @spec exact_model_identity(String.t(), keyword()) ::
           {:ok, String.t(), String.t()} | {:error, resolution_error()}
-  defp exact_model_identity(model, catalog) do
+  defp exact_model_identity(model, opts) do
     case split_model_spec(model) do
       {:ok, provider, id} ->
         {:ok, provider, id}
 
       :bare ->
-        unique_bare_identity(model, catalog)
+        unique_bare_identity(model, model_index(opts))
 
       :error ->
         {:error,
@@ -1510,22 +1545,20 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
-  @spec unique_bare_identity(String.t(), [map()]) ::
+  @spec unique_bare_identity(String.t(), catalog_index()) ::
           {:ok, String.t(), String.t()} | {:error, resolution_error()}
-  defp unique_bare_identity(id, catalog) do
-    matches = Enum.filter(catalog, &(id in catalog_model_identifiers(&1)))
-
-    case matches do
-      [model] ->
-        {:ok, provider_string(model), canonical_model_id(model)}
-
-      [] ->
+  defp unique_bare_identity(id, index) do
+    case Map.get(index.by_bare_id, id) do
+      nil ->
         {:error, {:model_not_found, id}}
 
-      _many ->
+      :ambiguous ->
         {:error,
          {:invalid_model_selection,
           "Model #{inspect(id)} is ambiguous. Use provider:model to choose an exact route."}}
+
+      model ->
+        {:ok, provider_string(model), canonical_model_id(model)}
     end
   end
 
@@ -1559,9 +1592,9 @@ defmodule MingaAgent.ModelResolver do
   @spec exact_catalog_model(String.t(), String.t(), keyword()) ::
           {:ok, map()} | {:error, :not_found}
   defp exact_catalog_model(provider, model_id, opts) do
-    index = Keyword.get_lazy(opts, :model_index, fn -> model_index(opts, models(opts)) end)
+    index = model_index(opts)
 
-    case Map.get(index, {provider, model_id}) do
+    case Map.get(index.by_key, {provider, model_id}) do
       nil -> {:error, :not_found}
       model -> {:ok, model}
     end
@@ -1570,38 +1603,66 @@ defmodule MingaAgent.ModelResolver do
   # The packaged catalog changes only when LLMDB loads a new snapshot, so its
   # index is built once per catalog epoch and shared by every session start.
   # An injected `:models` list is indexed directly and never cached.
-  @spec model_index(keyword(), [map()]) :: %{{String.t(), String.t()} => map()}
-  defp model_index(opts, catalog) do
-    if Keyword.has_key?(opts, :models),
-      do: catalog_index(catalog),
-      else: cached_catalog_index(catalog, LLMDB.epoch())
+  @spec model_index(keyword()) :: catalog_index()
+  defp model_index(opts) do
+    Keyword.get_lazy(opts, :catalog_index, fn ->
+      case Keyword.fetch(opts, :models) do
+        {:ok, catalog} -> catalog_index(catalog)
+        :error -> cached_catalog_index(LLMDB.epoch())
+      end
+    end)
   end
 
-  @spec cached_catalog_index([map()], non_neg_integer()) ::
-          %{{String.t(), String.t()} => map()}
-  defp cached_catalog_index(catalog, 0), do: catalog_index(catalog)
-
-  defp cached_catalog_index(catalog, epoch) do
+  @spec cached_catalog_index(non_neg_integer()) :: catalog_index()
+  defp cached_catalog_index(epoch) do
     case :persistent_term.get(@catalog_index_key, nil) do
-      {^epoch, index} ->
+      {^epoch, index} when epoch != 0 ->
         index
 
       _stale ->
+        catalog = LLMDB.models()
+        loaded_epoch = LLMDB.epoch()
         index = catalog_index(catalog)
-        :persistent_term.put(@catalog_index_key, {epoch, index})
+
+        if loaded_epoch != 0 and (epoch == 0 or epoch == loaded_epoch) and
+             LLMDB.epoch() == loaded_epoch do
+          :persistent_term.put(@catalog_index_key, {loaded_epoch, index})
+        end
+
         index
     end
   end
 
-  @spec catalog_index([map()]) :: %{{String.t(), String.t()} => map()}
+  @spec catalog_index([map()]) :: catalog_index()
   defp catalog_index(catalog) do
-    Enum.reduce(catalog, %{}, fn model, index ->
-      provider = provider_string(model)
+    index =
+      Enum.reduce(catalog, %{by_key: %{}, by_bare_id: %{}, by_provider: %{}}, fn model, index ->
+        provider = provider_string(model)
 
-      Enum.reduce(catalog_model_identifiers(model), index, fn identifier, entries ->
-        Map.put_new(entries, {provider, identifier}, model)
+        index =
+          Enum.reduce(catalog_model_identifiers(model), index, fn identifier, entries ->
+            %{
+              entries
+              | by_key: Map.put_new(entries.by_key, {provider, identifier}, model),
+                by_bare_id:
+                  Map.update(entries.by_bare_id, identifier, model, fn _ -> :ambiguous end)
+            }
+          end)
+
+        if provider in @request_provider_names and selectable_catalog_model?(model) do
+          %{index | by_provider: Map.update(index.by_provider, provider, [model], &[model | &1])}
+        else
+          index
+        end
       end)
-    end)
+
+    %{
+      index
+      | by_provider:
+          Map.new(index.by_provider, fn {provider, models} ->
+            {provider, Enum.reverse(models)}
+          end)
+    }
   end
 
   @spec catalog_model_identifiers(map()) :: [String.t()]
@@ -1692,9 +1753,6 @@ defmodule MingaAgent.ModelResolver do
   catch
     :exit, _reason -> {:error, {:backend_unavailable, id}}
   end
-
-  @spec models(keyword()) :: [map()]
-  defp models(opts), do: Keyword.get_lazy(opts, :models, &LLMDB.models/0)
 
   @spec provider_endpoint(String.t(), keyword()) :: String.t() | nil
   defp provider_endpoint(provider, opts),
@@ -1797,17 +1855,15 @@ defmodule MingaAgent.ModelResolver do
   @spec correction(String.t()) :: {:error, resolution_error()}
   defp correction(message), do: {:error, {:selection_correction_required, message}}
 
-  @spec candidate_available?(ModelSelection.t(), CodexModels.result() | :unchecked) :: boolean()
-  defp candidate_available?(selection, {:ok, inventory}) do
-    case selection.credential do
-      %OAuth{} = credential ->
-        CodexModels.permits?(inventory, credential, selection.route.execution.provider_model_id)
+  @spec candidate_available?(
+          ModelSelection.credential_ref(),
+          source(),
+          String.t(),
+          CodexModels.result() | :unchecked
+        ) :: boolean()
+  defp candidate_available?(%OAuth{} = credential, source, model_id, {:ok, inventory}),
+    do: CodexModels.permits?(inventory, credential, provider_model_id(source, model_id))
 
-      %ApiKey{} ->
-        true
-    end
-  end
-
-  defp candidate_available?(%ModelSelection{credential: %OAuth{}}, {:error, _reason}), do: false
-  defp candidate_available?(_selection, _inventory), do: true
+  defp candidate_available?(%OAuth{}, _source, _model_id, {:error, _reason}), do: false
+  defp candidate_available?(_credential, _source, _model_id, _inventory), do: true
 end

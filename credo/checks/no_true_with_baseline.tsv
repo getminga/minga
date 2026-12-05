@@ -46,7 +46,6 @@ lib/minga_agent/draft_attachment.ex	c61c2831241be7042e6ead4f032eb41f6f535bfc7d5b
 lib/minga_agent/draft_attachment.ex	edac7b2f751de63594fd30f1703536456364bd3ec5a20a9b4c7516fcd63b99ec	"String.valid?(text) || {:error, :invalid_attachment_text}"
 lib/minga_agent/draft_snapshot.ex	cfb4ddcc1d4b0a683a48f212fd5e51b87f2017e5c007d93cd17fe052dedf00ed	"valid_field?(source) and valid_field?(label) and valid_field?(revision)"
 lib/minga_agent/model_resolver.ex	16914b27b8d6261f501e9cae608d25f8d4baa767527296d947b8b775c6930586	"stored.policy.cost == %{}"
-lib/minga_agent/model_resolver.ex	272d0b691386192772c5a17a0fcc38c6e2f7814a370a93c9b4d7de871a8c77ce	"candidate_available?(selection, inventory)"
 lib/minga_agent/model_resolver.ex	32a1e04bc18ea87180b3e946ad44c45a578edd8329734470f3ea0c400b2b1b49	"id == ModelSelection.id(context.spec.id, route, :none)"
 lib/minga_agent/model_resolver.ex	624ba46418d025de65ef106071fb336829d4021c0a28640b869779d6a62ed4bd	"is_nil(saved_limit) or limit == saved_limit"
 lib/minga_agent/model_resolver.ex	b935a4ecad6e2fd814f9ad9ab8e1c303afd0d86124210a061e99e96b4e97f7f1	"stored.policy.limits.request_output <= @apple_request_output"

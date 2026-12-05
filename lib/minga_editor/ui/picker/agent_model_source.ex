@@ -21,6 +21,9 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   alias MingaAgent.UsageLimit
   alias MingaEditor.Agent.ConnectionAction
   alias MingaEditor.PickerUI
+  alias MingaEditor.Remote.SessionClient
+  alias MingaEditor.State.Picker, as: PickerState
+  alias MingaEditor.UI.Picker
   alias MingaAgent.InferenceRoute.PlanWindow
   alias MingaAgent.InferenceRoute.Status, as: InferenceRouteStatus
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -44,13 +47,22 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   def open(state) do
     with {:ok, _id, connection} <- ConnectionAction.origin(state),
          {:ok, ui} <- ConnectionAction.owner(state, connection.target) do
-      PickerUI.open(state, __MODULE__, %{
+      Session.request_model_discovery(connection.target.session)
+
+      origin = %{
         target: connection.target,
         connection: connection,
         connection_prompt: ui.connection_prompt,
-        catalog: :discover,
-        route_status: :current
-      })
+        rows: :current
+      }
+
+      origin =
+        if node(connection.target.session) != node() or
+             SessionClient.driver(state, connection.target.session) != nil,
+           do: Map.put(origin, :remote_revision, nil),
+           else: origin
+
+      PickerUI.open(state, __MODULE__, origin)
     else
       _unavailable ->
         NoticeWorkflow.publish(
@@ -63,36 +75,193 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   @doc """
   Lists the open chooser's rows again after a contributed route's status or plan usage changed.
 
-  The new fetch reads the registry and the Session's last discovery without checking any route again, so a usage report never starts another availability probe. A change that arrives while a fetch is in flight is listed after that fetch lands, because the fetch may have read its rows before the change. A change that arrives while the "Connect a provider" child picker is open is listed when Escape returns to the chooser. The query and the selected item stay.
+  Relisting reads the resident discovery snapshot, never requests provider refresh. Changes while a fetch is running or the connection child picker is open are coalesced until the chooser can list again. The query and selected item stay.
   """
   @spec route_status_changed(EditorState.t()) :: EditorState.t()
-  def route_status_changed(state) do
+  def route_status_changed(state), do: rows_changed(state, :all)
+
+  @doc "Lists again only when the discovery update belongs to the captured Session."
+  @spec discovery_changed(EditorState.t(), pid()) :: EditorState.t()
+  def discovery_changed(state, session), do: rows_changed(state, session)
+
+  @doc "Relists the authoritative remote snapshot, retiring any fetch predating this publication."
+  @spec remote_discovery_changed(EditorState.t(), pid(), pos_integer(), [String.t()]) ::
+          EditorState.t()
+  def remote_discovery_changed(state, session, revision, ids) do
     case open_origin(state) do
-      {:ok, origin, :loading} ->
-        put_origin(state, %{origin | route_status: :changed})
+      {:ok, %{target: %{session: ^session}} = origin, _load_status} ->
+        if newer_remote_revision?(origin, revision) do
+          state
+          |> PickerUI.update_picker(&accept_remote_revision(&1, origin, revision, ids, :current))
+          |> PickerUI.refresh_items()
+        else
+          state
+        end
 
-      {:ok, origin, _settled} ->
-        state
-        |> put_origin(%{origin | catalog: :listed, route_status: :current})
-        |> PickerUI.refresh_items()
+      {:parent, %{target: %{session: ^session}} = origin} ->
+        if newer_remote_revision?(origin, revision) do
+          update_remote_parent(state, origin, revision, ids)
+        else
+          state
+        end
 
-      {:parent, origin} ->
-        PickerUI.update_picker(
-          state,
-          &MingaEditor.State.Picker.put_parent_context(&1, %{origin | route_status: :changed})
-        )
-
-      :closed ->
+      _other ->
         state
     end
   end
 
-  @doc "Lists the rows again when a route status change arrived while the fetch that just landed was running."
-  @spec relist_after_fetch(EditorState.t()) :: EditorState.t()
-  def relist_after_fetch(state) do
+  @spec update_remote_parent(EditorState.t(), map(), pos_integer(), [String.t()]) ::
+          EditorState.t()
+  defp update_remote_parent(state, origin, revision, ids) do
+    PickerUI.update_picker(state, fn picker ->
+      PickerState.update_parent(
+        picker,
+        &accept_remote_revision(&1, origin, revision, ids, :remote_changed)
+      )
+    end)
+  end
+
+  @spec newer_remote_revision?(map(), pos_integer()) :: boolean()
+  defp newer_remote_revision?(origin, revision) do
+    case Map.get(origin, :remote_revision) do
+      current when is_integer(current) -> revision > current
+      nil -> true
+    end
+  end
+
+  @spec accept_remote_revision(PickerState.t(), map(), pos_integer(), [String.t()], row_status()) ::
+          PickerState.t()
+  defp accept_remote_revision(ps, origin, revision, ids, status) do
+    origin = origin |> Map.put(:remote_revision, revision) |> Map.put(:rows, status)
+
+    ps
+    |> PickerState.put_context(origin)
+    |> PickerState.update_picker(prune_to_ids(ps.picker, MapSet.new(ids)))
+  end
+
+  @spec rows_changed(EditorState.t(), pid() | :all) :: EditorState.t()
+  defp rows_changed(state, session) do
     case open_origin(state) do
-      {:ok, %{route_status: :changed}, _load_status} -> route_status_changed(state)
-      _current_or_closed -> state
+      {:ok, %{remote_revision: _revision}, _load_status} ->
+        state
+
+      {:parent, %{remote_revision: _revision}} ->
+        state
+
+      {:ok, %{target: %{session: owner}} = origin, :loading}
+      when session == :all or session == owner ->
+        PickerUI.update_picker(state, fn picker ->
+          refresh_origin(picker, origin, session, changed_rows(origin, session))
+        end)
+
+      {:ok, %{target: %{session: owner}} = origin, _settled}
+      when session == :all or session == owner ->
+        state
+        |> PickerUI.update_picker(&refresh_origin(&1, origin, session, :current))
+        |> PickerUI.refresh_items()
+
+      {:parent, %{target: %{session: owner}} = origin}
+      when session == :all or session == owner ->
+        PickerUI.update_picker(
+          state,
+          &PickerState.update_parent(&1, fn parent ->
+            refresh_origin(parent, origin, session, changed_rows(origin, session))
+          end)
+        )
+
+      _other ->
+        state
+    end
+  end
+
+  @typep row_status :: :current | :route_changed | :discovery_changed | :remote_changed
+
+  @spec changed_rows(map(), pid() | :all) :: row_status()
+  defp changed_rows(_origin, :all), do: :route_changed
+  defp changed_rows(%{rows: :route_changed}, _session), do: :route_changed
+  defp changed_rows(_origin, _session), do: :discovery_changed
+
+  @spec refresh_origin(PickerState.t(), map(), pid() | :all, row_status()) :: PickerState.t()
+  defp refresh_origin(ps, origin, session, status) do
+    ps = PickerState.put_context(ps, %{origin | rows: status})
+
+    case session do
+      :all -> ps
+      pid -> PickerState.update_picker(ps, prune_picker(ps.picker, pid))
+    end
+  end
+
+  # An invalidated credential/registration must not keep its old row visible while a refresh
+  # worker formats the new snapshot. Keep existing rows whose exact identities are still present;
+  # this also keeps the highlight on the same model when another provider's rows change.
+  @spec prune_picker(Picker.t(), pid()) :: Picker.t()
+  defp prune_picker(%Picker{items: []} = picker, _session), do: picker
+
+  defp prune_picker(picker, session) do
+    ids =
+      case Session.cached_available_models(session) do
+        {:ok, models, _notice, validity} ->
+          if is_nil(validity) or Session.model_discovery_current?(session, validity) do
+            MapSet.new(models, &ModelSelection.id(&1.selection))
+          else
+            MapSet.new()
+          end
+
+        :unavailable ->
+          MapSet.new()
+      end
+
+    prune_to_ids(picker, ids)
+  end
+
+  @spec prune_to_ids(Picker.t(), MapSet.t(String.t())) :: Picker.t()
+  defp prune_to_ids(picker, ids) do
+    keep? = fn item -> not model_item?(item) or MapSet.member?(ids, item.id) end
+
+    if Enum.all?(picker.items, keep?) do
+      picker
+    else
+      items = Enum.filter(picker.items, keep?)
+      candidates = Enum.filter(picker.candidates, &keep?.(&1.item))
+
+      picker
+      |> Picker.put_candidates(items, candidates)
+      |> Picker.select_id(Picker.selected_id(picker))
+    end
+  end
+
+  @doc "Lists rows again if an update arrived while the fetch that just landed was running."
+  @spec relist_after_fetch(EditorState.t(), Source.fetch_meta()) :: EditorState.t()
+  def relist_after_fetch(state, meta \\ %{}) do
+    case open_origin(state) do
+      {:ok, origin, _load_status}
+      when is_map_key(meta, :remote_model_revision) and
+             is_integer(elem(meta.remote_model_revision, 1)) ->
+        {_owner, revision} = meta.remote_model_revision
+        origin = Map.merge(origin, %{rows: :current, remote_revision: revision})
+
+        PickerUI.update_picker(state, fn picker ->
+          PickerState.put_context(picker, origin)
+        end)
+
+      {:ok, %{rows: :remote_changed} = origin, _load_status} ->
+        state
+        |> PickerUI.update_picker(&PickerState.put_context(&1, %{origin | rows: :current}))
+        |> PickerUI.refresh_items()
+
+      {:ok, %{rows: :route_changed}, _load_status} ->
+        route_status_changed(state)
+
+      {:ok, %{rows: :discovery_changed} = origin, _load_status} ->
+        # A valid fetch may already contain the update that arrived while it ran.
+        if Map.has_key?(meta, :model_discovery) do
+          PickerUI.update_picker(state, &PickerState.put_context(&1, %{origin | rows: :current}))
+        else
+          route_status_changed(state)
+        end
+
+      _current_or_closed ->
+        state
     end
   end
 
@@ -106,7 +275,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
                 %{
                   picker_ui: %{
                     source: __MODULE__,
-                    context: %{catalog: _catalog, route_status: _status} = origin,
+                    context: %{rows: _status} = origin,
                     load_status: load_status
                   }
                 }}
@@ -125,7 +294,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
                   picker_ui: %{
                     parent: %{
                       source: __MODULE__,
-                      context: %{catalog: _catalog, route_status: _status} = origin
+                      context: %{rows: _status} = origin
                     }
                   }
                 }}
@@ -135,10 +304,6 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
        do: {:parent, origin}
 
   defp open_origin(_state), do: :closed
-
-  @spec put_origin(EditorState.t(), map()) :: EditorState.t()
-  defp put_origin(state, origin),
-    do: PickerUI.update_picker(state, &MingaEditor.State.Picker.put_context(&1, origin))
 
   @impl true
   @spec async?() :: boolean()
@@ -158,7 +323,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   def async_fetch(%Context{
         picker_ui: %{context: %{target: %ConnectionTarget{} = target} = origin}
       }) do
-    case fetch_models(Map.get(origin, :catalog, :discover), target.session) do
+    case fetch_models(target.session, origin) do
       {:ok, models, notice, validity} when is_list(models) ->
         now = DateTime.utc_now()
 
@@ -180,24 +345,67 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   def async_fetch(_context),
     do: {:error, "The original connection is unavailable. Reopen the agent workspace."}
 
-  @doc "Drops superseded runtime-gated rows and their notice without removing connection actions."
+  @doc "Rejects superseded worker rows and notices, keeping still-current previous rows and connection actions."
   @spec for_publication(
           {:ok, [Item.t()], [Candidate.t()], Source.fetch_meta()},
-          pid() | nil
+          pid() | nil,
+          Picker.t() | nil,
+          pos_integer() | nil
         ) :: {:ok, [Item.t()], [Candidate.t()], Source.fetch_meta()}
+  def for_publication(result, session, previous \\ nil, remote_revision \\ nil)
+
+  def for_publication(
+        {:ok, _items, _candidates, %{remote_model_revision: {owner, revision}}} = result,
+        session,
+        previous,
+        expected
+      ) do
+    if owner == session and (is_nil(expected) or (is_integer(revision) and revision >= expected)),
+      do: result,
+      else: retain_remote_rows(result, owner, session, previous)
+  end
+
+  # An unversioned fallback cannot replace a snapshot whose authoritative revision we saw.
+  def for_publication({:ok, _, _, _} = result, session, previous, expected)
+      when is_integer(expected),
+      do: retain_remote_rows(result, session, session, previous)
+
   def for_publication(
         {:ok, items, candidates, %{model_discovery: {owner, validity}}} = result,
-        session
+        session,
+        previous,
+        _remote_revision
       ) do
-    if owner == session and Session.model_discovery_current?(owner, validity) do
-      result
-    else
-      {:ok, Enum.reject(items, &discovered_item?/1),
-       Enum.reject(candidates, &discovered_item?(&1.item)), %{}}
+    cond do
+      owner == session and Session.model_discovery_current?(owner, validity) ->
+        result
+
+      owner == session and match?(%Picker{items: [_ | _]}, previous) ->
+        # Do not let an obsolete worker result displace the still-current selected row.
+        picker = prune_picker(previous, owner)
+        {:ok, picker.items, picker.candidates, %{}}
+
+      true ->
+        {:ok, Enum.reject(items, &model_item?/1), Enum.reject(candidates, &model_item?(&1.item)),
+         %{}}
     end
   end
 
-  def for_publication(result, _session), do: result
+  def for_publication(result, _session, _previous, _remote_revision), do: result
+
+  @spec retain_remote_rows(
+          {:ok, [Item.t()], [Candidate.t()], Source.fetch_meta()},
+          pid() | nil,
+          pid() | nil,
+          Picker.t() | nil
+        ) :: {:ok, [Item.t()], [Candidate.t()], Source.fetch_meta()}
+  defp retain_remote_rows(_result, owner, owner, %Picker{} = previous),
+    do: {:ok, previous.items, previous.candidates, %{}}
+
+  defp retain_remote_rows({:ok, items, candidates, _meta}, _owner, _session, _previous),
+    do:
+      {:ok, Enum.reject(items, &model_item?/1), Enum.reject(candidates, &model_item?(&1.item)),
+       %{}}
 
   # "Connect another provider…" opens the connection actions as a child picker; Escape returns here.
   @impl true
@@ -279,52 +487,63 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   @spec discovery_meta(
           pid(),
-          String.t() | :superseded | :listed | nil,
-          :atomics.atomics_ref() | nil,
+          String.t() | nil,
+          MingaAgent.ModelDiscovery.token() | {:remote, pos_integer() | nil} | nil,
           ConnectionSnapshot.t()
         ) ::
           Source.fetch_meta()
-  defp discovery_meta(_session, :superseded, nil, _connection), do: %{}
+  defp discovery_meta(_session, notice, nil, connection),
+    do: %{status: notice || connection_label(connection)}
 
-  # A relisting keeps the notice of the discovery that opened the chooser.
-  defp discovery_meta(_session, :listed, nil, _connection), do: %{}
-
-  defp discovery_meta(_session, nil, nil, connection), do: %{status: connection_label(connection)}
+  defp discovery_meta(session, notice, {:remote, revision}, connection),
+    do: %{
+      status: notice || connection_label(connection),
+      remote_model_revision: {session, revision}
+    }
 
   defp discovery_meta(session, notice, validity, connection),
     do: %{status: notice || connection_label(connection), model_discovery: {session, validity}}
 
-  @spec discovered_item?(Item.t()) :: boolean()
-  defp discovered_item?(%Item{
-         meta: %{intent: {:model, %ModelSelection{route: %{request_provider: provider}}}}
-       }),
-       do: provider in [:apple, :openai_codex, :contributed]
+  @spec model_item?(Item.t()) :: boolean()
+  defp model_item?(%Item{meta: %{intent: {:model, %ModelSelection{}}}}), do: true
+  defp model_item?(%Item{}), do: false
 
-  defp discovered_item?(%Item{}), do: false
-
-  @spec fetch_models(:discover | :listed, pid()) ::
-          {:ok, term(), String.t() | :superseded | :listed | nil, :atomics.atomics_ref() | nil}
+  @spec fetch_models(pid(), map()) ::
+          {:ok, [ModelCandidate.t()], String.t() | nil,
+           MingaAgent.ModelDiscovery.token() | {:remote, pos_integer() | nil} | nil}
           | {:error, term()}
-  defp fetch_models(:discover, session) when node(session) == node() do
-    # minga:allow-blocking — only async_fetch/1 calls this, in the picker fetch worker (async?/0 is true)
-    Session.discover_available_models(session)
+  defp fetch_models(session, origin)
+       when node(session) != node() or is_map_key(origin, :remote_revision) do
+    # minga:allow-blocking — remote reads run exclusively in the picker fetch worker.
+    case Session.remote_cached_available_models(session) do
+      {:ok, models, notice, revision} ->
+        {:ok, models, notice, {:remote, revision}}
+
+      :unavailable ->
+        with {:ok, models, notice, nil} <- legacy_models(session),
+             do: {:ok, models, notice, {:remote, nil}}
+    end
   catch
     :exit, _reason -> {:error, :session_unavailable}
   end
 
-  # Relisting reads the last discovery and the registry's current route status; no route is checked.
-  defp fetch_models(:listed, session) do
-    # minga:allow-blocking — only async_fetch/1 calls this, in the picker fetch worker (async?/0 is true)
-    with {:ok, models} <- Session.get_available_models(session), do: {:ok, models, :listed, nil}
+  defp fetch_models(session, _origin) do
+    case Session.cached_available_models(session) do
+      {:ok, _models, _notice, _validity} = snapshot ->
+        snapshot
+
+      :unavailable ->
+        legacy_models(session)
+    end
   catch
     :exit, _reason -> {:error, :session_unavailable}
   end
 
-  defp fetch_models(:discover, session) do
-    # minga:allow-blocking — only async_fetch/1 calls this, in the picker fetch worker (async?/0 is true)
+  @spec legacy_models(pid()) ::
+          {:ok, [ModelCandidate.t()], nil, nil} | {:error, term()}
+  defp legacy_models(session) do
+    # minga:allow-blocking — only picker fetch workers list legacy backend models.
     with {:ok, models} <- Session.get_available_models(session), do: {:ok, models, nil, nil}
-  catch
-    :exit, _reason -> {:error, :session_unavailable}
   end
 
   @spec with_origin(Item.t(), map(), term()) :: Item.t()

@@ -69,6 +69,8 @@ config :minga, test_provider_module: Minga.Test.StubProvider
 # Do not load the model catalog in the background for every test Editor. Tests
 # that cover the preload call it directly.
 config :minga, agent_catalog_preload: false
+# Discovery fixtures supply their own probes instead of contacting real providers.
+config :minga, agent_model_discovery_network: false
 
 # Test VMs load modules on demand; do not load the whole app per test Editor.
 config :minga, launch_code_warmup: false

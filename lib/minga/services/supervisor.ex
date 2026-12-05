@@ -48,6 +48,7 @@ defmodule Minga.Services.Supervisor do
       ├── MingaEditor.Agent.SlashCommand.Registry Source-owned agent slash commands
       ├── MingaEditor.Agent.SemanticUI.Registry Source-owned semantic agent UI contributions
       ├── Minga.Config.Loader                Evaluates user config on init
+      ├── MingaAgent.ModelDiscovery.Supervisor  Lazy resident model discovery owner
       ├── Minga.Config.Writer                Debounced GUI settings overlay writer
       ├── Minga.LSP.Supervisor               DynamicSupervisor for LSP clients
       ├── Minga.LSP.SyncServer               Subscribes to buffer events, manages LSP sync
@@ -116,6 +117,10 @@ defmodule Minga.Services.Supervisor do
       StartupTimer.timed_child_spec(
         :svc_config_loader,
         {Minga.Config.Loader, project_root: Minga.CLI.startup_project_root()}
+      ),
+      StartupTimer.timed_child_spec(
+        :svc_model_discovery,
+        {DynamicSupervisor, name: MingaAgent.ModelDiscovery.Supervisor, strategy: :one_for_one}
       ),
       StartupTimer.timed_child_spec(:svc_config_writer, Minga.Config.Writer),
       StartupTimer.timed_child_spec(:svc_lsp_supervisor, Minga.LSP.Supervisor),

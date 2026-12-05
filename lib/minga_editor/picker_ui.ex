@@ -304,7 +304,7 @@ defmodule MingaEditor.PickerUI do
           )
           |> maybe_request_extension_preview()
           |> apply_fetch_status(meta)
-          |> after_fetch(source_module)
+          |> after_fetch(source_module, meta)
 
         {:ok, new_state}
 
@@ -323,11 +323,14 @@ defmodule MingaEditor.PickerUI do
           |> PickerState.fail_fetch(reason)
           |> maybe_invalidate_extension_fetch()
 
-        {:ok,
-         MingaEditor.Shell.Traditional.ModalWorkflow.transition(
-           state,
-           {:picker, PickerPayload.put_picker_ui(payload, new_picker_state)}
-         )}
+        next =
+          state
+          |> MingaEditor.Shell.Traditional.ModalWorkflow.transition(
+            {:picker, PickerPayload.put_picker_ui(payload, new_picker_state)}
+          )
+          |> after_fetch(source_module)
+
+        {:ok, next}
 
       :stale ->
         :stale
@@ -363,18 +366,26 @@ defmodule MingaEditor.PickerUI do
 
   @spec project_fetch_result(module(), state(), fetch_result()) :: fetch_result()
   defp project_fetch_result(AgentModelSource, state, result) do
+    picker = picker_state(state)
+
     AgentModelSource.for_publication(
       result,
-      MingaEditor.State.Conversations.session(state)
+      MingaEditor.State.Conversations.session(state),
+      picker.picker,
+      Map.get(picker.context || %{}, :remote_revision)
     )
   end
 
   defp project_fetch_result(_source, _state, result), do: result
 
-  # A route status change that arrived while this fetch ran may postdate the rows it read.
-  @spec after_fetch(state(), module()) :: state()
-  defp after_fetch(state, AgentModelSource), do: AgentModelSource.relist_after_fetch(state)
-  defp after_fetch(state, _source), do: state
+  # A discovery or route status change during this fetch may postdate the rows it read.
+  @spec after_fetch(state(), module(), Source.fetch_meta()) :: state()
+  defp after_fetch(state, source, meta \\ %{})
+
+  defp after_fetch(state, AgentModelSource, meta),
+    do: AgentModelSource.relist_after_fetch(state, meta)
+
+  defp after_fetch(state, _source, _meta), do: state
 
   @spec live_fetch(state(), module(), reference(), term() | nil, Source.fetch_meta() | nil) ::
           {:ok, PickerPayload.t()} | :stale

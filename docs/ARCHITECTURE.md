@@ -283,6 +283,8 @@ graph TD
     SVC --> AGENTREG["Agent contribution registries"]
     SVC --> ROUTEREG["InferenceRouteRegistry<br/><i>contributed model routes</i>"]
     SVC --> LOADER["Config.Loader"]
+    SVC --> MODELDISCSUP["ModelDiscovery.Supervisor<br/><i>DynamicSupervisor</i>"]
+    MODELDISCSUP --> MODELDISC["ModelDiscovery<br/><i>lazy resident model inventory</i>"]
     SVC --> LSPSUP["LSP.Supervisor<br/><i>DynamicSupervisor</i>"]
     LSPSUP --> LSP1["LSP Client: elixir-ls"]
     LSPSUP --> LSP2["LSP Client: lua-ls"]

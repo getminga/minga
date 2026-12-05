@@ -1,0 +1,1193 @@
+defmodule MingaAgent.ModelDiscovery do
+  @moduledoc """
+  Owns resident model inventories and session picker snapshots. Provider probes and catalog
+  processing run in independent workers; the owner only coordinates publication. Private
+  resolver contexts never contribute inventory to the production context.
+  """
+  use GenServer
+
+  alias MingaAgent.{
+    CodexModels,
+    Config,
+    Credentials,
+    InferenceRouteRegistry,
+    ModelCandidate,
+    ModelCatalog,
+    ModelResolver,
+    ModelSelection
+  }
+
+  alias MingaAgent.InferenceRouteRegistry.UsageLimits
+
+  @table __MODULE__
+  @fresh_ms 60_000
+  @credential_check_ms 2_000
+  @typep credential_versions :: {integer(), integer(), integer()}
+  @type token :: {:atomics.atomics_ref(), credential_versions(), integer()}
+  @type snapshot :: {:ok, [ModelCandidate.t()], String.t() | nil, token() | nil}
+  @typep context :: map()
+  @typep state :: map()
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @doc "Begins discovery after the initial frontend frame or headless gateway is ready."
+  @spec preload() :: :ok
+  def preload do
+    if Application.get_env(:minga, :agent_catalog_preload, true) and ensure_started() == :ok,
+      do: GenServer.cast(__MODULE__, :preload),
+      else: :ok
+  end
+
+  @doc "Registers a local native session without waiting for provider discovery."
+  @spec register(pid(), ModelSelection.t() | nil, keyword()) :: :ok
+  def register(session, selection, opts) do
+    if ensure_started() == :ok,
+      do: GenServer.cast(__MODULE__, {:register, session, selection, opts}),
+      else: :ok
+  end
+
+  @spec ensure_started() :: :ok | :unavailable
+  defp ensure_started do
+    if Process.whereis(__MODULE__) do
+      :ok
+    else
+      case DynamicSupervisor.start_child(MingaAgent.ModelDiscovery.Supervisor, __MODULE__) do
+        {:ok, _pid} -> :ok
+        {:error, {:already_started, _pid}} -> :ok
+        {:error, _reason} -> :unavailable
+      end
+    end
+  catch
+    :exit, {:noproc, _} -> :unavailable
+  end
+
+  @doc "Reads an already prepared snapshot without sending a process message."
+  @spec cached(pid()) :: snapshot() | :unavailable
+  def cached(session) do
+    case read_snapshot(session) do
+      {snapshot, _revision} -> snapshot
+      :unavailable -> :unavailable
+    end
+  end
+
+  @doc "Reads a resident snapshot with its transportable authoritative revision."
+  @spec remote_cached(pid()) ::
+          {:ok, [ModelCandidate.t()], String.t() | nil, pos_integer()} | :unavailable
+  def remote_cached(session) do
+    case read_snapshot(session) do
+      {{:ok, candidates, notice, _token}, revision} -> {:ok, candidates, notice, revision}
+      :unavailable -> :unavailable
+    end
+  end
+
+  @spec read_snapshot(pid()) :: {snapshot(), pos_integer()} | :unavailable
+  defp read_snapshot(session) when is_pid(session) and node(session) == node() do
+    case :ets.lookup(@table, session) do
+      [
+        {^session, generation, versions, routes, route_version, candidates, notice, validity,
+         route_guards, publication}
+      ] ->
+        {_, oauth_version, api_version} = versions
+        {_, current_oauth, current_api} = current_versions = credential_versions(generation)
+        current_route = revision_value(routes)
+        oauth? = oauth_version != current_oauth
+        api? = api_version != current_api
+
+        candidates =
+          if oauth? or api?, do: reject_credentials(candidates, oauth?, api?), else: candidates
+
+        candidates =
+          if route_version != current_route,
+            do: Enum.reject(candidates, &stale_route?(&1, route_guards)),
+            else: candidates
+
+        {{:ok, candidates, if(oauth?, do: nil, else: notice),
+          {validity, current_versions, current_route}}, publication}
+
+      [] ->
+        :unavailable
+    end
+  rescue
+    ArgumentError -> :unavailable
+  end
+
+  defp read_snapshot(_session), do: :unavailable
+
+  @spec stale_route?(ModelCandidate.t(), map()) :: boolean()
+  defp stale_route?(%{selection: %{route: %{origin: {:contributed, id, _}}}}, guards) do
+    case Map.fetch(guards, id) do
+      {:ok, guard} -> :atomics.get(guard, 1) == 0
+      :error -> true
+    end
+  end
+
+  defp stale_route?(_candidate, _guards), do: false
+
+  @doc "Checks the publication token without copying resident model rows."
+  @spec current?(pid(), token()) :: boolean()
+  def current?(session, {validity, versions, route_version})
+      when is_pid(session) and node(session) == node() do
+    Process.alive?(session) and :atomics.get(validity, 1) == 1 and
+      :ets.lookup_element(@table, session, 8, nil) == validity and
+      credential_versions(:ets.lookup_element(@table, session, 2)) == versions and
+      revision_current?(:ets.lookup_element(@table, session, 4), route_version) and
+      :atomics.get(validity, 1) == 1
+  rescue
+    ArgumentError -> false
+  end
+
+  def current?(_session, _validity), do: false
+
+  @doc "Asks for a refresh only if the inventory is stale."
+  @spec request(pid()) :: :ok
+  def request(session), do: GenServer.cast(__MODULE__, {:request, session, false})
+
+  @doc "Refreshes explicitly, joining any checks already running for the same generation."
+  @spec retry(pid()) :: :ok
+  def retry(session), do: GenServer.cast(__MODULE__, {:request, session, true})
+
+  @spec apple_unavailable(pid()) :: :ok
+  def apple_unavailable(session), do: GenServer.cast(__MODULE__, {:apple_unavailable, session})
+
+  @doc "Waits in a calling worker for the current discovery to settle."
+  @spec await(pid(), ModelSelection.t() | nil, keyword()) :: snapshot() | :unavailable
+  def await(session, selection, opts) do
+    if ensure_started() == :ok,
+      do: GenServer.call(__MODULE__, {:await, session, selection, opts}, 30_000),
+      else: :unavailable
+  end
+
+  @doc "Joins or starts the selected route's check without waiting for unrelated providers."
+  @spec check_route(pid(), ModelSelection.t() | nil, keyword(), String.t()) ::
+          {:ok, InferenceRouteRegistry.Entry.t()} | {:error, :not_found}
+  def check_route(session, selection, opts, route_id) do
+    if ensure_started() == :ok,
+      do: GenServer.call(__MODULE__, {:check_route, session, selection, opts, route_id}, 15_000),
+      else: {:error, :not_found}
+  end
+
+  @doc "Updates only the exact session's current selection annotation."
+  @spec selection_changed(pid(), ModelSelection.t() | nil) :: :ok
+  def selection_changed(session, selection),
+    do: GenServer.cast(__MODULE__, {:selection, session, selection})
+
+  @doc "Invalidates only contexts reading the credential file that changed."
+  @spec credential_file_changed(String.t(), :api_key | :oauth) :: :ok
+  def credential_file_changed(path, kind) do
+    revision = file_revision(path)
+    pattern = {{:generation, :_}, :_, :_, :_}
+
+    keys =
+      for {{:generation, key}, generation, api, oauth} <- :ets.match_object(@table, pattern),
+          same_file?(if(kind == :api_key, do: api, else: oauth), path, revision) do
+        invalidate(generation, kind)
+        key
+      end
+
+    GenServer.cast(__MODULE__, {:credential_files_changed, keys})
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc "A route registry has installed a changed declaration, result, or usage limit."
+  @spec routes_changed(pid(), :registration | :result) :: :ok
+  def routes_changed(registry, change),
+    do: GenServer.cast(__MODULE__, {:routes_changed, registry, change})
+
+  @spec generation_current?(:atomics.atomics_ref(), integer()) :: boolean()
+  defp generation_current?(generation, version), do: :atomics.get(generation, 1) == version
+
+  @spec credential_versions(:atomics.atomics_ref()) :: credential_versions()
+  defp credential_versions(generation) do
+    {:atomics.get(generation, 1), :atomics.get(generation, 2), :atomics.get(generation, 3)}
+  end
+
+  @impl true
+  @spec init(keyword()) :: {:ok, state()}
+  def init(_opts) do
+    :ets.new(@table, [:named_table, :protected, :set, read_concurrency: true])
+    Minga.Events.subscribe(:option_changed)
+    state = %{contexts: %{}, sessions: %{}, jobs: %{}, waiters: %{}, route_waiters: %{}}
+    Process.send_after(self(), :credential_freshness, @credential_check_ms)
+
+    {:ok, state}
+  end
+
+  @impl true
+  def handle_cast(:preload, state) do
+    ModelCatalog.preload()
+    {:noreply, state |> ensure_context(:shared, []) |> refresh(:shared, false)}
+  end
+
+  def handle_cast({:register, session, selection, opts}, state) do
+    {state, key} = register_session(state, session, selection, opts)
+    {:noreply, refresh(state, key, false)}
+  end
+
+  def handle_cast({:selection, session, selection}, state) do
+    case Map.fetch(state.sessions, session) do
+      {:ok, {key, _, monitor}} ->
+        state = %{state | sessions: Map.put(state.sessions, session, {key, selection, monitor})}
+        {:noreply, publish_session(state, session)}
+
+      :error ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_cast({:request, session, force?}, state) do
+    {:noreply, with_session(state, session, &refresh(&1, &2, force?))}
+  end
+
+  def handle_cast({:apple_unavailable, session}, state) do
+    {:noreply,
+     with_session(state, session, fn state, key ->
+       context = Map.fetch!(state.contexts, key)
+       apple_version = :atomics.add_get(context.generation, 4, 1)
+
+       context = %{
+         context
+         | apple_version: apple_version,
+           apple: nil,
+           candidates:
+             Enum.reject(context.candidates, &(&1.selection.route.request_provider == :apple))
+       }
+
+       state = state |> put_context(key, context) |> publish_context(key)
+       start_job(state, key, :apple, fn -> probe_apple(context) end)
+     end)}
+  end
+
+  def handle_cast({:credential_files_changed, keys}, state) do
+    state =
+      Enum.reduce(keys, state, fn key, acc ->
+        if Map.has_key?(acc.contexts, key), do: refresh(acc, key, false), else: acc
+      end)
+
+    {:noreply, state}
+  end
+
+  def handle_cast({:routes_changed, registry, change}, state) do
+    state =
+      Enum.reduce(state.contexts, state, fn {key, context}, acc ->
+        if registry_pid(context) == registry,
+          do: refresh_registry_context(acc, key, change),
+          else: acc
+      end)
+
+    {:noreply, state}
+  end
+
+  @spec refresh_registry_context(state(), term(), :registration | :result) :: state()
+  defp refresh_registry_context(state, key, :registration),
+    do: state |> refresh_routes(key, false) |> rebuild(key)
+
+  defp refresh_registry_context(state, key, :result), do: rebuild(state, key)
+
+  @impl true
+  def handle_call({:await, session, selection, opts}, from, state) do
+    {state, key} = register_session(state, session, selection, opts)
+    state = refresh(state, key, false)
+
+    if settled?(state, key) do
+      {:reply, cached(session), state}
+    else
+      {:noreply,
+       %{
+         state
+         | waiters: Map.update(state.waiters, key, [{session, from}], &[{session, from} | &1])
+       }}
+    end
+  end
+
+  def handle_call({:check_route, session, selection, opts, id}, from, state) do
+    {state, key} = register_session(state, session, selection, opts)
+    state = refresh(state, key, false)
+    context = Map.fetch!(state.contexts, key)
+
+    case lookup_route(context, id) do
+      {:ok, entry} ->
+        operation = {:route, id, entry.registration}
+        job = {key, operation, job_version(context, operation)}
+        state = refresh_route(state, key, entry)
+
+        {:noreply,
+         %{state | route_waiters: Map.update(state.route_waiters, job, [from], &[from | &1])}}
+
+      {:error, :not_found} ->
+        {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_info({:minga_event, :option_changed, %{name: name}}, state)
+      when name in [:agent_model_favorites, :agent_models, :agent_max_tokens] do
+    {:noreply,
+     if(Map.has_key?(state.contexts, :shared), do: rebuild(state, :shared), else: state)}
+  end
+
+  def handle_info({ref, result}, state) when is_reference(ref) do
+    case Map.pop(state.jobs, ref) do
+      {nil, _} ->
+        {:noreply, state}
+
+      {{key, operation, version}, jobs} ->
+        Process.demonitor(ref, [:flush])
+        state = %{state | jobs: jobs}
+
+        {:noreply,
+         state
+         |> accept(key, operation, version, result)
+         |> reply_route_waiters({key, operation, version})
+         |> reply_waiters(key)}
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
+    case Map.pop(state.jobs, ref) do
+      {nil, _} ->
+        {:noreply, remove_session(state, pid, ref)}
+
+      {{key, operation, version}, jobs} ->
+        state = %{state | jobs: jobs}
+
+        {:noreply,
+         state
+         |> accept(key, operation, version, {:error, :request_failed})
+         |> reply_route_waiters({key, operation, version})
+         |> reply_waiters(key)}
+    end
+  end
+
+  def handle_info({:probe_timeout, ref, pid}, state) do
+    if Map.has_key?(state.jobs, ref), do: Process.exit(pid, :kill)
+    {:noreply, state}
+  end
+
+  def handle_info(:credential_freshness, state) do
+    state = Enum.reduce(state.contexts, state, &check_credential_files/2)
+
+    Process.send_after(self(), :credential_freshness, @credential_check_ms)
+    {:noreply, state}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @spec check_credential_files({term(), context()}, state()) :: state()
+  defp check_credential_files({_key, %{paths: {nil, nil}}}, state), do: state
+
+  defp check_credential_files({key, %{paths: paths}}, state),
+    do: start_job(state, key, :files, fn -> {:files, file_revisions(paths)} end)
+
+  @spec register_session(state(), pid(), ModelSelection.t() | nil, keyword()) :: {state(), term()}
+  defp register_session(state, session, selection, opts) do
+    case Map.fetch(state.sessions, session) do
+      {:ok, {key, _, _}} ->
+        {state, key}
+
+      :error ->
+        key = context_key(session, opts)
+        state = ensure_context(state, key, opts)
+
+        state = %{
+          state
+          | sessions: Map.put(state.sessions, session, {key, selection, Process.monitor(session)})
+        }
+
+        {publish_session(state, session), key}
+    end
+  end
+
+  @spec context_key(pid(), keyword()) :: term()
+  defp context_key(_session, []), do: :shared
+  defp context_key(session, opts), do: {:private, Keyword.get(opts, :context_id, session)}
+
+  @spec ensure_context(state(), term(), keyword()) :: state()
+  defp ensure_context(state, key, opts) do
+    if Map.has_key?(state.contexts, key) do
+      state
+    else
+      generation = :atomics.new(4, [])
+      {api_path, oauth_path} = credential_paths(key, opts)
+
+      :ets.insert(
+        @table,
+        {{:generation, key}, generation, api_path, oauth_path}
+      )
+
+      context = %{
+        opts: opts,
+        paths: {api_path, oauth_path},
+        file_revisions: {:unread, :unread},
+        generation: generation,
+        version: 0,
+        oauth_version: 0,
+        api_version: 0,
+        apple_version: 0,
+        snapshot: nil,
+        oauth_ref: nil,
+        codex: {:error, :not_loaded},
+        apple: nil,
+        candidates: [],
+        notice: nil,
+        refreshed: nil,
+        routes: MapSet.new(),
+        blocked_routes: MapSet.new(),
+        route_guards: %{},
+        dirty?: false,
+        ready?: false,
+        route_revision: route_revision(opts),
+        route_version: 0
+      }
+
+      put_context(state, key, context)
+    end
+  end
+
+  @spec refresh(state(), term(), boolean()) :: state()
+  defp refresh(state, key, force?) do
+    context = Map.fetch!(state.contexts, key)
+
+    state =
+      if generation_current?(context.generation, context.version) and
+           not revision_current?(context.route_revision, context.route_version) and
+           not is_nil(context.snapshot),
+         do: state |> refresh_routes(key, false) |> rebuild(key),
+         else: state
+
+    cond do
+      not generation_current?(context.generation, context.version) ->
+        reset_credentials(state, key)
+
+      running?(state, key, :credentials) ->
+        state
+
+      force? or is_nil(context.refreshed) or
+          System.monotonic_time(:millisecond) - context.refreshed >= @fresh_ms ->
+        start_job(state, key, :credentials, fn -> snapshot(context) end)
+
+      true ->
+        state
+    end
+  end
+
+  @spec reset_credentials(state(), term()) :: state()
+  defp reset_credentials(state, key) do
+    context = Map.fetch!(state.contexts, key)
+    version = :atomics.get(context.generation, 1)
+    oauth_version = :atomics.get(context.generation, 2)
+    api_version = :atomics.get(context.generation, 3)
+    oauth_changed? = oauth_version != context.oauth_version
+    api_changed? = api_version != context.api_version
+    candidates = reject_credentials(context.candidates, oauth_changed?, api_changed?)
+    {api_revision, oauth_revision} = context.file_revisions
+
+    blocked_routes =
+      if api_changed? do
+        context.blocked_routes
+        |> MapSet.union(context.routes)
+        |> MapSet.union(
+          MapSet.new(list_routes(registry(context)), &{:route, &1.spec.id, &1.registration})
+        )
+      else
+        context.blocked_routes
+      end
+
+    context = %{
+      context
+      | version: version,
+        oauth_version: oauth_version,
+        api_version: api_version,
+        snapshot: nil,
+        file_revisions:
+          {if(api_changed?, do: :unread, else: api_revision),
+           if(oauth_changed?, do: :unread, else: oauth_revision)},
+        codex: if(oauth_changed?, do: {:error, :not_loaded}, else: context.codex),
+        oauth_ref: if(oauth_changed?, do: nil, else: context.oauth_ref),
+        candidates: candidates,
+        refreshed: nil,
+        routes: if(api_changed?, do: MapSet.new(), else: context.routes),
+        blocked_routes: blocked_routes,
+        dirty?: false,
+        ready?: false,
+        notice: if(oauth_changed?, do: nil, else: context.notice)
+    }
+
+    state = state |> put_context(key, context) |> publish_context(key)
+    start_job(state, key, :credentials, fn -> snapshot(context) end)
+  end
+
+  @spec reject_credentials([ModelCandidate.t()], boolean(), boolean()) :: [ModelCandidate.t()]
+  defp reject_credentials(candidates, oauth?, api?) do
+    Enum.reject(candidates, fn
+      %{selection: %{credential: %ModelSelection.Credential.OAuth{}}} -> oauth?
+      %{selection: %{credential: %ModelSelection.Credential.ApiKey{}}} -> api?
+      %{selection: %{credential: %ModelSelection.Credential.RouteOwned{}}} -> api?
+      _ -> false
+    end)
+  end
+
+  @spec snapshot(context()) :: {Credentials.Snapshot.t(), tuple(), tuple()}
+  defp snapshot(context) do
+    before = file_revisions(context.paths)
+
+    snapshot =
+      case Keyword.get(context.opts, :snapshot_fn) do
+        nil -> Credentials.snapshot(credential_opts(context))
+        fun -> fun.()
+      end
+
+    {snapshot, before, file_revisions(context.paths)}
+  end
+
+  @spec accept(state(), term(), term(), {:atomics.atomics_ref(), integer(), integer()}, term()) ::
+          state()
+  defp accept(state, key, operation, version, result) do
+    case Map.fetch(state.contexts, key) do
+      {:ok, context} ->
+        {_generation, index, expected} = version
+
+        if job_version(context, operation) == version and
+             :atomics.get(context.generation, index) == expected,
+           do: install(state, key, context, operation, result),
+           else: state
+
+      _ ->
+        state
+    end
+  end
+
+  @spec install(state(), term(), context(), term(), term()) :: state()
+  defp install(state, key, context, :files, {:files, revisions}) do
+    if invalidate_changed_files(context, context.file_revisions, revisions),
+      do: reset_credentials(state, key),
+      else: state
+  end
+
+  defp install(state, _key, _context, :files, _error), do: state
+
+  defp install(
+         state,
+         key,
+         context,
+         :credentials,
+         {%Credentials.Snapshot{} = snapshot, before, revisions}
+       ) do
+    changed? = invalidate_changed_files(context, [before, context.file_revisions], revisions)
+
+    cond do
+      changed? ->
+        reset_credentials(state, key)
+
+      context.snapshot && context.oauth_ref != snapshot.oauth_ref ->
+        invalidate(context.generation, :oauth)
+        reset_credentials(state, key)
+
+      true ->
+        install_snapshot(state, key, context, snapshot, revisions)
+    end
+  end
+
+  defp install(state, key, context, :credentials, _error) do
+    context = %{
+      context
+      | refreshed: System.monotonic_time(:millisecond),
+        ready?: true,
+        candidates: reject_credentials(context.candidates, true, true),
+        notice: "Could not read model credentials.",
+        route_version: revision_value(context.route_revision)
+    }
+
+    state |> put_context(key, context) |> publish_context(key)
+  end
+
+  defp install(state, key, context, :codex, {:inventory, result, revision}) do
+    {_, expected} = context.file_revisions
+
+    if changed_revision?(expected, revision) do
+      invalidate(context.generation, :oauth)
+      reset_credentials(state, key)
+    else
+      state |> put_context(key, %{context | codex: result}) |> rebuild(key)
+    end
+  end
+
+  defp install(state, key, context, :codex, error),
+    do: state |> put_context(key, %{context | codex: error}) |> rebuild(key)
+
+  defp install(state, key, context, :apple, result),
+    do: state |> put_context(key, %{context | apple: result}) |> rebuild(key)
+
+  defp install(state, key, context, {:route, id, registration} = operation, result)
+       when is_list(result) do
+    if Enum.any?(result, &(&1.spec.id == id and &1.registration == registration)) and
+         MapSet.member?(context.blocked_routes, operation) do
+      state
+      |> put_context(key, %{
+        context
+        | blocked_routes: MapSet.delete(context.blocked_routes, operation)
+      })
+      |> rebuild(key)
+    else
+      state
+    end
+  end
+
+  defp install(state, _key, _context, {:route, _id, _registration}, _result), do: state
+
+  defp install(state, key, context, :build, {candidates, notice, route_version, route_guards})
+       when is_list(candidates) do
+    if context.dirty? or not revision_current?(context.route_revision, route_version) do
+      rebuild(state, key)
+    else
+      state
+      |> put_context(key, %{
+        context
+        | candidates: candidates,
+          notice: notice,
+          route_version: route_version,
+          route_guards: route_guards,
+          ready?: true
+      })
+      |> publish_context(key)
+    end
+  end
+
+  defp install(state, key, context, :build, _error) do
+    context = %{
+      context
+      | candidates: [],
+        notice: "Could not prepare available models.",
+        route_version: revision_value(context.route_revision),
+        ready?: true
+    }
+
+    state |> put_context(key, context) |> publish_context(key)
+  end
+
+  @spec install_snapshot(state(), term(), context(), Credentials.Snapshot.t(), tuple()) :: state()
+  defp install_snapshot(state, key, context, snapshot, revisions) do
+    refresh? = not is_nil(context.refreshed)
+
+    codex =
+      if context.oauth_ref == snapshot.oauth_ref, do: context.codex, else: {:error, :not_loaded}
+
+    context = %{
+      context
+      | snapshot: snapshot,
+        file_revisions: revisions,
+        oauth_ref: snapshot.oauth_ref,
+        codex: codex,
+        refreshed: System.monotonic_time(:millisecond)
+    }
+
+    state = put_context(state, key, context)
+
+    state =
+      if snapshot.oauth_ref && probe_codex?(context) &&
+           (refresh? or codex == {:error, :not_loaded}),
+         do: start_job(state, key, :codex, fn -> fetch_codex(context, snapshot.oauth_ref) end),
+         else: state
+
+    state =
+      if refresh? or is_nil(context.apple),
+        do: start_job(state, key, :apple, fn -> probe_apple(context) end),
+        else: state
+
+    state |> refresh_routes(key, refresh?) |> rebuild(key)
+  end
+
+  @spec probe_codex?(context()) :: boolean()
+  defp probe_codex?(context) do
+    Keyword.has_key?(resolver_opts(context), :codex_fetch_fn) or
+      Keyword.has_key?(credential_opts(context), :plug) or
+      Application.get_env(:minga, :agent_model_discovery_network, true)
+  end
+
+  @spec fetch_codex(context(), ModelSelection.Credential.OAuth.t()) ::
+          {:inventory, CodexModels.result(), term()}
+  defp fetch_codex(context, credential) do
+    fetch = Keyword.get(resolver_opts(context), :codex_fetch_fn, &CodexModels.fetch/2)
+    result = fetch.(credential, credential_opts(context))
+    {_, oauth_path} = context.paths
+    {:inventory, result, file_revision(oauth_path)}
+  end
+
+  @spec probe_apple(context()) :: ModelResolver.apple_availability()
+  defp probe_apple(context) do
+    opts = resolver_opts(context)
+
+    if Keyword.has_key?(opts, :apple_availability_fn) or
+         Application.get_env(:minga, :agent_model_discovery_network, true) do
+      ModelResolver.apple_availability(opts)
+    else
+      {:error, :unsupported}
+    end
+  end
+
+  @spec refresh_routes(state(), term(), boolean()) :: state()
+  defp refresh_routes(state, key, force?) do
+    context = Map.fetch!(state.contexts, key)
+    registry = registry(context)
+
+    entries =
+      if is_pid(registry_pid(context)) and
+           (key == :shared or Keyword.has_key?(resolver_opts(context), :inference_routes)),
+         do: list_routes(registry),
+         else: []
+
+    active = MapSet.new(entries, &{:route, &1.spec.id, &1.registration})
+
+    state =
+      put_context(state, key, %{
+        context
+        | routes: MapSet.intersection(context.routes, active),
+          blocked_routes: MapSet.intersection(context.blocked_routes, active)
+      })
+
+    Enum.reduce(entries, state, fn entry, acc ->
+      op = {:route, entry.spec.id, entry.registration}
+
+      if force? or not MapSet.member?(context.routes, op),
+        do: refresh_route(acc, key, entry),
+        else: acc
+    end)
+  end
+
+  @spec refresh_route(state(), term(), InferenceRouteRegistry.Entry.t()) :: state()
+  defp refresh_route(state, key, entry) do
+    context = Map.fetch!(state.contexts, key)
+    op = {:route, entry.spec.id, entry.registration}
+
+    state =
+      start_job(state, key, op, fn ->
+        {api_path, _} = context.paths
+        before = file_revision(api_path)
+
+        InferenceRouteRegistry.refresh_availability(registry(context),
+          route_ids: [entry.spec.id],
+          registration: entry.registration,
+          generation: {context.generation, 3, context.api_version},
+          generation_check: fn ->
+            if changed_revision?(before, file_revision(api_path)) do
+              invalidate(context.generation, :api_key)
+              GenServer.cast(__MODULE__, {:credential_files_changed, [key]})
+              false
+            else
+              true
+            end
+          end,
+          route_credential_fn: fn id ->
+            case Credentials.route_credential(id, credential_opts(context)) do
+              {:ok, credential} -> {:ok, credential}
+              {:error, {:route_unavailable, remedy}} -> {:error, remedy}
+            end
+          end
+        )
+      end)
+
+    put_context(state, key, %{context | routes: MapSet.put(context.routes, op)})
+  end
+
+  @spec reply_route_waiters(state(), term()) :: state()
+  defp reply_route_waiters(state, {key, {:route, _, _} = operation, version} = job) do
+    case Map.pop(state.route_waiters, job) do
+      {nil, _} ->
+        state
+
+      {waiters, remaining} ->
+        result = route_waiter_result(state, key, operation, version)
+
+        Enum.each(waiters, &GenServer.reply(&1, result))
+        %{state | route_waiters: remaining}
+    end
+  end
+
+  defp reply_route_waiters(state, _job), do: state
+
+  @spec route_waiter_result(state(), term(), term(), tuple()) ::
+          {:ok, InferenceRouteRegistry.Entry.t()} | {:error, :not_found}
+  defp route_waiter_result(
+         state,
+         key,
+         {:route, id, registration} = operation,
+         {_generation, index, expected} = version
+       ) do
+    with {:ok, context} <- Map.fetch(state.contexts, key),
+         ^version <- job_version(context, operation),
+         :ok <-
+           if(:atomics.get(context.generation, index) == expected, do: :ok, else: :superseded),
+         {:ok, %{registration: ^registration} = entry} <- lookup_route(context, id) do
+      {:ok, entry}
+    else
+      _superseded -> {:error, :not_found}
+    end
+  end
+
+  @spec rebuild(state(), term()) :: state()
+  defp rebuild(state, key) do
+    context = Map.fetch!(state.contexts, key)
+
+    cond do
+      is_nil(context.snapshot) ->
+        state
+
+      running?(state, key, :build) ->
+        put_context(state, key, %{context | dirty?: true})
+
+      true ->
+        state = put_context(state, key, %{context | dirty?: false})
+        start_job(state, key, :build, fn -> build(context) end)
+    end
+  end
+
+  @spec build(context()) :: {[ModelCandidate.t()], String.t() | nil, integer(), map()}
+  defp build(context) do
+    route_version = revision_value(context.route_revision)
+
+    route_guards =
+      if registry_pid(context),
+        do: InferenceRouteRegistry.discovery_guards(registry(context)),
+        else: %{}
+
+    opts = resolver_opts(context)
+    if not Keyword.has_key?(opts, :models), do: ModelCatalog.load()
+
+    opts =
+      Keyword.put_new_lazy(opts, :config, fn ->
+        Keyword.get_lazy(context.opts, :config, &Config.resolve/0)
+      end)
+
+    candidates =
+      ModelResolver.candidates(
+        Keyword.merge(opts,
+          credential_snapshot: context.snapshot,
+          codex_models: context.codex,
+          apple_discovery: context.apple
+        )
+      )
+
+    blocked_ids = MapSet.new(context.blocked_routes, fn {:route, id, _} -> id end)
+
+    candidates =
+      Enum.reject(candidates, fn
+        %{selection: %{route: %{origin: {:contributed, id, _}}}} ->
+          MapSet.member?(blocked_ids, id)
+
+        _ ->
+          false
+      end)
+
+    usage =
+      if registry_pid(context),
+        do: InferenceRouteRegistry.usage_limits(registry(context)),
+        else: UsageLimits.new()
+
+    notice =
+      case {context.snapshot.oauth_ref, context.codex} do
+        {nil, _} -> nil
+        {_, {:error, reason}} -> CodexModels.message(reason)
+        _ -> nil
+      end
+
+    {UsageLimits.annotate(usage, candidates, DateTime.utc_now()), notice, route_version,
+     route_guards}
+  end
+
+  @spec publish_context(state(), term()) :: state()
+  defp publish_context(state, key) do
+    Enum.reduce(state.sessions, state, fn
+      {session, {^key, _, _}}, acc -> publish_session(acc, session)
+      _, acc -> acc
+    end)
+  end
+
+  @spec publish_session(state(), pid()) :: state()
+  defp publish_session(state, session) do
+    {key, selection, _} = Map.fetch!(state.sessions, session)
+    context = Map.fetch!(state.contexts, key)
+    selected = if selection, do: ModelSelection.id(selection)
+
+    {current, remaining} =
+      Enum.split_with(context.candidates, &(ModelSelection.id(&1.selection) == selected))
+
+    candidates = Enum.map(current, &%{&1 | current: true}) ++ remaining
+
+    notice = session_notice(context, selection)
+    write_snapshot(session, context, candidates, notice)
+    state
+  end
+
+  @spec session_notice(context(), ModelSelection.t() | nil) :: String.t() | nil
+  defp session_notice(context, selection) do
+    apple_notice =
+      case {context.apple, selection} do
+        {{:error, reason}, %ModelSelection{route: %{request_provider: :apple}}} ->
+          ModelResolver.apple_unavailable_message(reason)
+
+        {{:error, reason}, _} when reason not in [:unsupported, :helper_missing] ->
+          ModelResolver.apple_unavailable_message(reason)
+
+        _ ->
+          nil
+      end
+
+    case Enum.reject([context.notice, apple_notice], &is_nil/1) do
+      [] -> nil
+      notices -> Enum.join(notices, " ")
+    end
+  end
+
+  @spec write_snapshot(pid(), context(), [ModelCandidate.t()], String.t() | nil) :: :ok
+  defp write_snapshot(session, context, candidates, notice) do
+    versions = {context.version, context.oauth_version, context.api_version}
+
+    case :ets.lookup(@table, session) do
+      [{^session, _, ^versions, _, route_version, ^candidates, ^notice, validity, _, publication}]
+      when route_version == context.route_version ->
+        :ets.insert(
+          @table,
+          {session, context.generation, versions, context.route_revision, context.route_version,
+           candidates, notice, validity, context.route_guards, publication}
+        )
+
+      old ->
+        for {^session, _, _, _, _, _, _, validity, _, _} <- old, do: :atomics.put(validity, 1, 0)
+        validity = :atomics.new(1, [])
+        :atomics.put(validity, 1, 1)
+        publication = System.unique_integer([:positive, :monotonic])
+
+        :ets.insert(
+          @table,
+          {session, context.generation, versions, context.route_revision, context.route_version,
+           candidates, notice, validity, context.route_guards, publication}
+        )
+
+        unless old == [] and candidates == [] and is_nil(notice) do
+          events = Keyword.get(context.opts, :events_registry, Minga.Events.default_registry())
+          Minga.Events.broadcast(:agent_model_discovery_changed, %{session: session}, events)
+          send(session, {:model_discovery_updated, publication})
+        end
+    end
+
+    :ok
+  end
+
+  @spec start_job(state(), term(), term(), (-> term())) :: state()
+  defp start_job(state, key, operation, fun) do
+    if running?(state, key, operation) do
+      state
+    else
+      task =
+        Task.Supervisor.async_nolink(Minga.Eval.TaskSupervisor, fn ->
+          Process.flag(:priority, :low)
+          fun.()
+        end)
+
+      if operation in [:codex, :apple, :credentials, :files],
+        do: Process.send_after(self(), {:probe_timeout, task.ref, task.pid}, 15_000)
+
+      context = Map.fetch!(state.contexts, key)
+
+      %{
+        state
+        | jobs: Map.put(state.jobs, task.ref, {key, operation, job_version(context, operation)})
+      }
+    end
+  end
+
+  @spec running?(state(), term(), term()) :: boolean()
+  defp running?(state, key, operation) do
+    version = job_version(Map.fetch!(state.contexts, key), operation)
+    Enum.any?(state.jobs, fn {_ref, job} -> job == {key, operation, version} end)
+  end
+
+  @spec job_version(context(), term()) :: {:atomics.atomics_ref(), integer(), integer()}
+  defp job_version(context, :codex), do: {context.generation, 2, context.oauth_version}
+  defp job_version(context, {:route, _, _}), do: {context.generation, 3, context.api_version}
+  defp job_version(context, :apple), do: {context.generation, 4, context.apple_version}
+  defp job_version(context, _operation), do: {context.generation, 1, context.version}
+
+  @spec settled?(state(), term()) :: boolean()
+  defp settled?(state, key) do
+    context = Map.fetch!(state.contexts, key)
+
+    context.ready? and generation_current?(context.generation, context.version) and
+      revision_current?(context.route_revision, context.route_version) and
+      not Enum.any?(state.jobs, fn {_, {job_key, op, version}} ->
+        job_key == key and version == job_version(context, op)
+      end)
+  end
+
+  @spec reply_waiters(state(), term()) :: state()
+  defp reply_waiters(state, key) do
+    if Map.has_key?(state.contexts, key) and settled?(state, key) do
+      {waiters, remaining} = Map.pop(state.waiters, key, [])
+      Enum.each(waiters, fn {session, from} -> GenServer.reply(from, cached(session)) end)
+      %{state | waiters: remaining}
+    else
+      state
+    end
+  end
+
+  @spec remove_session(state(), pid(), reference()) :: state()
+  defp remove_session(state, session, ref) do
+    case Map.get(state.sessions, session) do
+      {key, _, ^ref} ->
+        :ets.delete(@table, session)
+        state = %{state | sessions: Map.delete(state.sessions, session)}
+
+        remove_context_if_unused(state, key)
+
+      _ ->
+        state
+    end
+  end
+
+  @spec remove_context_if_unused(state(), term()) :: state()
+  defp remove_context_if_unused(state, :shared), do: state
+
+  defp remove_context_if_unused(state, key) do
+    if Enum.any?(state.sessions, fn {_, {context_key, _, _}} -> context_key == key end) do
+      state
+    else
+      :ets.delete(@table, {:generation, key})
+
+      %{
+        state
+        | contexts: Map.delete(state.contexts, key),
+          waiters: Map.delete(state.waiters, key)
+      }
+    end
+  end
+
+  @spec with_session(state(), pid(), (state(), term() -> state())) :: state()
+  defp with_session(state, session, fun) do
+    case Map.fetch(state.sessions, session) do
+      {:ok, {key, _, _}} -> fun.(state, key)
+      :error -> state
+    end
+  end
+
+  @spec put_context(state(), term(), context()) :: state()
+  defp put_context(state, key, context),
+    do: %{state | contexts: Map.put(state.contexts, key, context)}
+
+  @spec resolver_opts(context()) :: keyword()
+  defp resolver_opts(context), do: Keyword.get(context.opts, :resolver_opts, [])
+
+  @spec credential_opts(context()) :: keyword()
+  defp credential_opts(context), do: Keyword.get(context.opts, :credential_opts, [])
+
+  @spec registry(context()) :: GenServer.server()
+  defp registry(context),
+    do: Keyword.get(resolver_opts(context), :inference_routes, InferenceRouteRegistry)
+
+  @spec registry_pid(context()) :: pid() | nil
+  defp registry_pid(context), do: GenServer.whereis(registry(context))
+
+  @spec list_routes(GenServer.server()) :: [InferenceRouteRegistry.Entry.t()]
+  defp list_routes(registry) do
+    InferenceRouteRegistry.list(registry)
+  catch
+    :exit, _reason -> []
+  end
+
+  @spec lookup_route(context(), String.t()) ::
+          {:ok, InferenceRouteRegistry.Entry.t()} | {:error, :not_found}
+  defp lookup_route(context, id) do
+    InferenceRouteRegistry.lookup(registry(context), id)
+  catch
+    :exit, _reason -> {:error, :not_found}
+  end
+
+  @spec route_revision(keyword()) :: :atomics.atomics_ref() | nil
+  defp route_revision(opts) do
+    registry =
+      opts
+      |> Keyword.get(:resolver_opts, [])
+      |> Keyword.get(:inference_routes, InferenceRouteRegistry)
+
+    if GenServer.whereis(registry), do: InferenceRouteRegistry.discovery_revision(registry)
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec revision_current?(:atomics.atomics_ref() | nil, integer()) :: boolean()
+  defp revision_current?(revision, version), do: revision_value(revision) == version
+
+  @spec revision_value(:atomics.atomics_ref() | nil) :: integer()
+  defp revision_value(nil), do: 0
+  defp revision_value(revision), do: :atomics.get(revision, 1)
+
+  @spec invalidate(:atomics.atomics_ref(), :api_key | :oauth) :: :ok
+  defp invalidate(generation, kind) do
+    index = if kind == :oauth, do: 2, else: 3
+    :atomics.add(generation, index, 1)
+    :atomics.add(generation, 1, 1)
+  end
+
+  @spec credential_paths(term(), keyword()) :: {String.t() | nil, String.t() | nil}
+  defp credential_paths(key, opts) do
+    credential_opts = Keyword.get(opts, :credential_opts, [])
+
+    default_source? =
+      key == :shared or
+        (not Keyword.has_key?(opts, :snapshot_fn) and not Keyword.has_key?(credential_opts, :env))
+
+    api_path =
+      if default_source? or Keyword.has_key?(credential_opts, :config_dir),
+        do: Path.absname(Credentials.credentials_path(credential_opts))
+
+    oauth_path =
+      if default_source? or Keyword.has_key?(credential_opts, :oauth_path),
+        do:
+          Path.absname(Keyword.get_lazy(credential_opts, :oauth_path, &Credentials.oauth_path/0))
+
+    {api_path, oauth_path}
+  end
+
+  @spec same_file?(String.t() | nil, String.t(), term()) :: boolean()
+  defp same_file?(path, path, _revision), do: true
+  defp same_file?(nil, _path, _revision), do: false
+
+  defp same_file?(configured, _changed, {major, minor, inode, _, _, _}) do
+    case file_revision(configured) do
+      {^major, ^minor, ^inode, _, _, _} -> true
+      _ -> false
+    end
+  end
+
+  defp same_file?(_configured, _changed, _revision), do: false
+
+  @spec file_revisions({String.t() | nil, String.t() | nil}) :: tuple()
+  defp file_revisions({api, oauth}), do: {file_revision(api), file_revision(oauth)}
+
+  @spec file_revision(String.t() | nil) :: term()
+  defp file_revision(nil), do: nil
+
+  defp file_revision(path) do
+    case File.stat(path, time: :posix) do
+      {:ok, stat} ->
+        {stat.major_device, stat.minor_device, stat.inode, stat.mtime, stat.ctime, stat.size}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec changed_revision?(term(), term()) :: boolean()
+  defp changed_revision?(:unread, _revision), do: false
+  defp changed_revision?(before, after_revision), do: before != after_revision
+
+  @spec invalidate_changed_files(context(), tuple() | [tuple()], tuple()) :: boolean()
+  defp invalidate_changed_files(context, previous, {api, oauth}) do
+    previous = List.wrap(previous)
+    api? = Enum.any?(previous, fn {old_api, _} -> changed_revision?(old_api, api) end)
+    oauth? = Enum.any?(previous, fn {_, old_oauth} -> changed_revision?(old_oauth, oauth) end)
+    if api?, do: invalidate(context.generation, :api_key)
+    if oauth?, do: invalidate(context.generation, :oauth)
+    api? or oauth?
+  end
+end

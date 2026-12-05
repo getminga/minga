@@ -55,7 +55,9 @@ defmodule MingaAgent.InferenceRouteRegistry do
           routes: %{String.t() => Entry.t()},
           reporters: %{String.t() => Reporter.t()},
           usage_limits: UsageLimits.t(),
-          events: Minga.Events.registry() | nil
+          events: Minga.Events.registry() | nil,
+          discovery_revision: :atomics.atomics_ref(),
+          discovery_guards: %{String.t() => :atomics.atomics_ref()}
         }
 
   @doc "Starts the inference route registry."
@@ -157,6 +159,14 @@ defmodule MingaAgent.InferenceRouteRegistry do
   @spec usage_limits(server()) :: UsageLimits.t()
   def usage_limits(server), do: GenServer.call(server, :usage_limits)
 
+  @doc "Returns the registration and availability revision used to guard resident picker snapshots."
+  @spec discovery_revision(server()) :: :atomics.atomics_ref()
+  def discovery_revision(server), do: GenServer.call(server, :discovery_revision)
+
+  @doc "Returns guards for the exact registered model and account identities."
+  @spec discovery_guards(server()) :: %{String.t() => :atomics.atomics_ref()}
+  def discovery_guards(server), do: GenServer.call(server, :discovery_guards)
+
   @doc "Converts a UTC time to this machine's local calendar time, the clock `PlanWindow.reset_label/3` formats."
   @spec local_time(DateTime.t()) :: :calendar.datetime()
   def local_time(%DateTime{} = at) do
@@ -201,6 +211,7 @@ defmodule MingaAgent.InferenceRouteRegistry do
       server
       |> list()
       |> only_routes(Keyword.get(opts, :route_ids))
+      |> only_registration(Keyword.get(opts, :registration))
       |> Enum.map(&start_check(&1, credential_fn))
 
     # Availability is recorded on its own result before any model listing is awaited.
@@ -210,11 +221,13 @@ defmodule MingaAgent.InferenceRouteRegistry do
     checked
     |> Enum.map(&await_models(&1, models_deadline))
     |> Enum.each(fn {entry, status, models} ->
-      GenServer.call(
-        server,
-        {:refreshed, entry.spec.id, entry.registration, entry.availability_version, status,
-         models}
-      )
+      if Keyword.get(opts, :generation_check, fn -> true end).() do
+        GenServer.call(
+          server,
+          {:refreshed, entry.spec.id, entry.registration, entry.availability_version, status,
+           models, Keyword.get(opts, :generation)}
+        )
+      end
     end)
 
     list(server)
@@ -230,7 +243,9 @@ defmodule MingaAgent.InferenceRouteRegistry do
        routes: %{},
        reporters: %{},
        usage_limits: UsageLimits.new(),
-       events: Keyword.fetch!(opts, :events)
+       events: Keyword.fetch!(opts, :events),
+       discovery_revision: :atomics.new(1, []),
+       discovery_guards: %{}
      }}
   end
 
@@ -249,6 +264,8 @@ defmodule MingaAgent.InferenceRouteRegistry do
             reporters: Map.put(state.reporters, spec.id, reporter)
         }
 
+        state = replace_discovery_guard(state, spec.id)
+        discovery_changed(state, :registration)
         {:reply, {:ok, reporter}, state}
     end
   end
@@ -268,6 +285,11 @@ defmodule MingaAgent.InferenceRouteRegistry do
   end
 
   def handle_call(:usage_limits, _from, state), do: {:reply, state.usage_limits, state}
+
+  def handle_call(:discovery_revision, _from, state),
+    do: {:reply, state.discovery_revision, state}
+
+  def handle_call(:discovery_guards, _from, state), do: {:reply, state.discovery_guards, state}
 
   def handle_call(
         {:report_status, %Reporter{route_id: route_id} = reporter, status},
@@ -305,17 +327,15 @@ defmodule MingaAgent.InferenceRouteRegistry do
   end
 
   # A refresh result applies only to the registration it checked, and only if no newer availability arrived.
-  def handle_call({:refreshed, id, registration, version, status, models}, _from, state) do
-    case Map.fetch(state.routes, id) do
-      {:ok, %Entry{registration: ^registration, availability_version: ^version} = entry} ->
-        entry = entry |> refreshed_models(models) |> Entry.availability_updated()
-        {:reply, :ok, put_status(state, entry, Status.with_availability(entry.status, status))}
-
-      {:ok, %Entry{registration: ^registration} = entry} ->
-        {:reply, :ok, put_route(state, refreshed_models(entry, models))}
-
-      _replaced_or_removed ->
-        {:reply, :ok, state}
+  def handle_call(
+        {:refreshed, id, registration, version, status, models, generation},
+        _from,
+        state
+      ) do
+    if is_nil(generation) or generation_current?(generation) do
+      {:reply, :ok, install_refreshed(state, id, registration, version, status, models)}
+    else
+      {:reply, :ok, state}
     end
   end
 
@@ -323,23 +343,70 @@ defmodule MingaAgent.InferenceRouteRegistry do
     removed =
       for {id, %Entry{spec: %Spec{source: ^source}}} <- state.routes, do: id
 
+    Enum.each(removed, &invalidate_discovery_guard(state, &1))
+    if removed != [], do: discovery_changed(state, :registration)
+
     {:reply, :ok,
      %{
        state
        | routes: Map.drop(state.routes, removed),
-         reporters: Map.drop(state.reporters, removed)
+         reporters: Map.drop(state.reporters, removed),
+         discovery_guards: Map.drop(state.discovery_guards, removed)
      }}
   end
 
   @impl true
   def handle_cast({:usage_limit_observed, selection, limit}, state) do
     {:noreply,
-     %{state | usage_limits: UsageLimits.observed(state.usage_limits, selection, limit)}}
+     put_usage_limits(state, UsageLimits.observed(state.usage_limits, selection, limit))}
   end
 
   def handle_cast({:usage_limit_lifted, selection}, state) do
     {:noreply,
-     %{state | usage_limits: UsageLimits.request_succeeded(state.usage_limits, selection)}}
+     put_usage_limits(state, UsageLimits.request_succeeded(state.usage_limits, selection))}
+  end
+
+  @spec generation_current?({:atomics.atomics_ref(), integer(), integer()}) :: boolean()
+  defp generation_current?({generation, index, version}),
+    do: :atomics.get(generation, index) == version
+
+  @spec install_refreshed(
+          state(),
+          String.t(),
+          reference(),
+          non_neg_integer(),
+          Status.t(),
+          models_result()
+        ) :: state()
+  defp install_refreshed(state, id, registration, version, status, models) do
+    case Map.fetch(state.routes, id) do
+      {:ok, %Entry{registration: ^registration, availability_version: ^version} = entry} ->
+        entry = entry |> refreshed_models(models) |> Entry.availability_updated()
+        put_status(state, entry, Status.with_availability(entry.status, status))
+
+      {:ok, %Entry{registration: ^registration} = entry} ->
+        put_route(state, refreshed_models(entry, models))
+
+      _replaced_or_removed ->
+        state
+    end
+  end
+
+  @spec put_usage_limits(state(), UsageLimits.t()) :: state()
+  defp put_usage_limits(%{usage_limits: limits} = state, limits), do: state
+
+  defp put_usage_limits(state, limits) do
+    discovery_changed(state, :result)
+    %{state | usage_limits: limits}
+  end
+
+  @spec discovery_changed(state(), :registration | :result) :: :ok
+  defp discovery_changed(state, change) do
+    :atomics.add(state.discovery_revision, 1, 1)
+
+    if Process.whereis(MingaAgent.ModelDiscovery),
+      do: MingaAgent.ModelDiscovery.routes_changed(self(), change),
+      else: :ok
   end
 
   # Publishes only real changes, so chrome re-renders when what it shows changed.
@@ -374,9 +441,43 @@ defmodule MingaAgent.InferenceRouteRegistry do
   defp only_routes(entries, nil), do: entries
   defp only_routes(entries, ids) when is_list(ids), do: Enum.filter(entries, &(&1.spec.id in ids))
 
+  @spec only_registration([Entry.t()], reference() | nil) :: [Entry.t()]
+  defp only_registration(entries, nil), do: entries
+
+  defp only_registration(entries, registration),
+    do: Enum.filter(entries, &(&1.registration == registration))
+
   @spec put_route(state(), Entry.t()) :: state()
-  defp put_route(state, %Entry{spec: spec} = entry),
-    do: %{state | routes: Map.put(state.routes, spec.id, entry)}
+  defp put_route(state, %Entry{spec: spec} = entry) do
+    previous = Map.fetch!(state.routes, spec.id)
+
+    state =
+      if previous.models != entry.models or
+           Status.account_label(previous.status) != Status.account_label(entry.status),
+         do: replace_discovery_guard(state, spec.id),
+         else: state
+
+    if previous.models != entry.models or previous.status != entry.status,
+      do: discovery_changed(state, :result)
+
+    %{state | routes: Map.put(state.routes, spec.id, entry)}
+  end
+
+  @spec replace_discovery_guard(state(), String.t()) :: state()
+  defp replace_discovery_guard(state, id) do
+    invalidate_discovery_guard(state, id)
+    guard = :atomics.new(1, [])
+    :atomics.put(guard, 1, 1)
+    %{state | discovery_guards: Map.put(state.discovery_guards, id, guard)}
+  end
+
+  @spec invalidate_discovery_guard(state(), String.t()) :: :ok
+  defp invalidate_discovery_guard(state, id) do
+    case Map.get(state.discovery_guards, id) do
+      nil -> :ok
+      guard -> :atomics.put(guard, 1, 0)
+    end
+  end
 
   @spec route_classification(Spec.t(), term()) :: {Event.Error.kind(), String.t()}
   defp route_classification(spec, reason) do

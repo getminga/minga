@@ -1,7 +1,6 @@
 defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
   use ExUnit.Case, async: true
 
-  alias MingaAgent.Credentials.Secret
   alias MingaAgent.Credentials.Snapshot
   alias MingaAgent.InferenceRoute.Status
   alias MingaAgent.InferenceRoute.StatusChangedEvent
@@ -53,8 +52,6 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     def init(message), do: {:ok, message}
 
     @impl GenServer
-    def handle_call(:begin_model_discovery, _from, fixture), do: {:reply, :local, fixture}
-
     def handle_call(:inference_route_context, _from, fixture),
       do: {:reply, {:error, :unsupported}, fixture}
 
@@ -125,80 +122,73 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     assert item.search_text =~ "openai:env"
   end
 
-  test "/model discovers Apple off the editor path and only activates it while ready" do
-    readiness = :atomics.new(1, [])
-    :atomics.put(readiness, 1, 1)
+  test "Apple discovery updates the chooser and selection still checks readiness" do
     owner = self()
+    events = discovery_events()
 
     session =
-      start_supervised!({Session,
-       provider: Native,
-       persist?: false,
-       hooks_enabled?: false,
-       credentials_snapshot_fn: fn -> Snapshot.new(%{}, nil) end,
-       provider_opts: [
-         mcp_enabled?: false,
-         # Activation counts the Apple prefix; this test is about readiness, not the tokenizer.
-         apple_counter: fn _texts, candidates, _tools, _reserve ->
-           {:ok, %{counts: Enum.map(candidates, fn _candidate -> 1_600 end), context: 4_096}}
-         end,
-         model_resolver_opts: [
-           models: [],
-           apple_availability_fn: fn ->
-             status = :atomics.get(readiness, 1)
-             send(owner, {:apple_probe, self()})
+      start_supervised!(
+        {Session,
+         provider: Native,
+         persist?: false,
+         hooks_enabled?: false,
+         events_registry: events,
+         credentials_snapshot_fn: fn -> Snapshot.new(%{}, nil) end,
+         provider_opts: [
+           mcp_enabled?: false,
+           apple_counter: fn _texts, candidates, _tools, _reserve ->
+             {:ok, %{counts: Enum.map(candidates, fn _candidate -> 1_600 end), context: 4_096}}
+           end,
+           model_resolver_opts: [
+             inference_routes: private_routes(),
+             models: [],
+             apple_availability_fn: fn ->
+               send(owner, {:apple_probe, self()})
 
-             case status do
-               1 ->
-                 {:ok, 4_096}
-
-               0 ->
-                 {:error, :disabled}
-
-               2 ->
-                 receive do
-                   {:finish_apple_probe, result} -> result
-                 end
+               receive do
+                 {:finish_apple_probe, result} -> result
+               end
              end
-           end
-         ]
-       ]})
+           ]
+         ]}
+      )
 
+    assert_receive {:apple_probe, worker}, 1_000
+    assert worker not in [self(), session]
+    await_snapshot(session, fn models, _notice -> models == [] end)
     %{connection: connection} = Session.editor_snapshot(session)
-    assert ConnectionSnapshot.status(connection) == :unconfigured
-    refute_received {:apple_probe, _}
-
     task_supervisor = start_supervised!({Task.Supervisor, []})
     scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
     :ok = EffectScheduler.attach(scheduler, self())
-    {state, workspace_id} = editor_state(connection, "unknown", scheduler)
+    {state, _workspace_id} = editor_state(connection, "unknown", scheduler)
+
     assert {:ok, opened} = SlashCommand.execute(state, "/model")
-    assert_receive {:apple_probe, worker}, 1_000
-    assert worker != self() and worker != session
+    assert {:ok, opened} = land_fetch(opened, scheduler)
+    refute Enum.any?(picker_ui(opened).picker.items, &model_choice?/1)
+    assert Enum.any?(picker_ui(opened).picker.items, &(&1.label == "Retry current connection"))
 
-    assert_receive {:effect_result, ^scheduler,
-                    %Outcome{value: {:completed, {:ok, items, candidates, meta}}} = fetched},
-                   1_000
+    send(worker, {:finish_apple_probe, {:ok, 4_096}})
 
-    assert [apple] = Enum.filter(items, &model_choice?/1)
+    await_snapshot(session, fn models, _notice ->
+      Enum.any?(models, &(&1.selection.route.request_provider == :apple))
+    end)
+
+    assert {:noreply, opened} = MingaEditor.handle_info(discovery_event(session), opened)
+    assert {:ok, opened} = land_fetch(opened, scheduler)
+    assert [apple] = Enum.filter(picker_ui(opened).picker.items, &model_choice?/1)
     assert apple.label == "Apple Intelligence (On Device)"
     assert apple.status == ItemStatus.new(:ready, "Ready")
-
     assert apple.group == "On device"
 
     assert apple.description ==
              "4k ctx · no thinking controls · compact file tools, no images, instruction files only if they fit"
 
-    assert [completion] = SlashCommand.completion_candidates(state, "model apple")
+    assert [completion] = SlashCommand.completion_candidates(opened, "model apple")
     assert completion.insert == "model #{apple.id}"
     assert completion.description =~ "On device"
     assert completion.description =~ "No credentials"
     refute_received {:apple_probe, _}
 
-    assert {:noreply, opened} =
-             MingaEditor.handle_info({:effect_result, scheduler, fetched}, opened)
-
-    :atomics.put(readiness, 1, 2)
     opened = AgentModelSource.on_select(apple, opened)
 
     assert_receive {:effect_lifecycle,
@@ -210,10 +200,6 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
     assert_receive {:apple_probe, rejection_worker}, 1_000
     assert rejection_worker not in [owner, session]
-    assert [^completion] = SlashCommand.completion_candidates(opened, "model apple")
-    refute_received {:apple_probe, _}
-
-    :atomics.put(readiness, 1, 0)
     send(rejection_worker, {:finish_apple_probe, {:error, :disabled}})
 
     assert_receive {:effect_result, ^scheduler,
@@ -223,52 +209,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
     assert message =~ "Enable it in System Settings"
     assert Session.model_selection(session) == nil
-    assert SlashCommand.completion_candidates(opened, "model apple") == []
-    refute_received {:apple_probe, _}
 
     assert {:noreply, opened} =
              MingaEditor.handle_info({:effect_result, scheduler, rejected}, opened)
 
-    ctx = context(connection, workspace_id)
-    assert {:ok, unavailable, %{status: unavailable_message}} = AgentModelSource.async_fetch(ctx)
-    assert_received {:apple_probe, ^owner}
-    assert unavailable_message =~ "Enable it in System Settings"
-    refute Enum.any?(unavailable, &model_choice?/1)
-
-    assert {:ok, superseded, _candidates, %{}} =
-             AgentModelSource.for_publication({:ok, items, candidates, meta}, session)
-
-    refute Enum.any?(superseded, &model_choice?/1)
-
-    :atomics.put(readiness, 1, 1)
-    assert [apple] = model_items(ctx)
-    assert_received {:apple_probe, ^owner}
-    opened = AgentModelSource.on_select(apple, opened)
-
-    assert_receive {:effect_lifecycle,
-                    %Outcome{
-                      request: %Request{id: apply_id, resource: {:agent_connection, ^session}},
-                      value: :running
-                    }},
-                   1_000
-
-    assert_receive {:apple_probe, activation_worker}, 1_000
-    assert activation_worker not in [owner, session]
-
-    assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %Request{id: ^apply_id}, value: {:completed, :applied}} =
-                      applied},
-                   1_000
-
-    refute_received {:apple_probe, _}
-
-    assert {:noreply, _opened} =
-             MingaEditor.handle_info({:effect_result, scheduler, applied}, opened)
-
-    assert %ModelSelection{credential: :none, route: %{request_provider: :apple}} =
-             Session.model_selection(session)
-
-    assert Session.status(session) == :idle
+    refute opened.workspace.agent_ui.panel.model_name == apple.label
   end
 
   describe "connection actions" do
@@ -461,7 +406,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
       state = PickerUI.handle_key(state, 27, 0)
       assert %{source: AgentModelSource, load_status: :loading} = picker_ui(state)
-      assert %{catalog: :listed, route_status: :current} = picker_ui(state).context
+      assert %{rows: :current} = picker_ui(state).context
 
       assert {:ok, state} = land_fetch(state, scheduler)
       model_picker = picker_ui(state)
@@ -583,6 +528,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
            ]}
         )
 
+      assert {:ok, _, _, _} = Session.discover_available_models(session)
       %{connection: connection} = Session.editor_snapshot(session)
       task_supervisor = start_supervised!({Task.Supervisor, []})
       scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
@@ -640,11 +586,23 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
           {id, reporter}
         end)
 
+      %{
+        events: events,
+        registry: registry,
+        reporters: reporters,
+        setup_id: "setup#{suffix}",
+        offline_id: "offline#{suffix}"
+      }
+    end
+
+    defp route_session(ctx) do
       observer = FixtureInferenceRoute.observer_env(self())
 
       routes_file = %{
-        "routes" => %{"setup#{suffix}" => %{"env" => %{"FIXTURE_OBSERVER" => observer}}}
+        "routes" => %{ctx.setup_id => %{"env" => %{"FIXTURE_OBSERVER" => observer}}}
       }
+
+      :ok = Minga.Events.subscribe(:agent_model_discovery_changed, registry: ctx.events)
 
       session =
         start_supervised!(
@@ -652,31 +610,27 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
            provider: Native,
            persist?: false,
            hooks_enabled?: false,
+           events_registry: ctx.events,
            credentials_snapshot_fn: fn -> Snapshot.new(%{}, nil) end,
            provider_opts: [
              mcp_enabled?: false,
              credential_opts: [credentials_reader: fn _path -> {:ok, routes_file} end, env: %{}],
              model_resolver_opts: [
                models: [],
-               inference_routes: registry,
+               inference_routes: ctx.registry,
                apple_availability_fn: fn -> {:error, :unsupported} end
              ]
            ]}
         )
 
-      %{
-        events: events,
-        registry: registry,
-        reporters: reporters,
-        session: session,
-        setup_id: "setup#{suffix}",
-        offline_id: "offline#{suffix}"
-      }
+      assert {:ok, _, _, _} = Session.discover_available_models(session)
+      Map.put(ctx, :session, session)
     end
 
     defp setup_rows(items), do: Enum.filter(items, &match?({:route_setup, _id}, &1.id))
 
     test "setup rows show each route's readiness and never ask for a secret", ctx do
+      ctx = route_session(ctx)
       %{connection: connection} = Session.editor_snapshot(ctx.session)
       ctx_1 = context(connection, 1)
       items = AgentModelSource.candidates(ctx_1)
@@ -705,6 +659,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
     test "selecting a setup row checks the route on the effect worker and reports the result",
          ctx do
+      ctx = route_session(ctx)
       %{connection: connection} = Session.editor_snapshot(ctx.session)
       task_supervisor = start_supervised!({Task.Supervisor, []})
       scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
@@ -744,6 +699,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     end
 
     test "a plan limit adds a notification whose action opens the model picker", ctx do
+      ctx = route_session(ctx)
       %{connection: connection} = Session.editor_snapshot(ctx.session)
       {state, _workspace_id} = editor_state(connection, "Prior Model", nil)
       message = "Setup Fixture plan limit reached. Resets at 3:40 PM. Switch model to continue."
@@ -889,7 +845,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
         assert row.status == chip, "#{inspect(windows)} gave #{inspect(row.status)}"
         # The passed reset is never shown; a window still in force keeps its own reset.
         refute row.description =~ "5h"
-        assert length(windows) == 2 == (row.description =~ ~r/7d limit resets \w{3} /)
+        assert match?([_, _], windows) == (row.description =~ ~r/7d limit resets \w{3} /)
       end
     end
 
@@ -934,6 +890,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     test "an open chooser lists usage as soon as a route reports it and keeps query and selection",
          ctx do
       :ok = Minga.Events.subscribe(:inference_route_status_changed, registry: ctx.events)
+      ctx = route_session(ctx)
       %{connection: connection} = Session.editor_snapshot(ctx.session)
       task_supervisor = start_supervised!({Task.Supervisor, []})
       scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
@@ -941,22 +898,10 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       {state, _workspace_id} = editor_state(connection, "Prior Model", scheduler)
       assert {:ok, state} = SlashCommand.execute(state, "/model")
 
-      # Discovery checks the route and publishes its readiness while the first fetch is in flight.
+      assert {:ok, state} = land_fetch(state, scheduler)
       setup_id = ctx.setup_id
       assert_receive {:fixture_availability_checked, ^setup_id, _worker}, 1_000
-
-      assert_receive {:minga_event, :inference_route_status_changed,
-                      %StatusChangedEvent{route_id: ^setup_id}} = ready_event,
-                     1_000
-
-      assert {:noreply, state} = MingaEditor.handle_info(ready_event, state)
-      assert {:ok, state} = land_fetch(state, scheduler)
-
-      # A change that arrived during the fetch is listed again after it lands, without a new check.
-      assert picker_ui(state).load_status == :loading
-      assert {:ok, state} = land_fetch(state, scheduler)
-      refute_received {:fixture_availability_checked, _id, _caller}
-
+      refute_received {:fixture_availability_checked, ^setup_id, _other_worker}
       assert row_item(state, "Setup Fixture").status == ItemStatus.new(:checking, "Checking…")
 
       state =
@@ -977,6 +922,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert_receive {:minga_event, :inference_route_status_changed,
                       %StatusChangedEvent{status: %Status{plan_usage: [_window]}}} = usage_event,
                      1_000
+
+      await_snapshot(ctx.session, fn models, _notice ->
+        Enum.any?(models, fn model ->
+          match?(%{status: %Status{plan_usage: [%{utilization: 0.45}]}}, model.inference_route)
+        end)
+      end)
 
       assert {:noreply, state} = MingaEditor.handle_info(usage_event, state)
       assert {:ok, state} = land_fetch(state, scheduler)
@@ -1030,7 +981,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     )
   end
 
-  defp start_codex_session(plug, path \\ "/tmp/model-picker-oauth.json") do
+  defp start_codex_session(plug, events, path \\ "/tmp/model-picker-oauth.json") do
     credential = OAuth.new("picker-account", path)
     snapshot = Snapshot.new(%{"openai" => :env}, credential)
 
@@ -1050,11 +1001,15 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
        credentials_snapshot_fn: fn -> snapshot end,
        model: "openai:no-such-model",
        persist?: false,
+       events_registry: events,
+       hooks_enabled?: false,
        provider_opts: [
+         mcp_enabled?: false,
          model_resolver_opts:
-           Keyword.put(ModelSelectionFixture.resolver_opts(), :apple_availability_fn, fn ->
-             {:error, :unsupported}
-           end),
+           Keyword.merge(ModelSelectionFixture.resolver_opts(),
+             inference_routes: private_routes(),
+             apple_availability_fn: fn -> {:error, :unsupported} end
+           ),
          credential_opts: [
            oauth_path: path,
            oauth_resolver: oauth,
@@ -1064,165 +1019,272 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     )
   end
 
-  test "Codex discovery failure keeps API-key choices and shows a login notice" do
-    session = start_codex_session(fn conn -> Plug.Conn.send_resp(conn, 401, "") end)
-
-    connection = connection(session)
-    {state, workspace_id} = editor_state(connection, "Prior Model", nil)
-    ctx = context(connection, workspace_id)
-
-    assert {:ok, items, %{status: status} = meta} = AgentModelSource.async_fetch(ctx)
-    assert [item] = Enum.filter(items, &model_choice?/1)
-
-    assert request_provider(item) == :openai
-    assert status =~ "/login"
-
-    # The API-key model is usable, so connection actions sit behind one row. ChatGPT lists no
-    # model, so the child still offers a first sign-in.
-    refute Enum.any?(items, &match?({:connect, _}, &1.meta.intent))
-    assert connect_row(items)
-    labels = items |> connect_row() |> child_items(ctx) |> Enum.map(& &1.label)
-    assert "Sign in with ChatGPT" in labels
-    refute "Connect openai with API key" in labels
-    assert {:ok, [candidate]} = Session.get_available_models(session)
-    assert candidate.selection.route.request_provider == :openai
-
-    Session.refresh_credentials(session)
-    assert {:ok, _} = Session.get_available_models(session)
-
-    {opened, revision} =
-      PickerUI.open_loading(state, AgentModelSource, ctx.picker_ui.context)
-
-    assert {:ok, published} =
-             PickerUI.apply_fetch_result(
-               opened,
-               AgentModelSource,
-               revision,
-               {:ok, items, Candidate.from_items(items), meta}
-             )
-
-    assert {:picker, %{picker_ui: %{picker: %{items: ^items}}}} =
-             published.shell_runtime.state.modal
-
-    assert published.shell_runtime.state.notice == opened.shell_runtime.state.notice
-  end
-
-  test "canceling a refresh preserves the completed inventory until a new result replaces it" do
+  test "partial rows and connection actions open while Codex is slow, then update by identity" do
     owner = self()
-    calls = :atomics.new(1, [])
-
-    session =
-      start_codex_session(fn conn ->
-        case :atomics.add_get(calls, 1, 1) do
-          1 ->
-            Req.Test.json(conn, %{"models" => [%{"slug" => "test-model", "visibility" => "list"}]})
-
-          2 ->
-            send(owner, {:refresh_started, self()})
-
-            receive do
-              :finish -> Plug.Conn.send_resp(conn, 401, "")
-            end
-
-          3 ->
-            Plug.Conn.send_resp(conn, 401, "")
-        end
-      end)
-
-    ctx = context(connection(session), 1)
-    assert {:ok, ready, meta} = AgentModelSource.async_fetch(ctx)
-
-    providers = for item <- ready, model_choice?(item), do: request_provider(item)
-    assert Enum.sort(providers) == [:openai, :openai_codex]
-
-    worker = spawn(fn -> AgentModelSource.async_fetch(ctx) end)
-    monitor = Process.monitor(worker)
-    assert_receive {:refresh_started, ^worker}, 1_000
-    Process.exit(worker, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
-
-    assert {:ok, candidates} = Session.get_available_models(session)
-    assert Enum.any?(candidates, &(&1.selection.route.request_provider == :openai_codex))
-
-    assert {:ok, _items, %{status: _}} = AgentModelSource.async_fetch(ctx)
-    assert {:ok, [candidate]} = Session.get_available_models(session)
-    assert candidate.selection.route.request_provider == :openai
-
-    assert {:ok, projected, _, empty_meta} =
-             AgentModelSource.for_publication(
-               {:ok, ready, Candidate.from_items(ready), meta},
-               session
-             )
-
-    assert [item] = Enum.filter(projected, &model_choice?/1)
-    assert Enum.reject(projected, &model_choice?/1) == Enum.reject(ready, &model_choice?/1)
-    assert request_provider(item) == :openai
-    assert empty_meta == %{}
-  end
-
-  @tag :tmp_dir
-  test "a same-account sign-in supersedes a pending model lookup", %{tmp_dir: dir} do
-    owner = self()
+    events = discovery_events()
 
     session =
       start_codex_session(
         fn conn ->
-          send(owner, {:discovery_started, self()})
+          send(owner, {:codex_probe, self()})
 
           receive do
-            :reply -> Plug.Conn.send_resp(conn, 401, "")
+            :reply ->
+              Req.Test.json(conn, %{
+                "models" => [%{"slug" => "test-model", "visibility" => "list"}]
+              })
           end
         end,
-        Path.join(dir, "oauth.json")
+        events
       )
 
-    worker = Task.async(fn -> AgentModelSource.async_fetch(context(connection(session), 1)) end)
-    assert_receive {:discovery_started, pid}, 5_000
-    %{target: target} = Session.editor_snapshot(session).connection
-    assert {:ok, ref} = Session.begin_connection(session, target, :oauth_manual, self())
-    assert :ok = Session.register_connection_worker(session, target, ref, self())
+    assert_receive {:codex_probe, worker}, 5_000
 
-    replacement =
-      Secret.new(%{
-        access: "replacement-access",
-        refresh: "replacement-refresh",
-        account_id: "picker-account",
-        expires: System.system_time(:millisecond) + 3_600_000
-      })
+    await_snapshot(session, fn models, _notice ->
+      Enum.any?(models, &(&1.selection.route.request_provider == :openai))
+    end)
 
-    assert {:ok, _snapshot} = Session.commit_oauth(session, target, ref, replacement)
-    assert {:ok, [_]} = Session.get_available_models(session)
-    send(pid, :reply)
+    task_supervisor = start_supervised!({Task.Supervisor, []})
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+    :ok = EffectScheduler.attach(scheduler, self())
+    {state, _workspace_id} = editor_state(connection(session), "Prior Model", scheduler)
 
-    assert {:ok, items, meta} = Task.await(worker)
-    assert [item] = Enum.filter(items, &model_choice?/1)
-    assert request_provider(item) == :openai
-    assert meta == %{}
-  end
+    assert {:ok, opened} = SlashCommand.execute(state, "/model")
+    assert {:ok, opened} = land_fetch(opened, scheduler)
+    assert [api] = Enum.filter(picker_ui(opened).picker.items, &model_choice?/1)
+    assert request_provider(api) == :openai
+    assert connect_row(picker_ui(opened).picker.items)
+    assert [completion] = SlashCommand.completion_candidates(opened, "model test")
+    assert completion.insert == "model #{api.id}"
 
-  test "retrying the connection supersedes a pending model lookup" do
-    owner = self()
-
-    session =
-      start_codex_session(fn conn ->
-        send(owner, {:discovery_started, self()})
-
-        receive do
-          :reply ->
-            Req.Test.json(conn, %{"models" => [%{"slug" => "test-model", "visibility" => "list"}]})
-        end
+    opened =
+      PickerUI.update_picker(opened, fn ps ->
+        picker = Picker.filter(ps.picker, "test")
+        PickerState.update_picker(ps, Picker.select_id(picker, api.id))
       end)
 
-    worker = Task.async(fn -> AgentModelSource.async_fetch(context(connection(session), 1)) end)
-    assert_receive {:discovery_started, pid}, 5_000
-    %{target: target} = Session.editor_snapshot(session).connection
-    assert :ok = Session.retry_connection(session, target)
-    send(pid, :reply)
+    # Another conversation's inventory doesn't touch this chooser.
+    assert {:noreply, ^opened} = MingaEditor.handle_info(discovery_event(self()), opened)
 
-    assert {:ok, items, meta} = Task.await(worker)
-    assert meta == %{}
+    # Start a relist and hold the formatted result until a newer snapshot is published.
+    opened = AgentModelSource.route_status_changed(opened)
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{value: {:completed, {:ok, _, _, _}}} = obsolete},
+                   1_000
+
+    send(worker, :reply)
+
+    await_snapshot(session, fn models, _notice ->
+      Enum.any?(models, &(&1.selection.route.request_provider == :openai_codex))
+    end)
+
+    assert {:noreply, opened} = MingaEditor.handle_info(discovery_event(session), opened)
+
+    assert {:noreply, opened} =
+             MingaEditor.handle_info({:effect_result, scheduler, obsolete}, opened)
+
+    assert Picker.selected_id(picker_ui(opened).picker) == api.id
+    assert {:ok, opened} = land_fetch(opened, scheduler)
+
+    providers =
+      for item <- picker_ui(opened).picker.items, model_choice?(item), do: request_provider(item)
+
+    assert Enum.sort(providers) == [:openai, :openai_codex]
+    assert picker_ui(opened).picker.query == "test"
+    assert Picker.selected_id(picker_ui(opened).picker) == api.id
+    assert [_, _] = SlashCommand.completion_candidates(opened, "model test")
+
+    # Reopening consumes the same prepared rows, without another provider request.
+    assert {:ok, reopened} = SlashCommand.execute(PickerUI.cancel(opened), "/model")
+    assert {:ok, reopened} = land_fetch(reopened, scheduler)
+
+    assert Enum.filter(picker_ui(reopened).picker.items, &model_choice?/1) ==
+             Enum.filter(picker_ui(opened).picker.items, &model_choice?/1)
+
+    refute_receive {:codex_probe, _}, 50
+  end
+
+  test "Codex discovery failure keeps API-key choices and shows a login notice" do
+    events = discovery_events()
+    session = start_codex_session(fn conn -> Plug.Conn.send_resp(conn, 401, "") end, events)
+    await_snapshot(session, fn _models, notice -> is_binary(notice) and notice =~ "/login" end)
+
+    ctx = context(connection(session), 1)
+    assert {:ok, items, %{status: status}} = AgentModelSource.async_fetch(ctx)
     assert [item] = Enum.filter(items, &model_choice?/1)
     assert request_provider(item) == :openai
+    assert status =~ "/login"
+    assert connect_row(items)
+    labels = items |> connect_row() |> child_items(ctx) |> Enum.map(& &1.label)
+    assert "Sign in with ChatGPT" in labels
+    refute "Connect openai with API key" in labels
+  end
+
+  test "superseded snapshots drop even API-key model rows, but keep connection actions" do
+    [api | _] = connected_candidates()
+    session = start_supervised!({ModelPickerSession, [api]})
+    ctx = context(connection(session), 1)
+    items = AgentModelSource.candidates(ctx)
+    validity = :atomics.new(1, [])
+
+    assert {:ok, projected, candidates, %{}} =
+             AgentModelSource.for_publication(
+               {:ok, items, Candidate.from_items(items), %{model_discovery: {session, validity}}},
+               session
+             )
+
+    assert projected == [connect_row(items)]
+    assert Enum.map(candidates, & &1.item) == projected
+  end
+
+  test "an authoritative remote revision rejects older and unversioned worker rows" do
+    [api | _] = connected_candidates()
+    session = start_supervised!({ModelPickerSession, [api]})
+    items = AgentModelSource.candidates(context(connection(session), 1))
+    connections = [connect_row(items)]
+    previous = Picker.new(connections)
+    candidates = Candidate.from_items(items)
+
+    for revision <- [nil, 1] do
+      assert {:ok, ^connections, _, %{}} =
+               AgentModelSource.for_publication(
+                 {:ok, items, candidates, %{remote_model_revision: {session, revision}}},
+                 session,
+                 previous,
+                 2
+               )
+    end
+
+    current = {:ok, items, candidates, %{remote_model_revision: {session, 2}}}
+    assert AgentModelSource.for_publication(current, session, previous, 2) == current
+  end
+
+  test "revoking an API key removes its visible row before the relist lands" do
+    events = discovery_events()
+    configured = :atomics.new(1, [])
+    :atomics.put(configured, 1, 1)
+
+    session =
+      start_supervised!(
+        {Session,
+         provider: Native,
+         persist?: false,
+         hooks_enabled?: false,
+         model: "openai:no-such-model",
+         events_registry: events,
+         credentials_snapshot_fn: fn ->
+           keys = if :atomics.get(configured, 1) == 1, do: %{"openai" => :env}, else: %{}
+           Snapshot.new(keys, nil)
+         end,
+         provider_opts: [
+           mcp_enabled?: false,
+           model_resolver_opts:
+             Keyword.merge(ModelSelectionFixture.resolver_opts(),
+               inference_routes: private_routes(),
+               apple_availability_fn: fn -> {:error, :unsupported} end
+             )
+         ]}
+      )
+
+    await_snapshot(session, fn models, _notice ->
+      Enum.any?(models, &(&1.selection.route.request_provider == :openai))
+    end)
+
+    task_supervisor = start_supervised!({Task.Supervisor, []})
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+    :ok = EffectScheduler.attach(scheduler, self())
+    {state, _workspace_id} = editor_state(connection(session), "Prior Model", scheduler)
+    assert {:ok, opened} = SlashCommand.execute(state, "/model")
+    assert {:ok, opened} = land_fetch(opened, scheduler)
+    assert Enum.any?(picker_ui(opened).picker.items, &model_choice?/1)
+
+    remote_supervisor = start_supervised!({Task.Supervisor, []}, id: make_ref())
+
+    remote_scheduler =
+      start_supervised!({EffectScheduler, task_supervisor: remote_supervisor}, id: make_ref())
+
+    :ok = EffectScheduler.attach(remote_scheduler, self())
+    {remote, id} = editor_state(connection(session), "Prior Model", remote_scheduler)
+
+    driver = %MingaEditor.Remote.SessionClient.Attachment{
+      pid: self(),
+      id: id,
+      session: session,
+      capability: make_ref()
+    }
+
+    remote =
+      Conversations.update(remote, id, fn conversation ->
+        conversation
+        |> Conversation.set_remote_session(
+          MingaEditor.State.Conversation.RemoteSession.new("loopback", id, :connected)
+        )
+        |> Conversation.set_remote_driver(driver)
+      end)
+
+    assert {:ok, remote} = SlashCommand.execute(remote, "/model")
+    assert {:ok, remote} = land_fetch(remote, remote_scheduler)
+    assert Enum.any?(picker_ui(remote).picker.items, &model_choice?/1)
+
+    # Capture a result that was produced on the authoritative node before revocation.
+    remote = PickerUI.refresh_items(remote)
+
+    assert_receive {:effect_result, ^remote_scheduler,
+                    %Outcome{value: {:completed, {:ok, _, _, _}}} = obsolete},
+                   1_000
+
+    :atomics.put(configured, 1, 0)
+    Session.refresh_credentials(session)
+    await_snapshot(session, fn models, _notice -> models == [] end)
+
+    assert {:noreply, opened} = MingaEditor.handle_info(discovery_event(session), opened)
+    refute Enum.any?(picker_ui(opened).picker.items, &model_choice?/1)
+    assert {:ok, opened} = land_fetch(opened, scheduler)
+    assert Enum.any?(picker_ui(opened).picker.items, &(&1.label == "Retry current connection"))
+
+    assert {:ok, [], _, revision} = Session.remote_cached_available_models(session)
+    event = {:remote_agent_event, self(), session, {:model_discovery_updated, revision, []}}
+    assert {:noreply, remote} = MingaEditor.handle_info(event, remote)
+    refute Enum.any?(picker_ui(remote).picker.items, &model_choice?/1)
+
+    assert {:noreply, remote} =
+             MingaEditor.handle_info({:effect_result, remote_scheduler, obsolete}, remote)
+
+    refute Enum.any?(picker_ui(remote).picker.items, &model_choice?/1)
+    assert {:ok, remote} = land_fetch(remote, remote_scheduler)
+    refute Enum.any?(picker_ui(remote).picker.items, &model_choice?/1)
+  end
+
+  defp private_routes do
+    registry = :"picker_empty_routes_#{System.unique_integer([:positive])}"
+    start_supervised!({InferenceRouteRegistry, name: registry}, id: registry)
+    registry
+  end
+
+  defp discovery_events do
+    events = :"picker_discovery_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: events}, id: events)
+    :ok = Minga.Events.subscribe(:agent_model_discovery_changed, registry: events)
+    events
+  end
+
+  defp discovery_event(session),
+    do: {:minga_event, :agent_model_discovery_changed, %{session: session}}
+
+  defp await_snapshot(session, predicate) do
+    case Session.cached_available_models(session) do
+      {:ok, models, notice, _validity} ->
+        if predicate.(models, notice), do: :ok, else: await_discovery_event(session, predicate)
+
+      :unavailable ->
+        await_discovery_event(session, predicate)
+    end
+  end
+
+  defp await_discovery_event(session, predicate) do
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^session}}, 5_000
+    await_snapshot(session, predicate)
   end
 
   test "keeps duplicate display names distinct by exact route identity" do
