@@ -12,10 +12,14 @@ defmodule MingaEditor.Editing do
   live on the `Minga.Editing` facade, not here.
   """
 
+  alias MingaEditor.JumpList
   alias MingaEditor.MacroRecorder
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Registers
+  alias MingaEditor.State.Windows
   alias MingaEditor.VimState
+  alias MingaEditor.Window
   alias Minga.Mode
 
   # ── Vim-specific reads ─────────────────────────────────────────────────────
@@ -52,6 +56,24 @@ defmodule MingaEditor.Editing do
   @doc "Returns the full registers struct."
   @spec registers(EditorState.t()) :: Registers.t()
   def registers(%EditorState{workspace: %{editing: %{reg: reg}}}), do: reg
+
+  @doc "Returns the focused buffer pane's jump list."
+  @spec jump_list(EditorState.t()) :: JumpList.t()
+  def jump_list(%EditorState{workspace: workspace}) do
+    case SessionState.active_window_struct(workspace) do
+      %Window{content: {:buffer, _}, jump_list: list} -> list
+      _ -> JumpList.new()
+    end
+  end
+
+  @doc "Returns the focused buffer pane's previous-context mark."
+  @spec last_jump_pos(EditorState.t()) :: Minga.Buffer.position() | nil
+  def last_jump_pos(%EditorState{workspace: workspace}) do
+    case SessionState.active_window_struct(workspace) do
+      %Window{content: {:buffer, _}, last_jump_pos: pos} -> pos
+      _ -> nil
+    end
+  end
 
   # ── Mutation functions ─────────────────────────────────────────────────────
 
@@ -177,7 +199,7 @@ defmodule MingaEditor.Editing do
   @doc """
   Records a jump that started at `pos` in the active buffer.
 
-  Sets the `''` position and adds the place to the jump list. Without an active buffer only the `''` position is set.
+  Sets the pane's `''` position and adds the place to its jump list.
   """
   @spec save_jump_pos(EditorState.t(), {non_neg_integer(), non_neg_integer()}) ::
           EditorState.t()
@@ -186,11 +208,12 @@ defmodule MingaEditor.Editing do
     record_jump(state, buf, pos)
   end
 
-  def save_jump_pos(%EditorState{} = state, pos) do
-    install_editing(
-      state,
-      MingaEditor.VimState.set_last_jump_pos(state.workspace.editing, pos)
-    )
+  def save_jump_pos(%EditorState{} = state, _pos), do: state
+
+  @doc "Sets the focused buffer pane's previous-context mark."
+  @spec set_last_jump_pos(EditorState.t(), Minga.Buffer.position()) :: EditorState.t()
+  def set_last_jump_pos(%EditorState{} = state, pos) do
+    update_navigation(state, &Window.set_last_jump_pos(&1, pos))
   end
 
   @doc """
@@ -212,7 +235,7 @@ defmodule MingaEditor.Editing do
   @spec record_jump(EditorState.t(), pid(), {non_neg_integer(), non_neg_integer()}) ::
           EditorState.t()
   def record_jump(%EditorState{} = state, buffer, pos) when is_pid(buffer) do
-    install_editing(state, VimState.record_jump(state.workspace.editing, buffer, pos))
+    update_navigation(state, &Window.record_jump(&1, buffer, pos))
   end
 
   @doc """
@@ -239,9 +262,18 @@ defmodule MingaEditor.Editing do
   @doc "Installs the jump list after a walk through it."
   @spec walk_jump_list(EditorState.t(), MingaEditor.JumpList.t()) :: EditorState.t()
   def walk_jump_list(%EditorState{} = state, jump_list) do
-    install_editing(
-      state,
-      VimState.walk_jump_list(state.workspace.editing, jump_list)
-    )
+    update_navigation(state, &Window.walk_jump_list(&1, jump_list))
+  end
+
+  @spec update_navigation(EditorState.t(), (Window.t() -> Window.t())) :: EditorState.t()
+  defp update_navigation(%EditorState{workspace: %{windows: windows} = workspace} = state, fun) do
+    case Windows.active_struct(windows) do
+      %Window{content: {:buffer, _}} = window ->
+        windows = Windows.replace_window(windows, window.id, fun.(window))
+        %{state | workspace: SessionState.set_windows(workspace, windows)}
+
+      _ ->
+        state
+    end
   end
 end

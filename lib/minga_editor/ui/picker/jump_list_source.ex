@@ -9,9 +9,26 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
 
   alias Minga.Buffer
   alias MingaEditor.Commands.Marks
+  alias MingaEditor.Editing
   alias MingaEditor.JumpList
+  alias MingaEditor.PickerUI
+  alias MingaEditor.State
+  alias MingaEditor.State.Picker, as: PickerState
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Source
+
+  @doc "Opens the jump picker for the focused buffer pane."
+  @spec open(State.t()) :: State.t()
+  def open(state) do
+    case Source.capture_origin(state) do
+      nil ->
+        state
+
+      origin ->
+        PickerUI.open(state, __MODULE__, %{origin: origin, history: Editing.jump_list(state)})
+    end
+  end
 
   @impl true
   @spec title() :: String.t()
@@ -19,7 +36,10 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(%Context{editing: %{jump_list: %JumpList{} = jump_list}, buffers: buffers}) do
+  def candidates(%Context{
+        picker_ui: %{context: %{origin: origin, history: %JumpList{} = jump_list}},
+        buffers: buffers
+      }) do
     {entries, walk_index} = JumpList.entries(jump_list)
     open = MapSet.new(buffers.list)
 
@@ -27,25 +47,26 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
     |> Enum.with_index()
     |> Enum.filter(fn {{buffer, _pos}, _index} -> MapSet.member?(open, buffer) end)
     |> Enum.reverse()
-    |> Enum.map(fn {{buffer, position}, index} -> item(buffer, position, index, walk_index) end)
+    |> Enum.map(fn {entry, index} -> item(origin, entry, index == walk_index) end)
   end
 
   def candidates(_context), do: []
 
   @impl true
   @spec on_select(Item.t(), term()) :: term()
-  def on_select(%Item{id: index}, state) when is_integer(index),
-    do: Marks.jump_to_index(state, index)
+  def on_select(%Item{id: {origin, entry}}, state) do
+    if Source.origin_focused?(state, origin), do: Marks.jump_to_entry(state, entry), else: state
+  end
 
   def on_select(_item, state), do: state
 
-  @spec item(pid(), Buffer.position(), non_neg_integer(), non_neg_integer()) :: Item.t()
-  defp item(buffer, {line, col}, index, walk_index) do
+  @spec item(PickerState.origin(), JumpList.entry(), boolean()) :: Item.t()
+  defp item(origin, {buffer, {line, col}} = entry, active?) do
     %Item{
-      id: index,
+      id: {origin, entry},
       label: "#{buffer_name(buffer)}:#{line + 1}:#{col + 1}",
       description: line_text(buffer, line),
-      active: index == walk_index
+      active: active?
     }
   end
 

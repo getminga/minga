@@ -10,7 +10,7 @@ defmodule MingaEditor.JumpList do
   * Walking back from the newest end first records where you are, so `⌃I` can return there.
   * The list holds at most 100 entries; the oldest fall off.
 
-  The list is a pure value. `MingaEditor.VimState` stores it, and `MingaEditor.Commands.Marks` moves the cursor.
+  The list is a pure value. Each `MingaEditor.Window` stores its own copy, and `MingaEditor.Commands.Marks` moves the cursor.
   """
 
   alias Minga.Buffer
@@ -72,12 +72,21 @@ defmodule MingaEditor.JumpList do
   def forward(%__MODULE__{index: index} = list), do: step_to(list, index + 1)
 
   @doc """
-  Moves the walk position to one entry by its index, as picking a row in the jump list does.
+  Moves the walk position to one entry by its index.
 
   Returns `:none` for an index outside the list.
   """
   @spec go_to(t(), non_neg_integer()) :: {:ok, entry(), t()} | :none
   def go_to(%__MODULE__{} = list, index) when is_integer(index), do: step_to(list, index)
+
+  @doc "Moves the walk to an exact captured entry, or returns `:none` if it is no longer present."
+  @spec go_to_entry(t(), entry()) :: {:ok, entry(), t()} | :none
+  def go_to_entry(%__MODULE__{entries: entries} = list, entry) do
+    case Enum.find_index(entries, &(&1 == entry)) do
+      nil -> :none
+      index -> {:ok, entry, %{list | index: index}}
+    end
+  end
 
   @doc """
   Forgets every entry in a buffer, for example after the buffer closed.
