@@ -18,6 +18,7 @@ defmodule MingaEditor.Commands.DiagnosticsPickerTest do
     tmp_dir: tmp_dir
   } do
     {state, uri} = state_for_path(tmp_dir)
+    buffer = state.workspace.buffers.active
 
     Diagnostics.publish(:expert, uri, [
       %Diagnostic{
@@ -59,11 +60,11 @@ defmodule MingaEditor.Commands.DiagnosticsPickerTest do
     assert picker_ui.source == DiagnosticsSource
 
     assert picker_ui.picker.items == [
-             %Item{id: {1, 4}, label: "I 2:5  code point"},
-             %Item{id: {1, 4}, label: "W 2:5  code units"},
-             %Item{id: {1, 4}, label: "E 2:5  bytes (expert)"},
-             %Item{id: {5, 0}, label: "H 6:1  no line text"},
-             %Item{id: {5, 3}, label: "I 6:4  raw byte column"}
+             %Item{id: {buffer, 1, 4}, label: "I 2:5  code point"},
+             %Item{id: {buffer, 1, 4}, label: "W 2:5  code units"},
+             %Item{id: {buffer, 1, 4}, label: "E 2:5  bytes (expert)"},
+             %Item{id: {buffer, 5, 0}, label: "H 6:1  no line text"},
+             %Item{id: {buffer, 5, 3}, label: "I 6:4  raw byte column"}
            ]
   end
 
@@ -80,7 +81,7 @@ defmodule MingaEditor.Commands.DiagnosticsPickerTest do
     :erlang.trace(buffer, true, [:receive, {:tracer, self()}])
 
     try do
-      assert [%Item{id: {0, 0}}] = DiagnosticsSource.candidates(context)
+      assert [%Item{id: {^buffer, 0, 0}}] = DiagnosticsSource.candidates(context)
       assert_line_reads(buffer, [])
 
       Diagnostics.publish(:expert, uri, [
