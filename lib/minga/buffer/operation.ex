@@ -738,6 +738,44 @@ defmodule Minga.Buffer.Operation do
     end
   end
 
+  @doc "Deletes up to `count` graphemes on the current row in one edit, returning the removed text."
+  @spec delete_row_chars(Document.t(), :at | :before, pos_integer()) :: {String.t(), result()}
+  def delete_row_chars(%Document{} = doc, direction, count) when count > 0 do
+    cursor = Document.cursor(doc)
+    point = Document.cursor_offset(doc)
+    removed = row_chars(doc, direction, count, cursor, point)
+    size = byte_size(removed)
+
+    if size == 0 do
+      {"", :unchanged}
+    else
+      new_doc = Document.delete_row_bytes(doc, direction, size)
+      {line, col} = start = Document.cursor(new_doc)
+      start_byte = Document.cursor_offset(new_doc)
+      delta = EditDelta.deletion(start_byte, start_byte + size, start, {line, col + size})
+      {removed, {:edited, Cursor.normalize_caret(new_doc), delta}}
+    end
+  end
+
+  @spec row_chars(
+          Document.t(),
+          :at | :before,
+          pos_integer(),
+          Document.position(),
+          non_neg_integer()
+        ) ::
+          String.t()
+  defp row_chars(doc, :at, count, {line, col}, point) do
+    remaining = max(Lines.content_length(doc, line) - col, 0)
+    {removed, _} = doc |> Document.slice_byte_range(point, remaining) |> String.split_at(count)
+    removed
+  end
+
+  defp row_chars(doc, :before, count, {_line, col}, point) do
+    {_, removed} = doc |> Document.slice_byte_range(point - col, col) |> String.split_at(-count)
+    removed
+  end
+
   @doc "Deletes a characterwise range and returns a deletion delta."
   @spec delete_range(Document.t(), Document.position(), Document.position()) :: result()
   def delete_range(%Document{} = doc, from_pos, to_pos) do

@@ -86,6 +86,25 @@ defmodule Minga.Buffer.Cursor do
     %{doc | before: before, after: after_, cursor_line: line, cursor_col: column}
   end
 
+  @doc "Moves an edit's gap back to a valid caret boundary if its resulting graphemes joined."
+  @spec normalize_caret(Document.t()) :: Document.t()
+  def normalize_caret(%Document{cursor_col: 0} = doc), do: doc
+
+  def normalize_caret(%Document{cursor_line: line, cursor_col: col} = doc) do
+    line_start = Lines.start_of(doc, line)
+    line_length = Lines.content_length(doc, line)
+    read_size = caret_read_size(line_length, col)
+    read = Document.slice_byte_range(doc, line_start, read_size)
+    normalized = caret_in(read, line_length, col)
+
+    if normalized == col do
+      doc
+    else
+      {before, after_} = split_exact(doc, line_start + normalized)
+      %{doc | before: before, after: after_, cursor_col: normalized}
+    end
+  end
+
   @doc "Returns whether a byte column is an exact editor caret boundary in a line."
   @spec caret_boundary?(String.t(), non_neg_integer()) :: boolean()
   def caret_boundary?(line_text, column) when is_binary(line_text) and column >= 0,

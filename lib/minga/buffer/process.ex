@@ -653,6 +653,15 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, :delete_at)
   end
 
+  @doc "Deletes up to `count` graphemes on the current row; `:separate` starts a new undo group on admission."
+  @spec delete_row_chars(GenServer.server(), :at | :before, pos_integer(), :coalesce | :separate) ::
+          {:ok, String.t()} | {:error, :read_only}
+  def delete_row_chars(server, direction, count, undo)
+      when direction in [:at, :before] and is_integer(count) and count > 0 and
+             undo in [:coalesce, :separate] do
+    GenServer.call(server, {:delete_row_chars, direction, count, undo})
+  end
+
   @doc "Moves the cursor in the given direction."
   @spec move(GenServer.server(), Document.direction()) :: :ok
   def move(server, direction) when direction in [:left, :right, :up, :down] do
@@ -2800,6 +2809,15 @@ defmodule Minga.Buffer.Process do
   def handle_call(:delete_at, _from, state) do
     result = Operation.delete_forward(state.document)
     {:reply, :ok, record_operation(state, result, EditSource.user())}
+  end
+
+  def handle_call({:delete_row_chars, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:delete_row_chars, direction, count, undo}, _from, state) do
+    state = if undo == :separate, do: break_operator_coalescing(state), else: state
+    {text, result} = Operation.delete_row_chars(state.document, direction, count)
+    {:reply, {:ok, text}, record_operation(state, result, EditSource.user())}
   end
 
   def handle_call({:move, direction}, _from, state) do
