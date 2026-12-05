@@ -35,6 +35,7 @@ defmodule MingaEditor.Mouse do
   alias Minga.Core.Unicode
   alias MingaEditor.BufferDecorations
   alias MingaEditor.FocusTree.Node, as: FocusNode
+  alias MingaEditor.FoldMap
   alias MingaEditor.Layout
   alias MingaEditor.Layout.SurfaceRegistry
   alias MingaEditor.Mouse.BufferScroll
@@ -203,7 +204,7 @@ defmodule MingaEditor.Mouse do
 
       case press do
         :first ->
-          open_capsule_fold(state, target, MingaEditor.FoldMap.fold_start?(fold_map, line))
+          open_capsule_fold(state, target, FoldMap.fold_start?(fold_map, line))
 
         :repeat ->
           state
@@ -1474,14 +1475,13 @@ defmodule MingaEditor.Mouse do
         folds =
           case MingaEditor.Session.State.active_window_struct(state.workspace) do
             %Window{fold_map: folds} -> folds
-            nil -> MingaEditor.FoldMap.new()
+            nil -> FoldMap.new()
           end
 
         source = Buffer.render_snapshot(buf, 0, 0)
-        rows = MingaEditor.FoldMap.visible_line_count(folds, source.line_count)
+        rows = FoldMap.visible_line_count(folds, source.line_count)
 
-        last_row =
-          MingaEditor.FoldMap.buffer_to_visible(folds, RenderSnapshot.last_text_line(source))
+        last_row = FoldMap.buffer_to_visible(folds, RenderSnapshot.last_text_line(source))
 
         vp = current_viewport(state)
         last_top = Viewport.last_scroll_top(last_row, rows, Viewport.content_rows(vp))
