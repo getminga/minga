@@ -936,8 +936,9 @@ public struct ContentView<EditorSurface: View>: View {
                     }
                 }
 
-                if input.agentChatState.visible, let rect = input.agentChatState.conversationRect {
-                    agentConversationSurface(input, rect: rect, geometry: geo)
+                if input.agentChatState.visible, let rect = input.agentChatState.conversationRect,
+                   let geometry = input.agentChatState.conversationPaneGeometry {
+                    agentConversationSurface(input, rect: rect, geometry: geometry)
                 }
 
                 if input.emptyStateState.visible {
@@ -982,11 +983,11 @@ public struct ContentView<EditorSurface: View>: View {
             }
         }
     }
-    private func agentConversationSurface(_ input: EditorHostInput, rect: GUICellRect, geometry: EditorGeometry) -> some View {
+    private func agentConversationSurface(_ input: EditorHostInput, rect: GUICellRect, geometry: ConversationPaneGeometry) -> some View {
         let peek = input.subagentPeekState
         let pane = peek.metadata.pane
         return GeometryReader { viewport in
-            let frame = geometry.conversationPaneFrame(
+            let frame = geometry.frame(
                 for: rect, viewport: viewport.size, displayScale: displayScale
             )
             ZStack(alignment: .topLeading) {
@@ -1003,7 +1004,7 @@ public struct ContentView<EditorSurface: View>: View {
 
                 if let pane {
                     let child = pane.peekRect
-                    let peekFrame = geometry.conversationPaneFrame(
+                    let peekFrame = geometry.frame(
                         for: GUICellRect(row: child.row, col: child.col, width: child.width, height: child.height),
                         viewport: viewport.size, displayScale: displayScale
                     )

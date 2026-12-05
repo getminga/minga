@@ -46,15 +46,11 @@ struct AgentWorkspaceNarrowLayoutTests {
     @Test("Conversation uses the native viewport edge and leaves one device pixel for the split",
           arguments: [(CGFloat(1), CGFloat(182.5)), (2, 182)])
     func conversationAtViewportEdge(scale: CGFloat, left: CGFloat) {
-        var geometry = EditorGeometry.preview
-        geometry.cellWidth = 8.25
-        geometry.lineSpacing = 1.25
-        geometry.gridColumns = 51
-        geometry.gridRows = 26
-        geometry.verticalSeparators = [.init(col: 22, startRow: 0, endRow: 25)]
+        let geometry = ConversationPaneGeometry(cellWidth: 8.25, rowPitch: 20, columns: 51, rows: 26,
+                                                verticalSeparators: [.init(col: 22, startRow: 0, endRow: 25)])
         let conversation = GUICellRect(row: 0, col: 23, width: 28, height: 26)
 
-        let pane = geometry.conversationPaneFrame(
+        let pane = geometry.frame(
             for: conversation, viewport: CGSize(width: 427, height: 537), displayScale: scale
         )
 
@@ -63,25 +59,22 @@ struct AgentWorkspaceNarrowLayoutTests {
 
     @Test("Parent conversation and child peek stay in their own committed split bounds")
     func conversationBesidePeek() {
-        var geometry = EditorGeometry.preview
-        geometry.lineSpacing = 1.25
-        geometry.gridColumns = 52
-        geometry.gridRows = 35
-        geometry.verticalSeparators = [.init(col: 28, startRow: 15, endRow: 34)]
+        let geometry = ConversationPaneGeometry(cellWidth: 8, rowPitch: 20, columns: 52, rows: 35,
+                                                verticalSeparators: [.init(col: 28, startRow: 15, endRow: 34)])
         let viewport = CGSize(width: 420, height: 711)
         let parent = GUICellRect(row: 15, col: 0, width: 28, height: 20)
         let child = GUICellRect(row: 15, col: 29, width: 23, height: 20)
 
-        #expect(geometry.conversationPaneFrame(for: parent, viewport: viewport, displayScale: 2) ==
+        #expect(geometry.frame(for: parent, viewport: viewport, displayScale: 2) ==
                 CGRect(x: 0, y: 300, width: 224, height: 411))
-        #expect(geometry.conversationPaneFrame(for: child, viewport: viewport, displayScale: 2) ==
+        #expect(geometry.frame(for: child, viewport: viewport, displayScale: 2) ==
                 CGRect(x: 224.5, y: 300, width: 195.5, height: 411))
 
         let upper = GUICellRect(row: 0, col: 0, width: 52, height: 14)
-        #expect(geometry.conversationPaneFrame(for: upper, viewport: viewport, displayScale: 2) ==
+        #expect(geometry.frame(for: upper, viewport: viewport, displayScale: 2) ==
                 CGRect(x: 0, y: 0, width: 420, height: 280))
         let only = GUICellRect(row: 0, col: 0, width: 52, height: 35)
-        #expect(geometry.conversationPaneFrame(for: only, viewport: viewport, displayScale: 2) ==
+        #expect(geometry.frame(for: only, viewport: viewport, displayScale: 2) ==
                 CGRect(origin: .zero, size: viewport))
     }
 
@@ -92,18 +85,17 @@ struct AgentWorkspaceNarrowLayoutTests {
         PreviewFixtures.populateAgentChat(gui.agentChatState)
         if split { showFileTreeSidebar(gui) }
 
-        var geometry = EditorGeometry.preview
-        geometry.cellWidth = 8
-        geometry.lineSpacing = 1.25
+        let cellWidth: CGFloat = 8
+        let pitch: CGFloat = 20
         let editorWidth = width - (split ? SidebarSizing.defaultWidth : 0)
-        geometry.gridColumns = UInt16((editorWidth - geometry.cellWidth) / geometry.cellWidth)
-        geometry.gridRows = UInt16((height - 70) / geometry.rowPitch)
-        let cols = try #require(geometry.gridColumns)
-        let rows = try #require(geometry.gridRows)
+        let cols = UInt16((editorWidth - cellWidth) / cellWidth)
+        let rows = UInt16((height - 70) / pitch)
         let col = split ? cols / 2 + 1 : 0
-        geometry.verticalSeparators = split ? [.init(col: col - 1, startRow: 0, endRow: rows - 1)] : []
         gui.agentChatState.placeConversation(.init(row: 0, col: col, width: cols - col, height: rows))
-        gui.agentChatState.updatePromptRowPitch(geometry.rowPitch)
+        gui.agentChatState.publishConversationPaneGeometry(.init(
+            cellWidth: cellWidth, rowPitch: pitch, columns: cols, rows: rows,
+            verticalSeparators: split ? [.init(col: col - 1, startRow: 0, endRow: rows - 1)] : []
+        ))
         if split {
             gui.agentQueueState.update(.init(
                 focused: false, origin: .init(workspaceID: 1, recordID: "conversation"),
@@ -117,9 +109,8 @@ struct AgentWorkspaceNarrowLayoutTests {
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
         defer { AnatomyPartRecorder.shared = nil }
-        let pitch = geometry.rowPitch
         let root = ContentView(
-            gui: gui, encoder: { nil }, editorGeometry: { geometry },
+            gui: gui, encoder: { nil }, editorGeometry: { .preview },
             chrome: .preview, onAgentChatVisibleChange: { _ in }
         ) {
             Color.clear.anatomyPart("test.editor")
@@ -140,7 +131,7 @@ struct AgentWorkspaceNarrowLayoutTests {
         let transcript = try part("conversation.transcript")
         let composer = try part("conversation.composer")
         let capsule = try part("conversation.capsule")
-        let left = split ? viewport.minX + CGFloat(col - 1) * geometry.cellWidth + 0.5 : viewport.minX
+        let left = split ? viewport.minX + CGFloat(col - 1) * cellWidth + 0.5 : viewport.minX
         #expect(abs(pane.minX - left) < 1)
         #expect(abs(pane.maxX - viewport.maxX) < 1)
         #expect(abs(pane.minY - viewport.minY) < 1)

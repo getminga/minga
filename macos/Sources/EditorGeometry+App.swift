@@ -23,11 +23,7 @@ extension EditorGeometry {
                 gutterLeftMargin: CoreTextMetalRenderer.gutterLeftMarginPt,
                 gutterRightGap: CoreTextMetalRenderer.gutterRightGapPt,
                 actMenuGridCellSize: presented?.cellSize,
-                presentedCaret: presented?.caret,
-                verticalSeparators: committed?.metadata.verticalSeparators,
-                gridColumns: committed?.frameState.cols,
-                gridRows: committed?.frameState.rows,
-                lineSpacing: CGFloat(committed?.frameState.lineSpacing ?? 1)
+                presentedCaret: presented?.caret
             )
         } else {
             self.init(

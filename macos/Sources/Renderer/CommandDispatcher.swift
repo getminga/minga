@@ -759,9 +759,13 @@ final class CommandDispatcher {
             }
         }
         if let snapshot = committedEditorSnapshot, let fontManager {
-            guiState.agentChatState.updatePromptRowPitch(
-                CGFloat(fontManager.cellHeight) * CGFloat(snapshot.frameState.lineSpacing)
-            )
+            guiState.agentChatState.publishConversationPaneGeometry(.init(
+                cellWidth: CGFloat(fontManager.cellWidth),
+                rowPitch: CGFloat(fontManager.cellHeight) * CGFloat(snapshot.frameState.lineSpacing),
+                columns: snapshot.frameState.cols,
+                rows: snapshot.frameState.rows,
+                verticalSeparators: snapshot.metadata.verticalSeparators
+            ))
         }
         if let metadata = transaction.metadata {
             for command in metadata.commands { apply(command, effects: &effects) }

@@ -29,14 +29,6 @@ public struct EditorGeometry: Equatable, Sendable {
     public var gutterRightGap: CGFloat
     public var actMenuGridCellSize: CGSize?
     public var presentedCaret: CGRect?
-    /// The committed dividers, or nil before there is an editor snapshot.
-    public var verticalSeparators: [Wire.VerticalSeparator]?
-    /// Grid extent and row spacing of the committed surface layout.
-    public var gridColumns: UInt16?
-    public var gridRows: UInt16?
-    public var lineSpacing: CGFloat
-
-    public var rowPitch: CGFloat { cellHeight * lineSpacing }
 
     public init(
         cellWidth: CGFloat,
@@ -46,11 +38,7 @@ public struct EditorGeometry: Equatable, Sendable {
         gutterLeftMargin: CGFloat,
         gutterRightGap: CGFloat,
         actMenuGridCellSize: CGSize? = nil,
-        presentedCaret: CGRect? = nil,
-        verticalSeparators: [Wire.VerticalSeparator]? = nil,
-        gridColumns: UInt16? = nil,
-        gridRows: UInt16? = nil,
-        lineSpacing: CGFloat = 1
+        presentedCaret: CGRect? = nil
     ) {
         self.cellWidth = cellWidth
         self.cellHeight = cellHeight
@@ -60,36 +48,6 @@ public struct EditorGeometry: Equatable, Sendable {
         self.gutterRightGap = gutterRightGap
         self.actMenuGridCellSize = actMenuGridCellSize
         self.presentedCaret = presentedCaret
-        self.verticalSeparators = verticalSeparators
-        self.gridColumns = gridColumns
-        self.gridRows = gridRows
-        self.lineSpacing = lineSpacing
-    }
-
-    /// Project a committed conversation or peek rect into native pane bounds.
-    /// The split reserves a column, but Metal paints only its first device pixel.
-    /// The last pane also owns the native remainder after the fitted grid.
-    func conversationPaneFrame(
-        for rect: GUICellRect, viewport: CGSize, displayScale: CGFloat
-    ) -> CGRect {
-        let endColumn = Int(rect.col) + Int(rect.width)
-        let endRow = Int(rect.row) + Int(rect.height)
-        var left = CGFloat(rect.col) * cellWidth
-        if let verticalSeparators,
-           verticalSeparators.contains(where: {
-               Int($0.col) + 1 == Int(rect.col) &&
-               $0.startRow <= rect.row && Int($0.endRow) + 1 >= endRow
-           }) {
-            left -= max(0, cellWidth - 1 / displayScale)
-        }
-        let top = CGFloat(rect.row) * rowPitch
-        let right = gridColumns.map(Int.init) == endColumn ? viewport.width : CGFloat(endColumn) * cellWidth
-        let bottom = gridRows.map(Int.init) == endRow ? viewport.height : CGFloat(endRow) * rowPitch
-        return CGRect(
-            x: left, y: top,
-            width: max(0, min(right, viewport.width) - left),
-            height: max(0, min(bottom, viewport.height) - top)
-        )
     }
 
     /// Canvas-preview geometry with plausible metrics for a Metal-free preview.
@@ -101,6 +59,51 @@ public struct EditorGeometry: Equatable, Sendable {
         gutterLeftMargin: 4,
         gutterRightGap: 6
     )
+}
+
+/// Read-only native geometry projected from the accepted editor snapshot and font metrics.
+/// The conversation placement and composer use the same committed row pitch.
+public struct ConversationPaneGeometry: Equatable, Sendable {
+    public let cellWidth: CGFloat
+    public let rowPitch: CGFloat
+    public let columns: UInt16
+    public let rows: UInt16
+    public let verticalSeparators: [Wire.VerticalSeparator]
+
+    public init(cellWidth: CGFloat, rowPitch: CGFloat, columns: UInt16, rows: UInt16,
+                verticalSeparators: [Wire.VerticalSeparator]) {
+        self.cellWidth = cellWidth
+        self.rowPitch = rowPitch
+        self.columns = columns
+        self.rows = rows
+        self.verticalSeparators = verticalSeparators
+    }
+
+    /// Project a committed conversation or peek rect into native pane bounds.
+    /// The split reserves a column, but Metal paints only its first device pixel.
+    /// The last pane also owns the native remainder after the fitted grid.
+    func frame(
+        for rect: GUICellRect, viewport: CGSize, displayScale: CGFloat
+    ) -> CGRect {
+        let endColumn = Int(rect.col) + Int(rect.width)
+        let endRow = Int(rect.row) + Int(rect.height)
+        var left = CGFloat(rect.col) * cellWidth
+        if verticalSeparators.contains(where: {
+            Int($0.col) + 1 == Int(rect.col) &&
+            $0.startRow <= rect.row && Int($0.endRow) + 1 >= endRow
+        }) {
+            left -= max(0, cellWidth - 1 / displayScale)
+        }
+        let top = CGFloat(rect.row) * rowPitch
+        let right = Int(columns) == endColumn ? viewport.width : CGFloat(endColumn) * cellWidth
+        let bottom = Int(rows) == endRow ? viewport.height : CGFloat(endRow) * rowPitch
+        return CGRect(
+            x: left, y: top,
+            width: max(0, min(right, viewport.width) - left),
+            height: max(0, min(bottom, viewport.height) - top)
+        )
+    }
+
 }
 
 /// Native title-bar measurements in points, with the button frame relative to the top-left of the window.
