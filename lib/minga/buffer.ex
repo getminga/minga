@@ -684,6 +684,17 @@ defmodule Minga.Buffer do
               ),
               to: BufferProcess
 
+  @doc "Wraps the selection from the anchor to the current caret in one undo step."
+  @spec wrap_selection(
+          t(),
+          Minga.Buffer.Selection.kind(),
+          Document.position(),
+          String.t(),
+          String.t()
+        ) ::
+          :ok | {:error, :read_only}
+  defdelegate wrap_selection(server, kind, anchor, open, close), to: BufferProcess
+
   @doc "Apply a batch of edits atomically (for LSP workspace edits)."
   @spec apply_edits(t(), [text_edit()], Minga.Buffer.EditSource.t()) ::
           :ok | {:error, :read_only | Minga.Buffer.Operation.batch_error()}

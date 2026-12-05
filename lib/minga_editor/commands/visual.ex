@@ -138,18 +138,15 @@ defmodule MingaEditor.Commands.Visual do
           state,
         {:wrap_visual_selection, open, close}
       ) do
-    anchor = ms.visual_anchor
-    cursor = Buffer.cursor(buf)
-    {start_pos, end_pos} = Helpers.sort_positions(anchor, cursor)
-    {end_line, end_col} = end_pos
-    {start_line, start_col} = start_pos
+    kind = if ms.visual_type == :line, do: :linewise, else: :characterwise
 
-    Buffer.move_to(buf, {end_line, end_col + 1})
-    Buffer.insert_char(buf, close)
-    Buffer.move_to(buf, {start_line, start_col})
-    Buffer.insert_char(buf, open)
-    Buffer.move_to(buf, {start_line, start_col})
-    state
+    case Buffer.wrap_selection(buf, kind, ms.visual_anchor, open, close) do
+      :ok ->
+        state
+
+      {:error, :read_only} ->
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
+    end
   end
 
   def execute(
