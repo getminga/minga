@@ -200,29 +200,22 @@ defmodule MingaEditor.Commands.Editing do
     end
   end
 
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :toggle_case) do
-    {line, col} = Buffer.cursor(buf)
+  def execute(state, :toggle_case), do: execute(state, {:toggle_case, 1})
 
-    case Buffer.lines(buf, line, 1) do
-      [text] when col < byte_size(text) ->
-        # Extract grapheme at byte_col
-        rest = binary_part(text, col, byte_size(text) - col)
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:toggle_case, count}) do
+    case Buffer.toggle_row_case(buf, count) do
+      :ok ->
+        ChangeTracking.record_toggle_case(state, count)
 
-        case String.next_grapheme(rest) do
-          {char, _} ->
-            toggled = Helpers.toggle_char_case(char)
-            Buffer.delete_at(buf)
-            Buffer.insert_char(buf, toggled)
+      :empty ->
+        state |> ChangeTracking.abort_replay() |> MacroReplay.abort()
 
-          nil ->
-            :ok
-        end
-
-      _ ->
-        :ok
+      {:error, :read_only} ->
+        state
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Buffer is read-only")
+        |> ChangeTracking.abort_replay()
+        |> MacroReplay.abort()
     end
-
-    state
   end
 
   # ── Replace mode ──────────────────────────────────────────────────────────
