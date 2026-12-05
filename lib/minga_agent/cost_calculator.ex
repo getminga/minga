@@ -62,10 +62,18 @@ defmodule MingaAgent.CostCalculator do
 
   @spec find_model_pricing(String.t(), String.t()) :: map() | nil
   defp find_model_pricing(model_id, provider) do
-    case MingaAgent.ModelCatalog.lookup(provider, model_id) do
-      %{cost: cost} when is_map(cost) -> cost
-      _ -> nil
+    case LLMDB.snapshot() do
+      %{models_by_key: models} ->
+        case Map.get(models, {String.to_existing_atom(provider), model_id}) do
+          %{cost: cost} when is_map(cost) -> cost
+          _ -> nil
+        end
+
+      _ ->
+        nil
     end
+  rescue
+    ArgumentError -> nil
   end
 
   # Returns the per-token rate (LLMDB stores per-million-token rates).

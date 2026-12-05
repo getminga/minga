@@ -35,20 +35,6 @@ defmodule MingaAgent.ModelCatalog do
   @spec loaded?() :: boolean()
   def loaded?, do: LLMDB.epoch() != 0
 
-  @doc "Looks up an exact provider and bare model ID without loading or resolving aliases."
-  @spec lookup(String.t(), String.t()) :: map() | nil
-  def lookup(provider, model_id) when is_binary(provider) and is_binary(model_id) do
-    case LLMDB.snapshot() do
-      %{models_by_key: models} ->
-        Map.get(models, {String.to_existing_atom(provider), model_id})
-
-      _ ->
-        nil
-    end
-  rescue
-    ArgumentError -> nil
-  end
-
   @doc "Starts a background load unless the catalog is loaded or already loading."
   @spec preload(GenServer.server()) :: :ok
   def preload(server \\ __MODULE__) do

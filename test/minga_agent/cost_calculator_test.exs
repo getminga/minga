@@ -1,20 +1,25 @@
 defmodule MingaAgent.CostCalculatorTest do
-  # Replaces the dependency's global persistent_term catalog to exercise cold and indexed reads.
-  use ExUnit.Case, async: false
+  # Peer nodes spawn real OS processes; keep them out of the async test queue.
+  use Minga.Test.DistributedCase, async: false
 
   alias MingaAgent.CostCalculator
   alias MingaAgent.TurnUsage
 
-  setup do
-    saved = LLMDB.Catalog.get()
+  @moduletag timeout: 60_000
 
-    on_exit(fn ->
-      if saved, do: :persistent_term.put(:llm_db_store, saved), else: LLMDB.Catalog.clear!()
-    end)
+  setup context do
+    name = :"minga_cost_#{System.unique_integer([:positive])}@127.0.0.1"
+    {:ok, peer} = start_peer_node(name)
+    on_exit(fn -> stop_peer_node(peer) end)
 
-    # Only the exact index is available: pricing must not enumerate providers/models.
-    LLMDB.Catalog.put!(
-      %{
+    # Enable lazy loading in the child so cold tests catch accidental loading APIs.
+    :ok = :erpc.call(peer.node, Application, :put_env, [:llm_db, :skip_packaged_load, false])
+    assert :erpc.call(peer.node, LLMDB, :snapshot, []) == nil
+    assert :erpc.call(peer.node, LLMDB, :epoch, []) == 0
+
+    unless context[:cold] do
+      # Only the exact index is available: pricing must not enumerate providers/models.
+      catalog = %{
         models_by_key: %{
           {:anthropic, "shared-model"} => %{
             cost: %{input: 3, output: 15, cache_read: 0.3, cache_write: 3.75}
@@ -25,44 +30,35 @@ defmodule MingaAgent.CostCalculatorTest do
           {:anthropic, "vendor/model:version@date"} => %{cost: %{input: 7}}
         },
         aliases_by_key: %{{:anthropic, "alias"} => "shared-model"}
-      },
-      []
-    )
+      }
 
-    :ok
-  end
-
-  test "cold pricing returns zero without loading the catalog" do
-    LLMDB.Catalog.clear!()
-    skip_load = Application.fetch_env(:llm_db, :skip_packaged_load)
-    Application.put_env(:llm_db, :skip_packaged_load, false)
-
-    on_exit(fn ->
-      case skip_load do
-        {:ok, value} -> Application.put_env(:llm_db, :skip_packaged_load, value)
-        :error -> Application.delete_env(:llm_db, :skip_packaged_load)
-      end
-    end)
-
-    usage = %TurnUsage{input: 1_000_000, output: 500_000}
-    assert CostCalculator.calculate_cost(usage, "shared-model", "anthropic") == 0.0
-    assert CostCalculator.ensure_cost(usage, "shared-model", "anthropic").cost == 0.0
-    assert LLMDB.epoch() == 0
-    assert LLMDB.snapshot() == nil
-  end
-
-  test "preserves supplied nonzero cost even with a cold catalog" do
-    LLMDB.Catalog.clear!()
-
-    for cost <- [0.05, -0.05] do
-      usage = %TurnUsage{input: 1000, output: 500, cost: cost}
-      assert CostCalculator.ensure_cost(usage, "shared-model", "anthropic") == usage
+      :ok = :erpc.call(peer.node, LLMDB.Catalog, :put!, [catalog, []])
     end
 
-    assert LLMDB.epoch() == 0
+    {:ok, node: peer.node}
   end
 
-  test "calculates all four rates and fills zero supplied cost" do
+  @tag :cold
+  test "cold pricing returns zero without loading the catalog", %{node: node} do
+    usage = %TurnUsage{input: 1_000_000, output: 500_000}
+    assert calculate_cost(node, usage, "shared-model", "anthropic") == 0.0
+    assert ensure_cost(node, usage, "shared-model", "anthropic").cost == 0.0
+    assert :erpc.call(node, LLMDB, :epoch, []) == 0
+    assert :erpc.call(node, LLMDB, :snapshot, []) == nil
+  end
+
+  @tag :cold
+  test "preserves supplied nonzero cost even with a cold catalog", %{node: node} do
+    for cost <- [0.05, -0.05] do
+      usage = %TurnUsage{input: 1000, output: 500, cost: cost}
+      assert ensure_cost(node, usage, "shared-model", "anthropic") == usage
+    end
+
+    assert :erpc.call(node, LLMDB, :epoch, []) == 0
+    assert :erpc.call(node, LLMDB, :snapshot, []) == nil
+  end
+
+  test "calculates all four rates and fills zero supplied cost", %{node: node} do
     usage = %TurnUsage{
       input: 1_000_000,
       output: 500_000,
@@ -70,19 +66,19 @@ defmodule MingaAgent.CostCalculatorTest do
       cache_write: 1_000_000
     }
 
-    assert CostCalculator.calculate_cost(usage, "shared-model", "anthropic") == 14.55
-    assert CostCalculator.ensure_cost(usage, "shared-model", "anthropic").cost == 14.55
+    assert calculate_cost(node, usage, "shared-model", "anthropic") == 14.55
+    assert ensure_cost(node, usage, "shared-model", "anthropic").cost == 14.55
   end
 
-  test "same bare ID uses only the exact provider's rates" do
+  test "same bare ID uses only the exact provider's rates", %{node: node} do
     usage = %TurnUsage{input: 1_000_000, output: 500_000}
 
-    assert CostCalculator.calculate_cost(usage, "shared-model", "anthropic") == 10.5
-    assert CostCalculator.calculate_cost(usage, "shared-model", "openai") == 2.0
-    assert CostCalculator.calculate_cost(usage, "shared-model", "Anthropic") == 0.0
+    assert calculate_cost(node, usage, "shared-model", "anthropic") == 10.5
+    assert calculate_cost(node, usage, "shared-model", "openai") == 2.0
+    assert calculate_cost(node, usage, "shared-model", "Anthropic") == 0.0
   end
 
-  test "unknown models, providers, aliases and unavailable prices return zero" do
+  test "unknown models, providers, aliases and unavailable prices return zero", %{node: node} do
     usage = %TurnUsage{input: 1_000_000, output: 500_000}
 
     for {provider, id} <- [
@@ -92,16 +88,16 @@ defmodule MingaAgent.CostCalculatorTest do
           {"anthropic", "alias"},
           {"anthropic", "anthropic:shared-model"}
         ] do
-      assert CostCalculator.calculate_cost(usage, id, provider) == 0.0
+      assert calculate_cost(node, usage, id, provider) == 0.0
     end
   end
 
-  test "bare IDs are not parsed or normalized" do
+  test "bare IDs are not parsed or normalized", %{node: node} do
     usage = %TurnUsage{input: 1_000_000}
-    assert CostCalculator.calculate_cost(usage, "vendor/model:version@date", "anthropic") == 7.0
+    assert calculate_cost(node, usage, "vendor/model:version@date", "anthropic") == 7.0
   end
 
-  test "missing and nonnumeric rates contribute zero" do
+  test "missing and nonnumeric rates contribute zero", %{node: node} do
     usage = %TurnUsage{
       input: 1_000_000,
       output: 1_000_000,
@@ -109,11 +105,21 @@ defmodule MingaAgent.CostCalculatorTest do
       cache_write: 1_000_000
     }
 
-    assert CostCalculator.calculate_cost(usage, "partial", "anthropic") == 2.0
+    assert calculate_cost(node, usage, "partial", "anthropic") == 2.0
   end
 
-  test "rounds the combined cost to six decimal places" do
+  test "rounds the combined cost to six decimal places", %{node: node} do
     usage = %TurnUsage{input: 1, output: 1, cache_read: 1, cache_write: 1}
-    assert CostCalculator.calculate_cost(usage, "shared-model", "anthropic") == 0.000022
+    assert calculate_cost(node, usage, "shared-model", "anthropic") == 0.000022
+  end
+
+  @spec calculate_cost(node(), TurnUsage.t(), String.t(), String.t()) :: float()
+  defp calculate_cost(node, usage, model_id, provider) do
+    :erpc.call(node, CostCalculator, :calculate_cost, [usage, model_id, provider])
+  end
+
+  @spec ensure_cost(node(), TurnUsage.t(), String.t(), String.t()) :: TurnUsage.t()
+  defp ensure_cost(node, usage, model_id, provider) do
+    :erpc.call(node, CostCalculator, :ensure_cost, [usage, model_id, provider])
   end
 end
