@@ -90,7 +90,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           paths: [String.t()],
           project_root: String.t() | nil,
           file_options: keyword(),
-          action: action()
+          action: action(),
+          deferred_open: {reference(), Minga.RenderModel.UI.FocusOwner.t(), atom()} | nil
         }
   @enforce_keys [
     :tab,
@@ -121,7 +122,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     :file_options,
     project_root: nil,
     origin: :manual,
-    action: :open
+    action: :open,
+    deferred_open: nil
   ]
 
   @doc "Refreshes a retained review when returning to its originating tab."
@@ -134,6 +136,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def connection_changed(state, previous) do
     previous_target = if previous, do: previous.target
     current_target = connection_target(state)
+    state = if previous_target != current_target, do: clear_open(state), else: state
 
     case mounted_review(state.workspace) do
       {review, pane, version, view, source} when previous_target != current_target ->
@@ -225,19 +228,26 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec timeline_edited(State.t()) :: State.t()
   def timeline_edited(state), do: refresh_for_source(state, :all)
 
-  @doc "Retries the originating tab after the running effect releases its scheduler slot."
+  @doc "Retries the originating tab's explicit open before its automatic refresh."
   @spec retry_refresh(State.t(), Tab.id()) :: State.t()
   def retry_refresh(state, tab_id) do
-    if tab(state) == tab_id and refresh_needed?(state),
-      do: refresh_for_source(state, :all),
-      else: state
+    if tab(state) == tab_id, do: state |> reconcile_open() |> retry_open_or_refresh(), else: state
+  end
+
+  @spec retry_open_or_refresh(State.t()) :: State.t()
+  defp retry_open_or_refresh(state) do
+    case pending_open(state) do
+      {:waiting, effect} -> admit_deferred_open(state, effect)
+      _ -> if refresh_needed?(state), do: refresh_for_source(state, :all), else: state
+    end
   end
 
   @doc "Reports admitted review work and any follow-up refresh waiting for admission."
   @spec pending?(State.t()) :: boolean()
   def pending?(state) do
-    (refresh_needed?(state) and not is_nil(refresh_subject(state, :all)) and
-       not is_nil(anchor(state))) or
+    waiting_open?(state) or
+      (refresh_needed?(state) and not is_nil(refresh_subject(state, :all)) and
+         not is_nil(anchor(state))) or
       EffectScheduler.active_activity?(state.effect_scheduler, :task_review) or
       (not is_nil(source_selection(state.workspace)) and
          EffectScheduler.active_activity?(state.effect_scheduler, :task_review_source))
@@ -249,6 +259,17 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp refresh_for_source(state, source) do
     with {review, pane} <- refresh_subject(state, source),
          %Window{content: {:buffer, _}} = window <- anchor(state) do
+      schedule_refresh(state, window, review, pane)
+    else
+      _ -> if source == :all, do: mark_refresh(state, false), else: state
+    end
+  end
+
+  @spec schedule_refresh(State.t(), Window.t(), TaskReview.t(), pane() | nil) :: State.t()
+  defp schedule_refresh(state, window, review, pane) do
+    if waiting_open?(state) do
+      mark_refresh(state, true)
+    else
       effect = %{capture(state, window, review) | action: {:refresh, pane}}
 
       case EffectScheduler.schedule(state.effect_scheduler, request(effect)) do
@@ -256,8 +277,6 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         {:error, :queue_full} -> mark_refresh(state, true)
         {:error, reason} -> failure(mark_refresh(state, false), reason)
       end
-    else
-      _ -> if source == :all, do: mark_refresh(state, false), else: state
     end
   end
 
@@ -353,7 +372,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         origin = if focused, do: :conversation, else: :manual
         effect = capture(state, parent, current_or_new(state, target.session_id))
         origin = retain_review_origin(state, target, origin)
-        schedule(state, %{effect | action: intent, origin: origin})
+        schedule_open(state, %{effect | action: intent, origin: origin})
 
       _unavailable ->
         NoticeWorkflow.publish(
@@ -1001,6 +1020,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @doc "Synchronizes logical Review selection after Vim motion, search, or folding."
   @spec sync_cursor(State.t()) :: State.t()
   def sync_cursor(state) do
+    state = reconcile_open(state)
+
     with {review, {buffer, id, _, _, _} = pane} <- focused_current(state),
          {_, ^pane, _, view, _} <- mounted(state.workspace),
          {:ok, window} <- Windows.fetch(state.workspace.windows, id) do
@@ -1297,6 +1318,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       |> SessionState.drop_feature_state(:builtin, :task_review)
       |> SessionState.drop_feature_state(:builtin, :task_review_source)
       |> SessionState.drop_feature_state(:builtin, :task_review_prefix)
+      |> SessionState.drop_feature_state(:builtin, :task_review_open)
       |> SessionState.put_feature_state(:builtin, :task_review_mount_epoch, make_ref())
 
     DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, buffer)
@@ -1362,6 +1384,103 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     case EffectScheduler.schedule(scheduler, request) do
       {:ok, _, _} -> state
       {:error, reason} -> failure(state, reason)
+    end
+  end
+
+  @spec schedule_open(State.t(), t()) :: State.t()
+  defp schedule_open(%State{effect_scheduler: nil} = state, effect), do: schedule(state, effect)
+
+  defp schedule_open(state, effect) do
+    case pending_open(state) do
+      {:running, %{action: action} = previous} when action == effect.action ->
+        if current?(state, previous), do: state, else: start_open(state, effect)
+
+      _ ->
+        start_open(state, effect)
+    end
+  end
+
+  @spec start_open(State.t(), t()) :: State.t()
+  defp start_open(state, effect) do
+    state = clear_open(state)
+
+    case EffectScheduler.schedule(state.effect_scheduler, request(effect)) do
+      {:ok, _, _} ->
+        state
+
+      {:error, :queue_full} ->
+        witness = {make_ref(), FocusOwner.derive(state), Minga.Editing.mode(state)}
+        put_open(state, {:waiting, %{effect | deferred_open: witness}})
+
+      {:error, reason} ->
+        failure(state, reason)
+    end
+  end
+
+  @spec admit_deferred_open(State.t(), t()) :: State.t()
+  defp admit_deferred_open(state, effect) do
+    {:ok, anchor} = Windows.fetch(state.workspace.windows, effect.anchor)
+
+    next = %{
+      capture(state, anchor, current_or_new(state, effect.review.task))
+      | action: effect.action,
+        origin: effect.origin,
+        deferred_open: effect.deferred_open
+    }
+
+    case EffectScheduler.schedule(state.effect_scheduler, request(next)) do
+      {:ok, _, _} ->
+        put_open(state, {:running, next})
+
+      {:error, :queue_full} ->
+        state
+
+      {:error, reason} ->
+        failure(clear_open(state), reason)
+    end
+  end
+
+  @spec pending_open(State.t()) :: {:waiting | :running, t()} | nil
+  defp pending_open(state),
+    do: SessionState.get_feature_state(state.workspace, :builtin, :task_review_open)
+
+  @spec waiting_open?(State.t()) :: boolean()
+  defp waiting_open?(state) do
+    case pending_open(state) do
+      {:waiting, effect} -> current?(state, effect)
+      _ -> false
+    end
+  end
+
+  @spec put_open(State.t(), {:waiting | :running, t()}) :: State.t()
+  defp put_open(state, pending) do
+    workspace =
+      SessionState.put_feature_state(state.workspace, :builtin, :task_review_open, pending)
+
+    %{state | workspace: workspace}
+  end
+
+  @doc "Discards explicit reopen intent before leaving the originating tab."
+  @spec clear_open(State.t()) :: State.t()
+  def clear_open(state) do
+    workspace = SessionState.drop_feature_state(state.workspace, :builtin, :task_review_open)
+    %{state | workspace: workspace}
+  end
+
+  @spec clear_open(State.t(), t()) :: State.t()
+  defp clear_open(state, %{deferred_open: {token, _, _}, tab: tab_id}) do
+    if tab(state) == tab_id and match?({_, %{deferred_open: {^token, _, _}}}, pending_open(state)),
+      do: clear_open(state),
+      else: state
+  end
+
+  defp clear_open(state, _effect), do: state
+
+  @spec reconcile_open(State.t()) :: State.t()
+  defp reconcile_open(state) do
+    case pending_open(state) do
+      {_, effect} -> if current?(state, effect), do: state, else: clear_open(state)
+      nil -> state
     end
   end
 
@@ -1596,19 +1715,24 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       do: apply_source_projection(state, outcome, effect)
 
   def apply(state, %Outcome{request: %Request{effect: effect}} = outcome) do
-    if Outcome.terminal?(outcome) and effect.tab == tab(state) and refresh_needed?(state) do
+    if Outcome.terminal?(outcome) and effect.tab == tab(state) and
+         (waiting_open?(state) or refresh_needed?(state)) do
       send(self(), {:retry_task_review_refresh, effect.tab})
     end
 
     if current?(state, effect) do
       case outcome.value do
         {:completed, result} -> apply_completed(state, outcome, effect, result)
-        {:failed, :timeout} -> timeout(state, outcome, effect)
-        {:failed, reason} -> {failure(state, reason), outcome}
+        {:failed, :timeout} -> timeout(clear_open(state, effect), outcome, effect)
+        {:failed, reason} -> {failure(clear_open(state, effect), reason), outcome}
         _ -> {state, outcome}
       end
     else
-      state = reconcile_hidden_decision(state, effect, outcome.value)
+      state =
+        state
+        |> clear_open(effect)
+        |> reconcile_hidden_decision(effect, outcome.value)
+
       {state, Outcome.stale(outcome, :review_context_changed)}
     end
   end
@@ -1658,18 +1782,37 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           followup(state, outcome, effect, effect.action)
       end
     else
-      {install_result(state, effect, result), outcome}
+      {install_result(clear_open(state, effect), effect, result), outcome}
     end
   end
 
   @spec followup(State.t(), Outcome.t(), t(), action()) :: {State.t(), Outcome.t()}
-  defp followup(state, outcome, effect, action) do
+  defp followup(state, outcome, effect, {:refresh, _} = action) do
+    if waiting_open?(state),
+      do: {mark_refresh(state, true), outcome},
+      else: schedule_followup(state, outcome, effect, action)
+  end
+
+  defp followup(state, outcome, effect, action),
+    do: schedule_followup(state, outcome, effect, action)
+
+  @spec schedule_followup(State.t(), Outcome.t(), t(), action()) :: {State.t(), Outcome.t()}
+  defp schedule_followup(state, outcome, effect, action) do
     {:ok, anchor} = Windows.fetch(state.workspace.windows, effect.anchor)
-    next = %{capture(state, anchor, effect.review) | action: action, origin: effect.origin}
+
+    next = %{
+      capture(state, anchor, effect.review)
+      | action: action,
+        origin: effect.origin,
+        deferred_open: effect.deferred_open
+    }
 
     case EffectScheduler.finalize_and_schedule(state.effect_scheduler, outcome, request(next)) do
-      {:ok, _, _} -> {state, outcome}
-      {:error, reason} -> {failure(state, reason), Outcome.failed(outcome.request, reason)}
+      {:ok, _, _} ->
+        {state, outcome}
+
+      {:error, reason} ->
+        {failure(clear_open(state, effect), reason), Outcome.failed(outcome.request, reason)}
     end
   end
 
@@ -1842,7 +1985,15 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp current?(state, effect) do
     tab(state) == effect.tab and connection_target(state) == effect.target and
       UIState.task_id(state.workspace.agent_ui) == effect.review.task and
-      action_current?(state, effect)
+      action_current?(state, effect) and deferred_open_current?(state, effect)
+  end
+
+  @spec deferred_open_current?(State.t(), t()) :: boolean()
+  defp deferred_open_current?(_state, %{deferred_open: nil}), do: true
+
+  defp deferred_open_current?(state, %{deferred_open: {token, owner, mode}}) do
+    match?({_, %{deferred_open: {^token, _, _}}}, pending_open(state)) and
+      FocusOwner.derive(state) == owner and Minga.Editing.mode(state) == mode
   end
 
   @spec action_current?(State.t(), t()) :: boolean()
