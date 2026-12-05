@@ -335,8 +335,8 @@ defmodule MingaEditor.Commands.Helpers do
 
   # ── Motion application ──────────────────────────────────────────────────────
 
-  @doc "Applies a `(buf, pos) -> new_pos` motion function to the buffer cursor."
-  @spec apply_motion(pid(), Buffer.motion_fun()) :: :ok
+  @doc "Applies a motion function to the buffer cursor, reporting an explicit miss."
+  @spec apply_motion(pid(), Buffer.motion_fun()) :: :ok | :no_motion
   def apply_motion(buf, motion_fn) do
     Buffer.apply_motion(buf, motion_fn)
   end
@@ -417,7 +417,7 @@ defmodule MingaEditor.Commands.Helpers do
   def resolve_motion_target(buf, cursor, motion, buffer_pid, _parser_manager),
     do: resolve_motion(buf, cursor, motion, buffer_pid)
 
-  @doc "Applies a counted find-char or repeat motion in the given direction."
+  @doc "Applies a counted find-char or repeat motion, reporting a missed search."
   @spec apply_find_char(
           pid(),
           ModeState.find_direction(),
@@ -425,7 +425,7 @@ defmodule MingaEditor.Commands.Helpers do
           pos_integer(),
           :initial | :repeat
         ) ::
-          :ok
+          :ok | :no_motion
   def apply_find_char(buf, dir, char, count, kind) do
     Buffer.apply_motion(buf, fn doc, cursor ->
       CoreEditing.find_char(doc, cursor, dir, char, count, kind)

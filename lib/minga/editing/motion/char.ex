@@ -21,21 +21,18 @@ defmodule Minga.Editing.Motion.Char do
 
   A single repeated till motion skips an adjacent target that would leave
   the cursor unchanged. Counted repeats count all occurrences beyond the
-  cursor, including an adjacent one. If there are too few targets, the
-  original position is returned.
+  cursor, including an adjacent one. If there are too few targets, returns
+  `:no_motion`, distinct from a successful till that stops at the origin.
   """
   @spec find_char(Readable.t(), position(), direction(), String.t(), pos_integer(), search_kind()) ::
-          position()
-  def find_char(buf, {line, col} = pos, direction, char, count, kind) do
-    case Readable.line_at(buf, line) do
-      nil ->
-        pos
-
-      text ->
-        case search_target(text, col, direction, char, count, kind) do
-          nil -> pos
-          byte_col -> {line, byte_col}
-        end
+          position() | :no_motion
+  def find_char(buf, {line, col}, direction, char, count, kind) do
+    with text when is_binary(text) <- Readable.line_at(buf, line),
+         byte_col when is_integer(byte_col) <-
+           search_target(text, col, direction, char, count, kind) do
+      {line, byte_col}
+    else
+      nil -> :no_motion
     end
   end
 
@@ -82,7 +79,7 @@ defmodule Minga.Editing.Motion.Char do
 
   @doc """
   Move forward to the next occurrence of `char` on the current line (Vim's `f`).
-  Returns the original position if `char` is not found.
+  Returns `:no_motion` if `char` is not found.
 
   ## Examples
 
@@ -90,12 +87,12 @@ defmodule Minga.Editing.Motion.Char do
       iex> Minga.Editing.Motion.Char.find_char_forward(buf, {0, 0}, "o")
       {0, 4}
   """
-  @spec find_char_forward(Readable.t(), position(), String.t()) :: position()
+  @spec find_char_forward(Readable.t(), position(), String.t()) :: position() | :no_motion
   def find_char_forward(buf, pos, char), do: find_char(buf, pos, :f, char, 1, :initial)
 
   @doc """
   Move backward to the previous occurrence of `char` on the current line (Vim's `F`).
-  Returns the original position if `char` is not found.
+  Returns `:no_motion` if `char` is not found.
 
   ## Examples
 
@@ -103,12 +100,12 @@ defmodule Minga.Editing.Motion.Char do
       iex> Minga.Editing.Motion.Char.find_char_backward(buf, {0, 7}, "o")
       {0, 4}
   """
-  @spec find_char_backward(Readable.t(), position(), String.t()) :: position()
+  @spec find_char_backward(Readable.t(), position(), String.t()) :: position() | :no_motion
   def find_char_backward(buf, pos, char), do: find_char(buf, pos, :F, char, 1, :initial)
 
   @doc """
   Move to one before the next occurrence of `char` on the current line (Vim's `t`).
-  Returns the original position if `char` is not found.
+  Returns `:no_motion` if `char` is not found.
 
   ## Examples
 
@@ -116,12 +113,12 @@ defmodule Minga.Editing.Motion.Char do
       iex> Minga.Editing.Motion.Char.till_char_forward(buf, {0, 0}, "o")
       {0, 3}
   """
-  @spec till_char_forward(Readable.t(), position(), String.t()) :: position()
+  @spec till_char_forward(Readable.t(), position(), String.t()) :: position() | :no_motion
   def till_char_forward(buf, pos, char), do: find_char(buf, pos, :t, char, 1, :initial)
 
   @doc """
   Move to one after the previous occurrence of `char` on the current line (Vim's `T`).
-  Returns the original position if `char` is not found.
+  Returns `:no_motion` if `char` is not found.
 
   ## Examples
 
@@ -129,7 +126,7 @@ defmodule Minga.Editing.Motion.Char do
       iex> Minga.Editing.Motion.Char.till_char_backward(buf, {0, 7}, "o")
       {0, 5}
   """
-  @spec till_char_backward(Readable.t(), position(), String.t()) :: position()
+  @spec till_char_backward(Readable.t(), position(), String.t()) :: position() | :no_motion
   def till_char_backward(buf, pos, char), do: find_char(buf, pos, :T, char, 1, :initial)
 
   @doc """

@@ -573,8 +573,8 @@ defmodule Minga.Buffer do
   defdelegate resolve_utf16_position_if_version(server, version, line, column),
     to: BufferProcess
 
-  @doc "Apply a cursor motion inside the buffer process."
-  @spec apply_motion(t(), motion_fun()) :: :ok
+  @doc "Apply a cursor motion inside the buffer process, preserving an explicit miss."
+  @spec apply_motion(t(), motion_fun()) :: :ok | :no_motion
   defdelegate apply_motion(server, motion_fn), to: BufferProcess
 
   @doc "Move the cursor one step in a direction."

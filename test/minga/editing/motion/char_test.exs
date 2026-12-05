@@ -14,9 +14,9 @@ defmodule Minga.Editing.Motion.CharTest do
       assert Motion.find_char_forward(b, {0, 0}, "o") == {0, 4}
     end
 
-    test "returns original position when char not found" do
+    test "reports no motion when char is not found" do
       b = buf("hello")
-      assert Motion.find_char_forward(b, {0, 0}, "z") == {0, 0}
+      assert Motion.find_char_forward(b, {0, 0}, "z") == :no_motion
     end
   end
 
@@ -26,9 +26,9 @@ defmodule Minga.Editing.Motion.CharTest do
       assert Motion.find_char_backward(b, {0, 7}, "o") == {0, 4}
     end
 
-    test "returns original position when char not found" do
+    test "reports no motion when char is not found" do
       b = buf("hello")
-      assert Motion.find_char_backward(b, {0, 4}, "z") == {0, 4}
+      assert Motion.find_char_backward(b, {0, 4}, "z") == :no_motion
     end
   end
 
@@ -38,9 +38,9 @@ defmodule Minga.Editing.Motion.CharTest do
       assert Motion.till_char_forward(b, {0, 0}, "o") == {0, 3}
     end
 
-    test "returns original position when char not found" do
+    test "reports no motion when char is not found" do
       b = buf("hello")
-      assert Motion.till_char_forward(b, {0, 0}, "z") == {0, 0}
+      assert Motion.till_char_forward(b, {0, 0}, "z") == :no_motion
     end
   end
 
@@ -50,9 +50,9 @@ defmodule Minga.Editing.Motion.CharTest do
       assert Motion.till_char_backward(b, {0, 7}, "o") == {0, 5}
     end
 
-    test "returns original position when char not found" do
+    test "reports no motion when char is not found" do
       b = buf("hello")
-      assert Motion.till_char_backward(b, {0, 4}, "z") == {0, 4}
+      assert Motion.till_char_backward(b, {0, 4}, "z") == :no_motion
     end
   end
 
@@ -91,7 +91,7 @@ defmodule Minga.Editing.Motion.CharTest do
             ] do
           case Enum.at(candidates, count - 1) do
             nil ->
-              assert Motion.find_char(doc, start, direction, "é", count, kind) == start
+              assert Motion.find_char(doc, start, direction, "é", count, kind) == :no_motion
               assert Char.operator_range(doc, start, direction, "é", count, kind) == :no_motion
 
             index ->

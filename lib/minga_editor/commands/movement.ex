@@ -30,6 +30,7 @@ defmodule MingaEditor.Commands.Movement do
   alias MingaEditor.Commands.Helpers
   alias MingaEditor.FoldMap
   alias MingaEditor.Layout
+  alias MingaEditor.MacroReplay
   alias MingaEditor.Mouse.BufferScroll
   alias MingaEditor.RenderModel.Window.RowLayout
   alias MingaEditor.Shell.Runtime
@@ -341,11 +342,9 @@ defmodule MingaEditor.Commands.Movement do
   # ── Find-char motions ─────────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:find_char, dir, char, count}) do
-    Helpers.apply_find_char(buf, dir, char, count, :initial)
-
     state
     |> MingaEditor.Editing.remember_find_char(dir, char)
-    |> reset_desired_col()
+    |> execute_find_char(buf, dir, char, count, :initial)
   end
 
   def execute(state, :repeat_find_char), do: execute(state, {:repeat_find_char, 1})
@@ -357,22 +356,19 @@ defmodule MingaEditor.Commands.Movement do
         %{workspace: %{editing: %{last_find_char: {dir, char}}, buffers: %{active: buf}}} = state,
         {:repeat_find_char, count}
       ) do
-    Helpers.apply_find_char(buf, dir, char, count, :repeat)
-    reset_desired_col(state)
+    execute_find_char(state, buf, dir, char, count, :repeat)
   end
 
-  def execute(state, {:repeat_find_char, _count}), do: state
+  def execute(state, {:repeat_find_char, _count}), do: MacroReplay.abort(state)
 
   def execute(
         %{workspace: %{editing: %{last_find_char: {dir, char}}, buffers: %{active: buf}}} = state,
         {:repeat_find_char_reverse, count}
       ) do
-    reverse_dir = Helpers.reverse_find_direction(dir)
-    Helpers.apply_find_char(buf, reverse_dir, char, count, :repeat)
-    reset_desired_col(state)
+    execute_find_char(state, buf, Helpers.reverse_find_direction(dir), char, count, :repeat)
   end
 
-  def execute(state, {:repeat_find_char_reverse, _count}), do: state
+  def execute(state, {:repeat_find_char_reverse, _count}), do: MacroReplay.abort(state)
 
   # ── Bracket matching ──────────────────────────────────────────────────────
 
@@ -1121,6 +1117,23 @@ defmodule MingaEditor.Commands.Movement do
     end)
 
     state
+  end
+
+  @spec execute_find_char(
+          state(),
+          pid(),
+          Mode.State.find_direction(),
+          String.t(),
+          pos_integer(),
+          :initial | :repeat
+        ) :: state()
+  defp execute_find_char(state, buf, dir, char, count, kind) do
+    state = reset_desired_col(state)
+
+    case Helpers.apply_find_char(buf, dir, char, count, kind) do
+      :ok -> state
+      :no_motion -> MacroReplay.abort(state)
+    end
   end
 
   @spec reset_desired_col(state()) :: state()

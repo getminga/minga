@@ -161,7 +161,7 @@ defmodule Minga.Buffer.Process do
           | :review_capture_failed
           | {:checkpoint_failed, term()}
   @type edit_delta_update :: {:ok, [EditDelta.t()]} | :reset_required
-  @type motion_fun :: (Document.t(), Document.position() -> Document.position())
+  @type motion_fun :: (Document.t(), Document.position() -> Document.position() | :no_motion)
   @typep review_target_input :: UndoHistory.review_target() | UndoHistory.rejected_unit()
 
   @type review_lines :: :whole | :current | :last | {non_neg_integer(), non_neg_integer()}
@@ -718,8 +718,8 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:resolve_utf16_position_if_version, version, line, column})
   end
 
-  @doc "Applies a cursor motion inside the buffer process."
-  @spec apply_motion(GenServer.server(), motion_fun()) :: :ok
+  @doc "Applies a cursor motion inside the buffer process, preserving an explicit miss."
+  @spec apply_motion(GenServer.server(), motion_fun()) :: :ok | :no_motion
   def apply_motion(server, motion_fn) when is_function(motion_fn, 2) do
     GenServer.call(server, {:apply_motion, motion_fn})
   end
@@ -2891,9 +2891,15 @@ defmodule Minga.Buffer.Process do
 
   def handle_call({:apply_motion, motion_fn}, _from, state) when is_function(motion_fn, 2) do
     cursor = Document.cursor(state.document)
-    new_pos = motion_fn.(state.document, cursor)
-    new_buf = Cursor.place(state.document, new_pos)
-    {:reply, :ok, %{state | document: new_buf}}
+
+    case motion_fn.(state.document, cursor) do
+      :no_motion ->
+        {:reply, :no_motion, state}
+
+      new_pos ->
+        new_buf = Cursor.place(state.document, new_pos)
+        {:reply, :ok, %{state | document: new_buf}}
+    end
   end
 
   def handle_call(:save, _from, state), do: save_current_reply(state)
