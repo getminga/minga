@@ -688,6 +688,107 @@ defmodule MingaEditor.Frontend.GUISearchTest do
       assert Buffer.content(ctx.buffer) == "bar bar bar"
       assert notice_message(ctx) == "3 replacements"
     end
+
+    test "Replace All refuses read-only buffers without reporting replacements" do
+      ctx = start_editor("foo foo")
+      send_search_focus(ctx, true)
+      send_search_query(ctx, "foo")
+      revision = Buffer.sync_revision(ctx.buffer)
+      :ok = Buffer.set_read_only(ctx.buffer, true)
+
+      send_search_action(ctx, {:replace_all, "bar"})
+
+      assert Buffer.content(ctx.buffer) == "foo foo"
+      assert Buffer.sync_revision(ctx.buffer) == revision
+      assert BufferProcess.last_undo_source(ctx.buffer) == nil
+      assert notice_message(ctx) == "Buffer is read-only"
+    end
+
+    test "Replace All preserves an edit queued after its content snapshot" do
+      ctx = start_editor("foo foo")
+      send_search_focus(ctx, true)
+      send_search_query(ctx, "foo")
+      Buffer.move_to(ctx.buffer, {0, 0})
+
+      [insert] =
+        queue_after_replace_all_snapshot(ctx, [
+          {:insert_text, "new ", Minga.Buffer.EditSource.user()}
+        ])
+
+      send_search_action(ctx, {:replace_all, "bar"})
+      assert_receive {^insert, :ok}
+
+      assert Buffer.content(ctx.buffer) == "new foo foo"
+
+      assert notice_message(ctx) ==
+               "Search results changed; wait for Find to finish and try again"
+
+      assert :ok = Buffer.undo(ctx.buffer)
+      assert Buffer.content(ctx.buffer) == "foo foo"
+    end
+
+    test "Replace All refuses a generation made stale by an intervening edit and undo" do
+      ctx = start_editor("foo foo")
+      send_search_focus(ctx, true)
+      send_search_query(ctx, "foo")
+      {version, sequence} = Buffer.sync_revision(ctx.buffer)
+
+      [insert, undo] =
+        queue_after_replace_all_snapshot(ctx, [
+          {:insert_text, "new ", Minga.Buffer.EditSource.user()},
+          :undo
+        ])
+
+      send_search_action(ctx, {:replace_all, "bar"})
+      assert_receive {^insert, :ok}
+      assert_receive {^undo, :ok}
+
+      assert Buffer.content(ctx.buffer) == "foo foo"
+      assert {^version, changed_sequence} = Buffer.sync_revision(ctx.buffer)
+      assert changed_sequence > sequence
+
+      assert notice_message(ctx) ==
+               "Search results changed; wait for Find to finish and try again"
+    end
+
+    test "Replace All commits all matches as one undoable user edit" do
+      ctx = start_editor("foo foo\nfoo")
+      send_search_focus(ctx, true)
+      send_search_query(ctx, "foo")
+
+      send_search_action(ctx, {:replace_all, "bar"})
+
+      assert Buffer.content(ctx.buffer) == "bar bar\nbar"
+      assert notice_message(ctx) == "3 replacements"
+      assert BufferProcess.last_undo_source(ctx.buffer) == :user
+      assert :ok = Buffer.undo(ctx.buffer)
+      assert Buffer.content(ctx.buffer) == "foo foo\nfoo"
+      assert BufferProcess.last_undo_source(ctx.buffer) == nil
+    end
+  end
+
+  # The real buffer handles the snapshot first, then these already queued edits,
+  # and finally the editor's replacement commit. No scheduler timing is needed.
+  defp queue_after_replace_all_snapshot(ctx, requests) do
+    editor = ctx.editor
+    parent = self()
+    tagged_requests = Enum.map(requests, &{make_ref(), &1})
+
+    hook = fn
+      :armed, {:in, {:"$gen_call", {^editor, _tag}, request}}, _state
+      when request in [:content_with_version, :text_snapshot] ->
+        Enum.each(tagged_requests, fn {tag, edit} ->
+          send(self(), {:"$gen_call", {parent, tag}, edit})
+        end)
+
+        :done
+
+      status, _event, _state ->
+        status
+    end
+
+    :ok = :sys.install(ctx.buffer, {:replace_all_interleave, hook, :armed})
+    Enum.map(tagged_requests, &elem(&1, 0))
   end
 
   defp select_first_match(ctx, query) do
