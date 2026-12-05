@@ -242,28 +242,13 @@ def measure_pair(launcher, out, seconds, record_sample, model_picker=False):
                 os.close(terminal)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--launcher", type=Path, required=True, help="Packaged launchers/minga or the app's bundled minga-tui")
-    parser.add_argument("--revision", required=True, help="Full commit SHA used when assembling that release")
-    parser.add_argument("--output", required=True, type=Path, help="New directory for the summary and raw evidence")
-    parser.add_argument("--runs", type=int, default=20, help="Cold/warm pairs (at least 20)")
-    parser.add_argument("--timeout", type=float, default=30, help="Seconds before a missing screen fails the run")
-    parser.add_argument("--model-picker", action="store_true", help="Also time first frame, input readiness, and populated model picker opens")
-    args = parser.parse_args()
-    if args.runs < 20 or not math.isfinite(args.timeout) or args.timeout <= 0:
-        parser.error("--runs must be at least 20 and --timeout must be positive and finite")
-    if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
-        parser.error("--revision must be a full source commit SHA")
-    launcher = args.launcher.resolve()
-    if not launcher.is_file() or not os.access(launcher, os.X_OK):
-        parser.error("--launcher must be an executable shipping launcher")
-    args.output.mkdir(parents=True, exist_ok=False)
+def prepare_timing(launcher, revision, output, model_picker):
+    output.mkdir(parents=True, exist_ok=False)
     identity = {
-        "revision": args.revision,
+        "revision": revision,
         "build_mode": "shipping-release",
         "fixture": "native-offline-openai-model-discovery-v1",
-        "model_picker": args.model_picker,
+        "model_picker": model_picker,
         "os": platform.platform(),
         "machine": platform.machine(),
         "cpu_count": os.cpu_count(),
@@ -271,23 +256,39 @@ def main():
         "launcher_sha256": hashlib.sha256(launcher.read_bytes()).hexdigest(),
         "terminal": {"columns": COLUMNS, "rows": ROWS, "term": "xterm-256color"},
     }
-    (args.output / "identity.json").write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
+    (output / "identity.json").write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
     values = {"cold": [], "warm": []}
-    if args.model_picker:
+    if model_picker:
         values.update({condition: [] for condition in (
             "boot_first_frame", "boot_input_ready", "picker_first_open", "picker_reopen", "picker_other_conversation",
         )})
-    with (args.output / "samples.ndjson").open("w", encoding="utf-8", buffering=1) as samples:
-        for index in range(1, args.runs + 1):
-            out = args.output / f"pair-{index:03}"
+    return identity, values
+
+
+def measure_series(cases, runs, timeout, model_picker):
+    timing = {label: prepare_timing(launcher, revision, output, model_picker)
+              for label, (launcher, revision, output) in cases.items()}
+    labels = list(cases)
+    for index in range(1, runs + 1):
+        # Alternate order on the same runner to reduce temperature and load bias.
+        for label in labels if index % 2 else reversed(labels):
+            launcher, _, output = cases[label]
+            _, values = timing[label]
+            out = output / f"pair-{index:03}"
             out.mkdir()
+            with (output / "samples.ndjson").open("a", encoding="utf-8", buffering=1) as samples:
+                def record(sample):
+                    samples.write(json.dumps({"pair": index, **sample}) + "\n")
+                    values[sample["condition"]].append(sample["elapsed_ns"])
 
-            def record(sample):
-                samples.write(json.dumps({"pair": index, **sample}) + "\n")
-                values[sample["condition"]].append(sample["elapsed_ns"])
+                measure_pair(launcher, out, timeout, record, model_picker=model_picker)
+        print(f"Completed pair {index}/{runs}", flush=True)
+    for label, (_, _, output) in cases.items():
+        identity, values = timing[label]
+        summarize_timing(label, output, identity, values)
 
-            measure_pair(launcher, out, args.timeout, record, model_picker=args.model_picker)
 
+def summarize_timing(label, output, identity, values):
     for value in values.values():
         value.sort()
     summary = {
@@ -297,9 +298,42 @@ def main():
         }}
         for condition, results in values.items()
     }
-    (args.output / "summary.json").write_text(json.dumps({**identity, "timing": summary}, indent=2) + "\n", encoding="utf-8")
+    (output / "summary.json").write_text(json.dumps({**identity, "timing": summary}, indent=2) + "\n", encoding="utf-8")
     for condition, stats in summary.items():
-        print(f"{condition}: n={stats['samples']} p50={stats['p50_ms']} ms p95={stats['p95_ms']} ms")
+        print(f"{label} {condition}: n={stats['samples']} p50={stats['p50_ms']} ms p95={stats['p95_ms']} ms")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--launcher", type=Path, required=True, help="Packaged launchers/minga or the app's bundled minga-tui")
+    parser.add_argument("--revision", required=True, help="Full commit SHA used when assembling that release")
+    parser.add_argument("--baseline-launcher", type=Path, help="Packaged baseline launcher to measure on the same machine")
+    parser.add_argument("--baseline-revision", help="Full commit SHA used when assembling the baseline")
+    parser.add_argument("--output", required=True, type=Path, help="New directory for the summary and raw evidence")
+    parser.add_argument("--runs", type=int, default=20, help="Cold/warm pairs (at least 20)")
+    parser.add_argument("--timeout", type=float, default=30, help="Seconds before a missing screen fails the run")
+    parser.add_argument("--model-picker", action="store_true", help="Also time first frame, input readiness, and populated model picker opens")
+    args = parser.parse_args()
+    if args.runs < 20 or not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--runs must be at least 20 and --timeout must be positive and finite")
+    if bool(args.baseline_launcher) != bool(args.baseline_revision):
+        parser.error("--baseline-launcher and --baseline-revision must be supplied together")
+    cases = {"candidate": (args.launcher, args.revision, args.output)}
+    if args.baseline_launcher:
+        cases = {
+            "baseline": (args.baseline_launcher, args.baseline_revision, args.output / "baseline"),
+            "candidate": (args.launcher, args.revision, args.output / "candidate"),
+        }
+    for label, (launcher, revision, output) in cases.items():
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            parser.error(f"{label} revision must be a full source commit SHA")
+        launcher = launcher.resolve()
+        if not launcher.is_file() or not os.access(launcher, os.X_OK):
+            parser.error(f"{label} launcher must be an executable shipping launcher")
+        cases[label] = launcher, revision, output
+    if args.baseline_launcher:
+        args.output.mkdir(parents=True, exist_ok=False)
+    measure_series(cases, args.runs, args.timeout, args.model_picker)
 
 
 if __name__ == "__main__":
