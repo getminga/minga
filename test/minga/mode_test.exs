@@ -142,16 +142,16 @@ defmodule Minga.ModeTest do
       assert commands == []
     end
 
-    test "a emits move_right then transitions to insert", %{state: state} do
+    test "a moves after the current character then transitions to insert", %{state: state} do
       {new_mode, commands, _new_state} = Mode.process(:normal, {?a, 0}, state)
       assert new_mode == :insert
-      assert commands == [:move_right]
+      assert commands == [:move_after_character]
     end
 
     test "A moves after line end then transitions to insert", %{state: state} do
       {new_mode, commands, _new_state} = Mode.process(:normal, {?A, 0}, state)
       assert new_mode == :insert
-      assert commands == [:move_to_line_end, :move_right]
+      assert commands == [:move_to_line_end, :move_after_character]
     end
 
     test "I emits move_to_line_start then transitions to insert", %{state: state} do
@@ -250,9 +250,8 @@ defmodule Minga.ModeTest do
     test "count does not multiply execute_then_transition (e.g. 3a)", %{state: state} do
       {_, _, s1} = Mode.process(:normal, {?3, 0}, state)
       {new_mode, commands, _} = Mode.process(:normal, {?a, 0}, s1)
-      # a gives [:move_right], not repeated 3 times
       assert new_mode == :insert
-      assert commands == [:move_right]
+      assert commands == [:move_after_character]
     end
   end
 

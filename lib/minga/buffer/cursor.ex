@@ -69,6 +69,12 @@ defmodule Minga.Buffer.Cursor do
 
   def move(%Document{} = doc, :down), do: place(doc, {doc.cursor_line + 1, doc.cursor_col})
 
+  @doc "Moves to the insertion position after the current character, without leaving its row."
+  @spec move_after_character(Document.t()) :: Document.t()
+  def move_after_character(%Document{after: <<?\n, _::binary>>} = doc), do: doc
+  def move_after_character(%Document{after: <<?\r, ?\n, _::binary>>} = doc), do: doc
+  def move_after_character(%Document{} = doc), do: move(doc, :right)
+
   @doc """
   Places the cursor at the nearest valid caret position for the requested editor position.
 

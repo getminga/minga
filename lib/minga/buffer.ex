@@ -585,6 +585,10 @@ defmodule Minga.Buffer do
   @spec move(t(), direction()) :: :ok
   defdelegate move(server, direction), to: BufferProcess
 
+  @doc "Move after the current character while staying on the same row."
+  @spec move_after_character(t()) :: :ok
+  defdelegate move_after_character(server), to: BufferProcess
+
   @doc "Move cursor if possible, returning the result position and whether a boundary was hit."
   @spec move_if_possible(t(), :left | :right) ::
           {:ok, position()} | {:at_boundary, position()}

@@ -104,7 +104,7 @@ defmodule Minga.Mode.NormalBracketNavTest do
     test "a with no prefix pending enters insert mode (append)" do
       state = %ModeState{}
 
-      assert {:execute_then_transition, [:move_right], :insert, _} =
+      assert {:execute_then_transition, [:move_after_character], :insert, _} =
                Normal.handle_key({?a, 0}, state)
     end
 
