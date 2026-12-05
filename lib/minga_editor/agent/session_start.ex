@@ -53,7 +53,7 @@ defmodule MingaEditor.Agent.SessionStart do
     :start_request,
     :phase
   ]
-  defstruct @enforce_keys ++ [:folder_notice]
+  defstruct [:folder_notice | @enforce_keys]
 
   @doc "Enables persistent model preferences for sessions using the application's global config."
   @spec model_defaults(EditorState.t()) ::
@@ -285,7 +285,11 @@ defmodule MingaEditor.Agent.SessionStart do
       |> TraditionalState.agent()
       |> AgentState.apply_session_snapshot(session, :idle, nil, nil, nil)
 
-    Workflow.install_agent_state(state, agent)
+    state = Workflow.install_agent_state(state, agent)
+
+    if state.workspace.agent_ui.panel.input_focused,
+      do: MingaEditor.Commands.AgentSubStates.refresh_model_argument(state),
+      else: state
   end
 
   defp install_conversation_cache(state, _id, _session), do: state

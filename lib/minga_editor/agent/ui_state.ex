@@ -502,7 +502,10 @@ defmodule MingaEditor.Agent.UIState do
   end
 
   def set_input_focused(%__MODULE__{panel: panel} = state, false) do
-    clear_prefix(%{state | panel: %{panel | input_focused: false}})
+    clear_prefix(%{
+      state
+      | panel: Panel.clear_mention_completion(%{panel | input_focused: false})
+    })
   end
 
   @doc """

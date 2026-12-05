@@ -38,7 +38,9 @@ defmodule MingaEditor.Input.AgentPanel do
   @spec handle_paste(state(), String.t()) :: MingaEditor.Input.Handler.result()
   def handle_paste(state, text) do
     if MingaEditor.FocusOwner.buffer_edit_target(state) == :composer,
-      do: {:handled, AgentCommands.input_paste(state, text)},
+      do:
+        {:handled,
+         state |> AgentCommands.input_paste(text) |> AgentSubStates.refresh_model_argument()},
       else: {:passthrough, state}
   end
 
@@ -177,8 +179,11 @@ defmodule MingaEditor.Input.AgentPanel do
 
   defp handle_panel_self_insert(state, cp, mods) do
     case Minga.Editing.LineEdit.edit_for_key({cp, mods}) do
-      nil -> dispatch_prompt_via_mode_fsm(state, cp, mods)
-      edit -> composer_line_edit(state, edit)
+      nil ->
+        state |> dispatch_prompt_via_mode_fsm(cp, mods) |> AgentSubStates.refresh_model_argument()
+
+      edit ->
+        composer_line_edit(state, edit)
     end
   end
 

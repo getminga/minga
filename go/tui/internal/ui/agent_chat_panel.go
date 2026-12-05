@@ -143,16 +143,21 @@ func (m Model) agentPanelHeight() int {
 
 func (m Model) renderAgentMainColumn(chat protocol.AgentChat, width int, budget int, empty bool) []string {
 	composer := m.renderAgentComposerWithLimit(chat, width, m.agentComposerBudget(chat, budget))
+	// Completion takes rows from the transcript, never from the composer or
+	// queue. Those surfaces retain their reported fit and pointer geometry.
+	available := budget - len(composer) - m.queueViewport.box.Height
+	completion := m.renderAgentPromptCompletion(chat.Completion, width, available)
 	if chat.Lifecycle != protocol.AgentChatConversation {
-		lines := m.renderAgentLifecycleNotice(chat, width, budget-len(composer))
-		lines = append(lines, m.renderAgentResidentTranscript(budget-len(composer)-len(lines), width)...)
-		for len(lines)+len(composer) < budget {
+		transcriptBudget := budget - len(composer) - len(completion)
+		lines := m.renderAgentLifecycleNotice(chat, width, transcriptBudget)
+		lines = append(lines, m.renderAgentResidentTranscript(transcriptBudget-len(lines), width)...)
+		for len(lines) < transcriptBudget {
 			lines = append(lines, m.renderAgentBlankLine(width))
 		}
-		return append(lines, composer...)
+		return append(append(lines, completion...), composer...)
 	}
 	lines := make([]string, 0, budget)
-	_, statusHeight, contentBudget, messageBudget := agentMainColumnBudgets(chat, len(composer), budget-m.queueViewport.box.Height)
+	_, statusHeight, contentBudget, messageBudget := agentMainColumnBudgets(chat, len(composer), budget-m.queueViewport.box.Height-len(completion))
 	messageCount := m.transcript.len()
 	sparse := messageCount <= 1 && chat.Pending == "" && strings.TrimSpace(chat.Prompt) == ""
 	if chat.Pending != "" && len(lines) < contentBudget {
@@ -178,6 +183,7 @@ func (m Model) renderAgentMainColumn(chat protocol.AgentChat, width int, budget 
 	if statusHeight > 0 {
 		lines = append(lines, m.renderAgentTranscriptSummary(chat, width))
 	}
+	lines = append(lines, completion...)
 	lines = m.appendAgentQueue(lines)
 	lines = append(lines, composer...)
 	return takeLines(lines, budget)
@@ -264,12 +270,13 @@ func (m Model) agentTranscriptPageSize() int {
 	mainWidth := max(body.Width-2, 1)
 	mainBudget := max(limit-agentPanelHeaderRows(limit), 0)
 	composerRows := agentComposerAllocation(chat, mainWidth, m.agentComposerBudget(chat, mainBudget)).height
+	completionRows := agentPromptCompletionRows(chat.Completion, mainBudget-composerRows-m.queueViewport.box.Height)
 	if chat.Lifecycle != protocol.AgentChatConversation {
-		transcriptBudget := mainBudget - composerRows
+		transcriptBudget := mainBudget - composerRows - completionRows
 		notice := m.renderAgentLifecycleNotice(chat, mainWidth, transcriptBudget)
 		return max(transcriptBudget-len(notice), 1)
 	}
-	_, _, _, messageBudget := agentMainColumnBudgets(chat, composerRows, mainBudget-m.queueViewport.box.Height)
+	_, _, _, messageBudget := agentMainColumnBudgets(chat, composerRows, mainBudget-m.queueViewport.box.Height-completionRows)
 	return max(messageBudget, 1)
 }
 

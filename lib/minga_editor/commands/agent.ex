@@ -261,17 +261,21 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   @spec submit_prompt_text(state(), String.t(), boolean()) :: state()
-  defp submit_prompt_text(state, text, true) do
+  defp submit_prompt_text(state, text, true), do: submit_slash_command(state, text)
+
+  defp submit_prompt_text(state, text, false) do
+    send_prompt_to_llm(state, text)
+  end
+
+  @doc "Executes explicitly selected slash input without dispatching the composer's Continue action."
+  @spec submit_slash_command(state(), String.t()) :: state()
+  def submit_slash_command(state, text) do
     if SlashCommand.known_command?(text) do
       state = clear_submitted_slash_input(state, text)
       execute_slash_command(state, text)
     else
       report_unknown_slash_command(state, text)
     end
-  end
-
-  defp submit_prompt_text(state, text, false) do
-    send_prompt_to_llm(state, text)
   end
 
   @spec reject_indented_credential_command(state()) :: state()

@@ -246,7 +246,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
                SlashCommand.completion_candidates(mock_state(session: session), "model gpt")
 
       id = MingaAgent.ModelSelection.id(candidate.selection)
-      assert completion.label == id
+      assert completion.label == "GPT-4o · test API"
       assert completion.insert == "model #{id}"
       assert completion.description =~ "GPT-4o"
       assert completion.description =~ "test:env"
@@ -267,12 +267,12 @@ defmodule MingaEditor.Agent.SlashCommandTest do
 
       session = start_session(dir, provider_opts: [candidates: candidates])
 
-      labels =
+      inserts =
         SlashCommand.completion_candidates(mock_state(session: session), "model zz")
-        |> Enum.map(& &1.label)
+        |> Enum.map(& &1.insert)
 
-      expected_ids = Enum.map(candidates, &MingaAgent.ModelSelection.id(&1.selection))
-      assert MapSet.new(labels) == MapSet.new(expected_ids)
+      expected = Enum.map(candidates, &"model #{MingaAgent.ModelSelection.id(&1.selection)}")
+      assert MapSet.new(inserts) == MapSet.new(expected)
     end
   end
 

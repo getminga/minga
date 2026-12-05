@@ -328,6 +328,175 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       assert comp.prefix == "mo"
       assert comp.slash_candidates == [{"model", "Set the model: /model <name>"}]
     end
+
+    test "typing or accepting model opens provider-labelled argument suggestions and filters the current query" do
+      alias MingaAgent.{ModelCandidate, ModelSelection}
+      alias MingaAgent.Test.{ModelPickerSession, ModelSelectionFixture}
+      alias MingaEditor.Agent.SlashModelCompletion
+      alias MingaEditor.Agent.ConnectionAction
+      alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+      alias MingaEditor.Agent.UIState
+      alias MingaEditor.Commands.AgentSubStates
+      alias MingaEditor.Input.AgentPanel
+      alias MingaEditor.Shell.Traditional.Workflow
+      alias MingaEditor.Effect.Outcome
+      alias MingaEditor.EffectScheduler
+
+      selections = [
+        ModelSelectionFixture.selection(
+          model_id: "sol",
+          display_name: "Sol",
+          model_provider: "openai"
+        ),
+        ModelSelectionFixture.selection(
+          model_id: "sonnet",
+          display_name: "Sonnet",
+          model_provider: "anthropic"
+        )
+      ]
+
+      candidates =
+        Enum.map(selections, &%ModelCandidate{selection: &1, favorite: false, current: false})
+
+      session = start_supervised!({ModelPickerSession, candidates})
+      tasks = start_supervised!({Task.Supervisor, []})
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      for origin <- [:typed, :accepted, :pasted] do
+        state =
+          base_state(keymap_scope: :agent, input_focused: true) |> mount_conversation(session)
+
+        state = %{
+          state
+          | effect_scheduler: scheduler,
+            frontend: %{state.frontend | rendering: :disabled}
+        }
+
+        state =
+          case origin do
+            :typed ->
+              walk_keys(state, Enum.map(~c"/model ", &{&1, 0}))
+
+            :accepted ->
+              walk_keys(state, [{?/, 0}, {?m, 0}, {?o, 0}, {13, 0}])
+
+            :pasted ->
+              assert {:handled, pasted} = AgentPanel.handle_paste(state, "/model ")
+              pasted
+          end
+
+        assert PromptBuffer.input_text(state.workspace.agent_ui) == "/model "
+
+        # Typing continues while the inventory is being discovered.
+        assert {:handled, state} = AgentPanel.handle_paste(state, "ant")
+
+        assert_receive {:effect_result, ^scheduler,
+                        %Outcome{request: %{effect: %SlashModelCompletion{}}} = outcome},
+                       2_000
+
+        assert {:noreply, state} =
+                 MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
+
+        assert [{"Sonnet · anthropic API", _}] =
+                 state.workspace.agent_ui.panel.mention_completion.slash_candidates
+
+        state = walk_keys(state, [{?z, 0}])
+        assert state.workspace.agent_ui.panel.mention_completion.candidates == []
+        state = walk_keys(state, [{127, 0}, {127, 0}, {127, 0}, {127, 0}])
+        assert [_, _] = state.workspace.agent_ui.panel.mention_completion.candidates
+
+        state = walk_keys(state, [{57_353, 0}])
+        assert state.workspace.agent_ui.panel.mention_completion.selected == 1
+        selected = Enum.at(selections, 1)
+        selected_id = ModelSelection.id(selected)
+
+        state = walk_keys(state, Enum.map(~c"sonnetjunk", &{&1, 0}))
+        Minga.Buffer.move_to(state.workspace.agent_ui.panel.prompt_buffer, {0, 13})
+        state = AgentSubStates.refresh_model_argument(state)
+        assert PromptBuffer.input_text(state.workspace.agent_ui) == "/model sonnetjunk"
+
+        assert [{"Sonnet · anthropic API", _}] =
+                 state.workspace.agent_ui.panel.mention_completion.slash_candidates
+
+        if origin == :pasted do
+          target = ConnectionTarget.new(session, "fixture-agent", hd(selections), make_ref())
+
+          connection = %ConnectionSnapshot{
+            target: target,
+            credential_readiness: :configured,
+            model_selection: hd(selections),
+            provider_phase: :running,
+            operation: :idle,
+            problem: nil
+          }
+
+          state =
+            Workflow.install_agent_ui(
+              state,
+              UIState.project_connection(state.workspace.agent_ui, connection)
+            )
+
+          agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+          state =
+            Workflow.install_agent_state(
+              state,
+              AgentState.project_continue_target(
+                agent,
+                session,
+                {"fixture-agent", "stopped-turn"}
+              )
+            )
+
+          state = walk_keys(state, [{13, 0}])
+
+          assert_receive {:effect_result, ^scheduler,
+                          %Outcome{
+                            request: %{effect: %ConnectionAction{intent: {:model, ^selected_id}}},
+                            value: {:completed, :applied}
+                          }},
+                         2_000
+
+          assert PromptBuffer.input_text(state.workspace.agent_ui) == ""
+        else
+          state = walk_keys(state, [{9, 0}])
+          assert PromptBuffer.input_text(state.workspace.agent_ui) == "/model #{selected_id} "
+          assert state.workspace.agent_ui.panel.mention_completion == nil
+        end
+      end
+    end
+
+    test "horizontal arrows edit the query cursor rather than inserting special key codepoints" do
+      state = base_state(keymap_scope: :agent, agentic_active: true, input_focused: true)
+      state = focus_prompt(state, "/model sol")
+      buffer = state.workspace.agent_ui.panel.prompt_buffer
+      Minga.Buffer.move_to(buffer, {0, 10})
+
+      for key <- [57_350, 0xF702] do
+        completion = %{
+          prefix: "model sol",
+          all_files: [],
+          candidates: [],
+          selected: 0,
+          anchor_line: 0,
+          anchor_col: 0,
+          slash_candidates: [],
+          model_lookup: {:listed, self(), []}
+        }
+
+        state =
+          MingaEditor.Shell.Traditional.Workflow.install_agent_panel(state, %{
+            state.workspace.agent_ui.panel
+            | mention_completion: completion
+          })
+
+        Minga.Buffer.move_to(buffer, {0, 10})
+        state = walk_keys(state, [{key, 0}])
+        assert PromptBuffer.input_text(state.workspace.agent_ui) == "/model sol"
+        assert PromptBuffer.input_cursor(state.workspace.agent_ui.panel) == {0, 9}
+      end
+    end
   end
 
   describe "editor scope — panel mention completion" do
