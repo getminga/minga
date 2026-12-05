@@ -85,10 +85,11 @@ defmodule MingaEditor.KeyDispatch do
     {_, new_mode_state} = VimModel.to_editor(new_vim_state)
 
     {new_mode, commands, new_mode_state, state, executed?} =
-      admit_operator(new_mode, commands, new_mode_state, state)
+      admit_key_command(new_mode, commands, new_mode_state, state, key)
 
-    # Record keys for dot repeat, unless we're currently replaying.
-    state = ChangeTracking.maybe_record_change(state, old_mode, new_mode, commands, key)
+    # Normal character deletions record their keys inside the advised commit,
+    # so a rejected edit never replaces the previous dot recording.
+    state = record_admitted_change(state, old_mode, new_mode, commands, key, executed?)
 
     # Record keys into macro register if actively recording (and not replaying).
     state = MacroReplay.maybe_record_key(state, key, commands)
@@ -164,6 +165,20 @@ defmodule MingaEditor.KeyDispatch do
     end
   end
 
+  @spec record_admitted_change(
+          EditorState.t(),
+          Mode.mode(),
+          Mode.mode(),
+          [Mode.command()],
+          ChangeRecorder.key(),
+          boolean()
+        ) :: EditorState.t()
+  defp record_admitted_change(state, :normal, _new_mode, _commands, _key, true), do: state
+
+  defp record_admitted_change(state, old_mode, new_mode, commands, key, _executed?) do
+    ChangeTracking.maybe_record_change(state, old_mode, new_mode, commands, key)
+  end
+
   @spec execute_pending_commands(EditorState.t(), [Mode.command()], Mode.mode(), boolean()) ::
           EditorState.t()
   defp execute_pending_commands(state, _commands, _old_mode, true), do: state
@@ -237,28 +252,42 @@ defmodule MingaEditor.KeyDispatch do
 
   defp abort_stationary_motion(state, nil), do: state
 
-  @spec admit_operator(
+  @spec admit_key_command(
           Mode.mode(),
           [Mode.command()],
           Mode.state(),
-          EditorState.t()
+          EditorState.t(),
+          ChangeRecorder.key()
         ) :: {Mode.mode(), [Mode.command()], Mode.state(), EditorState.t(), boolean()}
-  defp admit_operator(
+  defp admit_key_command(
+         new_mode,
+         [{name, _count} = command],
+         mode_state,
+         %{workspace: %{editing: %{mode: :normal}, buffers: %{active: buf}}} = state,
+         key
+       )
+       when is_pid(buf) and name in [:delete_chars_at, :delete_chars_before] do
+    admit_character_delete(new_mode, command, mode_state, state, key)
+  end
+
+  defp admit_key_command(
          :normal,
          [],
          mode_state,
          %{workspace: %{editing: %{mode: :operator_pending, mode_state: %{pending_find: dir}}}} =
-           state
+           state,
+         _key
        )
        when dir != nil do
     {:normal, [], mode_state, Editing.reset_active_register(state), false}
   end
 
-  defp admit_operator(
+  defp admit_key_command(
          new_mode,
          [command],
          mode_state,
-         %{workspace: %{editing: %{mode: :operator_pending}, buffers: %{active: buf}}} = state
+         %{workspace: %{editing: %{mode: :operator_pending}, buffers: %{active: buf}}} = state,
+         _key
        )
        when is_pid(buf) do
     case Commands.Helpers.prepare_operator_command(buf, state, command) do
@@ -297,8 +326,85 @@ defmodule MingaEditor.KeyDispatch do
     end
   end
 
-  defp admit_operator(new_mode, commands, mode_state, state),
+  defp admit_key_command(new_mode, commands, mode_state, state, _key),
     do: admit_counted_line_end(new_mode, commands, mode_state, state)
+
+  @spec admit_character_delete(
+          Mode.mode(),
+          Mode.command(),
+          Mode.state(),
+          EditorState.t(),
+          ChangeRecorder.key()
+        ) :: {Mode.mode(), [Mode.command()], Mode.state(), EditorState.t(), boolean()}
+  defp admit_character_delete(new_mode, command, mode_state, state, key) do
+    # Keep the existing window-based Insert guard, but the subsequent buffer
+    # receipt decides whether an advised deletion may actually change text.
+    case guard_read_only(new_mode, [command], mode_state, state) do
+      {:normal, [], mode_state, rejected} ->
+        {:normal, [], mode_state, rejected, true}
+
+      {mode, [^command], mode_state, state} ->
+        execute_character_delete(mode, command, mode_state, state, key)
+    end
+  end
+
+  @spec execute_character_delete(
+          Mode.mode(),
+          Mode.command(),
+          Mode.state(),
+          EditorState.t(),
+          ChangeRecorder.key()
+        ) :: {Mode.mode(), [Mode.command()], Mode.state(), EditorState.t(), boolean()}
+  defp execute_character_delete(new_mode, command, mode_state, state, key) do
+    execute = &commit_character_delete(&1, command, new_mode, mode_state, key)
+
+    state = Config.wrap_with_advice(command_name(command), execute).(state)
+
+    case CoreEditing.mode(state) do
+      :normal ->
+        normal_state = if new_mode == :normal, do: mode_state, else: Mode.initial_state()
+        {:normal, [command], normal_state, clear_pending_change_keys(state), true}
+
+      mode ->
+        {mode, [command], Editing.mode_state(state), state, true}
+    end
+  end
+
+  @spec commit_character_delete(
+          EditorState.t(),
+          Mode.command(),
+          Mode.mode(),
+          Mode.state(),
+          ChangeRecorder.key()
+        ) :: EditorState.t()
+  defp commit_character_delete(
+         %{workspace: %{buffers: %{active: nil}}} = state,
+         _command,
+         _new_mode,
+         _mode_state,
+         _key
+       ),
+       do: ChangeTracking.reject_character_delete(state)
+
+  defp commit_character_delete(
+         %{workspace: %{buffers: %{active: buf}}} = state,
+         command,
+         new_mode,
+         mode_state,
+         key
+       ) do
+    undo = if new_mode == :insert, do: :separate, else: :coalesce
+
+    case Commands.Editing.apply_character_delete(state, buf, command, undo) do
+      {:ok, committed} ->
+        committed
+        |> ChangeTracking.maybe_record_change(:normal, new_mode, [command], key)
+        |> install_mode(new_mode, mode_state)
+
+      {:error, rejected} ->
+        ChangeTracking.reject_character_delete(rejected)
+    end
+  end
 
   # These operators commit inside advised execution before we record the key
   # or announce Insert. The pending mode is retained on a rejected commit.
@@ -441,6 +547,12 @@ defmodule MingaEditor.KeyDispatch do
   defp guard_read_only(mode, commands, mode_state, state)
        when mode in [:insert, :replace] do
     if active_buffer_read_only?(state) do
+      state =
+        case commands do
+          [{:delete_chars_at, _count}] -> ChangeTracking.reject_character_delete(state)
+          _ -> state
+        end
+
       {:normal, [], Mode.initial_state(),
        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, @read_only_msg)}
     else

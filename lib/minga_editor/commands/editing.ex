@@ -95,27 +95,12 @@ defmodule MingaEditor.Commands.Editing do
     state
   end
 
-  # Normal-mode x: deletes count character(s) at cursor and yanks them into the register.
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:delete_chars_at, count})
-      when is_integer(count) and count > 0 do
-    deleted = collect_chars_at(buf, count)
-
-    if deleted != "" do
-      Helpers.put_register(state, deleted, :delete)
-    else
-      state
-    end
-  end
-
-  # Normal-mode X: deletes count character(s) before cursor and yanks them into the register.
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:delete_chars_before, count})
-      when is_integer(count) and count > 0 do
-    deleted = collect_chars_before(buf, count)
-
-    if deleted != "" do
-      Helpers.put_register(state, deleted, :delete)
-    else
-      state
+  # Normal x/X (and the deletion in s) registers only bytes the buffer committed.
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {name, count} = command)
+      when name in [:delete_chars_at, :delete_chars_before] and is_integer(count) and count > 0 do
+    case apply_character_delete(state, buf, command, :coalesce) do
+      {:ok, state} -> state
+      {:error, state} -> ChangeTracking.reject_character_delete(state)
     end
   end
 
@@ -1332,52 +1317,27 @@ defmodule MingaEditor.Commands.Editing do
     :ok
   end
 
-  # Deletes `count` characters at the cursor, returning the concatenated deleted text.
-  @spec collect_chars_at(pid(), pos_integer()) :: String.t()
-  defp collect_chars_at(buf, count) do
-    Enum.reduce(1..count, "", fn _, acc ->
-      case grapheme_at_cursor(buf) do
-        "" ->
-          acc
+  @doc "Commits a same-row character deletion and registers exactly the deleted bytes."
+  @spec apply_character_delete(
+          state(),
+          pid(),
+          {:delete_chars_at | :delete_chars_before, pos_integer()},
+          :coalesce | :separate
+        ) :: {:ok, state()} | {:error, state()}
+  def apply_character_delete(state, buf, {command, count}, undo)
+      when command in [:delete_chars_at, :delete_chars_before] do
+    direction = if command == :delete_chars_at, do: :at, else: :before
 
-        grapheme ->
-          Buffer.delete_at(buf)
-          acc <> grapheme
-      end
-    end)
-  end
+    case Buffer.delete_row_chars(buf, direction, count, undo) do
+      {:ok, ""} ->
+        {:ok, state}
 
-  # Deletes `count` characters before the cursor, returning the concatenated
-  # deleted text in forward (reading) order.
-  @spec collect_chars_before(pid(), pos_integer()) :: String.t()
-  defp collect_chars_before(buf, count) do
-    Enum.reduce(1..count, "", fn _, acc ->
-      case grapheme_before_cursor(buf) do
-        "" ->
-          acc
+      {:ok, deleted} ->
+        {:ok, Helpers.put_register(state, deleted, :delete)}
 
-        grapheme ->
-          Buffer.delete_before(buf)
-          # Prepend because we're deleting right-to-left
-          grapheme <> acc
-      end
-    end)
-  end
-
-  # Returns the single grapheme at the cursor position, or "" if at end of line.
-  @spec grapheme_at_cursor(pid()) :: String.t()
-  defp grapheme_at_cursor(buf) do
-    {line, col} = Buffer.cursor(buf)
-    line_text = Buffer.lines(buf, line, 1) |> List.first() |> then(&(&1 || ""))
-
-    if col >= byte_size(line_text) do
-      ""
-    else
-      line_text
-      |> binary_part(col, byte_size(line_text) - col)
-      |> String.graphemes()
-      |> List.first()
-      |> then(&(&1 || ""))
+      {:error, :read_only} ->
+        {:error,
+         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")}
     end
   end
 
@@ -1416,20 +1376,6 @@ defmodule MingaEditor.Commands.Editing do
         text = Buffer.linewise_register_text(buf, start_line, end_line)
         Buffer.delete_lines(buf, start_line, end_line)
         {text, :linewise}
-    end
-  end
-
-  # Returns the single grapheme before the cursor position, or "" if at col 0.
-  @spec grapheme_before_cursor(pid()) :: String.t()
-  defp grapheme_before_cursor(buf) do
-    {line, col} = Buffer.cursor(buf)
-
-    if col == 0 do
-      ""
-    else
-      line_text = Buffer.lines(buf, line, 1) |> List.first() |> then(&(&1 || ""))
-      before = binary_part(line_text, 0, col)
-      before |> String.graphemes() |> Enum.at(-1) |> then(&(&1 || ""))
     end
   end
 

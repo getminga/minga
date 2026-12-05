@@ -135,6 +135,18 @@ defmodule MingaEditor.ChangeTracking do
     )
   end
 
+  @doc "Discards a rejected character deletion without replacing the previous dot recording."
+  @spec reject_character_delete(state()) :: state()
+  def reject_character_delete(state) do
+    recorder = Editing.change_recorder(state)
+
+    state
+    |> Editing.set_change_recorder(ChangeRecorder.cancel_recording(recorder))
+    |> Editing.reset_active_register()
+    |> abort_replay()
+    |> MingaEditor.MacroReplay.abort()
+  end
+
   # ── Recorder state machine ──────────────────────────────────────────────
 
   # Already recording: record key and check for change end.

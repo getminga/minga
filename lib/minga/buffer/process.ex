@@ -653,6 +653,15 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, :delete_at)
   end
 
+  @doc "Deletes up to `count` graphemes on the current row; `:separate` starts a new undo group on admission."
+  @spec delete_row_chars(GenServer.server(), :at | :before, pos_integer(), :coalesce | :separate) ::
+          {:ok, String.t()} | {:error, :read_only}
+  def delete_row_chars(server, direction, count, undo)
+      when direction in [:at, :before] and is_integer(count) and count > 0 and
+             undo in [:coalesce, :separate] do
+    GenServer.call(server, {:delete_row_chars, direction, count, undo})
+  end
+
   @doc "Moves the cursor in the given direction."
   @spec move(GenServer.server(), Document.direction()) :: :ok
   def move(server, direction) when direction in [:left, :right, :up, :down] do
@@ -2800,6 +2809,16 @@ defmodule Minga.Buffer.Process do
   def handle_call(:delete_at, _from, state) do
     result = Operation.delete_forward(state.document)
     {:reply, :ok, record_operation(state, result, EditSource.user())}
+  end
+
+  def handle_call({:delete_row_chars, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:delete_row_chars, direction, count, undo}, _from, state) do
+    state = if undo == :separate, do: break_operator_coalescing(state), else: state
+    {state, chunks} = collect_deleted_row_chars(state, direction, count, [])
+    text = if direction == :at, do: Enum.reverse(chunks), else: chunks
+    {:reply, {:ok, IO.iodata_to_binary(text)}, state}
   end
 
   def handle_call({:move, direction}, _from, state) do
@@ -7572,6 +7591,38 @@ defmodule Minga.Buffer.Process do
       %{state | document: Cursor.place(state.document, {line, min(col, end_col)})}
     else
       state
+    end
+  end
+
+  @spec collect_deleted_row_chars(state(), :at | :before, non_neg_integer(), [String.t()]) ::
+          {state(), [String.t()]}
+  defp collect_deleted_row_chars(state, _direction, 0, chunks), do: {state, chunks}
+
+  defp collect_deleted_row_chars(state, direction, count, chunks) do
+    doc = state.document
+    {line, col} = Document.cursor(doc)
+
+    result =
+      case direction do
+        :at ->
+          if col < Lines.content_length(doc, line),
+            do: Operation.delete_forward(doc),
+            else: :unchanged
+
+        :before ->
+          if col > 0, do: Operation.backspace(doc), else: :unchanged
+      end
+
+    case result do
+      {:edited, _, delta} ->
+        deleted =
+          Document.slice_byte_range(doc, delta.start_byte, delta.old_end_byte - delta.start_byte)
+
+        state = record_operation(state, result, EditSource.user())
+        collect_deleted_row_chars(state, direction, count - 1, [deleted | chunks])
+
+      :unchanged ->
+        {state, chunks}
     end
   end
 
