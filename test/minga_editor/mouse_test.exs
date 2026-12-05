@@ -1624,6 +1624,53 @@ defmodule MingaEditor.MouseTest do
                state.workspace.editing.mode_state
     end
 
+    for outgoing_mode <- [:normal, :visual] do
+      test "Shift-click in a shared-buffer split deletes from its own caret, not the outgoing #{outgoing_mode} pane" do
+        {state, buffer} = start_mouse_state("keep this line\nabcdef\nalso keep", width: 80)
+        :ok = BufferProcess.move_to(buffer, {1, 2})
+        state = Movement.execute(state, :split_vertical)
+        [destination] = Map.keys(state.workspace.windows.map) -- [state.workspace.windows.active]
+        :ok = BufferProcess.move_to(buffer, {0, 0})
+
+        state =
+          if unquote(outgoing_mode) == :visual,
+            do: MingaEditor.KeyDispatch.handle_key(state, ?v, 0),
+            else: state
+
+        target =
+          text_target_for_window(destination, buffer, BufferProcess.version(buffer), {1, 4})
+
+        event = %{text_event_for_window(destination, :press) | mods: 0x01}
+        selected = Mouse.handle_text_event(state, event, target)
+        assert selected.workspace.windows.active == destination
+        MingaEditor.KeyDispatch.handle_key(selected, ?d, 0)
+        assert BufferProcess.content(buffer) == "keep this line\nabf\nalso keep"
+      end
+    end
+
+    test "Shift-click extends the same pane's selection from its original anchor" do
+      {state, buffer} = start_mouse_state("abcdef")
+      state = set_visual_selection(state, buffer, {0, 1}, {0, 3}, :char)
+      event = %{text_event(state, :press) | mods: 0x01}
+      target = text_target(state, buffer, BufferProcess.version(buffer), {0, 5})
+      selected = Mouse.handle_text_event(state, event, target)
+      MingaEditor.KeyDispatch.handle_key(selected, ?d, 0)
+      assert BufferProcess.content(buffer) == "a"
+    end
+
+    test "right-click in the other view of a buffer opens at the hit, not its remembered caret" do
+      {state, buffer} = start_mouse_state("abcdef", width: 80)
+      :ok = BufferProcess.move_to(buffer, {0, 4})
+      state = Movement.execute(state, :split_vertical)
+      [destination] = Map.keys(state.workspace.windows.map) -- [state.workspace.windows.active]
+      state = set_visual_selection(state, buffer, {0, 0}, {0, 5}, :char)
+      target = text_target_for_window(destination, buffer, BufferProcess.version(buffer), {0, 2})
+      event = %{text_event_for_window(destination, :press) | button: :right}
+      focused = Mouse.handle_text_event(state, event, target)
+      assert focused.workspace.windows.active == destination
+      assert BufferProcess.cursor(buffer) == {0, 2}
+    end
+
     test "right press inside the semantic visual selection preserves it" do
       {state, buffer} = start_mouse_state("alpha beta")
       state = set_visual_selection(state, buffer, {0, 0}, {0, 8}, :char)

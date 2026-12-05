@@ -453,36 +453,33 @@ defmodule MingaEditor.Mouse do
 
   @spec apply_shift_click(state(), text_target()) :: state()
   defp apply_shift_click(state, target) do
-    buffer = target_buffer(target)
+    with {:ok, position} <- validate_target(target),
+         {:ok, focused} <- focus_target(state, target),
+         anchor = shift_anchor(state, target),
+         {:ok, _moved_position} <- move_target(target, position) do
+      focused = follow_target_cursor(focused, target)
 
-    anchor =
-      case {target, state.workspace.buffers.active, Minga.Editing.mode(state)} do
-        {%TextTarget{window_id: 65_534}, _active, :visual} ->
-          MingaEditor.Editing.visual_anchor(state)
+      workspace =
+        MingaEditor.Session.State.transition_mode(
+          focused.workspace,
+          :visual,
+          %VisualState{visual_anchor: anchor, visual_type: :char}
+        )
 
-        {_target, ^buffer, :visual} ->
-          MingaEditor.Editing.visual_anchor(state)
-
-        _ ->
-          Buffer.cursor(buffer)
-      end
-
-    case focus_and_move_target(state, target, target_position(target)) do
-      {:ok, focused, _position} ->
-        workspace =
-          MingaEditor.Session.State.transition_mode(
-            focused.workspace,
-            :visual,
-            %VisualState{visual_anchor: anchor, visual_type: :char}
-          )
-
-        %{focused | workspace: workspace}
-
-      _ ->
-        state
+      %{focused | workspace: workspace}
+    else
+      _ -> state
     end
   catch
     :exit, _reason -> state
+  end
+
+  # Focus has restored the clicked pane's caret; the click has not moved it yet.
+  @spec shift_anchor(state(), text_target()) :: text_position()
+  defp shift_anchor(original, target) do
+    if Editing.mode(original) == :visual and selection_source_matches?(original, target),
+      do: MingaEditor.Editing.visual_anchor(original),
+      else: Buffer.cursor(target_buffer(target))
   end
 
   @spec apply_middle_press(state(), text_target()) :: state()
@@ -809,7 +806,9 @@ defmodule MingaEditor.Mouse do
         state.workspace.agent_ui.panel.prompt_buffer == buffer
 
   defp selection_source_matches?(state, target),
-    do: state.workspace.buffers.active == target_buffer(target)
+    do:
+      state.workspace.windows.active == target_window_id(target) and
+        state.workspace.buffers.active == target_buffer(target)
 
   @spec move_target(text_target(), text_position()) ::
           {:ok, text_position()} | {:error, atom()}
