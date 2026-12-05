@@ -1,6 +1,7 @@
 defmodule MingaEditor.SharedSplitCursorTest do
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Buffer
   alias Minga.Test.HeadlessPort
   alias MingaEditor.Renderer.TextPresentations
 
@@ -68,6 +69,38 @@ defmodule MingaEditor.SharedSplitCursorTest do
     send_keys_sync(ctx, "<Space>wh<C-r><Space>wl")
     assert buffer_content(ctx) == remaining
     assert cursor_text(ctx) == {"    èanchor distinct", 7}
+  end
+
+  for {operation, key, setup_keys, expected_content} <- [
+        {:undo, "u", "", @content},
+        {:redo, "<C-r>", "u", "before anchor\nanchor distinct\nafter anchor\nlast line"}
+      ] do
+    test "read-only #{operation} leaves both splits untouched until writable again" do
+      ctx = start_editor(@content)
+      send_keys_sync(ctx, "jj07l:vsplit<CR>ggdd" <> unquote(setup_keys) <> "G$")
+      content = buffer_content(ctx)
+      cursor = buffer_cursor(ctx)
+      sequence = Buffer.render_snapshot(ctx.buffer, 0, 1).change_sequence
+
+      assert :ok = Buffer.set_read_only(ctx.buffer, true)
+      send_keys_sync(ctx, unquote(key))
+
+      assert buffer_content(ctx) == content
+      assert buffer_cursor(ctx) == cursor
+      assert Buffer.render_snapshot(ctx.buffer, 0, 1).change_sequence == sequence
+      assert notice_message(ctx) == "Buffer is read-only"
+
+      send_keys_sync(ctx, "<Space>wl")
+      assert cursor_text(ctx) == {"anchor distinct", 7}
+      send_keys_sync(ctx, "<Space>wh")
+      assert buffer_cursor(ctx) == cursor
+
+      assert :ok = Buffer.set_read_only(ctx.buffer, false)
+      send_keys_sync(ctx, unquote(key))
+      assert buffer_content(ctx) == unquote(expected_content)
+      send_keys_sync(ctx, "<Space>wl")
+      assert cursor_text(ctx) == {"anchor distinct", 7}
+    end
   end
 
   for {wrap?, route} <- [

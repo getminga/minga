@@ -13,6 +13,7 @@ defmodule MingaEditor.Commands.EditingRejectTest do
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.PromptUI
+  alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.RejectWorkflow
 
@@ -94,6 +95,23 @@ defmodule MingaEditor.Commands.EditingRejectTest do
     assert BufferProcess.content(buffer) == "hello world"
     Editing.execute(state, :undo)
     assert BufferProcess.content(buffer) == ""
+  end
+
+  test "read-only undo replaces the blocker offer with a plain read-only notice" do
+    buffer = blocked_buffer()
+    state = Editing.execute(command_state(buffer), :undo)
+    assert BlockedReviewWorkflow.offered_for?(state, buffer)
+
+    assert :ok = BufferProcess.set_read_only(buffer, true)
+    state = Editing.execute(state, :undo)
+    assert BufferProcess.content(buffer) == "hello there"
+    assert NoticeWorkflow.message(state) == "Buffer is read-only"
+    refute BlockedReviewWorkflow.offered_for?(state, buffer)
+
+    assert :ok = BufferProcess.set_read_only(buffer, false)
+    state = Editing.execute(state, :undo)
+    assert NoticeWorkflow.message(state) == "Undo blocked: Minga t/s1"
+    assert BlockedReviewWorkflow.offered_for?(state, buffer)
   end
 
   test "the Keep key never decides a newer revision than the blocker it offered" do
