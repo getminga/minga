@@ -706,6 +706,15 @@ defmodule Minga.Buffer do
   @spec delete_range(t(), position(), position()) :: :ok
   defdelegate delete_range(server, from_pos, to_pos), to: BufferProcess
 
+  @doc "Commits a resolved text-object operator against the document version used to select it."
+  @spec apply_text_object_at_version(
+          t(),
+          non_neg_integer(),
+          BufferProcess.text_object_edit(),
+          BufferProcess.resolved_object()
+        ) :: BufferProcess.text_object_receipt()
+  defdelegate apply_text_object_at_version(server, version, action, object), to: BufferProcess
+
   @doc "Resolves and applies a character-search operator atomically, returning the affected text."
   @spec apply_char_operator(
           t(),

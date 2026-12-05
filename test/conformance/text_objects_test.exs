@@ -352,6 +352,16 @@ defmodule Minga.Conformance.TextObjectsTest do
       compare: [:content, :cursor, :mode, :registers]
     },
     %{
+      name: "change inside a missing delimiter leaves the editor in Normal",
+      type: :text_object,
+      content: "plain tail",
+      cursor: %{line: 0, col: 3},
+      register_setup: %{"a" => "kept"},
+      keys: ~S["aci(],
+      capture_registers: ["a"],
+      compare: [:content, :cursor, :mode, :registers]
+    },
+    %{
       name: "da paren from delimiter deletes pair",
       type: :text_object,
       content: "call(one)",

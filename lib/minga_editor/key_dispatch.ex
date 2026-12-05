@@ -297,8 +297,11 @@ defmodule MingaEditor.KeyDispatch do
       when name in [:delete_motion, :change_motion, :yank_motion] ->
         admit_committed_operator(new_mode, prepared, mode_state, state)
 
+      {{:change_text_object, _, _} = prepared, state} ->
+        admit_committed_operator(new_mode, prepared, mode_state, state)
+
       {{name, :around, {:word, _count}} = prepared, state}
-      when name in [:delete_text_object, :change_text_object, :yank_text_object] ->
+      when name in [:delete_text_object, :yank_text_object] ->
         admit_committed_operator(new_mode, prepared, mode_state, state)
 
       {prepared, state} ->
@@ -356,16 +359,9 @@ defmodule MingaEditor.KeyDispatch do
   defp apply_advised_operator(buf, state, {:yank_motion, motion}),
     do: Commands.Helpers.apply_committed_operator(buf, state, motion, :yank)
 
-  defp apply_advised_operator(buf, state, {name, :around, {:word, count}}) do
-    action =
-      case name do
-        :delete_text_object -> :delete
-        :change_text_object -> :change
-        :yank_text_object -> :yank
-      end
-
-    Commands.Helpers.apply_committed_operator(buf, state, {:around_word, count}, action)
-  end
+  defp apply_advised_operator(_buf, state, {name, _, _} = command)
+       when name in [:change_text_object, :delete_text_object, :yank_text_object],
+       do: Commands.Operators.apply_text_object(state, command)
 
   defp apply_advised_operator(buf, state, {name, search}),
     do: Commands.Editing.apply_char_line_operator(buf, state, search, name)

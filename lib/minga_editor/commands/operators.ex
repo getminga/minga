@@ -121,32 +121,25 @@ defmodule MingaEditor.Commands.Operators do
 
   # ── Text object operators ─────────────────────────────────────────────────
 
-  def execute(
-        %{workspace: %{buffers: %{active: buf}}} = state,
-        {:delete_text_object, modifier, spec}
-      )
-      when is_pid(buf) do
-    if read_only?(buf),
-      do: read_only_msg(state),
-      else: Helpers.apply_text_object(state, modifier, spec, :delete)
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {name, _, _} = command)
+      when is_pid(buf) and name in [:change_text_object, :delete_text_object, :yank_text_object] do
+    case apply_text_object(state, command) do
+      {:ok, state} -> state
+      {:error, state} -> Helpers.reset_active_register(state)
+    end
   end
 
-  def execute(
-        %{workspace: %{buffers: %{active: buf}}} = state,
-        {:change_text_object, modifier, spec}
-      )
-      when is_pid(buf) do
-    if read_only?(buf),
-      do: read_only_msg(state),
-      else: Helpers.apply_text_object(state, modifier, spec, :change)
-  end
+  @doc "Reports whether the advised text-object command found a target before the caller accepts a mode transition."
+  @spec apply_text_object(state(), Mode.command()) :: {:ok, state()} | {:error, state()}
+  def apply_text_object(state, {name, modifier, spec}) do
+    action =
+      case name do
+        :change_text_object -> :change
+        :delete_text_object -> :delete
+        :yank_text_object -> :yank
+      end
 
-  def execute(
-        %{workspace: %{buffers: %{active: buf}}} = state,
-        {:yank_text_object, modifier, spec}
-      )
-      when is_pid(buf) do
-    Helpers.apply_text_object(state, modifier, spec, :yank)
+    Helpers.apply_text_object(state, modifier, spec, action)
   end
 
   # ── Helpers ────────────────────────────────────────────────────────────────
