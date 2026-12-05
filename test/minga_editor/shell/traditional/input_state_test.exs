@@ -39,12 +39,12 @@ defmodule MingaEditor.Shell.Traditional.InputStateTest do
     {generation, typed} = InputState.begin_space_leader(%InputState{}, buffer)
     {_generation, untyped} = InputState.begin_space_leader(%InputState{}, nil)
 
-    assert InputState.space_leader_buffer(typed) == buffer
-    assert InputState.space_leader_buffer(untyped) == nil
-    assert InputState.space_leader_buffer(InputState.reset_space_leader(typed)) == nil
+    assert InputState.space_leader_target(typed) == buffer
+    assert InputState.space_leader_target(untyped) == nil
+    assert InputState.space_leader_target(InputState.reset_space_leader(typed)) == nil
 
     assert {:expired, expired} = InputState.expire_space_leader(typed, generation)
-    assert InputState.space_leader_buffer(expired) == nil
+    assert InputState.space_leader_target(expired) == nil
   end
 
   test "Editor timeout delivery ignores an old generation and expires the current one" do

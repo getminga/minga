@@ -838,6 +838,16 @@ defmodule Minga.Buffer do
           {:ok, String.t()} | {:error, :read_only}
   defdelegate change_lines(server, first_line, last_line), to: BufferProcess
 
+  @doc "Replaces the selected text at the live caret, or at an exact captured caret and revision for deferred input."
+  @spec replace_selection(
+          t(),
+          Minga.Buffer.Selection.kind(),
+          position(),
+          String.t() | :line_break,
+          Cursor.checkpoint() | :current
+        ) :: :ok | {:error, :read_only | :stale | Minga.Buffer.Operation.edit_error()}
+  defdelegate replace_selection(server, kind, anchor, replacement, checkpoint), to: BufferProcess
+
   @doc "Replace the entire buffer content."
   @spec replace_content(t(), String.t(), Minga.Buffer.State.edit_source()) ::
           :ok | {:error, term()}

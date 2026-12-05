@@ -36,9 +36,9 @@ defmodule MingaEditor.Shell.Traditional.InputState do
     do: %{input | click_regions: ClickRegions.reset(input.click_regions)}
 
   @doc "Begins a new space-leader timeout generation."
-  @spec begin_space_leader(t(), pid() | nil) :: {SpaceLeader.generation(), t()}
-  def begin_space_leader(%__MODULE__{} = input, space_buffer) do
-    {generation, leader} = SpaceLeader.begin(input.space_leader, space_buffer)
+  @spec begin_space_leader(t(), SpaceLeader.target()) :: {SpaceLeader.generation(), t()}
+  def begin_space_leader(%__MODULE__{} = input, target) do
+    {generation, leader} = SpaceLeader.begin(input.space_leader, target)
     {generation, %{input | space_leader: leader}}
   end
 
@@ -60,9 +60,9 @@ defmodule MingaEditor.Shell.Traditional.InputState do
   @spec space_leader_pending?(t()) :: boolean()
   def space_leader_pending?(%__MODULE__{space_leader: leader}), do: SpaceLeader.pending?(leader)
 
-  @doc "Returns the buffer that holds the pending window's typed space, or nil."
-  @spec space_leader_buffer(t()) :: pid() | nil
-  def space_leader_buffer(%__MODULE__{space_leader: leader}), do: SpaceLeader.space_buffer(leader)
+  @doc "Returns the editing target captured at the start of the pending space gesture."
+  @spec space_leader_target(t()) :: SpaceLeader.target()
+  def space_leader_target(%__MODULE__{space_leader: leader}), do: SpaceLeader.target(leader)
 
   @doc "Returns the current space-leader timer handle."
   @spec space_leader_timer(t()) :: reference() | nil

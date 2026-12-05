@@ -6,16 +6,9 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeader do
   so the GUI's Swift-side chord detection doesn't work. This handler
   uses a timer-based approach instead:
 
-  1. SPC keyDown: type the space into the focused file buffer immediately,
-     set pending, start timer.
-  2. Next key while pending: check leader trie. If match, retract
-     the space and enter leader/which-key mode. If no match, clear
-     pending and let the key pass through normally.
-  3. Timer fires: the space was real. Clear pending state.
-
-  This adds ~200ms of "retract window" after each space, but no
-  latency to the space itself (it appears instantly). The visual
-  flash of the space being retracted is one frame at most.
+  1. SPC keyDown starts a 200 ms window. An ordinary insertion appears immediately; a selection replacement waits so a chord can never destroy the selected text.
+  2. A matching leader key consumes the gesture without replacing a selection. Any other key commits the pending text before processing that key.
+  3. A timeout commits a literal space only to the original selection.
 
   The focused surface decides where the space goes. A focused file window takes it as described above. A focused Agent composer owns its text in a lower handler, so SPC passes through as a plain space. Agent chat navigation and a focused bottom panel take no text, so the window opens without a space and the file buffer behind them never changes: a leader key still starts the leader there, and any other key drops the space. The window records the buffer that took the space, so a retraction deletes it from that buffer and nowhere else.
 
@@ -33,6 +26,8 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeader do
   alias Minga.Buffer
   alias MingaEditor.Commands
   alias MingaEditor.Input.CUA.SpaceTarget
+  alias MingaEditor.Input.DocumentSelection
+  alias MingaEditor.Shell.Traditional.SpaceLeader
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
@@ -48,10 +43,10 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeader do
 
   # SPC with no modifiers: the focused surface decides what the space is.
   def handle_key(state, @space, 0) do
-    if active?(state) and not pending?(state) do
-      handle_space(state, SpaceTarget.resolve(state))
-    else
-      {:passthrough, state}
+    cond do
+      pending?(state) -> {:passthrough, finish_literal(state)}
+      active?(state) -> handle_space(state, SpaceTarget.resolve(state))
+      true -> {:passthrough, state}
     end
   end
 
@@ -69,7 +64,8 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeader do
   defp handle_space(state, :overlay), do: {:passthrough, state}
 
   defp handle_space(state, target) do
-    {generation, state} = begin_window(state, type_space(target))
+    pending_target = prepare_space(state, target)
+    {generation, state} = begin_window(state, pending_target)
     timer = Process.send_after(self(), {:space_leader_timeout, generation}, @timeout_ms)
     {:handled, install_timer(state, generation, timer)}
   end
@@ -77,21 +73,27 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeader do
   @spec retract_into_leader(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
   defp retract_into_leader(state, cp, mods) do
-    space_buffer = space_buffer(state)
+    target = pending_target(state)
     state = cancel(state)
 
     trie = leader_trie(state)
     key = {cp, mods}
 
-    case Map.get(trie.children, key) do
-      nil ->
-        {:passthrough, state}
+    resolve_key(target, state, trie, key, Map.get(trie.children, key))
+  end
 
-      node ->
-        retract_space(space_buffer)
-        state = enter_leader(state, trie, node, key)
-        {:handled, state}
-    end
+  defp resolve_key(target, state, _trie, _key, nil),
+    do: {:passthrough, commit_literal(state, target)}
+
+  defp resolve_key(%DocumentSelection{} = target, state, trie, key, node) do
+    if DocumentSelection.current?(state, target),
+      do: {:handled, enter_leader(state, trie, node, key)},
+      else: {:passthrough, state}
+  end
+
+  defp resolve_key(target, state, trie, key, node) do
+    retract_space(target)
+    {:handled, enter_leader(state, trie, node, key)}
   end
 
   @doc "Expires a matching timeout generation and ignores stale deliveries."
@@ -99,8 +101,13 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeader do
   def handle_timeout(%EditorState{} = state, generation) do
     case Runtime.state(state.shell_runtime) do
       %TraditionalState{} = shell_state ->
-        {_result, shell_state} = TraditionalState.expire_space_leader(shell_state, generation)
-        install_shell_state(state, shell_state)
+        target = TraditionalState.space_leader_target(shell_state)
+        {result, shell_state} = TraditionalState.expire_space_leader(shell_state, generation)
+        state = install_shell_state(state, shell_state)
+
+        if result == :expired and is_struct(target, DocumentSelection),
+          do: state |> commit_literal(target) |> MingaEditor.do_render(),
+          else: state
 
       _extension_state ->
         state
@@ -146,23 +153,32 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeader do
 
   # ── Private ──────────────────────────────────────────────────────────────
 
-  @spec space_buffer(EditorState.t()) :: pid() | nil
-  defp space_buffer(%{shell_runtime: %{state: %TraditionalState{} = shell_state}}),
-    do: TraditionalState.space_leader_buffer(shell_state)
+  defp pending_target(state),
+    do: TraditionalState.space_leader_target(Runtime.state(state.shell_runtime))
 
-  defp space_buffer(_state), do: nil
+  defp finish_literal(state), do: commit_literal(cancel(state), pending_target(state))
 
-  @spec type_space({:buffer, pid()} | :no_text) :: pid() | nil
-  defp type_space(:no_text), do: nil
+  defp commit_literal(state, %DocumentSelection{} = target),
+    do: DocumentSelection.replace(state, target, " ")
 
-  defp type_space({:buffer, buf}) do
-    Buffer.insert_char(buf, " ")
-    buf
+  defp commit_literal(state, _target), do: state
+
+  defp prepare_space(%{workspace: %{editing: %{mode: :visual}}} = state, {:buffer, _buf}),
+    do: DocumentSelection.capture(state)
+
+  defp prepare_space(_state, :no_text), do: nil
+
+  defp prepare_space(_state, {:buffer, buf}) do
+    case Buffer.insert_char(buf, " ") do
+      :ok -> buf
+      {:error, :read_only} -> nil
+    end
   catch
     :exit, _ -> nil
   end
 
-  @spec begin_window(EditorState.t(), pid() | nil) :: {non_neg_integer(), EditorState.t()}
+  @spec begin_window(EditorState.t(), SpaceLeader.target()) ::
+          {non_neg_integer(), EditorState.t()}
   defp begin_window(%EditorState{} = state, space_buffer) do
     %TraditionalState{} = shell_state = Runtime.state(state.shell_runtime)
     {generation, shell_state} = TraditionalState.begin_space_leader(shell_state, space_buffer)

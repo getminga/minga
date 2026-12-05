@@ -6,7 +6,7 @@ defmodule MingaEditor.Shell.Traditional.SpaceLeader do
   generation, so cancellation and replacement remain safe even when an old
   timer message is already in the Editor mailbox.
 
-  The window records the buffer that took the typed space, so a leader key retracts the space from that buffer only. It is nil when the focused surface took no text, and then there is nothing to retract.
+  The window records an inserted space's buffer, a selection awaiting a literal space, or nil when the focused surface took no text.
 
   The GUI path has no window: the frontend holds SPC, sends it as an ordinary key when the hold outlasts its grace period, and sends a retract with the next key. `held_space` records where that ordinary space went, independently of the TUI window, until the next key consumes or clears it.
   """
@@ -14,23 +14,23 @@ defmodule MingaEditor.Shell.Traditional.SpaceLeader do
   alias MingaEditor.Input.CUA.SpaceTarget
 
   @type generation :: non_neg_integer()
+  @type target :: pid() | MingaEditor.Input.DocumentSelection.t() | nil
   @type t :: %__MODULE__{
           pending: boolean(),
           generation: generation(),
           timer: reference() | nil,
-          space_buffer: pid() | nil,
+          target: target(),
           held_space: SpaceTarget.held() | nil
         }
 
-  defstruct pending: false, generation: 0, timer: nil, space_buffer: nil, held_space: nil
+  defstruct pending: false, generation: 0, timer: nil, target: nil, held_space: nil
 
-  @doc "Begins a new pending leader window that records the buffer holding the typed space, or nil, and returns its generation."
-  @spec begin(t(), pid() | nil) :: {generation(), t()}
-  def begin(%__MODULE__{} = leader, space_buffer)
-      when is_pid(space_buffer) or is_nil(space_buffer) do
+  @doc "Begins a new pending leader window for its original editing target."
+  @spec begin(t(), target()) :: {generation(), t()}
+  def begin(%__MODULE__{} = leader, target) do
     generation = leader.generation + 1
 
-    {generation, %__MODULE__{pending: true, generation: generation, space_buffer: space_buffer}}
+    {generation, %__MODULE__{pending: true, generation: generation, target: target}}
   end
 
   @doc "Records the timer handle only for the current pending generation."
@@ -55,15 +55,15 @@ defmodule MingaEditor.Shell.Traditional.SpaceLeader do
   @doc "Cancels or consumes the current pending window without changing identity."
   @spec reset(t()) :: t()
   def reset(%__MODULE__{} = leader),
-    do: %{leader | pending: false, timer: nil, space_buffer: nil}
+    do: %{leader | pending: false, timer: nil, target: nil}
 
   @doc "Returns whether a space-leader window is pending."
   @spec pending?(t()) :: boolean()
   def pending?(%__MODULE__{pending: pending}), do: pending
 
-  @doc "Returns the buffer that holds the typed space of the pending window, or nil when the focused surface took no text."
-  @spec space_buffer(t()) :: pid() | nil
-  def space_buffer(%__MODULE__{space_buffer: buffer}), do: buffer
+  @doc "Returns the text target of the current space gesture."
+  @spec target(t()) :: target()
+  def target(%__MODULE__{target: target}), do: target
 
   @doc "Returns the timer handle for best-effort cancellation by a handler."
   @spec timer(t()) :: reference() | nil
