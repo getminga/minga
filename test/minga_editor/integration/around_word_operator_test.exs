@@ -14,6 +14,8 @@ defmodule MingaEditor.Integration.AroundWordOperatorTest do
 
   for {label, keys, contents, col, lock?} <- [
         {"read-only", "caw", "one two", 3, true},
+        {"locked pair", "ci(", "(one)", 2, true},
+        {"missing quoted text", "ca\"", "plain", 2, false},
         {"missing following word", "caw", "one   ", 4, false},
         {"missing second word", "c2aw", "one two", 3, false}
       ] do
@@ -36,6 +38,16 @@ defmodule MingaEditor.Integration.AroundWordOperatorTest do
       assert unnamed_register(ctx) == {"one two\n", :linewise}
       refute_received {:minga_event, :mode_changed, %Minga.Events.ModeEvent{new: :insert}}
     end
+  end
+
+  test "a missed change discards its named register and preserves the last dot repeat" do
+    ctx = start_editor("one two")
+    send_keys_sync(ctx, "x\"aci(")
+    assert editor_mode(ctx) == :normal
+    send_keys_sync(ctx, ".")
+    assert buffer_content(ctx) == "e two"
+    assert unnamed_register(ctx) == {"n", :charwise}
+    refute Registers.get(Editing.registers(editor_state(ctx)), "a")
   end
 
   test "before advice changes the resolved word and its register together" do

@@ -139,12 +139,18 @@ defmodule Minga.Buffer.Process do
           | :unavailable
   @type review_object_action :: :select | :range | :yank | :delete | :change
   @type review_object_kind :: :charwise | :linewise
+  @type text_object_edit :: :yank | :delete | :change
+  @type resolved_object :: {review_object_kind(), Document.position(), Document.position()}
+  @type text_object_receipt ::
+          {:operated, review_object_kind(), String.t(),
+           {Document.position(), Document.position()}}
+          | :matched_empty
+          | {:error, :read_only | :stale}
   @type review_object_result ::
           :empty
           | {:selected, review_object_kind(), Document.position()}
           | {:range, Document.position(), Document.position()}
-          | {:operated, review_object_kind(), String.t(),
-             {Document.position(), Document.position()}}
+          | text_object_receipt()
   @type blocked_review ::
           {:blocked, {:overlaps, UndoHistory.minga_group() | :you}, review_target() | nil}
   @type review_error ::
@@ -1171,6 +1177,16 @@ defmodule Minga.Buffer.Process do
   def review_text_object(server, modifier, action) do
     GenServer.call(server, {:review_text_object, modifier, action})
   end
+
+  @doc "Commits a snapshot-resolved text object only if its rows still describe this buffer."
+  @spec apply_text_object_at_version(
+          GenServer.server(),
+          non_neg_integer(),
+          text_object_edit(),
+          resolved_object()
+        ) :: text_object_receipt()
+  def apply_text_object_at_version(server, version, action, object),
+    do: GenServer.call(server, {:apply_text_object, version, action, object})
 
   @doc "Returns the total line count."
   @spec line_count(GenServer.server()) :: pos_integer()
@@ -2831,8 +2847,14 @@ defmodule Minga.Buffer.Process do
   def handle_call({:review_text_object, modifier, action}, _from, state) do
     case review_object_at_cursor(state, modifier) do
       nil -> {:reply, :empty, state}
-      object -> apply_review_object(state, action, object)
+      object -> apply_resolved_object(state, action, object)
     end
+  end
+
+  def handle_call({:apply_text_object, version, action, object}, _from, state) do
+    if BufState.version(state) == version,
+      do: apply_resolved_object(state, action, object),
+      else: {:reply, {:error, :stale}, state}
   end
 
   def handle_call({:move_to_if_version, expected_version, position}, _from, state) do
@@ -9865,25 +9887,31 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  @spec apply_review_object(
-          state(),
-          review_object_action(),
-          {review_object_kind(), Document.position(), Document.position()}
-        ) :: {:reply, review_object_result(), state()}
-  defp apply_review_object(state, :select, {kind, start, last}) do
+  @spec apply_resolved_object(state(), review_object_action(), resolved_object()) ::
+          {:reply, review_object_result(), state()}
+  defp apply_resolved_object(%{read_only: true} = state, action, _object)
+       when action in [:change, :delete],
+       do: {:reply, {:error, :read_only}, state}
+
+  defp apply_resolved_object(state, :select, {kind, start, last}) do
     {:reply, {:selected, kind, start}, %{state | document: Cursor.place(state.document, last)}}
   end
 
-  defp apply_review_object(state, :range, {_kind, start, last}),
+  defp apply_resolved_object(state, :range, {_kind, start, last}),
     do: {:reply, {:range, start, last}, state}
 
-  defp apply_review_object(state, :change, {:linewise, {first, _} = start, {last, _} = stop}) do
+  # An inverted characterwise range denotes a matched empty pair, not a miss.
+  defp apply_resolved_object(state, _action, {:charwise, first, last}) when first > last do
+    {:reply, :matched_empty, %{state | document: Cursor.place(state.document, first)}}
+  end
+
+  defp apply_resolved_object(state, :change, {:linewise, {first, _} = start, {last, _} = stop}) do
     {text, result} = Operation.change_lines(state.document, first, last)
     state = record_operation(state, result, EditSource.user())
     {:reply, {:operated, :linewise, text, {start, stop}}, state}
   end
 
-  defp apply_review_object(state, action, {kind, start, last}) do
+  defp apply_resolved_object(state, action, {kind, start, last}) do
     doc = state.document
 
     text =

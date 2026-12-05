@@ -814,30 +814,20 @@ defmodule MingaEditor.Commands.Helpers do
     byte in ?a..?z or byte in ?A..?Z or byte in ?0..?9 or byte in [?_, ?-, ?:]
   end
 
-  @doc "Applies a delete or yank operator over a text object range."
-  @spec apply_text_object(state(), atom(), term(), text_object_action()) :: state()
+  @doc "Applies a text-object operator, distinguishing a missing target from a matched empty pair."
+  @spec apply_text_object(state(), atom(), term(), text_object_action()) ::
+          {:ok, state()} | {:error, state()}
   def apply_text_object(
         %{workspace: %{buffers: %{active: buf}}} = state,
         modifier,
         :minga_change,
         action
       ) do
-    case Buffer.review_text_object(buf, modifier, action) do
-      {:operated, kind, text, {first, last}} when action == :yank ->
-        state
-        |> put_register(text, :yank, kind)
-        |> maybe_start_yank_flash(buf, first, last, kind)
-
-      {:operated, kind, text, _range} ->
-        put_register(state, text, :delete, kind)
-
-      :empty ->
-        state
-    end
+    publish_text_object(buf, state, Buffer.review_text_object(buf, modifier, action), action)
   end
 
   def apply_text_object(%{workspace: %{buffers: %{active: buf}}} = state, :around, :word, action) do
-    committed_operator_state(buf, state, {:around_word, 1}, action)
+    apply_committed_operator(buf, state, {:around_word, 1}, action)
   end
 
   def apply_text_object(
@@ -846,81 +836,58 @@ defmodule MingaEditor.Commands.Helpers do
         {:word, count},
         action
       ) do
-    committed_operator_state(buf, state, {:around_word, count}, action)
+    apply_committed_operator(buf, state, {:around_word, count}, action)
   end
 
   def apply_text_object(%{workspace: %{buffers: %{active: buf}}} = state, modifier, spec, action) do
-    gb = Buffer.snapshot(buf)
-    cursor = Document.cursor(gb)
+    {doc, version} = Buffer.snapshot_with_version(buf)
+    cursor = Document.cursor(doc)
 
-    range =
-      compute_text_object_range(gb, cursor, modifier, spec, buf, state.parser.parser_manager)
+    case compute_text_object_range(doc, cursor, modifier, spec, buf, state.parser.parser_manager) do
+      nil ->
+        {:error, state}
 
-    case {linewise_spec?(spec), action, range} do
-      {_, _, nil} ->
-        state
-
-      {true, :delete, {start_pos, end_pos}} ->
-        apply_linewise_text_object(buf, state, start_pos, end_pos, :delete)
-
-      {true, :change, {start_pos, end_pos}} ->
-        apply_linewise_text_object(buf, state, start_pos, end_pos, :change)
-
-      {true, :yank, {start_pos, end_pos}} ->
-        apply_linewise_text_object(buf, state, start_pos, end_pos, :yank)
-
-      # An empty inner pair has a valid insertion point but no character to operate on.
-      {false, action, {first, last}} when first > last ->
-        Buffer.move_to(buf, first)
-        if action == :yank, do: put_register(state, "", :yank), else: reset_active_register(state)
-
-      {false, :delete, {start_pos, end_pos}} ->
-        text = Document.content_between_inclusive(gb, start_pos, end_pos)
-        Buffer.delete_range(buf, start_pos, end_pos)
-        put_register(state, text, :delete)
-
-      {false, :change, {start_pos, end_pos}} ->
-        text = Document.content_between_inclusive(gb, start_pos, end_pos)
-        Buffer.delete_range(buf, start_pos, end_pos)
-        put_register(state, text, :delete)
-
-      {false, :yank, {start_pos, end_pos}} ->
-        text = Document.content_between_inclusive(gb, start_pos, end_pos)
-        state = put_register(state, text, :yank)
-        maybe_start_yank_flash(state, buf, start_pos, end_pos, :charwise)
+      {first, last} ->
+        object = resolved_text_object(spec, first, last)
+        receipt = Buffer.apply_text_object_at_version(buf, version, action, object)
+        publish_text_object(buf, state, receipt, action)
     end
   end
 
-  defp apply_linewise_text_object(
-         buf,
-         state,
-         {start_line, _start_col},
-         {end_line, _end_col},
-         action
-       ) do
-    first_line = min(start_line, end_line)
-    last_line = max(start_line, end_line)
+  @spec resolved_text_object(term(), Buffer.position(), Buffer.position()) ::
+          Buffer.Process.resolved_object()
+  defp resolved_text_object(:paragraph, {a, _}, {b, _}),
+    do: {:linewise, {min(a, b), 0}, {max(a, b), 0}}
 
-    case action do
-      :delete ->
-        text = Buffer.linewise_register_text(buf, first_line, last_line)
-        Buffer.delete_lines(buf, first_line, last_line)
-        put_register(state, text, :delete, :linewise)
+  defp resolved_text_object(_spec, first, last), do: {:charwise, first, last}
 
-      :change ->
-        {:ok, text} = Buffer.change_lines(buf, first_line, last_line)
-        put_register(state, text, :delete, :linewise)
+  @spec publish_text_object(
+          pid(),
+          state(),
+          Buffer.Process.review_object_result(),
+          text_object_action()
+        ) ::
+          {:ok, state()} | {:error, state()}
+  defp publish_text_object(_buf, state, {:error, :read_only}, _action),
+    do:
+      {:error, MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")}
 
-      :yank ->
-        text = Buffer.linewise_register_text(buf, first_line, last_line)
-        state = put_register(state, text, :yank, :linewise)
-        maybe_start_yank_flash(state, buf, {first_line, 0}, {last_line, 0}, :linewise)
-    end
+  defp publish_text_object(_buf, state, miss, _action) when miss in [:empty, {:error, :stale}],
+    do: {:error, state}
+
+  defp publish_text_object(_buf, state, :matched_empty, :yank),
+    do: {:ok, put_register(state, "", :yank)}
+
+  defp publish_text_object(_buf, state, :matched_empty, _edit),
+    do: {:ok, reset_active_register(state)}
+
+  defp publish_text_object(buf, state, {:operated, kind, text, {first, last}}, :yank) do
+    state = put_register(state, text, :yank, kind)
+    {:ok, maybe_start_yank_flash(state, buf, first, last, kind)}
   end
 
-  @spec linewise_spec?(term()) :: boolean()
-  defp linewise_spec?(:paragraph), do: true
-  defp linewise_spec?(_spec), do: false
+  defp publish_text_object(_buf, state, {:operated, kind, text, _range}, _edit),
+    do: {:ok, put_register(state, text, :delete, kind)}
 
   @doc "Computes the range for a text object modifier + spec pair."
   @spec compute_text_object_range(

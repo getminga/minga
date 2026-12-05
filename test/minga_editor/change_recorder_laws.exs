@@ -19,6 +19,32 @@ defmodule MingaEditor.ChangeRecorderLaws do
     )
   end
 
+  laws "a rejected operator discards its input without replacing the last change" do
+    law(
+      cancellation_preserves_repeat(previous, revision, prefix, keys, depth),
+      expects:
+        {cancelled(previous, revision, prefix, {:recording, keys}),
+         cancelled(previous, revision, prefix, {:replaying, depth, {:recording, keys}})} ===
+          {{previous, revision, [], :idle}, {previous, revision, [], {:replaying, depth, :idle}}},
+      proof: ~LEAN"""
+      change Erlang.erlang.«=:=/2» _ _ = _
+      simp [Erlang.erlang.«=:=/2»]
+      """
+    )
+  end
+
+  defp cancelled(previous, revision, prefix, phase) do
+    rec = %ChangeRecorder{
+      last_change: previous,
+      revision: revision,
+      pending_keys: prefix,
+      phase: phase
+    }
+
+    next = ChangeRecorder.cancel_recording(rec)
+    {ChangeRecorder.get_last_change(next), next.revision, next.pending_keys, next.phase}
+  end
+
   laws "a completed visual shift supersedes every prior recording" do
     law(
       replaces_previous_shift_payload(previous, pending, recorded, height),
