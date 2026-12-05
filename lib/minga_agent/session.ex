@@ -1691,6 +1691,15 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec initial_reasoning(module(), String.t(), String.t() | nil, Options.server()) ::
+          String.t() | {:default, String.t() | nil} | nil
+  defp initial_reasoning(MingaAgent.Providers.Native, model, nil, options_server) do
+    if model == AgentConfig.configured_model(options_server),
+      do: {:default, AgentConfig.configured_thinking_level(options_server)}
+  end
+
+  defp initial_reasoning(_module, _model, level, _options_server), do: level
+
   @spec do_init(keyword()) :: {:ok, state()}
   defp do_init(opts) do
     Process.flag(:trap_exit, true)
@@ -1724,15 +1733,12 @@ defmodule MingaAgent.Session do
     resolved_provider_resolution = resolve_provider(opts)
 
     initial_reasoning =
-      case initial_thinking_level do
-        nil when resolved_provider_resolution.module == MingaAgent.Providers.Native ->
-          if raw_model_name == AgentConfig.configured_model(options_server) do
-            {:default, AgentConfig.configured_thinking_level(options_server)}
-          end
-
-        level ->
-          level
-      end
+      initial_reasoning(
+        resolved_provider_resolution.module,
+        raw_model_name,
+        initial_thinking_level,
+        options_server
+      )
 
     credential_snapshot = credentials_snapshot_fn.()
 
