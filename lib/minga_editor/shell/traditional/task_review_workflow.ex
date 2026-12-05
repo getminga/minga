@@ -91,7 +91,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           project_root: String.t() | nil,
           file_options: keyword(),
           action: action(),
-          deferred_open: {reference(), Minga.RenderModel.UI.FocusOwner.t(), atom()} | nil
+          deferred_open:
+            {reference(), Minga.RenderModel.UI.FocusOwner.t(), atom(), Window.Content.t() | nil}
+            | nil
         }
   @enforce_keys [
     :tab,
@@ -1409,7 +1411,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         state
 
       {:error, :queue_full} ->
-        witness = {make_ref(), FocusOwner.derive(state), Minga.Editing.mode(state)}
+        witness =
+          {make_ref(), FocusOwner.derive(state), Minga.Editing.mode(state),
+           focused_content(state)}
+
         put_open(state, {:waiting, %{effect | deferred_open: witness}})
 
       {:error, reason} ->
@@ -1468,10 +1473,11 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   end
 
   @spec clear_open(State.t(), t()) :: State.t()
-  defp clear_open(state, %{deferred_open: {token, _, _}, tab: tab_id}) do
-    if tab(state) == tab_id and match?({_, %{deferred_open: {^token, _, _}}}, pending_open(state)),
-      do: clear_open(state),
-      else: state
+  defp clear_open(state, %{deferred_open: {token, _, _, _}, tab: tab_id}) do
+    if tab(state) == tab_id and
+         match?({_, %{deferred_open: {^token, _, _, _}}}, pending_open(state)),
+       do: clear_open(state),
+       else: state
   end
 
   defp clear_open(state, _effect), do: state
@@ -1991,9 +1997,18 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec deferred_open_current?(State.t(), t()) :: boolean()
   defp deferred_open_current?(_state, %{deferred_open: nil}), do: true
 
-  defp deferred_open_current?(state, %{deferred_open: {token, owner, mode}}) do
-    match?({_, %{deferred_open: {^token, _, _}}}, pending_open(state)) and
-      FocusOwner.derive(state) == owner and Minga.Editing.mode(state) == mode
+  defp deferred_open_current?(state, %{deferred_open: {token, owner, mode, content}}) do
+    match?({_, %{deferred_open: {^token, _, _, _}}}, pending_open(state)) and
+      FocusOwner.derive(state) == owner and Minga.Editing.mode(state) == mode and
+      focused_content(state) == content
+  end
+
+  @spec focused_content(State.t()) :: Window.Content.t() | nil
+  defp focused_content(state) do
+    case SessionState.active_window_struct(state.workspace) do
+      %Window{content: content} -> content
+      nil -> nil
+    end
   end
 
   @spec action_current?(State.t(), t()) :: boolean()

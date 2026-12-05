@@ -610,13 +610,18 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert {[], nil, {1, 1, _}} = Buffer.task_review_entries(ctx.buffer, @task)
   end
 
-  for handoff <- [:focus, :focus_round_trip, :close, :connection, :tab_round_trip] do
+  for handoff <- [:focus, :focus_round_trip, :close, :connection, :tab_round_trip, :buffer] do
     test "a deferred manual reopen does not survive a #{handoff} handoff", %{tmp_dir: dir} do
       ctx = start_review_editor(dir)
+      # Cycle to a runnable file while the later background review buffer is suspended.
+      next =
+        if unquote(handoff) == :buffer, do: add_background_review_buffer(ctx, dir, "next.ex")
+
       other = add_background_review_buffer(ctx, dir)
       change(ctx.buffer, "FIRST\nsecond\nthird", "original")
       send_keys_sync(ctx, "<SPC>ar")
       review = await_review(ctx, :open)
+      review_window = editor_state(ctx).workspace.windows.active
       wait_until(ctx, fn state -> not TaskReviewWorkflow.pending?(state) end)
 
       :ok = :sys.suspend(other)
@@ -653,6 +658,11 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
           :connection ->
             connect_review(ctx)
+
+          :buffer ->
+            send_keys_sync(ctx, "<SPC>bn")
+            assert editor_state(ctx).workspace.windows.active == review_window
+            assert active_window_buffer(ctx) == next
         end
       after
         :ok = :sys.resume(other)
@@ -676,6 +686,11 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
         :tab_round_trip ->
           :ok
+
+        :buffer ->
+          assert settled.workspace.windows.active == review_window
+          assert active_window_buffer(ctx) == next
+          assert TaskReviewWorkflow.focused(settled) == nil
       end
 
       send_keys_sync(ctx, "<SPC>ar")
