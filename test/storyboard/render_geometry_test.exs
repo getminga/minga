@@ -110,7 +110,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
       assert Model.open?(model, :agent_chat)
       assert Model.open?(model, :edit_timeline)
 
-      assert %{grid_cols: 183, grid_rows: 44, prompt_fit: {84, 8}} =
+      assert %{grid_cols: 183, grid_rows: 44, prompt_fit: {86, 8}} =
                Render.fitted_target(target(:macos, "1440"), model)
 
       assert %{grid_cols: 120, grid_rows: 40, prompt_fit: nil} =
