@@ -336,6 +336,42 @@ defmodule Minga.Conformance.MacrosTest do
       compare: @compare
     },
     %{
+      name: "failed final line join stops macro before delete",
+      type: :macro,
+      content: "first\nlast",
+      cursor: %{line: 1, col: 0},
+      register_setup: %{"a" => "Jx"},
+      commands: ["yy", "@a"],
+      compare: @compare ++ [:register]
+    },
+    %{
+      name: "failed explicit two-line join stops its enclosing macro",
+      type: :macro,
+      content: "last",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "@bx", "b" => "2Jx"},
+      keys: "2@a",
+      compare: @compare
+    },
+    %{
+      name: "an oversized join count at EOF still allows the next macro key",
+      type: :macro,
+      content: "last",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "3Jx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "a successful join continues with the following macro edit",
+      type: :macro,
+      content: "one\ntwo",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "Jx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
       name: "failed reverse repeat leaves the remembered direction unchanged",
       type: :macro,
       content: "abc\nabc",
