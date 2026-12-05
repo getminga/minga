@@ -165,6 +165,23 @@ defmodule MingaEditor.Input.PasteEventTest do
       assert Buffer.content(ctx.buffer) == "zero\nZQ\nthree"
     end
 
+    @tag :tmp_dir
+    test "Visual line paste preserves the selected CRLF boundary on save and undo", %{
+      tmp_dir: root
+    } do
+      source = "head\r\nold\r\nnext\r\n"
+      path = Path.join(root, "lines.txt")
+      File.write!(path, source)
+      ctx = start_editor(source, file_path: path, project_root: root)
+      send_keys_sync(ctx, "jV")
+      paste(ctx, "new")
+      assert Buffer.cursor(ctx.buffer) == {1, 3}
+      send_keys_sync(ctx, ":w<CR>")
+      assert File.read!(path) == "head\r\nnew\r\nnext\r\n"
+      send_keys_sync(ctx, "u")
+      assert Buffer.content(ctx.buffer) == source
+    end
+
     test "does not duplicate the separator after a linewise replacement ending in newline" do
       ctx = start_editor("zero\none\nthree")
       select(ctx, {1, 0}, {1, 0}, :line)

@@ -264,6 +264,23 @@ defmodule Minga.Buffer.OperationTest do
       assert delta.inserted_text == "é\n"
     end
 
+    test "linewise replacement preserves explicit bytes and supplies the last selected line's separator" do
+      for before <- ["\n", "\r\n"],
+          between <- ["\n", "\r\n"],
+          boundary <- ["\n", "\r\n"],
+          following <- ["tail", ""],
+          {first, last} <- [{1, 2}, {2, 1}],
+          text <- ["", "é", "one\nβ", "one\r\nβ", "é\r", "one\n", "one\r\n"] do
+        prefix = "head" <> before
+        doc = Document.new(prefix <> "a" <> between <> "b" <> boundary <> following)
+        inserted = if String.ends_with?(text, "\n"), do: text, else: text <> boundary
+        assert {:edited, updated, delta} = Operation.replace_lines(doc, first, last, text)
+        assert Document.content(updated) == prefix <> inserted <> following
+        assert delta.inserted_text == inserted
+        assert delta.new_end_byte == byte_size(prefix) + byte_size(inserted)
+      end
+    end
+
     test "preserves the trailing empty line when it follows the selection" do
       doc = Document.new("zero\none\n")
 
