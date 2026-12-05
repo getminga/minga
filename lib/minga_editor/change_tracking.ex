@@ -3,8 +3,8 @@ defmodule MingaEditor.ChangeTracking do
   Change recording and dot-repeat helpers for the Editor.
 
   Manages the `ChangeRecorder` state during mode transitions and key
-  presses. Dot repeat feeds recorded keys back through key dispatch, resolves
-  a fresh in-file review target, or shifts a recorded number of lines.
+  presses. Dot repeat feeds recorded keys back through key dispatch or
+  applies a recorded semantic action to the current target.
   """
 
   alias Minga.Buffer
@@ -61,6 +61,13 @@ defmodule MingaEditor.ChangeTracking do
     Editing.set_change_recorder(state, ChangeRecorder.record_join(rec, count))
   end
 
+  @doc "Records a case toggle only once a nonempty span has been accepted."
+  @spec record_toggle_case(state(), pos_integer()) :: state()
+  def record_toggle_case(state, count) do
+    recorder = ChangeRecorder.record_toggle_case(Editing.change_recorder(state), count)
+    Editing.set_change_recorder(state, recorder)
+  end
+
   @doc "Records a replacement only after the advised command commits it."
   @spec record_replace(state(), String.t(), pos_integer()) :: state()
   def record_replace(state, char, count) do
@@ -109,6 +116,9 @@ defmodule MingaEditor.ChangeTracking do
 
       {:visual_shift, direction, line_count} ->
         replay_visual_shift(state, direction, line_count)
+
+      {:toggle_case, previous_count} ->
+        KeyDispatch.dispatch_command(state, {:toggle_case, count || previous_count})
 
       keys ->
         replay_keys(state, rec, ChangeRecorder.replace_count(keys, count))
@@ -280,7 +290,6 @@ defmodule MingaEditor.ChangeTracking do
   defp editing_command?({:delete_lines_counted, _}), do: true
   defp editing_command?(:change_line), do: true
   defp editing_command?({:change_lines_counted, _}), do: true
-  defp editing_command?(:toggle_case), do: true
   defp editing_command?(:indent_line), do: true
   defp editing_command?(:dedent_line), do: true
   defp editing_command?(:paste_after), do: true

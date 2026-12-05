@@ -30,7 +30,7 @@ defmodule MingaEditor.Commands.NoBufferTest do
     end
 
     test "atom edit commands are no-ops", %{state: state} do
-      for cmd <- [:undo, :redo, :paste, :paste_before, :join_lines] do
+      for cmd <- [:undo, :redo, :paste, :paste_before, :join_lines, :toggle_case] do
         assert Commands.execute(state, cmd) == state
       end
     end
@@ -40,6 +40,7 @@ defmodule MingaEditor.Commands.NoBufferTest do
             {:insert_char, "x"},
             {:delete_chars_at, 1},
             {:join_lines, 3},
+            {:toggle_case, 3},
             {:delete_motion, :line_end},
             {:set_mark, "a"}
           ] do

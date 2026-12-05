@@ -615,6 +615,10 @@ defmodule Minga.Buffer do
           :ok | {:error, :read_only | :insufficient_chars}
   defdelegate replace_row_chars(server, char, count), to: BufferProcess
 
+  @doc "Atomically toggles up to `count` graphemes on the current physical row."
+  @spec toggle_row_case(t(), pos_integer()) :: :ok | :empty | {:error, :read_only}
+  defdelegate toggle_row_case(server, count), to: BufferProcess
+
   @doc "Restores one overwrite only at its committed revision and cursor."
   @spec restore_overwrite(
           t(),

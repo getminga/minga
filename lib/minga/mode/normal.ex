@@ -727,8 +727,8 @@ defmodule Minga.Mode.Normal do
   end
 
   # ~ — toggle case
-  def handle_key({?~, 0}, state) do
-    {:execute, :toggle_case, state}
+  def handle_key({?~, 0}, %{count: count} = state) do
+    {:execute, {:toggle_case, count || 1}, %{state | count: nil}}
   end
 
   # s — delete char(s) at cursor, enter Insert mode (substitute char)

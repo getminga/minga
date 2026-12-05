@@ -160,6 +160,39 @@ defmodule Minga.Buffer.Operation do
     end
   end
 
+  @doc "Toggles up to `count` original graphemes without crossing the physical row ending."
+  @spec toggle_row_case(Document.t(), pos_integer()) ::
+          result() | {:move, Document.position()}
+  def toggle_row_case(%Document{} = doc, count) when count > 0 do
+    {line, col} = start = Document.cursor(doc)
+    remaining = Lines.content_length(doc, line) - col
+    row = binary_part(doc.after, 0, remaining)
+    {span, rest} = String.split_at(row, min(count, remaining))
+
+    if span == "" do
+      :unchanged
+    else
+      replacement = span |> String.graphemes() |> Enum.map_join(&toggle_char_case/1)
+
+      offset =
+        if rest == "",
+          do: Unicode.last_grapheme_byte_offset(replacement),
+          else: byte_size(replacement)
+
+      caret = {line, col + offset}
+
+      if replacement == span,
+        do: {:move, caret},
+        else: replace_current_row_span(doc, start, byte_size(span), replacement, caret)
+    end
+  end
+
+  @spec toggle_char_case(String.t()) :: String.t()
+  defp toggle_char_case(char) do
+    up = String.upcase(char)
+    if char == up, do: String.downcase(char), else: up
+  end
+
   @spec exact_character_bytes(binary(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
           {:ok, non_neg_integer()} | :error
   defp exact_character_bytes(_text, 0, size, _remaining), do: {:ok, size}
@@ -178,9 +211,19 @@ defmodule Minga.Buffer.Operation do
           pos_integer(),
           pos_integer() | nil
         ) :: result()
-  defp replace_row_span(doc, {line, col} = start, size, char, count, tab_width) do
+  defp replace_row_span(doc, start, size, char, count, tab_width) do
     {replacement, caret} = replacement_target(doc, start, char, count, tab_width)
+    replace_current_row_span(doc, start, size, replacement, caret)
+  end
 
+  @spec replace_current_row_span(
+          Document.t(),
+          Document.position(),
+          pos_integer(),
+          String.t(),
+          Document.position()
+        ) :: result()
+  defp replace_current_row_span(doc, {line, col} = start, size, replacement, caret) do
     start_byte = Document.cursor_offset(doc)
     new_doc = doc |> Document.delete_row_bytes(:at, size) |> Document.insert_text(replacement)
 

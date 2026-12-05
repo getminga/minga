@@ -285,6 +285,12 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:replace_row_chars, char, count})
   end
 
+  @doc "Toggles up to `count` graphemes, reporting an empty span separately from an uncased one."
+  @spec toggle_row_case(GenServer.server(), pos_integer()) :: :ok | :empty | {:error, :read_only}
+  def toggle_row_case(server, count) when count > 0 do
+    GenServer.call(server, {:toggle_row_case, count})
+  end
+
   @doc "Restores an exact overwrite only if the expected revision and cursor are still current."
   @spec restore_overwrite(GenServer.server(), overwrite_marker(), Operation.overwrite_receipt()) ::
           {:ok, overwrite_marker()} | {:error, :stale | :read_only | :invalid_range}
@@ -2488,20 +2494,26 @@ defmodule Minga.Buffer.Process do
 
     case Operation.replace_row_chars(state.document, char, count, expand_tab_width) do
       {:edited, doc, delta} ->
-        source = EditSource.user()
-
-        new_state =
-          apply_operation(
-            state,
-            {:delta, doc, delta},
-            source,
-            {:force_delta, EditSource.to_undo_source(source), :record_delta}
-          )
-
-        {:reply, :ok, new_state}
+        {:reply, :ok, record_atomic_row_edit(state, doc, delta)}
 
       {:error, :insufficient_chars} = error ->
         {:reply, error, state}
+    end
+  end
+
+  def handle_call({:toggle_row_case, _count}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:toggle_row_case, count}, _from, state) do
+    case Operation.toggle_row_case(state.document, count) do
+      :unchanged ->
+        {:reply, :empty, state}
+
+      {:move, caret} ->
+        {:reply, :ok, %{state | document: Cursor.place(state.document, caret)}}
+
+      {:edited, doc, delta} ->
+        {:reply, :ok, record_atomic_row_edit(state, doc, delta)}
     end
   end
 
@@ -7625,6 +7637,18 @@ defmodule Minga.Buffer.Process do
     else
       state
     end
+  end
+
+  @spec record_atomic_row_edit(state(), Document.t(), EditDelta.t()) :: state()
+  defp record_atomic_row_edit(state, doc, delta) do
+    source = EditSource.user()
+
+    apply_operation(
+      state,
+      {:delta, doc, delta},
+      source,
+      {:force_delta, EditSource.to_undo_source(source), :record_delta}
+    )
   end
 
   @spec record_operation(state(), Operation.result(), EditSource.t()) :: state()

@@ -19,6 +19,7 @@ defmodule MingaEditor.ChangeRecorder do
           [key()]
           | {:review, :keep | :reject, pos_integer()}
           | {:visual_shift, shift_direction(), pos_integer()}
+          | {:toggle_case, pos_integer()}
 
   @type post_phase :: :idle | {:recording, [key()]}
   @type phase :: :idle | {:recording, [key()]} | {:replaying, pos_integer(), post_phase()}
@@ -108,6 +109,12 @@ defmodule MingaEditor.ChangeRecorder do
     codepoint = if char == "\n", do: 13, else: hd(String.to_charlist(char))
     keys = replace_count([{?r, 0}, {codepoint, 0}], count)
     put_change(cancel_recording(rec), keys)
+  end
+
+  @doc "Remembers the requested case-toggle count, including a successful explicit dot count."
+  @spec record_toggle_case(t(), pos_integer()) :: t()
+  def record_toggle_case(%__MODULE__{} = rec, count) do
+    put_change(cancel_recording(rec), {:toggle_case, count})
   end
 
   @doc "A replacement whose count cannot fit invalidates Vim's previous dot change."
