@@ -17,6 +17,7 @@ defmodule Minga.Config.Writer do
   @type state :: %{
           path: String.t(),
           values: %{option_name() => term()},
+          pending_options: %{Options.server() => %{option_name() => term()}},
           timer: reference() | nil,
           debounce_ms: pos_integer(),
           reloading?: boolean(),
@@ -39,6 +40,14 @@ defmodule Minga.Config.Writer do
 
   def persist(server, name, value) when is_atom(name) do
     GenServer.call(server, {:persist, name, value})
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc "Updates and persists related global options together in the settings overlay."
+  @spec persist_options(GenServer.server(), Options.server(), %{option_name() => term()}) :: :ok
+  def persist_options(server, options_server, values) do
+    GenServer.call(server, {:persist_options, options_server, values})
   catch
     :exit, _ -> :ok
   end
@@ -83,6 +92,7 @@ defmodule Minga.Config.Writer do
      %{
        path: path,
        values: read_existing_values(path),
+       pending_options: %{},
        timer: nil,
        debounce_ms: debounce_ms,
        reloading?: false,
@@ -94,6 +104,26 @@ defmodule Minga.Config.Writer do
   def handle_call({:persist, name, value}, _from, state) do
     values = Map.put(state.values, name, value)
     state = %{state | values: values, dirty?: true}
+    {:reply, :ok, schedule_flush(state)}
+  end
+
+  def handle_call({:persist_options, options_server, values}, _from, state) do
+    apply_options(options_server, values)
+
+    pending =
+      if state.reloading? do
+        Map.update(state.pending_options, options_server, values, &Map.merge(&1, values))
+      else
+        state.pending_options
+      end
+
+    state = %{
+      state
+      | values: Map.merge(state.values, values),
+        pending_options: pending,
+        dirty?: true
+    }
+
     {:reply, :ok, schedule_flush(state)}
   end
 
@@ -137,12 +167,23 @@ defmodule Minga.Config.Writer do
   defp set_reloading_state(state, true), do: %{state | reloading?: true}
 
   defp set_reloading_state(%{dirty?: true, timer: nil} = state, false) do
+    Enum.each(state.pending_options, fn {server, values} -> apply_options(server, values) end)
+
     state
     |> Map.put(:reloading?, false)
+    |> Map.put(:pending_options, %{})
     |> schedule_flush()
   end
 
   defp set_reloading_state(state, false), do: %{state | reloading?: false}
+
+  @spec apply_options(Options.server(), %{option_name() => term()}) :: :ok
+  defp apply_options(options_server, values) do
+    Enum.each(values, fn {name, value} ->
+      {:ok, _} = Options.set(options_server, name, value)
+      Options.mark_explicit(options_server, name)
+    end)
+  end
 
   @spec schedule_flush(state()) :: state()
   defp schedule_flush(%{reloading?: true} = state), do: state

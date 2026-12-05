@@ -55,6 +55,14 @@ defmodule MingaEditor.Agent.SessionStart do
   ]
   defstruct @enforce_keys ++ [:folder_notice]
 
+  @doc "Enables persistent model preferences for sessions using the application's global config."
+  @spec model_defaults(EditorState.t()) ::
+          {Minga.Config.Options.server(), GenServer.server()} | nil
+  def model_defaults(%EditorState{interaction: %{options_server: Minga.Config.Options}}),
+    do: {Minga.Config.Options, Minga.Config.Writer}
+
+  def model_defaults(%EditorState{}), do: nil
+
   @doc """
   Sends the start request for the agent workspace `workspace_id` and returns at once.
 

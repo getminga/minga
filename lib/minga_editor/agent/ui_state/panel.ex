@@ -186,9 +186,9 @@ defmodule MingaEditor.Agent.UIState.Panel do
     do: %{panel | prompt_viewport: PromptViewport.follow(viewport)}
 
   @doc "Creates a new panel state with truthful model defaults."
-  @spec new() :: t()
-  def new do
-    model = AgentConfig.configured_model() || AgentConfig.unconfigured_model()
+  @spec new(Minga.Config.Options.server()) :: t()
+  def new(options_server \\ Minga.Config.Options) do
+    model = AgentConfig.configured_model(options_server) || AgentConfig.unconfigured_model()
 
     %__MODULE__{
       provider_name: AgentConfig.extract_provider_prefix(model),

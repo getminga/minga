@@ -62,8 +62,9 @@ defmodule MingaEditor.Agent.UIState do
   @paste_placeholder_prefix "\0PASTE:"
 
   @doc "Creates a new UIState with credential-aware panel defaults."
-  @spec new() :: t()
-  def new, do: %__MODULE__{panel: Panel.new()}
+  @spec new(Minga.Config.Options.server()) :: t()
+  def new(options_server \\ Minga.Config.Options),
+    do: %__MODULE__{panel: Panel.new(options_server)}
 
   @doc "Installs the next projection returned by the queue surface owner."
   @spec install_queue(t(), QueueSurface.t()) :: t()
