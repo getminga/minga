@@ -339,7 +339,10 @@ defmodule MingaEditor.Input.Scoped do
   end
 
   defp handle_agent_self_insert(state, cp, mods) do
-    {:handled, AgentPanel.dispatch_prompt_via_mode_fsm(state, cp, mods)}
+    {:handled,
+     state
+     |> AgentPanel.dispatch_prompt_via_mode_fsm(cp, mods)
+     |> AgentSubStates.refresh_model_argument()}
   end
 
   # The tool approval sub-state handler lives in MingaEditor.Input.ToolApproval.

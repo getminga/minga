@@ -1796,7 +1796,7 @@ func TestDecodeAgentChatSkipsRetiredMessagesSection(t *testing.T) {
 		t.Fatalf("consumed = %d, want %d", command.Size, len(chat))
 	}
 	got := command.Chrome.AgentChat
-	if !got.Visible || got.Status != 1 || got.ModelName != "gpt" || got.Prompt != "fix" || got.PromptLineCount != 2 || got.PromptCursorLine != 1 || got.PromptCursorCol != 3 || got.PromptVimMode != 1 || got.PromptVisibleRows != 4 || !got.InputFocused || got.ThinkingLevel != "" || got.Pending != "" || len(got.Completion) != 0 {
+	if !got.Visible || got.Status != 1 || got.ModelName != "gpt" || got.Prompt != "fix" || got.PromptLineCount != 2 || got.PromptCursorLine != 1 || got.PromptCursorCol != 3 || got.PromptVimMode != 1 || got.PromptVisibleRows != 4 || !got.InputFocused || got.ThinkingLevel != "" || got.Pending != "" || len(got.Completion.Candidates) != 0 {
 		t.Fatalf("agent chat decoded incorrectly: %+v", got)
 	}
 	if command.Chrome.Summary != "gpt" {

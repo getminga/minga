@@ -456,10 +456,19 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
           {:mention, candidates}
       end
 
+    # The model inventory can exceed the wire count and available composer height.
+    # Keep a small moving window while the BEAM retains every searchable candidate.
+    start = if Map.has_key?(comp, :model_lookup), do: max(comp.selected - 7, 0), else: 0
+
+    formatted_candidates =
+      if Map.has_key?(comp, :model_lookup),
+        do: Enum.slice(formatted_candidates, start, 8),
+        else: formatted_candidates
+
     %PromptCompletion{
       type: type,
       candidates: formatted_candidates,
-      selected: comp.selected,
+      selected: comp.selected - start,
       anchor_line: comp.anchor_line,
       anchor_col: comp.anchor_col
     }

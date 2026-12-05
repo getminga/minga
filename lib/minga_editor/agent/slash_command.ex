@@ -143,9 +143,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec completion_candidates(state(), String.t()) :: [completion_candidate()]
   def completion_candidates(state, input) when is_binary(input) do
     if model_argument_input?(input) do
-      input
-      |> model_argument_prefix()
-      |> model_completion_candidates(state)
+      model_completion_candidates(available_model_entries(state), input)
     else
       input
       |> completions()
@@ -174,8 +172,9 @@ defmodule MingaEditor.Agent.SlashCommand do
     %{label: name, insert: name, description: description}
   end
 
+  @doc "Returns whether slash input is completing a model argument."
   @spec model_argument_input?(String.t()) :: boolean()
-  defp model_argument_input?(input), do: String.match?(input, ~r/^model\s+/)
+  def model_argument_input?(input), do: String.match?(input, ~r/^model\s+/)
 
   @spec model_argument_prefix(String.t()) :: String.t()
   defp model_argument_prefix(input) do
@@ -184,11 +183,11 @@ defmodule MingaEditor.Agent.SlashCommand do
     |> String.trim_leading()
   end
 
-  @spec model_completion_candidates(String.t(), state()) :: [completion_candidate()]
-  defp model_completion_candidates(prefix, state) do
-    state
-    |> available_model_entries()
-    |> filter_model_entries(prefix)
+  @doc "Filters an already discovered model inventory without querying the Session."
+  @spec model_completion_candidates([map()], String.t()) :: [completion_candidate()]
+  def model_completion_candidates(entries, input) do
+    entries
+    |> filter_model_entries(model_argument_prefix(input))
     |> Enum.map(&model_completion_candidate/1)
   end
 
@@ -258,32 +257,10 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec safe_session_models(pid()) :: [map()]
   defp safe_session_models(session) do
-    # minga:allow-blocking — Editor, on each /model argument completion refresh; should move to an effect
+    # minga:allow-blocking — explicit cached-inventory query; interactive argument lookup uses SlashModelCompletion.
     case Session.get_available_models(session) do
       {:ok, candidates} when is_list(candidates) ->
-        Enum.flat_map(candidates, fn
-          %ModelCandidate{selection: selection, favorite: favorite} ->
-            route = selection.route
-
-            [
-              %{
-                "id" => ModelSelection.id(selection),
-                "name" => route.display_name,
-                "provider" => route.model_provider,
-                "protocol" => route.execution.wire_protocol,
-                "endpoint" => route_endpoint(route.execution),
-                "credential" => ModelSelection.credential_id(selection.credential),
-                "support" => :unverified,
-                "favorite" => favorite,
-                "context_window" => selection.policy.limits.context,
-                "cost" => selection.policy.cost,
-                "capabilities" => selection.policy.capabilities
-              }
-            ]
-
-          _invalid ->
-            []
-        end)
+        model_entries(candidates)
 
       {:error, reason} ->
         Log.warning(
@@ -311,6 +288,42 @@ defmodule MingaEditor.Agent.SlashCommand do
       []
   end
 
+  @doc "Projects exact executable selections into searchable completion entries."
+  @spec model_entries([term()]) :: [map()]
+  def model_entries(candidates) do
+    Enum.flat_map(candidates, fn
+      %ModelCandidate{selection: selection, favorite: favorite} ->
+        route = selection.route
+
+        [
+          %{
+            "id" => ModelSelection.id(selection),
+            "name" => route.display_name,
+            "model_id" => route.model_id,
+            "provider" => route.model_provider,
+            "route" => completion_route_name(route),
+            "protocol" => route.execution.wire_protocol,
+            "endpoint" => route_endpoint(route.execution),
+            "credential" => ModelSelection.credential_id(selection.credential),
+            "support" => :unverified,
+            "favorite" => favorite,
+            "context_window" => selection.policy.limits.context,
+            "cost" => selection.policy.cost,
+            "capabilities" => selection.policy.capabilities
+          }
+        ]
+
+      _invalid ->
+        []
+    end)
+  end
+
+  @spec completion_route_name(ModelSelection.Route.t()) :: String.t()
+  defp completion_route_name(%{request_provider: :openai_codex}), do: "ChatGPT"
+  defp completion_route_name(%{request_provider: :apple}), do: "On device"
+  defp completion_route_name(%{provider_label: label}) when is_binary(label), do: label
+  defp completion_route_name(%{model_provider: provider}), do: "#{provider} API"
+
   @spec route_endpoint(ModelSelection.TextExecution.t()) :: String.t()
   defp route_endpoint(%{transport: "in_process"}), do: "On device"
   defp route_endpoint(%{base_url: base_url, path: path}), do: base_url <> path
@@ -323,7 +336,13 @@ defmodule MingaEditor.Agent.SlashCommand do
 
     entries
     |> Enum.filter(fn model ->
-      [model_id(model), model_name(model), model_provider(model)]
+      [
+        model_id(model),
+        model_name(model),
+        model_provider(model),
+        model["model_id"],
+        model["route"]
+      ]
       |> Enum.any?(&String.contains?(String.downcase(&1), lower))
     end)
     |> Enum.sort_by(fn model ->
@@ -343,7 +362,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     id = model_id(model)
 
     %{
-      label: id,
+      label: "#{model_name(model)} · #{model["route"]}",
       insert: "model #{id}",
       description: model_description(model)
     }

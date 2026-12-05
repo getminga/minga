@@ -213,14 +213,18 @@ func decodeAgentPending(section []byte) string {
 	return strings.TrimSpace(name + " " + summary)
 }
 
-func decodeAgentCompletion(section []byte) []string {
+func decodeAgentCompletion(section []byte) AgentPromptCompletion {
 	if len(section) < 8 || section[0] == 0 {
-		return nil
+		return AgentPromptCompletion{}
 	}
 	count := int(section[7])
 	offset := 8
-	items := make([]string, 0, count)
-	for i := 0; i < count; i++ {
+	completion := AgentPromptCompletion{
+		Type: section[1], Selected: section[2],
+		AnchorLine: u16(section, 3), AnchorCol: u16(section, 5),
+		Candidates: make([]AgentPromptCandidate, 0, count),
+	}
+	for range count {
 		name, next, ok := readString16(section, offset)
 		if !ok {
 			break
@@ -229,10 +233,10 @@ func decodeAgentCompletion(section []byte) []string {
 		if !ok {
 			break
 		}
-		items = append(items, strings.TrimSpace(name+" "+desc))
+		completion.Candidates = append(completion.Candidates, AgentPromptCandidate{Name: name, Description: desc})
 		offset = next
 	}
-	return items
+	return completion
 }
 
 // decodeAgentMessageBody decodes a message from its id and its kind-first body
