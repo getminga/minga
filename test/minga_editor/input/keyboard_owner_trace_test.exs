@@ -40,19 +40,7 @@ defmodule MingaEditor.Input.KeyboardOwnerTraceTest do
 
   @tag :tmp_dir
   test "focusing another writable pane ends Visual before the next operator", %{tmp_dir: dir} do
-    first = Path.join(dir, "first.txt")
-    second = Path.join(dir, "second.txt")
-    File.write!(first, "alpha\none")
-    File.write!(second, "beta\ntwo")
-    ctx = start_editor("alpha\none", file_path: first, project_root: dir)
-    split = send_keys_sync(ctx, ":vsplit<CR>")
-    %{active: destination, map: panes} = split.workspace.windows
-    [source] = Map.keys(panes) -- [destination]
-    assert :ok = MingaEditor.open_file(ctx.editor, second)
-    {:buffer, target} = editor_state(ctx).workspace.windows.map[destination].content
-    refute target == ctx.buffer
-
-    focus(ctx, source)
+    {ctx, destination, target} = writable_panes(dir)
     send_keys_sync(ctx, "0vl")
     assert editor_mode(ctx) == :visual
     focus(ctx, destination)
@@ -106,6 +94,110 @@ defmodule MingaEditor.Input.KeyboardOwnerTraceTest do
 
     send_keys_sync(ctx, "d")
     assert buffer_content(ctx) == "pha\nbeta"
+  end
+
+  @tag :tmp_dir
+  test "an operator started in one file cannot delete text in the next pane", %{tmp_dir: dir} do
+    {ctx, destination, target} = writable_panes(dir)
+    send_keys_sync(ctx, "d")
+    assert editor_mode(ctx) == :operator_pending
+    focus(ctx, destination)
+    send_keys_sync(ctx, "w")
+    assert Buffer.content(target) == "beta\ntwo"
+    assert buffer_content(ctx) == "alpha\none"
+    assert Buffer.cursor(target) == {1, 0}
+  end
+
+  @tag :tmp_dir
+  test "a captured replacement does not reinterpret the next pane's delete key", %{tmp_dir: dir} do
+    {ctx, destination, target} = writable_panes(dir)
+    send_keys_sync(ctx, "r")
+    focus(ctx, destination)
+    send_keys_sync(ctx, "x")
+    assert Buffer.content(target) == "eta\ntwo"
+    assert buffer_content(ctx) == "alpha\none"
+  end
+
+  @tag :tmp_dir
+  test "a handoff abandons a count and selected register without losing its contents", %{
+    tmp_dir: dir
+  } do
+    {ctx, destination, target} = writable_panes(dir)
+    send_keys_sync(ctx, "\"ayy\"a3")
+    focus(ctx, destination)
+    send_keys_sync(ctx, "x")
+    assert Buffer.content(target) == "eta\ntwo"
+
+    assert MingaEditor.State.Registers.get(editor_state(ctx).workspace.editing.reg, "a") ==
+             {"alpha\n", :linewise}
+  end
+
+  test "a shared-buffer handoff preserves the last completed edit, not the abandoned operator" do
+    ctx = start_editor("alpha\nbeta")
+    split = send_keys_sync(ctx, ":vsplit<CR>")
+    [left, right] = WindowTree.leaves(split.workspace.windows.tree)
+    focus(ctx, right)
+    send_keys_sync(ctx, "j0")
+    focus(ctx, left)
+    send_keys_sync(ctx, "0xd")
+    focus(ctx, right)
+    send_keys_sync(ctx, ".")
+    assert buffer_content(ctx) == "lpha\neta"
+  end
+
+  @tag :tmp_dir
+  test "a recorded pane handoff cannot turn later movement into a macro delete", %{tmp_dir: dir} do
+    {ctx, destination, target} = writable_panes(dir)
+    send_keys_sync(ctx, "qad")
+    focus(ctx, destination)
+    send_keys_sync(ctx, "wqgg@a")
+    assert Buffer.content(target) == "beta\ntwo"
+    assert Buffer.cursor(target) == {1, 0}
+  end
+
+  @tag :tmp_dir
+  test "an open leader prefix cannot consume the new pane's first key", %{tmp_dir: dir} do
+    {ctx, destination, target} = writable_panes(dir)
+    send_keys_sync(ctx, " ")
+    refute is_nil(editor_state(ctx).shell_runtime.state.whichkey.node)
+    focus(ctx, destination)
+    send_keys_sync(ctx, "x")
+    assert Buffer.content(target) == "eta\ntwo"
+    assert is_nil(editor_state(ctx).shell_runtime.state.whichkey.node)
+  end
+
+  @tag :tmp_dir
+  test "stale, missing and same-pane focus leave a pending operator usable", %{tmp_dir: dir} do
+    {ctx, destination, target} = writable_panes(dir)
+    %{active: source, map: panes} = editor_state(ctx).workspace.windows
+    send_keys_sync(ctx, "d")
+
+    send_gui_action(
+      ctx,
+      {:focus_window, destination, panes[destination].accessibility_generation + 1}
+    )
+
+    send_gui_action(ctx, {:focus_window, 65_533, panes[destination].accessibility_generation})
+    focus(ctx, source)
+    send_keys_sync(ctx, "d")
+    assert buffer_content(ctx) == "one"
+    assert Buffer.content(target) == "beta\ntwo"
+  end
+
+  defp writable_panes(dir) do
+    first = Path.join(dir, "first.txt")
+    second = Path.join(dir, "second.txt")
+    File.write!(first, "alpha\none")
+    File.write!(second, "beta\ntwo")
+    ctx = start_editor("alpha\none", file_path: first, project_root: dir)
+    split = send_keys_sync(ctx, ":vsplit<CR>")
+    %{active: destination, map: panes} = split.workspace.windows
+    [source] = Map.keys(panes) -- [destination]
+    assert :ok = MingaEditor.open_file(ctx.editor, second)
+    {:buffer, target} = editor_state(ctx).workspace.windows.map[destination].content
+    refute target == ctx.buffer
+    focus(ctx, source)
+    {ctx, destination, target}
   end
 
   defp focus(ctx, id) do

@@ -438,13 +438,10 @@ defmodule MingaEditor.Session.State do
 
   @spec commit_focused_window(t(), Windows.t(), Window.id(), Window.t()) :: t()
   defp commit_focused_window(workspace, windows, target_id, target_window) do
-    # A Visual anchor belongs to the departing pane, even when both panes
-    # display the same buffer. Never transfer it to the destination's cursor.
     workspace =
-      if target_id != workspace.windows.active and
-           workspace.editing.mode in [:visual, :visual_line, :visual_block],
-         do: transition_mode(workspace, :normal),
-         else: workspace
+      if target_id != workspace.windows.active,
+        do: set_editing(workspace, VimState.leave_pane(workspace.editing)),
+        else: workspace
 
     buffers = buffers_for_focused_window(workspace.buffers, target_window)
 

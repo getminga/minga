@@ -15,7 +15,6 @@ defmodule MingaEditor.KeyDispatch do
   alias Minga.Editing, as: CoreEditing
 
   alias Minga.Editing.Model.Vim, as: VimModel
-  alias MingaEditor.ChangeRecorder
   alias MingaEditor.ChangeTracking
   alias MingaEditor.Commands
   alias MingaEditor.Editing
@@ -52,35 +51,24 @@ defmodule MingaEditor.KeyDispatch do
   @spec cancel_pending(EditorState.t()) :: EditorState.t()
   def cancel_pending(%EditorState{workspace: %{editing: %{mode: :operator_pending}}} = state) do
     # Go through the mode so macro recording and dot-repeat see the operator cancel.
-    dispatch_vim_key(state, 27, 0)
+    state |> dispatch_vim_key(27, 0) |> Editing.reset_active_register()
   end
 
   def cancel_pending(
-        %EditorState{workspace: %{editing: %{mode: :normal, mode_state: mode_state}}} = state
+        %EditorState{workspace: %{editing: %{mode: :normal} = vim} = workspace} = state
       ) do
-    state = clear_pending_change_keys(state)
-
-    case Mode.clear_pending(mode_state) do
-      ^mode_state ->
-        state
-
-      next ->
-        state
-        |> Editing.update_mode_state(fn _ -> next end)
-        |> MacroReplay.record_cancellation()
-    end
+    %{
+      state
+      | workspace:
+          MingaEditor.Session.State.set_editing(
+            workspace,
+            MingaEditor.VimState.cancel_normal_input(vim)
+          )
+    }
   end
 
   def cancel_pending(%EditorState{} = state),
     do: Editing.update_mode_state(state, &Mode.clear_pending/1)
-
-  @spec clear_pending_change_keys(EditorState.t()) :: EditorState.t()
-  defp clear_pending_change_keys(state) do
-    case Editing.change_recorder(state) do
-      %ChangeRecorder{pending_keys: []} -> state
-      recorder -> Editing.set_change_recorder(state, ChangeRecorder.clear_pending(recorder))
-    end
-  end
 
   @spec dispatch_vim_key(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
   defp dispatch_vim_key(state, codepoint, modifiers) do

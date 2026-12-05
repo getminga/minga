@@ -33,10 +33,6 @@ defmodule MingaEditor.MacroReplay do
       else: record_step(state, key)
   end
 
-  @doc "Records an input handoff that cancels a sequence without sending a key."
-  @spec record_cancellation(state()) :: state()
-  def record_cancellation(state), do: record_step(state, :cancel_pending)
-
   @spec record_step(state(), MacroRecorder.step()) :: state()
   defp record_step(state, step) do
     recorder = Editing.macro_recorder(state)

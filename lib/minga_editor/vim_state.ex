@@ -95,6 +95,46 @@ defmodule MingaEditor.VimState do
     end
   end
 
+  @doc "Drops an unfinished command or selection when a different pane takes ownership of input."
+  @spec leave_pane(t()) :: t()
+  def leave_pane(%__MODULE__{mode: :normal} = vim), do: cancel_normal_input(vim)
+
+  def leave_pane(%__MODULE__{mode: :operator_pending} = vim) do
+    vim
+    |> transition(:normal)
+    |> cancel_input(ChangeRecorder.cancel_recording(vim.change_recorder))
+  end
+
+  def leave_pane(%__MODULE__{mode: mode} = vim)
+      when mode in [:visual, :visual_line, :visual_block],
+      do: transition(vim, :normal)
+
+  def leave_pane(%__MODULE__{} = vim), do: vim
+
+  @doc "Abandons an incomplete Normal command without discarding the last completed edit."
+  @spec cancel_normal_input(t()) :: t()
+  def cancel_normal_input(%__MODULE__{mode: :normal, mode_state: ms, reg: reg} = vim) do
+    next = Mode.clear_pending(ms)
+
+    if next == ms and reg.active == "" and vim.change_recorder.pending_keys == [] do
+      vim
+    else
+      vim
+      |> set_mode_state(next)
+      |> cancel_input(ChangeRecorder.clear_pending(vim.change_recorder))
+    end
+  end
+
+  @spec cancel_input(t(), ChangeRecorder.t()) :: t()
+  defp cancel_input(vim, recorder) do
+    %{
+      vim
+      | reg: Registers.reset_active(vim.reg),
+        change_recorder: recorder,
+        macro_recorder: MacroRecorder.record_step(vim.macro_recorder, :cancel_pending)
+    }
+  end
+
   @spec expected_struct(Mode.mode()) :: module()
   defp expected_struct(:normal), do: Minga.Mode.State
   defp expected_struct(:insert), do: Minga.Mode.State
