@@ -1537,11 +1537,11 @@ defmodule MingaEditor.LspActions do
     edits = result || []
 
     case Commands.Formatting.apply_lsp_edits(buf, edits, identity, encoding) do
-      {:ok, _version} when edits == [] ->
+      {:ok, _identity} when edits == [] ->
         {NoticeWorkflow.publish(state, "No formatting changes"), :unchanged}
 
-      {:ok, committed_version} ->
-        {NoticeWorkflow.publish(state, "Formatted (LSP)"), {:committed, committed_version}}
+      {:ok, committed_identity} ->
+        {NoticeWorkflow.publish(state, "Formatted (LSP)"), {:committed, committed_identity}}
 
       {:error, :invalid_edits} ->
         {NoticeWorkflow.publish(state, "Invalid LSP formatting edits skipped"),

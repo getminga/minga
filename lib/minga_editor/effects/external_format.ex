@@ -2,15 +2,16 @@ defmodule MingaEditor.Effects.ExternalFormat do
   @moduledoc """
   Latest-wins external formatting effect keyed by Buffer process identity.
 
-  The queued request carries only the Buffer pid and formatter specification.
-  The worker snapshots content and version when it starts, then the Editor
-  applies formatted content with Buffer's atomic replace-if-version operation.
+  The request carries the originating file snapshot identity and formatter specification.
+  The worker reads its content when it starts only if that identity is still current.
+  The Editor applies the result with Buffer's atomic replace-if-snapshot operation.
   """
 
   @behaviour MingaEditor.Effect
 
   alias MingaEditor.Commands.BufferManagement
   alias Minga.Buffer
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Editing.Formatter.Failure, as: FormatterFailure
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
@@ -20,11 +21,12 @@ defmodule MingaEditor.Effects.ExternalFormat do
   alias MingaEditor.MessageLog
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Operation
-  @enforce_keys [:buffer, :formatter]
-  defstruct [:buffer, :formatter, :continuation, :directory]
+  @enforce_keys [:buffer, :identity, :formatter]
+  defstruct [:buffer, :identity, :formatter, :continuation, :directory]
 
   @type t :: %__MODULE__{
           buffer: pid(),
+          identity: TextSnapshot.identity(),
           formatter: Minga.Editing.Formatter.formatter_spec(),
           continuation: BufferManagement.save_continuation() | nil,
           directory: String.t() | nil
@@ -37,17 +39,19 @@ defmodule MingaEditor.Effects.ExternalFormat do
   """
   @spec request(
           pid(),
+          TextSnapshot.identity(),
           Minga.Editing.Formatter.formatter_spec(),
           Operation.id(),
           BufferManagement.save_continuation() | nil,
           String.t() | nil
         ) ::
           Request.t()
-  def request(buffer, formatter, operation_id, continuation \\ nil, directory \\ nil)
+  def request(buffer, identity, formatter, operation_id, continuation \\ nil, directory \\ nil)
       when is_pid(buffer) do
     Request.new(
       %__MODULE__{
         buffer: buffer,
+        identity: identity,
         formatter: formatter,
         continuation: continuation,
         directory: existing_directory(directory)
@@ -67,8 +71,22 @@ defmodule MingaEditor.Effects.ExternalFormat do
 
   @impl true
   @spec run(t()) :: {:ok, ExternalFormatResult.t()} | {:error, term()}
-  def run(%__MODULE__{buffer: buffer, formatter: formatter, directory: directory}) do
-    {path, content, _cursor, version} = Buffer.file_observation(buffer)
+  def run(%__MODULE__{buffer: buffer, identity: identity} = effect) do
+    snapshot = Buffer.text_snapshot(buffer)
+
+    if TextSnapshot.identity(snapshot) == identity do
+      format_snapshot(effect, snapshot)
+    else
+      {:error, :stale}
+    end
+  end
+
+  @spec format_snapshot(t(), TextSnapshot.t()) ::
+          {:ok, ExternalFormatResult.t()} | {:error, term()}
+  defp format_snapshot(
+         %{buffer: buffer, formatter: formatter, directory: directory, identity: identity},
+         %TextSnapshot{file_path: path, content: content}
+       ) do
     file_name = Path.basename(path || "scratch")
 
     # The formatter acts on the project, so it runs in the open project's root.
@@ -77,11 +95,10 @@ defmodule MingaEditor.Effects.ExternalFormat do
         {:ok,
          ExternalFormatResult.new(
            buffer,
-           version,
+           identity,
            formatted.content,
            file_name,
-           formatted.diagnostics,
-           path
+           formatted.diagnostics
          )}
 
       {:error, reason} ->
@@ -110,6 +127,10 @@ defmodule MingaEditor.Effects.ExternalFormat do
         %Outcome{value: {:completed, %ExternalFormatResult{} = result}} = outcome
       ) do
     apply_formatted_content(state, outcome, result)
+  end
+
+  def apply(state, %Outcome{value: {:failed, :stale}} = outcome) do
+    stale_format(state, outcome)
   end
 
   def apply(
@@ -165,12 +186,11 @@ defmodule MingaEditor.Effects.ExternalFormat do
   defp apply_formatted_content(state, outcome, result) do
     log_formatter_diagnostics(result)
 
-    with :ok <- admit_worker_result(outcome.request.effect.continuation, result),
-         {:ok, committed_version} <- replace_if_current(result) do
+    with :ok <- admit_worker_result(outcome.request.effect, result),
+         {:ok, committed_identity} <- replace_if_current(result) do
       operation = if outcome.request.effect.continuation, do: "Format on save", else: "Formatted"
-
-      state =
-        MessageLog.log_file(state, operation, "Formatted: #{result.file_name}", result.file_path)
+      {path, _version, _sequence} = result.identity
+      state = MessageLog.log_file(state, operation, "Formatted: #{result.file_name}", path)
 
       terminalize(
         EffectFeedback.finished(
@@ -180,7 +200,7 @@ defmodule MingaEditor.Effects.ExternalFormat do
           success_message(result)
         ),
         outcome,
-        {:committed, committed_version}
+        {:committed, committed_identity}
       )
     else
       :stale ->
@@ -198,19 +218,24 @@ defmodule MingaEditor.Effects.ExternalFormat do
   end
 
   defp replace_if_current(%ExternalFormatResult{} = result) do
-    Buffer.replace_content_if_version(result.buffer, result.version, result.content, :formatter)
+    Buffer.replace_content_if_snapshot(result.buffer, result.identity, result.content, :formatter)
   catch
     :exit, _reason -> {:error, :not_alive}
   end
 
-  defp admit_worker_result({:save_after_format, _buf, requested_version, _action}, result) do
-    if result.version == requested_version, do: :ok, else: :stale
-  end
+  defp admit_worker_result(
+         %{identity: identity, continuation: {:save_after_format, _buf, version, _action}},
+         %{identity: {_, version, _} = identity}
+       ),
+       do: :ok
 
-  defp admit_worker_result(nil, _result), do: :ok
+  defp admit_worker_result(%{identity: identity, continuation: nil}, %{identity: identity}),
+    do: :ok
+
+  defp admit_worker_result(_effect, _result), do: :stale
 
   defp stale_format(state, outcome) do
-    outcome = Outcome.stale(outcome, :buffer_version_changed)
+    outcome = Outcome.stale(outcome, :buffer_snapshot_changed)
 
     terminalize(
       EffectFeedback.finished(
@@ -242,10 +267,13 @@ defmodule MingaEditor.Effects.ExternalFormat do
 
   defp terminalize(
          state,
-         %{request: %{effect: %{continuation: continuation}}} = outcome,
+         %{request: %{effect: %{continuation: continuation, identity: identity}}} =
+           outcome,
          terminal
        ) do
-    {BufferManagement.continue_after_format(state, continuation, terminal), outcome}
+    {BufferManagement.continue_after_format(state, continuation, terminal,
+       expected_snapshot: identity
+     ), outcome}
   end
 
   @spec log_formatter_diagnostics(ExternalFormatResult.t()) :: :ok

@@ -799,6 +799,7 @@ defmodule Minga.Buffer.Process do
   Saves the buffer content to the associated file only when the version matches.
 
   Option `:expected_path` also requires the buffer's file path to match, in the same mailbox turn as the save.
+  Option `:expected_snapshot` requires the exact path, version and change sequence to match, even across undo.
 
   Option `:drop_minga_waits`, a list of task ids, first drops those tasks' Minga edits waiting for this save, in the same call, as `drop_minga_waits/2` does. A reject that saves first passes it (ADR-0012, decision 6).
   """
@@ -945,13 +946,13 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:replace_content_if_version, expected_version, new_content, source})
   end
 
-  @doc "Replaces content only while the exact file and snapshot revision still match."
+  @doc "Replaces content at the exact file snapshot and returns the committed snapshot identity."
   @spec replace_content_if_snapshot(
           GenServer.server(),
           Minga.Buffer.TextSnapshot.identity(),
           String.t(),
           BufState.edit_source()
-        ) :: {:ok, non_neg_integer()} | {:error, :read_only | :stale}
+        ) :: {:ok, Minga.Buffer.TextSnapshot.identity()} | {:error, :read_only | :stale}
   def replace_content_if_snapshot(server, {path, version, sequence} = identity, content, source)
       when (is_nil(path) or is_binary(path)) and is_integer(version) and version >= 0 and
              is_integer(sequence) and sequence >= 0 and is_binary(content) and
@@ -3059,7 +3060,7 @@ defmodule Minga.Buffer.Process do
   def handle_call(:save, _from, state), do: save_current_reply(state)
 
   def handle_call({:save_if_version, expected_version, opts}, _from, state) do
-    case check_expected_save_path(state, opts) do
+    case check_expected_save_identity(state, opts) do
       :ok ->
         # A reject that saves first drops the task's parked edits in the same call, so none can park in between and
         # land through this save (ADR-0012, decision 6).
@@ -3072,7 +3073,7 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:save_task_reject, version, offer, opts}, _from, state) do
-    with :ok <- check_expected_save_path(state, opts),
+    with :ok <- check_expected_save_identity(state, opts),
          :ok <- check_reject_save_version(state, version, offer),
          {:ok, _target} <- reissue_task_reject(state, offer) do
       save_task_reject_reply(state, offer, opts)
@@ -3277,7 +3278,7 @@ defmodule Minga.Buffer.Process do
   def handle_call({:replace_content_if_snapshot, identity, content, source}, _from, state) do
     if file_snapshot_identity(state) == identity do
       new_state = replace_content_at_version(state, content, source)
-      {:reply, {:ok, BufState.version(new_state)}, new_state}
+      {:reply, {:ok, file_snapshot_identity(new_state)}, new_state}
     else
       {:reply, {:error, :stale}, state}
     end
@@ -4700,7 +4701,7 @@ defmodule Minga.Buffer.Process do
           {:reply, term(), state()}
   defp save_as_if_current_version(state, expected_version, intent, opts) do
     if BufState.version(state) == expected_version and
-         check_expected_save_path(state, opts) == :ok do
+         check_expected_save_identity(state, opts) == :ok do
       save_as_admitted(state, intent, opts)
     else
       {:reply, {:error, :stale}, state}
@@ -4739,13 +4740,15 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  @spec check_expected_save_path(state(), keyword()) :: :ok | {:error, :stale}
-  defp check_expected_save_path(state, opts) do
-    case Keyword.fetch(opts, :expected_path) do
-      :error -> :ok
-      {:ok, path} when path == state.file_path -> :ok
-      {:ok, _other} -> {:error, :stale}
-    end
+  @spec check_expected_save_identity(state(), keyword()) :: :ok | {:error, :stale}
+  defp check_expected_save_identity(state, opts) do
+    expected_path = Keyword.get(opts, :expected_path, state.file_path)
+    expected_snapshot = Keyword.get(opts, :expected_snapshot)
+
+    if expected_path == state.file_path and
+         (is_nil(expected_snapshot) or expected_snapshot == file_snapshot_identity(state)),
+       do: :ok,
+       else: {:error, :stale}
   end
 
   defp apply_save_transforms(state, opts) do

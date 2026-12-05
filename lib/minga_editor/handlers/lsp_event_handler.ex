@@ -173,7 +173,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
     state =
       case terminal do
-        {:committed, _version} ->
+        {:committed, _identity} ->
           label = if operation.continuation, do: "Format on save", else: "Formatted (LSP)"
           MessageLog.record_file(state, label, path)
 
@@ -327,10 +327,8 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp continue_format_save(state, %{continuation: nil}, _terminal), do: state
 
   defp continue_format_save(state, operation, terminal) do
-    {path, _version, _sequence} = operation.identity
-
     BufferManagement.continue_after_format(state, operation.continuation, terminal,
-      expected_path: path
+      expected_snapshot: operation.identity
     )
   end
 
