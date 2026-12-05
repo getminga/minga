@@ -358,6 +358,10 @@ func (f *frontend) newConversationView() *conversationView {
 		box.AddCSSClass("minga-popover")
 		box.SetOverflow(gtk.OverflowHidden)
 	}
+	ui.header.AddCSSClass("minga-conversation-bar")
+	inset(ui.header)
+	inset(ui.footer)
+	ui.title.AddCSSClass("heading")
 	ui.title.SetHExpand(true)
 	ui.header.Append(ui.title)
 	ui.header.Append(actionButton("Close", "q", func() { f.send(protocol.EncodeGUIExecuteCommand("agent_close")) }))
@@ -620,7 +624,9 @@ func (f *frontend) conversationRow(msg protocol.AgentChatMessage) *gtk.ListBoxRo
 			appendText(msg.Text)
 		}
 	case 3:
-		box.Append(f.conversationButton("Thinking", "Show or hide thinking", protocol.EncodeGUIAgentToolToggle(msg.ID)))
+		thinking := f.conversationButton("Thinking", "Show or hide thinking", protocol.EncodeGUIAgentToolToggle(msg.ID))
+		thinking.SetHAlign(gtk.AlignStart)
+		box.Append(thinking)
 		if !msg.Collapsed {
 			appendText(msg.Text)
 		}
@@ -644,18 +650,21 @@ func (f *frontend) conversationRow(msg protocol.AgentChatMessage) *gtk.ListBoxRo
 		}
 		mark.SetMarkup(conversationColored(token.Glyph, f.fixtureColor(byte(token.Role), ui.colors[2]), false) + " " + stepMarkup)
 		box.Append(mark)
+		controls := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+		controls.SetHAlign(gtk.AlignStart)
 		if msg.RetainedOutputOffer != [16]byte{} {
-			box.Append(f.conversationButton("Output", "Show retained output", protocol.EncodeGUIAgentReadRetainedOutput(msg.ID, msg.RetainedOutputOffer)))
+			controls.Append(f.conversationButton("Output", "Show retained output", protocol.EncodeGUIAgentReadRetainedOutput(msg.ID, msg.RetainedOutputOffer)))
 		}
 		if recovery := msg.FolderRecovery; recovery != nil {
-			box.Append(f.conversationButton(recovery.Label, recovery.KeyHint, protocol.EncodeGUIAgentFolderRecovery(msg.ID, recovery.Offer)))
+			controls.Append(f.conversationButton(recovery.Label, recovery.KeyHint, protocol.EncodeGUIAgentFolderRecovery(msg.ID, recovery.Offer)))
 		}
 		if msg.Result != "" || len(msg.StyledLines) != 0 || len(msg.PreviewLines) != 0 {
 			text := "Show details"
 			if !msg.Collapsed {
 				text = "Hide details"
 			}
-			box.Append(f.conversationButton(text, "", protocol.EncodeGUIAgentToolToggle(msg.ID)))
+			controls.Append(f.conversationButton(text, "", protocol.EncodeGUIAgentToolToggle(msg.ID)))
+			box.Append(controls)
 			if !msg.Collapsed {
 				appendText(strings.Join(msg.PreviewLines, "\n"))
 				if len(msg.StyledLines) != 0 {
@@ -664,6 +673,9 @@ func (f *frontend) conversationRow(msg protocol.AgentChatMessage) *gtk.ListBoxRo
 					appendText(msg.Result)
 				}
 			}
+		}
+		if controls.Parent() == nil && controls.FirstChild() != nil {
+			box.Append(controls)
 		}
 	case 9:
 		// The summary is the question as authored by the BEAM. The

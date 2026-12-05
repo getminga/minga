@@ -117,10 +117,16 @@ func (f *frontend) applyChromeTheme() {
 		return
 	}
 	ui.modelBG, ui.modelFG, ui.popupBG, ui.popupFG = bg, fg, popBG, popFG
-	ui.css.LoadFromData(fmt.Sprintf(`.minga-modeline { background-color: #%06x; color: #%06x; }
+	ui.css.LoadFromData(fmt.Sprintf(`.minga-modeline { background-color: #%06x; color: #%06x; box-shadow: inset 0 1px alpha(currentColor, 0.15); }
 .minga-popover { background-color: #%06x; color: #%06x; }
-.minga-modeline button, .minga-popover button { background: none; border: none; box-shadow: none; color: inherit; min-height: 0; min-width: 0; padding: 0 6px; }
-.minga-popover .selected { background-color: alpha(currentColor, 0.16); }
+.minga-card { border-radius: 8px; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.18); }
+.minga-conversation-bar { box-shadow: inset 0 -1px alpha(currentColor, 0.15); }
+.minga-modeline button, .minga-popover button { background: transparent; border: none; box-shadow: none; color: inherit; min-height: 0; min-width: 0; padding: 0 6px; border-radius: 6px; }
+.minga-modeline button:hover, .minga-popover button:hover { background-color: alpha(currentColor, 0.10); }
+.minga-modeline button:active, .minga-popover button:active, .minga-popover .selected { background-color: alpha(currentColor, 0.19); }
+.minga-modeline button:focus-visible, .minga-popover button:focus-visible { box-shadow: inset 0 0 0 2px alpha(currentColor, 0.65); }
+.minga-popover button:disabled { opacity: 0.45; }
+.minga-modeline .mode-pill { font-weight: bold; background-color: alpha(currentColor, 0.13); }
 .minga-popover .heading { font-weight: bold; }
 .minga-popover .muted { opacity: 0.72; }
 .minga-output button { min-height: 0; padding-top: 2px; padding-bottom: 2px; }
@@ -198,6 +204,12 @@ func (f *frontend) showModeline(status protocol.StatusBar) {
 						f.send(protocol.EncodeGUIExecuteCommand(segment.Command))
 					}
 				})
+				if segment.Name == "mode" {
+					button.AddCSSClass("mode-pill")
+				}
+				if text, ok := button.Child().(*gtk.Label); ok && segment.FG != 0 && segment.Name != "mode" {
+					text.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", segment.FG, markup(segment.Text)))
+				}
 				box.Append(button)
 			} else {
 				text := label(segment.Text)
@@ -299,6 +311,7 @@ func (f *frontend) activateMiniItem(generation uint32, id string) {
 func (f *frontend) showWhichKey(which protocol.WhichKey) {
 	body := gtk.NewBox(gtk.OrientationVertical, 0)
 	body.AddCSSClass("minga-popover")
+	body.AddCSSClass("minga-card")
 	crumbs := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
 	crumbs.Append(label("Keys"))
 	for _, crumb := range which.Breadcrumb {
@@ -357,6 +370,7 @@ func (f *frontend) mountPicker() {
 	ui := &f.chromeView
 	ui.pickerPanel = gtk.NewBox(gtk.OrientationVertical, 0)
 	ui.pickerPanel.AddCSSClass("minga-popover")
+	ui.pickerPanel.AddCSSClass("minga-card")
 	ui.pickerPanel.SetOverflow(gtk.OverflowHidden)
 	ui.pickerHeading, ui.pickerQuery, ui.pickerDetail = label(""), label(""), label("")
 	ui.pickerHeading.AddCSSClass("heading")
@@ -414,6 +428,12 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	} else {
 		// Keep the focused query and its parent mounted, but put the picker above rebuilt chrome.
 		ui.pickerPanel.InsertBefore(f.overlays, nil)
+	}
+	// The switcher is a docked drawer, not a floating card.
+	if picker.Presentation == protocol.PickerSwitcher {
+		ui.pickerPanel.RemoveCSSClass("minga-card")
+	} else {
+		ui.pickerPanel.AddCSSClass("minga-card")
 	}
 	ui.pickerHeading.SetLabel(picker.Title)
 	ui.pickerHeading.SetVisible(true)

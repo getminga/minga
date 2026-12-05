@@ -138,6 +138,7 @@ func (f *frontend) newActMenu(menu generated.GuiActMenuFields) *actMenuView {
 	ui.scrim.AddController(outside)
 	ui.root.Put(ui.scrim, 0, 0)
 	ui.panel.AddCSSClass("minga-popover")
+	ui.panel.AddCSSClass("minga-card")
 	ui.panel.SetOverflow(gtk.OverflowHidden)
 	role := generated.ColorRoleBorder
 	if menu.Role == 1 {

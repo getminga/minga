@@ -72,6 +72,9 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 		overlays: gtk.NewFixed(),
 	}
 	f.window.SetTitle("Minga")
+	header := gtk.NewHeaderBar()
+	header.SetShowTitleButtons(true)
+	f.window.SetTitlebar(header)
 	f.window.SetDefaultSize(1120, 720)
 	root := gtk.NewOverlay()
 	root.SetChild(f.backdrop)
