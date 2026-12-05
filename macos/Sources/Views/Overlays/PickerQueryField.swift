@@ -374,6 +374,12 @@ final class PickerNSTextField: NSTextField {
     }
 
     override var mouseDownCanMoveWindow: Bool { false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, let coordinator = delegate as? PickerQueryField.Coordinator else { return }
+        coordinator.focusPolicy?.nativeResponderDidAttach(self, as: .pickerQuery)
+    }
 }
 
 /// A picker owns its field editor, so even AppKit Edit menu commands go through the completion fence.

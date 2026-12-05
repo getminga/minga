@@ -172,7 +172,7 @@ Both frontends run every chat transcript; there are no `go_skip` entries in this
 
 ### Focus steps (native keyboard ownership, 0xAA, #3512)
 
-A picker that owns the keyboard must keep it when its window becomes key or a file drop finishes. The nine native-only focus transcripts make that promise executable instead of checking only that the owner decoded. The Swift runner creates `FocusConformanceHarness` only for entries whose category is `focus` and whose actual consumer designation is `go: false`. It uses a real offscreen `NSWindow`, real views and fields, and the production `EditorFocusPolicy`. It checks the window's actual `firstResponder`, including an `NSTextField`'s active field editor. It does not assign the expected responder itself.
+A picker that owns the keyboard must keep it when its window becomes key, its native field attaches, or a file drop finishes. The ten native-only focus transcripts make that promise executable instead of checking only that the owner decoded. The Swift runner creates `FocusConformanceHarness` only for entries whose category is `focus` and whose actual consumer designation is `go: false`. It uses a real offscreen `NSWindow`, real views and fields, and the production `EditorFocusPolicy`. It checks the window's actual `firstResponder`, including an `NSTextField`'s active field editor. It does not assign the expected responder itself.
 
 Native-only focus transcripts use ordinary **frame** steps containing a real `FocusOwnerEncoder` command (`gui_focus_owner`, opcode 170), followed by **native_event** steps. Each native-only focus payload includes production-encoded `begin_frame`, a complete theme, the focus command, and `commit_frame`. The runner dispatches those decoded commands through the production transaction boundary and requires an accepted commit before checking the responder. Other corpus categories keep their existing apply path. Each generated native-only focus frame uses a fresh encoder cache, so its keyframe case emits the same owner twice rather than accidentally testing an omitted command.
 
@@ -199,8 +199,9 @@ Each event invokes the corresponding public policy method. Deferred retries sett
 | `pointer_returned` | `{}` | `pointerReturnedToEditor()` |
 | `agent_overlay_visibility_changed` | `{"visible": true\|false}` | `agentOverlayVisibilityDidChange(_:)` |
 | `native_text_editing_ended` | `{}` | `nativeTextEditingDidEnd()` |
-| `responder_registered` | `{"kind": "picker_query"\|"search_query"\|"inline_edit"}` | `register(_:as:)` |
+| `responder_registered` | `{"kind": "picker_query"\|"search_query"\|"inline_edit", "attached": true\|false}` (`attached` defaults to true) | `register(_:as:)` |
 | `responder_unregistered` | Same responder `kind` | `unregister` |
+| `responder_attached` | Same responder `kind` | `nativeResponderDidAttach(_:as:)` |
 | `first_frame_rendered` | `{}` | `firstFrameDidRender()` |
 
 `expect.first_responder` is one of `editor_view`, `picker_query`, `search_query` or `inline_edit`. Both frame and native-event steps carry it. Native-text-end events finish AppKit editing before notifying the policy.
@@ -211,7 +212,7 @@ Responders are registered at setup unless a transcript declares otherwise:
 "setup": { "unregistered_responders": ["inline_edit"] }
 ```
 
-Only the late-registration transcript uses that metadata. It establishes `editor_view` first, then commits an inline owner whose field is missing. That frame must leave the editor focused; `responder_registered` must apply the pending inline owner without another frame. Later unregister/register steps remove an inactive field, avoiding an unrelated AppKit fallback-responder assertion.
+The late-registration transcript establishes `editor_view` first, then commits an inline owner whose field is missing. That frame must leave the editor focused; `responder_registered` must apply the pending inline owner without another frame. Later unregister/register steps remove an inactive field, avoiding an unrelated AppKit fallback-responder assertion. The late-attachment transcript instead registers the pending picker while detached, settles that registration's deferred reclaim, then attaches the same field and applies the committed picker owner without another frame.
 
 Every native-only focus entry declares `swift: true`, `go: false`, and the exact reason `"no native responder chain; keyboard owner is BEAM-routed"`. The Go runner emits `skipped for Go: <reason>` for each named entry. Its skip-reason test requires every Go-disabled transcript, in every category, to explain the skip. The seven shared focus entries below are not skipped and never instantiate this bare native harness.
 
