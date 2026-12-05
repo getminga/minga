@@ -106,6 +106,8 @@ This eliminates an entire class of bugs: data races, torn reads, iterator invali
 
 In a traditional editor, two things modifying the same buffer is a concurrency hazard. In Minga, it's just two messages in a queue.
 
+Independent buffers can still compete for a filename. Both runtimes start a unique `Minga.Buffer.PathAdmission` registry that serializes admission of local file identities, including symlink spellings of a missing destination. The buffer holds its reservation until it finishes opening or adopting a path, or until the operation fails. Save As cannot replace another local buffer's live file identity. The reservation does not lock the filesystem against changes from outside the editor.
+
 ### True preemptive concurrency
 
 This is the strongest technical differentiator. The BEAM runs a preemptive scheduler with reduction counting that guarantees every process gets fair CPU time. Your keystroke handling is a process. LSP communication is a process. An AI agent is a process. The scheduler ensures none of them can starve the others. But the Editor is a single mailbox: a synchronous call or long-running callback inside it delays every later key and frame until it returns. The Watchdog's stall sampler (`MingaEditor.Watchdog`) reports these waits at runtime.
@@ -259,6 +261,7 @@ graph TD
     SVC --> INDEP["Services.Independent<br/><i>one_for_one</i>"]
     INDEP --> GIT["Git.Tracker"]
     INDEP --> TASKSUP["Eval.TaskSupervisor"]
+    INDEP --> CLIP["Clipboard<br/><i>ordered local system clipboard I/O</i>"]
     INDEP --> CMDREG["Command.Registry"]
     INDEP --> DIAG["Diagnostics"]
     INDEP --> RIXSUP["Session.ReviewIndex.Supervisor<br/><i>DynamicSupervisor</i>"]
@@ -440,6 +443,8 @@ graph LR
 For the full specification with byte-level field descriptions, sequencing rules, and implementation guidance, see **[docs/PROTOCOL.md](PROTOCOL.md)**. For the Semantic UI opcodes historically named GUI chrome, see **[docs/GUI_PROTOCOL.md](GUI_PROTOCOL.md)**.
 
 The subagent peek keeps the parent transcript and its result intact while the selected child keeps working. `0xAF` carries the pane geometry, sibling identities and composer state; `0xB0` carries the child's independent resident transcript. The frontend sends the displayed window and invocation token back with `subagent_peek_action` (`0x77`). The Editor resolves those against the live split and checks current focus before admitting keyboard activation or a composition commit. `MingaAgent.SessionManager` owns the child's lifetime and any isolated checkout. Closing the peek drops only the reader, not the child conversation or its work.
+
+Completed single-file edits attach an admitted local source receipt to the exact transcript invocation. The resident `gui_agent_transcript` stream (`0x86`) carries the verified filename and an opaque source offer separately from retained tool output. Both frontends echo the message ID and offer with `agent_open_transcript_source` (`0x81`); the Editor revalidates the conversation, projection and current project before using the ordinary file opener. The frontend never supplies a local pathname.
 
 Any process that implements the frontend behavior and speaks this protocol can serve as a Minga rendering backend. Frontend identity is opaque to product behavior; capabilities describe the surface and feature support. The macOS Swift frontend is the polish reference, GTK4 is the native Linux editor, and the Go terminal frontend is the only terminal frontend.
 

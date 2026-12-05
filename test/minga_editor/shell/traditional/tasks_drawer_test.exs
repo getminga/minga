@@ -44,6 +44,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     FakeTaskSession.start(ctx.editor, "Add tests for the classifier", :needs_you)
     FakeTaskSession.start(ctx.editor, "Show the plan limit", :working)
 
+    source_name = StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name
+
     refute drawer(ctx).visible?
     send_keys_sync(ctx, "<Space>aa")
 
@@ -60,9 +62,15 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
              TasksDrawer.selected(model)
 
     assert model.counts == [needs_you: 1, working: 1, done: 1]
+    assert StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name == model.name
+
+    segments = StoryboardSession.model(session(ctx)).ui.status_bar.data.modeline_segments.left
+    assert Enum.any?(segments, &(&1.id == :filename and &1.text == "*minga-tasks*"))
+    assert Enum.any?(segments, &(&1.id == :needs_you and &1.text == "Needs you"))
 
     send_keys_sync(ctx, "<Space>aa")
     refute drawer(ctx).visible?
+    assert StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name == source_name
   end
 
   for selection <- [:implicit, :remembered] do
@@ -677,6 +685,42 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   describe "acting on the task you saw" do
+    @tag :tmp_dir
+    test "presented Act menu keys and text cannot reach it behind a quit prompt", %{tmp_dir: root} do
+      path = Path.join(root, "draft.txt")
+      File.write!(path, "original\n")
+      ctx = start_editor("original\n", file_path: path)
+      :ok = Minga.Buffer.insert_text(ctx.buffer, "dirty ")
+      asking = FakeTaskSession.start(ctx.editor, "Task", :needs_you, observer: self())
+      send_keys_sync(ctx, "<Space>aa")
+      row = TasksDrawer.selected(drawer(ctx))
+      send_gui_action(ctx, {:act_menu_target, {:task, row.id, row.approval_offer}})
+
+      assert %Minga.RenderModel.UI.ActMenu{id: offer, bound_keys?: true} =
+               StoryboardSession.model(session(ctx)).ui.act_menu
+
+      send_gui_action(ctx, {:execute_command, "quit_all"})
+      pending = editor_state(ctx)
+      assert %{surface: :prompt} = MingaEditor.FocusOwner.derive(pending)
+      assert pending.session.pending_quit != nil
+
+      send_gui_action(ctx, {:act_menu_key, offer, 13, 0, true})
+      refute_received {:fake_task_answered, ^asking, _, _}
+      send_gui_action(ctx, {:act_menu_filter_text, offer, "filter"})
+      send_gui_action(ctx, {:act_menu_key, offer, 27, 0, true})
+
+      still_pending = editor_state(ctx)
+      assert still_pending.session.pending_quit == pending.session.pending_quit
+
+      assert %{id: ^offer, query: ""} =
+               MingaEditor.Shell.Traditional.ActMenuWorkflow.current(still_pending)
+
+      send_keys_sync(ctx, "<Esc>")
+      assert %{surface: :act_menu} = MingaEditor.FocusOwner.derive(editor_state(ctx))
+      send_gui_action(ctx, {:act_menu_key, offer, 13, 0, true})
+      assert_receive {:fake_task_answered, ^asking, _, :approve}
+    end
+
     test "a clipped list can reveal the same request by key or pointer without deciding it", %{
       ctx: ctx
     } do
@@ -1039,11 +1083,13 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     test "ctrl-g gives the keyboard back to the window and the drawer stays on screen", %{
       ctx: ctx
     } do
+      source_name = StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name
       send_keys_sync(ctx, "<Space>aa")
       send_key_sync(ctx, 7, 0)
       model = drawer(ctx)
       assert model.visible?
       refute model.focused?
+      assert StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name == source_name
       send_keys_sync(ctx, "x")
       assert buffer_content(ctx) == "ello world"
     end

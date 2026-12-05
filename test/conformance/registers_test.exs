@@ -19,13 +19,7 @@ defmodule Minga.Conformance.RegistersTest do
       content: "one two",
       cursor: %{line: 0, col: 0},
       keys: "yw",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still yanks the wrong trailing span for `yw`.",
-        failures: [:register],
-        actual: %{register: "one t"}
-      }
+      compare: @compare
     },
     %{
       name: "named register ayy populates register a",
@@ -190,21 +184,15 @@ defmodule Minga.Conformance.RegistersTest do
       content: "one two three",
       cursor: %{line: 0, col: 0},
       keys: "dwp",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "The incorrect `dw` register span changes the paste position and text.",
-        failures: [:content, :cursor, :register],
-        actual: %{content: "wone to three", line: 0, col: 5, register: "one t"}
-      }
+      compare: @compare
     },
     %{
-      name: "uppercase register appends to named register",
+      name: "uppercase register append is also available through the unnamed put",
       type: :register,
       content: "first\nsecond\nthird",
       cursor: %{line: 0, col: 0},
-      keys: "\"ayyj\"Ayy",
-      capture_registers: ["a"],
+      keys: "\"ayyj\"Ayyp",
+      capture_registers: ["a", ""],
       compare: [:content, :cursor, :mode, :registers]
     },
     %{

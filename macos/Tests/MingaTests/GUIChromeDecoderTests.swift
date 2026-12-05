@@ -1763,6 +1763,35 @@ struct GUIGutterDecoderTests {
         }
     }
 
+    @Test("Review marks replace by exact visual row ID across chunks, independently of retained entries")
+    func decodeReviewGutterMarks() throws {
+        let removed = Data([0, 1, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 1])
+        let added = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 2])
+        func decode(_ chunks: [Data], retain: Bool) throws -> Wire.WindowGutterUpdate {
+            var data = residentGutterData(epoch: 7, lineCount: 100, retain: retain, overrides: retain ? nil : [])
+            data[1] += UInt8(chunks.count)
+            for chunk in chunks { data.append(contentsOf: buildSectionData(0x0C, chunk)) }
+            guard case .guiGutter(let update) = try decodeCommand(data: data, offset: 0).0 else {
+                throw ProtocolDecodeError.malformed
+            }
+            return update
+        }
+
+        let update = try decode([removed, added], retain: false)
+        let first = try #require(update.resolved(reusing: nil))
+        #expect(first.reviewMarks == [0x0102030405060708: .removed, 9: .added])
+        #expect(try decode([added], retain: true).resolved(reusing: first)?.reviewMarks == [9: .added])
+        #expect(try decode([], retain: true).resolved(reusing: first)?.reviewMarks.isEmpty == true)
+        #expect(try decode([Data([0, 0])], retain: true).resolved(reusing: first)?.reviewMarks.isEmpty == true)
+
+        for chunks in [
+            [removed, removed], [Data(added.dropLast())], [added + Data([0])],
+            [Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 3])],
+        ] {
+            #expect(throws: ProtocolDecodeError.self) { _ = try decode(chunks, retain: false) }
+        }
+    }
+
     @Test("Authorship patch keeps the exact selected region against the committed base")
     func decodeResidentGutterAuthorshipPatch() throws {
         let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
@@ -2116,7 +2145,7 @@ struct GUIPickerDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let q, let hasPreview, let decodedItems, let modePrefix, _, let queryGeneration, let acknowledgedQueryEditSeq, _, _, _, _, _, _, _) = cmd else {
+        guard case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let q, let hasPreview, let decodedItems, let modePrefix, _, let queryGeneration, let acknowledgedQueryEditSeq, _, _, _, _, _, _, _, let presentation) = cmd else {
             Issue.record("Expected .guiPicker"); return
         }
 
@@ -2130,6 +2159,7 @@ struct GUIPickerDecoderTests {
         #expect(acknowledgedQueryEditSeq == 11)
         #expect(modePrefix == ">")
         #expect(hasPreview == true)
+        #expect(presentation == .popup)
         #expect(decodedItems.count == 2)
         #expect(decodedItems[0].label == "editor.ex")
         #expect(decodedItems[0].isActive == true)
@@ -2175,7 +2205,7 @@ struct GUIPickerDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiPicker(_, _, _, _, _, _, _, _, _, _, _, _, _, _, let decodedEmpty, let listKeys, _, _, let hints) = cmd else {
+        guard case .guiPicker(_, _, _, _, _, _, _, _, _, _, _, _, _, _, let decodedEmpty, let listKeys, _, _, let hints, _) = cmd else {
             Issue.record("Expected .guiPicker"); return
         }
 
@@ -2191,7 +2221,7 @@ struct GUIPickerDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == 2)
 
-        guard case .guiPicker(let visible, _, _, _, _, _, _, let items, let modePrefix, _, _, _, _, _, _, _, _, _, _) = cmd else {
+        guard case .guiPicker(let visible, _, _, _, _, _, _, let items, let modePrefix, _, _, _, _, _, _, _, _, _, _, _) = cmd else {
             Issue.record("Expected .guiPicker"); return
         }
         #expect(visible == false)
@@ -2227,7 +2257,7 @@ struct GUIPickerDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiPicker(let visible, _, _, _, _, _, _, _, let modePrefix, _, _, _, _, _, _, _, let keys, _, _) = cmd else {
+        guard case .guiPicker(let visible, _, _, _, _, _, _, _, let modePrefix, _, _, _, _, _, _, _, let keys, _, _, _) = cmd else {
             Issue.record("Expected .guiPicker"); return
         }
         #expect(visible == true)
@@ -2261,7 +2291,7 @@ struct GUIPickerDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiPicker(_, _, _, _, _, _, _, _, _, _, _, _, _, let revision, _, _, let decodedKeys, let enterSelects, _) = cmd else {
+        guard case .guiPicker(_, _, _, _, _, _, _, _, _, _, _, _, _, let revision, _, _, let decodedKeys, let enterSelects, _, _) = cmd else {
             Issue.record("Expected .guiPicker"); return
         }
         #expect(revision == 42)
@@ -2271,6 +2301,36 @@ struct GUIPickerDecoderTests {
             Wire.PickerKey(codepoint: 57_352, modifiers: 0, delta: -1),
             Wire.PickerKey(codepoint: 120, modifiers: 0)
         ])
+    }
+
+    @Test("Picker presentation is an optional tail, not a property of its title",
+          arguments: [nil, UInt8(0), UInt8(1), UInt8(255)])
+    func decodePresentation(_ raw: UInt8?) throws {
+        var header = Data([1])
+        appendU16(&header, 0); appendU16(&header, 2); appendU16(&header, 20)
+        header.append(0)
+        appendString16(&header, "Find file")
+        appendU32(&header, 7)
+        appendU32(&header, 42)
+        if let raw { header.append(raw) }
+
+        var hints = Data([2])
+        appendString16(&hints, "⌃T"); appendString16(&hints, "pin")
+        appendString16(&hints, "↩"); appendString16(&hints, "open")
+        var packet = Data([OP_GUI_PICKER, 2])
+        packet.append(pickerSection(0x01, header))
+        packet.append(pickerSection(0x0A, hints))
+
+        let (command, size) = try decodeCommand(data: packet, offset: 0)
+        #expect(size == packet.count)
+        guard case .guiPicker(_, _, _, _, let title, _, _, _, _, _, _, _, let generation, let revision, _, _, _, _, let decodedHints, let presentation) = command else {
+            Issue.record("Expected .guiPicker"); return
+        }
+        #expect(title == "Find file")
+        #expect(generation == 7)
+        #expect(revision == 42)
+        #expect(presentation == (raw == 1 ? .switcher : .popup))
+        #expect(decodedHints == [.init(keys: "⌃T", word: "pin"), .init(keys: "↩", word: "open")])
     }
 
     @Test("A wide picker key section retains the last binding and rejects count mismatches")
@@ -2287,7 +2347,7 @@ struct GUIPickerDecoderTests {
 
         let (command, size) = try decodeCommand(data: packet, offset: 0)
         #expect(size == packet.count)
-        guard case .guiPicker(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let decoded, _, _) = command else {
+        guard case .guiPicker(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let decoded, _, _, _) = command else {
             Issue.record("Expected .guiPicker"); return
         }
         #expect(decoded.count == Int(count))
@@ -3506,6 +3566,93 @@ struct AgentTranscriptDecoderTests {
         #expect(messages[0].retainedOutputOffer == offer)
         #expect(messages[1].retainedOutputOffer == offer)
         #expect(messages[2].retainedOutputOffer == nil)
+    }
+
+    /// A source-bearing tool with optional retained output and an ordinary result/preview suffix.
+    private func sourceToolBody(styled: Bool, retained: Bool) -> Data {
+        var body = Data([styled ? 0x0F : 0x0E])
+        body.append(contentsOf: UInt8(1)...UInt8(16))
+        appendString16(&body, "café.ex")
+        body.append(retained ? 1 : 0)
+        if retained { body.append(contentsOf: UInt8(17)...UInt8(32)) }
+        body.append(contentsOf: [1, 0, 1])
+        appendU32(&body, 42)
+        appendString16(&body, "edit")
+        appendString16(&body, "café.ex")
+        body.append(6)
+        appendString16(&body, "Edited")
+        if styled {
+            body.append(styledLines([styledRun("changed")]))
+        } else {
+            appendU32(&body, 7)
+            body.append(contentsOf: "changed".utf8)
+        }
+        body.append(contentsOf: [1, 3])
+        appendU16(&body, 1)
+        appendString16(&body, "+changed")
+        return body
+    }
+
+    @Test("Plain and styled source links preserve both independent offers and the ordinary payload",
+          arguments: [false, true], [false, true])
+    func sourceToolOffers(styled: Bool, retained: Bool) throws {
+        let id: UInt32 = 0xA1020304
+        let body = sourceToolBody(styled: styled, retained: retained)
+        let data = buildFullReplace(epoch: 9, entries: [(id: id, body: body)])
+        let (command, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == data.count)
+        guard case .guiAgentTranscript(_, _, _, _, _, let messages) = command,
+              let message = messages.first else {
+            Issue.record("Expected source-bearing tool")
+            return
+        }
+        #expect(message.beamId == id)
+        #expect(message.sourceOffer == .init(high: 0x0102030405060708, low: 0x090A0B0C0D0E0F10, label: "café.ex"))
+        #expect(message.retainedOutputOffer == (retained ? .init(high: 0x1112131415161718, low: 0x191A1B1C1D1E1F20) : nil))
+        let expectedStep = Wire.ToolStep(text: "Edited", state: 6)
+        if styled {
+            guard case .styledToolCall("edit", "café.ex", 1, false, true, 1, 42, let lines, 3, let preview, let step) = message.content else {
+                Issue.record("Expected styled result")
+                return
+            }
+            #expect(lines[0][0].text == "changed")
+            #expect(preview == ["+changed"] && step == expectedStep)
+        } else {
+            guard case .toolCall("edit", "café.ex", 1, false, true, 1, 42, let result, 3, let preview, let step) = message.content else {
+                Issue.record("Expected plain result")
+                return
+            }
+            #expect(result == "changed")
+            #expect(preview == ["+changed"] && step == expectedStep)
+        }
+    }
+
+    @Test("Source tool rejects zero or truncated offers, invalid labels/presence, and malformed body framing",
+          arguments: [false, true])
+    func malformedSourceTool(styled: Bool) {
+        let body = sourceToolBody(styled: styled, retained: true)
+        let labelEnd = 19 + "café.ex".utf8.count
+        var zeroSource = body
+        zeroSource.replaceSubrange(1..<17, with: Data(count: 16))
+        var emptyLabel = body
+        emptyLabel.replaceSubrange(17..<labelEnd, with: Data([0, 0]))
+        var invalidLabel = body
+        invalidLabel[19] = 0xFF
+        var invalidPresence = body
+        invalidPresence[labelEnd] = 2
+        var zeroRetained = body
+        zeroRetained.replaceSubrange((labelEnd + 1)..<(labelEnd + 17), with: Data(count: 16))
+        let malformed = [
+            zeroSource, emptyLabel, invalidLabel, invalidPresence, zeroRetained,
+            Data(body.prefix(16)), Data(body.prefix(labelEnd)), Data(body.prefix(labelEnd + 16)),
+            Data(body.prefix(labelEnd + 18)), Data(body.dropLast()), body + Data([0xFF])
+        ]
+        for invalid in malformed {
+            let data = buildFullReplace(epoch: 9, entries: [(id: 1, body: invalid)])
+            #expect(throws: ProtocolDecodeError.self) { try decodeCommand(data: data, offset: 0) }
+        }
+        let zeroID = buildFullReplace(epoch: 9, entries: [(id: 0, body: body)])
+        #expect(throws: ProtocolDecodeError.self) { try decodeCommand(data: zeroID, offset: 0) }
     }
 
     @Test("Folder recovery preserves the offer, displayed copy and plain tool payload", arguments: ["SPC a f", ""])

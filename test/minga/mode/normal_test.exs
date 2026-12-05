@@ -48,7 +48,7 @@ defmodule Minga.Mode.NormalTest do
       assert {:transition, :visual, %{visual_type: :char}} = handle({?v, 0})
       assert {:transition, :visual, %{visual_type: :line}} = handle({?V, 0})
 
-      assert {:transition, :replace, %Minga.Mode.ReplaceState{original_chars: []}} =
+      assert {:transition, :replace, %Minga.Mode.ReplaceState{history: nil}} =
                handle({?R, 0})
     end
   end
@@ -134,7 +134,7 @@ defmodule Minga.Mode.NormalTest do
       assert {:execute, {:paste_before, 2}, %{count: nil}} = handle({?P, 0}, state)
     end
 
-    test "operator entry records operator and default count" do
+    test "operator entry records operator and distinguishes implicit counts" do
       for {key, operator} <- [
             {?d, :delete},
             {?c, :change},
@@ -144,7 +144,7 @@ defmodule Minga.Mode.NormalTest do
           ] do
         {:transition, :operator_pending, state} = handle({key, 0})
         assert state.operator == operator
-        assert state.op_count == 1
+        assert state.op_count == nil
       end
 
       refute Map.has_key?(fresh_state(), :pending_shift)

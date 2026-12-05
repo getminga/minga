@@ -66,12 +66,12 @@ defmodule Minga.Command.Parser do
   * `{:buffer_next, []}` — move to next buffer (`:bnext` / `:bn`)
   * `{:buffer_prev, []}` — move to previous buffer (`:bprev` / `:bp`)
   * `{:goto_line, n}` — jump to line *n* (`:<number>`)
-  * `{:substitute, pattern, replacement, flags}` — `:%s/old/new/flags`
+  * `{:substitute, range, pattern, replacement, flags}` — `:s/old/new/flags`
   * `{:sort, range, flags}` — sort lines in range (`:sort` / `:%sort`)
   * `{:read, filename}` — read file into buffer at cursor (`:read` / `:r`)
   * `{:shell_command, command}` — run shell command and show output (`:!ls`)
   * `{:global, pattern, command}` — run ex command on matching lines (`:g/pat/cmd`)
-  * `{:normal, range, keystrokes}` — execute normal mode keystrokes on a range of lines (`:normal`)
+  * `{:normal, :cursor | range, keystrokes}`: run normal mode keys once at the cursor, or at the start of each explicitly addressed line
   * `{:minga_review, range, decision}`: keep or reject the Minga units touching a line range
   * `{:unknown, raw}` — unrecognised command
   """
@@ -134,12 +134,12 @@ defmodule Minga.Command.Parser do
           | {:goto_line, pos_integer()}
           | {:set, atom()}
           | {:setglobal, atom()}
-          | {:substitute, String.t(), String.t(), [substitute_flag()]}
+          | {:substitute, range(), String.t(), String.t(), [substitute_flag()]}
           | {:sort, range(), [sort_flag()]}
           | {:read, String.t()}
           | {:shell_command, String.t()}
           | {:global, String.t(), String.t()}
-          | {:normal, range(), String.t()}
+          | {:normal, :cursor | range(), String.t()}
           | {:minga_review, range(), :keep | :reject}
           | {:task_review, []}
           | {:quickfix_do, String.t()}
@@ -153,8 +153,8 @@ defmodule Minga.Command.Parser do
   @type sort_flag :: :reverse | :numeric | :unique
 
   @typep preview ::
-           {:preview_pattern, String.t()}
-           | {:preview_replacement, String.t(), String.t(), boolean()}
+           {:preview_pattern, range(), String.t()}
+           | {:preview_replacement, range(), String.t(), String.t(), boolean()}
 
   @spec parse_range(String.t()) :: {range() | :no_range, String.t()}
   defp parse_range(input) do
@@ -247,12 +247,16 @@ defmodule Minga.Command.Parser do
     {:sort, range, flags}
   end
 
-  defp apply_range_to_command(range, {:normal, :whole_buffer, keys}) do
+  defp apply_range_to_command(range, {:normal, :cursor, keys}) do
     {:normal, range, keys}
   end
 
   defp apply_range_to_command(range, {:minga_review, :current_line, decision}) do
     {:minga_review, range, decision}
+  end
+
+  defp apply_range_to_command(range, {:substitute, :current_line, pattern, replacement, flags}) do
+    {:substitute, range, pattern, replacement, flags}
   end
 
   defp apply_range_to_command(_range, other) do
@@ -398,7 +402,7 @@ defmodule Minga.Command.Parser do
     if trimmed == "" do
       {:unknown, "normal"}
     else
-      {:normal, :whole_buffer, trimmed}
+      {:normal, :cursor, trimmed}
     end
   end
 
@@ -408,7 +412,7 @@ defmodule Minga.Command.Parser do
     if trimmed == "" do
       {:unknown, "norm"}
     else
-      {:normal, :whole_buffer, trimmed}
+      {:normal, :cursor, trimmed}
     end
   end
 
@@ -439,7 +443,6 @@ defmodule Minga.Command.Parser do
   defp do_parse("setglobal wrap"), do: {:setglobal, :wrap}
   defp do_parse("setglobal nowrap"), do: {:setglobal, :nowrap}
 
-  defp do_parse("%s" <> rest), do: parse_substitute(rest)
   defp do_parse("s" <> rest), do: parse_substitute(rest)
 
   defp do_parse("e " <> rest) do
@@ -468,41 +471,44 @@ defmodule Minga.Command.Parser do
     end
   end
 
-  @doc "Parses an unfinished substitute for highlighting or live replacement, without trimming input."
+  @doc "Parses an unfinished substitute while preserving the pattern and replacement text."
   @spec substitute_preview(String.t()) :: preview() | nil
   def substitute_preview(input) when is_binary(input) do
-    case String.trim_leading(input, "%") do
+    {range, command} = parse_range(String.trim_leading(input))
+    range = if range == :no_range, do: :current_line, else: range
+
+    case String.trim_leading(command) do
       <<"s", delimiter, rest::binary>> when delimiter in [?/, ?#, ?|] ->
-        preview_fields(rest, <<delimiter>>)
+        preview_fields(rest, <<delimiter>>, range)
 
       _ ->
         nil
     end
   end
 
-  @spec preview_fields(String.t(), String.t()) :: preview() | nil
-  defp preview_fields("", _delimiter), do: nil
+  @spec preview_fields(String.t(), String.t(), range()) :: preview() | nil
+  defp preview_fields("", _delimiter, _range), do: nil
 
-  defp preview_fields(input, delimiter) do
+  defp preview_fields(input, delimiter, range) do
     case split_on_unescaped(input, delimiter) do
       {pattern, replacement} when pattern != "" ->
-        preview_replacement(pattern, replacement, delimiter)
+        preview_replacement(pattern, replacement, delimiter, range)
 
       _ ->
-        {:preview_pattern, input}
+        {:preview_pattern, range, input}
     end
   end
 
-  @spec preview_replacement(String.t(), String.t(), String.t()) :: preview()
-  defp preview_replacement(pattern, "", _delimiter), do: {:preview_pattern, pattern}
+  @spec preview_replacement(String.t(), String.t(), String.t(), range()) :: preview()
+  defp preview_replacement(pattern, "", _delimiter, range), do: {:preview_pattern, range, pattern}
 
-  defp preview_replacement(pattern, input, delimiter) do
+  defp preview_replacement(pattern, input, delimiter, range) do
     case split_on_unescaped(input, delimiter) do
       {replacement, flags} ->
-        {:preview_replacement, pattern, replacement, String.contains?(flags, "g")}
+        {:preview_replacement, range, pattern, replacement, String.contains?(flags, "g")}
 
       :no_match ->
-        {:preview_replacement, pattern, input, false}
+        {:preview_replacement, range, pattern, input, false}
     end
   end
 
@@ -535,11 +541,11 @@ defmodule Minga.Command.Parser do
   defp parse_substitute_parts(input, delimiter, [pattern]) do
     case split_on_unescaped(input, delimiter) do
       {replacement, rest} ->
-        {:substitute, pattern, replacement, parse_substitute_flags(rest)}
+        {:substitute, :current_line, pattern, replacement, parse_substitute_flags(rest)}
 
       :no_match ->
         # No trailing delimiter — remainder is the replacement, no flags.
-        {:substitute, pattern, input, []}
+        {:substitute, :current_line, pattern, input, []}
     end
   end
 

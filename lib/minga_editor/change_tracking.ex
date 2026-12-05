@@ -3,12 +3,16 @@ defmodule MingaEditor.ChangeTracking do
   Change recording and dot-repeat helpers for the Editor.
 
   Manages the `ChangeRecorder` state during mode transitions and key
-  presses. Dot repeat either feeds recorded keys back through key dispatch or resolves a fresh in-file review target at the cursor.
+  presses. Dot repeat feeds recorded keys back through key dispatch, resolves
+  a fresh in-file review target, or shifts a recorded number of lines.
   """
 
+  alias Minga.Buffer
   alias MingaEditor.ChangeRecorder
   alias MingaEditor.Editing
+  alias MingaEditor.KeyDispatch
   alias MingaEditor.Shell.Traditional.InFileReview
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias Minga.Mode
 
@@ -35,6 +39,28 @@ defmodule MingaEditor.ChangeTracking do
     end
   end
 
+  @doc "Records the extent of a completed visual line shift for dot repeat."
+  @spec record_visual_shift(state(), ChangeRecorder.shift_direction(), pos_integer()) :: state()
+  def record_visual_shift(state, direction, line_count) do
+    rec = Editing.change_recorder(state)
+
+    if ChangeRecorder.replaying?(rec) do
+      state
+    else
+      Editing.set_change_recorder(
+        state,
+        ChangeRecorder.record_visual_shift(rec, direction, line_count)
+      )
+    end
+  end
+
+  @doc "Records a join after the command has accepted its range."
+  @spec record_join(state(), pos_integer()) :: state()
+  def record_join(state, count) do
+    rec = Editing.change_recorder(state)
+    Editing.set_change_recorder(state, ChangeRecorder.record_join(rec, count))
+  end
+
   @doc """
   Replays the last recorded change, optionally with a new count.
 
@@ -57,20 +83,56 @@ defmodule MingaEditor.ChangeTracking do
             InFileReview.decide(state, buffer, {:cursor, count || previous_count}, decision)
         end
 
+      {:visual_shift, direction, line_count} ->
+        replay_visual_shift(state, direction, line_count)
+
       keys ->
-        keys = ChangeRecorder.replace_count(keys, count)
-
-        rec = ChangeRecorder.start_replay(rec)
-        state = Editing.set_change_recorder(state, rec)
-
-        state =
-          Enum.reduce(keys, state, fn {codepoint, modifiers}, acc ->
-            MingaEditor.do_handle_key(acc, codepoint, modifiers)
-          end)
-
-        rec = ChangeRecorder.stop_replay(MingaEditor.Editing.change_recorder(state))
-        MingaEditor.Editing.set_change_recorder(state, rec)
+        replay_keys(state, rec, ChangeRecorder.replace_count(keys, count))
     end
+  end
+
+  # A repeat of a resolved visual extent is one semantic command, not typed
+  # input. A macro recording the dot must not also capture synthetic shift keys.
+  @spec replay_visual_shift(state(), ChangeRecorder.shift_direction(), pos_integer()) :: state()
+  defp replay_visual_shift(%{workspace: %{buffers: %{active: nil}}} = state, _direction, _count),
+    do: state
+
+  defp replay_visual_shift(%{workspace: %{buffers: %{active: buf}}} = state, direction, count) do
+    if Buffer.read_only?(buf) do
+      NoticeWorkflow.publish(state, "Buffer is read-only")
+    else
+      # The usual operator-mode transition separates normal shifts from the
+      # preceding edit. A semantic repeat needs the same undo boundary.
+      Buffer.break_undo_coalescing(buf)
+      command = if direction == :indent, do: :indent_lines, else: :dedent_lines
+      KeyDispatch.dispatch_command(state, {command, count})
+    end
+  end
+
+  @spec replay_keys(state(), ChangeRecorder.t(), [ChangeRecorder.key()]) :: state()
+  defp replay_keys(state, rec, keys) do
+    state = Editing.set_change_recorder(state, ChangeRecorder.start_replay(rec))
+    state = Enum.reduce_while(keys, state, &replay_key/2)
+    rec = ChangeRecorder.stop_replay(Editing.change_recorder(state))
+    Editing.set_change_recorder(state, rec)
+  end
+
+  @spec replay_key(ChangeRecorder.key(), state()) :: {:cont | :halt, state()}
+  defp replay_key({codepoint, modifiers}, state) do
+    state = MingaEditor.do_handle_key(state, codepoint, modifiers)
+
+    if ChangeRecorder.replay_aborted?(Editing.change_recorder(state)),
+      do: {:halt, state},
+      else: {:cont, state}
+  end
+
+  @doc "Stops replay when an attempted edit cannot reach its target."
+  @spec abort_replay(state()) :: state()
+  def abort_replay(state) do
+    Editing.set_change_recorder(
+      state,
+      ChangeRecorder.abort_replay(Editing.change_recorder(state))
+    )
   end
 
   # ── Recorder state machine ──────────────────────────────────────────────
@@ -107,6 +169,16 @@ defmodule MingaEditor.ChangeTracking do
   # must not replace the previous dot-repeat recording.
   defp update_recorder(rec, :operator_pending, :normal, [], _key),
     do: ChangeRecorder.cancel_recording(rec)
+
+  # A successful yank is not an edit; keep the prior dot-repeat recording.
+  defp update_recorder(rec, :operator_pending, :normal, [command | _], _key)
+       when elem(command, 0) in [
+              :yank_motion,
+              :yank_motion_counted,
+              :yank_lines_counted,
+              :yank_text_object
+            ],
+       do: ChangeRecorder.cancel_recording(rec)
 
   defp update_recorder(rec, :operator_pending, :normal, _commands, key) do
     rec
@@ -146,6 +218,12 @@ defmodule MingaEditor.ChangeTracking do
     ChangeRecorder.buffer_pending_key(rec, key)
   end
 
+  # Register selection is an edit prefix, not a completed command.
+  defp do_update_normal_to_normal(rec, [{:select_register, _name}], {codepoint, _} = key)
+       when codepoint != 27 do
+    ChangeRecorder.buffer_pending_key(rec, key)
+  end
+
   defp do_update_normal_to_normal(rec, commands, key) do
     if Enum.any?(commands, &editing_command?/1) do
       rec
@@ -166,7 +244,6 @@ defmodule MingaEditor.ChangeTracking do
   defp editing_command?({:delete_lines_counted, _}), do: true
   defp editing_command?(:change_line), do: true
   defp editing_command?({:change_lines_counted, _}), do: true
-  defp editing_command?(:join_lines), do: true
   defp editing_command?(:toggle_case), do: true
   defp editing_command?(:indent_line), do: true
   defp editing_command?(:dedent_line), do: true

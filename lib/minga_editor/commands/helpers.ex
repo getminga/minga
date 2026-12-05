@@ -9,21 +9,42 @@ defmodule MingaEditor.Commands.Helpers do
 
   alias Minga.Buffer
   alias Minga.Buffer.Document
+  alias Minga.Buffer.Lines
   alias Minga.Clipboard
   alias Minga.Core.Unicode
   alias Minga.Editing, as: CoreEditing
+  alias Minga.Editing.Motion.Char
+  alias Minga.Editing.Motion.Line
   alias MingaEditor.Editing
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.State.Registers
   alias MingaEditor.FoldMap
   alias Minga.Mode.State, as: ModeState
   alias Minga.Parser.Manager, as: ParserManager
+
+  require Minga.Editing.Motion.Word, as: Word
 
   @typedoc "Internal editor state."
   @type state :: EditorState.t()
 
   @typedoc "Operator kind for register and range operations."
   @type operator_action :: :change | :delete | :yank
+  @typep prepared_word ::
+           {:word_range, Buffer.document(),
+            {:charwise, Buffer.position(), Buffer.position()}
+            | {:linewise, non_neg_integer(), non_neg_integer()}}
+  @typep char_search ::
+           {:char_search, Char.direction(), String.t(), pos_integer(), Char.search_kind()}
+  @typep file_jump :: Minga.Buffer.Operation.file_jump_motion()
+  @word_actions %{
+    delete_motion: :delete,
+    delete_motion_counted: :delete,
+    change_motion: :change,
+    change_motion_counted: :change,
+    yank_motion: :yank,
+    yank_motion_counted: :yank
+  }
 
   @typedoc "Text object action kind."
   @type text_object_action :: :delete | :yank | :change
@@ -61,6 +82,19 @@ defmodule MingaEditor.Commands.Helpers do
     put_register_with_clipboard(state, text, kind, reg_type, clipboard)
   end
 
+  @doc "Writes registers and copies once to the system clipboard for an explicit copy action."
+  @spec put_register_and_sync(state(), String.t(), :yank | :delete, Registers.reg_type()) ::
+          state()
+  def put_register_and_sync(state, text, kind, reg_type) do
+    if Editing.active_register(state) == "+" do
+      put_register_with_clipboard(state, text, kind, reg_type, :none)
+    else
+      state
+      |> put_register_with_clipboard(text, kind, reg_type, :none)
+      |> force_clipboard_sync(text)
+    end
+  end
+
   @spec put_register_with_clipboard(
           state(),
           String.t(),
@@ -76,7 +110,7 @@ defmodule MingaEditor.Commands.Helpers do
         reset_active_register(state)
 
       "+" ->
-        Clipboard.write_async(text)
+        Clipboard.write_async(text, state.interaction.clipboard_server)
 
         state
         |> write_unnamed(text, reg_type)
@@ -84,22 +118,12 @@ defmodule MingaEditor.Commands.Helpers do
         |> reset_active_register()
 
       name when name >= "A" and name <= "Z" ->
-        lower = String.downcase(name)
-        reg = Editing.registers(state)
-
-        {existing_text, _existing_type} =
-          case Registers.get(reg, lower) do
-            {t, ty} -> {t, ty}
-            nil -> {"", :charwise}
-          end
-
-        appended = existing_text <> text
+        {state, {appended, _appended_type}} =
+          Editing.append_named_register(state, String.downcase(name), {text, reg_type})
 
         state
-        |> put_in_register(lower, appended, reg_type)
-        |> write_unnamed(text, reg_type)
         |> maybe_write_yank(text, kind, reg_type)
-        |> maybe_sync_clipboard(text, clipboard)
+        |> maybe_sync_clipboard(appended, clipboard)
         |> reset_active_register()
 
       name when name >= "a" and name <= "z" ->
@@ -143,7 +167,7 @@ defmodule MingaEditor.Commands.Helpers do
     name = Editing.active_register(state)
 
     if name == "+" do
-      text = Clipboard.read()
+      text = Clipboard.read(state.interaction.clipboard_server)
       {text, :charwise, reset_active_register(state)}
     else
       reg = Editing.registers(state)
@@ -156,7 +180,9 @@ defmodule MingaEditor.Commands.Helpers do
           nil -> {nil, :charwise}
         end
 
-      {final_text, final_type} = maybe_read_clipboard(key, text, reg_type, clipboard)
+      {final_text, final_type} =
+        maybe_read_clipboard(key, text, reg_type, clipboard, state.interaction.clipboard_server)
+
       {final_text, final_type, reset_active_register(state)}
     end
   end
@@ -169,22 +195,23 @@ defmodule MingaEditor.Commands.Helpers do
           String.t(),
           String.t() | nil,
           Registers.reg_type(),
-          clipboard_mode()
+          clipboard_mode(),
+          GenServer.server()
         ) :: {String.t() | nil, Registers.reg_type()}
-  defp maybe_read_clipboard("", stored, reg_type, clipboard) do
+  defp maybe_read_clipboard("", stored, reg_type, clipboard, server) do
     if clipboard in [:unnamedplus, :unnamed] do
-      read_clipboard_or_fallback(stored, reg_type)
+      read_clipboard_or_fallback(stored, reg_type, server)
     else
       {stored, reg_type}
     end
   end
 
-  defp maybe_read_clipboard(_key, stored, reg_type, _clipboard), do: {stored, reg_type}
+  defp maybe_read_clipboard(_key, stored, reg_type, _clipboard, _server), do: {stored, reg_type}
 
-  @spec read_clipboard_or_fallback(String.t() | nil, Registers.reg_type()) ::
+  @spec read_clipboard_or_fallback(String.t() | nil, Registers.reg_type(), GenServer.server()) ::
           {String.t() | nil, Registers.reg_type()}
-  defp read_clipboard_or_fallback(stored, reg_type) do
-    case Clipboard.read() do
+  defp read_clipboard_or_fallback(stored, reg_type, server) do
+    case Clipboard.read(server) do
       nil -> {stored, reg_type}
       "" -> {stored, reg_type}
       clipboard_text when clipboard_text != stored -> {clipboard_text, :charwise}
@@ -218,15 +245,7 @@ defmodule MingaEditor.Commands.Helpers do
   """
   @spec maybe_sync_clipboard(state(), String.t(), clipboard_mode()) :: state()
   def maybe_sync_clipboard(state, text, clipboard) when clipboard in [:unnamedplus, :unnamed] do
-    Clipboard.write_async(text)
-
-    # Also send the clipboard write opcode to native GUI frontends.
-    # This writes to NSPasteboard directly, avoiding the pbcopy subprocess.
-    if state.frontend.backend in [:gui, :native_gui] and state.frontend.port_manager do
-      MingaEditor.Frontend.clipboard_write(state.frontend.port_manager, text)
-    end
-
-    state
+    force_clipboard_sync(state, text)
   end
 
   def maybe_sync_clipboard(state, _text, _clipboard), do: state
@@ -238,11 +257,7 @@ defmodule MingaEditor.Commands.Helpers do
   """
   @spec force_clipboard_sync(state(), String.t()) :: state()
   def force_clipboard_sync(state, text) do
-    Clipboard.write_async(text)
-
-    if state.frontend.backend in [:gui, :native_gui] and state.frontend.port_manager do
-      MingaEditor.Frontend.clipboard_write(state.frontend.port_manager, text)
-    end
+    Clipboard.write_async(text, state.interaction.clipboard_server)
 
     state
   end
@@ -320,8 +335,8 @@ defmodule MingaEditor.Commands.Helpers do
 
   # ── Motion application ──────────────────────────────────────────────────────
 
-  @doc "Applies a `(buf, pos) -> new_pos` motion function to the buffer cursor."
-  @spec apply_motion(pid(), Buffer.motion_fun()) :: :ok
+  @doc "Applies a motion function to the buffer cursor, reporting an explicit miss."
+  @spec apply_motion(pid(), Buffer.motion_fun()) :: :ok | :no_motion
   def apply_motion(buf, motion_fn) do
     Buffer.apply_motion(buf, motion_fn)
   end
@@ -402,7 +417,7 @@ defmodule MingaEditor.Commands.Helpers do
   def resolve_motion_target(buf, cursor, motion, buffer_pid, _parser_manager),
     do: resolve_motion(buf, cursor, motion, buffer_pid)
 
-  @doc "Applies a counted find-char or repeat motion in the given direction."
+  @doc "Applies a counted find-char or repeat motion, reporting a missed search."
   @spec apply_find_char(
           pid(),
           ModeState.find_direction(),
@@ -410,7 +425,7 @@ defmodule MingaEditor.Commands.Helpers do
           pos_integer(),
           :initial | :repeat
         ) ::
-          :ok
+          :ok | :no_motion
   def apply_find_char(buf, dir, char, count, kind) do
     Buffer.apply_motion(buf, fn doc, cursor ->
       CoreEditing.find_char(doc, cursor, dir, char, count, kind)
@@ -426,8 +441,102 @@ defmodule MingaEditor.Commands.Helpers do
 
   # ── Operator helpers ────────────────────────────────────────────────────────
 
+  @doc "Prepares operator motions and resolves character repeat history before admission."
+  @spec prepare_operator_command(pid(), state(), Minga.Mode.command()) ::
+          {:no_motion | Minga.Mode.command(), state()}
+  def prepare_operator_command(
+        _buf,
+        state,
+        {_, {:char_search, dir, char, _, :initial}} = command
+      ) do
+    state = Editing.remember_find_char(state, dir, char)
+    {command, state}
+  end
+
+  def prepare_operator_command(_buf, state, {name, {:char_search_repeat, repeat, count}}) do
+    case state.workspace.editing.last_find_char do
+      nil ->
+        {:no_motion, state}
+
+      {dir, char} ->
+        dir = if repeat == :reverse, do: reverse_find_direction(dir), else: dir
+        search = {:char_search, dir, char, count, :repeat}
+        {{name, search}, state}
+    end
+  end
+
+  def prepare_operator_command(buf, state, cmd)
+      when is_tuple(cmd) and tuple_size(cmd) in [2, 3] and is_map_key(@word_actions, elem(cmd, 0)) and
+             Word.is_word_motion(elem(cmd, 1)) do
+    action = Map.fetch!(@word_actions, elem(cmd, 0))
+    count = if tuple_size(cmd) == 3, do: elem(cmd, 2), else: 1
+
+    case prepare_word(buf, elem(cmd, 1), count, action) do
+      :no_motion ->
+        {:no_motion, state}
+
+      prepared ->
+        # Before/around advice can move the cursor or select a different buffer. In that case resolve at execution.
+        cmd =
+          if Minga.Config.Advice.advised?(elem(cmd, 0)), do: cmd, else: put_elem(cmd, 1, prepared)
+
+        {cmd, state}
+    end
+  end
+
+  def prepare_operator_command(_buf, state, cmd), do: {cmd, state}
+
+  @spec prepare_word(pid(), atom(), pos_integer(), operator_action()) ::
+          :no_motion | prepared_word()
+  defp prepare_word(buf, motion, count, action) do
+    doc = Buffer.snapshot(buf)
+
+    case Word.operator_range(doc, Document.cursor(doc), action, motion, count) do
+      :no_motion -> :no_motion
+      range -> {:word_range, doc, range}
+    end
+  end
+
   @doc "Applies a delete, change, or yank operator over a motion range."
-  @spec apply_operator_motion(pid(), state(), atom(), operator_action()) :: state()
+  @spec apply_operator_motion(
+          pid(),
+          state(),
+          atom() | prepared_word() | char_search() | file_jump(),
+          operator_action()
+        ) ::
+          state()
+  def apply_operator_motion(buf, state, motion, action) when Word.is_word_motion(motion),
+    do: apply_word(buf, state, prepare_word(buf, motion, 1, action), action)
+
+  def apply_operator_motion(buf, state, {:word_range, _, _} = prepared, action),
+    do: apply_word(buf, state, prepared, action)
+
+  def apply_operator_motion(buf, state, {:char_search, _, _, _, _} = search, action) do
+    committed_operator_state(buf, state, search, action)
+  end
+
+  def apply_operator_motion(buf, state, :line_end, action) do
+    gb = Buffer.snapshot(buf)
+    {line, _col} = cursor = Document.cursor(gb)
+
+    case Line.last_content_character(gb, line) do
+      {_, _} = target when cursor <= target ->
+        apply_operator_range(buf, gb, state, cursor, target, action, false)
+
+      _ ->
+        state
+    end
+  end
+
+  def apply_operator_motion(buf, state, motion, action)
+      when motion in [:document_start, :document_end, :line_start, :first_non_blank] do
+    committed_operator_state(buf, state, motion, action)
+  end
+
+  def apply_operator_motion(buf, state, {:goto_line, _} = motion, action) do
+    committed_operator_state(buf, state, motion, action)
+  end
+
   def apply_operator_motion(buf, state, motion, action) do
     gb = Buffer.snapshot(buf)
     cursor = Document.cursor(gb)
@@ -437,17 +546,25 @@ defmodule MingaEditor.Commands.Helpers do
         state
 
       target ->
-        {start_pos, end_pos} = sort_positions(cursor, target)
-        end_pos = operator_target(gb, motion, end_pos)
-        apply_operator_range(buf, gb, state, start_pos, end_pos, action, false)
+        {first, last} = sort_positions(cursor, target)
+
+        apply_operator_range(
+          buf,
+          gb,
+          state,
+          first,
+          operator_target(gb, motion, last),
+          action,
+          false
+        )
     end
   end
 
-  @doc "Applies a counted line-end operator over one range."
+  @doc "Applies a counted operator over one range."
   @spec apply_operator_motion_counted(
           pid(),
           state(),
-          :line_end,
+          atom() | prepared_word(),
           pos_integer(),
           operator_action()
         ) :: state()
@@ -460,38 +577,134 @@ defmodule MingaEditor.Commands.Helpers do
     if line == last_line do
       state
     else
-      end_line = min(line + count - 1, last_line)
-      target = CoreEditing.line_end(gb, {end_line, 0})
-      target = counted_line_end_target(gb, target, end_line)
-
       if action == :delete and linewise_delete_start?(gb, cursor) do
+        {^line, end_line} = Lines.counted_range(gb, count)
         apply_counted_linewise(buf, state, line, col, end_line, action)
       else
+        end_line = min(line + count - 1, last_line)
+        target = counted_line_end_target(gb, end_line)
         {start_pos, end_pos} = sort_positions(cursor, target)
         apply_operator_range(buf, gb, state, start_pos, end_pos, action, action == :delete)
       end
     end
   end
 
-  @spec counted_line_end_target(
-          Buffer.document(),
-          CoreEditing.Motion.position(),
-          non_neg_integer()
-        ) :: CoreEditing.Motion.position()
-  defp counted_line_end_target(_gb, target, 0), do: target
+  def apply_operator_motion_counted(buf, state, motion, count, action)
+      when Word.is_word_motion(motion) and count > 1,
+      do: apply_word(buf, state, prepare_word(buf, motion, count, action), action)
 
-  defp counted_line_end_target(gb, {end_line, 0}, end_line) do
-    case Document.line_at(gb, end_line) do
-      "" ->
-        previous_line = Document.line_at(gb, end_line - 1) || ""
-        {end_line - 1, byte_size(previous_line)}
+  def apply_operator_motion_counted(buf, state, {:word_range, _, _} = prepared, count, action)
+      when count > 1,
+      do: apply_word(buf, state, prepared, action)
 
-      _ ->
-        {end_line, 0}
+  @spec apply_word(pid(), state(), :no_motion | prepared_word(), operator_action()) :: state()
+  defp apply_word(_buf, state, :no_motion, _action), do: state
+
+  defp apply_word(
+         buf,
+         state,
+         {:word_range, doc, {:charwise, {line, 0} = pos, {line, 0}}},
+         :change
+       ) do
+    if Document.line_at(doc, line) == "",
+      do: reset_active_register(state),
+      else: apply_operator_range(buf, doc, state, pos, pos, :change, false)
+  end
+
+  defp apply_word(buf, state, {:word_range, doc, {:charwise, first, last}}, action),
+    do: apply_operator_range(buf, doc, state, first, last, action, action == :delete)
+
+  defp apply_word(buf, state, {:word_range, _doc, {:linewise, first, last}}, action),
+    do: apply_counted_linewise(buf, state, first, 0, last, action)
+
+  @doc "Applies an operator atomically and publishes register text only from its committed range."
+  @spec apply_committed_operator(
+          pid(),
+          state(),
+          char_search() | file_jump() | Line.origin_motion() | {:around_word, pos_integer()},
+          operator_action()
+        ) ::
+          {:ok, state()} | {:error, state()}
+  def apply_committed_operator(buf, state, {:char_search, dir, char, count, kind}, action) do
+    result = Buffer.apply_char_operator(buf, dir, char, count, kind, action)
+    publish_operator_result(buf, state, result, action, :charwise)
+  end
+
+  def apply_committed_operator(buf, state, motion, action)
+      when motion in [:line_start, :first_non_blank] do
+    result = Buffer.apply_line_origin_operator(buf, motion, action)
+    publish_operator_result(buf, state, result, action, :charwise)
+  end
+
+  def apply_committed_operator(buf, state, {:around_word, count}, action) do
+    oracle = Capabilities.width_oracle(state.frontend.capabilities)
+
+    case Buffer.apply_around_word_operator(buf, count, action, oracle) do
+      {:ok, type, text, first, last} ->
+        publish_operator_result(buf, state, {:ok, text, first, last}, action, type)
+
+      failure ->
+        publish_operator_result(buf, state, failure, action, :charwise)
     end
   end
 
-  defp counted_line_end_target(_gb, target, _end_line), do: target
+  def apply_committed_operator(buf, state, motion, action) do
+    oracle = Capabilities.width_oracle(state.frontend.capabilities)
+    result = Buffer.apply_file_jump_operator(buf, motion, action, oracle)
+    publish_operator_result(buf, state, result, action, :linewise)
+  end
+
+  @spec publish_operator_result(
+          pid(),
+          state(),
+          Buffer.Process.char_operator_result() | Buffer.Process.file_jump_operator_result(),
+          operator_action(),
+          Registers.reg_type()
+        ) :: {:ok, state()} | {:error, state()}
+  defp publish_operator_result(buf, state, result, action, type) do
+    case result do
+      :no_motion ->
+        {:error, state}
+
+      {:error, :read_only} ->
+        {:error,
+         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")}
+
+      {:ok, :empty} when action == :yank ->
+        {:ok, put_register(state, "", :yank)}
+
+      {:ok, :empty} ->
+        {:ok, Editing.reset_active_register(state)}
+
+      {:ok, text, first, last} when action == :yank ->
+        state = put_register(state, text, :yank, type)
+        {:ok, maybe_start_yank_flash(state, buf, first, last, type)}
+
+      {:ok, text, _first, _last} ->
+        {:ok, put_register(state, text, :delete, type)}
+    end
+  end
+
+  @spec committed_operator_state(
+          pid(),
+          state(),
+          char_search() | file_jump() | Line.origin_motion() | {:around_word, pos_integer()},
+          operator_action()
+        ) ::
+          state()
+  defp committed_operator_state(buf, state, motion, action) do
+    case apply_committed_operator(buf, state, motion, action) do
+      {:ok, state} -> state
+      {:error, state} -> reset_active_register(state)
+    end
+  end
+
+  @spec counted_line_end_target(Buffer.document(), pos_integer()) ::
+          CoreEditing.Motion.position()
+  defp counted_line_end_target(gb, end_line) do
+    Line.last_content_character(gb, end_line) ||
+      {end_line - 1, Lines.content_length(gb, end_line - 1)}
+  end
 
   @spec apply_counted_linewise(
           pid(),
@@ -502,15 +715,20 @@ defmodule MingaEditor.Commands.Helpers do
           operator_action()
         ) :: state()
   defp apply_counted_linewise(buf, state, start_line, start_col, end_line, action) do
-    text = Buffer.content_on_lines(buf, start_line, end_line) <> "\n"
-
     case action do
       :delete ->
+        text = Buffer.linewise_register_text(buf, start_line, end_line)
         Buffer.delete_lines(buf, start_line, end_line)
-        normalize_counted_delete_cursor(buf, {start_line, start_col})
+        {line, _} = Buffer.cursor(buf)
+        normalize_counted_delete_cursor(buf, {line, start_col})
+        put_register(state, text, :delete, :linewise)
+
+      :change ->
+        {:ok, text} = Buffer.change_lines(buf, start_line, end_line)
         put_register(state, text, :delete, :linewise)
 
       :yank ->
+        text = Buffer.linewise_register_text(buf, start_line, end_line)
         state = put_register(state, text, :yank, :linewise)
         maybe_start_yank_flash(state, buf, {start_line, 0}, {end_line, 0}, :linewise)
     end
@@ -597,98 +815,80 @@ defmodule MingaEditor.Commands.Helpers do
     byte in ?a..?z or byte in ?A..?Z or byte in ?0..?9 or byte in [?_, ?-, ?:]
   end
 
-  @doc "Applies a delete or yank operator over a text object range."
-  @spec apply_text_object(state(), atom(), term(), text_object_action()) :: state()
+  @doc "Applies a text-object operator, distinguishing a missing target from a matched empty pair."
+  @spec apply_text_object(state(), atom(), term(), text_object_action()) ::
+          {:ok, state()} | {:error, state()}
   def apply_text_object(
         %{workspace: %{buffers: %{active: buf}}} = state,
         modifier,
         :minga_change,
         action
       ) do
-    case Buffer.review_text_object(buf, modifier, action) do
-      {:operated, kind, text, {first, last}} when action == :yank ->
-        state
-        |> put_register(text, :yank, kind)
-        |> maybe_start_yank_flash(buf, first, last, kind)
+    publish_text_object(buf, state, Buffer.review_text_object(buf, modifier, action), action)
+  end
 
-      {:operated, kind, text, _range} ->
-        put_register(state, text, :delete, kind)
+  def apply_text_object(%{workspace: %{buffers: %{active: buf}}} = state, :around, :word, action) do
+    apply_committed_operator(buf, state, {:around_word, 1}, action)
+  end
 
-      :empty ->
-        state
-    end
+  def apply_text_object(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        :around,
+        {:word, count},
+        action
+      ) do
+    apply_committed_operator(buf, state, {:around_word, count}, action)
   end
 
   def apply_text_object(%{workspace: %{buffers: %{active: buf}}} = state, modifier, spec, action) do
-    gb = Buffer.snapshot(buf)
-    cursor = Document.cursor(gb)
+    {doc, version} = Buffer.snapshot_with_version(buf)
+    cursor = Document.cursor(doc)
 
-    range =
-      compute_text_object_range(gb, cursor, modifier, spec, buf, state.parser.parser_manager)
+    case compute_text_object_range(doc, cursor, modifier, spec, buf, state.parser.parser_manager) do
+      nil ->
+        {:error, state}
 
-    case {linewise_spec?(spec), action, range} do
-      {_, _, nil} ->
-        state
-
-      {true, :delete, {start_pos, end_pos}} ->
-        apply_linewise_text_object(buf, state, start_pos, end_pos, :delete)
-
-      {true, :change, {start_pos, end_pos}} ->
-        apply_linewise_text_object(buf, state, start_pos, end_pos, :change)
-
-      {true, :yank, {start_pos, end_pos}} ->
-        apply_linewise_text_object(buf, state, start_pos, end_pos, :yank)
-
-      {false, :delete, {start_pos, end_pos}} ->
-        text = Document.content_between_inclusive(gb, start_pos, end_pos)
-        Buffer.delete_range(buf, start_pos, end_pos)
-        put_register(state, text, :delete)
-
-      {false, :change, {start_pos, end_pos}} ->
-        text = Document.content_between_inclusive(gb, start_pos, end_pos)
-        Buffer.delete_range(buf, start_pos, end_pos)
-        put_register(state, text, :delete)
-
-      {false, :yank, {start_pos, end_pos}} ->
-        text = Document.content_between_inclusive(gb, start_pos, end_pos)
-        state = put_register(state, text, :yank)
-        maybe_start_yank_flash(state, buf, start_pos, end_pos, :charwise)
+      {first, last} ->
+        object = resolved_text_object(spec, first, last)
+        receipt = Buffer.apply_text_object_at_version(buf, version, action, object)
+        publish_text_object(buf, state, receipt, action)
     end
   end
 
-  defp apply_linewise_text_object(
-         buf,
-         state,
-         {start_line, _start_col},
-         {end_line, _end_col},
-         action
-       ) do
-    first_line = min(start_line, end_line)
-    last_line = max(start_line, end_line)
-    text = Buffer.content_on_lines(buf, first_line, last_line) <> "\n"
+  @spec resolved_text_object(term(), Buffer.position(), Buffer.position()) ::
+          Buffer.Process.resolved_object()
+  defp resolved_text_object(:paragraph, {a, _}, {b, _}),
+    do: {:linewise, {min(a, b), 0}, {max(a, b), 0}}
 
-    case action do
-      :delete ->
-        Buffer.delete_lines(buf, first_line, last_line)
-        put_register(state, text, :delete, :linewise)
+  defp resolved_text_object(_spec, first, last), do: {:charwise, first, last}
 
-      :change ->
-        if first_line < last_line do
-          Buffer.delete_lines(buf, first_line + 1, last_line)
-        end
+  @spec publish_text_object(
+          pid(),
+          state(),
+          Buffer.Process.review_object_result(),
+          text_object_action()
+        ) ::
+          {:ok, state()} | {:error, state()}
+  defp publish_text_object(_buf, state, {:error, :read_only}, _action),
+    do:
+      {:error, MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")}
 
-        {:ok, _} = Buffer.clear_line(buf, first_line)
-        put_register(state, text, :delete, :linewise)
+  defp publish_text_object(_buf, state, miss, _action) when miss in [:empty, {:error, :stale}],
+    do: {:error, state}
 
-      :yank ->
-        state = put_register(state, text, :yank, :linewise)
-        maybe_start_yank_flash(state, buf, {first_line, 0}, {last_line, 0}, :linewise)
-    end
+  defp publish_text_object(_buf, state, :matched_empty, :yank),
+    do: {:ok, put_register(state, "", :yank)}
+
+  defp publish_text_object(_buf, state, :matched_empty, _edit),
+    do: {:ok, reset_active_register(state)}
+
+  defp publish_text_object(buf, state, {:operated, kind, text, {first, last}}, :yank) do
+    state = put_register(state, text, :yank, kind)
+    {:ok, maybe_start_yank_flash(state, buf, first, last, kind)}
   end
 
-  @spec linewise_spec?(term()) :: boolean()
-  defp linewise_spec?(:paragraph), do: true
-  defp linewise_spec?(_spec), do: false
+  defp publish_text_object(_buf, state, {:operated, kind, text, _range}, _edit),
+    do: {:ok, put_register(state, text, :delete, kind)}
 
   @doc "Computes the range for a text object modifier + spec pair."
   @spec compute_text_object_range(

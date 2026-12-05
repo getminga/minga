@@ -15,11 +15,11 @@ defmodule MingaEditor.KeyDispatch do
   alias Minga.Editing, as: CoreEditing
 
   alias Minga.Editing.Model.Vim, as: VimModel
-  alias MingaEditor.ChangeRecorder
   alias MingaEditor.ChangeTracking
   alias MingaEditor.Commands
   alias MingaEditor.Editing
   alias MingaEditor.MacroReplay
+  alias MingaEditor.MacroRecorder
   alias MingaEditor.MinibufferData
   alias MingaEditor.ModeTransitions
   alias MingaEditor.State, as: EditorState
@@ -51,35 +51,24 @@ defmodule MingaEditor.KeyDispatch do
   @spec cancel_pending(EditorState.t()) :: EditorState.t()
   def cancel_pending(%EditorState{workspace: %{editing: %{mode: :operator_pending}}} = state) do
     # Go through the mode so macro recording and dot-repeat see the operator cancel.
-    dispatch_vim_key(state, 27, 0)
+    state |> dispatch_vim_key(27, 0) |> Editing.reset_active_register()
   end
 
   def cancel_pending(
-        %EditorState{workspace: %{editing: %{mode: :normal, mode_state: mode_state}}} = state
+        %EditorState{workspace: %{editing: %{mode: :normal} = vim} = workspace} = state
       ) do
-    state = clear_pending_change_keys(state)
-
-    case Mode.clear_pending(mode_state) do
-      ^mode_state ->
-        state
-
-      next ->
-        state
-        |> Editing.update_mode_state(fn _ -> next end)
-        |> MacroReplay.record_cancellation()
-    end
+    %{
+      state
+      | workspace:
+          MingaEditor.Session.State.set_editing(
+            workspace,
+            MingaEditor.VimState.cancel_normal_input(vim)
+          )
+    }
   end
 
   def cancel_pending(%EditorState{} = state),
     do: Editing.update_mode_state(state, &Mode.clear_pending/1)
-
-  @spec clear_pending_change_keys(EditorState.t()) :: EditorState.t()
-  defp clear_pending_change_keys(state) do
-    case Editing.change_recorder(state) do
-      %ChangeRecorder{pending_keys: []} -> state
-      recorder -> Editing.set_change_recorder(state, ChangeRecorder.clear_pending(recorder))
-    end
-  end
 
   @spec dispatch_vim_key(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
   defp dispatch_vim_key(state, codepoint, modifiers) do
@@ -95,8 +84,8 @@ defmodule MingaEditor.KeyDispatch do
     {new_mode, commands, new_vim_state} = VimModel.process_key(vim_state, key)
     {_, new_mode_state} = VimModel.to_editor(new_vim_state)
 
-    {new_mode, commands, new_mode_state, state} =
-      cancel_invalid_counted_line_end(new_mode, commands, new_mode_state, state)
+    {new_mode, commands, new_mode_state, state, executed?} =
+      admit_operator(new_mode, commands, new_mode_state, state)
 
     # Record keys for dot repeat, unless we're currently replaying.
     state = ChangeTracking.maybe_record_change(state, old_mode, new_mode, commands, key)
@@ -127,7 +116,7 @@ defmodule MingaEditor.KeyDispatch do
 
     # Fire mode change hook and break undo coalescing.
     if old_mode != new_mode do
-      if base_state.workspace.buffers.active,
+      if not executed? and is_pid(base_state.workspace.buffers.active),
         do: Buffer.break_undo_coalescing(base_state.workspace.buffers.active)
 
       Minga.Events.broadcast(
@@ -142,10 +131,7 @@ defmodule MingaEditor.KeyDispatch do
       |> sync_command_completion_overlay(old_mode, new_mode)
       |> WhichKeyWorkflow.sync_mode_prefix(mode_state, new_mode_state)
 
-    after_commands =
-      Enum.reduce(commands, base_state, fn cmd, acc ->
-        dispatch_command(acc, cmd)
-      end)
+    after_commands = execute_pending_commands(base_state, commands, old_mode, executed?)
 
     # Clean up mode_state if we've transitioned back to Normal.
     # Skip if a command changed the mode (e.g. substitute confirm, search).
@@ -178,6 +164,22 @@ defmodule MingaEditor.KeyDispatch do
     end
   end
 
+  @spec execute_pending_commands(EditorState.t(), [Mode.command()], Mode.mode(), boolean()) ::
+          EditorState.t()
+  defp execute_pending_commands(state, _commands, _old_mode, true), do: state
+
+  defp execute_pending_commands(state, commands, old_mode, false) do
+    motion_origin = replay_motion_origin(state, old_mode, commands)
+
+    commands
+    |> Enum.reduce(state, fn cmd, acc ->
+      if MingaEditor.FocusOwner.admits_buffer_edit_command?(acc, cmd),
+        do: dispatch_command(acc, cmd),
+        else: acc
+    end)
+    |> abort_stationary_motion(motion_origin)
+  end
+
   @doc """
   Dispatches a single command through the command registry and advice system.
   """
@@ -193,22 +195,182 @@ defmodule MingaEditor.KeyDispatch do
   def execute_admitted_command(state, cmd) do
     case Commands.execute(state, cmd) do
       {next, {:dot_repeat, count}} -> ChangeTracking.replay_last_change(next, count)
-      {next, {:replay_macro, register}} -> MacroReplay.replay(next, register)
+      {next, {:replay_macro, register, count}} -> MacroReplay.replay(next, register, count)
       next -> next
     end
   end
 
-  @spec cancel_invalid_counted_line_end(
+  # Directional moves fail when they cannot move at all. Test the complete
+  # counted command, not each repetition: 3j can succeed by moving only one row.
+  # Absolute motions (0, $, gg, etc.) can succeed without changing position.
+  @spec replay_motion_origin(EditorState.t(), Mode.mode(), [Mode.command()]) ::
+          {pid(), Buffer.position()} | nil
+  defp replay_motion_origin(
+         %{workspace: %{buffers: %{active: buf}, editing: %{mode: :normal}}} = state,
+         :normal,
+         [command | _] = commands
+       )
+       when is_pid(buf) and
+              command in [
+                :move_left,
+                :move_right,
+                :move_up,
+                :move_down,
+                :move_logical_up,
+                :move_logical_down
+              ] do
+    if MacroRecorder.replaying?(Editing.macro_recorder(state)) and
+         Enum.all?(commands, &(&1 == command)) do
+      {buf, Buffer.cursor(buf)}
+    end
+  end
+
+  defp replay_motion_origin(_state, _old_mode, _commands), do: nil
+
+  @spec abort_stationary_motion(EditorState.t(), {pid(), Buffer.position()} | nil) ::
+          EditorState.t()
+  defp abort_stationary_motion(state, {buf, origin}) do
+    if state.workspace.buffers.active == buf and Buffer.cursor(buf) == origin,
+      do: MacroReplay.abort(state),
+      else: state
+  end
+
+  defp abort_stationary_motion(state, nil), do: state
+
+  @spec admit_operator(
           Mode.mode(),
           [Mode.command()],
           Mode.state(),
           EditorState.t()
-        ) :: {Mode.mode(), [Mode.command()], Mode.state(), EditorState.t()}
-  defp cancel_invalid_counted_line_end(new_mode, commands, mode_state, state) do
+        ) :: {Mode.mode(), [Mode.command()], Mode.state(), EditorState.t(), boolean()}
+  defp admit_operator(
+         :normal,
+         [],
+         mode_state,
+         %{workspace: %{editing: %{mode: :operator_pending, mode_state: %{pending_find: dir}}}} =
+           state
+       )
+       when dir != nil do
+    {:normal, [], mode_state, Editing.reset_active_register(state), false}
+  end
+
+  defp admit_operator(
+         new_mode,
+         [command],
+         mode_state,
+         %{workspace: %{editing: %{mode: :operator_pending}, buffers: %{active: buf}}} = state
+       )
+       when is_pid(buf) do
+    case Commands.Helpers.prepare_operator_command(buf, state, command) do
+      {:no_motion, state} ->
+        state = Editing.reset_active_register(state)
+
+        state =
+          case command do
+            {_, {:char_search_repeat, _, _}} -> abort_operator_replay(state)
+            _ -> state
+          end
+
+        {:normal, [], Mode.initial_state(), state, false}
+
+      {{_, {:char_search, _, _, _, _}} = prepared, state} ->
+        admit_committed_operator(new_mode, prepared, mode_state, state)
+
+      {{name, motion} = prepared, state}
+      when name in [:delete_motion, :change_motion, :yank_motion] and
+             motion in [:document_start, :document_end, :line_start, :first_non_blank] ->
+        admit_committed_operator(new_mode, prepared, mode_state, state)
+
+      {{name, {:goto_line, _}} = prepared, state}
+      when name in [:delete_motion, :change_motion, :yank_motion] ->
+        admit_committed_operator(new_mode, prepared, mode_state, state)
+
+      {{:change_text_object, _, _} = prepared, state} ->
+        admit_committed_operator(new_mode, prepared, mode_state, state)
+
+      {{name, :around, {:word, _count}} = prepared, state}
+      when name in [:delete_text_object, :yank_text_object] ->
+        admit_committed_operator(new_mode, prepared, mode_state, state)
+
+      {prepared, state} ->
+        admit_counted_line_end(new_mode, [prepared], mode_state, state)
+    end
+  end
+
+  defp admit_operator(new_mode, commands, mode_state, state),
+    do: admit_counted_line_end(new_mode, commands, mode_state, state)
+
+  # These operators commit inside advised execution before we record the key
+  # or announce Insert. The pending mode is retained on a rejected commit.
+  @spec admit_committed_operator(Mode.mode(), Mode.command(), Mode.state(), EditorState.t()) ::
+          {Mode.mode(), [Mode.command()], Mode.state(), EditorState.t(), boolean()}
+  defp admit_committed_operator(new_mode, command, mode_state, state) do
+    name = elem(command, 0)
+    pending_state = Editing.mode_state(state)
+
+    execute = fn advised_state ->
+      result =
+        case advised_state.workspace.buffers.active do
+          nil -> {:error, advised_state}
+          buf -> apply_advised_operator(buf, advised_state, command)
+        end
+
+      case result do
+        {:ok, committed} ->
+          install_mode(committed, new_mode, mode_state)
+
+        {:error, rejected} ->
+          install_mode(rejected, :operator_pending, pending_state)
+      end
+    end
+
+    state = Config.wrap_with_advice(name, execute).(state)
+
+    case CoreEditing.mode(state) do
+      :operator_pending ->
+        state = state |> Editing.reset_active_register() |> abort_operator_replay()
+        {:normal, [], Mode.initial_state(), state, false}
+
+      mode ->
+        {mode, [command], Editing.mode_state(state), state, true}
+    end
+  end
+
+  @spec apply_advised_operator(pid(), EditorState.t(), Mode.command()) ::
+          {:ok, EditorState.t()} | {:error, EditorState.t()}
+  defp apply_advised_operator(buf, state, {:delete_motion, motion}),
+    do: Commands.Helpers.apply_committed_operator(buf, state, motion, :delete)
+
+  defp apply_advised_operator(buf, state, {:change_motion, motion}),
+    do: Commands.Helpers.apply_committed_operator(buf, state, motion, :change)
+
+  defp apply_advised_operator(buf, state, {:yank_motion, motion}),
+    do: Commands.Helpers.apply_committed_operator(buf, state, motion, :yank)
+
+  defp apply_advised_operator(_buf, state, {name, _, _} = command)
+       when name in [:change_text_object, :delete_text_object, :yank_text_object],
+       do: Commands.Operators.apply_text_object(state, command)
+
+  defp apply_advised_operator(buf, state, {name, search}),
+    do: Commands.Editing.apply_char_line_operator(buf, state, search, name)
+
+  @spec install_mode(EditorState.t(), Mode.mode(), Mode.state()) :: EditorState.t()
+  defp install_mode(state, mode, mode_state) do
+    %{
+      state
+      | workspace: MingaEditor.Session.State.transition_mode(state.workspace, mode, mode_state)
+    }
+  end
+
+  @spec abort_operator_replay(EditorState.t()) :: EditorState.t()
+  defp abort_operator_replay(state),
+    do: state |> ChangeTracking.abort_replay() |> MacroReplay.abort()
+
+  defp admit_counted_line_end(new_mode, commands, mode_state, state) do
     if counted_line_end_command?(commands) and counted_line_end_on_last_line?(state) do
-      {:normal, [], Mode.initial_state(), Editing.reset_active_register(state)}
+      {:normal, [], Mode.initial_state(), Editing.reset_active_register(state), false}
     else
-      {new_mode, commands, mode_state, state}
+      {new_mode, commands, mode_state, state, false}
     end
   end
 

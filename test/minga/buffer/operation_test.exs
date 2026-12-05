@@ -22,6 +22,47 @@ defmodule Minga.Buffer.OperationTest do
     end
   end
 
+  describe "insert_file_lines_below/2" do
+    # Captured from Neovim 0.12.2 on real files with nofixendofline,
+    # matching Minga's byte-preserving saves.
+    for {target, position, source, expected, cursor} <- [
+          {"alpha\nbeta\n", {0, 0}, "  one\ntwo\n", "alpha\n  one\ntwo\nbeta\n", {1, 2}},
+          {"alpha\nbeta\n", {0, 2}, "  one\ntwo", "alpha\n  one\ntwo\nbeta\n", {1, 2}},
+          {"alpha\nbeta", {0, 4}, "  one\ntwo\n", "alpha\n  one\ntwo\nbeta", {1, 2}},
+          {"alpha\nbeta\n", {1, 3}, "one\ntwo", "alpha\nbeta\none\ntwo\n", {2, 0}},
+          {"alpha\nbeta", {1, 1}, "one\ntwo\n", "alpha\nbeta\none\ntwo", {2, 0}},
+          {"alpha\nbeta", {1, 1}, "one\n\n", "alpha\nbeta\none\n", {2, 0}},
+          {"alpha\nbeta", {1, 1}, "\n", "alpha\nbeta\n", {2, 0}},
+          {"alpha\nbeta\n", {0, 1}, "one\r\ntwo\r\n", "alpha\none\ntwo\nbeta\n", {1, 0}},
+          {"alpha\r\nbeta", {1, 1}, "one\r\ntwo", "alpha\r\nbeta\r\none\r\ntwo", {2, 0}},
+          {"alpha\r\nbeta\r\n", {0, 1}, "one\n\n", "alpha\r\none\r\n\r\nbeta\r\n", {1, 0}},
+          {"alpha\nbeta\n", {0, 1}, "\n", "alpha\n\nbeta\n", {1, 0}},
+          {"alpha\nbeta\n", {0, 1}, "  \n", "alpha\n  \nbeta\n", {1, 1}},
+          {"alpha\n\n", {1, 0}, "one\n", "alpha\n\none\n", {2, 0}},
+          {"", {0, 0}, "one\n", "\none\n", {1, 0}},
+          {"\n", {0, 0}, "one", "\none\n", {1, 0}}
+        ] do
+      test "#{inspect(target)} at #{inspect(position)} reads #{inspect(source)}" do
+        doc = Document.new_at(unquote(target), unquote(position))
+
+        assert {:edited, updated, delta} =
+                 Operation.insert_file_lines_below(doc, unquote(source))
+
+        assert Document.content(updated) == unquote(expected)
+        assert Document.cursor(updated) == unquote(cursor)
+        assert replay(unquote(target), [delta]) == unquote(expected)
+      end
+    end
+
+    test "a caret at the empty EOF position still inserts below the last physical line" do
+      doc = Document.new_at("alpha\nbeta\n", {2, 0})
+      assert {:edited, updated, delta} = Operation.insert_file_lines_below(doc, "one\n")
+      assert Document.content(updated) == "alpha\nbeta\none\n"
+      assert Document.cursor(updated) == {2, 0}
+      assert replay(Document.content(doc), [delta]) == "alpha\nbeta\none\n"
+    end
+  end
+
   describe "shift_lines/4" do
     property "matches one edit per line, replays its deltas, and undoes in one patch" do
       check all(
@@ -223,6 +264,23 @@ defmodule Minga.Buffer.OperationTest do
       assert delta.inserted_text == "é\n"
     end
 
+    test "linewise replacement preserves explicit bytes and supplies the last selected line's separator" do
+      for before <- ["\n", "\r\n"],
+          between <- ["\n", "\r\n"],
+          boundary <- ["\n", "\r\n"],
+          following <- ["tail", ""],
+          {first, last} <- [{1, 2}, {2, 1}],
+          text <- ["", "é", "one\nβ", "one\r\nβ", "é\r", "one\n", "one\r\n"] do
+        prefix = "head" <> before
+        doc = Document.new(prefix <> "a" <> between <> "b" <> boundary <> following)
+        inserted = if String.ends_with?(text, "\n"), do: text, else: text <> boundary
+        assert {:edited, updated, delta} = Operation.replace_lines(doc, first, last, text)
+        assert Document.content(updated) == prefix <> inserted <> following
+        assert delta.inserted_text == inserted
+        assert delta.new_end_byte == byte_size(prefix) + byte_size(inserted)
+      end
+    end
+
     test "preserves the trailing empty line when it follows the selection" do
       doc = Document.new("zero\none\n")
 
@@ -318,8 +376,8 @@ defmodule Minga.Buffer.OperationTest do
         {"same\nsame\nsame", {1, 2}, "same\nsame", {1, 0}, {5, 10}, {{1, 0}, {2, 0}}},
         {"alpha\nbeta", {1, 2}, "alpha", {0, 0}, {5, 10}, {{0, 5}, {1, 4}}},
         {"a\n", {1, 0}, "a", {0, 0}, {1, 2}, {{0, 1}, {1, 0}}},
-        {"a\nb\n", {1, 0}, "a", {0, 0}, {1, 4}, {{0, 1}, {2, 0}}},
-        {"a\r\nb", {1, 0}, "a\r", {0, 0}, {2, 4}, {{0, 2}, {1, 1}}},
+        {"a\nb\n", {1, 0}, "a\n", {0, 0}, {2, 4}, {{1, 0}, {2, 0}}},
+        {"a\r\nb", {1, 0}, "a", {0, 0}, {1, 4}, {{0, 1}, {1, 1}}},
         {"élan", {0, 2}, "", {0, 0}, {0, 5}, {{0, 0}, {0, 5}}}
       ]
 
@@ -333,9 +391,35 @@ defmodule Minga.Buffer.OperationTest do
       end
     end
 
+    test "deleting the final terminated lines preserves the EOF position in line geometry" do
+      doc = Document.new("a\r\nb\r\nc\r\n")
+      assert {:edited, changed, delta} = Operation.delete_lines(doc, 1, 2)
+      assert Document.content(changed) == "a\r\n"
+      assert Document.cursor(changed) == {0, 0}
+      assert delta.line_splice == {1, 2, 0}
+    end
+
     test "deleting the only line of an already empty document is unchanged" do
       assert :unchanged = Operation.delete_lines(Document.new(""), 0, 0)
     end
+  end
+
+  test "around-word whole-row deletion removes the addressed final empty row and preceding separator" do
+    doc = Document.new("one\r\n\r\n")
+    assert {:edited, changed, delta} = Operation.delete_around_word_rows(doc, 1, 2, [])
+    assert Document.content(changed) == "one"
+    assert delta.line_splice == {1, 2, 0}
+    assert_deletion("one\r\n\r\n", changed, delta, {3, 7}, {{0, 3}, {2, 0}})
+  end
+
+  test "around-word whole-row deletion preserves the cursor's display column across tabs" do
+    doc = Document.new_at("\tone\ntwo\nabcdefghijkl", {0, 2})
+
+    assert {:edited, changed, _delta} =
+             Operation.delete_around_word_rows(doc, 0, 1, tab_width: 8)
+
+    assert Document.content(changed) == "abcdefghijkl"
+    assert Document.cursor(changed) == {0, 9}
   end
 
   describe "clear_line/2" do
@@ -352,6 +436,62 @@ defmodule Minga.Buffer.OperationTest do
       assert delta.old_end_position == {1, 4}
       assert delta.new_end_position == {1, 0}
       assert delta.inserted_text == ""
+    end
+  end
+
+  describe "change_lines/3" do
+    property "preserves the selected range's final separator, yanks full logical rows, and restores exact bytes" do
+      check all(
+              reversed_rows <-
+                list_of(tuple({member_of(["", "a", "日", "e\u0301"]), member_of(["\n", "\r\n"])}),
+                  max_length: 8
+                ),
+              final <- member_of(["last", "", "終", "bare\r"]),
+              first <- integer(0..length(reversed_rows)),
+              last <- integer(first..length(reversed_rows)),
+              reversed? <- boolean()
+            ) do
+        rows = Enum.reverse(reversed_rows, [{final, ""}])
+        render = fn rows -> Enum.map_join(rows, fn {text, sep} -> text <> sep end) end
+        content = render.(rows)
+        {prefix, rest} = Enum.split(rows, first)
+
+        # A range including real rows and the final empty EOF position ends on
+        # the last terminated row; selecting that empty position alone is valid.
+        selected_last =
+          if final == "" and last == length(reversed_rows) and first < last,
+            do: last - 1,
+            else: last
+
+        {earlier_selected, [{last_text, last_separator} | suffix]} =
+          Enum.split(rest, selected_last - first)
+
+        expected = render.(prefix) <> last_separator <> render.(suffix)
+
+        expected_register =
+          Enum.map_join(earlier_selected, fn {text, _} -> text <> "\n" end) <> last_text <> "\n"
+
+        doc = Document.new(content)
+        {from, to} = if reversed?, do: {last, first}, else: {first, last}
+
+        assert {^expected_register, result} = Operation.change_lines(doc, from, to)
+
+        case result do
+          :unchanged ->
+            assert content == expected
+            assert Document.cursor(doc) == {first, 0}
+
+          {:edited, changed, delta} ->
+            assert Document.content(changed) == expected
+            assert Document.cursor(changed) == {first, 0}
+            assert replay(content, [delta]) == expected
+
+            assert {:ok, restored} =
+                     delta |> UndoPatch.from_delta(doc) |> UndoPatch.apply(changed)
+
+            assert Document.content(restored) == content
+        end
+      end
     end
   end
 

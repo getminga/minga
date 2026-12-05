@@ -38,6 +38,11 @@ func (m Model) handleEditorTextMouse(msg tea.MouseMsg) (Model, []byte, bool) {
 	if !supported || isWheelButton(mouse.Button) {
 		return m, nil, false
 	}
+	if m.rawMouseDrag && (eventType == protocol.MouseDrag || eventType == protocol.MouseRelease) {
+		// A divider continuation belongs to the BEAM's original owner, even
+		// after it crosses into a pane's text presentation.
+		return m, nil, false
+	}
 
 	capturedWindowID := uint16(0)
 	if m.textDrag != nil {
@@ -147,6 +152,9 @@ func (m Model) editorTextTargetAt(screenX, screenY int, capturedWindowID uint16)
 	}
 	window, ok := m.frames.Windows[windowID]
 	if !ok {
+		return editorTextTarget{}, false
+	}
+	if _, review := m.taskReviews[windowID]; review {
 		return editorTextTarget{}, false
 	}
 	presentationID, ok := m.textPresentations[windowID]

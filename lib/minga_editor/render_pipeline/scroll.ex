@@ -19,6 +19,8 @@ defmodule MingaEditor.RenderPipeline.Scroll do
 
     `row_layout` is the frame's `MingaEditor.RenderModel.Window.RowLayout` for an unwrapped window with no block decoration: which rows each line shows. The scroll stage admits residence, anchors the top and follows the cursor in its rows, and the builder lays the resident store out from the same value. It is nil for a wrapped window and for one that shows a block decoration.
 
+    `follow_resident_column?` carries the scroll-follow decision until the resident row supplies the cursor's composed display column.
+
     `fold_closers` holds the text of the closing lines of the closed window folds whose headers the frame composes, by line, when the frame's own source does not hold them. A header shows the word its fold's last line closes it with (`MingaEditor.RenderModel.Window.FoldSummary.closer/2`).
     """
 
@@ -60,6 +62,7 @@ defmodule MingaEditor.RenderPipeline.Scroll do
       :first_line,
       :lines,
       :snapshot,
+      :decorations,
       :gutter_w,
       :content_w,
       :has_sign_column,
@@ -74,6 +77,7 @@ defmodule MingaEditor.RenderPipeline.Scroll do
       content_epoch: 0,
       full_refresh: true,
       full_residence: false,
+      follow_resident_column?: false,
       scroll_seq: 0,
       line_identity: nil,
       row_layout: nil,
@@ -92,6 +96,7 @@ defmodule MingaEditor.RenderPipeline.Scroll do
             lines: [String.t()],
             extra_sources: [Minga.Buffer.RenderSnapshot.extra_range()],
             snapshot: Minga.Buffer.RenderSnapshot.t(),
+            decorations: Minga.Core.Decorations.t() | nil,
             gutter_w: non_neg_integer(),
             content_w: pos_integer(),
             has_sign_column: boolean(),
@@ -107,6 +112,7 @@ defmodule MingaEditor.RenderPipeline.Scroll do
             content_epoch: non_neg_integer(),
             full_refresh: boolean(),
             full_residence: boolean(),
+            follow_resident_column?: boolean(),
             scroll_seq: non_neg_integer(),
             line_identity: Minga.RenderModel.Window.LineIdentity.t() | nil,
             row_layout: MingaEditor.RenderModel.Window.RowLayout.t() | nil,

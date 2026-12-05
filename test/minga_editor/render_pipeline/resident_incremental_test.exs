@@ -151,7 +151,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       end
 
     {scrolls, input} = scroll_input(input, layout)
-    {contents, _cursor, output} = Content.build_content(input, scrolls)
+    {contents, cursor, output} = Content.build_content(input, scrolls)
     renderer = BufferChanges.commit(renderer, output, intent)
     receipt = RenderReceipt.from_output(output, 0, 0, 0)
 
@@ -163,7 +163,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       )
 
     model = contents |> List.first() |> Map.fetch!(:models) |> List.first()
-    {model, %{editor: editor, renderer: renderer, output: output}}
+    {model, %{editor: editor, renderer: renderer, output: output, cursor: cursor}}
   end
 
   # Two seed frames: a full-document keyframe, then a no-change reuse frame, so
@@ -180,6 +180,96 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     state = gui_state(content: long_content(line_count), rows: 12, cols: 60, filetype: :text)
     BufferProcess.set_option(state.workspace.buffers.active, :wrap, false)
     state
+  end
+
+  test "an unwrapped resident caret follows the tab cells in its displayed source row" do
+    editor = gui_state(content: "\tX\nnext", rows: 12, cols: 40, filetype: :text)
+    buffer = editor.workspace.buffers.active
+    _ = BufferProcess.set_option(buffer, :wrap, false)
+    _ = BufferProcess.set_option(buffer, :tab_width, 4)
+
+    _ =
+      BufferProcess.add_virtual_text(buffer, {0, 0},
+        segments: [{"note", Minga.Core.Face.new()}],
+        placement: :above
+      )
+
+    state = warm(editor)
+    {on_tab, state} = build_frame(Map.put(state, :keyframe?, true))
+    assert Enum.map(on_tab.rows, & &1.text) == ["note", "    X", "next"]
+    assert %{row: 1, col: 0} = on_tab.resident_semantics.cursor
+
+    :ok = BufferProcess.move_to(buffer, {0, 1})
+    {after_tab, _state} = build_frame(state)
+    assert %{row: 1, col: 4} = after_tab.resident_semantics.cursor
+  end
+
+  for {name, virtual_rows, scrollbar_width} <- [
+        {"without a scrollbar", 0, 0},
+        {"with virtual rows and a scrollbar", 8, 1}
+      ] do
+    test "cursor-only motion follows expanded tabs past the right edge and back #{name}" do
+      tabs = String.duplicate("\t", 12)
+
+      editor =
+        base_state(
+          content: tabs <> "X\n0123456789",
+          rows: 8,
+          cols: 26,
+          filetype: :text,
+          capabilities: %MingaEditor.Frontend.Capabilities{frontend_type: :tui, semantic_ui: true}
+        )
+
+      buffer = editor.workspace.buffers.active
+      _ = BufferProcess.set_option(buffer, :wrap, false)
+      _ = BufferProcess.set_option(buffer, :tab_width, 4)
+
+      for index <- 1..unquote(virtual_rows)//1 do
+        BufferProcess.add_virtual_text(buffer, {1, 0},
+          segments: [{"virtual row #{index}", Minga.Core.Face.new()}],
+          placement: :below
+        )
+      end
+
+      {_first, state} = build_frame(editor)
+      {initial, state} = build_frame(state)
+      initial_presentation = ScrollPresentation.from_window(initial)
+
+      adapter = AdapterCaches.record_window_rows(AdapterCaches.new(), initial)
+      state = put_in(state.renderer.caches.adapter_gui_caches, adapter)
+      state = Map.put(state, :base_frame_seq, 1)
+
+      :ok = BufferProcess.move_to(buffer, {0, byte_size(tabs)})
+      {right, state} = build_frame(state)
+      expected_left = 49 - right.geometry.viewport.cols + unquote(scrollbar_width)
+      assert %{row: 0, col: 48} = right.resident_semantics.cursor
+      assert right.geometry.viewport.left == expected_left
+      assert right.scroll_seq == initial.scroll_seq + 1
+      assert right.rows == []
+
+      {text_row, text_col, text_width, _height} = right.geometry.text_rect
+      rightmost_cell = text_col + text_width - unquote(scrollbar_width) - 1
+      assert %{row: ^text_row, col: ^rightmost_cell} = state.cursor
+
+      assert %{
+               anchor_left: ^expected_left,
+               horizontal_pan_limit: ^expected_left,
+               layout_generation: generation
+             } = ScrollPresentation.from_window(right)
+
+      assert generation == initial_presentation.layout_generation
+
+      :ok = BufferProcess.move_to(buffer, {0, 0})
+      {returned, state} = build_frame(state)
+      assert %{row: 0, col: 0} = returned.resident_semantics.cursor
+
+      assert %{anchor_left: 0, layout_generation: ^generation} =
+               ScrollPresentation.from_window(returned)
+
+      assert returned.scroll_seq == right.scroll_seq + 1
+      assert %{row: ^text_row, col: ^text_col} = state.cursor
+      assert returned.rows == []
+    end
   end
 
   test "an unchanged resident pane sends full rows when it is absent from a nonzero frontend base" do
@@ -215,6 +305,63 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     {initial, state} = build_frame(state)
     {buffer, initial, state}
   end
+
+  @tag :tmp_dir
+  test "visiting a diagnostic already under the caret brings it back into a wheel-detached view",
+       %{tmp_dir: root} do
+    for action <- [:next_diagnostic, :prev_diagnostic, :picker, :drawer] do
+      editor = resident_state(100)
+      buf = editor.workspace.buffers.active
+      id = editor.workspace.windows.active
+      path = Path.join(root, "#{action}.txt")
+      :ok = BufferProcess.save_as(buf, path)
+      uri = Minga.LSP.SyncServer.path_to_uri(path)
+      state = warm(editor)
+      editor = Mouse.handle_scroll_batch(state.editor, id, 34, :down)
+      {away, state} = build_frame(%{state | editor: editor})
+      assert away.geometry.viewport.top > 0
+      refute away.cursor_visible
+
+      # An unsuccessful jump leaves the user's scroll alone.
+      editor = MingaEditor.Commands.execute(state.editor, :next_diagnostic)
+      {still_away, state} = build_frame(%{state | editor: editor})
+      assert still_away.geometry.viewport.top == away.geometry.viewport.top
+      assert still_away.scroll_seq == away.scroll_seq
+
+      Minga.Diagnostics.publish(:test, uri, [
+        %Minga.Diagnostics.Diagnostic{
+          range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 1},
+          severity: :error,
+          message: "only diagnostic"
+        }
+      ])
+
+      on_exit(fn -> Minga.Diagnostics.clear(:test, uri) end)
+      editor = visit_diagnostic(state.editor, action)
+      {returned, _state} = build_frame(%{state | editor: editor})
+      assert BufferProcess.cursor(buf) == {0, 0}
+
+      assert returned.geometry.viewport.top == 0,
+             "diagnostic visit via #{action} did not return to row 0"
+
+      assert returned.cursor_visible
+      assert returned.scroll_seq > away.scroll_seq
+    end
+  end
+
+  defp visit_diagnostic(editor, :drawer) do
+    editor
+    |> MingaEditor.Commands.execute(:diagnostic_list)
+    |> MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow.activate_selected()
+  end
+
+  defp visit_diagnostic(editor, :picker) do
+    alias MingaEditor.UI.Picker.{Context, Sources}
+    [item] = editor |> Context.from_editor_state() |> Sources.Diagnostics.candidates()
+    Sources.Diagnostics.on_select(item, editor)
+  end
+
+  defp visit_diagnostic(editor, action), do: MingaEditor.Commands.execute(editor, action)
 
   test "horizontal wheel keeps an empty caret row detached until the caret moves" do
     editor =
@@ -1127,6 +1274,38 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
 
       {reused, _state} = build_frame(state)
       assert reused.row_delta.splices == []
+    end
+
+    for address <- [:numeric, :visual] do
+      test "#{address} substitute preview does not survive an edit outside its addressed lines" do
+        state = warm(resident_state(300))
+        buffer = state.editor.workspace.buffers.active
+
+        command =
+          case unquote(address) do
+            :numeric ->
+              CommandState.new("221s/line 221:/replacement/g")
+
+            :visual ->
+              CommandState.for_visual(buffer, BufferProcess.version(buffer), 220, 220)
+              |> CommandState.replace_input("'<,'>s/line 221:/replacement/g")
+          end
+
+        workspace = SessionState.transition_mode(state.editor.workspace, :command, command)
+        {preview, state} = build_frame(%{state | editor: %{state.editor | workspace: workspace}})
+        assert Enum.at(preview.rows, 220).text =~ "replacement"
+
+        state = perform_presentation_operation(state, :insert)
+        {incremental, state} = build_frame(state)
+        rows = apply_row_update(preview.rows, incremental)
+        fresh = fresh_resident_frame(state.editor)
+
+        assert Enum.at(rows, 221).text =~ "line 221:"
+        refute Enum.any?(rows, &String.contains?(&1.text, "replacement"))
+
+        assert Enum.map(rows, &{&1.text, &1.spans}) ==
+                 Enum.map(fresh.rows, &{&1.text, &1.spans})
+      end
     end
   end
 

@@ -31,6 +31,36 @@ private func captureFrame(_ action: (ProtocolEncoder) -> Void) -> Data {
     return raw.subdata(in: 4..<(4 + len))
 }
 
+@Suite("Encoder Binary: Review")
+struct EncoderTaskReviewTests {
+    @Test("Field presses preserve reserved logical lines and the displayed offer")
+    func fieldPress() {
+        let payload = captureFrame {
+            #expect($0.send(.taskReviewAction(windowID: 0x1234, generation: 1, offer: 2,
+                                             intent: .field(line: 0xFFFFFFF1, index: 256))).wasAccepted)
+        }
+        #expect(payload == Data([0x07, 0x80, 0x12, 0x34,
+                                 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2,
+                                 0, 0xFF, 0xFF, 0xFF, 0xF1, 1, 0]))
+    }
+
+    @Test("Fit has no consent and decision keys have no target substitution fields")
+    func fitAndKeep() {
+        let fit = captureFrame {
+            #expect($0.send(.taskReviewAction(windowID: 7, generation: 1, offer: 0,
+                                             intent: .fit(columns: 31, rows: 12))).wasAccepted)
+        }
+        #expect(fit == Data([0x07, 0x80, 0, 7,
+                             0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+                             4, 0, 31, 0, 12]))
+        let keep = captureFrame {
+            #expect($0.send(.taskReviewAction(windowID: 7, generation: 1, offer: 17, intent: .keep)).wasAccepted)
+        }
+        #expect(keep == Data([0x07, 0x80, 0, 7,
+                              0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 17, 1]))
+    }
+}
+
 @Suite("Encoder Binary: Scroll Batch")
 struct EncoderScrollBatchTests {
     @Test("vertical scroll batches still use the six-byte input layout", arguments: [Int16(257), -257])
@@ -935,6 +965,33 @@ struct EncoderGUIActionTests {
         }
         let expected: [UInt8] = [OP_GUI_ACTION, GUI_ACTION_AGENT_READ_RETAINED_OUTPUT] + Array(1...20)
         #expect(payload == Data(expected))
+    }
+
+    @Test("Transcript source sends only the exact message identity and opaque offer")
+    func agentOpenTranscriptSourceLayout() {
+        let offer = Wire.TranscriptSourceOffer(
+            high: 0x05060708090A0B0C, low: 0x0D0E0F1011121314, label: "café.ex"
+        )
+        let payload = captureFrame {
+            #expect($0.send(.agentOpenTranscriptSource(messageID: 0x01020304, offer: offer)).wasAccepted)
+        }
+        let expected: [UInt8] = [OP_GUI_ACTION, 0x81] + Array(1...20)
+        #expect(payload == Data(expected))
+    }
+
+    @Test("Transcript source rejects missing message identity and zero offers")
+    func agentOpenTranscriptSourceRejection() {
+        let offer = Wire.TranscriptSourceOffer(high: 1, low: 0, label: "café.ex")
+        let zeroOffer = Wire.TranscriptSourceOffer(high: 0, low: 0, label: offer.label)
+        for action in [
+            OutboundAction.agentOpenTranscriptSource(messageID: 0, offer: offer),
+            .agentOpenTranscriptSource(messageID: 1, offer: zeroOffer)
+        ] {
+            let wire = captureWire { #expect(!$0.send(action).wasAccepted) }
+            let payloadSize = wire.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+            #expect(wire.count == 4 + payloadSize)
+            #expect(wire.dropFirst(4).first == OP_LOG_MESSAGE)
+        }
     }
 
     @Test("Folder recovery sends only the displayed message ID and opaque offer")

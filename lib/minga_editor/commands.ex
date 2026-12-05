@@ -44,6 +44,7 @@ defmodule MingaEditor.Commands do
   alias MingaEditor.Commands.Lsp, as: LspCommands
   alias MingaEditor.Commands.Health
   alias MingaEditor.Commands.Tutor
+  alias MingaEditor.Commands.Macros
   alias MingaEditor.Commands.Marks
   alias MingaEditor.Commands.Movement
   alias MingaEditor.Commands.Operators
@@ -65,7 +66,7 @@ defmodule MingaEditor.Commands do
   @typedoc "Action the GenServer must dispatch after execute/2."
   @type action ::
           {:dot_repeat, non_neg_integer() | nil}
-          | {:replay_macro, String.t()}
+          | {:replay_macro, String.t(), pos_integer()}
 
   # Ex commands that read or change the active buffer.
   @active_buffer_ex_commands [
@@ -353,6 +354,10 @@ defmodule MingaEditor.Commands do
   end
 
   # ── Parameterized editing ─────────────────────────────────────────────────
+  def execute(state, {:join_lines, count} = cmd) when is_integer(count) and count > 0 do
+    guard_buffer(state, fn -> EditingCommands.execute(state, cmd) end)
+  end
+
   def execute(state, {:paste_before, count} = cmd) when is_integer(count) and count > 0 do
     guard_buffer(state, fn -> EditingCommands.execute(state, cmd) end)
   end
@@ -535,7 +540,11 @@ defmodule MingaEditor.Commands do
     Editing.set_macro_recorder(state, rec)
   end
 
-  def execute(state, {:replay_macro, register}) do
+  def execute(state, {:replay_last_macro, count}) do
+    guard_buffer(state, fn -> Macros.replay_last(state, count) end)
+  end
+
+  def execute(state, {:replay_macro, register, count}) do
     alias MingaEditor.MacroRecorder
 
     case MacroRecorder.get_macro(Editing.macro_recorder(state), register) do
@@ -550,7 +559,7 @@ defmodule MingaEditor.Commands do
           Editing.macro_recorder(state)
           |> MacroRecorder.select_replay_register(register)
 
-        {Editing.set_macro_recorder(state, rec), {:replay_macro, register}}
+        {Editing.set_macro_recorder(state, rec), {:replay_macro, register, count}}
     end
   end
 

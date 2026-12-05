@@ -227,6 +227,7 @@ func residentSplicesMatch(text []protocol.WindowRowSplice, semantics []protocol.
 // state, so a failed retain key or document extent cannot partially publish.
 func (c *Candidate) prepareGutterCandidate(base Snapshot, snapshot *windowReferenceSnapshot) (map[uint16]protocol.Gutter, *gutterReferenceFailure) {
 	candidate := make(map[uint16]protocol.Gutter, len(base.Gutters))
+	reviewUpdates := make(map[uint16]bool)
 	if !c.Keyframe {
 		for id, gutter := range base.Gutters {
 			candidate[id] = gutter
@@ -240,6 +241,9 @@ func (c *Candidate) prepareGutterCandidate(base Snapshot, snapshot *windowRefere
 		next := command.Chrome.WindowGutter
 		if next.DecodeError != "" {
 			return nil, &gutterReferenceFailure{windowID: next.WindowID, reason: protocol.RejectDecodeFailure, description: next.DecodeError}
+		}
+		if len(next.ReviewMarks) != 0 {
+			reviewUpdates[next.WindowID] = true
 		}
 		var previous protocol.Gutter
 		if !c.Keyframe {
@@ -282,7 +286,38 @@ func (c *Candidate) prepareGutterCandidate(base Snapshot, snapshot *windowRefere
 		}
 		candidate[next.WindowID] = next
 	}
+	// Review marks identify exact visual rows, not source lines. Revalidate
+	// retained marks when their row store changes.
+	for id, gutter := range candidate {
+		if len(gutter.ReviewMarks) == 0 {
+			continue
+		}
+		store, ok := snapshot.stores[id]
+		if !ok {
+			return nil, &gutterReferenceFailure{windowID: id, reason: protocol.RejectInvalidRetainedRows, description: "review marks require a row store"}
+		}
+		if !reviewUpdates[id] && store.locator == base.Rows[id].locator {
+			continue
+		}
+		for rowID, kind := range gutter.ReviewMarks {
+			row := store.locator.get(rowID)
+			if row == nil || !validReviewMarkRow(kind, *row) {
+				return nil, &gutterReferenceFailure{windowID: id, reason: protocol.RejectInvalidRetainedRows, description: "review mark references an invalid visual row"}
+			}
+		}
+	}
 	return candidate, nil
+}
+
+func validReviewMarkRow(kind protocol.GutterReviewMarkKind, row protocol.WindowRow) bool {
+	switch kind {
+	case protocol.GutterReviewRemoved:
+		return row.Kind == protocol.WindowRowVirtualLine
+	case protocol.GutterReviewAdded:
+		return row.Kind == protocol.WindowRowNormal || row.Kind == protocol.WindowRowFoldStart
+	default:
+		return false
+	}
 }
 
 func BuildWindowRowStore(window protocol.WindowContent) (Rows, error) {
@@ -351,6 +386,14 @@ func MergeWindowDelta(window, delta protocol.WindowContent) protocol.WindowConte
 	if delta.FileIdentitySet {
 		window.FileIdentity = delta.FileIdentity
 		window.FileIdentitySet = true
+	}
+	if delta.ReviewSourceSet {
+		window.ReviewSource = delta.ReviewSource
+		window.ReviewSourceSet = true
+	}
+	if delta.ReviewFrameSet {
+		window.ReviewFrame = delta.ReviewFrame
+		window.ReviewFrameSet = true
 	}
 	rowsChanged := delta.Rows != nil || delta.RowSplicesSet
 	if !rowsChanged {

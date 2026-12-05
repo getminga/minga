@@ -168,7 +168,7 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
                      Model.open?(model, :minibuffer) or composer_ready?(model) or
                      drawer_offers_action?(model) or peek_offers_action?(model) or
                      notification_offers_action?(model) or modeline_offers_action?(model) or
-                     review_offers_action?(model),
+                     review_offers_action?(model) or transcript_offers_action?(model),
                    "#{entry.id} shows a state that needs action without offering one: #{Model.signature(model)}"
           end
 
@@ -270,12 +270,34 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
     end)
   end
 
-  defp review_offers_action?(%Model{review_text: text, focus: %{surface: :editor}})
+  defp review_offers_action?(%Model{
+         review_text: text,
+         focus: %{surface: :editor},
+         ui: %{task_review: %{nodes: nodes}}
+       })
        when is_binary(text) do
-    String.contains?(text, ["y Keep", "q Close"])
+    Enum.any?(nodes, fn node ->
+      Enum.any?(node.fields, fn field ->
+        field.action in [{:command, :task_review_keep}, {:command, :task_review_close}]
+      end)
+    end)
   end
 
   defp review_offers_action?(%Model{}), do: false
+
+  # Source links in the committed conversation blocks are semantic offers, not
+  # filenames guessed from ordinary tool text. Transcript Normal owns gf.
+  @spec transcript_offers_action?(Model.t()) :: boolean()
+  defp transcript_offers_action?(%Model{
+         focus: %{surface: :agent},
+         mode: :normal,
+         ui: %{agent_chat: %{input_focused: false}},
+         conversation: %{blocks: blocks}
+       }) do
+    Enum.any?(blocks, &match?({:source_link, _, _}, &1))
+  end
+
+  defp transcript_offers_action?(%Model{}), do: false
 
   @spec action_state?(String.t()) :: boolean()
   defp action_state?(id), do: Enum.any?(Inventory.fetch!(id)["states"], &(&1 in @action_states))

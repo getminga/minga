@@ -935,6 +935,46 @@ defmodule MingaEditor do
 
   @impl true
   @spec handle_info(term(), state()) :: {:noreply, state()}
+  # A native clipboard read may outlive the input event that requested it.
+  # Keep later durable input in order, including the geometry it refers to,
+  # without holding frame acknowledgements or other service messages.
+  def handle_info(
+        {:minga_input, event},
+        %{interaction: %{clipboard_paste: %Input.ClipboardPaste{}}} = state
+      )
+      when elem(event, 0) in [
+             :key_press,
+             :paste_event,
+             :gui_action,
+             :mouse_event,
+             :editor_text_event,
+             :text_presentation_state,
+             :scroll_batch,
+             :horizontal_pan,
+             :input_barrier,
+             :resize,
+             :ready,
+             :capabilities_updated,
+             :application_quit_request,
+             :application_quit_decision
+           ] do
+    {:noreply, Input.ClipboardPaste.defer(state, event)}
+  end
+
+  def handle_info(
+        {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}},
+        state
+      ) do
+    {:noreply, Input.ClipboardPaste.begin(state)}
+  end
+
+  def handle_info({:clipboard_paste_timeout, request}, state) do
+    case Input.ClipboardPaste.timeout(state, request) do
+      {:resolved, next, events} -> {:noreply, drain_clipboard_input(next, events)}
+      :unrelated -> {:noreply, state}
+    end
+  end
+
   def handle_info({:minga_input, {:ready, width, height}}, %MingaEditor.State{} = state) do
     StartupTimer.mark(:frontend_ready_received)
 
@@ -1025,6 +1065,7 @@ defmodule MingaEditor do
   end
 
   def handle_info({:minga_input, {:key_press, codepoint, modifiers, seq}}, state) do
+    state = admit_interaction(state)
     state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_nav(state)
     state = MingaEditor.Shell.Traditional.FlashesWorkflow.cancel_yank(state)
     # Record the input correlation sequence (ticket #2215) so the render that
@@ -1052,9 +1093,9 @@ defmodule MingaEditor do
     handle_info({:minga_input, {:key_press, codepoint, modifiers, 0}}, state)
   end
 
-  # ── Paste event (bracketed paste from TUI, Cmd+V from GUI) ──
+  # ── Payload-bearing paste event (terminal bracketed paste and IME) ──
   def handle_info({:minga_input, {:paste_event, text}}, state) do
-    {:noreply, Input.Router.dispatch_paste(state, text)}
+    {:noreply, Input.Router.dispatch_paste(admit_interaction(state), text)}
   end
 
   # ── File watcher notification ──
@@ -1070,6 +1111,7 @@ defmodule MingaEditor do
         {:minga_input, {:mouse_event, row, col, button, mods, event_type, click_count}},
         state
       ) do
+    state = admit_pointer_interaction(state, event_type)
     state = Input.CUA.SpaceLeader.clear_held_space(state)
     snapshot = Input.Router.capture_snapshot(state)
 
@@ -1101,6 +1143,7 @@ defmodule MingaEditor do
         %{render: %{text_interaction_reader: reader}} = state
       )
       when reader != nil do
+    state = admit_pointer_interaction(state, event.event_type)
     state = Input.CUA.SpaceLeader.clear_held_space(state)
 
     target =
@@ -1148,6 +1191,7 @@ defmodule MingaEditor do
       do: {:noreply, state}
 
   def handle_info({:minga_input, {:scroll_batch, window_id, delta, direction}}, state) do
+    state = admit_interaction(state)
     snapshot = Input.Router.capture_snapshot(state)
     new_state = MingaEditor.Mouse.handle_scroll_batch(state, window_id, delta, direction)
     new_state = Input.Router.post_action_housekeeping(new_state, snapshot)
@@ -1155,6 +1199,7 @@ defmodule MingaEditor do
   end
 
   def handle_info({:minga_input, {:horizontal_pan, window_id, delta, input_seq}}, state) do
+    state = admit_interaction(state)
     snapshot = Input.Router.capture_snapshot(state)
     state = MingaEditor.Mouse.handle_horizontal_pan(state, window_id, delta, input_seq)
     {:noreply, Input.Router.post_action_housekeeping(state, snapshot)}
@@ -1227,6 +1272,7 @@ defmodule MingaEditor do
   # ── GUI action events (semantic commands from SwiftUI chrome) ────────────
 
   def handle_info({:minga_input, {:application_quit_request, request_id}}, state) do
+    state = admit_interaction(state)
     new_state = Commands.BufferManagement.handle_application_quit_request(state, request_id)
     # The quit prompt may now show.
     {:noreply, Renderer.render_or_async(new_state)}
@@ -1273,6 +1319,8 @@ defmodule MingaEditor do
         {:minga_input, {:application_quit_decision, request_id, decision}},
         state
       ) do
+    state = admit_interaction(state)
+
     new_state =
       Commands.BufferManagement.handle_application_quit_decision(state, request_id, decision)
 
@@ -1297,13 +1345,15 @@ defmodule MingaEditor do
   end
 
   def handle_info({:minga_input, {:gui_action, action}}, state) do
+    tag = gui_action_tag(action)
+    state = admit_gui_interaction(state, tag)
     snapshot = Input.Router.capture_snapshot(state)
 
     # Span the synchronous dispatch so slow GUI actions still on the input path
     # surface as structured, aggregatable timing (issue #2357 AC7). Slow effects
     # admitted to the generation scheduler leave the span fast by design.
     new_state =
-      Minga.Telemetry.span([:minga, :gui, :action], %{action: gui_action_tag(action)}, fn ->
+      Minga.Telemetry.span([:minga, :gui, :action], %{action: tag}, fn ->
         GuiActionHandler.dispatch(state, action)
       end)
 
@@ -1458,10 +1508,10 @@ defmodule MingaEditor do
   # catch-all to the appropriate handler or inline logic. This replaces 10
   # individual thin router clauses (LSP, diagnostics, tool, file events).
   def handle_info(
-        {:minga_event, :buffer_review_changed, %Minga.Events.BufferEvent{buffer: buf}},
+        {:minga_event, :buffer_review_changed, %Minga.Events.BufferEvent{buffer: buf} = event},
         state
       ) do
-    state = MingaEditor.Shell.Traditional.TaskReviewWorkflow.source_changed(state, buf)
+    state = MingaEditor.Shell.Traditional.TaskReviewWorkflow.source_changed(state, event)
 
     if MingaEditor.State.Windows.find_by_buffer(state.workspace.windows, buf),
       do: {:noreply, schedule_render(state, 16)},
@@ -1812,7 +1862,8 @@ defmodule MingaEditor do
   # Replies and monitors for the Editor's outstanding local requests.
   @spec local_request_response(state(), term()) :: {:handled, state()} | :unrelated
   defp local_request_response(state, message) do
-    with :unrelated <- InFileReview.response(state, message),
+    with :unrelated <- clipboard_paste_response(state, message),
+         :unrelated <- InFileReview.response(state, message),
          :unrelated <- Arrival.response(state, message),
          :unrelated <- TranscriptSync.response(state, message) |> render_handled(),
          :unrelated <- SubagentPeekSession.response(state, message) |> render_handled(),
@@ -1820,6 +1871,26 @@ defmodule MingaEditor do
          :unrelated <- TaskWorkflow.receipt_down(state, message),
          :unrelated <- SessionStart.response(state, message) |> render_handled() do
       SessionFollowUp.response(state, message) |> render_handled()
+    end
+  end
+
+  @spec clipboard_paste_response(state(), term()) :: {:handled, state()} | :unrelated
+  defp clipboard_paste_response(state, message) do
+    case Input.ClipboardPaste.response(state, message) do
+      {:resolved, next, events} -> {:handled, drain_clipboard_input(next, events)}
+      :unrelated -> :unrelated
+    end
+  end
+
+  @spec drain_clipboard_input(state(), :queue.queue(tuple())) :: state()
+  defp drain_clipboard_input(state, events) do
+    case :queue.out(events) do
+      {{:value, event}, rest} ->
+        {:noreply, next} = handle_info({:minga_input, event}, state)
+        drain_clipboard_input(next, rest)
+
+      {:empty, _events} ->
+        state
     end
   end
 
@@ -2552,4 +2623,25 @@ defmodule MingaEditor do
     new_state = FileEventHandler.dispatch(new_state, {:file_changed_on_disk, path})
     {:noreply, if(buffer_source, do: schedule_render(new_state, 16), else: new_state)}
   end
+
+  @spec admit_interaction(EditorState.t()) :: EditorState.t()
+  defp admit_interaction(state),
+    do: %{state | interaction: MingaEditor.State.Interaction.admit(state.interaction)}
+
+  @spec admit_pointer_interaction(EditorState.t(), term()) :: EditorState.t()
+  defp admit_pointer_interaction(state, :press), do: admit_interaction(state)
+
+  defp admit_pointer_interaction(state, _event), do: state
+
+  @spec admit_gui_interaction(EditorState.t(), atom()) :: EditorState.t()
+  defp admit_gui_interaction(state, tag)
+       when tag in [
+              :agent_prompt_fit,
+              :picker_fit,
+              :chat_scrolled_away_from_bottom,
+              :chat_returned_to_bottom
+            ],
+       do: state
+
+  defp admit_gui_interaction(state, _tag), do: admit_interaction(state)
 end

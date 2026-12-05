@@ -19,6 +19,7 @@ defmodule Minga.Buffer do
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Buffer.SaveIntent
+  alias Minga.Buffer.TextSnapshot
 
   @type t :: GenServer.server()
   @type server :: t()
@@ -244,10 +245,14 @@ defmodule Minga.Buffer do
           {:ok, pid(), :existing | :started} | {:error, term()}
   def stage_existing_file(path, events_registry, opts) when is_binary(path) do
     options_server = Keyword.fetch!(opts, :options_server)
-    buffer_opts = [allow_missing: false] ++ Keyword.take(opts, [:swap_dir])
+
+    policy =
+      if Keyword.get(opts, :reuse_backing_file, false), do: :backing_file, else: :exact_path
+
+    buffer_opts = [allow_missing: false, open_policy: policy] ++ Keyword.take(opts, [:swap_dir])
 
     existing =
-      if Keyword.get(opts, :reuse_backing_file, false),
+      if policy == :backing_file,
         do: file_buffer(path),
         else: pid_for_path(path)
 
@@ -282,17 +287,28 @@ defmodule Minga.Buffer do
   end
 
   @spec acquire_new_file(String.t(), Minga.Events.registry(), keyword()) ::
-          {:ok, pid(), :started} | {:error, term()}
+          {:ok, pid(), :started | :existing} | {:error, term()}
   defp acquire_new_file(path, events_registry, opts) do
     if File.exists?(path) or Keyword.get(opts, :allow_missing, false) do
       options_server = Keyword.get(opts, :options_server, Minga.Config.Options.default_server())
       history_attribution = Keyword.get(opts, :history_attribution, :active_workspace)
       {buffer_opts, author} = minga_open(opts)
 
-      with {:ok, pid, :started} = started <-
-             start_buffer_for_path(path, events_registry, options_server, buffer_opts) do
-        publish_file_opened(pid, path, history_attribution, events_registry, author)
-        started
+      case start_buffer_for_path(
+             path,
+             events_registry,
+             options_server,
+             [open_policy: :backing_file] ++ buffer_opts
+           ) do
+        {:ok, pid, :started} = started ->
+          publish_file_opened(pid, path, history_attribution, events_registry, author)
+          started
+
+        {:ok, _pid, :existing} ->
+          acquire_file(path, events_registry, opts)
+
+        {:error, _reason} = error ->
+          error
       end
     else
       {:error, :enoent}
@@ -316,7 +332,7 @@ defmodule Minga.Buffer do
           Minga.Events.registry(),
           Minga.Config.Options.server(),
           keyword()
-        ) :: {:ok, pid(), :started} | {:error, term()}
+        ) :: {:ok, pid(), :started | :existing} | {:error, term()}
   defp start_buffer_for_path(
          abs_path,
          events_registry,
@@ -334,6 +350,9 @@ defmodule Minga.Buffer do
          ) do
       {:ok, pid} ->
         {:ok, pid, :started}
+
+      {:error, {:already_open, pid}} ->
+        {:ok, pid, :existing}
 
       {:error, reason} ->
         {:error, reason}
@@ -436,6 +455,10 @@ defmodule Minga.Buffer do
   @spec content_on_lines(t(), non_neg_integer(), non_neg_integer()) :: String.t()
   defdelegate content_on_lines(server, start_line, end_line), to: BufferProcess
 
+  @doc "Logical rows for a linewise register, each followed by LF."
+  @spec linewise_register_text(t(), non_neg_integer(), non_neg_integer()) :: String.t()
+  defdelegate linewise_register_text(server, start_line, end_line), to: BufferProcess
+
   @doc "A byte-bounded line range and mutation version captured atomically."
   @spec content_on_lines_with_version(
           t(),
@@ -458,6 +481,18 @@ defmodule Minga.Buffer do
   @spec line_count(t()) :: pos_integer()
   defdelegate line_count(server), to: BufferProcess
 
+  @doc "Last editable row and the content version observed with it."
+  @spec text_row_extent(t()) :: {non_neg_integer(), non_neg_integer()}
+  defdelegate text_row_extent(server), to: BufferProcess
+
+  @doc "Inclusive range of counted rows from the cursor, excluding an incidental EOF caret."
+  @spec counted_line_range(t(), pos_integer()) :: {non_neg_integer(), non_neg_integer()}
+  defdelegate counted_line_range(server, count), to: BufferProcess
+
+  @doc "Returns the separator to use when inserting a line at the given line."
+  @spec line_separator_for_insert(t(), non_neg_integer()) :: String.t()
+  defdelegate line_separator_for_insert(server, line), to: BufferProcess
+
   @doc "Content size in bytes (used to gate full-document row residence)."
   @spec content_byte_size(t()) :: non_neg_integer()
   defdelegate content_byte_size(server), to: BufferProcess
@@ -475,6 +510,28 @@ defmodule Minga.Buffer do
   @doc "Current cursor position as `{line, col}`."
   @spec cursor(t()) :: position()
   defdelegate cursor(server), to: BufferProcess
+
+  @doc "Sets a buffer-local named mark at the current cursor."
+  @spec set_local_mark(t(), String.t()) :: :ok
+  defdelegate set_local_mark(server, name), to: BufferProcess
+
+  @doc "Jumps to a local mark, returning the previous and actual cursor positions, or :unset."
+  @spec jump_to_local_mark(t(), String.t(), :line | :exact) ::
+          {:ok, position(), position()} | :unset
+  defdelegate jump_to_local_mark(server, name, kind), to: BufferProcess
+
+  @doc "Begins a temporary traversal of original lines at the given change sequence."
+  @spec start_line_traversal(t(), ChangeLog.sequence(), [non_neg_integer()]) ::
+          {:ok, reference()} | :stale
+  defdelegate start_line_traversal(server, sequence, lines), to: BufferProcess
+
+  @doc "Moves to and consumes the next surviving original line, or reports completion."
+  @spec visit_next_line(t(), reference()) :: :ok | :done
+  defdelegate visit_next_line(server, traversal), to: BufferProcess
+
+  @doc "Releases a temporary line traversal."
+  @spec end_line_traversal(t(), reference()) :: :ok
+  defdelegate end_line_traversal(server, traversal), to: BufferProcess
 
   @doc "Returns the cursor together with its buffer change sequence."
   @spec cursor_checkpoint(t()) :: Cursor.checkpoint()
@@ -520,8 +577,8 @@ defmodule Minga.Buffer do
   defdelegate resolve_utf16_position_if_version(server, version, line, column),
     to: BufferProcess
 
-  @doc "Apply a cursor motion inside the buffer process."
-  @spec apply_motion(t(), motion_fun()) :: :ok
+  @doc "Apply a cursor motion inside the buffer process, preserving an explicit miss."
+  @spec apply_motion(t(), motion_fun()) :: :ok | :no_motion
   defdelegate apply_motion(server, motion_fn), to: BufferProcess
 
   @doc "Move the cursor one step in a direction."
@@ -546,9 +603,35 @@ defmodule Minga.Buffer do
   defdelegate insert_text(server, text, source \\ Minga.Buffer.EditSource.user()),
     to: BufferProcess
 
+  @doc "Atomically overwrites the character at the caret, returning committed markers and restoration receipt."
+  @spec overwrite_at_cursor(t(), String.t()) ::
+          {:ok, BufferProcess.overwrite_marker(), BufferProcess.overwrite_marker(),
+           Minga.Buffer.Operation.overwrite_receipt()}
+          | {:error, :read_only}
+  defdelegate overwrite_at_cursor(server, text), to: BufferProcess
+
+  @doc "Restores one overwrite only at its committed revision and cursor."
+  @spec restore_overwrite(
+          t(),
+          BufferProcess.overwrite_marker(),
+          Minga.Buffer.Operation.overwrite_receipt()
+        ) ::
+          {:ok, BufferProcess.overwrite_marker()}
+          | {:error, :stale | :read_only | :invalid_range}
+  defdelegate restore_overwrite(server, marker, receipt), to: BufferProcess
+
   @doc "Inserts newline-terminated text as complete lines above the cursor, which lands on the first new line."
   @spec insert_lines_above(t(), String.t()) :: :ok | {:error, :read_only}
   defdelegate insert_lines_above(server, lines), to: BufferProcess
+
+  @doc "Inserts newline-prefixed text as complete lines below the cursor, which lands on the first new line."
+  @spec insert_lines_below(t(), String.t()) :: :ok | {:error, :read_only}
+  defdelegate insert_lines_below(server, lines), to: BufferProcess
+
+  @doc "Inserts the lines of a file below the captured caret, as one undo step."
+  @spec insert_file_lines_if_current(t(), Cursor.checkpoint(), String.t()) ::
+          :ok | {:error, :stale | :read_only | :invalid_range}
+  defdelegate insert_file_lines_if_current(server, checkpoint, text), to: BufferProcess
 
   @doc """
   Replace a characterwise inclusive range with new text (the general-purpose edit operation).
@@ -627,6 +710,76 @@ defmodule Minga.Buffer do
   @spec delete_range(t(), position(), position()) :: :ok
   defdelegate delete_range(server, from_pos, to_pos), to: BufferProcess
 
+  @doc "Commits a resolved text-object operator against the document version used to select it."
+  @spec apply_text_object_at_version(
+          t(),
+          non_neg_integer(),
+          BufferProcess.text_object_edit(),
+          BufferProcess.resolved_object()
+        ) :: BufferProcess.text_object_receipt()
+  defdelegate apply_text_object_at_version(server, version, action, object), to: BufferProcess
+
+  @doc "Resolves and applies a character-search operator atomically, returning the affected text."
+  @spec apply_char_operator(
+          t(),
+          Minga.Editing.Motion.Char.direction(),
+          String.t(),
+          pos_integer(),
+          Minga.Editing.Motion.Char.search_kind(),
+          :delete | :change | :yank
+        ) :: BufferProcess.char_operator_result()
+  defdelegate apply_char_operator(server, direction, char, count, kind, action), to: BufferProcess
+
+  @doc "Resolves and applies an exclusive line-origin operator atomically."
+  @spec apply_line_origin_operator(
+          t(),
+          Minga.Editing.Motion.Line.origin_motion(),
+          :delete | :change | :yank
+        ) ::
+          BufferProcess.char_operator_result()
+  defdelegate apply_line_origin_operator(server, motion, action), to: BufferProcess
+
+  @doc "Resolves and applies an around-word operator atomically."
+  @spec apply_around_word_operator(
+          t(),
+          pos_integer(),
+          :delete | :change | :yank,
+          Minga.Core.WidthOracle.t()
+        ) ::
+          BufferProcess.around_word_operator_result()
+  defdelegate apply_around_word_operator(server, count, action, oracle), to: BufferProcess
+
+  @doc "Resolves and applies a linewise file-jump operator atomically."
+  @spec apply_file_jump_operator(
+          t(),
+          Minga.Buffer.Operation.file_jump_motion(),
+          :delete | :change | :yank,
+          Minga.Core.WidthOracle.t()
+        ) :: BufferProcess.file_jump_operator_result()
+  defdelegate apply_file_jump_operator(server, motion, action, oracle), to: BufferProcess
+
+  @doc "Captures a character-search line target for a checked line edit."
+  @spec capture_char_line_target(
+          t(),
+          Minga.Editing.Motion.Char.direction(),
+          String.t(),
+          pos_integer(),
+          Minga.Editing.Motion.Char.search_kind()
+        ) ::
+          {:ok, BufferProcess.char_line_target(), position(), String.t()}
+          | :no_motion
+          | {:error, :read_only}
+  defdelegate capture_char_line_target(server, direction, char, count, kind), to: BufferProcess
+
+  @doc "Commits a checked line edit and its cursor placement atomically."
+  @spec commit_char_line_edit(
+          t(),
+          BufferProcess.char_line_target(),
+          BufferProcess.char_line_edit()
+        ) ::
+          :ok | {:error, :stale | :read_only | :invalid_range}
+  defdelegate commit_char_line_edit(server, target, edit), to: BufferProcess
+
   @doc "Delete lines from `start_line` to `end_line` (inclusive)."
   @spec delete_lines(t(), non_neg_integer(), non_neg_integer()) :: :ok
   defdelegate delete_lines(server, start_line, end_line), to: BufferProcess
@@ -634,6 +787,11 @@ defmodule Minga.Buffer do
   @doc "Clear the contents of a single line."
   @spec clear_line(t(), non_neg_integer()) :: {:ok, String.t()}
   defdelegate clear_line(server, line), to: BufferProcess
+
+  @doc "Clears selected lines for replacement, preserving their final terminator and returning linewise register text."
+  @spec change_lines(t(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, String.t()} | {:error, :read_only}
+  defdelegate change_lines(server, first_line, last_line), to: BufferProcess
 
   @doc "Replace the entire buffer content."
   @spec replace_content(t(), String.t(), Minga.Buffer.State.edit_source()) ::
@@ -714,6 +872,16 @@ defmodule Minga.Buffer do
   defdelegate replace_content_if_version(server, expected_version, new_content, source \\ :user),
     to: BufferProcess
 
+  @doc "Atomically replaces content only while this exact file and snapshot revision are current."
+  @spec replace_content_if_snapshot(
+          t(),
+          TextSnapshot.identity(),
+          String.t(),
+          Minga.Buffer.State.edit_source()
+        ) :: {:ok, non_neg_integer()} | {:error, :read_only | :stale}
+  defdelegate replace_content_if_snapshot(server, identity, new_content, source),
+    to: BufferProcess
+
   @doc "Atomically replaces a half-open byte range as its own undo entry when `expected_version` is current."
   @spec replace_byte_range_if_version(
           t(),
@@ -740,6 +908,10 @@ defmodule Minga.Buffer do
   @doc "Accept content as the saved base revision and clear dirty state."
   @spec accept_saved_content(t(), String.t()) :: :ok
   defdelegate accept_saved_content(server, new_content), to: BufferProcess
+
+  @doc "Reloads only the offered file bytes and only over the buffer revision that raised the conflict."
+  @spec reload_if_offered(t(), TextSnapshot.identity(), binary()) :: :ok | {:error, term()}
+  defdelegate reload_if_offered(server, identity, offered), to: BufferProcess
 
   @doc "Marks the buffer saved when its content already equals the file on disk."
   @spec mark_saved_if_disk_matches(t()) :: :ok | {:error, term()}
@@ -909,6 +1081,11 @@ defmodule Minga.Buffer do
           | {:error, BufferProcess.review_error()}
   defdelegate preview_review(server, target), to: BufferProcess
 
+  @doc "Reads source hunks for an exact review offer with the version of the unchanged live document."
+  @spec review_source_hunks(t(), BufferProcess.review_target()) ::
+          BufferProcess.review_source_result()
+  defdelegate review_source_hunks(server, target), to: BufferProcess
+
   @doc "Checks that an offered review preview still matches the buffer and history."
   @spec review_offer_current(t(), non_neg_integer(), BufferProcess.review_target()) ::
           :ok | :stale
@@ -985,7 +1162,7 @@ defmodule Minga.Buffer do
   @spec save(t()) :: :ok | {:error, term()}
   defdelegate save(server), to: BufferProcess
 
-  @doc "Saves the file only when the buffer is still at the requested version."
+  @doc "Saves only at the requested version and, with `:expected_path`, the requested file path."
   @spec save_if_version(t(), non_neg_integer()) :: :ok | {:error, term()}
   @spec save_if_version(t(), non_neg_integer(), keyword()) :: :ok | {:error, term()}
   defdelegate save_if_version(server, expected_version, opts \\ []), to: BufferProcess
@@ -1134,6 +1311,10 @@ defmodule Minga.Buffer do
   @spec snapshot(t()) :: document()
   defdelegate snapshot(server), to: BufferProcess
 
+  @doc "Captures the indexed document and its version together for a conditional edit."
+  @spec snapshot_with_version(t()) :: {document(), non_neg_integer()}
+  defdelegate snapshot_with_version(server), to: BufferProcess
+
   @doc "Commit a previously captured document snapshot."
   @spec commit_snapshot(t(), document()) :: :ok
   defdelegate commit_snapshot(server, new_buf), to: BufferProcess
@@ -1168,6 +1349,10 @@ defmodule Minga.Buffer do
   @doc "Returns the atomic content version and monotonic change sequence."
   @spec sync_revision(t()) :: {non_neg_integer(), ChangeLog.sequence()}
   defdelegate sync_revision(server), to: BufferProcess
+
+  @doc "Returns the file and exact snapshot identity without reading or copying its text."
+  @spec file_sync_revision(t()) :: TextSnapshot.identity()
+  defdelegate file_sync_revision(server), to: BufferProcess
 
   @doc """
   Runs `fun` in the buffer process on the text at change sequence `sequence` without waiting for it: it receives the line count and a line reader, and only its result crosses back, as `{:buffer_lines, tag, {:ok, result} | :stale}` to `reply_to`. `:stale` means the buffer is at another sequence.

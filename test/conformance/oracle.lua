@@ -30,6 +30,8 @@ end
 
 local function set_buffer_content(content)
   vim.api.nvim_buf_set_lines(0, 0, -1, false, split_lines(content))
+  -- Loading a fixture is not a user edit. Close its undo block before driving keys.
+  vim.cmd("let &l:undolevels = &l:undolevels")
 end
 
 local function set_cursor(cursor)
@@ -192,12 +194,24 @@ end
 
 local runners = {
   motion = function(s) return run_keys(s.keys or "") end,
-  operator = function(s) return run_keys(s.keys or "") end,
+  -- Failed operators discard pending typeahead. Complete each separate command
+  -- before feeding the next one when a scenario tests a later keystroke.
+  operator = function(s)
+    if not s.commands then return run_keys(s.keys or "") end
+    local mode = "n"
+    for _, keys in ipairs(s.commands) do mode = run_keys(keys) end
+    return mode
+  end,
   text_object = function(s) return run_keys(s.keys or "") end,
   search = function(s) return run_search(s.keys or "") end,
   mark = run_commands,
   register = function(s) return run_keys(s.keys or "") end,
-  macro = function(s) return run_macro_keys(s.keys or "") end,
+  macro = function(s)
+    if not s.commands then return run_macro_keys(s.keys or "") end
+    local mode = "n"
+    for _, keys in ipairs(s.commands) do mode = run_macro_keys(keys) end
+    return mode
+  end,
 }
 
 local function run_scenario(scenario)
@@ -209,6 +223,7 @@ local function run_scenario(scenario)
     vim.cmd("enew!")
     vim.cmd("setlocal buftype=")
     vim.cmd("setlocal modifiable")
+    vim.fn.setcharsearch({ char = "" })
     vim.fn.setreg('"', "")
     vim.fn.setreg('0', "")
     for i = string.byte("a"), string.byte("z") do

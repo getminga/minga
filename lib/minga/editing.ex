@@ -39,7 +39,7 @@ defmodule Minga.Editing do
           String.t(),
           pos_integer(),
           Minga.Editing.Motion.Char.search_kind()
-        ) :: Minga.Editing.Motion.position()
+        ) :: Minga.Editing.Motion.position() | :no_motion
   defdelegate find_char(readable, pos, direction, char, count, kind), to: Minga.Editing.Motion
   defdelegate find_char_forward(readable, pos, char), to: Minga.Editing.Motion
   defdelegate find_char_backward(readable, pos, char), to: Minga.Editing.Motion
@@ -259,6 +259,11 @@ defmodule Minga.Editing do
   @spec apply_substitutions(String.t(), [Minga.Editing.Search.match()], String.t()) :: String.t()
   defdelegate apply_substitutions(content, matches, replacement), to: Minga.Editing.Search
 
+  @doc "Returns the nonoverlapping matches a literal substitution would replace."
+  @spec substitution_matches([String.t()], non_neg_integer(), String.t(), boolean()) ::
+          [Minga.Editing.Search.match()]
+  defdelegate substitution_matches(lines, first_line, pattern, global?), to: Minga.Editing.Search
+
   @doc "Substitute matches in a single line, returning styled spans for preview."
   @spec substitute_line_preview(
           String.t(),
@@ -281,6 +286,11 @@ defmodule Minga.Editing do
         ) :: Minga.Editing.Search.substitute_result()
   def substitute(content, pattern, replacement, global?, opts \\ []),
     do: Minga.Editing.Search.substitute(content, pattern, replacement, global?, opts)
+
+  @doc "Substitute matches in the supplied lines."
+  @spec substitute_lines([String.t()], String.t(), String.t(), boolean()) ::
+          {[String.t()], non_neg_integer()}
+  defdelegate substitute_lines(lines, pattern, replacement, global?), to: Minga.Editing.Search
 
   # ── Scroll state ───────────────────────────────────────────────────────
 

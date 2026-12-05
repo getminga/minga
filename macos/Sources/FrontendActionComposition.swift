@@ -25,6 +25,7 @@ nonisolated public enum FrontendActionComposition {
         case .executeCommand(let name): .executeCommand(name: name)
         case .agentToolToggle(let messageID): .agentToolToggle(messageID: messageID)
         case .agentReadRetainedOutput(let messageID, let offer): .agentReadRetainedOutput(messageID: messageID, offer: offer)
+        case .agentOpenTranscriptSource(let messageID, let offer): .agentOpenTranscriptSource(messageID: messageID, offer: offer)
         case .agentFolderRecovery(let messageID, let offer): .agentFolderRecovery(messageID: messageID, offer: offer)
         case .composerSubmit(let generation, let offer): .agentComposerSubmit(generation: generation, offer: offer)
         case .composerQueue(let generation, let offer, let followUp, let target):
@@ -215,6 +216,7 @@ nonisolated public enum FrontendActionComposition {
         case .stageAll(let panelID): .gitStageAll(panelID: panelID)
         case .openFile(let target): .gitOpenFile(target)
         case .openDiff(let target): .gitOpenDiff(target)
+        case .copyPath(let target): .executeCommand(name: "copy_git_path:\(target.panelID):\(target.section):\(target.path)")
         case .stageFile(let target): .gitStageFile(target)
         case .unstageFile(let target): .gitUnstageFile(target)
         case .pull(let panelID): .gitPull(panelID: panelID)

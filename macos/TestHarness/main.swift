@@ -210,7 +210,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         }
         return result
 
-    case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let query, let hasPreview, let items, let modePrefix, let loadStatus, let queryGeneration, let acknowledgedQueryEditSeq, let activationGeneration, let listRevision, let empty, let listKeys, let keys, let enterSelects, let hints):
+    case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let query, let hasPreview, let items, let modePrefix, let loadStatus, let queryGeneration, let acknowledgedQueryEditSeq, let activationGeneration, let listRevision, let empty, let listKeys, let keys, let enterSelects, let hints, let presentation):
         let itemArray = items.map { i -> [String: Any] in
             ["label": i.label, "description": i.description, "icon_color": Int(i.iconColor), "annotation": i.annotation, "flags": Int(i.flags), "match_positions": i.matchPositions.map { Int($0) }, "activation_id": Int(i.activationID), "status": i.status, "status_tone": Int(i.statusTone.rawValue), "group": i.group, "subgroup": i.subgroup]
         }
@@ -224,6 +224,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         result["acknowledged_query_edit_seq"] = Int(acknowledgedQueryEditSeq)
         result["activation_generation"] = Int(activationGeneration)
         result["list_revision"] = Int(listRevision)
+        result["presentation"] = Int(presentation.rawValue)
         result["mode_prefix"] = modePrefix
         result["has_preview"] = hasPreview
         result["items"] = itemArray
@@ -267,6 +268,19 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         }
         return ["type": "gui_picker_preview", "visible": visible, "lines": lineArray]
 
+    case .guiTaskReview(let review):
+        return [
+            "type": "gui_task_review", "window_id": review.windowID, "generation": review.generation,
+            "offer": review.offer, "selected_line": review.selectedLine.map { $0 as Any } ?? NSNull(),
+            "closed_groups": review.closedGroups.sorted(), "replace_nodes": review.replaceNodes,
+            "nodes": review.nodes.map { node in
+                ["id": node.id, "parent_id": node.parentID, "kind": node.kind.rawValue, "line": node.line,
+                 "flags": node.flags, "fields": node.fields.map { field in
+                    ["role": field.role.rawValue, "state": field.state, "action": field.action,
+                     "first_byte": field.firstByte, "last_byte": field.lastByte, "text": field.text] as [String: Any]
+                 }] as [String: Any]
+            }
+        ]
     case .guiTasksDrawer(let drawer):
         let hint = { (hint: Wire.TasksDrawer.Hint) -> [String: Any] in ["key": hint.key, "label": hint.label] }
         return [
@@ -399,6 +413,32 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
                 "preview_lines": previewLines
             ]
         }
+        let sourceLinks = messages.compactMap { message -> [String: Any]? in
+            guard let source = message.sourceOffer else { return nil }
+            let step: Wire.ToolStep
+            let styled: Bool
+            switch message.content {
+            case .toolCall(_, _, _, _, _, _, _, _, _, _, let value):
+                step = value
+                styled = false
+            case .styledToolCall(_, _, _, _, _, _, _, _, _, _, let value):
+                step = value
+                styled = true
+            default:
+                return nil
+            }
+            let retained: Any = message.retainedOutputOffer.map {
+                String(format: "%016llx%016llx", $0.high, $0.low)
+            } as Any? ?? NSNull()
+            return [
+                "beam_id": Int(message.beamId),
+                "label": source.label,
+                "offer": String(format: "%016llx%016llx", source.high, source.low),
+                "retained_output_offer": retained,
+                "step": step.text,
+                "styled": styled
+            ]
+        }
         return [
             "type": "gui_agent_transcript",
             "mode": Int(mode),
@@ -407,7 +447,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "trim_front": Int(trimFront),
             "base_count": Int(baseCount),
             "message_ids": messages.map { Int($0.beamId) },
-            "approvals": approvals
+            "approvals": approvals,
+            "source_links": sourceLinks
         ]
 
     case .guiGutterSeparator(let col, let r, let g, let b):
@@ -471,6 +512,9 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "entries": entries
         ]
         result["cursor_diagnostic"] = data.cursorDiagnostic
+        result["review_marks"] = data.reviewMarks.sorted { $0.key < $1.key }.map {
+            ["row_id": jsonUInt64($0.key), "kind": Int($0.value.rawValue)]
+        }
         if let residentIdentity {
             result["content_epoch"] = Int(residentIdentity.contentEpoch)
             result["line_count"] = Int(residentIdentity.lineCount)

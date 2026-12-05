@@ -334,12 +334,35 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     reopened = start_buffer(ctx)
     assert Buffer.content(reopened) == "BefoRe\nOTHER\n"
     assert :empty = Buffer.prepare_review(reopened, {:byte_range, 0, 6})
-    assert {[_pending], _, {1, 0}} = Buffer.task_review_entries(reopened, "task")
-    assert {[], nil, {1, 0}} = Buffer.task_review_entries(reopened, "independent")
+    assert {[_pending], _, {1, 0, _}} = Buffer.task_review_entries(reopened, "task")
+    assert {[], nil, {1, 0, _}} = Buffer.task_review_entries(reopened, "independent")
     assert {:ok, unselected, @task, 1} = Buffer.prepare_review(reopened, {:step, @second})
     assert {:ok, [_]} = Buffer.decide_review(reopened, unselected, :reject)
-    assert {[], nil, {1, 1}} = Buffer.task_review_entries(reopened, "task")
+    assert {[], nil, {1, 1, _}} = Buffer.task_review_entries(reopened, "task")
     assert Buffer.content(reopened) == "BefoRe\nother\n"
+  end
+
+  test "a cold buffer restores a Reject's counts until that exact receipt is restored", ctx do
+    buffer = start_buffer(ctx)
+    replace(buffer, {0, 0}, 6, "AFTER", @first)
+    assert :ok = Buffer.save(buffer)
+    assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, {:step, @first})
+    assert {:ok, [receipt]} = Buffer.decide_review(buffer, target, :reject)
+    assert :ok = GenServer.stop(buffer)
+
+    reopened = start_buffer(ctx)
+    assert {[], nil, {0, 1, {{0, 0}, {1, 1, 1}}}} = Buffer.task_review_entries(reopened, "task")
+    assert File.read!(ctx.path) == "before\nother\n"
+    assert :ok = Buffer.restore_review(reopened, receipt)
+    assert {:error, :stale_review} = Buffer.restore_review(reopened, receipt)
+    assert {[_], _, {0, 0, {{0, 0}, {0, 0, 0}}}} = Buffer.task_review_entries(reopened, "task")
+    assert File.read!(ctx.path) == "before\nother\n"
+    assert :ok = Buffer.save(reopened)
+    assert :ok = GenServer.stop(reopened)
+
+    restored = start_buffer(ctx)
+    assert {[_], _, {0, 0, {{0, 0}, {0, 0, 0}}}} = Buffer.task_review_entries(restored, "task")
+    assert File.read!(ctx.path) == "AFTER\nother\n"
   end
 
   test "auto-save publishes the review checkpoint without a dirty-swap callback", ctx do
@@ -554,7 +577,8 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
              Recovery.scan(swap_dir: ctx.swap_dir, pid_alive?: fn _pid -> true end)
 
     File.write!(path, "AFTER\nother\n")
-    assert :ok = Recovery.remove(held)
+    assert {:ok, source, _draft} = Recovery.read(held)
+    assert :ok = Recovery.discard_offered(source)
     assert {:ok, %{kind: :clean, held?: true}, ""} = Swap.read(held)
 
     restored = start_buffer(ctx)

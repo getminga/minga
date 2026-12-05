@@ -61,6 +61,14 @@ defmodule Minga.Buffer.Selection do
     start_point = Lines.start(line_starts, first_line)
     stop_point = linewise_stop(line_starts, last_line, total_lines, text_size)
     remaining_lines = total_lines - (last_line - first_line + 1)
+
+    # When the range ends at the final terminated row, the surviving EOF caret
+    # is not a normal-mode cursor destination.
+    remaining_lines =
+      if last_line == total_lines - 2 and stop_point == text_size,
+        do: remaining_lines - 1,
+        else: remaining_lines
+
     cursor_line = min(first_line, max(0, remaining_lines - 1))
 
     %__MODULE__{
@@ -91,6 +99,32 @@ defmodule Minga.Buffer.Selection do
     doc |> Lines.slice(first_line, count) |> Enum.join("\n")
   end
 
+  @doc """
+  Returns the selected logical rows for a linewise register, each followed by LF.
+
+  Only actual line terminators are converted. An unterminated final row,
+  including any literal trailing CR, receives a synthetic LF afterwards.
+  """
+  @spec linewise_register_text(Document.t(), non_neg_integer(), non_neg_integer()) :: String.t()
+  def linewise_register_text(%Document{} = doc, start_line, end_line)
+      when start_line >= 0 and end_line >= 0 do
+    {first_line, last_line} = ordered_lines(start_line, end_line)
+    final_line = Document.line_count(doc) - 1
+    first = Lines.start_of(doc, first_line)
+
+    stop =
+      if last_line < final_line,
+        do: Lines.start_of(doc, last_line + 1),
+        else: Document.content_byte_size(doc)
+
+    text =
+      doc
+      |> Document.slice_byte_range(first, stop - first)
+      |> :binary.replace("\r\n", "\n", [:global])
+
+    if last_line < final_line, do: text, else: text <> "\n"
+  end
+
   @doc "Deletes a selection and places the cursor where that selection began."
   @spec delete(Document.t(), t()) :: Document.t()
   def delete(%Document{} = doc, %__MODULE__{} = selection) do
@@ -101,7 +135,9 @@ defmodule Minga.Buffer.Selection do
   @doc """
   Deletes a selection and returns the updated document and the removed byte span.
 
-  A linewise deletion ending at EOF also removes the preceding LF, if present.
+  A linewise deletion ending at an unterminated EOF removes the preceding
+  line terminator, if present. A terminated file retains the preceding
+  terminator, unless only the empty EOF position is selected.
   The returned span uses points in the original document.
   """
   @spec delete_with_span(Document.t(), t()) :: {Document.t(), Span.t()}
@@ -154,8 +190,11 @@ defmodule Minga.Buffer.Selection do
          span: %Span{start: start, stop: stop} = span
        })
        when start > 0 do
-    if stop == Document.content_byte_size(doc) and Document.byte_at(doc, start - 1) == ?\n do
-      Span.between(start - 1, stop)
+    if stop == Document.content_byte_size(doc) and
+         (start == stop or not Document.ends_with_newline?(doc)) and
+         Document.byte_at(doc, start - 1) == ?\n do
+      separator_size = if start >= 2 and Document.byte_at(doc, start - 2) == ?\r, do: 2, else: 1
+      Span.between(start - separator_size, stop)
     else
       span
     end

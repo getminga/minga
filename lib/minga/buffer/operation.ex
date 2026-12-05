@@ -15,12 +15,24 @@ defmodule Minga.Buffer.Operation do
   alias Minga.Buffer.Span
   alias Minga.Buffer.UndoPatch
   alias Minga.Core.Unicode
+  alias Minga.Editing.Motion.Line
+  alias Minga.Editing.Motion.VisualLine
 
   @typedoc "Result of a pure edit operation."
   @type result :: :unchanged | {:edited, Document.t(), EditDelta.t()}
 
+  @type file_jump_motion :: :document_start | :document_end | {:goto_line, pos_integer()}
+  @type file_jump_result ::
+          {String.t(), {non_neg_integer(), non_neg_integer()},
+           result() | {:move, Document.position()}}
+
   @typedoc "Result of replacing an explicitly byte-sized range."
   @type byte_range_result :: result() | {:error, :invalid_range}
+
+  @typedoc "The exact byte span inserted by one overwrite and the original bytes it replaced."
+  @type overwrite_receipt ::
+          {start_byte :: non_neg_integer(), Document.position(), inserted_bytes :: pos_integer(),
+           original :: String.t()}
 
   @typedoc "One indentation level to insert at, or remove from, the start of each line."
   @type line_shift :: {:indent, String.t()} | {:dedent, pos_integer()}
@@ -52,6 +64,127 @@ defmodule Minga.Buffer.Operation do
     delta = EditDelta.insertion(start_byte, start_position, text, Document.cursor(new_doc))
 
     {:edited, new_doc, delta}
+  end
+
+  @doc "Inserts all physical file lines below the caret, using the destination's separator and EOF convention."
+  @spec insert_file_lines_below(Document.t(), String.t()) :: byte_range_result()
+  def insert_file_lines_below(%Document{}, ""), do: :unchanged
+
+  def insert_file_lines_below(%Document{} = doc, text) when is_binary(text) do
+    {cursor_line, _col} = Document.cursor(doc)
+    final_line = Document.line_count(doc) - 1
+    last_text_line = Lines.last_text_line(final_line + 1, Document.ends_with_newline?(doc))
+    line = min(cursor_line, last_text_line)
+
+    separator = Lines.separator_for_insert(doc, line)
+    content = file_line_content(text, separator)
+
+    {position, insertion} =
+      cond do
+        line < final_line ->
+          {{line + 1, 0}, content <> separator}
+
+        Document.content_byte_size(doc) == 0 ->
+          {{line, 0}, separator <> content <> separator}
+
+        true ->
+          {{line, Lines.content_length(doc, line)}, separator <> content}
+      end
+
+    case replace_byte_range(doc, position, 0, insertion) do
+      {:edited, inserted, delta} ->
+        added_lines = Document.line_count(inserted) - Document.line_count(doc)
+        delta = %{delta | line_splice: {line + 1, 0, added_lines}}
+
+        delta =
+          if position == {line + 1, 0}, do: EditDelta.mark_whole_line_splice(delta), else: delta
+
+        cursor = Line.origin_position(inserted, {line + 1, 0}, :first_non_blank)
+        {:edited, Cursor.place(inserted, cursor), delta}
+
+      error ->
+        error
+    end
+  end
+
+  @spec file_line_content(String.t(), String.t()) :: String.t()
+  defp file_line_content(text, separator) do
+    normalized = :binary.replace(text, "\r\n", "\n", [:global])
+
+    # A terminating separator ends the final physical line; it does not
+    # create another blank line. Strip exactly one, preserving any others.
+    content =
+      if String.ends_with?(normalized, "\n"),
+        do: binary_part(normalized, 0, byte_size(normalized) - 1),
+        else: normalized
+
+    if separator == "\n", do: content, else: :binary.replace(content, "\n", separator, [:global])
+  end
+
+  @doc "Overwrites the character at the caret, or appends before a line separator, returning a receipt for restoration."
+  @spec overwrite_at_cursor(Document.t(), String.t()) ::
+          {overwrite_receipt(), {:edited, Document.t(), EditDelta.t()}}
+  def overwrite_at_cursor(%Document{} = doc, text) when is_binary(text) and byte_size(text) > 0 do
+    start = Document.cursor(doc)
+    start_byte = Document.cursor_offset(doc)
+    {without, original} = remove_overwritten_character(doc)
+    new_doc = Document.insert_text(without, text)
+
+    delta =
+      EditDelta.replacement(
+        start_byte,
+        start_byte + byte_size(original),
+        start,
+        Document.position_after_insert(start, original),
+        text,
+        Document.cursor(new_doc)
+      )
+
+    {{start_byte, start, byte_size(text), original}, {:edited, new_doc, delta}}
+  end
+
+  @doc "Restores only the bytes inserted by an overwrite and puts the caret back at its exact original position."
+  @spec restore_overwrite(Document.t(), overwrite_receipt()) :: byte_range_result()
+  def restore_overwrite(
+        %Document{before: before} = doc,
+        {start_byte, start, inserted_bytes, original}
+      )
+      when start_byte + inserted_bytes == byte_size(before) do
+    case Document.splice_byte_range(doc, start_byte, inserted_bytes, original, start) do
+      {:ok, restored} ->
+        new_doc =
+          if Document.cursor(restored) == start,
+            do: restored,
+            else: Document.new_at(Document.content(restored), start)
+
+        delta =
+          EditDelta.replacement(
+            start_byte,
+            start_byte + inserted_bytes,
+            start,
+            Document.cursor(doc),
+            original,
+            Document.position_after_insert(start, original)
+          )
+
+        {:edited, new_doc, delta}
+
+      {:error, _reason} ->
+        {:error, :invalid_range}
+    end
+  end
+
+  def restore_overwrite(%Document{}, _receipt), do: {:error, :invalid_range}
+
+  @spec remove_overwritten_character(Document.t()) :: {Document.t(), String.t()}
+  defp remove_overwritten_character(%Document{after: <<"\r\n", _::binary>>} = doc), do: {doc, ""}
+  defp remove_overwritten_character(%Document{after: <<"\n", _::binary>>} = doc), do: {doc, ""}
+  defp remove_overwritten_character(%Document{after: ""} = doc), do: {doc, ""}
+
+  defp remove_overwritten_character(doc) do
+    without = Document.delete_at(doc)
+    original = binary_part(doc.after, 0, byte_size(doc.after) - byte_size(without.after))
+    {without, original}
   end
 
   @doc """
@@ -137,10 +270,7 @@ defmodule Minga.Buffer.Operation do
     %Span{start: start_byte, stop: old_end_byte} = selection.span
 
     effective_replacement =
-      normalize_linewise_replacement(
-        replacement,
-        unselected_line_follows?(doc, start_line, end_line)
-      )
+      complete_linewise_replacement(doc, max(start_line, end_line), replacement)
 
     new_doc =
       Document.replace_at_byte_range(
@@ -170,18 +300,14 @@ defmodule Minga.Buffer.Operation do
     {:edited, new_doc, delta}
   end
 
-  @spec unselected_line_follows?(Document.t(), non_neg_integer(), non_neg_integer()) :: boolean()
-  defp unselected_line_follows?(%Document{} = doc, start_line, end_line) do
-    last_selected_line = min(max(start_line, end_line), Document.line_count(doc) - 1)
-    last_selected_line + 1 < Document.line_count(doc)
+  @spec complete_linewise_replacement(Document.t(), non_neg_integer(), String.t()) :: String.t()
+  defp complete_linewise_replacement(doc, last_line, replacement) do
+    if last_line < Document.line_count(doc) - 1 and not String.ends_with?(replacement, "\n") do
+      replacement <> Lines.separator_for_insert(doc, last_line)
+    else
+      replacement
+    end
   end
-
-  @spec normalize_linewise_replacement(String.t(), boolean()) :: String.t()
-  defp normalize_linewise_replacement(replacement, true) do
-    if String.ends_with?(replacement, "\n"), do: replacement, else: replacement <> "\n"
-  end
-
-  defp normalize_linewise_replacement(replacement, false), do: replacement
 
   @doc "Replaces a half-open byte range beginning at an editor position."
   @spec replace_byte_range(Document.t(), Document.position(), non_neg_integer(), String.t()) ::
@@ -544,6 +670,50 @@ defmodule Minga.Buffer.Operation do
     end
   end
 
+  @doc """
+  Clears the contents of selected lines, preserving the last selected line's terminator.
+
+  A trailing empty row is the position after the file's final terminator. When a range also
+  selects earlier lines, that terminator is retained rather than changing an ended file into
+  an unterminated one. Changing the empty row on its own still starts editing at EOF.
+  """
+  @spec change_lines(Document.t(), non_neg_integer(), non_neg_integer()) :: {String.t(), result()}
+  def change_lines(%Document{} = doc, start_line, end_line)
+      when start_line >= 0 and end_line >= 0 do
+    final_line = Document.line_count(doc) - 1
+    first = min(min(start_line, end_line), final_line)
+    last = min(max(start_line, end_line), final_line)
+
+    last =
+      if first < last and last == final_line and
+           Lines.start_of(doc, last) == Document.content_byte_size(doc),
+         do: last - 1,
+         else: last
+
+    first_byte = Lines.start_of(doc, first)
+    end_col = Lines.content_length(doc, last)
+    last_byte = Lines.start_of(doc, last) + end_col
+    text = Selection.linewise_register_text(doc, first, last)
+
+    result =
+      if first_byte == last_byte do
+        case clear_empty_line(doc, first) do
+          :unchanged -> :unchanged
+          {:edited, "", new_doc, delta} -> {:edited, new_doc, delta}
+        end
+      else
+        position = {first, 0}
+
+        new_doc =
+          Document.replace_at_byte_range(doc, first_byte, last_byte - first_byte, "", position)
+
+        delta = EditDelta.deletion(first_byte, last_byte, position, {last, end_col})
+        {:edited, new_doc, delta}
+      end
+
+    {text, result}
+  end
+
   @doc "Deletes the character at the cursor."
   @spec delete_forward(Document.t()) :: result()
   def delete_forward(%Document{} = doc) do
@@ -578,7 +748,128 @@ defmodule Minga.Buffer.Operation do
   @spec delete_lines(Document.t(), non_neg_integer(), non_neg_integer()) :: result()
   def delete_lines(%Document{} = doc, start_line, end_line)
       when start_line >= 0 and end_line >= 0 do
-    delete_selection(doc, Selection.linewise(doc, start_line, end_line))
+    case delete_selection(doc, Selection.linewise(doc, start_line, end_line)) do
+      {:edited, new_doc, delta} ->
+        last = Document.line_count(doc) - 1
+        first_deleted = min(min(start_line, end_line), last)
+        last_deleted = min(max(start_line, end_line), last)
+        removed = last_deleted - first_deleted + 1
+        net_removed = Document.line_count(doc) - Document.line_count(new_doc)
+        inserted = removed - net_removed
+        {:edited, new_doc, %{delta | line_splice: {first_deleted, removed, inserted}}}
+
+      :unchanged ->
+        :unchanged
+    end
+  end
+
+  @doc "Deletes whole rows selected by around-word, treating the final empty row as selected when addressed."
+  @spec delete_around_word_rows(
+          Document.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          VisualLine.wrap_opts()
+        ) ::
+          result()
+  def delete_around_word_rows(doc, first, last, opts) do
+    result =
+      if first > 0 and last == Document.line_count(doc) - 1 and
+           Document.ends_with_newline?(doc) do
+        {:edited, updated, delta} =
+          delete_range(doc, {first - 1, Lines.content_length(doc, first - 1)}, {last, 0})
+
+        {:edited, updated, %{delta | line_splice: {first, last - first + 1, 0}}}
+      else
+        delete_lines(doc, first, last)
+      end
+
+    case result do
+      {:edited, updated, delta} ->
+        line = min(first, Document.line_count(updated) - 1)
+        position = linewise_cursor_position(doc, updated, line, opts)
+        {:edited, Cursor.place(updated, position), delta}
+
+      :unchanged ->
+        :unchanged
+    end
+  end
+
+  @doc "Resolves a whole-line file jump and prepares its register, edit, and cursor from one document."
+  @spec file_jump_operator(
+          Document.t(),
+          file_jump_motion(),
+          :delete | :change | :yank,
+          VisualLine.wrap_opts()
+        ) :: file_jump_result()
+  def file_jump_operator(%Document{} = doc, motion, action, opts) do
+    # A final separator introduces the EOF caret, not another file line.
+    final = Document.line_count(doc) - 1
+    last_line = if Document.ends_with_newline?(doc), do: final - 1, else: final
+    {cursor_line, _} = Document.cursor(doc)
+    line = min(cursor_line, last_line)
+
+    target =
+      case motion do
+        :document_start -> 0
+        :document_end -> last_line
+        {:goto_line, number} -> min(number - 1, last_line)
+      end
+
+    first = min(line, target)
+    last = max(line, target)
+    {text, result} = operate_file_lines(doc, first, last, action, opts)
+    {text, {first, last}, result}
+  end
+
+  @spec operate_file_lines(
+          Document.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          :delete | :change | :yank,
+          VisualLine.wrap_opts()
+        ) :: {String.t(), result() | {:move, Document.position()}}
+  defp operate_file_lines(doc, first, last, :change, _opts),
+    do: change_lines(doc, first, last)
+
+  defp operate_file_lines(doc, first, last, :yank, opts) do
+    text = Selection.linewise_register_text(doc, first, last)
+    {text, {:move, linewise_cursor_position(doc, doc, first, opts)}}
+  end
+
+  defp operate_file_lines(doc, first, last, :delete, opts) do
+    text = Selection.linewise_register_text(doc, first, last)
+
+    result =
+      case delete_lines(doc, first, last) do
+        {:edited, updated, delta} ->
+          {line, _} = Document.cursor(updated)
+          position = linewise_cursor_position(doc, updated, line, opts)
+          {:edited, Cursor.place(updated, position), delta}
+
+        :unchanged ->
+          :unchanged
+      end
+
+    {text, result}
+  end
+
+  @spec linewise_cursor_position(
+          Document.t(),
+          Document.t(),
+          non_neg_integer(),
+          VisualLine.wrap_opts()
+        ) ::
+          Document.position()
+  defp linewise_cursor_position(original, updated, line, opts) do
+    {from_line, col} = Document.cursor(original)
+    display_col = VisualLine.display_col_at_byte(content_line(original, from_line), col, opts)
+    text = content_line(updated, line)
+    {line, VisualLine.byte_at_display_col(text, display_col, :grapheme, opts)}
+  end
+
+  @spec content_line(Document.t(), non_neg_integer()) :: String.t()
+  defp content_line(doc, line) do
+    binary_part(Document.line_at(doc, line), 0, Lines.content_length(doc, line))
   end
 
   @spec delete_selection(Document.t(), Selection.t()) :: result()

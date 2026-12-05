@@ -24,6 +24,9 @@ func pluralCount[N int | uint8 | uint16 | uint32](count N, label string) string 
 
 func (m Model) footerRows() int {
 	if mini, ok := m.minibuffer(); ok && mini.Visible {
+		if m.framedReviewConfirmation(mini) {
+			return 4
+		}
 		return 2
 	}
 	return 1
@@ -71,6 +74,9 @@ func (m Model) footerLines() []string {
 	// The committed minibuffer visibility authors the second footer row. Popup
 	// visibility must not independently change the body's available allocation.
 	if mini, ok := m.minibuffer(); ok && mini.Visible {
+		if m.framedReviewConfirmation(mini) {
+			return append(m.renderReviewConfirmation(mini), lines...)
+		}
 		lines = append(lines, m.renderMinibuffer(mini))
 	}
 	return lines
@@ -579,7 +585,7 @@ func (m Model) renderGitStatusPanel(git protocol.GitStatus, style, selected lipg
 }
 
 func (m Model) renderMinibuffer(mini protocol.Minibuffer) string {
-	if mini.Mode == 10 && len(mini.Items) > 0 {
+	if (mini.Mode == 10 || mini.Mode == reviewConfirmationMode) && len(mini.Items) > 0 {
 		return m.renderPromptChoices(mini)
 	}
 	prompt := mini.Prompt
@@ -770,10 +776,14 @@ func pickerListHeaderRows(listHeight int) int {
 // pickerEmptyHeader reserves the next-step rows before drawing the explanation. A long query must not push an
 // action out of reach. Drawing and the row fit use the same budget.
 func (m Model) pickerEmptyHeader(picker protocol.Picker, listHeight int, width int) []string {
+	return m.pickerEmptyHeaderInRows(picker, listHeight-pickerListHeaderRows(listHeight), width)
+}
+
+func (m Model) pickerEmptyHeaderInRows(picker protocol.Picker, rows int, width int) []string {
 	if picker.Empty == nil {
 		return nil
 	}
-	budget := listHeight - pickerListHeaderRows(listHeight) - len(picker.Items)
+	budget := rows - len(picker.Items)
 	if budget <= 0 {
 		return nil
 	}
@@ -806,7 +816,6 @@ func (l pickerLayout) itemRowBudget() int {
 
 func (m Model) renderPickerList(title string, picker protocol.Picker, height int, width int) []string {
 	theme := m.palette()
-	panelStyle := m.popupLineStyle(width)
 	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(theme.Accent()).Background(theme.PopupChrome()).Width(width).ColorWhitespace(true)
 	lines := []string{renderPadded(titleStyle, " "+title, width)}
 	headerRows := pickerListHeaderRows(height)
@@ -816,19 +825,34 @@ func (m Model) renderPickerList(title string, picker protocol.Picker, height int
 	}
 	emptyHeader := m.pickerEmptyHeader(picker, height, width)
 	lines = append(lines, emptyHeader...)
-	rowBudget := max(height-headerRows-len(emptyHeader), 0)
+	return m.appendPickerRows(lines, title, picker, max(height-headerRows-len(emptyHeader), 0), width)
+}
+
+// appendPickerRows draws the offered item window, preserving section headers and the exact activation zones.
+func (m Model) appendPickerRows(lines []string, title string, picker protocol.Picker, rowBudget, width int) []string {
+	height := len(lines) + rowBudget
+	panelStyle := m.popupLineStyle(width)
 	selected := m.effectivePickerIndex(picker)
 	start, end, headers := pickerItemWindow(picker.Items, selected, rowBudget)
 	activeSlot := pickerHasActiveItem(picker.Items[start:end])
+	sectionInset := spaceXL.cols()
+	if picker.Presentation == protocol.PickerSwitcher {
+		sectionInset = drawerBodyInset.cols()
+	}
 	for index := start; index < end; index++ {
 		item := picker.Items[index]
 		if headers && pickerStartsSection(picker.Items, index, start) {
-			lines = append(lines, m.renderPickerSectionHeader(item.Group, width))
+			lines = append(lines, m.renderPickerSectionHeader(item.Group, width, sectionInset))
 		}
 		if headers && pickerStartsSubgroup(picker.Items, index, start) {
 			lines = append(lines, m.renderPickerSubgroupHeader(item.Subgroup, width))
 		}
-		row := m.renderPickerItemRow(title, item, index == selected, activeSlot, picker.Empty != nil, width)
+		var row string
+		if picker.Presentation == protocol.PickerSwitcher && picker.Empty == nil {
+			row = m.renderSwitcherItemRow(item, index == selected, width)
+		} else {
+			row = m.renderPickerItemRow(title, item, index == selected, activeSlot, picker.Empty != nil, width)
+		}
 		if slot := index - start; slot < len(m.zones.picker.items) && item.ActivationID != 0 {
 			m.zones.picker.items[slot] = item.ActivationID
 			row = m.zones.Mark(pickerPointerZone(slot), row)

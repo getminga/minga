@@ -54,12 +54,14 @@ public final class GUIState {
         minibufferState: minibufferState,
         editTimelineState: editTimelineState, extensionPanelState: extensionPanelState,
         searchState: searchState, tasksDrawerState: tasksDrawerState,
-        diagnosticsDrawerState: diagnosticsDrawerState, quickfixDrawerState: quickfixDrawerState
+        diagnosticsDrawerState: diagnosticsDrawerState, quickfixDrawerState: quickfixDrawerState,
+        pickerState: pickerState
     )
 
     /// Stable editor-scoped input created and owned by this GUI state.
     @ObservationIgnored public lazy private(set) var editorInput = EditorHostInput(
         theme: themeBacking, windows: windowContentBacking,
+        taskReviewPaneState: taskReviewPaneState,
         statusBarState: statusBarState, agentChatState: agentChatState,
         agentQueueState: agentQueueState,
         agentHelpState: agentHelpState,
@@ -98,6 +100,7 @@ public final class GUIState {
     public func resetProtocolConnection() {
         themeBacking.current = ThemeColors()
         windowContentBacking.current = [:]
+        taskReviewPaneState.publish([])
         presentFocusedFile(nil)
         settingsState.replaceConnection()
         notificationCenterState.update(rawNotifications: [])
@@ -208,6 +211,7 @@ public final class GUIState {
 
     /// The tasks drawer (`*minga-tasks*`, gui_tasks_drawer 0xAC).
     public let tasksDrawerState = TasksDrawerState()
+    public let taskReviewPaneState = TaskReviewPaneState()
 
     /// The Diagnostics drawer's committed offer and resident rows.
     public let diagnosticsDrawerState = DiagnosticsDrawerState()
@@ -272,6 +276,7 @@ public final class ShellHostInput {
     public let tasksDrawerState: TasksDrawerState
     public let diagnosticsDrawerState: DiagnosticsDrawerState
     public let quickfixDrawerState: QuickfixDrawerState
+    public let pickerState: PickerState
 
     public var currentTheme: ThemeColors { theme.current }
 
@@ -286,7 +291,8 @@ public final class ShellHostInput {
         minibufferState: MinibufferState,
         editTimelineState: EditTimelineState, extensionPanelState: ExtensionPanelState,
         searchState: SearchState, tasksDrawerState: TasksDrawerState,
-        diagnosticsDrawerState: DiagnosticsDrawerState, quickfixDrawerState: QuickfixDrawerState
+        diagnosticsDrawerState: DiagnosticsDrawerState, quickfixDrawerState: QuickfixDrawerState,
+        pickerState: PickerState
     ) {
         self.theme = theme
         self.emptyStateState = emptyStateState
@@ -305,6 +311,7 @@ public final class ShellHostInput {
         self.tasksDrawerState = tasksDrawerState
         self.diagnosticsDrawerState = diagnosticsDrawerState
         self.quickfixDrawerState = quickfixDrawerState
+        self.pickerState = pickerState
     }
 }
 
@@ -312,6 +319,7 @@ public final class ShellHostInput {
 public final class EditorHostInput {
     fileprivate let theme: GUIThemeBacking
     fileprivate let windows: GUIWindowContentBacking
+    public let taskReviewPaneState: TaskReviewPaneState
     public let statusBarState: StatusBarState
     public let agentChatState: AgentChatState
     public let agentQueueState: AgentQueueState
@@ -326,6 +334,7 @@ public final class EditorHostInput {
 
     fileprivate init(
         theme: GUIThemeBacking, windows: GUIWindowContentBacking,
+        taskReviewPaneState: TaskReviewPaneState,
         statusBarState: StatusBarState, agentChatState: AgentChatState,
         agentQueueState: AgentQueueState, agentHelpState: AgentHelpState,
         subagentPeekState: SubagentPeekState,
@@ -333,6 +342,7 @@ public final class EditorHostInput {
     ) {
         self.theme = theme
         self.windows = windows
+        self.taskReviewPaneState = taskReviewPaneState
         self.statusBarState = statusBarState
         self.agentChatState = agentChatState
         self.agentQueueState = agentQueueState

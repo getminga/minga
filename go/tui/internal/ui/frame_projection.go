@@ -82,6 +82,13 @@ func (m *Model) commitFrame(candidate *renderframe.Candidate) {
 		m.reportFrameResult(prepared)
 		return
 	}
+	reviews, reviewErr := m.prepareTaskReviews(candidate)
+	if reviewErr != nil {
+		m.reportFrameResult(m.frames.Reject(candidate, renderframe.Rejection{Reason: protocol.RejectInvalidRetainedRows, Description: reviewErr.Error()}))
+		return
+	}
+
+	m.taskReviews = reviews.commit()
 
 	if transcript != nil {
 		transcript.commit()
@@ -104,7 +111,11 @@ func (m *Model) commitFrame(candidate *renderframe.Candidate) {
 		window := candidate.Snapshot.Windows[id]
 		window.Scroll.ResetRequired = update.ScrollReset
 		m.projectWindow(before, window, candidate.Snapshot.Rows[id])
-		m.beginFoldMotion(before, window, !update.Replaced)
+		if _, review := m.taskReviews[id]; !review {
+			m.beginFoldMotion(before, window, !update.Replaced)
+		} else if m.foldMotion.animates(id) {
+			m.endFoldMotion()
+		}
 	}
 	if len(candidate.Updates) > 0 {
 		m.refreshCursorFromWindows()

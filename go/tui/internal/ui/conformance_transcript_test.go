@@ -216,8 +216,8 @@ func TestFocusConformanceCorpusEnumerated(t *testing.T) {
 		}
 		shared++
 	}
-	if shared != 7 || nativeOnly != 9 {
-		t.Fatalf("focus scenarios = %d shared + %d native-only, want 7 + 9; run mix conformance.gen", shared, nativeOnly)
+	if shared != 7 || nativeOnly != 10 {
+		t.Fatalf("focus scenarios = %d shared + %d native-only, want 7 + 10; run mix conformance.gen", shared, nativeOnly)
 	}
 }
 

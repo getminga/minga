@@ -335,6 +335,46 @@ defmodule Minga.Buffer.Lines do
     end
   end
 
+  @doc "Returns the last editable text row of the document, not the caret position after its final separator."
+  @spec last_text_line(Document.t()) :: line_index()
+  def last_text_line(%Document{} = doc),
+    do: last_text_line(Document.line_count(doc), Document.ends_with_newline?(doc))
+
+  @doc "Returns the last physical text row, excluding the empty EOF position of a terminated file."
+  @spec last_text_line(non_neg_integer(), boolean()) :: line_index()
+  def last_text_line(line_count, true) when line_count > 1, do: line_count - 2
+  def last_text_line(line_count, _ends_with_newline) when line_count > 0, do: line_count - 1
+  def last_text_line(0, _ends_with_newline), do: 0
+
+  @doc """
+  Returns the inclusive range of `count` rows starting at the cursor.
+
+  A count stops at the last actual text row, but a cursor explicitly placed
+  at the empty EOF caret can still address that row alone.
+  """
+  @spec counted_range(Document.t(), pos_integer()) :: {line_index(), line_index()}
+  def counted_range(%Document{} = doc, count) when count >= 1 do
+    {first, _col} = Document.cursor(doc)
+    {first, min(first + count - 1, max(first, last_text_line(doc)))}
+  end
+
+  @doc """
+  Returns the separator to use when inserting a line at an existing line.
+
+  Use that line's terminator, or the preceding terminator for the final
+  unterminated line. A document without any terminators defaults to LF.
+  """
+  @spec separator_for_insert(Document.t(), line_index()) :: String.t()
+  def separator_for_insert(%Document{} = doc, line) do
+    # The following line starts immediately after the current terminator.
+    # On the final line, that start instead identifies the preceding terminator.
+    next_start = start_of(doc, line + 1)
+
+    if next_start >= 2 and Document.byte_at(doc, next_start - 2) == ?\r,
+      do: "\r\n",
+      else: "\n"
+  end
+
   @doc "Returns where one editor line starts in the document text."
   @spec start(line_starts(), line_index()) :: non_neg_integer()
   def start(line_starts, line) when is_tuple(line_starts) and line >= 0 do

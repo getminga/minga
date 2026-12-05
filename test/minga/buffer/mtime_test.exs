@@ -68,6 +68,45 @@ defmodule Minga.Buffer.MtimeTest do
   end
 
   @tag :tmp_dir
+  test "a watcher cannot install non-UTF-8 bytes as the saved text", %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "notes.txt")
+    File.write!(path, "café")
+    buf = start_buffer(file_path: path)
+    version = BufferProcess.version(buf)
+    File.write!(path, <<"caf", 0xE9>>)
+
+    assert {:error, :binary_file} = BufferProcess.reconcile_disk_change(buf, path, :native)
+    assert BufferProcess.content(buf) == "café"
+    assert BufferProcess.version(buf) == version
+    refute BufferProcess.dirty?(buf)
+    assert {:error, :file_changed} = BufferProcess.save(buf)
+
+    File.write!(path, "valid UTF-8 again")
+    assert :reloaded = BufferProcess.reconcile_disk_change(buf, path, :native)
+    assert BufferProcess.content(buf) == "valid UTF-8 again"
+  end
+
+  @tag :tmp_dir
+  test "reloading a file that changed encoding keeps unsaved text and undo history", %{
+    tmp_dir: tmp_dir
+  } do
+    path = Path.join(tmp_dir, "edits.txt")
+    File.write!(path, "café")
+    buf = start_buffer(file_path: path)
+    BufferProcess.insert_text(buf, "local ")
+    version = BufferProcess.version(buf)
+    File.write!(path, <<"caf", 0xE9>>)
+
+    assert :conflict = BufferProcess.reconcile_disk_change(buf, path, :native)
+    assert {:error, :binary_file} = BufferProcess.reload(buf)
+    assert BufferProcess.content(buf) == "local café"
+    assert BufferProcess.version(buf) == version
+    assert BufferProcess.dirty?(buf)
+    BufferProcess.undo(buf)
+    assert BufferProcess.content(buf) == "café"
+  end
+
+  @tag :tmp_dir
   test ":e! clears undo and redo history", %{tmp_dir: tmp_dir} do
     path = Path.join(tmp_dir, "undo.txt")
     File.write!(path, "original")
@@ -285,6 +324,33 @@ defmodule Minga.Buffer.MtimeTest do
     assert BufferProcess.file_path(buf) == nil
     assert BufferProcess.content(buf) == " editlocal"
     assert BufferProcess.dirty?(buf)
+  end
+
+  @tag :tmp_dir
+  test "an intent cannot claim a destination opened after preparation", %{tmp_dir: tmp_dir} do
+    target = Path.join(tmp_dir, "opened-before-commit.txt")
+    alias_path = Path.join(tmp_dir, "alias.txt")
+    File.write!(target, "destination")
+    File.ln_s!(target, alias_path)
+    origin = start_buffer(content: "source")
+    BufferProcess.insert_text(origin, "local ")
+    version = BufferProcess.version(origin)
+    assert {:ok, intent} = BufferProcess.prepare_save_as(origin, target, true)
+
+    destination = start_buffer(file_path: alias_path)
+    BufferProcess.insert_text(destination, "unsaved ")
+
+    assert {:error, :destination_open} =
+             BufferProcess.save_as_if_version(origin, version, intent, [])
+
+    assert {:error, :destination_open} = BufferProcess.prepare_save_as(origin, target, true)
+    assert {:error, :destination_open} = BufferProcess.save_as(origin, target)
+    assert File.read!(target) == "destination"
+    assert BufferProcess.file_path(origin) == nil
+    assert BufferProcess.content(origin) == "local source"
+    assert BufferProcess.dirty?(origin)
+    assert BufferProcess.content(destination) == "unsaved destination"
+    assert BufferProcess.dirty?(destination)
   end
 
   @tag :tmp_dir

@@ -10,7 +10,6 @@ defmodule MingaEditor.Commands.Movement do
   alias Minga.Buffer.CursorContext
   alias Minga.Buffer.Document
   alias Minga.Buffer.RenderSnapshot
-  alias Minga.Core.Unicode
   alias Minga.Core.WrapMap
   alias Minga.Editing.Motion.VisualLine
   alias Minga.Parser.Manager, as: ParserManager
@@ -31,6 +30,7 @@ defmodule MingaEditor.Commands.Movement do
   alias MingaEditor.Commands.Helpers
   alias MingaEditor.FoldMap
   alias MingaEditor.Layout
+  alias MingaEditor.MacroReplay
   alias MingaEditor.Mouse.BufferScroll
   alias MingaEditor.RenderModel.Window.RowLayout
   alias MingaEditor.Shell.Runtime
@@ -138,7 +138,7 @@ defmodule MingaEditor.Commands.Movement do
       Buffer.move_if_possible(buf, :left)
     end
 
-    reset_desired_col(state)
+    state |> reset_desired_col() |> discard_stale_replace_history()
   end
 
   def execute(
@@ -151,7 +151,7 @@ defmodule MingaEditor.Commands.Movement do
       Buffer.move_if_possible(buf, :right)
     end
 
-    reset_desired_col(state)
+    state |> reset_desired_col() |> discard_stale_replace_history()
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}, editing: editing}} = state, :move_up) do
@@ -172,6 +172,7 @@ defmodule MingaEditor.Commands.Movement do
             MingaEditor.VimState.set_desired_col(state.workspace.editing, desired)
           )
     }
+    |> discard_stale_replace_history()
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}, editing: editing}} = state, :move_down) do
@@ -192,6 +193,7 @@ defmodule MingaEditor.Commands.Movement do
             MingaEditor.VimState.set_desired_col(state.workspace.editing, desired)
           )
     }
+    |> discard_stale_replace_history()
   end
 
   def execute(
@@ -340,17 +342,9 @@ defmodule MingaEditor.Commands.Movement do
   # ── Find-char motions ─────────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:find_char, dir, char, count}) do
-    Helpers.apply_find_char(buf, dir, char, count, :initial)
-
-    %{
-      state
-      | workspace:
-          MingaEditor.Session.State.set_editing(
-            state.workspace,
-            MingaEditor.VimState.set_last_find_char(state.workspace.editing, {dir, char})
-          )
-    }
-    |> reset_desired_col()
+    state
+    |> MingaEditor.Editing.remember_find_char(dir, char)
+    |> execute_find_char(buf, dir, char, count, :initial)
   end
 
   def execute(state, :repeat_find_char), do: execute(state, {:repeat_find_char, 1})
@@ -362,22 +356,19 @@ defmodule MingaEditor.Commands.Movement do
         %{workspace: %{editing: %{last_find_char: {dir, char}}, buffers: %{active: buf}}} = state,
         {:repeat_find_char, count}
       ) do
-    Helpers.apply_find_char(buf, dir, char, count, :repeat)
-    reset_desired_col(state)
+    execute_find_char(state, buf, dir, char, count, :repeat)
   end
 
-  def execute(state, {:repeat_find_char, _count}), do: state
+  def execute(state, {:repeat_find_char, _count}), do: MacroReplay.abort(state)
 
   def execute(
         %{workspace: %{editing: %{last_find_char: {dir, char}}, buffers: %{active: buf}}} = state,
         {:repeat_find_char_reverse, count}
       ) do
-    reverse_dir = Helpers.reverse_find_direction(dir)
-    Helpers.apply_find_char(buf, reverse_dir, char, count, :repeat)
-    reset_desired_col(state)
+    execute_find_char(state, buf, Helpers.reverse_find_direction(dir), char, count, :repeat)
   end
 
-  def execute(state, {:repeat_find_char_reverse, _count}), do: state
+  def execute(state, {:repeat_find_char_reverse, _count}), do: MacroReplay.abort(state)
 
   # ── Bracket matching ──────────────────────────────────────────────────────
 
@@ -651,10 +642,10 @@ defmodule MingaEditor.Commands.Movement do
   @spec mixed_layout_required?(state(), pid()) :: boolean()
   defp mixed_layout_required?(state, buf) do
     case MingaEditor.Session.State.active_window_struct(state.workspace) do
-      %Window{fold_map: fold_map} ->
+      %Window{fold_map: fold_map} = window ->
         try do
           snapshot = Buffer.render_snapshot(buf, 0, 0)
-          decorations = BufferDecorations.compose(state, buf, snapshot.decorations)
+          decorations = BufferDecorations.compose_window(state, window, snapshot)
 
           DisplayMap.required?(fold_map, decorations) or
             Enum.any?(decorations.virtual_texts, &(&1.placement == :inline)) or
@@ -686,7 +677,7 @@ defmodule MingaEditor.Commands.Movement do
     case MingaEditor.Session.State.active_window_struct(state.workspace) do
       %Window{fold_map: fold_map} = window ->
         snapshot = Buffer.render_snapshot(buf, 0, 0)
-        decorations = BufferDecorations.compose(state, buf, snapshot.decorations)
+        decorations = BufferDecorations.compose_window(state, window, snapshot)
         cursor = Buffer.cursor(buf)
         active? = window.id == state.workspace.windows.active
         preview = if active? and SearchHighlight.substitute_preview?(state), do: state
@@ -1056,9 +1047,11 @@ defmodule MingaEditor.Commands.Movement do
   defp remove_active_window(state) do
     ws = state.workspace.windows
 
-    case Windows.remove_window(ws, ws.active) do
-      {:ok, removed_windows} ->
-        focus_remaining_window(state, removed_windows)
+    case Windows.remove_active_window(ws) do
+      {:ok, removed_windows, survivor} ->
+        state
+        |> MingaEditor.WindowFocus.focus_surviving_window(removed_windows, survivor)
+        |> Layout.invalidate()
 
       :error ->
         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
@@ -1066,15 +1059,6 @@ defmodule MingaEditor.Commands.Movement do
           "Cannot close the last window"
         )
     end
-  end
-
-  @spec focus_remaining_window(state(), Windows.t()) :: state()
-  defp focus_remaining_window(state, removed_windows) do
-    new_active = removed_windows.tree |> WindowTree.leaves() |> hd()
-
-    state
-    |> MingaEditor.WindowFocus.focus_surviving_window(removed_windows, new_active)
-    |> Layout.invalidate()
   end
 
   # ── Private helpers ──────────────────────────────────────────────────────
@@ -1135,6 +1119,23 @@ defmodule MingaEditor.Commands.Movement do
     state
   end
 
+  @spec execute_find_char(
+          state(),
+          pid(),
+          Mode.State.find_direction(),
+          String.t(),
+          pos_integer(),
+          :initial | :repeat
+        ) :: state()
+  defp execute_find_char(state, buf, dir, char, count, kind) do
+    state = reset_desired_col(state)
+
+    case Helpers.apply_find_char(buf, dir, char, count, kind) do
+      :ok -> state
+      :no_motion -> MacroReplay.abort(state)
+    end
+  end
+
   @spec reset_desired_col(state()) :: state()
   defp reset_desired_col(state),
     do: %{
@@ -1145,6 +1146,24 @@ defmodule MingaEditor.Commands.Movement do
             MingaEditor.VimState.set_desired_col(state.workspace.editing, nil)
           )
     }
+
+  @spec discard_stale_replace_history(state()) :: state()
+  defp discard_stale_replace_history(
+         %{
+           workspace: %{
+             buffers: %{active: buf},
+             editing: %{mode_state: %Mode.ReplaceState{history: {_, _}} = ms}
+           }
+         } = state
+       ) do
+    if Mode.ReplaceState.at_cursor?(ms, buf, Buffer.cursor(buf)) do
+      state
+    else
+      MingaEditor.Editing.update_mode_state(state, &Mode.ReplaceState.clear_history/1)
+    end
+  end
+
+  defp discard_stale_replace_history(state), do: state
 
   @spec compute_desired_col(state(), GenServer.server()) :: non_neg_integer()
   defp compute_desired_col(state, buf) do
@@ -1167,16 +1186,20 @@ defmodule MingaEditor.Commands.Movement do
     column_opts = unwrapped_column_opts(state, buf)
     endpoint = if state.workspace.editing.mode == :normal, do: :grapheme, else: :caret
 
-    Buffer.apply_motion(buf, fn doc, {line, _col} ->
+    Buffer.apply_motion(buf, fn doc, {line, col} ->
       target_line =
         case direction do
           :down -> min(line + 1, Document.line_count(doc) - 1)
           :up -> max(line - 1, 0)
         end
 
-      target_text = Document.line_at(doc, target_line)
-      byte_col = VisualLine.byte_at_display_col(target_text, desired_col, endpoint, column_opts)
-      {target_line, byte_col}
+      if target_line == line do
+        {line, col}
+      else
+        target_text = Document.line_at(doc, target_line)
+        byte_col = VisualLine.byte_at_display_col(target_text, desired_col, endpoint, column_opts)
+        {target_line, byte_col}
+      end
     end)
 
     skip_folded_line(state, buf, direction)
@@ -1209,15 +1232,7 @@ defmodule MingaEditor.Commands.Movement do
 
   @spec logical_line_end(GenServer.server()) :: :ok
   defp logical_line_end(buf) do
-    Buffer.apply_motion(buf, fn doc, {line, _col} ->
-      end_col =
-        case Document.lines(doc, line, 1) do
-          [text] when byte_size(text) > 0 -> Unicode.last_grapheme_byte_offset(text)
-          _ -> 0
-        end
-
-      {line, end_col}
-    end)
+    Buffer.apply_motion(buf, &Minga.Editing.line_end/2)
   end
 
   @spec content_width(state()) :: pos_integer()

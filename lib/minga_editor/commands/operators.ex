@@ -42,7 +42,7 @@ defmodule MingaEditor.Commands.Operators do
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:change_motion, motion}) do
     if read_only?(buf),
       do: read_only_msg(state),
-      else: Helpers.apply_operator_motion(buf, state, motion, :delete)
+      else: Helpers.apply_operator_motion(buf, state, motion, :change)
   end
 
   def execute(
@@ -78,12 +78,10 @@ defmodule MingaEditor.Commands.Operators do
     if read_only?(buf) do
       read_only_msg(state)
     else
-      {line, _col} = Buffer.cursor(buf)
-      total = Buffer.line_count(buf)
-      end_line = min(line + count - 1, total - 1)
-      yanked = Buffer.content_on_lines(buf, line, end_line)
+      {line, end_line} = Buffer.counted_line_range(buf, count)
+      yanked = Buffer.linewise_register_text(buf, line, end_line)
       Buffer.delete_lines(buf, line, end_line)
-      Helpers.put_register(state, yanked <> "\n", :delete, :linewise)
+      Helpers.put_register(state, yanked, :delete, :linewise)
     end
   end
 
@@ -96,17 +94,10 @@ defmodule MingaEditor.Commands.Operators do
     if read_only?(buf) do
       read_only_msg(state)
     else
-      {line, _col} = Buffer.cursor(buf)
-      total = Buffer.line_count(buf)
-      end_line = min(line + count - 1, total - 1)
+      {line, end_line} = Buffer.counted_line_range(buf, count)
 
-      # Yank all lines first, then clear/delete
-      yanked = Buffer.content_on_lines(buf, line, end_line)
-
-      # Delete extra lines (all but the first), then clear the remaining one
-      delete_trailing_lines(buf, line, end_line)
-      {:ok, _} = Buffer.clear_line(buf, line)
-      Helpers.put_register(state, yanked <> "\n", :delete, :linewise)
+      {:ok, yanked} = Buffer.change_lines(buf, line, end_line)
+      Helpers.put_register(state, yanked, :delete, :linewise)
     end
   end
 
@@ -116,53 +107,36 @@ defmodule MingaEditor.Commands.Operators do
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:yank_lines_counted, count})
       when is_integer(count) and count >= 1 do
-    {line, _col} = Buffer.cursor(buf)
-    total = Buffer.line_count(buf)
-    end_line = min(line + count - 1, total - 1)
-    yanked = Buffer.content_on_lines(buf, line, end_line)
-    state = Helpers.put_register(state, yanked <> "\n", :yank, :linewise)
+    {line, end_line} = Buffer.counted_line_range(buf, count)
+    yanked = Buffer.linewise_register_text(buf, line, end_line)
+    state = Helpers.put_register(state, yanked, :yank, :linewise)
     Helpers.maybe_start_yank_flash(state, buf, {line, 0}, {end_line, 0}, :linewise)
   end
 
   # ── Text object operators ─────────────────────────────────────────────────
 
-  def execute(
-        %{workspace: %{buffers: %{active: buf}}} = state,
-        {:delete_text_object, modifier, spec}
-      )
-      when is_pid(buf) do
-    if read_only?(buf),
-      do: read_only_msg(state),
-      else: Helpers.apply_text_object(state, modifier, spec, :delete)
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {name, _, _} = command)
+      when is_pid(buf) and name in [:change_text_object, :delete_text_object, :yank_text_object] do
+    case apply_text_object(state, command) do
+      {:ok, state} -> state
+      {:error, state} -> Helpers.reset_active_register(state)
+    end
   end
 
-  def execute(
-        %{workspace: %{buffers: %{active: buf}}} = state,
-        {:change_text_object, modifier, spec}
-      )
-      when is_pid(buf) do
-    if read_only?(buf),
-      do: read_only_msg(state),
-      else: Helpers.apply_text_object(state, modifier, spec, :change)
-  end
+  @doc "Reports whether the advised text-object command found a target before the caller accepts a mode transition."
+  @spec apply_text_object(state(), Mode.command()) :: {:ok, state()} | {:error, state()}
+  def apply_text_object(state, {name, modifier, spec}) do
+    action =
+      case name do
+        :change_text_object -> :change
+        :delete_text_object -> :delete
+        :yank_text_object -> :yank
+      end
 
-  def execute(
-        %{workspace: %{buffers: %{active: buf}}} = state,
-        {:yank_text_object, modifier, spec}
-      )
-      when is_pid(buf) do
-    Helpers.apply_text_object(state, modifier, spec, :yank)
+    Helpers.apply_text_object(state, modifier, spec, action)
   end
 
   # ── Helpers ────────────────────────────────────────────────────────────────
-
-  @spec delete_trailing_lines(pid(), non_neg_integer(), non_neg_integer()) :: :ok
-  defp delete_trailing_lines(_buf, same, same), do: :ok
-
-  defp delete_trailing_lines(buf, start_line, end_line) do
-    Buffer.delete_lines(buf, start_line + 1, end_line)
-    :ok
-  end
 
   @spec read_only?(pid()) :: boolean()
   defp read_only?(buf), do: Buffer.read_only?(buf)

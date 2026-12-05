@@ -12,6 +12,8 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias Minga.Buffer
+  alias Minga.Buffer.Document
+  alias Minga.Buffer.Lines
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Project.FileRef, as: ProjectFileRef
   alias Minga.Config
@@ -27,7 +29,9 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.Frontend.Capabilities, as: FrontendCapabilities
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Handlers.BufferRegistry
+  alias MingaEditor.KeyDispatch
   alias MingaEditor.MessageLog
+  alias MingaEditor.ModeTransitions
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.HighlightSync
   alias MingaEditor.PickerUI
@@ -54,7 +58,7 @@ defmodule MingaEditor.Commands.BufferManagement do
           | {:save_quit, save_quit_origin()}
           | {:save_as, Buffer.save_intent()}
           | {:quit_save, QuitPrompt.origin(), [{pid(), String.t()}], String.t()}
-          | {:then, {save_then(), [String.t()]}}
+          | {:then, {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil}}
   @typedoc """
   What runs after `save_then/3` saves a buffer, or fails to: `apply(module, function, [state, outcome | args])`, where `outcome` is `:saved` or `{:not_saved, reason}`.
   """
@@ -631,15 +635,28 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   def execute(
         %{workspace: %{buffers: %{active: buf}}} = state,
-        {:execute_ex_command, {:substitute, pattern, replacement, flags}}
+        {:execute_ex_command, {:substitute, range, pattern, replacement, flags}}
       ) do
     global? = :global in flags
     confirm? = :confirm in flags
 
-    if confirm? do
-      SearchCommands.start_substitute_confirm(state, buf, pattern, replacement, global?)
-    else
-      SearchCommands.execute_substitute(state, buf, pattern, replacement, global?)
+    case ex_line_target(state.workspace.editing.mode_state, buf, range) do
+      {:ok, target} ->
+        if confirm? do
+          SearchCommands.start_substitute_confirm(
+            state,
+            buf,
+            target,
+            pattern,
+            replacement,
+            global?
+          )
+        else
+          SearchCommands.execute_substitute(state, buf, target, pattern, replacement, global?)
+        end
+
+      {:error, :stale_selection} ->
+        stale_ex_selection(state)
     end
   end
 
@@ -684,27 +701,6 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   def execute(state, {:execute_ex_command, {:buffer_prev, []}}) do
     execute(state, :buffer_prev)
-  end
-
-  def execute(
-        %{workspace: %{buffers: %{active: buffer}, editing: %{mode_state: mode}}} = state,
-        {:execute_ex_command, {command, :visual, argument}}
-      )
-      when is_pid(buffer) and command in [:sort, :normal] do
-    case mode do
-      %Minga.Mode.CommandState{visual_lines: {^buffer, version, first, last}} ->
-        if Buffer.version(buffer) == version do
-          execute(
-            state,
-            {:execute_ex_command, {command, {:absolute, first + 1, last + 1}, argument}}
-          )
-        else
-          stale_ex_selection(state)
-        end
-
-      _ ->
-        stale_ex_selection(state)
-    end
   end
 
   def execute(
@@ -1417,7 +1413,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
     state = MessageLog.log_file(state, "Closed", "Closed: #{buf_name}", source)
 
-    state = EditorState.remove_buffer(state, buf)
+    state = BufferRegistry.remove_retired_buffer(state, buf)
 
     case state.workspace.buffers.list do
       [] ->
@@ -1999,6 +1995,9 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp application_quit_setup_failure_detail({:formatter_not_found, command}),
     do: "formatter not found: #{command}"
 
+  defp application_quit_setup_failure_detail({:lsp_request_rejected, reason}),
+    do: "LSP format request rejected: #{reason}"
+
   defp application_quit_setup_failure_detail(:scheduler_unavailable),
     do: "formatter scheduler unavailable"
 
@@ -2232,6 +2231,9 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:pending, state} ->
           {:pending, state}
 
+        {:rejected, state} ->
+          {:error, state}
+
         {:ready, state} ->
           finish_save_continuation(state, continuation, :unchanged)
       end
@@ -2435,10 +2437,17 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:error, :file_exists} ->
         NoticeWorkflow.publish(state, "File exists: #{Path.basename(path)} (use :w! to override)")
 
+      {:error, :destination_open} ->
+        NoticeWorkflow.publish(state, save_destination_open_message(path))
+
       {:error, reason} ->
         NoticeWorkflow.publish(state, "Save failed: #{inspect(reason)}")
     end
   end
+
+  @spec save_destination_open_message(String.t()) :: String.t()
+  defp save_destination_open_message(path),
+    do: "Save As failed: #{Path.basename(path)} is already open in another buffer"
 
   @spec write_buffer_as(state(), pid(), Buffer.save_intent()) :: state()
   defp write_buffer_as(state, buf, intent) do
@@ -2448,6 +2457,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
     case maybe_format_on_save(state, buf, continuation) do
       {:pending, state} -> state
+      {:rejected, state} -> state
       {:ready, state} -> elem(finish_save_continuation(state, continuation, :unchanged), 1)
     end
   end
@@ -2476,15 +2486,36 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec save_then(state(), pid(), save_then(), [String.t()]) :: state()
   def save_then(state, buffer, {module, function, args} = then, drop_tasks \\ [])
       when is_pid(buffer) and is_atom(module) and is_atom(function) and is_list(args) do
-    continuation =
-      {:save_after_format, buffer, Buffer.version(buffer), {:then, {then, drop_tasks}}}
+    save_then_version(state, buffer, Buffer.version(buffer), {then, drop_tasks, nil})
+  catch
+    :exit, _reason -> run_save_then(state, then, {:not_saved, :buffer_closed})
+  end
+
+  @doc "Saves only the offered file version, carrying the exact Reject units through formatting."
+  @spec save_then_reject(state(), BufferProcess.task_reject_offer(), save_then(), [String.t()]) ::
+          state()
+  def save_then_reject(state, %{buffer: buffer, version: version} = offer, then, drop_tasks) do
+    if BufferProcess.task_reject_current?(buffer, offer),
+      do: save_then_version(state, buffer, version, {then, drop_tasks, offer}),
+      else: run_save_then(state, then, {:not_saved, :stale_review})
+  catch
+    :exit, _reason -> run_save_then(state, then, {:not_saved, :buffer_closed})
+  end
+
+  @spec save_then_version(
+          state(),
+          pid(),
+          non_neg_integer(),
+          {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil}
+        ) :: state()
+  defp save_then_version(state, buffer, version, then) do
+    continuation = {:save_after_format, buffer, version, {:then, then}}
 
     case maybe_format_on_save(state, buffer, continuation) do
       {:pending, state} -> state
+      {:rejected, state} -> state
       {:ready, state} -> elem(finish_save_continuation(state, continuation, :unchanged), 1)
     end
-  catch
-    :exit, _reason -> run_save_then(state, then, {:not_saved, :buffer_closed})
   end
 
   @spec saved_version(format_terminal(), non_neg_integer()) ::
@@ -2500,14 +2531,27 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp saved_version({:failed, _reason}, requested), do: {:ok, requested}
   defp saved_version(_stale_or_canceled, _requested), do: {:not_saved, :changed_during_format}
 
-  @spec save_then_now(state(), pid(), non_neg_integer(), {save_then(), [String.t()]}) ::
-          save_result()
-  defp save_then_now(state, buffer, version, {then, drop_tasks}) do
-    opts = [drop_minga_waits: drop_tasks] ++ save_transform_opts(buffer)
+  @spec save_then_now(
+          state(),
+          pid(),
+          non_neg_integer(),
+          {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil},
+          keyword()
+        ) :: save_result()
+  defp save_then_now(state, buffer, version, {then, drop_tasks, offer}, opts) do
+    opts = [drop_minga_waits: drop_tasks] ++ opts ++ save_transform_opts(buffer)
 
-    case Buffer.save_if_version(buffer, version, opts) do
+    saved =
+      if offer,
+        do: BufferProcess.save_task_reject(buffer, version, offer, opts),
+        else: Buffer.save_if_version(buffer, version, opts)
+
+    case saved do
       :ok ->
         {:ok, run_save_then(state, then, :saved)}
+
+      {:ok, exact} ->
+        {:ok, run_save_then(state, then, {:saved, exact})}
 
       {:error, :file_changed} ->
         state = handle_file_changed_on_save(state, buffer)
@@ -2520,14 +2564,18 @@ defmodule MingaEditor.Commands.BufferManagement do
     :exit, _reason -> {:error, run_save_then(state, then, {:not_saved, :buffer_closed})}
   end
 
-  @spec run_save_then(state(), save_then(), :saved | {:not_saved, term()}) :: state()
+  @spec run_save_then(
+          state(),
+          save_then(),
+          :saved | {:saved, BufferProcess.task_reject_offer()} | {:not_saved, term()}
+        ) :: state()
   defp run_save_then(state, {module, function, args}, outcome),
     do: apply(module, function, [state, outcome | args])
 
   # ── Pre-save transforms ─────────────────────────────────────────────────
 
   @spec maybe_format_on_save(state(), pid(), save_continuation()) ::
-          {:pending, state()} | {:ready, state()}
+          {:pending, state()} | {:ready, state()} | {:rejected, state()}
   defp maybe_format_on_save(state, buf, continuation) do
     if Buffer.get_option(buf, :format_on_save) do
       Commands.Formatting.format_for_save(state, buf, continuation)
@@ -2536,27 +2584,33 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  @spec continue_after_format(state(), save_continuation(), format_terminal()) :: state()
-  def continue_after_format(state, continuation, terminal) do
-    elem(finish_save_continuation(state, continuation, terminal), 1)
+  @spec continue_after_format(state(), save_continuation(), format_terminal(), keyword()) ::
+          state()
+  def continue_after_format(state, continuation, terminal, opts \\ []) do
+    elem(finish_save_continuation(state, continuation, terminal, opts), 1)
   end
 
-  @spec finish_save_continuation(state(), save_continuation(), format_terminal()) :: save_result()
+  @spec finish_save_continuation(state(), save_continuation(), format_terminal(), keyword()) ::
+          save_result()
+  defp finish_save_continuation(state, continuation, terminal, opts \\ [])
+
   defp finish_save_continuation(
          state,
-         {:save_after_format, buf, requested_version, {:then, {then, drop_tasks}}},
-         terminal
+         {:save_after_format, buf, requested_version, {:then, then}},
+         terminal,
+         opts
        ) do
     case saved_version(terminal, requested_version) do
-      {:ok, version} -> save_then_now(state, buf, version, {then, drop_tasks})
-      {:not_saved, reason} -> {:error, run_save_then(state, then, {:not_saved, reason})}
+      {:ok, version} -> save_then_now(state, buf, version, then, opts)
+      {:not_saved, reason} -> {:error, run_save_then(state, elem(then, 0), {:not_saved, reason})}
     end
   end
 
   defp finish_save_continuation(
          state,
          {:save_after_format, buffer, requested_version, {:quit_save, origin, rest, name}},
-         terminal
+         terminal,
+         opts
        ) do
     finish_quit_format(
       state,
@@ -2565,14 +2619,16 @@ defmodule MingaEditor.Commands.BufferManagement do
       origin,
       rest,
       name,
-      terminal
+      terminal,
+      opts
     )
   end
 
   defp finish_save_continuation(
          state,
          {:save_after_format, buf, requested_version, action},
-         terminal
+         terminal,
+         opts
        ) do
     case terminal do
       :stale ->
@@ -2585,16 +2641,16 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:error, NoticeWorkflow.publish(state, "Save failed: buffer closed")}
 
       :unchanged ->
-        save_continued(state, buf, requested_version, action)
+        save_continued(state, buf, requested_version, action, opts)
 
       {:failed, %Minga.Editing.Formatter.Failure{}} ->
         {:error, NoticeWorkflow.publish(state, "Save skipped: formatter failed")}
 
       {:failed, _reason} ->
-        save_continued(state, buf, requested_version, action)
+        save_continued(state, buf, requested_version, action, opts)
 
       {:committed, committed_version} ->
-        save_continued(state, buf, committed_version, action)
+        save_continued(state, buf, committed_version, action, opts)
     end
   catch
     :exit, _reason ->
@@ -2612,7 +2668,8 @@ defmodule MingaEditor.Commands.BufferManagement do
           QuitPrompt.origin(),
           [{pid(), String.t()}],
           String.t(),
-          format_terminal()
+          format_terminal(),
+          keyword()
         ) :: save_result()
   defp finish_quit_format(
          state,
@@ -2621,14 +2678,16 @@ defmodule MingaEditor.Commands.BufferManagement do
          origin,
          rest,
          name,
-         :unchanged
+         :unchanged,
+         opts
        ),
        do:
          save_continued(
            state,
            buffer,
            requested_version,
-           {:quit_save, origin, rest, name}
+           {:quit_save, origin, rest, name},
+           opts
          )
 
   defp finish_quit_format(
@@ -2638,14 +2697,16 @@ defmodule MingaEditor.Commands.BufferManagement do
          origin,
          rest,
          name,
-         {:committed, committed_version}
+         {:committed, committed_version},
+         opts
        ),
        do:
          save_continued(
            state,
            buffer,
            committed_version,
-           {:quit_save, origin, rest, name}
+           {:quit_save, origin, rest, name},
+           opts
          )
 
   defp finish_quit_format(
@@ -2655,7 +2716,8 @@ defmodule MingaEditor.Commands.BufferManagement do
          origin,
          _rest,
          name,
-         terminal
+         terminal,
+         _opts
        ) do
     detail = application_quit_format_failure_detail(terminal)
     {:error, fail_quit_save(state, origin, name, detail)}
@@ -2674,8 +2736,8 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp application_quit_format_failure_detail({:failed, reason}),
     do: "formatting failed: #{inspect(reason)}"
 
-  defp save_continued(state, buf, version, :save) do
-    case Buffer.save_if_version(buf, version, save_transform_opts(buf)) do
+  defp save_continued(state, buf, version, :save, opts) do
+    case Buffer.save_if_version(buf, version, opts ++ save_transform_opts(buf)) do
       :ok ->
         name = Helpers.buffer_display_name(buf)
         {:ok, NoticeWorkflow.publish(state, "Wrote #{name}")}
@@ -2694,8 +2756,8 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  defp save_continued(state, buf, version, {:save_quit, origin}) do
-    case save_continued(state, buf, version, :save) do
+  defp save_continued(state, buf, version, {:save_quit, origin}, opts) do
+    case save_continued(state, buf, version, :save, opts) do
       {:ok, state} -> {:ok, close_saved_window_or_quit(state, origin)}
       error -> error
     end
@@ -2705,9 +2767,10 @@ defmodule MingaEditor.Commands.BufferManagement do
          state,
          buffer,
          version,
-         {:quit_save, origin, rest, name}
+         {:quit_save, origin, rest, name},
+         opts
        ) do
-    case Buffer.save_if_version(buffer, version, save_transform_opts(buffer)) do
+    case Buffer.save_if_version(buffer, version, opts ++ save_transform_opts(buffer)) do
       :ok ->
         {:ok, save_quit_buffers(state, origin, rest)}
 
@@ -2734,8 +2797,8 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:error, fail_quit_save(state, origin, name, "buffer closed: #{inspect(reason)}")}
   end
 
-  defp save_continued(state, buf, version, {:save_as, intent}) do
-    case Buffer.save_as_if_version(buf, version, intent, save_transform_opts(buf)) do
+  defp save_continued(state, buf, version, {:save_as, intent}, opts) do
+    case Buffer.save_as_if_version(buf, version, intent, opts ++ save_transform_opts(buf)) do
       :ok ->
         state =
           state
@@ -2758,6 +2821,9 @@ defmodule MingaEditor.Commands.BufferManagement do
            state,
            "File exists: #{Path.basename(intent.target)} (use :w! to override)"
          )}
+
+      {:error, :destination_open} ->
+        {:error, NoticeWorkflow.publish(state, save_destination_open_message(intent.target))}
 
       {:error, reason} ->
         {:error, NoticeWorkflow.publish(state, "Save failed: #{inspect(reason)}")}
@@ -2947,7 +3013,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec execute_minga_review(state(), pid(), Minga.Command.Parser.range(), :keep | :reject) ::
           state()
   defp execute_minga_review(state, buffer, range, decision) do
-    case review_range(state.workspace.editing.mode_state, buffer, range) do
+    case ex_line_target(state.workspace.editing.mode_state, buffer, range) do
       {:ok, selection} ->
         InFileReview.decide(state, buffer, selection, decision)
 
@@ -2960,26 +3026,26 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp stale_ex_selection(state),
     do: NoticeWorkflow.publish(state, "The selection changed. Select the lines again.")
 
-  @spec review_range(Mode.state(), pid(), Minga.Command.Parser.range()) ::
-          {:ok, BufferProcess.review_selection()} | {:error, :stale_selection}
-  defp review_range(
+  @spec ex_line_target(Mode.state(), pid(), Minga.Command.Parser.range()) ::
+          {:ok, SearchCommands.line_target()} | {:error, :stale_selection}
+  defp ex_line_target(
          %Minga.Mode.CommandState{visual_lines: {buffer, version, first, last}},
          buffer,
          :visual
        ),
        do: {:ok, {:lines, {first, last}, version}}
 
-  defp review_range(_mode, _buffer, :visual), do: {:error, :stale_selection}
-  defp review_range(_mode, _buffer, :whole_buffer), do: {:ok, {:lines, :whole, :current}}
+  defp ex_line_target(_mode, _buffer, :visual), do: {:error, :stale_selection}
+  defp ex_line_target(_mode, _buffer, :whole_buffer), do: {:ok, {:lines, :whole, :current}}
 
-  defp review_range(_mode, buffer, :current_line) do
+  defp ex_line_target(_mode, buffer, :current_line) do
     %{line: line, version: version} = Buffer.cursor_context(buffer)
     {:ok, {:lines, {line, line}, version}}
   end
 
-  defp review_range(_mode, _buffer, :last_line), do: {:ok, {:lines, :last, :current}}
+  defp ex_line_target(_mode, _buffer, :last_line), do: {:ok, {:lines, :last, :current}}
 
-  defp review_range(_mode, _buffer, {:absolute, first, last}),
+  defp ex_line_target(_mode, _buffer, {:absolute, first, last}),
     do: {:ok, {:lines, {first - 1, last - 1}, :current}}
 
   # ── :sort command ──────────────────────────────────────────────────────────
@@ -2988,37 +3054,85 @@ defmodule MingaEditor.Commands.BufferManagement do
           Minga.Command.Parser.sort_flag()
         ]) :: state()
   defp execute_sort(state, buf, range, flags) do
-    total_lines = Buffer.line_count(buf)
-    {start_line, end_line} = resolve_range(range, buf, total_lines)
-
-    if start_line < 0 or end_line >= total_lines or start_line > end_line do
-      NoticeWorkflow.publish(
-        state,
-        "Invalid range: #{start_line + 1},#{end_line + 1}"
-      )
+    with {:ok, target} <- ex_line_target(state.workspace.editing.mode_state, buf, range),
+         {doc, version} = Buffer.snapshot_with_version(buf),
+         {:ok, first, last} <- resolve_text_rows(target, Lines.last_text_line(doc), version) do
+      sort_addressed_lines(state, buf, doc, version, first, last, flags)
     else
-      content = Buffer.content(buf)
-      lines = String.split(content, "\n")
-
-      sorted_lines = do_sort(lines, start_line, end_line, flags)
-      new_content = Enum.join(sorted_lines, "\n")
-
-      Buffer.replace_content(buf, new_content)
-
-      NoticeWorkflow.publish(
-        state,
-        "Sorted lines #{start_line + 1}-#{end_line + 1}"
-      )
+      error -> report_ex_range_error(state, error)
     end
   end
 
-  @spec do_sort([String.t()], non_neg_integer(), non_neg_integer(), [
-          Minga.Command.Parser.sort_flag()
-        ]) :: [String.t()]
-  defp do_sort(lines, start_line, end_line, flags) do
-    {prefix, rest} = Enum.split(lines, start_line)
-    {selected, suffix} = Enum.split(rest, end_line - start_line + 1)
+  @spec resolve_text_rows(SearchCommands.line_target(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, non_neg_integer(), non_neg_integer()}
+          | {:error, :stale_selection | {:invalid_range, integer(), integer()}}
+  defp resolve_text_rows({:lines, _address, expected}, _final, version)
+       when is_integer(expected) and expected != version, do: {:error, :stale_selection}
 
+  defp resolve_text_rows({:lines, :whole, _}, final, _version), do: {:ok, 0, final}
+  defp resolve_text_rows({:lines, :last, _}, final, _version), do: {:ok, final, final}
+
+  defp resolve_text_rows({:lines, {first, last}, expected}, final, _version) do
+    # A Visual endpoint or current cursor can sit after the final newline.
+    # A typed numeric address cannot: reject it rather than editing a different line.
+    {first, last} =
+      if is_integer(expected), do: {min(first, final), min(last, final)}, else: {first, last}
+
+    if first <= last and last <= final,
+      do: {:ok, first, last},
+      else: {:error, {:invalid_range, first, last}}
+  end
+
+  @spec report_ex_range_error(
+          state(),
+          {:error, :stale_selection | {:invalid_range, integer(), integer()}}
+        ) :: state()
+  defp report_ex_range_error(state, {:error, :stale_selection}), do: stale_ex_selection(state)
+
+  defp report_ex_range_error(state, {:error, {:invalid_range, first, last}}),
+    do: NoticeWorkflow.publish(state, "Invalid range: #{first + 1},#{last + 1}")
+
+  @spec sort_addressed_lines(
+          state(),
+          pid(),
+          Document.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          [Minga.Command.Parser.sort_flag()]
+        ) :: state()
+  defp sort_addressed_lines(state, buf, doc, version, first, last, flags) do
+    start = Lines.start_of(doc, first)
+    stop = Lines.start_of(doc, last) + Lines.content_length(doc, last)
+    original = Document.slice_byte_range(doc, start, stop - start)
+    separators = ["\r\n", "\n"]
+    lines = :binary.split(original, separators, [:global])
+    [head | tail] = sorted = do_sort(lines, flags)
+
+    {length, replacement} =
+      if sorted == lines do
+        {0, ""}
+      else
+        endings = :binary.matches(original, separators)
+
+        following =
+          Enum.zip_with(endings, tail, fn {pos, len}, line ->
+            [binary_part(original, pos, len), line]
+          end)
+
+        {byte_size(original), IO.iodata_to_binary([head | following])}
+      end
+
+    case Buffer.replace_byte_range_if_version(buf, version, {first, 0}, length, replacement) do
+      {:ok, _version} -> NoticeWorkflow.publish(state, "Sorted lines #{first + 1}-#{last + 1}")
+      {:error, :stale} -> stale_ex_selection(state)
+      {:error, :read_only} -> NoticeWorkflow.publish(state, "Buffer is read-only, sort skipped")
+      {:error, :invalid_range} -> NoticeWorkflow.publish(state, "Invalid sort range")
+    end
+  end
+
+  @spec do_sort([String.t()], [Minga.Command.Parser.sort_flag()]) :: [String.t()]
+  defp do_sort(selected, flags) do
     sorted =
       if :numeric in flags do
         Enum.sort_by(selected, &numeric_sort_key/1)
@@ -3027,8 +3141,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       end
 
     sorted = if :reverse in flags, do: Enum.reverse(sorted), else: sorted
-    sorted = if :unique in flags, do: Enum.uniq(sorted), else: sorted
-    prefix ++ sorted ++ suffix
+    if :unique in flags, do: Enum.uniq(sorted), else: sorted
   end
 
   @spec numeric_sort_key(String.t()) :: integer()
@@ -3044,21 +3157,23 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec execute_read(state(), pid(), String.t()) :: state()
   defp execute_read(state, buf, filename) do
     expanded_path = Path.expand(filename)
+    checkpoint = Buffer.cursor_checkpoint(buf)
 
     case File.read(expanded_path) do
       {:ok, content} ->
-        cursor = Buffer.cursor(buf)
-        {_line, col} = cursor
+        case Buffer.insert_file_lines_if_current(buf, checkpoint, content) do
+          :ok ->
+            NoticeWorkflow.publish(state, "Read #{expanded_path}")
 
-        content_to_insert =
-          if col == 0 do
-            content <> "\n"
-          else
-            "\n" <> content <> "\n"
-          end
+          {:error, :read_only} ->
+            NoticeWorkflow.publish(state, "Buffer is read-only, read skipped")
 
-        Buffer.insert_text(buf, content_to_insert)
-        NoticeWorkflow.publish(state, "Read #{expanded_path}")
+          {:error, :stale} ->
+            stale_ex_selection(state)
+
+          {:error, :invalid_range} ->
+            NoticeWorkflow.publish(state, "Invalid text in #{filename}")
+        end
 
       {:error, reason} ->
         NoticeWorkflow.publish(
@@ -3110,9 +3225,9 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec handle_remote_file_changed_on_save(state(), GenServer.server(), node()) :: state()
   defp handle_remote_file_changed_on_save(state, buf, remote_node) do
-    path = Buffer.file_path(buf)
+    snapshot = Buffer.text_snapshot(buf)
 
-    case read_remote_conflict_content(remote_node, path) do
+    case read_remote_conflict_content(remote_node, snapshot.file_path) do
       {:ok, content} ->
         state
         |> NoticeWorkflow.publish(
@@ -3120,8 +3235,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         )
         |> PickerUI.open(MingaEditor.UI.Picker.RemoteFileConflictSource, %{
           buffer: buf,
-          path: path,
-          local_content: Buffer.content(buf),
+          snapshot: snapshot,
           content: content
         })
 
@@ -3153,8 +3267,9 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec execute_global(state(), pid(), String.t(), String.t()) :: state()
   defp execute_global(state, buf, pattern, command) do
-    content = Buffer.content(buf)
-    lines = String.split(content, "\n")
+    %{content: content, sequence: sequence} = Buffer.text_snapshot(buf)
+    lines = String.splitter(content, ["\r\n", "\n"])
+    lines = if String.ends_with?(content, "\n"), do: Stream.drop(lines, -1), else: lines
 
     matches? =
       case Regex.compile(pattern) do
@@ -3172,74 +3287,121 @@ defmodule MingaEditor.Commands.BufferManagement do
         )
 
       indexes ->
-        nested_command = {:execute_ex_command, Minga.Command.Parser.parse(command)}
+        case Buffer.start_line_traversal(buf, sequence, indexes) do
+          {:ok, traversal} ->
+            nested_command = {:execute_ex_command, Minga.Command.Parser.parse(command)}
 
-        Enum.reduce(indexes, state, fn index, acc_state ->
-          Buffer.move_to(buf, {index, 0})
-          execute(acc_state, nested_command)
-        end)
+            try do
+              visit_global_lines(state, buf, traversal, nested_command)
+            after
+              Buffer.end_line_traversal(buf, traversal)
+            end
+
+          :stale ->
+            NoticeWorkflow.publish(state, "Buffer changed during global command")
+        end
     end
   end
+
+  @spec visit_global_lines(state(), pid(), reference(), {:execute_ex_command, term()}) :: state()
+  defp visit_global_lines(
+         %{workspace: %{buffers: %{active: buf}}} = state,
+         buf,
+         traversal,
+         command
+       ) do
+    case Buffer.visit_next_line(buf, traversal) do
+      :done -> state
+      :ok -> state |> execute(command) |> visit_global_lines(buf, traversal, command)
+    end
+  end
+
+  defp visit_global_lines(state, _buf, _traversal, _command), do: state
 
   # ── :normal command ────────────────────────────────────────────────────────
 
-  @spec execute_normal(state(), pid(), Minga.Command.Parser.range(), String.t()) :: state()
+  @spec execute_normal(state(), pid(), :cursor | Minga.Command.Parser.range(), String.t()) ::
+          state()
+  defp execute_normal(state, _buf, :cursor, keys) do
+    state
+    |> feed_keys_to_fsm(normal_keys(keys))
+    |> NoticeWorkflow.publish("Normal executed at cursor")
+  end
+
   defp execute_normal(state, buf, range, keys) do
-    total_lines = Buffer.line_count(buf)
-    {start_line, end_line} = resolve_range(range, buf, total_lines)
-
-    if start_line < 0 or end_line >= total_lines or start_line > end_line do
-      NoticeWorkflow.publish(
-        state,
-        "Invalid range: #{start_line + 1},#{end_line + 1}"
-      )
-    else
-      key_tuples = keys |> String.graphemes() |> Enum.map(&string_to_key_tuple/1)
-
+    with {:ok, target} <- ex_line_target(state.workspace.editing.mode_state, buf, range),
+         {final, version} = Buffer.text_row_extent(buf),
+         {:ok, first, last} <- resolve_text_rows(target, final, version) do
       state
-      |> feed_keys_on_range(buf, start_line, end_line, key_tuples)
-      |> NoticeWorkflow.publish("Normal executed on #{start_line + 1}-#{end_line + 1}")
+      |> feed_keys_on_range(buf, first, last, normal_keys(keys))
+      |> NoticeWorkflow.publish("Normal executed on #{first + 1}-#{last + 1}")
+    else
+      error -> report_ex_range_error(state, error)
     end
   end
+
+  @spec normal_keys(String.t()) :: [Mode.key()]
+  defp normal_keys(keys), do: keys |> String.graphemes() |> Enum.map(&string_to_key_tuple/1)
 
   @spec feed_keys_on_range(state(), pid(), non_neg_integer(), non_neg_integer(), [Mode.key()]) ::
           state()
   defp feed_keys_on_range(state, buf, start_line, end_line, key_tuples) do
     Enum.reduce(start_line..end_line, state, fn line_idx, acc_state ->
-      Buffer.move_to(buf, {line_idx, 0})
+      # Earlier iterations may have shortened the file. Like Vim, visit the
+      # then-current last text row rather than clamping to a phantom EOF caret.
+      Buffer.apply_motion(buf, fn doc, _cursor ->
+        {min(line_idx, Lines.last_text_line(doc)), 0}
+      end)
+
       feed_keys_to_fsm(acc_state, key_tuples)
     end)
   end
 
   @spec feed_keys_to_fsm(state(), [Mode.key()]) :: state()
-  defp feed_keys_to_fsm(%{workspace: %{editing: vim}} = state, key_tuples) do
-    vim = VimState.normalize(vim)
-
-    {final_vim, final_state} =
-      Enum.reduce(key_tuples, {vim, state}, fn key_tuple, {vim_state, acc_state} ->
-        {new_mode, commands, new_mode_state} =
-          Minga.Mode.process(vim_state.mode, key_tuple, vim_state.mode_state)
-
-        updated_vim =
-          if new_mode == vim_state.mode do
-            VimState.set_mode_state(vim_state, new_mode_state)
-          else
-            VimState.transition(vim_state, new_mode, new_mode_state)
-          end
-
-        updated_state =
-          Enum.reduce(List.wrap(commands), acc_state, fn cmd, s ->
-            Commands.execute(s, cmd)
-          end)
-
-        {updated_vim, updated_state}
-      end)
-
-    %{
-      final_state
-      | workspace: MingaEditor.Session.State.set_editing(final_state.workspace, final_vim)
-    }
+  defp feed_keys_to_fsm(state, key_tuples) do
+    key_tuples
+    |> Enum.reduce(install_normal_input(state), &feed_normal_key(&2, &1))
+    |> finish_normal_input()
   end
+
+  # On entry from the command line the current mode is Normal, but the submitting
+  # command can still see the old CommandState. Each addressed row starts in Normal.
+  @spec install_normal_input(state()) :: state()
+  defp install_normal_input(state) do
+    %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
+  end
+
+  @spec feed_normal_key(state(), Mode.key()) :: state()
+  defp feed_normal_key(%{workspace: %{editing: vim}} = state, key) do
+    {mode, commands, ms} = Mode.process(vim.mode, key, vim.mode_state)
+    ms = ModeTransitions.adjust(ms, vim.mode, mode, state)
+    workspace = MingaEditor.Session.State.transition_mode(state.workspace, mode, ms)
+
+    next =
+      Enum.reduce(
+        commands,
+        %{state | workspace: workspace},
+        &KeyDispatch.dispatch_command(&2, &1)
+      )
+
+    editing = VimState.normalize(next.workspace.editing)
+    %{next | workspace: MingaEditor.Session.State.set_editing(next.workspace, editing)}
+  end
+
+  @spec finish_normal_input(state()) :: state()
+  defp finish_normal_input(%{workspace: %{editing: %{mode: mode}}} = state)
+       when mode in [:normal, :visual] do
+    state
+    |> MingaEditor.Editing.update_mode_state(&Mode.clear_pending/1)
+    |> MingaEditor.Editing.reset_active_register()
+  end
+
+  defp finish_normal_input(%{workspace: %{editing: %{mode: mode}}} = state)
+       when mode in [:insert, :replace, :operator_pending, :search, :command] do
+    state |> feed_normal_key({27, 0}) |> MingaEditor.Editing.reset_active_register()
+  end
+
+  defp finish_normal_input(state), do: state
 
   @spec string_to_key_tuple(String.t()) :: Minga.Mode.key()
   defp string_to_key_tuple(key_str) do
@@ -3259,28 +3421,5 @@ defmodule MingaEditor.Commands.BufferManagement do
           _ -> {32, 0}
         end
     end
-  end
-
-  # ── Range resolution ───────────────────────────────────────────────────────
-
-  @spec resolve_range(Minga.Command.Parser.range(), pid(), pos_integer()) ::
-          {non_neg_integer(), non_neg_integer()}
-  defp resolve_range(:whole_buffer, _buf, total_lines) do
-    {0, max(0, total_lines - 1)}
-  end
-
-  defp resolve_range(:current_line, buf, _total_lines) do
-    {line, _col} = Buffer.cursor(buf)
-    {line, line}
-  end
-
-  defp resolve_range(:last_line, _buf, total_lines) do
-    {max(0, total_lines - 1), max(0, total_lines - 1)}
-  end
-
-  defp resolve_range({:absolute, start, finish}, _buf, _total_lines) do
-    start_line = max(0, start - 1)
-    end_line = max(0, finish - 1)
-    {start_line, end_line}
   end
 end

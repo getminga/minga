@@ -39,7 +39,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
       {mac, [:tasks_drawer], {181, 32}},
       {mac, [:output_drawer], {181, 36}},
       {tui, [:output_drawer], {tui.cols, tui.grid_rows}},
-      {mac, [:task_review], {181, 45}},
+      {mac, [:task_review], {183, 45}},
       {tui, [:tasks_drawer, :minibuffer], {tui.cols, tui.grid_rows}}
     ]
 
@@ -99,6 +99,24 @@ defmodule Minga.Storyboard.RenderGeometryTest do
       after
         Session.stop(session)
       end
+    end
+  end
+
+  test "a real completed edit reserves the measured native timeline row without changing the TUI grid" do
+    session = Registry.drive("minga.conversation.source_link")
+
+    try do
+      model = Session.model(session)
+      assert Model.open?(model, :agent_chat)
+      assert Model.open?(model, :edit_timeline)
+
+      assert %{grid_cols: 183, grid_rows: 44, prompt_fit: {84, 8}} =
+               Render.fitted_target(target(:macos, "1440"), model)
+
+      assert %{grid_cols: 120, grid_rows: 40, prompt_fit: nil} =
+               Render.fitted_target(target(:tui, "120x40"), model)
+    after
+      Session.stop(session)
     end
   end
 

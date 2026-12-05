@@ -324,13 +324,13 @@ If you opened the review from a conversation, `↩` on a pending local change ta
 
 A jump from a conversation opens any folds covering the change. Window folds open only in the destination pane. Buffer decoration folds open in every pane showing that buffer.
 
-Use `:Minga review` to put the unreviewed changes in the shared quickfix list and show them in the `*quickfix*` drawer instead of the review pane. After you close the drawer, `]q` and `[q` still visit those changes. For example, `:cdo normal x` deletes the first character on each listed line. Quickfix stops rather than running the command at a stale location.
+Use `:Minga review` to put the unreviewed changes in the shared quickfix list and show them in the `*quickfix*` drawer instead of the review pane. After you close the drawer, `]q` and `[q` still visit those changes. For example, `:cdo normal x` deletes the character at each listed location. To delete the first character of each listed line instead, use `:cdo .normal x`. Quickfix stops rather than running the command at a stale location.
 
 ## In the conversation split
 
 Press `SPC a v` to open the conversation beside your source. The split shows the task's name, transcript and composer. While you read the transcript, single letters are commands. Press `?` to see the keys that apply there.
 
-To edit a local project file without losing your place, use [Find file in project](PROJECTS.md#open-a-project-file-from-a-conversation) (`SPC p f`). From the file, `SPC a v` returns to this conversation and its draft.
+Click the underlined filename in a completed edit, or use `gf` from Normal mode in the transcript to choose an exact edit step. To open another local file, use [Find file in project](PROJECTS.md#open-a-project-file-from-a-conversation) (`SPC p f`). From the file, `SPC a v` returns to this conversation and its draft.
 
 ### Reading the conversation
 
@@ -349,7 +349,7 @@ These apply while the composer is not focused.
 | `]F` | Browse all the files the agent changed |
 | `y` | Copy the code block at the cursor |
 | `Y` | Copy the whole message at the cursor |
-| `gf` | Open the code block at the cursor in an editor buffer |
+| `gf` | Choose a verified completed edit step and open its exact local file |
 | `ga` | Apply the code block at the cursor to its file |
 | `gp` | Pin or unpin the message |
 | `gd` | Go to definition |
@@ -518,6 +518,8 @@ You are here when Minga shows rows to choose from: a picker with a query line, t
 ### Pickers
 
 Find file, project search, the file switcher and every other list with a query line. Typing always edits the query, so only these keys are commands:
+
+The file switcher (`SPC ,` or **Switch file** in the mode pill) opens just above the modeline, covering any open drawer. Press `esc` to restore that drawer and its selection. Unlike `SPC SPC`, the switcher does not preview files as you move through the list.
 
 | Keys | Action |
 |------|--------|

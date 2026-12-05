@@ -59,6 +59,16 @@ defmodule MingaEditor.Editing do
   defp install_editing(%EditorState{} = state, vim),
     do: %{state | workspace: MingaEditor.Session.State.set_editing(state.workspace, vim)}
 
+  @doc "Remembers the last explicit character search for subsequent repeats."
+  @spec remember_find_char(EditorState.t(), Minga.Mode.State.find_direction(), String.t()) ::
+          EditorState.t()
+  def remember_find_char(%EditorState{} = state, direction, char) do
+    install_editing(
+      state,
+      VimState.set_last_find_char(state.workspace.editing, {direction, char})
+    )
+  end
+
   @doc "Sets the active register to `name`."
   @spec set_active_register(EditorState.t(), String.t()) :: EditorState.t()
   def set_active_register(%EditorState{} = state, name) do
@@ -82,6 +92,15 @@ defmodule MingaEditor.Editing do
         Registers.put(state.workspace.editing.reg, name, text, reg_type)
       )
     )
+  end
+
+  @doc "Appends and mirrors a named register entry, returning the updated state and entry."
+  @spec append_named_register(EditorState.t(), String.t(), Registers.entry()) ::
+          {EditorState.t(), Registers.entry()}
+  def append_named_register(%EditorState{} = state, name, entry) do
+    {reg, appended} = Registers.append_named(registers(state), name, entry)
+    vim = VimState.set_registers(state.workspace.editing, reg)
+    {install_editing(state, vim), appended}
   end
 
   @doc "Resets the active register back to unnamed."

@@ -68,6 +68,13 @@ type WhichKey struct {
 	Entries    []generated.WhichKeyEntry
 }
 
+type PickerPresentation uint8
+
+const (
+	PickerPopup PickerPresentation = iota
+	PickerSwitcher
+)
+
 type Picker struct {
 	Visible      bool
 	Generation   uint32
@@ -77,6 +84,7 @@ type Picker struct {
 	Filtered     uint16
 	Total        uint16
 	HasPreview   bool
+	Presentation PickerPresentation
 	Title        string
 	Query        string
 	ModePrefix   string
@@ -87,7 +95,7 @@ type Picker struct {
 	Empty *generated.EmptyList
 	// ListKeys is true while the picker has nothing to filter: it takes no text, and j and k move, q closes.
 	ListKeys bool
-	// Hints are the footer's key hints of an empty picker, resolved by the BEAM from the live keymap.
+	// Hints name the actions provided by the live BEAM keymap.
 	Hints []generated.KeyHint
 	// Keys are the picker bindings and the local preview each key is allowed to show.
 	Keys []generated.PickerKey
@@ -96,12 +104,13 @@ type Picker struct {
 }
 
 type PickerItem struct {
-	ActivationID uint32
-	IconColor    uint32
-	Flags        byte
-	Label        string
-	Description  string
-	Annotation   string
+	ActivationID   uint32
+	IconColor      uint32
+	Flags          byte
+	Label          string
+	Description    string
+	Annotation     string
+	MatchPositions []uint16
 	// Active marks the current value, such as the current model (flags bit 3).
 	Active bool
 	// Status is the BEAM-authored chip text, rendered verbatim; empty means no chip.
@@ -541,6 +550,7 @@ type AgentChatMessage struct {
 
 	RetainedOutputOffer [16]byte
 	FolderRecovery      *AgentFolderRecovery
+	SourceLink          *AgentTranscriptSourceLink
 }
 
 // AgentFolderRecovery is the BEAM-authored action on a folder-blocked tool.
@@ -548,6 +558,13 @@ type AgentFolderRecovery struct {
 	Offer   [16]byte
 	Label   string
 	KeyHint string
+}
+
+// AgentTranscriptSourceLink identifies the BEAM-verified file offered by a tool step.
+// Label is display text only; activation echoes Offer, never a path.
+type AgentTranscriptSourceLink struct {
+	Offer [16]byte
+	Label string
 }
 
 // AgentMarkdownBlock is a BEAM-authored semantic markdown block. Renderers must not infer block/card structure from styled-run flags.
@@ -647,10 +664,18 @@ type Gutter struct {
 	SignColWidth     byte
 	Resident         *ResidentGutterEntries
 	Entries          []GutterEntry
+	ReviewMarks      map[uint64]GutterReviewMarkKind // Complete snapshot, keyed by visual row ID.
 	Authorship       *GutterAuthorship
 	AuthorshipUpdate *GutterAuthorshipUpdate
 	DecodeError      string
 }
+
+type GutterReviewMarkKind byte
+
+const (
+	GutterReviewRemoved GutterReviewMarkKind = 1
+	GutterReviewAdded   GutterReviewMarkKind = 2
+)
 
 const (
 	GutterAuthorshipSnapshot byte = iota

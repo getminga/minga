@@ -39,6 +39,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
   alias Minga.Project.FileTree
+  alias MingaEditor.WindowTree
 
   @typedoc "Editor state (same as `MingaEditor.state()`)."
   @type state :: EditorState.t()
@@ -51,6 +52,8 @@ defmodule MingaEditor.Handlers.BufferRegistry do
           {:ok, state(), pid(), open_or_activate_status()} | {:error, term()}
 
   @typep project_open_result :: {:ok, state()} | {:error, state(), term()}
+  @typep conversation_cursor :: :saved_cursor | :positioned_cursor
+  @typep source_placement :: :replace | {:verified, Conversation.id()}
 
   # ── Public functions ──────────────────────────────────────────────────
 
@@ -230,7 +233,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       state
       |> release_buffer_monitor(pid)
       |> HighlightSync.close_buffer(pid)
-      |> EditorState.remove_buffer(pid)
+      |> remove_retired_buffer(pid)
 
     {runtime, workspace} =
       Runtime.route_buffer_died(transitioned.shell_runtime, transitioned.workspace, pid)
@@ -242,6 +245,42 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     # The file is reopened with that text once the dead buffer is gone.
     transitioned
     |> CrashRecovery.schedule(crash, was_active?)
+  end
+
+  @doc "Removes a retired buffer and initializes its live replacement panes at the new buffer's cursor."
+  @spec remove_retired_buffer(state(), pid()) :: state()
+  def remove_retired_buffer(%EditorState{} = state, buffer) when is_pid(buffer) do
+    retargeted =
+      for {id, %Window{content: {:buffer, ^buffer}}} <- state.workspace.windows.map, do: id
+
+    state
+    |> EditorState.remove_buffer(buffer)
+    |> initialize_retargeted_panes(retargeted)
+  end
+
+  @spec initialize_retargeted_panes(state(), [Window.id()]) :: state()
+  defp initialize_retargeted_panes(state, []), do: state
+
+  defp initialize_retargeted_panes(state, [first | _] = ids) do
+    # Retirement assigns the same replacement buffer to every affected pane.
+    case Windows.fetch(state.workspace.windows, first) do
+      {:ok, %Window{content: {:buffer, replacement}}} ->
+        checkpoint = Buffer.cursor_checkpoint(replacement)
+
+        workspace =
+          Enum.reduce(ids, state.workspace, fn id, workspace ->
+            window = Map.fetch!(workspace.windows.map, id)
+            SessionState.replace_window(workspace, id, Window.remember_cursor(window, checkpoint))
+          end)
+
+        %{state | workspace: workspace}
+
+      _empty ->
+        state
+    end
+  catch
+    # The replacement can also exit before its monitor notification is handled.
+    :exit, _reason -> state
   end
 
   @spec do_file_tree_open(state(), pid(), String.t(), FileTree.t()) :: state()
@@ -291,15 +330,20 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   @doc """
   Opens an already running file buffer in the ordinary editor when a conversation is in front.
 
+  Pass `:positioned_cursor` when the caller has already moved the buffer to a
+  checked location. An existing file pane must not restore its earlier cursor.
+
   Returns `:not_from_conversation` for a preview, when no conversation is in front, or for a buffer that is not a local file,
   so the caller keeps its usual destination.
   """
-  @spec open_from_conversation(state(), pid()) :: {:ok, state()} | :not_from_conversation
-  def open_from_conversation(%EditorState{} = state, buffer) when is_pid(buffer) do
+  @spec open_from_conversation(state(), pid(), conversation_cursor()) ::
+          {:ok, state()} | :not_from_conversation
+  def open_from_conversation(%EditorState{} = state, buffer, cursor \\ :saved_cursor)
+      when is_pid(buffer) do
     if conversation_in_front?(state) do
       state = ShellWorkflow.ensure_available(state)
       {metadata, _identity} = prepare_buffer_metadata(state, buffer, :open)
-      present_from_conversation(state, metadata)
+      present_from_conversation(state, metadata, cursor)
     else
       :not_from_conversation
     end
@@ -324,16 +368,60 @@ defmodule MingaEditor.Handlers.BufferRegistry do
           Conversation.id()
         ) :: project_open_result()
   def open_project_file(%EditorState{} = state, path, {root, activation}, origin)
-      when is_binary(origin) do
-    with ^origin <- Conversations.focused_id(state),
+      when is_binary(origin),
+      do: open_project_source(state, path, {root, activation}, origin, :replace)
+
+  @doc """
+  Opens an already verified local step's file in its exact ordinary pane, or in
+  the conversation's clean launching pane if the file is not mounted.
+
+  The caller validates the local conversation and completed receipt. This
+  operation rechecks the project activation and backing file, never displaces
+  a dirty pane, and does not infer a line from a filename.
+  """
+  @spec open_verified_source(
+          state(),
+          String.t(),
+          {String.t(), WorkspaceSnapshot.activation_id()},
+          Conversation.id()
+        ) :: project_open_result()
+  def open_verified_source(%EditorState{} = state, path, scope, origin)
+      when is_binary(origin),
+      do: open_project_source(state, path, scope, origin, {:verified, origin})
+
+  @spec open_project_source(
+          state(),
+          String.t(),
+          {String.t(), WorkspaceSnapshot.activation_id()},
+          Conversation.id(),
+          source_placement()
+        ) :: project_open_result()
+  defp open_project_source(state, path, {root, activation}, origin, placement) do
+    with :ok <- source_origin(state, origin, placement),
          {:ok, %Conversation{session: session}} when is_pid(session) <-
            Conversations.fetch(state, origin),
          :ok <- current_project(state, root, activation),
          {:ok, _ref} <- FileRef.from_path(root, path) do
-      open_local_source(state, path, {root, activation})
+      open_local_source(state, path, {root, activation}, placement)
     else
       {:error, reason} -> {:error, state, reason}
       _stale -> {:error, state, :conversation_unavailable}
+    end
+  end
+
+  @spec source_origin(state(), Conversation.id(), source_placement()) ::
+          :ok | {:error, :conversation_unavailable}
+  defp source_origin(state, origin, :replace) do
+    case Conversations.focused_id(state) do
+      ^origin -> :ok
+      _unavailable -> {:error, :conversation_unavailable}
+    end
+  end
+
+  defp source_origin(state, origin, {:verified, origin}) do
+    case Windows.find_conversation(state.workspace.windows, origin) do
+      {_id, _window} -> :ok
+      nil -> {:error, :conversation_unavailable}
     end
   end
 
@@ -342,7 +430,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   def open_conversation_source(state, path) do
     with id when is_binary(id) <- Conversations.focused_id(state),
          {:ok, path} <- Root.canonical_path(path) do
-      open_local_source(state, path, nil)
+      open_local_source(state, path, nil, :replace)
     else
       nil -> {:error, state, :conversation_unavailable}
       {:error, reason} -> {:error, state, reason}
@@ -668,12 +756,11 @@ defmodule MingaEditor.Handlers.BufferRegistry do
 
   # ── Private helpers ──────────────────────────────────────────────────
 
-  @spec acquire_conversation_source(state(), String.t(), non_neg_integer()) ::
+  @spec acquire_conversation_source(state(), String.t(), non_neg_integer(), source_placement()) ::
           {:ok, pid(), :existing | :started} | {:error, term()}
-  defp acquire_conversation_source(state, path, size) do
+  defp acquire_conversation_source(state, path, size, placement) do
     candidates = Buffer.local_file_pids(path)
-    windows = state.workspace.windows
-    visible = Enum.find(candidates, &Windows.find_by_buffer(windows, &1))
+    visible = visible_source_buffer(state, candidates, placement)
 
     case visible || Enum.find(state.workspace.buffers.list, &(&1 in candidates)) do
       buffer when is_pid(buffer) -> {:ok, buffer, :existing}
@@ -681,13 +768,26 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     end
   end
 
+  @spec visible_source_buffer(state(), [pid()], source_placement()) :: pid() | nil
+  defp visible_source_buffer(state, candidates, :replace) do
+    Enum.find(candidates, &Windows.find_by_buffer(state.workspace.windows, &1))
+  end
+
+  defp visible_source_buffer(state, candidates, {:verified, origin}) do
+    case verified_source_window(state.workspace.windows, origin, candidates) do
+      %Window{content: {:buffer, buffer}} -> buffer
+      nil -> nil
+    end
+  end
+
   @typep source_scope :: {String.t(), WorkspaceSnapshot.activation_id()} | nil
 
-  @spec open_local_source(state(), String.t(), source_scope()) :: project_open_result()
-  defp open_local_source(state, path, scope) do
+  @spec open_local_source(state(), String.t(), source_scope(), source_placement()) ::
+          project_open_result()
+  defp open_local_source(state, path, scope, placement) do
     with {:ok, size} <- regular_file_size(path),
-         {:ok, buffer, acquisition} <- acquire_conversation_source(state, path, size) do
-      case present_conversation_source(state, buffer, path, scope) do
+         {:ok, buffer, acquisition} <- acquire_conversation_source(state, path, size, placement) do
+      case present_conversation_source(state, buffer, path, scope, placement) do
         {:ok, opened} ->
           publish_manual_file(opened, buffer, path, acquisition)
           {:ok, opened}
@@ -700,14 +800,170 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     end
   end
 
-  @spec present_conversation_source(state(), pid(), String.t(), source_scope()) ::
+  @spec present_conversation_source(
+          state(),
+          pid(),
+          String.t(),
+          source_scope(),
+          source_placement()
+        ) ::
           {:ok, state()} | {:error, term()}
-  defp present_conversation_source(state, buffer, path, scope) do
-    with {:ok, backing_path, visit} <- Buffer.validate_local_file_navigation(buffer, path),
-         :ok <- current_source_scope(state, scope),
+  defp present_conversation_source(state, buffer, path, scope, placement) do
+    with {:ok, backing_path, visit} <- Buffer.validate_local_file_navigation(buffer, path) do
+      present_local_file(state, buffer, {visit, backing_path, path}, scope, placement)
+    end
+  end
+
+  @spec present_local_file(
+          state(),
+          pid(),
+          {Buffer.local_file_visit(), String.t(), String.t()},
+          source_scope(),
+          source_placement()
+        ) :: {:ok, state()} | {:error, term()}
+  defp present_local_file(state, buffer, {visit, backing_path, path}, scope, :replace) do
+    with :ok <- current_source_scope(state, scope),
          :ok <- current_local_file(buffer, visit, backing_path, path) do
       focus_conversation_file(state, buffer)
     end
+  end
+
+  defp present_local_file(state, buffer, {visit, backing_path, path}, scope, {:verified, origin}) do
+    with {:ok, staged, pane, replaced} <- stage_verified_source(state, buffer, origin),
+         {:ok, prepared} <-
+           WindowFocus.prepare_buffer_focus_result(
+             staged,
+             pane,
+             buffer,
+             state.workspace.buffers.active
+           ),
+         :ok <- current_source_scope(state, scope),
+         :ok <- replaceable_source(replaced),
+         :ok <- current_local_file(buffer, visit, backing_path, path),
+         :ok <- restore_verified_source_cursor(state, pane, buffer, prepared) do
+      accepted =
+        prepared
+        |> WindowFocus.prepared_buffer_focus_state()
+        |> Commands.Agent.scope_unfocus_input()
+        |> monitor_buffer(buffer)
+        |> Conversations.remember(origin)
+
+      {:ok, WindowFocus.commit_prepared_buffer_focus(prepared, accepted)}
+    end
+  end
+
+  @spec restore_verified_source_cursor(
+          state(),
+          Window.id(),
+          pid(),
+          WindowFocus.prepared_buffer_focus()
+        ) ::
+          :ok | {:error, :buffer_unavailable}
+  defp restore_verified_source_cursor(
+         %EditorState{workspace: %{windows: %{active: pane}, buffers: %{active: buffer}}},
+         pane,
+         buffer,
+         _prepared
+       ),
+       do: :ok
+
+  defp restore_verified_source_cursor(_state, _pane, _buffer, prepared),
+    do: WindowFocus.restore_prepared_buffer_cursor(prepared)
+
+  # Prefer the launching pane if it already shows the exact local file. Otherwise
+  # choose its first ordinary occurrence in tree order, not a popup or namesake.
+  @spec verified_source_window(Windows.t(), Conversation.id(), [pid()]) :: Window.t() | nil
+  defp verified_source_window(windows, origin, candidates) do
+    launcher = source_launcher(windows, origin)
+
+    if ordinary_source_window?(launcher, candidates),
+      do: launcher,
+      else: first_ordinary_source(windows, candidates)
+  end
+
+  @spec ordinary_source_window?(Window.t() | nil, [pid()]) :: boolean()
+  defp ordinary_source_window?(%Window{content: {:buffer, buffer}} = window, candidates),
+    do: Windows.ordinary?(window) and buffer in candidates
+
+  defp ordinary_source_window?(_window, _candidates), do: false
+
+  @spec first_ordinary_source(Windows.t(), [pid()]) :: Window.t() | nil
+  defp first_ordinary_source(windows, candidates) do
+    windows.tree
+    |> WindowTree.leaves()
+    |> Enum.find_value(fn id ->
+      window = Map.fetch!(windows.map, id)
+      if ordinary_source_window?(window, candidates), do: window
+    end)
+  end
+
+  @spec source_launcher(Windows.t(), Conversation.id()) :: Window.t() | nil
+  defp source_launcher(windows, origin) do
+    with {_id, %Window{launched_from: id}} when is_integer(id) <-
+           Windows.find_conversation(windows, origin),
+         {:ok, window} <- Windows.fetch(windows, id) do
+      if Windows.ordinary?(window), do: window
+    else
+      _unavailable -> nil
+    end
+  end
+
+  @spec stage_verified_source(state(), pid(), Conversation.id()) ::
+          {:ok, state(), Window.id(), pid() | nil} | {:error, term()}
+  defp stage_verified_source(state, buffer, origin) do
+    case verified_source_window(state.workspace.windows, origin, [buffer]) do
+      %Window{id: pane} ->
+        {:ok, state, pane, nil}
+
+      nil ->
+        case source_launcher(state.workspace.windows, origin) do
+          %Window{} = source -> stage_unmounted_source(state, source, buffer)
+          nil -> {:error, :source_pane_unavailable}
+        end
+    end
+  end
+
+  @spec stage_unmounted_source(state(), Window.t(), pid()) ::
+          {:ok, state(), Window.id(), pid() | nil} | {:error, :buffer_unavailable}
+  defp stage_unmounted_source(state, source, buffer) do
+    replaced =
+      case source.content do
+        {:buffer, previous} -> previous
+        {:empty, :semantic} -> nil
+      end
+
+    window =
+      source
+      |> Window.show_buffer(buffer)
+      |> Window.remember_cursor(Buffer.cursor_checkpoint(buffer))
+
+    buffers = state.workspace.buffers
+
+    buffers =
+      if buffer in buffers.list, do: buffers, else: Buffers.add_background(buffers, buffer)
+
+    workspace =
+      state.workspace
+      |> SessionState.replace_window(source.id, window)
+      |> SessionState.set_launchpad(nil)
+
+    workspace =
+      if state.workspace.windows.active == source.id,
+        do: SessionState.activate_buffer(workspace, Buffers.switch_to_pid(buffers, buffer)),
+        else: SessionState.set_buffers(workspace, buffers)
+
+    {:ok, %{state | workspace: workspace}, source.id, replaced}
+  catch
+    :exit, _reason -> {:error, :buffer_unavailable}
+  end
+
+  @spec replaceable_source(pid() | nil) :: :ok | {:error, :source_pane_unavailable}
+  defp replaceable_source(nil), do: :ok
+
+  defp replaceable_source(buffer) do
+    if Buffer.dirty?(buffer), do: {:error, :source_pane_unavailable}, else: :ok
+  catch
+    :exit, _reason -> {:error, :source_pane_unavailable}
   end
 
   @spec current_source_scope(state(), source_scope()) :: :ok | {:error, :project_changed}
@@ -716,16 +972,34 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   defp current_source_scope(state, {root, activation}),
     do: current_project(state, root, activation)
 
-  @spec focus_conversation_file(state(), pid()) :: {:ok, state()} | {:error, term()}
-  defp focus_conversation_file(state, buffer) do
+  @spec focus_conversation_file(state(), pid(), conversation_cursor()) ::
+          {:ok, state()} | {:error, term()}
+  defp focus_conversation_file(state, buffer, cursor \\ :saved_cursor) do
     case Windows.find_by_buffer(state.workspace.windows, buffer) do
-      {window, _source} ->
-        with {:ok, focused} <- WindowFocus.focus_buffer_result(state, window, buffer),
+      {window_id, window} ->
+        with {:ok, state} <- remember_positioned_cursor(state, window, cursor),
+             {:ok, focused} <- WindowFocus.focus_buffer_result(state, window_id, buffer),
              do: {:ok, monitor_buffer(focused, buffer)}
 
       nil ->
         state |> MingaEditor.Agent.ConversationWorkflow.focus_source() |> show_source_file(buffer)
     end
+  end
+
+  @spec remember_positioned_cursor(state(), Window.t(), conversation_cursor()) ::
+          {:ok, state()} | {:error, :buffer_unavailable}
+  defp remember_positioned_cursor(state, _window, :saved_cursor), do: {:ok, state}
+
+  defp remember_positioned_cursor(
+         state,
+         %Window{content: {:buffer, buffer}} = window,
+         :positioned_cursor
+       ) do
+    target = Window.remember_cursor(window, Buffer.cursor_checkpoint(buffer))
+    workspace = SessionState.replace_window(state.workspace, window.id, target)
+    {:ok, %{state | workspace: workspace}}
+  catch
+    :exit, _reason -> {:error, :buffer_unavailable}
   end
 
   @spec show_source_file(state(), pid()) :: {:ok, state()} | {:error, :source_pane_unavailable}
@@ -820,16 +1094,18 @@ defmodule MingaEditor.Handlers.BufferRegistry do
 
   # A confirmed open of a local file leaves the conversation for an ordinary file pane.
   # Previews, scratch buffers and remote files keep their existing destination.
-  @spec present_from_conversation(state(), BufferMetadata.t()) ::
+  @spec present_from_conversation(state(), BufferMetadata.t(), conversation_cursor()) ::
           {:ok, state()} | :not_from_conversation
-  defp present_from_conversation(state, %BufferMetadata{
-         context: :open,
-         path: path,
-         buffer_pid: buffer
-       })
+  defp present_from_conversation(state, metadata, cursor \\ :saved_cursor)
+
+  defp present_from_conversation(
+         state,
+         %BufferMetadata{context: :open, path: path, buffer_pid: buffer},
+         cursor
+       )
        when is_binary(path) do
     if conversation_in_front?(state) and local_file_buffer?(buffer) do
-      case focus_conversation_file(state, buffer) do
+      case focus_conversation_file(state, buffer, cursor) do
         {:ok, _opened} = result -> result
         {:error, _reason} -> :not_from_conversation
       end
@@ -838,7 +1114,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     end
   end
 
-  defp present_from_conversation(_state, _metadata), do: :not_from_conversation
+  defp present_from_conversation(_state, _metadata, _cursor), do: :not_from_conversation
 
   @spec local_file_buffer?(pid()) :: boolean()
   defp local_file_buffer?(buffer) do

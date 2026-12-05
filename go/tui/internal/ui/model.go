@@ -58,6 +58,11 @@ type Model struct {
 	zones              *zoneManager
 	presentedClick     *presentedMouseClick
 	tasksKeyboard      *tasksKeyboardPresentation
+	reviewConfirm      *reviewConfirmationPresentation
+	taskReviews        map[uint16]taskReviewState
+	taskReviewPaint    *taskReviewPaint
+	taskReviewFit      taskReviewFit
+	taskReviewKeys     *taskReviewKeyPresentation
 	gitStatusHits      *gitStatusHits
 	gitHitRevision     uint64
 	reviewHitRevision  uint64
@@ -119,6 +124,9 @@ type Model struct {
 	// a tab_reorder or file_tree_drop gui_action (ticket #2229, AC3). It is nil
 	// when no draggable press is active.
 	mouseDrag *chromeDrag
+	// rawMouseDrag keeps a divider's BEAM-owned capture ahead of semantic text
+	// hit testing after the pointer crosses into another pane.
+	rawMouseDrag bool
 	// textDrag preserves the pane that owned a body-text press. Drag and release
 	// stay attached to that pane even when the pointer crosses another split.
 	textDrag *editorTextDrag
@@ -203,6 +211,8 @@ func newModel(width, height uint16, out chan<- []byte, done <-chan struct{}, get
 		zones:                          newZoneManager(),
 		presentedClick:                 &presentedMouseClick{},
 		tasksKeyboard:                  &tasksKeyboardPresentation{},
+		reviewConfirm:                  &reviewConfirmationPresentation{},
+		taskReviewKeys:                 &taskReviewKeyPresentation{},
 		frames:                         renderframe.New(),
 		chrome:                         map[byte]protocol.ChromePayload{},
 		activePalette:                  bootstrapPalette(),
@@ -405,6 +415,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lineCache.reset()
 		m.layout = m.computeLayout()
 		m.fitOutputDrawer()
+		m.reportTaskReviewFit()
 		m.reportGridResize()
 	case presentedTasksKey:
 		m.endFoldMotionForInput(msg.key)
@@ -421,6 +432,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case presentedTasksPaste:
 		if msg.offer != 0 && msg.text != "" {
 			m.sendSemanticInput(protocol.EncodeGUIActMenuFilterText(msg.offer, msg.text))
+		}
+	case presentedReviewChoice:
+		m.sendSemanticInput(protocol.EncodeGUISemanticItemActivate(4, 1, msg.generation, []byte(msg.choice)))
+	case presentedTaskReviewKey:
+		if msg.target.offer != 0 {
+			m.sendSemanticInput(protocol.EncodeTaskReviewDecision(msg.target.window, msg.target.generation, msg.target.offer, msg.kind))
 		}
 	case tea.KeyPressMsg:
 		component, _ := m.focusedComponent()
@@ -499,7 +516,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.send(pastePacket(msg)) {
 			component, _ := m.focusedComponent()
 			if component == "completion" || m.completionInputPending() {
-				m.fenceCompletionPaste()
+				m.discardUnsequencedCompletionPreview()
 			}
 			if component == "picker" {
 				m.pickerAwaitingPaste = true
@@ -528,6 +545,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
+		if m.rawMouseDrag && isRawDividerContinuation(msg) {
+			if packet, ok := m.mousePacket(msg); ok {
+				m.send(packet)
+				if _, release := msg.(tea.MouseReleaseMsg); release {
+					m.rawMouseDrag = false
+				}
+			}
+			m.presentedClick.take()
+			break
+		}
 		if m.presentedClick.openSidebarHit && (m.actMenu().Visible == 1 || m.pickerVisible() || m.whichKeyVisible()) {
 			// Do not open or drop a file behind a newly committed modal that has not been painted yet.
 			m.presentedClick.take()
@@ -555,8 +582,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if hit.fileTreeRow != nil {
 				m.mouseDrag = hit.fileTreeRow.dragOrigin()
 			}
-			if hit.packet != nil {
-				m.send(hit.packet)
+			if hit.packet != nil && m.send(hit.packet) && hit.completionWheel {
+				m.discardUnsequencedCompletionPreview()
 			}
 			break
 		}
@@ -641,6 +668,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.send(packet)
 					}
 				} else if packet, ok := m.mousePacket(msg); ok {
+					if click, press := msg.(tea.MouseClickMsg); press && click.Button == tea.MouseLeft {
+						m.rawMouseDrag = m.splitSeparatorAt(click.X, click.Y)
+					}
+					if _, release := msg.(tea.MouseReleaseMsg); release {
+						m.rawMouseDrag = false
+					}
 					m.send(packet)
 				}
 			}
@@ -665,6 +698,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.applyCommands(msg.Commands)
 		m.layout = m.computeLayout()
 		m.fitOutputDrawer()
+		m.reportTaskReviewFit()
 		m.publishTextPresentationInputModel()
 		m.reportGridResize()
 	case port.LogMsg:
@@ -834,6 +868,10 @@ func agentTranscriptScrollRows(msg tea.KeyPressMsg, page int) (int, bool) {
 // compose-time observation per frame; it is where the line-cache win shows up.
 func (m *Model) composeBody() string {
 	start := time.Now()
+	m.taskReviewPaint = nil
+	if len(m.taskReviews) != 0 {
+		m.taskReviewPaint = &taskReviewPaint{}
+	}
 	m.lineCache.resetCounters()
 	var gutterHits []gutterActHit
 	content, hits, fitted := m.renderBody(&gutterHits)
@@ -950,9 +988,13 @@ func (m Model) View() tea.View {
 	view.KeyboardEnhancements.ReportEventTypes = true
 	if binding := m.tasksKeyboardForView(paintedMenu); binding != nil {
 		view.InputBinding = binding.binding
+	} else if binding := m.reviewConfirmationInput(); binding != nil {
+		view.InputBinding = binding
+	} else if binding := m.taskReviewKeyboard(layers); binding != nil {
+		view.InputBinding = binding
 	}
-	if paintedMenu.offer != 0 {
-		return view // The modal presents its committed filter; no caret behind it.
+	if paintedMenu.offer != 0 || m.switcherVisible() {
+		return view // The modal presents its committed query; no caret behind it.
 	}
 	if m.outputDrawerFocused() {
 		return view
@@ -992,6 +1034,12 @@ func (m Model) residentCursorPosition() (int, int, byte, bool) {
 			continue
 		}
 		window := m.frames.Windows[id]
+		if _, review := m.taskReviews[id]; review {
+			if p := m.taskReviewPaint; p != nil && p.cursor.window == id && p.cursor.visible {
+				return p.cursor.x, p.cursor.y, window.CursorShape, true
+			}
+			continue
+		}
 		gutter, hasGutter := m.windowGutter(id)
 		width, height := m.windowRenderDimensions(window, hasGutter, gutter)
 		start := m.presentationSourceStart(window, height)
@@ -1112,7 +1160,8 @@ func (m *Model) applyMutation(command protocol.Command) {
 		// their wire payloads into terminal chrome.
 		if command.Chrome.Opcode == generated.OPGuiAgentTranscript ||
 			command.Chrome.Opcode == generated.OPGuiSubagentPeekTranscript ||
-			command.Chrome.Opcode == generated.OPGuiGutter {
+			command.Chrome.Opcode == generated.OPGuiGutter ||
+			command.Chrome.Opcode == generated.OPGuiTaskReview {
 			return
 		}
 		if command.Chrome.Opcode == generated.OPGuiAgentHelp {

@@ -60,6 +60,7 @@ final class FocusConformanceHarness {
         "pointer_returned": "pointerReturnedToEditor",
         "agent_overlay_visibility_changed": "agentOverlayVisibilityDidChange",
         "responder_registered": "register",
+        "responder_attached": "nativeResponderDidAttach",
         "responder_unregistered": "unregister",
         "native_text_editing_ended": "nativeTextEditingDidEnd",
         "first_frame_rendered": "firstFrameDidRender"
@@ -115,8 +116,17 @@ final class FocusConformanceHarness {
         case "responder_registered":
             let kind = try responderKind(args)
             let field = try #require(self.field(for: kind))
-            if field.superview == nil { container.addSubview(field) }
+            if args["attached"] as? Bool == false {
+                field.removeFromSuperview()
+            } else if field.superview == nil {
+                container.addSubview(field)
+            }
             policy.register(field, as: kind)
+        case "responder_attached":
+            let kind = try responderKind(args)
+            let field = try #require(self.field(for: kind))
+            if field.superview == nil { container.addSubview(field) }
+            policy.nativeResponderDidAttach(field, as: kind)
         case "responder_unregistered":
             let kind = try responderKind(args)
             let field = try #require(self.field(for: kind))

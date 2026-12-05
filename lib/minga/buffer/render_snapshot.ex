@@ -8,6 +8,7 @@ defmodule Minga.Buffer.RenderSnapshot do
   then fetch a range at that exact version; a concurrent edit returns `:stale`.
   """
 
+  alias Minga.Buffer.Lines
   alias Minga.Buffer.State, as: BufState
 
   @enforce_keys [
@@ -29,7 +30,7 @@ defmodule Minga.Buffer.RenderSnapshot do
     :revision_handle,
     :ends_with_newline
   ]
-  defstruct [{:extra_ranges, []}, {:cursor_text, nil} | @enforce_keys]
+  defstruct [{:extra_ranges, []}, {:cursor_text, nil}, {:review_revision, nil} | @enforce_keys]
 
   @typedoc """
   A further changed line range read in the same buffer call: its first line, that line's byte offset,
@@ -57,6 +58,7 @@ defmodule Minga.Buffer.RenderSnapshot do
           read_only: boolean(),
           first_line_byte_offset: non_neg_integer(),
           version: non_neg_integer(),
+          review_revision: pos_integer() | nil,
           options: %{atom() => term()},
           decorations: Minga.Core.Decorations.t(),
           change_sequence: non_neg_integer(),
@@ -74,11 +76,8 @@ defmodule Minga.Buffer.RenderSnapshot do
   text is 1. An empty document, and one that is only a newline, have line 0 as their last line of text.
   """
   @spec last_text_line(t()) :: non_neg_integer()
-  def last_text_line(%__MODULE__{line_count: line_count, ends_with_newline: true})
-      when line_count > 1,
-      do: line_count - 2
-
-  def last_text_line(%__MODULE__{line_count: line_count}), do: max(line_count - 1, 0)
+  def last_text_line(%__MODULE__{} = snapshot),
+    do: Lines.last_text_line(snapshot.line_count, snapshot.ends_with_newline)
 
   @doc "Returns every line range the snapshot holds, ascending."
   @spec line_ranges(t()) :: [{non_neg_integer(), non_neg_integer()}]

@@ -1,6 +1,9 @@
 defmodule MingaEditor.Renderer.SearchHighlightTest do
   use ExUnit.Case, async: true
 
+  import MingaEditor.CommandStateHelpers, only: [start_buffer: 1]
+
+  alias Minga.Buffer
   alias Minga.Core.Decorations
   alias Minga.Editing.Search.Match
   alias Minga.Mode.CommandState
@@ -16,6 +19,8 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
       SessionState.transition_mode(%SessionState{}, :command, CommandState.new("%s/x/é/g"))
 
     editor = %EditorState{workspace: workspace}
+    buffer = start_buffer(String.duplicate("\n", 10) <> "αx x\nunchanged\nxx!")
+    {:ok, snapshot} = Buffer.render_lines(buffer, Buffer.version(buffer), 10, 3)
 
     assert {["αé é", "unchanged", "éé!"],
             [
@@ -24,7 +29,26 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
               %Match{line: 12, col: 0, length: 2},
               %Match{line: 12, col: 2, length: 2}
             ]} =
-             SearchHighlight.maybe_substitute_preview(editor, ["αx x", "unchanged", "xx!"], 10)
+             SearchHighlight.maybe_substitute_preview(editor, snapshot.lines, 10, snapshot)
+  end
+
+  test "current-line and explicit range previews leave other lines unchanged" do
+    buffer = start_buffer("x\nx\nx\nx")
+    :ok = Buffer.move_to(buffer, {1, 0})
+    {:ok, snapshot} = Buffer.render_lines(buffer, Buffer.version(buffer), 0, 4)
+
+    for {command, expected, matches} <- [
+          {"s/x/é/g", ["x", "é", "x", "x"], [Match.new(1, 0, 2)]},
+          {"2,3s/x/é/g", ["x", "é", "é", "x"], [Match.new(1, 0, 2), Match.new(2, 0, 2)]}
+        ] do
+      workspace =
+        SessionState.transition_mode(%SessionState{}, :command, CommandState.new(command))
+
+      editor = %EditorState{workspace: workspace}
+
+      assert SearchHighlight.maybe_substitute_preview(editor, snapshot.lines, 0, snapshot) ==
+               {expected, matches}
+    end
   end
 
   test "advancing confirmation repaints the current match without changing visible matches" do
@@ -32,7 +56,7 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
     first = Match.new(0, 0, 1)
     second = Match.new(1, 1, 1)
     matches = [first, second]
-    mode_state = SubstituteConfirmState.new(matches, "x", "y", Enum.join(lines, "\n"))
+    mode_state = SubstituteConfirmState.new(matches, "x", "y", Enum.join(lines, "\n"), self(), 0)
     workspace = SessionState.transition_mode(%SessionState{}, :substitute_confirm, mode_state)
     editor = %EditorState{workspace: workspace}
 
@@ -41,7 +65,7 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
     assert SearchHighlight.search_matches_for_lines(editor, lines, 0) == matches
     current = SearchHighlight.current_confirm_match(editor)
     assert current == first
-    key = SearchHighlight.composition_key(editor)
+    key = SearchHighlight.composition_key(editor, 0, 0)
 
     {before_decorations, cache} =
       ContentHelpers.merge_search_decorations(base, matches, current, colors, nil)
@@ -56,7 +80,7 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
     assert SearchHighlight.search_matches_for_lines(editor, lines, 0) == matches
     current = SearchHighlight.current_confirm_match(editor)
     assert current == second
-    refute SearchHighlight.composition_key(editor) == key
+    refute SearchHighlight.composition_key(editor, 0, 0) == key
 
     {after_decorations, _cache} =
       ContentHelpers.merge_search_decorations(base, matches, current, colors, cache)
@@ -66,6 +90,30 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
 
     editor = %{editor | workspace: SessionState.transition_mode(workspace, :normal, next)}
     assert SearchHighlight.current_confirm_match(editor) == nil
+  end
+
+  test "word search highlights complete matches and changing to a substring query repaints them" do
+    alias MingaEditor.RenderPipeline.WorkspaceIntent
+    alias MingaEditor.State.Search
+
+    lines = ["éclair xéclair éclair", "éclairx"]
+    search = Search.record(%Search{}, "éclair", :forward, cursor_word: true)
+    workspace = SessionState.set_search(%SessionState{}, search)
+    projection = Search.render_snapshot(search, nil, {0, 0})
+    state = %{workspace: WorkspaceIntent.from_workspace(workspace, projection)}
+
+    assert SearchHighlight.search_matches_for_lines(state, lines, 0) ==
+             [Match.new(0, 0, 7), Match.new(0, 17, 7)]
+
+    substring = Search.record(search, "éclair", :forward)
+    workspace = SessionState.set_search(workspace, substring)
+    next = %{workspace: WorkspaceIntent.from_workspace(workspace, projection)}
+
+    refute SearchHighlight.composition_key(state, 0, 0) ==
+             SearchHighlight.composition_key(next, 0, 0)
+
+    assert SearchHighlight.search_matches_for_lines(next, lines, 0) ==
+             [Match.new(0, 0, 7), Match.new(0, 9, 7), Match.new(0, 17, 7), Match.new(1, 0, 7)]
   end
 
   defp background(decorations, line) do

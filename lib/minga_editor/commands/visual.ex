@@ -18,6 +18,7 @@ defmodule MingaEditor.Commands.Visual do
 
   @command_specs [
     {:delete_visual_selection, "Delete visual selection", true},
+    {:change_visual_selection, "Change visual selection", true},
     {:yank_visual_selection, "Yank visual selection", true},
     {:select_all, "Select all", true}
   ]
@@ -35,6 +36,34 @@ defmodule MingaEditor.Commands.Visual do
 
   def execute(state, :copy_or_interrupt) do
     MingaEditor.Input.Interrupt.interrupt(state)
+  end
+
+  def execute(
+        %{
+          workspace: %{
+            buffers: %{active: buf},
+            editing: %{mode_state: %VisualState{visual_type: :line} = ms}
+          }
+        } = state,
+        :change_visual_selection
+      ) do
+    if Buffer.read_only?(buf) do
+      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
+    else
+      {anchor_line, _} = ms.visual_anchor
+      {cursor_line, _} = Buffer.cursor(buf)
+      first_line = min(anchor_line, cursor_line)
+      last_line = max(anchor_line, cursor_line)
+      {:ok, text} = Buffer.change_lines(buf, first_line, last_line)
+      put_register(state, text, :delete, :linewise)
+    end
+  end
+
+  def execute(
+        %{workspace: %{editing: %{mode_state: %VisualState{visual_type: :char}}}} = state,
+        :change_visual_selection
+      ) do
+    execute(state, :delete_visual_selection)
   end
 
   def execute(
@@ -58,14 +87,12 @@ defmodule MingaEditor.Commands.Visual do
           {cursor_line, _} = cursor
           start_line = min(anchor_line, cursor_line)
           end_line = max(anchor_line, cursor_line)
-          text = Buffer.content_on_lines(buf, start_line, end_line)
+          text = Buffer.linewise_register_text(buf, start_line, end_line)
           Buffer.delete_lines(buf, start_line, end_line)
-          {text <> "\n", :linewise}
+          {text, :linewise}
       end
 
-    state = Helpers.put_register(state, yanked, :delete, reg_type)
-    if agent_chat_window?(state), do: Minga.Clipboard.write(yanked)
-    state
+    put_register(state, yanked, :delete, reg_type)
   end
 
   def execute(
@@ -87,14 +114,10 @@ defmodule MingaEditor.Commands.Visual do
           {cursor_line, _} = cursor
           start_line = min(anchor_line, cursor_line)
           end_line = max(anchor_line, cursor_line)
-          {Buffer.content_on_lines(buf, start_line, end_line) <> "\n", :linewise}
+          {Buffer.linewise_register_text(buf, start_line, end_line), :linewise}
       end
 
-    state = Helpers.put_register(state, yanked, :yank, reg_type)
-
-    # Auto-copy to system clipboard when yanking from the agent chat buffer,
-    # since the primary use case is copying text out of the chat.
-    if agent_chat_window?(state), do: Minga.Clipboard.write(yanked)
+    state = put_register(state, yanked, :yank, reg_type)
 
     {flash_start, flash_end} =
       case visual_type do
@@ -170,6 +193,9 @@ defmodule MingaEditor.Commands.Visual do
       nil ->
         state
 
+      {start_pos, end_pos} when start_pos > end_pos ->
+        state
+
       {start_pos, end_pos} ->
         # Move the cursor to the end, then install the visual anchor.
         Buffer.move_to(buf, end_pos)
@@ -231,6 +257,17 @@ defmodule MingaEditor.Commands.Visual do
   defp visual_type_for_text_object(_spec), do: :char
 
   commands(@command_specs)
+
+  # Copies from the agent chat are explicitly system clipboard operations.
+  @spec put_register(state(), String.t(), :yank | :delete, MingaEditor.State.Registers.reg_type()) ::
+          state()
+  defp put_register(state, text, kind, reg_type) do
+    if agent_chat_window?(state) do
+      Helpers.put_register_and_sync(state, text, kind, reg_type)
+    else
+      Helpers.put_register(state, text, kind, reg_type)
+    end
+  end
 
   # Checks if the active window is an agent chat window by inspecting
   # the window's content field (structural check, no GenServer call).

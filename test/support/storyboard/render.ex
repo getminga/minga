@@ -313,6 +313,7 @@ defmodule Minga.Test.Storyboard.Render do
     :minibuffer,
     :agent_chat,
     :subagent_peek,
+    :edit_timeline,
     :task_review
   ]
 
@@ -322,9 +323,11 @@ defmodule Minga.Test.Storyboard.Render do
     :tasks_drawer,
     :diagnostics_drawer,
     :quickfix_drawer,
+    :switcher_drawer,
     :output_drawer,
     :minibuffer,
     :agent_chat,
+    :edit_timeline,
     :task_review,
     :result_list
   ]
@@ -352,6 +355,11 @@ defmodule Minga.Test.Storyboard.Render do
     open = Enum.filter(@grid_chrome, &Model.open?(model, &1))
 
     open =
+      if Model.open?(model, :picker) and model.ui.picker.presentation == :switcher,
+        do: [:switcher_drawer | open],
+        else: open
+
+    open =
       if Enum.any?(Model.modeline_segments(model), fn
            %{id: :filename, text: name} -> name in ["*file-list* [RO]", "*quickfix* [RO]"]
            _other -> false
@@ -377,6 +385,9 @@ defmodule Minga.Test.Storyboard.Render do
   end
 
   @spec macos_chrome_key(atom(), Model.t()) :: String.t()
+  defp macos_chrome_key(:minibuffer, %Model{ui: %{minibuffer: %{mode: :review_confirm}}}),
+    do: "review_confirm"
+
   defp macos_chrome_key(:minibuffer, %Model{ui: %{minibuffer: minibuffer}}) do
     count = length(minibuffer.candidates)
     overflow = if minibuffer.total_candidates > count, do: ":overflow", else: ""
@@ -510,6 +521,17 @@ defmodule Minga.Test.Storyboard.Render do
 
   @spec extra_targets(String.t()) :: [target()]
   defp extra_targets(@compact_macos_scenario), do: [macos_target(@compact_macos_size)]
+
+  defp extra_targets(id)
+       when id in [
+              "minga.review.buffer",
+              "minga.review.diff_inline",
+              "minga.review.keep_all.confirm",
+              "minga.review.all_decided",
+              "minga.review.empty",
+              "minga.reject_all.confirm"
+            ],
+       do: [macos_target(@compact_macos_size)]
 
   defp extra_targets(_id), do: []
 

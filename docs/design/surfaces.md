@@ -10,6 +10,8 @@ The title names the focused window, which is what macOS shows in the Window menu
 
 When the conversation has focus and no file of its own, leave the title bar's centre and the modeline's file slot empty. The wordmark, mode and task status stay.
 
+When the Review pane has focus on macOS, the title and modeline describe the selected source change instead of repeating the Review buffer name. The TUI still names the focused Review buffer in its modeline, as shown on the terminal review board.
+
 ## Modeline
 
 The modeline is the spine. It is the one place state is always visible.
@@ -148,10 +150,13 @@ Two ways to review, for two situations.
 - "Unreviewed" and "Kept" sections as a tree of files and changes, each change described in words ("@@ 231 replaced 1 line with 3").
 - Keys in the header: `y` keep, `n` reject, `=` diff, `Y` keep all, `]h` next, `↩` go to, `q` close.
 - `:Minga review` also fills the quickfix list with unreviewed changes, so `]q` and `:cdo` work.
+- On macOS, the pane header names `*minga-review*`, the title says `chrome_state.ex review · lib/minga_editor/session`, and the modeline names the selected source file and change position. The source facts disappear when no change is selected.
 
 ## Conversation and composer
 
 `SPC a v` opens the conversation as a split buffer, and `SPC a v` again or `q` in Normal mode outside the composer closes it. Messages are calm: a speaker label in its role colour ("You" in the you role, "Minga" in the minga role, see [themes](themes.md)) above plain text, no bubbles. Tool steps are one sentence each with a state glyph ("Read native.ex and found where 429s are classified", "Test run failed · 1 failure"). The header identifies the conversation and its model and provides its controls. The modeline reports Minga's state.
+
+An underlined filename beside a completed edit opens that exact local project file in the editor. From transcript Normal mode, `gf` offers the same verified steps, with directories and step context to distinguish repeated filenames. `SPC a v` returns to the conversation and its draft. A filename link is not a line-number link, and an assistant's Markdown local URL is not an editor action. The TUI sends the same in-app action as macOS rather than handing a local URL to the terminal.
 
 The composer is a real buffer. It starts in Insert; `↩` is a newline in Insert; Normal-mode `↩` or ⌘↩ sends (steering while Minga works); `⌥↩` queues the next message; ⌘. stops. Its key hints appear only while it has focus.
 
@@ -168,6 +173,8 @@ Minga's replies are markdown, but the frontends never parse it. The BEAM sends s
 ## Switcher
 
 `SPC ,` (or `SPC b b`) opens a drawer with a prompt at the top: "Find file ›". You type into the prompt, so actions are rows you move to, or the few established picker keys (see [keys](keys.md#file-switcher)).
+
+The switcher occupies the drawer slot above the modeline: on macOS it is outside the editor grid, and in the terminal it floats over dimmed code. It has no separate preview. Escape restores the covered drawer without discarding its selection or reading position. The ordinary project file picker (`SPC SPC`) still opens as a popup with preview.
 
 Sections:
 

@@ -24,6 +24,7 @@ defmodule MingaEditor.Commands.HelpersRegisterTest do
   defp make_state(active_register) do
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: nil},
+      interaction: Minga.Test.ClipboardFixture.interaction(),
       workspace: %SessionState{
         editing: %MingaEditor.VimState{
           mode: :normal,
@@ -140,6 +141,8 @@ defmodule MingaEditor.Commands.HelpersRegisterTest do
       state = put_reg(state, "world\n", :yank, :linewise)
 
       assert get_reg(state, "a") == {"hello\nworld\n", :linewise}
+      assert get_reg(state, "") == {"hello\nworld\n", :linewise}
+      assert get_reg(state, "0") == {"world\n", :linewise}
     end
 
     test "appending to an empty register is the same as writing" do
@@ -236,6 +239,7 @@ defmodule MingaEditor.Commands.HelpersRegisterTest do
 
   describe "explicit + register" do
     test "writes to unnamed and yank, resets active" do
+      Minga.Test.ClipboardFixture.start!()
       test_pid = self()
 
       stub(Minga.Clipboard.Mock, :write, fn text ->

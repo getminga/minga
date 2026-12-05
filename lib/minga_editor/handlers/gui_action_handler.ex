@@ -19,6 +19,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.SignatureHelpWorkflow
+  alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias Minga.FileWatcher
   alias Minga.Git
   alias Minga.LSP.Supervisor, as: LspSupervisor
@@ -46,7 +47,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.UI.Popup.Lifecycle, as: PopupLifecycle
   alias MingaEditor.PickerUI
   alias MingaEditor.Session.State
-  alias MingaEditor.Viewport
   alias MingaEditor.Target
   alias MingaEditor.VimState
   alias MingaEditor.Window
@@ -119,6 +119,12 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          {:agent_read_retained_output, %MingaEditor.Agent.RetainedOutputTarget{} = target}
        ),
        do: MingaEditor.Agent.RetainedOutputTarget.open(state, target)
+
+  defp dispatch_action(
+         state,
+         {:agent_open_transcript_source, %MingaEditor.Agent.TranscriptSourceTarget{} = target}
+       ),
+       do: MingaEditor.Agent.TranscriptSourceTarget.open(state, target)
 
   defp dispatch_action(
          state,
@@ -199,6 +205,24 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:quickfix_drawer_action, offer, action}),
     do: MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(state, offer, action)
+
+  defp dispatch_action(
+         state,
+         {:task_review_action, window, generation, offer, {:press, line, field}}
+       ),
+       do: TaskReviewWorkflow.press(state, window, generation, line, field, offer)
+
+  defp dispatch_action(
+         state,
+         {:task_review_action, window, generation, offer, {:decision, command}}
+       ),
+       do: TaskReviewWorkflow.decide_presented(state, window, generation, offer, command)
+
+  defp dispatch_action(
+         state,
+         {:task_review_action, window, generation, 0, {:fit, columns, rows}}
+       ),
+       do: TaskReviewWorkflow.fit(state, window, generation, columns, rows)
 
   defp dispatch_action(state, {:output_drawer_action, offer, stream, action}),
     do: OutputDrawerWorkflow.click(state, offer, stream, action)
@@ -480,19 +504,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:execute_command, "redo"}),
     do: execute_history_command(state, :redo)
 
-  # The Edit menu's Select All selects the text you are in. While the composer has
-  # the keys that text is the draft, not the file behind the conversation.
-  defp dispatch_action(
-         %{workspace: %{keymap_scope: :agent, agent_ui: %{panel: %{input_focused: true}}}} =
-           state,
-         {:execute_command, "select_all"}
-       ) do
-    MingaEditor.Input.AgentPanel.with_prompt_buffer(state, fn draft ->
-      draft
-      |> Commands.execute(:select_all)
-      |> normalize_command_result()
-    end)
-  end
+  defp dispatch_action(state, {:execute_command, "select_all"}),
+    do: execute_text_command(state, &normalize_command_result(Commands.execute(&1, :select_all)))
 
   # The header names its Agent surface even when another panel owns keyboard focus.
   defp dispatch_action(state, {:execute_command, "agent_toggle_help"}),
@@ -517,6 +530,19 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       )
     else
       _mismatch -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "copy_git_path:" <> target}) do
+    panel = SidebarWorkflow.git_status_panel(state)
+
+    with [panel_text, section_text, path] <- String.split(target, ":", parts: 3),
+         {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
+         {section, ""} when section in 0..3 <- Integer.parse(section_text),
+         %Git.StatusEntry{path: ^path} <- GitStatusPanel.entry(panel, panel_id, path, section) do
+      Commands.Helpers.force_clipboard_sync(state, path)
+    else
+      _stale -> state
     end
   end
 
@@ -599,8 +625,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:scroll_to_line, window_id, generation, line}) do
     with_target(state, {:window, window_id, generation}, fn
       {:window, window} ->
-        viewport = Viewport.put_top(window.viewport, scroll_target_top(window, max(line, 0)))
-        updated = scroll_to_line_commit(window, viewport)
+        updated =
+          BufferScroll.seek_line(state, window, max(line, 0), System.monotonic_time(:millisecond))
 
         windows =
           Windows.set_map(
@@ -683,11 +709,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, :cmd_copy) do
-    MingaEditor.Agent.PromptInput.command(state, &Commands.Editing.execute(&1, :cmd_copy))
+    execute_text_command(state, &Commands.Editing.execute(&1, :cmd_copy))
   end
 
   defp dispatch_action(state, :cmd_cut) do
-    MingaEditor.Agent.PromptInput.command(state, &Commands.Editing.execute(&1, :cmd_cut))
+    execute_text_command(state, &Commands.Editing.execute(&1, :cmd_cut))
   end
 
   defp dispatch_action(state, {:git_open_file, panel_id, path, section}) do
@@ -795,11 +821,22 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   @spec execute_history_command(state(), :undo | :redo) :: state()
   defp execute_history_command(state, command) do
-    state
-    |> Commands.execute(command)
-    |> normalize_command_result()
-    |> CompletionHandling.dismiss()
-    |> SignatureHelpWorkflow.dismiss()
+    execute_text_command(state, fn target ->
+      target
+      |> Commands.execute(command)
+      |> normalize_command_result()
+      |> CompletionHandling.dismiss()
+      |> SignatureHelpWorkflow.dismiss()
+    end)
+  end
+
+  @spec execute_text_command(state(), (state() -> state())) :: state()
+  defp execute_text_command(state, operation) do
+    case MingaEditor.FocusOwner.buffer_edit_target(state) do
+      :document -> operation.(state)
+      :composer -> MingaEditor.Input.AgentPanel.with_prompt_buffer(state, operation)
+      :none -> state
+    end
   end
 
   @spec dispatch_to_active_shell(EditorState.t(), term()) :: EditorState.t()
@@ -1070,7 +1107,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp apply_semantic_target(state, %Target{}, :dismiss, :picker_dismissal),
-    do: PickerUI.close(state)
+    do: PickerUI.cancel(state)
 
   defp apply_semantic_target(state, %Target{}, :accept, {:prompt, generation, id}),
     do: MingaEditor.PromptUI.activate(state, generation, id)
@@ -1293,45 +1330,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       nil -> :ok
       git_root -> MingaEditor.refresh_git_repo(git_root)
     end
-  end
-
-  # ── Window helpers ─────────────────────────────────────────────────
-
-  # A frontend names a source line. An unwrapped pane stores its top as an index among the lines its own folds leave
-  # visible, so the line becomes that index. The top row is then the first row of the line's display group, which is
-  # a virtual row above the line when it has one. A wrapped pane's top is a line already.
-  @spec scroll_target_top(Window.t(), non_neg_integer()) :: non_neg_integer()
-  defp scroll_target_top(%Window{content: {:buffer, buf}, fold_map: fold_map}, line)
-       when is_pid(buf) do
-    if MingaEditor.FoldMap.empty?(fold_map) or Buffer.get_option(buf, :wrap) == true,
-      do: line,
-      else: MingaEditor.FoldMap.buffer_to_visible(fold_map, line)
-  end
-
-  defp scroll_target_top(%Window{}, line), do: line
-
-  # Commits a scroll-to-line viewport for the thumb-drag/track-click path (#2665),
-  # echo-marking the committed top and recording a free-scroll event so the move is
-  # treated exactly like a wheel/trackpad free-scroll (no `scroll_seq` bump, no cursor
-  # re-anchor). When the window has a live buffer the cursor position feeds
-  # `record_scroll_event/3`; without one there is nothing to detach from, so only the
-  # echo mark is recorded.
-  @spec scroll_to_line_commit(Window.t(), Viewport.t()) :: Window.t()
-  defp scroll_to_line_commit(%Window{content: {:buffer, buf}} = window, new_vp)
-       when is_pid(buf) do
-    now = System.monotonic_time(:millisecond)
-    cursor_pos = Buffer.cursor(buf)
-
-    window
-    |> Window.set_viewport(new_vp)
-    |> Window.mark_scroll_echo()
-    |> Window.record_scroll_event(now, cursor_pos)
-  end
-
-  defp scroll_to_line_commit(%Window{} = window, new_vp) do
-    window
-    |> Window.set_viewport(new_vp)
-    |> Window.mark_scroll_echo()
   end
 
   # ── Vim mode state helper ──────────────────────────────────────────

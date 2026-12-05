@@ -129,7 +129,7 @@ defmodule Minga.Mode do
   @doc """
   Drops everything a Normal mode state has pending: a count, a leader sequence, a multi-key prefix, a single-key operation waiting for its target (`r`, `f`, `m`) and a describe-key walk. The next key then starts fresh, as if nothing had been typed.
 
-  Other mode states only lose a pending leader sequence.
+  A Visual selection keeps its anchor and type, but loses pending movement and text-object prefixes. Other modes only lose a pending leader sequence.
   """
   @spec clear_pending(state()) :: state()
   def clear_pending(%Minga.Mode.State{} = state) do
@@ -141,6 +141,10 @@ defmodule Minga.Mode do
         pending: nil,
         describe_key: nil
     }
+  end
+
+  def clear_pending(%Minga.Mode.VisualState{} = state) do
+    %{cancel_leader(state) | count: nil, pending_g: false, text_object_modifier: nil}
   end
 
   def clear_pending(state), do: cancel_leader(state)
@@ -239,13 +243,14 @@ defmodule Minga.Mode do
   """
   @spec pending_keys(mode(), state()) :: String.t()
   def pending_keys(:operator_pending, %Minga.Mode.OperatorPendingState{} = s) do
-    op_count = if s.op_count > 1, do: Integer.to_string(s.op_count), else: ""
+    op_count = if s.op_count, do: Integer.to_string(s.op_count), else: ""
     count = if s.count, do: Integer.to_string(s.count), else: ""
     g = if s.pending_g, do: "g", else: ""
     # count precedes the g prefix in typed order: `d2g` (of `d2gg`) accumulates
     # count 2 before g sets pending_g, and no count can follow g (the next key
     # after g always resolves).
-    op_count <> operator_key(s.operator) <> count <> g
+    find = if s.pending_find, do: Atom.to_string(s.pending_find), else: ""
+    op_count <> operator_key(s.operator) <> count <> g <> find
   end
 
   def pending_keys(_mode, %Minga.Mode.State{} = s) do

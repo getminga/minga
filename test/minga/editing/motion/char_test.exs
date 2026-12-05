@@ -4,6 +4,7 @@ defmodule Minga.Editing.Motion.CharTest do
 
   alias Minga.Buffer.Document
   alias Minga.Editing.Motion
+  alias Minga.Editing.Motion.Char
 
   defp buf(text), do: Document.new(text)
 
@@ -13,9 +14,9 @@ defmodule Minga.Editing.Motion.CharTest do
       assert Motion.find_char_forward(b, {0, 0}, "o") == {0, 4}
     end
 
-    test "returns original position when char not found" do
+    test "reports no motion when char is not found" do
       b = buf("hello")
-      assert Motion.find_char_forward(b, {0, 0}, "z") == {0, 0}
+      assert Motion.find_char_forward(b, {0, 0}, "z") == :no_motion
     end
   end
 
@@ -25,9 +26,9 @@ defmodule Minga.Editing.Motion.CharTest do
       assert Motion.find_char_backward(b, {0, 7}, "o") == {0, 4}
     end
 
-    test "returns original position when char not found" do
+    test "reports no motion when char is not found" do
       b = buf("hello")
-      assert Motion.find_char_backward(b, {0, 4}, "z") == {0, 4}
+      assert Motion.find_char_backward(b, {0, 4}, "z") == :no_motion
     end
   end
 
@@ -37,9 +38,9 @@ defmodule Minga.Editing.Motion.CharTest do
       assert Motion.till_char_forward(b, {0, 0}, "o") == {0, 3}
     end
 
-    test "returns original position when char not found" do
+    test "reports no motion when char is not found" do
       b = buf("hello")
-      assert Motion.till_char_forward(b, {0, 0}, "z") == {0, 0}
+      assert Motion.till_char_forward(b, {0, 0}, "z") == :no_motion
     end
   end
 
@@ -49,15 +50,15 @@ defmodule Minga.Editing.Motion.CharTest do
       assert Motion.till_char_backward(b, {0, 7}, "o") == {0, 5}
     end
 
-    test "returns original position when char not found" do
+    test "reports no motion when char is not found" do
       b = buf("hello")
-      assert Motion.till_char_backward(b, {0, 4}, "z") == {0, 4}
+      assert Motion.till_char_backward(b, {0, 4}, "z") == :no_motion
     end
   end
 
   property "find and till select the requested occurrence before applying placement" do
     check all(
-            middle <- list_of(member_of(["é", "a", "界", "🙂"]), max_length: 30),
+            middle <- list_of(member_of(["é", "é\u0301", "a", "界", "🙂"]), max_length: 30),
             count <- integer(1..8),
             kind <- member_of([:initial, :repeat])
           ) do
@@ -67,7 +68,9 @@ defmodule Minga.Editing.Motion.CharTest do
       last = length(graphemes) - 1
 
       targets =
-        for {"é", index} <- Enum.with_index(graphemes), do: index
+        for {grapheme, index} <- Enum.with_index(graphemes),
+            String.starts_with?(grapheme, "é"),
+            do: index
 
       for {find, till, origin, matches, step} <- [
             {:f, :t, 0, targets, -1},
@@ -82,20 +85,32 @@ defmodule Minga.Editing.Motion.CharTest do
             matches
           end
 
-        found =
-          case Enum.at(matches, count - 1) do
-            nil -> start
-            target -> {0, Enum.at(offsets, target)}
-          end
+        for {direction, candidates, shift} <- [
+              {find, matches, 0},
+              {till, till_matches, step}
+            ] do
+          case Enum.at(candidates, count - 1) do
+            nil ->
+              assert Motion.find_char(doc, start, direction, "é", count, kind) == :no_motion
+              assert Char.operator_range(doc, start, direction, "é", count, kind) == :no_motion
 
-        stopped =
-          case Enum.at(till_matches, count - 1) do
-            nil -> start
-            target -> {0, Enum.at(offsets, target + step)}
-          end
+            index ->
+              stop = index + shift
+              target = {0, Enum.at(offsets, stop)}
 
-        assert Motion.find_char(doc, start, find, "é", count, kind) == found
-        assert Motion.find_char(doc, start, till, "é", count, kind) == stopped
+              expected_range =
+                cond do
+                  origin == 0 -> {:charwise, start, target}
+                  stop == origin -> :empty
+                  true -> {:charwise, target, {0, Enum.at(offsets, origin - 1)}}
+                end
+
+              assert Motion.find_char(doc, start, direction, "é", count, kind) == target
+
+              assert Char.operator_range(doc, start, direction, "é", count, kind) ==
+                       expected_range
+          end
+        end
       end
     end
   end

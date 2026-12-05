@@ -802,7 +802,8 @@ public struct ContentView<EditorSurface: View>: View {
                     editorSurface(
                         focusedInput,
                         overlayInput: editorOverlayInput,
-                        metrics: metrics
+                        metrics: metrics,
+                        tasksFocused: !input.pickerState.switcherVisible && input.tasksDrawerState.visible && input.tasksDrawerState.drawer.focused
                     )
                 }
 
@@ -817,36 +818,45 @@ public struct ContentView<EditorSurface: View>: View {
                 sendAction: translatedAction(FrontendActionComposition.outbound)
             )
 
-            if input.tasksDrawerState.visible {
-                TasksDrawerView(
-                    state: input.tasksDrawerState,
+            if input.pickerState.switcherVisible {
+                PickerOverlay(
+                    state: input.pickerState,
                     sendAction: translatedAction(FrontendActionComposition.outbound),
-                    availableHeight: rightPaneHeight
+                    sendKey: sendPickerKey,
+                    drawerAvailableHeight: rightPaneHeight
                 )
-            }
+            } else {
+                if input.tasksDrawerState.visible {
+                    TasksDrawerView(
+                        state: input.tasksDrawerState,
+                        sendAction: translatedAction(FrontendActionComposition.outbound),
+                        availableHeight: rightPaneHeight
+                    )
+                }
 
-            if input.diagnosticsDrawerState.drawer.offer != 0 {
-                DiagnosticsDrawerView(
-                    state: input.diagnosticsDrawerState,
-                    sendAction: translatedAction(FrontendActionComposition.outbound),
-                    availableHeight: rightPaneHeight
-                )
-            }
+                if input.diagnosticsDrawerState.drawer.offer != 0 {
+                    DiagnosticsDrawerView(
+                        state: input.diagnosticsDrawerState,
+                        sendAction: translatedAction(FrontendActionComposition.outbound),
+                        availableHeight: rightPaneHeight
+                    )
+                }
 
-            if input.quickfixDrawerState.drawer.offer != 0 {
-                QuickfixDrawerView(
-                    state: input.quickfixDrawerState,
-                    sendAction: translatedAction(FrontendActionComposition.outbound),
-                    availableHeight: rightPaneHeight
-                )
-            }
+                if input.quickfixDrawerState.drawer.offer != 0 {
+                    QuickfixDrawerView(
+                        state: input.quickfixDrawerState,
+                        sendAction: translatedAction(FrontendActionComposition.outbound),
+                        availableHeight: rightPaneHeight
+                    )
+                }
 
-            if input.outputDrawerState.presentation != nil {
-                OutputDrawerView(
-                    state: input.outputDrawerState,
-                    sendAction: translatedAction(FrontendActionComposition.outbound),
-                    availableHeight: rightPaneHeight
-                )
+                if input.outputDrawerState.presentation != nil {
+                    OutputDrawerView(
+                        state: input.outputDrawerState,
+                        sendAction: translatedAction(FrontendActionComposition.outbound),
+                        availableHeight: rightPaneHeight
+                    )
+                }
             }
 
             extensionBottomPanels(input)
@@ -885,7 +895,8 @@ public struct ContentView<EditorSurface: View>: View {
     private func editorSurface(
         _ input: EditorHostInput,
         overlayInput: EditorOverlayHostInput,
-        metrics: GUIFramePresentationMetrics
+        metrics: GUIFramePresentationMetrics,
+        tasksFocused: Bool
     ) -> some View {
         let geo = editorGeometry()
         return ZStack(alignment: .topLeading) {
@@ -893,6 +904,37 @@ public struct ContentView<EditorSurface: View>: View {
                 // The Metal surface is unconditional so its AppKit and resident identity survives.
                 makeEditorSurface()
                     .anchorPreference(key: ActMenuEditorBoundsKey.self, value: .bounds) { $0 }
+                    // A presentation tint only: the resident Metal view, cursor and mouse mapping stay intact.
+                    .overlay {
+                        if tasksFocused {
+                            input.currentTheme.editorBg.opacity(0.3)
+                                .anatomyPart("editor.tasksDimming")
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+
+                ForEach(input.taskReviewPaneState.panes) { pane in
+                    if let rect = pane.content.paneGeometry?.totalRect {
+                        let owner = gui.focusOwnerState.decodedOwner
+                        TaskReviewPaneView(
+                            pane: pane, state: input.taskReviewPaneState,
+                            focused: owner?.surface == 0 && owner?.windowID == UInt32(pane.id),
+                            theme: input.currentTheme,
+                            sendAction: translatedAction { (action: TaskReviewPaneView.Action) in
+                                switch action {
+                                case .intent(let windowID, let generation, let offer, let intent):
+                                    .taskReviewAction(windowID: windowID, generation: generation, offer: offer, intent: intent)
+                                case .scroll(let windowID, let rows):
+                                    .scrollBatch(windowID: windowID, deltaLines: rows, direction: rows > 0 ? 0 : 1)
+                                }
+                            }
+                        )
+                        .frame(width: CGFloat(rect.width) * geo.cellWidth, height: CGFloat(rect.height) * geo.cellHeight)
+                        .clipped()
+                        .offset(x: CGFloat(rect.col) * geo.cellWidth, y: CGFloat(rect.row) * geo.cellHeight)
+                    }
+                }
 
                 if input.agentChatState.visible, let rect = input.agentChatState.conversationRect {
                     agentConversationSurface(input, rect: rect, geometry: geo)

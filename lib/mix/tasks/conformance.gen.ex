@@ -189,6 +189,7 @@ defmodule Mix.Tasks.Conformance.Gen do
       pointer_return_respects_named_owner(),
       agent_overlay_toggle_keeps_owner(),
       owner_applied_when_responder_registers_late(),
+      owner_applied_when_responder_attaches_late(),
       keyframe_reasserts_owner(),
       native_text_editing_returns_to_latest_owner()
     ] ++
@@ -1421,6 +1422,31 @@ defmodule Mix.Tasks.Conformance.Gen do
       ]
     )
     |> Map.put("setup", %{"unregistered_responders" => ["inline_edit"]})
+  end
+
+  @spec owner_applied_when_responder_attaches_late() :: transcript()
+  defp owner_applied_when_responder_attaches_late do
+    focus_transcript(
+      "owner_applied_when_responder_attaches_late",
+      "A registered native picker field can attach after its deferred reclaim; attaching applies the pending owner without another frame.",
+      [
+        focus_frame("editor owns input", :editor_view, :editor, "editor_view"),
+        focus_frame("picker owner is pending", :picker_query, :picker, "editor_view"),
+        native_event(
+          "responder_registered",
+          "register the picker before its native view attaches",
+          %{"kind" => "picker_query", "attached" => false},
+          "editor_view"
+        ),
+        native_event(
+          "responder_attached",
+          "attach the registered picker to the window",
+          %{"kind" => "picker_query"},
+          "picker_query"
+        )
+      ]
+    )
+    |> Map.put("setup", %{"unregistered_responders" => ["picker_query"]})
   end
 
   @spec keyframe_reasserts_owner() :: transcript()

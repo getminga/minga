@@ -3,6 +3,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   alias Minga.RenderModel.UI.OutputDrawer
   alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.EffectScheduler
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.RenderModel.UI.DiagnosticsDrawerBuilder
@@ -54,6 +55,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
               [
                 home_tasks: [],
                 conversation_title: nil,
+                transcript_source_scope: nil,
                 tasks_drawer: nil,
                 diagnostics_drawer: nil,
                 quickfix_drawer: nil,
@@ -95,6 +97,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           presentation_target: MingaEditor.PresentationTarget.t() | nil,
           home_tasks: [MingaEditor.State.Launchpad.task()],
           conversation_title: String.t() | nil,
+          transcript_source_scope: TranscriptSourceTarget.scope() | nil,
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
           diagnostics_drawer: Minga.RenderModel.UI.DiagnosticsDrawer.t() | nil,
           quickfix_drawer: Minga.RenderModel.UI.QuickfixDrawer.t() | nil,
@@ -106,6 +109,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   @spec from_editor_state(EditorState.t(), WorkspaceIntent.file_identities() | nil) :: t()
   def from_editor_state(%EditorState{} = state, file_identities \\ nil) do
     focus_owner = MingaEditor.FocusOwner.derive(state)
+    tasks_drawer = tasks_drawer(state, focus_owner.surface == :tasks)
 
     %__MODULE__{
       port_manager: state.frontend.port_manager,
@@ -128,7 +132,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       act_menu: act_menu(Runtime.state(state.shell_runtime)),
       diff_views: state.git.diff_views,
       git_syncing: EffectScheduler.active_activity?(state.effect_scheduler, :git_syncing),
-      status_bar_data: safe_status_bar_data(state, file_identities),
+      status_bar_data: safe_status_bar_data(state, file_identities, focus_owner),
       highlighting: state.parser.highlighting,
       semantic_tokens: state.lsp.semantic_tokens,
       semantic_token_revisions: state.lsp.semantic_token_revisions,
@@ -142,7 +146,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       presentation_target: MingaEditor.PresentationTarget.from_editor_state(state),
       home_tasks: home_tasks(state),
       conversation_title: conversation_title(state),
-      tasks_drawer: tasks_drawer(state, focus_owner.surface == :tasks),
+      transcript_source_scope: TranscriptSourceTarget.scope(state),
+      tasks_drawer: tasks_drawer,
       diagnostics_drawer: diagnostics_drawer(state, focus_owner.surface == :diagnostics),
       quickfix_drawer: quickfix_drawer(state, focus_owner.surface == :quickfix),
       output_drawer: output_drawer(state),
@@ -255,10 +260,13 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     }
   end
 
-  @spec safe_status_bar_data(EditorState.t(), WorkspaceIntent.file_identities() | nil) ::
-          StatusBarData.t() | nil
-  defp safe_status_bar_data(%EditorState{} = state, file_identities) do
-    StatusBarData.from_state(state, file_identities)
+  @spec safe_status_bar_data(
+          EditorState.t(),
+          WorkspaceIntent.file_identities() | nil,
+          Minga.RenderModel.UI.FocusOwner.t()
+        ) :: StatusBarData.t() | nil
+  defp safe_status_bar_data(%EditorState{} = state, file_identities, focus_owner) do
+    StatusBarData.from_state(state, file_identities, focus_owner)
   catch
     :exit, _ -> nil
   end

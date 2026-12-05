@@ -20,6 +20,8 @@ public final class FocusOwnerState {
 public protocol EditorFocusControlling: AnyObject, Sendable {
     var focusOwnerState: FocusOwnerState { get }
     func register(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder)
+    /// A registered native responder became attached to its actual window.
+    func nativeResponderDidAttach(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder)
     func unregister(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder)
     func nativeTextEditingDidEnd()
     func routeHoverSelectionKey(_ event: NSEvent, from document: NSView) -> Bool

@@ -104,6 +104,7 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case tasksDrawerAction(rowID: String, action: String, offer: UInt64, targetVisible: Bool = false)
     /// A raw key in the committed Tasks drawer. The BEAM resolves the binding.
     case tasksDrawerKey(codepoint: UInt32, modifiers: UInt8, offer: UInt64, targetVisible: Bool = false)
+    case taskReviewAction(windowID: UInt16, generation: UInt64, offer: UInt64, intent: Wire.TaskReviewIntent)
     /// A visit, dismissal or recovery from the exact Diagnostics offer.
     case diagnosticsDrawerAction(offer: UInt64, kind: UInt8, row: UInt64)
     /// A jump to a row of, or the dismissal of, the exact quickfix list on screen. Row is the row id (its index plus one).
@@ -141,6 +142,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case agentToolApproval(sessionId: String, requestId: String, toolCallId: String, decision: AgentApprovalDecision)
     case agentToolToggle(messageID: UInt32)
     case agentReadRetainedOutput(messageID: UInt32, offer: Wire.RetainedOutputOffer)
+    /// Opens only the source offered by the displayed completed tool step.
+    case agentOpenTranscriptSource(messageID: UInt32, offer: Wire.TranscriptSourceOffer)
     /// Opens the folder chooser for the exact recovery offer the user selected.
     case agentFolderRecovery(messageID: UInt32, offer: Wire.FolderRecoveryOffer)
     case agentComposerSubmit(generation: UInt64, offer: UInt64)
@@ -193,6 +196,10 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case searchReplace(replacement: String)
     case searchReplaceAll(replacement: String)
     case searchDismiss
+
+    /// Ask the editor to paste from its ordered system clipboard owner.
+    /// Payload-bearing paste remains for text already acquired by IME or terminal input.
+    public static let pasteSystemClipboard = Self.executeCommand(name: "paste_system_clipboard")
 }
 
 /// A reason an outbound action was not admitted to the ordered transport.

@@ -830,6 +830,49 @@ struct AgentChatViewTests {
         #expect(spy.actions == [.agentFolderRecovery(messageID: id, offer: offer)])
     }
 
+    @Test("The completed filename remains independently actionable when a plain or styled result is collapsed or expanded",
+          arguments: [false, true], [false, true])
+    @MainActor func toolSourceLink(styled: Bool, collapsed: Bool) throws {
+        let id: UInt32 = 0xA1020304
+        let offer = Wire.TranscriptSourceOffer(high: 27, low: 41, label: "café.ex")
+        let retained = Wire.RetainedOutputOffer(high: 53, low: 61)
+        let step = Wire.ToolStep(text: "Edited", state: 6)
+        let output = "Changed content"
+        let run = Wire.StyledTextRun(text: output, fgR: 255, fgG: 255, fgB: 255,
+                                    bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false)
+        let content: Wire.ChatMessageContent = styled
+            ? .styledToolCall(name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, resultLines: [[run]], previewKind: 0, previewLines: [], step: step)
+            : .toolCall(name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, result: output, previewKind: 0, previewLines: [], step: step)
+        let state = chatState()
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+            Wire.ChatMessage(beamId: id, content: content, retainedOutputOffer: retained, sourceOffer: offer)
+        ])
+        let spy = SpyEncoder()
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains(step.text))
+        #expect(strings.filter { $0 == offer.label }.count == 1)
+        #expect(strings.contains(output) == !collapsed)
+        let buttons = try body.findAll(ViewType.Button.self)
+        let link = try #require(buttons.first { (try? $0.labelView().text().string()) == offer.label })
+        #expect(try link.accessibilityLabel().string() == "Open café.ex in editor")
+        try link.tap()
+        #expect(spy.actions == [.agentOpenTranscriptSource(messageID: id, offer: offer)])
+        let reader = try #require(buttons.first { (try? $0.labelView().text().string()) == "Read retained output" })
+        try reader.tap()
+        let disclosure = try #require(buttons.first {
+            (try? $0.accessibilityLabel().string()) == (collapsed ? "Expand result" : "Collapse result")
+        })
+        try disclosure.tap()
+        #expect(spy.actions == [
+            .agentOpenTranscriptSource(messageID: id, offer: offer),
+            .agentReadRetainedOutput(messageID: id, offer: retained),
+            .agentToolToggle(messageID: id)
+        ])
+    }
+
     @Test("Complete transcript hides the browse earlier messages action")
     @MainActor func nonTruncatedTranscriptIndicatorHidden() throws {
         let state = chatState()
@@ -1444,6 +1487,44 @@ struct PickerOverlayActivationTests {
         })
         try opus.tap()
         #expect(spy.actions == [.semanticItemActivate(surface: .picker, intent: 1, generation: 99, itemID: Data([0, 0, 0, 43]))])
+    }
+
+    @Test("The switcher fits complete scrolled result rows and activates the exact duplicate basename")
+    @MainActor func switcherRows() throws {
+        let state = PickerState()
+        let spy = SpyEncoder()
+        state.update(
+            visible: true, selectedIndex: 2, filteredCount: 4, totalCount: 4,
+            title: "Find file", query: "", hasPreview: true,
+            rawItems: [
+                .init(iconColor: 0, flags: 0, label: "first.txt", description: "", annotation: "SPC 1",
+                      matchPositions: [], activationID: 4, group: "Pinned"),
+                .init(iconColor: 0, flags: 0, label: "settings.txt", description: "apps/api/config", annotation: "",
+                      matchPositions: [], activationID: 8, group: "Pinned"),
+                .init(iconColor: 0, flags: 0, label: "settings.txt", description: "apps/web/config", annotation: "unsaved",
+                      matchPositions: [], activationID: 19, group: "Changed", subgroup: "Minga task"),
+                .init(iconColor: 0, flags: 0, label: "recent.txt", description: "", annotation: "2 min",
+                      matchPositions: [], activationID: 24, group: "Recent")
+            ],
+            activationGeneration: 99, hints: [.init(keys: "⌃T", word: "pin")], presentation: .switcher
+        )
+        state.updatePreview(lines: [[.init(fgColor: 0, bold: false, text: "stale code preview")]])
+        let sut = PickerOverlay(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) },
+                                drawerAvailableHeight: 500)
+            .environment(\.themeColors, ThemeColors())
+        let body = try sut.inspect()
+        let web = try #require(body.findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityValue().string()) == "selected, apps/web/config"
+        })
+        try web.tap()
+        #expect(spy.actions == [.semanticItemActivate(surface: .picker, intent: 1, generation: 99, itemID: Data([0, 0, 0, 19]))])
+        let strings = body.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(!strings.contains("stale code preview"))
+        #expect(strings.contains("Find file ›"))
+        #expect(strings.contains("⌃T"))
+        #expect(strings.contains("pin"))
+        #expect(PickerOverlay.visibleDrawerRows(state.items, viewport: CGRect(x: 0, y: 40, width: 600, height: 100)) == 2)
+        #expect(PickerOverlay.visibleDrawerRows(state.items, viewport: CGRect(x: 0, y: 70, width: 600, height: 90)) == 1)
     }
 
     @Test("Picker choices expose selected and unavailable state")

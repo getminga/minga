@@ -165,6 +165,23 @@ defmodule MingaEditor.Input.PasteEventTest do
       assert Buffer.content(ctx.buffer) == "zero\nZQ\nthree"
     end
 
+    @tag :tmp_dir
+    test "Visual line paste preserves the selected CRLF boundary on save and undo", %{
+      tmp_dir: root
+    } do
+      source = "head\r\nold\r\nnext\r\n"
+      path = Path.join(root, "lines.txt")
+      File.write!(path, source)
+      ctx = start_editor(source, file_path: path, project_root: root)
+      send_keys_sync(ctx, "jV")
+      paste(ctx, "new")
+      assert Buffer.cursor(ctx.buffer) == {1, 3}
+      send_keys_sync(ctx, ":w<CR>")
+      assert File.read!(path) == "head\r\nnew\r\nnext\r\n"
+      send_keys_sync(ctx, "u")
+      assert Buffer.content(ctx.buffer) == source
+    end
+
     test "does not duplicate the separator after a linewise replacement ending in newline" do
       ctx = start_editor("zero\none\nthree")
       select(ctx, {1, 0}, {1, 0}, :line)
@@ -349,6 +366,50 @@ defmodule MingaEditor.Input.PasteEventTest do
   end
 
   describe "focused input ownership" do
+    test "pasted answers neither edit the file nor advance the substitute confirmation" do
+      ctx = start_editor("one foo foo")
+      send_keys_sync(ctx, ":%s/foo/bar/gc<CR>")
+      assert editor_mode(ctx) == :substitute_confirm
+      cursor = Buffer.cursor(ctx.buffer)
+
+      paste(ctx, "a")
+
+      assert editor_mode(ctx) == :substitute_confirm
+      assert buffer_content(ctx) == "one foo foo"
+      assert Buffer.cursor(ctx.buffer) == cursor
+      refute Buffer.dirty?(ctx.buffer)
+
+      send_keys_sync(ctx, "ny")
+      assert editor_mode(ctx) == :normal
+      assert buffer_content(ctx) == "one foo bar"
+    end
+
+    test "tool, extension and file deletion questions reject pasted answers" do
+      alias Minga.Mode.{DeleteConfirmState, ExtensionConfirmState, ToolConfirmState}
+      alias MingaEditor.Input.Paste
+      alias MingaEditor.Session.State, as: SessionState
+
+      ctx = start_editor("unchanged")
+      state = editor_state(ctx)
+      deletion = DeleteConfirmState.new("/notes", "notes", false, {1, 0, 42, :regular})
+
+      for {mode, question} <- [
+            {:tool_confirm, %ToolConfirmState{pending: [:pyright]}},
+            {:extension_confirm, %ExtensionConfirmState{updates: []}},
+            {:delete_confirm, deletion},
+            {:delete_confirm, DeleteConfirmState.to_permanent(deletion)}
+          ] do
+        asking = %{
+          state
+          | workspace: SessionState.transition_mode(state.workspace, mode, question)
+        }
+
+        assert Paste.handle(asking, "y") == asking
+        assert buffer_content(ctx) == "unchanged"
+        refute Buffer.dirty?(ctx.buffer)
+      end
+    end
+
     test "command and search minibuffers receive paste without mutating the document" do
       command = start_editor("abc")
       send_key_sync(command, ?:)
@@ -466,6 +527,29 @@ defmodule MingaEditor.Input.PasteEventTest do
 
       assert PromptBuffer.input_text(state.workspace.agent_ui) == "hello"
       assert Buffer.content(ctx.buffer) == "document"
+    end
+
+    test "focused Tasks drawer does not paste into the document underneath" do
+      ctx = start_editor("document", backend: :tui)
+      send_keys_sync(ctx, " aa")
+      assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
+
+      paste(ctx, "α\nβ")
+
+      assert buffer_content(ctx) == "document"
+      refute Buffer.dirty?(ctx.buffer)
+      assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
+
+      send_key_sync(ctx, ?:)
+      state = paste(ctx, "echo hello")
+      assert state.workspace.editing.mode_state.input == "echo hello"
+      assert buffer_content(ctx) == "document"
+      send_key_sync(ctx, 27)
+
+      send_key_sync(ctx, 7)
+      assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :editor
+      paste(ctx, "Z")
+      assert buffer_content(ctx) == "Zdocument"
     end
 
     test "focused output drawer claims paste without mutating the background document" do

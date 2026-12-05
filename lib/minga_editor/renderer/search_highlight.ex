@@ -7,6 +7,7 @@ defmodule MingaEditor.Renderer.SearchHighlight do
   in `ContentHelpers.maybe_update_search_decorations/4`.
   """
 
+  alias Minga.Buffer.RenderSnapshot
   alias Minga.Command.Parser
   alias Minga.Editing.Search.Match
   alias Minga.Mode.SubstituteConfirmState
@@ -21,28 +22,42 @@ defmodule MingaEditor.Renderer.SearchHighlight do
   @typedoc "Internal editor state."
   @type state :: EditorState.t() | MingaEditor.RenderPipeline.Input.t()
 
-  @doc "Applies a live substitute preview when the user is typing `:%s/pat/repl`."
-  @spec maybe_substitute_preview(state(), [String.t()], non_neg_integer()) ::
+  @doc "Applies a live substitute preview to the addressed source lines."
+  @spec maybe_substitute_preview(state(), [String.t()], non_neg_integer(), RenderSnapshot.t()) ::
           {[String.t()], [search_match()]}
   def maybe_substitute_preview(
         %{
           workspace: %{
             editing: %{mode: :command, mode_state: %Minga.Mode.CommandState{input: input}}
           }
-        },
+        } = state,
         lines,
-        first_line
+        first_line,
+        snapshot
       ) do
     case Parser.substitute_preview(input) do
-      {:preview_replacement, pattern, replacement, global?} ->
-        substitute_preview_lines(lines, first_line, pattern, replacement, global?)
+      {:preview_replacement, range, pattern, replacement, global?} ->
+        case preview_bounds(range, state, snapshot) do
+          {first, last} ->
+            substitute_preview_lines(
+              lines,
+              first_line,
+              {first, last},
+              pattern,
+              replacement,
+              global?
+            )
+
+          nil ->
+            {lines, []}
+        end
 
       _ ->
         {lines, []}
     end
   end
 
-  def maybe_substitute_preview(_state, lines, _first_line), do: {lines, []}
+  def maybe_substitute_preview(_state, lines, _first_line, _snapshot), do: {lines, []}
 
   @doc "Returns whether temporary text replacements can change source layout."
   @spec substitute_preview?(state()) :: boolean()
@@ -52,7 +67,7 @@ defmodule MingaEditor.Renderer.SearchHighlight do
         false
 
       input ->
-        match?({:preview_replacement, _, _, _}, Parser.substitute_preview(input))
+        match?({:preview_replacement, _, _, _, _}, Parser.substitute_preview(input))
     end
   end
 
@@ -62,10 +77,13 @@ defmodule MingaEditor.Renderer.SearchHighlight do
     search_matches(state, lines, first_line, active_gui_generation(state))
   end
 
-  @doc "Returns source-independent search and substitute inputs for resident composition."
-  @spec composition_key(state()) :: tuple()
-  def composition_key(state),
-    do: {search_composition_key(state), substitute_input(state), current_confirm_match(state)}
+  @doc "Returns search and substitute inputs for resident composition."
+  @spec composition_key(state(), non_neg_integer(), non_neg_integer()) :: tuple()
+  def composition_key(state, cursor_line, change_sequence),
+    do:
+      {search_composition_key(state),
+       substitute_composition_key(state, cursor_line, change_sequence),
+       current_confirm_match(state)}
 
   @spec search_matches(state(), [String.t()], non_neg_integer(), IndexGeneration.t() | nil) ::
           [search_match()]
@@ -84,12 +102,9 @@ defmodule MingaEditor.Renderer.SearchHighlight do
     do: []
 
   defp search_matches(state, lines, first_line, nil) do
-    pattern = active_search_pattern(state)
-
-    if is_binary(pattern) and pattern != "" do
-      Minga.Editing.search_all_in_range(lines, pattern, first_line)
-    else
-      []
+    case active_search_query(state) do
+      {pattern, opts} -> Minga.Editing.search_all_in_range(lines, pattern, first_line, opts)
+      nil -> []
     end
   end
 
@@ -113,7 +128,7 @@ defmodule MingaEditor.Renderer.SearchHighlight do
        }),
        do: {:gui, revision, gui_index_state(status)}
 
-  defp search_composition_key(state), do: {:classic, active_search_pattern(state)}
+  defp search_composition_key(state), do: {:classic, active_search_query(state)}
 
   @spec gui_index_state(atom()) :: :ready | :pending
   defp gui_index_state(:ready), do: :ready
@@ -129,55 +144,111 @@ defmodule MingaEditor.Renderer.SearchHighlight do
 
   defp substitute_input(_state), do: nil
 
+  @spec substitute_composition_key(state(), non_neg_integer(), non_neg_integer()) :: term()
+  defp substitute_composition_key(state, cursor_line, change_sequence) do
+    case substitute_input(state) do
+      nil ->
+        nil
+
+      input ->
+        case Parser.substitute_preview(input) do
+          {:preview_replacement, :whole_buffer, _, _, _} -> input
+          {:preview_replacement, :current_line, _, _, _} -> {input, cursor_line, change_sequence}
+          {:preview_replacement, _range, _, _, _} -> {input, change_sequence}
+          _ -> input
+        end
+    end
+  end
+
+  @spec preview_bounds(Parser.range(), state(), RenderSnapshot.t()) ::
+          {non_neg_integer(), non_neg_integer()} | nil
+  defp preview_bounds(:whole_buffer, _state, snapshot), do: {0, snapshot.line_count - 1}
+
+  defp preview_bounds(:current_line, _state, %{cursor: {line, _col}} = snapshot) do
+    line = min(line, RenderSnapshot.last_text_line(snapshot))
+    {line, line}
+  end
+
+  defp preview_bounds(:last_line, _state, snapshot) do
+    line = RenderSnapshot.last_text_line(snapshot)
+    {line, line}
+  end
+
+  defp preview_bounds({:absolute, first, last}, _state, snapshot) do
+    if first <= last and last <= RenderSnapshot.last_text_line(snapshot) + 1,
+      do: {first - 1, last - 1}
+  end
+
+  defp preview_bounds(
+         :visual,
+         %{
+           workspace: %{
+             buffers: %{active: buffer},
+             editing: %{mode_state: %{visual_lines: {buffer, version, first, last}}}
+           }
+         },
+         %{version: version} = snapshot
+       ) do
+    last_text_line = RenderSnapshot.last_text_line(snapshot)
+    {min(first, last_text_line), min(last, last_text_line)}
+  end
+
+  defp preview_bounds(_range, _state, _snapshot), do: nil
+
   # ── Private helpers ──────────────────────────────────────────────────────────
 
   @spec substitute_preview_lines(
           [String.t()],
           non_neg_integer(),
+          {non_neg_integer(), non_neg_integer()},
           String.t(),
           String.t(),
           boolean()
         ) :: {[String.t()], [search_match()]}
-  defp substitute_preview_lines(lines, first_line, pattern, replacement, global?) do
+  defp substitute_preview_lines(lines, first_line, {first, last}, pattern, replacement, global?) do
     {new_lines, {_next_line, reversed_matches}} =
       Enum.map_reduce(lines, {first_line, []}, fn line, {line_num, matches} ->
-        {new_line, _count, spans} =
-          Minga.Editing.substitute_line_preview(line, pattern, replacement, global?)
+        if line_num >= first and line_num <= last do
+          {new_line, _count, spans} =
+            Minga.Editing.substitute_line_preview(line, pattern, replacement, global?)
 
-        matches =
-          Enum.reduce(spans, matches, fn {col, len}, acc ->
-            [Match.new(line_num, col, len) | acc]
-          end)
+          matches =
+            Enum.reduce(spans, matches, fn {col, len}, acc ->
+              [Match.new(line_num, col, len) | acc]
+            end)
 
-        {new_line, {line_num + 1, matches}}
+          {new_line, {line_num + 1, matches}}
+        else
+          {line, {line_num + 1, matches}}
+        end
       end)
 
     {new_lines, Enum.reverse(reversed_matches)}
   end
 
-  @spec active_search_pattern(state()) :: String.t() | nil
-  defp active_search_pattern(%{
+  @spec active_search_query(state()) :: {String.t(), Minga.Editing.Search.search_opts()} | nil
+  defp active_search_query(%{
          workspace: %{
            editing: %{mode: :search, mode_state: %Minga.Mode.SearchState{input: input}}
          }
        })
        when input != "" do
-    input
+    {input, []}
   end
 
-  defp active_search_pattern(%{
+  defp active_search_query(%{
          workspace: %{
            editing: %{mode: :command, mode_state: %Minga.Mode.CommandState{input: input}}
          }
        }) do
     case Parser.substitute_preview(input) do
-      {:preview_pattern, pattern} -> pattern
-      {:preview_replacement, pattern, _replacement, _global?} -> pattern
+      {:preview_pattern, _range, pattern} -> {pattern, []}
+      {:preview_replacement, _range, pattern, _replacement, _global?} -> {pattern, []}
       nil -> nil
     end
   end
 
-  defp active_search_pattern(%{
+  defp active_search_query(%{
          workspace: %{
            editing: %{
              mode: :substitute_confirm,
@@ -186,15 +257,17 @@ defmodule MingaEditor.Renderer.SearchHighlight do
          }
        })
        when pattern != "" do
-    pattern
+    {pattern, []}
   end
 
-  defp active_search_pattern(%{workspace: %{last_search_pattern: pattern}})
+  defp active_search_query(%{
+         workspace: %{last_search_pattern: pattern, last_search_options: opts}
+       })
        when is_binary(pattern) and pattern != "" do
-    pattern
+    {pattern, opts}
   end
 
-  defp active_search_pattern(_state), do: nil
+  defp active_search_query(_state), do: nil
 
   @doc "Returns the current match being confirmed, or nil."
   @spec current_confirm_match(state()) :: search_match() | nil

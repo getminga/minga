@@ -69,6 +69,16 @@ final class EditorFocusPolicy: EditorFocusControlling {
         scheduleDeferredReclaim()
     }
 
+    /// The native hierarchy may attach a field after registration's deferred
+    /// reclaim has already run. Retry causally on that real lifecycle event.
+    func nativeResponderDidAttach(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {
+        guard self.responder(for: kind) === responder,
+              let window = attachedWindow,
+              (responder as? NSView)?.window === window else { return }
+        applyDecodedOwner()
+        scheduleDeferredReclaim()
+    }
+
     /// Removes only this instance; dismantling an old hierarchy cannot unregister its replacement.
     func unregister(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder) {
         guard self.responder(for: kind) === responder else { return }

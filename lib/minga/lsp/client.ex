@@ -60,6 +60,7 @@ defmodule Minga.LSP.Client do
   alias Minga.LSP.JsonRpc
   alias Minga.LSP.PositionEncoding
   alias Minga.LSP.SemanticTokens
+  alias Minga.LSP.SyncServer
   alias Minga.Log
 
   @request_timeout 30_000
@@ -228,6 +229,8 @@ defmodule Minga.LSP.Client do
   Admits and registers a document request against one exact buffer state.
 
   `snapshot` is the buffer's text with the version and change sequence it was read at. The request is admitted when the server holds the text at that sequence. When the server holds older text, the snapshot's text is sent as a full change first; the didChange and the request are emitted from the same Client callback, which gives them one mailbox ordering authority. When the server already holds newer text, the request is refused with `:stale_document`.
+
+  The returned document context also carries the synchronized workspace identities at dispatch for callers that receive workspace edits.
   """
   @spec request_document(
           GenServer.server(),
@@ -620,18 +623,25 @@ defmodule Minga.LSP.Client do
         _from,
         %{status: :ready} = state
       ) do
-    case synchronize_document(state, uri, buffer, snapshot) do
-      {:ok, state, doc} ->
-        {id, state} = send_request(state, method, params)
-        state = put_pending(state, id, method, {:async, caller, ref})
+    with :ok <- require_formatting_uri(method, params, uri),
+         {:ok, state, doc} <- synchronize_document(state, uri, buffer, snapshot) do
+      {id, state} = send_request(state, method, params)
+      state = put_pending(state, id, method, {:async, caller, ref})
 
-        baseline =
-          if scope == :workspace, do: state.open_documents, else: document_context(state, doc)
+      baseline =
+        if scope == :workspace do
+          state.open_documents
+        else
+          %{
+            document_context(state, doc)
+            | workspace_baselines: state.open_documents,
+              buffer_file_path: snapshot.file_path
+          }
+        end
 
-        {:reply, {:ok, ref, baseline}, state}
-
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
+      {:reply, {:ok, ref, baseline}, state}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
@@ -809,7 +819,7 @@ defmodule Minga.LSP.Client do
   @spec handle_info(term(), State.t()) ::
           {:noreply, State.t()} | {:stop, term(), State.t()}
   def handle_info(:send_initialize, state) do
-    root_uri = "file://#{state.root_path}"
+    root_uri = SyncServer.path_to_uri(state.root_path)
 
     params = %{
       "processId" => System.pid() |> String.to_integer(),
@@ -1318,7 +1328,7 @@ defmodule Minga.LSP.Client do
         end)
 
       if matched do
-        [%{"uri" => "file://" <> path, "type" => change_type_to_lsp(change_type)}]
+        [%{"uri" => SyncServer.path_to_uri(path), "type" => change_type_to_lsp(change_type)}]
       else
         []
       end
@@ -1519,6 +1529,15 @@ defmodule Minga.LSP.Client do
       )
     end)
   end
+
+  @spec require_formatting_uri(String.t(), map(), String.t()) :: :ok | {:error, :stale_document}
+  defp require_formatting_uri("textDocument/formatting", params, uri) do
+    if get_in(params, ["textDocument", "uri"]) == uri,
+      do: :ok,
+      else: {:error, :stale_document}
+  end
+
+  defp require_formatting_uri(_method, _params, _uri), do: :ok
 
   # Admits a request for the buffer state in `snapshot`, sending the snapshot's text first when the server is behind.
   @spec synchronize_document(State.t(), String.t(), pid(), TextSnapshot.t()) ::

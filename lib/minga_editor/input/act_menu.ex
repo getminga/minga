@@ -3,6 +3,7 @@ defmodule MingaEditor.Input.ActMenu do
 
   @behaviour MingaEditor.Input.Handler
 
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Input.Handler
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
@@ -42,8 +43,13 @@ defmodule MingaEditor.Input.ActMenu do
   @spec bound_menu(State.t(), pos_integer()) :: ActMenu.t() | nil
   defp bound_menu(state, offer) do
     case ActMenuWorkflow.current(state) do
-      nil -> nil
-      menu -> if ActMenu.owns_bound_key?(menu, offer), do: menu
+      nil ->
+        nil
+
+      menu ->
+        if ActMenu.owns_bound_key?(menu, offer) and
+             match?(%{surface: :act_menu}, FocusOwner.derive(state)),
+           do: menu
     end
   end
 
@@ -95,8 +101,13 @@ defmodule MingaEditor.Input.ActMenu do
   defp route_key(state, _menu, 27, 0, _may_choose?), do: ActMenuWorkflow.replace(state, nil)
   defp route_key(state, _menu, ?., 0x02, _may_choose?), do: ActMenuWorkflow.replace(state, nil)
 
-  defp route_key(state, menu, 13, 0, may_choose?),
-    do: choose(state, menu, ActMenu.selected(menu), may_choose?)
+  defp route_key(state, menu, 13, 0, may_choose?) do
+    case {ActMenu.source(menu), ActMenu.selected(menu)} do
+      # The offer identifies the menu, not which row was last painted.
+      {{:review_confirmation, _generation}, {:prompt, "Yes"}} -> state
+      {_source, action} -> choose(state, menu, action, may_choose?)
+    end
+  end
 
   defp route_key(state, menu, ?/, 0, _may_choose?),
     do: ActMenuWorkflow.replace(state, ActMenu.begin_filter(menu))

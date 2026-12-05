@@ -24,13 +24,13 @@ defmodule MingaEditor.WindowTree do
   @typedoc "A screen rectangle: {row, col, width, height}."
   @type rect :: {non_neg_integer(), non_neg_integer(), pos_integer(), pos_integer()}
 
-  @type size :: non_neg_integer() | {:capped_half, pos_integer()}
+  @type size :: non_neg_integer() | {:capped_half | :trailing_capped_half, pos_integer()}
 
   @typedoc """
   The tree structure.
 
   Split nodes carry a `size` for the first child: a fixed number of cells, `0` for an even
-  split, or `{:capped_half, cells}` for an even split that stops growing at a given width.
+  split, or a capped half on the first (`:capped_half`) or second (`:trailing_capped_half`) child.
   """
   @type t :: {:leaf, Window.id()} | {:split, direction(), t(), t(), size()}
 
@@ -50,9 +50,15 @@ defmodule MingaEditor.WindowTree do
     {:leaf, id}
   end
 
+  @doc "Appends a full-width bottom split, capped without taking more than half on a short viewport."
+  @spec bottom(t(), Window.id(), pos_integer()) :: t()
+  def bottom(tree, id, rows),
+    do: {:split, :horizontal, tree, new(id), {:trailing_capped_half, rows}}
+
   defguardp valid_split_size(size)
             when (is_integer(size) and size >= 0) or
-                   (is_tuple(size) and tuple_size(size) == 2 and elem(size, 0) == :capped_half and
+                   (is_tuple(size) and tuple_size(size) == 2 and
+                      elem(size, 0) in [:capped_half, :trailing_capped_half] and
                       is_integer(elem(size, 1)) and elem(size, 1) > 0)
 
   @doc """
@@ -107,32 +113,53 @@ defmodule MingaEditor.WindowTree do
   is not found.
   """
   @spec close(t(), Window.id()) :: {:ok, t()} | :error
-  def close({:leaf, _id}, _target), do: :error
+  def close(tree, target) do
+    case close_with_survivor(tree, target) do
+      {:ok, new_tree, _survivor} -> {:ok, new_tree}
+      :error -> :error
+    end
+  end
 
-  def close({:split, _dir, _left, _right, _ratio} = tree, target) do
+  @doc """
+  Closes a leaf and returns the first window in the sibling subtree promoted in its place.
+
+  The survivor belongs to the split being collapsed, not necessarily the first
+  window in the resulting layout.
+  """
+  @spec close_with_survivor(t(), Window.id()) :: {:ok, t(), Window.id()} | :error
+  def close_with_survivor({:leaf, _id}, _target), do: :error
+
+  def close_with_survivor({:split, _, _, _, _} = tree, target) do
     case do_close(tree, target) do
-      {:ok, _} = result -> result
+      {:ok, _, _} = result -> result
       :not_found -> :error
     end
   end
 
   defp do_close({:leaf, _}, _target), do: :not_found
 
-  defp do_close({:split, _dir, {:leaf, id}, right, _ratio}, id), do: {:ok, right}
-  defp do_close({:split, _dir, left, {:leaf, id}, _ratio}, id), do: {:ok, left}
+  defp do_close({:split, _dir, {:leaf, id}, right, _ratio}, id),
+    do: {:ok, right, first_leaf(right)}
+
+  defp do_close({:split, _dir, left, {:leaf, id}, _ratio}, id),
+    do: {:ok, left, first_leaf(left)}
 
   defp do_close({:split, dir, left, right, ratio}, target) do
     case do_close(left, target) do
-      {:ok, new_left} ->
-        {:ok, {:split, dir, new_left, right, ratio}}
+      {:ok, new_left, survivor} ->
+        {:ok, {:split, dir, new_left, right, ratio}, survivor}
 
       :not_found ->
         case do_close(right, target) do
-          {:ok, new_right} -> {:ok, {:split, dir, left, new_right, ratio}}
+          {:ok, new_right, survivor} -> {:ok, {:split, dir, left, new_right, ratio}, survivor}
           :not_found -> :not_found
         end
     end
   end
+
+  @spec first_leaf(t()) :: Window.id()
+  defp first_leaf({:leaf, id}), do: id
+  defp first_leaf({:split, _, first, _, _}), do: first_leaf(first)
 
   # ── Querying ──────────────────────────────────────────────────────────────
 
@@ -203,6 +230,8 @@ defmodule MingaEditor.WindowTree do
   @spec clamp_size(size(), pos_integer()) :: non_neg_integer()
   def clamp_size(0, total), do: div(total, 2)
   def clamp_size({:capped_half, cap}, total), do: min(cap, div(total, 2))
+  def clamp_size({:trailing_capped_half, _cap}, 1), do: 0
+  def clamp_size({:trailing_capped_half, cap}, total), do: total - min(cap, div(total, 2))
   def clamp_size(size, total), do: max(min(size, total - 1), 1)
 
   # ── Navigation ────────────────────────────────────────────────────────────
@@ -210,8 +239,12 @@ defmodule MingaEditor.WindowTree do
   @doc """
   Finds the neighbor window id when moving from `from_id` in the given direction.
 
-  Uses the layout to determine spatial adjacency. Returns `{:ok, neighbor_id}`
-  or `:error` if there is no neighbor in that direction.
+  Only windows sharing the requested edge (normally across a separator for
+  left/right) are eligible. Prefer the pane nearest the source edge's
+  midpoint, then the smaller gap, then layout order. This is a geometric
+  policy, not Vim's cursor-position tie break.
+
+  Returns `{:ok, neighbor_id}` or `:error` if there is no neighbor.
   """
   @spec focus_neighbor(t(), Window.id(), nav_direction(), rect()) :: {:ok, Window.id()} | :error
   def focus_neighbor(tree, from_id, direction, screen_rect) do
@@ -222,48 +255,61 @@ defmodule MingaEditor.WindowTree do
         :error
 
       {_id, from_rect} ->
-        candidates = neighbor_candidates(layouts, from_id, from_rect, direction)
-
-        case candidates do
-          [] -> :error
-          _ -> {:ok, best_candidate(candidates, from_rect, direction)}
-        end
+        best_neighbor(layouts, from_rect, direction, :error)
     end
   end
 
-  defp find_layout(layouts, id) do
-    Enum.find(layouts, fn {wid, _rect} -> wid == id end)
-  end
+  defp find_layout([], _id), do: nil
+  defp find_layout([{id, _rect} = entry | _rest], id), do: entry
+  defp find_layout([_entry | rest], id), do: find_layout(rest, id)
 
-  defp neighbor_candidates(layouts, from_id, {fr, fc, fw, fh}, direction) do
-    from_center_row = fr + div(fh, 2)
-    from_center_col = fc + div(fw, 2)
+  defp best_neighbor([], _from_rect, _direction, :error), do: :error
+  defp best_neighbor([], _from_rect, _direction, {id, _score}), do: {:ok, id}
 
-    layouts
-    |> Enum.reject(fn {id, _} -> id == from_id end)
-    |> Enum.filter(fn {_id, {r, c, w, h}} ->
-      case direction do
-        :left -> c + w <= fc
-        :right -> c >= fc + fw
-        :up -> r + h <= fr
-        :down -> r >= fr + fh
+  defp best_neighbor([{id, rect} | rest], from_rect, direction, best) do
+    best =
+      case neighbor_score(from_rect, rect, direction) do
+        nil -> best
+        score -> prefer_neighbor(best, id, score)
       end
-    end)
-    |> Enum.map(fn {id, {r, c, w, h} = rect} ->
-      center_row = r + div(h, 2)
-      center_col = c + div(w, 2)
 
-      distance =
-        abs(center_row - from_center_row) + abs(center_col - from_center_col)
-
-      {id, rect, distance}
-    end)
+    best_neighbor(rest, from_rect, direction, best)
   end
 
-  defp best_candidate(candidates, _from_rect, _direction) do
-    {id, _rect, _dist} = Enum.min_by(candidates, fn {_id, _rect, dist} -> dist end)
-    id
+  defp prefer_neighbor(:error, id, score), do: {id, score}
+  defp prefer_neighbor({_previous, score}, id, better) when better < score, do: {id, better}
+  defp prefer_neighbor(best, _id, _score), do: best
+
+  defp neighbor_score({_fr, _fc, fw, fh}, {_r, _c, w, h}, _direction)
+       when fw <= 0 or fh <= 0 or w <= 0 or h <= 0,
+       do: nil
+
+  # On a squeezed layout, minimum pane sizes may consume the separator column.
+  # When the same ray crosses two such panes, the touching pane wins the tie.
+  defp neighbor_score({fr, fc, _fw, fh}, {r, c, w, h}, :left)
+       when c + w <= fc and c + w + 1 >= fc,
+       do: edge_score(fr, fh, r, h, fc - c - w)
+
+  defp neighbor_score({fr, fc, fw, fh}, {r, c, _w, h}, :right)
+       when fc + fw <= c and fc + fw + 1 >= c,
+       do: edge_score(fr, fh, r, h, c - fc - fw)
+
+  defp neighbor_score({fr, fc, fw, _fh}, {r, c, w, h}, :up) when r + h == fr,
+    do: edge_score(fc, fw, c, w, 0)
+
+  defp neighbor_score({fr, fc, fw, fh}, {r, c, w, _h}, :down) when fr + fh == r,
+    do: edge_score(fc, fw, c, w, 0)
+
+  defp neighbor_score(_from_rect, _rect, _direction), do: nil
+
+  defp edge_score(from, from_size, start, size, gap)
+       when from < start + size and start < from + from_size do
+    midpoint = from + div(from_size, 2)
+    distance = max(max(start - midpoint, midpoint - (start + size - 1)), 0)
+    {distance, gap}
   end
+
+  defp edge_score(_from, _from_size, _start, _size, _gap), do: nil
 
   # ── Hit testing ────────────────────────────────────────────────────────────
 
@@ -312,7 +358,7 @@ defmodule MingaEditor.WindowTree do
          row,
          col
        ) do
-    position = split_position(direction, rect, size)
+    {position, first_rect, second_rect} = split_geometry(direction, rect, size)
 
     hit? =
       case direction do
@@ -323,14 +369,8 @@ defmodule MingaEditor.WindowTree do
     if hit? do
       []
     else
-      prepend_side(
-        find_separator(first, child_rect(direction, rect, position, :first), row, col),
-        :first
-      ) ||
-        prepend_side(
-          find_separator(second, child_rect(direction, rect, position, :second), row, col),
-          :second
-        )
+      prepend_side(find_separator(first, first_rect, row, col), :first) ||
+        prepend_side(find_separator(second, second_rect, row, col), :second)
     end
   end
 
@@ -385,76 +425,15 @@ defmodule MingaEditor.WindowTree do
   @spec do_reset_split(t(), rect(), direction(), non_neg_integer()) :: [t()]
   defp do_reset_split({:leaf, _}, _rect, _dir, _sep), do: []
 
-  defp do_reset_split(
-         {:split, :vertical, left, right, size},
-         {rect_row, rect_col, width, height},
-         :vertical,
-         separator_pos
-       ) do
-    usable = width - 1
-    left_width = clamp_size(size, usable)
-    sep_col = rect_col + left_width
-    left_rect = {rect_row, rect_col, left_width, height}
-    right_rect = {rect_row, sep_col + 1, max(usable - left_width, 1), height}
-    node = {:split, :vertical, left, right, size}
-    child_matches = reset_child_matches(node, left_rect, right_rect, :vertical, separator_pos)
+  defp do_reset_split({:split, dir, first, second, size} = node, rect, search_dir, sep_pos) do
+    {position, first_rect, second_rect} = split_geometry(dir, rect, size)
+    children = reset_child_matches(node, first_rect, second_rect, search_dir, sep_pos)
 
-    if sep_col == separator_pos do
-      [{:split, :vertical, left, right, 0} | child_matches]
+    if dir == search_dir and position == sep_pos do
+      [{:split, dir, first, second, 0} | children]
     else
-      child_matches
+      children
     end
-  end
-
-  defp do_reset_split(
-         {:split, :horizontal, top, bottom, size},
-         {rect_row, rect_col, width, height},
-         :horizontal,
-         separator_pos
-       ) do
-    top_height = clamp_size(size, height)
-    bottom_height = max(height - top_height, 1)
-    modeline_row = rect_row + top_height - 1
-    top_rect = {rect_row, rect_col, width, top_height}
-    bottom_rect = {rect_row + top_height, rect_col, width, bottom_height}
-    node = {:split, :horizontal, top, bottom, size}
-    child_matches = reset_child_matches(node, top_rect, bottom_rect, :horizontal, separator_pos)
-
-    if modeline_row == separator_pos do
-      [{:split, :horizontal, top, bottom, 0} | child_matches]
-    else
-      child_matches
-    end
-  end
-
-  defp do_reset_split(
-         {:split, :vertical, left, right, size},
-         {rect_row, rect_col, width, height},
-         :horizontal,
-         separator_pos
-       ) do
-    usable = width - 1
-    left_width = clamp_size(size, usable)
-    left_rect = {rect_row, rect_col, left_width, height}
-    right_rect = {rect_row, rect_col + left_width + 1, max(usable - left_width, 1), height}
-    node = {:split, :vertical, left, right, size}
-
-    reset_child_matches(node, left_rect, right_rect, :horizontal, separator_pos)
-  end
-
-  defp do_reset_split(
-         {:split, :horizontal, top, bottom, size},
-         {rect_row, rect_col, width, height},
-         :vertical,
-         separator_pos
-       ) do
-    top_height = clamp_size(size, height)
-    bottom_height = max(height - top_height, 1)
-    top_rect = {rect_row, rect_col, width, top_height}
-    bottom_rect = {rect_row + top_height, rect_col, width, bottom_height}
-    node = {:split, :horizontal, top, bottom, size}
-
-    reset_child_matches(node, top_rect, bottom_rect, :vertical, separator_pos)
   end
 
   @spec reset_child_matches(t(), rect(), rect(), direction(), non_neg_integer()) :: [t()]
@@ -489,7 +468,7 @@ defmodule MingaEditor.WindowTree do
          [:first | path],
          change
        ) do
-    first_rect = child_rect(direction, rect, split_position(direction, rect, size), :first)
+    {_, first_rect, _} = split_geometry(direction, rect, size)
     {:split, direction, update_split_size(first, first_rect, path, change), second, size}
   end
 
@@ -499,7 +478,7 @@ defmodule MingaEditor.WindowTree do
          [:second | path],
          change
        ) do
-    second_rect = child_rect(direction, rect, split_position(direction, rect, size), :second)
+    {_, _, second_rect} = split_geometry(direction, rect, size)
     {:split, direction, first, update_split_size(second, second_rect, path, change), size}
   end
 
@@ -515,23 +494,20 @@ defmodule MingaEditor.WindowTree do
     max(min(pointer_row - row + 1, height - 1), 1)
   end
 
-  @spec split_position(direction(), rect(), size()) :: integer()
-  defp split_position(:vertical, {_row, col, width, _height}, size),
-    do: col + clamp_size(size, width - 1)
+  @doc "Returns the drawn divider coordinate and the two child rectangles, excluding the divider."
+  @spec split_geometry(direction(), rect(), size()) :: {integer(), rect(), rect()}
+  def split_geometry(:vertical, {row, col, width, height}, size) do
+    usable = width - 1
+    first = clamp_size(size, usable)
+    position = col + first
+    {position, {row, col, first, height}, {row, position + 1, max(usable - first, 1), height}}
+  end
 
-  defp split_position(:horizontal, {row, _col, _width, height}, size),
-    do: row + clamp_size(size, height) - 1
+  def split_geometry(:horizontal, {row, col, width, height}, size) do
+    allocation = clamp_size(size, height)
+    first = max(allocation - 1, 0)
 
-  @spec child_rect(direction(), rect(), integer(), :first | :second) :: rect()
-  defp child_rect(:vertical, {row, col, _width, height}, position, :first),
-    do: {row, col, position - col, height}
-
-  defp child_rect(:vertical, {row, col, width, height}, position, :second),
-    do: {row, position + 1, max(col + width - position - 1, 1), height}
-
-  defp child_rect(:horizontal, {row, col, width, _height}, position, :first),
-    do: {row, col, width, position - row + 1}
-
-  defp child_rect(:horizontal, {row, col, width, height}, position, :second),
-    do: {position + 1, col, width, max(row + height - position - 1, 1)}
+    {row + first, {row, col, width, first},
+     {row + allocation, col, width, max(height - allocation, 1)}}
+  end
 end

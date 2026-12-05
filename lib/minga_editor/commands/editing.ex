@@ -7,14 +7,18 @@ defmodule MingaEditor.Commands.Editing do
   use MingaEditor.Commands.Provider
 
   alias Minga.Buffer
+  alias Minga.Buffer.Cursor
   alias Minga.Buffer.Document
   alias Minga.Buffer.Operation
   alias Minga.Buffer.Position
   alias Minga.Language
+  alias Minga.Editing.Motion.Char
   alias Minga.Parser.Manager, as: ParserManager
 
+  alias MingaEditor.ChangeTracking
   alias MingaEditor.Commands.Helpers
   alias MingaEditor.Indent
+  alias MingaEditor.MacroReplay
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
@@ -32,6 +36,9 @@ defmodule MingaEditor.Commands.Editing do
 
   @typep line_range :: {non_neg_integer(), non_neg_integer()}
   @typep line_target :: {state(), pid(), line_range() | nil}
+  @typep char_line_action :: :indent_motion | :dedent_motion | :reindent_motion | :comment_motion
+  @typep char_search ::
+           {:char_search, Char.direction(), String.t(), pos_integer(), Char.search_kind()}
 
   @command_specs [
     {:delete_before, "Delete character before cursor (backspace)", true},
@@ -117,12 +124,13 @@ defmodule MingaEditor.Commands.Editing do
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :insert_newline) do
     {line, col} = Buffer.cursor(buf)
     block_closing = block_closing_for_enter(state, buf, line, col)
-    Buffer.insert_char(buf, "\n")
+    separator = Buffer.line_separator_for_insert(buf, line)
+    Buffer.insert_text(buf, separator)
 
     indent = Indent.compute_for_line(buf, line + 1, indent_opts(state, buf))
     indent = block_inner_indent(buf, indent, block_closing)
     insert_indent(buf, indent)
-    insert_block_closing(buf, indent, block_closing)
+    insert_block_closing(buf, indent, block_closing, separator)
 
     state
   end
@@ -148,14 +156,7 @@ defmodule MingaEditor.Commands.Editing do
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :insert_line_below) do
     {line, _col} = Buffer.cursor(buf)
 
-    end_col =
-      case Buffer.lines(buf, line, 1) do
-        [text] -> byte_size(text)
-        [] -> 0
-      end
-
-    Buffer.move_to(buf, {line, end_col})
-    Buffer.insert_char(buf, "\n")
+    Buffer.insert_lines_below(buf, Buffer.line_separator_for_insert(buf, line))
 
     indent = Indent.compute_for_line(buf, line + 1, indent_opts(state, buf))
     insert_indent(buf, indent)
@@ -167,7 +168,7 @@ defmodule MingaEditor.Commands.Editing do
     {line, _col} = Buffer.cursor(buf)
     fallback_indent = copy_indent_for_line_above(buf, line)
 
-    Buffer.insert_lines_above(buf, "\n")
+    Buffer.insert_lines_above(buf, Buffer.line_separator_for_insert(buf, line))
 
     opts = Keyword.put(indent_opts(state, buf), :fallback, fallback_indent)
     indent = Indent.compute_for_line(buf, line, opts)
@@ -178,46 +179,23 @@ defmodule MingaEditor.Commands.Editing do
 
   # ── Single-key editing ────────────────────────────────────────────────────
 
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :join_lines) do
-    {line, _col} = Buffer.cursor(buf)
-    total_lines = Buffer.line_count(buf)
+  def execute(state, :join_lines), do: execute(state, {:join_lines, 2})
 
-    if line < total_lines - 1 do
-      current_line =
-        case Buffer.lines(buf, line, 1) do
-          [text] -> text
-          [] -> ""
-        end
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:join_lines, count}) do
+    {version, {line, _col}} = Buffer.inspection_marker(buf)
 
-      end_col = byte_size(current_line)
-      Buffer.move_to(buf, {line, end_col})
-      Buffer.delete_at(buf)
+    requested = max(count, 2)
 
-      # After deleting the newline, the joined line contains current + next content.
-      joined_line =
-        case Buffer.lines(buf, line, 1) do
-          [text] -> text
-          [] -> ""
-        end
+    case join_next_rows(buf, version, line, requested - 1) do
+      :error ->
+        state |> ChangeTracking.abort_replay() |> MacroReplay.abort()
 
-      # The part after the original end is the next line's content.
-      suffix = binary_part(joined_line, end_col, byte_size(joined_line) - end_col)
-      trimmed = String.trim_leading(suffix)
-      spaces_to_delete = byte_size(suffix) - byte_size(trimmed)
+      {:ok, 1} when requested == 2 ->
+        state |> ChangeTracking.abort_replay() |> MacroReplay.abort()
 
-      for _ <- 1..max(spaces_to_delete, 0)//1 do
-        Buffer.delete_at(buf)
-      end
-
-      if end_col > 0 and trimmed != "" do
-        Buffer.insert_char(buf, " ")
-        Buffer.move_to(buf, {line, end_col})
-      else
-        Buffer.move_to(buf, {line, Document.last_grapheme_byte_offset(current_line)})
-      end
+      {:ok, remaining} ->
+        ChangeTracking.record_join(state, requested - remaining)
     end
-
-    state
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:replace_char, char}) do
@@ -261,34 +239,17 @@ defmodule MingaEditor.Commands.Editing do
           state,
         {:replace_overwrite, char}
       ) do
-    {line, col} = Buffer.cursor(buf)
+    new_ms =
+      case Buffer.overwrite_at_cursor(buf, char) do
+        {:ok, before, committed, receipt} ->
+          receipts = ReplaceState.receipts_at(ms, {buf, before})
+          ReplaceState.save_history(ms, {buf, committed}, [receipt | receipts])
 
-    original =
-      case Buffer.lines(buf, line, 1) do
-        [text] when col < byte_size(text) ->
-          rest = binary_part(text, col, byte_size(text) - col)
-
-          case String.next_grapheme(rest) do
-            {g, _} -> g
-            nil -> " "
-          end
-
-        _ ->
-          " "
+        {:error, :read_only} ->
+          ReplaceState.clear_history(ms)
       end
 
-    Buffer.delete_at(buf)
-    Buffer.insert_char(buf, char)
-    new_ms = %{ms | original_chars: [original | ms.original_chars]}
-
-    %{
-      state
-      | workspace:
-          MingaEditor.Session.State.set_editing(
-            state.workspace,
-            MingaEditor.VimState.set_mode_state(state.workspace.editing, new_ms)
-          )
-    }
+    MingaEditor.Editing.update_mode_state(state, fn _ -> new_ms end)
   end
 
   def execute(state, {:replace_overwrite, _char}), do: state
@@ -297,31 +258,28 @@ defmodule MingaEditor.Commands.Editing do
         %{
           workspace: %{
             buffers: %{active: buf},
-            editing: %{mode_state: %ReplaceState{original_chars: [orig | rest]} = ms}
+            editing: %{mode_state: %ReplaceState{history: {{buf, marker}, [receipt | rest]}} = ms}
           }
         } = state,
         :replace_restore
       ) do
-    Buffer.delete_before(buf)
-    Buffer.insert_char(buf, orig)
-    Buffer.move(buf, :left)
-    new_ms = %{ms | original_chars: rest}
+    new_ms =
+      case Buffer.restore_overwrite(buf, marker, receipt) do
+        {:ok, committed} ->
+          ReplaceState.save_history(ms, {buf, committed}, rest)
 
-    %{
-      state
-      | workspace:
-          MingaEditor.Session.State.set_editing(
-            state.workspace,
-            MingaEditor.VimState.set_mode_state(state.workspace.editing, new_ms)
-          )
-    }
+        {:error, _reason} ->
+          ReplaceState.clear_history(ms)
+      end
+
+    MingaEditor.Editing.update_mode_state(state, fn _ -> new_ms end)
   end
 
   def execute(
-        %{workspace: %{editing: %{mode_state: %ReplaceState{original_chars: []}}}} = state,
+        %{workspace: %{editing: %{mode_state: %ReplaceState{history: {_, _}}}}} = state,
         :replace_restore
       ),
-      do: state
+      do: MingaEditor.Editing.update_mode_state(state, &ReplaceState.clear_history/1)
 
   def execute(state, :replace_restore), do: state
 
@@ -434,6 +392,17 @@ defmodule MingaEditor.Commands.Editing do
     state |> counted_line_target(buf, n) |> dedent_range()
   end
 
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {name, {:char_search, _, _, _, _} = search}
+      )
+      when name in [:indent_motion, :dedent_motion, :reindent_motion, :comment_motion] do
+    case apply_char_line_operator(buf, state, search, name) do
+      {:ok, state} -> state
+      {:error, state} -> state
+    end
+  end
+
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:indent_motion, motion}) do
     state |> motion_line_target(buf, motion) |> indent_range()
   end
@@ -447,7 +416,7 @@ defmodule MingaEditor.Commands.Editing do
           state,
         :indent_visual_selection
       ) do
-    state |> visual_line_target(buf, ms) |> indent_range()
+    state |> visual_line_target(buf, ms) |> indent_range(:visual)
   end
 
   def execute(
@@ -455,7 +424,7 @@ defmodule MingaEditor.Commands.Editing do
           state,
         :dedent_visual_selection
       ) do
-    state |> visual_line_target(buf, ms) |> dedent_range()
+    state |> visual_line_target(buf, ms) |> dedent_range(:visual)
   end
 
   # ── Reindent (= operator) ──────────────────────────────────────────────────
@@ -498,6 +467,9 @@ defmodule MingaEditor.Commands.Editing do
       nil ->
         state
 
+      {start_pos, end_pos} when start_pos > end_pos ->
+        state
+
       {{start_line, _}, {end_line, _}} ->
         reindent_range({state, buf, {start_line, end_line}})
     end
@@ -536,16 +508,14 @@ defmodule MingaEditor.Commands.Editing do
       ) do
     cursor = Buffer.cursor(buf)
     {yanked, reg_type} = cmd_visual_yank_text(buf, ms, cursor)
-    state = Helpers.put_register(state, yanked, :yank, reg_type)
-    state = Helpers.force_clipboard_sync(state, yanked)
+    state = Helpers.put_register_and_sync(state, yanked, :yank, reg_type)
     %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :cmd_copy) when is_pid(buf) do
     {line, _col} = Buffer.cursor(buf)
-    yanked = Buffer.content_on_lines(buf, line, line) <> "\n"
-    state = Helpers.put_register(state, yanked, :yank, :linewise)
-    Helpers.force_clipboard_sync(state, yanked)
+    yanked = Buffer.linewise_register_text(buf, line, line)
+    Helpers.put_register_and_sync(state, yanked, :yank, :linewise)
   end
 
   def execute(
@@ -562,8 +532,7 @@ defmodule MingaEditor.Commands.Editing do
     else
       cursor = Buffer.cursor(buf)
       {yanked, reg_type} = cmd_visual_delete_text(buf, ms, cursor)
-      state = Helpers.put_register(state, yanked, :delete, reg_type)
-      state = Helpers.force_clipboard_sync(state, yanked)
+      state = Helpers.put_register_and_sync(state, yanked, :delete, reg_type)
       %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
     end
   end
@@ -573,10 +542,9 @@ defmodule MingaEditor.Commands.Editing do
       MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
     else
       {line, _col} = Buffer.cursor(buf)
-      yanked = Buffer.content_on_lines(buf, line, line) <> "\n"
+      yanked = Buffer.linewise_register_text(buf, line, line)
       Buffer.delete_lines(buf, line, line)
-      state = Helpers.put_register(state, yanked, :delete, :linewise)
-      Helpers.force_clipboard_sync(state, yanked)
+      Helpers.put_register_and_sync(state, yanked, :delete, :linewise)
     end
   end
 
@@ -589,15 +557,7 @@ defmodule MingaEditor.Commands.Editing do
   defp toggle_comment_range({state, _buf, nil}), do: state
 
   defp toggle_comment_range({state, buf, {start_line, end_line}}) do
-    # The buffer answers from its own injected regions, carried through the edits since its last parse.
-    language = Buffer.language_at_line(buf, start_line)
-
-    prefix =
-      Minga.Editing.Comment.comment_prefix_in(
-        language_comment_token(Buffer.filetype(buf)),
-        language,
-        &language_comment_token/1
-      )
+    prefix = comment_prefix_for_line(buf, start_line)
 
     raw = Buffer.content_on_lines(buf, start_line, end_line)
     lines = String.split(raw, "\n")
@@ -608,6 +568,16 @@ defmodule MingaEditor.Commands.Editing do
       :ok -> state
       {:error, reason} -> edit_failed_notice(state, "Comment toggle", reason)
     end
+  end
+
+  @spec comment_prefix_for_line(pid(), non_neg_integer()) :: String.t()
+  defp comment_prefix_for_line(buf, line) do
+    # The buffer answers from its injected regions, carried through edits since its last parse.
+    Minga.Editing.Comment.comment_prefix_in(
+      language_comment_token(Buffer.filetype(buf)),
+      Buffer.language_at_line(buf, line),
+      &language_comment_token/1
+    )
   end
 
   # Stops at the first rejected edit; the buffer leaves that edit unapplied.
@@ -710,11 +680,11 @@ defmodule MingaEditor.Commands.Editing do
     unit
   end
 
-  @spec insert_block_closing(pid(), String.t(), block_closing() | nil) :: :ok
-  defp insert_block_closing(_buf, _inner_indent, nil), do: :ok
+  @spec insert_block_closing(pid(), String.t(), block_closing() | nil, String.t()) :: :ok
+  defp insert_block_closing(_buf, _inner_indent, nil, _separator), do: :ok
 
-  defp insert_block_closing(buf, inner_indent, {closing_indent, closing}) do
-    Buffer.insert_text(buf, "\n" <> closing_indent <> closing)
+  defp insert_block_closing(buf, inner_indent, {closing_indent, closing}, separator) do
+    Buffer.insert_text(buf, separator <> closing_indent <> closing)
     {cursor_line, _cursor_col} = Buffer.cursor(buf)
     Buffer.move_to(buf, {cursor_line - 1, byte_size(inner_indent)})
     :ok
@@ -851,13 +821,11 @@ defmodule MingaEditor.Commands.Editing do
 
   @spec counted_line_target(state(), pid(), pos_integer()) :: line_target()
   defp counted_line_target(state, buf, count) do
-    {cursor_line, _} = Buffer.cursor(buf)
-    total = Buffer.line_count(buf)
-    end_line = min(cursor_line + count - 1, total - 1)
-    {state, buf, {cursor_line, end_line}}
+    {state, buf, Buffer.counted_line_range(buf, count)}
   end
 
   @spec motion_line_target(state(), pid(), atom()) :: line_target()
+
   defp motion_line_target(state, buf, motion) do
     gb = Buffer.snapshot(buf)
     cursor = Document.cursor(gb)
@@ -876,6 +844,83 @@ defmodule MingaEditor.Commands.Editing do
   @spec ordered_line_range(Document.position(), Document.position()) :: line_range()
   defp ordered_line_range({line_a, _}, {line_b, _}) do
     {min(line_a, line_b), max(line_a, line_b)}
+  end
+
+  @doc "Captures a character-search line after advice and commits one checked edit."
+  @spec apply_char_line_operator(pid(), state(), char_search(), char_line_action()) ::
+          {:ok, state()} | {:error, state()}
+  def apply_char_line_operator(buf, state, {:char_search, dir, char, count, kind}, action) do
+    with {:ok, target, cursor, text} <-
+           Buffer.capture_char_line_target(buf, dir, char, count, kind),
+         :ok <-
+           Buffer.commit_char_line_edit(
+             buf,
+             target,
+             char_line_edit(buf, state, cursor, text, action)
+           ) do
+      {:ok, state}
+    else
+      :no_motion -> {:error, state}
+      {:error, reason} -> {:error, edit_failed_notice(state, "Character line operator", reason)}
+    end
+  end
+
+  @spec char_line_edit(pid(), state(), Buffer.position(), String.t(), char_line_action()) ::
+          Minga.Buffer.Process.char_line_edit()
+  defp char_line_edit(buf, _state, {_line, col}, _text, :indent_motion) do
+    {indent, bytes} = indent_string(buf)
+    encode_line_edit(0, 0, indent, 0, col + bytes)
+  end
+
+  defp char_line_edit(buf, _state, {_line, col}, text, :dedent_motion) do
+    removed = dedent_amount(buf, text)
+    encode_line_edit(0, removed, "", 0, max(0, col - removed))
+  end
+
+  defp char_line_edit(buf, state, {line, col}, text, :reindent_motion) do
+    current = Indent.extract_leading_ws(text)
+    desired = Indent.compute_for_line(buf, line, indent_opts(state, buf))
+    new_col = byte_size(desired)
+
+    if current == desired do
+      encode_line_edit(0, 0, "", col, new_col)
+    else
+      undo_col = if current == "", do: 0, else: col
+      encode_line_edit(0, byte_size(current), desired, undo_col, new_col)
+    end
+  end
+
+  defp char_line_edit(buf, _state, {line, col}, text, :comment_motion) do
+    prefix = comment_prefix_for_line(buf, line)
+
+    case Minga.Editing.Comment.compute_toggle_edits([text], prefix, line) do
+      [] ->
+        encode_line_edit(0, 0, "", col, col)
+
+      [{:insert, ^line, start, text}] ->
+        encode_line_edit(start, 0, text, start, start + byte_size(text))
+
+      [{:delete, ^line, start, length}] ->
+        encode_line_edit(start, length, "", col, start)
+    end
+  end
+
+  @spec encode_line_edit(
+          non_neg_integer(),
+          non_neg_integer(),
+          String.t(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) ::
+          Minga.Buffer.Process.char_line_edit()
+  defp encode_line_edit(start_col, remove_bytes, replacement, undo_col, cursor_col) do
+    %{
+      start_col: start_col,
+      remove_bytes: remove_bytes,
+      replacement: replacement,
+      undo_col: undo_col,
+      cursor_col: cursor_col
+    }
   end
 
   # ── Private reindent helpers ──────────────────────────────────────────────
@@ -974,17 +1019,18 @@ defmodule MingaEditor.Commands.Editing do
 
   # ── Private indent helpers ────────────────────────────────────────────────
 
-  @spec indent_range(line_target()) :: state()
-  defp indent_range({state, _buf, nil}), do: state
+  @spec indent_range(line_target(), :normal | :visual) :: state()
+  defp indent_range(target, repeat \\ :normal)
+  defp indent_range({state, _buf, nil}, _repeat), do: state
 
   # The cursor moves to the first shifted line before the edit so that undo
   # restores it there, as it does for every line-shift.
-  defp indent_range({state, buf, {start_line, end_line}}) do
+  defp indent_range({state, buf, {start_line, end_line}}, repeat) do
     {indent, indent_bytes} = indent_string(buf)
     {cursor_line, cursor_col} = Buffer.cursor(buf)
 
     Buffer.move_to(buf, {start_line, 0})
-    Buffer.shift_lines(buf, start_line, end_line, {:indent, indent})
+    result = Buffer.shift_lines(buf, start_line, end_line, {:indent, indent})
 
     new_col =
       if cursor_line >= start_line and cursor_line <= end_line,
@@ -992,23 +1038,36 @@ defmodule MingaEditor.Commands.Editing do
         else: cursor_col
 
     Buffer.move_to(buf, {cursor_line, new_col})
-    state
+    record_shift_repeat(state, result, repeat, :indent, end_line - start_line + 1)
   end
 
-  @spec dedent_range(line_target()) :: state()
-  defp dedent_range({state, _buf, nil}), do: state
+  @spec dedent_range(line_target(), :normal | :visual) :: state()
+  defp dedent_range(target, repeat \\ :normal)
+  defp dedent_range({state, _buf, nil}, _repeat), do: state
 
-  defp dedent_range({state, buf, {start_line, end_line}}) do
+  defp dedent_range({state, buf, {start_line, end_line}}, repeat) do
     {cursor_line, cursor_col} = Buffer.cursor(buf)
     cursor_removed = cursor_line_chars_to_remove(buf, cursor_line, start_line, end_line)
 
     Buffer.move_to(buf, {start_line, 0})
-    Buffer.shift_lines(buf, start_line, end_line, {:dedent, tab_width(buf)})
+    result = Buffer.shift_lines(buf, start_line, end_line, {:dedent, tab_width(buf)})
 
     new_col = max(0, cursor_col - cursor_removed)
     Buffer.move_to(buf, {cursor_line, new_col})
-    state
+    record_shift_repeat(state, result, repeat, :dedent, end_line - start_line + 1)
   end
+
+  @spec record_shift_repeat(
+          state(),
+          :ok | {:error, :read_only},
+          :normal | :visual,
+          :indent | :dedent,
+          pos_integer()
+        ) :: state()
+  defp record_shift_repeat(state, :ok, :visual, direction, line_count),
+    do: ChangeTracking.record_visual_shift(state, direction, line_count)
+
+  defp record_shift_repeat(state, _result, _repeat, _direction, _line_count), do: state
 
   @spec cursor_line_chars_to_remove(
           pid(),
@@ -1105,6 +1164,87 @@ defmodule MingaEditor.Commands.Editing do
     end
   end
 
+  @spec join_next_rows(pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, non_neg_integer()} | :error
+  defp join_next_rows(_buf, _version, _line, 0), do: {:ok, 0}
+
+  defp join_next_rows(buf, version, line, remaining) do
+    next_terminated? = line + 2 < Buffer.line_count(buf)
+
+    case Buffer.lines(buf, line, 2) do
+      # A trailing terminator creates an empty cursor row, not another file line.
+      [first, second] when second != "" or next_terminated? ->
+        left = String.replace_suffix(first, "\r", "")
+        right = if next_terminated?, do: String.replace_suffix(second, "\r", ""), else: second
+
+        case join_rows(buf, version, line, left, byte_size(first) - byte_size(left) + 1, right) do
+          {:ok, joined_version} -> join_next_rows(buf, joined_version, line, remaining - 1)
+          {:error, _reason} -> :error
+        end
+
+      _no_next_line ->
+        # Vim rejects a two-line join without a neighbor, but clamps a larger count.
+        {:ok, remaining}
+    end
+  end
+
+  @spec join_rows(pid(), non_neg_integer(), non_neg_integer(), binary(), 1 | 2, binary()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  defp join_rows(buf, version, line, left, terminator_size, right) do
+    remainder = trim_join_indent(right)
+    col = byte_size(left)
+    removed = terminator_size + byte_size(right) - byte_size(remainder)
+    separator = join_separator(left, remainder)
+
+    with {:ok, joined_version} <-
+           Buffer.replace_byte_range_if_version(buf, version, {line, col}, removed, separator),
+         cursor_col = if(remainder == "", do: Document.last_grapheme_byte_offset(left), else: col),
+         {:ok, _position} <-
+           move_to_join_if_version(
+             buf,
+             joined_version,
+             {line, cursor_col},
+             left,
+             separator,
+             remainder
+           ) do
+      {:ok, joined_version}
+    end
+  end
+
+  @spec move_to_join_if_version(
+          pid(),
+          non_neg_integer(),
+          Document.position(),
+          binary(),
+          binary(),
+          binary()
+        ) :: {:ok, Document.position()} | {:error, :stale | :position_out_of_range}
+  defp move_to_join_if_version(buf, version, {line, col} = position, left, separator, remainder) do
+    case Buffer.move_to_if_version(buf, version, position) do
+      {:error, :position_out_of_range} ->
+        # Joining can merge graphemes across the former newline. Normalize the seam against
+        # the committed text only then, and retain the same version guard for the placement.
+        column = Cursor.caret_column(left <> separator <> remainder, col)
+        Buffer.move_to_if_version(buf, version, {line, column})
+
+      result ->
+        result
+    end
+  end
+
+  @spec trim_join_indent(binary()) :: binary()
+  defp trim_join_indent(<<char, rest::binary>>) when char in [?\s, ?\t],
+    do: trim_join_indent(rest)
+
+  defp trim_join_indent(text), do: text
+
+  @spec join_separator(binary(), binary()) :: binary()
+  defp join_separator("", _), do: ""
+  defp join_separator(_, ""), do: ""
+  defp join_separator(_, <<?), _::binary>>), do: ""
+  defp join_separator(left, _right), do: if(:binary.last(left) in [?\s, ?\t], do: "", else: " ")
+
   # ── Paste helpers ──────────────────────────────────────────────────────────
 
   @spec paste_charwise(pid(), String.t(), :before | :after, atom()) :: :ok
@@ -1152,7 +1292,6 @@ defmodule MingaEditor.Commands.Editing do
 
   @spec paste_linewise(pid(), String.t(), :before | :after, pos_integer()) :: :ok
   defp paste_linewise(buf, text, direction, count) do
-    {line, _col} = Buffer.cursor(buf)
     # Remove only the separator added after the final yanked line. Additional
     # trailing newlines represent meaningful empty rows in the register.
     content =
@@ -1162,16 +1301,21 @@ defmodule MingaEditor.Commands.Editing do
         text
       end
 
+    {line, _col} = Buffer.cursor(buf)
+    separator = Buffer.line_separator_for_insert(buf, line)
+
+    content =
+      if separator == "\n",
+        do: content,
+        else: :binary.replace(content, "\n", separator, [:global])
+
     case direction do
       :after ->
-        line_text = Buffer.lines(buf, line, 1) |> List.first() |> then(&(&1 || ""))
-        Buffer.move_to(buf, {line, byte_size(line_text)})
-        Buffer.insert_char(buf, String.duplicate("\n" <> content, count))
-        Buffer.move_to(buf, {line + 1, 0})
+        Buffer.insert_lines_below(buf, String.duplicate(separator <> content, count))
         move_to_first_nonblank(buf)
 
       :before ->
-        Buffer.insert_lines_above(buf, String.duplicate(content <> "\n", count))
+        Buffer.insert_lines_above(buf, String.duplicate(content <> separator, count))
         move_to_first_nonblank(buf)
     end
 
@@ -1251,7 +1395,7 @@ defmodule MingaEditor.Commands.Editing do
         {cursor_line, _} = cursor
         start_line = min(anchor_line, cursor_line)
         end_line = max(anchor_line, cursor_line)
-        {Buffer.content_on_lines(buf, start_line, end_line) <> "\n", :linewise}
+        {Buffer.linewise_register_text(buf, start_line, end_line), :linewise}
     end
   end
 
@@ -1269,9 +1413,9 @@ defmodule MingaEditor.Commands.Editing do
         {cursor_line, _} = cursor
         start_line = min(anchor_line, cursor_line)
         end_line = max(anchor_line, cursor_line)
-        text = Buffer.content_on_lines(buf, start_line, end_line)
+        text = Buffer.linewise_register_text(buf, start_line, end_line)
         Buffer.delete_lines(buf, start_line, end_line)
-        {text <> "\n", :linewise}
+        {text, :linewise}
     end
   end
 

@@ -11,13 +11,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one two",
       cursor: %{line: 0, col: 0},
       keys: "dw",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still deletes one trailing character too many for `dw`.",
-        failures: [:content, :register],
-        actual: %{content: "wo", register: "one t"}
-      }
+      compare: @compare
     },
     %{
       name: "dw deletes across punctuation",
@@ -25,14 +19,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one, two",
       cursor: %{line: 0, col: 0},
       keys: "dw",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason:
-          "Minga still deletes one trailing character too many when `dw` crosses punctuation.",
-        failures: [:content, :register],
-        actual: %{content: " two", register: "one,"}
-      }
+      compare: @compare
     },
     %{
       name: "2dw deletes two words",
@@ -40,13 +27,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one two three",
       cursor: %{line: 0, col: 0},
       keys: "2dw",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still deletes one trailing character too many for repeated word deletes.",
-        failures: [:content, :register],
-        actual: %{content: "hree", register: "wo t"}
-      }
+      compare: @compare
     },
     %{
       name: "dd deletes current line",
@@ -154,13 +135,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one two",
       cursor: %{line: 0, col: 0},
       keys: "yw",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still yanks the wrong trailing span for `yw`.",
-        failures: [:register],
-        actual: %{register: "one t"}
-      }
+      compare: @compare
     },
     %{
       name: "yy yanks line without changing content",
@@ -176,13 +151,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one two",
       cursor: %{line: 0, col: 0},
       keys: "dwp",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "The incorrect `dw` register span changes the paste position and text.",
-        failures: [:content, :cursor, :register],
-        actual: %{line: 0, content: "wone to", col: 5, register: "one t"}
-      }
+      compare: @compare
     },
     %{
       name: "P pastes before deleted word",
@@ -190,13 +159,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one two",
       cursor: %{line: 0, col: 0},
       keys: "dwP",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "The incorrect `dw` register span makes `dwP` select a later character.",
-        failures: [:cursor, :register],
-        actual: %{line: 0, col: 4, register: "one t"}
-      }
+      compare: @compare
     },
     %{
       name: "cw changes word",
@@ -204,13 +167,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one two",
       cursor: %{line: 0, col: 0},
       keys: "cw",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still deletes and records the wrong span for `cw`.",
-        failures: [:content, :register],
-        actual: %{content: "wo", register: "one t"}
-      }
+      compare: @compare
     },
     %{
       name: "c2$ changes through the next line end",
@@ -358,14 +315,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one\ntwo\nthree",
       cursor: %{line: 1, col: 0},
       keys: "dG",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason:
-          "Minga still deletes through the end of the file with the wrong span and cursor placement.",
-        failures: [:content, :cursor, :register, :register_type],
-        actual: %{content: "one\n", line: 1, col: 0, register: "two\nthree", register_type: "v"}
-      }
+      compare: @compare
     },
     %{
       name: "dgg deletes through first line",
@@ -373,13 +323,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one\ntwo\nthree",
       cursor: %{line: 2, col: 0},
       keys: "dgg",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still over-deletes when jumping to the top of the file.",
-        failures: [:content, :register, :register_type],
-        actual: %{content: "hree", register: "one\ntwo\nt", register_type: "v"}
-      }
+      compare: @compare
     },
     %{
       name: "d0 deletes to first column",
@@ -387,13 +331,7 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "one two",
       cursor: %{line: 0, col: 4},
       keys: "d0",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still deletes to column 0 with the wrong span.",
-        failures: [:content, :register],
-        actual: %{content: "wo", register: "one t"}
-      }
+      compare: @compare
     },
     %{
       name: "d caret deletes to first nonblank",
@@ -401,15 +339,52 @@ defmodule Minga.Conformance.OperatorsTest do
       content: "  one two",
       cursor: %{line: 0, col: 6},
       keys: "d^",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still deletes to first nonblank with the wrong span.",
-        failures: [:content, :register],
-        actual: %{content: "  wo", register: "one t"}
-      }
+      compare: @compare
     }
   ]
+
+  @scenarios @scenarios ++
+               (for {keys, content, col} <- [
+                      {"c0X<Esc>", "one two", 4},
+                      {"y0", "one two", 4},
+                      {"c^X<Esc>", "  one two", 6},
+                      {"y^", "  one two", 6},
+                      {"d^", " \t one two", 1},
+                      {"c^X<Esc>", " \t one two", 1},
+                      {"y^", " \t one two", 1},
+                      {"yyd0", "one two", 0},
+                      {"yyc0X<Esc>", "one two", 0},
+                      {"yyy0", "one two", 0},
+                      {"yy^d^", "  one two", 0},
+                      {"yy^c^X<Esc>", "  one two", 0},
+                      {"yy^y^", "  one two", 0},
+                      {"d0", "\nnext", 0},
+                      {"c^X<Esc>", "\nnext", 0},
+                      {"y^", "\nnext", 0},
+                      {"d^", " \t  \nnext", 0},
+                      {"y^", " \t  \nnext", 1},
+                      {"c^X<Esc>", " \t  \nnext", 3},
+                      {"2d0", "one two\nnext", 4},
+                      {"2d3^", "  one two\nnext", 6},
+                      {"c3^X<Esc>", "  one two\nnext", 6},
+                      {"2y0", "one two\nnext", 4},
+                      {"d0", "é界 λ", 6},
+                      {"c^X<Esc>", " \té界 λ", 8},
+                      {"y0", "é界 λ", 6},
+                      {"d0j$.", "one two\nfour five", 4},
+                      {"d^j$.", "  one two\n  four five", 6},
+                      {"c0X<Esc>j$.", "one two\nfour five", 4},
+                      {"x0d0w.", "one two", 0}
+                    ] do
+                  %{
+                    name: "#{keys} on #{inspect(content)} at byte #{col}",
+                    type: :operator,
+                    content: content,
+                    cursor: %{line: 0, col: col},
+                    keys: keys,
+                    compare: @compare
+                  }
+                end)
 
   @spec scenarios() :: [Minga.Test.NeovimOracle.scenario()]
   def scenarios, do: @scenarios

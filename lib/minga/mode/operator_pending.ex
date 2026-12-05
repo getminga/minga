@@ -12,8 +12,8 @@ defmodule Minga.Mode.OperatorPending do
   FSM state carries:
 
   * `:operator` — `:delete | :change | :yank` — the pending operator.
-  * `:op_count` — `pos_integer()` — count accumulated *before* the operator
-    key was pressed (e.g. the `3` in `3dw`).  Defaults to `1`.
+  * `:op_count` — `pos_integer() | nil` — explicit count accumulated *before*
+    the operator key was pressed (e.g. the `3` in `3dw`).
   * `:pending_g` — `boolean()` — `true` while waiting for the second `g` of a
     `gg` (document-start) sequence.
 
@@ -38,12 +38,13 @@ defmodule Minga.Mode.OperatorPending do
 
   ## Count semantics
 
-  `3dw` — the count `3` is saved as `:op_count` when Normal mode transitions
-  here; after the motion `w` is pressed, the total repeat count is
-  `op_count × (motion count || 1)`, and that many command copies are emitted.
+  `3dw` saves `3` as `:op_count`. Pressing `w` emits one delete command with the multiplied count, so the motion selects one range before the document changes.
 
   `d3w` — the `3` is accumulated as the ordinary `:count` in this mode;
   the same multiplication applies.
+
+  `G` and `gg` use an explicit multiplied count as an absolute line number,
+  including an explicit count of one.
 
   ## Text object keys
 
@@ -78,6 +79,8 @@ defmodule Minga.Mode.OperatorPending do
   alias Minga.Mode.OperatorPendingState, as: OPState
   alias Minga.Mode.TextObjectKeys
 
+  require Minga.Editing.Motion.Word, as: Word
+
   require TextObjectKeys
 
   @escape 27
@@ -90,6 +93,20 @@ defmodule Minga.Mode.OperatorPending do
   Returns a `t:Minga.Mode.result/0`.
   """
   @spec handle_key(Mode.key(), Mode.state()) :: Mode.result()
+
+  # Consume the search target before ordinary motion, count and text-object keys.
+  def handle_key({codepoint, 0}, %OPState{pending_find: dir} = state)
+      when dir != nil and codepoint >= 32 and codepoint != 127 and
+             codepoint not in 57_344..57_454 and codepoint not in 0xF700..0xF747 do
+    execute_single_motion(
+      state,
+      {:char_search, dir, <<codepoint::utf8>>, OPState.total_count(state), :initial}
+    )
+  end
+
+  def handle_key(_key, %OPState{pending_find: dir} = state) when dir != nil do
+    {:transition, :normal, OPState.to_base_state(state)}
+  end
 
   # ── Text object modifier (i / a) ─────────────────────────────────────────
 
@@ -191,6 +208,19 @@ defmodule Minga.Mode.OperatorPending do
     execute_with_motion(state, :paragraph_forward)
   end
 
+  # ── Character searches ───────────────────────────────────────────────────
+
+  def handle_key({?f, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :f}}
+  def handle_key({?F, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :F}}
+  def handle_key({?t, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :t}}
+  def handle_key({?T, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :T}}
+
+  def handle_key({?;, 0}, %OPState{} = state),
+    do: execute_single_motion(state, {:char_search_repeat, :same, OPState.total_count(state)})
+
+  def handle_key({?,, 0}, %OPState{} = state),
+    do: execute_single_motion(state, {:char_search_repeat, :reverse, OPState.total_count(state)})
+
   # ── Bracket matching ──────────────────────────────────────────────────────
 
   def handle_key({?%, 0}, %OPState{} = state) do
@@ -269,10 +299,25 @@ defmodule Minga.Mode.OperatorPending do
   end
 
   # ── Private helpers ───────────────────────────────────────────────────────
+  @spec execute_single_motion(OPState.t(), atom() | tuple()) :: Mode.result()
+  defp execute_single_motion(%OPState{operator: operator} = state, motion) do
+    cmd = motion_command(operator, motion)
+    target_mode = if operator == :change, do: :insert, else: :normal
+    {:execute_then_transition, [cmd], target_mode, OPState.to_base_state(state)}
+  end
 
   # Emits a text-object command and transitions to the appropriate mode.
   @spec execute_text_object(OPState.t(), OPState.text_object_modifier(), term()) :: Mode.result()
-  defp execute_text_object(%OPState{operator: operator} = state, modifier, object_spec) do
+  defp execute_text_object(%OPState{operator: operator} = state, :around, :word)
+       when operator in [:delete, :change, :yank] do
+    finish_text_object(state, :around, {:word, OPState.total_count(state)})
+  end
+
+  defp execute_text_object(state, modifier, object_spec),
+    do: finish_text_object(state, modifier, object_spec)
+
+  @spec finish_text_object(OPState.t(), OPState.text_object_modifier(), term()) :: Mode.result()
+  defp finish_text_object(%OPState{operator: operator} = state, modifier, object_spec) do
     cmd = text_object_command(operator, modifier, object_spec)
     target_mode = if operator == :change, do: :insert, else: :normal
     {:execute_then_transition, [cmd], target_mode, OPState.to_base_state(state)}
@@ -291,11 +336,31 @@ defmodule Minga.Mode.OperatorPending do
 
   # Build and emit the motion command, with correct repetition.
   @spec execute_with_motion(OPState.t(), atom()) :: Mode.result()
+  defp execute_with_motion(%OPState{operator: operator} = state, motion)
+       when operator in [:delete, :change, :yank] and
+              motion in [:document_start, :document_end] do
+    target =
+      case OPState.explicit_count(state) do
+        nil -> motion
+        count -> {:goto_line, count}
+      end
+
+    execute_single_motion(state, target)
+  end
+
+  # The absolute line-origin motions ignore counts.
+  defp execute_with_motion(%OPState{operator: operator} = state, motion)
+       when operator in [:delete, :change, :yank] and
+              motion in [:line_start, :first_non_blank],
+       do: execute_single_motion(state, motion)
+
   defp execute_with_motion(%OPState{operator: operator} = state, motion) do
     count = OPState.total_count(state)
 
     cmds =
-      if motion == :line_end and count > 1 and operator in [:delete, :change, :yank] do
+      if count > 1 and
+           operator in [:delete, :change, :yank] and
+           (motion == :line_end or Word.is_word_motion(motion)) do
         [counted_motion_command(operator, motion, count)]
       else
         List.duplicate(motion_command(operator, motion), count)
@@ -314,7 +379,7 @@ defmodule Minga.Mode.OperatorPending do
   defp counted_motion_command(:yank, motion, count), do: {:yank_motion_counted, motion, count}
 
   # Maps (operator, motion) → the command atom/tuple the editor expects.
-  @spec motion_command(OPState.operator(), atom()) :: Mode.command()
+  @spec motion_command(OPState.operator(), atom() | tuple()) :: Mode.command()
   defp motion_command(:delete, motion), do: {:delete_motion, motion}
   defp motion_command(:change, motion), do: {:change_motion, motion}
   defp motion_command(:yank, motion), do: {:yank_motion, motion}

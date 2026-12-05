@@ -602,6 +602,7 @@ final class CommandDispatcher {
             baseFrameSeq: baseFrameSeq,
             generation: generation,
             committedWindows: priorSnapshot?.windowContents ?? [:],
+            committedReviews: priorSnapshot?.windowReviews ?? [:],
             committedResidentSemantics: priorSnapshot?.windowResidentSemantics ?? [:],
             committedGutters: priorSnapshot?.windowGutters ?? [:],
             committedIndentGuides: priorSnapshot?.windowIndentGuides ?? [:],
@@ -734,6 +735,10 @@ final class CommandDispatcher {
         if let snapshot = transaction.editorSnapshot {
             frameState = snapshot.frameState
             committedEditorSnapshot = snapshot
+            guiState.taskReviewPaneState.publish(snapshot.surfaces.compactMap { surface in
+                surface.review.map { TaskReviewPane(document: $0, content: surface.content,
+                                                    residentCursor: surface.residentSemantics?.cursor) }
+            })
             if guiState.presentFocusedFile(snapshot.focusedFileIdentity) {
                 finalImpact.formUnion(.shell)
             }
@@ -1195,6 +1200,10 @@ final class CommandDispatcher {
         case .guiEditTimeline(let visible, let viewingIndex, let entries, let files, let generation):
             guiState.editTimelineState.update(visible: visible, viewingIndex: viewingIndex, wireEntries: entries, wireFiles: files, generation: generation)
 
+        case .guiTaskReview:
+            // Review nodes are installed with their window snapshot, never independently.
+            break
+
         case .guiTasksDrawer(let drawer):
             guiState.tasksDrawerState.update(drawer)
 
@@ -1300,9 +1309,9 @@ final class CommandDispatcher {
                 effects.append(.application(.needsYouCountChanged(update.needsYouCount)))
             }
 
-        case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let query, let hasPreview, let items, let modePrefix, let loadStatus, let queryGeneration, let acknowledgedQueryEditSeq, let activationGeneration, let listRevision, let empty, let listKeys, let keys, let enterSelects, let hints):
+        case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let query, let hasPreview, let items, let modePrefix, let loadStatus, let queryGeneration, let acknowledgedQueryEditSeq, let activationGeneration, let listRevision, let empty, let listKeys, let keys, let enterSelects, let hints, let presentation):
             if visible {
-                guiState.pickerState.update(visible: true, selectedIndex: selectedIndex, filteredCount: filteredCount, totalCount: totalCount, title: title, query: query, hasPreview: hasPreview, rawItems: items, modePrefix: modePrefix, loadStatus: loadStatus, queryGeneration: queryGeneration, acknowledgedQueryEditSeq: acknowledgedQueryEditSeq, activationGeneration: activationGeneration, listRevision: listRevision, empty: empty, listKeys: listKeys, keys: keys, enterSelects: enterSelects, hints: hints)
+                guiState.pickerState.update(visible: true, selectedIndex: selectedIndex, filteredCount: filteredCount, totalCount: totalCount, title: title, query: query, hasPreview: hasPreview, rawItems: items, modePrefix: modePrefix, loadStatus: loadStatus, queryGeneration: queryGeneration, acknowledgedQueryEditSeq: acknowledgedQueryEditSeq, activationGeneration: activationGeneration, listRevision: listRevision, empty: empty, listKeys: listKeys, keys: keys, enterSelects: enterSelects, hints: hints, presentation: presentation)
             } else {
                 guiState.pickerState.hide()
             }

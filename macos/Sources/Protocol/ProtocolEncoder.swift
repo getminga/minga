@@ -194,6 +194,15 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             return oversizedString(message, limit: Int(UInt16.max))
         case .emptyStateActivate(let id):
             return oversizedString(id, limit: Int(UInt8.max))
+        case .taskReviewAction(_, let generation, let offer, let intent):
+            guard generation != 0 else { return .invalidPayload("Review generation is missing") }
+            switch intent {
+            case .fit(let columns, let rows):
+                return columns > 0 && rows > 0 && offer == 0 ? nil : .invalidPayload("Invalid Review fit")
+            case .keep, .reject, .keepAll:
+                return offer != 0 ? nil : .invalidPayload("Review decisions require a displayed offer")
+            case .field: return nil
+            }
         case .tasksDrawerAction(let rowID, let action, _, _):
             guard !action.isEmpty else { return .invalidPayload("Tasks actions need a verb") }
             return oversizedString(rowID, limit: Int(UInt8.max)) ?? oversizedString(action, limit: Int(UInt8.max))
@@ -244,6 +253,8 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             return oversizedString(path, limit: Int(UInt16.max))
         case .agentReadRetainedOutput(let messageID, let offer):
             return messageID == 0 || (offer.high == 0 && offer.low == 0) ? .invalidPayload("Retained output requires a tool message identity and displayed offer") : nil
+        case .agentOpenTranscriptSource(let messageID, let offer):
+            return messageID == 0 || (offer.high == 0 && offer.low == 0) ? .invalidPayload("Transcript source requires a tool message identity and displayed offer") : nil
         case .agentFolderRecovery(let messageID, let offer):
             return messageID == 0 || (offer.high == 0 && offer.low == 0) ? .invalidPayload("Folder recovery requires a tool message identity and displayed offer") : nil
         case .agentComposerSubmit(let generation, _):
@@ -418,6 +429,27 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         case .paste(let text): encodePasteEvent(text: text)
         case .log(let level, let message): encodeLog(level: level, message: message)
         case .emptyStateActivate(let id): encodeEmptyStateActivate(id: id)
+        case .taskReviewAction(let windowID, let generation, let offer, let intent):
+            var buf = Data(count: 21)
+            buf[0] = OP_GUI_ACTION
+            buf[1] = GUI_ACTION_TASK_REVIEW_ACTION
+            writeU16(&buf, 2, windowID)
+            writeU64(&buf, 4, generation)
+            writeU64(&buf, 12, offer)
+            switch intent {
+            case .field(let line, let index):
+                buf[20] = 0
+                appendU32(&buf, line)
+                appendU16(&buf, index)
+            case .keep: buf[20] = 1
+            case .reject: buf[20] = 2
+            case .keepAll: buf[20] = 3
+            case .fit(let columns, let rows):
+                buf[20] = 4
+                appendU16(&buf, columns)
+                appendU16(&buf, rows)
+            }
+            writeFrame(buf)
         case .tasksDrawerAction(let rowID, let action, let offer, let targetVisible):
             encodeTasksDrawerAction(rowID: rowID, action: action, offer: offer, targetVisible: targetVisible)
         case .tasksDrawerKey(let codepoint, let modifiers, let offer, let targetVisible):
@@ -508,6 +540,8 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         case .agentToolToggle(let messageID): encodeAgentToolToggle(messageID: messageID)
         case .agentReadRetainedOutput(let messageID, let offer):
             encodeAgentToolOffer(action: GUI_ACTION_AGENT_READ_RETAINED_OUTPUT, messageID: messageID, high: offer.high, low: offer.low)
+        case .agentOpenTranscriptSource(let messageID, let offer):
+            encodeAgentToolOffer(action: GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE, messageID: messageID, high: offer.high, low: offer.low)
         case .agentFolderRecovery(let messageID, let offer):
             encodeAgentToolOffer(action: GUI_ACTION_AGENT_FOLDER_RECOVERY, messageID: messageID, high: offer.high, low: offer.low)
         case .agentComposerSubmit(let generation, let offer):

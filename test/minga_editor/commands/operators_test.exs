@@ -38,6 +38,79 @@ defmodule MingaEditor.Commands.OperatorsTest do
     assert BufferProcess.content(buf) == "ab\ncd\nef"
   end
 
+  test "line-end yank and delete share the same CRLF content endpoint" do
+    buf = start_buffer("alpha\r\nbeta\ngamma\r\n")
+    state = build_state(buf)
+    BufferProcess.move_to(buf, {0, 1})
+
+    state = Operators.execute(state, {:yank_motion, :line_end})
+    assert register_entry(state) == {"lpha", :charwise}
+    assert BufferProcess.content(buf) == "alpha\r\nbeta\ngamma\r\n"
+
+    state = Operators.execute(state, {:delete_motion, :line_end})
+    assert register_entry(state) == {"lpha", :charwise}
+    assert BufferProcess.content(buf) == "a\r\nbeta\ngamma\r\n"
+  end
+
+  test "counted yank crosses earlier CRLF but not the target separator" do
+    buf = start_buffer("alpha\r\n\r\ngamma\n")
+    state = build_state(buf)
+    BufferProcess.move_to(buf, {0, 1})
+
+    state = Operators.execute(state, {:yank_motion_counted, :line_end, 2})
+    assert register_entry(state) == {"lpha\r\n", :charwise}
+    assert BufferProcess.content(buf) == "alpha\r\n\r\ngamma\n"
+  end
+
+  for {source, selected, deleted, changed, cursor_line} <- [
+        {"one\ntwo\n", "two\n", "one\n", "one\n\n", 1},
+        {"one\r\ntwo\r\n\r\n", "two\n\n", "one\r\n", "one\r\n\r\n", 1},
+        {"one\ntwo", "two\n", "one", "one\n", 1},
+        {"one\ntwo\n", "\n", "one\ntwo", "one\ntwo\n", 2}
+      ],
+      {command, expected, cursor} <- [
+        {:yank_lines_counted, source, {cursor_line, 0}},
+        {:delete_lines_counted, deleted, {if(cursor_line == 2, do: 1, else: 0), 0}},
+        {:change_lines_counted, changed, {cursor_line, 0}}
+      ] do
+    test "#{command} at row #{cursor_line} of #{inspect(source)} clamps the count to actual rows" do
+      buf = start_buffer(unquote(source))
+      BufferProcess.move_to(buf, {unquote(cursor_line), 0})
+
+      state = Operators.execute(build_state(buf), {unquote(command), 99})
+
+      assert register_entry(state) == {unquote(selected), :linewise}
+      assert BufferProcess.content(buf) == unquote(expected)
+      assert BufferProcess.cursor(buf) == unquote(Macro.escape(cursor))
+    end
+  end
+
+  test "counted line-end deletion from the last text row captures no extra blank line" do
+    buf = start_buffer("one\ntwo\n")
+    BufferProcess.move_to(buf, {1, 0})
+
+    state = Operators.execute(build_state(buf), {:delete_motion_counted, :line_end, 2})
+
+    assert register_entry(state) == {"two\n", :linewise}
+    assert BufferProcess.content(buf) == "one\n"
+    assert BufferProcess.cursor(buf) == {0, 0}
+  end
+
+  for separator <- ["\n", "\r\n"] do
+    test "deleting all rows with #{inspect(separator)} excludes the EOF caret from the register" do
+      source = Enum.join(["one", "two", ""], unquote(separator))
+      buf = start_buffer(source)
+
+      state = Operators.execute(build_state(buf), {:delete_lines_counted, 99})
+
+      assert register_entry(state) == {"one\ntwo\n", :linewise}
+      assert BufferProcess.content(buf) == ""
+      assert BufferProcess.cursor(buf) == {0, 0}
+      assert :ok = BufferProcess.undo(buf)
+      assert BufferProcess.content(buf) == source
+    end
+  end
+
   # ── delete_lines_counted ───────────────────────────────────────────────
 
   describe "delete_lines_counted" do

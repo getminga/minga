@@ -140,6 +140,38 @@ defmodule MingaEditor.Session.StateTest do
       assert SessionState.focus_window(agent_focused, 99, nil) == agent_focused
       assert first_buffer in agent_focused.buffers.list
     end
+
+    test "committed focus resets every Visual mode tag but preserves unrelated editing modes" do
+      workspace = base_state().workspace
+
+      windows =
+        Windows.add_window(
+          workspace.windows,
+          Window.new(2, workspace.buffers.active, 24, 80, {1, 2})
+        )
+
+      workspace = SessionState.set_windows(workspace, windows)
+      selection = %Mode.VisualState{visual_type: :char, visual_anchor: {0, 1}}
+
+      for mode <- [:visual, :visual_line, :visual_block] do
+        selecting = SessionState.transition_mode(workspace, mode, selection)
+        focused = SessionState.focus_window(selecting, 2, {{0, 3}, 0})
+
+        assert focused.editing.mode == :normal
+        assert focused.editing.mode_state == Mode.initial_state()
+      end
+
+      for {mode, mode_state} <- [
+            {:insert, Mode.initial_state()},
+            {:command, %Mode.CommandState{input: "write"}},
+            {:search_prompt, %Mode.SearchPromptState{input: "query"}}
+          ] do
+        editing = SessionState.transition_mode(workspace, mode, mode_state)
+        focused = SessionState.focus_window(editing, 2, {{0, 3}, 0})
+
+        assert focused.editing == editing.editing
+      end
+    end
   end
 
   describe "restore_tab_context/2" do

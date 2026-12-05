@@ -21,7 +21,10 @@ defmodule MingaEditor.Title do
 
   alias Minga.Buffer
   alias MingaEditor.RenderPipeline.Input
+  alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.Windows
 
   @typedoc "Editor state (same as MingaEditor.State.t())."
@@ -50,10 +53,39 @@ defmodule MingaEditor.Title do
 
   Uses a clean format: `filename.ext — ProjectName` or `● filename.ext — ProjectName`
   when dirty. Special buffers strip `*` markers.
-  A focused conversation uses the app name, so the native title bar can leave its file caption empty.
+  A focused conversation or child peek uses the app name, so the native title bar can leave its file caption empty.
   """
   @spec format_gui(state()) :: String.t()
-  def format_gui(state) do
+  def format_gui(%Input{workspace: %{task_review: %{window_id: id}}} = input)
+      when id != 0 and id == input.windows.active do
+    case input.workspace.review_source do
+      {_, buffer, path, _, _, _} ->
+        review_title(path, Map.get(input.workspace.file_identities, buffer))
+
+      nil ->
+        "Minga"
+    end
+  end
+
+  def format_gui(%EditorState{} = state) do
+    case TaskReviewWorkflow.modeline_review(state) do
+      {_, :review, {_, buffer, path, _, _, _}} ->
+        root = SessionState.project_root(state.workspace)
+        identity = FileIdentities.resolve(state.buffer_lifecycle.file_identities, buffer, root)
+        review_title(path, identity)
+
+      {_, :review, nil} ->
+        "Minga"
+
+      _ ->
+        format_gui_content(state)
+    end
+  end
+
+  def format_gui(state), do: format_gui_content(state)
+
+  @spec format_gui_content(state()) :: String.t()
+  defp format_gui_content(state) do
     ctx = build_content_context(state)
 
     case ctx.type do
@@ -74,6 +106,16 @@ defmodule MingaEditor.Title do
     end
   end
 
+  @spec review_title(Path.t(), FileIdentities.identity() | nil) :: String.t()
+  defp review_title(path, identity) do
+    name = Path.basename(path) <> " review"
+
+    case identity do
+      %{directory: directory} when directory != "" -> name <> " · " <> directory
+      _ -> name
+    end
+  end
+
   @spec build_content_context(state()) :: map()
   defp build_content_context(%Input{windows: windows} = state),
     do: window_content_context(Windows.active_struct(windows), state)
@@ -84,7 +126,10 @@ defmodule MingaEditor.Title do
   defp build_content_context(state), do: buffer_or_home_context(state)
 
   @spec window_content_context(map() | nil, state()) :: map()
-  defp window_content_context(%{content: {:agent_chat, _session}}, _state), do: %{type: :agent}
+  defp window_content_context(%{content: {kind, _ref}}, _state)
+       when kind in [:agent_chat, :subagent_peek],
+       do: %{type: :agent}
+
   defp window_content_context(_window, state), do: buffer_or_home_context(state)
 
   @spec buffer_or_home_context(state()) :: map()

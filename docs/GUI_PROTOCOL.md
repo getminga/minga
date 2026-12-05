@@ -80,6 +80,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xB3 | gui_diagnostics_drawer | The Diagnostics drawer's offered rows, selection and recovery actions. |
 | 0xB4 | gui_output_drawer | Messages or Warnings with matching retained rows and an exact source action. |
 | 0xB5 | gui_quickfix_drawer | The shared quickfix list in the `*quickfix*` drawer: its rows, highlight and current entry. |
+| 0xB6 | gui_task_review | The Review pane's structured task, file tree, actions and stable logical row mappings. |
 
 ### 0xA3 — gui_extension_runtime
 
@@ -398,7 +399,7 @@ Fuzzy finder / command palette state. Uses sectioned envelope: `opcode(1) + sect
 
 | Section ID | Name | Content |
 |-----------|------|--------|
-| 0x01 | Header | visible, selected_index, filtered_count, total_count, has_preview, title, activation_generation, list_revision |
+| 0x01 | Header | visible, selected_index, filtered_count, total_count, has_preview, title, activation_generation, list_revision, presentation |
 | 0x02 | Query | query string, native editing generation, acknowledged native edit sequence |
 | 0x03 | Items | item_count + items (positional per item) |
 | 0x04 | Reserved | Picker actions now use `gui_act_menu` (wire version 60). |
@@ -407,6 +408,7 @@ Fuzzy finder / command palette state. Uses sectioned envelope: `opcode(1) + sect
 | 0x07 | Empty | the empty-state header (an `empty_list`), list_keys and the footer's key hints, present only while the picker offers next steps instead of results |
 | 0x08 | Keys | resolved single-key commands and the local preview each permits |
 | 0x09 | EnterSelection | permission for plain Enter to activate the locally previewed row |
+| 0x0A | Hints | the switcher's resolved action hints when it has no Empty section |
 
 ```
 When visible:
@@ -418,7 +420,7 @@ Each section:
 Header section 0x01 payload:
   visible(1) + selected_index(2) + filtered_count(2) + total_count(2)
   + has_preview(1) + title_len(2) + title(title_len)
-  + activation_generation(4) + list_revision(4)
+  + activation_generation(4) + list_revision(4) + presentation(1, optional)
 
 Query section 0x02 payload:
   query_len(2) + query(query_len) + generation(4) + acknowledged_edit_seq(4)
@@ -457,6 +459,9 @@ EnterSelection section 0x09 payload (protocol_version 54):
   selects(1: 1 when unmodified Enter resolves to picker_select, otherwise 0)
   A frontend may activate a local preview with unmodified Enter only when this flag is set, the picker owns keyboard input, and the preview still resolves inside the offered window. For input that the frontend cannot predict, such as paging or a move beyond that window, forward raw keys until a committed frame's `input_seq` acknowledges the latest forwarded key. An older selection frame cannot resume local activation. A native query edit also waits for its query acknowledgment; terminal paste has no sequence, so use the next accepted key's receipt.
 
+Hints section 0x0A payload (protocol_version 84):
+  hint_count(1) + key_hint * hint_count
+
 icon_color is a 24-bit RGB value for the item's icon.
 flags bits:
   bit 0: reserved, written as 0 (was two_line before protocol_version 41)
@@ -471,6 +476,7 @@ group is the section the item belongs to, such as a model's route ("ChatGPT"). I
 subgroup is a sub-section inside the item's group, such as one Minga task's files under "Changed" in the `SPC ,` switcher (protocol_version 74). It is empty when the item has none. A frontend draws a quieter, non-selectable sub-header row (regular weight, indented under the section header) before an item whose subgroup is not empty and differs from the previous item's, or whose group changed, and before the first drawn item when its subgroup is not empty. Like section headers, sub-headers are presentation only and are never addressed by selection, movement, clicks or counts. The BEAM keeps a subgroup's items next to each other inside their group.
 match_positions is a list of uint16 character indices for highlighting matched characters.
 has_preview indicates whether the picker source supports preview (triggers split layout).
+`presentation` is 0 for an ordinary popup, or 1 for the file switcher drawer. It defaults to 0 when absent or unrecognized. The switcher covers the existing drawer slot, has no code preview, and draws the BEAM's resolved action hints from section 0x0A or, when empty, section 0x07. No title or row labels determine placement. The same query, offered row identities and row-fit report apply to both presentations.
 filtered_count and total_count enable "X/Y" display in the search field.
 The shared act menu owns actions for the exact offered item. For a source with bulk actions, the menu also captures the full filtered set. The count in the action label can exceed the retained navigation window.
 activation_generation and activation IDs form opaque source-owned identities. Retained semantic items keep their IDs across reorder and refilter within the same activation generation. Native frontends must return those values unchanged and must not derive authority from row positions, labels, paths, or source action names.
@@ -627,6 +633,16 @@ With `replace_rows = 1`, install all rows for the named offer. A keyframe always
 
 Focus surface 19 uses the editor responder. The terminal placement has surface ID 30. The `quickfix_drawer_action` GUI action (0x7D) carries `offer(u64) + kind(u8) + row(u32)`. Kind 0 closes the drawer and 1 visits the row with that ID; only a visit carries a nonzero row. The BEAM ignores an action whose offer is no longer the current list, so a click on a replaced list never visits another entry. Closing the drawer never clears the list.
 
+### 0xB6 `gui_task_review`
+
+Review is a special buffer with a native semantic pane on macOS and a tree on the terminal. The editor owns its document, cursor, folds, selection and decisions. The frontend uses the matching committed window for placement, scroll anchor, logical row visibility and input focus. The source pane remains an ordinary editor window.
+
+This `len32` command carries `window_id(u16) + generation(u64) + offer(u64) + selected_line(u32) + closed_groups + replace_nodes(u8) + nodes`. Window and generation zero hide the mounted Review, with no offer, selection, groups or nodes. Selected line `0xFFFFFFFF` means no change is selected. A keyframe or new generation replaces the resident document; changes of selection or disclosure send the same generation with an empty node array. Closed groups are a `u32` count followed by their logical start lines (`u32` each). The independent decision offer changes when the exact eligible target changes.
+
+Each node carries an opaque stable ID, optional parent ID (both `string16`), kind (`u8` enum), logical line (`u32`), flags (`u8`, bit 0 expandable, bit 1 new file), and a `u16`-counted field array. Fields carry role and state (`u8` each), action kind (`u8`), inclusive/exclusive UTF-8 byte bounds (`u32` each) and display text (`string32`). Stationary header and action nodes use reserved logical IDs starting at `0xFFFFFFF0`; these are semantic chrome, not duplicate buffer rows. Body lines start at zero and use the ordinary editor's logical range and fold mapping. The vocabulary is declared in `protocol_schema.toml`.
+
+The `task_review_action` GUI action (`0x80`) carries `window_id(u16) + generation(u64) + offer(u64) + kind(u8)`. Kind 0 presses a displayed field (`line(u32) + field_index(u16)`, zero-based). Kinds 1, 2 and 3 invoke Keep, Reject and Keep All on the exact decision offer, with no trailing fields. Kind 4 supplies a positive measured column and body-row count (`u16` each) with offer zero. The editor rejects obsolete document identity or decision offers before any focus or data mutation. A fit report applies only to the mounted Review pane; it excludes stationary chrome and does not set scroll position.
+
 ### 0xAC: gui_tasks_drawer
 
 `*minga-tasks*` lists every task Minga is working on, so one place can show and answer all of them. The BEAM decides every word, the order (needs-you first), the selection, each row's actions and the drawer's views; frontends lay it out by the "Drawer" and "List row" anatomy in `docs/design/anatomy.md` and draw the state marks from the design tokens.
@@ -710,6 +726,7 @@ Structured gutter data for line numbers, signs, and authorship. Each editor pane
 | 0x09 | Cursor diagnostic | message:string16, present only when the active window has a cursor-line diagnostic |
 | 0x0A | Diagnostic overview | revision:u64, retain:u8; present only when the document has diagnostics (protocol_version 74) |
 | 0x0B | Diagnostic overview marks | mark_count:u16 + marks, each line:u32 + severity:u8, repeated as needed |
+| 0x0C | Selected Review row marks | mark_count:u16 + marks, each visual row_id:u64 + kind:u8 (1 removed, 2 added), repeated as needed |
 
 ```
 opcode(1) + window_id(2) + content_row(2) + content_col(2) + content_height(2) + is_active(1) + content_width(2)
@@ -733,6 +750,8 @@ The frame transaction checks the gutter's window, epoch, and source-line count a
 Authorship has its own revision because Keep changes the gutter without changing file bytes. A snapshot (`kind = 0`) carries a nonzero revision, a zero base, and the complete region set in `0x07`. No `0x07` sections means the set is empty. Retain (`kind = 1`) requires equal nonzero base and revision and has no region sections. A patch (`kind = 2`) carries a nonzero base and a strictly newer revision, then exact removals and additions. Both reference the previous committed resident gutter with the same window and content epoch. An unacknowledged base or a recovery keyframe uses a snapshot. Invalid references reject the frame without replacing its text, signs, or authorship.
 
 Each authored region is `role:u8 + unit:u64 + first_line:u32 + first_column:u32 + last_line:u32`. Lines are inclusive and zero-indexed. The first column is a zero-indexed source byte offset. Pending text (`role = 0`) and a pending deletion (`role = 1`) carry a nonzero whole-unit ID. A deletion spans one source line and marks an anchor, not visible text. Kept (`role = 2`), human (`role = 3`), and shared replacement (`role = 4`) strands carry unit zero and have no review action. A shared replacement draws both strands even when the human edit covers all pending text on its line. If a pending head is still present, it keeps its identity. Frontends use the current presentation transform to draw these facts, including a pinned head at the gutter top when the first visible code row continues an earlier region.
+
+Review row marks are a complete sparse replacement scoped to the exact window's committed visual row IDs. The absence of section `0x0C` clears the marks. Removed virtual rows carry no source lines and show a minus glyph rather than a line number; added rows retain their source line numbers in the added colour. These marks do not create source positions, review offers, or clickable ribbon heads. Authorship remains independently revisioned as above.
 
 The scrollbar uses pane viewport geometry plus the frontend's local scroll transform. Gutter entries identify document lines and must never supply viewport position.
 
@@ -944,6 +963,12 @@ Accessibility label section:
 File identity section `0x0E` carries `flags:u8`, then three `string16` values: `basename`, `directory` and `qualifier`. The flags are `0x01` for focused, `0x02` for modified and `0x04` for a visible split label. A single window still carries its identity for the title. `directory` is the project-relative parent. `qualifier` is the shortest directory suffix needed to distinguish the open file from others with its basename. For `apps/api/config/config.exs` and `apps/web/config/config.exs`, a narrow label can use `api/config` and `web/config` without losing the distinction.
 
 An `0x80` snapshot with no file identity clears the previous one. An `0xA1` or `0xA2` delta with no file identity retains it. To clear it in a delta, send zero flags and three empty strings. A focus or filename change must reach the frontend even when no document row changes; `0xA0` carries no file identity.
+
+Review source section `0x0F` carries `ordinal:u32`, `total:u32` and the source file's exact absolute path (`string16`). Both counts are one-based in the task's pending review order, and the ordinal cannot exceed the total. It belongs only to the committed source pane. Zero counts and an empty path clear it; do not substitute `file_identity.qualifier` or infer an ordinal from the displayed text.
+
+Terminal Review frame section `0x10` carries `flags:u8` followed by three `string16` values: `title`, `footer` and the compact `keys`. Flag `0x01` names a reserved frame, and `0x02` marks its focus. The outline uses the cells between `content_rect` and `total_rect`, never editable rows. Zero flags and empty strings clear the frame. Both Review sections clear when omitted from a full `0x80` snapshot, and retain when omitted from an `0xA1` or `0xA2` delta. `0xA0` carries neither.
+
+Minibuffer mode `11` presents a Keep-all or Reject-all Review confirmation with the committed question and choices. The choice IDs and generation are the same semantic prompt activation contract as mode `10`; the new mode changes layout only.
 
 The accessibility label names the pane's BEAM-owned buffer identity. It uses the buffer display name, a read-only suffix when applicable, and `[no file]` when the pane has no file identity. `generation` changes when a pane ID presents different content, so the BEAM can reject a queued native focus action for a stale pane lifetime. The cursor uses `0xFFFF` and `0xFFFFFFFF` when absent. Cursor and selection offsets are row-local UTF-16 boundaries resolved by the BEAM from the exact composed visual rows. This mapping covers zero-width tabs and does not ask native clients to reinterpret source positions. Native frontends expose one virtual text area for each visible pane. They derive its value, selection, bounds, and active-pane state from the exact visible presentation snapshot, never from a newer committed but unpresented frame. The editor container is an accessibility group and must not repeat the pane text.
 
@@ -1223,9 +1248,13 @@ Typed body payloads:
 0x0B (tool_call_with_retained_output): type(1) + retained_output_offer(16) + fields from `0x04` after its type byte.
 0x0C (styled_tool_call_with_retained_output): type(1) + retained_output_offer(16) + fields from `0x08` after its type byte.
 0x0D (tool_call_with_folder_recovery): type(1) + folder_recovery_offer(16) + action_label(string16) + key_hint(string16) + fields from `0x04` after its type byte.
+0x0E (tool_call_with_source): type(1) + source_offer(16) + source_label(string16) + retained_output_present(1: 0/1) + retained_output_offer(16 if present) + fields from `0x04` after its type byte.
+0x0F (styled_tool_call_with_source): type(1) + source_offer(16) + source_label(string16) + retained_output_present(1: 0/1) + retained_output_offer(16 if present) + fields from `0x08` after its type byte.
 ```
 
 For `0x0D`, draw the stopped step and the action even when the card is collapsed. The BEAM supplies the full reason in `step`. Keep the action readable when the pane narrows and omit an empty key hint. Activating the action sends the exact message ID and offer from the displayed row; the frontend does not choose or grant folder access.
+
+For `0x0E` and `0x0F`, `step` contains the completed action's words without the filename. Draw the source label as an in-app file link beside it, including while collapsed. The label is the BEAM's verified local filename, not a Markdown URL or a line number. The stable nonzero message ID and source offer are echoed by `agent_open_transcript_source`; the two offers are independent if retained output is also present. The frontend never sends a pathname. A malformed or zero source offer, empty label, or invalid retained-output presence byte is rejected.
 
 Folder review uses the text prompt's scrollable input for the canonical path. Return (without modifiers) and clicking Confirm send the same `semantic_item_activate` action with surface 4, intent 1, the presented minibuffer generation, and item ID `Confirm`. A bare Return cannot submit a value review: it can be in flight from the previous prompt. Ordinary text prompts continue to accept a bare Return.
 
@@ -1351,7 +1380,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x0F | file_tree_collapse_all | (empty) | Collapse all directories in tree |
 | 0x10 | file_tree_refresh | (empty) | Refresh file tree |
 | 0x15 | agent_tool_toggle | message_id(4) | Toggle collapse/expand of the agent tool or thinking entry with the stable transcript message ID |
-| 0x16 | execute_command | name_len(2) + name(name_len) | Execute a named command from the BEAM command registry |
+| 0x16 | execute_command | name_len(2) + name(name_len) | Execute a named command or editor-owned semantic input request |
 | 0x18 | git_stage_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Stage the displayed file |
 | 0x19 | git_unstage_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Unstage the displayed file |
 | 0x1A | git_discard_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Discard the displayed working-tree changes |
@@ -1418,6 +1447,11 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x42 | git_open_diff | panel_id(8) + path_len(2) + path(path_len) + section(1) | Open a diff for the displayed file and section |
 | 0x7E | hover_focus | offer_id(8) | Focus the exact compact code hover the frontend presented (protocol version 76) |
 | 0x7F | agent_folder_recovery | message_id(4) + folder_recovery_offer(16) | Choose a folder from the exact blocked step. Both fields must be nonzero (protocol version 79). |
+| 0x81 | agent_open_transcript_source | message_id(4) + source_offer(16) | Open the exact verified local file offered by the displayed completed step; both fields must be nonzero (protocol version 83). |
+
+Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` instead of sampling the general pasteboard in the frontend. The editor resolves the focused paste through its ordered system clipboard owner; later durable input, text-presentation lifecycle events and input barriers follow it in order. Native field editors keep their own Paste selector, and terminal and IME text still use their payload-bearing paste events.
+
+Git Status Copy Path sends `execute_command("copy_git_path:<panel_id>:<section>:<path>")`. The first two fields are decimal integers and the remainder is the exact offered path, which may contain colons. The editor verifies the row against the installed panel before copying through the same general clipboard owner.
 
 `hover_focus` requires a nonzero offer ID and no trailing bytes. The BEAM ignores it if the offer has been replaced or its source is no longer current. `hover_open_action` is unchanged: action `0` opens the target, `1` opens the Act menu, and `2` or higher activates the named documentation link.
 
@@ -1670,7 +1704,7 @@ All integers use big-endian byte order. The payload is exactly 10 bytes; fronten
 | `responder` | `0` editor view, `1` picker query, `2` search query, `3` inline edit field |
 | `surface` | `0` editor, `1` file tree, `2` agent, `3` Git status, `4` conflict, `5` inline edit, `6` inline ask, `7` prompt, `8` picker, `9` completion, `10` command completion, `11` search, `12` focused hover popup, `13` empty launchpad, `14` the tasks drawer |
 | `window_id` | Active BEAM editor window ID, unsigned 32-bit |
-| `generation` | Picker activation, insert completion, command-completion presentation generation, or admitted file-tree edit token; zero for surfaces without a source generation, unsigned 32-bit |
+| `generation` | Prompt activation, picker activation, insert completion, command-completion presentation, or admitted file-tree edit generation; zero for surfaces without a source generation, unsigned 32-bit |
 
 The owner follows keyboard dispatch precedence: conflict, active inline edit, active inline ask, prompt, picker, populated insert-mode completion, command completion, active native search, focused hover, then the active keymap scope. A pending completion trigger without a populated popup does not claim input. A file-tree scope with an admitted edit token names the inline edit field; confirm and cancel restore the editor responder with file-tree surface. Other file-tree, agent, Git status, hover, launchpad, and editor input uses the editor view. Prompt, conflict, inline ask, completion, and command-completion keys also route through that view to the BEAM. Search keys remain in the native search field.
 

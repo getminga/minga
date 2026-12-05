@@ -28,6 +28,7 @@ defmodule Minga.Application do
       │   └── Minga.Config.Advice
       ├── Minga.Buffer.Registry (Registry, :unique)
       ├── Minga.Buffer.FileRegistry (Registry, :duplicate)
+      ├── Minga.Buffer.PathAdmission (Registry, :unique)
       ├── Minga.Buffer.SwapRegistry (Registry, :unique)
       ├── Minga.Buffer.Supervisor (DynamicSupervisor, one_for_one)
       ├── Minga.Log.MessagesBuffer           (singleton *Messages* buffer owner)
@@ -36,6 +37,7 @@ defmodule Minga.Application do
       │   │   ├── Minga.Git.Tracker
       │   │   ├── Minga.CommandOutput.Registry
       │   │   ├── Minga.Eval.TaskSupervisor
+      │   │   ├── Minga.Clipboard
       │   │   ├── Minga.Command.Registry
       │   │   └── Minga.Diagnostics
       │   ├── Minga.Extension.Registry
@@ -157,6 +159,7 @@ defmodule Minga.Application do
         Minga.Foundation.Supervisor,
         {Registry, keys: :unique, name: Minga.Buffer.Registry},
         {Registry, keys: :duplicate, name: Minga.Buffer.FileRegistry},
+        {Registry, keys: :unique, name: Minga.Buffer.PathAdmission},
         {Registry, keys: :unique, name: Minga.Buffer.SwapRegistry},
         {DynamicSupervisor, name: Minga.Buffer.Supervisor, strategy: :one_for_one},
         Minga.Log.MessagesBuffer

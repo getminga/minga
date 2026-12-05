@@ -586,6 +586,124 @@ public enum Wire {
         }
     }
 
+    /// Structured presentation of the logical Review buffer. Ranges are UTF-8 byte offsets.
+    public struct TaskReview: Sendable, Equatable {
+        public enum Kind: UInt8, Sendable {
+            case header, actions, task, summary, section, file, change, diff, outcome, emptyAction, hint, space
+        }
+        public enum Role: UInt8, Sendable {
+            case plain, title, meta, section, file, done, blocked, key, primaryKey, keepKey, rejectKey,
+                 action, primaryAction, position, current, hunk, added, removed, diffCode, addition, removal, state, connector
+        }
+        public struct Field: Sendable, Equatable {
+            public let role: Role
+            public let state: UInt8
+            public let action: UInt8
+            public let firstByte: UInt32
+            public let lastByte: UInt32
+            public let text: String
+            public init(role: Role, state: UInt8, action: UInt8, firstByte: UInt32, lastByte: UInt32, text: String) {
+                self.role = role; self.state = state; self.action = action
+                self.firstByte = firstByte; self.lastByte = lastByte; self.text = text
+            }
+        }
+        public struct Node: Sendable, Equatable, Identifiable {
+            public let id: String
+            public let parentID: String
+            public let kind: Kind
+            public let line: UInt32
+            public let flags: UInt8
+            public let fields: [Field]
+            public var expandable: Bool { flags & 1 != 0 }
+            public var newFile: Bool { flags & 2 != 0 }
+            public var pinned: Bool { kind == .header || kind == .actions }
+            public init(id: String, parentID: String, kind: Kind, line: UInt32, flags: UInt8, fields: [Field]) {
+                self.id = id; self.parentID = parentID; self.kind = kind
+                self.line = line; self.flags = flags; self.fields = fields
+            }
+        }
+        public let windowID: UInt16
+        public let generation: UInt64
+        public let offer: UInt64
+        public let selectedLine: UInt32?
+        public let closedGroups: Set<UInt32>
+        public let replaceNodes: Bool
+        public let nodes: [Node]
+        public init(windowID: UInt16, generation: UInt64, offer: UInt64, selectedLine: UInt32?,
+                    closedGroups: Set<UInt32>, replaceNodes: Bool, nodes: [Node]) {
+            self.windowID = windowID; self.generation = generation; self.offer = offer
+            self.selectedLine = selectedLine; self.closedGroups = closedGroups
+            self.replaceNodes = replaceNodes; self.nodes = nodes
+        }
+    }
+
+    /// Exact action against a committed Review document, never a replacement row lookup.
+    public enum TaskReviewIntent: Sendable, Equatable {
+        case field(line: UInt32, index: UInt16)
+        case keep, reject, keepAll
+        case fit(columns: UInt16, rows: UInt16)
+    }
+
+    /// Resident semantic nodes, paired with the window's actual row store at frame commit.
+    public struct TaskReviewDocument: Sendable, Equatable {
+        public let windowID: UInt16
+        public let generation: UInt64
+        public let offer: UInt64
+        public let selectedLine: UInt32?
+        public let closedGroups: Set<UInt32>
+        public let nodes: [UInt32: TaskReview.Node]
+        public let pinned: [TaskReview.Node]
+        public let sectionIDs: Set<String>
+        public let selectedFileID: String?
+        private let nodeWeight: FrameResourceWeight
+
+        public var resourceWeight: FrameResourceWeight {
+            var weight = nodeWeight
+            weight.arrayEntries += closedGroups.count
+            return weight
+        }
+
+        public init?(update: TaskReview, previous: Self?) {
+            guard update.generation != 0 else { return nil }
+            if update.replaceNodes {
+                var nodes: [UInt32: TaskReview.Node] = [:]
+                var identities: Set<String> = []
+                var tally = FrameOwnedPayloadTally()
+                do {
+                    try tally.addEntries(update.nodes.count)
+                    for node in update.nodes {
+                        guard nodes.updateValue(node, forKey: node.line) == nil,
+                              identities.insert(node.id).inserted else { return nil }
+                        try tally.add(node.id)
+                        try tally.add(node.parentID)
+                        try tally.addEntries(node.fields.count)
+                        for field in node.fields { try tally.add(field.text) }
+                    }
+                } catch { return nil }
+                self.nodes = nodes
+                pinned = update.nodes.filter(\.pinned).sorted { $0.line < $1.line }
+                sectionIDs = Set(update.nodes.lazy.filter { $0.kind == .section }.map(\.id))
+                nodeWeight = tally.weight
+            } else {
+                guard let previous, previous.generation == update.generation,
+                      previous.windowID == update.windowID, update.nodes.isEmpty else { return nil }
+                nodes = previous.nodes
+                pinned = previous.pinned
+                sectionIDs = previous.sectionIDs
+                nodeWeight = previous.nodeWeight
+            }
+            windowID = update.windowID; generation = update.generation; offer = update.offer
+            selectedLine = update.selectedLine; closedGroups = update.closedGroups
+            if let line = selectedLine, let node = nodes[line] {
+                selectedFileID = node.kind == .file ? node.id : node.parentID
+            } else {
+                selectedFileID = nil
+            }
+            guard closedGroups.allSatisfy({ nodes[$0]?.expandable == true }),
+                  selectedLine.map({ nodes[$0] != nil }) ?? true else { return nil }
+        }
+    }
+
     /// The keyboard owner named by a committed BEAM frame.
     public struct FocusOwner: Sendable, Equatable {
         /// Native responder kinds, projected directly from the wire byte.
@@ -1198,6 +1316,12 @@ public enum Wire {
         }
     }
 
+    /// The committed picker presentation. Unrecognized wire values use popup placement.
+    public enum PickerPresentation: UInt8, Sendable {
+        case popup = 0
+        case switcher = 1
+    }
+
     /// Async loading status for picker sources.
     public enum PickerLoadStatus: Sendable, Equatable {
         case ready
@@ -1743,6 +1867,12 @@ public enum Wire {
         case retain(revision: UInt64)
     }
 
+    /// A signed review row's number-column mark, keyed by exact visual row ID.
+    public enum GutterReviewMark: UInt8, Sendable {
+        case removed = 1
+        case added = 2
+    }
+
     /// Gutter data for one window, including its screen position.
     /// One message per window arrives each frame.
     public struct WindowGutter: Sendable {
@@ -1768,6 +1898,7 @@ public enum Wire {
         public let authorship: GutterAuthorship?
         /// The document's diagnostics for the scrollbar overview, or nil when it has none.
         public let diagnosticOverview: DiagnosticOverview?
+        public let reviewMarks: [UInt64: GutterReviewMark]
 
         /// Creates resolved gutter state from dense visual-row entries.
         public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entries: [GutterEntry]) {
@@ -1781,7 +1912,7 @@ public enum Wire {
         }
 
         /// Creates resolved gutter state from an immutable entry collection.
-        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entries: GutterEntries, authorship: GutterAuthorship? = nil, cursorDiagnostic: String? = nil, diagnosticOverview: DiagnosticOverview? = nil) {
+        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entries: GutterEntries, authorship: GutterAuthorship? = nil, cursorDiagnostic: String? = nil, diagnosticOverview: DiagnosticOverview? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
             self.windowId = windowId
             self.contentRow = contentRow
             self.contentCol = contentCol
@@ -1796,6 +1927,7 @@ public enum Wire {
             self.entries = entries
             self.authorship = authorship
             self.diagnosticOverview = diagnosticOverview
+            self.reviewMarks = reviewMarks
         }
     }
 
@@ -1824,9 +1956,11 @@ public enum Wire {
         public let entryUpdate: GutterEntryUpdate
         public let authorshipUpdate: GutterAuthorshipUpdate?
         public let diagnosticOverviewUpdate: DiagnosticOverviewUpdate?
+        /// Complete visual-mark replacement, independent of resident entry retention.
+        public let reviewMarks: [UInt64: GutterReviewMark]
 
         /// Creates one unresolved gutter transition from decoded wire fields.
-        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entryUpdate: GutterEntryUpdate, authorshipUpdate: GutterAuthorshipUpdate? = nil, cursorDiagnostic: String? = nil, diagnosticOverviewUpdate: DiagnosticOverviewUpdate? = nil) {
+        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entryUpdate: GutterEntryUpdate, authorshipUpdate: GutterAuthorshipUpdate? = nil, cursorDiagnostic: String? = nil, diagnosticOverviewUpdate: DiagnosticOverviewUpdate? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
             self.windowId = windowId
             self.contentRow = contentRow
             self.contentCol = contentCol
@@ -1841,6 +1975,7 @@ public enum Wire {
             self.entryUpdate = entryUpdate
             self.authorshipUpdate = authorshipUpdate
             self.diagnosticOverviewUpdate = diagnosticOverviewUpdate
+            self.reviewMarks = reviewMarks
         }
 
         /// Creates a replacement transition from resolved gutter state.
@@ -1854,7 +1989,8 @@ public enum Wire {
                 entryUpdate: .replace(gutter.entries),
                 authorshipUpdate: gutter.authorship.map { .snapshot(revision: $0.revision, regions: $0.index.map(\.region)) },
                 cursorDiagnostic: gutter.cursorDiagnostic,
-                diagnosticOverviewUpdate: gutter.diagnosticOverview.map { .replace($0) }
+                diagnosticOverviewUpdate: gutter.diagnosticOverview.map { .replace($0) },
+                reviewMarks: gutter.reviewMarks
             )
         }
 
@@ -1910,7 +2046,7 @@ public enum Wire {
                 cursorLine: cursorLine, lineNumberStyle: lineNumberStyle,
                 lineNumberWidth: lineNumberWidth, signColWidth: signColWidth,
                 entries: entries, authorship: authorship, cursorDiagnostic: cursorDiagnostic,
-                diagnosticOverview: diagnosticOverview
+                diagnosticOverview: diagnosticOverview, reviewMarks: reviewMarks
             )
         }
     }
@@ -2035,6 +2171,19 @@ public enum Wire {
         }
     }
 
+    /// The verified filename and opaque source identity offered for this transcript row.
+    public struct TranscriptSourceOffer: Equatable, Sendable {
+        public let high: UInt64
+        public let low: UInt64
+        public let label: String
+
+        public init(high: UInt64, low: UInt64, label: String) {
+            self.high = high
+            self.low = low
+            self.label = label
+        }
+    }
+
     /// The action and opaque identity offered by the BEAM for a tool stopped without a working folder.
     public struct FolderRecoveryOffer: Equatable, Sendable {
         public let high: UInt64
@@ -2069,11 +2218,13 @@ public enum Wire {
         public let beamId: UInt32
         public let content: ChatMessageContent
         public let retainedOutputOffer: RetainedOutputOffer?
+        public let sourceOffer: TranscriptSourceOffer?
 
-        public init(beamId: UInt32, content: ChatMessageContent, retainedOutputOffer: RetainedOutputOffer? = nil) {
+        public init(beamId: UInt32, content: ChatMessageContent, retainedOutputOffer: RetainedOutputOffer? = nil, sourceOffer: TranscriptSourceOffer? = nil) {
             self.beamId = beamId
             self.content = content
             self.retainedOutputOffer = retainedOutputOffer
+            self.sourceOffer = sourceOffer
         }
     }
 
