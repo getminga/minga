@@ -27,7 +27,7 @@ defmodule MingaAgent.CostCalculator do
           MingaAgent.TurnUsage.t()
   def ensure_cost(%MingaAgent.TurnUsage{} = usage, model_id, provider)
       when is_binary(provider) do
-    if usage.cost > 0.0 do
+    if usage.cost != 0.0 do
       usage
     else
       calculated = calculate_cost(usage, model_id, provider)
@@ -38,7 +38,8 @@ defmodule MingaAgent.CostCalculator do
   @doc """
   Calculates cost from token counts and LLMDB pricing.
 
-  Returns 0.0 if the model is not found in LLMDB.
+  Returns 0.0 if the model or pricing is unavailable in the loaded catalog.
+  Never loads the catalog.
   """
   @spec calculate_cost(MingaAgent.TurnUsage.t(), String.t(), String.t()) :: float()
   def calculate_cost(%MingaAgent.TurnUsage{} = usage, model_id, provider)
@@ -61,14 +62,18 @@ defmodule MingaAgent.CostCalculator do
 
   @spec find_model_pricing(String.t(), String.t()) :: map() | nil
   defp find_model_pricing(model_id, provider) do
-    case Enum.find(LLMDB.models(), fn model ->
-           model.id == model_id and Atom.to_string(model.provider) == provider
-         end) do
-      nil -> nil
-      model -> model.cost
+    case LLMDB.snapshot() do
+      %{models_by_key: models} ->
+        case Map.get(models, {String.to_existing_atom(provider), model_id}) do
+          %{cost: cost} when is_map(cost) -> cost
+          _ -> nil
+        end
+
+      _ ->
+        nil
     end
   rescue
-    _ -> nil
+    ArgumentError -> nil
   end
 
   # Returns the per-token rate (LLMDB stores per-million-token rates).
