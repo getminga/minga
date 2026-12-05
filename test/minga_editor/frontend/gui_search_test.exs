@@ -422,6 +422,32 @@ defmodule MingaEditor.Frontend.GUISearchTest do
       assert ready_stats(ctx).count == 2
     end
 
+    test "regex Replace All treats a Unicode code point as one match, not several bytes" do
+      ctx = start_editor("é猫😀")
+      send_search_focus(ctx, true)
+      send_search_query(ctx, ".", 0x0A)
+      send_search_action(ctx, {:replace_all, "X"})
+      assert Buffer.content(ctx.buffer) == "XXX"
+    end
+
+    test "whole-word Replace All leaves an ASCII prefix of a Unicode word untouched" do
+      ctx = start_editor("a猫 a")
+      send_search_focus(ctx, true)
+      send_search_query(ctx, "a", 0x06)
+      send_search_action(ctx, {:replace_all, "X"})
+      assert Buffer.content(ctx.buffer) == "a猫 X"
+    end
+
+    test "a regex anchored at the start of a line cannot replace an interior character" do
+      ctx = start_editor("aaa\nabc")
+      Buffer.move_to(ctx.buffer, {1, 0})
+      send_search_focus(ctx, true)
+      send_search_query(ctx, "^a", 0x0A)
+      send_search_action(ctx, :next)
+      send_search_action(ctx, {:replace, "!"})
+      assert Buffer.content(ctx.buffer) == "aaa\n!bc"
+    end
+
     test "uses the exact committed Unicode query and options for actions" do
       ctx = start_editor("CAFÉ café")
       send_search_focus(ctx, true)
