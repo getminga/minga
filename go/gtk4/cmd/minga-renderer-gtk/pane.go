@@ -17,6 +17,8 @@ import (
 	"github.com/rivo/uniseg"
 )
 
+const themeGutterFoldFG = 0x62
+
 type pane struct {
 	frontend           *frontend
 	view               *gtk.DrawingArea
@@ -40,6 +42,7 @@ type presentedPane struct {
 	token                                         uint64
 	left, top, gutter, textY, textEnd, horizontal int
 	topRank                                       int
+	rowHeight                                     int
 	rows                                          []paintedRow
 }
 
@@ -48,6 +51,13 @@ type paintedRow struct {
 	index   int
 	layout  *pango.Layout
 	columns columnOffsets
+	fold    foldCell
+}
+
+// foldCell is the pane-local horizontal hit interval for a fold control.
+// An empty interval means the painted row has no fold control.
+type foldCell struct {
+	left, right int
 }
 
 type textHit struct {
@@ -155,11 +165,7 @@ func (f *frontend) newPane(id uint16) *pane {
 
 func (p *pane) publish(window protocol.WindowContent, rows frame.Rows, semantics *frame.ResidentSemantics, gutter protocol.Gutter, token uint64, reset bool) {
 	f := p.frontend
-	anchorIndex, ok := rows.AnchorRank(window.Scroll)
-	if !ok || !rows.Complete() {
-		anchorIndex = rows.LowerBoundBufferLine(window.Geometry.ViewportTop) + int(window.Geometry.VisualRowOffset)
-	}
-	anchor := rows.Hidden().RankAtOrAfter(anchorIndex)
+	anchor := paneAnchorRank(window, rows)
 	previous, next := p.window.Scroll, window.Scroll
 	basisChanged := reset || !window.ScrollSet || !p.window.ScrollSet || rows.Mode() != p.rows.Mode() ||
 		previous.LayoutGeneration != next.LayoutGeneration || previous.ContentEpoch != next.ContentEpoch || previous.ScrollSeq != next.ScrollSeq
@@ -172,6 +178,21 @@ func (p *pane) publish(window protocol.WindowContent, rows frame.Rows, semantics
 	p.view.SetSizeRequest(max(1, w), max(1, h))
 	f.fixed.Move(p.view, float64(x), float64(y))
 	p.view.QueueDraw()
+}
+
+func paneAnchorRank(window protocol.WindowContent, rows frame.Rows) int {
+	index, ok := rows.AnchorRank(window.Scroll)
+	if !ok || !rows.Complete() {
+		// Windowed payloads may begin inside an already-sliced wrapped
+		// source line. Scroll encodes the remaining payload-relative offset,
+		// while Geometry describes the original logical viewport.
+		if window.ScrollSet {
+			index = rows.LowerBoundBufferLine(window.Scroll.AnchorTop) + int(window.Scroll.AnchorVisualRowOffset)
+		} else {
+			index = rows.LowerBoundBufferLine(window.Geometry.ViewportTop) + int(window.Geometry.VisualRowOffset)
+		}
+	}
+	return rows.Hidden().RankAtOrAfter(index)
 }
 
 func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int) {
@@ -198,7 +219,7 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		fill(cr, f.fixtureColor(themeModelineBG, bg), 0, 0, float64(width), rh)
 		p.drawPaneLabel(cr, w, f.fixtureColor(themeModelineFG, fg), cw, 0, width-f.cellWidth)
 	}
-	shown := presentedPane{window: w, token: p.token, left: left, top: top, topRank: p.top, gutter: textX, textY: textY, textEnd: textY + max(0, textHeight), horizontal: int(w.ScrollLeft) * f.cellWidth}
+	shown := presentedPane{window: w, token: p.token, left: left, top: top, topRank: p.top, gutter: textX, textY: textY, textEnd: textY + max(0, textHeight), horizontal: int(w.ScrollLeft) * f.cellWidth, rowHeight: f.rowHeight}
 	rows, indices := p.rows.VisibleRows(p.top, max(0, textHeight/f.rowHeight))
 	shown.rows = make([]paintedRow, 0, len(rows))
 	cursor, cursorCol, showCursor := -1, int(w.CursorCol), w.CursorVisible
@@ -229,7 +250,7 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		if cursorline {
 			fill(cr, cursorlineBG, 0, y, float64(width), rh)
 		}
-		p.drawGutter(cr, row, textX, y, cursorline, fg)
+		fold := p.drawGutter(cr, row, min(textX, width), y, cursorline, fg)
 		cr.Save()
 		cr.Rectangle(float64(textX), float64(textY), float64(textWidth), float64(textHeight))
 		cr.Clip()
@@ -291,7 +312,7 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		}
 		cr.Restore()
 		textChars += utf8.RuneCountInString(row.Text)
-		shown.rows = append(shown.rows, paintedRow{row: row, index: index, layout: layout, columns: columns})
+		shown.rows = append(shown.rows, paintedRow{row: row, index: index, layout: layout, columns: columns, fold: fold})
 	}
 	p.shown = shown
 	if p.token != 0 && len(rows) != 0 && p.activeToken != p.token {
@@ -336,10 +357,10 @@ func (p *pane) selectionAt(index, rank int) (start, end int, ok bool) {
 	return start, max(start, end), true
 }
 
-func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, textX int, y float64, cursorline bool, fg uint32) {
+func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, textX int, y float64, cursorline bool, fg uint32) foldCell {
 	g, f := p.gutter, p.frontend
 	if textX <= 0 || row.Kind == protocol.WindowRowWrapContinuation {
-		return
+		return foldCell{}
 	}
 	lineColor := f.fixtureColor(themeGutterFG, fg)
 	if cursorline {
@@ -351,7 +372,7 @@ func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, textX int, 
 			x := float64(max(int(g.LineNumberWidth)-1, 0) * f.cellWidth)
 			p.showLabel(cr, "−", f.fixtureColor(themeGitDeleted, lineColor), x, y, textX-int(x))
 		}
-		return
+		return foldCell{}
 	}
 	if reviewMark == protocol.GutterReviewAdded {
 		lineColor = f.fixtureColor(themeGitAdded, lineColor)
@@ -381,15 +402,42 @@ func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, textX int, 
 	case 3, 9:
 		mark, color = "−", f.fixtureColor(themeGitDeleted, lineColor)
 	}
-	if mark == "" && row.Kind == protocol.WindowRowFoldStart {
-		mark = "▸"
-	}
+	fold, glyph := gutterFoldCell(g, row, entry, textX, f.cellWidth)
 	if mark != "" {
-		x := float64(int(g.LineNumberWidth) * f.cellWidth)
+		x := int(g.LineNumberWidth) * f.cellWidth
+		signWidth := min(int(g.SignColWidth), 2) * f.cellWidth
 		if color == 0 {
 			color = lineColor
 		}
-		p.showLabel(cr, mark, color, x, y, textX-int(x))
+		p.showLabel(cr, mark, color, float64(x), y, min(signWidth, textX-x))
+	}
+	if glyph != "" {
+		p.showLabel(cr, glyph, f.fixtureColor(themeGutterFoldFG, lineColor), float64(fold.left), y, fold.right-fold.left)
+	}
+	return fold
+}
+
+// Keep the chevron in its own cell, beside the sign column. An open fold
+// keeps its target even when its cursor-dependent mark is not visible.
+func gutterFoldCell(g protocol.Gutter, row protocol.WindowRow, entry protocol.GutterEntry, textX, cellWidth int) (foldCell, string) {
+	if g.SignColWidth < 3 || row.Kind != protocol.WindowRowNormal && row.Kind != protocol.WindowRowFoldStart {
+		return foldCell{}, ""
+	}
+	x := (int(g.LineNumberWidth) + int(g.SignColWidth) - 1) * cellWidth
+	if x+cellWidth > textX {
+		return foldCell{}, ""
+	}
+	cell := foldCell{left: x, right: x + cellWidth}
+	switch {
+	case entry.DisplayType == 1 || row.Kind == protocol.WindowRowFoldStart:
+		return cell, "▸"
+	case entry.DisplayType == 4:
+		if row.BufferLine == g.CursorLine {
+			return cell, "▾"
+		}
+		return cell, ""
+	default:
+		return foldCell{}, ""
 	}
 }
 
@@ -456,6 +504,10 @@ func (p *pane) press(count, button, mods byte, x, y float64) {
 	if y >= float64(shown.textEnd) {
 		return
 	}
+	if packet := shown.foldPacket(button, x, y); packet != nil {
+		f.send(packet)
+		return
+	}
 	x = max(x, float64(shown.gutter))
 	if hit, ok := shown.hit(x, y, f.rowHeight); ok {
 		const leftButton = 0
@@ -477,6 +529,24 @@ func (p *pane) sendHit(hit textHit, button, mods, event, clicks byte, sx, sy int
 	row := uint16(clamp((shown.top+int(y))/f.rowHeight, 0, 65535))
 	col := uint16(clamp((shown.left+int(x))/f.cellWidth, 0, 65535))
 	return f.send(protocol.EncodeEditorTextEvent(shown.window.ID, hit.token, hit.index, hit.id, hit.offset, button, mods, event, clicks, sx, sy, row, col, protocol.NoTerminalCaretRow))
+}
+
+func (p presentedPane) foldPacket(button byte, x, y float64) []byte {
+	if p.window.AccessibilityGeneration == 0 || p.rowHeight <= 0 || y < float64(p.textY) || y >= float64(p.textEnd) {
+		return nil
+	}
+	index := int((y - float64(p.textY)) / float64(p.rowHeight))
+	if index >= len(p.rows) {
+		return nil
+	}
+	row := p.rows[index]
+	if x < float64(row.fold.left) || x >= float64(row.fold.right) {
+		return nil
+	}
+	if button == 2 { // GTK secondary button, normalized to the wire's zero-based buttons.
+		return protocol.EncodeGUIActMenuFoldTarget(p.window.ID, p.window.AccessibilityGeneration, row.row.BufferLine)
+	}
+	return protocol.EncodeGUIFoldToggleAtLine(p.window.ID, p.window.AccessibilityGeneration, row.row.BufferLine)
 }
 
 func (p presentedPane) hit(x, y float64, rowHeight int) (textHit, bool) {

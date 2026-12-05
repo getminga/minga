@@ -104,6 +104,8 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 			f.applyFocus()
 		} else {
 			clear(f.input.keys)
+			f.input.invalidate()
+			f.queueFocusedPane()
 		}
 	})
 	f.installInput()
@@ -124,6 +126,7 @@ func (f *frontend) resize(width, height int) {
 		f.rowHeight = max(1, f.rowHeight)
 	}
 	f.publishChrome()
+	f.applyFocus()
 	f.reportGrid()
 	f.reportConversationFit()
 }
@@ -151,6 +154,7 @@ func (f *frontend) accept(commands []protocol.Command) {
 			return
 		case protocol.CommandProtocolError:
 			f.failed = true
+			f.input.invalidate()
 			f.window.SetChild(gtk.NewLabel("Minga cannot start: " + command.ProtocolError))
 			continue
 		}
@@ -172,10 +176,8 @@ func (f *frontend) accept(commands []protocol.Command) {
 				f.handleResult(f.frames.Reject(candidate, *err))
 				continue
 			}
-			if next.chrome[generated.OPGuiFocusOwner].FocusOwner != f.owner() {
-				// Unbind the old IM before publishing or removing its client widget.
-				f.input.detach()
-			}
+			// Unbind the old document's IM before publishing or removing its client widget.
+			f.input.transition(next.inputTarget())
 			f.scene = next
 			f.scene.transcript.commit()
 			f.publishScene(candidate)
@@ -284,7 +286,8 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 			}
 		}
 	}
-	if candidate.Keyframe && !transcriptOffered {
+	chat, hasChat := next.chrome[generated.OPGuiAgentChat]
+	if candidate.Keyframe && !transcriptOffered || hasChat && !chat.AgentChat.Visible {
 		next.transcript = transcriptState{}
 	}
 	if candidate.Keyframe && !outputOffered && next.output.Offer != 0 {
@@ -385,36 +388,36 @@ func (f *frontend) owner() generated.GuiFocusOwnerFields {
 }
 
 func (f *frontend) applyFocus() {
-	if f.input.composing || !f.window.IsActive() {
+	if f.failed || !f.window.IsActive() {
 		return
 	}
 	owner := f.owner()
 	target := focusable(f.backdrop)
-	if _, modal, active := f.modalFocus(); active {
+	root := gtk.Widgetter(target)
+	if modalRoot, modal, active := f.modalFocus(); active {
 		if modal == nil {
 			return
 		}
-		target = modal
+		root, target = modalRoot, modal
 	} else if owner.Responder == pickerQueryResponder {
 		if f.chromeView.pickerQuery == nil {
 			return
 		}
-		target = f.chromeView.pickerQuery
+		root, target = f.chromeView.pickerPanel, f.chromeView.pickerQuery
 	} else if tasks := f.chromeView.tasks; owner.Surface == 14 && tasks != nil {
-		target = tasks.title
+		root, target = tasks.panel, tasks.title
 	} else if output := f.chromeView.output; owner.Surface == 18 && output != nil {
-		if focused := f.window.Focus(); focused != nil && gtk.BaseWidget(focused).IsAncestor(output.panel) {
-			return
-		}
-		target = output.title
+		root, target = output.panel, output.title
 	} else if review := f.reviewViews[uint16(owner.WindowID)]; review != nil {
-		target = review.view
+		root, target = review.view, review.view
 	} else if conversation := f.conversationFocus(); conversation != nil {
-		target = conversation
+		ui := f.chromeView.conversation
+		f.focusInput(conversation, conversation, ui.headerClip, ui.scroll, ui.footerClip)
+		return
 	} else if pane := f.panes[uint16(owner.WindowID)]; pane != nil {
-		target = pane.view
+		root, target = pane.view, pane.view
 	}
-	f.focusInput(target)
+	f.focusInput(root, target)
 }
 
 func gridBounds(rect protocol.Rect, width, height int) (x, y, w, h int) {

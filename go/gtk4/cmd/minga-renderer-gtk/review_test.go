@@ -88,6 +88,98 @@ func TestReviewPaintBindsExactFieldAndDecisionOffer(t *testing.T) {
 	}
 }
 
+func TestReviewNarrowToolbarKeepsCloseAndSemanticOrder(t *testing.T) {
+	primary := generated.TaskReviewNode{Kind: generated.TaskReviewNodeKindActions, Line: 0xfffffff1}
+	secondary := generated.TaskReviewNode{Kind: generated.TaskReviewNodeKindActions, Line: 0xfffffff2}
+	shortcuts := [][]string{
+		{"y", "n", "=", "Y", "]h", "↩", "q"},
+		{"[h", "Tab", ":Minga review"},
+	}
+	var pairs []reviewActionPair
+	for i, node := range []*generated.TaskReviewNode{&primary, &secondary} {
+		for _, key := range shortcuts[i] {
+			node.Fields = append(node.Fields,
+				generated.TaskReviewField{Role: generated.TaskReviewFieldRoleKey, Text: key, Action: protocol.TaskReviewCommand},
+				generated.TaskReviewField{Role: generated.TaskReviewFieldRoleAction, Text: " label", Action: protocol.TaskReviewCommand})
+		}
+		for i := 0; i < len(node.Fields); i += 2 {
+			pairs = append(pairs, reviewActionPair{node: *node, key: i, label: i + 1, width: 30})
+		}
+	}
+	for _, tc := range []struct {
+		room int
+		want []int
+	}{
+		{29, nil},
+		{30, []int{6}},
+		{65, []int{0, 6}},
+		{135, []int{0, 1, 2, 6}},
+		{170, []int{0, 1, 2, 3, 6}},
+		{345, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}},
+	} {
+		got := visibleReviewActions(append([]reviewActionPair(nil), pairs...), tc.room, 5)
+		if len(got) != len(tc.want) {
+			t.Fatalf("room %d: %d visible pairs, want %d", tc.room, len(got), len(tc.want))
+		}
+		for i, index := range tc.want {
+			want := pairs[index]
+			pair := got[i]
+			if pair.node.Line != want.node.Line || pair.key != want.key || pair.label != want.label {
+				t.Fatalf("room %d: pair %d has fields %d:%d/%d, want %d:%d/%d",
+					tc.room, i, pair.node.Line, pair.key, pair.label, want.node.Line, want.key, want.label)
+			}
+		}
+	}
+}
+
+func TestReviewSelectionHitDoesNotWitnessClippedOrDecorativeChange(t *testing.T) {
+	node := generated.TaskReviewNode{Kind: generated.TaskReviewNodeKindChange, Line: 8, Fields: []generated.TaskReviewField{
+		{Role: generated.TaskReviewFieldRoleConnector, Text: "  › ", Action: protocol.TaskReviewSelect},
+		{Role: generated.TaskReviewFieldRolePosition, Text: "L23:1 ", Action: protocol.TaskReviewSelect},
+		{Role: generated.TaskReviewFieldRoleCurrent, Text: "added 3 lines", Action: protocol.TaskReviewSelect},
+	}}
+	for _, tc := range []struct {
+		name                       string
+		index, width, height, room int
+		selected                   uint32
+		decision                   bool
+	}{
+		{"complete connector", 0, 32, 18, 32, 8, false},
+		{"clipped connector", 0, 32, 18, 16, 8, false},
+		{"clipped location", 1, 48, 18, 24, 8, false},
+		{"clipped description", 2, 80, 18, 32, 8, false},
+		{"vertically clipped description", 2, 80, 30, 80, 8, false},
+		{"different selection", 1, 48, 18, 48, 9, false},
+		{"complete location", 1, 48, 18, 48, 8, true},
+		{"complete description", 2, 80, 18, 80, 8, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paint := reviewPaint{target: reviewTarget{Window: 7, Generation: 9, Offer: 41}, selected: tc.selected}
+			paint.recordField(node, tc.index, node.Fields[tc.index].Text, 8, 24, tc.width, tc.height, tc.room, 24, 8, false)
+			if len(paint.hits) != 1 {
+				t.Fatal("meaningful decision gating removed visible pointer selection")
+			}
+			hit := paint.hits[0]
+			if hit.x != 8 || hit.y != 24 || hit.width != min(tc.width, tc.room) || hit.height != 24 {
+				t.Fatalf("pointer region no longer matches visible field: %+v", hit)
+			}
+			offer := uint64(0)
+			if tc.decision {
+				offer = 41
+			}
+			if got, want := paint.fieldPacket(hit), protocol.EncodeTaskReviewField(7, 9, offer, 8, uint16(tc.index)); !bytes.Equal(got, want) {
+				t.Fatalf("selection packet = %x, want %x", got, want)
+			}
+			if got := paint.decision(protocol.TaskReviewKeep); (got != nil) != tc.decision {
+				t.Fatalf("Keep decision = %x, witnessed = %t", got, tc.decision)
+			}
+			if got := paint.fieldPacket(reviewHit{line: 0xfffffff1, action: protocol.TaskReviewSelectedCommand}); (got != nil) != tc.decision {
+				t.Fatalf("toolbar decision = %x, witnessed = %t", got, tc.decision)
+			}
+		})
+	}
+}
+
 func TestReviewDecisionKeyConsumesRepeatAndUndrawnOffer(t *testing.T) {
 	var sent [][]byte
 	f := frontend{send: func(packet []byte) bool { sent = append(sent, packet); return true }}

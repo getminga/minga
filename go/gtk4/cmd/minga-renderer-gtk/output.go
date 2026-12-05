@@ -17,6 +17,7 @@ import (
 )
 
 const outputHeaderHeight = 2 * listingRowHeight
+const outputCompactWidth = 400
 
 type outputTarget struct {
 	offer  uint64
@@ -28,6 +29,7 @@ type outputState struct {
 	follow                         drawerfollow.State
 	anchor                         uint32
 	reveal                         bool
+	fit                            int
 	reportedAnchor, reportedResume uint32
 }
 
@@ -80,6 +82,10 @@ func (d outputState) prepare(update generated.GuiOutputDrawerFields, height int)
 		previous.LevelMask == update.LevelMask && previous.SubsystemMask == update.SubsystemMask && d.hasRow(previous.SelectedID) {
 		d.reveal = true
 	}
+	if len(d.Rows) == 0 {
+		d.anchor, d.reveal, d.fit = 0, false, 0
+		d.reportedAnchor, d.reportedResume = 0, 0
+	}
 	return d, nil
 }
 
@@ -104,7 +110,12 @@ func (f *frontend) outputHeight() int {
 		return 0
 	}
 	available := f.height - modelineHeight - max(minibufferHeight, f.minibufferAreaHeight())
-	return max(0, min(max(available*int(f.scene.output.HeightPercent)/100, outputHeaderHeight+listingRowHeight), available/2))
+	minimum := outputHeaderHeight + listingRowHeight
+	height := min(max(available*int(f.scene.output.HeightPercent)/100, minimum), available*60/100)
+	if height < minimum {
+		return 0
+	}
+	return height
 }
 
 func (f *frontend) outputFit() int {
@@ -150,6 +161,8 @@ type outputView struct {
 	panel                       *gtk.Box
 	title, status, query, empty *gtk.Label
 	hold, latest                *gtk.Button
+	filters                     *gtk.Box
+	filterButtons               [4]*gtk.Button
 	list                        *gtk.ListBox
 	rows                        map[uint32]*gtk.ListBoxRow
 	visible                     []generated.OutputDrawerRow
@@ -160,19 +173,21 @@ type outputView struct {
 }
 
 func (d *outputState) visible(fit int) []generated.OutputDrawerRow {
-	if fit == 0 {
+	if fit == 0 || len(d.Rows) == 0 {
 		return nil
 	}
-	if len(d.Rows) == 0 {
-		d.reveal = false
-		return nil
-	}
+	oldFit := d.fit
+	d.fit = fit
 	first := d.start(fit)
-	if d.reveal && d.hasRow(d.SelectedID) {
+	held := d.anchor != 0 || d.Follow == 0
+	if (held || d.reveal) && d.hasRow(d.SelectedID) {
 		selected := d.index(d.SelectedID)
-		first = min(max(first, selected-fit+1), selected)
+		wasVisible := first <= selected && selected < first+oldFit
+		if d.reveal || held && fit < oldFit && wasVisible {
+			first = min(max(first, selected-fit+1), selected)
+		}
 	}
-	if d.anchor != 0 || d.Follow == 0 {
+	if held {
 		d.anchor = d.Rows[first].ID
 	}
 	d.reveal = false
@@ -201,10 +216,14 @@ func (f *frontend) showOutput() {
 	ui.y = y
 	if height := f.outputHeight(); height != ui.height || f.width != ui.width {
 		ui.panel.SetSizeRequest(f.width, height)
+		if ui.width == 0 || (f.width < outputCompactWidth) != (ui.width < outputCompactWidth) {
+			ui.layoutFilters(f.width < outputCompactWidth)
+		}
 		ui.width, ui.height = f.width, height
 	}
 	ui.title.SetText(d.Title)
 	ui.query.SetText(d.Query)
+	ui.query.SetTooltipText(d.Query)
 	visible := d.visible(fit)
 	following := d.anchor == 0 && d.Follow != 0
 	if following {
@@ -256,15 +275,27 @@ func (f *frontend) newOutputView(target outputTarget) *outputView {
 	header.Append(ui.latest)
 	header.Append(actionButton("Close", "q", func() { f.outputAction(target, protocol.OutputClose, 0) }))
 	ui.panel.Append(header)
-	filters := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
-	filters.SetSizeRequest(-1, listingRowHeight)
-	inset(filters)
-	filters.Append(actionButton("Search", "/", func() { f.outputAction(target, protocol.OutputOpenQuery, 0) }))
-	filters.Append(actionButton("Levels", "l", func() { f.outputAction(target, protocol.OutputOpenLevels, 0) }))
-	filters.Append(actionButton("Subsystems", "s", func() { f.outputAction(target, protocol.OutputOpenSubsystems, 0) }))
-	filters.Append(actionButton("Reset filters", "r", func() { f.outputAction(target, protocol.OutputResetFilters, 0) }))
-	filters.Append(ui.query)
-	ui.panel.Append(filters)
+	ui.filters = gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+	filterRow := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+	filterRow.SetSizeRequest(-1, listingRowHeight)
+	inset(filterRow)
+	for i, control := range []struct {
+		text, hint string
+		action     protocol.OutputDrawerAction
+	}{
+		{"Search", "Filter output by text (/)", protocol.OutputOpenQuery},
+		{"Levels", "Filter output by level (l)", protocol.OutputOpenLevels},
+		{"Subsystems", "Filter output by subsystem (s)", protocol.OutputOpenSubsystems},
+		{"Reset filters", "Reset output filters (r)", protocol.OutputResetFilters},
+	} {
+		button := actionButton(control.text, control.hint, func() { f.outputAction(target, control.action, 0) })
+		ui.filterButtons[i] = button
+		ui.filters.Append(button)
+	}
+	filterRow.Append(ui.filters)
+	filterRow.Append(ui.query)
+	ui.query.SetHExpand(true)
+	ui.panel.Append(filterRow)
 	ui.list.SetSelectionMode(gtk.SelectionNone)
 	ui.list.AddCSSClass("minga-output-list")
 	ui.panel.Append(ui.list)
@@ -288,6 +319,25 @@ func (f *frontend) newOutputView(target outputTarget) *outputView {
 	})
 	ui.panel.AddController(wheel)
 	return ui
+}
+
+// Keep every filter available on a narrow drawer without changing its row fit.
+func (ui *outputView) layoutFilters(compact bool) {
+	ui.filters.SetHomogeneous(compact)
+	texts := [...]string{"Search", "Levels", "Subsystems", "Reset filters"}
+	if compact {
+		texts = [...]string{"Find", "Level", "System", "Reset"}
+		ui.query.SetMaxWidthChars(8)
+	} else {
+		ui.query.SetMaxWidthChars(-1)
+	}
+	for i, button := range ui.filterButtons {
+		button.SetLabel(texts[i])
+		if l, ok := button.Child().(*gtk.Label); ok {
+			l.SetSingleLineMode(true)
+			l.SetEllipsize(pango.EllipsizeEnd)
+		}
+	}
 }
 
 func (ui *outputView) updateRows(visible []generated.OutputDrawerRow, selectedID uint32, f *frontend) {

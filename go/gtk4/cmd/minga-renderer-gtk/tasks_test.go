@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 
+	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
 	"github.com/getminga/minga/go/internal/tasks"
@@ -92,5 +94,115 @@ func TestTasksDrawerReservesNativeGridExceptWhileCovered(t *testing.T) {
 	delete(f.scene.chrome, generated.OPGuiPicker)
 	if f.tasksHeight() != height || f.scene.chrome[generated.OPGuiTasksDrawer].TasksDrawer.ViewOffset != 15 {
 		t.Fatal("closing the switcher lost the covered drawer")
+	}
+}
+
+func TestTasksHeaderFitsMeasuredGroups(t *testing.T) {
+	const title, hints = 240, 340
+	exact := title + hints + chromeGap + 2*chromeInset
+	for _, test := range []struct {
+		name                string
+		width, title, hints int
+		want                gtk.Orientation
+	}{
+		{"both groups fit", exact, title, hints, gtk.OrientationHorizontal},
+		{"one pixel too narrow", exact - 1, title, hints, gtk.OrientationVertical},
+		{"same viewport with enlarged text", exact, 320, 400, gtk.OrientationVertical},
+		{"no focused hints", 190, title, 0, gtk.OrientationHorizontal},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := tasksHeaderOrientation(test.width, test.title, test.hints); got != test.want {
+				t.Fatalf("header orientation = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestTasksHeaderTargetsDisplayedSelection(t *testing.T) {
+	drawer := generated.GuiTasksDrawerFields{
+		Visible: 1, Focused: 1, KeyOffer: 81,
+		Rows: []generated.TasksDrawerRow{
+			{ID: "other", ApprovalOffer: 25},
+			{ID: "shown", Flags: tasks.Selected, ApprovalOffer: 81},
+		},
+	}
+	// A replacement frame must not redirect a clicked Stop or Open to its
+	// newly selected row. Nor can a click borrow that row's approval witness.
+	replacement := generated.GuiTasksDrawerFields{
+		Visible: 1, Focused: 1, KeyOffer: 25,
+		Rows: []generated.TasksDrawerRow{{ID: "other", Flags: tasks.Selected, ApprovalOffer: 25}},
+	}
+	painted := tasks.Present(drawer, true)
+	next := tasks.Present(replacement, true)
+	for _, key := range []string{"x", "↩"} {
+		action := tasksHintAction(drawer, key)
+		if action == nil {
+			t.Fatalf("%q has no header action", key)
+		}
+		if got := action(painted); !bytes.Equal(got, protocol.EncodeGUITasksDrawerAction("shown", key, 81, true)) {
+			t.Fatalf("%q = %x; want displayed row and witness", key, got)
+		}
+		if got := action(next); !bytes.Equal(got, protocol.EncodeGUITasksDrawerAction("shown", key, 81, false)) {
+			t.Fatalf("%q = %x; want original row, not replacement witness", key, got)
+		}
+	}
+	for _, key := range []string{"j", "k"} {
+		action := tasksHintAction(drawer, key)
+		if action == nil {
+			t.Fatalf("%q has no separate navigation action", key)
+		}
+		if got := action(painted); !bytes.Equal(got, protocol.EncodeGUITasksDrawerKey(uint32(key[0]), 0, 81, true)) {
+			t.Fatalf("%q = %x; want directional Tasks key", key, got)
+		}
+	}
+	action := tasksHintAction(drawer, "c")
+	if action == nil || !bytes.Equal(action(painted), protocol.EncodeGUITasksDrawerAction("", "c", 0, false)) {
+		t.Fatal("New task must use the drawer's direct action")
+	}
+}
+
+func TestTasksHeaderEmptyRunCapturesExactCommand(t *testing.T) {
+	drawer := generated.GuiTasksDrawerFields{
+		Visible: 1, Focused: 1, HasEmpty: 1,
+		Empty: generated.EmptyList{
+			Selected: 1,
+			Actions:  []generated.EmptyListAction{{ID: "agent_new_task"}, {ID: "agent_session_history"}},
+		},
+	}
+	run := tasksHintAction(drawer, "↩")
+	drawer.Empty.Selected = 0
+	next := tasks.Present(drawer, false)
+	if run == nil || !bytes.Equal(run(next), protocol.EncodeGUIExecuteCommand("agent_session_history")) {
+		t.Fatal("Run must execute the empty-state command the user clicked, not the new selection")
+	}
+	if tasksHintAction(drawer, "x") != nil {
+		t.Fatal("An empty drawer has no Stop target")
+	}
+}
+
+func TestTasksDiffHeaderRequiresExactPaintedOffer(t *testing.T) {
+	drawer := generated.GuiTasksDrawerFields{Visible: 1, Focused: 1, View: tasks.DiffView, KeyOffer: 81}
+	for _, key := range []string{"y", "a", "t", "n"} {
+		action := tasksHintAction(drawer, key)
+		if action == nil {
+			t.Fatalf("diff hint %q is not actionable", key)
+		}
+		for _, visible := range []bool{false, true} {
+			if got := action(tasks.Present(drawer, visible)); !bytes.Equal(got, protocol.EncodeGUITasksDrawerKey(uint32(key[0]), 0, 81, visible)) {
+				t.Fatalf("diff hint %q = %x; want offer 81 and visibility %v", key, got, visible)
+			}
+		}
+		replacement := drawer
+		replacement.KeyOffer = 82
+		if got := action(tasks.Present(replacement, true)); got != nil {
+			t.Fatalf("diff hint %q borrowed a replacement offer: %x", key, got)
+		}
+	}
+	drawer.View = tasks.ListView
+	drawer.Prompt = "Stop this task? y stop · n keep it running"
+	for _, key := range []string{"j", "k", "c", "x", "↩"} {
+		if tasksHintAction(drawer, key) != nil {
+			t.Fatalf("pending Stop prompt cannot offer %q", key)
+		}
 	}
 }

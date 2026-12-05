@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/diamondburned/gotk4/pkg/pango"
 	"github.com/getminga/minga/go/internal/generated"
@@ -18,6 +19,7 @@ const (
 	minibufferHeight     = 34
 	listingRowHeight     = 28
 	maxPickerRows        = 14
+	pickerBackdropID     = 13
 	pickerSurfaceID      = 14
 	pickerFocusSurface   = 8
 	pickerQueryResponder = 1
@@ -30,6 +32,9 @@ type focusable interface {
 
 type chromeView struct {
 	widgets                            []gtk.Widgetter
+	pickerRoot                         *gtk.Fixed
+	pickerBackdrop                     *gtk.DrawingArea
+	pickerBody, pickerPreview          *gtk.Box
 	pickerPanel, pickerRows            *gtk.Box
 	pickerHeading, pickerQuery         *gtk.Label
 	pickerDetail                       *gtk.Label
@@ -67,17 +72,28 @@ func (f *frontend) publishChrome() {
 	if ui.lastWidth == f.width && ui.lastHeight == f.height && reflect.DeepEqual(ui.previous, f.scene.chrome) {
 		f.showOutput()
 		f.showTasks()
+		f.raisePicker()
 		f.showActMenu()
 		return
 	}
+	mini := f.scene.chrome[generated.OPGuiMinibuffer].Mini
+	keepConfirmation := ui.confirmation != nil && ui.lastWidth == f.width && ui.lastHeight == f.height &&
+		reflect.DeepEqual(ui.previous[generated.OPGuiMinibuffer].Mini, mini)
 	ui.lastWidth, ui.lastHeight = f.width, f.height
 	ui.previous = f.scene.chrome
+	kept := ui.widgets[:0]
 	for _, widget := range ui.widgets {
+		if keepConfirmation && widget == ui.confirmation.panel {
+			kept = append(kept, widget)
+			continue
+		}
 		f.overlays.Remove(widget)
 	}
-	ui.widgets = ui.widgets[:0]
+	ui.widgets = kept
 	ui.preedit = nil
-	ui.confirmation = nil
+	if !keepConfirmation {
+		ui.confirmation = nil
+	}
 	f.applyChromeTheme()
 	if home := f.scene.chrome[generated.OPGuiEmptyState].EmptyState; home.Visible {
 		f.showHome(home)
@@ -85,7 +101,7 @@ func (f *frontend) publishChrome() {
 	if status, ok := f.scene.chrome[generated.OPGuiStatusBar]; ok {
 		f.showModeline(status.Status)
 	}
-	if mini := f.scene.chrome[generated.OPGuiMinibuffer].Mini; mini.Visible {
+	if mini.Visible && !keepConfirmation {
 		f.showMinibuffer(mini)
 	}
 	f.showOutput()
@@ -96,9 +112,10 @@ func (f *frontend) publishChrome() {
 	if picker := f.scene.chrome[generated.OPGuiPicker].Picker; picker.Visible {
 		f.showPicker(picker)
 	} else {
-		if ui.pickerPanel != nil {
-			f.overlays.Remove(ui.pickerPanel)
-			ui.pickerPanel, ui.pickerRows = nil, nil
+		if ui.pickerRoot != nil {
+			f.overlays.Remove(ui.pickerRoot)
+			ui.pickerRoot, ui.pickerBackdrop = nil, nil
+			ui.pickerPanel, ui.pickerBody, ui.pickerRows, ui.pickerPreview = nil, nil, nil, nil
 			ui.pickerHeading, ui.pickerQuery, ui.pickerDetail = nil, nil, nil
 		}
 		ui.fit = protocol.PickerFit{}
@@ -124,11 +141,14 @@ func (f *frontend) applyChromeTheme() {
 .minga-modeline button, .minga-popover button { background: transparent; border: none; box-shadow: none; color: inherit; min-height: 0; min-width: 0; padding: 0 6px; border-radius: 6px; }
 .minga-modeline button:hover, .minga-popover button:hover { background-color: alpha(currentColor, 0.10); }
 .minga-modeline button:active, .minga-popover button:active, .minga-popover .selected { background-color: alpha(currentColor, 0.19); }
+.minga-popover button.minga-choice { box-shadow: inset 0 0 0 1px alpha(currentColor, 0.23); padding: 0 10px; }
 .minga-modeline button:focus-visible, .minga-popover button:focus-visible { box-shadow: inset 0 0 0 2px alpha(currentColor, 0.65); }
 .minga-popover button:disabled { opacity: 0.45; }
 .minga-modeline .mode-pill { font-weight: bold; background-color: alpha(currentColor, 0.13); }
 .minga-popover .heading { font-weight: bold; }
 .minga-popover .muted { opacity: 0.72; }
+.minga-popover .picker-status { background-color: alpha(currentColor, 0.12); border-radius: 4px; padding: 0 5px; }
+.minga-popover .picker-preview { box-shadow: inset 0 0 0 1px alpha(currentColor, 0.15); }
 .minga-output button { min-height: 0; padding-top: 2px; padding-bottom: 2px; }
 .minga-output-list { background: transparent; color: inherit; }
 .minga-output-list row { padding: 0; }
@@ -279,15 +299,23 @@ func (f *frontend) showMinibuffer(mini protocol.Minibuffer) {
 	list := gtk.NewBox(gtk.OrientationVertical, 0)
 	list.AddCSSClass("minga-popover")
 	fit := min(len(mini.Items), max(1, y/(3*listingRowHeight)))
-	for index, item := range mini.Items[:fit] {
+	start := minibufferStart(len(mini.Items), int(mini.SelectedIndex), fit)
+	for offset, item := range mini.Items[start : start+fit] {
 		button := actionButton(controlText(item.Label, item.Description), item.Annotation, func() { f.activateMiniItem(mini.Generation, item.ID) })
 		button.SetSizeRequest(-1, listingRowHeight)
-		if index == int(mini.SelectedIndex) {
+		if start+offset == int(mini.SelectedIndex) {
 			button.AddCSSClass("selected")
 		}
 		list.Append(button)
 	}
 	f.place(list, 0, max(0, y-fit*listingRowHeight), min(520, f.width), fit*listingRowHeight)
+}
+
+func minibufferStart(count, selected, fit int) int {
+	if fit <= 0 || selected < 0 || selected >= count {
+		return 0
+	}
+	return min(max(0, selected-fit+1), max(0, count-fit))
 }
 
 func (f *frontend) activateMiniItem(generation uint32, id string) {
@@ -368,6 +396,18 @@ func applyPickerSelection(chrome map[byte]protocol.ChromePayload, selection prot
 
 func (f *frontend) mountPicker() {
 	ui := &f.chromeView
+	ui.pickerRoot = gtk.NewFixed()
+	ui.pickerRoot.SetOverflow(gtk.OverflowHidden)
+	ui.pickerBackdrop = gtk.NewDrawingArea()
+	// This transparent layer is still a pointer target, including over the
+	// native footer. Only the panel above it can activate a result.
+	outside := gtk.NewGestureClick()
+	outside.SetButton(0)
+	outside.ConnectPressed(func(count int, _, _ float64) {
+		f.pressPickerBackdrop(byte(outside.CurrentButton()-1), wireModifiers(outside.CurrentEventState()), byte(min(count, 255)))
+	})
+	ui.pickerBackdrop.AddController(outside)
+	ui.pickerRoot.Put(ui.pickerBackdrop, 0, 0)
 	ui.pickerPanel = gtk.NewBox(gtk.OrientationVertical, 0)
 	ui.pickerPanel.AddCSSClass("minga-popover")
 	ui.pickerPanel.AddCSSClass("minga-card")
@@ -380,22 +420,79 @@ func (f *frontend) mountPicker() {
 		line.SetMarginStart(chromeInset)
 		ui.pickerPanel.Append(line)
 	}
+	ui.pickerBody = gtk.NewBox(gtk.OrientationHorizontal, 0)
 	ui.pickerRows = gtk.NewBox(gtk.OrientationVertical, 0)
-	ui.pickerPanel.Append(ui.pickerRows)
-	wheel := gtk.NewEventControllerScroll(gtk.EventControllerScrollVertical | gtk.EventControllerScrollDiscrete)
+	ui.pickerRows.SetHExpand(true)
+	ui.pickerPreview = gtk.NewBox(gtk.OrientationVertical, 0)
+	ui.pickerPreview.AddCSSClass("picker-preview")
+	ui.pickerPreview.SetOverflow(gtk.OverflowHidden)
+	ui.pickerBody.Append(ui.pickerRows)
+	ui.pickerBody.Append(ui.pickerPreview)
+	ui.pickerPanel.Append(ui.pickerBody)
+	wheel := gtk.NewEventControllerScroll(gtk.EventControllerScrollBothAxes | gtk.EventControllerScrollDiscrete)
 	wheel.ConnectScroll(func(_, dy float64) bool {
-		f.scrollPicker(int(dy))
+		f.scrollPicker(int(dy), wireModifiers(wheel.CurrentEventState()))
 		return true
 	})
-	ui.pickerPanel.AddController(wheel)
-	f.overlays.Put(ui.pickerPanel, 0, 0)
+	ui.pickerRoot.AddController(wheel)
+	ui.pickerRoot.Put(ui.pickerPanel, 0, 0)
+	f.overlays.Put(ui.pickerRoot, 0, 0)
 }
 
-func (f *frontend) scrollPicker(steps int) {
+func (f *frontend) raisePicker() {
+	if root := f.chromeView.pickerRoot; root != nil {
+		if last := f.overlays.LastChild(); last != nil && glib.InternObject(last).Native() != glib.InternObject(root).Native() {
+			root.InsertAfter(f.overlays, last)
+		}
+	}
+}
+
+func (f *frontend) pickerOwnsPointer() bool {
 	owner := f.owner()
 	picker := f.scene.chrome[generated.OPGuiPicker].Picker
+	return picker.Visible && owner.Surface == pickerFocusSurface && owner.Generation == picker.Generation
+}
+
+// GTK's card may cover different cells than the wire picker rectangle (native
+// fonts, group headings, preview, or the reserved switcher drawer). An outside
+// hit must address the committed backdrop, never a result inside that rect.
+func pickerBackdropPoint(backdrop, picker protocol.Rect) (row, col int16, ok bool) {
+	if backdrop.Width == 0 || backdrop.Height == 0 {
+		return 0, 0, false
+	}
+	top, left := int(backdrop.Row), int(backdrop.Col)
+	bottom, right := min(top+int(backdrop.Height)-1, 32767), min(left+int(backdrop.Width)-1, 32767)
+	for _, r := range [...]int{top, bottom} {
+		for _, c := range [...]int{left, right} {
+			if r > bottom || c > right {
+				continue
+			}
+			if r < int(picker.Row) || r >= int(picker.Row)+int(picker.Height) ||
+				c < int(picker.Col) || c >= int(picker.Col)+int(picker.Width) {
+				return int16(r), int16(c), true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func (f *frontend) pressPickerBackdrop(button, mods, count byte) {
+	if !f.pickerOwnsPointer() {
+		return
+	}
+	backdrop, hasBackdrop := f.placement(pickerBackdropID)
+	picker, hasPicker := f.placement(pickerSurfaceID)
+	if !hasBackdrop || !hasPicker {
+		return
+	}
+	if row, col, ok := pickerBackdropPoint(backdrop, picker); ok {
+		f.send(protocol.EncodeMouseEvent(row, col, button, mods, protocol.MousePress, count))
+	}
+}
+
+func (f *frontend) scrollPicker(steps int, mods byte) {
 	rect, placed := f.placement(pickerSurfaceID)
-	if !placed || !picker.Visible || owner.Surface != pickerFocusSurface || owner.Generation != picker.Generation {
+	if !placed || !f.pickerOwnsPointer() {
 		return
 	}
 	// Both the wire picker rectangle and its backdrop route wheel presses to the picker.
@@ -404,7 +501,7 @@ func (f *frontend) scrollPicker(steps int) {
 		button, steps = 0x40, -steps
 	}
 	for range steps {
-		if !f.send(protocol.EncodeMouseEvent(int16(rect.Row), int16(rect.Col), button, 0, protocol.MousePress, 1)) {
+		if !f.send(protocol.EncodeMouseEvent(int16(rect.Row), int16(rect.Col), button, mods, protocol.MousePress, 1)) {
 			break
 		}
 	}
@@ -425,10 +522,12 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	ui := &f.chromeView
 	if ui.pickerPanel == nil {
 		f.mountPicker()
-	} else {
-		// Keep the focused query and its parent mounted, but put the picker above rebuilt chrome.
-		ui.pickerPanel.InsertBefore(f.overlays, nil)
 	}
+	// Keep the query and its IM context mounted while raising the entire
+	// modal (not just its card) above newly published underlying controls.
+	f.raisePicker()
+	ui.pickerRoot.SetSizeRequest(f.width, f.height)
+	ui.pickerBackdrop.SetSizeRequest(f.width, f.height)
 	// The switcher is a docked drawer, not a floating card.
 	if picker.Presentation == protocol.PickerSwitcher {
 		ui.pickerPanel.RemoveCSSClass("minga-card")
@@ -438,6 +537,7 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	ui.pickerHeading.SetLabel(picker.Title)
 	ui.pickerHeading.SetVisible(true)
 	f.updatePickerQuery()
+	ui.pickerQuery.SetVisible(!picker.ListKeys)
 	detail := picker.LoadError
 	if picker.Empty != nil {
 		detail = controlText(picker.Empty.Title, picker.Empty.Why)
@@ -463,7 +563,13 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 			topHeight -= headingHeight
 		}
 	}
+	width := min(680, f.width)
+	if picker.Presentation == protocol.PickerSwitcher {
+		width = f.width
+	}
 	budget := min(maxPickerRows, max(0, available-topHeight)/rowHeight)
+	preview := f.scene.chrome[generated.OPGuiPickerPreview].Preview
+	budget, previewRows, split := pickerPreviewFit(picker, preview, width, budget)
 	selected := min(int(picker.Selected), len(picker.Items)-1)
 	start, end, rows, headers := pickerWindow(picker.Items, selected, budget)
 	generation, revision := picker.Generation, picker.ListRevision
@@ -479,22 +585,22 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 			appendPickerHeader(ui.pickerRows, subgroup, "muted", rowHeight, chromeInset*2)
 		}
 		button := gtk.NewButton()
-		button.SetChild(label(controlText(item.Label, item.Description, item.Status)))
+		button.SetChild(f.pickerItemLabels(item))
 		button.SetFocusOnClick(false)
 		button.SetTooltipText(item.Annotation)
-		button.ConnectClicked(func() {
-			now := f.scene.chrome[generated.OPGuiPicker].Picker
-			if now.Visible && now.Generation == generation && now.ListRevision == revision {
-				f.send(protocol.EncodeGUISemanticItemActivate(2, 1, generation, pickerID(id)))
-			}
-		})
+		button.ConnectClicked(func() { f.activatePickerItem(generation, revision, id) })
 		button.SetSizeRequest(-1, rowHeight)
 		if index == selected {
 			button.AddCSSClass("selected")
 		}
 		ui.pickerRows.Append(button)
 	}
-	width, height := min(680, f.width), topHeight+rows*rowHeight
+	f.showPickerPreview(preview, previewRows, split, width, rowHeight)
+	bodyRows := rows + previewRows
+	if split {
+		bodyRows = max(rows, previewRows)
+	}
+	height := topHeight + bodyRows*rowHeight
 	y := bottom - height
 	if placed, ok := f.placement(pickerSurfaceID); ok {
 		y = int(placed.Row) * f.rowHeight
@@ -506,11 +612,132 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 		y = pickerTop(y, bottom, height)
 	}
 	ui.pickerPanel.SetSizeRequest(max(width, 1), max(height, 1))
-	f.overlays.Move(ui.pickerPanel, float64((f.width-width)/2), float64(y))
+	ui.pickerRoot.Move(ui.pickerPanel, float64((f.width-width)/2), float64(y))
 	fit := protocol.PickerFit{Generation: generation, Rows: uint16(end - start)}
 	if fit.Rows != 0 && fit.Generation != 0 && fit != ui.fit && f.send(protocol.EncodeGUIPickerFit(fit)) {
 		ui.fit = fit
 	}
+}
+
+func (f *frontend) activatePickerItem(generation, revision, id uint32) {
+	now := f.scene.chrome[generated.OPGuiPicker].Picker
+	if f.pickerOwnsPointer() && now.Generation == generation && now.ListRevision == revision {
+		f.send(protocol.EncodeGUISemanticItemActivate(2, 1, generation, pickerID(id)))
+	}
+}
+
+func (f *frontend) pickerItemLabels(item protocol.PickerItem) *gtk.Box {
+	row := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+	name := label(item.Label)
+	if item.Active {
+		name.SetLabel("✓ " + item.Label)
+	}
+	name.SetMaxWidthChars(24)
+	name.SetHExpand(item.Description == "")
+	row.Append(name)
+	if item.Description != "" {
+		desc := label(item.Description)
+		desc.AddCSSClass("muted")
+		desc.SetMaxWidthChars(36)
+		desc.SetHExpand(true)
+		if !item.HasStatus() {
+			// A file's parent directory at the end matters more than its prefix.
+			desc.SetEllipsize(pango.EllipsizeStart)
+		}
+		row.Append(desc)
+	}
+	if item.Annotation != "" {
+		annotation := label(item.Annotation)
+		annotation.SetXAlign(1)
+		annotation.SetMaxWidthChars(16)
+		annotation.AddCSSClass("muted")
+		row.Append(annotation)
+	}
+	if item.HasStatus() {
+		chip := label(item.Status)
+		chip.AddCSSClass("picker-status")
+		// The wire bounds this text. Give its complete value priority over
+		// the ellipsizable name, description and annotation.
+		chip.SetEllipsize(pango.EllipsizeNone)
+		chip.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", f.pickerStatusColor(item.StatusTone), markup(item.Status)))
+		row.Append(chip)
+	}
+	return row
+}
+
+func (f *frontend) pickerStatusColor(tone generated.PickerStatusTone) uint32 {
+	role := generated.ColorRoleTextMuted
+	switch tone {
+	case generated.PickerStatusToneReady:
+		role = generated.ColorRoleDone
+	case generated.PickerStatusToneWarn:
+		role = generated.ColorRoleWarning
+	case generated.PickerStatusToneError:
+		role = generated.ColorRoleFailure
+	case generated.PickerStatusToneChecking:
+		role = generated.ColorRoleWaiting
+	}
+	return f.fixtureColor(byte(role), f.chromeView.popupFG)
+}
+
+// Preview and section headings take presentation slots, not result indexes.
+// Only wide cards can show both columns without squeezing the status chip.
+// On a narrow card use spare vertical slots while retaining selected results.
+func pickerPreviewFit(picker protocol.Picker, preview protocol.PickerPreview, width, budget int) (results, lines int, split bool) {
+	if picker.Presentation == protocol.PickerSwitcher || !picker.HasPreview || !preview.Visible || len(preview.Lines) == 0 || budget == 0 {
+		return budget, 0, false
+	}
+	if width >= 560 {
+		return budget, min(len(preview.Lines), budget), true
+	}
+	lines = min(len(preview.Lines), budget/2)
+	return budget - lines, lines, false
+}
+
+func (f *frontend) showPickerPreview(preview protocol.PickerPreview, lines int, split bool, width, pitch int) {
+	ui := &f.chromeView
+	for child := ui.pickerPreview.FirstChild(); child != nil; child = ui.pickerPreview.FirstChild() {
+		ui.pickerPreview.Remove(child)
+	}
+	ui.pickerPreview.SetVisible(lines != 0)
+	ui.pickerRows.SetSizeRequest(-1, -1)
+	ui.pickerPreview.SetSizeRequest(-1, -1)
+	ui.pickerBody.SetOrientation(gtk.OrientationVertical)
+	if split {
+		ui.pickerBody.SetOrientation(gtk.OrientationHorizontal)
+		ui.pickerPreview.SetSizeRequest(width/2, -1)
+		ui.pickerRows.SetSizeRequest(width-width/2, -1)
+	}
+	for _, line := range preview.Lines[:lines] {
+		text := label("")
+		text.SetMarkup(pickerPreviewMarkup(line))
+		text.SetMarginStart(chromeInset)
+		text.SetMarginEnd(chromeInset)
+		text.SetSizeRequest(-1, pitch)
+		ui.pickerPreview.Append(text)
+	}
+}
+
+func pickerPreviewMarkup(line protocol.PreviewLine) string {
+	var text strings.Builder
+	text.WriteString("<span font_family=\"monospace\">")
+	for _, segment := range line.Segments {
+		if segment.FG != 0 {
+			fmt.Fprintf(&text, "<span foreground=\"#%06x\">", segment.FG)
+		}
+		if segment.Bold {
+			text.WriteString("<b>")
+		}
+		text.WriteString(markup(segment.Text))
+		if segment.Bold {
+			text.WriteString("</b>")
+		}
+		if segment.FG != 0 {
+			text.WriteString("</span>")
+		}
+	}
+	text.WriteString("</span>")
+	return text.String()
 }
 
 // The wire's top is a grid-cell anchor, not an allocation for native GTK rows.

@@ -12,31 +12,80 @@ import (
 	"github.com/getminga/minga/go/internal/protocol"
 )
 
+// The focus owner identifies a surface; the pane's accessibility generation
+// identifies its document. Neither row updates nor presentation tokens are
+// document identities.
+type inputTarget struct {
+	owner      generated.GuiFocusOwnerFields
+	window     uint16
+	mounted    bool
+	generation uint64
+	offer      uint64
+}
+
+func (s scene) inputTarget() inputTarget {
+	owner := s.chrome[generated.OPGuiFocusOwner].FocusOwner
+	target := inputTarget{owner: owner}
+	switch owner.Surface {
+	case actMenuSurface:
+		target.offer = s.chrome[generated.OPGuiActMenu].ActMenu.OfferID
+	case pickerFocusSurface:
+		target.generation = uint64(s.chrome[generated.OPGuiPicker].Picker.Generation)
+	default:
+		id := uint16(owner.WindowID)
+		if owner.Surface == 2 && s.chrome[generated.OPGuiAgentChat].AgentChat.InputFocused {
+			id = protocol.AgentPromptWindowID
+		}
+		window, present := s.Windows[id]
+		target.window, target.mounted, target.generation = id, present, window.AccessibilityGeneration
+	}
+	return target
+}
+
 type inputState struct {
 	im            *gtk.IMMulticontext
 	widget        focusable
+	root          gtk.Widgetter
 	sequence      uint32
 	composing     bool
 	preedit       string
 	owner         generated.GuiFocusOwnerFields
 	preeditSerial uint64
 	binding       uint64
-	keys          map[uint]generated.GuiFocusOwnerFields
+	target        inputTarget
+	epoch         uint64
+	keys          map[uint]uint64
 	imKeyActive   bool
 	imKeyRepeated bool
 }
 
 // Acquire the hardware key before any input-method or surface dispatch. A
-// repeat belongs to the owner that saw its first press, never a new pane.
-func (i *inputState) acquireKey(code uint, owner generated.GuiFocusOwnerFields) (repeated, crossedOwner bool) {
+// repeat belongs to the target that saw its first press, never a new document.
+func (i *inputState) acquireKey(code uint) (repeated, crossedOwner bool) {
 	if previous, held := i.keys[code]; held {
-		return true, previous != owner
+		return true, previous != i.epoch
 	}
 	if i.keys == nil {
-		i.keys = make(map[uint]generated.GuiFocusOwnerFields)
+		i.keys = make(map[uint]uint64)
 	}
-	i.keys[code] = owner
+	i.keys[code] = i.epoch
 	return false, false
+}
+
+func (i *inputState) transition(target inputTarget) {
+	if i.target != target {
+		i.invalidate()
+		i.target = target
+		i.root = nil
+	}
+}
+
+// Invalidate pending clipboard callbacks as well as the IM binding. An
+// intervening focus change must retire both, even when returning to the
+// original document before an asynchronous response arrives.
+func (i *inputState) invalidate() {
+	i.epoch++
+	i.detach()
 }
 
 func (f *frontend) modalFocus() (gtk.Widgetter, focusable, bool) {
@@ -67,19 +116,19 @@ func (f *frontend) moveNativeFocus(direction gtk.DirectionType) {
 
 func (i *inputState) detach() {
 	im := i.im
-	if im == nil {
-		return
-	}
 	// Invalidate callbacks before Reset or FocusOut. The next binding uses a fresh context.
 	i.binding++
 	i.im, i.widget = nil, nil
 	i.preedit, i.composing = "", false
+	if im == nil {
+		return
+	}
 	im.Reset()
 	im.FocusOut()
 	im.SetClientWidget(nil)
 }
 
-func (f *frontend) focusInput(target focusable) {
+func (f *frontend) focusInput(root gtk.Widgetter, target focusable, siblings ...gtk.Widgetter) {
 	i := &f.input
 	if i.widget != target {
 		i.detach()
@@ -87,6 +136,19 @@ func (f *frontend) focusInput(target focusable) {
 		i.im = f.newInputMethod()
 		i.im.SetClientWidget(target)
 		i.im.FocusIn()
+		f.queueFocusedPane()
+	}
+	sameSurface := i.root == root
+	i.root = root
+	if focused := f.window.Focus(); sameSurface && focused != nil {
+		if focused == root || gtk.BaseWidget(focused).IsAncestor(root) {
+			return
+		}
+		for _, sibling := range siblings {
+			if focused == sibling || gtk.BaseWidget(focused).IsAncestor(sibling) {
+				return
+			}
+		}
 	}
 	target.GrabFocus()
 }
@@ -105,7 +167,7 @@ func (f *frontend) newInputMethod() *gtk.IMMulticontext {
 	im.SetUsePreedit(true)
 	binding := i.binding
 	current := func() bool {
-		return i.binding == binding && i.owner == f.owner()
+		return f.currentInputMethod(binding)
 	}
 	im.ConnectPreeditStart(func() {
 		if current() {
@@ -115,7 +177,7 @@ func (f *frontend) newInputMethod() *gtk.IMMulticontext {
 	})
 	im.ConnectPreeditChanged(func() {
 		if current() {
-			i.preedit, _, _ = i.im.PreeditString()
+			i.preedit, _, _ = im.PreeditString()
 			f.queueFocusedPane()
 		}
 	})
@@ -134,20 +196,27 @@ func (f *frontend) newInputMethod() *gtk.IMMulticontext {
 		})
 		f.queueFocusedPane()
 	})
-	im.ConnectCommit(func(text string) {
-		if !current() || text == "" {
+	im.ConnectCommit(func(text string) { f.commitInputText(binding, text) })
+	return im
+}
+
+func (f *frontend) currentInputMethod(binding uint64) bool {
+	return f.input.binding == binding && f.input.target == f.scene.inputTarget()
+}
+
+func (f *frontend) commitInputText(binding uint64, text string) {
+	if !f.currentInputMethod(binding) || text == "" {
+		return
+	}
+	i := &f.input
+	if r, n := utf8.DecodeRuneInString(text); n == len(text) && !i.composing && i.imKeyActive {
+		if f.actMenuKey(r, 0, i.imKeyRepeated) {
 			return
 		}
-		if r, n := utf8.DecodeRuneInString(text); n == len(text) && !i.composing && i.imKeyActive {
-			if f.actMenuKey(r, 0, i.imKeyRepeated) {
-				return
-			}
-			f.send(protocol.EncodeKeyPress(r, 0, i.nextSequence()))
-		} else if !f.actMenuText(text) {
-			f.send(protocol.EncodePaste(text))
-		}
-	})
-	return im
+		f.send(protocol.EncodeKeyPress(r, 0, i.nextSequence()))
+	} else if !f.actMenuText(text) {
+		f.send(protocol.EncodePaste(text))
+	}
 }
 
 func (f *frontend) installInput() {
@@ -158,7 +227,7 @@ func (f *frontend) installInput() {
 		if f.failed || f.cols == 0 {
 			return false
 		}
-		repeated, crossedOwner := i.acquireKey(hardwareCode, f.owner())
+		repeated, crossedOwner := i.acquireKey(hardwareCode)
 		// A destroyed modal can consume its final key release. Keep the
 		// decision latch conservative, but never prevent Escape from cancelling.
 		if crossedOwner && keyval != gdk.KEY_Escape {
@@ -179,6 +248,9 @@ func (f *frontend) installInput() {
 					return true
 				}
 				root, _, modal := f.modalFocus()
+				if f.chromeView.actMenu != nil && f.chromeView.actMenu.blocksActivation(button, keyval != gdk.KEY_space) {
+					return true
+				}
 				if !modal || root != nil && button.IsAncestor(root) {
 					return false
 				}
@@ -260,23 +332,32 @@ func (f *frontend) acceptsText() bool {
 }
 
 func (f *frontend) clipboardPaste() {
-	owner := f.owner()
+	epoch := f.input.epoch
 	target := f.actMenuTextTarget()
 	clipboard := f.window.Clipboard()
 	clipboard.ReadTextAsync(context.Background(), func(result gio.AsyncResulter) {
 		text, err := clipboard.ReadTextFinish(result)
-		if err == nil && text != "" && f.owner() == owner {
-			if target.bound {
-				if packet := target.text(text); packet != nil {
-					f.send(packet)
-				}
-			} else {
-				f.send(protocol.EncodePaste(text))
-			}
+		if err == nil {
+			f.receiveClipboardText(epoch, target, text)
 		}
 	})
 }
 
+func (f *frontend) receiveClipboardText(epoch uint64, target actMenuTarget, text string) {
+	if text == "" || f.input.epoch != epoch {
+		return
+	}
+	if target.bound {
+		if packet := target.text(text); packet != nil {
+			f.send(packet)
+		}
+	} else {
+		f.send(protocol.EncodePaste(text))
+	}
+}
+
+// Update local preedit presentation without sending text or changing the
+// committed query. The owning surface decides where to display it.
 func (f *frontend) queueFocusedPane() {
 	id := uint16(f.owner().WindowID)
 	if f.owner().Surface == 2 && f.scene.chrome[generated.OPGuiAgentChat].AgentChat.InputFocused {
@@ -284,6 +365,12 @@ func (f *frontend) queueFocusedPane() {
 	}
 	if pane := f.panes[id]; pane != nil {
 		pane.view.QueueDraw()
+	}
+	if f.owner().Surface == actMenuSurface {
+		if menu := f.chromeView.actMenu; menu != nil {
+			menu.updateFilter(f.input.preedit)
+		}
+		return
 	}
 	if f.owner().Responder == pickerQueryResponder {
 		f.updatePickerQuery()

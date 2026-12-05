@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"html"
 	"net/url"
@@ -8,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
+	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/diamondburned/gotk4/pkg/pango"
 	"github.com/getminga/minga/go/internal/generated"
@@ -17,6 +20,19 @@ import (
 
 const conversationSurfaceID = 4
 
+// An occurrence survives an in-place revision and same-epoch replacement,
+// even when its ID is zero or another occurrence has the same ID.
+type transcriptOccurrence struct{ _ byte }
+
+type transcriptEntry struct {
+	slot    *transcriptOccurrence
+	message *protocol.AgentChatMessage
+}
+
+func newTranscriptEntry(message protocol.AgentChatMessage) transcriptEntry {
+	return transcriptEntry{new(transcriptOccurrence), &message}
+}
+
 // The committed resident store keeps stable ordinals. A candidate overlays only
 // changed cells and occurrence indexes; committing it cannot fail. No changes
 // reach either the store or its mounted presentation until the frame is admitted.
@@ -24,16 +40,16 @@ type transcriptData struct {
 	epoch      uint32
 	first, end int
 	truncated  bool
-	messages   map[int]*protocol.AgentChatMessage
+	messages   map[int]transcriptEntry
 	byID       map[uint32][]int
 	revision   uint64
-	changed    map[int]*protocol.AgentChatMessage
+	changed    map[int]transcriptEntry
 }
 
 type transcriptPlan struct {
 	first, end int
 	truncated  bool
-	cells      map[int]*protocol.AgentChatMessage
+	cells      map[int]transcriptEntry
 	ids        map[uint32][]int
 }
 
@@ -52,17 +68,14 @@ func (s transcriptState) prepare(update protocol.AgentTranscript) (transcriptSta
 	}
 	if update.FullReplace() {
 		d := &transcriptData{epoch: update.Epoch, end: len(update.Messages), truncated: update.Truncated,
-			messages: make(map[int]*protocol.AgentChatMessage, len(update.Messages)), byID: make(map[uint32][]int)}
+			messages: make(map[int]transcriptEntry, len(update.Messages)), byID: make(map[uint32][]int)}
+		if s.data != nil && s.data.epoch == update.Epoch {
+			s.matchReplacement(d, update.Messages)
+		}
 		for i, msg := range update.Messages {
-			// Full snapshots may repeat unchanged messages. Reuse their bodies when
-			// the same epoch and position still identify the exact occurrence.
-			entry := &msg
-			if s.data != nil && s.data.epoch == update.Epoch {
-				if old := s.message(s.first() + i); old != nil && reflect.DeepEqual(*old, msg) {
-					entry = old
-				}
+			if d.messages[i].slot == nil {
+				d.messages[i] = newTranscriptEntry(msg)
 			}
-			d.messages[i] = entry
 			if msg.ID != 0 {
 				d.byID[msg.ID] = append(d.byID[msg.ID], i)
 			}
@@ -71,7 +84,7 @@ func (s transcriptState) prepare(update protocol.AgentTranscript) (transcriptSta
 	}
 	if s.pending == nil {
 		s.pending = &transcriptPlan{first: s.data.first, end: s.data.end, truncated: s.data.truncated,
-			cells: make(map[int]*protocol.AgentChatMessage), ids: make(map[uint32][]int)}
+			cells: make(map[int]transcriptEntry), ids: make(map[uint32][]int)}
 	}
 	p := s.pending
 	first := p.first + int(update.TrimFront)
@@ -91,18 +104,82 @@ func (s transcriptState) prepare(update protocol.AgentTranscript) (transcriptSta
 			}
 			return ids[0], true
 		}); exists {
-			if !reflect.DeepEqual(*s.message(i), msg) {
-				p.cells[i] = &msg
+			entry := s.entry(i)
+			if !reflect.DeepEqual(*entry.message, msg) {
+				entry.message = &msg
+				p.cells[i] = entry
 			}
 			continue
 		}
-		p.cells[p.end] = &msg
+		p.cells[p.end] = newTranscriptEntry(msg)
 		if msg.ID != 0 {
 			p.ids[msg.ID] = append(s.mutableOccurrences(msg.ID), p.end)
 		}
 		p.end++
 	}
 	return s, nil
+}
+
+// Same-position exact matches reserve first, then remaining exact
+// occurrences, then nonzero-ID revisions, as in the TUI resident store.
+// Only a full replacement visits the entire resident history.
+func (s transcriptState) matchReplacement(d *transcriptData, messages []protocol.AgentChatMessage) {
+	used := make(map[int]bool, len(messages))
+	for i, msg := range messages {
+		old := s.first() + i
+		if old < s.end() && reflect.DeepEqual(*s.message(old), msg) {
+			d.messages[i] = s.entry(old)
+			used[old] = true
+		}
+	}
+	// The common text fields are comparable without copying their payload.
+	type matchKey struct {
+		id                          uint32
+		kind                        byte
+		text, name, summary, result string
+	}
+	key := func(m protocol.AgentChatMessage) matchKey {
+		return matchKey{m.ID, m.Kind, m.Text, m.Name, m.Summary, m.Result}
+	}
+	exact := make(map[matchKey][]int)
+	for i := s.first(); i < s.end(); i++ {
+		if !used[i] {
+			k := key(*s.message(i))
+			exact[k] = append(exact[k], i)
+		}
+	}
+	for i, msg := range messages {
+		if d.messages[i].slot != nil {
+			continue
+		}
+		k := key(msg)
+		for j, old := range exact[k] {
+			if reflect.DeepEqual(*s.message(old), msg) {
+				d.messages[i] = s.entry(old)
+				used[old] = true
+				if j == 0 {
+					exact[k] = exact[k][1:]
+				} else {
+					exact[k] = slices.Delete(exact[k], j, j+1)
+				}
+				break
+			}
+		}
+	}
+	byID := make(map[uint32][]int)
+	for i := s.first(); i < s.end(); i++ {
+		if id := s.message(i).ID; id != 0 && !used[i] {
+			byID[id] = append(byID[id], i)
+		}
+	}
+	for i, msg := range messages {
+		if candidates := byID[msg.ID]; d.messages[i].slot == nil && len(candidates) > 0 {
+			entry := s.entry(candidates[0])
+			entry.message = &msg
+			d.messages[i] = entry
+			byID[msg.ID] = candidates[1:]
+		}
+	}
 }
 
 func (s transcriptState) first() int {
@@ -126,13 +203,17 @@ func (s transcriptState) end() int {
 }
 
 func (s transcriptState) message(i int) *protocol.AgentChatMessage {
+	return s.entry(i).message
+}
+
+func (s transcriptState) entry(i int) transcriptEntry {
 	if s.pending != nil {
-		if msg, ok := s.pending.cells[i]; ok {
-			return msg
+		if entry, ok := s.pending.cells[i]; ok {
+			return entry
 		}
 	}
 	if s.data == nil {
-		return nil
+		return transcriptEntry{}
 	}
 	return s.data.messages[i]
 }
@@ -162,7 +243,7 @@ func (s transcriptState) remove(i int) {
 		at, _ := slices.BinarySearch(ids, i)
 		s.pending.ids[msg.ID] = slices.Delete(ids, at, at+1)
 	}
-	s.pending.cells[i] = nil
+	s.pending.cells[i] = transcriptEntry{}
 }
 
 func (s *transcriptState) commit() {
@@ -170,11 +251,11 @@ func (s *transcriptState) commit() {
 	if p == nil {
 		return
 	}
-	for i, msg := range p.cells {
-		if msg == nil {
+	for i, entry := range p.cells {
+		if entry.slot == nil {
 			delete(d.messages, i)
 		} else {
-			d.messages[i] = msg
+			d.messages[i] = entry
 		}
 	}
 	for id, occurrences := range p.ids {
@@ -194,20 +275,58 @@ func (s *transcriptState) commit() {
 // deliberately not a GtkEntry/TextView: its existing editor pane draws and hit
 // tests the committed reserved prompt window at its BEAM-provided geometry.
 type conversationView struct {
-	header, footer    *gtk.Box
-	title, hints      *gtk.Label
-	scroll            *gtk.ScrolledWindow
-	list              *gtk.ListBox
-	notice, lifecycle *gtk.ListBoxRow
-	rows              map[int]*gtk.ListBoxRow
-	data              *transcriptData
-	revision          uint64
-	chat              protocol.AgentChat
-	fit               protocol.AgentPromptFit
-	promptToken       uint64
-	pinned            bool
-	bottom            float64
-	colors            [5]uint32
+	header, footer         *gtk.Box
+	headerClip, footerClip *gtk.ScrolledWindow
+	title, model, hints    *gtk.Label
+	scroll                 *gtk.ScrolledWindow
+	list                   *gtk.ListBox
+	notice, lifecycle      *gtk.ListBoxRow
+	rows                   map[int]mountedConversationRow
+	bySlot                 map[*transcriptOccurrence]mountedConversationRow
+	first, end             int
+	anchor                 conversationReadingAnchor
+	pendingVisible         []conversationReadingAnchor
+	restoring              bool
+	clock                  *gdk.FrameClock
+	paint                  coreglib.SignalHandle
+	actions                []mountedConversationAction
+	data                   *transcriptData
+	revision               uint64
+	chat                   protocol.AgentChat
+	fit                    protocol.AgentPromptFit
+	promptToken            uint64
+	pinned                 bool
+	bottom                 float64
+	colors                 [5]uint32
+}
+
+type mountedConversationRow struct {
+	transcriptEntry
+	row *gtk.ListBoxRow
+}
+
+type conversationReadingAnchor struct {
+	slot   *transcriptOccurrence
+	offset float64
+	rank   int
+}
+
+// Choose the first visible surviving occurrence, not its old absolute rank.
+// If none survive, fall back to the closest surviving rank.
+func reconcileConversationAnchor(candidates []conversationReadingAnchor, count int, survives func(*transcriptOccurrence) bool, at func(int) *transcriptOccurrence) conversationReadingAnchor {
+	for _, candidate := range candidates {
+		if survives(candidate.slot) {
+			return candidate
+		}
+	}
+	if count == 0 {
+		return conversationReadingAnchor{}
+	}
+	rank := 0
+	if len(candidates) != 0 {
+		rank = clamp(candidates[0].rank, 0, count-1)
+	}
+	return conversationReadingAnchor{slot: at(rank), rank: rank}
 }
 
 func (f *frontend) conversationFocus() focusable {
@@ -248,12 +367,14 @@ func (f *frontend) scrollConversationKey(r rune, mods byte) {
 	case r == 57363 && mods == 0:
 		delta = adjustment.PageSize()
 	case (r == 'G' && (mods == 0 || mods == protocol.ModShift)) || (r == 'g' && mods == protocol.ModShift):
+		ui.restoring = false
 		ui.pinned = true
 		adjustment.SetValue(ui.bottom)
 		return
 	default:
 		return
 	}
+	ui.restoring = false
 	adjustment.SetValue(adjustment.Value() + delta)
 }
 
@@ -263,9 +384,9 @@ func (f *frontend) showConversation() {
 	ui := f.chromeView.conversation
 	if !ok || !chat.Visible || body.Width == 0 || body.Height == 0 || f.cellWidth == 0 || f.rowHeight == 0 {
 		if ui != nil {
-			f.overlays.Remove(ui.header)
+			f.overlays.Remove(ui.headerClip)
 			f.overlays.Remove(ui.scroll)
-			f.overlays.Remove(ui.footer)
+			f.overlays.Remove(ui.footerClip)
 			f.chromeView.conversation = nil
 		}
 		return
@@ -273,25 +394,17 @@ func (f *frontend) showConversation() {
 	if ui == nil {
 		ui = f.newConversationView()
 		f.chromeView.conversation = ui
-		f.overlays.Put(ui.header, 0, 0)
+		f.overlays.Put(ui.headerClip, 0, 0)
 		f.overlays.Put(ui.scroll, 0, 0)
-		f.overlays.Put(ui.footer, 0, 0)
+		f.overlays.Put(ui.footerClip, 0, 0)
 	}
 	x, y, w, h := gridBounds(body, f.cellWidth, f.rowHeight)
-	bottom := y + h
-	headerHeight := min(f.rowHeight, h)
-	transcriptBottom, footerTop := bottom, bottom
 	prompt, hasPrompt := f.scene.Windows[protocol.AgentPromptWindowID]
-	if hasPrompt {
-		_, py, _, ph := gridBounds(prompt.Geometry.TotalRect, f.cellWidth, f.rowHeight)
-		transcriptBottom = clamp(py, y, bottom)
-		footerTop = clamp(py+ph, transcriptBottom, bottom)
-	}
-	// Split native chrome around (never over) the editor-owned composer.
-	f.moveConversationWidget(ui.header, x, y, w, min(headerHeight, transcriptBottom-y))
-	scrollTop := y + headerHeight
-	f.moveConversationWidget(ui.scroll, x, scrollTop, w, transcriptBottom-scrollTop)
-	f.moveConversationWidget(ui.footer, x, footerTop, w, bottom-footerTop)
+	geometry := conversationBounds(y, h, f.rowHeight, prompt.Geometry.TotalRect, hasPrompt)
+	// The two grid rows preceding the prompt belong to the composer.
+	f.moveConversationWidget(ui.headerClip, x, y, w, geometry.header)
+	f.moveConversationWidget(ui.scroll, x, y+geometry.header, w, geometry.transcript)
+	f.moveConversationWidget(ui.footerClip, x, geometry.footerTop, w, geometry.footer)
 	colors := [5]uint32{
 		f.fixtureColor(byte(generated.ColorRoleYou), 0x6cb8f5),
 		f.fixtureColor(byte(generated.ColorRoleMinga), 0xb98cf0),
@@ -309,15 +422,57 @@ func (f *frontend) showConversation() {
 	}
 }
 
-func (f *frontend) moveConversationWidget(widget interface {
-	sizedWidget
-	SetVisible(bool)
-}, x, y, w, h int) {
-	widget.SetVisible(w > 0 && h > 0)
-	if w > 0 && h > 0 {
-		widget.SetSizeRequest(w, h)
-		f.overlays.Move(widget, float64(x), float64(y))
+const conversationPromptGap = 2
+const conversationReservedRows = 1 + 1 + conversationPromptGap + 1 // header, transcript, gap, footer
+
+type conversationGeometry struct {
+	header, transcript, footerTop, footer int
+}
+
+func conversationBounds(y, height, rowHeight int, prompt protocol.Rect, hasPrompt bool) conversationGeometry {
+	bottom := y + height
+	transcriptBottom, footerTop := bottom, bottom
+	if hasPrompt {
+		py := int(prompt.Row) * rowHeight
+		transcriptBottom = clamp(py-conversationPromptGap*rowHeight, y, bottom)
+		footerTop = clamp(py+int(prompt.Height)*rowHeight, transcriptBottom, bottom)
 	}
+	header := min(rowHeight, transcriptBottom-y)
+	return conversationGeometry{header, transcriptBottom - y - header, footerTop, bottom - footerTop}
+}
+
+func conversationPromptFit(body, text protocol.Rect, generation uint64) protocol.AgentPromptFit {
+	if generation == 0 || body.Height <= conversationReservedRows || text.Width == 0 {
+		return protocol.AgentPromptFit{}
+	}
+	margin := int(text.Col) - int(body.Col)
+	columns := int(body.Width) - 2*max(0, margin)
+	if columns <= 0 {
+		return protocol.AgentPromptFit{}
+	}
+	return protocol.AgentPromptFit{WindowID: protocol.AgentPromptWindowID, Generation: generation,
+		Columns: uint16(columns), MaxRows: body.Height - conversationReservedRows}
+}
+
+func (f *frontend) moveConversationWidget(widget *gtk.ScrolledWindow, x, y, w, h int) {
+	if w <= 0 || h <= 0 {
+		widget.SetVisible(false)
+		return
+	}
+	if oldW, oldH := widget.SizeRequest(); oldW != w || oldH != h || !widget.Visible() {
+		widget.SetVisible(true)
+		widget.SetSizeRequest(-1, -1)
+		minW, _, _, _ := widget.Measure(gtk.OrientationHorizontal, -1)
+		minH, _, _, _ := widget.Measure(gtk.OrientationVertical, w)
+		widget.SetSizeRequest(w, h)
+		// Even the scroll aperture has a native minimum (e.g. scrollbars).
+		// Never map it outside the committed surface at an extreme split.
+		if minW > w || minH > h {
+			widget.SetVisible(false)
+			return
+		}
+	}
+	f.overlays.Move(widget, float64(x), float64(y))
 }
 
 func (f *frontend) reportConversationFit() {
@@ -328,21 +483,15 @@ func (f *frontend) reportConversationFit() {
 	body, ok := f.placement(conversationSurfaceID)
 	window, committed := f.scene.Windows[protocol.AgentPromptWindowID]
 	generation := f.scene.presentations[protocol.AgentPromptWindowID]
-	if !ok || !committed || generation == 0 || body.Height <= 4 || window.Geometry.TextRect.Width == 0 {
+	if !ok || !committed {
 		ui.fit = protocol.AgentPromptFit{}
 		return
 	}
-	// Preserve the committed horizontal margins on resize, even if the
-	// previous prompt fit has not yet been replaced by the BEAM.
-	margin := int(window.Geometry.TextRect.Col) - int(body.Col)
-	columns := int(body.Width) - 2*max(0, margin)
-	if columns <= 0 {
+	fit := conversationPromptFit(body, window.Geometry.TextRect, generation)
+	if fit == (protocol.AgentPromptFit{}) {
+		ui.fit = fit
 		return
 	}
-	// Keep the header, a transcript row, the prompt gap and the controls
-	// row available even when the draft expands.
-	fit := protocol.AgentPromptFit{WindowID: protocol.AgentPromptWindowID, Generation: generation,
-		Columns: uint16(columns), MaxRows: body.Height - 4}
 	if fit != ui.fit && f.send(protocol.EncodeGUIAgentPromptFit(fit)) {
 		ui.fit = fit
 	}
@@ -351,29 +500,41 @@ func (f *frontend) reportConversationFit() {
 func (f *frontend) newConversationView() *conversationView {
 	ui := &conversationView{
 		header: gtk.NewBox(gtk.OrientationHorizontal, chromeGap), footer: gtk.NewBox(gtk.OrientationHorizontal, chromeGap),
-		title: label(""), hints: label(""), scroll: gtk.NewScrolledWindow(), list: gtk.NewListBox(),
-		rows: make(map[int]*gtk.ListBoxRow), pinned: true,
+		title: label(""), model: label(""), hints: label(""), scroll: gtk.NewScrolledWindow(), list: gtk.NewListBox(),
+		rows: make(map[int]mountedConversationRow), bySlot: make(map[*transcriptOccurrence]mountedConversationRow), pinned: true,
 	}
 	for _, box := range []*gtk.Box{ui.header, ui.footer} {
 		box.AddCSSClass("minga-popover")
 		box.SetOverflow(gtk.OverflowHidden)
 	}
+	// GtkFixed respects children’s minimum sizes, so the native scroll
+	// aperture (rather than a bare box with overflow hidden) owns allocation.
+	// Horizontal overflow remains navigable via native scrolling/focus.
+	ui.headerClip = conversationBarClip(ui.header)
+	ui.footerClip = conversationBarClip(ui.footer)
 	ui.header.AddCSSClass("minga-conversation-bar")
 	inset(ui.header)
 	inset(ui.footer)
 	ui.title.AddCSSClass("heading")
+	ui.footer.Append(ui.hints)
 	ui.title.SetHExpand(true)
 	ui.header.Append(ui.title)
-	ui.header.Append(actionButton("Close", "q", func() { f.send(protocol.EncodeGUIExecuteCommand("agent_close")) }))
+	ui.model.AddCSSClass("muted")
+	ui.model.SetMaxWidthChars(24)
+	ui.header.Append(ui.model)
+	ui.header.Append(f.conversationButton("Close", "q", protocol.EncodeGUIExecuteCommand("agent_close")))
 	ui.hints.SetHExpand(true)
 	ui.list.SetSelectionMode(gtk.SelectionNone)
 	ui.list.AddCSSClass("minga-output-list")
 	ui.scroll.AddCSSClass("minga-popover")
 	ui.scroll.SetOverflow(gtk.OverflowHidden)
-	ui.scroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
+	ui.scroll.SetPolicy(gtk.PolicyAutomatic, gtk.PolicyAutomatic)
 	ui.scroll.SetPropagateNaturalHeight(false)
 	ui.scroll.SetPropagateNaturalWidth(false)
-	ui.scroll.SetChild(ui.list)
+	viewport := gtk.NewViewport(nil, nil)
+	viewport.SetScrollToFocus(true)
+	viewport.SetChild(ui.list)
+	ui.scroll.SetChild(viewport)
 	// A transcript click changes BEAM focus, not native editor state. The
 	// bubble-phase gesture leaves buttons and source links to their exact offers.
 	click := gtk.NewGestureClick()
@@ -384,6 +545,10 @@ func (f *frontend) newConversationView() *conversationView {
 		}
 		body, ok := f.placement(conversationSurfaceID)
 		if !ok {
+			return
+		}
+		width, height := ui.scroll.SizeRequest()
+		if x < 0 || y < 0 || x >= float64(width) || y >= float64(height) {
 			return
 		}
 		// Ignore clicks on native controls, including links handled by GTK.
@@ -402,6 +567,26 @@ func (f *frontend) newConversationView() *conversationView {
 	})
 	ui.scroll.AddController(click)
 	ui.scroll.SetFocusable(true)
+	ui.scroll.ConnectMap(func() {
+		if clock, ok := ui.scroll.FrameClock().(*gdk.FrameClock); ok {
+			ui.clock = clock
+			ui.paint = clock.ConnectAfterPaint(ui.restoreReadingAnchor)
+		}
+	})
+	ui.scroll.ConnectUnmap(func() {
+		if ui.clock != nil {
+			ui.clock.HandlerDisconnect(ui.paint)
+			ui.clock = nil
+		}
+	})
+	// A user scroll supersedes any queued allocation correction.
+	wheel := gtk.NewEventControllerScroll(gtk.EventControllerScrollVertical)
+	wheel.SetPropagationPhase(gtk.PhaseCapture)
+	wheel.ConnectScroll(func(_, _ float64) bool {
+		ui.restoring = false
+		return false
+	})
+	ui.scroll.AddController(wheel)
 	adjustment := ui.scroll.VAdjustment()
 	adjustment.ConnectChanged(func() {
 		ui.bottom = max(0, adjustment.Upper()-adjustment.PageSize())
@@ -411,63 +596,81 @@ func (f *frontend) newConversationView() *conversationView {
 	})
 	adjustment.ConnectValueChanged(func() {
 		// Ignore the automatic clamp while a new child allocation is arriving.
-		if ui.bottom == max(0, adjustment.Upper()-adjustment.PageSize()) {
+		if !ui.restoring && ui.bottom == max(0, adjustment.Upper()-adjustment.PageSize()) {
 			ui.pinned = adjustment.Value() >= ui.bottom-1
 		}
 	})
 	return ui
 }
 
+func conversationBarClip(box *gtk.Box) *gtk.ScrolledWindow {
+	clip := gtk.NewScrolledWindow()
+	clip.AddCSSClass("minga-popover")
+	clip.SetOverflow(gtk.OverflowHidden)
+	clip.SetPolicy(gtk.PolicyAutomatic, gtk.PolicyExternal)
+	clip.SetOverlayScrolling(true)
+	clip.SetPropagateNaturalHeight(false)
+	clip.SetPropagateNaturalWidth(false)
+	viewport := gtk.NewViewport(nil, nil)
+	viewport.SetScrollToFocus(true)
+	viewport.SetChild(box)
+	clip.SetChild(viewport)
+	return clip
+}
+
+func (ui *conversationView) readingCandidates() []conversationReadingAnchor {
+	if ui.restoring {
+		return ui.pendingVisible
+	}
+	adjustment := ui.scroll.VAdjustment()
+	top, bottom := adjustment.Value(), adjustment.Value()+adjustment.PageSize()
+	row := ui.list.RowAtY(int(top))
+	if row == nil {
+		return nil
+	}
+	rank := row.Index()
+	if ui.notice != nil {
+		rank--
+	}
+	var candidates []conversationReadingAnchor
+	for i := ui.first + max(rank, 0); i < ui.end; i++ {
+		entry := ui.rows[i]
+		y := float64(entry.row.Allocation().Y())
+		if y >= bottom {
+			break
+		}
+		candidates = append(candidates, conversationReadingAnchor{entry.slot, max(0, top-y), i - ui.first})
+	}
+	return candidates
+}
+
+func (ui *conversationView) restoreReadingAnchor() {
+	if !ui.restoring {
+		return
+	}
+	adjustment := ui.scroll.VAdjustment()
+	if entry := ui.bySlot[ui.anchor.slot]; entry.row != nil {
+		offset := min(ui.anchor.offset, float64(max(0, entry.row.Height()-1)))
+		adjustment.SetValue(float64(entry.row.Allocation().Y()) + offset)
+	}
+	ui.restoring = false
+	ui.pinned = adjustment.Value() >= ui.bottom-1
+	ui.pendingVisible = nil
+}
+
 func (ui *conversationView) updateTranscript(f *frontend, data *transcriptData, themeChanged bool) {
 	if data == ui.data && !themeChanged && (data == nil || data.revision == ui.revision) {
 		return
 	}
-	reset := data != ui.data || themeChanged || data == nil || data.revision != ui.revision+1
-	if reset {
-		if data != ui.data && (data == nil || ui.data == nil || data.epoch != ui.data.epoch) {
-			ui.pinned = true
-		}
-		for i, row := range ui.rows {
-			ui.list.Remove(row)
-			delete(ui.rows, i)
-		}
-		if data != nil {
-			for i := data.first; i < data.end; i++ {
-				row := f.conversationRow(*data.messages[i])
-				ui.rows[i] = row
-				if ui.lifecycle != nil {
-					ui.list.Insert(row, ui.lifecycle.Index())
-				} else {
-					ui.list.Append(row)
-				}
-			}
-		}
-	} else {
-		// Only affected rows are removed or inserted. Front trimming changes the
-		// rank, but does not rebuild surviving native widgets or their offers.
-		for i := range data.changed {
-			if row := ui.rows[i]; row != nil {
-				ui.list.Remove(row)
-				delete(ui.rows, i)
-			}
-		}
-		keys := make([]int, 0, len(data.changed))
-		for i, msg := range data.changed {
-			if msg != nil {
-				keys = append(keys, i)
-			}
-		}
-		slices.Sort(keys)
-		for _, i := range keys {
-			row := f.conversationRow(*data.messages[i])
-			ui.rows[i] = row
-			index := i - data.first
-			if ui.notice != nil {
-				index++
-			}
-			ui.list.Insert(row, index)
-		}
+	if data == nil || ui.data == nil || data.epoch != ui.data.epoch {
+		ui.pinned, ui.restoring = true, false
 	}
+	var candidates []conversationReadingAnchor
+	if !ui.pinned {
+		candidates = ui.readingCandidates()
+		ui.restoring = true
+	}
+	reset := data != ui.data || themeChanged || data == nil || data.revision != ui.revision+1
 	truncated := data != nil && data.truncated
 	if ui.notice != nil && !truncated {
 		ui.list.Remove(ui.notice)
@@ -477,11 +680,91 @@ func (ui *conversationView) updateTranscript(f *frontend, data *transcriptData, 
 		ui.notice = conversationListRow(conversationText("Earlier messages are outside this transcript window."))
 		ui.list.Insert(ui.notice, 0)
 	}
-	ui.data = data
-	if data != nil {
-		ui.revision = data.revision
+	noticeRows := 0
+	if ui.notice != nil {
+		noticeRows = 1
+	}
+	if reset {
+		// Same-epoch snapshots match occurrences before admission. Remove
+		// only departed, revised or restyled widgets; preserve native controls
+		// in all the unchanged rows, even when their rank shifts.
+		survivors := make(map[*transcriptOccurrence]mountedConversationRow)
+		if data != nil && !themeChanged {
+			for _, entry := range data.messages {
+				if old := ui.bySlot[entry.slot]; old.row != nil && old.message == entry.message {
+					survivors[entry.slot] = old
+				}
+			}
+		}
+		for slot, old := range ui.bySlot {
+			if survivors[slot].row == nil {
+				ui.list.Remove(old.row)
+			}
+		}
+		clear(ui.rows)
+		ui.bySlot = survivors
+		if data != nil {
+			for i := data.first; i < data.end; i++ {
+				entry := data.messages[i]
+				mounted := survivors[entry.slot]
+				index := i - data.first + noticeRows
+				if mounted.row == nil {
+					mounted = mountedConversationRow{entry, f.conversationRow(*entry.message)}
+					ui.list.Insert(mounted.row, index)
+				} else if mounted.row.Index() != index {
+					ui.list.Remove(mounted.row)
+					ui.list.Insert(mounted.row, index)
+				}
+				ui.rows[i], ui.bySlot[entry.slot] = mounted, mounted
+			}
+		}
 	} else {
-		ui.revision = 0
+		// Ordinary deltas visit only changed rows and the viewport anchor.
+		for i := range data.changed {
+			if old := ui.rows[i]; old.row != nil {
+				ui.list.Remove(old.row)
+				delete(ui.bySlot, old.slot)
+				delete(ui.rows, i)
+			}
+		}
+		keys := make([]int, 0, len(data.changed))
+		for i, entry := range data.changed {
+			if entry.slot != nil {
+				keys = append(keys, i)
+			}
+		}
+		slices.Sort(keys)
+		for _, i := range keys {
+			entry := data.messages[i]
+			mounted := mountedConversationRow{entry, f.conversationRow(*entry.message)}
+			ui.rows[i], ui.bySlot[entry.slot] = mounted, mounted
+			ui.list.Insert(mounted.row, i-data.first+noticeRows)
+		}
+	}
+	ui.data = data
+	ui.first, ui.end, ui.revision = 0, 0, 0
+	if data != nil {
+		ui.first, ui.end, ui.revision = data.first, data.end, data.revision
+	}
+	if ui.restoring {
+		ui.anchor = reconcileConversationAnchor(candidates, ui.end-ui.first,
+			func(slot *transcriptOccurrence) bool { return ui.bySlot[slot].row != nil },
+			func(rank int) *transcriptOccurrence { return ui.rows[ui.first+rank].slot })
+		if ui.anchor.slot == nil {
+			ui.restoring, ui.pinned = false, true
+		}
+		// More frames may arrive before GTK allocates. Carry all surviving
+		// visible candidates through them without consulting stale bounds.
+		ui.pendingVisible = candidates[:0]
+		for _, candidate := range candidates {
+			if mounted := ui.bySlot[candidate.slot]; mounted.row != nil {
+				candidate.rank = mounted.row.Index() - noticeRows
+				ui.pendingVisible = append(ui.pendingVisible, candidate)
+			}
+		}
+		if len(ui.pendingVisible) == 0 && ui.anchor.slot != nil {
+			ui.pendingVisible = append(ui.pendingVisible, ui.anchor)
+		}
 	}
 }
 
@@ -683,15 +966,19 @@ func (f *frontend) conversationRow(msg protocol.AgentChatMessage) *gtk.ListBoxRo
 		speaker(msg.Summary, ui.colors[3])
 		appendText(strings.Join(msg.PreviewLines, "\n"))
 		if choices := conversationApprovalActions(msg); len(choices) != 0 {
-			for i := 0; i < len(choices); i += 2 {
-				line := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
-				for _, choice := range choices[i : i+2] {
-					b := f.conversationButton(choice.label, choice.hint, choice.packet)
-					b.SetHExpand(true)
-					line.Append(b)
-				}
-				box.Append(line)
+			// GTK wraps choices to one or two columns based on the allocated
+			// width, rather than forcing two long labels into a narrow split.
+			flow := gtk.NewFlowBox()
+			flow.SetSelectionMode(gtk.SelectionNone)
+			flow.SetMinChildrenPerLine(1)
+			flow.SetMaxChildrenPerLine(2)
+			flow.SetHomogeneous(true)
+			flow.SetColumnSpacing(chromeGap)
+			flow.SetRowSpacing(3)
+			for _, choice := range choices {
+				flow.Append(f.conversationButton(choice.label, choice.hint, choice.packet))
 			}
+			box.Append(flow)
 		} else {
 			appendText("Approval unavailable")
 		}
@@ -735,8 +1022,13 @@ func conversationApprovalActions(msg protocol.AgentChatMessage) []conversationAp
 }
 
 func (f *frontend) conversationButton(text, hint string, packet []byte) *gtk.Button {
-	button := actionButton(text, hint, func() {
-		if len(packet) != 0 {
+	button := gtk.NewButtonWithLabel(text)
+	button.SetFocusOnClick(false)
+	if hint != "" {
+		button.SetTooltipText(hint)
+	}
+	button.ConnectClicked(func() {
+		if ui := f.chromeView.conversation; len(packet) != 0 && ui != nil && ui.actionVisible(button) {
 			f.send(packet)
 		}
 	})
@@ -744,9 +1036,79 @@ func (f *frontend) conversationButton(text, hint string, packet []byte) *gtk.But
 	return button
 }
 
+// Clipped buttons remain navigable by scrolling them into the aperture;
+// keyboard/accessibility activation cannot exercise an invisible offer.
+func (ui *conversationView) actionVisible(button *gtk.Button) bool {
+	if !button.Mapped() {
+		return false
+	}
+	for _, clip := range []*gtk.ScrolledWindow{ui.headerClip, ui.scroll, ui.footerClip} {
+		if button.IsAncestor(clip) {
+			viewport := gtk.BaseWidget(clip.Child())
+			content, inside := button.ComputeBounds(viewport)
+			bounds, allocated := button.ComputeBounds(clip)
+			width, height := clip.SizeRequest()
+			return inside && allocated &&
+				conversationRectFits(content.X(), content.Y(), content.Width(), content.Height(), float32(viewport.Width()), float32(viewport.Height())) &&
+				conversationRectFits(bounds.X(), bounds.Y(), bounds.Width(), bounds.Height(), float32(width), float32(height))
+		}
+	}
+	return false
+}
+
+func conversationRectFits(x, y, width, height, apertureW, apertureH float32) bool {
+	return width > 0 && height > 0 && x >= 0 && y >= 0 &&
+		x+width <= apertureW && y+height <= apertureH
+}
+
 type conversationAction struct {
 	label  string
 	packet []byte
+}
+
+type mountedConversationAction struct {
+	conversationAction
+	button *gtk.Button
+}
+
+func sameConversationAction(a, b conversationAction) bool {
+	return a.label == b.label && bytes.Equal(a.packet, b.packet)
+}
+
+func (ui *conversationView) updateActions(f *frontend, actions []conversationAction) {
+	if slices.EqualFunc(ui.actions, actions, func(old mountedConversationAction, next conversationAction) bool {
+		return sameConversationAction(old.conversationAction, next)
+	}) {
+		return
+	}
+	next := make([]mountedConversationAction, 0, len(actions))
+	for _, action := range actions {
+		mounted := mountedConversationAction{conversationAction: action}
+		for _, old := range ui.actions {
+			if sameConversationAction(old.conversationAction, action) {
+				mounted = old
+				break
+			}
+		}
+		if mounted.button == nil {
+			mounted.button = f.conversationButton(action.label, "", action.packet)
+			ui.footer.Append(mounted.button)
+		}
+		next = append(next, mounted)
+	}
+	for _, old := range ui.actions {
+		if !slices.ContainsFunc(next, func(action mountedConversationAction) bool { return action.button == old.button }) {
+			ui.footer.Remove(old.button)
+		}
+	}
+	var previous gtk.Widgetter = ui.hints
+	for _, action := range next {
+		if action.button.PrevSibling() != previous {
+			ui.footer.ReorderChildAfter(action.button, previous)
+		}
+		previous = action.button
+	}
+	ui.actions = next
 }
 
 func conversationTurnActions(chat protocol.AgentChat, promptToken uint64) []conversationAction {
@@ -782,12 +1144,16 @@ func (ui *conversationView) updateChrome(f *frontend, chat protocol.AgentChat, t
 		token := s.Token()
 		title = token.Glyph + " " + title
 	}
-	ui.title.SetText(controlText(title, chat.ModelName))
-	if ui.lifecycle != nil {
+	ui.title.SetText(title)
+	ui.model.SetText(chat.ModelName)
+	ui.model.SetVisible(chat.ModelName != "")
+	lifecycleChanged := chat.Lifecycle != ui.chat.Lifecycle || chat.LifecycleReason != ui.chat.LifecycleReason ||
+		chat.LifecycleRemedy != ui.chat.LifecycleRemedy || chat.LifecycleNotice != ui.chat.LifecycleNotice
+	if ui.lifecycle != nil && lifecycleChanged {
 		ui.list.Remove(ui.lifecycle)
 		ui.lifecycle = nil
 	}
-	if chat.Lifecycle != protocol.AgentChatConversation {
+	if ui.lifecycle == nil && chat.Lifecycle != protocol.AgentChatConversation {
 		notice := gtk.NewBox(gtk.OrientationVertical, chromeGap)
 		inset(notice)
 		headline := conversationText(chat.LifecycleNotice.Headline)
@@ -806,9 +1172,6 @@ func (ui *conversationView) updateChrome(f *frontend, chat protocol.AgentChat, t
 		ui.lifecycle = conversationListRow(notice)
 		ui.list.Append(ui.lifecycle)
 	}
-	for child := ui.footer.FirstChild(); child != nil; child = ui.footer.FirstChild() {
-		ui.footer.Remove(child)
-	}
 	var hints []string
 	if chat.InputFocused {
 		for _, hint := range chat.ComposerHints {
@@ -822,8 +1185,5 @@ func (ui *conversationView) updateChrome(f *frontend, chat protocol.AgentChat, t
 		hints = append(hints, chat.QuestionPrompt)
 	}
 	ui.hints.SetText(controlText(hints...))
-	ui.footer.Append(ui.hints)
-	for _, action := range conversationTurnActions(chat, token) {
-		ui.footer.Append(f.conversationButton(action.label, "", action.packet))
-	}
+	ui.updateActions(f, conversationTurnActions(chat, token))
 }

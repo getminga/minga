@@ -23,8 +23,10 @@ const (
 // The target belongs to the menu that was painted. A bound decision also
 // needs a complete request title; a clipped title can still filter or close.
 type actMenuTarget struct {
-	offer          uint64
-	bound, visible bool
+	offer             uint64
+	selected          uint16
+	bound, visible    bool
+	selectedReviewYes bool
 }
 
 func (t actMenuTarget) action(id uint16) []byte {
@@ -37,6 +39,14 @@ func (t actMenuTarget) action(id uint16) []byte {
 func (t actMenuTarget) key(r rune, mods byte, repeated bool) []byte {
 	if t.offer == 0 {
 		return nil
+	}
+	if r == 13 && mods == 0 {
+		if repeated || t.selected == 0 || t.selectedReviewYes {
+			return nil
+		}
+		// An offer survives selection changes. Return chooses the action
+		// ID in the last paint, not the BEAM's possibly newer selection.
+		return t.action(t.selected)
 	}
 	return protocol.EncodeGUIActMenuKey(t.offer, uint32(r), mods, t.visible && !repeated)
 }
@@ -52,22 +62,35 @@ func (f *frontend) actMenuAcceptsText() bool {
 	return f.owner().Surface == actMenuSurface && f.scene.chrome[generated.OPGuiActMenu].ActMenu.Visible != 0
 }
 
-func (f *frontend) actMenuTextTarget() actMenuTarget {
+func (f *frontend) actMenuPresentation() actMenuTarget {
 	menu := f.scene.chrome[generated.OPGuiActMenu].ActMenu
-	if f.owner().Surface != actMenuSurface || menu.Visible == 0 || menu.BoundKeys == 0 {
+	if f.owner().Surface != actMenuSurface || menu.Visible == 0 {
 		return actMenuTarget{}
 	}
 	if ui := f.chromeView.actMenu; ui != nil && ui.painted.offer == menu.OfferID {
 		return ui.painted
 	}
 	// During a transition, consume menu input without borrowing the next offer.
-	return actMenuTarget{bound: true}
+	return actMenuTarget{bound: menu.BoundKeys != 0}
+}
+
+func (f *frontend) actMenuTextTarget() actMenuTarget {
+	target := f.actMenuPresentation()
+	if !target.bound {
+		return actMenuTarget{}
+	}
+	return target
 }
 
 func (f *frontend) actMenuKey(r rune, mods byte, repeated bool) bool {
-	target := f.actMenuTextTarget()
-	if !target.bound {
+	target := f.actMenuPresentation()
+	if !target.bound && !(r == 13 && mods == 0 && f.actMenuAcceptsText()) {
 		return false
+	}
+	if target.bound && target.offer == 0 && r == 27 && mods == 0 {
+		// Closing is not a decision. Escape remains available while the
+		// newly committed modal is waiting for its first paint.
+		target.offer = f.scene.chrome[generated.OPGuiActMenu].ActMenu.OfferID
 	}
 	if packet := target.key(r, mods, repeated); packet != nil {
 		f.send(packet)
@@ -86,6 +109,17 @@ func (f *frontend) actMenuText(text string) bool {
 	return true
 }
 
+// Each native row has its own paint witness. A replacement widget cannot
+// inherit a stale witness even when it has the same numeric action ID.
+type actMenuRowView struct {
+	offer     uint64
+	id        uint16
+	button    *gtk.Button
+	label     *gtk.Label
+	painted   bool
+	reviewYes bool
+}
+
 type actMenuView struct {
 	root                        *gtk.Fixed
 	scrim                       *gtk.DrawingArea
@@ -95,6 +129,8 @@ type actMenuView struct {
 	titleScroll, bodyScroll     *gtk.ScrolledWindow
 	titleViewport, bodyViewport *gtk.Viewport
 	selected                    *gtk.Widget
+	rows                        map[uint16]*actMenuRowView
+	revealSelection             bool
 	model                       generated.GuiActMenuFields
 	painted                     actMenuTarget
 	clock                       *gdk.FrameClock
@@ -102,10 +138,24 @@ type actMenuView struct {
 	width, height               int
 }
 
-func (ui *actMenuView) action(id uint16) []byte {
+func (ui *actMenuView) controlAction(id uint16) []byte {
 	target := actMenuTarget{offer: ui.model.OfferID, bound: ui.model.BoundKeys != 0}
 	target.visible = ui.painted.offer == target.offer && ui.painted.visible
 	return target.action(id)
+}
+
+func (ui *actMenuView) rowActivatable(row *actMenuRowView, enter bool) bool {
+	return (!enter || !row.reviewYes) && row.id != 0 && row.painted && ui.rows[row.id] == row &&
+		row.offer == ui.model.OfferID && row.offer == ui.painted.offer
+}
+
+// Shared by native mouse and button activation callbacks. Neither a visible
+// title nor a visible sibling witnesses a clipped or stale action.
+func (ui *actMenuView) rowAction(row *actMenuRowView) []byte {
+	if !ui.rowActivatable(row, false) {
+		return nil
+	}
+	return ui.painted.action(row.id)
 }
 
 func actMenuScroll(body gtk.Widgetter) (*gtk.ScrolledWindow, *gtk.Viewport) {
@@ -133,7 +183,7 @@ func (f *frontend) newActMenu(menu generated.GuiActMenuFields) *actMenuView {
 	outside := gtk.NewGestureClick()
 	outside.SetButton(0)
 	outside.ConnectPressed(func(_ int, _, _ float64) {
-		f.send(ui.action(0))
+		f.send(ui.controlAction(0))
 	})
 	ui.scrim.AddController(outside)
 	ui.root.Put(ui.scrim, 0, 0)
@@ -159,7 +209,7 @@ func (f *frontend) newActMenu(menu generated.GuiActMenuFields) *actMenuView {
 	ui.title.SetMarginEnd(chromeInset)
 	ui.titleScroll, ui.titleViewport = actMenuScroll(ui.title)
 	ui.panel.Append(ui.titleScroll)
-	ui.filter = actionButton("", "Filter actions", func() { f.send(ui.action(actMenuFilter)) })
+	ui.filter = actionButton("", "Filter actions", func() { f.send(ui.controlAction(actMenuFilter)) })
 	ui.filter.SetSizeRequest(-1, listingRowHeight)
 	ui.panel.Append(ui.filter)
 	ui.bodyScroll, ui.bodyViewport = actMenuScroll(ui.body)
@@ -182,25 +232,23 @@ func (f *frontend) newActMenu(menu generated.GuiActMenuFields) *actMenuView {
 			ui.clock = nil
 		}
 		ui.painted = actMenuTarget{}
+		for _, row := range ui.rows {
+			row.painted = false
+		}
 	})
 	ui.update(f, menu)
 	return ui
 }
 
 func (ui *actMenuView) update(f *frontend, menu generated.GuiActMenuFields) {
+	// Retire the native witnesses before removing any existing buttons.
+	ui.rows = make(map[uint16]*actMenuRowView, len(menu.Lead)+len(menu.Rows))
 	ui.model = menu
 	ui.title.SetText(menu.Title)
-	query := "filter"
-	if menu.Query != "" {
-		query = menu.Query
-	}
-	ui.filter.SetLabel("› " + query)
-	if text, ok := ui.filter.Child().(*gtk.Label); ok {
-		text.SetXAlign(0)
-		text.SetEllipsize(pango.EllipsizeEnd)
-	}
+	ui.updateFilter(f.input.preedit)
 	clearTasksBox(ui.body)
 	ui.selected = nil
+	ui.revealSelection = true
 	if len(menu.Lead) != 0 {
 		lead := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
 		lead.SetHomogeneous(true)
@@ -223,39 +271,86 @@ func (ui *actMenuView) update(f *frontend, menu generated.GuiActMenuFields) {
 	}
 }
 
+func actMenuFilterLabel(query, preedit string) string {
+	if query == "" && preedit == "" {
+		return "› filter"
+	}
+	return "› " + query + preedit
+}
+
+func (ui *actMenuView) updateFilter(preedit string) {
+	ui.filter.SetLabel(actMenuFilterLabel(ui.model.Query, preedit))
+	if text, ok := ui.filter.Child().(*gtk.Label); ok {
+		text.SetXAlign(0)
+		text.SetEllipsize(pango.EllipsizeEnd)
+	}
+}
+
+// The shared model binds keys only for Tasks approval and Review
+// confirmation. The latter's affirmative choice is explicitly "Yes".
+func actMenuReviewYes(menu generated.GuiActMenuFields, row generated.ActMenuRow) bool {
+	return menu.BoundKeys != 0 && row.Key == "y" && row.Label == "Yes"
+}
+
+func (ui *actMenuView) blocksActivation(button *gtk.Button, enter bool) bool {
+	native := coreglib.InternObject(button).Native()
+	for _, row := range ui.rows {
+		if coreglib.InternObject(row.button).Native() == native {
+			return !ui.rowActivatable(row, enter)
+		}
+	}
+	return false
+}
+
 func (ui *actMenuView) row(f *frontend, row generated.ActMenuRow, lead bool) *gtk.Button {
 	// Capture the actual offered action ID. Refiltering may replace the widget;
 	// it cannot complete a click against whatever row later takes its position.
-	id := row.ID
-	button := actionButton("", row.Label, func() { f.send(ui.action(id)) })
-	button.SetSensitive(id != 0)
+	target := &actMenuRowView{
+		offer: ui.model.OfferID, id: row.ID, reviewYes: actMenuReviewYes(ui.model, row),
+	}
+	button := actionButton("", row.Label, func() {
+		if packet := ui.rowAction(target); packet != nil {
+			f.send(packet)
+		}
+	})
+	button.SetSensitive(row.ID != 0)
 	button.SetHExpand(true)
 	button.SetSizeRequest(-1, listingRowHeight)
-	content := gtk.NewBox(gtk.OrientationVertical, 0)
+	labels := gtk.NewBox(gtk.OrientationVertical, 0)
+	labels.SetHExpand(true)
 	line := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
 	key := label(row.Key)
 	key.SetWidthChars(2)
+	key.SetVAlign(gtk.AlignStart)
 	line.Append(key)
 	text := tasksWrappedLabel(row.Label)
 	text.SetMaxWidthChars(24)
 	if lead {
 		text.AddCSSClass("heading")
+		button.AddCSSClass("minga-choice")
+		line.SetMarginTop(chromeGap)
+		line.SetMarginBottom(chromeGap)
 	}
-	line.Append(text)
+	labels.Append(text)
+	line.Append(labels)
 	if row.Hint != "" {
 		hint := label(row.Hint)
 		hint.AddCSSClass("muted")
+		hint.SetVAlign(gtk.AlignStart)
 		line.Append(hint)
 	}
-	content.Append(line)
 	if row.Detail != "" {
 		detail := tasksWrappedLabel(row.Detail)
 		detail.SetMaxWidthChars(32)
 		detail.AddCSSClass("muted")
-		content.Append(detail)
+		labels.Append(detail)
 	}
-	button.SetChild(content)
-	if id != 0 && id == ui.model.Selected {
+	button.SetChild(line)
+	target.button, target.label = button, text
+	if row.ID != 0 {
+		ui.rows[row.ID] = target
+	}
+	if row.ID != 0 && row.ID == ui.model.Selected {
 		button.AddCSSClass("selected")
 		ui.selected = &button.Widget
 	}
@@ -271,7 +366,15 @@ func (ui *actMenuView) afterPaint() {
 		offer: ui.model.OfferID, bound: ui.model.BoundKeys != 0,
 		visible: ui.model.Title != "" && witness.visible(ui.panel, ui.width, ui.height),
 	}
-	if ui.selected != nil {
+	for _, row := range ui.rows {
+		selection := tasksWitness{label: row.label, clip: &ui.bodyViewport.Widget}
+		row.painted = selection.visible(ui.panel, ui.width, ui.height)
+		if row.painted && row.id == ui.model.Selected {
+			ui.painted.selected = row.id
+			ui.painted.selectedReviewYes = row.reviewYes
+		}
+	}
+	if ui.revealSelection && ui.selected != nil {
 		if bounds, ok := ui.selected.ComputeBounds(ui.bodyViewport); ok {
 			adjustment := ui.bodyScroll.VAdjustment()
 			y, rowHeight, page := float64(bounds.Y()), float64(bounds.Height()), adjustment.PageSize()
@@ -281,7 +384,7 @@ func (ui *actMenuView) afterPaint() {
 				adjustment.SetValue(adjustment.Value() + y + rowHeight - page)
 			}
 		}
-		ui.selected = nil
+		ui.revealSelection = false
 	}
 }
 
@@ -347,8 +450,7 @@ func (f *frontend) showActMenu() {
 		// Ordinary chrome may have been republished after the previous menu.
 		// Raise the native modal above it, including its outside dismissal hit.
 		if last := f.overlays.LastChild(); last != nil && coreglib.InternObject(last).Native() != coreglib.InternObject(ui.root).Native() {
-			f.overlays.Remove(ui.root)
-			f.overlays.Put(ui.root, 0, 0)
+			ui.root.InsertAfter(f.overlays, last)
 		}
 	}
 	ui.root.SetSizeRequest(f.width, f.height)

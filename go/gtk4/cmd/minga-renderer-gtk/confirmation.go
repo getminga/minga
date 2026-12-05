@@ -41,6 +41,10 @@ func (f *frontend) showReviewConfirmation(mini protocol.Minibuffer) {
 	buttons := make(map[string]*gtk.Button, len(mini.Items))
 	for _, item := range mini.Items {
 		button := actionButton(controlText(item.Annotation, item.Label), item.Description, func() { f.activateMiniItem(mini.Generation, item.ID) })
+		button.AddCSSClass("minga-choice")
+		if text, ok := button.Child().(*gtk.Label); ok && item.Annotation != "" {
+			text.SetMarkup("<span font_family=\"monospace\" weight=\"bold\">" + markup(item.Annotation) + "</span>  " + markup(item.Label))
+		}
 		button.SetSizeRequest(-1, listingRowHeight)
 		choices.Append(button)
 		buttons[item.ID] = button

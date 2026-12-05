@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getminga/minga/go/internal/frame"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
 )
@@ -166,5 +167,127 @@ func TestConversationSourceLinkUsesOpaqueOfferNotPath(t *testing.T) {
 	mark, packet = conversationSourceMarkup(msg, "Edited the file")
 	if len(packet) != 0 || strings.Contains(mark, "<a ") {
 		t.Fatal("an unoffered filename became clickable")
+	}
+}
+
+func TestConversationPromptUsesRetainedPayloadRelativeAnchor(t *testing.T) {
+	rows, _, err := (frame.Rows{}).ResolveRows([]protocol.WindowRow{
+		{BufferLine: 3, Kind: protocol.WindowRowWrapContinuation, Text: "first retained row"},
+		{BufferLine: 3, Kind: protocol.WindowRowWrapContinuation, Text: "next retained row"},
+		{BufferLine: 4, Text: "next line"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := protocol.WindowContent{ScrollSet: true,
+		Scroll:   protocol.ScrollPresentation{AnchorTop: 3, AnchorVisualRowOffset: 0},
+		Geometry: protocol.PaneGeometry{ViewportTop: 3, VisualRowOffset: 9}}
+	if top := paneAnchorRank(window, rows); top != 0 {
+		t.Fatalf("already-sliced wrapped composer starts at %d, want 0", top)
+	}
+	window.Scroll.AnchorVisualRowOffset = 1
+	if top := paneAnchorRank(window, rows); top != 1 {
+		t.Fatalf("one remaining retained continuation gives %d, want 1", top)
+	}
+}
+
+func TestConversationGeometryReservesPromptGapAndTranscriptRow(t *testing.T) {
+	body := protocol.Rect{Row: 3, Col: 4, Width: 48, Height: 20}
+	prompt := protocol.Rect{Row: 7, Col: 8, Width: 40, Height: 15}
+	const rowHeight = 20
+	geometry := conversationBounds(int(body.Row)*rowHeight, int(body.Height)*rowHeight, rowHeight, prompt, true)
+	if geometry != (conversationGeometry{header: 20, transcript: 20, footerTop: 440, footer: 20}) {
+		t.Fatalf("expanded prompt geometry = %+v", geometry)
+	}
+	fit := conversationPromptFit(body, prompt, 17)
+	if fit.Columns != 40 || fit.MaxRows != 15 || fit.Generation != 17 {
+		t.Fatalf("expanded prompt fit leaves no transcript or gap: %+v", fit)
+	}
+	body.Height = 5
+	if fit := conversationPromptFit(body, prompt, 17); fit != (protocol.AgentPromptFit{}) {
+		t.Fatalf("no physical composer aperture remains: %+v", fit)
+	}
+}
+
+func TestConversationReadingAnchorTracksOccurrenceAcrossTrimAndReplacement(t *testing.T) {
+	state := prepareTranscript(t, transcriptState{}, protocol.AgentTranscript{Present: true, Epoch: 4, Messages: []protocol.AgentChatMessage{
+		transcriptMessage(7, "first"), transcriptMessage(7, "second"),
+		transcriptMessage(0, "anonymous"), transcriptMessage(8, "last"),
+	}})
+	second, anonymous := state.entry(1), state.entry(2)
+	top := conversationReadingAnchor{slot: second.slot, rank: 1, offset: 14.5}
+	visible := []conversationReadingAnchor{top, {slot: anonymous.slot, rank: 2}}
+	reconcile := func(next transcriptState, candidates []conversationReadingAnchor) conversationReadingAnchor {
+		return reconcileConversationAnchor(candidates, next.end()-next.first(), func(slot *transcriptOccurrence) bool {
+			for i := next.first(); i < next.end(); i++ {
+				if next.entry(i).slot == slot {
+					return true
+				}
+			}
+			return false
+		}, func(rank int) *transcriptOccurrence { return next.entry(next.first() + rank).slot })
+	}
+	next := prepareTranscript(t, state, protocol.AgentTranscript{Present: true, Mode: 1, Epoch: 4, TrimFront: 1, BaseCount: 3,
+		Messages: []protocol.AgentChatMessage{transcriptMessage(7, "revised second"), transcriptMessage(9, "append")}})
+	next.commit()
+	if next.entry(1).slot != second.slot || reconcile(next, visible) != top {
+		t.Fatal("trim or revision lost the partially visible second occurrence")
+	}
+	replacement := prepareTranscript(t, next, protocol.AgentTranscript{Present: true, Epoch: 4, Messages: []protocol.AgentChatMessage{
+		transcriptMessage(9, "append"), transcriptMessage(0, "anonymous"),
+		transcriptMessage(7, "revised again"), transcriptMessage(8, "last"),
+	}})
+	if replacement.entry(1) != anonymous || replacement.entry(2).slot != second.slot || reconcile(replacement, visible) != top {
+		t.Fatal("same-epoch replacement lost a moved exact row or revised visible occurrence")
+	}
+	trimmed := prepareTranscript(t, replacement, protocol.AgentTranscript{Present: true, Epoch: 4, Messages: []protocol.AgentChatMessage{
+		transcriptMessage(0, "anonymous"), transcriptMessage(8, "last"),
+	}})
+	if anchor := reconcile(trimmed, visible); anchor.slot != anonymous.slot || anchor.offset != 0 {
+		t.Fatalf("eviction did not select the first visible survivor: %+v", anchor)
+	}
+}
+
+func TestConversationFooterIdentityIncludesTheExactOffer(t *testing.T) {
+	chat := protocol.AgentChat{Visible: true, Prompt: "draft", PromptPresentation: 7, Status: 1,
+		StopTarget: protocol.AgentStopTarget{SessionID: "session", RequestID: "turn"}}
+	old := conversationTurnActions(chat, 7)
+	chat.PromptPresentation = 8
+	chat.Prompt = "new draft"
+	next := conversationTurnActions(chat, 8)
+	if !sameConversationAction(old[2], next[2]) {
+		t.Fatal("unrelated draft update invalidated the exact Stop control")
+	}
+	chat.StopTarget.RequestID = "replacement"
+	if sameConversationAction(next[2], conversationTurnActions(chat, 8)[2]) {
+		t.Fatal("replacement turn reused the old Stop control")
+	}
+}
+
+func TestConversationHideClearsResidentStoreAtAdmission(t *testing.T) {
+	state := prepareTranscript(t, transcriptState{}, protocol.AgentTranscript{Present: true, Epoch: 4,
+		Messages: []protocol.AgentChatMessage{transcriptMessage(7, "history")}})
+	f := frontend{scene: scene{transcript: state, chrome: map[byte]protocol.ChromePayload{
+		generated.OPGuiAgentChat: {AgentChat: protocol.AgentChat{Visible: true}},
+	}}}
+	next, rejection := f.prepareScene(&frame.Candidate{Commands: []protocol.Command{{
+		Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{Opcode: generated.OPGuiAgentChat},
+	}}})
+	if rejection != nil || next.transcript.data != nil || f.scene.transcript.data != state.data {
+		t.Fatalf("hide did not clear only the admitted store: rejection=%v", rejection)
+	}
+}
+
+func TestNarrowConversationRejectsClippedControlActivation(t *testing.T) {
+	// The same button becomes actionable when horizontally scrolled entirely
+	// into the narrow footer, not when a sliver of it is displayed.
+	if conversationRectFits(74, 0, 48, 20, 100, 20) {
+		t.Fatal("partially clipped footer action retained authority")
+	}
+	if !conversationRectFits(52, 0, 48, 20, 100, 20) {
+		t.Fatal("fully revealed footer action lost authority")
+	}
+	if conversationRectFits(0, -5, 48, 20, 100, 20) {
+		t.Fatal("partially clipped transcript approval retained authority")
 	}
 }

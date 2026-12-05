@@ -124,6 +124,7 @@ type reviewHit struct {
 
 type reviewPaint struct {
 	target          reviewTarget
+	selected        uint32
 	focusGeneration uint64
 	aperture        reviewAperture
 	single, bulk    bool
@@ -137,6 +138,23 @@ func (p reviewPaint) current(target reviewTarget, aperture reviewAperture, modal
 
 func (p reviewPaint) contains(x, y float64) bool {
 	return x >= 0 && y >= 0 && x < float64(p.aperture.width) && y < float64(p.aperture.height)
+}
+
+// A selection hit may be on an abbreviated field, but a decision needs a
+// complete, meaningful location or description from the selected change.
+func (p *reviewPaint) recordField(node generated.TaskReviewNode, index int, text string, x, y, width, height, room, pitch, cellWidth int, bulk bool) {
+	field := node.Fields[index]
+	if field.Action == 0 || width <= 0 || room <= 0 || strings.TrimSpace(text) == "" {
+		return
+	}
+	if width <= room || room >= 2*cellWidth {
+		p.hits = append(p.hits, reviewHit{x, y, min(width, room), pitch, node.Line, uint16(index), field.Action, bulk})
+	}
+	if node.Kind == generated.TaskReviewNodeKindChange && node.Line == p.selected && p.target.Offer != 0 &&
+		field.Action == protocol.TaskReviewSelect && width <= room && height <= pitch &&
+		(field.Role == generated.TaskReviewFieldRolePosition || field.Role == generated.TaskReviewFieldRoleCurrent) {
+		p.single = true
+	}
 }
 
 func (p reviewPaint) fieldPacket(hit reviewHit) []byte {
@@ -359,9 +377,27 @@ func reviewKeyRole(role generated.TaskReviewFieldRole) bool {
 	return role == generated.TaskReviewFieldRoleKey || role == generated.TaskReviewFieldRolePrimaryKey || role == generated.TaskReviewFieldRoleKeepKey || role == generated.TaskReviewFieldRoleRejectKey
 }
 
-func (v *reviewView) layout(field generated.TaskReviewField, text string, row *reviewBodyRow) *pango.Layout {
+func reviewMonoField(kind generated.TaskReviewNodeKind, role generated.TaskReviewFieldRole) bool {
+	if kind == generated.TaskReviewNodeKindHeader || reviewKeyRole(role) {
+		return true
+	}
+	switch role {
+	case generated.TaskReviewFieldRolePlain, generated.TaskReviewFieldRoleFile, generated.TaskReviewFieldRolePosition,
+		generated.TaskReviewFieldRoleHunk, generated.TaskReviewFieldRoleAdded, generated.TaskReviewFieldRoleRemoved,
+		generated.TaskReviewFieldRoleDiffCode, generated.TaskReviewFieldRoleConnector:
+		return true
+	default:
+		return false
+	}
+}
+
+func (v *reviewView) layout(kind generated.TaskReviewNodeKind, field generated.TaskReviewField, text string, row *reviewBodyRow) *pango.Layout {
 	l := v.view.CreatePangoLayout(text)
-	l.SetFontDescription(v.frontend.font)
+	// Inherit GTK's interface font for prose and labels; source, tree
+	// indentation, paths and keys use the editor's monospaced font.
+	if reviewMonoField(kind, field.Role) {
+		l.SetFontDescription(v.frontend.font)
+	}
 	l.SetSingleParagraphMode(true)
 	attrs := pango.NewAttrList()
 	if field.Role == generated.TaskReviewFieldRoleTitle || field.Role == generated.TaskReviewFieldRoleSection || reviewKeyRole(field.Role) {
@@ -393,14 +429,13 @@ func (v *reviewView) layout(field generated.TaskReviewField, text string, row *r
 	return l
 }
 
-func (v *reviewView) drawField(cr *cairo.Context, p *reviewPaint, node generated.TaskReviewNode, index int, text string, row *reviewBodyRow, x, y, room, pitch int, disabled, bulk bool) int {
+func (v *reviewView) drawField(cr *cairo.Context, p *reviewPaint, node generated.TaskReviewNode, index int, text string, layout *pango.Layout, x, y, room, pitch int, disabled, bulk bool) int {
 	if room <= 0 || text == "" {
 		return 0
 	}
 	field := node.Fields[index]
-	layout := v.layout(field, text, row)
-	w, h := layout.PixelSize()
-	witnessed := w <= room || room >= 2*v.frontend.cellWidth
+	width, h := layout.PixelSize()
+	w := width
 	if w > room {
 		layout.SetWidth(room * pangoScale)
 		if field.Role == generated.TaskReviewFieldRoleFile {
@@ -421,9 +456,7 @@ func (v *reviewView) drawField(cr *cairo.Context, p *reviewPaint, node generated
 	cr.MoveTo(float64(x), float64(y+max(0, (pitch-h)/2)))
 	showLayout(cr, layout)
 	cr.Restore()
-	if field.Action != 0 && witnessed && w > 0 && strings.TrimSpace(text) != "" {
-		p.hits = append(p.hits, reviewHit{x, y, w, pitch, node.Line, uint16(index), field.Action, bulk})
-	}
+	p.recordField(node, index, text, x, y, width, h, room, pitch, v.frontend.cellWidth, bulk)
 	return w
 }
 
@@ -431,6 +464,7 @@ func (v *reviewView) drawNode(cr *cairo.Context, p *reviewPaint, state reviewSta
 	selected := node.Line == state.Selected
 	trailing := len(node.Fields)
 	trailingWidth := 0
+	var trailingLayouts []*pango.Layout
 	if node.Kind == generated.TaskReviewNodeKindFile {
 		path := false
 		for i, field := range node.Fields {
@@ -438,7 +472,9 @@ func (v *reviewView) drawNode(cr *cairo.Context, p *reviewPaint, state reviewSta
 				trailing = min(trailing, i)
 			}
 			if i >= trailing {
-				w, _ := v.layout(field, field.Text, nil).PixelSize()
+				layout := v.layout(node.Kind, field, field.Text, row)
+				trailingLayouts = append(trailingLayouts, layout)
+				w, _ := layout.PixelSize()
 				trailingWidth += w
 			}
 			path = path || field.Role == generated.TaskReviewFieldRoleFile
@@ -451,7 +487,7 @@ func (v *reviewView) drawNode(cr *cairo.Context, p *reviewPaint, state reviewSta
 	}
 	if selected && node.Kind == generated.TaskReviewNodeKindChange && end-x >= 24*v.frontend.cellWidth {
 		current := generated.TaskReviewField{Role: generated.TaskReviewFieldRoleCurrent, Text: "current"}
-		l := v.layout(current, current.Text, nil)
+		l := v.layout(node.Kind, current, current.Text, nil)
 		w, h := l.PixelSize()
 		setSource(cr, v.ink(current))
 		cr.MoveTo(float64(end-w), float64(y+max(0, (pitch-h)/2)))
@@ -477,15 +513,59 @@ func (v *reviewView) drawNode(cr *cairo.Context, p *reviewPaint, state reviewSta
 				text = "  › "
 			}
 		}
-		x += v.drawField(cr, p, node, i, text, row, x, y, limit-x, pitch, false, false)
+		if limit <= x || text == "" {
+			continue
+		}
+		var layout *pango.Layout
+		if i >= trailing {
+			layout = trailingLayouts[i-trailing]
+		} else {
+			layout = v.layout(node.Kind, field, text, row)
+		}
+		x += v.drawField(cr, p, node, i, text, layout, x, y, limit-x, pitch, false, false)
 	}
 }
 
 // A toolbar action is admitted only if its key and label fit as a complete
-// pair. Priority keeps decisions and close visible before navigation hints.
+// pair. Reserve Close first and then decisions, but paint admitted pairs in
+// the document's original order.
 type reviewActionPair struct {
-	node                        generated.TaskReviewNode
-	key, label, width, priority int
+	node                   generated.TaskReviewNode
+	key, label, width      int
+	keyLayout, labelLayout *pango.Layout
+}
+
+func reviewActionPriority(key string) int {
+	switch key {
+	case "q":
+		return 0
+	case "y", "n", "=":
+		return 1
+	case "Y":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func visibleReviewActions(pairs []reviewActionPair, room, gap int) []reviewActionPair {
+	show := make([]bool, len(pairs))
+	used := 0
+	for priority := 0; priority <= 3; priority++ {
+		for i, pair := range pairs {
+			if reviewActionPriority(pair.node.Fields[pair.key].Text) == priority && used+pair.width <= room {
+				show[i] = true
+				used += pair.width + gap
+			}
+		}
+	}
+	visible := pairs[:0]
+	for i, pair := range pairs {
+		if show[i] {
+			visible = append(visible, pair)
+		}
+	}
+	return visible
 }
 
 func (v *reviewView) drawActions(cr *cairo.Context, p *reviewPaint, nodes []generated.TaskReviewNode, x, y, end, pitch int) {
@@ -502,43 +582,35 @@ func (v *reviewView) drawActions(cr *cairo.Context, p *reviewPaint, nodes []gene
 					break
 				}
 			}
-			w, _ := v.layout(field, field.Text, nil).PixelSize()
+			keyLayout := v.layout(node.Kind, field, field.Text, nil)
+			w, h := keyLayout.PixelSize()
+			if h > pitch {
+				continue
+			}
+			var labelLayout *pango.Layout
 			if label >= 0 {
-				full, _ := v.layout(node.Fields[label], node.Fields[label].Text, nil).PixelSize()
+				f := node.Fields[label]
+				labelLayout = v.layout(node.Kind, f, f.Text, nil)
+				full, h := labelLayout.PixelSize()
+				if h > pitch {
+					continue
+				}
 				w += full
 			}
-			priority := 2
-			switch field.Text {
-			case "y", "n", "=":
-				priority = 0
-			case "Y", "q":
-				priority = 1
-			}
-			pairs = append(pairs, reviewActionPair{node, i, label, w, priority})
+			pairs = append(pairs, reviewActionPair{
+				node: node, key: i, label: label, width: w, keyLayout: keyLayout, labelLayout: labelLayout,
+			})
 		}
 	}
 	gap := v.frontend.cellWidth
-	show := make([]bool, len(pairs))
-	used := 0
-	for priority := 0; priority <= 2; priority++ {
-		for i, pair := range pairs {
-			if pair.priority == priority && used+pair.width <= end-x {
-				show[i] = true
-				used += pair.width + gap
-			}
-		}
-	}
-	for i, pair := range pairs {
-		if !show[i] {
-			continue
-		}
+	for _, pair := range visibleReviewActions(pairs, end-x, gap) {
 		field := pair.node.Fields[pair.key]
 		bulk := field.Action == protocol.TaskReviewCommand && field.Role == generated.TaskReviewFieldRoleKey && field.Text == "Y"
 		disabled := field.Action == protocol.TaskReviewSelectedCommand && !p.single || bulk && p.target.Offer == 0
 		before := len(p.hits)
-		x += v.drawField(cr, p, pair.node, pair.key, field.Text, nil, x, y, end-x, pitch, disabled, bulk)
+		x += v.drawField(cr, p, pair.node, pair.key, field.Text, pair.keyLayout, x, y, end-x, pitch, disabled, bulk)
 		if pair.label >= 0 {
-			x += v.drawField(cr, p, pair.node, pair.label, pair.node.Fields[pair.label].Text, nil, x, y, end-x, pitch, disabled, bulk)
+			x += v.drawField(cr, p, pair.node, pair.label, pair.node.Fields[pair.label].Text, pair.labelLayout, x, y, end-x, pitch, disabled, bulk)
 		}
 		if bulk && len(p.hits) > before {
 			p.bulk = true
@@ -571,7 +643,7 @@ func (v *reviewView) draw(view *gtk.DrawingArea, cr *cairo.Context, width, heigh
 	fit := measureReview(state.Target, width, height, f.cellWidth, pitch, headerRows)
 	rows := f.scene.Rows[v.id]
 	body := reviewBodyRows(state, window, rows, int(fit.rows))
-	paint := reviewPaint{target: state.Target, focusGeneration: window.AccessibilityGeneration, aperture: aperture}
+	paint := reviewPaint{target: state.Target, selected: state.Selected, focusGeneration: window.AccessibilityGeneration, aperture: aperture}
 	bg := v.role(generated.ColorRoleSurface, f.scene.background)
 	fill(cr, bg, 0, 0, float64(width), float64(height))
 	selectedFile := state.SelectedFile()
@@ -629,11 +701,7 @@ func (v *reviewView) draw(view *gtk.DrawingArea, cr *cairo.Context, width, heigh
 				}
 			}
 		}
-		before := len(paint.hits)
 		v.drawNode(cr, &paint, state, node, &row, inset, y, width-inset, pitch)
-		if node.Line == state.Selected && len(paint.hits) > before && state.Target.Offer != 0 {
-			paint.single = true
-		}
 		if row.offset == cursorOffset {
 			caret = utf8.RuneCountInString(accessibility.String())
 		}

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/diamondburned/gotk4/pkg/cairo"
 	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
@@ -14,7 +15,10 @@ import (
 	"github.com/getminga/minga/go/internal/tasks"
 )
 
-const tasksHeaderHeight = 2 * listingRowHeight
+const (
+	tasksHeaderHeight  = 2 * listingRowHeight
+	tasksSelectionEdge = 3
+)
 
 func tasksDrawerHeight(available int) int {
 	height := min(max(available*40/100, tasksHeaderHeight+listingRowHeight), available/2)
@@ -49,19 +53,19 @@ type tasksWitness struct {
 }
 
 type tasksView struct {
-	panel, header, hints, body *gtk.Box
-	title                      *gtk.Label
-	scroll, prompt             *gtk.ScrolledWindow
-	viewport, promptViewport   *gtk.Viewport
-	model                      generated.GuiTasksDrawerFields
-	palette                    tasksPalette
-	compact                    bool
-	width, height              int
-	witness                    tasksWitness
-	presented                  tasks.Presentation
-	reveal                     *gtk.Widget
-	clock                      *gdk.FrameClock
-	paint                      coreglib.SignalHandle
+	panel, headerBand, header, hints, hintRow, hintClose, body *gtk.Box
+	title                                                      *gtk.Label
+	headerScroll, hintScroll, scroll, prompt                   *gtk.ScrolledWindow
+	viewport, promptViewport                                   *gtk.Viewport
+	model                                                      generated.GuiTasksDrawerFields
+	palette                                                    tasksPalette
+	compact                                                    bool
+	width, height                                              int
+	witness                                                    tasksWitness
+	presented                                                  tasks.Presentation
+	reveal                                                     *gtk.Widget
+	clock                                                      *gdk.FrameClock
+	paint                                                      coreglib.SignalHandle
 }
 
 type tasksPalette struct {
@@ -113,14 +117,18 @@ func (f *frontend) showTasks() {
 		ui.prompt.SetSizeRequest(-1, min(3*listingRowHeight, max(listingRowHeight, height/3)))
 	}
 	ui.panel.SetVisible(true)
+	ui.layoutHeader()
 }
 
 func (f *frontend) newTasksView() *tasksView {
 	ui := &tasksView{
-		panel:  gtk.NewBox(gtk.OrientationVertical, 0),
-		header: gtk.NewBox(gtk.OrientationHorizontal, chromeGap),
-		hints:  gtk.NewBox(gtk.OrientationHorizontal, chromeGap),
-		title:  label(""), body: gtk.NewBox(gtk.OrientationVertical, 0),
+		panel:      gtk.NewBox(gtk.OrientationVertical, 0),
+		headerBand: gtk.NewBox(gtk.OrientationVertical, 0),
+		header:     gtk.NewBox(gtk.OrientationHorizontal, chromeGap),
+		hintRow:    gtk.NewBox(gtk.OrientationHorizontal, chromeGap),
+		hints:      gtk.NewBox(gtk.OrientationHorizontal, chromeGap),
+		hintClose:  gtk.NewBox(gtk.OrientationHorizontal, chromeGap),
+		title:      label(""), body: gtk.NewBox(gtk.OrientationVertical, 0),
 		scroll: gtk.NewScrolledWindow(), prompt: gtk.NewScrolledWindow(),
 	}
 	ui.panel.SetOverflow(gtk.OverflowHidden)
@@ -128,13 +136,21 @@ func (f *frontend) newTasksView() *tasksView {
 	ui.panel.AddCSSClass("minga-tasks")
 	ui.title.AddCSSClass("heading")
 	ui.title.SetFocusable(true)
-	ui.title.SetHExpand(true)
-	for _, header := range []*gtk.Box{ui.header, ui.hints} {
-		inset(header)
-		header.SetSizeRequest(-1, listingRowHeight)
-		ui.panel.Append(header)
-	}
+	inset(ui.headerBand)
 	ui.header.Append(ui.title)
+	ui.headerScroll = tasksHeaderScroll(ui.header)
+	ui.headerScroll.SetHExpand(true)
+	ui.hintScroll = tasksHeaderScroll(ui.hints)
+	ui.hintScroll.SetHExpand(true)
+	// The close/back button stays outside the scrollable group so it cannot
+	// be displaced by other hints when text is enlarged or the window shrinks.
+	ui.hintRow.Append(ui.hintScroll)
+	ui.hintRow.Append(ui.hintClose)
+	ui.hintRow.SetSizeRequest(-1, listingRowHeight)
+	ui.hintRow.SetHExpand(false)
+	ui.headerBand.Append(ui.headerScroll)
+	ui.headerBand.Append(ui.hintRow)
+	ui.panel.Append(ui.headerBand)
 	ui.scroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
 	ui.scroll.SetOverlayScrolling(false)
 	ui.scroll.SetVExpand(true)
@@ -170,6 +186,44 @@ func (f *frontend) newTasksView() *tasksView {
 	return ui
 }
 
+func tasksHeaderScroll(content *gtk.Box) *gtk.ScrolledWindow {
+	scroll := gtk.NewScrolledWindow()
+	scroll.SetPolicy(gtk.PolicyExternal, gtk.PolicyNever)
+	scroll.SetPropagateNaturalWidth(true)
+	scroll.SetMinContentWidth(0)
+	scroll.SetSizeRequest(-1, listingRowHeight)
+	viewport := gtk.NewViewport(scroll.HAdjustment(), scroll.VAdjustment())
+	viewport.SetScrollToFocus(false)
+	viewport.SetChild(content)
+	scroll.SetChild(viewport)
+	return scroll
+}
+
+func tasksHeaderOrientation(width, titleWidth, hintsWidth int) gtk.Orientation {
+	if hintsWidth == 0 || titleWidth+hintsWidth+chromeGap <= width-2*chromeInset {
+		return gtk.OrientationHorizontal
+	}
+	return gtk.OrientationVertical
+}
+
+// A fixed pixel breakpoint cannot account for count changes or UI text
+// scaling. Measure the native groups, not their current clipped allocations.
+func (ui *tasksView) layoutHeader() bool {
+	_, titleWidth, _, _ := ui.headerScroll.Measure(gtk.OrientationHorizontal, -1)
+	_, hintWidth, _, _ := ui.hintRow.Measure(gtk.OrientationHorizontal, -1)
+	orientation := tasksHeaderOrientation(ui.width, titleWidth, hintWidth)
+	if ui.headerBand.Orientable.Orientation() == orientation {
+		return false
+	}
+	ui.headerBand.Orientable.SetOrientation(orientation)
+	if orientation == gtk.OrientationHorizontal {
+		ui.headerBand.SetSpacing(chromeGap)
+	} else {
+		ui.headerBand.SetSpacing(0)
+	}
+	return true
+}
+
 func clearTasksBox(box *gtk.Box) {
 	for child := box.FirstChild(); child != nil; child = box.FirstChild() {
 		box.Remove(child)
@@ -194,31 +248,41 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 		if !ok {
 			continue
 		}
-		l := ui.colorLabel(fmt.Sprintf("%s %d", state.Token().Glyph, count.Count), palette.states[count.State])
+		l := label("")
+		l.SetEllipsize(pango.EllipsizeNone)
+		l.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span> %d", palette.states[count.State], markup(state.Token().Glyph), count.Count))
 		l.SetTooltipText(fmt.Sprintf("%d %s", count.Count, state.Token().Word))
 		ui.header.Append(l)
 	}
 	clearTasksBox(ui.hints)
-	var hints []string
+	clearTasksBox(ui.hintClose)
 	for _, hint := range drawer.Hints {
-		if hint.Key == "q" {
-			ui.hints.Append(actionButton(hint.Key+" "+hint.Label, hint.Label, func() {
-				f.send(protocol.EncodeGUITasksDrawerAction("", "q", 0, false))
-			}))
-		} else {
-			hints = append(hints, hint.Key+" "+hint.Label)
+		if hint.Key == "j/k" {
+			// The direction, not the pair of keys, is the hit target.
+			group := gtk.NewBox(gtk.OrientationHorizontal, 0)
+			ui.appendHint(f, group, drawer, "j", "j", "Next")
+			ui.appendHint(f, group, drawer, "k", "k", "Previous")
+			l := label(hint.Label)
+			l.AddCSSClass("muted")
+			group.Append(l)
+			ui.hints.Append(group)
+			continue
 		}
+		if hint.Key == "q" || hint.Key == "esc" {
+			ui.appendHint(f, ui.hintClose, drawer, hint.Key, hint.Key+" "+hint.Label, hint.Label)
+			continue
+		}
+		ui.appendHint(f, ui.hints, drawer, hint.Key, hint.Key+" "+hint.Label, hint.Label)
 	}
-	keys := label(controlText(hints...))
-	keys.SetHExpand(true)
-	keys.AddCSSClass("muted")
-	ui.hints.Prepend(keys)
+	ui.hintScroll.SetVisible(ui.hints.FirstChild() != nil)
+	ui.hintClose.SetVisible(ui.hintClose.FirstChild() != nil)
+	ui.hintRow.SetVisible(len(drawer.Hints) != 0)
 	clearTasksBox(ui.body)
 	switch {
 	case drawer.View != tasks.ListView:
 		ui.showDocument(drawer)
 	case drawer.HasEmpty != 0:
-		ui.showEmpty(f, drawer.Empty)
+		ui.showEmpty(f, drawer.Empty, old.HasEmpty != 0 && old.Empty.Selected != drawer.Empty.Selected)
 	default:
 		for _, row := range drawer.Rows {
 			entry := ui.makeRow(f, row)
@@ -248,6 +312,86 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 	}
 }
 
+// Only use the routes the BEAM provides for a displayed hint. In particular,
+// a row click names the selected row from this frame, while a diff decision
+// must use the key route and the visibility of this exact painted offer.
+func tasksHintAction(drawer generated.GuiTasksDrawerFields, key string) func(tasks.Presentation) []byte {
+	if key == "q" || key == "esc" {
+		// Both keys are the same back/close command.
+		return func(tasks.Presentation) []byte {
+			return protocol.EncodeGUITasksDrawerAction("", "q", 0, false)
+		}
+	}
+	if drawer.Prompt != "" {
+		return nil
+	}
+	switch key {
+	case "j", "k":
+		// Movement (and scrolling) has no direct click action.
+	case "y", "a", "t", "n":
+		if drawer.View != tasks.DiffView || drawer.KeyOffer == 0 {
+			return nil
+		}
+	case "c", "x", "↩":
+		if drawer.View != tasks.ListView {
+			return nil
+		}
+		if key == "c" {
+			return func(tasks.Presentation) []byte {
+				return protocol.EncodeGUITasksDrawerAction("", "c", 0, false)
+			}
+		}
+		if key == "↩" && drawer.HasEmpty != 0 && int(drawer.Empty.Selected) < len(drawer.Empty.Actions) {
+			id := drawer.Empty.Actions[drawer.Empty.Selected].ID
+			return func(tasks.Presentation) []byte { return protocol.EncodeGUIExecuteCommand(id) }
+		}
+		for _, row := range drawer.Rows {
+			if row.Flags&tasks.Selected != 0 {
+				target := tasks.RowTarget{ID: row.ID, Offer: row.ApprovalOffer}
+				return func(p tasks.Presentation) []byte { return target.Action(key, p) }
+			}
+		}
+		return nil
+	default:
+		// Multi-key jump prefixes and the output view's retry have no
+		// exact click target in the model.
+		return nil
+	}
+	r := rune(key[0])
+	offer := drawer.KeyOffer
+	return func(p tasks.Presentation) []byte {
+		if p.KeyOffer != offer {
+			return nil
+		}
+		return p.Key(r, 0, false)
+	}
+}
+
+func (ui *tasksView) appendHint(f *frontend, group *gtk.Box, drawer generated.GuiTasksDrawerFields, key, text, tooltip string) {
+	action := tasksHintAction(drawer, key)
+	if action == nil {
+		l := label(text)
+		l.AddCSSClass("muted")
+		group.Append(l)
+		return
+	}
+	button := tasksActionButton(text, tooltip, func() {
+		if packet := action(ui.presented); packet != nil {
+			f.send(packet)
+		}
+	})
+	if l, ok := button.Child().(*gtk.Label); ok && key != "q" && key != "esc" {
+		l.SetEllipsize(pango.EllipsizeEnd)
+	}
+	group.Append(button)
+}
+
+func tasksActionButton(text, hint string, action func()) *gtk.Button {
+	button := actionButton(text, hint, action)
+	button.SetSizeRequest(24, 24)
+	return button
+}
+
 func tasksWrappedLabel(text string) *gtk.Label {
 	l := gtk.NewLabel(text)
 	l.SetXAlign(0)
@@ -267,11 +411,26 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 	target := tasks.RowTarget{ID: row.ID, Offer: row.ApprovalOffer}
 	selected := row.Flags&tasks.Selected != 0
 	expanded := tasks.Expanded(row)
+	frame := gtk.NewBox(gtk.OrientationHorizontal, 0)
+	inset(frame)
 	entry := gtk.NewBox(gtk.OrientationVertical, 0)
-	inset(entry)
+	entry.SetHExpand(true)
+	state, validState := generated.SpineStateFromWire(row.State)
 	if selected {
-		entry.AddCSSClass("selected")
+		frame.AddCSSClass("selected")
 	}
+	if selected && validState {
+		edge := gtk.NewDrawingArea()
+		edge.SetContentWidth(tasksSelectionEdge)
+		color := ui.palette.states[row.State]
+		edge.SetDrawFunc(func(_ *gtk.DrawingArea, cr *cairo.Context, width, height int) {
+			fill(cr, color, 0, 0, float64(width), float64(height))
+		})
+		frame.Append(edge)
+	} else {
+		entry.SetMarginStart(tasksSelectionEdge)
+	}
+	frame.Append(entry)
 	line := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
 	line.SetSizeRequest(-1, listingRowHeight)
 	pick := actionButton("", "Select "+row.Title, func() { f.send(target.Action("select", ui.presented)) })
@@ -284,7 +443,7 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 		}
 		content.Append(label(strings.Repeat("  ", int(row.Depth)-1) + branch))
 	}
-	if state, ok := generated.SpineStateFromWire(row.State); ok {
+	if validState {
 		content.Append(ui.colorLabel(state.Token().Glyph, ui.palette.states[row.State]))
 	}
 	title := label(row.Title)
@@ -301,9 +460,13 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 	pick.SetChild(content)
 	line.Append(pick)
 	action := func(hint generated.TasksDrawerHint) *gtk.Button {
-		return actionButton(hint.Key+" "+hint.Label, hint.Label, func() {
+		button := tasksActionButton("", hint.Label, func() {
 			f.send(target.Action(hint.Key, ui.presented))
 		})
+		if l, ok := button.Child().(*gtk.Label); ok {
+			l.SetMarkup("<span font_family=\"monospace\" weight=\"semibold\">" + markup(hint.Key) + "</span> " + markup(hint.Label))
+		}
+		return button
 	}
 	if !expanded && !ui.compact {
 		for _, hint := range row.Actions {
@@ -329,6 +492,10 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 	if (expanded || ui.compact) && len(row.Actions) != 0 {
 		flow := gtk.NewFlowBox()
 		flow.SetSelectionMode(gtk.SelectionNone)
+		flow.SetHAlign(gtk.AlignStart)
+		flow.SetMinChildrenPerLine(1)
+		flow.SetColumnSpacing(chromeGap)
+		flow.SetRowSpacing(2)
 		flow.SetMaxChildrenPerLine(uint(len(row.Actions)))
 		flow.SetMarginStart(chromeInset * 3)
 		for _, hint := range row.Actions {
@@ -347,11 +514,11 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 		f.send(protocol.EncodeGUIActMenuTasksTarget(target.ID, target.Offer))
 		menu.SetState(gtk.EventSequenceClaimed)
 	})
-	entry.AddController(menu)
-	return entry
+	frame.AddController(menu)
+	return frame
 }
 
-func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList) {
+func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList, reveal bool) {
 	for i, text := range []string{strings.TrimSpace(empty.Glyph + " " + empty.Title), empty.Why} {
 		l := tasksWrappedLabel(text)
 		l.SetMarginStart(chromeInset * 2)
@@ -363,20 +530,35 @@ func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList) {
 		}
 		ui.body.Append(l)
 	}
+	actions := gtk.NewBox(gtk.OrientationVertical, 2)
+	actions.SetHAlign(gtk.AlignStart)
+	actions.SetMarginTop(chromeGap)
+	actions.SetMarginStart(chromeInset * 2)
+	actions.SetMarginEnd(chromeInset * 2)
+	keys := gtk.NewSizeGroup(gtk.SizeGroupHorizontal)
 	for i, action := range empty.Actions {
-		button := actionButton(action.Key+"   "+action.Label, action.Label, func() {
+		// Keys share the natural width of the widest key, not padding in a
+		// proportional label. Keep the complete row as the click target.
+		button := tasksActionButton("", action.Label, func() {
 			f.send(protocol.EncodeGUIExecuteCommand(action.ID))
 		})
-		if l, ok := button.Child().(*gtk.Label); ok {
-			l.SetXAlign(0)
-		}
-		button.SetMarginStart(chromeInset * 2)
-		button.SetMarginEnd(chromeInset * 2)
+		content := gtk.NewBox(gtk.OrientationHorizontal, chromeInset)
+		key := label("")
+		key.SetEllipsize(pango.EllipsizeNone)
+		key.SetMarkup("<span font_family=\"monospace\">" + markup(action.Key) + "</span>")
+		keys.AddWidget(key)
+		content.Append(key)
+		content.Append(tasksWrappedLabel(action.Label))
+		button.SetChild(content)
 		if i == int(empty.Selected) {
 			button.AddCSSClass("selected")
+			if reveal {
+				ui.reveal = &button.Widget
+			}
 		}
-		ui.body.Append(button)
+		actions.Append(button)
 	}
+	ui.body.Append(actions)
 }
 
 func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
@@ -441,6 +623,11 @@ func (ui *tasksView) afterPaint() {
 		return
 	}
 	ui.presented = tasks.Present(ui.model, ui.witness.visible(ui.panel, ui.width, ui.height))
+	// A GTK settings/font change can happen without a new semantic frame.
+	// Keep the just-painted witness until the new layout has itself painted.
+	if ui.layoutHeader() {
+		return
+	}
 	if ui.reveal != nil {
 		if bounds, ok := ui.reveal.ComputeBounds(ui.viewport); ok {
 			adjustment := ui.scroll.VAdjustment()
