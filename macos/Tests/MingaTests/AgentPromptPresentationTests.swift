@@ -428,6 +428,13 @@ struct AgentPromptPresentationTests {
                 switch effect {
                 case .agentChatVisibilityChanged(let visible): editorReference?.setAgentChatVisible(visible)
                 case .lineSpacingChanged(let spacing): editorReference?.lineSpacingChanged(spacing)
+                case .fontChanged(let family, let size, let ligatures, let weight):
+                    guard let editor = editorReference else { return }
+                    let manager = editor.fontManager
+                    let update = manager.setPrimaryFont(.init(family: family, size: CGFloat(size), scale: manager.scale,
+                                                              ligatures: ligatures, weight: weight))
+                    editor.coreTextRenderer.setupRenderers(fontManager: manager)
+                    editor.fontConfigurationChanged(metricsChanged: update.metricsChanged)
                 default: break
                 }
             }
@@ -435,10 +442,18 @@ struct AgentPromptPresentationTests {
         let font = FontManager(name: "Menlo", size: 13, scale: 1)
         dispatcher.fontManager = font
         let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: font))
-        let editor = EditorNSView(encoder: SpyEncoder(), dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: font)
+        let spy = SpyEncoder()
+        let editor = EditorNSView(encoder: spy, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: font)
         editorReference = editor
         editor.editorInput = gui.editorInput
         editor.statusBarState = gui.statusBarState
+        editor.onScaleFactorChanged = { [weak editor] scale in
+            guard let editor else { return }
+            let manager = editor.fontManager
+            let update = manager.setPrimaryFont(manager.configuration.withScale(scale))
+            editor.coreTextRenderer.setupRenderers(fontManager: manager)
+            editor.fontConfigurationChanged(metricsChanged: update.metricsChanged)
+        }
 
         // This pane has both a top and left divider, and ends short of the old grid bottom.
         // The later row-fit report makes the unchanged pane the bottom-most one.
@@ -516,6 +531,10 @@ struct AgentPromptPresentationTests {
             #expect(abs(pane.minX - viewport.minX - left) < 1)
             #expect(abs(pane.minY - viewport.minY - top) < 1)
             #expect(abs(pane.minY - viewport.minY - divider.frame.midY - pitch / 2) < 1)
+            if hasLeftDivider {
+                let verticalDivider = try #require(editor.dividerFramesForDriver.first { $0.vertical })
+                #expect(abs(pane.minX - viewport.minX - verticalDivider.frame.midX - 0.5) < 1)
+            }
             #expect(abs(pane.maxY - viewport.minY - bottom) < 1)
             #expect(abs(pane.maxX - viewport.maxX) < 1)
             #expect(abs(composer.maxY - pane.maxY) < 1)
@@ -542,6 +561,41 @@ struct AgentPromptPresentationTests {
         // Only the divider metadata changes; its former paint strip is no longer ours.
         _ = try publish(5, separators(verticals: []))
         try await check(pitch: newPitch, reachesBottom: true, hasLeftDivider: false)
+        _ = try publish(6, separators(verticals: [vertical]))
+        try await check(pitch: newPitch, reachesBottom: true, hasLeftDivider: true)
+
+        // A native metric change can leave the fitted grid unchanged, so no BEAM
+        // resize or new semantic frame follows. Both the pane and the aperture
+        // must still move with the renderer's new font width.
+        let grid = editor.reportedGrid
+        let resizeCount = spy.resizeCalls.count
+        let narrowFont = font.setPrimaryFont(.init(family: "Menlo", size: 12.92, scale: font.scale,
+                                                  ligatures: true, weight: 2))
+        try #require(narrowFont.metricsChanged)
+        editor.coreTextRenderer.setupRenderers(fontManager: font)
+        editor.fontConfigurationChanged(metricsChanged: narrowFont.metricsChanged)
+        #expect(gui.agentChatState.conversationPaneGeometry?.cellWidth == font.cellWidth)
+        try #require(editor.reportedGrid == grid)
+        #expect(spy.resizeCalls.count == resizeCount)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 6)
+        try await check(pitch: CGFloat(font.cellHeight) * 1.5, reachesBottom: true, hasLeftDivider: true)
+
+        // The staged set_font effect applies after the editor snapshot freezes.
+        // Returning to the previous font still fits the same grid.
+        _ = try publish(7, .setFont(family: "Menlo", size: 13, ligatures: true, weight: 2))
+        try #require(editor.reportedGrid == grid)
+        #expect(spy.resizeCalls.count == resizeCount)
+        #expect(gui.agentChatState.conversationPaneGeometry?.cellWidth == font.cellWidth)
+        try await check(pitch: newPitch, reachesBottom: true, hasLeftDivider: true)
+
+        // A display-scale transition shares the native font metric owner but
+        // has no corresponding accepted semantic frame.
+        let newScale: CGFloat = font.scale == 2 ? 1 : 2
+        editor.displayConfigurationChanged(newScale: newScale)
+        #expect(font.scale == newScale)
+        #expect(editor.reportedGrid == grid)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 7)
+        try await check(pitch: newPitch, reachesBottom: true, hasLeftDivider: true)
     }
 
     /// Mounted preference/placement evidence only, not final-window pixel evidence.

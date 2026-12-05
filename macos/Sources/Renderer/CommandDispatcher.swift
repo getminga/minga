@@ -758,15 +758,6 @@ final class CommandDispatcher {
                 )
             }
         }
-        if let snapshot = committedEditorSnapshot, let fontManager {
-            guiState.agentChatState.publishConversationPaneGeometry(.init(
-                cellWidth: CGFloat(fontManager.cellWidth),
-                rowPitch: CGFloat(fontManager.cellHeight) * CGFloat(snapshot.frameState.lineSpacing),
-                columns: snapshot.frameState.cols,
-                rows: snapshot.frameState.rows,
-                verticalSeparators: snapshot.metadata.verticalSeparators
-            ))
-        }
         if let metadata = transaction.metadata {
             for command in metadata.commands { apply(command, effects: &effects) }
         }
@@ -789,10 +780,25 @@ final class CommandDispatcher {
         if clearsResync { guiState.resyncState.clear() }
         appendDocumentEditedEffect(effects: &effects)
         replay(effects)
+        refreshConversationPaneGeometry()
         guiState.presentationMetrics.beginCommitted(frame: committed, impact: finalImpact)
         publicationCount += 1
         lastPublicationOperationCounts = transaction.operationCounts
         lastTranscriptAccountingCounters = transaction.transcriptAccountingCounters
+    }
+
+    /// Project the accepted pane layout using the current native font metrics.
+    /// Commits call this after effects, and the native font/scale owner calls
+    /// it after metric changes even if the fitted grid did not change.
+    func refreshConversationPaneGeometry() {
+        guard let snapshot = committedEditorSnapshot, let fontManager else { return }
+        guiState.agentChatState.publishConversationPaneGeometry(.init(
+            cellWidth: fontManager.cellWidth,
+            rowPitch: CGFloat(fontManager.cellHeight) * CGFloat(snapshot.frameState.lineSpacing),
+            columns: snapshot.frameState.cols,
+            rows: snapshot.frameState.rows,
+            verticalSeparators: snapshot.metadata.verticalSeparators
+        ))
     }
 
     private func applyLocal(_ command: RenderCommand) {

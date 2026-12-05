@@ -1061,6 +1061,7 @@ final class EditorNSView: MTKView {
     /// Called after FontManager applies a set_font command or display scale change.
     /// Resizes the grid from the manager-owned metrics and requests a fresh frame.
     func fontConfigurationChanged(metricsChanged: Bool) {
+        dispatcher.refreshConversationPaneGeometry()
         guard metricsChanged else {
             renderFrame()
             return
