@@ -23,8 +23,7 @@ extension EditorGeometry {
                 gutterLeftMargin: CoreTextMetalRenderer.gutterLeftMarginPt,
                 gutterRightGap: CoreTextMetalRenderer.gutterRightGapPt,
                 actMenuGridCellSize: presented?.cellSize,
-                presentedCaret: presented?.caret,
-                verticalSeparators: committed?.metadata.verticalSeparators
+                presentedCaret: presented?.caret
             )
         } else {
             self.init(

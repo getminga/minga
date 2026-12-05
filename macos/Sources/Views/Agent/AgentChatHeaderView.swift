@@ -1,13 +1,5 @@
 import SwiftUI
 
-struct AgentChatHeaderBoundsKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
 public struct AgentChatHeaderView: View {
     public enum Action: Equatable, Sendable {
         case executeCommand(name: String)
@@ -50,13 +42,13 @@ public struct AgentChatHeaderView: View {
             Color.clear.frame(height: Self.ruleHeight)
         }
         .background { Surface() }
-        .anchorPreference(key: AgentChatHeaderBoundsKey.self, value: .bounds) { $0 }
+        .background { Color.clear.anatomyPart("conversation.header").accessibilityHidden(true).allowsHitTesting(false) }
     }
 
     private static let ruleHeight: CGFloat = 1
 
-    /// The same paint fills the control row and the strips outside its layout bounds.
-    struct Surface: View {
+    /// The header's background and bottom rule.
+    private struct Surface: View {
         @Environment(\.themeColors) private var theme
 
         var body: some View {

@@ -116,6 +116,7 @@ public final class GUIState {
         pickerState.hide()
         actMenuState.update(nil)
         agentChatState.hide()
+        agentChatState.publishConversationPaneGeometry(nil)
         agentQueueState.update(nil)
         agentHelpState.hide()
         outputDrawerState.hide()
