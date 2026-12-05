@@ -31,6 +31,12 @@ public struct EditorGeometry: Equatable, Sendable {
     public var presentedCaret: CGRect?
     /// The committed dividers, or nil before there is an editor snapshot.
     public var verticalSeparators: [Wire.VerticalSeparator]?
+    /// Grid extent and row spacing of the committed surface layout.
+    public var gridColumns: UInt16?
+    public var gridRows: UInt16?
+    public var lineSpacing: CGFloat
+
+    public var rowPitch: CGFloat { cellHeight * lineSpacing }
 
     public init(
         cellWidth: CGFloat,
@@ -41,7 +47,10 @@ public struct EditorGeometry: Equatable, Sendable {
         gutterRightGap: CGFloat,
         actMenuGridCellSize: CGSize? = nil,
         presentedCaret: CGRect? = nil,
-        verticalSeparators: [Wire.VerticalSeparator]? = nil
+        verticalSeparators: [Wire.VerticalSeparator]? = nil,
+        gridColumns: UInt16? = nil,
+        gridRows: UInt16? = nil,
+        lineSpacing: CGFloat = 1
     ) {
         self.cellWidth = cellWidth
         self.cellHeight = cellHeight
@@ -52,26 +61,35 @@ public struct EditorGeometry: Equatable, Sendable {
         self.actMenuGridCellSize = actMenuGridCellSize
         self.presentedCaret = presentedCaret
         self.verticalSeparators = verticalSeparators
+        self.gridColumns = gridColumns
+        self.gridRows = gridRows
+        self.lineSpacing = lineSpacing
     }
 
-    /// Paint space outside a conversation's cell rect, without moving its content.
-    func conversationHeaderOutsets(
-        for rect: GUICellRect, viewportWidth: CGFloat, displayScale: CGFloat
-    ) -> (left: CGFloat, right: CGFloat) {
-        guard let verticalSeparators else { return (0, 0) }
+    /// Project a committed conversation or peek rect into native pane bounds.
+    /// The split reserves a column, but Metal paints only its first device pixel.
+    /// The last pane also owns the native remainder after the fitted grid.
+    func conversationPaneFrame(
+        for rect: GUICellRect, viewport: CGSize, displayScale: CGFloat
+    ) -> CGRect {
         let endColumn = Int(rect.col) + Int(rect.width)
-        var left: CGFloat = 0
-        var right = max(0, viewportWidth - CGFloat(endColumn) * cellWidth)
-        for divider in verticalSeparators where divider.startRow <= rect.row && rect.row <= divider.endRow {
-            if Int(divider.col) + 1 == Int(rect.col) {
-                // The split reserves a cell, but Metal paints only its first device pixel.
-                left = max(0, cellWidth - 1 / displayScale)
-            } else if Int(divider.col) == endColumn {
-                // An interior pane stops where the next divider starts.
-                right = 0
-            }
+        let endRow = Int(rect.row) + Int(rect.height)
+        var left = CGFloat(rect.col) * cellWidth
+        if let verticalSeparators,
+           verticalSeparators.contains(where: {
+               Int($0.col) + 1 == Int(rect.col) &&
+               $0.startRow <= rect.row && Int($0.endRow) + 1 >= endRow
+           }) {
+            left -= max(0, cellWidth - 1 / displayScale)
         }
-        return (left, right)
+        let top = CGFloat(rect.row) * rowPitch
+        let right = gridColumns.map(Int.init) == endColumn ? viewport.width : CGFloat(endColumn) * cellWidth
+        let bottom = gridRows.map(Int.init) == endRow ? viewport.height : CGFloat(endRow) * rowPitch
+        return CGRect(
+            x: left, y: top,
+            width: max(0, min(right, viewport.width) - left),
+            height: max(0, min(bottom, viewport.height) - top)
+        )
     }
 
     /// Canvas-preview geometry with plausible metrics for a Metal-free preview.

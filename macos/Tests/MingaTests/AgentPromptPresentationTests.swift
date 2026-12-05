@@ -424,7 +424,7 @@ struct AgentPromptPresentationTests {
         let gui = GUIState()
         weak var editorReference: EditorNSView?
         let dispatcher = CommandDispatcher(
-            cols: 60, rows: 30, guiState: gui,
+            cols: 102, rows: 27, guiState: gui,
             applicationEffectSink: { effect in
                 if case .agentChatVisibilityChanged(let visible) = effect {
                     editorReference?.setAgentChatVisible(visible)
@@ -439,7 +439,7 @@ struct AgentPromptPresentationTests {
         editorReference = editor
         editor.editorInput = gui.editorInput
         editor.statusBarState = gui.statusBarState
-        _ = try commit(content(["canonical ", "continuation"], cursorRow: 1), dispatcher: dispatcher, conversationRect: .init(row: 0, col: 30, width: 44, height: 26))
+        _ = try commit(content(["canonical ", "continuation"], cursorRow: 1), dispatcher: dispatcher, conversationRect: .init(row: 0, col: 30, width: 72, height: 27))
         gui.agentChatState.promptMode = .insert
 
         let apertureValues = AsyncStream.makeStream(of: CGRect.self, bufferingPolicy: .bufferingNewest(32))
@@ -518,13 +518,17 @@ struct AgentPromptPresentationTests {
 
 
         window.setContentSize(CGSize(width: 640, height: 480))
+        // The real BEAM learns the resized grid from the native editor before committing the new pane.
+        hostingView.layoutSubtreeIfNeeded()
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiConversationRect(.init(row: 0, col: 25, width: 34, height: 21)))
+        let resizedGrid = dispatcher.frameState
+        dispatcher.dispatch(.guiConversationRect(.init(row: 0, col: 25, width: resizedGrid.cols - 25, height: resizedGrid.rows)))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         hostingView.layoutSubtreeIfNeeded()
+        let expectedWidth = editor.bounds.width - 25 * editor.cellWidth - 4 * Spacing.lg
         var resizedPreference: CGRect?
         while let value = await preferences.next() {
-            if !value.isEmpty, value.width < reported.width {
+            if !value.isEmpty, abs(value.width - expectedWidth) < 1 {
                 resizedPreference = value
                 break
             }

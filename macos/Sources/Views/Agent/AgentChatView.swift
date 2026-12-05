@@ -85,6 +85,8 @@ public struct AgentChatView: View {
                 lifecycleNoticeView
             }
             AgentConversationList(state: state, sendAction: state.lifecycle == .conversation ? sendAction : nil, peekState: peekState)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { Color.clear.anatomyPart("conversation.transcript").accessibilityHidden(true).allowsHitTesting(false) }
 
             if state.lifecycle == .conversation, let question = state.question {
                 HStack(spacing: Spacing.md) {
@@ -125,9 +127,12 @@ public struct AgentChatView: View {
                     }
                 }, maximumHeight: max(0, availableHeight - headerHeight))
                 .layoutPriority(queue == nil ? 0 : 2)
+                .background { Color.clear.anatomyPart("conversation.composer").accessibilityHidden(true).allowsHitTesting(false) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { Color.clear.anatomyPart("conversation.pane").accessibilityHidden(true).allowsHitTesting(false) }
         .backgroundPreferenceValue(AgentPromptApertureKey.self) { aperture in
             GeometryReader { geometry in
                 Path { path in

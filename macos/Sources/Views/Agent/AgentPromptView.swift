@@ -168,6 +168,7 @@ public struct AgentPromptView: View {
             RoundedRectangle(cornerRadius: Radius.xl)
                 .strokeBorder(capsuleBorderColor, lineWidth: 1)
         )
+        .background { Color.clear.anatomyPart("conversation.capsule").accessibilityHidden(true).allowsHitTesting(false) }
     }
 
 

@@ -43,35 +43,122 @@ struct AgentWorkspaceNarrowLayoutTests {
         #expect(minimumWidth(EditTimelineView(state: gui.editTimelineState, sendAction: nil)) <= pane)
     }
 
-    @Test("Header paint reaches the native edge but leaves one device pixel for the split",
-          arguments: [(CGFloat(1), CGFloat(7.25)), (2, 7.75)])
-    func conversationHeaderAtViewportEdge(scale: CGFloat, leftFill: CGFloat) {
+    @Test("Conversation uses the native viewport edge and leaves one device pixel for the split",
+          arguments: [(CGFloat(1), CGFloat(182.5)), (2, 182)])
+    func conversationAtViewportEdge(scale: CGFloat, left: CGFloat) {
         var geometry = EditorGeometry.preview
         geometry.cellWidth = 8.25
+        geometry.lineSpacing = 1.25
+        geometry.gridColumns = 51
+        geometry.gridRows = 26
         geometry.verticalSeparators = [.init(col: 22, startRow: 0, endRow: 25)]
         let conversation = GUICellRect(row: 0, col: 23, width: 28, height: 26)
 
-        let outsets = geometry.conversationHeaderOutsets(for: conversation, viewportWidth: 427, displayScale: scale)
+        let pane = geometry.conversationPaneFrame(
+            for: conversation, viewport: CGSize(width: 427, height: 537), displayScale: scale
+        )
 
-        #expect(outsets.left == leftFill)
-        #expect(outsets.right == 6.25)
+        #expect(pane == CGRect(x: left, y: 0, width: 427 - left, height: 537))
     }
 
-    @Test("Header paint stops before a neighbor's divider at the conversation's row")
-    func conversationHeaderBesideNeighbor() {
+    @Test("Parent conversation and child peek stay in their own committed split bounds")
+    func conversationBesidePeek() {
         var geometry = EditorGeometry.preview
-        let conversation = GUICellRect(row: 15, col: 0, width: 28, height: 20)
-        geometry.verticalSeparators = [
-            .init(col: 28, startRow: 0, endRow: 13),
-            .init(col: 28, startRow: 15, endRow: 34)
-        ]
+        geometry.lineSpacing = 1.25
+        geometry.gridColumns = 52
+        geometry.gridRows = 35
+        geometry.verticalSeparators = [.init(col: 28, startRow: 15, endRow: 34)]
+        let viewport = CGSize(width: 420, height: 711)
+        let parent = GUICellRect(row: 15, col: 0, width: 28, height: 20)
+        let child = GUICellRect(row: 15, col: 29, width: 23, height: 20)
 
-        let interior = geometry.conversationHeaderOutsets(for: conversation, viewportWidth: 420, displayScale: 2)
-        #expect(interior.left == 0 && interior.right == 0)
+        #expect(geometry.conversationPaneFrame(for: parent, viewport: viewport, displayScale: 2) ==
+                CGRect(x: 0, y: 300, width: 224, height: 411))
+        #expect(geometry.conversationPaneFrame(for: child, viewport: viewport, displayScale: 2) ==
+                CGRect(x: 224.5, y: 300, width: 195.5, height: 411))
 
-        geometry.verticalSeparators?.removeLast()
-        let outer = geometry.conversationHeaderOutsets(for: conversation, viewportWidth: 229, displayScale: 2)
-        #expect(outer.left == 0 && outer.right == 5)
+        let upper = GUICellRect(row: 0, col: 0, width: 52, height: 14)
+        #expect(geometry.conversationPaneFrame(for: upper, viewport: viewport, displayScale: 2) ==
+                CGRect(x: 0, y: 0, width: 420, height: 280))
+        let only = GUICellRect(row: 0, col: 0, width: 52, height: 35)
+        #expect(geometry.conversationPaneFrame(for: only, viewport: viewport, displayScale: 2) ==
+                CGRect(origin: .zero, size: viewport))
+    }
+
+    @Test("Mounted conversation content fills the split above native chrome",
+          arguments: [(CGFloat(1200), CGFloat(800), true), (880, 580, true), (560, 480, false)])
+    func mountedConversationFillsPane(width: CGFloat, height: CGFloat, split: Bool) throws {
+        let gui = GUIState()
+        PreviewFixtures.populateAgentChat(gui.agentChatState)
+        if split { showFileTreeSidebar(gui) }
+
+        var geometry = EditorGeometry.preview
+        geometry.cellWidth = 8
+        geometry.lineSpacing = 1.25
+        let editorWidth = width - (split ? SidebarSizing.defaultWidth : 0)
+        geometry.gridColumns = UInt16((editorWidth - geometry.cellWidth) / geometry.cellWidth)
+        geometry.gridRows = UInt16((height - 70) / geometry.rowPitch)
+        let cols = try #require(geometry.gridColumns)
+        let rows = try #require(geometry.gridRows)
+        let col = split ? cols / 2 + 1 : 0
+        geometry.verticalSeparators = split ? [.init(col: col - 1, startRow: 0, endRow: rows - 1)] : []
+        gui.agentChatState.placeConversation(.init(row: 0, col: col, width: cols - col, height: rows))
+        gui.agentChatState.updatePromptRowPitch(geometry.rowPitch)
+        if split {
+            gui.agentQueueState.update(.init(
+                focused: false, origin: .init(workspaceID: 1, recordID: "conversation"),
+                title: "*minga-queue*", summary: "1 queued", removedNote: "", selectedID: nil,
+                hints: [], pending: [.init(identity: .init(id: 1, revision: 1), kind: .followUp,
+                                            label: "1", preview: "Review the notes", attachmentCount: 0)],
+                removed: [], empty: nil
+            ))
+        }
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let pitch = geometry.rowPitch
+        let root = ContentView(
+            gui: gui, encoder: { nil }, editorGeometry: { geometry },
+            chrome: .preview, onAgentChatVisibleChange: { _ in }
+        ) {
+            Color.clear.anatomyPart("test.editor")
+        }
+        .environment(\.agentPromptSurface, AgentPromptSurface { _ in AnyView(Color.clear.frame(height: pitch)) })
+        .environment(\.themeColors, PreviewFixtures.theme())
+        .environment(\.displayScale, 2)
+        let host = NSHostingView(rootView: root)
+        host.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        host.layoutSubtreeIfNeeded()
+
+        func part(_ name: String) throws -> CGRect {
+            try #require(recorder.frames.first { $0.name == name }).frame
+        }
+        let viewport = try part("test.editor")
+        let pane = try part("conversation.pane")
+        let header = try part("conversation.header")
+        let transcript = try part("conversation.transcript")
+        let composer = try part("conversation.composer")
+        let capsule = try part("conversation.capsule")
+        let left = split ? viewport.minX + CGFloat(col - 1) * geometry.cellWidth + 0.5 : viewport.minX
+        #expect(abs(pane.minX - left) < 1)
+        #expect(abs(pane.maxX - viewport.maxX) < 1)
+        #expect(abs(pane.minY - viewport.minY) < 1)
+        #expect(abs(pane.maxY - viewport.maxY) < 1)
+        #expect(abs(header.maxY - transcript.minY) < 1)
+        if split {
+            let queue = try part("conversation.queue")
+            #expect(queue.height > 0)
+            #expect(abs(transcript.maxY - queue.minY) < 1)
+            #expect(abs(queue.maxY - composer.minY) < 1)
+            #expect(abs(queue.minX - capsule.minX) < 1)
+            #expect(abs(queue.maxX - capsule.maxX) < 1)
+        } else {
+            #expect(abs(transcript.maxY - composer.minY) < 1)
+        }
+        #expect(abs(composer.maxY - pane.maxY) < 1)
+        #expect(abs(capsule.minX - pane.minX - Spacing.lg) < 1)
+        #expect(abs(pane.maxX - capsule.maxX - Spacing.lg) < 1)
     }
 
     @Test("The editor regains the search toolbar's height when search closes")

@@ -24,7 +24,10 @@ extension EditorGeometry {
                 gutterRightGap: CoreTextMetalRenderer.gutterRightGapPt,
                 actMenuGridCellSize: presented?.cellSize,
                 presentedCaret: presented?.caret,
-                verticalSeparators: committed?.metadata.verticalSeparators
+                verticalSeparators: committed?.metadata.verticalSeparators,
+                gridColumns: committed?.frameState.cols,
+                gridRows: committed?.frameState.rows,
+                lineSpacing: CGFloat(committed?.frameState.lineSpacing ?? 1)
             )
         } else {
             self.init(

@@ -64,6 +64,7 @@ struct AgentQueueView: View {
                 .strokeBorder(queue.focused ? accent.opacity(0.55) : theme.agentCodeBorder.opacity(0.35))
                 .allowsHitTesting(false)
         }
+        .background { Color.clear.anatomyPart("conversation.queue").accessibilityHidden(true).allowsHitTesting(false) }
         .padding(.horizontal, Spacing.lg)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(queue.title))

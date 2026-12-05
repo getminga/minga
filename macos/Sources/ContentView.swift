@@ -985,10 +985,9 @@ public struct ContentView<EditorSurface: View>: View {
     private func agentConversationSurface(_ input: EditorHostInput, rect: GUICellRect, geometry: EditorGeometry) -> some View {
         let peek = input.subagentPeekState
         let pane = peek.metadata.pane
-        let pitch = geometry.cellHeight
         return GeometryReader { viewport in
-            let outsets = geometry.conversationHeaderOutsets(
-                for: rect, viewportWidth: viewport.size.width, displayScale: displayScale
+            let frame = geometry.conversationPaneFrame(
+                for: rect, viewport: viewport.size, displayScale: displayScale
             )
             ZStack(alignment: .topLeading) {
                 AgentChatView(
@@ -998,49 +997,20 @@ public struct ContentView<EditorSurface: View>: View {
                     isInsertMode: input.agentChatState.isPromptInsertMode,
                     sendAction: translatedAction(FrontendActionComposition.outbound)
                 )
-                .frame(
-                    width: CGFloat(rect.width) * geometry.cellWidth,
-                    height: CGFloat(rect.height) * pitch
-                )
+                .frame(width: frame.width, height: frame.height)
                 .clipped()
-                // Extend only the header paint, after clipping the cell-sized conversation.
-                .overlayPreferenceValue(AgentChatHeaderBoundsKey.self) { bounds in
-                    if let bounds, outsets.left > 0 || outsets.right > 0 {
-                        GeometryReader { proxy in
-                            let header = proxy[bounds]
-                            ZStack(alignment: .topLeading) {
-                                if outsets.left > 0 {
-                                    AgentChatHeaderView.Surface()
-                                        .frame(width: outsets.left, height: header.height)
-                                        .offset(x: header.minX, y: header.minY)
-                                }
-                                if outsets.right > 0 {
-                                    AgentChatHeaderView.Surface()
-                                        .frame(width: outsets.right, height: header.height)
-                                        .offset(x: outsets.left + header.maxX, y: header.minY)
-                                }
-                            }
-                            .frame(width: proxy.size.width + outsets.left + outsets.right, height: proxy.size.height, alignment: .topLeading)
-                            .clipped()
-                            .offset(x: -outsets.left)
-                        }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                    }
-                }
-                .offset(
-                    x: CGFloat(rect.col) * geometry.cellWidth,
-                    y: CGFloat(rect.row) * pitch
-                )
+                .offset(x: frame.minX, y: frame.minY)
 
                 if let pane {
+                    let child = pane.peekRect
+                    let peekFrame = geometry.conversationPaneFrame(
+                        for: GUICellRect(row: child.row, col: child.col, width: child.width, height: child.height),
+                        viewport: viewport.size, displayScale: displayScale
+                    )
                     SubagentPeekView(pane: pane, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound))
-                        .frame(
-                            width: CGFloat(pane.peekRect.width) * geometry.cellWidth,
-                            height: CGFloat(pane.peekRect.height) * pitch
-                        )
+                        .frame(width: peekFrame.width, height: peekFrame.height)
                         .clipped()
-                        .offset(x: CGFloat(pane.peekRect.col) * geometry.cellWidth, y: CGFloat(pane.peekRect.row) * pitch)
+                        .offset(x: peekFrame.minX, y: peekFrame.minY)
                 }
             }
         }
