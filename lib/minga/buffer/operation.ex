@@ -753,7 +753,7 @@ defmodule Minga.Buffer.Operation do
       {line, col} = start = Document.cursor(new_doc)
       start_byte = Document.cursor_offset(new_doc)
       delta = EditDelta.deletion(start_byte, start_byte + size, start, {line, col + size})
-      {removed, {:edited, new_doc, delta}}
+      {removed, {:edited, Cursor.normalize_caret(new_doc), delta}}
     end
   end
 

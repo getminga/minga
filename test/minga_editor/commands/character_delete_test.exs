@@ -104,6 +104,49 @@ defmodule MingaEditor.Commands.CharacterDeleteTest do
     end
   end
 
+  test "deletion normalizes the cursor when the surviving graphemes join" do
+    for {source, first, second, joined, final, first_byte, merged, next_removed} <- [
+          {"p🇦z🇧\r\nnext", "llx", "x", "p🇦🇧\r\nnext", "p\r\nnext", 5, "z", "🇦🇧"},
+          {"p🇦z🇧\r\nnext", "lllX", "X", "p🇦🇧\r\nnext", "🇦🇧\r\nnext", 5, "z", "p"},
+          {"pa\t\u0301b", "llx", "x", "pa\u0301b", "pb", 2, "\t", "a\u0301"},
+          {"pa\t\u0301b", "lllX", "X", "pa\u0301b", "a\u0301b", 2, "\t", "p"}
+        ] do
+      ctx = start_editor(source)
+      send_keys_sync(ctx, first)
+      assert buffer_content(ctx) == joined
+      assert register(ctx, "") == {merged, :charwise}
+
+      delta =
+        Minga.Buffer.EditDelta.deletion(
+          first_byte,
+          first_byte + 1,
+          {0, first_byte},
+          {0, first_byte + 1}
+        )
+
+      assert {:ok, [^delta]} = Buffer.consume_edit_deltas(ctx.buffer, :test)
+      assert buffer_cursor(ctx) == {0, 1}
+
+      send_keys_sync(ctx, second)
+      assert buffer_content(ctx) == final
+      assert register(ctx, "") == {next_removed, :charwise}
+    end
+  end
+
+  test "empty named x records a repeat without arming the next physical deletion" do
+    for {next, named} <- [{".", {"!", :charwise}}, {"x", nil}] do
+      ctx = start_editor("ab\n\ncd")
+      send_keys_sync(ctx, "i!<Esc>j\"ax")
+      assert buffer_content(ctx) == "!ab\n\ncd"
+      assert register(ctx, "a") == nil
+
+      send_keys_sync(ctx, "k" <> next)
+      assert buffer_content(ctx) == "ab\n\ncd"
+      assert register(ctx, "a") == named
+      assert register(ctx, "") == {"!", :charwise}
+    end
+  end
+
   test "s substitutes counted graphemes without removing the CRLF separator" do
     ctx = start_editor("e\u0301界z\r\nnext")
     send_keys_sync(ctx, "l9s")

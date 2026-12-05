@@ -1330,7 +1330,7 @@ defmodule MingaEditor.Commands.Editing do
 
     case Buffer.delete_row_chars(buf, direction, count, undo) do
       {:ok, ""} ->
-        {:ok, state}
+        {:ok, MingaEditor.Editing.reset_active_register(state)}
 
       {:ok, deleted} ->
         {:ok, Helpers.put_register(state, deleted, :delete)}
