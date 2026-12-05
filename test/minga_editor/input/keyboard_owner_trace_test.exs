@@ -1,6 +1,7 @@
 defmodule MingaEditor.Input.KeyboardOwnerTraceTest do
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Buffer
   alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.WindowTree
@@ -35,6 +36,76 @@ defmodule MingaEditor.Input.KeyboardOwnerTraceTest do
     assert buffer_cursor(ctx) == {0, 4}
     assert final.workspace.windows.map[left].cursor == {0, 0}
     assert buffer_content(ctx) == "abcdef\nsecond line"
+  end
+
+  @tag :tmp_dir
+  test "focusing another writable pane ends Visual before the next operator", %{tmp_dir: dir} do
+    first = Path.join(dir, "first.txt")
+    second = Path.join(dir, "second.txt")
+    File.write!(first, "alpha\none")
+    File.write!(second, "beta\ntwo")
+    ctx = start_editor("alpha\none", file_path: first, project_root: dir)
+    split = send_keys_sync(ctx, ":vsplit<CR>")
+    %{active: destination, map: panes} = split.workspace.windows
+    [source] = Map.keys(panes) -- [destination]
+    assert :ok = MingaEditor.open_file(ctx.editor, second)
+    {:buffer, target} = editor_state(ctx).workspace.windows.map[destination].content
+    refute target == ctx.buffer
+
+    focus(ctx, source)
+    send_keys_sync(ctx, "0vl")
+    assert editor_mode(ctx) == :visual
+    focus(ctx, destination)
+    send_keys_sync(ctx, "d")
+
+    assert Buffer.content(target) == "beta\ntwo"
+    assert buffer_content(ctx) == "alpha\none"
+    assert editor_mode(ctx) == :operator_pending
+    send_keys_sync(ctx, "d")
+    assert Buffer.content(target) == "two"
+    assert buffer_content(ctx) == "alpha\none"
+  end
+
+  test "linewise Visual ends on focus handoff between panes sharing a writable buffer" do
+    ctx = start_editor("alpha\nbeta\ngamma")
+    split = send_keys_sync(ctx, ":vsplit<CR>")
+    [source, destination] = WindowTree.leaves(split.workspace.windows.tree)
+    assert split.workspace.windows.map[source].content == {:buffer, ctx.buffer}
+    assert split.workspace.windows.map[destination].content == {:buffer, ctx.buffer}
+
+    focus(ctx, destination)
+    send_keys_sync(ctx, "G0")
+    focus(ctx, source)
+    send_keys_sync(ctx, "ggVj")
+    assert editor_mode(ctx) == :visual
+    focus(ctx, destination)
+    assert editor_mode(ctx) == :normal
+    assert buffer_cursor(ctx) == {2, 0}
+    send_keys_sync(ctx, "d")
+
+    assert buffer_content(ctx) == "alpha\nbeta\ngamma"
+    assert editor_mode(ctx) == :operator_pending
+  end
+
+  test "stale, missing and already-focused pane requests preserve a live selection" do
+    ctx = start_editor("alpha\nbeta")
+    split = send_keys_sync(ctx, ":vsplit<CR>")
+    %{active: source, map: panes} = split.workspace.windows
+    [destination] = Map.keys(panes) -- [source]
+    send_keys_sync(ctx, "0vl")
+
+    for action <- [
+          {:focus_window, destination, panes[destination].accessibility_generation + 1},
+          {:focus_window, 65_533, panes[destination].accessibility_generation},
+          {:focus_window, source, panes[source].accessibility_generation}
+        ] do
+      send_gui_action(ctx, action)
+      assert editor_mode(ctx) == :visual
+      assert %{surface: :editor, window_id: ^source} = FocusOwner.derive(editor_state(ctx))
+    end
+
+    send_keys_sync(ctx, "d")
+    assert buffer_content(ctx) == "pha\nbeta"
   end
 
   defp focus(ctx, id) do

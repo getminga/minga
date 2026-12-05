@@ -1,9 +1,10 @@
-defmodule MingaEditor.State.SearchFocusLaws do
+defmodule MingaEditor.State.PaneFocusLaws do
   # Lynx invokes Lake in an external process.
   use ExUnit.Case, async: false
   use Lynx.Case
 
   alias Minga.Mode.SearchState
+  alias Minga.Mode.VisualState
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Windows
@@ -44,14 +45,69 @@ defmodule MingaEditor.State.SearchFocusLaws do
     )
   end
 
-  defp focus_projection(pid, origin, preview) do
-    left = %{@left | content: {:buffer, pid}}
-    right = @right
-    windows = Windows.new(@tree, 1, 3, %{1 => left, 2 => right})
-    buffers = %Buffers{active: pid, list: [pid]}
+  laws "a committed pane change discards the selection, not the source cursor" do
+    cutoff_impls(Enumerable, except: [List])
+    cutoff(&Kernel.inspect/1)
+    cutoff(&ArgumentError.exception/1)
+    cutoff(&KeyError.exception/1)
+    cutoff(&MingaEditor.Agent.UIState.blur_queue/1)
 
+    law(switch_visual(pid, type, anchor, line, col),
+      requires: is_pid(pid),
+      expects:
+        visual_projection(pid, type, anchor, {line, col}, 2) ===
+          {2, {line, col}, :normal, Minga.Mode.initial_state()},
+      proof: ~LEAN"""
+      cases pid <;> simp [«switch_visual:requires/5», Erlang.erlang.«is_pid/1»,
+        Lynx.Term.true, Lynx.Term.false] at requires
+      case pid identity =>
+        refine ⟨0, fun depth _ => ?_⟩
+        change Erlang.erlang.«=:=/2» _ _ = _
+        simp [Erlang.erlang.«=:=/2»]
+      """
+    )
+
+    law(retain_visual(pid, type, anchor, cursor),
+      requires: is_pid(pid),
+      expects:
+        visual_projection(pid, type, anchor, cursor, 1) ===
+          {1, {0, 0}, :visual, %VisualState{visual_type: type, visual_anchor: anchor}},
+      proof: ~LEAN"""
+      cases pid <;> simp [«retain_visual:requires/4», Erlang.erlang.«is_pid/1»,
+        Lynx.Term.true, Lynx.Term.false] at requires
+      case pid identity =>
+        refine ⟨0, fun depth _ => ?_⟩
+        change Erlang.erlang.«=:=/2» _ _ = _
+        simp [Erlang.erlang.«=:=/2»]
+      """
+    )
+  end
+
+  defp visual_projection(pid, type, anchor, cursor, target) do
+    focused =
+      pid
+      |> workspace()
+      |> SessionState.transition_mode(:visual, %VisualState{
+        visual_type: type,
+        visual_anchor: anchor
+      })
+      |> SessionState.focus_window(target, {cursor, 17})
+
+    {focused.windows.active, Map.fetch!(focused.windows.map, 1).cursor, focused.editing.mode,
+     focused.editing.mode_state}
+  end
+
+  defp workspace(pid) do
+    left = %{@left | content: {:buffer, pid}}
+    windows = Windows.new(@tree, 1, 3, %{1 => left, 2 => @right})
+    buffers = %Buffers{active: pid, list: [pid]}
+    %{@workspace | windows: windows, buffers: buffers}
+  end
+
+  defp focus_projection(pid, origin, preview) do
     workspace =
-      %{@workspace | windows: windows, buffers: buffers}
+      pid
+      |> workspace()
       |> SessionState.transition_mode(:search, %SearchState{
         direction: :forward,
         original_cursor: origin

@@ -8,7 +8,6 @@ defmodule MingaEditor.WindowFocus do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.BufferLifecycle
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Windows
   alias MingaEditor.Window
@@ -50,7 +49,7 @@ defmodule MingaEditor.WindowFocus do
          {:ok, outgoing_cursor} <- outgoing_cursor(old_window, state.workspace.buffers.active),
          :ok <- restore_target_cursor(target_window),
          :ok <- restore_departing_search(state, target_window) do
-      focused = apply_workspace_focus(state, target_id, target_window.content, outgoing_cursor)
+      focused = apply_workspace_focus(state, target_id, outgoing_cursor)
 
       {:ok,
        focused
@@ -196,7 +195,7 @@ defmodule MingaEditor.WindowFocus do
 
     with {:ok, old_window} <- fetch_window(windows, windows.active),
          {:ok, outgoing_cursor} <- outgoing_cursor(old_window, old_buffer) do
-      focused = apply_workspace_focus(state, target_id, {:buffer, target_buffer}, outgoing_cursor)
+      focused = apply_workspace_focus(state, target_id, outgoing_cursor)
       prepared_buffer_focus_result(focused, previous_buffer, target_buffer)
     end
   end
@@ -204,26 +203,14 @@ defmodule MingaEditor.WindowFocus do
   @spec apply_workspace_focus(
           state(),
           Window.id(),
-          Window.Content.t(),
           Cursor.checkpoint() | nil
         ) ::
           state()
-  defp apply_workspace_focus(state, target_id, content, outgoing_cursor) do
-    state = %{
+  defp apply_workspace_focus(state, target_id, outgoing_cursor) do
+    %{
       state
       | workspace: SessionState.focus_window(state.workspace, target_id, outgoing_cursor)
     }
-
-    case content do
-      {:buffer, buffer} ->
-        if BufferLifecycle.result_list(state.buffer_lifecycle, buffer) != nil and
-             Minga.Editing.selecting?(state),
-           do: %{state | workspace: SessionState.transition_mode(state.workspace, :normal)},
-           else: state
-
-      _other ->
-        state
-    end
   end
 
   @spec prepared_buffer_focus_result(EditorState.t(), pid() | nil, pid()) ::

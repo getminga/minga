@@ -186,8 +186,10 @@ defmodule MingaEditor.WindowFocusTest do
     assert OutputDrawerWorkflow.target(focused) == OutputDrawerWorkflow.target(state)
   end
 
-  test "missing windows and dead buffer processes leave focus state unchanged" do
+  test "missing windows and dead buffer processes leave focus and Visual selection unchanged" do
+    visual = %Minga.Mode.VisualState{visual_type: :char, visual_anchor: {0, 1}}
     {state, _first_buffer, second_buffer} = split_state()
+    state = %{state | workspace: SessionState.transition_mode(state.workspace, :visual, visual)}
     assert WindowFocus.focus(state, 99) == state
 
     monitor = Process.monitor(second_buffer)
@@ -197,6 +199,7 @@ defmodule MingaEditor.WindowFocusTest do
     assert WindowFocus.focus(state, 2) == state
 
     {state, first_buffer, _second_buffer} = split_state()
+    state = %{state | workspace: SessionState.transition_mode(state.workspace, :visual, visual)}
     monitor = Process.monitor(first_buffer)
     GenServer.stop(first_buffer, :normal)
     assert_receive {:DOWN, ^monitor, :process, ^first_buffer, :normal}
