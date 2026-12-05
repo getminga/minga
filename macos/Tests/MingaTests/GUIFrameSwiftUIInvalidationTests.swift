@@ -898,6 +898,12 @@ struct GUIFrameSwiftUIInvalidationTests {
             .deletingLastPathComponent()
         let owners: [(name: String, path: String, ignored: Set<String>)] = [
             ("AgentChatState", "Sources/Views/Agent/AgentChatState.swift", []),
+            ("DiagnosticsDrawerState", "Sources/Views/EditorChrome/DiagnosticsDrawerState.swift", [
+                "@ObservationIgnored let viewport = ListDrawerViewport()",
+            ]),
+            ("QuickfixDrawerState", "Sources/Views/EditorChrome/QuickfixDrawerState.swift", [
+                "@ObservationIgnored let viewport = ListDrawerViewport()",
+            ]),
             ("OutputDrawerState", "Sources/Views/EditorChrome/OutputDrawerState.swift", []),
             ("EmptyStateState", "Sources/Views/EditorChrome/EmptyStateState.swift", []),
             ("SearchState", "Sources/Views/EditorChrome/SearchState.swift", []),
@@ -907,6 +913,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             ("TasksDrawerState", "Sources/Views/EditorChrome/TasksDrawerState.swift", [
                 "@ObservationIgnored public let keyboardPresentation = ApprovalKeyboardPresentation()",
                 "@ObservationIgnored public let requestPresentation = ApprovalKeyboardPresentation()",
+                "@ObservationIgnored let viewport = ListDrawerViewport()",
             ]),
             ("TaskReviewPaneState", "Sources/Views/EditorChrome/TaskReviewPaneState.swift", [
                 "@ObservationIgnored private var presentations: [UInt16: ReviewDrawWitness] = [:]",
@@ -967,6 +974,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             "@ObservationIgnored public var announce: @MainActor (String) -> Void = { message in": "callback",
             "@ObservationIgnored public let keyboardPresentation = ApprovalKeyboardPresentation()": "dependency",
             "@ObservationIgnored public let requestPresentation = ApprovalKeyboardPresentation()": "dependency",
+            "@ObservationIgnored let viewport = ListDrawerViewport()": "dependency",
             "@ObservationIgnored private var presentations: [UInt16: ReviewDrawWitness] = [:]": "dependency",
         ]
         let allowedIgnoredReasons: Set<String> = ["task", "callback", "clock", "cache", "decoder", "builder", "dependency"]

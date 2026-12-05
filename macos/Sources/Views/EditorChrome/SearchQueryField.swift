@@ -150,4 +150,10 @@ struct SearchQueryField: NSViewRepresentable {
 
 final class SearchNSTextField: NSTextField {
     override var mouseDownCanMoveWindow: Bool { false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, let coordinator = delegate as? SearchQueryField.Coordinator else { return }
+        coordinator.focusPolicy?.nativeResponderDidAttach(self, as: .searchQuery)
+    }
 }

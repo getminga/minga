@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 import MingaProtocol
-import MingaUI
+@testable import MingaUI
 
 /// Uses production ContentView, EditorNSView and all three registered native
 /// fields. No accessibility permission, signed release app or synthetic fields.
@@ -79,6 +79,54 @@ struct FocusReplayWindowTests {
             _ = try await settle(kind: kind, editor: editor, host: host, window: window, application: application, observation: "\(observation) restored")
             try assertIdentity(responder, kind: kind, editor: editor, window: window, observation: "\(observation) restored")
         }
+    }
+
+    @Test("A picker field attached after the registration reclaim still acquires committed focus")
+    func latePickerAttachment() async throws {
+        let application = try await FocusTestApplicationScope("late_picker_attachment")
+        defer { application.close() }
+        let context = try FocusReplayWindowContext()
+        defer { context.close() }
+        try await context.waitUntilAttached()
+
+        let editor = context.editor
+        let policy = editor.focusPolicy
+        let steps = try ConformanceTranscriptTests.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatcher.dispatch(try decodeFrame(from: #require(Data(base64Encoded: initial))))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        policy.firstFrameDidRender()
+        _ = policy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: context.host, window: context.window,
+                             application: application, observation: "before delayed field")
+
+        // Production picker field and coordinator, registered while still
+        // outside the window just as NSViewRepresentable.makeNSView does.
+        let style = InlineEditFieldStyle(textColor: .primary, selectionBackgroundColor: .accentColor,
+                                         selectionForegroundColor: .primary, insertionPointColor: .accentColor)
+        let coordinator = PickerQueryField.Coordinator(sendAction: { _ in }, style: style)
+        let field = PickerNSTextField(frame: CGRect(x: 20, y: 20, width: 240, height: 24))
+        field.isEditable = true
+        field.isSelectable = true
+        field.delegate = coordinator
+        defer {
+            policy.unregister(field, as: .pickerQuery)
+            field.removeFromSuperview()
+        }
+        coordinator.reconcileFocusPolicy(policy, field: field)
+        policy.focusOwnerDidChange(.init(responder: 1, surface: 8, windowID: 1, generation: 3))
+        await policy.deferredReclaimSettled()
+        try #require(field.window == nil)
+        try #require(policy.pendingOwnerApply)
+        try #require(hasFocus(editor, in: context.window))
+
+        // No new BEAM commit, window resize, or test-driven policy retry:
+        // attaching the registered native field itself must settle focus.
+        context.host.addSubview(field)
+        await policy.deferredReclaimSettled()
+        try #require(field.window === context.window)
+        #expect(hasFocus(field, in: context.window))
+        #expect(!policy.pendingOwnerApply)
     }
 
     enum CoveredDrawer: CaseIterable, Sendable {

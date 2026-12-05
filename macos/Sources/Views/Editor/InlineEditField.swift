@@ -189,6 +189,12 @@ public struct InlineEditField: NSViewRepresentable {
 private final class InlineEditTextField: NSTextField, EditorFocusReceiving {
     weak var focusCoordinator: InlineEditField.Coordinator?
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        focusCoordinator?.focusPolicy?.nativeResponderDidAttach(self, as: .inlineEdit)
+    }
+
     func editorFocusDidApply() {
         focusCoordinator?.focusDidApply(to: self)
     }
