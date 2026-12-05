@@ -857,8 +857,9 @@ defmodule Minga.Buffer.Operation do
   end
 
   @doc "Deletes up to `count` graphemes on the current row in one edit, returning the removed text."
-  @spec delete_row_chars(Document.t(), :at | :before, pos_integer()) :: {String.t(), result()}
-  def delete_row_chars(%Document{} = doc, direction, count) when count > 0 do
+  @spec delete_row_chars(Document.t(), :at | :before, pos_integer(), Cursor.caret_style()) ::
+          {String.t(), result()}
+  def delete_row_chars(%Document{} = doc, direction, count, caret) when count > 0 do
     cursor = Document.cursor(doc)
     point = Document.cursor_offset(doc)
     removed = row_chars(doc, direction, count, cursor, point)
@@ -871,7 +872,7 @@ defmodule Minga.Buffer.Operation do
       {line, col} = start = Document.cursor(new_doc)
       start_byte = Document.cursor_offset(new_doc)
       delta = EditDelta.deletion(start_byte, start_byte + size, start, {line, col + size})
-      {removed, {:edited, Cursor.normalize_caret(new_doc), delta}}
+      {removed, {:edited, Cursor.normalize_caret(new_doc, caret), delta}}
     end
   end
 

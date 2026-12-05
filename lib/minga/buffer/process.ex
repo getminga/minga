@@ -666,13 +666,18 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, :delete_at)
   end
 
-  @doc "Deletes up to `count` graphemes on the current row; `:separate` starts a new undo group on admission."
-  @spec delete_row_chars(GenServer.server(), :at | :before, pos_integer(), :coalesce | :separate) ::
-          {:ok, String.t()} | {:error, :read_only}
-  def delete_row_chars(server, direction, count, undo)
+  @doc "Deletes up to `count` graphemes on the current row with the requested caret style; `:separate` starts a new undo group on admission."
+  @spec delete_row_chars(
+          GenServer.server(),
+          :at | :before,
+          pos_integer(),
+          :coalesce | :separate,
+          Cursor.caret_style()
+        ) :: {:ok, String.t()} | {:error, :read_only}
+  def delete_row_chars(server, direction, count, undo, caret)
       when direction in [:at, :before] and is_integer(count) and count > 0 and
-             undo in [:coalesce, :separate] do
-    GenServer.call(server, {:delete_row_chars, direction, count, undo})
+             undo in [:coalesce, :separate] and caret in [:block, :insertion] do
+    GenServer.call(server, {:delete_row_chars, direction, count, undo, caret})
   end
 
   @doc "Moves the cursor in the given direction."
@@ -2857,12 +2862,12 @@ defmodule Minga.Buffer.Process do
     {:reply, :ok, record_operation(state, result, EditSource.user())}
   end
 
-  def handle_call({:delete_row_chars, _, _, _}, _from, %{read_only: true} = state),
+  def handle_call({:delete_row_chars, _, _, _, _}, _from, %{read_only: true} = state),
     do: {:reply, {:error, :read_only}, state}
 
-  def handle_call({:delete_row_chars, direction, count, undo}, _from, state) do
+  def handle_call({:delete_row_chars, direction, count, undo, caret}, _from, state) do
     state = if undo == :separate, do: break_operator_coalescing(state), else: state
-    {text, result} = Operation.delete_row_chars(state.document, direction, count)
+    {text, result} = Operation.delete_row_chars(state.document, direction, count, caret)
     {:reply, {:ok, text}, record_operation(state, result, EditSource.user())}
   end
 
