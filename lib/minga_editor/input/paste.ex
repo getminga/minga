@@ -77,26 +77,40 @@ defmodule MingaEditor.Input.Paste do
   def handle(state, _text), do: state
 
   @spec paste_document(EditorState.t(), String.t()) :: EditorState.t()
-  defp paste_document(
-         %{
-           workspace: %{
-             buffers: %{active: buf},
-             editing: %{mode: :visual, mode_state: %VisualState{} = visual_state}
-           }
-         } = state,
-         text
-       ) do
-    cursor = Buffer.cursor(buf)
-
-    buf
-    |> isolate_undo(fn -> apply_selection_replacement(buf, visual_state, cursor, text) end)
-    |> finish_selection_paste(state)
-  end
+  defp paste_document(%{workspace: %{editing: %{mode: :visual}}} = state, text),
+    do: replace_selection(state, text)
 
   defp paste_document(%{workspace: %{buffers: %{active: buf}}} = state, text) do
     buf
     |> isolate_undo(fn -> Buffer.insert_text(buf, text) end)
     |> finish_insertion_paste(state)
+  end
+
+  @doc "Replaces the focused document selection as one edit, without copying it to a register."
+  @spec replace_selection(EditorState.t(), String.t() | :line_break) :: EditorState.t()
+  def replace_selection(
+        %{
+          workspace: %{
+            buffers: %{active: buf},
+            editing: %{mode: :visual, mode_state: %VisualState{} = visual}
+          }
+        } = state,
+        replacement
+      ) do
+    cursor = Buffer.cursor(buf)
+
+    text =
+      case replacement do
+        :line_break ->
+          Buffer.line_separator_for_insert(buf, elem(min(visual.visual_anchor, cursor), 0))
+
+        text ->
+          text
+      end
+
+    buf
+    |> isolate_undo(fn -> apply_selection_replacement(buf, visual, cursor, text) end)
+    |> finish_selection_paste(state)
   end
 
   @spec isolate_undo(pid(), (-> paste_result())) :: paste_result()

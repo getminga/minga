@@ -97,9 +97,12 @@ defmodule Minga.Editing.Model.CUA do
 
   # ── Convenience ────────────────────────────────────────────────────────────
 
-  @doc "Creates a CUA state from editor state fields. Currently a no-op wrapper."
-  @spec from_editor() :: t()
-  def from_editor, do: %__MODULE__{}
+  @doc "Derives the desktop selection from the editor's committed Visual selection."
+  @spec from_editor(Minga.Mode.mode(), Minga.Mode.state()) :: t()
+  def from_editor(:visual, %Minga.Mode.VisualState{visual_anchor: anchor}),
+    do: %__MODULE__{selection: %{anchor: anchor}}
+
+  def from_editor(_mode, _mode_state), do: %__MODULE__{}
 
   # ── Key dispatch ───────────────────────────────────────────────────────────
   #
@@ -212,16 +215,16 @@ defmodule Minga.Editing.Model.CUA do
 
   # Plain arrows = movement (clear selection)
   defp dispatch_key(state, cp, _mods) when cp in [@up, 57_352],
-    do: {[:move_up], clear_selection(state)}
+    do: move(state, :move_up)
 
   defp dispatch_key(state, cp, _mods) when cp in [@down, 57_353],
-    do: {[:move_down], clear_selection(state)}
+    do: move(state, :move_down)
 
   defp dispatch_key(state, cp, _mods) when cp in [@left, 57_350],
-    do: {[:move_left], clear_selection(state)}
+    do: move(state, :move_left)
 
   defp dispatch_key(state, cp, _mods) when cp in [@right, 57_351],
-    do: {[:move_right], clear_selection(state)}
+    do: move(state, :move_right)
 
   # Home/End
   defp dispatch_key(state, cp, mods)
@@ -235,17 +238,17 @@ defmodule Minga.Editing.Model.CUA do
   end
 
   defp dispatch_key(state, cp, _mods) when cp in [@home, 57_360],
-    do: {[:first_non_blank], clear_selection(state)}
+    do: move(state, :first_non_blank)
 
   defp dispatch_key(state, cp, _mods) when cp in [@end_key, 57_361],
-    do: {[:line_end], clear_selection(state)}
+    do: move(state, :line_end)
 
   # ── Editing keys ─────────────────────────────────────────────────────────
 
   # Backspace
   defp dispatch_key(%{selection: sel} = state, cp, _mods)
        when cp in [@backspace_bs, @backspace_del] and sel != nil do
-    {[:delete_visual_selection], clear_selection(state)}
+    {[{:replace_selection, ""}], clear_selection(state)}
   end
 
   defp dispatch_key(state, cp, _mods)
@@ -256,13 +259,17 @@ defmodule Minga.Editing.Model.CUA do
   # Forward delete
   defp dispatch_key(%{selection: sel} = state, cp, _mods)
        when cp in [@forward_delete, 57_349] and sel != nil do
-    {[:delete_visual_selection], clear_selection(state)}
+    {[{:replace_selection, ""}], clear_selection(state)}
   end
 
   defp dispatch_key(state, cp, _mods) when cp in [@forward_delete, 57_349],
     do: {[:delete_at], state}
 
   # Enter
+  defp dispatch_key(%{selection: sel} = state, @enter, _mods) when sel != nil do
+    {[{:replace_selection, :line_break}], clear_selection(state)}
+  end
+
   defp dispatch_key(state, @enter, _mods) do
     {[{:insert_char, "\n"}], clear_selection(state)}
   end
@@ -273,6 +280,10 @@ defmodule Minga.Editing.Model.CUA do
   end
 
   # Escape = clear selection or do nothing
+  defp dispatch_key(%{selection: sel} = state, @escape, _mods) when sel != nil do
+    {[:dismiss_selection], clear_selection(state)}
+  end
+
   defp dispatch_key(state, @escape, _mods) do
     {[], clear_selection(state)}
   end
@@ -292,9 +303,7 @@ defmodule Minga.Editing.Model.CUA do
 
   defp dispatch_key(%{selection: sel} = state, codepoint, _mods)
        when sel != nil and codepoint >= 0x20 do
-    # Replace selection with typed character
-    char = <<codepoint::utf8>>
-    {[:delete_visual_selection, {:insert_char, char}], clear_selection(state)}
+    {[{:replace_selection, <<codepoint::utf8>>}], clear_selection(state)}
   end
 
   defp dispatch_key(state, codepoint, _mods) when codepoint >= 0x20 do
@@ -304,6 +313,10 @@ defmodule Minga.Editing.Model.CUA do
 
   # Fallback: unknown key, ignore
   defp dispatch_key(state, _codepoint, _mods), do: {[], state}
+
+  @spec move(t(), atom()) :: {[atom()], t()}
+  defp move(%{selection: nil} = state, command), do: {[command], state}
+  defp move(state, command), do: {[:dismiss_selection, command], clear_selection(state)}
 
   # ── Selection helpers ────────────────────────────────────────────────────
 
