@@ -610,6 +610,11 @@ defmodule Minga.Buffer do
           | {:error, :read_only}
   defdelegate overwrite_at_cursor(server, text), to: BufferProcess
 
+  @doc "Atomically replaces exactly `count` graphemes on the current physical row."
+  @spec replace_row_chars(t(), String.t(), pos_integer()) ::
+          :ok | {:error, :read_only | :insufficient_chars}
+  defdelegate replace_row_chars(server, char, count), to: BufferProcess
+
   @doc "Restores one overwrite only at its committed revision and cursor."
   @spec restore_overwrite(
           t(),

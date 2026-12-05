@@ -100,6 +100,20 @@ defmodule MingaEditor.ChangeRecorder do
     put_change(cancel_recording(rec), keys)
   end
 
+  @doc "Records the exact replacement target and count, independent of unfinished input prefixes."
+  @spec record_replace(t(), String.t(), pos_integer()) :: t()
+  def record_replace(%__MODULE__{phase: {:replaying, _, _}} = rec, _char, _count), do: rec
+
+  def record_replace(%__MODULE__{} = rec, char, count) do
+    codepoint = if char == "\n", do: 13, else: hd(String.to_charlist(char))
+    keys = replace_count([{?r, 0}, {codepoint, 0}], count)
+    put_change(cancel_recording(rec), keys)
+  end
+
+  @doc "A replacement whose count cannot fit invalidates Vim's previous dot change."
+  @spec forget_last_change(t()) :: t()
+  def forget_last_change(%__MODULE__{} = rec), do: put_change(cancel_recording(rec), nil)
+
   @spec record_review(t(), :keep | :reject, pos_integer()) :: t()
   def record_review(%__MODULE__{} = rec, decision, count) do
     settled = cancel_recording(rec)
@@ -114,7 +128,7 @@ defmodule MingaEditor.ChangeRecorder do
     |> put_change({:visual_shift, direction, line_count})
   end
 
-  @spec put_change(t(), change()) :: t()
+  @spec put_change(t(), change() | nil) :: t()
   defp put_change(rec, change),
     do: %{rec | last_change: change, revision: rec.revision + 1}
 

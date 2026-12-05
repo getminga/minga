@@ -183,13 +183,21 @@ defmodule MingaEditor.Commands.Editing do
     end
   end
 
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:replace_char, char}) do
-    {line, col} = position = Buffer.cursor(buf)
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:replace_char, char, count}) do
+    state = MingaEditor.Editing.reset_active_register(state)
 
-    if Buffer.apply_edit(buf, line, col, line, col, char) == :ok,
-      do: Buffer.move_to(buf, position)
+    case Buffer.replace_row_chars(buf, char, count) do
+      :ok ->
+        ChangeTracking.record_replace(state, char, count)
 
-    state
+      {:error, :insufficient_chars} ->
+        ChangeTracking.reject_replace(state, :insufficient_chars)
+
+      {:error, :read_only} ->
+        state
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Buffer is read-only")
+        |> ChangeTracking.reject_replace(:read_only)
+    end
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :toggle_case) do

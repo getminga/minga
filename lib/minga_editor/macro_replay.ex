@@ -7,6 +7,7 @@ defmodule MingaEditor.MacroReplay do
   key dispatch.
   """
 
+  alias MingaEditor.ChangeRecorder
   alias MingaEditor.Editing
   alias MingaEditor.KeyDispatch
   alias MingaEditor.MacroRecorder
@@ -17,7 +18,8 @@ defmodule MingaEditor.MacroReplay do
   @type state :: EditorState.t()
 
   @doc """
-  Records a key press into the active macro register, unless replaying.
+  Records a physical key press into the active macro register, unless replaying
+  a macro or expanding a dot change into its recorded keys.
 
   Skips the `q` key that stops recording to avoid including it in
   the recorded macro.
@@ -28,9 +30,10 @@ defmodule MingaEditor.MacroReplay do
           [Mode.command()]
         ) :: state()
   def maybe_record_key(state, key, commands) do
-    if Enum.any?(commands, &match?(:toggle_macro_recording, &1)),
-      do: state,
-      else: record_step(state, key)
+    if ChangeRecorder.replaying?(Editing.change_recorder(state)) or
+         Enum.any?(commands, &match?(:toggle_macro_recording, &1)),
+       do: state,
+       else: record_step(state, key)
   end
 
   @spec record_step(state(), MacroRecorder.step()) :: state()

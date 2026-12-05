@@ -61,6 +61,30 @@ defmodule MingaEditor.ChangeTracking do
     Editing.set_change_recorder(state, ChangeRecorder.record_join(rec, count))
   end
 
+  @doc "Records a replacement only after the advised command commits it."
+  @spec record_replace(state(), String.t(), pos_integer()) :: state()
+  def record_replace(state, char, count) do
+    recorder = ChangeRecorder.record_replace(Editing.change_recorder(state), char, count)
+    Editing.set_change_recorder(state, recorder)
+  end
+
+  @doc "Refused replacement aborts replay; only an insufficient count forgets the last change."
+  @spec reject_replace(state(), :insufficient_chars | :read_only) :: state()
+  def reject_replace(state, reason) do
+    recorder = Editing.change_recorder(state)
+
+    recorder =
+      case reason do
+        :insufficient_chars -> ChangeRecorder.forget_last_change(recorder)
+        :read_only -> ChangeRecorder.cancel_recording(recorder)
+      end
+
+    state
+    |> Editing.set_change_recorder(recorder)
+    |> abort_replay()
+    |> MingaEditor.MacroReplay.abort()
+  end
+
   @doc """
   Replays the last recorded change, optionally with a new count.
 
@@ -263,7 +287,6 @@ defmodule MingaEditor.ChangeTracking do
   defp editing_command?({:paste_after, _}), do: true
   defp editing_command?({:paste_before, _}), do: true
   defp editing_command?(:paste_before), do: true
-  defp editing_command?({:replace_char, _}), do: true
   defp editing_command?({:delete_motion, _}), do: true
   defp editing_command?({:delete_motion_counted, _, _}), do: true
   defp editing_command?({:change_motion_counted, _, _}), do: true
