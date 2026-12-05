@@ -367,7 +367,7 @@ defmodule MingaEditor.Input.Router do
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.sync_cursor()
     |> CodeHoverWorkflow.reconcile_source()
     |> HoverPopupWorkflow.clear_finished_act_prefix()
-    |> maybe_clear_selection_ranges(snapshot.old_mode)
+    |> LspActions.reconcile_selection()
     |> maybe_schedule_document_highlight(snapshot.old_buffer, snapshot.old_cursor)
     |> LspActions.schedule_inlay_hints_on_scroll()
     |> MingaEditor.do_render()
@@ -384,24 +384,6 @@ defmodule MingaEditor.Input.Router do
        do: MingaEditor.do_maybe_handle_completion(state, was_inserting, codepoint, modifiers)
 
   defp maybe_handle_completion(state, _was_inserting, _codepoint, _modifiers), do: state
-
-  # Clears selection range state when leaving visual mode by any means.
-  # This ensures the stored selection range chain doesn't linger after
-  # the user exits visual mode (Escape, entering normal mode, switching buffers).
-  @spec maybe_clear_selection_ranges(EditorState.t(), atom()) :: EditorState.t()
-  defp maybe_clear_selection_ranges(
-         %EditorState{lsp: %{selection_ranges: ranges}} = state,
-         old_mode
-       )
-       when old_mode == :visual and ranges != nil do
-    if Editing.mode(state) != :visual do
-      %{state | lsp: MingaEditor.State.LSP.clear_selection_ranges(state.lsp)}
-    else
-      state
-    end
-  end
-
-  defp maybe_clear_selection_ranges(state, _old_mode), do: state
 
   # Schedules a debounced document highlight request when the cursor moves
   # in normal mode. Clears highlights on buffer switch or mode change.

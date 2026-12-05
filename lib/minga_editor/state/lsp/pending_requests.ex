@@ -13,15 +13,29 @@ defmodule MingaEditor.State.LSP.PendingRequests do
             format_by_buffer: %{},
             newest_formats: [],
             workspace_admissions: %{},
+            selection_ref: nil,
             next_workspace_generation: 1
 
   @type operation_kind :: :references | :rename
   @type position :: {non_neg_integer(), non_neg_integer()}
   @type workspace_generation :: pos_integer()
   @type workspace_key :: {:code_action, pid()}
+  @type selection_source :: {
+          MingaEditor.State.Tab.id() | nil,
+          MingaEditor.Window.id() | nil,
+          pid() | nil
+        }
+  @type selection_origin :: %{
+          document: Minga.LSP.DocumentContext.t(),
+          source: selection_source(),
+          cursor: position(),
+          mode: atom(),
+          visual: {position(), Minga.Mode.VisualState.selection_type()} | nil
+        }
   @type request ::
           {:response, MingaEditor.State.LSP.current_origin_response_kind(), pid(), pid(),
            non_neg_integer(), MingaEditor.State.Tab.id() | nil, position() | nil}
+          | {:selection_range, selection_origin()}
           | {:inlay_hint, pid(), pid(), non_neg_integer(), MingaEditor.State.Tab.id() | nil,
              non_neg_integer(), pos_integer()}
           | {:completion_result, MingaEditor.CompletionTrigger.tracking_fact()}
@@ -47,6 +61,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           by_ref: %{reference() => request()},
           format_by_buffer: %{pid() => reference()},
           newest_formats: [reference()],
+          selection_ref: reference() | nil,
           workspace_admissions: %{workspace_key() => {workspace_generation(), reference() | nil}},
           next_workspace_generation: workspace_generation()
         }
@@ -167,7 +182,6 @@ defmodule MingaEditor.State.LSP.PendingRequests do
                   :document_highlight,
                   :code_action,
                   :prepare_rename,
-                  :selection_range,
                   :prepare_call_hierarchy,
                   :prepare_outgoing_hierarchy
                 ]) and
@@ -175,6 +189,35 @@ defmodule MingaEditor.State.LSP.PendingRequests do
              valid_cursor_guard(cursor) do
     track_request(pending, ref, {:response, kind, client, buffer, version, tab_id, cursor})
   end
+
+  @doc "Tracks only the newest smart-selection request."
+  @spec track_selection(t(), reference(), selection_origin()) ::
+          {:ok, t()} | {:error, :duplicate_ref}
+  def track_selection(%__MODULE__{} = pending, ref, origin) when is_reference(ref) do
+    if Map.has_key?(pending.by_ref, ref) do
+      {:error, :duplicate_ref}
+    else
+      pending = drop_selection(pending)
+      request = {:selection_range, origin}
+      {:ok, %{pending | by_ref: Map.put(pending.by_ref, ref, request), selection_ref: ref}}
+    end
+  end
+
+  @doc "Returns the origin of the pending smart-selection request, if any."
+  @spec selection_origin(t()) :: selection_origin() | nil
+  def selection_origin(%__MODULE__{selection_ref: nil}), do: nil
+
+  def selection_origin(%__MODULE__{selection_ref: ref, by_ref: by_ref}) do
+    {:selection_range, origin} = Map.fetch!(by_ref, ref)
+    origin
+  end
+
+  @doc "Retires the pending smart-selection request."
+  @spec drop_selection(t()) :: t()
+  def drop_selection(%__MODULE__{selection_ref: nil} = pending), do: pending
+
+  def drop_selection(%__MODULE__{selection_ref: ref} = pending),
+    do: %{pending | selection_ref: nil, by_ref: Map.delete(pending.by_ref, ref)}
 
   @spec track_workspace_response(
           t(),
@@ -320,6 +363,9 @@ defmodule MingaEditor.State.LSP.PendingRequests do
         admissions = Map.put(pending.workspace_admissions, key, {generation, nil})
         {:ok, request, %{pending | by_ref: by_ref, workspace_admissions: admissions}}
 
+      {{:selection_range, _origin} = request, by_ref} ->
+        {:ok, request, %{pending | by_ref: by_ref, selection_ref: nil}}
+
       {request, by_ref} ->
         {:ok, request, %{pending | by_ref: by_ref}}
     end
@@ -376,6 +422,12 @@ defmodule MingaEditor.State.LSP.PendingRequests do
   @doc "Drops pending workspace responses and generation state for a retired buffer."
   @spec retire_buffer(t(), pid()) :: t()
   def retire_buffer(%__MODULE__{} = pending, buffer) when is_pid(buffer) do
+    pending =
+      case selection_origin(pending) do
+        %{document: %{buffer: ^buffer}} -> drop_selection(pending)
+        _other -> pending
+      end
+
     {admission, admissions} = Map.pop(pending.workspace_admissions, {:code_action, buffer})
     by_ref = drop_workspace_ref(pending.by_ref, admission)
 
