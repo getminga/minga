@@ -43,7 +43,8 @@ defmodule MingaEditor.TabWorkflow do
       :accepted ->
         old_buffer = state.workspace.buffers.active
 
-        {transitioned, {:switched, %Tab{}}} = EditorState.switch_tab(state, target_id)
+        {transitioned, {:switched, %Tab{}}} =
+          EditorState.switch_tab(TaskReviewWorkflow.clear_open(state), target_id)
 
         transitioned =
           transitioned
@@ -61,6 +62,7 @@ defmodule MingaEditor.TabWorkflow do
   def leave_to_home(%EditorState{} = state) do
     state
     |> ShellWorkflow.ensure_available()
+    |> TaskReviewWorkflow.clear_open()
     |> EditorState.show_home()
     |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
   end
@@ -75,7 +77,9 @@ defmodule MingaEditor.TabWorkflow do
       :accepted ->
         old_buffer = state.workspace.buffers.active
 
-        {transitioned, {:switched, %Tab{}}} = EditorState.switch_tab(state, target_id)
+        {transitioned, {:switched, %Tab{}}} =
+          EditorState.switch_tab(TaskReviewWorkflow.clear_open(state), target_id)
+
         {:switched, transitioned, old_buffer}
     end
   end

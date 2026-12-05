@@ -562,6 +562,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
   test "a stale presented Reject cannot exit Insert or decide a replacement", %{tmp_dir: dir} do
     ctx = start_review_editor(dir)
+    other = add_background_review_buffer(ctx, dir)
     change(ctx.buffer, "FIRST\nsecond\nthird", "old")
     send_keys_sync(ctx, "<SPC>ar")
     review = await_review(ctx, :open)
@@ -573,9 +574,22 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert ^review = await_review(ctx, :refresh)
     assert Buffer.content(ctx.buffer) == @original
 
-    change(ctx.buffer, "FIRST\nsecond\nthird", "replacement")
-    send_keys_sync(ctx, "<SPC>ar")
+    # Make the automatic replacement refresh own the lane until the explicit reopen arrives.
+    wait_until(ctx, fn state -> not TaskReviewWorkflow.pending?(state) end)
+    :ok = :sys.suspend(other)
+
+    try do
+      change(ctx.buffer, "FIRST\nsecond\nthird", "replacement")
+      wait_until(ctx, &EffectScheduler.active_activity?(&1.effect_scheduler, :task_review))
+      state = send_keys_sync(ctx, "<SPC>ar<SPC>ar")
+      refute NoticeWorkflow.message(state) == "Task review failed: :queue_full"
+    after
+      :ok = :sys.resume(other)
+    end
+
     assert ^review = await_review(ctx, :open)
+    wait_until(ctx, fn state -> not TaskReviewWorkflow.pending?(state) end)
+    refute_received {:review_finished, _, _, :open}
     refute Buffer.content(review) =~ "Passt."
     assert Buffer.content(review) =~ "L1:1 replaced"
     assert old_text =~ "L1:1 replaced"
@@ -594,6 +608,95 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert ^review = await_review(ctx, :decide)
     assert Buffer.content(ctx.buffer) == "FIRST\nsecond\nthird"
     assert {[], nil, {1, 1, _}} = Buffer.task_review_entries(ctx.buffer, @task)
+  end
+
+  for handoff <- [:focus, :focus_round_trip, :close, :connection, :tab_round_trip, :buffer] do
+    test "a deferred manual reopen does not survive a #{handoff} handoff", %{tmp_dir: dir} do
+      ctx = start_review_editor(dir)
+      # Cycle to a runnable file while the later background review buffer is suspended.
+      next =
+        if unquote(handoff) == :buffer, do: add_background_review_buffer(ctx, dir, "next.ex")
+
+      other = add_background_review_buffer(ctx, dir)
+      change(ctx.buffer, "FIRST\nsecond\nthird", "original")
+      send_keys_sync(ctx, "<SPC>ar")
+      review = await_review(ctx, :open)
+      review_window = editor_state(ctx).workspace.windows.active
+      wait_until(ctx, fn state -> not TaskReviewWorkflow.pending?(state) end)
+
+      :ok = :sys.suspend(other)
+
+      try do
+        change(ctx.buffer, "FIRST\nsecond\nTHIRD", "replacement")
+        wait_until(ctx, &EffectScheduler.active_activity?(&1.effect_scheduler, :task_review))
+        state = send_keys_sync(ctx, "<SPC>ar")
+        refute NoticeWorkflow.message(state) == "Task review failed: :queue_full"
+
+        case unquote(handoff) do
+          :focus ->
+            send_keys_sync(ctx, "<SPC>wli")
+
+          :focus_round_trip ->
+            send_keys_sync(ctx, "<SPC>wl")
+            assert active_window_buffer(ctx) == ctx.buffer
+            send_keys_sync(ctx, "<SPC>wh")
+            assert active_window_buffer(ctx) == review
+
+          :tab_round_trip ->
+            tab = active_tab(editor_state(ctx)).id
+
+            :sys.replace_state(ctx.editor, fn state ->
+              state
+              |> MingaEditor.TabWorkflow.leave_to_home()
+              |> MingaEditor.TabWorkflow.switch(tab)
+            end)
+
+            assert active_tab(editor_state(ctx)).id == tab
+
+          :close ->
+            send_keys_sync(ctx, "q")
+
+          :connection ->
+            connect_review(ctx)
+
+          :buffer ->
+            send_keys_sync(ctx, "<SPC>bn")
+            assert editor_state(ctx).workspace.windows.active == review_window
+            assert active_window_buffer(ctx) == next
+        end
+      after
+        :ok = :sys.resume(other)
+      end
+
+      settled = wait_until(ctx, fn state -> not TaskReviewWorkflow.pending?(state) end)
+      refute_received {:review_finished, _, _, :open}
+
+      case unquote(handoff) do
+        :focus ->
+          assert editor_mode(ctx) == :insert
+          assert active_window_buffer(ctx) == ctx.buffer
+          send_keys_sync(ctx, "<Esc>")
+
+        :close ->
+          assert TaskReviewWorkflow.focused(settled) == nil
+          assert active_window_buffer(ctx) == ctx.buffer
+
+        handoff when handoff in [:connection, :focus_round_trip] ->
+          assert active_window_buffer(ctx) == review
+
+        :tab_round_trip ->
+          :ok
+
+        :buffer ->
+          assert settled.workspace.windows.active == review_window
+          assert active_window_buffer(ctx) == next
+          assert TaskReviewWorkflow.focused(settled) == nil
+      end
+
+      send_keys_sync(ctx, "<SPC>ar")
+      reopened = await_review(ctx, :open)
+      assert Buffer.content(reopened) =~ "L3:1 replaced"
+    end
   end
 
   for {decision, key, expected} <- [{:keep, "y", "GAMMA"}, {:reject, "n", "gamma"}] do
