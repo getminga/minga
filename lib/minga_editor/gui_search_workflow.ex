@@ -4,6 +4,7 @@ defmodule MingaEditor.GuiSearchWorkflow do
   alias Minga.Buffer
   alias Minga.Buffer.EditDelta
   alias Minga.Buffer.RenderSnapshot
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Search.IndexGeneration
   alias Minga.Search.IndexOwner
   alias Minga.Events.BufferChangedEvent
@@ -171,28 +172,32 @@ defmodule MingaEditor.GuiSearchWorkflow do
   @spec replace_all(state(), String.t()) :: state()
   def replace_all(%EditorState{workspace: %{buffers: %{active: buffer}}} = state, replacement)
       when is_pid(buffer) and is_binary(replacement) do
-    with {version, _sequence} = revision <- current_revision(buffer),
+    with {version, sequence} = revision <- current_revision(buffer),
          {:ok, generation} <-
            Search.ready_gui_generation(state.workspace.search, buffer, revision),
          true <- IndexOwner.current?(generation),
          %Session{query: query} when query != "" <- state.workspace.search.gui_search,
-         {content, ^version} <- Buffer.content_with_version(buffer) do
-      {new_content, count} =
-        Minga.Editing.substitute(
-          content,
-          query,
-          replacement,
-          true,
-          Search.gui_options(state.workspace.search)
-        )
-
-      if count > 0 do
-        Buffer.replace_content(buffer, new_content)
-        NoticeWorkflow.publish(state, replacement_message(count))
-      else
-        NoticeWorkflow.publish(state, "No matches to replace")
-      end
+         %TextSnapshot{content: content, version: ^version, sequence: ^sequence} = snapshot <-
+           Buffer.text_snapshot(buffer),
+         {new_content, count} when count > 0 <-
+           Minga.Editing.substitute(
+             content,
+             query,
+             replacement,
+             true,
+             Search.gui_options(state.workspace.search)
+           ),
+         {:ok, _new_version} <-
+           Buffer.replace_content_if_snapshot(
+             buffer,
+             TextSnapshot.identity(snapshot),
+             new_content,
+             :user
+           ) do
+      NoticeWorkflow.publish(state, replacement_message(count))
     else
+      {_content, 0} -> NoticeWorkflow.publish(state, "No matches to replace")
+      {:error, :read_only} -> NoticeWorkflow.publish(state, "Buffer is read-only")
       _reason -> stale_match(state)
     end
   end
