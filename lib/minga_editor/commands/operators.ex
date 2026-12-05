@@ -78,9 +78,7 @@ defmodule MingaEditor.Commands.Operators do
     if read_only?(buf) do
       read_only_msg(state)
     else
-      {line, _col} = Buffer.cursor(buf)
-      total = Buffer.line_count(buf)
-      end_line = min(line + count - 1, total - 1)
+      {line, end_line} = Buffer.counted_line_range(buf, count)
       yanked = Buffer.linewise_register_text(buf, line, end_line)
       Buffer.delete_lines(buf, line, end_line)
       Helpers.put_register(state, yanked, :delete, :linewise)
@@ -96,9 +94,7 @@ defmodule MingaEditor.Commands.Operators do
     if read_only?(buf) do
       read_only_msg(state)
     else
-      {line, _col} = Buffer.cursor(buf)
-      total = Buffer.line_count(buf)
-      end_line = min(line + count - 1, total - 1)
+      {line, end_line} = Buffer.counted_line_range(buf, count)
 
       {:ok, yanked} = Buffer.change_lines(buf, line, end_line)
       Helpers.put_register(state, yanked, :delete, :linewise)
@@ -111,9 +107,7 @@ defmodule MingaEditor.Commands.Operators do
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:yank_lines_counted, count})
       when is_integer(count) and count >= 1 do
-    {line, _col} = Buffer.cursor(buf)
-    total = Buffer.line_count(buf)
-    end_line = min(line + count - 1, total - 1)
+    {line, end_line} = Buffer.counted_line_range(buf, count)
     yanked = Buffer.linewise_register_text(buf, line, end_line)
     state = Helpers.put_register(state, yanked, :yank, :linewise)
     Helpers.maybe_start_yank_flash(state, buf, {line, 0}, {end_line, 0}, :linewise)
