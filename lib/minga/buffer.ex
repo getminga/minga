@@ -711,10 +711,15 @@ defmodule Minga.Buffer do
   @spec delete_at(t()) :: :ok
   defdelegate delete_at(server), to: BufferProcess
 
-  @doc "Deletes up to `count` graphemes on the current row and returns committed bytes; `:separate` starts a new undo group on admission."
-  @spec delete_row_chars(t(), :at | :before, pos_integer(), :coalesce | :separate) ::
-          {:ok, String.t()} | {:error, :read_only}
-  defdelegate delete_row_chars(server, direction, count, undo), to: BufferProcess
+  @doc "Deletes up to `count` graphemes on the current row with the requested caret style and returns committed bytes; `:separate` starts a new undo group on admission."
+  @spec delete_row_chars(
+          t(),
+          :at | :before,
+          pos_integer(),
+          :coalesce | :separate,
+          Minga.Buffer.Cursor.caret_style()
+        ) :: {:ok, String.t()} | {:error, :read_only}
+  defdelegate delete_row_chars(server, direction, count, undo, caret), to: BufferProcess
 
   @doc "Delete text between two positions."
   @spec delete_range(t(), position(), position()) :: :ok

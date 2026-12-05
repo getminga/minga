@@ -433,8 +433,9 @@ defmodule MingaEditor.KeyDispatch do
          key
        ) do
     undo = if new_mode == :insert, do: :separate, else: :coalesce
+    caret = if new_mode == :insert, do: :insertion, else: :block
 
-    case Commands.Editing.apply_character_delete(state, buf, command, undo) do
+    case Commands.Editing.apply_character_delete(state, buf, command, undo, caret) do
       {:ok, committed} ->
         committed
         |> ChangeTracking.maybe_record_change(:normal, new_mode, [command], key)

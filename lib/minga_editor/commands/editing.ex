@@ -98,7 +98,7 @@ defmodule MingaEditor.Commands.Editing do
   # Normal x/X (and the deletion in s) registers only bytes the buffer committed.
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {name, count} = command)
       when name in [:delete_chars_at, :delete_chars_before] and is_integer(count) and count > 0 do
-    case apply_character_delete(state, buf, command, :coalesce) do
+    case apply_character_delete(state, buf, command, :coalesce, :block) do
       {:ok, state} -> state
       {:error, state} -> ChangeTracking.reject_character_delete(state)
     end
@@ -1330,13 +1330,14 @@ defmodule MingaEditor.Commands.Editing do
           state(),
           pid(),
           {:delete_chars_at | :delete_chars_before, pos_integer()},
-          :coalesce | :separate
+          :coalesce | :separate,
+          Minga.Buffer.Cursor.caret_style()
         ) :: {:ok, state()} | {:error, state()}
-  def apply_character_delete(state, buf, {command, count}, undo)
+  def apply_character_delete(state, buf, {command, count}, undo, caret)
       when command in [:delete_chars_at, :delete_chars_before] do
     direction = if command == :delete_chars_at, do: :at, else: :before
 
-    case Buffer.delete_row_chars(buf, direction, count, undo) do
+    case Buffer.delete_row_chars(buf, direction, count, undo, caret) do
       {:ok, ""} ->
         {:ok, MingaEditor.Editing.reset_active_register(state)}
 

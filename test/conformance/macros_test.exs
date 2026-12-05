@@ -24,13 +24,7 @@ defmodule Minga.Conformance.MacrosTest do
       cursor: %{line: 0, col: 0},
       register_setup: %{"a" => "0x$x"},
       keys: "@aj@a",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still leaves the cursor one column too far right after `$x`.",
-        failures: [:cursor],
-        actual: %{line: 1, col: 2}
-      }
+      compare: @compare
     },
     %{
       name: "replay macro with insert mode content",
@@ -84,13 +78,7 @@ defmodule Minga.Conformance.MacrosTest do
       cursor: %{line: 1, col: 0},
       register_setup: %{"a" => "0x$x"},
       keys: "@a",
-      compare: @compare,
-      tags: [:known_divergence],
-      known_divergence: %{
-        reason: "Minga still leaves the cursor one column too far right after `$x`.",
-        failures: [:cursor],
-        actual: %{line: 1, col: 1}
-      }
+      compare: @compare
     },
     %{
       name: "down motion at last line stops macro before edit",

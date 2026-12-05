@@ -41,12 +41,47 @@ defmodule MingaEditor.Commands.CharacterDeleteTest do
     end
   end
 
+  test "deleting the last character leaves the cursor on the previous character" do
+    for {keys, expected} <- [{"$xr!", "a!"}, {"$xx", "a"}] do
+      ctx = start_editor("abc")
+      send_keys_sync(ctx, keys)
+      assert buffer_content(ctx) == expected
+    end
+  end
+
+  test "counted deletion to the CRLF boundary leaves a block caret on the surviving grapheme" do
+    ctx = start_editor("ae\u0301界z\r\nnext")
+    send_keys_sync(ctx, "ll9x")
+    assert buffer_content(ctx) == "ae\u0301\r\nnext"
+    assert buffer_cursor(ctx) == {0, 1}
+    assert register(ctx, "") == {"界z", :charwise}
+
+    delta = Minga.Buffer.EditDelta.deletion(4, 8, {0, 4}, {0, 8})
+    assert {:ok, [^delta]} = Buffer.consume_edit_deltas(ctx.buffer, :test)
+
+    send_keys_sync(ctx, "x")
+    assert buffer_content(ctx) == "a\r\nnext"
+    assert register(ctx, "") == {"e\u0301", :charwise}
+  end
+
+  test "X from a row-end caret leaves a block caret on the remaining grapheme" do
+    ctx = start_editor("a界z\r\nnext")
+    :ok = Buffer.move_to(ctx.buffer, {0, 5})
+    send_keys_sync(ctx, "X")
+    assert buffer_content(ctx) == "a界\r\nnext"
+    assert buffer_cursor(ctx) == {0, 1}
+    assert register(ctx, "") == {"z", :charwise}
+
+    send_keys_sync(ctx, "r!")
+    assert buffer_content(ctx) == "a!\r\nnext"
+  end
+
   test "counted x and X stop at the content boundary and register whole graphemes" do
     source = "e\u0301界🇦🇧z\r\nnext"
 
     for {keys, content, cursor, removed} <- [
           {"l2x", "e\u0301z\r\nnext", {0, 3}, "界🇦🇧"},
-          {"l999999x", "e\u0301\r\nnext", {0, 3}, "界🇦🇧z"},
+          {"l999999x", "e\u0301\r\nnext", {0, 0}, "界🇦🇧z"},
           {"lll999999X", "z\r\nnext", {0, 0}, "e\u0301界🇦🇧"},
           {"j0X", source, {1, 0}, nil}
         ] do
@@ -152,6 +187,7 @@ defmodule MingaEditor.Commands.CharacterDeleteTest do
     send_keys_sync(ctx, "l9s")
     assert editor_mode(ctx) == :insert
     assert buffer_content(ctx) == "e\u0301\r\nnext"
+    assert buffer_cursor(ctx) == {0, 3}
     assert register(ctx, "") == {"界z", :charwise}
 
     send_keys_sync(ctx, "!<Esc>")
