@@ -7,6 +7,7 @@ defmodule MingaEditor.Input.ClipboardPaste do
   paste is resolved or cancelled.
   """
 
+  alias Minga.Mode.VisualState
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input.Router
   alias MingaEditor.Session.State, as: SessionState
@@ -104,9 +105,26 @@ defmodule MingaEditor.Input.ClipboardPaste do
       if is_pid(buffer), do: {Minga.Buffer.version(buffer), Minga.Buffer.cursor(buffer)}
 
     {Runtime.identity(state.shell_runtime), tab_bar && tab_bar.active_id, owner,
-     window && window.content, buffer, buffer_position, workspace.editing.mode,
+     window && window.content, buffer, buffer_position, paste_mode(workspace.editing),
      panel.input_focused, state.last_conversation}
   catch
     :exit, _reason -> :unavailable
   end
+
+  # The caret alone does not say which bytes a Visual paste will replace.
+  @spec paste_mode(MingaEditor.VimState.t()) ::
+          Minga.Mode.mode() | {:char, Minga.Buffer.position()} | {:line, non_neg_integer()}
+  defp paste_mode(%{
+         mode: :visual,
+         mode_state: %VisualState{visual_type: :line, visual_anchor: {row, _col}}
+       }),
+       do: {:line, row}
+
+  defp paste_mode(%{
+         mode: :visual,
+         mode_state: %VisualState{visual_type: :char, visual_anchor: anchor}
+       }),
+       do: {:char, anchor}
+
+  defp paste_mode(%{mode: mode}), do: mode
 end
