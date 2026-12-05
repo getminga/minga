@@ -278,6 +278,13 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:overwrite_at_cursor, text})
   end
 
+  @doc "Atomically replaces an exact count of characters on the current physical row."
+  @spec replace_row_chars(GenServer.server(), String.t(), pos_integer()) ::
+          :ok | {:error, :read_only | :insufficient_chars}
+  def replace_row_chars(server, char, count) when is_binary(char) and count > 0 do
+    GenServer.call(server, {:replace_row_chars, char, count})
+  end
+
   @doc "Restores an exact overwrite only if the expected revision and cursor are still current."
   @spec restore_overwrite(GenServer.server(), overwrite_marker(), Operation.overwrite_receipt()) ::
           {:ok, overwrite_marker()} | {:error, :stale | :read_only | :invalid_range}
@@ -2469,6 +2476,33 @@ defmodule Minga.Buffer.Process do
     {receipt, result} = Operation.overwrite_at_cursor(state.document, text)
     new_state = record_operation(state, result, EditSource.user())
     {:reply, {:ok, before, current_overwrite_marker(new_state), receipt}, new_state}
+  end
+
+  def handle_call({:replace_row_chars, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:replace_row_chars, char, count}, _from, state) do
+    expand_tab_width =
+      if char == "\t" and resolve_option(state, :indent_with) == :spaces,
+        do: resolve_option(state, :tab_width)
+
+    case Operation.replace_row_chars(state.document, char, count, expand_tab_width) do
+      {:edited, doc, delta} ->
+        source = EditSource.user()
+
+        new_state =
+          apply_operation(
+            state,
+            {:delta, doc, delta},
+            source,
+            {:force_delta, EditSource.to_undo_source(source), :record_delta}
+          )
+
+        {:reply, :ok, new_state}
+
+      {:error, :insufficient_chars} = error ->
+        {:reply, error, state}
+    end
   end
 
   def handle_call({:restore_overwrite, _marker, _receipt}, _from, %{read_only: true} = state),

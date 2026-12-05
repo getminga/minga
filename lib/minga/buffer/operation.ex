@@ -143,6 +143,81 @@ defmodule Minga.Buffer.Operation do
     {{start_byte, start, byte_size(text), original}, {:edited, new_doc, delta}}
   end
 
+  @doc "Replaces exactly `count` graphemes on the current row, or refuses the entire edit."
+  @spec replace_row_chars(Document.t(), String.t(), pos_integer(), pos_integer() | nil) ::
+          result() | {:error, :insufficient_chars}
+  def replace_row_chars(%Document{} = doc, char, count, expand_tab_width \\ nil) when count > 0 do
+    {line, col} = start = Document.cursor(doc)
+    remaining = Lines.content_length(doc, line) - col
+
+    if count > remaining do
+      {:error, :insufficient_chars}
+    else
+      case exact_character_bytes(doc.after, count, 0, remaining) do
+        {:ok, size} -> replace_row_span(doc, start, size, char, count, expand_tab_width)
+        :error -> {:error, :insufficient_chars}
+      end
+    end
+  end
+
+  @spec exact_character_bytes(binary(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, non_neg_integer()} | :error
+  defp exact_character_bytes(_text, 0, size, _remaining), do: {:ok, size}
+  defp exact_character_bytes(_text, _count, size, size), do: :error
+
+  defp exact_character_bytes(text, count, size, remaining) do
+    {bytes, rest} = String.next_grapheme_size(text)
+    exact_character_bytes(rest, count - 1, size + bytes, remaining)
+  end
+
+  @spec replace_row_span(
+          Document.t(),
+          Document.position(),
+          pos_integer(),
+          String.t(),
+          pos_integer(),
+          pos_integer() | nil
+        ) :: result()
+  defp replace_row_span(doc, {line, col} = start, size, char, count, tab_width) do
+    {replacement, caret} = replacement_target(doc, start, char, count, tab_width)
+
+    start_byte = Document.cursor_offset(doc)
+    new_doc = doc |> Document.delete_row_bytes(:at, size) |> Document.insert_text(replacement)
+
+    delta =
+      EditDelta.replacement(
+        start_byte,
+        start_byte + size,
+        start,
+        {line, col + size},
+        replacement,
+        Document.cursor(new_doc)
+      )
+
+    {:edited, Cursor.place(new_doc, caret), delta}
+  end
+
+  @spec replacement_target(
+          Document.t(),
+          Document.position(),
+          String.t(),
+          pos_integer(),
+          pos_integer() | nil
+        ) :: {String.t(), Document.position()}
+  defp replacement_target(doc, {line, _col}, "\n", _count, _tab_width),
+    do: {Lines.separator_for_insert(doc, line), {line + 1, 0}}
+
+  defp replacement_target(doc, {line, col}, "\t", count, tab_width)
+       when is_integer(tab_width) do
+    prefix = binary_part(doc.before, byte_size(doc.before) - col, col)
+    display_col = VisualLine.display_col_at_byte(prefix, col, tab_width: tab_width)
+    spaces = count * tab_width - rem(display_col, tab_width)
+    {String.duplicate(" ", spaces), {line, col + spaces - 1}}
+  end
+
+  defp replacement_target(_doc, {line, col}, char, count, _tab_width),
+    do: {String.duplicate(char, count), {line, col + byte_size(char) * (count - 1)}}
+
   @doc "Restores only the bytes inserted by an overwrite and puts the caret back at its exact original position."
   @spec restore_overwrite(Document.t(), overwrite_receipt()) :: byte_range_result()
   def restore_overwrite(

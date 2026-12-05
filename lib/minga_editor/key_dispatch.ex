@@ -88,9 +88,17 @@ defmodule MingaEditor.KeyDispatch do
     {new_mode, commands, new_mode_state, state, executed?} =
       admit_key_command(new_mode, commands, new_mode_state, state, key)
 
-    # Normal character deletions record their keys inside the advised commit,
-    # so a rejected edit never replaces the previous dot recording.
-    state = record_admitted_change(state, old_mode, new_mode, commands, key, executed?)
+    # Some edits record only after their advised commit, so a rejected edit
+    # never replaces the previous dot recording.
+    state =
+      record_admitted_change(
+        state,
+        old_mode,
+        {new_mode, new_mode_state},
+        commands,
+        key,
+        executed?
+      )
 
     # Record keys into macro register if actively recording (and not replaying).
     state = MacroReplay.maybe_record_key(state, key, commands)
@@ -169,14 +177,43 @@ defmodule MingaEditor.KeyDispatch do
   @spec record_admitted_change(
           EditorState.t(),
           Mode.mode(),
-          Mode.mode(),
+          {Mode.mode(), Mode.state()},
           [Mode.command()],
           ChangeRecorder.key(),
           boolean()
         ) :: EditorState.t()
   defp record_admitted_change(state, :normal, _new_mode, _commands, _key, true), do: state
 
-  defp record_admitted_change(state, old_mode, new_mode, commands, key, _executed?) do
+  # r records its resolved count and target on commit, not buffered prefixes.
+  # A separate input owner (for instance Ctrl-G) may cancel the wait.
+  defp record_admitted_change(
+         state,
+         :normal,
+         {:normal, %Mode.State{pending: :replace}},
+         [],
+         _key,
+         false
+       ) do
+    Editing.set_change_recorder(
+      state,
+      ChangeRecorder.clear_pending(Editing.change_recorder(state))
+    )
+  end
+
+  defp record_admitted_change(
+         %{workspace: %{editing: %{mode_state: %Mode.State{pending: :replace}}}} = state,
+         :normal,
+         {:normal, _mode_state},
+         [],
+         _key,
+         false
+       ) do
+    state
+    |> Editing.set_change_recorder(ChangeRecorder.clear_pending(Editing.change_recorder(state)))
+    |> Editing.reset_active_register()
+  end
+
+  defp record_admitted_change(state, old_mode, {new_mode, _mode_state}, commands, key, _executed?) do
     ChangeTracking.maybe_record_change(state, old_mode, new_mode, commands, key)
   end
 

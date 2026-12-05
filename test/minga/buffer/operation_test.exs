@@ -99,6 +99,45 @@ defmodule Minga.Buffer.OperationTest do
     end
   end
 
+  describe "replace_row_chars/3" do
+    test "replaces whole original graphemes and emits an exact delta even when bytes differ" do
+      source = "pe\u0301界🇦🇧🇨z\r\nnext"
+      doc = Document.new_at(source, {0, 1})
+
+      assert {:edited, updated, delta} = Operation.replace_row_chars(doc, "é", 3)
+      assert Document.content(updated) == "pééé🇨z\r\nnext"
+      assert Document.cursor(updated) == {0, 5}
+      assert delta.start_byte == 1
+      assert delta.old_end_byte == 15
+      assert delta.new_end_byte == 7
+      assert delta.old_end_position == {0, 15}
+      assert delta.new_end_position == {0, 7}
+      assert replay(source, [delta]) == Document.content(updated)
+    end
+
+    test "rejects counts too large for the physical row, even when its byte length is enough" do
+      for {source, cursor, count} <- [
+            {"e\u0301界\r\nnext", {0, 0}, 3},
+            {"abc\nnext", {0, 2}, 2},
+            {"\r\nnext", {0, 0}, 1},
+            {"", {0, 0}, 1},
+            {"a", {0, 0}, 1_000_000_000}
+          ] do
+        doc = Document.new_at(source, cursor)
+        assert {:error, :insufficient_chars} = Operation.replace_row_chars(doc, "x", count)
+      end
+    end
+
+    test "Enter replaces the count with one physical separator and moves to the next row" do
+      source = "abcdef\r\nnext"
+      doc = Document.new_at(source, {0, 1})
+      assert {:edited, updated, delta} = Operation.replace_row_chars(doc, "\n", 3)
+      assert Document.content(updated) == "a\r\nef\r\nnext"
+      assert Document.cursor(updated) == {1, 0}
+      assert replay(source, [delta]) == Document.content(updated)
+    end
+  end
+
   describe "replace_byte_range/4" do
     test "validates the prefix and removed bytes but leaves suffix validation to reconstruction" do
       invalid_prefix = Document.new(<<0xFF, "ab">>)

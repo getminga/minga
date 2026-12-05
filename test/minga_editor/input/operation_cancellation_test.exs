@@ -113,6 +113,78 @@ defmodule MingaEditor.Input.OperationCancellationTest do
     assert dismissed.shell_runtime.state.signature_help == nil
   end
 
+  test "Escape cancels pending replacement before a background operation, leaving the next key independent" do
+    task_supervisor = start_supervised!(Task.Supervisor)
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+    assert :ok = EffectScheduler.attach(scheduler, self())
+
+    state = base_state(rendering: :disabled, content: "alpha beta", effect_scheduler: scheduler)
+    buffer = state.workspace.buffers.active
+
+    {feedback, operation} =
+      OperationFeedback.start(
+        state.feedback.operation_feedback,
+        :external_format,
+        "buffer:replace",
+        "Formatting",
+        cancelable?: true
+      )
+
+    state = %{state | feedback: Feedback.accept_operation_feedback(state.feedback, feedback)}
+
+    effect = %EffectProbe{
+      test_pid: self(),
+      label: :replace_escape,
+      payloads: [:replace_escape],
+      action: :wait
+    }
+
+    request = Request.new(effect, :replace_resource, Policy.fifo(0), operation.id)
+    assert {:ok, _, :running} = EffectScheduler.schedule(scheduler, request)
+    assert_receive {:effect_started, :replace_escape, _worker, [:replace_escape]}
+
+    state = Router.dispatch(state, ?r, 0)
+    state = Router.dispatch(state, 27, 0)
+    _state = Router.dispatch(state, ?w, 0)
+
+    assert Minga.Buffer.content(buffer) == "alpha beta"
+    assert Minga.Buffer.cursor(buffer) == {0, 6}
+    assert %{running: 1} = EffectScheduler.stats(scheduler)
+  end
+
+  test "passive overlays cannot consume a pending document replacement target" do
+    signature_help =
+      SignatureHelp.from_response(
+        %{"signatures" => [%{"label" => "run(arg)", "parameters" => []}]},
+        2,
+        2
+      )
+
+    for {show, target, expected} <- [
+          {&SignatureHelpWorkflow.show(&1, signature_help), 27, "alpha beta"},
+          {&HoverPopupWorkflow.show(&1, HoverBuilder.new("hover", 2, 2)), ?K, "Klpha beta"}
+        ] do
+      state = base_state(rendering: :disabled, content: "alpha beta")
+      buffer = state.workspace.buffers.active
+      state = state |> Router.dispatch(?r, 0) |> show.()
+      state = Router.dispatch(state, target, 0)
+      _state = Router.dispatch(state, ?w, 0)
+
+      assert Minga.Buffer.content(buffer) == expected
+      assert Minga.Buffer.cursor(buffer) == {0, 6}
+    end
+  end
+
+  test "a focused hover still owns Escape even while a replacement is pending" do
+    state = base_state(rendering: :disabled, content: "alpha beta")
+    popup = "hover" |> HoverBuilder.new(2, 2) |> HoverPopup.focus()
+    state = state |> Router.dispatch(?r, 0) |> HoverPopupWorkflow.show(popup)
+    state = Router.dispatch(state, 27, 0)
+
+    assert state.shell_runtime.state.hover_popup == nil
+    assert Minga.Buffer.content(state.workspace.buffers.active) == "alpha beta"
+  end
+
   test "a missing scheduler reports and consumes the operation Escape" do
     state = base_state()
 
