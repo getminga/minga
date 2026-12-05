@@ -28,7 +28,6 @@ defmodule MingaEditor.State.LSP do
           | :prepare_rename
           | :document_symbol
           | :workspace_symbol
-          | :selection_range
           | :prepare_call_hierarchy
           | :prepare_outgoing_hierarchy
           | :incoming_calls
@@ -36,6 +35,14 @@ defmodule MingaEditor.State.LSP do
           | :code_lens
           | :code_lens_resolve
   @type pending_request :: PendingRequests.request()
+  @type selection_origin :: PendingRequests.selection_origin()
+  @type selection_source :: PendingRequests.selection_source()
+  @type selection_chain :: %{
+          source: selection_source(),
+          revision: {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()},
+          ranges: [MingaEditor.SyntaxSelection.range()],
+          index: non_neg_integer()
+        }
   @type workspace_generation :: PendingRequests.workspace_generation()
   @type semantic_layer :: SemanticLayer.t()
   @type operation_request ::
@@ -51,8 +58,7 @@ defmodule MingaEditor.State.LSP do
           server_statuses: %{server_instance() => server_status()},
           code_lenses: [map()],
           inlay_hints: [map()],
-          selection_ranges: [map()] | nil,
-          selection_range_index: non_neg_integer(),
+          selection_chain: selection_chain() | nil,
           pending_requests: PendingRequests.t(),
           semantic_tokens: %{pid() => semantic_layer()},
           semantic_token_revisions: %{pid() => reference()},
@@ -68,8 +74,7 @@ defmodule MingaEditor.State.LSP do
             server_statuses: %{},
             code_lenses: [],
             inlay_hints: [],
-            selection_ranges: nil,
-            selection_range_index: 0,
+            selection_chain: nil,
             pending_requests: PendingRequests.new(),
             semantic_tokens: %{},
             semantic_token_revisions: %{},
@@ -186,28 +191,50 @@ defmodule MingaEditor.State.LSP do
   # ── Selection ranges ─────────────────────────────────────────────────────
 
   @doc "Stores a selection range chain and resets the index to 0."
-  @spec set_selection_ranges(t(), [map()]) :: t()
-  def set_selection_ranges(%__MODULE__{} = lsp, ranges) when is_list(ranges) do
-    %{lsp | selection_ranges: ranges, selection_range_index: 0}
+  @spec set_selection_ranges(
+          t(),
+          [MingaEditor.SyntaxSelection.range()],
+          selection_source(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}
+        ) :: t()
+  def set_selection_ranges(%__MODULE__{} = lsp, ranges, source, revision) do
+    %{lsp | selection_chain: %{ranges: ranges, index: 0, source: source, revision: revision}}
   end
 
   @doc "Clears the stored selection ranges and resets the index."
   @spec clear_selection_ranges(t()) :: t()
   def clear_selection_ranges(%__MODULE__{} = lsp) do
-    %{lsp | selection_ranges: nil, selection_range_index: 0}
+    %{lsp | selection_chain: nil}
   end
 
   @doc "Moves the selection range index forward (expand) by one step."
   @spec expand_selection(t()) :: t()
-  def expand_selection(%__MODULE__{selection_range_index: idx} = lsp) do
-    %{lsp | selection_range_index: idx + 1}
+  def expand_selection(%__MODULE__{selection_chain: %{index: idx} = chain} = lsp) do
+    %{lsp | selection_chain: %{chain | index: idx + 1}}
   end
 
   @doc "Moves the selection range index backward (shrink) by one step."
   @spec shrink_selection(t()) :: t()
-  def shrink_selection(%__MODULE__{selection_range_index: idx} = lsp) when idx > 0 do
-    %{lsp | selection_range_index: idx - 1}
+  def shrink_selection(%__MODULE__{selection_chain: %{index: idx} = chain} = lsp) when idx > 0 do
+    %{lsp | selection_chain: %{chain | index: idx - 1}}
   end
+
+  @doc "Tracks a smart-selection request, superseding any earlier request."
+  @spec track_selection_request(t(), reference(), selection_origin()) :: t()
+  def track_selection_request(%__MODULE__{} = lsp, ref, origin) do
+    {:ok, pending_requests} = PendingRequests.track_selection(lsp.pending_requests, ref, origin)
+    %{lsp | pending_requests: pending_requests}
+  end
+
+  @doc "Returns the pending smart-selection origin, if any."
+  @spec selection_request_origin(t()) :: selection_origin() | nil
+  def selection_request_origin(%__MODULE__{} = lsp),
+    do: PendingRequests.selection_origin(lsp.pending_requests)
+
+  @doc "Discards the pending smart-selection request without changing the stored chain."
+  @spec drop_selection_request(t()) :: t()
+  def drop_selection_request(%__MODULE__{} = lsp),
+    do: %{lsp | pending_requests: PendingRequests.drop_selection(lsp.pending_requests)}
 
   # ── Pending requests and formatting operations ────────────────────────────
 

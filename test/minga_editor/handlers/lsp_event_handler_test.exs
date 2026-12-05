@@ -20,6 +20,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   alias MingaEditor.Handlers.LspEventHandler
   alias MingaEditor.HoverPopup
   alias MingaEditor.Input.Hover
+  alias MingaEditor.Input.Router
   alias MingaEditor.Mouse.TextEvent
   alias MingaEditor.Renderer.{TextInteractionIndex, TextPresentation}
   alias MingaEditor.RenderModel.Window.{SourceOffsetMap, VisualRow}
@@ -128,8 +129,6 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         {&MingaEditor.LspActions.goto_definition/1, "textDocument/definition",
          {:definition, :utf16}},
         {&MingaEditor.LspActions.prepare_rename/1, "textDocument/prepareRename", :prepare_rename},
-        {&MingaEditor.LspActions.selection_range/1, "textDocument/selectionRange",
-         :selection_range},
         {&MingaEditor.LspActions.document_highlight/1, "textDocument/documentHighlight",
          :document_highlight}
       ]
@@ -2152,19 +2151,378 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
   describe "smart selection source" do
     test "SPC c v asks the language server when one serves the buffer, not the syntax tree" do
-      state = file_buffer_state("hello\n")
-      client = start_fake_lsp_client()
-      buffer = state.workspace.buffers.active
-      register_lsp_client(buffer, client)
+      {state, _buffer} = selection_state("hello\n")
 
-      state = MingaEditor.LspActions.selection_expand(state)
-
+      state = smart_expand(state)
       assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
 
-      assert {:ok, {:response, :selection_range, ^client, ^buffer, _, _, _}} =
+      assert {:ok, {:selection_range, %{document: %{encoding: :utf16}}}} =
                LSPState.fetch_pending_request(state.lsp, ref)
 
       assert Minga.Editing.mode(state) == :normal
+    end
+
+    test "a delayed smart selection does not replace a newer visual selection" do
+      {state, buffer} = selection_state("hello world\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+
+      state = Router.dispatch(state, ?v, 0)
+      assert Minga.Editing.mode(state) == :visual
+      assert Minga.Buffer.cursor(buffer) == {0, 0}
+
+      state = selection_reply(state, ref, [selection_result(0, 5)])
+      _state = Router.dispatch(state, ?d, 0)
+
+      assert Minga.Buffer.content(buffer) == "ello world\n"
+    end
+
+    test "a delayed smart selection stays with the split that requested it" do
+      {state, buffer} = selection_state("hello world\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      origin = state.workspace.windows.active
+
+      state = Router.dispatch(state, ?\s, 0)
+      state = Router.dispatch(state, ?w, 0)
+      state = Router.dispatch(state, ?v, 0)
+      state = Router.dispatch(state, ?\s, 0)
+      state = Router.dispatch(state, ?w, 0)
+      state = Router.dispatch(state, ?l, 0)
+      assert state.workspace.windows.active != origin
+      assert state.workspace.buffers.active == buffer
+      assert Minga.Buffer.cursor(buffer) == {0, 0}
+
+      state = selection_reply(state, ref, [selection_result(0, 5)])
+
+      assert Minga.Editing.mode(state) == :normal
+      assert Minga.Buffer.cursor(buffer) == {0, 0}
+    end
+
+    test "smart selection uses the producing server's negotiated character encoding in both directions" do
+      for {encoding, expected_col} <- [utf8: 5, utf16: 3, utf32: 2] do
+        {state, buffer} = selection_state("😀 a bbb\n", encoding)
+        Minga.Buffer.move_to(buffer, {0, 5})
+        state = smart_expand(state)
+
+        assert_receive {:lsp_request, "textDocument/selectionRange",
+                        %{"positions" => [%{"character" => ^expected_col}]}, _caller, ref}
+
+        state = selection_reply(state, ref, [selection_result(expected_col, expected_col + 1)])
+        _state = Router.dispatch(state, ?d, 0)
+        assert Minga.Buffer.content(buffer) == "😀  bbb\n"
+      end
+    end
+
+    test "leaving and recreating the original selection does not revive a pending reply" do
+      {state, buffer} = selection_state("hello world\n")
+      state = Router.dispatch(state, ?v, 0)
+      state = menu_command(state, ?c, ?v)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+
+      state =
+        state
+        |> Router.dispatch(27, 0)
+        |> Router.dispatch(?v, 0)
+
+      state = selection_reply(state, ref, [selection_result(0, 5)])
+      _state = Router.dispatch(state, ?d, 0)
+      assert Minga.Buffer.content(buffer) == "ello world\n"
+    end
+
+    @tag :tmp_dir
+    test "API commands cannot recreate a pending Visual request's owner", %{tmp_dir: dir} do
+      path = Path.join(dir, "selection.txt")
+      File.write!(path, "hello world")
+      clipboard = Minga.Test.ClipboardFixture.start!()
+      Hammox.stub(Minga.Clipboard.Mock, :write, fn _text -> :ok end)
+
+      ctx =
+        Minga.Test.EditorCase.start_editor("hello world",
+          file_path: path,
+          rendering: :disabled,
+          clipboard_server: clipboard
+        )
+
+      register_lsp_client(ctx.buffer, start_fake_lsp_client())
+
+      :ok = Minga.API.execute(:select_all, ctx.editor)
+      assert Minga.API.mode(ctx.editor) == :visual
+      cursor = Minga.Buffer.cursor(ctx.buffer)
+      :ok = Minga.API.execute(:selection_expand, ctx.editor)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _, ref}
+
+      :ok = Minga.API.execute(:cmd_copy, ctx.editor)
+      assert Minga.API.mode(ctx.editor) == :normal
+      :ok = Minga.API.execute(:select_all, ctx.editor)
+      assert Minga.API.mode(ctx.editor) == :visual
+      assert Minga.Buffer.cursor(ctx.buffer) == cursor
+
+      send(ctx.editor, {:lsp_response, ref, {:ok, [selection_result(6, 11)]}})
+      Minga.Test.EditorCase.send_key_sync(ctx, ?d)
+      assert Minga.Buffer.content(ctx.buffer) == ""
+    end
+
+    test "a malformed empty leaf cannot expose a nonempty parent" do
+      {state, buffer} = selection_state("hello world\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _, ref}
+      leaf = Map.put(selection_result(999, 999), "parent", selection_result(0, 5))
+      state = selection_reply(state, ref, [leaf])
+
+      assert Minga.Editing.mode(state) == :normal
+      assert Minga.Buffer.content(buffer) == "hello world\n"
+    end
+
+    test "a reply that does not contain the requested caret cannot initiate Visual" do
+      {state, buffer} = selection_state("hello world\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _, ref}
+      state = selection_reply(state, ref, [selection_result(6, 11)])
+
+      assert Minga.Editing.mode(state) == :normal
+      assert Minga.Buffer.content(buffer) == "hello world\n"
+    end
+
+    test "an invalid parent rejects the entire reply instead of installing a partial chain" do
+      for parent <- [selection_result(0, 2), selection_result(0, 999), "invalid"] do
+        {state, buffer} = selection_state("hello world\n")
+        state = smart_expand(state)
+        assert_receive {:lsp_request, "textDocument/selectionRange", _params, _, ref}
+        leaf = Map.put(selection_result(0, 5), "parent", parent)
+        state = selection_reply(state, ref, [leaf])
+
+        assert Minga.Editing.mode(state) == :normal
+        assert Minga.Buffer.content(buffer) == "hello world\n"
+      end
+    end
+
+    test "a non-list successful response leaves the current selection alone" do
+      for malformed <- [
+            selection_result(0, 5),
+            [nil],
+            [selection_result(0, 1), selection_result(0, 5)]
+          ] do
+        {state, buffer} = selection_state("hello world\n")
+        state = smart_expand(state)
+        assert_receive {:lsp_request, "textDocument/selectionRange", _params, _, ref}
+        state = selection_reply(state, ref, malformed)
+
+        assert Minga.Editing.mode(state) == :normal
+        assert Minga.Buffer.content(buffer) == "hello world\n"
+      end
+    end
+
+    test "an empty caret range cannot select a parent in another part of the line" do
+      {state, buffer} = selection_state("hello world\n")
+      state = Router.dispatch(state, ?v, 0)
+      state = menu_command(state, ?c, ?v)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _, ref}
+      leaf = Map.put(selection_result(0, 0), "parent", selection_result(6, 11))
+      state = selection_reply(state, ref, [leaf])
+      _state = Router.dispatch(state, ?d, 0)
+      assert Minga.Buffer.content(buffer) == "ello world\n"
+    end
+
+    test "a caret at the exclusive end may select the preceding word" do
+      {state, buffer} = selection_state("hello world\n")
+      Minga.Buffer.move_to(buffer, {0, 5})
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _, ref}
+      state = selection_reply(state, ref, [selection_result(0, 5)])
+      _state = Router.dispatch(state, ?d, 0)
+      assert Minga.Buffer.content(buffer) == " world\n"
+    end
+
+    test "an endpoint inside a CRLF terminator is not an LSP line-content position" do
+      {state, buffer} = selection_state("one\r\ntwo\r\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _, ref}
+      state = selection_reply(state, ref, [selection_result(0, 4)])
+
+      assert Minga.Editing.mode(state) == :normal
+      assert Minga.Buffer.content(buffer) == "one\r\ntwo\r\n"
+    end
+
+    test "only the newest request can install a selection chain, in either reply order" do
+      for order <- [:old_first, :new_first] do
+        {state, buffer} = selection_state("hello world\n")
+        state = smart_expand(state)
+        assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, old_ref}
+        state = smart_expand(state)
+        assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, new_ref}
+
+        old_reply = [selection_result(0, 5)]
+        new_reply = [selection_result(0, 1)]
+
+        state =
+          case order do
+            :old_first ->
+              state = selection_reply(state, old_ref, old_reply)
+              assert Minga.Editing.mode(state) == :normal
+              selection_reply(state, new_ref, new_reply)
+
+            :new_first ->
+              state
+              |> selection_reply(new_ref, new_reply)
+              |> selection_reply(old_ref, old_reply)
+          end
+
+        assert Minga.Editing.mode(state) == :visual
+        _state = Router.dispatch(state, ?d, 0)
+        assert Minga.Buffer.content(buffer) == "ello world\n"
+      end
+    end
+
+    test "a current reply builds a byte-indexed chain that expands and shrinks" do
+      {state, buffer} = selection_state("😀 abc def\n")
+      Minga.Buffer.move_to(buffer, {0, 5})
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      leaf = Map.put(selection_result(3, 6), "parent", selection_result(3, 10))
+      state = selection_reply(state, ref, [leaf])
+
+      assert MingaEditor.Editing.visual_anchor(state) == {0, 5}
+      assert Minga.Buffer.cursor(buffer) == {0, 7}
+
+      state = menu_command(state, ?c, ?v)
+      assert Minga.Buffer.cursor(buffer) == {0, 11}
+
+      state = menu_command(state, ?c, ?V)
+
+      assert Minga.Buffer.cursor(buffer) == {0, 7}
+      _state = Router.dispatch(state, ?d, 0)
+
+      assert Minga.Buffer.content(buffer) == "😀  def\n"
+      refute_received {:lsp_request, "textDocument/selectionRange", _, _, _}
+    end
+
+    test "a reply for an older buffer revision does not initiate Visual mode" do
+      {state, buffer} = selection_state("hello world\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      Minga.Buffer.insert_text(buffer, "!")
+      Minga.Buffer.move_to(buffer, {0, 0})
+
+      state = selection_reply(state, ref, [selection_result(0, 5)])
+      assert Minga.Editing.mode(state) == :normal
+      assert Minga.Buffer.content(buffer) == "!hello world\n"
+    end
+
+    test "a current half-open range ending after an emoji deletes the whole emoji, not the next character" do
+      {state, buffer} = selection_state("😀abc\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      state = selection_reply(state, ref, [selection_result(0, 2)])
+      _state = Router.dispatch(state, ?d, 0)
+
+      assert Minga.Buffer.content(buffer) == "abc\n"
+    end
+
+    test "ranges ending at the next line's beginning include exactly its preceding separator" do
+      for separator <- ["\n", "\r\n"], tail <- ["two" <> separator, ""] do
+        {state, buffer} = selection_state("one" <> separator <> tail)
+        Minga.Buffer.move_to(buffer, {0, 1})
+        state = smart_expand(state)
+        assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+
+        result = %{
+          "range" => %{
+            "start" => %{"line" => 0, "character" => 1},
+            "end" => %{"line" => 1, "character" => 0}
+          }
+        }
+
+        state = selection_reply(state, ref, [result])
+        _state = Router.dispatch(state, ?d, 0)
+        assert Minga.Buffer.content(buffer) == "o" <> tail
+      end
+    end
+
+    test "an empty leaf selects its nonempty parent, never an adjacent character" do
+      {state, buffer} = selection_state("hello world\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      leaf = Map.put(selection_result(0, 0), "parent", selection_result(0, 5))
+      state = selection_reply(state, ref, [leaf])
+      _state = Router.dispatch(state, ?d, 0)
+      assert Minga.Buffer.content(buffer) == " world\n"
+    end
+
+    test "an entirely empty reply does not initiate a visual selection" do
+      {state, buffer} = selection_state("hello world\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      state = selection_reply(state, ref, [selection_result(0, 0)])
+      assert Minga.Editing.mode(state) == :normal
+      assert Minga.Buffer.cursor(buffer) == {0, 0}
+      assert Minga.Buffer.content(buffer) == "hello world\n"
+    end
+
+    test "a range ending at EOF without a newline deletes only the requested text" do
+      {state, buffer} = selection_state("one two")
+      Minga.Buffer.move_to(buffer, {0, 4})
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      state = selection_reply(state, ref, [selection_result(4, 7)])
+      _state = Router.dispatch(state, ?d, 0)
+      assert Minga.Buffer.content(buffer) == "one "
+    end
+
+    test "a new selection in a different same-buffer pane does not walk the old chain" do
+      {state, buffer} = selection_state("hello world\n")
+      state = menu_command(state, ?w, ?v)
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      leaf = Map.put(selection_result(0, 1), "parent", selection_result(0, 5))
+      state = selection_reply(state, ref, [leaf])
+      origin = state.workspace.windows.active
+      state = menu_command(state, ?w, ?l)
+      assert state.workspace.windows.active != origin
+      assert state.workspace.buffers.active == buffer
+      assert Minga.Buffer.cursor(buffer) == {0, 0}
+      state = Router.dispatch(state, ?v, 0)
+      _state = menu_command(state, ?c, ?v)
+      assert Minga.Buffer.cursor(buffer) == {0, 0}
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, _new_ref}
+    end
+
+    test "a new selection in a different file does not walk the old chain" do
+      {state, buffer} = selection_state("hello world\n")
+      {_other_state, other} = selection_state("other words\n")
+      buffers = Buffers.replace_list(state.workspace.buffers, [buffer, other], 0)
+      state = %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      leaf = Map.put(selection_result(0, 1), "parent", selection_result(0, 5))
+      state = selection_reply(state, ref, [leaf])
+      state = menu_command(state, ?b, ?n)
+
+      assert state.workspace.buffers.active == other
+      assert Minga.Buffer.cursor(other) == {0, 0}
+
+      state =
+        if Minga.Editing.mode(state) == :normal,
+          do: Router.dispatch(state, ?v, 0),
+          else: state
+
+      state = menu_command(state, ?c, ?v)
+      _state = Router.dispatch(state, ?d, 0)
+      assert Minga.Buffer.content(other) == "ther words\n"
+      assert Minga.Buffer.content(buffer) == "hello world\n"
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, _new_ref}
+    end
+
+    test "a current response is accepted from the capable server behind a linter" do
+      {state, buffer} = selection_state("hello world\n")
+      [provider] = Minga.LSP.SyncServer.clients_for_buffer(buffer)
+      linter = start_capabilities_only_client(%{"hoverProvider" => true})
+      Minga.LSP.SyncServer.put_clients(buffer, [linter, provider])
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      state = selection_reply(state, ref, [selection_result(0, 5)])
+      _state = Router.dispatch(state, ?d, 0)
+      assert Minga.Buffer.content(buffer) == " world\n"
     end
 
     test "a server without selectionRange support leaves smart selection to the syntax tree" do
@@ -2179,6 +2537,50 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) ==
                "No larger syntax node to select"
     end
+  end
+
+  defp selection_state(content, encoding \\ :utf16) do
+    state = file_buffer_state(content)
+
+    frontend =
+      start_supervised!(
+        {Minga.Test.RecordingFrontend, owner: self()},
+        id: {:selection_frontend, make_ref()}
+      )
+
+    state = %{state | frontend: %MingaEditor.State.Frontend{port_manager: frontend}}
+    buffer = state.workspace.buffers.active
+    register_lsp_client(buffer, start_fake_lsp_client(1, %{}, encoding))
+    {state, buffer}
+  end
+
+  defp smart_expand(state) do
+    state
+    |> Router.dispatch(?\s, 0)
+    |> Router.dispatch(?c, 0)
+    |> Router.dispatch(?v, 0)
+  end
+
+  # The mode pill exposes the full leader menu in Visual mode.
+  defp menu_command(state, group, key) do
+    state
+    |> MingaEditor.Input.WhichKey.open()
+    |> Router.dispatch(group, 0)
+    |> Router.dispatch(key, 0)
+  end
+
+  defp selection_result(first, last) do
+    %{
+      "range" => %{
+        "start" => %{"line" => 0, "character" => first},
+        "end" => %{"line" => 0, "character" => last}
+      }
+    }
+  end
+
+  defp selection_reply(state, ref, result) do
+    {state, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, result}})
+    state
   end
 
   # A language server that only reports its capabilities, such as a linter.
@@ -2971,16 +3373,21 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     }
   end
 
-  defp start_fake_lsp_client(valid_wire_version \\ 1, workspace_baselines \\ %{}) do
+  defp start_fake_lsp_client(
+         valid_wire_version \\ 1,
+         workspace_baselines \\ %{},
+         encoding \\ :utf16
+       ) do
     parent = self()
 
     start_supervised!(
-      {Task, fn -> fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines) end},
+      {Task,
+       fn -> fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding) end},
       id: {:fake_lsp_client, make_ref()}
     )
   end
 
-  defp fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines) do
+  defp fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding) do
     receive do
       {:"$gen_call", from, :capabilities} ->
         GenServer.reply(from, %{
@@ -2990,15 +3397,15 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           "selectionRangeProvider" => true
         })
 
-        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines)
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_call", from, :encoding} ->
-        GenServer.reply(from, :utf16)
-        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines)
+        GenServer.reply(from, encoding)
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_call", from, :ready_encoding} ->
-        GenServer.reply(from, {:ok, :utf16})
-        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines)
+        GenServer.reply(from, {:ok, encoding})
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_call", from,
        {:request_document, uri, buffer, snapshot, method, params, caller, ref}} ->
@@ -3016,30 +3423,30 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           buffer_revision: snapshot.version,
           buffer_sequence: snapshot.sequence,
           lsp_version: 1,
-          encoding: :utf16,
+          encoding: encoding,
           workspace_baselines: workspace_baselines
         }
 
         send(parent, {:lsp_request, method, params, caller, ref})
         GenServer.reply(from, {:ok, ref, context})
-        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines)
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_call", from,
        {:validate_document_version, _uri, wire_version, _buffer, _revision, _sequence}} ->
         result = if wire_version == valid_wire_version, do: :ok, else: {:error, :version_mismatch}
         GenServer.reply(from, result)
-        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines)
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_cast", {:cancel_request, ref}} ->
         send(parent, {:lsp_cancel, ref})
-        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines)
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_cast", {:async_request, method, params, caller, ref}} ->
         send(parent, {:lsp_request, method, params, caller, ref})
-        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines)
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       _other ->
-        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines)
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
     end
   end
 end

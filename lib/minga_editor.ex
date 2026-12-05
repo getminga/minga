@@ -594,7 +594,11 @@ defmodule MingaEditor do
   end
 
   def handle_call({:api_execute_command, cmd}, _from, state) do
-    new_state = dispatch_command(state, cmd)
+    new_state =
+      state
+      |> dispatch_command(cmd)
+      |> MingaEditor.LspActions.reconcile_selection()
+
     new_state = Renderer.render_or_async(new_state)
     {:reply, :ok, new_state}
   end

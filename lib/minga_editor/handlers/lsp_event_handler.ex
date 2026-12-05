@@ -285,6 +285,9 @@ defmodule MingaEditor.Handlers.LspEventHandler do
       else: state
   end
 
+  defp dispatch_pending_response({:selection_range, origin}, state, result),
+    do: LspActions.handle_selection_range_response(state, result, origin)
+
   defp dispatch_pending_response(
          {:response, kind, client, buffer, version, tab_id, cursor},
          state,
@@ -428,9 +431,6 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   defp dispatch_lsp_response(:workspace_symbol, state, result),
     do: LspActions.handle_workspace_symbol_response(state, result)
-
-  defp dispatch_lsp_response(:selection_range, state, result),
-    do: LspActions.handle_selection_range_response(state, result)
 
   defp dispatch_lsp_response(:prepare_call_hierarchy, state, result),
     do: LspActions.handle_prepare_call_hierarchy_response(state, result)
