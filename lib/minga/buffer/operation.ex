@@ -270,10 +270,7 @@ defmodule Minga.Buffer.Operation do
     %Span{start: start_byte, stop: old_end_byte} = selection.span
 
     effective_replacement =
-      normalize_linewise_replacement(
-        replacement,
-        unselected_line_follows?(doc, start_line, end_line)
-      )
+      complete_linewise_replacement(doc, max(start_line, end_line), replacement)
 
     new_doc =
       Document.replace_at_byte_range(
@@ -303,18 +300,14 @@ defmodule Minga.Buffer.Operation do
     {:edited, new_doc, delta}
   end
 
-  @spec unselected_line_follows?(Document.t(), non_neg_integer(), non_neg_integer()) :: boolean()
-  defp unselected_line_follows?(%Document{} = doc, start_line, end_line) do
-    last_selected_line = min(max(start_line, end_line), Document.line_count(doc) - 1)
-    last_selected_line + 1 < Document.line_count(doc)
+  @spec complete_linewise_replacement(Document.t(), non_neg_integer(), String.t()) :: String.t()
+  defp complete_linewise_replacement(doc, last_line, replacement) do
+    if last_line < Document.line_count(doc) - 1 and not String.ends_with?(replacement, "\n") do
+      replacement <> Lines.separator_for_insert(doc, last_line)
+    else
+      replacement
+    end
   end
-
-  @spec normalize_linewise_replacement(String.t(), boolean()) :: String.t()
-  defp normalize_linewise_replacement(replacement, true) do
-    if String.ends_with?(replacement, "\n"), do: replacement, else: replacement <> "\n"
-  end
-
-  defp normalize_linewise_replacement(replacement, false), do: replacement
 
   @doc "Replaces a half-open byte range beginning at an editor position."
   @spec replace_byte_range(Document.t(), Document.position(), non_neg_integer(), String.t()) ::
