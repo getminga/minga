@@ -387,6 +387,10 @@ defmodule MingaEditor.Commands do
     guard_buffer(state, fn -> EditingCommands.execute(state, cmd) end)
   end
 
+  def execute(state, {:comment_line, _} = cmd) do
+    guard_buffer(state, fn -> EditingCommands.execute(state, cmd) end)
+  end
+
   def execute(state, {:comment_motion, _} = cmd) do
     guard_buffer(state, fn -> EditingCommands.execute(state, cmd) end)
   end

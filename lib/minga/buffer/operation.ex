@@ -15,6 +15,7 @@ defmodule Minga.Buffer.Operation do
   alias Minga.Buffer.Span
   alias Minga.Buffer.UndoPatch
   alias Minga.Core.Unicode
+  alias Minga.Editing.Comment
   alias Minga.Editing.Motion.Line
   alias Minga.Editing.Motion.VisualLine
 
@@ -86,6 +87,49 @@ defmodule Minga.Buffer.Operation do
 
     patches = [UndoPatch.from_delta(open_delta, closed), UndoPatch.from_delta(close_delta, doc)]
     {Cursor.place(wrapped, first), [close_delta, open_delta], patches}
+  end
+
+  @doc """
+  Toggles comments on the selected rows, returning precise deltas in application order and patches in undo order.
+  Unchanged text is not replaced, so its authorship and anchors are preserved.
+  """
+  @spec toggle_comment_lines(Document.t(), non_neg_integer(), non_neg_integer(), String.t()) ::
+          :unchanged
+          | {:ok, Document.t(), [EditDelta.t()], [UndoPatch.t()]}
+          | {:error, edit_error()}
+  def toggle_comment_lines(doc, start_line, end_line, prefix) do
+    edits =
+      doc
+      |> Document.content_on_lines(start_line, end_line)
+      |> String.split("\n")
+      |> Comment.compute_toggle_edits(prefix, start_line)
+
+    case edits do
+      [] -> :unchanged
+      _ -> comment_edits(doc, edits, [], [])
+    end
+  end
+
+  @spec comment_edits(Document.t(), [Comment.edit()], [EditDelta.t()], [UndoPatch.t()]) ::
+          {:ok, Document.t(), [EditDelta.t()], [UndoPatch.t()]} | {:error, edit_error()}
+  defp comment_edits(doc, [], deltas, patches), do: {:ok, doc, Enum.reverse(deltas), patches}
+
+  defp comment_edits(doc, [{:insert, line, col, text} | rest], deltas, patches) do
+    doc = Cursor.place(doc, {line, col})
+    {:edited, new_doc, delta} = insert_at_cursor(doc, text)
+    comment_edits(new_doc, rest, [delta | deltas], [UndoPatch.from_delta(delta, doc) | patches])
+  end
+
+  defp comment_edits(doc, [{:delete, line, col, length} | rest], deltas, patches) do
+    case replace_range(doc, {line, col}, {line, col + length - 1}, "") do
+      {:edited, new_doc, delta} ->
+        comment_edits(new_doc, rest, [delta | deltas], [
+          UndoPatch.from_delta(delta, doc) | patches
+        ])
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   @doc "Inserts all physical file lines below the caret, using the destination's separator and EOF convention."
