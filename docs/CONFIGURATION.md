@@ -44,6 +44,7 @@ That's it. Save the file and press `SPC h r`. The status bar shows "Config reloa
 | `:recent_files_limit` | positive integer | `200` | Max recent files tracked per project |
 | `:persist_recent_files` | boolean | `true` | Write recent file history to disk (see [Projects](PROJECTS.md)) |
 | `:agent_model` | string or `nil` | `nil` | Default model intent; resolves to one exact executable route before activation (see [Agent model selection](AGENT-MODEL-SELECTION.md)) |
+| `:agent_thinking_level` | string or `nil` | `nil` | Default thinking level for the configured agent model, when supported by that route |
 | `:agent_model_favorites` | list of strings | `[]` | Stable model-route IDs or named hosted `provider:model` IDs pinned to the top of the picker |
 | `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:destructive` | When to prompt before executing agent tools |
 | `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename"]` | Which tools are classified as destructive |
@@ -252,6 +253,8 @@ When the window is too narrow, segments give way in a fixed order: first custom 
 ## Agent model routes
 
 Set `:agent_model` to a provider/model intent such as `"anthropic:claude-sonnet-4-20250514"`. Minga resolves it to one exact executable route before use. Open `/model` to inspect the protocol, endpoint, credential profile, limits, reasoning controls, and tool/image/streaming capability evidence for every available route.
+
+Selecting a model or changing its thinking level in a local conversation updates the defaults in `gui_settings.exs`, the generated settings overlay. This leaves your hand-written config intact. If you want configuration to take precedence over remembered choices, set the model and thinking level in `after.exs`.
 
 Minga supports named hosted providers from its pinned catalog and `apple:system` on eligible Macs with the bundled inference helper. Custom local servers, endpoints, and provider endpoint overrides are not configurable. Minga rejects unavailable routes instead of silently falling back. See [Agent model selection](AGENT-MODEL-SELECTION.md) for runtime requirements and the model's compact tool set.
 

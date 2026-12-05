@@ -584,6 +584,84 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert target(session) == previous
   end
 
+  test "accepted model and thinking choices become defaults for new conversations after restart",
+       context do
+    alias Minga.Config.{Options, Writer}
+    alias MingaAgent.ModelSelection
+
+    options = start_supervised!({Options, name: nil})
+    path = Path.join(context.tmp_dir, "gui_settings.exs")
+    writer = start_supervised!({Writer, name: nil, path: path})
+    assert :ok = Credentials.store("openai", "synthetic-key", context.credential_opts)
+    resolver = resolver_opts()
+    [first] = resolver[:models]
+    [second] = ModelSelectionFixture.resolver_opts(model_id: "second-model")[:models]
+
+    provider_opts = [
+      credential_opts: context.credential_opts,
+      config: %MingaAgent.Config{},
+      model_resolver_opts: Keyword.put(resolver, :models, [first, second])
+    ]
+
+    opts = [
+      provider: MingaAgent.Providers.Native,
+      provider_opts: provider_opts,
+      options_server: options,
+      model_defaults: {options, writer}
+    ]
+
+    assert {:ok, _} = Options.set(options, :agent_model, ModelSelectionFixture.model_intent())
+    other = start_session(context, opts)
+    session = start_session(context, opts)
+    assert :ok = Session.set_model_for_target(session, target(session), "openai:second-model")
+    assert :ok = Session.set_thinking_level(session, "high")
+
+    selected = Session.model_selection(session)
+    assert selected.route.model_id == "second-model"
+    assert selected.policy.reasoning.effort == "high"
+    assert Session.model_selection(other).route.model_id == "test-model"
+
+    assert {:error, _} = Session.set_model(session, "openai:missing-model")
+    assert {:error, _} = Session.set_thinking_level(session, "unsupported")
+
+    fresh = start_session(context, opts)
+    assert ModelSelection.id(Session.model_selection(fresh)) == ModelSelection.id(selected)
+    assert Session.model_selection(fresh).policy.reasoning.effort == "high"
+
+    assert :ok = Writer.flush(writer)
+    restarted_options = start_supervised!({Options, name: nil}, id: :restarted_options)
+    Process.put(:minga_config_options, restarted_options)
+    Code.eval_file(path)
+    Process.delete(:minga_config_options)
+
+    restarted_opts =
+      Keyword.merge(opts,
+        options_server: restarted_options,
+        model_defaults: {restarted_options, writer}
+      )
+
+    restarted = start_session(context, restarted_opts)
+    assert ModelSelection.id(Session.model_selection(restarted)) == ModelSelection.id(selected)
+    assert Session.model_selection(restarted).policy.reasoning.effort == "high"
+
+    assert :ok = Credentials.revoke("openai", context.credential_opts)
+    deferred = start_session(context, restarted_opts)
+    assert Session.model_selection(deferred) == nil
+
+    assert :ok = Credentials.store("openai", "synthetic-key", context.credential_opts)
+    assert :ok = Session.refresh_credentials(deferred)
+    assert ModelSelection.id(Session.model_selection(deferred)) == ModelSelection.id(selected)
+    assert Session.model_selection(deferred).policy.reasoning.effort == "high"
+
+    assert {:ok, _} = Options.set(restarted_options, :agent_thinking_level, "unsupported")
+    fallback = start_session(context, restarted_opts)
+    assert ModelSelection.id(Session.model_selection(fallback)) == ModelSelection.id(selected)
+    refute Session.model_selection(fallback).policy.reasoning.effort == "unsupported"
+
+    assert {:ok, %{"level" => cycled}} = Session.cycle_thinking_level(session)
+    assert Options.get(options, :agent_thinking_level) == cycled
+  end
+
   test "native model cycling starts at the first candidate when the active route is not listed",
        context do
     assert :ok = Credentials.store("openai", "synthetic-key", context.credential_opts)

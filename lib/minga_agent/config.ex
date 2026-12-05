@@ -319,6 +319,12 @@ defmodule MingaAgent.Config do
     end
   end
 
+  @doc "Returns the remembered thinking level from a specific options server."
+  @spec configured_thinking_level(Minga.Config.Options.server()) :: String.t() | nil
+  def configured_thinking_level(options_server) do
+    get(options_server, :agent_thinking_level, nil)
+  end
+
   @doc """
   Returns the configured provider, falling back to `:auto`.
 

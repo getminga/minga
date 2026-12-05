@@ -68,7 +68,7 @@ defmodule MingaEditor.Commands.AgentSession do
         Keyword.get(opts, :follow_up)
       )
 
-    entry = Conversation.new(id, UIState.toggle(UIState.new()))
+    entry = Conversation.new(id, UIState.toggle(UIState.new(state.interaction.options_server)))
 
     state =
       state
@@ -397,6 +397,8 @@ defmodule MingaEditor.Commands.AgentSession do
   defp session_start_opts(state, panel, project_view, working_folder, hooks?, recover?) do
     [
       thinking_level: panel.thinking_level,
+      options_server: state.interaction.options_server,
+      model_defaults: SessionStart.model_defaults(state),
       model_name: panel.model_name,
       provider_name: panel.provider_name,
       session_start_hook_enabled?: hooks?,

@@ -58,7 +58,12 @@ defmodule MingaEditor.Agent.ConversationRestore do
         project_root: WorkingFolder.root(folder)
       )
 
-    opts = [provider_opts: provider_opts, session_start_hook_enabled?: false]
+    opts = [
+      provider_opts: provider_opts,
+      session_start_hook_enabled?: false,
+      options_server: state.interaction.options_server,
+      model_defaults: MingaEditor.Agent.SessionStart.model_defaults(state)
+    ]
 
     opts =
       if connection.agent_provider_module,
