@@ -283,6 +283,62 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert after_paste.text == current.text <> "from-same-prompt"
   end
 
+  for {keys, changed} <- [{"G$v", "anchor and kind"}, {"G$V", "anchor"}, {"vG$", "kind"}] do
+    test "a pending paste cannot replace a selection with a new #{changed} at the same caret", %{
+      clipboard: clipboard
+    } do
+      hold_reads()
+      ctx = start_editor("keep this\nlast", clipboard_server: clipboard)
+      send_keys_sync(ctx, unquote(keys))
+      paste(ctx)
+      assert_receive {:read_started, worker}
+
+      :ok = Minga.API.execute(:select_all, ctx.editor)
+      ref = barrier(ctx, 218, fn -> :ok end)
+      send(worker, {:release, "CLIP"})
+      assert {:ok, %{input_seq: 218}} = HeadlessPort.collect_frame(ref)
+      assert buffer_content(ctx) == "keep this\nlast"
+      assert editor_mode(ctx) == :visual
+      refute Buffer.dirty?(ctx.buffer)
+    end
+  end
+
+  for {keys, expected} <- [{"G$v", "keep this\nlasCLIP"}, {"G$V", "keep this\nCLIP"}] do
+    test "a pending paste on the original #{keys} selection still runs before later keys", %{
+      clipboard: clipboard
+    } do
+      hold_reads()
+      ctx = start_editor("keep this\nlast", clipboard_server: clipboard)
+      send_keys_sync(ctx, unquote(keys))
+      paste(ctx)
+      assert_receive {:read_started, worker}
+
+      ref =
+        barrier(ctx, 219, fn -> send(ctx.editor, {:minga_input, {:key_press, ?i, 0, 219}}) end)
+
+      send(worker, {:release, "CLIP"})
+      assert {:ok, %{input_seq: 219}} = HeadlessPort.collect_frame(ref)
+      assert buffer_content(ctx) == unquote(expected)
+      assert editor_mode(ctx) == :insert
+    end
+  end
+
+  test "a linewise paste is still valid when only the anchor column changes", %{
+    clipboard: clipboard
+  } do
+    hold_reads()
+    ctx = start_editor("keep this\nlast", clipboard_server: clipboard)
+    send_keys_sync(ctx, "lVG$")
+    paste(ctx)
+    assert_receive {:read_started, worker}
+    :ok = Minga.API.execute(:select_all, ctx.editor)
+    ref = barrier(ctx, 220, fn -> :ok end)
+    send(worker, {:release, "CLIP"})
+    assert {:ok, %{input_seq: 220}} = HeadlessPort.collect_frame(ref)
+    assert buffer_content(ctx) == "CLIP"
+    assert editor_mode(ctx) == :normal
+  end
+
   test "a focus change while reading drops the stale paste but not later keys", %{
     clipboard: clipboard
   } do
