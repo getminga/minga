@@ -17,6 +17,7 @@ defmodule Minga.Editing.Search do
   alias Minga.Buffer.Document
   alias Minga.Editing.Motion.Helpers
   alias Minga.Editing.Search.Match
+  alias Minga.Editing.Search.RegexMatches
 
   @typedoc "A search match with line, byte column, and byte length."
   @type match :: Match.t()
@@ -36,7 +37,8 @@ defmodule Minga.Editing.Search do
         ]
 
   @typedoc "A compiled literal, regex, or exact cursor-word matcher."
-  @type matcher :: binary() | Regex.t() | {:cursor_word, String.t()}
+  @type matcher ::
+          binary() | Regex.t() | {:text_regex, Regex.t(), Regex.t()} | {:cursor_word, String.t()}
 
   # ── Matcher compilation ──────────────────────────────────────────────────
 
@@ -61,19 +63,29 @@ defmodule Minga.Editing.Search do
     end
   end
 
-  @spec compile_regex(String.t(), boolean(), boolean(), boolean()) :: Regex.t()
+  @spec compile_regex(String.t(), boolean(), boolean(), boolean()) :: matcher()
   defp compile_regex(pattern, use_regex, case_sensitive, whole_word) do
     regex_source = if use_regex, do: pattern, else: Regex.escape(pattern)
-    regex_source = if whole_word, do: "\\b#{regex_source}\\b", else: regex_source
-    regex_opts = if case_sensitive, do: "", else: "i"
+    regex_source = if whole_word, do: "\\b(?:#{regex_source})\\b", else: regex_source
+    opts = if case_sensitive, do: [], else: [:caseless]
+    bytes = compile_or_escape(regex_source, pattern, [:never_utf | opts])
 
+    if String.valid?(pattern) do
+      {:text_regex, compile_or_escape(regex_source, pattern, [:unicode, :ucp | opts]), bytes}
+    else
+      bytes
+    end
+  end
+
+  @spec compile_or_escape(binary(), binary(), [atom()]) :: Regex.t()
+  defp compile_or_escape(regex_source, pattern, regex_opts) do
     case Regex.compile(regex_source, regex_opts) do
       {:ok, regex} -> regex
       {:error, _} -> Regex.compile!(Regex.escape(pattern), regex_opts)
     end
   end
 
-  # Nonempty regexes without metacharacters match their own bytes; neither `x` nor `u` is enabled.
+  # A case-sensitive literal matches its exact bytes in both Unicode and byte mode.
   # The binary matcher avoids regex compilation. Empty sources stay regexes for zero-width matches.
   @spec literal_regex?(String.t()) :: boolean()
   defp literal_regex?(""), do: false
@@ -88,6 +100,13 @@ defmodule Minga.Editing.Search do
   defp free_of_regex_metacharacters?(<<_byte, rest::binary>>),
     do: free_of_regex_metacharacters?(rest)
 
+  # Preserve byte searches on malformed lines without rechecking UTF-8 for every hit on a line.
+  @spec line_matcher(matcher(), binary()) :: binary() | Regex.t() | {:cursor_word, String.t()}
+  defp line_matcher({:text_regex, unicode, bytes}, line),
+    do: if(String.valid?(line), do: unicode, else: bytes)
+
+  defp line_matcher(matcher, _line), do: matcher
+
   @spec match_in(String.t(), matcher()) :: {non_neg_integer(), non_neg_integer()} | nil
   defp match_in(haystack, matcher) when is_binary(matcher) do
     case :binary.match(haystack, matcher) do
@@ -96,12 +115,7 @@ defmodule Minga.Editing.Search do
     end
   end
 
-  defp match_in(haystack, %Regex{} = matcher) do
-    case Regex.run(matcher, haystack, return: :index, capture: :first) do
-      [{pos, len}] -> {pos, len}
-      nil -> nil
-    end
-  end
+  defp match_in(haystack, %Regex{} = matcher), do: match_from(haystack, matcher, 0)
 
   defp match_in(haystack, {:cursor_word, word}), do: next_word_match(haystack, 0, word, 0)
 
@@ -109,6 +123,8 @@ defmodule Minga.Editing.Search do
           {non_neg_integer(), non_neg_integer()} | nil
   defp match_from(line, {:cursor_word, word}, col),
     do: next_word_match(line, 0, word, col)
+
+  defp match_from(line, %Regex{} = matcher, col), do: RegexMatches.first(line, matcher, col)
 
   defp match_from(line, matcher, col) do
     searchable = binary_part(line, col, byte_size(line) - col)
@@ -124,10 +140,8 @@ defmodule Minga.Editing.Search do
     :binary.matches(haystack, matcher)
   end
 
-  defp matches_in(haystack, %Regex{} = matcher) do
-    Regex.scan(matcher, haystack, return: :index, capture: :first)
-    |> Enum.map(fn [{pos, len}] -> {pos, len} end)
-  end
+  defp matches_in(haystack, %Regex{} = matcher),
+    do: RegexMatches.nonoverlapping(haystack, matcher)
 
   defp matches_in(haystack, {:cursor_word, word}) do
     haystack
@@ -234,8 +248,12 @@ defmodule Minga.Editing.Search do
   def reduce_line_matches(line, {:cursor_word, word}, acc, fun),
     do: reduce_word_matches(line, 0, word, acc, fun)
 
-  def reduce_line_matches(line, matcher, acc, fun),
-    do: reduce_line_matches(line, matcher, 0, acc, fun)
+  def reduce_line_matches(line, matcher, acc, fun) do
+    case line_matcher(matcher, line) do
+      %Regex{} = regex -> RegexMatches.reduce_overlaps(line, regex, acc, fun)
+      literal -> reduce_line_matches(line, literal, 0, acc, fun)
+    end
+  end
 
   @spec reduce_line_matches(
           String.t(),
@@ -249,14 +267,11 @@ defmodule Minga.Editing.Search do
     do: acc
 
   defp reduce_line_matches(line, matcher, start, acc, fun) do
-    searchable = binary_part(line, start, byte_size(line) - start)
-
-    case match_in(searchable, matcher) do
+    case match_from(line, matcher, start) do
       nil ->
         acc
 
-      {pos, match_len} ->
-        col = start + pos
+      {col, match_len} ->
         reduce_line_matches(line, matcher, col + 1, fun.(col, match_len, acc), fun)
     end
   end
@@ -272,7 +287,7 @@ defmodule Minga.Editing.Search do
   defp match_at_column(nil, _pattern, _line, _col, _opts), do: nil
 
   defp match_at_column(line_text, pattern, line, col, opts) do
-    matcher = compile_matcher(pattern, opts)
+    matcher = pattern |> compile_matcher(opts) |> line_matcher(line_text)
 
     case match_at_position(line_text, matcher, col) do
       {^col, length} -> Match.new(line, col, length)
@@ -294,8 +309,8 @@ defmodule Minga.Editing.Search do
   end
 
   defp match_at_position(line_text, %Regex{} = matcher, col) do
-    case Regex.run(matcher, line_text, return: :index, capture: :first, offset: col) do
-      [{^col, length}] -> {col, length}
+    case match_from(line_text, matcher, col) do
+      {^col, length} -> {col, length}
       _other -> nil
     end
   end
@@ -456,6 +471,8 @@ defmodule Minga.Editing.Search do
   @spec substitute_line(String.t(), matcher(), String.t(), boolean()) ::
           {String.t(), non_neg_integer()}
   def substitute_line(line, matcher, replacement, global?) do
+    matcher = line_matcher(matcher, line)
+
     if global? do
       matches = matches_in(line, matcher)
       do_substitute_all(line, matches, replacement, 0, 0, [])
@@ -531,7 +548,7 @@ defmodule Minga.Editing.Search do
   @spec substitute_line_with_spans(String.t(), String.t(), String.t(), boolean(), search_opts()) ::
           {String.t(), non_neg_integer(), [replacement_span()]}
   def substitute_line_with_spans(line, pattern, replacement, global?, opts \\ []) do
-    matcher = compile_matcher(pattern, opts)
+    matcher = pattern |> compile_matcher(opts) |> line_matcher(line)
     rep_len = byte_size(replacement)
 
     if global? do
@@ -635,7 +652,7 @@ defmodule Minga.Editing.Search do
   end
 
   defp search_forward([line_text | rest], matcher, line, col, stop_line) do
-    case match_from(line_text, matcher, col) do
+    case match_from(line_text, line_matcher(matcher, line_text), col) do
       {pos, _len} -> {line, pos}
       nil -> search_forward(rest, matcher, line + 1, 0, stop_line)
     end
@@ -646,7 +663,7 @@ defmodule Minga.Editing.Search do
     # A match on the cursor line needs no reversed lines.
     line_text = Enum.at(lines, cur_line)
 
-    case last_match_before(matches_in(line_text, matcher), cur_col, nil) do
+    case last_match_before(matches_in(line_text, line_matcher(matcher, line_text)), cur_col, nil) do
       nil ->
         search_backward(reverse_prefix(lines, cur_line, []), matcher, cur_line - 1) ||
           search_backward(Enum.reverse(lines), matcher, length(lines) - 1)
@@ -667,7 +684,9 @@ defmodule Minga.Editing.Search do
   defp search_backward([], _matcher, _line), do: nil
 
   defp search_backward([line_text | rest], matcher, line) do
-    case last_match_before(matches_in(line_text, matcher), byte_size(line_text), nil) do
+    matches = matches_in(line_text, line_matcher(matcher, line_text))
+
+    case last_match_before(matches, byte_size(line_text), nil) do
       nil -> search_backward(rest, matcher, line - 1)
       col -> {line, col}
     end

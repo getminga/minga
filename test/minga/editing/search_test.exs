@@ -46,8 +46,8 @@ defmodule Minga.Editing.SearchTest do
       assert {0, 4} = Search.find_next("foo foo foo", "foo", {0, 0}, :forward)
     end
 
-    test "evaluates a start anchor against the suffix after the cursor byte" do
-      assert {0, 3} = Search.find_next("éxfoo\nfoo", "^foo", {0, 2}, :forward, regex: true)
+    test "evaluates a start anchor against the original line" do
+      assert {1, 0} = Search.find_next("éxfoo\nfoo", "^foo", {0, 2}, :forward, regex: true)
     end
 
     test "skips an exhausted cursor line and empty lines even for zero-width matches" do
@@ -488,6 +488,14 @@ defmodule Minga.Editing.SearchTest do
 
       assert {"-ab", 1, [{0, 1}]} =
                Search.substitute_line_with_spans("ab", "", "-", false, regex: true)
+    end
+
+    test "byte escapes cannot replace half of a Unicode character" do
+      assert {"éX", 1} = Search.substitute("éa", "\\C", "X", true, regex: true)
+      assert [%Match{col: 2, length: 1}] = Search.find_all_in_range(["éa"], "\\C", 0, regex: true)
+      assert {"aX", 1} = Search.substitute("aé", "\\C{2}", "X", true, regex: true)
+      assert {0, 1} = Search.find_next("aé", "\\C{2}", {0, 0}, :backward, regex: true)
+      assert {"XaXXX", 4} = Search.substitute("aé", "(?:|\\C{2})", "X", true, regex: true)
     end
 
     test "deletions can share the same output byte offset" do
