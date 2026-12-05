@@ -505,32 +505,19 @@ defmodule MingaEditor.Commands.Editing do
   end
 
   def execute(
-        %{
-          workspace: %{
-            buffers: %{active: buf},
-            editing: %{mode: :visual, mode_state: %VisualState{} = ms}
-          }
-        } = state,
+        %{workspace: %{editing: %{mode: :visual, mode_state: %VisualState{}}}} = state,
         :cmd_cut
       ) do
-    if Buffer.read_only?(buf) do
-      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
-    else
-      cursor = Buffer.cursor(buf)
-      {yanked, reg_type} = cmd_visual_delete_text(buf, ms, cursor)
-      state = Helpers.put_register_and_sync(state, yanked, :delete, reg_type)
-      %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
-    end
+    MingaEditor.Commands.Visual.execute(state, :cmd_cut)
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :cmd_cut) when is_pid(buf) do
-    if Buffer.read_only?(buf) do
-      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
-    else
-      {line, _col} = Buffer.cursor(buf)
-      yanked = Buffer.linewise_register_text(buf, line, line)
-      Buffer.delete_lines(buf, line, line)
-      Helpers.put_register_and_sync(state, yanked, :delete, :linewise)
+    case Buffer.cut_selection(buf, :linewise, :cursor, :delete) do
+      {:ok, text} ->
+        Helpers.put_register_and_sync(state, text, :delete, :linewise)
+
+      {:error, :read_only} ->
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
     end
   end
 
@@ -1343,7 +1330,7 @@ defmodule MingaEditor.Commands.Editing do
     end
   end
 
-  # ── Private cmd_copy/cmd_cut helpers ──────────────────────────────────────
+  # ── Private cmd_copy helper ───────────────────────────────────────────────
 
   @spec cmd_visual_yank_text(pid(), VisualState.t(), {non_neg_integer(), non_neg_integer()}) ::
           {String.t(), Registers.reg_type()}
@@ -1358,26 +1345,6 @@ defmodule MingaEditor.Commands.Editing do
         start_line = min(anchor_line, cursor_line)
         end_line = max(anchor_line, cursor_line)
         {Buffer.linewise_register_text(buf, start_line, end_line), :linewise}
-    end
-  end
-
-  @spec cmd_visual_delete_text(pid(), VisualState.t(), {non_neg_integer(), non_neg_integer()}) ::
-          {String.t(), Registers.reg_type()}
-  defp cmd_visual_delete_text(buf, ms, cursor) do
-    case ms.visual_type do
-      :char ->
-        text = Buffer.text_between_inclusive(buf, ms.visual_anchor, cursor)
-        Buffer.delete_range(buf, ms.visual_anchor, cursor)
-        {text, :charwise}
-
-      :line ->
-        {anchor_line, _} = ms.visual_anchor
-        {cursor_line, _} = cursor
-        start_line = min(anchor_line, cursor_line)
-        end_line = max(anchor_line, cursor_line)
-        text = Buffer.linewise_register_text(buf, start_line, end_line)
-        Buffer.delete_lines(buf, start_line, end_line)
-        {text, :linewise}
     end
   end
 

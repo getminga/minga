@@ -66,6 +66,46 @@ defmodule Minga.Buffer.Operation do
     {:edited, new_doc, delta}
   end
 
+  @doc "Cuts the selection to the current caret and returns the register text from the same document."
+  @spec cut_selection(
+          Document.t(),
+          Selection.kind(),
+          Document.position() | :cursor,
+          :delete | :change
+        ) ::
+          {String.t(), result()}
+  def cut_selection(doc, kind, :cursor, action),
+    do: cut_selection(doc, kind, Document.cursor(doc), action)
+
+  def cut_selection(doc, :characterwise, anchor, action) do
+    selection =
+      Selection.clamped_characterwise_in(Lines.snapshot(doc), anchor, Document.cursor(doc))
+
+    text = Selection.contents(doc, selection)
+
+    case delete_selection(doc, selection) do
+      {:edited, updated, delta} ->
+        style = if action == :delete, do: :block, else: :insertion
+        {text, {:edited, Cursor.normalize_caret(updated, style), delta}}
+
+      :unchanged ->
+        {text, :unchanged}
+    end
+  end
+
+  def cut_selection(doc, :linewise, {anchor_line, _}, action) do
+    {line, _} = Document.cursor(doc)
+
+    case action do
+      :change ->
+        change_lines(doc, anchor_line, line)
+
+      :delete ->
+        {Selection.linewise_register_text(doc, anchor_line, line),
+         delete_lines(doc, anchor_line, line)}
+    end
+  end
+
   @doc """
   Inserts delimiters around selected content, leaving the caret on the opening delimiter.
 

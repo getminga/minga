@@ -178,6 +178,18 @@ defmodule MingaEditor.Commands.CmdCopyCutTest do
       assert_receive {:clipboard_written, "hello"}, 200
     end
 
+    test "cutting a suffix returns Normal mode to the last surviving grapheme" do
+      buf = start_buffer("猫ab\r\nnext")
+      BufferProcess.move_to(buf, {0, 4})
+      state = build_state(buf) |> with_visual_mode(buf, {0, 3}, :char)
+      updated = Editing.execute(state, :cmd_cut)
+
+      assert register_entry(updated) == {"ab", :charwise}
+      assert BufferProcess.content(buf) == "猫\r\nnext"
+      assert BufferProcess.cursor(buf) == {0, 0}
+      assert_receive {:clipboard_written, "ab"}, 200
+    end
+
     test "deletes linewise selection" do
       buf = start_buffer("aaa\nbbb\nccc")
       BufferProcess.move_to(buf, {1, 0})

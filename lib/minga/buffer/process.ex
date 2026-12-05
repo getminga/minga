@@ -355,6 +355,18 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:replace_lines, start_line, end_line, new_text, source})
   end
 
+  @doc "Cuts a selection against the live caret in one buffer mailbox turn."
+  @spec cut_selection(
+          GenServer.server(),
+          Selection.kind(),
+          Document.position() | :cursor,
+          :delete | :change
+        ) ::
+          {:ok, String.t()} | {:error, :read_only}
+  def cut_selection(server, kind, anchor, action) do
+    GenServer.call(server, {:cut_selection, kind, anchor, action})
+  end
+
   @doc "Wraps the selection from the anchor to the current caret in one undo step."
   @spec wrap_selection(
           GenServer.server(),
@@ -2564,6 +2576,14 @@ defmodule Minga.Buffer.Process do
   def handle_call({:replace_lines, start_line, end_line, new_text, source}, _from, state) do
     result = Operation.replace_lines(state.document, start_line, end_line, new_text)
     {:reply, :ok, record_operation(state, result, source)}
+  end
+
+  def handle_call({:cut_selection, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:cut_selection, kind, anchor, action}, _from, state) do
+    {text, result} = Operation.cut_selection(state.document, kind, anchor, action)
+    {:reply, {:ok, text}, record_operation(state, result, EditSource.user())}
   end
 
   def handle_call({:wrap_selection, _, _, _, _}, _from, %{read_only: true} = state),

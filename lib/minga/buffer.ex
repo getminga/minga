@@ -684,6 +684,16 @@ defmodule Minga.Buffer do
               ),
               to: BufferProcess
 
+  @doc "Cuts the selection and returns the register text only when the buffer accepts the edit."
+  @spec cut_selection(
+          t(),
+          Minga.Buffer.Selection.kind(),
+          Document.position() | :cursor,
+          :delete | :change
+        ) ::
+          {:ok, String.t()} | {:error, :read_only}
+  defdelegate cut_selection(server, kind, anchor, action), to: BufferProcess
+
   @doc "Wraps the selection from the anchor to the current caret in one undo step."
   @spec wrap_selection(
           t(),
