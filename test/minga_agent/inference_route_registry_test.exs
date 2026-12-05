@@ -170,7 +170,7 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
     [entry] = InferenceRouteRegistry.list(registry)
     :ok = InferenceRouteRegistry.unregister_source(registry, {:extension, :one})
 
-    assert :ok =
+    assert :discarded =
              GenServer.call(
                registry,
                {:refreshed, "fixture", entry.registration, entry.availability_version,
@@ -364,12 +364,12 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
 
       {:ok, unavailable} = Status.new({:unavailable, :stale, "Stale check."})
 
-      :ok =
-        GenServer.call(
-          registry,
-          {:refreshed, "fixture", old.registration, old.availability_version, unavailable,
-           {:ok, [FixtureInferenceRoute.model(id: "stale")]}, nil}
-        )
+      assert :discarded =
+               GenServer.call(
+                 registry,
+                 {:refreshed, "fixture", old.registration, old.availability_version, unavailable,
+                  {:ok, [FixtureInferenceRoute.model(id: "stale")]}, nil}
+               )
 
       assert {:ok, %Entry{models: [%{id: "fresh"}], status: %Status{availability: :unknown}}} =
                InferenceRouteRegistry.lookup(registry, "fixture")
@@ -383,16 +383,50 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
       :ok = InferenceRouteRegistry.report_status(registry, reporter, {:ready, "newer"})
       {:ok, unavailable} = Status.new({:unavailable, :stale, "Stale check."})
 
-      :ok =
-        GenServer.call(
-          registry,
-          {:refreshed, "fixture", before_report.registration, before_report.availability_version,
-           unavailable, {:ok, [FixtureInferenceRoute.model(id: "listed")]}, nil}
-        )
+      assert :discarded =
+               GenServer.call(
+                 registry,
+                 {:refreshed, "fixture", before_report.registration,
+                  before_report.availability_version, unavailable,
+                  {:ok, [FixtureInferenceRoute.model(id: "listed")]}, nil}
+               )
 
       assert {:ok,
               %Entry{models: [%{id: "listed"}], status: %Status{availability: {:ready, "newer"}}}} =
                InferenceRouteRegistry.lookup(registry, "fixture")
+    end
+
+    test "only installed availability returns evidence, and usage does not replace its guard",
+         %{registry: registry} do
+      {:ok, reporter} = InferenceRouteRegistry.register(registry, spec({:extension, :one}))
+      generation = :atomics.new(1, [])
+
+      assert [{:accepted, %{status: %Status{availability: {:ready, account}}}, guard}] =
+               InferenceRouteRegistry.refresh_availability_results(registry, [])
+
+      assert {:ok, _, ^guard} = InferenceRouteRegistry.lookup_guarded(registry, "fixture")
+      assert :ok = InferenceRouteRegistry.report_usage(registry, reporter, [])
+      assert {:ok, _, ^guard} = InferenceRouteRegistry.lookup_guarded(registry, "fixture")
+
+      assert [:discarded] =
+               InferenceRouteRegistry.refresh_availability_results(registry,
+                 generation: {generation, 1, 1}
+               )
+
+      assert {:ok, _, ^guard} = InferenceRouteRegistry.lookup_guarded(registry, "fixture")
+      assert :ok = InferenceRouteRegistry.report_status(registry, reporter, {:ready, account})
+      assert {:ok, _, ^guard} = InferenceRouteRegistry.lookup_guarded(registry, "fixture")
+
+      assert :ok =
+               InferenceRouteRegistry.report_status(
+                 registry,
+                 reporter,
+                 {:unavailable, :offline, "Offline."}
+               )
+
+      assert :atomics.get(guard, 1) == 0
+      assert {:ok, _, changed_guard} = InferenceRouteRegistry.lookup_guarded(registry, "fixture")
+      assert changed_guard != guard
     end
 
     test "a refresh can be limited to one route", %{registry: registry} do

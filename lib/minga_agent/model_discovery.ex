@@ -25,6 +25,19 @@ defmodule MingaAgent.ModelDiscovery do
   @typep credential_versions :: {integer(), integer(), integer()}
   @type token :: {:atomics.atomics_ref(), credential_versions(), integer()}
   @type snapshot :: {:ok, [ModelCandidate.t()], String.t() | nil, token() | nil}
+  @opaque route_admission :: %{
+            owner: pid(),
+            session: pid(),
+            key: term(),
+            generation: :atomics.atomics_ref(),
+            api_version: integer(),
+            registry: pid(),
+            route_id: String.t(),
+            registration: reference(),
+            guard: :atomics.atomics_ref(),
+            path: String.t() | nil,
+            file_revision: term()
+          }
   @typep context :: map()
   @typep state :: map()
 
@@ -166,6 +179,40 @@ defmodule MingaAgent.ModelDiscovery do
       do: GenServer.call(__MODULE__, {:check_route, session, selection, opts, route_id}, 15_000),
       else: {:error, :not_found}
   end
+
+  @doc "Obtains current credential and registry evidence for an exact contributed selection, without awaiting probes."
+  @spec route_admission(pid(), ModelSelection.t(), keyword()) ::
+          {:ok, route_admission()} | {:error, String.t()}
+  def route_admission(
+        session,
+        %ModelSelection{route: %{origin: {:contributed, id, _}}} = selection,
+        opts
+      ) do
+    if ensure_started() == :ok,
+      do: GenServer.call(__MODULE__, {:route_admission, session, selection, opts}),
+      else: refreshing_route(id)
+  catch
+    :exit, _reason -> refreshing_route(id)
+  end
+
+  @doc "Revalidates the original admission at commit, without calling a process or provider."
+  @spec validate_route_admission(route_admission()) :: :ok | {:error, String.t()}
+  def validate_route_admission(proof) do
+    if proof.file_revision == file_revision(proof.path) and
+         Process.whereis(__MODULE__) == proof.owner and Process.alive?(proof.session) and
+         Process.alive?(proof.registry) and
+         :ets.lookup_element(@table, {:generation, proof.key}, 2, nil) == proof.generation and
+         :atomics.get(proof.generation, 3) == proof.api_version and
+         :atomics.get(proof.guard, 1) == 1,
+       do: :ok,
+       else: refreshing_route(proof.route_id)
+  rescue
+    ArgumentError -> refreshing_route(proof.route_id)
+  end
+
+  @spec refreshing_route(String.t()) :: {:error, String.t()}
+  defp refreshing_route(id),
+    do: {:error, "The #{id} model route is refreshing. Try again in /model."}
 
   @doc "Updates only the exact session's current selection annotation."
   @spec selection_changed(pid(), ModelSelection.t() | nil) :: :ok
@@ -320,6 +367,110 @@ defmodule MingaAgent.ModelDiscovery do
     end
   end
 
+  def handle_call({:route_admission, session, selection, opts}, _from, state) do
+    {state, key} = register_session(state, session, nil, opts)
+    state = refresh(state, key, false)
+    {state, result} = admit_route(state, key, session, selection)
+    {:reply, result, state}
+  end
+
+  @spec admit_route(state(), term(), pid(), ModelSelection.t()) ::
+          {state(), {:ok, route_admission()} | {:error, String.t()}}
+  defp admit_route(
+         state,
+         key,
+         session,
+         %ModelSelection{route: %{origin: {:contributed, id, _}}} = selection
+       ) do
+    context = Map.fetch!(state.contexts, key)
+    {path, _} = context.paths
+    {previous, _} = context.file_revisions
+    revision = file_revision(path)
+
+    state =
+      if changed_revision?(previous, revision) do
+        invalidate(context.generation, :api_key)
+        reset_credentials(state, key)
+      else
+        state
+      end
+
+    context = Map.fetch!(state.contexts, key)
+    registry = registry_pid(context)
+
+    case guarded_route(registry, id) do
+      {:ok, entry, guard} ->
+        operation = {:route, id, entry.registration}
+
+        cond do
+          :atomics.get(context.generation, 3) != context.api_version ->
+            {refresh(state, key, false), refreshing_route(id)}
+
+          not route_verified?(context, operation, guard, revision) ->
+            {refresh_route(state, key, entry), refreshing_route(id)}
+
+          match?({:unavailable, _, _}, entry.status.availability) ->
+            {:unavailable, _, remedy} = entry.status.availability
+            {state, {:error, remedy}}
+
+          entry.status.availability == :unknown ->
+            {refresh_route(state, key, entry), refreshing_route(id)}
+
+          true ->
+            {state,
+             build_route_admission(
+               context,
+               key,
+               session,
+               selection,
+               {registry, entry, guard},
+               revision
+             )}
+        end
+
+      {:error, :not_found} ->
+        {state, {:error, InferenceRouteRegistry.unregistered_message(id)}}
+    end
+  end
+
+  @spec build_route_admission(
+          context(),
+          term(),
+          pid(),
+          ModelSelection.t(),
+          {pid(), InferenceRouteRegistry.Entry.t(), :atomics.atomics_ref()},
+          term()
+        ) ::
+          {:ok, route_admission()} | {:error, String.t()}
+  defp build_route_admission(context, key, session, selection, {registry, entry, guard}, revision) do
+    {path, _} = context.paths
+
+    proof = %{
+      owner: self(),
+      session: session,
+      key: key,
+      generation: context.generation,
+      api_version: context.api_version,
+      registry: registry,
+      route_id: entry.spec.id,
+      registration: entry.registration,
+      guard: guard,
+      path: path,
+      file_revision: revision
+    }
+
+    with :ok <- ModelResolver.validate_contributed_selection(selection, entry),
+         :ok <- validate_route_admission(proof) do
+      {:ok, proof}
+    end
+  end
+
+  @spec route_verified?(context(), term(), :atomics.atomics_ref(), term()) :: boolean()
+  defp route_verified?(%{paths: {nil, _}}, _operation, _guard, _revision), do: true
+
+  defp route_verified?(context, operation, guard, revision),
+    do: Map.get(context.verified_routes, operation) == {guard, revision}
+
   @impl true
   def handle_info({:minga_event, :option_changed, %{name: name}}, state)
       when name in [:agent_model_favorites, :agent_models, :agent_max_tokens] do
@@ -433,7 +584,7 @@ defmodule MingaAgent.ModelDiscovery do
         notice: nil,
         refreshed: nil,
         routes: MapSet.new(),
-        blocked_routes: MapSet.new(),
+        verified_routes: %{},
         route_guards: %{},
         dirty?: false,
         ready?: false,
@@ -483,17 +634,6 @@ defmodule MingaAgent.ModelDiscovery do
     candidates = reject_credentials(context.candidates, oauth_changed?, api_changed?)
     {api_revision, oauth_revision} = context.file_revisions
 
-    blocked_routes =
-      if api_changed? do
-        context.blocked_routes
-        |> MapSet.union(context.routes)
-        |> MapSet.union(
-          MapSet.new(list_routes(registry(context)), &{:route, &1.spec.id, &1.registration})
-        )
-      else
-        context.blocked_routes
-      end
-
     context = %{
       context
       | version: version,
@@ -508,7 +648,7 @@ defmodule MingaAgent.ModelDiscovery do
         candidates: candidates,
         refreshed: nil,
         routes: if(api_changed?, do: MapSet.new(), else: context.routes),
-        blocked_routes: blocked_routes,
+        verified_routes: if(api_changed?, do: %{}, else: context.verified_routes),
         dirty?: false,
         ready?: false,
         notice: if(oauth_changed?, do: nil, else: context.notice)
@@ -619,18 +759,33 @@ defmodule MingaAgent.ModelDiscovery do
   defp install(state, key, context, :apple, result),
     do: state |> put_context(key, %{context | apple: result}) |> rebuild(key)
 
-  defp install(state, key, context, {:route, id, registration} = operation, result)
-       when is_list(result) do
-    if Enum.any?(result, &(&1.spec.id == id and &1.registration == registration)) and
-         MapSet.member?(context.blocked_routes, operation) do
-      state
-      |> put_context(key, %{
-        context
-        | blocked_routes: MapSet.delete(context.blocked_routes, operation)
-      })
-      |> rebuild(key)
-    else
-      state
+  defp install(
+         state,
+         key,
+         context,
+         {:route, id, registration} = operation,
+         {revision, [{:accepted, %{registration: registration} = accepted, guard}]}
+       ) do
+    {path, _} = context.paths
+    registry = registry_pid(context)
+
+    case guarded_route(registry, id) do
+      {:ok, %{registration: ^registration, availability_version: version}, ^guard}
+      when version == accepted.availability_version ->
+        if revision == file_revision(path) do
+          state
+          |> put_context(key, %{
+            context
+            | verified_routes: Map.put(context.verified_routes, operation, {guard, revision})
+          })
+          |> rebuild(key)
+        else
+          invalidate(context.generation, :api_key)
+          reset_credentials(state, key)
+        end
+
+      _superseded ->
+        state
     end
   end
 
@@ -743,7 +898,7 @@ defmodule MingaAgent.ModelDiscovery do
       put_context(state, key, %{
         context
         | routes: MapSet.intersection(context.routes, active),
-          blocked_routes: MapSet.intersection(context.blocked_routes, active)
+          verified_routes: Map.take(context.verified_routes, MapSet.to_list(active))
       })
 
     Enum.reduce(entries, state, fn entry, acc ->
@@ -765,29 +920,54 @@ defmodule MingaAgent.ModelDiscovery do
         {api_path, _} = context.paths
         before = file_revision(api_path)
 
-        InferenceRouteRegistry.refresh_availability(registry(context),
-          route_ids: [entry.spec.id],
-          registration: entry.registration,
-          generation: {context.generation, 3, context.api_version},
-          generation_check: fn ->
-            if changed_revision?(before, file_revision(api_path)) do
-              invalidate(context.generation, :api_key)
-              GenServer.cast(__MODULE__, {:credential_files_changed, [key]})
-              false
-            else
-              true
+        result =
+          InferenceRouteRegistry.refresh_availability_results(registry(context),
+            route_ids: [entry.spec.id],
+            registration: entry.registration,
+            generation: {context.generation, 3, context.api_version},
+            generation_check: fn ->
+              cond do
+                :atomics.get(context.generation, 3) != context.api_version ->
+                  false
+
+                changed_revision?(before, file_revision(api_path)) ->
+                  invalidate_probe_generation(context, key)
+                  false
+
+                true ->
+                  true
+              end
+            end,
+            route_credential_fn: fn id ->
+              case Credentials.route_credential(id, credential_opts(context)) do
+                {:ok, credential} -> {:ok, credential}
+                {:error, {:route_unavailable, remedy}} -> {:error, remedy}
+              end
             end
-          end,
-          route_credential_fn: fn id ->
-            case Credentials.route_credential(id, credential_opts(context)) do
-              {:ok, credential} -> {:ok, credential}
-              {:error, {:route_unavailable, remedy}} -> {:error, remedy}
-            end
-          end
-        )
+          )
+
+        {before, result}
       end)
 
     put_context(state, key, %{context | routes: MapSet.put(context.routes, op)})
+  end
+
+  # An obsolete probe must not invalidate the newer generation that superseded it.
+  @spec invalidate_probe_generation(context(), term()) :: :ok
+  defp invalidate_probe_generation(context, key) do
+    case :atomics.compare_exchange(
+           context.generation,
+           3,
+           context.api_version,
+           context.api_version + 1
+         ) do
+      :ok ->
+        :atomics.add(context.generation, 1, 1)
+        GenServer.cast(__MODULE__, {:credential_files_changed, [key]})
+
+      _superseded ->
+        :ok
+    end
   end
 
   @spec reply_route_waiters(state(), term()) :: state()
@@ -868,16 +1048,23 @@ defmodule MingaAgent.ModelDiscovery do
         )
       )
 
-    blocked_ids = MapSet.new(context.blocked_routes, fn {:route, id, _} -> id end)
-
     candidates =
-      Enum.reject(candidates, fn
-        %{selection: %{route: %{origin: {:contributed, id, _}}}} ->
-          MapSet.member?(blocked_ids, id)
+      case context.paths do
+        {nil, _} ->
+          candidates
 
-        _ ->
-          false
-      end)
+        {_path, _} ->
+          verified =
+            Map.new(context.verified_routes, fn {{:route, id, _}, {guard, _}} -> {id, guard} end)
+
+          Enum.reject(candidates, fn
+            %{selection: %{route: %{origin: {:contributed, id, _}}}} ->
+              not Map.has_key?(verified, id) or Map.get(verified, id) != Map.get(route_guards, id)
+
+            _ ->
+              false
+          end)
+      end
 
     usage =
       if registry_pid(context),
@@ -1098,6 +1285,16 @@ defmodule MingaAgent.ModelDiscovery do
           {:ok, InferenceRouteRegistry.Entry.t()} | {:error, :not_found}
   defp lookup_route(context, id) do
     InferenceRouteRegistry.lookup(registry(context), id)
+  catch
+    :exit, _reason -> {:error, :not_found}
+  end
+
+  @spec guarded_route(pid() | nil, String.t()) ::
+          {:ok, InferenceRouteRegistry.Entry.t(), :atomics.atomics_ref()} | {:error, :not_found}
+  defp guarded_route(nil, _id), do: {:error, :not_found}
+
+  defp guarded_route(registry, id) do
+    InferenceRouteRegistry.lookup_guarded(registry, id)
   catch
     :exit, _reason -> {:error, :not_found}
   end

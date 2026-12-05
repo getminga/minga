@@ -459,11 +459,38 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
-  @spec contributed_declaration_unchanged(Stored.t(), Route.t(), RouteModel.t()) ::
+  @spec contributed_declaration_unchanged(
+          Stored.t() | ModelSelection.t(),
+          Route.t(),
+          RouteModel.t()
+        ) ::
           :ok | {:error, :declaration_changed}
-  defp contributed_declaration_unchanged(%Stored{route: route, policy: policy}, expected, model) do
+  defp contributed_declaration_unchanged(%{route: route, policy: policy}, expected, model) do
     with :ok <- route_declaration_unchanged(expected, route) do
       if contributed_policy_matches?(policy, model), do: :ok, else: {:error, :declaration_changed}
+    end
+  end
+
+  @doc "Validates the exact selected model and policy against an already-read contributed entry."
+  @spec validate_contributed_selection(ModelSelection.t(), RouteEntry.t()) ::
+          :ok | {:error, String.t()}
+  def validate_contributed_selection(
+        %ModelSelection{
+          route: %Route{origin: {:contributed, route_id, model_id}},
+          credential: %RouteOwned{route_id: route_id, account_ref: account}
+        } = selection,
+        %RouteEntry{spec: %{id: route_id}} = entry
+      ) do
+    with {:ok, model} <- RouteEntry.model(entry, model_id),
+         {:ok, route} <- contributed_route(entry.spec, model),
+         :ok <- contributed_declaration_unchanged(selection, route, model) do
+      if account == RouteStatus.account_label(entry.status),
+        do: :ok,
+        else: {:error, "The #{route_id} model route account changed. Choose it again in /model."}
+    else
+      _changed ->
+        {:error,
+         "The #{route_id} model route or its model declaration changed. Choose it again in /model."}
     end
   end
 

@@ -103,6 +103,11 @@ defmodule MingaAgent.InferenceRouteRegistry do
   @spec lookup(server(), String.t()) :: {:ok, Entry.t()} | {:error, :not_found}
   def lookup(server, id) when is_binary(id), do: GenServer.call(server, {:lookup, id})
 
+  @doc "Reads the exact entry and its admission guard from one registry state."
+  @spec lookup_guarded(server(), String.t()) ::
+          {:ok, Entry.t(), :atomics.atomics_ref()} | {:error, :not_found}
+  def lookup_guarded(server, id), do: GenServer.call(server, {:lookup_guarded, id})
+
   @doc "Lists registered routes sorted by id."
   @spec list(server()) :: [Entry.t()]
   def list(server), do: GenServer.call(server, :list)
@@ -201,6 +206,16 @@ defmodule MingaAgent.InferenceRouteRegistry do
   """
   @spec refresh_availability(server(), keyword()) :: [Entry.t()]
   def refresh_availability(server, opts \\ []) do
+    refresh_availability_results(server, opts)
+    list(server)
+  end
+
+  @typedoc "Whether a probe's availability was actually installed, with its exact resulting guard."
+  @type refresh_result :: {:accepted, Entry.t(), :atomics.atomics_ref()} | :discarded
+
+  @doc "Refreshes routes and returns the installation disposition of each check."
+  @spec refresh_availability_results(server(), keyword()) :: [refresh_result()]
+  def refresh_availability_results(server, opts) do
     timeout = Keyword.get(opts, :timeout, @default_availability_timeout)
     models_timeout = Keyword.get(opts, :models_timeout, timeout)
     credential_fn = Keyword.get(opts, :route_credential_fn, fn _route_id -> {:ok, nil} end)
@@ -218,19 +233,19 @@ defmodule MingaAgent.InferenceRouteRegistry do
     checked = Enum.map(checks, &await_availability(&1, deadline))
     models_deadline = System.monotonic_time(:millisecond) + models_timeout
 
-    checked
-    |> Enum.map(&await_models(&1, models_deadline))
-    |> Enum.each(fn {entry, status, models} ->
+    Enum.map(checked, fn check ->
+      {entry, status, models} = await_models(check, models_deadline)
+
       if Keyword.get(opts, :generation_check, fn -> true end).() do
         GenServer.call(
           server,
           {:refreshed, entry.spec.id, entry.registration, entry.availability_version, status,
            models, Keyword.get(opts, :generation)}
         )
+      else
+        :discarded
       end
     end)
-
-    list(server)
   end
 
   @impl true
@@ -274,6 +289,16 @@ defmodule MingaAgent.InferenceRouteRegistry do
     reply =
       case Map.fetch(state.routes, id) do
         {:ok, entry} -> {:ok, entry}
+        :error -> {:error, :not_found}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:lookup_guarded, id}, _from, state) do
+    reply =
+      case Map.fetch(state.routes, id) do
+        {:ok, entry} -> {:ok, entry, Map.fetch!(state.discovery_guards, id)}
         :error -> {:error, :not_found}
       end
 
@@ -333,9 +358,10 @@ defmodule MingaAgent.InferenceRouteRegistry do
         state
       ) do
     if is_nil(generation) or generation_current?(generation) do
-      {:reply, :ok, install_refreshed(state, id, registration, version, status, models)}
+      {result, state} = install_refreshed(state, id, registration, version, status, models)
+      {:reply, result, state}
     else
-      {:reply, :ok, state}
+      {:reply, :discarded, state}
     end
   end
 
@@ -377,18 +403,19 @@ defmodule MingaAgent.InferenceRouteRegistry do
           non_neg_integer(),
           Status.t(),
           models_result()
-        ) :: state()
+        ) :: {refresh_result(), state()}
   defp install_refreshed(state, id, registration, version, status, models) do
     case Map.fetch(state.routes, id) do
       {:ok, %Entry{registration: ^registration, availability_version: ^version} = entry} ->
         entry = entry |> refreshed_models(models) |> Entry.availability_updated()
-        put_status(state, entry, Status.with_availability(entry.status, status))
+        state = put_status(state, entry, Status.with_availability(entry.status, status))
+        {{:accepted, Map.fetch!(state.routes, id), Map.fetch!(state.discovery_guards, id)}, state}
 
       {:ok, %Entry{registration: ^registration} = entry} ->
-        put_route(state, refreshed_models(entry, models))
+        {:discarded, put_route(state, refreshed_models(entry, models))}
 
       _replaced_or_removed ->
-        state
+        {:discarded, state}
     end
   end
 
@@ -453,7 +480,7 @@ defmodule MingaAgent.InferenceRouteRegistry do
 
     state =
       if previous.models != entry.models or
-           Status.account_label(previous.status) != Status.account_label(entry.status),
+           previous.status.availability != entry.status.availability,
          do: replace_discovery_guard(state, spec.id),
          else: state
 

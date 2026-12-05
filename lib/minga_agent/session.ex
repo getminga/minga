@@ -8740,7 +8740,7 @@ defmodule MingaAgent.Session do
        ) do
     opts = model_resolution_opts(state, require_apple_ready: false)
 
-    case resolve_model_choice(intent, opts) |> validate_discovered_route() do
+    case resolve_model_choice(intent, opts) do
       {:ok, %ModelSelection{route: %{request_provider: :apple}}} ->
         stage_apple_model_selection(state, intent, caller, opts)
 
@@ -8775,31 +8775,6 @@ defmodule MingaAgent.Session do
   end
 
   defp resolve_model_choice(intent, opts), do: ModelResolver.resolve(intent, opts)
-
-  @spec validate_discovered_route(
-          {:ok, ModelSelection.t()}
-          | {:error, ModelResolver.resolution_error()}
-        ) ::
-          {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}
-  defp validate_discovered_route(
-         {:ok, %ModelSelection{route: %{origin: {:contributed, _, _}}} = selection} = resolved
-       ) do
-    case cached_available_models(self()) do
-      {:ok, rows, _, {_, {_, _, api_version}, _}} when api_version > 0 ->
-        if Enum.any?(rows, &(ModelSelection.id(&1.selection) == ModelSelection.id(selection))) do
-          resolved
-        else
-          {:error,
-           {:invalid_model_selection,
-            "Model availability is being refreshed. Choose the model again in /model."}}
-        end
-
-      _ ->
-        resolved
-    end
-  end
-
-  defp validate_discovered_route(resolved), do: resolved
 
   @spec stage_apple_model_selection(state(), ModelResolver.intent(), pid(), keyword()) ::
           {:reply, term(), state()}
@@ -10183,22 +10158,37 @@ defmodule MingaAgent.Session do
 
   defp model_change_allowed(_state), do: :ok
 
+  @typep route_admission :: ModelDiscovery.route_admission() | :not_required
+
   @spec apply_resolved_model_selection(state(), ModelSelection.t()) ::
           {:ok, state()} | {:error, term()}
   defp apply_resolved_model_selection(state, selection) do
-    with :ok <- model_change_allowed(state), do: apply_allowed_model_selection(state, selection)
+    with :ok <- model_change_allowed(state),
+         {:ok, admission} <- route_admission(state, selection) do
+      apply_allowed_model_selection(state, selection, admission)
+    end
   end
 
-  @spec apply_allowed_model_selection(state(), ModelSelection.t()) ::
+  @spec route_admission(state(), ModelSelection.t()) ::
+          {:ok, route_admission()} | {:error, String.t()}
+  defp route_admission(
+         state,
+         %ModelSelection{route: %{origin: {:contributed, _, _}}} = selection
+       ),
+       do: ModelDiscovery.route_admission(self(), selection, state.model_discovery_opts)
+
+  defp route_admission(_state, _selection), do: {:ok, :not_required}
+
+  @spec apply_allowed_model_selection(state(), ModelSelection.t(), route_admission()) ::
           {:ok, state()} | {:error, term()}
-  defp apply_allowed_model_selection(%{provider: provider} = state, selection)
+  defp apply_allowed_model_selection(%{provider: provider} = state, selection, admission)
        when ProviderLifecycle.is_detached(provider) do
     prepared =
       state |> install_model_selection(selection) |> install_credential_readiness(:configured)
 
     case start_loaded_provider(prepared) do
       {:ok, staged} ->
-        case commit_model_selection(staged, state, selection) do
+        case commit_model_selection(staged, state, selection, admission) do
           {:ok, committed} ->
             {:ok, finish_loaded_provider_attachment(committed, state.provider)}
 
@@ -10212,16 +10202,16 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp apply_allowed_model_selection(state, selection) do
-    commit_model_selection(state, state, selection)
+  defp apply_allowed_model_selection(state, selection, admission) do
+    commit_model_selection(state, state, selection, admission)
   end
 
-  @spec commit_model_selection(state(), state(), ModelSelection.t()) ::
+  @spec commit_model_selection(state(), state(), ModelSelection.t(), route_admission()) ::
           {:ok, state()} | {:error, term()}
-  defp commit_model_selection(state, previous, selection) do
+  defp commit_model_selection(state, previous, selection, admission) do
     operation = {:model, selection, model_transition(previous.model_selection, selection)}
 
-    with {:ok, committed, :ok} <- refresh_continuation_prefix(state, operation) do
+    with {:ok, committed, :ok} <- refresh_continuation_prefix(state, operation, :wait, admission) do
       {:ok,
        committed
        |> commit_connection_selection(previous)
@@ -11016,31 +11006,34 @@ defmodule MingaAgent.Session do
   # `:defer` answers `{:pending, token}` when the provider is still counting the prefix, and
   # the provider's `{:prefix_preview_ready, token, reply}` finishes it; `:wait` waits for that
   # report for a short time and refuses after it.
-  @spec refresh_continuation_prefix(state(), term(), :wait | :defer) ::
+  @spec refresh_continuation_prefix(state(), term(), :wait | :defer, route_admission()) ::
           {:ok, state(), term()} | {:pending, reference()} | {:error, term()}
-  defp refresh_continuation_prefix(state, operation, wait \\ :wait)
+  defp refresh_continuation_prefix(state, operation, wait \\ :wait, admission \\ :not_required)
 
   defp refresh_continuation_prefix(
          %{continuation: %Continuation{active_request: %Request{}}},
          _operation,
-         _wait
+         _wait,
+         _admission
        ),
        do: {:error, :request_active}
 
   defp refresh_continuation_prefix(
          %{continuation: %Continuation{tool_checkpoint: %{}}},
          _operation,
-         _wait
+         _wait,
+         _admission
        ),
        do: {:error, :effect_reconciliation_required}
 
-  defp refresh_continuation_prefix(%{admission: %{}}, _operation, _wait),
+  defp refresh_continuation_prefix(%{admission: %{}}, _operation, _wait, _admission),
     do: {:error, :request_active}
 
   defp refresh_continuation_prefix(
          %{provider: %{module: MingaAgent.Providers.Native}} = state,
          operation,
-         wait
+         wait,
+         admission
        ) do
     provider_pid = ProviderLifecycle.pid(state.provider)
 
@@ -11066,7 +11059,7 @@ defmodule MingaAgent.Session do
            state.prefix_count_wait
          ) do
       {:ok, candidate, token, result} ->
-        commit_native_prefix_preview(state, operation, candidate, token, result)
+        commit_native_prefix_preview(state, operation, candidate, token, result, admission)
 
       {:pending, token} ->
         {:pending, token}
@@ -11076,7 +11069,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp refresh_continuation_prefix(state, :current, _wait) do
+  defp refresh_continuation_prefix(state, :current, _wait, _admission) do
     case state.provider.module.get_state(ProviderLifecycle.pid(state.provider)) do
       {:ok, %{system_prompt: prompt}} when is_binary(prompt) ->
         identity = %{native_contract: :provider_owned, provider: state.provider.module}
@@ -11094,7 +11087,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp refresh_continuation_prefix(_state, _operation, _wait),
+  defp refresh_continuation_prefix(_state, _operation, _wait, _admission),
     do: {:error, :provider_prefix_transition_unavailable}
 
   @spec question_schema_enabled?(state(), Prefix.t() | :unknown, term()) :: boolean()
@@ -11202,16 +11195,25 @@ defmodule MingaAgent.Session do
           term(),
           MingaAgent.Session.Prefix.t(),
           reference(),
-          term()
+          term(),
+          route_admission()
         ) ::
           {:ok, state(), term()} | {:error, term()}
-  defp commit_native_prefix_preview(state, operation, prefix, token, result) do
+  defp commit_native_prefix_preview(
+         state,
+         operation,
+         prefix,
+         token,
+         result,
+         admission \\ :not_required
+       ) do
     provider = ProviderLifecycle.pid(state.provider)
 
     with {:ok, status, continuation} <-
            transition_model_prefix(state.continuation, operation, prefix),
          :ok <- validate_native_prefix_preview(provider, token, continuation.messages),
          candidate = prefix_transition_candidate(state, operation, continuation),
+         :ok <- validate_route_admission(admission),
          {:ok, committed} <- commit_prefix_transition(state, candidate, status),
          :ok <- GenServer.call(provider, {:commit_prefix_preview, token}) do
       committed =
@@ -11226,6 +11228,10 @@ defmodule MingaAgent.Session do
         error
     end
   end
+
+  @spec validate_route_admission(route_admission()) :: :ok | {:error, String.t()}
+  defp validate_route_admission(:not_required), do: :ok
+  defp validate_route_admission(admission), do: ModelDiscovery.validate_route_admission(admission)
 
   @spec transition_model_prefix(Continuation.t(), term(), Prefix.t()) ::
           {:ok, :applied | :unchanged, Continuation.t()} | {:error, term()}
