@@ -91,6 +91,15 @@ defmodule MingaEditor.ChangeRecorder do
   @spec get_last_change(t()) :: change() | nil
   def get_last_change(%__MODULE__{last_change: lc}), do: lc
 
+  @doc "Keeps the accepted join count for dot repeat, without replacing the change being replayed."
+  @spec record_join(t(), pos_integer()) :: t()
+  def record_join(%__MODULE__{phase: {:replaying, _, _}} = rec, _count), do: rec
+
+  def record_join(%__MODULE__{} = rec, count) do
+    keys = if count > 2, do: replace_count([{?J, 0}], count), else: [{?J, 0}]
+    put_change(cancel_recording(rec), keys)
+  end
+
   @spec record_review(t(), :keep | :reject, pos_integer()) :: t()
   def record_review(%__MODULE__{} = rec, decision, count) do
     settled = cancel_recording(rec)

@@ -18,6 +18,7 @@ defmodule MingaEditor.Commands.Editing do
   alias MingaEditor.ChangeTracking
   alias MingaEditor.Commands.Helpers
   alias MingaEditor.Indent
+  alias MingaEditor.MacroReplay
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
@@ -182,8 +183,19 @@ defmodule MingaEditor.Commands.Editing do
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:join_lines, count}) do
     {version, {line, _col}} = Buffer.inspection_marker(buf)
-    join_next_rows(buf, version, line, max(count - 1, 1))
-    state
+
+    requested = max(count, 2)
+
+    case join_next_rows(buf, version, line, requested - 1) do
+      :error ->
+        state |> ChangeTracking.abort_replay() |> MacroReplay.abort()
+
+      {:ok, 1} when requested == 2 ->
+        state |> ChangeTracking.abort_replay() |> MacroReplay.abort()
+
+      {:ok, remaining} ->
+        ChangeTracking.record_join(state, requested - remaining)
+    end
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:replace_char, char}) do
@@ -1152,8 +1164,9 @@ defmodule MingaEditor.Commands.Editing do
     end
   end
 
-  @spec join_next_rows(pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()) :: :ok
-  defp join_next_rows(_buf, _version, _line, 0), do: :ok
+  @spec join_next_rows(pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, non_neg_integer()} | :error
+  defp join_next_rows(_buf, _version, _line, 0), do: {:ok, 0}
 
   defp join_next_rows(buf, version, line, remaining) do
     next_terminated? = line + 2 < Buffer.line_count(buf)
@@ -1166,11 +1179,12 @@ defmodule MingaEditor.Commands.Editing do
 
         case join_rows(buf, version, line, left, byte_size(first) - byte_size(left) + 1, right) do
           {:ok, joined_version} -> join_next_rows(buf, joined_version, line, remaining - 1)
-          {:error, _reason} -> :ok
+          {:error, _reason} -> :error
         end
 
       _no_next_line ->
-        :ok
+        # Vim rejects a two-line join without a neighbor, but clamps a larger count.
+        {:ok, remaining}
     end
   end
 

@@ -62,6 +62,27 @@ defmodule MingaEditor.Commands.JoinLinesTest do
     end
   end
 
+  test "a failed two-line join preserves the last change and clears its count" do
+    for ending <- ["", "\n", "\r\n"], join <- ["J", "1J", "2J"] do
+      ctx = start_editor("abcd" <> ending)
+      send_keys_sync(ctx, "x" <> join <> ".")
+      assert buffer_content(ctx) == "cd" <> ending
+    end
+  end
+
+  test "dot repeats the accepted row count when J reaches EOF" do
+    for {keys, result} <- [
+          {"Gk4Jgg.", "a b\nc\nd\ne\nf g"},
+          {"G4Jgg.", "a b\nc\nd\ne\nf\ng"},
+          {"Gk4Jgg3.", "a b c\nd\ne\nf g"},
+          {"Gkk99Jgg.", "a b c\nd\ne f g"}
+        ] do
+      ctx = start_editor("a\nb\nc\nd\ne\nf\ng")
+      send_keys_sync(ctx, keys)
+      assert buffer_content(ctx) == result
+    end
+  end
+
   test "dot repeats the recorded join count and accepts an explicit replacement count" do
     ctx = start_editor("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine")
     send_keys_sync(ctx, "3Jj.")

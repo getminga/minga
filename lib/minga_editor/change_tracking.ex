@@ -54,6 +54,13 @@ defmodule MingaEditor.ChangeTracking do
     end
   end
 
+  @doc "Records a join after the command has accepted its range."
+  @spec record_join(state(), pos_integer()) :: state()
+  def record_join(state, count) do
+    rec = Editing.change_recorder(state)
+    Editing.set_change_recorder(state, ChangeRecorder.record_join(rec, count))
+  end
+
   @doc """
   Replays the last recorded change, optionally with a new count.
 
@@ -237,8 +244,6 @@ defmodule MingaEditor.ChangeTracking do
   defp editing_command?({:delete_lines_counted, _}), do: true
   defp editing_command?(:change_line), do: true
   defp editing_command?({:change_lines_counted, _}), do: true
-  defp editing_command?(:join_lines), do: true
-  defp editing_command?({:join_lines, _}), do: true
   defp editing_command?(:toggle_case), do: true
   defp editing_command?(:indent_line), do: true
   defp editing_command?(:dedent_line), do: true
