@@ -128,6 +128,17 @@ defmodule MingaEditor.Shell.Traditional.WhichKeyWorkflow do
 
   def dismiss_scope(state), do: state
 
+  @doc "Drops the departing pane's key prefix without effects, so a staged focus can still be rejected."
+  @spec leave_pane(EditorState.t()) :: EditorState.t()
+  def leave_pane(
+        %{shell_runtime: %{state: %ShellState{whichkey: %WhichKey{owner: owner, node: node}}}} =
+          state
+      )
+      when owner in [:leader, :mode_prefix] and node != nil,
+      do: update_shell_state(state, &ShellState.dismiss_whichkey/1)
+
+  def leave_pane(state), do: state
+
   @doc "Dismisses which-key and cancels its current timer best-effort."
   @spec dismiss(EditorState.t()) :: EditorState.t()
   def dismiss(state) do

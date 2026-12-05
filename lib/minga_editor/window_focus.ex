@@ -207,10 +207,20 @@ defmodule MingaEditor.WindowFocus do
         ) ::
           state()
   defp apply_workspace_focus(state, target_id, outgoing_cursor) do
-    %{
-      state
-      | workspace: SessionState.focus_window(state.workspace, target_id, outgoing_cursor)
-    }
+    install_focused_workspace(
+      state,
+      SessionState.focus_window(state.workspace, target_id, outgoing_cursor)
+    )
+  end
+
+  @spec install_focused_workspace(state(), SessionState.t()) :: state()
+  defp install_focused_workspace(state, workspace) do
+    state =
+      if workspace.windows.active != state.workspace.windows.active,
+        do: MingaEditor.Shell.Traditional.WhichKeyWorkflow.leave_pane(state),
+        else: state
+
+    %{state | workspace: workspace}
   end
 
   @spec prepared_buffer_focus_result(EditorState.t(), pid() | nil, pid()) ::
@@ -263,10 +273,7 @@ defmodule MingaEditor.WindowFocus do
 
     with {:ok, target_window} <- Windows.fetch(state.workspace.windows, target_id),
          :ok <- restore_target_cursor(target_window) do
-      state = %{
-        state
-        | workspace: SessionState.focus_window(state.workspace, target_id, nil)
-      }
+      state = apply_workspace_focus(state, target_id, nil)
 
       {:ok, blur_drawer(state) |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
     else
@@ -292,10 +299,11 @@ defmodule MingaEditor.WindowFocus do
 
     with {:ok, target_window} <- Windows.fetch(windows, target_id),
          :ok <- restore_target_cursor(target_window) do
-      state = %{
-        state
-        | workspace: SessionState.focus_surviving_window(state.workspace, windows, target_id)
-      }
+      state =
+        install_focused_workspace(
+          state,
+          SessionState.focus_surviving_window(state.workspace, windows, target_id)
+        )
 
       blur_drawer(state) |> HighlightSync.ensure_active_buffer_presentation(old_buffer)
     else
@@ -410,7 +418,7 @@ defmodule MingaEditor.WindowFocus do
     buffers = Buffers.switch_to_pid(state.workspace.buffers, buffer)
 
     workspace = SessionState.focus_window(state.workspace, target_id, nil)
-    state = %{state | workspace: SessionState.activate_buffer(workspace, buffers)}
+    state = install_focused_workspace(state, SessionState.activate_buffer(workspace, buffers))
 
     {:ok, blur_drawer(state) |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
   end
@@ -418,7 +426,7 @@ defmodule MingaEditor.WindowFocus do
   @spec repair_focus_with_empty_surface(state(), Window.id()) :: {:ok, state()}
   defp repair_focus_with_empty_surface(%EditorState{} = state, target_id) do
     workspace = SessionState.focus_window(state.workspace, target_id, nil)
-    state = %{state | workspace: SessionState.enter_empty_state(workspace)}
+    state = install_focused_workspace(state, SessionState.enter_empty_state(workspace))
     repaired = blur_drawer(state)
 
     {:ok, repaired}

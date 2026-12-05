@@ -83,6 +83,42 @@ defmodule MingaEditor.State.PaneFocusLaws do
     )
   end
 
+  laws "leaving a pending operator cancels its recording, not the previous change or named register" do
+    cutoff(&Kernel.inspect/1)
+    cutoff(&ArgumentError.exception/1)
+    cutoff(&KeyError.exception/1)
+
+    law(cancel_operator(previous, keys, entries, steps),
+      expects:
+        cancel_projection(previous, keys, entries, steps) ===
+          {:normal, Minga.Mode.initial_state(), :idle, [], previous, "", entries,
+           {:recording, "q", [:cancel_pending | steps]}},
+      proof: ~LEAN"""
+      change Erlang.erlang.«=:=/2» _ _ = _
+      simp [Erlang.erlang.«=:=/2»]
+      """
+    )
+  end
+
+  defp cancel_projection(previous, keys, entries, steps) do
+    vim = %MingaEditor.VimState{
+      mode: :operator_pending,
+      mode_state: %Minga.Mode.OperatorPendingState{operator: :delete},
+      change_recorder: %MingaEditor.ChangeRecorder{
+        last_change: previous,
+        phase: {:recording, keys}
+      },
+      reg: %MingaEditor.State.Registers{active: "a", registers: entries},
+      macro_recorder: %MingaEditor.MacroRecorder{phase: {:recording, "q", steps}}
+    }
+
+    next = MingaEditor.VimState.leave_pane(vim)
+
+    {next.mode, next.mode_state, next.change_recorder.phase, next.change_recorder.pending_keys,
+     next.change_recorder.last_change, next.reg.active, next.reg.registers,
+     next.macro_recorder.phase}
+  end
+
   defp visual_projection(pid, type, anchor, cursor, target) do
     focused =
       pid
