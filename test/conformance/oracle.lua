@@ -206,7 +206,12 @@ local runners = {
   search = function(s) return run_search(s.keys or "") end,
   mark = run_commands,
   register = function(s) return run_keys(s.keys or "") end,
-  macro = function(s) return run_macro_keys(s.keys or "") end,
+  macro = function(s)
+    if not s.commands then return run_macro_keys(s.keys or "") end
+    local mode = "n"
+    for _, keys in ipairs(s.commands) do mode = run_macro_keys(keys) end
+    return mode
+  end,
 }
 
 local function run_scenario(scenario)

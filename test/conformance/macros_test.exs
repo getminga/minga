@@ -172,6 +172,177 @@ defmodule Minga.Conformance.MacrosTest do
       register_setup: %{"a" => "l0x"},
       keys: "@a",
       compare: @compare
+    },
+    %{
+      name: "failed normal find stops macro before edit",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "fzx"},
+      commands: ["yy", "@a"],
+      compare: @compare ++ [:register, :register_type]
+    },
+    %{
+      name: "failed backward find stops macro before edit",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 2},
+      register_setup: %{"a" => "Fzx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "failed till stops macro before edit",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "tzx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "failed backward till stops macro before edit",
+      type: :macro,
+      content: "abcde",
+      cursor: %{line: 0, col: 2},
+      register_setup: %{"a" => "Tzx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "adjacent till succeeds without moving and macro continues",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "tbx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "adjacent backward till succeeds without moving and macro continues",
+      type: :macro,
+      content: "abcd",
+      cursor: %{line: 0, col: 2},
+      register_setup: %{"a" => "Tbx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "counted find with insufficient targets does not partially move or edit",
+      type: :macro,
+      content: "abcb",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "3fbx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "counted till with insufficient targets stops before edit",
+      type: :macro,
+      content: "abcb",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "3tbx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "failed same-direction repeat stops macro",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "fb;x"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "failed reverse-direction repeat stops macro",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "fb,x"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "repeat till skips adjacent target and fails when no other matches",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "tb;x"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "counted repeat with insufficient targets stops macro",
+      type: :macro,
+      content: "abcb",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "fb2;x"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "failed nested character search aborts the outer macro",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "@b0x", "b" => "fzx"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "counted macro stops on failed find after retaining successful edits",
+      type: :macro,
+      content: "abcbcd",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "fbx"},
+      keys: "4@a",
+      compare: @compare
+    },
+    %{
+      name: "successful reverse repeat leaves the remembered direction unchanged",
+      type: :macro,
+      content: "abcbcd",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "2fb,;x"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "a failed find remembers the attempted target for later repeat",
+      type: :macro,
+      content: "abc\nazc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "fbfzx"},
+      commands: ["@a", "j0;x"],
+      compare: @compare
+    },
+    %{
+      name: "repeat without search history stops macro",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => ";x"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "reverse repeat without search history stops macro",
+      type: :macro,
+      content: "abc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => ",x"},
+      keys: "@a",
+      compare: @compare
+    },
+    %{
+      name: "failed reverse repeat leaves the remembered direction unchanged",
+      type: :macro,
+      content: "abc\nabc",
+      cursor: %{line: 0, col: 0},
+      register_setup: %{"a" => "fb,x"},
+      commands: ["@a", "j0;x"],
+      compare: @compare
     }
   ]
 

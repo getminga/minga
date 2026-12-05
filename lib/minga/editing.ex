@@ -39,7 +39,7 @@ defmodule Minga.Editing do
           String.t(),
           pos_integer(),
           Minga.Editing.Motion.Char.search_kind()
-        ) :: Minga.Editing.Motion.position()
+        ) :: Minga.Editing.Motion.position() | :no_motion
   defdelegate find_char(readable, pos, direction, char, count, kind), to: Minga.Editing.Motion
   defdelegate find_char_forward(readable, pos, char), to: Minga.Editing.Motion
   defdelegate find_char_backward(readable, pos, char), to: Minga.Editing.Motion
