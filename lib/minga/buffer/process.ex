@@ -1870,23 +1870,24 @@ defmodule Minga.Buffer.Process do
   Undoes your most recent edit group. Minga's edits are never undone this way.
 
   Returns `{:blocked, {:overlaps, minga_group}}`, with content and history unchanged, when a later Minga step rewrote text the group wrote or removed. Returns an error, with content and history unchanged, when the group no longer applies.
+  Returns `{:error, :read_only}` without changing content or history when the buffer is read-only.
   """
   @spec undo(GenServer.server()) ::
-          :ok | UndoHistory.blocked() | {:error, history_error()}
+          :ok | UndoHistory.blocked() | {:error, history_error() | :read_only}
   def undo(server) do
     GenServer.call(server, :undo)
   end
 
   @doc "Redoes your most recently undone edit group. Returns the same outcomes as `undo/1`."
   @spec redo(GenServer.server()) ::
-          :ok | UndoHistory.blocked() | {:error, history_error()}
+          :ok | UndoHistory.blocked() | {:error, history_error() | :read_only}
   def redo(server) do
     GenServer.call(server, :redo)
   end
 
-  @doc "Runs your undo or redo and, if blocked, prepares review of the blocker in the same revision."
+  @doc "Runs your undo or redo and, if blocked, prepares review of the blocker in the same revision. Refuses read-only buffers before preparing a review."
   @spec move_history(GenServer.server(), :undo | :redo) ::
-          :ok | blocked_review() | {:error, history_error()}
+          :ok | blocked_review() | {:error, history_error() | :read_only}
   def move_history(server, operation) when operation in [:undo, :redo] do
     GenServer.call(server, {:move_history, operation})
   end
@@ -8046,8 +8047,14 @@ defmodule Minga.Buffer.Process do
   end
 
   @spec move_history(state(), :undo | :redo, :plain | :review) ::
-          {:reply, :ok | UndoHistory.blocked() | blocked_review() | {:error, history_error()},
-           state()}
+          {:reply,
+           :ok
+           | UndoHistory.blocked()
+           | blocked_review()
+           | {:error, history_error() | :read_only}, state()}
+  defp move_history(%{read_only: true} = state, _operation, _response),
+    do: {:reply, {:error, :read_only}, state}
+
   defp move_history(state, operation, response) do
     state = with_history_in_step(state)
     version = BufState.version(state)

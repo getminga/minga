@@ -33,6 +33,11 @@ defmodule MingaEditor.Shell.Traditional.BlockedReviewWorkflow do
       :ok ->
         put_offer(state, nil)
 
+      {:error, :read_only} ->
+        state
+        |> put_offer(nil)
+        |> NoticeWorkflow.publish("Buffer is read-only")
+
       {:error, reason} ->
         state
         |> put_offer(nil)

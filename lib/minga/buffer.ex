@@ -1018,19 +1018,21 @@ defmodule Minga.Buffer do
   @spec undo(t()) ::
           :ok
           | Minga.Buffer.UndoHistory.blocked()
-          | {:error, BufferProcess.history_error()}
+          | {:error, BufferProcess.history_error() | :read_only}
   defdelegate undo(server), to: BufferProcess
 
   @doc "Redo your last undone edit group."
   @spec redo(t()) ::
           :ok
           | Minga.Buffer.UndoHistory.blocked()
-          | {:error, BufferProcess.history_error()}
+          | {:error, BufferProcess.history_error() | :read_only}
   defdelegate redo(server), to: BufferProcess
 
-  @doc "Undo or redo your edit, with an exact review offer when a Minga change blocks it."
+  @doc "Undo or redo your edit, with an exact review offer when a Minga change blocks it. Refuses read-only buffers."
   @spec move_history(t(), :undo | :redo) ::
-          :ok | BufferProcess.blocked_review() | {:error, BufferProcess.history_error()}
+          :ok
+          | BufferProcess.blocked_review()
+          | {:error, BufferProcess.history_error() | :read_only}
   defdelegate move_history(server, operation), to: BufferProcess
 
   @doc "Revert every remaining step of the Minga task that edited this buffer most recently, or of the newer task that blocks it, keeping your edits."
