@@ -1,6 +1,6 @@
 defmodule MingaAgent.CostCalculatorTest do
-  # Peer nodes spawn real OS processes; keep them out of the async test queue.
-  use Minga.Test.DistributedCase, async: false
+  # Peer VMs spawn real OS processes; keep them out of the async test queue.
+  use ExUnit.Case, async: false
 
   alias MingaAgent.CostCalculator
   alias MingaAgent.TurnUsage
@@ -8,14 +8,14 @@ defmodule MingaAgent.CostCalculatorTest do
   @moduletag timeout: 60_000
 
   setup context do
-    name = :"minga_cost_#{System.unique_integer([:positive])}@127.0.0.1"
-    {:ok, peer} = start_peer_node(name)
-    on_exit(fn -> stop_peer_node(peer) end)
+    {:ok, peer, :nonode@nohost} = :peer.start(%{connection: :standard_io})
+    on_exit(fn -> :peer.stop(peer) end)
+    :ok = :peer.call(peer, :code, :add_paths, [:code.get_path()])
 
     # Enable lazy loading in the child so cold tests catch accidental loading APIs.
-    :ok = :erpc.call(peer.node, Application, :put_env, [:llm_db, :skip_packaged_load, false])
-    assert :erpc.call(peer.node, LLMDB, :snapshot, []) == nil
-    assert :erpc.call(peer.node, LLMDB, :epoch, []) == 0
+    :ok = :peer.call(peer, Application, :put_env, [:llm_db, :skip_packaged_load, false])
+    assert :peer.call(peer, LLMDB, :snapshot, []) == nil
+    assert :peer.call(peer, LLMDB, :epoch, []) == 0
 
     unless context[:cold] do
       # Only the exact index is available: pricing must not enumerate providers/models.
@@ -32,33 +32,33 @@ defmodule MingaAgent.CostCalculatorTest do
         aliases_by_key: %{{:anthropic, "alias"} => "shared-model"}
       }
 
-      :ok = :erpc.call(peer.node, LLMDB.Catalog, :put!, [catalog, []])
+      :ok = :peer.call(peer, LLMDB.Catalog, :put!, [catalog, []])
     end
 
-    {:ok, node: peer.node}
+    {:ok, peer: peer}
   end
 
   @tag :cold
-  test "cold pricing returns zero without loading the catalog", %{node: node} do
+  test "cold pricing returns zero without loading the catalog", %{peer: peer} do
     usage = %TurnUsage{input: 1_000_000, output: 500_000}
-    assert calculate_cost(node, usage, "shared-model", "anthropic") == 0.0
-    assert ensure_cost(node, usage, "shared-model", "anthropic").cost == 0.0
-    assert :erpc.call(node, LLMDB, :epoch, []) == 0
-    assert :erpc.call(node, LLMDB, :snapshot, []) == nil
+    assert calculate_cost(peer, usage, "shared-model", "anthropic") == 0.0
+    assert ensure_cost(peer, usage, "shared-model", "anthropic").cost == 0.0
+    assert :peer.call(peer, LLMDB, :epoch, []) == 0
+    assert :peer.call(peer, LLMDB, :snapshot, []) == nil
   end
 
   @tag :cold
-  test "preserves supplied nonzero cost even with a cold catalog", %{node: node} do
+  test "preserves supplied nonzero cost even with a cold catalog", %{peer: peer} do
     for cost <- [0.05, -0.05] do
       usage = %TurnUsage{input: 1000, output: 500, cost: cost}
-      assert ensure_cost(node, usage, "shared-model", "anthropic") == usage
+      assert ensure_cost(peer, usage, "shared-model", "anthropic") == usage
     end
 
-    assert :erpc.call(node, LLMDB, :epoch, []) == 0
-    assert :erpc.call(node, LLMDB, :snapshot, []) == nil
+    assert :peer.call(peer, LLMDB, :epoch, []) == 0
+    assert :peer.call(peer, LLMDB, :snapshot, []) == nil
   end
 
-  test "calculates all four rates and fills zero supplied cost", %{node: node} do
+  test "calculates all four rates and fills zero supplied cost", %{peer: peer} do
     usage = %TurnUsage{
       input: 1_000_000,
       output: 500_000,
@@ -66,19 +66,19 @@ defmodule MingaAgent.CostCalculatorTest do
       cache_write: 1_000_000
     }
 
-    assert calculate_cost(node, usage, "shared-model", "anthropic") == 14.55
-    assert ensure_cost(node, usage, "shared-model", "anthropic").cost == 14.55
+    assert calculate_cost(peer, usage, "shared-model", "anthropic") == 14.55
+    assert ensure_cost(peer, usage, "shared-model", "anthropic").cost == 14.55
   end
 
-  test "same bare ID uses only the exact provider's rates", %{node: node} do
+  test "same bare ID uses only the exact provider's rates", %{peer: peer} do
     usage = %TurnUsage{input: 1_000_000, output: 500_000}
 
-    assert calculate_cost(node, usage, "shared-model", "anthropic") == 10.5
-    assert calculate_cost(node, usage, "shared-model", "openai") == 2.0
-    assert calculate_cost(node, usage, "shared-model", "Anthropic") == 0.0
+    assert calculate_cost(peer, usage, "shared-model", "anthropic") == 10.5
+    assert calculate_cost(peer, usage, "shared-model", "openai") == 2.0
+    assert calculate_cost(peer, usage, "shared-model", "Anthropic") == 0.0
   end
 
-  test "unknown models, providers, aliases and unavailable prices return zero", %{node: node} do
+  test "unknown models, providers, aliases and unavailable prices return zero", %{peer: peer} do
     usage = %TurnUsage{input: 1_000_000, output: 500_000}
 
     for {provider, id} <- [
@@ -88,16 +88,16 @@ defmodule MingaAgent.CostCalculatorTest do
           {"anthropic", "alias"},
           {"anthropic", "anthropic:shared-model"}
         ] do
-      assert calculate_cost(node, usage, id, provider) == 0.0
+      assert calculate_cost(peer, usage, id, provider) == 0.0
     end
   end
 
-  test "bare IDs are not parsed or normalized", %{node: node} do
+  test "bare IDs are not parsed or normalized", %{peer: peer} do
     usage = %TurnUsage{input: 1_000_000}
-    assert calculate_cost(node, usage, "vendor/model:version@date", "anthropic") == 7.0
+    assert calculate_cost(peer, usage, "vendor/model:version@date", "anthropic") == 7.0
   end
 
-  test "missing and nonnumeric rates contribute zero", %{node: node} do
+  test "missing and nonnumeric rates contribute zero", %{peer: peer} do
     usage = %TurnUsage{
       input: 1_000_000,
       output: 1_000_000,
@@ -105,21 +105,21 @@ defmodule MingaAgent.CostCalculatorTest do
       cache_write: 1_000_000
     }
 
-    assert calculate_cost(node, usage, "partial", "anthropic") == 2.0
+    assert calculate_cost(peer, usage, "partial", "anthropic") == 2.0
   end
 
-  test "rounds the combined cost to six decimal places", %{node: node} do
+  test "rounds the combined cost to six decimal places", %{peer: peer} do
     usage = %TurnUsage{input: 1, output: 1, cache_read: 1, cache_write: 1}
-    assert calculate_cost(node, usage, "shared-model", "anthropic") == 0.000022
+    assert calculate_cost(peer, usage, "shared-model", "anthropic") == 0.000022
   end
 
-  @spec calculate_cost(node(), TurnUsage.t(), String.t(), String.t()) :: float()
-  defp calculate_cost(node, usage, model_id, provider) do
-    :erpc.call(node, CostCalculator, :calculate_cost, [usage, model_id, provider])
+  @spec calculate_cost(pid(), TurnUsage.t(), String.t(), String.t()) :: float()
+  defp calculate_cost(peer, usage, model_id, provider) do
+    :peer.call(peer, CostCalculator, :calculate_cost, [usage, model_id, provider])
   end
 
-  @spec ensure_cost(node(), TurnUsage.t(), String.t(), String.t()) :: TurnUsage.t()
-  defp ensure_cost(node, usage, model_id, provider) do
-    :erpc.call(node, CostCalculator, :ensure_cost, [usage, model_id, provider])
+  @spec ensure_cost(pid(), TurnUsage.t(), String.t(), String.t()) :: TurnUsage.t()
+  defp ensure_cost(peer, usage, model_id, provider) do
+    :peer.call(peer, CostCalculator, :ensure_cost, [usage, model_id, provider])
   end
 end
