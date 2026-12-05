@@ -85,3 +85,26 @@ func TestPickerTopKeepsNativeRowsAboveFooter(t *testing.T) {
 		t.Fatalf("picker moved from an anchor that already fits: %d", got)
 	}
 }
+
+func TestSwitcherTemporarilyOccupiesTheNativeDrawerSlot(t *testing.T) {
+	f := frontend{height: 700}
+	f.scene.chrome = map[byte]protocol.ChromePayload{}
+	f.scene.output = outputState{
+		GuiOutputDrawerFields: generated.GuiOutputDrawerFields{Offer: 7, HeightPercent: 25},
+		anchor:                12,
+	}
+	original := f.nativeFooterHeight()
+	if original <= modelineHeight {
+		t.Fatal("open output did not reserve native space")
+	}
+	f.scene.chrome[generated.OPGuiPicker] = protocol.ChromePayload{
+		Picker: protocol.Picker{Visible: true, Presentation: protocol.PickerSwitcher},
+	}
+	if got := f.nativeFooterHeight(); got != modelineHeight+f.switcherHeight() || f.outputHeight() != 0 {
+		t.Fatalf("switcher did not cover the output slot: %d", got)
+	}
+	delete(f.scene.chrome, generated.OPGuiPicker)
+	if got := f.nativeFooterHeight(); got != original || f.scene.output.anchor != 12 {
+		t.Fatalf("closing switcher did not restore output geometry and reading position: %d", got)
+	}
+}

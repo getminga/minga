@@ -12,6 +12,7 @@ import (
 
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
+	"github.com/getminga/minga/go/internal/tasks"
 )
 
 // The tasks drawer (`*minga-tasks*`) is a real split along the bottom of the window: the BEAM reserves its rows, so the
@@ -21,14 +22,10 @@ import (
 // from the BEAM; the TUI only lays it out and turns clicks into tasks_drawer_action with the row's identity.
 
 const (
-	tasksDrawerViewList        = 0
-	tasksDrawerViewDiff        = 1
-	tasksDrawerRowFlagLast     = 0x01
-	tasksDrawerRowFlagSelected = 0x02
-	tasksDrawerCloseZone       = "tasks-drawer-close"
-	tasksDrawerWitnessZone     = "tasks-drawer-visible-request"
-	tasksStopWitnessZone       = "tasks-drawer-visible-stop"
-	tasksDrawerLayerZ          = 2
+	tasksDrawerCloseZone   = "tasks-drawer-close"
+	tasksDrawerWitnessZone = "tasks-drawer-visible-request"
+	tasksStopWitnessZone   = "tasks-drawer-visible-stop"
+	tasksDrawerLayerZ      = 2
 )
 
 func zoneIDTasksDrawerRow(id string) string { return "tasks-drawer-row:" + id }
@@ -73,13 +70,12 @@ type tasksKeyboardPresentation struct {
 }
 
 func (b *tasksKeyboardBinding) capture(key tea.KeyPressMsg) tea.Msg {
-	if key.Key().IsRepeat {
-		if b.menu {
-			return presentedTasksKey{key: key, offer: b.offer, menu: true}
-		}
-		return presentedTasksKey{key: key}
+	repeated := key.Key().IsRepeat
+	if b.menu && repeated {
+		return presentedTasksKey{key: key, offer: b.offer, menu: true}
 	}
-	return presentedTasksKey{key: key, offer: b.offer, menu: b.menu, targetVisible: b.targetVisible}
+	offer, visible := tasks.KeyTarget(b.offer, b.targetVisible, repeated)
+	return presentedTasksKey{key: key, offer: offer, menu: b.menu, targetVisible: visible}
 }
 
 func (b *tasksKeyboardBinding) capturePaste(paste tea.PasteMsg) tea.Msg {
@@ -105,12 +101,8 @@ func (m Model) tasksKeyboardForView(paintedMenu actMenuPresentation) *tasksKeybo
 			targetVisible = paintedMenu.targetVisible
 		}
 	} else if drawer, visible := m.tasksDrawer(); visible && drawer.Focused != 0 && m.layout.drawer.Height > 0 {
-		offer = drawer.KeyOffer
-		if drawer.Prompt != "" {
-			targetVisible = m.zones.Get(tasksStopWitnessZone) != nil
-		} else {
-			targetVisible = offer != 0 && m.zones.Get(tasksDrawerWitnessZone) != nil
-		}
+		presentation := m.tasksPresentation(drawer)
+		offer, targetVisible = presentation.KeyOffer, presentation.KeyVisible
 	}
 	if current := m.tasksKeyboard.current; current != nil && current.offer == offer &&
 		current.menu == menuOwns && current.targetVisible == targetVisible {
@@ -120,6 +112,14 @@ func (m Model) tasksKeyboardForView(paintedMenu actMenuPresentation) *tasksKeybo
 	next.binding = tea.NewInputBinding(next.capture, next.capturePaste)
 	m.tasksKeyboard.current = next
 	return next
+}
+
+func (m Model) tasksPresentation(drawer generated.GuiTasksDrawerFields) tasks.Presentation {
+	zone := tasksDrawerWitnessZone
+	if drawer.Prompt != "" {
+		zone = tasksStopWitnessZone
+	}
+	return tasks.Present(drawer, m.zones.Get(zone) != nil)
 }
 
 // tasksDrawerLayer paints the drawer in its reserved rows. Like the timeline it is persistent chrome, not a popup.
@@ -167,7 +167,7 @@ func (m Model) tasksDrawerBody(drawer generated.GuiTasksDrawerFields, width, hei
 	}
 	var lines []string
 	switch {
-	case drawer.View != tasksDrawerViewList:
+	case drawer.View != tasks.ListView:
 		lines = m.tasksDrawerViewLines(drawer, width, bodyHeight)
 	case drawer.HasEmpty != 0:
 		lines = m.tasksDrawerEmptyLines(drawer.Empty, width)
@@ -217,7 +217,7 @@ func (m Model) tasksDrawerListLines(drawer generated.GuiTasksDrawerFields, width
 	selectedStart, selectedEnd := -1, -1
 	for _, row := range drawer.Rows {
 		rowLines := m.tasksDrawerRowLines(row, width, drawer.Focused != 0, columns)
-		if row.Flags&tasksDrawerRowFlagSelected != 0 {
+		if row.Flags&tasks.Selected != 0 {
 			selectedStart, selectedEnd = len(lines), len(lines)+len(rowLines)
 		}
 		lines = append(lines, rowLines...)
@@ -237,7 +237,7 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 	inset := base.Render(gap(listRowGlyphToTitle))
 	budget := max(width-listRowGlyphToTitle.cols()-listRowTrailingInset.cols(), 1)
 	label := []string{sanitizeTerminalText(drawer.ViewTitle)}
-	if drawer.View == tasksDrawerViewDiff && drawer.ViewTitle != "" {
+	if drawer.View == tasks.DiffView && drawer.ViewTitle != "" {
 		label = requestLabelLines(drawer.ViewTitle, budget)
 	}
 	lines := make([]string, 0, min(len(label), height))
@@ -245,7 +245,7 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 	for index, part := range takeLines(label, height) {
 		complete = complete && displayWidth(part) <= budget
 		title := padTo(inset+base.Bold(true).Render(clipWithEllipsis(part, budget)), width, base)
-		if drawer.View == tasksDrawerViewDiff && complete && index == len(label)-1 && part != "" {
+		if drawer.View == tasks.DiffView && complete && index == len(label)-1 && part != "" {
 			title = m.zones.Mark(tasksDrawerWitnessZone, title)
 		}
 		lines = append(lines, title)
@@ -257,7 +257,7 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 		}
 		text := sanitizeTerminalText(line.Text)
 		style := base
-		if drawer.View == tasksDrawerViewDiff {
+		if drawer.View == tasks.DiffView {
 			switch {
 			case strings.HasPrefix(text, "+"):
 				style = base.Foreground(p.GitAdded())
@@ -306,7 +306,7 @@ func tasksDrawerColumnsForRows(rows []generated.TasksDrawerRow, width int) tasks
 }
 
 func tasksDrawerHasInlineAction(row generated.TasksDrawerRow) bool {
-	return len(row.Actions) > 0 && !(row.Flags&tasksDrawerRowFlagSelected != 0 && len(row.Detail) > 0)
+	return len(row.Actions) > 0 && !tasks.Expanded(row)
 }
 
 func tasksDrawerIndent(row generated.TasksDrawerRow) string {
@@ -314,7 +314,7 @@ func tasksDrawerIndent(row generated.TasksDrawerRow) string {
 		return ""
 	}
 	branch := "├─"
-	if row.Flags&tasksDrawerRowFlagLast != 0 {
+	if row.Flags&tasks.LastChild != 0 {
 		branch = "└─"
 	}
 	return gap(listRowGlyphToTitle) + branch
@@ -332,7 +332,7 @@ func (p palette) tasksSelection(focused bool) color.Color {
 
 func (m Model) tasksDrawerRowLines(row generated.TasksDrawerRow, width int, focused bool, columns tasksDrawerColumns) []string {
 	p := m.palette()
-	selected := row.Flags&tasksDrawerRowFlagSelected != 0
+	selected := row.Flags&tasks.Selected != 0
 	background := p.PopupSurface()
 	if selected {
 		background = p.tasksSelection(focused)
@@ -376,7 +376,7 @@ func (m Model) tasksDrawerRowLines(row generated.TasksDrawerRow, width int, focu
 	}
 	first := m.zones.Mark(zoneIDTasksDrawerRow(row.ID), padTo(left, width, base))
 	lines := []string{first}
-	if !selected || len(row.Detail) == 0 {
+	if !tasks.Expanded(row) {
 		return lines
 	}
 	// The expanded needs-you row: the request on its own line, then its answers, aligned to the title.
@@ -413,7 +413,7 @@ func (m Model) tasksDrawerRowLines(row generated.TasksDrawerRow, width int, focu
 func (m Model) tasksDrawerActions(row generated.TasksDrawerRow, actions []generated.TasksDrawerHint, base lipgloss.Style, budget int) (string, int) {
 	p := m.palette()
 	keyColor, labelColor := p.Accent(), p.PopupText()
-	if row.Flags&tasksDrawerRowFlagSelected != 0 {
+	if row.Flags&tasks.Selected != 0 {
 		keyColor = labelColor
 	}
 	key := base.Foreground(keyColor).Bold(true)
@@ -558,9 +558,10 @@ func (m Model) presentedTasksHandler(layers []*lipgloss.Layer) (func(tea.MouseCl
 		}
 	}
 	add(tasksDrawerCloseZone, target{key: "q"})
-	if drawer.View == tasksDrawerViewList {
+	if drawer.View == tasks.ListView {
+		presentation := m.tasksPresentation(drawer)
 		for _, row := range drawer.Rows {
-			targetVisible := row.ApprovalOffer != 0 && drawer.Prompt == "" && m.zones.Get(tasksDrawerWitnessZone) != nil
+			targetVisible := (tasks.RowTarget{ID: row.ID, Offer: row.ApprovalOffer}).Visible(presentation)
 			for _, action := range row.Actions {
 				add(zoneIDTasksDrawerAction(row.ID, action.Key), target{row: row.ID, key: action.Key, offer: row.ApprovalOffer, targetVisible: targetVisible})
 			}
@@ -600,7 +601,7 @@ func (m Model) presentedTasksHandler(layers []*lipgloss.Layer) (func(tea.MouseCl
 
 func (m Model) appendTasksActMenuHits(hits []actMenuChromeHit) []actMenuChromeHit {
 	drawer, ok := m.tasksDrawer()
-	if !ok || m.layout.drawer.Height == 0 || drawer.View != tasksDrawerViewList {
+	if !ok || m.layout.drawer.Height == 0 || drawer.View != tasks.ListView {
 		return hits
 	}
 	for _, row := range drawer.Rows {

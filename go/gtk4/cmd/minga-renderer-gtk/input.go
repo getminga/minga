@@ -21,6 +21,48 @@ type inputState struct {
 	owner         generated.GuiFocusOwnerFields
 	preeditSerial uint64
 	binding       uint64
+	keys          map[uint]generated.GuiFocusOwnerFields
+	imKeyActive   bool
+	imKeyRepeated bool
+}
+
+// Acquire the hardware key before any input-method or surface dispatch. A
+// repeat belongs to the owner that saw its first press, never a new pane.
+func (i *inputState) acquireKey(code uint, owner generated.GuiFocusOwnerFields) (repeated, crossedOwner bool) {
+	if previous, held := i.keys[code]; held {
+		return true, previous != owner
+	}
+	if i.keys == nil {
+		i.keys = make(map[uint]generated.GuiFocusOwnerFields)
+	}
+	i.keys[code] = owner
+	return false, false
+}
+
+func (f *frontend) modalFocus() (gtk.Widgetter, focusable, bool) {
+	if f.scene.chrome[generated.OPGuiActMenu].ActMenu.Visible != 0 {
+		if menu := f.chromeView.actMenu; menu != nil {
+			return menu.panel, menu.title, true
+		}
+		return nil, nil, true
+	}
+	if mini := f.scene.chrome[generated.OPGuiMinibuffer].Mini; mini.Visible && mini.Mode == reviewConfirmationMode {
+		if confirmation := f.chromeView.confirmation; confirmation != nil {
+			return confirmation.panel, confirmation.question, true
+		}
+		return nil, nil, true
+	}
+	return nil, nil, false
+}
+
+func (f *frontend) moveNativeFocus(direction gtk.DirectionType) {
+	if root, target, modal := f.modalFocus(); modal {
+		if root != nil && !gtk.BaseWidget(root).ChildFocus(direction) {
+			target.GrabFocus()
+		}
+		return
+	}
+	f.window.ChildFocus(direction)
 }
 
 func (i *inputState) detach() {
@@ -96,9 +138,12 @@ func (f *frontend) newInputMethod() *gtk.IMMulticontext {
 		if !current() || text == "" {
 			return
 		}
-		if r, n := utf8.DecodeRuneInString(text); n == len(text) && !i.composing {
+		if r, n := utf8.DecodeRuneInString(text); n == len(text) && !i.composing && i.imKeyActive {
+			if f.actMenuKey(r, 0, i.imKeyRepeated) {
+				return
+			}
 			f.send(protocol.EncodeKeyPress(r, 0, i.nextSequence()))
-		} else {
+		} else if !f.actMenuText(text) {
 			f.send(protocol.EncodePaste(text))
 		}
 	})
@@ -109,22 +154,35 @@ func (f *frontend) installInput() {
 	i := &f.input
 	keys := gtk.NewEventControllerKey()
 	keys.SetPropagationPhase(gtk.PhaseCapture)
-	keys.ConnectKeyPressed(func(keyval, _ uint, state gdk.ModifierType) bool {
+	keys.ConnectKeyPressed(func(keyval, hardwareCode uint, state gdk.ModifierType) bool {
 		if f.failed || f.cols == 0 {
 			return false
 		}
+		repeated, crossedOwner := i.acquireKey(hardwareCode, f.owner())
+		// A destroyed modal can consume its final key release. Keep the
+		// decision latch conservative, but never prevent Escape from cancelling.
+		if crossedOwner && keyval != gdk.KEY_Escape {
+			return true
+		}
 		mods := wireModifiers(state)
 		if !i.composing && mods == protocol.ModCtrl|protocol.ModAlt && keyval == gdk.KEY_Tab {
-			f.window.ChildFocus(gtk.DirTabForward)
+			f.moveNativeFocus(gtk.DirTabForward)
 			return true
 		}
 		if !i.composing && mods == protocol.ModCtrl|protocol.ModAlt|protocol.ModShift && (keyval == gdk.KEY_ISO_Left_Tab || keyval == gdk.KEY_Tab) {
-			f.window.ChildFocus(gtk.DirTabBackward)
+			f.moveNativeFocus(gtk.DirTabBackward)
 			return true
 		}
 		if !i.composing && mods == 0 && (keyval == gdk.KEY_Return || keyval == gdk.KEY_KP_Enter || keyval == gdk.KEY_space) {
-			if _, ok := f.window.Focus().(*gtk.Button); ok {
-				return false
+			if button, ok := f.window.Focus().(*gtk.Button); ok {
+				if repeated {
+					return true
+				}
+				root, _, modal := f.modalFocus()
+				if !modal || root != nil && button.IsAncestor(root) {
+					return false
+				}
+				f.applyFocus()
 			}
 		}
 		plain := mods&(protocol.ModCtrl|protocol.ModAlt|protocol.ModSuper) == 0
@@ -141,17 +199,36 @@ func (f *frontend) installInput() {
 		unicodeChord := mods == protocol.ModCtrl|protocol.ModShift && (keyval == gdk.KEY_u || keyval == gdk.KEY_U)
 		// Committed modal keys are not text. A running preedit can still consume Return to finish composition.
 		textKey := plain && keyval != gdk.KEY_Escape && keyval != gdk.KEY_Return && keyval != gdk.KEY_KP_Enter
-		if i.im != nil && (i.composing || f.acceptsText() && (textKey || unicodeChord)) && filterInputMethod(i.im, keys) {
-			return true
+		if i.im != nil && (i.composing || f.acceptsText() && (textKey || unicodeChord)) {
+			i.imKeyActive, i.imKeyRepeated = true, repeated
+			filtered := filterInputMethod(i.im, keys)
+			i.imKeyActive = false
+			if filtered {
+				return true
+			}
 		}
 		r, mods := keyCode(keyval, mods)
 		if r == 0 {
 			return false
 		}
-		f.send(protocol.EncodeKeyPress(r, mods, i.nextSequence()))
+		if !i.composing {
+			if f.actMenuKey(r, mods, repeated) || f.reviewConfirmationKey(r, mods, repeated) ||
+				f.tasksKey(r, mods, repeated) || f.reviewKey(r, mods, repeated) {
+				return true
+			}
+		}
+		f.scrollConversationKey(r, mods)
+		chat := f.scene.chrome[generated.OPGuiAgentChat].AgentChat
+		seq := i.nextSequence()
+		if f.owner().Surface == 2 && chat.InputFocused && chat.DraftAttachmentOffer != 0 && (r == 13 || r == 'f' && mods == 0) {
+			f.send(protocol.EncodeComposerKeyPress(r, mods, seq, chat.DraftAttachmentOffer))
+		} else {
+			f.send(protocol.EncodeKeyPress(r, mods, seq))
+		}
 		return true
 	})
-	keys.ConnectKeyReleased(func(_, _ uint, _ gdk.ModifierType) {
+	keys.ConnectKeyReleased(func(_, hardwareCode uint, _ gdk.ModifierType) {
+		delete(i.keys, hardwareCode)
 		if i.composing {
 			filterInputMethod(i.im, keys)
 		}
@@ -161,6 +238,16 @@ func (f *frontend) installInput() {
 
 func (f *frontend) acceptsText() bool {
 	owner := f.owner()
+	if owner.Surface == 16 {
+		return f.actMenuAcceptsText()
+	}
+	if owner.Surface == 14 {
+		return false
+	}
+	if owner.Surface == 2 {
+		chat := f.scene.chrome[generated.OPGuiAgentChat].AgentChat
+		return chat.InputFocused && (chat.PromptVimMode == 1 || chat.PromptVimMode == 6)
+	}
 	if owner.Surface == pickerFocusSurface {
 		return owner.Responder == pickerQueryResponder
 	}
@@ -174,17 +261,28 @@ func (f *frontend) acceptsText() bool {
 
 func (f *frontend) clipboardPaste() {
 	owner := f.owner()
+	target := f.actMenuTextTarget()
 	clipboard := f.window.Clipboard()
 	clipboard.ReadTextAsync(context.Background(), func(result gio.AsyncResulter) {
 		text, err := clipboard.ReadTextFinish(result)
 		if err == nil && text != "" && f.owner() == owner {
-			f.send(protocol.EncodePaste(text))
+			if target.bound {
+				if packet := target.text(text); packet != nil {
+					f.send(packet)
+				}
+			} else {
+				f.send(protocol.EncodePaste(text))
+			}
 		}
 	})
 }
 
 func (f *frontend) queueFocusedPane() {
-	if pane := f.panes[uint16(f.owner().WindowID)]; pane != nil {
+	id := uint16(f.owner().WindowID)
+	if f.owner().Surface == 2 && f.scene.chrome[generated.OPGuiAgentChat].AgentChat.InputFocused {
+		id = protocol.AgentPromptWindowID
+	}
+	if pane := f.panes[id]; pane != nil {
 		pane.view.QueueDraw()
 	}
 	if f.owner().Responder == pickerQueryResponder {

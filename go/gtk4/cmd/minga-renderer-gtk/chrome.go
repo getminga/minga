@@ -34,6 +34,10 @@ type chromeView struct {
 	pickerHeading, pickerQuery         *gtk.Label
 	pickerDetail                       *gtk.Label
 	output                             *outputView
+	tasks                              *tasksView
+	conversation                       *conversationView
+	confirmation                       *reviewConfirmationView
+	actMenu                            *actMenuView
 	preedit                            *gtk.Label
 	fit                                protocol.PickerFit
 	previous                           map[byte]protocol.ChromePayload
@@ -43,16 +47,27 @@ type chromeView struct {
 }
 
 func (f *frontend) nativeFooterHeight() int {
-	height := modelineHeight
-	if f.scene.chrome[generated.OPGuiMinibuffer].Mini.Visible {
-		height += minibufferHeight
+	return modelineHeight + f.minibufferAreaHeight() + f.outputHeight() + f.tasksHeight() + f.switcherHeight()
+}
+
+func (f *frontend) switcherVisible() bool {
+	picker := f.scene.chrome[generated.OPGuiPicker].Picker
+	return picker.Visible && picker.Presentation == protocol.PickerSwitcher
+}
+
+func (f *frontend) switcherHeight() int {
+	if !f.switcherVisible() {
+		return 0
 	}
-	return height + f.outputHeight()
+	return max(0, (f.height-modelineHeight-max(minibufferHeight, f.minibufferAreaHeight()))/2)
 }
 func (f *frontend) publishChrome() {
 	ui := &f.chromeView
+	f.showConversation()
 	if ui.lastWidth == f.width && ui.lastHeight == f.height && reflect.DeepEqual(ui.previous, f.scene.chrome) {
 		f.showOutput()
+		f.showTasks()
+		f.showActMenu()
 		return
 	}
 	ui.lastWidth, ui.lastHeight = f.width, f.height
@@ -62,6 +77,7 @@ func (f *frontend) publishChrome() {
 	}
 	ui.widgets = ui.widgets[:0]
 	ui.preedit = nil
+	ui.confirmation = nil
 	f.applyChromeTheme()
 	if home := f.scene.chrome[generated.OPGuiEmptyState].EmptyState; home.Visible {
 		f.showHome(home)
@@ -73,6 +89,7 @@ func (f *frontend) publishChrome() {
 		f.showMinibuffer(mini)
 	}
 	f.showOutput()
+	f.showTasks()
 	if which := f.scene.chrome[generated.OPGuiWhichKey].Which; which.Visible {
 		f.showWhichKey(which)
 	}
@@ -86,6 +103,7 @@ func (f *frontend) publishChrome() {
 		}
 		ui.fit = protocol.PickerFit{}
 	}
+	f.showActMenu()
 }
 
 func (f *frontend) applyChromeTheme() {
@@ -213,6 +231,10 @@ func modelineContains(status protocol.StatusBar, segment protocol.StatusSegment)
 }
 
 func (f *frontend) showMinibuffer(mini protocol.Minibuffer) {
+	if mini.Mode == reviewConfirmationMode {
+		f.showReviewConfirmation(mini)
+		return
+	}
 	bar := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
 	bar.AddCSSClass("minga-popover")
 	text := label(mini.Prompt + mini.Input)
@@ -259,6 +281,17 @@ func (f *frontend) showMinibuffer(mini protocol.Minibuffer) {
 func (f *frontend) activateMiniItem(generation uint32, id string) {
 	current := f.scene.chrome[generated.OPGuiMinibuffer].Mini
 	if current.Visible && current.Generation == generation {
+		if current.Mode == reviewConfirmationMode {
+			view := f.chromeView.confirmation
+			if view == nil || view.generation != generation {
+				return
+			}
+			question, choice := view.visibility(id)
+			if packet := reviewConfirmationPacket(current, generation, id, question, choice); packet != nil {
+				f.send(packet)
+			}
+			return
+		}
 		f.send(protocol.EncodeGUISemanticItemActivate(4, 1, generation, []byte(id)))
 	}
 }
@@ -397,16 +430,20 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	rowHeight := max(listingRowHeight, headingHeight, queryHeight, detailHeight)
 	topHeight := headingHeight + queryHeight + detailHeight
 	bottom := max(0, f.height-f.nativeFooterHeight())
+	available := bottom
+	if picker.Presentation == protocol.PickerSwitcher {
+		available = f.switcherHeight()
+	}
 	// On short windows make room for a result before optional header lines.
-	if len(picker.Items) != 0 && bottom < topHeight+rowHeight {
+	if len(picker.Items) != 0 && available < topHeight+rowHeight {
 		ui.pickerDetail.SetVisible(false)
 		topHeight -= detailHeight
-		if bottom < topHeight+rowHeight {
+		if available < topHeight+rowHeight {
 			ui.pickerHeading.SetVisible(false)
 			topHeight -= headingHeight
 		}
 	}
-	budget := min(maxPickerRows, max(0, bottom-topHeight)/rowHeight)
+	budget := min(maxPickerRows, max(0, available-topHeight)/rowHeight)
 	selected := min(int(picker.Selected), len(picker.Items)-1)
 	start, end, rows, headers := pickerWindow(picker.Items, selected, budget)
 	generation, revision := picker.Generation, picker.ListRevision
@@ -442,8 +479,14 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	if placed, ok := f.placement(pickerSurfaceID); ok {
 		y = int(placed.Row) * f.rowHeight
 	}
+	if picker.Presentation == protocol.PickerSwitcher {
+		width, height = f.width, available
+		y = bottom
+	} else {
+		y = pickerTop(y, bottom, height)
+	}
 	ui.pickerPanel.SetSizeRequest(max(width, 1), max(height, 1))
-	f.overlays.Move(ui.pickerPanel, float64((f.width-width)/2), float64(pickerTop(y, bottom, height)))
+	f.overlays.Move(ui.pickerPanel, float64((f.width-width)/2), float64(y))
 	fit := protocol.PickerFit{Generation: generation, Rows: uint16(end - start)}
 	if fit.Rows != 0 && fit.Generation != 0 && fit != ui.fit && f.send(protocol.EncodeGUIPickerFit(fit)) {
 		ui.fit = fit

@@ -36,6 +36,8 @@ type scene struct {
 	chrome        map[byte]protocol.ChromePayload
 	presentations map[uint16]uint64
 	output        outputState
+	transcript    transcriptState
+	reviews       map[uint16]reviewState
 	background    uint32
 	title         string
 }
@@ -49,6 +51,8 @@ type frontend struct {
 	frames               frame.State
 	scene                scene
 	panes                map[uint16]*pane
+	reviewViews          map[uint16]*reviewView
+	reviewFit            reviewFit
 	chromeView           chromeView
 	input                inputState
 	presentations        map[uint64]uint16
@@ -95,6 +99,8 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 		}
 		if f.window.IsActive() {
 			f.applyFocus()
+		} else {
+			clear(f.input.keys)
 		}
 	})
 	f.installInput()
@@ -106,6 +112,7 @@ func (f *frontend) resize(width, height int) {
 		return
 	}
 	f.width, f.height = width, height
+	f.invalidateReviewPaint()
 	if f.cellWidth == 0 {
 		layout := f.backdrop.CreatePangoLayout("M")
 		layout.SetFontDescription(f.font)
@@ -113,8 +120,9 @@ func (f *frontend) resize(width, height int) {
 		f.cellWidth = max(1, f.cellWidth)
 		f.rowHeight = max(1, f.rowHeight)
 	}
-	f.reportGrid()
 	f.publishChrome()
+	f.reportGrid()
+	f.reportConversationFit()
 }
 
 func (f *frontend) reportGrid() {
@@ -158,7 +166,7 @@ func (f *frontend) accept(commands []protocol.Command) {
 			}
 			next, err := f.prepareScene(candidate)
 			if err != nil {
-				f.handleResult(f.frames.Reject(candidate, frame.Rejection{Reason: protocol.RejectDecodeFailure, Description: err.Error()}))
+				f.handleResult(f.frames.Reject(candidate, *err))
 				continue
 			}
 			if next.chrome[generated.OPGuiFocusOwner].FocusOwner != f.owner() {
@@ -166,9 +174,11 @@ func (f *frontend) accept(commands []protocol.Command) {
 				f.input.detach()
 			}
 			f.scene = next
+			f.scene.transcript.commit()
 			f.publishScene(candidate)
 			f.send(f.frames.Commit(candidate))
 			f.reportGrid()
+			f.reportConversationFit()
 			for _, staged := range candidate.Commands {
 				if staged.Kind == protocol.CommandClipboardWrite {
 					f.sideChannel(staged)
@@ -208,9 +218,9 @@ func (f *frontend) sideChannel(command protocol.Command) {
 	}
 }
 
-func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, error) {
+func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejection) {
 	if err := validatePaneGeometry(candidate.Snapshot.Windows); err != nil {
-		return scene{}, err
+		return scene{}, &frame.Rejection{Reason: protocol.RejectDecodeFailure, Description: err.Error()}
 	}
 	next := f.scene
 	next.Snapshot = candidate.Snapshot
@@ -222,6 +232,7 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, error) {
 		next.presentations = maps.Clone(next.presentations)
 	}
 	outputOffered := false
+	transcriptOffered := false
 	for _, command := range candidate.Commands {
 		switch command.Kind {
 		case protocol.CommandSetWindowBg:
@@ -231,7 +242,7 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, error) {
 		case protocol.CommandTextPresentation:
 			p := command.TextPresentation
 			if p.PresentationID == 0 {
-				return scene{}, fmt.Errorf("window %d supplied a zero presentation ID", p.WindowID)
+				return scene{}, &frame.Rejection{Reason: protocol.RejectDecodeFailure, Description: fmt.Sprintf("window %d supplied a zero presentation ID", p.WindowID)}
 			}
 			next.presentations[p.WindowID] = p.PresentationID
 		case protocol.CommandChrome:
@@ -240,23 +251,38 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, error) {
 			case generated.OPGuiTheme, generated.OPGuiFocusOwner, generated.OPGuiStatusBar,
 				generated.OPGuiMinibuffer, generated.OPGuiWhichKey, generated.OPGuiPicker,
 				generated.OPGuiPickerPreview, generated.OPGuiEmptyState,
-				generated.OPGuiSurfaceLayout, generated.OPGuiSplitSeparators:
+				generated.OPGuiSurfaceLayout, generated.OPGuiSplitSeparators, generated.OPGuiActMenu:
 				next.chrome[chrome.Opcode] = chrome
+			case generated.OPGuiAgentChat, generated.OPGuiTasksDrawer:
+				next.chrome[chrome.Opcode] = chrome
+			case generated.OPGuiAgentTranscript:
+				if candidate.Keyframe && !chrome.AgentTranscript.FullReplace() {
+					return scene{}, &frame.Rejection{Reason: protocol.RejectTranscriptDesync, Description: "GTK transcript keyframe does not replace messages"}
+				}
+				transcriptOffered = true
+				var err error
+				next.transcript, err = next.transcript.prepare(chrome.AgentTranscript)
+				if err != nil {
+					return scene{}, &frame.Rejection{Reason: protocol.RejectTranscriptDesync, Description: err.Error()}
+				}
 			case generated.OPGuiPickerSelection:
 				applyPickerSelection(next.chrome, chrome.PickerSelection)
 			case generated.OPGuiOutputDrawer:
 				update := chrome.OutputDrawer
 				if candidate.Keyframe && update.Offer != 0 && update.ReplaceRows == 0 {
-					return scene{}, fmt.Errorf("GTK output keyframe does not replace rows")
+					return scene{}, &frame.Rejection{Reason: protocol.RejectDecodeFailure, Description: "GTK output keyframe does not replace rows"}
 				}
 				var err error
 				next.output, err = next.output.prepare(update, f.outputFit())
 				if err != nil {
-					return scene{}, err
+					return scene{}, &frame.Rejection{Reason: protocol.RejectDecodeFailure, Description: err.Error()}
 				}
 				outputOffered = true
 			}
 		}
+	}
+	if candidate.Keyframe && !transcriptOffered {
+		next.transcript = transcriptState{}
 	}
 	if candidate.Keyframe && !outputOffered && next.output.Offer != 0 {
 		next.output = outputState{}
@@ -265,6 +291,11 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, error) {
 		if _, ok := next.Windows[id]; !ok {
 			delete(next.presentations, id)
 		}
+	}
+	var err error
+	next.reviews, err = prepareReviews(f.scene.reviews, candidate)
+	if err != nil {
+		return scene{}, &frame.Rejection{Reason: protocol.RejectInvalidRetainedRows, Description: err.Error()}
 	}
 	return next, nil
 }
@@ -277,13 +308,18 @@ func (f *frontend) publishScene(candidate *frame.Candidate) {
 		}
 	}
 	for id, p := range f.panes {
-		if _, ok := f.scene.Windows[id]; !ok {
+		_, mounted := f.scene.Windows[id]
+		_, review := f.scene.reviews[id]
+		if !mounted || review {
 			p.endDrag()
 			f.fixed.Remove(p.view)
 			delete(f.panes, id)
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(f.scene.Windows)) {
+		if _, review := f.scene.reviews[id]; review {
+			continue
+		}
 		window := f.scene.Windows[id]
 		p := f.panes[id]
 		if p == nil {
@@ -303,6 +339,7 @@ func (f *frontend) publishScene(candidate *frame.Candidate) {
 			f.window.SetTitle(title)
 		}
 	}
+	f.publishReviews()
 	f.collectPresentations()
 	f.publishChrome()
 	f.applyFocus()
@@ -350,16 +387,27 @@ func (f *frontend) applyFocus() {
 	}
 	owner := f.owner()
 	target := focusable(f.backdrop)
-	if owner.Responder == pickerQueryResponder {
+	if _, modal, active := f.modalFocus(); active {
+		if modal == nil {
+			return
+		}
+		target = modal
+	} else if owner.Responder == pickerQueryResponder {
 		if f.chromeView.pickerQuery == nil {
 			return
 		}
 		target = f.chromeView.pickerQuery
+	} else if tasks := f.chromeView.tasks; owner.Surface == 14 && tasks != nil {
+		target = tasks.title
 	} else if output := f.chromeView.output; owner.Surface == 18 && output != nil {
 		if focused := f.window.Focus(); focused != nil && gtk.BaseWidget(focused).IsAncestor(output.panel) {
 			return
 		}
 		target = output.title
+	} else if review := f.reviewViews[uint16(owner.WindowID)]; review != nil {
+		target = review.view
+	} else if conversation := f.conversationFocus(); conversation != nil {
+		target = conversation
 	} else if pane := f.panes[uint16(owner.WindowID)]; pane != nil {
 		target = pane.view
 	}

@@ -243,7 +243,7 @@ func TestTaskReviewRejectedFrameCannotReplacePresentedNodes(t *testing.T) {
 		t.Fatal("staged Review painted before commit")
 	}
 	rejected := applyTo(t, staged, commitFrame(3))
-	if strings.Contains(renderedBody(rejected), "new title") || rejected.taskReviews[rankWindowID].target.offer != 100 {
+	if strings.Contains(renderedBody(rejected), "new title") || rejected.taskReviews[rankWindowID].Target.Offer != 100 {
 		t.Fatal("rejected Review replaced a committed document")
 	}
 	// A valid update changes only one node, retaining unrelated file fields.

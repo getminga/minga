@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
+	sharedreview "github.com/getminga/minga/go/internal/review"
 	"github.com/rivo/uniseg"
 )
 
@@ -46,18 +47,18 @@ func (m Model) addTaskReviewBody(window protocol.WindowContent, review taskRevie
 	x, y := box.X+1, box.Y+1
 	screen := uiRect{X: m.layout.body.X + box.X, Y: m.layout.body.Y + box.Y, Width: box.Width, Height: box.Height}
 	if p := m.taskReviewPaint; p != nil {
-		p.panes = append(p.panes, taskReviewPane{screen, review.target, window.AccessibilityGeneration, review.selected})
+		p.panes = append(p.panes, taskReviewPane{screen, review.Target, window.AccessibilityGeneration, review.Selected})
 	}
 	start := m.presentationSourceStart(window, height)
 	// Paint the exact committed row order and local presentation offset.
 	// Stationary header and action nodes have reserved non-body line IDs.
 	painted := m.windowVisibleRows(window, start, height)
 	lines := make([]string, 0, height)
-	selectedFile := review.selectedFile()
+	selectedFile := review.SelectedFile()
 	blank := lipgloss.NewStyle().Background(m.editorBackground()).Render(strings.Repeat(" ", width))
 	for offset, row := range painted.rows {
-		node, exists := review.byLine[row.BufferLine]
-		if !exists || reviewPinned(node) {
+		node, exists := review.ByLine[row.BufferLine]
+		if !exists || sharedreview.IsPinned(node) {
 			lines = append(lines, blank)
 			continue
 		}
@@ -136,7 +137,7 @@ func reviewFieldClip(text string, room int, suffix bool) reviewFieldSlice {
 
 func (m Model) renderTaskReviewNode(window protocol.WindowContent, review taskReviewState, node generated.TaskReviewNode, row protocol.WindowRow, index, content, rank, width, x, y int, selectedFile string) string {
 	p := m.palette()
-	selected := node.Line == review.selected
+	selected := node.Line == review.Selected
 	bg := m.editorBackground()
 	if node.Kind == generated.TaskReviewNodeKindFile && node.ID == selectedFile {
 		bg = p.Role(generated.ColorRoleMingaShade)
@@ -200,7 +201,7 @@ func (m Model) renderTaskReviewNode(window protocol.WindowContent, review taskRe
 		if field.Role == generated.TaskReviewFieldRoleConnector {
 			if node.Kind == generated.TaskReviewNodeKindFile && node.Flags&protocol.TaskReviewExpandable != 0 {
 				lead = "▾ "
-				if review.closed[node.Line] {
+				if review.Closed[node.Line] {
 					lead = "▸ "
 				}
 			} else if selected && node.Kind == generated.TaskReviewNodeKindChange {
@@ -255,7 +256,7 @@ func (m Model) renderTaskReviewNode(window protocol.WindowContent, review taskRe
 			b.WriteString(base.Foreground(ink).Render(lead))
 			col += displayWidth(lead)
 		}
-		m.addTaskReviewHit(review.target, node.Line, i, field, x+fieldStart, y, col-fieldStart)
+		m.addTaskReviewHit(review.Target, node.Line, i, field, x+fieldStart, y, col-fieldStart)
 	}
 	if hasCursor && rank == cursorRank && cursorCol == displayWidth(row.Text) && col < end && m.taskReviewPaint != nil && !m.taskReviewPaint.cursor.visible {
 		m.taskReviewPaint.cursor = taskReviewCursor{window.ID, x + col, y, true}
@@ -290,8 +291,8 @@ func (m Model) taskReviewBorderLabels(review taskReviewState, box uiRect, room, 
 	var header, footer strings.Builder
 	var pairs []reviewBorderPair
 	hcol := 0
-	for _, line := range review.pinnedLines() {
-		node := review.pinned[line]
+	for _, line := range review.PinnedLines() {
+		node := review.Pinned[line]
 		if node.Kind == generated.TaskReviewNodeKindActions && line != 0xfffffff1 {
 			continue // Secondary actions retain their BEAM keyboard bindings.
 		}
@@ -300,7 +301,7 @@ func (m Model) taskReviewBorderLabels(review taskReviewState, box uiRect, room, 
 				text := ansi.TruncateWc(sanitizeTerminalText(field.Text), max(room-hcol, 0), "…")
 				width := displayWidth(text)
 				header.WriteString(m.reviewFieldStyle(base, field, false).Render(text))
-				m.addTaskReviewHit(review.target, node.Line, i, field, x+hcol, y, width)
+				m.addTaskReviewHit(review.Target, node.Line, i, field, x+hcol, y, width)
 				hcol += width
 				continue
 			}
@@ -373,14 +374,14 @@ func (m Model) taskReviewBorderLabels(review taskReviewState, box uiRect, room, 
 		k := sanitizeTerminalText(key.Text)
 		l := gap(spaceSM) + sanitizeTerminalText(pair.labelText)
 		keyStyle, labelStyle := m.reviewFieldStyle(base, key, false), m.reviewFieldStyle(base, label, false)
-		if key.Action == protocol.TaskReviewSelectedCommand && (review.target.offer == 0 || !reviewSelectionVisible(m.taskReviewPaint, review.target, review.selected, nil)) {
+		if key.Action == protocol.TaskReviewSelectedCommand && (review.Target.Offer == 0 || !reviewSelectionVisible(m.taskReviewPaint, review.Target, review.Selected, nil)) {
 			keyStyle, labelStyle = base.Foreground(m.palette().Muted()), base.Foreground(m.palette().Muted())
 		}
 		footer.WriteString(keyStyle.Render(k))
-		m.addTaskReviewBorderHit(review.target, pair.node.Line, pair.key, key, x+fcol, fy, displayWidth(k), key.Text == "Y")
+		m.addTaskReviewBorderHit(review.Target, pair.node.Line, pair.key, key, x+fcol, fy, displayWidth(k), key.Text == "Y")
 		fcol += displayWidth(k)
 		footer.WriteString(labelStyle.Render(l))
-		m.addTaskReviewBorderHit(review.target, pair.node.Line, pair.label, label, x+fcol, fy, displayWidth(l), key.Text == "Y")
+		m.addTaskReviewBorderHit(review.Target, pair.node.Line, pair.label, label, x+fcol, fy, displayWidth(l), key.Text == "Y")
 		fcol += displayWidth(l)
 	}
 	return header.String(), footer.String()
@@ -436,19 +437,19 @@ func (m Model) presentedTaskReviewHandler(layers []*lipgloss.Layer) (func(tea.Mo
 				if hit.box.Contains(click.X, click.Y) {
 					target := hit.target
 					selected := reviewSelectionVisible(paint, target, pane.selected, layers)
-					if hit.action == protocol.TaskReviewSelectedCommand && (!selected || target.offer == 0) || hit.bulk && target.offer == 0 {
+					if hit.action == protocol.TaskReviewSelectedCommand && (!selected || target.Offer == 0) || hit.bulk && target.Offer == 0 {
 						return nil, true
 					}
 					if !selected && !hit.bulk {
-						target.offer = 0
+						target.Offer = 0
 					}
-					return protocol.EncodeTaskReviewField(target.window, target.generation, target.offer, hit.line, hit.field), true
+					return protocol.EncodeTaskReviewField(target.Window, target.Generation, target.Offer, hit.line, hit.field), true
 				}
 			}
 			// Whitespace is still part of the pane, never a raw editor click
 			// against the unpainted logical buffer rows below it.
 			if pane.focusGeneration != 0 {
-				return protocol.EncodeGUIFocusWindow(pane.target.window, pane.focusGeneration), true
+				return protocol.EncodeGUIFocusWindow(pane.target.Window, pane.focusGeneration), true
 			}
 			return nil, true
 		}
@@ -518,12 +519,12 @@ func (m Model) taskReviewKeyboard(layers []*lipgloss.Layer) *tea.InputBinding {
 		m.taskReviewKeys.current = nil
 		return nil
 	}
-	target := review.target
+	target := review.Target
 	// Keep/Reject require a visible current change. Bulk decisions instead
 	// require the exact visible, uncovered Keep All control BEAM supplied.
-	single := target.offer != 0 && reviewSelectionVisible(m.taskReviewPaint, target, review.selected, layers)
+	single := target.Offer != 0 && reviewSelectionVisible(m.taskReviewPaint, target, review.Selected, layers)
 	bulk := false
-	if target.offer != 0 {
+	if target.Offer != 0 {
 		for _, hit := range m.taskReviewPaint.hits {
 			if hit.target == target && hit.bulk && !reviewLayerCovers(layers, hit.box.X, hit.box.Y) {
 				bulk = true

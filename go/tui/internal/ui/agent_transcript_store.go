@@ -5,6 +5,7 @@ import (
 	"reflect"
 
 	"github.com/getminga/minga/go/internal/protocol"
+	"github.com/getminga/minga/go/internal/transcript"
 )
 
 const transcriptPageSize = 64
@@ -141,19 +142,8 @@ func (p *transcriptPlan) fresh(message protocol.AgentChatMessage) transcriptEntr
 }
 
 func (p *transcriptPlan) apply(frame protocol.AgentTranscript) transcriptDropReason {
-	if !frame.Present {
-		return transcriptDroppedUndecodable
-	}
-	if !frame.FullReplace() {
-		if !p.hasEpoch {
-			return transcriptDroppedBeforeSeed
-		}
-		if frame.Epoch != p.epoch {
-			return transcriptDroppedEpoch
-		}
-		if uint64(frame.TrimFront)+uint64(frame.BaseCount) > p.end-p.first {
-			return transcriptDroppedDesync
-		}
+	if reason := transcript.Validate(frame, p.hasEpoch, p.epoch, p.end-p.first); reason != transcript.Admitted {
+		return transcriptDropReason(reason)
 	}
 	oldFirst, oldEnd := p.first, p.end
 	oldAnchor := p.slot(p.anchor.slot)
@@ -202,11 +192,11 @@ func (p *transcriptPlan) apply(frame protocol.AgentTranscript) transcriptDropRea
 		}
 		p.first, p.end = first, end
 		for _, message := range frame.Messages {
-			ordinal := uint64(0)
-			if message.ID != 0 {
-				ordinal = p.occurrences(message.ID).first
-			}
-			if ordinal == 0 {
+			ordinal, exists := transcript.AppendTarget(message.ID, func(id uint32) (uint64, bool) {
+				first := p.occurrences(id).first
+				return first, first != 0
+			})
+			if !exists {
 				entry := p.fresh(message)
 				if p.exhausted {
 					return transcriptDroppedDesync

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/diamondburned/gotk4/pkg/pango"
 	"github.com/getminga/minga/go/internal/frame"
+	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
 	"github.com/rivo/uniseg"
 )
@@ -118,6 +120,15 @@ func (f *frontend) newPane(id uint16) *pane {
 		y := int(math.Trunc(p.wheelY))
 		p.wheelX -= float64(x)
 		p.wheelY -= float64(y)
+		if id == protocol.AgentPromptWindowID {
+			if y != 0 && p.shown.token != 0 {
+				f.send(protocol.EncodeGUIAgentPromptScroll(protocol.AgentPromptScroll{
+					WindowID: id, Generation: p.shown.token, DeltaRows: int32(clamp(y, -2147483648, 2147483647)),
+				}))
+			}
+			// Prompt scrolling is authoritative; never predict or pan its draft.
+			return true
+		}
 		if x != 0 && p.shown.window.Scroll.CanPanHorizontally {
 			f.send(protocol.EncodeHorizontalPan(id, int16(clamp(x, -32767, 32767)), f.input.nextSequence()))
 		}
@@ -173,10 +184,19 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 	bg := f.fixtureColor(themeEditorBG, f.scene.background)
 	fg := f.fixtureColor(themeEditorFG, 0xe5e5e5)
 	fill(cr, bg, 0, 0, float64(width), float64(height))
-	if w.FileIdentity.Flags&protocol.FileIdentityLabelVisible != 0 {
-		name := paneLabel(w)
+	if w.ReviewFrame.Flags&1 != 0 {
+		edge := f.fixtureColor(byte(generated.ColorRoleBorder), fg)
+		if w.ReviewFrame.Flags&2 != 0 {
+			edge = f.fixtureColor(byte(generated.ColorRoleFocus), fg)
+		}
+		fill(cr, edge, 0, 0, float64(width), 1)
+		fill(cr, edge, 0, float64(max(0, height-1)), float64(width), 1)
+		fill(cr, edge, 0, 0, 1, float64(height))
+		fill(cr, edge, float64(max(0, width-1)), 0, 1, float64(height))
+		p.drawPaneLabel(cr, w, fg, cw, 1, width-2*f.cellWidth)
+	} else if w.FileIdentity.Flags&protocol.FileIdentityLabelVisible != 0 {
 		fill(cr, f.fixtureColor(themeModelineBG, bg), 0, 0, float64(width), rh)
-		p.showLabel(cr, name, f.fixtureColor(themeModelineFG, fg), cw, 0, width-f.cellWidth)
+		p.drawPaneLabel(cr, w, f.fixtureColor(themeModelineFG, fg), cw, 0, width-f.cellWidth)
 	}
 	shown := presentedPane{window: w, token: p.token, left: left, top: top, topRank: p.top, gutter: textX, textY: textY, textEnd: textY + max(0, textHeight), horizontal: int(w.ScrollLeft) * f.cellWidth}
 	rows, indices := p.rows.VisibleRows(p.top, max(0, textHeight/f.rowHeight))
@@ -260,7 +280,8 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 			case 2:
 				fill(cr, fg, cursorX, y+rh-2, cursorWidth, 2)
 			}
-			if f.owner().WindowID == uint32(w.ID) && f.input.widget == p.view {
+			if f.input.widget == p.view && (f.owner().WindowID == uint32(w.ID) ||
+				w.ID == protocol.AgentPromptWindowID && f.conversationFocus() == p.view) {
 				area := gdk.NewRectangle(int(cursorX), int(y), int(cursorWidth), int(rh))
 				f.input.im.SetCursorLocation(&area)
 				if preedit := f.input.preedit; preedit != "" && f.input.owner == f.owner() {
@@ -317,12 +338,23 @@ func (p *pane) selectionAt(index, rank int) (start, end int, ok bool) {
 
 func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, textX int, y float64, cursorline bool, fg uint32) {
 	g, f := p.gutter, p.frontend
-	if textX <= 0 || row.Kind == protocol.WindowRowWrapContinuation || row.Kind == protocol.WindowRowVirtualLine {
+	if textX <= 0 || row.Kind == protocol.WindowRowWrapContinuation {
 		return
 	}
 	lineColor := f.fixtureColor(themeGutterFG, fg)
 	if cursorline {
 		lineColor = f.fixtureColor(themeGutterCurrent, fg)
+	}
+	reviewMark := g.ReviewMarks[row.ID]
+	if row.Kind == protocol.WindowRowVirtualLine {
+		if reviewMark == protocol.GutterReviewRemoved && g.LineNumberWidth > 0 && g.LineNumberStyle != 3 {
+			x := float64(max(int(g.LineNumberWidth)-1, 0) * f.cellWidth)
+			p.showLabel(cr, "−", f.fixtureColor(themeGitDeleted, lineColor), x, y, textX-int(x))
+		}
+		return
+	}
+	if reviewMark == protocol.GutterReviewAdded {
+		lineColor = f.fixtureColor(themeGitAdded, lineColor)
 	}
 	if g.LineNumberWidth > 0 && g.LineNumberStyle != 3 {
 		label := gutterNumber(g.LineNumberStyle, row.BufferLine, g.CursorLine)
@@ -382,10 +414,29 @@ func (p *pane) showLabel(cr *cairo.Context, text string, color uint32, x, y floa
 	showLayout(cr, l)
 }
 
+func (p *pane) drawPaneLabel(cr *cairo.Context, w protocol.WindowContent, fg uint32, x, y float64, width int) {
+	if w.ReviewSource.Ordinal == 0 {
+		p.showLabel(cr, paneLabel(w), fg, x, y, width)
+		return
+	}
+	f := p.frontend
+	position := fmt.Sprintf("change %d of %d", w.ReviewSource.Ordinal, w.ReviewSource.Total)
+	if len(position)*f.cellWidth > width/2 {
+		position = fmt.Sprintf("%d/%d", w.ReviewSource.Ordinal, w.ReviewSource.Total)
+	}
+	positionWidth := min(max(0, width), len(position)*f.cellWidth)
+	nameWidth := max(0, width-positionWidth-f.cellWidth)
+	p.showLabel(cr, controlText(w.FileIdentity.Basename, w.FileIdentity.Directory), fg, x, y, nameWidth)
+	p.showLabel(cr, position, f.fixtureColor(byte(generated.ColorRoleMinga), fg), x+float64(width-positionWidth), y, positionWidth)
+}
+
 func paneLabel(w protocol.WindowContent) string {
 	file := w.FileIdentity
 	if file.Basename == "" {
 		return "[no file]"
+	}
+	if w.ReviewSource.Ordinal != 0 {
+		return controlText(file.Basename, fmt.Sprintf("change %d of %d", w.ReviewSource.Ordinal, w.ReviewSource.Total), file.Directory)
 	}
 	if file.Qualifier != "" {
 		return file.Qualifier + "/" + file.Basename

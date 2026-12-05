@@ -436,8 +436,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case presentedReviewChoice:
 		m.sendSemanticInput(protocol.EncodeGUISemanticItemActivate(4, 1, msg.generation, []byte(msg.choice)))
 	case presentedTaskReviewKey:
-		if msg.target.offer != 0 {
-			m.sendSemanticInput(protocol.EncodeTaskReviewDecision(msg.target.window, msg.target.generation, msg.target.offer, msg.kind))
+		if msg.target.Offer != 0 {
+			m.sendSemanticInput(protocol.EncodeTaskReviewDecision(msg.target.Window, msg.target.Generation, msg.target.Offer, msg.kind))
 		}
 	case tea.KeyPressMsg:
 		component, _ := m.focusedComponent()

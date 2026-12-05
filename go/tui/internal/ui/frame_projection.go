@@ -88,7 +88,7 @@ func (m *Model) commitFrame(candidate *renderframe.Candidate) {
 		return
 	}
 
-	m.taskReviews = reviews.commit()
+	m.taskReviews = reviews.Commit()
 
 	if transcript != nil {
 		transcript.commit()

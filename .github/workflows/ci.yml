@@ -727,6 +727,10 @@ jobs:
       - run: make native.gtk
         env:
           CGO_CFLAGS: -O0 -g0
+      - run: go test ./cmd/minga-renderer-gtk
+        working-directory: go/gtk4
+        env:
+          CGO_CFLAGS: -O0 -g0
       - run: mix compile --warnings-as-errors
       - run: bash scripts/smoke-gtk4-source
 
