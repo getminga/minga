@@ -2,6 +2,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
   # Erlang trace patterns are global; serialize this boundary probe.
   use ExUnit.Case, async: false
 
+  alias LLMDB.Catalog
   alias Minga.Buffer.Process, as: BufferProcess
   alias MingaAgent.ModelCatalog
   alias Minga.Test.TempDir
@@ -223,15 +224,15 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
   defp hold_catalog_load(tasks) do
     original = :sys.get_state(ModelCatalog)
     test = self()
-    saved = LLMDB.Catalog.get()
-    LLMDB.Catalog.clear!()
+    saved = Catalog.get()
+    Catalog.clear!()
 
     on_exit(fn ->
       :sys.replace_state(ModelCatalog, fn state ->
         %{state | loader: original.loader, task_supervisor: original.task_supervisor}
       end)
 
-      if saved, do: :persistent_term.put(:llm_db_store, saved), else: LLMDB.Catalog.clear!()
+      if saved, do: :persistent_term.put(:llm_db_store, saved), else: Catalog.clear!()
     end)
 
     # Keep the real catalog owner and suspend only the load.
