@@ -13,6 +13,7 @@ defmodule MingaEditor.Window do
   alias Minga.Buffer
   alias Minga.Buffer.{ChangeLog, Cursor, CursorShift}
   alias MingaEditor.FoldMap
+  alias MingaEditor.JumpList
   alias Minga.Editing.Fold.Range, as: FoldRange
   alias MingaEditor.Viewport
   alias MingaEditor.Window.Content
@@ -31,6 +32,8 @@ defmodule MingaEditor.Window do
           content_fit: {pos_integer(), pos_integer()} | nil,
           cursor: Buffer.position(),
           cursor_sequence: ChangeLog.sequence() | nil,
+          last_jump_pos: Buffer.position() | nil,
+          jump_list: JumpList.t(),
           pinned: boolean(),
           launched_from: id() | nil,
           fold_map: FoldMap.t(),
@@ -55,6 +58,8 @@ defmodule MingaEditor.Window do
     accessibility_generation: 0,
     cursor: {0, 0},
     cursor_sequence: nil,
+    last_jump_pos: nil,
+    jump_list: %JumpList{},
     pinned: false,
     fold_map: %FoldMap{folds: []},
     extension_fold_ranges: [],
@@ -216,6 +221,27 @@ defmodule MingaEditor.Window do
   @spec remember_cursor(t(), Cursor.checkpoint()) :: t()
   def remember_cursor(%__MODULE__{} = window, {cursor, sequence}),
     do: %{window | cursor: cursor, cursor_sequence: sequence}
+
+  @doc "Copies the source pane's navigation history into a new split."
+  @spec inherit_navigation(t(), t()) :: t()
+  def inherit_navigation(%__MODULE__{} = window, %__MODULE__{} = source) do
+    %{window | jump_list: source.jump_list, last_jump_pos: source.last_jump_pos}
+  end
+
+  @doc "Records where a jump started, including a jump between buffers."
+  @spec record_jump(t(), pid(), Buffer.position()) :: t()
+  def record_jump(%__MODULE__{} = window, buffer, pos) when is_pid(buffer) do
+    %{window | last_jump_pos: pos, jump_list: JumpList.record(window.jump_list, buffer, pos)}
+  end
+
+  @doc "Sets the previous-context mark for this pane."
+  @spec set_last_jump_pos(t(), Buffer.position() | nil) :: t()
+  def set_last_jump_pos(%__MODULE__{} = window, pos), do: %{window | last_jump_pos: pos}
+
+  @doc "Installs this pane's jump list after a walk through it."
+  @spec walk_jump_list(t(), JumpList.t()) :: t()
+  def walk_jump_list(%__MODULE__{} = window, %JumpList{} = jump_list),
+    do: %{window | jump_list: jump_list}
 
   @doc "Carries an inactive window's saved cursor through an edit it has not yet seen."
   @spec follow_cursor_edit(t(), CursorShift.t() | nil, ChangeLog.sequence()) :: t()

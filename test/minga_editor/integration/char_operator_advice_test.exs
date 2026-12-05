@@ -100,6 +100,8 @@ defmodule MingaEditor.Integration.CharOperatorAdviceTest do
       ] do
     test "#{command} resolves the retargeted line after around advice" do
       ctx = start_editor("abc\n  c,d")
+      {:ok, 2} = Buffer.set_option(ctx.buffer, :tab_width, 2)
+      {:ok, :spaces} = Buffer.set_option(ctx.buffer, :indent_with, :spaces)
 
       :ok =
         Advice.register(:around, unquote(command), fn execute, state ->
