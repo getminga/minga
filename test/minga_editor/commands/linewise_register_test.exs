@@ -50,6 +50,74 @@ defmodule MingaEditor.Commands.LinewiseRegisterTest do
     end
   end
 
+  for separator <- ["\n", "\r\n"],
+      {suffix, count} <- [{"", 2}, {"\n", 2}, {"\n", 99}, {"\n\n", 2}, {"\n\n", 99}] do
+    source = String.replace("one\ntwo" <> suffix, "\n", separator)
+    deleted = if suffix == "", do: "one", else: "one" <> separator
+    # When deletion removes the only separator, a subsequent put defaults to LF.
+    restored = if suffix == "", do: "one\ntwo", else: source
+    register = if suffix == "\n\n", do: "two\n\n", else: "two\n"
+
+    @tag :tmp_dir
+    test "#{count}dd at EOF in #{inspect(source)} saves and puts back only actual rows",
+         %{tmp_dir: root} do
+      path = Path.join(root, "document.txt")
+      File.write!(path, unquote(source))
+      ctx = start_editor(unquote(source), file_path: path, project_root: root)
+      send_keys_sync(ctx, "j#{unquote(count)}dd:w<CR>")
+
+      assert File.read!(path) == unquote(deleted)
+      assert buffer_cursor(ctx) == {0, 0}
+      send_keys_sync(ctx, "p:w<CR>")
+      assert File.read!(path) == unquote(restored)
+      assert buffer_cursor(ctx) == {1, 0}
+    end
+
+    @tag :tmp_dir
+    test "#{count}yy at EOF in #{inspect(source)} puts only actual rows", %{tmp_dir: root} do
+      path = Path.join(root, "document.txt")
+      File.write!(path, unquote(source))
+      ctx = start_editor(unquote(source), file_path: path, project_root: root)
+      send_keys_sync(ctx, "j#{unquote(count)}yy")
+
+      assert buffer_cursor(ctx) == {1, 0}
+      send_keys_sync(ctx, "P:w<CR>")
+      inserted = String.replace(unquote(register), "\n", unquote(separator))
+
+      assert File.read!(path) ==
+               "one" <>
+                 unquote(separator) <>
+                 inserted <>
+                 "two" <> String.replace(unquote(suffix), "\n", unquote(separator))
+    end
+  end
+
+  for separator <- ["\n", "\r\n"],
+      {put, expected, cursor} <- [
+        {"p", "\none\ntwo", {1, 0}},
+        {"P", "one\ntwo\n", {0, 0}}
+      ] do
+    source = Enum.join(["one", "two", ""], separator)
+
+    @tag :tmp_dir
+    test "99dd and #{put} in #{inspect(source)} preserve the empty destination row only",
+         %{tmp_dir: root} do
+      path = Path.join(root, "document.txt")
+      File.write!(path, unquote(source))
+      ctx = start_editor(unquote(source), file_path: path, project_root: root)
+
+      send_keys_sync(ctx, "99dd:w<CR>")
+      assert File.read!(path) == ""
+      send_keys_sync(ctx, "u:w<CR>")
+      assert File.read!(path) == unquote(source)
+
+      # The empty destination has no terminator to inherit: both puts use LF.
+      send_keys_sync(ctx, "gg99dd#{unquote(put)}:w<CR>")
+      assert File.read!(path) == unquote(expected)
+      assert buffer_cursor(ctx) == unquote(Macro.escape(cursor))
+    end
+  end
+
   for {source_separator, destination_separator} <- [{"\r\n", "\n"}, {"\n", "\r\n"}] do
     @tag :tmp_dir
     test "linewise registers transfer from #{inspect(source_separator)} to #{inspect(destination_separator)}",

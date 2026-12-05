@@ -29,6 +29,22 @@ defmodule MingaEditor.ShiftLinesKeysTest do
     assert buffer_content(ctx) == "a\nb\nc\nd\ne"
   end
 
+  test "a counted shift at EOF indents real blank rows but not the EOF caret" do
+    for {source, expected} <- [
+          {"one\ntwo\n", "one\n  two\n"},
+          {"one\ntwo\n\n", "one\n  two\n  \n"}
+        ] do
+      ctx = start_editor(source)
+      BufferProcess.set_option(ctx.buffer, :indent_with, :spaces)
+      BufferProcess.set_option(ctx.buffer, :tab_width, 2)
+
+      send_keys_sync(ctx, "j99>>")
+      assert buffer_content(ctx) == expected
+      send_keys_sync(ctx, "u")
+      assert buffer_content(ctx) == source
+    end
+  end
+
   test "a visual line selection shifts right and back left", %{ctx: ctx} do
     send_keys_sync(ctx, "jVj>")
     assert buffer_content(ctx) == "a\n  b\n  c\nd\ne"

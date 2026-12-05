@@ -809,10 +809,7 @@ defmodule MingaEditor.Commands.Editing do
 
   @spec counted_line_target(state(), pid(), pos_integer()) :: line_target()
   defp counted_line_target(state, buf, count) do
-    {cursor_line, _} = Buffer.cursor(buf)
-    total = Buffer.line_count(buf)
-    end_line = min(cursor_line + count - 1, total - 1)
-    {state, buf, {cursor_line, end_line}}
+    {state, buf, Buffer.counted_line_range(buf, count)}
   end
 
   @spec motion_line_target(state(), pid(), atom()) :: line_target()

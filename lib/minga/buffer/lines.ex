@@ -347,6 +347,18 @@ defmodule Minga.Buffer.Lines do
   def last_text_line(0, _ends_with_newline), do: 0
 
   @doc """
+  Returns the inclusive range of `count` rows starting at the cursor.
+
+  A count stops at the last actual text row, but a cursor explicitly placed
+  at the empty EOF caret can still address that row alone.
+  """
+  @spec counted_range(Document.t(), pos_integer()) :: {line_index(), line_index()}
+  def counted_range(%Document{} = doc, count) when count >= 1 do
+    {first, _col} = Document.cursor(doc)
+    {first, min(first + count - 1, max(first, last_text_line(doc)))}
+  end
+
+  @doc """
   Returns the separator to use when inserting a line at an existing line.
 
   Use that line's terminator, or the preceding terminator for the final

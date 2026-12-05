@@ -485,6 +485,10 @@ defmodule Minga.Buffer do
   @spec text_row_extent(t()) :: {non_neg_integer(), non_neg_integer()}
   defdelegate text_row_extent(server), to: BufferProcess
 
+  @doc "Inclusive range of counted rows from the cursor, excluding an incidental EOF caret."
+  @spec counted_line_range(t(), pos_integer()) :: {non_neg_integer(), non_neg_integer()}
+  defdelegate counted_line_range(server, count), to: BufferProcess
+
   @doc "Returns the separator to use when inserting a line at the given line."
   @spec line_separator_for_insert(t(), non_neg_integer()) :: String.t()
   defdelegate line_separator_for_insert(server, line), to: BufferProcess

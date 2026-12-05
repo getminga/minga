@@ -577,12 +577,12 @@ defmodule MingaEditor.Commands.Helpers do
     if line == last_line do
       state
     else
-      end_line = min(line + count - 1, last_line)
-      target = counted_line_end_target(gb, end_line)
-
       if action == :delete and linewise_delete_start?(gb, cursor) do
+        {^line, end_line} = Lines.counted_range(gb, count)
         apply_counted_linewise(buf, state, line, col, end_line, action)
       else
+        end_line = min(line + count - 1, last_line)
+        target = counted_line_end_target(gb, end_line)
         {start_pos, end_pos} = sort_positions(cursor, target)
         apply_operator_range(buf, gb, state, start_pos, end_pos, action, action == :delete)
       end
@@ -719,7 +719,8 @@ defmodule MingaEditor.Commands.Helpers do
       :delete ->
         text = Buffer.linewise_register_text(buf, start_line, end_line)
         Buffer.delete_lines(buf, start_line, end_line)
-        normalize_counted_delete_cursor(buf, {start_line, start_col})
+        {line, _} = Buffer.cursor(buf)
+        normalize_counted_delete_cursor(buf, {line, start_col})
         put_register(state, text, :delete, :linewise)
 
       :change ->
