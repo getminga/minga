@@ -355,6 +355,19 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:replace_lines, start_line, end_line, new_text, source})
   end
 
+  @doc "Wraps the selection from the anchor to the current caret in one undo step."
+  @spec wrap_selection(
+          GenServer.server(),
+          Selection.kind(),
+          Document.position(),
+          String.t(),
+          String.t()
+        ) ::
+          :ok | {:error, :read_only}
+  def wrap_selection(server, kind, anchor, open, close) do
+    GenServer.call(server, {:wrap_selection, kind, anchor, open, close})
+  end
+
   @doc "Atomically replaces a half-open byte range as its own undo entry when the buffer version is current."
   @spec replace_byte_range_if_version(
           GenServer.server(),
@@ -2551,6 +2564,21 @@ defmodule Minga.Buffer.Process do
   def handle_call({:replace_lines, start_line, end_line, new_text, source}, _from, state) do
     result = Operation.replace_lines(state.document, start_line, end_line, new_text)
     {:reply, :ok, record_operation(state, result, source)}
+  end
+
+  def handle_call({:wrap_selection, _, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:wrap_selection, kind, anchor, open, close}, _from, state) do
+    {doc, deltas, patches} = Operation.wrap_selection(state.document, kind, anchor, open, close)
+    source = EditSource.user()
+
+    new_state =
+      state
+      |> push_undo_batch(doc, EditSource.to_undo_source(source), patches)
+      |> record_delta_batch(state, deltas, source)
+
+    {:reply, :ok, new_state}
   end
 
   def handle_call(
@@ -7668,14 +7696,11 @@ defmodule Minga.Buffer.Process do
   end
 
   # A line shift is one undo step, but subscribers see one delta per changed line.
-  # Each delta advances the version and the change sequence exactly as a separate edit of that line would.
-  # Subscribers order changes by sequence.
   @spec record_shift(state(), Document.t(), [EditDelta.t()], UndoPatch.t(), EditSource.t()) ::
           state()
   defp record_shift(state, new_doc, deltas, patch, source) do
     version = BufState.version(state)
     undo_source = EditSource.to_undo_source(source)
-    first_sequence = ChangeLog.sequence(state.change_log) + 1
     previous = state
 
     state =
@@ -7691,7 +7716,15 @@ defmodule Minga.Buffer.Process do
           edit_wall_time(undo_source)
         )
       )
-      |> publish_change_log(ChangeLog.record_changes(state.change_log, deltas))
+
+    record_delta_batch(state, previous, deltas, source)
+  end
+
+  # Each delta advances the version and the change sequence exactly as a separate edit would.
+  @spec record_delta_batch(state(), state(), [EditDelta.t()], EditSource.t()) :: state()
+  defp record_delta_batch(state, previous, deltas, source) do
+    first_sequence = ChangeLog.sequence(state.change_log) + 1
+    state = publish_change_log(state, ChangeLog.record_changes(state.change_log, deltas))
 
     deltas
     |> Enum.with_index(first_sequence)

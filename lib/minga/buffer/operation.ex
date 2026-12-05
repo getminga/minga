@@ -66,6 +66,28 @@ defmodule Minga.Buffer.Operation do
     {:edited, new_doc, delta}
   end
 
+  @doc """
+  Inserts delimiters around selected content, leaving the caret on the opening delimiter.
+
+  The returned deltas are in application order and the patches are in undo order. Existing text is never replaced, so its authorship and anchors are preserved.
+  """
+  @spec wrap_selection(
+          Document.t(),
+          Selection.kind(),
+          Document.position(),
+          String.t(),
+          String.t()
+        ) ::
+          {Document.t(), [EditDelta.t()], [UndoPatch.t()]}
+  def wrap_selection(doc, kind, anchor, open, close) do
+    {first, last} = Selection.wrap_positions(doc, kind, anchor, Document.cursor(doc))
+    {:edited, closed, close_delta} = doc |> Cursor.place(last) |> insert_at_cursor(close)
+    {:edited, wrapped, open_delta} = closed |> Cursor.place(first) |> insert_at_cursor(open)
+
+    patches = [UndoPatch.from_delta(open_delta, closed), UndoPatch.from_delta(close_delta, doc)]
+    {Cursor.place(wrapped, first), [close_delta, open_delta], patches}
+  end
+
   @doc "Inserts all physical file lines below the caret, using the destination's separator and EOF convention."
   @spec insert_file_lines_below(Document.t(), String.t()) :: byte_range_result()
   def insert_file_lines_below(%Document{}, ""), do: :unchanged
