@@ -48,6 +48,33 @@ defmodule MingaAgent.InferenceRouteRegistry.UsageLimitsTest do
     assert [%ModelCandidate{usage_limit: nil}] = UsageLimits.annotate(succeeded, candidates, @now)
   end
 
+  test "reconciling resident rows clears lifted or expired annotations and keeps unrelated limits",
+       ctx do
+    other_limit = UsageLimit.unknown("OpenAI")
+
+    limits =
+      UsageLimits.new()
+      |> UsageLimits.observed(ctx.codex, @limit)
+      |> UsageLimits.observed(ctx.api, other_limit)
+
+    rows =
+      UsageLimits.annotate(
+        limits,
+        Enum.map([ctx.codex, ctx.other_codex, ctx.api], &candidate/1),
+        @now
+      )
+
+    lifted = UsageLimits.request_succeeded(limits, ctx.other_codex)
+
+    for {record, now} <- [{lifted, @now}, {limits, @limit.resets_at}] do
+      assert Enum.map(UsageLimits.reconcile(record, rows, now), & &1.usage_limit) ==
+               [nil, nil, other_limit]
+    end
+
+    assert UsageLimits.reconcile(UsageLimits.new(), rows, @now) ==
+             Enum.map([ctx.codex, ctx.other_codex, ctx.api], &candidate/1)
+  end
+
   test "a limit without a reset time stays until a request succeeds", ctx do
     limits = UsageLimits.observed(UsageLimits.new(), ctx.codex, UsageLimit.unknown("ChatGPT"))
 
