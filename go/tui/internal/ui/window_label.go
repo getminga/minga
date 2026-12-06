@@ -32,11 +32,11 @@ func (m Model) windowLabelRect(window protocol.WindowContent) uiRect {
 func (m Model) renderWindowLabel(identity generated.PaneFileIdentity, width int) string {
 	palette := m.palette()
 	muted := palette.slotOr(byte(generated.ColorRoleTextMuted), themeTabInactiveFG)
-	base := lipgloss.NewStyle().Background(m.editorBackground())
+	base := textBody.style(palette).Background(m.editorBackground())
 	secondary := base.Foreground(muted)
 	nameStyle := secondary
 	if identity.Flags&protocol.FileIdentityFocused != 0 {
-		nameStyle = base.Foreground(palette.slotOr(byte(generated.ColorRoleText), themeEditorFG))
+		nameStyle = base.Bold(true).Foreground(palette.slotOr(byte(generated.ColorRoleText), themeEditorFG))
 	}
 
 	separation := gap(spaceXL)
@@ -83,7 +83,7 @@ func (m Model) renderWindowLabel(identity generated.PaneFileIdentity, width int)
 // Review keeps the basename and position legible before spending cells on a directory.
 func (m Model) renderReviewWindowLabel(identity generated.PaneFileIdentity, source generated.PaneReviewSource, width int) string {
 	palette := m.palette()
-	base := lipgloss.NewStyle().Background(m.editorBackground())
+	base := textBody.style(palette).Background(m.editorBackground())
 	nameStyle := base.Bold(true).Foreground(palette.slotOr(byte(generated.ColorRoleText), themeEditorFG))
 	directoryStyle := base.Foreground(palette.slotOr(byte(generated.ColorRoleTextMuted), themeTabInactiveFG))
 	positionStyle := base.Foreground(palette.slotOr(byte(generated.ColorRoleMinga), themeEditorFG))

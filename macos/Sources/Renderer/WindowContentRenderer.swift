@@ -10,6 +10,7 @@
 /// geometry (zero re-rasterization when selection changes).
 
 import MingaProtocol
+import MingaUI
 import Foundation
 import CoreText
 import CoreGraphics
@@ -282,10 +283,12 @@ final class WindowContentRenderer {
             metrics.otherTexturesReused += 1
             return entry
         case .reserved(let reservation):
-            let face = fontManager.primary
-            let nameFont = identity.isFocused ? face.ctFontBold ?? face.ctFont : face.ctFont
+            // The stationary label is chrome, not document text. Cap its body size at the editor font size so it fits even in a compact editor row.
+            let size = min(Typography.Step.body.rawValue, CTFontGetSize(fontManager.primary.ctFont))
+            let nameFont = NSFont.systemFont(ofSize: size, weight: identity.isFocused ? .semibold : .regular) as CTFont
+            let directoryFont = NSFont.systemFont(ofSize: size) as CTFont
             let line = Self.fileLabelLine(
-                identity, width: CGFloat(width) / scale, nameFont: nameFont, directoryFont: face.ctFont,
+                identity, width: CGFloat(width) / scale, nameFont: nameFont, directoryFont: directoryFont,
                 primary: nsColor(from: identity.isFocused ? primary : secondary), secondary: nsColor(from: secondary),
                 source: source, reviewInk: nsColor(from: reviewInk)
             )

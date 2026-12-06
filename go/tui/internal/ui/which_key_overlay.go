@@ -339,7 +339,7 @@ func (m Model) renderFloatingWhichKey(which protocol.WhichKey) string {
 		if titled {
 			cells := make([]string, len(columns))
 			for i, column := range columns {
-				cells[i] = lipgloss.NewStyle().Foreground(p.Role(generated.ColorRoleTextMuted)).Background(p.PopupSurface()).Render(fit(ansi.TruncateWc(column.title, column.outerWidth(), "…"), column.outerWidth()))
+				cells[i] = whichKeyGroupText.style(p).Foreground(p.Role(generated.ColorRoleTextMuted)).Background(p.PopupSurface()).Render(fit(ansi.TruncateWc(column.title, column.outerWidth(), "…"), column.outerWidth()))
 			}
 			body = append(body, m.whichKeyRow(cells, inner))
 		}
@@ -384,14 +384,14 @@ func (m Model) whichKeyRow(cells []string, width int) string {
 func (m Model) renderWhichKeyEntry(entry generated.WhichKeyEntry, column whichKeyColumn) string {
 	p := m.palette()
 	surface := lipgloss.NewStyle().Background(p.PopupSurface())
-	key := lipgloss.NewStyle().Foreground(p.Accent()).Background(p.PopupSurface()).Render(entry.Key)
+	key := textSmall.style(p).Foreground(p.slotOr(byte(generated.ColorRoleFocus), themeAccent)).Background(p.PopupSurface()).Render(entry.Key)
 	key += surface.Render(strings.Repeat(" ", max(column.keyWidth-displayWidth(entry.Key), 0)+whichKeyKeyToLabel.cols()))
 
 	labelStyle := whichKeyLabelText.style(p).Foreground(p.PopupText()).Background(p.PopupSurface())
 	if entry.Kind == whichKeyKindGroup {
 		labelStyle = labelStyle.Foreground(p.Role(generated.ColorRoleGroup))
 	}
-	countStyle := lipgloss.NewStyle().Foreground(whichKeyCountColor(p, entry.CountTone)).Background(p.PopupSurface())
+	countStyle := textCaption.style(p).Foreground(whichKeyCountColor(p, entry.CountTone)).Background(p.PopupSurface())
 
 	label, count := entry.Label, entry.Count
 	countWidth := 0
@@ -421,9 +421,9 @@ func (m Model) renderWhichKeyEntry(entry generated.WhichKeyEntry, column whichKe
 func (m Model) whichKeyTopBorder(which protocol.WhichKey, width int) string {
 	p := m.palette()
 	border := lipgloss.NewStyle().Foreground(p.PopupBorder()).Background(p.PopupSurface())
-	keyStyle := lipgloss.NewStyle().Foreground(p.Accent()).Background(p.PopupSurface())
-	labelStyle := lipgloss.NewStyle().Foreground(p.PopupText()).Background(p.PopupSurface())
-	faint := lipgloss.NewStyle().Foreground(p.Role(generated.ColorRoleTextMuted)).Background(p.PopupSurface())
+	keyStyle := textSmall.style(p).Foreground(p.slotOr(byte(generated.ColorRoleFocus), themeAccent)).Background(p.PopupSurface())
+	labelStyle := whichKeyLabelText.style(p).Foreground(p.PopupText()).Background(p.PopupSurface())
+	faint := textCaption.style(p).Foreground(p.Role(generated.ColorRoleTextMuted)).Background(p.PopupSurface())
 	surface := lipgloss.NewStyle().Background(p.PopupSurface())
 
 	var crumbs strings.Builder
@@ -442,7 +442,7 @@ func (m Model) whichKeyTopBorder(which protocol.WhichKey, width int) string {
 		}
 	}
 	if which.Count != "" {
-		count := lipgloss.NewStyle().Foreground(whichKeyCountColor(p, which.CountTone)).Background(p.PopupSurface())
+		count := textCaption.style(p).Foreground(whichKeyCountColor(p, which.CountTone)).Background(p.PopupSurface())
 		crumbs.WriteString(surface.Render(" ") + count.Render(which.Count))
 	}
 	title := surface.Render(" ") + crumbs.String() + surface.Render(" ")
@@ -458,8 +458,8 @@ func (m Model) whichKeyTopBorder(which protocol.WhichKey, width int) string {
 func (m Model) whichKeyBottomBorder(which protocol.WhichKey, width int) string {
 	p := m.palette()
 	border := lipgloss.NewStyle().Foreground(p.PopupBorder()).Background(p.PopupSurface())
-	keyStyle := lipgloss.NewStyle().Foreground(p.Accent()).Background(p.PopupSurface())
-	muted := lipgloss.NewStyle().Foreground(p.Role(generated.ColorRoleTextMuted)).Background(p.PopupSurface())
+	keyStyle := textSmall.style(p).Foreground(p.slotOr(byte(generated.ColorRoleFocus), themeAccent)).Background(p.PopupSurface())
+	muted := textCaption.style(p).Foreground(p.Role(generated.ColorRoleTextMuted)).Background(p.PopupSurface())
 	surface := lipgloss.NewStyle().Background(p.PopupSurface())
 
 	hints := make([]string, 0, len(which.Hints))
