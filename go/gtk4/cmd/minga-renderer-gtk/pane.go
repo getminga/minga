@@ -281,16 +281,14 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 				fillTextRange(cr, layout, columns, span.BG, int(span.StartCol), int(span.EndCol), x, y, cw, rh)
 			}
 		}
-		if start, end, ok := p.selectionAt(index, p.top+i); ok {
+		if start, end, ok := p.selectionAt(index, p.top+i, int(g.ViewportCols)+int(w.ScrollLeft)); ok {
 			fillTextRange(cr, layout, columns, f.fixtureColor(themeSelectionBG, bg), start, end, x, y, cw, rh)
 		}
-		for _, selection := range w.AccessibilityRanges {
-			if p.anchor+int(selection.Row) == p.top+i {
-				if selectedStart < 0 {
-					selectedStart = textChars + characterOffset(row.Text, selection.StartUtf16)
-				}
-				selectedEnd = textChars + characterOffset(row.Text, selection.EndUtf16)
+		if start, end, ok := p.accessibleSelectionAt(row.Text, columns, index, p.top+i); ok {
+			if selectedStart < 0 {
+				selectedStart = textChars + start
 			}
+			selectedEnd = textChars + end
 		}
 		if hasAccessibilityCursor && p.anchor+int(w.AccessibilityCursorRow) == p.top+i {
 			caret = textChars + characterOffset(row.Text, w.AccessibilityCursorUTF16)
@@ -351,7 +349,7 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 	f.collectPresentations()
 }
 
-func (p *pane) selectionAt(index, rank int) (start, end int, ok bool) {
+func (p *pane) selectionAt(index, rank, rowEnd int) (start, end int, ok bool) {
 	selection := p.window.Selection
 	s, e, sc, ec, kind := p.anchor+int(selection.StartRow), p.anchor+int(selection.EndRow), int(selection.StartCol), int(selection.EndCol), selection.Type
 	if r := p.semantics; r != nil {
@@ -364,7 +362,7 @@ func (p *pane) selectionAt(index, rank int) (start, end int, ok bool) {
 	if kind == 0 || rank < s || rank > e {
 		return 0, 0, false
 	}
-	end = int(p.window.Geometry.ViewportCols) + int(p.window.ScrollLeft)
+	end = rowEnd
 	switch kind {
 	case 1:
 		if rank == s {
@@ -377,6 +375,28 @@ func (p *pane) selectionAt(index, rank int) (start, end int, ok bool) {
 		start, end = sc, ec
 	}
 	return start, max(start, end), true
+}
+
+// The accessible text exposes complete composed rows, even when the viewport clips their right edge.
+// Resident endpoints are absolute store rows and display columns; windowed accessibility ranges are row-local UTF-16.
+func (p *pane) accessibleSelectionAt(text string, columns columnOffsets, index, rank int) (start, end int, ok bool) {
+	if p.semantics != nil {
+		first, last, selected := p.selectionAt(index, rank, len(columns)-1)
+		if !selected {
+			return 0, 0, false
+		}
+		return utf8.RuneCountInString(text[:columns.byteAt(first)]), utf8.RuneCountInString(text[:columns.byteAt(last)]), true
+	}
+	for _, selection := range p.window.AccessibilityRanges {
+		if p.anchor+int(selection.Row) == rank {
+			if !ok {
+				start = characterOffset(text, selection.StartUtf16)
+			}
+			end = characterOffset(text, selection.EndUtf16)
+			ok = true
+		}
+	}
+	return start, end, ok
 }
 
 func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, twist gutterTwist, textX int, y float64, cursorline bool, bg, fg uint32) (foldCell, paintedTwist) {

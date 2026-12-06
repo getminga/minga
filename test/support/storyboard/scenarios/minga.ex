@@ -886,6 +886,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                      selected: keep
                    } = model.ui.act_menu
 
+            assert %{selection: %{mode: :lines, size: 3}, cursor: %{line: 261}} =
+                     model.ui.status_bar.data
+
             assert Enum.any?(model.ui.act_menu.rows, &(&1.label == "Rewrite selection"))
             model |> assert_focus(:act_menu) |> assert_mode(:visual)
           end)

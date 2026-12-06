@@ -88,13 +88,35 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           )
         ]
       ),
-      Entry.built("edit.visual",
+      Entry.built("edit.visual.single",
         reach: "1 v",
+        recognize: &visual_selection?(&1, :chars, 1),
+        checks: [
+          Check.new(
+            "one source character is selected",
+            &assert_visual(&1, "VISUAL", :chars, 1, {293, 21})
+          )
+        ]
+      ),
+      Entry.built("edit.visual.line",
+        reach: "1 0 V j j $",
+        recognize: &visual_selection?(&1, :lines),
+        checks: [
+          Check.new(
+            "three whole source lines are selected",
+            &assert_visual(&1, "V-LINE", :lines, 3, {295, 21})
+          )
+        ]
+      ),
+      Entry.built("edit.visual",
+        reach: "1 v l l l l",
         recognize:
           &(&1.mode in [:visual, :visual_line, :visual_block] and not Model.transient_open?(&1)),
         checks: [
-          Check.new("the mode pill says VISUAL", &assert_mode(&1, :visual)),
-          Check.new("the editor owns the keyboard", &assert_focus(&1, :editor)),
+          Check.new(
+            "five source characters are selected",
+            &assert_visual(&1, "VISUAL", :chars, 5, {293, 25})
+          ),
           Check.new(
             "modeline segments in design order, position as line:col",
             &(&1
@@ -328,6 +350,37 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
     end
 
     model
+  end
+
+  @spec visual_selection?(Model.t(), :chars | :lines, pos_integer() | nil) :: boolean()
+  defp visual_selection?(model, kind, count \\ nil)
+
+  defp visual_selection?(
+         %Model{
+           mode: :visual,
+           ui: %{status_bar: %{data: %{selection: %{mode: kind, size: size}}}}
+         } = model,
+         kind,
+         count
+       ) do
+    (is_nil(count) or count == size) and not Model.transient_open?(model)
+  end
+
+  defp visual_selection?(_model, _kind, _count), do: false
+
+  @spec assert_visual(
+          Model.t(),
+          String.t(),
+          :chars | :lines,
+          pos_integer(),
+          {non_neg_integer(), non_neg_integer()}
+        ) :: Model.t()
+  defp assert_visual(model, badge, kind, count, {line, col}) do
+    assert %{selection: %{mode: ^kind, size: ^count}, cursor: %{line: ^line, col: ^col}} =
+             model.ui.status_bar.data
+
+    assert %{text: ^badge} = Enum.find(Model.modeline_segments(model), &(&1.id == :mode))
+    model |> assert_mode(:visual) |> assert_focus(:editor)
   end
 
   @doc "True for plain editing: the resting home view without Minga working in the file or a pending change."
