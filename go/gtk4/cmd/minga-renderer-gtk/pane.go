@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -32,6 +33,8 @@ type pane struct {
 	drag               textHit
 	dragButton         byte
 	pointerX, pointerY float64
+	twistHover         bool
+	twistHoverPending  bool
 	top, anchor        int
 	predicting         bool
 	wheelX, wheelY     float64
@@ -43,6 +46,8 @@ type presentedPane struct {
 	left, top, gutter, textY, textEnd, horizontal int
 	topRank                                       int
 	rowHeight                                     int
+	cellWidth                                     int
+	authorshipRevision                            uint64
 	rows                                          []paintedRow
 }
 
@@ -52,6 +57,7 @@ type paintedRow struct {
 	layout  *pango.Layout
 	columns columnOffsets
 	fold    foldCell
+	twist   paintedTwist
 }
 
 // foldCell is the pane-local horizontal hit interval for a fold control.
@@ -90,6 +96,7 @@ func (f *frontend) newPane(id uint16) *pane {
 	motion.ConnectMotion(func(x, y float64) {
 		p.pointerX, p.pointerY = x, y
 		mods := wireModifiers(motion.CurrentEventState())
+		p.setTwistHover(p.twistHoverAt(x, y))
 		if p.drag.token != 0 {
 			sx, sy := int8(0), int8(0)
 			if y < float64(p.shown.textY) {
@@ -111,12 +118,14 @@ func (f *frontend) newPane(id uint16) *pane {
 			p.sendHit(hit, 3, mods, protocol.MouseMotion, 1, 0, 0, x, y)
 		}
 	})
+	motion.ConnectLeave(func() { p.setTwistHover(false) })
 	p.view.AddController(motion)
 	wheel := gtk.NewEventControllerScroll(gtk.EventControllerScrollBothAxes)
 	wheel.ConnectScroll(func(dx, dy float64) bool {
 		if p.shown.window.ID != id {
 			return false
 		}
+		p.setTwistHover(false)
 		// GTK wheel deltas are detents; trackpads report logical pixels.
 		if wheel.Unit() == gdk.ScrollUnitSurface {
 			dx /= float64(f.cellWidth)
@@ -154,6 +163,7 @@ func (f *frontend) newPane(id uint16) *pane {
 				}
 				p.top = clamp(p.top+y, 0, p.rows.LastTextLineRank())
 				p.predicting = true
+				p.invalidateTwistHover()
 				p.view.QueueDraw()
 			}
 		}
@@ -173,6 +183,9 @@ func (p *pane) publish(window protocol.WindowContent, rows frame.Rows, semantics
 		p.top, p.predicting = anchor, false
 	}
 	p.anchor = anchor
+	if p.twistHoverBasisChanged(window, rows, gutter, reset) {
+		p.invalidateTwistHover()
+	}
 	p.window, p.rows, p.semantics, p.gutter, p.token = window, rows, semantics, gutter, token
 	x, y, w, h := gridBounds(window.Geometry.TotalRect, f.cellWidth, f.rowHeight)
 	p.view.SetSizeRequest(max(1, w), max(1, h))
@@ -219,7 +232,10 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		fill(cr, f.fixtureColor(themeModelineBG, bg), 0, 0, float64(width), rh)
 		p.drawPaneLabel(cr, w, f.fixtureColor(themeModelineFG, fg), cw, 0, width-f.cellWidth)
 	}
-	shown := presentedPane{window: w, token: p.token, left: left, top: top, topRank: p.top, gutter: textX, textY: textY, textEnd: textY + max(0, textHeight), horizontal: int(w.ScrollLeft) * f.cellWidth, rowHeight: f.rowHeight}
+	shown := presentedPane{window: w, token: p.token, left: left, top: top, topRank: p.top, gutter: textX, textY: textY, textEnd: textY + max(0, textHeight), horizontal: int(w.ScrollLeft) * f.cellWidth, rowHeight: f.rowHeight, cellWidth: f.cellWidth}
+	if p.gutter.Authorship != nil {
+		shown.authorshipRevision = p.gutter.Authorship.Revision
+	}
 	rows, indices := p.rows.VisibleRows(p.top, max(0, textHeight/f.rowHeight))
 	shown.rows = make([]paintedRow, 0, len(rows))
 	cursor, cursorCol, showCursor := -1, int(w.CursorCol), w.CursorVisible
@@ -251,7 +267,11 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		if cursorline {
 			fill(cr, cursorlineBG, 0, y, float64(width), rh)
 		}
-		fold := p.drawGutter(cr, row, min(textX, width), y, cursorline, fg)
+		rowBG := bg
+		if cursorline {
+			rowBG = cursorlineBG
+		}
+		fold, twist := p.drawGutter(cr, row, gutterTwistAt(p.gutter.Authorship, rows, i), min(textX, width), y, cursorline, rowBG, fg)
 		cr.Save()
 		cr.Rectangle(float64(textX), float64(textY), float64(textWidth), float64(textHeight))
 		cr.Clip()
@@ -313,9 +333,10 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		}
 		cr.Restore()
 		textChars += utf8.RuneCountInString(row.Text)
-		shown.rows = append(shown.rows, paintedRow{row: row, index: index, layout: layout, columns: columns, fold: fold})
+		shown.rows = append(shown.rows, paintedRow{row: row, index: index, layout: layout, columns: columns, fold: fold, twist: twist})
 	}
 	p.shown = shown
+	p.twistHoverPending = false
 	if p.token != 0 && len(rows) != 0 && p.activeToken != p.token {
 		// Activate before any input can name the newly displayed token.
 		if f.send(protocol.EncodeTextPresentationState(w.ID, p.token, protocol.TextPresentationActive)) {
@@ -358,30 +379,31 @@ func (p *pane) selectionAt(index, rank int) (start, end int, ok bool) {
 	return start, max(start, end), true
 }
 
-func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, textX int, y float64, cursorline bool, fg uint32) foldCell {
+func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, twist gutterTwist, textX int, y float64, cursorline bool, bg, fg uint32) (foldCell, paintedTwist) {
 	g, f := p.gutter, p.frontend
-	if textX <= 0 || row.Kind == protocol.WindowRowWrapContinuation {
-		return foldCell{}
+	if textX <= 0 {
+		return foldCell{}, paintedTwist{}
 	}
 	lineColor := f.fixtureColor(themeGutterFG, fg)
 	if cursorline {
 		lineColor = f.fixtureColor(themeGutterCurrent, fg)
 	}
 	reviewMark := g.ReviewMarks[row.ID]
-	if row.Kind == protocol.WindowRowVirtualLine {
-		if reviewMark == protocol.GutterReviewRemoved && g.LineNumberWidth > 0 && g.LineNumberStyle != 3 {
-			x := float64(max(int(g.LineNumberWidth)-1, 0) * f.cellWidth)
-			p.showLabel(cr, "−", f.fixtureColor(themeGitDeleted, lineColor), x, y, textX-int(x))
-		}
-		return foldCell{}
+	numberCells := max(int(g.LineNumberWidth)-1, 0)
+	if row.Kind == protocol.WindowRowVirtualLine && reviewMark == protocol.GutterReviewRemoved && numberCells > 0 && g.LineNumberStyle != 3 {
+		x := float64((numberCells - 1) * f.cellWidth)
+		p.showLabel(cr, "−", f.fixtureColor(themeGitDeleted, lineColor), x, y, textX-int(x))
+	}
+	if !sourceGutterRow(row) || row.Kind == protocol.WindowRowWrapContinuation {
+		return foldCell{}, p.paintTwist(cr, twist, twistCell(g, foldCell{}, false, textX, f.cellWidth), y, bg, fg)
 	}
 	if reviewMark == protocol.GutterReviewAdded {
 		lineColor = f.fixtureColor(themeGitAdded, lineColor)
 	}
-	if g.LineNumberWidth > 0 && g.LineNumberStyle != 3 {
+	if numberCells > 0 && g.LineNumberStyle != 3 {
 		label := gutterNumber(g.LineNumberStyle, row.BufferLine, g.CursorLine)
-		x := float64(max(int(g.LineNumberWidth)-len(label), 0) * f.cellWidth)
-		p.showLabel(cr, label, lineColor, x, y, textX-int(x))
+		x := max(numberCells-len(label), 0) * f.cellWidth
+		p.showLabel(cr, label, lineColor, float64(x), y, min(textX-x, numberCells*f.cellWidth-x))
 	}
 	var entry protocol.GutterEntry
 	if g.Resident != nil {
@@ -404,18 +426,83 @@ func (p *pane) drawGutter(cr *cairo.Context, row protocol.WindowRow, textX int, 
 		mark, color = "−", f.fixtureColor(themeGitDeleted, lineColor)
 	}
 	fold, glyph := gutterFoldCell(g, row, entry, textX, f.cellWidth)
+	mark, sign, cell := gutterSignPaint(g, fold, mark, twist.visible, textX, f.cellWidth)
 	if mark != "" {
-		x := int(g.LineNumberWidth) * f.cellWidth
-		signWidth := min(int(g.SignColWidth), 2) * f.cellWidth
 		if color == 0 {
 			color = lineColor
 		}
-		p.showLabel(cr, mark, color, float64(x), y, min(signWidth, textX-x))
+		p.showLabel(cr, mark, color, float64(sign.left), y, sign.right-sign.left)
 	}
 	if glyph != "" {
 		p.showLabel(cr, glyph, f.fixtureColor(themeGutterFoldFG, lineColor), float64(fold.left), y, fold.right-fold.left)
 	}
-	return fold
+	return fold, p.paintTwist(cr, twist, cell, y, bg, fg)
+}
+
+// Measure and paint the same ink. Trailing sign padding is not a glyph and
+// must not cause Pango to ellipsize a sign into its own reserved cell.
+func gutterSignPaint(g protocol.Gutter, fold foldCell, mark string, authored bool, textX, cw int) (string, foldCell, foldCell) {
+	mark = strings.TrimRight(mark, " ")
+	markCells := uniseg.StringWidth(mark)
+	var cell foldCell
+	if authored {
+		cell = twistCell(g, fold, markCells >= 2, textX, cw)
+	}
+	x := max(int(g.LineNumberWidth)-1, 0) * cw
+	width := min(int(g.SignColWidth), 2) * cw
+	if cell.right != 0 && cell.left == 0 {
+		x += cw
+		width -= cw
+	}
+	if width == 2*cw && markCells == 1 {
+		x += cw
+		width -= cw
+	}
+	return mark, foldCell{x, x + min(width, textX-x)}, cell
+}
+
+func (p *pane) paintTwist(cr *cairo.Context, twist gutterTwist, cell foldCell, y float64, bg, fg uint32) paintedTwist {
+	if !twist.visible || cell.right == 0 {
+		return paintedTwist{}
+	}
+	p.drawTwist(cr, twist, cell, y, bg, fg)
+	painted := paintedTwist{cell: cell}
+	if twist.actionable() {
+		painted.head = twist.region
+	}
+	return painted
+}
+
+func (p *pane) twistHoverBasisChanged(window protocol.WindowContent, rows frame.Rows, gutter protocol.Gutter, reset bool) bool {
+	return reset || p.top != p.shown.topRank ||
+		window.Geometry.TotalRect != p.window.Geometry.TotalRect || window.Geometry.TextRect != p.window.Geometry.TextRect ||
+		!rows.SameRows(p.rows) || rows.Hidden().Digest() != p.rows.Hidden().Digest() ||
+		gutter.Authorship != p.gutter.Authorship || gutter.LineNumberWidth != p.gutter.LineNumberWidth || gutter.SignColWidth != p.gutter.SignColWidth ||
+		gutter.LineNumberWidth == 0 && (gutter.Resident != p.gutter.Resident || !slices.Equal(gutter.Entries, p.gutter.Entries))
+}
+
+func (p *pane) invalidateTwistHover() {
+	p.twistHoverPending = true
+	p.setTwistHover(false)
+}
+
+func (p *pane) twistHoverAt(x, y float64) bool {
+	// A motion between publication and paint must not resurrect the old hint.
+	return !p.twistHoverPending && p.drag.token == 0 && p.shown.twistAt(x, y).head.Unit != 0
+}
+
+func (p *pane) setTwistHover(hover bool) {
+	if hover == p.twistHover {
+		return
+	}
+	p.twistHover = hover
+	if hover {
+		p.view.SetCursorFromName("pointer")
+		p.view.SetTooltipText("Actions for this change · g. at the change")
+	} else {
+		p.view.SetCursorFromName("default")
+		p.view.SetTooltipText("")
+	}
 }
 
 // Keep the chevron in its own cell, beside the sign column. An open fold
@@ -424,7 +511,7 @@ func gutterFoldCell(g protocol.Gutter, row protocol.WindowRow, entry protocol.Gu
 	if g.SignColWidth < 3 || row.Kind != protocol.WindowRowNormal && row.Kind != protocol.WindowRowFoldStart {
 		return foldCell{}, ""
 	}
-	x := (int(g.LineNumberWidth) + int(g.SignColWidth) - 1) * cellWidth
+	x := (max(int(g.LineNumberWidth)-1, 0) + int(g.SignColWidth) - 1) * cellWidth
 	if x+cellWidth > textX {
 		return foldCell{}, ""
 	}
@@ -503,6 +590,14 @@ func (p *pane) press(count, button, mods byte, x, y float64) {
 		return
 	}
 	if y >= float64(shown.textEnd) {
+		return
+	}
+	// The painted head owns the press, not the subsequent release. No
+	// drag or deferred activation can borrow a later head at this point.
+	if packet, claimed := shown.twistPacket(button, x, y); claimed {
+		if packet != nil {
+			f.send(packet)
+		}
 		return
 	}
 	if packet := shown.foldPacket(button, x, y); packet != nil {
