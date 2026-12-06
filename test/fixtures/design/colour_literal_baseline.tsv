@@ -22,7 +22,6 @@ macos/Sources/Renderer/WindowContentRenderer.swift	let color = NSColor(red: r, g
 macos/Sources/Views/Agent/AgentApprovalCard.swift	return Color.green.opacity(0.75)
 macos/Sources/Views/Agent/AgentApprovalCard.swift	return Color.red.opacity(0.75)
 macos/Sources/Views/Agent/AgentApprovalCard.swift	RoundedRectangle(cornerRadius: Radius.lg).stroke(Color.orange.opacity(0.5), lineWidth: 1)
-macos/Sources/Views/EditorChrome/StatusBarView.swift	.fill(Color.red)
 macos/Sources/Views/EditorChrome/StatusBarView.swift	(value >= 0x100000 && value <= 0x10FFFD)
 macos/Sources/Views/EditorChrome/StatusBarView.swift	(value >= 0x100000 && value <= 0x10FFFD)
 macos/Sources/Views/Extensions/ExtensionOverlayView.swift	let color = Color(red: r, green: g, blue: b)
@@ -71,7 +70,6 @@ macos/Sources/Views/Overlays/LatencyHUDOverlay.swift	.shadow(color: .black.opaci
 macos/Sources/Views/Overlays/NotificationCenterView.swift	.shadow(color: .black.opacity(0.32), radius: 16, x: 0, y: 8)
 macos/Sources/Views/Overlays/PickerOverlay.swift	.shadow(color: .black.opacity(0.35), radius: 12, y: 4)
 macos/Sources/Views/Overlays/SignatureHelpOverlay.swift	.shadow(color: .black.opacity(0.4), radius: 12, y: overlayContext.shadowYOffset)
-macos/Sources/Views/Overlays/WhichKeyOverlay.swift	.shadow(color: .black.opacity(0.4), radius: 12, y: -4)
 macos/Sources/Views/Sidebar/ObservatoryView.swift	if node.messageQueueLen == 0 { return .green }
 macos/Sources/Views/Sidebar/ObservatoryView.swift	if node.messageQueueLen <= 10 { return .orange }
 macos/Sources/Views/Sidebar/ObservatoryView.swift	return .red
