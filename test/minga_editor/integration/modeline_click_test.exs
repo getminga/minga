@@ -341,6 +341,112 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     end
   end
 
+  test "the mode pill teaches SPC only when it opens the Commands root" do
+    session = Session.start() |> Session.open_file()
+
+    mode = fn session ->
+      session |> Session.model() |> Model.modeline_segments() |> Enum.find(&(&1.id == :mode))
+    end
+
+    assert %{target: :which_key_open, label: "Normal mode · Commands", key: "SPC"} =
+             mode.(session)
+
+    pending = Session.press(session, "SPC")
+    assert %{target: :which_key_open, key: ""} = mode.(pending)
+
+    picker = Session.press(pending, "f f")
+    assert Model.open?(Session.model(picker), :picker)
+    assert %{target: :which_key_open, key: ""} = mode.(picker)
+  end
+
+  test "pending r consumes SPC as replacement text, not Commands" do
+    session = Session.start(content: "abc", initial_file: true, cursor: {0, 0})
+    assert %{key: "SPC"} = mode_segment(session)
+
+    pending = Session.press(session, "r")
+    assert %{target: :which_key_open, key: ""} = mode_segment(pending)
+
+    replaced = Session.press(pending, "SPC")
+    assert EditorCase.buffer_content(replaced.ctx) == " bc"
+    assert %{key: "SPC"} = mode_segment(replaced)
+    refute Session.model(replaced).which_key
+  end
+
+  test "a focused tree teaches Commands only while browsing with an unclaimed SPC" do
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+    session =
+      Session.start(directory_workspace: true, keymap_server: keymap) |> Session.open_file()
+
+    tree = Session.press(session, "SPC o p")
+    assert %{surface: :file_tree} = Session.model(tree).focus
+    assert %{key: "SPC"} = mode_segment(tree)
+
+    filtering = Session.press(tree, "/")
+    assert %{target: :which_key_open, key: ""} = mode_segment(filtering)
+
+    filtered = Session.press(filtering, "SPC")
+    state = EditorCase.editor_state(filtered.ctx)
+    assert %{filter: " "} = MingaEditor.State.FileTree.tree(state.workspace.file_tree)
+    refute Session.model(filtered).which_key
+
+    browsing = Session.press(filtered, "esc")
+    assert %{key: "SPC"} = mode_segment(browsing)
+
+    other = EditorCase.start_editor("body", project_root: tree.root)
+    EditorCase.send_keys_sync(other, "<Space>op")
+    assert %{visible?: true, focused?: true} = EditorCase.file_tree(other)
+
+    :ok =
+      Minga.Keymap.bind(
+        keymap,
+        {:file_tree, :normal},
+        "SPC",
+        :tree_toggle_help,
+        "Tree help",
+        []
+      )
+
+    rebound = Session.press(browsing, "j")
+    assert %{target: :which_key_open, key: ""} = mode_segment(rebound)
+
+    help = Session.press(rebound, "SPC")
+    assert EditorCase.editor_state(help.ctx).workspace.file_tree.interaction == :help
+    refute Session.model(help).which_key
+    assert %{key: ""} = mode_segment(help)
+
+    # The other editor still owns the ordinary leader binding, even while this tree uses Space for Help.
+    other_state = EditorCase.send_keys_sync(other, "<Space>op")
+    assert %{visible?: false} = EditorCase.file_tree(other)
+    assert other_state.workspace.keymap_scope == :editor
+    EditorCase.send_keys_sync(other, "i")
+    assert EditorCase.editor_mode(other) == :insert
+  end
+
+  test "CUA document Space is not a Commands shortcut" do
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    Minga.Config.Options.set(options, :space_leader, :off)
+    ctx = EditorCase.start_editor("abc", editing_model: :cua, options_server: options)
+    state = EditorCase.editor_state(ctx)
+
+    data =
+      state
+      |> MingaEditor.StatusBar.Data.from_state()
+      |> MingaEditor.StatusBar.Data.with_modeline_segments(state.appearance.theme)
+
+    segments = data.common.status.modeline_segments
+
+    assert %{target: :which_key_open, key: ""} =
+             Enum.find(segments.left ++ segments.right, &(&1.id == :mode))
+
+    EditorCase.send_key_sync(ctx, ?\s)
+    assert EditorCase.buffer_content(ctx) == " abc"
+  end
+
+  defp mode_segment(session) do
+    session |> Session.model() |> Model.modeline_segments() |> Enum.find(&(&1.id == :mode))
+  end
+
   test "the change segment jumps to the next review head and never retargets a stale click" do
     session =
       Session.start(

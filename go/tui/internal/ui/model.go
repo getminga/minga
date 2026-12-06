@@ -54,36 +54,36 @@ type Model struct {
 	viewport             viewport.Model
 	// fittedBody holds the body lines the last compose produced already fitted to the terminal width, or nil when the
 	// body came from a surface that does not fit its lines (agent chat, launchpad). View shows them directly.
-	fittedBody         []string
-	zones              *zoneManager
-	presentedClick     *presentedMouseClick
-	tasksKeyboard      *tasksKeyboardPresentation
-	reviewConfirm      *reviewConfirmationPresentation
-	taskReviews        map[uint16]taskReviewState
-	taskReviewPaint    *taskReviewPaint
-	taskReviewFit      taskReviewFit
-	taskReviewKeys     *taskReviewKeyPresentation
-	taskReviewExpanded taskReviewMore
-	taskReviewPage     int
-	gitStatusHits      *gitStatusHits
-	gitHitRevision     uint64
-	reviewHitRevision  uint64
-	actMenuHitRevision uint64
-	gutterHitRevision  uint64
-	gutterHits         []gutterActHit
-	frames             renderframe.State
-	windowOrder        []uint16
-	chrome             map[byte]protocol.ChromePayload
-	activePalette      palette
-	themeApplied       bool
-	indentGuides       map[uint16]protocol.IndentGuides
-	cursorRow          uint16
-	cursorCol          uint16
-	cursorShape        byte
-	title              string
-	bg                 uint32
-	cursorlineChrome   protocol.CursorlineChrome
-	pendingClipboard   string
+	fittedBody          []string
+	zones               *zoneManager
+	presentedClick      *presentedMouseClick
+	tasksKeyboard       *tasksKeyboardPresentation
+	reviewConfirm       *reviewConfirmationPresentation
+	taskReviews         map[uint16]taskReviewState
+	taskReviewPaint     *taskReviewPaint
+	taskReviewFit       taskReviewFit
+	taskReviewKeys      *taskReviewKeyPresentation
+	taskReviewExpanded  taskReviewMore
+	taskReviewPage      int
+	gitStatusHits       *gitStatusHits
+	gitHitRevision      uint64
+	modelineHitRevision uint64
+	actMenuHitRevision  uint64
+	gutterHitRevision   uint64
+	gutterHits          []gutterActHit
+	frames              renderframe.State
+	windowOrder         []uint16
+	chrome              map[byte]protocol.ChromePayload
+	activePalette       palette
+	themeApplied        bool
+	indentGuides        map[uint16]protocol.IndentGuides
+	cursorRow           uint16
+	cursorCol           uint16
+	cursorShape         byte
+	title               string
+	bg                  uint32
+	cursorlineChrome    protocol.CursorlineChrome
+	pendingClipboard    string
 	// protocolError holds the reason from a protocol_error (0x18) command. The
 	// BEAM emits it when this frontend's handshake protocol_version does not
 	// match the BEAM's, so the frontend never reaches ready. While set, the UI
@@ -150,8 +150,8 @@ type Model struct {
 	// subtle footer indicator while the BEAM performs typed-status recovery, and
 	// clears when a valid commit applies.
 	resyncPending bool
-	// modelineHoverSegment is the 1-based hovered fact, -1 for More, or 0 for none.
-	modelineHoverSegment int
+	// A hover names a fact from the flushed view, not a slot in the next model.
+	modelineHover modelineHover
 	// lastFrameOutcome is set by the production transaction gate itself. Corpus
 	// tests observe it after submission; they never infer or pre-populate status.
 	lastFrameOutcome renderframe.Outcome
@@ -411,7 +411,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.taskReviewExpanded = taskReviewMore{}
 		m.width = msg.Width
 		m.height = msg.Height
-		m.modelineHoverSegment = 0
+		m.modelineHover = modelineHover{}
+		m.modelineHitRevision++
 		// Resize is a structural change: every cached line was composed at the
 		// old width, so drop the cache and take the full composition path
 		// (#2288 AC 2). The context fingerprint would catch the width change on
@@ -547,7 +548,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if _, motion := msg.(tea.MouseMotionMsg); motion && msg.Mouse().Button == tea.MouseNone {
-			m.modelineHoverSegment = m.modelineSegmentUnder(msg)
+			m.modelineHover = modelineHover{}
+			if !m.presentedClick.publicationChanged() && m.presentedClick.modelineHover.revision == m.modelineHitRevision {
+				m.modelineHover = m.presentedClick.modelineHover
+			}
 		}
 		if m.textDrag != nil && isEditorTextDragContinuation(msg) {
 			updated, packet, handled := m.handleEditorTextMouse(msg)
@@ -591,6 +595,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break // The press could belong to either side of the terminal write.
 		}
 		if hit.claimed && !hit.maskedGit && !hit.sidebarModal {
+			if hit.modelinePress != nil && !strings.HasPrefix(hit.modelinePress.segment.Command, reviewModelineCommand) &&
+				hit.modelinePress.revision != m.modelineHitRevision {
+				break // The ordinary command's context has changed; never retarget it.
+			}
 			if hit.taskReview.target.Window != 0 {
 				if !m.currentTaskReviewPress(hit.taskReview) {
 					break
@@ -623,10 +631,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if packet != nil {
 					m.send(packet)
 				}
-				break
-			}
-			if packet, handled := m.modePillMousePacket(msg); handled {
-				m.send(packet)
 				break
 			}
 			if packet, handled := m.pickerPointerPacket(click); handled {
@@ -975,6 +979,12 @@ func (m Model) View() tea.View {
 		paintedOutput = m.presentOutputDrawer()
 	}
 	frame, layers, gutterHits := m.composeFrameCovering(content, menu, coversFrame, paintedOutput.layer)
+	// A new layer may cover a previously exposed pointer. Use the very
+	// layers that will own the click, including the picker's mode exception.
+	if m.modelineHover.valid && paintedLayersContain(layers, m.modelineHover.point.X, m.modelineHover.point.Y) {
+		m.modelineHover = modelineHover{}
+		return m.View()
+	}
 	out := m.cursorStyleSequence() + frame + m.latencyHUDSequence()
 	if m.zones != nil && len(m.zones.approvalMarkers) != 0 {
 		if m.transcriptRenderer != nil {
@@ -991,8 +1001,8 @@ func (m Model) View() tea.View {
 		// target-only changes (such as a new panel ID) publishable.
 		out += fmt.Sprintf("\x1b[0:%dm", m.gitHitRevision)
 	}
-	if m.protocolError == "" && m.reviewHitRevision != 0 {
-		out += fmt.Sprintf("\x1b[0:%dm", m.reviewHitRevision)
+	if m.protocolError == "" && m.modelineHitRevision != 0 {
+		out += fmt.Sprintf("\x1b[0:%dm", m.modelineHitRevision)
 	}
 	if m.protocolError == "" && m.queueViewport.box.Height > 0 {
 		// An identity-only change still needs to publish a new OnMouse snapshot.
@@ -1222,14 +1232,13 @@ func (m *Model) applyMutation(command protocol.Command) {
 			return
 		}
 		if command.Chrome.Opcode == generated.OPGuiStatusBar {
-			old := m.chrome[generated.OPGuiStatusBar].Status
-			if !slices.Equal(old.Left, command.Chrome.Status.Left) || !slices.Equal(old.Right, command.Chrome.Status.Right) {
-				m.modelineHoverSegment = 0
-			}
-			previous, _ := reviewModelineTarget(m.chrome[generated.OPGuiStatusBar].Status)
-			next, _ := reviewModelineTarget(command.Chrome.Status)
-			if previous != next {
-				m.reviewHitRevision++
+			old, next := m.chrome[generated.OPGuiStatusBar].Status, command.Chrome.Status
+			if !slices.Equal(old.Left, next.Left) || !slices.Equal(old.Right, next.Right) ||
+				old.ModelineInspectionKey != next.ModelineInspectionKey || old.PendingKeys != next.PendingKeys ||
+				old.Message != next.Message || !slices.Equal(old.MessageActions, next.MessageActions) ||
+				(old.Review == nil) != (next.Review == nil) {
+				m.modelineHitRevision++
+				m.modelineHover = modelineHover{}
 			}
 		}
 		if command.Chrome.Opcode == generated.OPGuiActMenu {

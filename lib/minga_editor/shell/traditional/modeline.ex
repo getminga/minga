@@ -82,7 +82,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:failed_language_servers) => [String.t()],
           optional(:config_problem) => String.t() | nil,
           optional(:keymap_server) => Minga.Keymap.server(),
-          optional(:key_hints?) => boolean()
+          optional(:key_hints?) => boolean(),
+          optional(:commands_key?) => boolean()
         }
 
   @type render_segment :: ModelineSegment.render_segment()
@@ -458,8 +459,12 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         drop: @never,
         # The mode pill is the mouse's front door: a click opens which-key, as SPC and a pause do.
         target: :which_key_open,
-        key: key_hint(ctx, []),
-        label: "#{String.capitalize(badge)} mode"
+        key:
+          if(ctx.data.mode == :normal and Map.get(ctx.data, :commands_key?, true),
+            do: key_hint(ctx, []),
+            else: ""
+          ),
+        label: "#{String.capitalize(badge)} mode · Commands"
       }
     ]
   end

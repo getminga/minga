@@ -146,6 +146,7 @@ public struct StatusBarView: View {
         HStack(spacing: Spacing.md) {
             ForEach(fitted) { kept in
                 ModelineSegmentView(segment: kept.segment, compact: kept.compact, mode: state.mode, barHeight: barHeight, sendAction: sendAction)
+                    .id(kept.segment) // A replaced fact cannot inherit the preceding button or tooltip.
             }
         }
         .fixedSize(horizontal: true, vertical: false)

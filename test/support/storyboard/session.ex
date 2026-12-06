@@ -134,6 +134,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:options` applies scenario-specific config to a private options server before the editor starts.
 
+  `:keymap_server` supplies a private keymap for a test that changes bindings.
+
   `:open` (default false) opens the start file with `1` and waits for its syntax before the first key, for key paths that need the parser's folds or text objects on their first key.
 
   The storyboard renderer (#4036) adds four more: `:root` (a fixed project directory, so the path the chrome shows is the same on every machine; the caller keeps it unique among concurrent sessions in one run, and the directory is written atomically and never deleted, so concurrent runs on one machine can share it), `:theme` (a built-in theme name such as `:astrodark`, set on a private options server before the editor starts), `:capabilities` (the `MingaEditor.Frontend.Capabilities` the frontend would report), and `:record_packets` (keep every packet for `packets/1`).
@@ -212,7 +214,12 @@ defmodule Minga.Test.Storyboard.Session do
       EditorCase.start_editor(
         if(initial_file?, do: content || File.read!(file), else: ""),
         editor_opts ++
-          Keyword.take(opts, [:capabilities, :agent_provider_module, :editing_model]) ++
+          Keyword.take(opts, [
+            :capabilities,
+            :agent_provider_module,
+            :editing_model,
+            :keymap_server
+          ]) ++
           option_opts ++ project_opts
       )
 

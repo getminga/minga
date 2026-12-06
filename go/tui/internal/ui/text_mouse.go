@@ -214,6 +214,10 @@ func (m Model) floatingOverlayContains(screenX, screenY int) bool {
 	if m.actMenu().Visible == 1 || m.pickerVisible() || m.whichKeyVisible() {
 		return true
 	}
+	return m.placedOverlayContains(screenX, screenY)
+}
+
+func (m Model) placedOverlayContains(screenX, screenY int) bool {
 	winner, ok := m.overlayWinner()
 	if !ok {
 		return false

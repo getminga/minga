@@ -44,7 +44,7 @@ func zoneIDFileTreeRow(index int) string {
 	return fmt.Sprintf("%s%d", zonePrefixFileTreeRow, index)
 }
 
-// zoneIDModelineSegment tags one modeline segment by its index in the BEAM's order (left, then right), so a click runs that segment's command and hover echoes that segment's meaning.
+// Zone IDs are transient drawing slots. Only the flushed View associates them with facts.
 func zoneIDModelineSegment(index int) string {
 	return fmt.Sprintf("%s%d", zonePrefixModelineSegment, index)
 }
@@ -537,6 +537,8 @@ type presentedMouseClick struct {
 	epoch           *atomic.Uint64
 	observedEpoch   uint64
 	completionWheel bool
+	modelinePress   *modelineHit
+	modelineHover   modelineHover
 }
 
 func (c *presentedMouseClick) take() presentedMouseClick {
@@ -584,7 +586,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	promptReview, promptReviewStamp := m.presentedPromptReviewHandler()
 	queue := m.presentedAgentQueueHandler(layers)
 	peek := m.presentedSubagentPeekHandler(layers)
-	review := m.presentedReviewModelineHandler(layers)
+	modeline := m.presentedModelineHandler(layers)
 	notice, noticeStamp := m.presentedNoticeHandler(layers)
 	tasks, tasksStamp := m.presentedTasksHandler(layers)
 	if m.pickerVisible() || m.whichKeyVisible() {
@@ -599,12 +601,15 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	popupWheel, wheelSurface := m.presentedPopupWheel(layers)
 	taskReview, taskReviewStamp := m.presentedTaskReviewHandler(layers)
 	windowLabel, labelStamp := m.presentedWindowLabelHandler(layers)
-	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && review == nil && notice == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
+	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && modeline == nil && notice == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
 		return nil, 0
 	}
 	sidebarBox := m.layout.leftPane
 	uncoveredSidebar := sidebarBox.Width > 0 && !m.pickerVisible() && !m.whichKeyVisible()
 	return func(msg tea.MouseMsg) tea.Cmd {
+		if _, motion := msg.(tea.MouseMotionMsg); motion && modeline != nil {
+			modeline(msg)
+		}
 		if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && pickerRemedy != nil {
 			if action, hit := pickerRemedy(click); hit {
 				claim.claimed = true
@@ -697,8 +702,8 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			if !claim.claimed && agent != nil {
 				agent(click)
 			}
-			if !claim.claimed && review != nil {
-				review(click)
+			if !claim.claimed && modeline != nil {
+				modeline(click)
 			}
 		}
 		return nil
@@ -1129,47 +1134,88 @@ func zoneIDHoverLink(offer uint64, action uint16, row int) string {
 	return fmt.Sprintf("hover:%d:%d:%d", offer, action, row)
 }
 
-func reviewModelineTarget(status protocol.StatusBar) (string, int) {
-	for index, segment := range status.Left {
-		if strings.HasPrefix(segment.Command, reviewModelineCommand) {
-			return segment.Command, index
-		}
-	}
-	for index, segment := range status.Right {
-		if strings.HasPrefix(segment.Command, reviewModelineCommand) {
-			return segment.Command, len(status.Left) + index
-		}
-	}
-	return "", 0
+// A hit pairs immutable bounds from the flushed View with the entire fact it drew.
+type modelineHit struct {
+	segment  protocol.StatusSegment
+	zone     *zoneInfo
+	revision uint64
+	more     bool
 }
 
-// The exact review target belongs to the same flushed view as its hit bounds.
-func (m Model) presentedReviewModelineHandler(layers []*lipgloss.Layer) func(tea.MouseClickMsg) {
+type modelineHover struct {
+	segment  protocol.StatusSegment
+	point    tea.Mouse
+	valid    bool
+	revision uint64
+	more     bool
+}
+
+// The picker owns its backdrop, except the mode pill which opens Commands.
+func modelineChipAllowed(picker bool, segment protocol.StatusSegment) bool {
+	return !picker || segment.Name == "mode"
+}
+
+func paintedLayersContain(layers []*lipgloss.Layer, x, y int) bool {
+	for _, layer := range layers {
+		bounds := uiRect{X: layer.GetX(), Y: layer.GetY(), Width: layer.Width(), Height: layer.Height()}
+		if bounds.Contains(x, y) {
+			return true
+		}
+	}
+	return false
+}
+
+// Ordinary More has an inspection fact of its own; combined notice More is
+// exclusively owned by the typed notice handler below.
+func modelineMoreFact(status protocol.StatusBar) protocol.StatusSegment {
+	return protocol.StatusSegment{Label: "Inspect modeline", Key: status.ModelineInspectionKey, Command: "inspect_modeline"}
+}
+
+func (m Model) presentedModelineHandler(layers []*lipgloss.Layer) func(tea.MouseMsg) {
 	status, ok := m.statusBar()
-	if !ok || m.pickerVisible() || m.whichKeyVisible() {
+	if !ok || status.Review != nil {
 		return nil
 	}
-	command, index := reviewModelineTarget(status)
-	if command == "" {
-		return nil
+	var hits []modelineHit
+	index := 0
+	for _, cluster := range [2][]protocol.StatusSegment{status.Left, status.Right} {
+		for _, segment := range cluster {
+			if zone := m.zones.Get(zoneIDModelineSegment(index)); zone != nil {
+				hits = append(hits, modelineHit{segment: segment, zone: zone, revision: m.modelineHitRevision})
+			}
+			index++
+		}
 	}
-	zone := m.zones.Get(zoneIDModelineSegment(index))
-	if zone == nil {
+	if zone := m.zones.Get(zoneIDModelineMore); zone != nil {
+		hits = append(hits, modelineHit{segment: modelineMoreFact(status), zone: zone, revision: m.modelineHitRevision, more: true})
+	}
+	if len(hits) == 0 {
 		return nil
 	}
 	claim := m.presentedClick
-	return func(click tea.MouseClickMsg) {
-		if !zone.InBounds(click) {
+	picker := m.pickerVisible()
+	return func(msg tea.MouseMsg) {
+		mouse := msg.Mouse()
+		if paintedLayersContain(layers, mouse.X, mouse.Y) {
 			return
 		}
-		for _, layer := range layers {
-			bounds := uiRect{X: layer.GetX(), Y: layer.GetY(), Width: layer.Width(), Height: layer.Height()}
-			if bounds.Contains(click.X, click.Y) {
-				return
+		for i := range hits {
+			hit := &hits[i]
+			if !hit.zone.InBounds(msg) || !modelineChipAllowed(picker, hit.segment) {
+				continue
 			}
+			switch msg.(type) {
+			case tea.MouseMotionMsg:
+				claim.modelineHover = modelineHover{segment: hit.segment, point: mouse, valid: true, revision: hit.revision, more: hit.more}
+			case tea.MouseClickMsg:
+				claim.claimed = true
+				claim.modelinePress = hit
+				if hit.segment.Command != "" {
+					claim.packet = protocol.EncodeGUIExecuteCommand(hit.segment.Command)
+				}
+			}
+			return
 		}
-		claim.claimed = true
-		claim.packet = protocol.EncodeGUIExecuteCommand(command)
 	}
 }
 
@@ -1207,11 +1253,8 @@ func (m Model) presentedNoticeHandler(layers []*lipgloss.Layer) (func(tea.MouseC
 			if !hit.bounds.InBounds(click) {
 				continue
 			}
-			for _, layer := range layers {
-				bounds := uiRect{X: layer.GetX(), Y: layer.GetY(), Width: layer.Width(), Height: layer.Height()}
-				if bounds.Contains(click.X, click.Y) {
-					return
-				}
+			if paintedLayersContain(layers, click.X, click.Y) {
+				return
 			}
 			claim.claimed = true
 			claim.packet = protocol.EncodeGUIExecuteCommand(hit.target)
@@ -1227,55 +1270,21 @@ func (m Model) modelineMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	if zone := m.zones.Get(zoneIDModelineMore); zone != nil && zone.InBounds(msg) {
-		return protocol.EncodeGUIExecuteCommand("inspect_modeline"), true
-	}
-	segments := make([]protocol.StatusSegment, 0, len(status.Left)+len(status.Right))
-	segments = append(segments, status.Left...)
-	segments = append(segments, status.Right...)
-	for index, segment := range segments {
-		if segment.Command == "" {
-			continue
-		}
-		zoneInfo := m.zones.Get(zoneIDModelineSegment(index))
-		if zoneInfo != nil && zoneInfo.InBounds(msg) {
-			if strings.HasPrefix(segment.Command, reviewModelineCommand) {
-				return nil, true // The flushed View alone can activate the review target.
-			}
-			return protocol.EncodeGUIExecuteCommand(segment.Command), true
-		}
-	}
-	for index := range status.MessageActions {
-		if zoneInfo := m.zones.Get(zoneIDNoticeAction(index)); zoneInfo != nil && zoneInfo.InBounds(msg) {
-			return nil, true // Only the flushed View can activate a notice.
-		}
-	}
-	for _, id := range []string{zoneIDNoticeDetails, zoneIDModelineNoticeMore} {
-		if zoneInfo := m.zones.Get(id); zoneInfo != nil && zoneInfo.InBounds(msg) {
+	// The flushed View is the only authority that may execute a modeline or
+	// notice command. A raw fallback must not activate a newly fitted occupant.
+	for index := range len(status.Left) + len(status.Right) {
+		if zone := m.zones.Get(zoneIDModelineSegment(index)); zone != nil && zone.InBounds(msg) {
 			return nil, true
 		}
 	}
-	return nil, false
-}
-
-// modePillMousePacket answers a click on the mode pill even while a picker is open: the pill opens the picker's own
-// keys over it (docs/design/surfaces.md, Mouse), so the click must not count as a click outside the picker.
-func (m Model) modePillMousePacket(msg tea.MouseMsg) ([]byte, bool) {
-	if winner, ok := m.overlayWinner(); ok {
-		if rect, placed := m.surfaceScreenRect(winner.surfaceID); placed && rect.Contains(msg.Mouse().X, msg.Mouse().Y) {
-			return nil, false
+	for index := range status.MessageActions {
+		if zone := m.zones.Get(zoneIDNoticeAction(index)); zone != nil && zone.InBounds(msg) {
+			return nil, true
 		}
 	}
-	status, ok := m.statusBar()
-	if !ok {
-		return nil, false
-	}
-	for index, segment := range status.Left {
-		if segment.Name != "mode" || segment.Command == "" {
-			continue
-		}
-		if zoneInfo := m.zones.Get(zoneIDModelineSegment(index)); zoneInfo != nil && zoneInfo.InBounds(msg) {
-			return protocol.EncodeGUIExecuteCommand(segment.Command), true
+	for _, id := range []string{zoneIDModelineMore, zoneIDNoticeDetails, zoneIDModelineNoticeMore} {
+		if zone := m.zones.Get(id); zone != nil && zone.InBounds(msg) {
+			return nil, true
 		}
 	}
 	return nil, false

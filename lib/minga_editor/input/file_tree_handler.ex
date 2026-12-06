@@ -39,6 +39,17 @@ defmodule MingaEditor.Input.FileTreeHandler do
   # Not file tree scope
   def handle_key(state, _cp, _mods), do: {:passthrough, state}
 
+  @doc "Whether an unmodified Space can reach the Normal-mode leader through this tree."
+  @spec leader_root_key?(EditorState.t()) :: boolean()
+  def leader_root_key?(
+        %{workspace: %{file_tree: %FileTreeState{interaction: :browse} = tree}} = state
+      ) do
+    not FileTreeState.focused?(tree) or
+      (is_pid(tree.buffer) and tree_binding(state, {?\s, 0}) == :not_found)
+  end
+
+  def leader_root_key?(_state), do: false
+
   @spec handle_file_tree_scoped_key(
           FileTreeState.t(),
           state(),
@@ -83,17 +94,7 @@ defmodule MingaEditor.Input.FileTreeHandler do
     if Input.key_sequence_pending?(state) do
       {:handled, legacy_delegate_navigation_to_fake_tree_buffer(state, cp, mods)}
     else
-      key = {cp, mods}
-
-      vim_state =
-        if Minga.Editing.active_model(state) == Minga.Editing.Model.CUA, do: :cua, else: :normal
-
-      case Keymap.resolve_scoped_key(
-             :file_tree,
-             vim_state,
-             key,
-             keymap_server: state.interaction.keymap_server
-           ) do
+      case tree_binding(state, {cp, mods}) do
         {:command, command} when command in [:move_up, :move_down] ->
           {:handled, move_or_navigate(state, command)}
 
@@ -107,6 +108,16 @@ defmodule MingaEditor.Input.FileTreeHandler do
           {:handled, navigate(state, cp, mods)}
       end
     end
+  end
+
+  @spec tree_binding(EditorState.t(), Keymap.Bindings.key()) :: term()
+  defp tree_binding(state, key) do
+    vim_state =
+      if Minga.Editing.active_model(state) == Minga.Editing.Model.CUA, do: :cua, else: :normal
+
+    Keymap.resolve_scoped_key(:file_tree, vim_state, key,
+      keymap_server: state.interaction.keymap_server
+    )
   end
 
   @arrow_up [57_352, 0xF700]

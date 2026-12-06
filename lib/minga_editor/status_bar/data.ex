@@ -89,6 +89,7 @@ defmodule MingaEditor.StatusBar.Data do
     state
     |> from_window(file_identities)
     |> with_tasks_focus(focus_owner)
+    |> with_commands_key(state, focus_owner)
   end
 
   @spec derive_focus_owner(EditorState.t() | map()) :: Minga.RenderModel.UI.FocusOwner.t() | nil
@@ -409,6 +410,47 @@ defmodule MingaEditor.StatusBar.Data do
     do: Options.get(options, :space_leader) != :off
 
   defp key_hints?(_state), do: true
+
+  # Reuse the input focus snapshot already supplied by the render pipeline.
+  @spec with_commands_key(t(), EditorState.t() | map(), Minga.RenderModel.UI.FocusOwner.t() | nil) ::
+          t()
+  defp with_commands_key(%__MODULE__{common: common} = data, state, focus_owner) do
+    %{data | common: %{common | commands_key?: commands_key?(state, focus_owner)}}
+  end
+
+  @spec commands_key?(EditorState.t() | map(), Minga.RenderModel.UI.FocusOwner.t() | nil) ::
+          boolean()
+  defp commands_key?(
+         %EditorState{shell_runtime: %{state: %TraditionalState{whichkey: %{node: nil}}}} = state,
+         %Minga.RenderModel.UI.FocusOwner{surface: surface}
+       ) do
+    Minga.Editing.binding_state(state) == :normal and
+      not Minga.Editing.owns_next_key?(state) and
+      not match?(%{pending: :replace}, Editing.mode_state(state)) and
+      not MingaEditor.Input.AgentHelp.active?(state) and
+      commands_surface_key?(surface, state)
+  end
+
+  defp commands_key?(%EditorState{}, _focus_owner), do: false
+  defp commands_key?(_state, _focus_owner), do: true
+
+  @spec commands_surface_key?(atom(), EditorState.t()) :: boolean()
+  defp commands_surface_key?(:file_tree, state),
+    do: MingaEditor.Input.FileTreeHandler.leader_root_key?(state)
+
+  defp commands_surface_key?(surface, _state),
+    do:
+      surface in [
+        :editor,
+        :empty_state,
+        :agent,
+        :git_status,
+        :queue,
+        :tasks,
+        :diagnostics,
+        :quickfix,
+        :output
+      ]
 
   # Reads only route usage the Editor already recorded from events; no registry call on render.
   @spec plan_limit(EditorState.t() | map()) :: MingaEditor.StatusBar.PlanLimit.t() | nil
@@ -864,7 +906,8 @@ defmodule MingaEditor.StatusBar.Data do
       failed_language_servers: common.failed_language_servers,
       config_problem: common.config_problem,
       keymap_server: common.keymap_server,
-      key_hints?: common.key_hints?
+      key_hints?: common.key_hints?,
+      commands_key?: common.commands_key?
     }
   end
 

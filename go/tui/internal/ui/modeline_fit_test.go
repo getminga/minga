@@ -91,9 +91,9 @@ func TestRichModelineFitsEssentialFactsAndExactTargets(t *testing.T) {
 	}
 	zone := waitForZone(t, model, zoneIDModelineSegment(2))
 	click := tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
-	packet, handled := model.semanticMousePacket(click)
-	if !handled || string(packet) != string(protocol.EncodeGUIExecuteCommand("buffer_list")) {
-		t.Fatalf("compacted filename lost its command: %v", packet)
+	view.OnMouse(click)
+	if hit := model.presentedClick.take(); !hit.claimed || string(hit.packet) != string(protocol.EncodeGUIExecuteCommand("buffer_list")) {
+		t.Fatalf("compacted filename lost its command: %+v", hit)
 	}
 	updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY}))
 	hovered := updated.(Model)
@@ -107,15 +107,15 @@ func TestModelineOverflowOpensSharedInspectionAndRestoresFullRowOnResize(t *test
 	model := New(32, 24, nil)
 	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
 	model.layout = model.computeLayout()
-	_ = model.View()
+	view := model.View()
 	footer := ansi.Strip(model.footerLines()[0])
 	if ansi.StringWidth(footer) != 32 || !strings.Contains(footer, "More ›") || !strings.Contains(footer, "NORMAL") {
 		t.Fatalf("overflow control must remain visible beside whole chips: %q", footer)
 	}
 	zone := waitForZone(t, model, zoneIDModelineMore)
-	packet, handled := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft}))
-	if !handled || string(packet) != string(protocol.EncodeGUIExecuteCommand("inspect_modeline")) {
-		t.Fatalf("More must open the same BEAM command as the keyboard, got %v", packet)
+	view.OnMouse(tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft}))
+	if hit := model.presentedClick.take(); !hit.claimed || string(hit.packet) != string(protocol.EncodeGUIExecuteCommand("inspect_modeline")) {
+		t.Fatalf("More must open the same BEAM command as the keyboard, got %+v", hit)
 	}
 	next, _ := model.Update(tea.WindowSizeMsg{Width: 150, Height: 38})
 	footer = ansi.Strip(next.(Model).footerLines()[0])
@@ -160,6 +160,11 @@ func TestModelineMoreDoesNotClaimACoveredCell(t *testing.T) {
 	click := tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
 	if packet, handled := model.semanticMousePacket(click); handled || packet != nil {
 		t.Fatalf("a covered More cell belongs to the placed hover, not the modeline: %v", packet)
+	}
+	covered := model.View()
+	covered.OnMouse(click)
+	if hit := model.presentedClick.take(); string(hit.packet) == string(protocol.EncodeGUIExecuteCommand("inspect_modeline")) {
+		t.Fatal("the painted hover must not activate covered More")
 	}
 }
 
@@ -213,19 +218,20 @@ func TestModelineHoverEchoesMeaningAndKey(t *testing.T) {
 	model := New(150, 24, nil)
 	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: boardModeline()}
 	model.layout = model.computeLayout()
-	_ = model.View()
+	view := model.View()
 
 	zone := waitForZone(t, model, zoneIDModelineSegment(1))
 	hover := tea.MouseMotionMsg(tea.Mouse{X: zone.StartX + 1, Y: zone.StartY})
-	updated, _ := model.Update(hover)
+	updated, _ := updateFromPublishedView(model, view, hover)
 	model = updated.(Model)
 	if footer := ansi.Strip(model.footerLines()[0]); !strings.Contains(footer, "1 task needs you · SPC a a") {
 		t.Fatalf("the echo line should show the hover text: %q", footer)
 	}
 
-	click, ok := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX + 1, Y: zone.StartY}))
-	if !ok || string(click) != string(protocol.EncodeGUIExecuteCommand("agent_tasks")) {
-		t.Fatalf("clicking needs-you should run its key's command, ok=%v packet=%v", ok, click)
+	view = model.View()
+	view.OnMouse(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX + 1, Y: zone.StartY}))
+	if hit := model.presentedClick.take(); !hit.claimed || string(hit.packet) != string(protocol.EncodeGUIExecuteCommand("agent_tasks")) {
+		t.Fatalf("clicking needs-you should run its key's command, hit=%+v", hit)
 	}
 
 	// The hover text is read from the current segments: once needs-you is gone, so is its echo.
@@ -237,8 +243,8 @@ func TestModelineHoverEchoesMeaningAndKey(t *testing.T) {
 	}
 
 	updated, _ = model.Update(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0}))
-	if got := updated.(Model).modelineHoverSegment; got != 0 {
-		t.Fatalf("hover away from the modeline should clear the hover, got segment %d", got)
+	if updated.(Model).modelineHover.valid {
+		t.Fatal("hover away from the modeline should clear the hover")
 	}
 }
 
@@ -268,11 +274,11 @@ func TestNarrowModelineMakesRoomWithoutMovingTheHoveredSegment(t *testing.T) {
 			model := New(80, 24, nil)
 			model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
 			model.layout = model.computeLayout()
-			_ = model.View()
+			view := model.View()
 			zone := waitForZone(t, model, zoneIDModelineSegment(tc.index))
 			x, y := zone.StartX, zone.StartY
 			before := ansi.Strip(model.footerLines()[0])
-			updated, _ := model.Update(tea.MouseMotionMsg(tea.Mouse{X: x, Y: y}))
+			updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(tea.Mouse{X: x, Y: y}))
 			model = updated.(Model)
 			after := ansi.Strip(model.footerLines()[0])
 			start := strings.Index(after, tc.label)
@@ -291,13 +297,13 @@ func TestNarrowModelineKeepsOptionalSegmentsWhenTheFullCueCannotFit(t *testing.T
 	model := New(70, 24, nil)
 	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: boardModeline()}
 	model.layout = model.computeLayout()
-	_ = model.View()
+	view := model.View()
 	zone := waitForZone(t, model, zoneIDModelineSegment(1))
 	before := ansi.Strip(model.footerLines()[0])
 	if !strings.Contains(before, "W 2") {
 		t.Fatalf("the fixture must have optional content that would be hidden by an unsuccessful squeeze: %q", before)
 	}
-	updated, _ := model.Update(tea.MouseMotionMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY}))
+	updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY}))
 	if after := ansi.Strip(updated.(Model).footerLines()[0]); after != before {
 		t.Fatalf("hovering should not hide optional content when the full cue cannot fit:\nbefore %q\nafter  %q", before, after)
 	}

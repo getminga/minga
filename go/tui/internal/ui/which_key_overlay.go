@@ -41,11 +41,15 @@ func (m Model) floatingWhichKeyLayer() *lipgloss.Layer {
 	if popup == "" {
 		return nil
 	}
-	y := max(m.height-m.footerRows()-lipgloss.Height(popup), 0)
+	bounds := m.whichKeyPlacement(lipgloss.Width(popup), lipgloss.Height(popup))
 	if m.zones != nil {
-		m.zones.whichKey = m.whichKeyHits(which).offset(whichKeyMarginCols, y)
+		m.zones.whichKey = m.whichKeyHits(which).offset(bounds.X, bounds.Y)
 	}
-	return lipgloss.NewLayer(popup).X(whichKeyMarginCols).Y(y).Z(whichKeyLayerZ)
+	return lipgloss.NewLayer(popup).X(bounds.X).Y(bounds.Y).Z(whichKeyLayerZ)
+}
+
+func (m Model) whichKeyPlacement(width, height int) uiRect {
+	return uiRect{X: whichKeyMarginCols, Y: max(m.height-m.footerRows()-height, 0), Width: width, Height: height}
 }
 
 // whichKeyPointerZones are the panel's hit targets in screen cells, set while the panel is composited: every row and

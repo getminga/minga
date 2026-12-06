@@ -1176,7 +1176,7 @@ public enum Wire {
     /// A modeline segment from the gui_status_bar modeline section (format 3), in the BEAM's order.
     ///
     /// `drop` is the segment's rank when the window narrows (0 never drops); a segment with a `compact` form collapses to its state mark and that text at its rank instead of dropping. `state` is the design-token state the segment speaks in, `key` the key that does what a click does, and `label` what the segment means, for tooltips and VoiceOver.
-    public struct StatusBarSegment: Sendable, Equatable, Identifiable {
+    public struct StatusBarSegment: Sendable, Hashable, Identifiable {
         public let id: Int
         public let kind: String
         public let text: String

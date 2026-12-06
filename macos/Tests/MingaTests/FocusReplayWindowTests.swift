@@ -394,6 +394,163 @@ struct FocusReplayWindowTests {
         #expect(selectedID() == 80)
     }
 
+    enum NarrowSwitcherCase: CaseIterable, Sendable {
+        case ordinary, manyFiles, longTitleAndPrefix
+    }
+
+    @Test("The mounted switcher gives its query usable width without widening the modeline",
+          arguments: NarrowSwitcherCase.allCases)
+    func narrowSwitcherKeepsModelineWidth(_ scenario: NarrowSwitcherCase) async throws {
+        let application = try await FocusTestApplicationScope("switcher_narrow_width_\(scenario)")
+        defer { application.close() }
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        // Isolate the drawer's minimum width from the windowed title bar's clearance.
+        let context = try FocusReplayWindowContext(chrome: WindowChrome(isFullScreen: true, title: "Minga", backgroundIsDark: true))
+        defer { context.close() }
+        try await context.waitUntilAttached()
+        let dispatcher = context.dispatcher
+        let editor = context.editor
+        let window = context.window
+        let host = context.host
+
+        let steps = try ConformanceTranscriptTests.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        dispatcher.dispatch(try decodeFrame(from: #require(Data(base64Encoded: initial))))
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        let title = scenario == .longTitleAndPrefix ? "Find files across the selected workspace" : "Find file"
+        let prefix = scenario == .longTitleAndPrefix ? "project-only" : ""
+        let filtered: UInt16 = scenario == .ordinary ? 2 : 387
+        let total: UInt16 = scenario == .ordinary ? 2 : 928
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(.guiPicker(
+            visible: true, selectedIndex: 0, filteredCount: filtered, totalCount: total, title: title, query: "",
+            hasPreview: false, items: [
+                .init(iconColor: 0, flags: 0, label: "alpha.txt", description: "", annotation: "", matchPositions: [], activationID: 17),
+                .init(iconColor: 0, flags: 0, label: "beta.txt", description: "", annotation: "", matchPositions: [], activationID: 82)
+            ], modePrefix: prefix, loadStatus: .ready, queryGeneration: 3, acknowledgedQueryEditSeq: 0, activationGeneration: 7,
+            hints: [.init(keys: "⌃T", word: "pin"), .init(keys: "⌃V", word: "split")], presentation: .switcher
+        ))
+        dispatcher.dispatch(.guiFocusOwner(.init(responder: 1, surface: 8, windowID: 1, generation: 3)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+
+        let responder = try await settle(kind: "picker_query", editor: editor, host: host, window: window,
+                                         application: application, observation: "switcher opened")
+        let field = try #require(responder as? NSTextField)
+        var names = ["drawer", "modeline", "drawer.header", "drawer.title", "prompt.query", "drawer.count", "drawer.hints"]
+        if !prefix.isEmpty { names.append("drawer.modePrefix") }
+        func parts(at width: CGFloat) async throws -> [String: AnatomyPartFrame] {
+            for _ in 0..<100 {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let parts = recorder.frames.filter { names.contains($0.name) }
+                if Set(parts.map(\.name)).count == names.count, parts.count == names.count,
+                   parts.filter({ ["drawer", "modeline", "drawer.header"].contains($0.name) })
+                    .allSatisfy({ abs($0.frame.minX) < 0.5 && abs($0.frame.width - width) < 0.5 }) {
+                    return Dictionary(uniqueKeysWithValues: parts.map { ($0.name, $0) })
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let parts = recorder.frames.filter { names.contains($0.name) }
+            try #require(Set(parts.map(\.name)).count == names.count && parts.count == names.count)
+            return Dictionary(uniqueKeysWithValues: parts.map { ($0.name, $0) })
+        }
+
+        let wide = try await parts(at: 900)
+        let titleWidth = try #require(wide["drawer.title"]).frame.width
+        let countWidth = try #require(wide["drawer.count"]).frame.width
+        #expect(wide["drawer.title"]?.text == "\(title) ›")
+        #expect(wide["drawer.count"]?.text == "\(filtered) of \(total)")
+        if !prefix.isEmpty {
+            #expect(wide["drawer.modePrefix"]?.text == "[\(prefix)]")
+        }
+        #expect(recorder.frames.contains { $0.name == "drawer.hint" && $0.text == "⌃T pin" })
+        let wideQueryWidth = try #require(wide["prompt.query"]).frame.width
+        #expect(wideQueryWidth > 80)
+
+        var expectedQuery = ""
+        for width: CGFloat in [240, 200, 160, 900] {
+            window.setContentSize(CGSize(width: width, height: 650))
+            let presented = try await parts(at: width)
+            #expect(abs(host.bounds.width - width) < 0.5)
+            for name in ["drawer", "modeline", "drawer.header"] {
+                let frame = try #require(presented[name]).frame
+                #expect(abs(frame.minX) < 0.5)
+                #expect(abs(frame.maxX - width) < 0.5)
+            }
+            let header = try #require(presented["drawer.header"]).frame
+            let titleFrame = try #require(presented["drawer.title"]).frame
+            let countFrame = try #require(presented["drawer.count"]).frame
+            let query = try #require(presented["prompt.query"]).frame
+            #expect(header.height == TasksDrawerMetrics.headerHeight)
+            #expect(presented["drawer.title"]?.text == "\(title) ›")
+            #expect(presented["drawer.count"]?.text == "\(filtered) of \(total)")
+            if !prefix.isEmpty {
+                #expect(presented["drawer.modePrefix"]?.text == "[\(prefix)]")
+                let prefixFrame = try #require(presented["drawer.modePrefix"]).frame
+                let widePrefix = try #require(wide["drawer.modePrefix"]).frame
+                if width == 160 {
+                    #expect(prefixFrame.width < widePrefix.width)
+                } else if width == 900 {
+                    #expect(abs(prefixFrame.width - widePrefix.width) < 0.5)
+                }
+            }
+            for name in names where name != "modeline" {
+                let frame = try #require(presented[name]).frame
+                #expect(frame.minX >= -0.5 && frame.maxX <= width + 0.5, "\(name) at \(width)pt: \(frame)")
+            }
+            #expect(header.contains(titleFrame) && header.contains(countFrame) && header.contains(query))
+            #expect(query.width >= 40 - 0.5)
+            if scenario == .ordinary && width >= 200 {
+                #expect(abs(titleFrame.width - titleWidth) < 0.5)
+                #expect(abs(countFrame.width - countWidth) < 0.5)
+                let available = width - 2 * Spacing.lg - titleWidth - countWidth - 4 * Spacing.md
+                #expect(query.width >= min(80, available) - 0.5)
+                if width == 200 {
+                    #expect(abs(query.width - available) < 0.5, "Hints and spacer must yield all remaining width to the query")
+                }
+            }
+            if width == 160 && scenario != .ordinary {
+                #expect(titleFrame.width < titleWidth || countFrame.width < countWidth, "Over-budget labels must compress before the query disappears")
+                let hintFrame = try #require(presented["drawer.hints"]).frame
+                #expect(hintFrame.width < 0.5)
+            }
+            if width == 900 {
+                #expect(abs(query.width - wideQueryWidth) < 0.5)
+                #expect(abs(titleFrame.width - titleWidth) < 0.5)
+                #expect(abs(countFrame.width - countWidth) < 0.5)
+            }
+            let sameField = try await settle(kind: "picker_query", editor: editor, host: host, window: window,
+                                             application: application, observation: "switcher at \(width)pt")
+            #expect(sameField === field)
+            try assertIdentity(sameField, kind: "picker_query", editor: editor, window: window, observation: "switcher at \(width)pt")
+            #expect(field.isEditable)
+            let superview = try #require(field.superview)
+            let alignedField = superview.convert(field.alignmentRect(forFrame: field.frame), to: host)
+            #expect(abs(alignedField.width - query.width) < 1, "Native alignment rect \(alignedField), allocated query \(query)")
+            let actualField = field.convert(field.bounds, to: host)
+            #expect(actualField.minX >= -0.5 && actualField.maxX <= width + 0.5)
+            #expect(actualField.width > 0)
+            if width < 900 {
+                let key = try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: "a", charactersIgnoringModifiers: "a",
+                    isARepeat: false, keyCode: 0
+                ))
+                window.sendEvent(key)
+                expectedQuery += "a"
+                #expect(field.currentEditor()?.string == expectedQuery)
+                #expect(field.stringValue == expectedQuery)
+            }
+        }
+        #expect(field.currentEditor()?.string == expectedQuery)
+    }
+
     private func settle(
         kind: String, editor: EditorNSView, host: NSView, window: NSWindow,
         application: FocusTestApplicationScope, observation: String
@@ -499,7 +656,7 @@ private final class FocusReplayWindowContext {
     let window: NSWindow
     var firstFrameRendered = false
 
-    init() throws {
+    init(chrome: WindowChrome = .preview) throws {
         _ = NSApplication.shared
         let gui = GUIState()
         let bridge = FocusReplayBridge()
@@ -522,7 +679,7 @@ private final class FocusReplayWindowContext {
         editor.editorInput = gui.editorInput
         bridge.editor = editor
         let root = ContentView(
-            gui: gui, encoder: { encoder }, editorGeometry: { .preview }, chrome: .preview,
+            gui: gui, encoder: { encoder }, editorGeometry: { .preview }, chrome: chrome,
             onAgentChatVisibleChange: { editor.setAgentChatVisible($0) }
         ) { FocusReplayEditorSurface(editor: editor) }
             .environment(\.editorFocusPolicy, editor.focusPolicy)

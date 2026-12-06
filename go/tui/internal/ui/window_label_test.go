@@ -430,9 +430,9 @@ func TestModelineKeepsQualifiedFileAndCommandWithoutTerminalTitle(t *testing.T) 
 	if y != model.layout.footer.Y {
 		t.Fatalf("qualified identity should be visible in the modeline, not at row %d", y)
 	}
-	packet, ok := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x + 1, Y: y}))
-	if !ok || !bytes.Equal(packet, protocol.EncodeGUIExecuteCommand("buffer_list")) {
-		t.Fatalf("filename slot lost its file command: %x", packet)
+	view.OnMouse(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x + 1, Y: y}))
+	if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUIExecuteCommand("buffer_list")) {
+		t.Fatalf("filename slot lost its file command: %x", hit.packet)
 	}
 }
 

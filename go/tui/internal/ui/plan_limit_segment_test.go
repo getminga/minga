@@ -47,9 +47,9 @@ func TestPlanLimitSegmentRendersCommittedTextAndOpensModelPicker(t *testing.T) {
 			}
 
 			zone := waitForZone(t, model, zoneIDModelineSegment(2))
-			packet, ok := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX + 1, Y: zone.StartY}))
-			if !ok || !bytes.Equal(packet, protocol.EncodeGUIExecuteCommand("agent_pick_model")) {
-				t.Fatalf("clicking the plan segment should open the model picker, ok=%v packet=%v", ok, packet)
+			view.OnMouse(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX + 1, Y: zone.StartY}))
+			if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUIExecuteCommand("agent_pick_model")) {
+				t.Fatalf("clicking the plan segment should open the model picker, hit=%+v", hit)
 			}
 		})
 	}
