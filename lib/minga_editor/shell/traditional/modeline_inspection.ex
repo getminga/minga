@@ -136,8 +136,9 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
     {left ++ right, status.pending_keys}
   end
 
+  @doc "Captures the current source context for an exact inspected action."
   @spec origin(State.t()) :: origin()
-  defp origin(state) do
+  def origin(state) do
     tab =
       case Runtime.active_tab(state.shell_runtime) do
         %Tab{id: id} -> id

@@ -10,6 +10,7 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   alias Minga.Events
   alias MingaEditor.MessageLog
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
@@ -25,7 +26,8 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
           id: Notice.id(),
           message: String.t(),
           actions: [Minga.RenderModel.UI.EmptyList.Action.t()],
-          project_query: String.t() | nil
+          project_query: String.t() | nil,
+          blocked_review: BlockedReviewWorkflow.inspection() | nil
         }
 
   @doc """
@@ -129,12 +131,14 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
         notice = state.shell_runtime.state.notice
         actions = Data.notice_actions(state)
         {query, state} = capture_project_offer(state, notice, now_ms)
+        {blocked_review, state} = BlockedReviewWorkflow.capture_inspection(state)
 
         captured = %{
           message: notice.message,
           actions: actions,
           id: notice.id,
-          project_query: query
+          project_query: query,
+          blocked_review: blocked_review
         }
 
         {:ok, captured, acknowledge(state)}

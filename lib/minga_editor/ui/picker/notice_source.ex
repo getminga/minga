@@ -5,8 +5,14 @@ defmodule MingaEditor.UI.Picker.NoticeSource do
 
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Commands.Search, as: SearchCommands
+  alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.State
   alias MingaEditor.UI.Picker.{Context, Empty, Item}
+
+  @typep step ::
+           {:project_search, String.t() | nil}
+           | {:blocked_review, BlockedReviewWorkflow.inspection() | nil, :keep | :reject}
+           | {:command, String.t()}
 
   @impl true
   @spec title() :: String.t()
@@ -18,19 +24,30 @@ defmodule MingaEditor.UI.Picker.NoticeSource do
 
   @impl true
   @spec empty(Empty.request()) :: Empty.t()
-  def empty(%{context: %{id: id, message: message, actions: actions, project_query: query}}) do
+  def empty(%{context: %{id: id, message: message, actions: actions} = captured}) do
     rows =
       Enum.map(actions, fn action ->
         ["notice_action", _, command] = String.split(action.id, ":", parts: 3)
 
-        step =
-          if command == "search_project", do: {:project_search, query}, else: {:command, command}
+        step = captured_step(command, captured)
 
         Empty.row({id, step}, action.label, action.key)
       end)
 
     %Empty{title: message, rows: rows, typing?: false}
   end
+
+  @spec captured_step(String.t(), MingaEditor.Shell.Traditional.NoticeWorkflow.inspection()) ::
+          step()
+  defp captured_step("search_project", captured), do: {:project_search, captured.project_query}
+
+  defp captured_step("reject_blocking_change", captured),
+    do: {:blocked_review, captured.blocked_review, :reject}
+
+  defp captured_step("keep_blocking_change", captured),
+    do: {:blocked_review, captured.blocked_review, :keep}
+
+  defp captured_step(command, _captured), do: {:command, command}
 
   @impl true
   @spec on_select(Item.t(), State.t()) :: State.t()
@@ -43,10 +60,12 @@ defmodule MingaEditor.UI.Picker.NoticeSource do
 
   def on_select(_item, state), do: state
 
-  @spec run_step(State.t(), {:project_search, String.t() | nil} | {:command, String.t()}) ::
-          State.t()
+  @spec run_step(State.t(), step()) :: State.t()
   defp run_step(state, {:project_search, query}),
     do: SearchCommands.open_project_search(state, query)
+
+  defp run_step(state, {:blocked_review, captured, decision}),
+    do: BlockedReviewWorkflow.decide_inspection(state, captured, decision)
 
   defp run_step(state, {:command, command}),
     do: GuiActionHandler.dispatch(state, {:execute_command, command})

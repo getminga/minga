@@ -246,6 +246,172 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     assert NoticeWorkflow.message(editor_state(editor)) =~ "Try undo again"
   end
 
+  for {route, expected, message} <- [
+        {:raw_tab, "hello world", "Rejected the blocking Minga change"},
+        {:raw_scroll, "hello there", "Kept the blocking Minga change"},
+        {:pointer, "hello world", "Rejected the blocking Minga change"},
+        {:details, "hello there", "Kept the blocking Minga change"}
+      ] do
+    test "inspected blocked Review applies its exact original decision (#{route})" do
+      editor = blocked_review_editor(:default)
+      [reject, keep] = Data.notice_actions(editor_state(editor))
+      assert [reject.key, keep.key] == ["SPC a d", "SPC a y"]
+
+      inspect_blocked_review(editor, reject.id, unquote(route))
+
+      assert {[
+                %{label: "Reject", annotation: "SPC a d"},
+                %{label: "Keep", annotation: "SPC a y"}
+              ], _} =
+               MingaEditor.UI.Picker.visible_items(picker_state(editor))
+
+      choose_blocked_decision(editor, unquote(route))
+
+      assert buffer_content(editor) == unquote(expected)
+      assert NoticeWorkflow.message(editor_state(editor)) == unquote(message)
+      assert :empty = Buffer.prepare_review(editor.buffer, :latest)
+    end
+  end
+
+  defp inspect_blocked_review(editor, action_id, :details) do
+    send_gui_action(editor, {:execute_command, "notice_details:" <> action_id})
+    send_key_sync(editor, 9)
+  end
+
+  defp inspect_blocked_review(editor, action_id, route) do
+    popup = open_blocked_inspection(editor, action_id)
+
+    case route do
+      :pointer ->
+        send_gui_action(editor, {:hover_open_action, popup.offer_id, {:link, 2}})
+
+      :raw_tab ->
+        send_key_sync(editor, 9)
+        send_resize(editor, 80, 24)
+        send_key_sync(editor, 13)
+
+      :raw_scroll ->
+        send_key_sync(editor, ?j)
+        send_key_sync(editor, ?k)
+        send_key_sync(editor, 9)
+        send_key_sync(editor, 13)
+    end
+  end
+
+  defp choose_blocked_decision(editor, :pointer) do
+    {:picker, %{picker_ui: %{activation_offer: offer}}} =
+      editor_state(editor).shell_runtime.state.modal
+
+    {id, _, _} =
+      Enum.find(MingaEditor.State.Picker.ActivationOffer.offered_items(offer), fn {_, _, item} ->
+        item.label == "Reject"
+      end)
+
+    send_gui_action(editor, {:picker_item_activate, offer.generation, id})
+  end
+
+  defp choose_blocked_decision(editor, route) do
+    if route in [:raw_scroll, :details], do: send_key_sync(editor, 0xF701)
+    send_key_sync(editor, 13)
+  end
+
+  for stage <- [:inspector, :picker] do
+    test "a revision change after opening the #{stage} cannot decide a newer blocker" do
+      editor = blocked_review_editor(:default)
+      [reject, _keep] = Data.notice_actions(editor_state(editor))
+      open_blocked_inspection(editor, reject.id)
+      send_key_sync(editor, 9)
+      if unquote(stage) == :picker, do: send_key_sync(editor, 13)
+
+      assert {:ok, _} =
+               Buffer.replace_byte_range_if_version(
+                 editor.buffer,
+                 Buffer.version(editor.buffer),
+                 {0, 11},
+                 0,
+                 "!",
+                 EditSource.user()
+               )
+
+      send_key_sync(editor, 13)
+      if unquote(stage) == :inspector, do: send_key_sync(editor, 13)
+      assert buffer_content(editor) == "hello there!"
+      assert {:ok, _target, {:minga, "t"}, 1} = Buffer.prepare_review(editor.buffer, :latest)
+    end
+  end
+
+  for key <- [27, ?q, ?h, 32] do
+    test "leaving the blocked inspector with #{key} retires its captured decision" do
+      editor = blocked_review_editor(:default)
+      [reject, _keep] = Data.notice_actions(editor_state(editor))
+      popup = open_blocked_inspection(editor, reject.id)
+      send_key_sync(editor, 9)
+      send_key_sync(editor, unquote(key))
+      send_gui_action(editor, {:hover_open_action, popup.offer_id, {:link, 2}})
+      refute picker_state(editor)
+      assert buffer_content(editor) == "hello there"
+      assert {:ok, _target, {:minga, "t"}, 1} = Buffer.prepare_review(editor.buffer, :latest)
+    end
+  end
+
+  test "cancelling the blocked picker cannot leave its original shortcut offer active" do
+    editor = blocked_review_editor(:default)
+    [reject, _keep] = Data.notice_actions(editor_state(editor))
+    open_blocked_inspection(editor, reject.id)
+    send_key_sync(editor, 9)
+    send_key_sync(editor, 13)
+    send_key_sync(editor, 27)
+    send_gui_action(editor, {:execute_command, "reject_blocking_change"})
+    assert buffer_content(editor) == "hello there"
+    assert {:ok, _target, {:minga, "t"}, 1} = Buffer.prepare_review(editor.buffer, :latest)
+  end
+
+  test "a new blocked notice cannot be decided by the previous notice's admitted picker" do
+    editor = blocked_review_editor(:default)
+    [reject, _keep] = Data.notice_actions(editor_state(editor))
+    open_blocked_inspection(editor, reject.id)
+    send_key_sync(editor, 9)
+    send_key_sync(editor, 13)
+
+    :sys.replace_state(editor.editor, fn state ->
+      MingaEditor.Shell.Traditional.BlockedReviewWorkflow.move_history(
+        state,
+        editor.buffer,
+        :undo
+      )
+    end)
+
+    [new_reject, _keep] = Data.notice_actions(editor_state(editor))
+    refute new_reject.id == reject.id
+    send_key_sync(editor, 13)
+    assert buffer_content(editor) == "hello there"
+    assert {:ok, _target, {:minga, "t"}, 1} = Buffer.prepare_review(editor.buffer, :latest)
+  end
+
+  test "switching to a second pane cannot activate the first pane's blocked inspector" do
+    editor = blocked_review_editor(:default)
+    [reject, _keep] = Data.notice_actions(editor_state(editor))
+    popup = open_blocked_inspection(editor, reject.id)
+    send_resize(editor, 80, 24)
+    source = active_window_id(editor)
+    send_gui_action(editor, {:execute_command, "split_vertical"})
+    assert window_count(editor) == 2
+    send_gui_action(editor, {:execute_command, "window_right"})
+    refute active_window_id(editor) == source
+    send_gui_action(editor, {:hover_open_action, popup.offer_id, {:link, 2}})
+    refute picker_state(editor)
+    assert buffer_content(editor) == "hello there"
+    assert {:ok, _target, {:minga, "t"}, 1} = Buffer.prepare_review(editor.buffer, :latest)
+  end
+
+  defp open_blocked_inspection(editor, action_id) do
+    send_resize(editor, 20, 24)
+    send_gui_action(editor, {:execute_command, "inspect_modeline_notice:" <> action_id})
+    popup = editor_state(editor).shell_runtime.state.hover_popup
+    assert {:modeline, {:notice, _}} = MingaEditor.HoverPopup.link_at(popup, 2)
+    popup
+  end
+
   defp blocked_review_editor(binding) do
     keymap = start_supervised!({Active, name: nil})
     options = start_supervised!({Minga.Config.Options, name: nil})
