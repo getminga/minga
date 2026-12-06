@@ -722,8 +722,26 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libgirepository1.0-dev xvfb xauth xdotool fonts-dejavu-core
+      - *linux-deps-platform
+      - name: Restore compiled Linux dev dependencies
+        id: linux-dev-deps
+        uses: actions/cache/restore@v6
+        with: &linux-dev-deps-cache
+          path: |
+            deps
+            _build/dev/lib
+          key: beam-dev-deps-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**/*.exs') }}
       - run: mix deps.get
+      - name: Load or compile dev dependencies
+        run: mix deps.loadpaths
+      # Save before compiling Minga, just as for the Linux test dependency cache.
+      - name: Save compiled Linux dev dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.linux-dev-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with: *linux-dev-deps-cache
       - run: mix native.build.support
+        env:
+          ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
       - run: make native.gtk
         env:
           CGO_CFLAGS: -O0 -g0
