@@ -11,6 +11,7 @@ defmodule MingaEditor.Input.Paste do
   alias Minga.Mode.SearchPromptState
   alias Minga.Mode.SearchState
   alias Minga.Mode.VisualState
+  alias MingaEditor.CompletionHandling
   alias MingaEditor.Editing
   alias MingaEditor.FocusOwner
   alias MingaEditor.KeyDispatch
@@ -124,6 +125,8 @@ defmodule MingaEditor.Input.Paste do
   @spec finish_selection_paste(paste_result() | {:error, :stale}, EditorState.t()) ::
           EditorState.t()
   defp finish_selection_paste(:ok, state) do
+    state = CompletionHandling.dismiss(state)
+
     %{
       state
       | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)
@@ -139,10 +142,12 @@ defmodule MingaEditor.Input.Paste do
 
   @spec finish_insertion_paste(paste_result(), EditorState.t()) :: EditorState.t()
   defp finish_insertion_paste(:ok, %{workspace: %{editing: %{mode: :insert}}} = state) do
-    Editing.update_mode_state(state, fn mode_state -> %{mode_state | insert_changed: true} end)
+    state
+    |> Editing.update_mode_state(fn mode_state -> %{mode_state | insert_changed: true} end)
+    |> CompletionHandling.dismiss()
   end
 
-  defp finish_insertion_paste(:ok, state), do: state
+  defp finish_insertion_paste(:ok, state), do: CompletionHandling.dismiss(state)
   defp finish_insertion_paste({:error, :read_only}, state), do: read_only_notice(state)
 
   @spec read_only_notice(EditorState.t()) :: EditorState.t()
