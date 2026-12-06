@@ -92,9 +92,12 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	if width := lipgloss.Width(message); width > 0 {
 		reserved = min(width+2*modelineSegmentGap.cols(), m.width*34/100)
 	}
-	// A notice that names next steps is an answer, so it may take more of the row: enough for the whole message and the steps' keys, while droppable segments give way.
-	if shortest := m.shortestNotice(status); shortest > reserved {
-		reserved = min(shortest+2*modelineSegmentGap.cols(), m.width*75/100)
+	// Reserve the indivisible details control before fitting essentials. A
+	// requested full notice is soft; its last recovery route is not.
+	noticeMinimum := 0
+	if m.shortestNotice(status) > 0 {
+		noticeMinimum = ansi.StringWidth(noticeDetailsLabel) + 2*modelineSegmentGap.cols()
+		reserved = max(noticeMinimum, min(lipgloss.Width(message)+2*modelineSegmentGap.cols(), m.width*75/100))
 	}
 	hovered := -1
 	hoverWidth := 0
@@ -120,13 +123,22 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	budget := max(m.width-2*inset-lipgloss.Width(pending), 0)
 	segments := make([]protocol.StatusSegment, 0, len(status.Left)+len(status.Right))
 	segments = append(append(segments, status.Left...), status.Right...)
-	fitted := fitModeline(segments, len(status.Left), budget-reserved, budget, hovered, hoverWidth, m.modelineSegmentWidth)
+	essentialBudget := max(budget-noticeMinimum, 0)
+	fitted := fitModeline(segments, len(status.Left), budget-reserved, essentialBudget, hovered, hoverWidth, m.modelineSegmentWidth)
 	more := ""
-	if fitted.width(m.modelineSegmentWidth) > budget || m.modelinePendingText(status) != status.PendingKeys {
+	if fitted.width(m.modelineSegmentWidth) > essentialBudget || m.modelinePendingText(status) != status.PendingKeys {
 		control := m.modelineMoreLabel()
 		controlWidth := lipgloss.Width(control) + modelineSegmentGap.cols()
-		fitted = fitted.prefix(max(budget-controlWidth, 0), m.modelineSegmentWidth)
-		more = surface.Render(gap(modelineSegmentGap)) + m.zones.Mark(zoneIDModelineMore, surface.Foreground(m.palette().ChromeText()).Render(control))
+		zone := zoneIDModelineMore
+		// When two controls would displace mode or attention, a single More
+		// carries the exact notice as well as the complete modeline facts.
+		if noticeMinimum > 0 && essentialBudget-controlWidth < fitted.protectedWidth(m.modelineSegmentWidth) {
+			essentialBudget = budget
+			zone = zoneIDModelineNoticeMore
+			message = ""
+		}
+		fitted = fitted.prefix(max(essentialBudget-controlWidth, 0), m.modelineSegmentWidth)
+		more = surface.Render(gap(modelineSegmentGap)) + m.zones.Mark(zone, surface.Foreground(m.palette().ChromeText()).Render(control))
 	}
 	left := m.renderModelineCluster(fitted.left)
 	right := pending + m.renderModelineCluster(fitted.right) + more
@@ -188,7 +200,23 @@ func (f fittedModeline) width(measure func(protocol.StatusSegment, bool) int) in
 	return width + max(count-1, 0)*modelineSegmentGap.cols()
 }
 
+// Mode and attention lead the BEAM's ordered essentials.
+func (f fittedModeline) protectedWidth(measure func(protocol.StatusSegment, bool) int) int {
+	width := 0
+	for _, kept := range f.left {
+		if kept.segment.Name != "mode" && kept.segment.Name != "needs_you" {
+			break
+		}
+		if width > 0 {
+			width += modelineSegmentGap.cols()
+		}
+		width += measure(kept.segment, kept.compact)
+	}
+	return width
+}
+
 const zoneIDModelineMore = "modeline:more"
+const zoneIDModelineNoticeMore = "modeline:notice-more"
 const modelineMinimumWidth = 20
 
 func (m Model) modelineMoreLabel() string {
@@ -450,24 +478,54 @@ func (m Model) renderStatusNotice(status protocol.StatusBar) string {
 	if !hasActions {
 		return message
 	}
-	return message + m.renderNoticeActions(status, true)
+	return m.zones.Mark(zoneIDNoticeDetails, message) + m.renderNoticeActions(status, true)
 }
 
-// fitStatusNotice fits a notice to width. What happened is the point of the notice, so the message stays whole: the next steps first give up their words and keep their keys, and only a message that cannot fit on its own is cut.
+const noticeDetailsLabel = "Actions…"
+
+// Recovery actions are indivisible. Fit the complete answer, then its keys,
+// then shorten the explanation ahead of the keys. The message opens the full
+// notice; when even the keys cannot fit, show one bounded route to all of them.
 func (m Model) fitStatusNotice(status protocol.StatusBar, width int) string {
 	message, hasActions := m.renderStatusMessage(status)
-	if hasActions {
-		if full := message + m.renderNoticeActions(status, true); lipgloss.Width(full) <= width {
-			return full
-		}
-		if keys := message + m.renderNoticeActions(status, false); lipgloss.Width(keys) <= width {
-			return keys
-		}
+	if !hasActions {
+		return ansi.Truncate(message, width, "…")
 	}
-	return ansi.Truncate(message, width, "…")
+	if full := message + m.renderNoticeActions(status, true); lipgloss.Width(full) <= width {
+		return m.zones.Mark(zoneIDNoticeDetails, message) + m.renderNoticeActions(status, true)
+	}
+	keys := m.renderNoticeActions(status, false)
+	if room := width - lipgloss.Width(keys); room > 0 {
+		return m.zones.Mark(zoneIDNoticeDetails, fitNoticeMessage(message, room)) + keys
+	}
+	details := lipgloss.NewStyle().Background(m.palette().ChromeSurface()).Foreground(m.palette().Accent()).Render(noticeDetailsLabel)
+	if room := width - lipgloss.Width(details) - noticeMessageToAction.cols(); room > 0 {
+		return m.zones.Mark(zoneIDNoticeDetails, fitNoticeMessage(message, room)+gap(noticeMessageToAction)+details)
+	}
+	if lipgloss.Width(details) <= width {
+		return m.zones.Mark(zoneIDNoticeDetails, details)
+	}
+	return m.zones.Mark(zoneIDNoticeDetails, ansi.Truncate(details, width, "…"))
 }
 
-// shortestNotice is the width of a notice with next steps at its shortest, the whole message and the steps' keys, or 0 for any other echo text.
+// Preserve both the result and its qualifier: e.g. a no-match notice's scope
+// or a reference notice's "(no server)" must not disappear behind a long query.
+func fitNoticeMessage(message string, width int) string {
+	total := lipgloss.Width(message)
+	if total <= width {
+		return message
+	}
+	const ellipsis = "…"
+	ellipsisWidth := lipgloss.Width(ellipsis)
+	if width <= ellipsisWidth {
+		return ansi.Truncate(message, width, ellipsis)
+	}
+	left := (width - ellipsisWidth) / 2
+	right := width - ellipsisWidth - left
+	return ansi.Truncate(message, left+ellipsisWidth, ellipsis) + ansi.TruncateLeft(message, total-right, "")
+}
+
+// shortestNotice is zero for any echo text without offered actions.
 func (m Model) shortestNotice(status protocol.StatusBar) int {
 	message, hasActions := m.renderStatusMessage(status)
 	if !hasActions {
@@ -487,7 +545,9 @@ func (m Model) renderNoticeActions(status protocol.StatusBar, words bool) string
 		dot := muted.Render(gap(noticeMessageToAction) + "·" + gap(noticeActionToAction))
 		// The word is the next step itself, so it reads in the chrome text colour; only the separating dot is muted.
 		part := accent.Render(sanitizeTerminalText(action.Key))
-		if words {
+		if action.Key == "" {
+			part = accent.Render(sanitizeTerminalText(action.Label))
+		} else if words {
 			part += surface.Foreground(p.ChromeText()).Render(gap(noticeKeyToAction) + sanitizeTerminalText(action.Label))
 		}
 		actions += dot + m.zones.Mark(zoneIDNoticeAction(index), part)

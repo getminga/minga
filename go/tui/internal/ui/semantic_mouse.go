@@ -18,6 +18,7 @@ const (
 	zonePrefixFileTreeRow      = "file-tree:row:"
 	zonePrefixModelineSegment  = "modeline:segment:"
 	zonePrefixNoticeAction     = "notice:action:"
+	zoneIDNoticeDetails        = "notice:details"
 	zonePrefixEmptyListAction  = "empty-list:action:"
 	zonePrefixTab              = "tab:id:"
 	zonePrefixCompletionItem   = "completion:item:"
@@ -584,6 +585,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	queue := m.presentedAgentQueueHandler(layers)
 	peek := m.presentedSubagentPeekHandler(layers)
 	review := m.presentedReviewModelineHandler(layers)
+	notice, noticeStamp := m.presentedNoticeHandler(layers)
 	tasks, tasksStamp := m.presentedTasksHandler(layers)
 	if m.pickerVisible() || m.whichKeyVisible() {
 		tasks, tasksStamp = nil, 0
@@ -597,7 +599,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	popupWheel, wheelSurface := m.presentedPopupWheel(layers)
 	taskReview, taskReviewStamp := m.presentedTaskReviewHandler(layers)
 	windowLabel, labelStamp := m.presentedWindowLabelHandler(layers)
-	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && review == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
+	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && review == nil && notice == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
 		return nil, 0
 	}
 	sidebarBox := m.layout.leftPane
@@ -659,6 +661,9 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 				return nil
 			}
 		}
+		if ok && click.Button == tea.MouseLeft && !claim.claimed && notice != nil {
+			notice(click)
+		}
 		if ok && click.Button == tea.MouseLeft {
 			if !claim.claimed && diagnostics != nil {
 				diagnostics(click)
@@ -697,7 +702,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			}
 		}
 		return nil
-	}, targetStamp ^ pickerRemedyStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ output.stamp() ^ composerStamp
+	}, targetStamp ^ pickerRemedyStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ noticeStamp ^ output.stamp() ^ composerStamp
 }
 
 func (m Model) presentedPopupWheel(layers []*lipgloss.Layer) (func(tea.MouseMsg) []byte, uint16) {
@@ -1168,6 +1173,55 @@ func (m Model) presentedReviewModelineHandler(layers []*lipgloss.Layer) func(tea
 	}
 }
 
+// Notice hits and their identity travel with the flushed view, not the latest status bar.
+func (m Model) presentedNoticeHandler(layers []*lipgloss.Layer) (func(tea.MouseClickMsg), uint64) {
+	status, ok := m.statusBar()
+	if !ok || len(status.MessageActions) == 0 || m.pickerVisible() || m.whichKeyVisible() || status.Review != nil {
+		return nil, 0
+	}
+	type hit struct {
+		bounds zoneInfo
+		target string
+	}
+	var hits []hit
+	add := func(zoneID, target string) {
+		if zone := m.zones.Get(zoneID); zone != nil {
+			hits = append(hits, hit{*zone, target})
+		}
+	}
+	add(zoneIDNoticeDetails, "notice_details:"+status.MessageActions[0].ID)
+	add(zoneIDModelineNoticeMore, "inspect_modeline_notice:"+status.MessageActions[0].ID)
+	for index, action := range status.MessageActions {
+		add(zoneIDNoticeAction(index), action.ID)
+	}
+	if len(hits) == 0 {
+		return nil, 0
+	}
+	var stamp uint64
+	for _, hit := range hits {
+		stamp ^= maphash.Comparable(noticeHitSeed, hit)
+	}
+	claim := m.presentedClick
+	return func(click tea.MouseClickMsg) {
+		for _, hit := range hits {
+			if !hit.bounds.InBounds(click) {
+				continue
+			}
+			for _, layer := range layers {
+				bounds := uiRect{X: layer.GetX(), Y: layer.GetY(), Width: layer.Width(), Height: layer.Height()}
+				if bounds.Contains(click.X, click.Y) {
+					return
+				}
+			}
+			claim.claimed = true
+			claim.packet = protocol.EncodeGUIExecuteCommand(hit.target)
+			return
+		}
+	}, stamp
+}
+
+var noticeHitSeed = maphash.MakeSeed()
+
 func (m Model) modelineMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 	status, ok := m.statusBar()
 	if !ok {
@@ -1191,10 +1245,14 @@ func (m Model) modelineMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 			return protocol.EncodeGUIExecuteCommand(segment.Command), true
 		}
 	}
-	for index, action := range status.MessageActions {
-		zoneInfo := m.zones.Get(zoneIDNoticeAction(index))
-		if zoneInfo != nil && zoneInfo.InBounds(msg) {
-			return protocol.EncodeGUIExecuteCommand(action.ID), true
+	for index := range status.MessageActions {
+		if zoneInfo := m.zones.Get(zoneIDNoticeAction(index)); zoneInfo != nil && zoneInfo.InBounds(msg) {
+			return nil, true // Only the flushed View can activate a notice.
+		}
+	}
+	for _, id := range []string{zoneIDNoticeDetails, zoneIDModelineNoticeMore} {
+		if zoneInfo := m.zones.Get(id); zoneInfo != nil && zoneInfo.InBounds(msg) {
+			return nil, true
 		}
 	}
 	return nil, false

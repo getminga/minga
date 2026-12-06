@@ -410,14 +410,13 @@ defmodule MingaEditor.Handlers.SessionRestore do
   end
 
   # A restore offers a clean start and the project home (docs/design/surfaces.md, "Opening a directory").
-  # Each key comes from the live keymap, so a user override shows up here too; a step with no key is left out.
+  # The two recovery targets stay available even without a bound leader key.
   @spec restore_actions(non_neg_integer()) :: [EmptyList.Action.t()]
   defp restore_actions(0), do: []
 
   defp restore_actions(_restored) do
     [{:session_start_fresh, "start fresh"}, {:project_home, "project home"}]
     |> EmptyStateBuilder.next_steps()
-    |> Enum.reject(&(&1.key == ""))
   end
 
   @spec resume_text(non_neg_integer(), non_neg_integer()) :: String.t()

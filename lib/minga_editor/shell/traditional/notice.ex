@@ -8,6 +8,7 @@ defmodule MingaEditor.Shell.Traditional.Notice do
   """
 
   alias Minga.RenderModel.UI.EmptyList.Action
+  alias MingaEditor.State.Operation
 
   @type id :: non_neg_integer()
   @typedoc "A notice's message, and the next steps it names (`docs/design/anatomy.md`, \"Notice\")."
@@ -52,6 +53,25 @@ defmodule MingaEditor.Shell.Traditional.Notice do
   @doc "Returns whether an ordinary notice is currently present."
   @spec present?(t()) :: boolean()
   def present?(%__MODULE__{message: message}), do: is_binary(message)
+
+  @doc "A notice can own the echo lane only when recording and active operations do not."
+  @spec echo_available?({true, String.t()} | false | nil, Operation.t() | nil) :: boolean()
+  def echo_available?({true, _register}, _operation), do: false
+  def echo_available?(recording, nil) when recording in [false, nil], do: true
+
+  def echo_available?(recording, %Operation{} = operation) when recording in [false, nil],
+    do: not Operation.active?(operation)
+
+  @doc "Returns the exact presented identity of a notice recovery action."
+  @spec action_target(t(), Action.t()) :: String.t()
+  def action_target(%__MODULE__{id: id}, %Action{id: command}),
+    do: "notice_action:#{id}:#{command}"
+
+  @doc "Resolves an action from this exact notice, never from a newer occupant of the echo line."
+  @spec resolve_action(t(), String.t()) :: Action.t() | nil
+  def resolve_action(%__MODULE__{actions: actions} = notice, target) do
+    Enum.find(actions, &(action_target(notice, &1) == target))
+  end
 
   @spec clear(t()) :: t()
   defp clear(%__MODULE__{message: nil, timer: nil, actions: []} = notice), do: notice

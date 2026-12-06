@@ -27,6 +27,39 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
     assert NoticeWorkflow.acknowledge(second).shell_runtime.state.notice.message == nil
   end
 
+  test "pointer actions resolve only the actual notice that offered them" do
+    action = %Minga.RenderModel.UI.EmptyList.Action{
+      id: "search_project",
+      key: "SPC s p",
+      label: "search the project"
+    }
+
+    state = NoticeWorkflow.publish(base_state(), "No matches", [action])
+
+    [presented] = MingaEditor.StatusBar.Data.notice_actions(state)
+
+    assert NoticeWorkflow.presented_action(state, presented.id) == action
+
+    replacement = NoticeWorkflow.publish(state, "No matches", [action])
+    assert NoticeWorkflow.presented_action(replacement, presented.id) == nil
+    assert NoticeWorkflow.presented_action(NoticeWorkflow.acknowledge(state), presented.id) == nil
+
+    assert NoticeWorkflow.presented_action(
+             NoticeWorkflow.timeout(state, state.shell_runtime.state.notice.id),
+             presented.id
+           ) == nil
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             replacement,
+             {:execute_command, presented.id}
+           ) == replacement
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             replacement,
+             {:execute_command, "notice_details:" <> presented.id}
+           ) == replacement
+  end
+
   test "visible notices use the two-second policy and acknowledgement cancels the timer" do
     state = base_state(backend: :tui)
     published = NoticeWorkflow.publish(state, "timed notice")

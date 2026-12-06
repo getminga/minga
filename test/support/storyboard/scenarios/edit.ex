@@ -162,6 +162,25 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           end)
         ]
       ),
+      Entry.built("edit.modeline.notice",
+        start: rich_start(:config, @inspection_file),
+        reach: "esc g g ] h z z /limit_lable ↩",
+        recognize: fn model ->
+          Model.notice_with_next_steps?(model) and
+            Enum.any?(Model.modeline_segments(model), &(&1.id == :needs_you)) and
+            Enum.any?(Model.modeline_segments(model), &(&1.id == :problem))
+        end,
+        checks: [
+          Check.new("recovery and the essential editing facts coexist", fn model ->
+            assert Enum.any?(Model.modeline_segments(model), &(&1.id == :change))
+            assert Enum.any?(Model.modeline_segments(model), &(&1.id == :errors))
+
+            assert_notice(model, "No matches for “limit_lable” in this buffer", [
+              {"SPC s p", "search the project"}
+            ])
+          end)
+        ]
+      ),
       Entry.built("edit.modeline.inspect",
         start: rich_start(:config, @inspection_file),
         reach: "esc g g ] h z z SPC h m",

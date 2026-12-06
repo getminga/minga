@@ -323,6 +323,23 @@ exits = [
 notes = "The normal and compact renders exercise the rank ladder with real concurrent facts. The file's distinguishing directory and unsaved mark survive compaction, along with the plan step and change position."
 
 [[scenario]]
+id = "edit.modeline.notice"
+journey = "edit"
+title = "Recovery on a full editing modeline"
+surfaces = ["editor", "modeline", "echo"]
+states = ["working", "needs_you", "failed"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Edit.dc.html", tui = "V41TuiEdit.dc.html" }
+reached_by = "a buffer search with no matches while editing pending changes with diagnostics and another task needing you"
+transient = true
+exits = [
+  { key = "SPC s p", click = "notice action or Actions… inspection", to = "search.project" },
+  { key = "esc", to = "edit.modeline.essential", keyboard_only = "any ordinary key acknowledges the transient notice" },
+]
+notes = "The recovery control shares the single modeline row with protected mode and attention. At extreme widths More opens the complete modeline and the exact notice."
+
+[[scenario]]
 id = "edit.modeline.inspect"
 journey = "edit"
 title = "Inspect complete modeline facts"

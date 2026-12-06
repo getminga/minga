@@ -178,6 +178,18 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilderTest do
 
       assert StatusBarBuilder.build(running, minimal_theme()).data.message_actions ==
                []
+
+      same_text = put_common(data, &%{&1 | notice: "Renaming", selected_operation: operation})
+      assert StatusBarBuilder.build(same_text, minimal_theme()).data.message_actions == []
+
+      recording =
+        put_common(data, fn common ->
+          common
+          |> put_status(&%{&1 | recording: {true, "q"}})
+          |> Map.put(:notice, "recording @q")
+        end)
+
+      assert StatusBarBuilder.build(recording, minimal_theme()).data.message_actions == []
     end
 
     test "arbitrates macro, operation, and notice while retaining operation data" do

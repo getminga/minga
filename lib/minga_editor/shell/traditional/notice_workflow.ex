@@ -15,8 +15,18 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
+  alias MingaEditor.State.Search, as: SearchData
+  alias MingaEditor.StatusBar.Data
+  alias MingaEditor.Session.State, as: SessionState
 
   @timeout_ms 2_000
+
+  @type inspection :: %{
+          id: Notice.id(),
+          message: String.t(),
+          actions: [Minga.RenderModel.UI.EmptyList.Action.t()],
+          project_query: String.t() | nil
+        }
 
   @doc """
   Publishes an ordinary notice under the status-lane arbitration contract.
@@ -84,6 +94,85 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
       do: message
 
   def message(%EditorState{}), do: nil
+
+  @doc "Resolves a pointer action only while its exact notice still owns the echo lane."
+  @spec presented_action(EditorState.t(), String.t()) ::
+          Minga.RenderModel.UI.EmptyList.Action.t() | nil
+  def presented_action(state, target) do
+    with %Notice{} = notice <- visible_notice(state) do
+      Notice.resolve_action(notice, target)
+    end
+  end
+
+  @doc "Opens the whole notice and its ordered next steps in the existing picker."
+  @spec inspect_presented(EditorState.t(), String.t(), integer()) :: EditorState.t()
+  def inspect_presented(state, target, now_ms \\ System.monotonic_time(:millisecond)) do
+    case capture_presented(state, target, now_ms) do
+      {:ok, captured, state} ->
+        {:ok, opened} = open_inspection(state, captured)
+        opened
+
+      :stale ->
+        state
+    end
+  end
+
+  @doc "Admits the exact visible notice and retains its recovery context before acknowledging it."
+  @spec capture_presented(EditorState.t(), String.t(), integer()) ::
+          {:ok, inspection(), EditorState.t()} | :stale
+  def capture_presented(state, target, now_ms \\ System.monotonic_time(:millisecond)) do
+    case presented_action(state, target) do
+      nil ->
+        :stale
+
+      _action ->
+        notice = state.shell_runtime.state.notice
+        actions = Data.notice_actions(state)
+        {query, state} = capture_project_offer(state, notice, now_ms)
+
+        captured = %{
+          message: notice.message,
+          actions: actions,
+          id: notice.id,
+          project_query: query
+        }
+
+        {:ok, captured, acknowledge(state)}
+    end
+  end
+
+  @doc "Opens an admitted inspection unless a newer notice has replaced it."
+  @spec open_inspection(EditorState.t(), inspection()) :: {:ok, EditorState.t()} | :stale
+  def open_inspection(
+        %{shell_runtime: %{state: %{notice: %{id: id}}}} = state,
+        %{id: id} = captured
+      ) do
+    {:ok, MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.NoticeSource, captured)}
+  end
+
+  def open_inspection(_state, _captured), do: :stale
+
+  @spec capture_project_offer(EditorState.t(), Notice.t(), integer()) ::
+          {String.t() | nil, EditorState.t()}
+  defp capture_project_offer(state, notice, now_ms) do
+    if Enum.any?(notice.actions, &(&1.id == "search_project")) do
+      {query, search} = SearchData.take_project_offer(state.workspace.search, now_ms)
+      {query, %{state | workspace: SessionState.set_search(state.workspace, search)}}
+    else
+      {nil, state}
+    end
+  end
+
+  @spec visible_notice(EditorState.t()) :: Notice.t() | nil
+  defp visible_notice(
+         %EditorState{shell_runtime: %Runtime{state: %ShellState{notice: notice}}} = state
+       ) do
+    recording = Minga.Editing.macro_recording_status(state)
+    operation = OperationFeedback.selected(state.feedback.operation_feedback)
+    if Notice.present?(notice) and Notice.echo_available?(recording, operation), do: notice
+  end
+
+  defp visible_notice(%EditorState{}), do: nil
 
   @spec publish_visible(EditorState.t(), String.t(), [Minga.RenderModel.UI.EmptyList.Action.t()]) ::
           EditorState.t()

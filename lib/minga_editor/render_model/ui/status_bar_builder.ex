@@ -7,6 +7,7 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilder do
   alias Minga.RenderModel.UI.StatusBar.Data, as: SemanticStatusData
   alias Minga.RenderModel.UI.StatusBar.File, as: StatusFile
   alias Minga.RenderModel.UI.StatusBar.Operation, as: StatusOperation
+  alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.State.Operation, as: EditorOperation
   alias MingaEditor.StatusBar.Data, as: StatusBarData
   alias MingaEditor.StatusBar.Data.Agent, as: EditorStatusAgent
@@ -62,11 +63,13 @@ defmodule MingaEditor.RenderModel.UI.StatusBarBuilder do
     }
   end
 
-  # The next steps a notice names show only while its message is the one the echo line shows.
+  # Text equality is insufficient: an operation or macro can say the same words.
   @spec message_actions(EditorStatusCommon.t()) :: [Minga.RenderModel.UI.EmptyList.Action.t()]
   defp message_actions(%EditorStatusCommon{notice: notice, notice_actions: actions} = common)
        when is_binary(notice) do
-    if projected_message(common) == notice, do: actions, else: []
+    if Notice.echo_available?(common.status.recording, common.selected_operation),
+      do: actions,
+      else: []
   end
 
   defp message_actions(%EditorStatusCommon{}), do: []

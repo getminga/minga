@@ -12,6 +12,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State
   alias MingaEditor.State.Tab
   alias MingaEditor.StatusBar.Data
@@ -26,17 +27,41 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
           editing: tuple()
         }
   @type occurrence :: %{segment: Segment.t(), ordinal: non_neg_integer()}
+  @type target :: occurrence() | {:notice, NoticeWorkflow.inspection()}
 
   @doc "Inspects the focused modeline without changing the selected buffer or editing mode."
   @spec open(State.t()) :: State.t()
-  def open(state) do
+  def open(state), do: open_rows(state, [])
+
+  @doc "Opens both overflowed modeline facts and the notice offered by the painted More control."
+  @spec open_with_notice(State.t(), String.t()) :: State.t()
+  def open_with_notice(
+        %{shell_runtime: %{state: %{modal: :none, whichkey: %{node: nil}}}} = state,
+        target
+      ) do
+    case NoticeWorkflow.capture_presented(state, target) do
+      {:ok, captured, state} ->
+        row =
+          {"Notice and next steps: " <> captured.message, :text, {:modeline, {:notice, captured}}}
+
+        open_rows(state, [row])
+
+      :stale ->
+        state
+    end
+  end
+
+  def open_with_notice(state, _target), do: state
+
+  @spec open_rows(State.t(), [HoverPopup.modeline_row()]) :: State.t()
+  defp open_rows(state, notice_rows) do
     source = HoverPopupWorkflow.dismiss(state)
     {segments, pending} = facts(source)
     {row, col} = FocusTree.cursor_screen_pos(source, Layout.get(source))
 
     rows =
       [{"Modeline", :header, nil}, {"Tab selects · Enter activates", :text, nil}] ++
-        Enum.map(occurrences(segments), &segment_row/1) ++ pending_rows(pending)
+        notice_rows ++ Enum.map(occurrences(segments), &segment_row/1) ++ pending_rows(pending)
 
     popup = HoverPopup.from_modeline_rows(rows, origin(source), row, col)
 
@@ -51,19 +76,19 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
   end
 
   @doc "Admits an inspected action against the original focused surface and occurrence, then executes only the captured typed target."
-  @spec activate(State.t(), HoverPopup.t(), occurrence()) :: State.t()
+  @spec activate(State.t(), HoverPopup.t(), target()) :: State.t()
   def activate(
         %{shell_runtime: %{state: %{modal: :none, whichkey: %{node: nil}, hover_popup: popup}}} =
           state,
         %HoverPopup{focused: true, modeline_origin: captured} = popup,
-        %{segment: %{target: target}} = occurrence
+        target
       )
-      when captured != nil and target != nil do
+      when captured != nil do
     if FocusOwner.derive(state).surface == :hover_popup and not AgentHelp.active?(state) do
       source = HoverPopupWorkflow.dismiss(state)
 
-      if source_live?(source, captured, occurrence) do
-        GuiActionHandler.execute_modeline_target(source, target)
+      if source_live?(source, captured, target) do
+        activate_target(state, source, target)
       else
         state
       end
@@ -74,11 +99,32 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
 
   def activate(state, _popup, _occurrence), do: state
 
-  @spec source_live?(State.t(), origin(), occurrence()) :: boolean()
-  defp source_live?(source, captured, occurrence) do
-    origin(source) == captured and occurrence_live?(source, occurrence)
+  @spec source_live?(State.t(), origin(), target()) :: boolean()
+  defp source_live?(source, captured, target) do
+    origin(source) == captured and
+      case target do
+        %{segment: %{target: target}} = occurrence when target != nil ->
+          occurrence_live?(source, occurrence)
+
+        {:notice, _inspection} ->
+          true
+
+        _ ->
+          false
+      end
   catch
     :exit, _gone -> false
+  end
+
+  @spec activate_target(State.t(), State.t(), target()) :: State.t()
+  defp activate_target(_state, source, %{segment: %{target: target}}),
+    do: GuiActionHandler.execute_modeline_target(source, target)
+
+  defp activate_target(state, source, {:notice, captured}) do
+    case NoticeWorkflow.open_inspection(source, captured) do
+      :stale -> state
+      {:ok, opened} -> opened
+    end
   end
 
   @spec facts(State.t()) :: {[Segment.t()], String.t()}

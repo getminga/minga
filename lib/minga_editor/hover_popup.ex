@@ -56,12 +56,12 @@ defmodule MingaEditor.HoverPopup do
 
   @type destination ::
           {:documentation_url, String.t()}
-          | {:modeline, MingaEditor.Shell.Traditional.ModelineInspection.occurrence()}
+          | {:modeline, MingaEditor.Shell.Traditional.ModelineInspection.target()}
   @type document_style :: Markdown.style() | {:hover_link, pos_integer()}
   @type document_line :: {[{String.t(), document_style()}], Markdown.line_type()}
   @type modeline_row ::
           {String.t(), Markdown.line_type(),
-           {:modeline, MingaEditor.Shell.Traditional.ModelineInspection.occurrence()} | nil}
+           {:modeline, MingaEditor.Shell.Traditional.ModelineInspection.target()} | nil}
 
   @typedoc "A hover popup lifecycle value."
   @type t :: %__MODULE__{
