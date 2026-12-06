@@ -326,6 +326,17 @@ describe("find-a-command lab: the menu", () => {
     }
   });
 
+  it("Inspect modeline is a complete Help command, not a simulated file switch", () => {
+    const open = press(at("step3_file"), LEADER, "h");
+    const { state, handled } = pressKey(open, "m");
+    assert.equal(handled, true);
+    assert.equal(state.caption, "leaf");
+    assert.deepEqual(state.captionKeys, [LEADER, "h", "m"]);
+    assert.deepEqual(state.keycast.recent.at(-1), [LEADER, "h", "m"]);
+    assert.deepEqual(substance(state), { ...substance(open), pending: [] });
+    assert.equal(surface(state), "file");
+  });
+
   it("the next key of a step is a row of the menu that is open, so the page can mark it", () => {
     for (const place of ["step2_top", "step3_top"] as const) {
       const state = at(place);
