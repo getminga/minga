@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -28,6 +29,10 @@ func main() {
 }
 
 func run() error {
+	// A disconnected BEAM can close stdout while an input event is being sent.
+	// Let that write return EPIPE so runSession can stop Bubble Tea and restore the terminal.
+	signal.Ignore(syscall.SIGPIPE)
+
 	tty, err := terminal.OpenTTY()
 	if err != nil {
 		return err
@@ -69,11 +74,28 @@ func run() error {
 	program := tea.NewProgram(model, options...)
 	stopHangup := quitOnHangup(program)
 	defer stopHangup()
-	if err := runSession(program, os.Stdin, os.Stdout, out, done, stop); err != nil {
-		return err
+	return runTerminalSession(tty, model, func() error {
+		return runSession(program, os.Stdin, os.Stdout, out, done, stop)
+	})
+}
+
+// runTerminalSession saves the title once, outside Bubble Tea's frame lifecycle.
+// Restore only after Run has finished clearing its own title and resetting terminal modes.
+func runTerminalSession(tty io.Writer, model ui.Model, session func() error) error {
+	if model.ManagesTerminalTitle() {
+		if _, err := io.WriteString(tty, "\x1b[22;2t"); err != nil {
+			return err
+		}
 	}
-	sayFarewell(tty, model)
-	return nil
+	err := session()
+	if model.ManagesTerminalTitle() {
+		_, restoreErr := io.WriteString(tty, "\x1b[23;2t")
+		err = errors.Join(err, restoreErr)
+	}
+	if err == nil {
+		sayFarewell(tty, model)
+	}
+	return err
 }
 
 // sayFarewell prints "Ciao." after Bubble Tea has restored the terminal, so it stays in the scrollback.
@@ -126,13 +148,11 @@ func runSession(program *tea.Program, reader io.ReadCloser, writer io.Writer, ou
 		ended <- workerResult{name: "ui", err: err}
 	}()
 
-	readerJoined := make(chan error, 1)
 	go func() {
 		err := port.ReadPackets(reader,
 			func(packet port.PacketMsg) { program.Send(packet) },
 			func(log port.LogMsg) { program.Send(log) },
 		)
-		readerJoined <- err
 		ended <- workerResult{name: "input", err: err}
 	}()
 	writerDone := make(chan error, 1)
@@ -156,14 +176,12 @@ func runSession(program *tea.Program, reader io.ReadCloser, writer io.Writer, ou
 	if closer, ok := writer.(io.Closer); ok {
 		_ = closer.Close()
 	}
-	// After the UI quits, the terminal is already restored. The input worker can
-	// still be blocked reading the BEAM's pipe, and closing a blocking pipe does
-	// not interrupt that read. The BEAM keeps the pipe open until this process
-	// exits (it waits for the exit after renderer_shutdown), so joining here
-	// would deadlock. Process exit releases the worker.
-	if first.name != "input" && first.name != "ui" {
-		<-readerJoined
-	}
+	// The input worker may still be blocked reading inherited stdin after either
+	// a UI quit or an output failure. Closing a blocking pipe does not interrupt
+	// that read, and the BEAM may hold its write end open until this process exits.
+	// Never join the reader here: this is the process's only session, and process
+	// exit releases the worker. Wait for Bubble Tea and the writer, not the peer,
+	// so the caller can restore the title before exiting.
 	if first.name != "output" {
 		<-writerDone
 	}

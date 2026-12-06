@@ -92,6 +92,7 @@ feat=[("24-bit colour","truecolor",True,"256 then 16 colours via colorprofile"),
       ("Hyperlinks","OSC 8",True,"plain text paths, gf still opens them"),
       ("Kitty keyboard protocol","CSI u",True,"⌘ keys map to SPC equivalents"),
       ("Desktop notifications","OSC 777 (foot)",True,"in-app attention; bell only if enabled"),
+      ("Tab title","OSC 2 / CSI t",True,"leave existing title unchanged"),
       ("Tab progress","OSC 9;4",True,"progress in the modeline only"),
       ("Exact twist in the gutter","Kitty graphics",False,"two-tone ▚ ▐ cells (in use)"),
       ("Synchronized output","mode 2026",True,"frames may tear on fast scroll"),
@@ -110,6 +111,7 @@ body=f'''<div style="display:flex;flex-direction:column;gap:16px;width:1130px">
 annot="""<h4>Terminal powers</h4>
 <div class="it">Bubble Tea v2 and Lip Gloss v2 can do more than draw cells. Each power is detected at startup, listed in <code>:checkhealth terminal</code>, and degrades quietly.</div>
 <div class="it"><span class="k">1</span> the window title (OSC 2, set from the Bubble Tea view) reads "● Minga needs you"; OSC 9;4 draws progress in the tab while Minga works; OSC 777 raises an opted-in desktop notification on supported foot terminals only when a background task starts needing you. Unknown terminals keep in-app attention and an independently opted-in bell.</div>
+<div class="it">Direct foot saves the preceding title once (CSI 22;2t) and restores it on exit (CSI 23;2t). Without verified restoration, Minga leaves the existing title alone.</div>
 <div class="it"><span class="k">2</span> Bubble Tea v2 keyboard enhancements enable the Kitty protocol: ⌘ passes through, Tab and ⌃I differ, Esc is instant.</div>
 <div class="it"><span class="k">3</span> <code>tea.FocusMsg</code> and <code>tea.BlurMsg</code>: dim borders and a hollow cursor when the terminal loses focus.</div>
 <div class="it"><span class="k">4</span> every colour role is a <code>lipgloss.LightDark</code> pair; <code>tea.BackgroundColorMsg</code> picks the side.</div>

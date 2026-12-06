@@ -27,6 +27,7 @@ var reported = []Feature{
 	generated.TerminalFeatureDesktopNotifications,
 	generated.TerminalFeatureSynchronizedOutput,
 	generated.TerminalFeatureFocusReporting,
+	generated.TerminalFeatureTabTitle,
 }
 
 // hasFallback says whether Minga replaces a feature the terminal lacks (docs/design/tui.md, "Terminal capabilities").
@@ -81,13 +82,14 @@ type Entry struct {
 	Source  Source
 }
 
-// NewCapabilities starts detection. Desktop notification support defaults to fallback because there is no safe query for it.
+// NewCapabilities starts detection. Desktop notification support defaults to fallback because there is no safe query for it. The tab title stays untouched unless safe restoration is established at startup.
 func NewCapabilities() Capabilities {
 	var capabilities Capabilities
 	for _, feature := range reported {
 		capabilities.status[feature] = generated.TerminalFeatureStatusPending
 	}
 	capabilities.status[generated.TerminalFeatureDesktopNotifications] = generated.TerminalFeatureStatusFallback
+	capabilities.status[generated.TerminalFeatureTabTitle] = generated.TerminalFeatureStatusMissing
 	return capabilities
 }
 
@@ -104,6 +106,8 @@ func (c Capabilities) WithEnvironment(getenv func(string) string) Capabilities {
 	// OSC 777 is verified on foot. Do not trust inherited terminal identification over SSH.
 	if terminal.Name == "foot" && getenv("SSH_TTY") == "" && getenv("SSH_CONNECTION") == "" && getenv("SSH_CLIENT") == "" {
 		c.settle(generated.TerminalFeatureDesktopNotifications, generated.TerminalFeatureStatusDetected, SourceKnownTerminal)
+		// foot documents CSI 22;2t / 23;2t and restores the exact window title.
+		c.settle(generated.TerminalFeatureTabTitle, generated.TerminalFeatureStatusDetected, SourceKnownTerminal)
 	}
 	return c
 }
