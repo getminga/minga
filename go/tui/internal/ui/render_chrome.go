@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode"
 
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/getminga/minga/go/internal/generated"
@@ -103,12 +102,10 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	hoverWidth := 0
 	hoverCue := false
 	if message == "" {
-		if hover := m.modelineHoverText(status); hover != "" {
-			message = surface.Foreground(m.palette().ChromeText()).Render(sanitizeTerminalText(hover))
+		if index, cue := m.modelineHoverCue(status); cue != "" {
+			hovered = index
+			message = surface.Foreground(m.palette().ChromeText()).Render(sanitizeTerminalText(cue))
 			hoverCue = true
-			if m.modelineHoverSegment > 0 {
-				hovered = m.modelineHoverSegment - 1
-			}
 			hoverWidth = lipgloss.Width(message) + 2*modelineSegmentGap.cols()
 		}
 	}
@@ -126,19 +123,20 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	essentialBudget := max(budget-noticeMinimum, 0)
 	fitted := fitModeline(segments, len(status.Left), budget-reserved, essentialBudget, hovered, hoverWidth, m.modelineSegmentWidth)
 	more := ""
+	moreZone := ""
 	if fitted.width(m.modelineSegmentWidth) > essentialBudget || m.modelinePendingText(status) != status.PendingKeys {
 		control := m.modelineMoreLabel()
 		controlWidth := lipgloss.Width(control) + modelineSegmentGap.cols()
-		zone := zoneIDModelineMore
+		moreZone = zoneIDModelineMore
 		// When two controls would displace mode or attention, a single More
 		// carries the exact notice as well as the complete modeline facts.
 		if noticeMinimum > 0 && essentialBudget-controlWidth < fitted.protectedWidth(m.modelineSegmentWidth) {
 			essentialBudget = budget
-			zone = zoneIDModelineNoticeMore
+			moreZone = zoneIDModelineNoticeMore
 			message = ""
 		}
 		fitted = fitted.prefix(max(essentialBudget-controlWidth, 0), m.modelineSegmentWidth)
-		more = surface.Render(gap(modelineSegmentGap)) + m.zones.Mark(zone, surface.Foreground(m.palette().ChromeText()).Render(control))
+		more = surface.Render(gap(modelineSegmentGap)) + m.zones.Mark(moreZone, surface.Foreground(m.palette().ChromeText()).Render(control))
 	}
 	left := m.renderModelineCluster(fitted.left)
 	right := pending + m.renderModelineCluster(fitted.right) + more
@@ -161,6 +159,17 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	messageWidth := lipgloss.Width(message)
 	leftSpacer := strings.Repeat(" ", max((available-messageWidth)/2, 0))
 	rightSpacer := strings.Repeat(" ", max(available-messageWidth-len(leftSpacer), 0))
+	// Hover can itself change fitting. Do not teach a fact if the resulting chip
+	// no longer contains the pointer (for example after compacting a neighbour).
+	rightX := inset + lipgloss.Width(left) + len(leftSpacer) + messageWidth + len(rightSpacer)
+	moreEnd := rightX + lipgloss.Width(right)
+	moreStart := moreEnd - lipgloss.Width(more) + modelineSegmentGap.cols()
+	if hovered >= 0 && !m.modelineHoverFits(fitted, hovered, inset, rightX+lipgloss.Width(pending)) ||
+		hoverCue && m.modelineHover.more && (moreZone != zoneIDModelineMore ||
+			m.modelineHover.point.X < moreStart || m.modelineHover.point.X >= min(moreEnd, m.width)) {
+		m.modelineHover = modelineHover{}
+		return m.renderStatusSegments(status)
+	}
 	edge := surface.Render(gap(modelineInset))
 	row := edge + left + surface.Render(leftSpacer) + message + surface.Render(rightSpacer) + right + edge
 	if m.width < modelineMinimumWidth {
@@ -415,43 +424,76 @@ func (m Model) renderModelineSegment(segment protocol.StatusSegment, compact boo
 	}
 }
 
-// modelineHoverText is what the echo line says while the pointer rests on a modeline segment: its meaning and the key that does what a click does ("1 task needs you · SPC a a").
-// It is read from the current segments, so a segment that changes or goes away takes its hover text with it.
-func (m Model) modelineHoverText(status protocol.StatusBar) string {
-	if m.modelineHoverSegment == -1 {
-		if status.ModelineInspectionKey != "" {
-			return "Inspect modeline · " + status.ModelineInspectionKey
-		}
-		return "Inspect modeline"
-	}
-	index := m.modelineHoverSegment - 1
-	segments := append(append([]protocol.StatusSegment{}, status.Left...), status.Right...)
-	if index < 0 || index >= len(segments) {
+func modelineHoverText(segment protocol.StatusSegment) string {
+	if segment.Label == "" {
 		return ""
 	}
-	segment := segments[index]
-	if segment.Label != "" && segment.Key != "" {
+	if segment.Key != "" {
 		return segment.Label + " · " + segment.Key
 	}
 	return segment.Label
 }
 
-// modelineSegmentUnder returns the 1-based index of the modeline segment under the pointer, or 0 for none.
-// Terminals that report pointer motion only during a drag never call it, as the design allows.
-func (m Model) modelineSegmentUnder(msg tea.MouseMsg) int {
-	status, ok := m.statusBar()
-	if !ok {
-		return 0
+// Resolve the exact fact again, not the previous slot. A replacement with the
+// same text but a different command or label is not the same fact.
+func (m Model) modelineHoverCue(status protocol.StatusBar) (int, string) {
+	hover := m.modelineHover
+	if !hover.valid || modelineHoverText(hover.segment) == "" ||
+		!m.layout.footer.Contains(hover.point.X, hover.point.Y) ||
+		m.modelineHoverOccluded(hover.point.X, hover.point.Y) ||
+		hover.point.Y != m.layout.footer.Y {
+		return -1, ""
 	}
-	for index := range len(status.Left) + len(status.Right) {
-		if zoneInfo := m.zones.Get(zoneIDModelineSegment(index)); zoneInfo != nil && zoneInfo.InBounds(msg) {
-			return index + 1
+	if hover.more {
+		if hover.segment == modelineMoreFact(status) {
+			return -1, modelineHoverText(hover.segment)
+		}
+		return -1, ""
+	}
+	index := 0
+	for _, cluster := range [2][]protocol.StatusSegment{status.Left, status.Right} {
+		for _, segment := range cluster {
+			if segment == hover.segment {
+				return index, modelineHoverText(segment)
+			}
+			index++
 		}
 	}
-	if zone := m.zones.Get(zoneIDModelineMore); zone != nil && zone.InBounds(msg) {
-		return -1
+	return -1, ""
+}
+
+// The picker owns its backdrop, but which-key owns only the panel it paints.
+// Resolve its current bounds from the same geometry as the rendered layer.
+func (m Model) modelineHoverOccluded(x, y int) bool {
+	picker := m.pickerVisible()
+	if m.actMenu().Visible == 1 || !modelineChipAllowed(picker, m.modelineHover.segment) {
+		return true
 	}
-	return 0
+	if picker {
+		return false // View checks the mode pill against its actual composed layers.
+	}
+	if m.whichKeyVisible() && m.width >= 4 {
+		which, _ := m.whichKey()
+		g := m.whichKeyGeometry(which)
+		if m.whichKeyPlacement(g.outer, whichKeyBandsHeight(g.bands, g.headingRows)+2).Contains(x, y) {
+			return true
+		}
+	}
+	return m.placedOverlayContains(x, y)
+}
+
+func (m Model) modelineHoverFits(fitted fittedModeline, index, leftX, rightX int) bool {
+	for i, cluster := range [2][]fittedSegment{fitted.left, fitted.right} {
+		x := [2]int{leftX, rightX}[i]
+		for _, kept := range cluster {
+			width := m.modelineSegmentWidth(kept.segment, kept.compact)
+			if kept.index == index {
+				return x <= m.modelineHover.point.X && m.modelineHover.point.X < min(x+width, m.width)
+			}
+			x += width + modelineSegmentGap.cols()
+		}
+	}
+	return false
 }
 
 // extensionRuntimeStatus returns a compact, deterministic summary of the active

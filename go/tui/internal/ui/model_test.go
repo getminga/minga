@@ -2783,9 +2783,9 @@ func TestSemanticMouseRoutesModelineAndFileTreeZones(t *testing.T) {
 	shown := model.View()
 
 	saveZone := waitForZone(t, model, zoneIDModelineSegment(0))
-	cmd, ok := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: saveZone.StartX + 1, Y: saveZone.StartY}))
-	if !ok || !bytes.Equal(cmd, protocol.EncodeGUIExecuteCommand("save")) {
-		t.Fatalf("modeline click should route execute command, ok=%v packet=%v", ok, cmd)
+	shown.OnMouse(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: saveZone.StartX + 1, Y: saveZone.StartY}))
+	if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUIExecuteCommand("save")) {
+		t.Fatalf("modeline click should route execute command, hit=%+v", hit)
 	}
 	if _, ok := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseRight, X: saveZone.StartX + 1, Y: saveZone.StartY})); ok {
 		t.Fatalf("non-left clicks should fall back")

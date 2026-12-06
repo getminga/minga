@@ -137,7 +137,8 @@ func renderStoryboardTranscript(t *testing.T, transcript storyboardTranscript) (
 func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 	t.Helper()
 	const hint = "1 task needs you · SPC a a"
-	resting := model.View().Content
+	view := model.View()
+	resting := view.Content
 	if strings.Contains(ansi.Strip(resting), hint) {
 		t.Fatal("the modeline hint was visible before pointer motion")
 	}
@@ -154,7 +155,7 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 			}
 			zone := waitForZone(t, model, zoneIDModelineSegment(index))
 			point := tea.Mouse{X: zone.StartX + 1, Y: zone.StartY}
-			updated, _ := model.Update(tea.MouseMotionMsg(point))
+			updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(point))
 			dwell := updated.(Model)
 			footer := strings.TrimSpace(ansi.Strip(dwell.footerLines()[0]))
 			_, echo, found := strings.Cut(footer, " 1 task needs you")
@@ -163,8 +164,8 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 				t.Fatalf("pointer over needs-you did not draw the exact echo %q: %q", hint, footer)
 			}
 			point.Button = tea.MouseLeft
-			packet, hit := dwell.semanticMousePacket(tea.MouseClickMsg(point))
-			if !hit || string(packet) != string(protocol.EncodeGUIExecuteCommand("agent_tasks")) {
+			dwell.View().OnMouse(tea.MouseClickMsg(point))
+			if hit := dwell.presentedClick.take(); !hit.claimed || string(hit.packet) != string(protocol.EncodeGUIExecuteCommand("agent_tasks")) {
 				t.Fatal("showing the hint changed the needs-you click target")
 			}
 			updated, _ = dwell.Update(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0}))

@@ -36,7 +36,8 @@ defmodule MingaEditor.StatusBar.Data.Common do
           failed_language_servers: [String.t()],
           config_problem: String.t() | nil,
           keymap_server: Minga.Keymap.server(),
-          key_hints?: boolean()
+          key_hints?: boolean(),
+          commands_key?: boolean()
         }
 
   @enforce_keys [
@@ -67,6 +68,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
               failed_language_servers: [],
               config_problem: nil,
               keymap_server: Minga.Keymap.default_server(),
-              key_hints?: true
+              key_hints?: true,
+              commands_key?: true
             ] ++ @enforce_keys
 end

@@ -312,9 +312,9 @@ func TestSeparateMoreAndNoticeDetailsWithEssentialPressure(t *testing.T) {
 		t.Fatalf("details lost exact keyless recovery: %+v", hit)
 	}
 	more := waitForZone(t, model, zoneIDModelineMore)
-	packet, handled := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: more.StartX, Y: more.StartY}))
-	if !handled || !bytes.Equal(packet, protocol.EncodeGUIExecuteCommand("inspect_modeline")) {
-		t.Fatalf("ordinary More changed: %v", packet)
+	view.OnMouse(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: more.StartX, Y: more.StartY}))
+	if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUIExecuteCommand("inspect_modeline")) {
+		t.Fatalf("ordinary More changed: %+v", hit)
 	}
 }
 

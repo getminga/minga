@@ -169,32 +169,45 @@ public struct PickerOverlay: View {
     }
 
     private var switcherHeader: some View {
-        HStack(spacing: Spacing.md) {
+        SwitcherHeaderLayout(headerHeight: TasksDrawerMetrics.headerHeight, preferredInset: Spacing.lg, preferredGap: Spacing.md, compactGap: Spacing.xs) {
             Text("\(pickerTitle) ›")
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.accent)
                 .lineLimit(1)
-                .fixedSize()
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
+                .accessibilityLabel(Text(verbatim: "\(pickerTitle) ›"))
                 .anatomyPart("drawer.title", text: "\(pickerTitle) ›", font: .emphasis)
             if !state.modePrefix.isEmpty {
                 modePrefixBadge
+                    .lineLimit(1)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+                    .accessibilityLabel(Text(verbatim: "Picker mode \(state.modePrefix)"))
+                    .anatomyPart("drawer.modePrefix", text: "[\(state.modePrefix)]")
             }
             if !state.listKeys {
                 queryField
-                    .frame(minWidth: 80, maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 20, alignment: .leading)
                     .background {
                         Color.clear
                             .anatomyPart("prompt.query", text: state.query)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
+                    .layoutValue(key: SwitcherHeaderPart.self, value: .query)
             }
             Text("\(state.filteredCount) of \(state.totalCount)")
                 .font(Typography.font(.small))
                 .foregroundStyle(theme.popupSecondaryFg)
-                .fixedSize()
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
+                .accessibilityLabel(Text(verbatim: "\(state.filteredCount) of \(state.totalCount)"))
                 .anatomyPart("drawer.count", text: "\(state.filteredCount) of \(state.totalCount)", font: .small)
             Spacer(minLength: 0)
+                .layoutValue(key: SwitcherHeaderPart.self, value: .spacer)
             ViewThatFits(in: .horizontal) {
                 switcherHints(compact: false)
                 switcherHints(compact: true)
@@ -202,10 +215,12 @@ public struct PickerOverlay: View {
                     switcherHints(compact: true)
                 }
                 .scrollIndicators(.hidden)
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .clipped()
             }
-            .layoutPriority(1)
+            .anatomyPart("drawer.hints")
+            .layoutValue(key: SwitcherHeaderPart.self, value: .hints)
         }
-        .padding(.horizontal, Spacing.lg)
         .frame(height: TasksDrawerMetrics.headerHeight)
         .anatomyPart("drawer.header")
     }
@@ -615,6 +630,103 @@ public struct PickerOverlay: View {
         accessibilityFocus = .item(item.activation.generation, item.activation.activationID)
     }
 
+}
+
+/// Reserve editable query space before compressing the header's labels. Hints
+/// and the spacer use only surplus width; full-size labels and gaps stay
+/// unchanged whenever they fit alongside a usable query.
+private struct SwitcherHeaderLayout: Layout {
+    let headerHeight: CGFloat
+    let preferredInset: CGFloat
+    let preferredGap: CGFloat
+    let compactGap: CGFloat
+
+    private let queryReservation: CGFloat = 80
+    // Room for several monospaced characters in the native scrolling field.
+    private let minimumQueryWidth: CGFloat = 40
+
+    static var layoutProperties: LayoutProperties {
+        var properties = LayoutProperties()
+        properties.stackOrientation = .horizontal
+        return properties
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let allocation = columns(proposal: proposal, subviews: subviews)
+        return CGSize(width: allocation.width, height: headerHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let proposal = ProposedViewSize(width: bounds.width, height: bounds.height)
+        let allocation = columns(proposal: proposal, subviews: subviews)
+        var x = bounds.minX + allocation.inset
+        for (subview, width) in zip(subviews, allocation.widths) {
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + allocation.gap
+        }
+    }
+
+    private func columns(proposal: ProposedViewSize, subviews: Subviews) -> (width: CGFloat, widths: [CGFloat], inset: CGFloat, gap: CGFloat) {
+        let intrinsic = ProposedViewSize(width: nil, height: proposal.height)
+        var widths = subviews.map { subview in
+            subview[SwitcherHeaderPart.self] == .fixed ? subview.sizeThatFits(intrinsic).width : 0
+        }
+        let labelWidth = widths.reduce(0, +)
+        let query = subviews.firstIndex { $0[SwitcherHeaderPart.self] == .query }
+        let hints = subviews.firstIndex { $0[SwitcherHeaderPart.self] == .hints }
+        let preferred = query == nil ? 0 : queryReservation
+        let idealHints = hints.map { subviews[$0].sizeThatFits(intrinsic).width } ?? 0
+        let gapCount = CGFloat(max(0, subviews.count - 1))
+        let ideal = labelWidth + preferred + idealHints + 2 * preferredInset + gapCount * preferredGap
+        let offered = max(0, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal)
+        let queryFloor = min(query == nil ? 0 : minimumQueryWidth, offered)
+        let inset = min(preferredInset, (offered - queryFloor) / 2)
+        let innerWidth = max(0, offered - 2 * inset)
+        let labelAndGapBudget = max(0, innerWidth - queryFloor)
+        let gap = if labelWidth + gapCount * preferredGap <= labelAndGapBudget {
+            preferredGap
+        } else {
+            min(compactGap, labelAndGapBudget / max(1, gapCount))
+        }
+        let columnBudget = max(0, innerWidth - gapCount * gap)
+        let labelBudget = max(0, columnBudget - queryFloor)
+        if labelWidth > labelBudget {
+            // Give shorter labels their ideal widths first, then share the rest
+            // among longer ones. A long title or prefix cannot starve the count.
+            let labels = subviews.indices.filter { subviews[$0][SwitcherHeaderPart.self] == .fixed }
+                .sorted { widths[$0] < widths[$1] }
+            var remaining = labelBudget
+            for (offset, index) in labels.enumerated() {
+                let width = min(widths[index], remaining / CGFloat(labels.count - offset))
+                widths[index] = width
+                remaining -= width
+            }
+        }
+        let available = max(0, columnBudget - widths.reduce(0, +))
+        let reserved = min(preferred, available)
+
+        let hintBudget = min(idealHints, available - reserved)
+        if let hints, hintBudget > 0 {
+            widths[hints] = min(hintBudget, subviews[hints].sizeThatFits(
+                ProposedViewSize(width: hintBudget, height: proposal.height)
+            ).width)
+        }
+        let remaining = available - (hints.map { widths[$0] } ?? 0)
+        if let query {
+            widths[query] = max(reserved, remaining / 2)
+        }
+        if let spacer = subviews.firstIndex(where: { $0[SwitcherHeaderPart.self] == .spacer }) {
+            widths[spacer] = remaining - (query.map { widths[$0] } ?? 0)
+        }
+        return (offered, widths, inset, gap)
+    }
+}
+
+private nonisolated enum SwitcherHeaderPart: LayoutValueKey, Equatable, Sendable {
+    case fixed, query, spacer, hints
+
+    static let defaultValue = SwitcherHeaderPart.fixed
 }
 
 private enum PickerAccessibilityFocus: Hashable {

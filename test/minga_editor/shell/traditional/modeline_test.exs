@@ -162,7 +162,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
 
     test "safe mode prepends a visible mode badge and the label reads as words" do
       assert segment(Map.put(@base_data, :safe_mode, true), :mode).text == "[SAFE] NORMAL"
-      assert segment(@base_data, :mode).label == "Normal mode"
+      assert segment(@base_data, :mode).label == "Normal mode · Commands"
     end
   end
 
@@ -436,6 +436,16 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       data = Map.put(@full_data, :key_hints?, false)
       assert segment(data, :needs_you).target == :agent_tasks
       assert segment(data, :needs_you).key == ""
+
+      assert %{target: :which_key_open, key: "", label: "Normal mode · Commands"} =
+               segment(data, :mode)
+    end
+
+    test "insert mode offers Commands by click without teaching a literal space" do
+      data = %{@base_data | mode: :insert}
+
+      assert %{target: :which_key_open, key: "", label: "Insert mode · Commands"} =
+               segment(data, :mode)
     end
 
     test "every clickable segment says what it means" do

@@ -53,6 +53,12 @@ func (f *InputFilter) Filter(model tea.Model, msg tea.Msg) tea.Msg {
 		if !f.allow(&f.lastMotion) {
 			return nil
 		}
+		if msg.Button == tea.MouseNone {
+			if m, ok := model.(Model); ok && m.presentedClick != nil {
+				m.presentedClick.epoch = &f.outputEpoch
+				m.presentedClick.observedEpoch = f.outputEpoch.Load()
+			}
+		}
 	}
 	return msg
 }
