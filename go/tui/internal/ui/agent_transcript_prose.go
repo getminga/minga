@@ -100,20 +100,29 @@ func layoutAgentProse(lines []protocol.AgentStyledLine, width int) []agentProseR
 	return rows
 }
 
-func agentProseBodyWidth(width int) int {
-	return max(width-agentProseRailWidth, 1)
+// Preserve at least four content cells when the pane has them. Decoration
+// yields before text does, and measurement and rendering use the same lead.
+func agentProseLeadWidth(width, preferred int) int {
+	return min(preferred, max(width-4, 0))
 }
 
-func agentPlainProseLead(kind byte) string {
+func agentProseBodyWidth(width int) int {
+	return max(width-agentProseLeadWidth(width, agentProseRailWidth), 1)
+}
+
+func agentPlainProseFit(kind byte, width int) (string, int) {
+	preferred := agentProseRailWidth
 	if kind == agentKindUser {
-		return gap(agentTranscriptBodyIndent)
+		preferred = agentTranscriptBodyIndent.cols()
 	}
-	return agentProseRail
+	leadWidth := agentProseLeadWidth(width, preferred)
+	remaining := width - leadWidth
+	rightInset := min(agentTranscriptInset.cols(), max(remaining-4, 0))
+	return strings.Repeat(" ", leadWidth), max(remaining-rightInset, 1)
 }
 
 func agentPlainProseRows(message protocol.AgentChatMessage, width int) []string {
-	lead := agentPlainProseLead(message.Kind)
-	bodyWidth := max(width-displayWidth(lead)-agentTranscriptInset.cols(), 1)
+	_, bodyWidth := agentPlainProseFit(message.Kind, width)
 	return agentWrappedText(message.Text, bodyWidth)
 }
 
@@ -149,7 +158,7 @@ func (m Model) renderAgentPlainProseRows(kind byte, rows []string, width, start,
 			out = append(out, m.renderAgentAssistantHeader(width))
 		}
 	}
-	lead := agentPlainProseLead(kind)
+	lead, _ := agentPlainProseFit(kind, width)
 	body := base.Foreground(p.AgentText())
 	for _, row := range rows[max(start-1, 0):min(start+count-1, len(rows))] {
 		out = append(out, fitAgentTranscriptRow(body.Render(lead+row), width, base))
@@ -160,7 +169,7 @@ func (m Model) renderAgentPlainProseRows(kind byte, rows []string, width, start,
 func (m Model) renderAgentProseRows(lines []protocol.AgentStyledLine, wrapped []agentProseRow, width, start, count int) []string {
 	p := m.palette()
 	surface := p.AgentPanel()
-	rail := lipgloss.NewStyle().Foreground(p.AgentAssistantBorder()).Background(surface).Render(agentProseRail)
+	rail := lipgloss.NewStyle().Foreground(p.AgentAssistantBorder()).Background(surface).Render(strings.Repeat(" ", agentProseLeadWidth(width, agentProseRailWidth)))
 	pad := lipgloss.NewStyle().Background(surface)
 	bodyRows := len(lines)
 	if wrapped != nil {

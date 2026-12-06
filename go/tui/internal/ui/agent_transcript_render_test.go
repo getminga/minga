@@ -152,6 +152,43 @@ func TestAgentPlainProseHardWrapsWideAndUnbrokenText(t *testing.T) {
 	}
 }
 
+func TestAgentTranscriptTinyWidthKeepsEveryProseCharacterReachable(t *testing.T) {
+	model := residentModel(t, 0)
+	text := "abcd界éfghij klmnop qrstuv"
+	for _, message := range []protocol.AgentChatMessage{
+		{ID: 1, Kind: agentKindUser, Text: text},
+		{ID: 1, Kind: agentKindAssistant, Text: text},
+		{ID: 1, Kind: agentKindStyled, StyledLines: []protocol.AgentStyledLine{{{Text: text}}}},
+	} {
+		model.transcript.apply(replaceFrame(1, message))
+		for _, width := range []int{12, 4, 7} {
+			const budget = 3
+			render := func() []string {
+				return model.transcriptRenderer.render(model, model.transcript, budget, width)
+			}
+			model.transcript.scrollBy(-1000)
+			rows := render()
+			seen := append([]string(nil), rows[1:]...) // Skip the speaker label.
+			for steps := 0; !model.transcript.pinned && steps < len(text); steps++ {
+				model.transcript.scrollBy(1)
+				rows = render()
+				seen = append(seen, rows[len(rows)-1])
+			}
+			var got strings.Builder
+			for _, row := range seen {
+				plain := ansi.Strip(row)
+				if displayWidth(plain) > width {
+					t.Fatalf("kind %d width %d: row overflow: %q", message.Kind, width, plain)
+				}
+				got.WriteString(strings.Join(strings.Fields(plain), ""))
+			}
+			if want := strings.Join(strings.Fields(text), ""); got.String() != want {
+				t.Fatalf("kind %d width %d: scrolled text %q, want %q", message.Kind, width, got.String(), want)
+			}
+		}
+	}
+}
+
 func TestAgentTranscriptWrapsStyledTextAfterATabAtTheRightEdge(t *testing.T) {
 	model := residentModel(t, 0)
 	model.transcript.apply(replaceFrame(1, protocol.AgentChatMessage{

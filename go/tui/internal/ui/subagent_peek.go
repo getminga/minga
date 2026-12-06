@@ -257,6 +257,11 @@ func (m Model) peekStepLine(message protocol.AgentChatMessage, width int) (strin
 			report = candidate
 		}
 	}
+	// At compact widths the name matters more than the common action prefix.
+	if name, ok := strings.CutPrefix(label, "Started "); ok && displayWidth(label) > available &&
+		(displayWidth(name) <= available || available <= displayWidth("Started ")+1) {
+		label = name
+	}
 	label = clipWithEllipsis(label, available-displayWidth(report))
 	base := lipgloss.NewStyle().Background(p.AgentPanel())
 	link := base.Foreground(p.AgentText()).Underline(true)
@@ -348,21 +353,15 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		briefLabel = "▾ Brief" + gap(spaceXL) + "za"
 	}
 	lines = append(lines, line(control(protocol.SubagentPeekBrief, "", text.Bold(true).Render(briefLabel))))
-	if pane.Flags&peekBriefOpen != 0 {
-		lines = append(lines, m.peekDetail(pane.Brief, peekBriefScrollZone, width, max(height/3-4, 1), m.peekBriefOffset, text, line)...)
-	}
-	lines = append(lines, line(control(protocol.SubagentPeekInspect, "", text.Bold(true).Render("So far"))))
-	footer := make([]string, 0, 8)
-	if pane.Flags&peekHasResult != 0 {
-		footer = append(footer, line(text.Bold(true).Render("Result")))
-		footer = append(footer, m.peekDetail(pane.Result, peekResultScrollZone, width, peekResultRows(height), m.peekResultOffset, text, line)...)
-	}
-	if pane.Notice != "" {
-		footer = append(footer, line(text.Render(clipWithEllipsis(pane.Notice, width))))
-	}
+	// Reserve the draft, its action and a transcript row before allocating
+	// header or detail rows. Keep the cursor's draft row in the fitted slice.
+	actionRows := boolInt(pane.Flags&(peekEditing|peekSending) != 0)
+	transcriptReserve := boolInt(height > actionRows+1)
 	draft := strings.Split(pane.Prompt, "\n")
-	first := max(min(int(pane.CursorRow)-2, len(draft)-1), 0)
-	for index, row := range draft[first:min(first+3, len(draft))] {
+	draftCount := min(min(len(draft), 3), max(height-actionRows-transcriptReserve, 0))
+	first := max(min(int(pane.CursorRow)-draftCount+1, len(draft)-draftCount), 0)
+	composer := make([]string, 0, draftCount+actionRows)
+	for index, row := range draft[first : first+draftCount] {
 		start := 0
 		var content string
 		switch {
@@ -394,22 +393,55 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		default:
 			content = text.Render(row)
 		}
-		footer = append(footer, control(protocol.SubagentPeekCompose, fmt.Sprintf("%d/%d", first+index, start), line(content)))
+		composer = append(composer, control(protocol.SubagentPeekCompose, fmt.Sprintf("%d/%d", first+index, start), line(content)))
 	}
 	if pane.Flags&peekSending != 0 {
-		footer = append(footer, line(text.Render("Sending…")))
+		composer = append(composer, line(text.Render("Sending…")))
 	} else if pane.Flags&peekEditing != 0 {
 		send := control(protocol.SubagentPeekSubmit, "", text.Render("[Send]"))
 		hint := gap(spaceXL) + "Esc · inspect"
 		if displayWidth("[Send]")+displayWidth(hint) <= width {
 			send += text.Render(hint)
 		}
-		footer = append(footer, line(send))
+		composer = append(composer, line(send))
 	}
-	if len(lines)+len(footer) > height {
-		lines = takeLines(lines, max(height-len(footer), 0))
+	chromeBudget := max(height-len(composer)-transcriptReserve, 0)
+	lines = takeLines(lines, chromeBudget)
+	remaining := chromeBudget - len(lines)
+	inspect := remaining > 0
+	if inspect {
+		remaining--
 	}
-	budget := max(height-len(lines)-len(footer), 0)
+	showNotice := pane.Notice != "" && remaining > 0
+	if showNotice {
+		remaining--
+	}
+	showResult := pane.Flags&peekHasResult != 0 && remaining >= 2
+	if showResult {
+		remaining-- // Result heading
+	}
+	if pane.Flags&peekBriefOpen != 0 {
+		// If both details are open, leave a result row before filling the brief.
+		count := min(max(height/3-4, 1), remaining-boolInt(showResult))
+		if count > 0 {
+			brief := m.peekDetail(pane.Brief, peekBriefScrollZone, width, count, m.peekBriefOffset, text, line)
+			lines = append(lines, brief...)
+			remaining -= len(brief)
+		}
+	}
+	if inspect {
+		lines = append(lines, line(control(protocol.SubagentPeekInspect, "", text.Bold(true).Render("So far"))))
+	}
+	footer := make([]string, 0, remaining+len(composer))
+	if showResult {
+		footer = append(footer, line(text.Bold(true).Render("Result")))
+		footer = append(footer, m.peekDetail(pane.Result, peekResultScrollZone, width, min(peekResultRows(height), remaining), m.peekResultOffset, text, line)...)
+	}
+	if showNotice {
+		footer = append(footer, line(text.Render(clipWithEllipsis(pane.Notice, width))))
+	}
+	footer = append(footer, composer...)
+	budget := height - len(lines) - len(footer)
 	if m.peekRenderer != nil {
 		// Child rows may contain controls for its own runtime. No parent control
 		// markers may escape from the child renderer.
@@ -419,7 +451,7 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	for len(lines)+len(footer) < height {
 		lines = append(lines, line(""))
 	}
-	return takeLines(append(lines, footer...), height)
+	return append(lines, footer...)
 }
 
 // Leave most of the pane for the transcript and composer, but give a wrapped
@@ -455,18 +487,22 @@ func (m *Model) scrollSubagentPeek(msg tea.MouseMsg, rows int) bool {
 	if !box.Contains(mouse.X, mouse.Y) {
 		return false
 	}
-	for _, detail := range [...]struct {
-		zone, body string
-		offset     *int
-		rows       int
-	}{
-		{peekBriefScrollZone, panes[0].Brief, &m.peekBriefOffset, max(box.Height/3-4, 1)},
-		{peekResultScrollZone, panes[0].Result, &m.peekResultOffset, peekResultRows(box.Height)},
-	} {
-		if m.zones != nil && m.zones.Get(detail.zone).InBounds(msg) {
-			last := max(len(agentWrappedText(detail.body, box.Width))-detail.rows, 0)
-			*detail.offset = min(max(min(*detail.offset, last)+rows, 0), last)
-			return true
+	if m.zones != nil {
+		for _, detail := range [...]struct {
+			zone, body string
+			offset     *int
+		}{
+			{peekBriefScrollZone, panes[0].Brief, &m.peekBriefOffset},
+			{peekResultScrollZone, panes[0].Result, &m.peekResultOffset},
+		} {
+			if zone := m.zones.Get(detail.zone); zone.InBounds(msg) {
+				// The painted rectangle is the actual detail budget, including
+				// any reduction when the draft or header needs more rows.
+				count := zone.EndY - zone.StartY + 1
+				last := max(len(agentWrappedText(detail.body, box.Width))-count, 0)
+				*detail.offset = min(max(min(*detail.offset, last)+rows, 0), last)
+				return true
+			}
 		}
 	}
 	m.peekTranscript.scrollBy(rows)
