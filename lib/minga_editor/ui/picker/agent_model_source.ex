@@ -201,7 +201,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     ids =
       case Session.cached_available_models(session) do
         {:ok, models, _notice, validity} ->
-          if is_nil(validity) or Session.model_discovery_current?(session, validity) do
+          if Session.model_discovery_current?(session, validity) do
             MapSet.new(models, &ModelSelection.id(&1.selection))
           else
             MapSet.new()

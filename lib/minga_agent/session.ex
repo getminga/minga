@@ -2869,7 +2869,7 @@ defmodule MingaAgent.Session do
 
   def handle_call(:get_available_models, _from, state)
       when state.provider.module == MingaAgent.Providers.Native do
-    {:reply, {:ok, discovered_model_candidates(state, true)}, state}
+    {:reply, {:ok, discovered_model_candidates(state, :list)}, state}
   end
 
   def handle_call(
@@ -2971,7 +2971,7 @@ defmodule MingaAgent.Session do
         _from,
         %{provider: %{module: MingaAgent.Providers.Native}} = state
       ) do
-    candidates = discovered_model_candidates(state, false)
+    candidates = discovered_model_candidates(state, :cycle)
 
     case next_model_candidate(candidates) do
       %ModelCandidate{selection: selection} ->
@@ -10078,30 +10078,43 @@ defmodule MingaAgent.Session do
     state
   end
 
-  @spec discovered_model_candidates(state(), boolean()) :: [ModelCandidate.t()]
-  defp discovered_model_candidates(state, include_apple?) do
+  @spec discovered_model_candidates(state(), :list | :cycle) :: [ModelCandidate.t()]
+  defp discovered_model_candidates(state, purpose) do
     candidates =
       case cached_available_models(self()) do
+        # Cycling can precede the first publication. Fresh local API-key candidates
+        # need no provider probe. Never revive an invalidated generation or a
+        # contributed or OAuth row from an unverified snapshot.
+        {:ok, [], _, {_, {0, 0, 0}, _}} when purpose == :cycle ->
+          state
+          |> local_catalog_candidates()
+          |> Enum.filter(&match?(%ModelSelection.Credential.ApiKey{}, &1.selection.credential))
+
         {:ok, candidates, _, {_validity, _versions, _route_version}} ->
           annotate_session_candidates(candidates, state.model_selection)
 
-        _ ->
-          ModelResolver.candidates(
-            model_resolution_opts(state,
-              current: state.model_selection,
-              codex_models: {:error, :not_loaded}
-            )
-          )
+        :unavailable ->
+          local_catalog_candidates(state)
       end
 
     candidates =
-      if include_apple?,
+      if purpose == :list,
         do: candidates,
         else: Enum.reject(candidates, &(&1.selection.route.request_provider == :apple))
 
     state
     |> observed_usage_limits()
     |> UsageLimits.annotate(candidates, DateTime.utc_now())
+  end
+
+  @spec local_catalog_candidates(state()) :: [ModelCandidate.t()]
+  defp local_catalog_candidates(state) do
+    ModelResolver.candidates(
+      model_resolution_opts(state,
+        current: state.model_selection,
+        codex_models: {:error, :not_loaded}
+      )
+    )
   end
 
   @spec annotate_session_candidates([ModelCandidate.t()], ModelSelection.t() | nil) ::

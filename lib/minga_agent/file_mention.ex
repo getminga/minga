@@ -33,14 +33,15 @@ defmodule MingaAgent.FileMention do
           optional(:stop) => non_neg_integer()
         }
 
-  @typedoc "Completion state for the @-mention popup."
+  @typedoc "Completion state with shared navigation fields. Composer-specific fields are preserved by navigation."
   @type completion :: %{
-          prefix: String.t(),
-          all_files: [String.t()],
-          candidates: [String.t()],
-          selected: non_neg_integer(),
-          anchor_line: non_neg_integer(),
-          anchor_col: non_neg_integer()
+          required(:prefix) => String.t(),
+          required(:all_files) => [String.t()],
+          required(:candidates) => [String.t()],
+          required(:selected) => non_neg_integer(),
+          required(:anchor_line) => non_neg_integer(),
+          required(:anchor_col) => non_neg_integer(),
+          optional(atom()) => term()
         }
 
   alias Minga.Project.Root

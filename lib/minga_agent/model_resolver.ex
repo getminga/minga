@@ -31,10 +31,12 @@ defmodule MingaAgent.ModelResolver do
 
   @type intent :: String.t() | map() | ModelSelection.t() | Stored.t() | nil
   @type context :: %{
-          spec: Spec.t(),
-          config: Config.t(),
-          snapshot: Snapshot.t(),
-          opts: keyword()
+          required(:spec) => Spec.t(),
+          required(:config) => Config.t(),
+          required(:snapshot) => Snapshot.t(),
+          required(:opts) => keyword(),
+          optional(:favorites) => [String.t()],
+          optional(:current_id) => String.t() | nil
         }
   @type apple_availability :: {:ok, pos_integer()} | {:error, atom()}
 

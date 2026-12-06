@@ -273,7 +273,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   def cached_model_entries(session) do
     case Session.cached_available_models(session) do
       {:ok, candidates, _notice, validity} ->
-        if is_nil(validity) or Session.model_discovery_current?(session, validity) do
+        if Session.model_discovery_current?(session, validity) do
           {:ok, model_entries(candidates), validity}
         else
           {:ok, [], nil}
