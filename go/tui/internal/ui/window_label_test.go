@@ -188,6 +188,23 @@ func TestReviewFramesPinFooterWithoutCoveringSourceRows(t *testing.T) {
 	if strings.Contains(lines[21], "change 1 of 2") {
 		t.Fatalf("source ordinal leaked into the footer: %q", lines[21])
 	}
+	before := model.View()
+	for _, msg := range []tea.Msg{tea.BlurMsg{}, tea.FocusMsg{}} {
+		updated, _ := model.Update(msg)
+		model = updated.(Model)
+		view := model.View()
+		grid := lipgloss.NewCanvas(80, 24).Compose(lipgloss.NewLayer(view.Content))
+		want := model.palette().PopupBorder()
+		if _, focused := msg.(tea.FocusMsg); focused {
+			want = model.palette().slotOr(byte(generated.ColorRoleFocus), themePopupBorder)
+		}
+		if corner := grid.CellAt(0, 0); corner.Content != "╭" || !sameColor(corner.Style.Fg, want) {
+			t.Fatalf("%T: review corner %v, want %v", msg, corner, want)
+		}
+		if ansi.Strip(view.Content) != ansi.Strip(before.Content) {
+			t.Fatalf("%T changed review or source text", msg)
+		}
+	}
 }
 
 func TestWindowFileLabelClickUsesDisplayedGenerationAndLeavesTextRow(t *testing.T) {

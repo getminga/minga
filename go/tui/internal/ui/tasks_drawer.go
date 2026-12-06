@@ -518,7 +518,7 @@ func (m Model) tasksDrawerBorderStyle(focused bool) lipgloss.Style {
 	p := m.palette()
 	color := p.PopupBorder()
 	if focused {
-		color = p.Accent()
+		color = p.FocusBorder(color)
 	}
 	return lipgloss.NewStyle().Foreground(color).Background(p.PopupSurface())
 }

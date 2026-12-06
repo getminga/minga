@@ -575,3 +575,42 @@ func TestFocusedTasksDrawerDimsSourceButKeepsCursorAndSelectedInk(t *testing.T) 
 		t.Fatal("the selected fill must distinguish focused and unfocused Tasks")
 	}
 }
+
+func TestTerminalFocusKeepsTasksAndSourcePresentation(t *testing.T) {
+	model := tasksDrawerModel(t, 1)
+	model.putWindow(protocol.WindowContent{
+		ID: 7, Rows: []protocol.WindowRow{{Text: "editor stays visible"}}, CursorVisible: true, CursorCol: 4,
+		GeometrySet: true, Geometry: protocol.PaneGeometry{
+			ContentRect: protocol.Rect{Width: 100, Height: 1}, TextRect: protocol.Rect{Width: 100, Height: 1},
+		},
+	})
+	model.viewport.SetContent(model.content())
+	before := model.View()
+	if before.Cursor == nil {
+		t.Fatal("source cursor must remain visible")
+	}
+	for _, transition := range []struct {
+		msg   tea.Msg
+		quiet bool
+	}{
+		{capabilityTimeoutMsg{}, false},
+		{tea.BlurMsg{}, true},
+		{tea.FocusMsg{}, false},
+	} {
+		updated, _ := model.Update(transition.msg)
+		model = updated.(Model)
+		view := model.View()
+		if view.Cursor == nil || *view.Cursor != *before.Cursor || ansi.Strip(view.Content) != ansi.Strip(before.Content) {
+			t.Fatalf("%T changed the task drawer, source text or caret", transition.msg)
+		}
+		grid := lipgloss.NewCanvas(100, 24).Compose(lipgloss.NewLayer(view.Content))
+		border := grid.CellAt(model.layout.drawer.X, model.layout.drawer.Y)
+		want := model.palette().Accent()
+		if transition.quiet {
+			want = model.palette().PopupBorder()
+		}
+		if border.Content != "╭" || !sameColor(border.Style.Fg, want) {
+			t.Fatalf("%T: drawer corner %v, want %v", transition.msg, border, want)
+		}
+	}
+}

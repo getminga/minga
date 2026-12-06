@@ -182,7 +182,11 @@ func TestTheTimeoutSettlesWhatTheTerminalNeverAnswered(t *testing.T) {
 	updated, _ = model.Update(capabilityTimeoutMsg{})
 	model = updated.(Model)
 
-	report := lastReport(drainOutboundPackets(out))
+	packets := drainOutboundPackets(out)
+	if len(packets) != 1 || packets[0][0] != generated.OPTerminalReport {
+		t.Fatalf("without any focus events, timeout must send only the capability report, got %x", packets)
+	}
+	report := lastReport(packets)
 	want := map[terminal.Feature]terminal.Status{
 		generated.TerminalFeatureTrueColor:          generated.TerminalFeatureStatusDetected,
 		generated.TerminalFeatureStyledUnderlines:   generated.TerminalFeatureStatusFallback,

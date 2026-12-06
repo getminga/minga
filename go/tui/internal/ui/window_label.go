@@ -144,7 +144,7 @@ func framedReviewCell(frames []uiRect, col, row int) bool {
 func (m Model) addReviewFrame(window protocol.WindowContent, box uiRect, add func(uiRect, []string)) {
 	palette := m.palette()
 	border := palette.PopupBorder()
-	if window.ReviewFrame.Flags&2 != 0 {
+	if window.ReviewFrame.Flags&2 != 0 && !palette.unfocused {
 		border = palette.slotOr(byte(generated.ColorRoleFocus), themePopupBorder)
 	}
 	base := lipgloss.NewStyle().Background(m.editorBackground())
