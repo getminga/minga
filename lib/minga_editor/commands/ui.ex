@@ -30,6 +30,11 @@ defmodule MingaEditor.Commands.UI do
     execute: &MingaEditor.Input.WhichKey.open/1
   )
 
+  command(:inspect_modeline, "Inspect modeline",
+    requires_buffer: false,
+    execute: &MingaEditor.Shell.Traditional.ModelineInspection.open/1
+  )
+
   command(:enter_eval, "Eval expression",
     requires_buffer: false,
     execute: fn state ->

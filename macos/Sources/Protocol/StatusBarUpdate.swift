@@ -90,6 +90,7 @@ public struct StatusBarUpdate: Sendable {
     public let modelineSegmentsPresent: Bool
     public let modelineLeftSegments: [Wire.StatusBarSegment]
     public let modelineRightSegments: [Wire.StatusBarSegment]
+    public let modelineInspectionKey: String
     public let selection: SelectionInfo
     /// vim showcmd: pending key sequence typed but not yet resolved. Empty when nothing is pending.
     public let pendingKeys: String
@@ -135,6 +136,7 @@ public struct StatusBarUpdate: Sendable {
         modelineSegmentsPresent: Bool = false,
         modelineLeftSegments: [Wire.StatusBarSegment] = [],
         modelineRightSegments: [Wire.StatusBarSegment] = [],
+        modelineInspectionKey: String = "",
         selection: SelectionInfo = .init(mode: 0, size: 0),
         pendingKeys: String = "",
         review: Review? = nil,
@@ -178,6 +180,7 @@ public struct StatusBarUpdate: Sendable {
         self.modelineSegmentsPresent = modelineSegmentsPresent
         self.modelineLeftSegments = modelineLeftSegments
         self.modelineRightSegments = modelineRightSegments
+        self.modelineInspectionKey = modelineInspectionKey
         self.selection = selection
         self.pendingKeys = pendingKeys
         self.review = review

@@ -482,17 +482,15 @@ struct TitleBarContent: View {
     let leadingInset: CGFloat
 
     var body: some View {
-        ZStack {
-            TitleBarWordmark()
-                .padding(.leading, leadingInset)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            title
-                // The same inset on both sides keeps the title centred on the window and clear of the wordmark.
-                .padding(.horizontal, leadingInset + TitleBarMetrics.wordmarkWidth + Spacing.lg)
-        }
-        // Clicks and double-clicks reach the drag region underneath, as on the native title bar.
-        .allowsHitTesting(false)
+        TitleBarWordmark()
+            .padding(.leading, leadingInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay {
+                // Keep the title centred and clear of the wordmark without letting its padding widen the window's content.
+                title.padding(.horizontal, leadingInset + TitleBarMetrics.wordmarkWidth + Spacing.lg)
+            }
+            // Clicks and double-clicks reach the drag region underneath, as on the native title bar.
+            .allowsHitTesting(false)
     }
 
     @ViewBuilder

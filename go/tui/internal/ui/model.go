@@ -150,7 +150,7 @@ type Model struct {
 	// subtle footer indicator while the BEAM performs typed-status recovery, and
 	// clears when a valid commit applies.
 	resyncPending bool
-	// modelineHoverSegment is the 1-based index of the modeline segment under the pointer, 0 for none: a local hover preview whose text is read from the current segments.
+	// modelineHoverSegment is the 1-based hovered fact, -1 for More, or 0 for none.
 	modelineHoverSegment int
 	// lastFrameOutcome is set by the production transaction gate itself. Corpus
 	// tests observe it after submission; they never infer or pre-populate status.
@@ -411,6 +411,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.taskReviewExpanded = taskReviewMore{}
 		m.width = msg.Width
 		m.height = msg.Height
+		m.modelineHoverSegment = 0
 		// Resize is a structural change: every cached line was composed at the
 		// old width, so drop the cache and take the full composition path
 		// (#2288 AC 2). The context fingerprint would catch the width change on
@@ -1221,6 +1222,10 @@ func (m *Model) applyMutation(command protocol.Command) {
 			return
 		}
 		if command.Chrome.Opcode == generated.OPGuiStatusBar {
+			old := m.chrome[generated.OPGuiStatusBar].Status
+			if !slices.Equal(old.Left, command.Chrome.Status.Left) || !slices.Equal(old.Right, command.Chrome.Status.Right) {
+				m.modelineHoverSegment = 0
+			}
 			previous, _ := reviewModelineTarget(m.chrome[generated.OPGuiStatusBar].Status)
 			next, _ := reviewModelineTarget(command.Chrome.Status)
 			if previous != next {

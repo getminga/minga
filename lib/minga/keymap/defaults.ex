@@ -96,6 +96,7 @@ defmodule Minga.Keymap.Defaults do
     {~k(h f), :describe_function, "Describe function"},
     {~k(h k), :describe_key, "Describe key"},
     {~k(h l), :describe_lossage, "Show keystroke history"},
+    {~k(h m), :inspect_modeline, "Inspect modeline"},
     {~k(h v), :describe_option, "Describe option"},
     {~k(h r), :reload_config, "Reload config"},
     {~k(h t), :theme_picker, "Pick theme"},

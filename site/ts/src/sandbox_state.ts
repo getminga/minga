@@ -49,7 +49,7 @@ export const MENUS: Readonly<Record<MenuId, MenuSpec>> = {
   c_l: { groups: [], leaves: ["i", "r", "s", "S", "I"] },
   f: { groups: [], leaves: ["f", "F", "o", "s", "p"] },
   g: { groups: [], leaves: ["g", "s", "B", "b"] },
-  h: { groups: ["e"], leaves: ["a", "b", "c", "f", "k", "l", "v", "r", "t", "T"] },
+  h: { groups: ["e"], leaves: ["a", "b", "c", "f", "k", "l", "m", "v", "r", "t", "T"] },
   h_e: { groups: [], leaves: ["l", "u", "U"] },
   o: { groups: [], leaves: ["b", "p", "r", "s", "t", "T"] },
   p: { groups: [], leaves: ["f", "p", "i", "a", "d", "r", ".", "T", "h"] },

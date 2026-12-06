@@ -84,7 +84,7 @@ func (m Model) footerLines() []string {
 
 // renderStatusSegments draws the modeline: the left cluster from the leading inset, the right cluster at the trailing inset, and the echo text between them.
 // The BEAM sends the segments in order with drop ranks; this frontend measures its own width (ADR-0001) and applies the ranks, lowest first, until everything fits.
-// The echo text reserves at most a third of the row, as on macOS, and a rank-0 segment never drops, so a long notice is cut to the room that is left instead of replacing the modeline.
+// When the essential labels cannot share a row, More opens the BEAM's focused modeline inspection.
 func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	surface := lipgloss.NewStyle().Background(m.palette().ChromeSurface())
 	message := m.renderStatusNotice(status)
@@ -98,10 +98,14 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	}
 	hovered := -1
 	hoverWidth := 0
+	hoverCue := false
 	if message == "" {
 		if hover := m.modelineHoverText(status); hover != "" {
 			message = surface.Foreground(m.palette().ChromeText()).Render(sanitizeTerminalText(hover))
-			hovered = m.modelineHoverSegment - 1
+			hoverCue = true
+			if m.modelineHoverSegment > 0 {
+				hovered = m.modelineHoverSegment - 1
+			}
 			hoverWidth = lipgloss.Width(message) + 2*modelineSegmentGap.cols()
 		}
 	}
@@ -110,25 +114,55 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	// the modeline names the prefix the panel waits on; no timer lives here. It draws in the text_muted role, secondary to the filetype beside it.
 	pending := ""
 	if status.PendingKeys != "" {
-		pending = lipgloss.NewStyle().Foreground(m.palette().Role(generated.ColorRoleTextMuted)).Background(m.palette().ChromeSurface()).Render(status.PendingKeys) + surface.Render(gap(modelineSegmentGap))
+		pending = lipgloss.NewStyle().Foreground(m.palette().Role(generated.ColorRoleTextMuted)).Background(m.palette().ChromeSurface()).Render(m.modelinePendingText(status)) + surface.Render(gap(modelineSegmentGap))
 	}
 	inset := modelineInset.cols()
 	budget := max(m.width-2*inset-lipgloss.Width(pending), 0)
 	segments := make([]protocol.StatusSegment, 0, len(status.Left)+len(status.Right))
 	segments = append(append(segments, status.Left...), status.Right...)
-	fitted := fitModeline(segments, len(status.Left), budget-reserved, hovered, hoverWidth, m.modelineSegmentWidth)
+	fitted := fitModeline(segments, len(status.Left), budget-reserved, budget, hovered, hoverWidth, m.modelineSegmentWidth)
+	more := ""
+	if fitted.width(m.modelineSegmentWidth) > budget || m.modelinePendingText(status) != status.PendingKeys {
+		control := m.modelineMoreLabel()
+		controlWidth := lipgloss.Width(control) + modelineSegmentGap.cols()
+		fitted = fitted.prefix(max(budget-controlWidth, 0), m.modelineSegmentWidth)
+		more = surface.Render(gap(modelineSegmentGap)) + m.zones.Mark(zoneIDModelineMore, surface.Foreground(m.palette().ChromeText()).Render(control))
+	}
 	left := m.renderModelineCluster(fitted.left)
-	right := pending + m.renderModelineCluster(fitted.right)
+	right := pending + m.renderModelineCluster(fitted.right) + more
 	available := max(m.width-2*inset-lipgloss.Width(left)-lipgloss.Width(right), 0)
 	if lipgloss.Width(message) > max(available-2*modelineSegmentGap.cols(), 0) {
-		message = m.fitStatusNotice(status, max(available-2*modelineSegmentGap.cols(), 0))
+		if hoverCue {
+			message = ""
+			room := max(available-2*modelineSegmentGap.cols(), 0)
+			cue := "Inspect modeline"
+			if status.ModelineInspectionKey != "" && ansi.StringWidth(status.ModelineInspectionKey) <= room {
+				cue = status.ModelineInspectionKey
+			}
+			if ansi.StringWidth(cue) <= room {
+				message = surface.Foreground(m.palette().ChromeText()).Render(cue)
+			}
+		} else {
+			message = m.fitStatusNotice(status, max(available-2*modelineSegmentGap.cols(), 0))
+		}
 	}
 	messageWidth := lipgloss.Width(message)
 	leftSpacer := strings.Repeat(" ", max((available-messageWidth)/2, 0))
 	rightSpacer := strings.Repeat(" ", max(available-messageWidth-len(leftSpacer), 0))
 	edge := surface.Render(gap(modelineInset))
-	// Only segments that never drop are left when the row is still too wide; the terminal edge cuts them.
-	return fitStyled(edge+left+surface.Render(leftSpacer)+message+surface.Render(rightSpacer)+right+edge, m.width)
+	row := edge + left + surface.Render(leftSpacer) + message + surface.Render(rightSpacer) + right + edge
+	if m.width < modelineMinimumWidth {
+		return fitStyled(row, m.width)
+	}
+	return row
+}
+
+func (m Model) modelinePendingText(status protocol.StatusBar) string {
+	limit := max(m.width/3, 1)
+	if m.width < 24 {
+		limit = max(m.width/5, 1)
+	}
+	return ansi.Truncate(status.PendingKeys, limit, "…")
 }
 
 // fittedSegment is one segment the modeline keeps: its index in the BEAM's order and whether it shows its compact form (the state mark and compact text).
@@ -143,9 +177,59 @@ type fittedModeline struct {
 	right []fittedSegment
 }
 
+func (f fittedModeline) width(measure func(protocol.StatusSegment, bool) int) int {
+	width, count := 0, 0
+	for _, cluster := range [][]fittedSegment{f.left, f.right} {
+		for _, kept := range cluster {
+			width += measure(kept.segment, kept.compact)
+			count++
+		}
+	}
+	return width + max(count-1, 0)*modelineSegmentGap.cols()
+}
+
+const zoneIDModelineMore = "modeline:more"
+const modelineMinimumWidth = 20
+
+func (m Model) modelineMoreLabel() string {
+	if m.width < modelineMinimumWidth {
+		return "…"
+	}
+	if m.width < 24 {
+		return "More"
+	}
+	return "More ›"
+}
+
+// Keep a whole ordered prefix of the compact essentials. The remaining facts
+// are explicitly represented by More, rather than by clipped click targets.
+func (f fittedModeline) prefix(width int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
+	var result fittedModeline
+	used, count := 0, 0
+	for side, cluster := range [][]fittedSegment{f.left, f.right} {
+		for _, kept := range cluster {
+			size := measure(kept.segment, kept.compact)
+			if count > 0 {
+				size += modelineSegmentGap.cols()
+			}
+			if used+size > width {
+				return result
+			}
+			used += size
+			count++
+			if side == 0 {
+				result.left = append(result.left, kept)
+			} else {
+				result.right = append(result.right, kept)
+			}
+		}
+	}
+	return result
+}
+
 // fitModeline applies the BEAM's drop ranks in ascending order until the segments, with one segment gap between neighbours in each cluster, fit in width.
 // Every segment at the current rank goes at once; a segment with a compact form collapses instead and stays. Rank 0 never drops.
-func fitModeline(segments []protocol.StatusSegment, leftCount int, width int, hovered int, hoverWidth int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
+func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essentialWidth int, hovered int, hoverWidth int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
 	compact := make([]bool, len(segments))
 	dropped := make([]bool, len(segments))
 	// The left cluster is anchored to its left edge, the right cluster to its right edge.
@@ -199,6 +283,14 @@ func fitModeline(segments []protocol.StatusSegment, leftCount int, width int, ho
 		}
 	}
 	fit(width, false)
+	// Shorten essential facts only when they cannot fit in the actual row, not merely to grant the notice its requested reservation.
+	if total(false, false) > essentialWidth {
+		for i, segment := range segments {
+			if segment.Drop == 0 && segment.HasCompact {
+				compact[i] = true
+			}
+		}
+	}
 	if hovered >= 0 && !dropped[hovered] {
 		limit := width - hoverWidth
 		if total(true, false) > limit && total(true, true) <= limit {
@@ -244,7 +336,8 @@ func (m Model) renderModelineCluster(segments []fittedSegment) string {
 	surface := lipgloss.NewStyle().Background(m.palette().ChromeSurface())
 	parts := make([]string, 0, len(segments))
 	for _, kept := range segments {
-		parts = append(parts, m.zones.Mark(zoneIDModelineSegment(kept.index), m.renderModelineSegment(kept.segment, kept.compact)))
+		text := m.renderModelineSegment(kept.segment, kept.compact)
+		parts = append(parts, m.zones.Mark(zoneIDModelineSegment(kept.index), text))
 	}
 	return strings.Join(parts, surface.Render(gap(modelineSegmentGap)))
 }
@@ -297,6 +390,12 @@ func (m Model) renderModelineSegment(segment protocol.StatusSegment, compact boo
 // modelineHoverText is what the echo line says while the pointer rests on a modeline segment: its meaning and the key that does what a click does ("1 task needs you · SPC a a").
 // It is read from the current segments, so a segment that changes or goes away takes its hover text with it.
 func (m Model) modelineHoverText(status protocol.StatusBar) string {
+	if m.modelineHoverSegment == -1 {
+		if status.ModelineInspectionKey != "" {
+			return "Inspect modeline · " + status.ModelineInspectionKey
+		}
+		return "Inspect modeline"
+	}
 	index := m.modelineHoverSegment - 1
 	segments := append(append([]protocol.StatusSegment{}, status.Left...), status.Right...)
 	if index < 0 || index >= len(segments) {
@@ -320,6 +419,9 @@ func (m Model) modelineSegmentUnder(msg tea.MouseMsg) int {
 		if zoneInfo := m.zones.Get(zoneIDModelineSegment(index)); zoneInfo != nil && zoneInfo.InBounds(msg) {
 			return index + 1
 		}
+	}
+	if zone := m.zones.Get(zoneIDModelineMore); zone != nil && zone.InBounds(msg) {
+		return -1
 	}
 	return 0
 }

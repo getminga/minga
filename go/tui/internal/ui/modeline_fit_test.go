@@ -17,7 +17,7 @@ func boardModeline() protocol.StatusBar {
 	return protocol.StatusBar{
 		Left: []protocol.StatusSegment{
 			{Name: "mode", Text: "NORMAL"},
-			{Name: "needs_you", Text: "Needs you", State: 2, Label: "1 task needs you", Key: "SPC a a", Command: "agent_tasks"},
+			{Name: "needs_you", Text: "Needs you", State: 2, Label: "1 task needs you", Key: "SPC a a", Command: "agent_tasks", HasCompact: true, Compact: "1"},
 			{Name: "filename", Text: "chrome_state.ex ●", Command: "buffer_list"},
 			{Name: "change", Text: "change 1/2"},
 			{Name: "git", Text: "main +11", Drop: 4},
@@ -42,7 +42,7 @@ func TestModelineDropsSegmentsInTheBEAMsOrderAsTheTerminalNarrows(t *testing.T) 
 		{90, []string{"main +11", "◐ Minga working 2/3", "W 2"}, []string{"Elixir", "240:31"}},
 		{80, []string{"◐ Minga working 2/3", "W 2"}, []string{"main +11", "Elixir", "240:31"}},
 		{70, []string{"◐ 2/3", "W 2"}, []string{"Minga working", "main +11"}},
-		{60, []string{"NORMAL", "◉ Needs you", "chrome_state.ex ●", "change 1/2", "◐ 2/3", "E 1"}, []string{"W 2"}},
+		{60, []string{"NORMAL", "◉ 1", "chrome_state.ex ●", "change 1/2", "◐ 2/3", "E 1"}, []string{"W 2", "More ›"}},
 	}
 	for _, tc := range cases {
 		model := New(uint16(tc.width), 24, nil)
@@ -60,6 +60,116 @@ func TestModelineDropsSegmentsInTheBEAMsOrderAsTheTerminalNarrows(t *testing.T) 
 		if got := ansi.StringWidth(footer); got > tc.width {
 			t.Errorf("width %d: modeline is %d cells wide: %q", tc.width, got, footer)
 		}
+	}
+}
+
+func richModeline() protocol.StatusBar {
+	status := boardModeline()
+	status.Left[2].Text = "project_search_timeout_and_retry_policy.ex  search ●"
+	status.Left[2].Compact = "project…icy.ex  search ●"
+	status.Left[2].HasCompact = true
+	status.Left[2].Label = "project_search_timeout_and_retry_policy.ex  search, unsaved"
+	status.Left[2].Key = "SPC ,"
+	status.Left = append(status.Left, protocol.StatusSegment{Name: "problem", Text: "config: defaults", Command: "open_config", Label: "Config did not load, using defaults"})
+	return status
+}
+
+func TestRichModelineFitsEssentialFactsAndExactTargets(t *testing.T) {
+	status := richModeline()
+	model := New(80, 24, nil)
+	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
+	model.layout = model.computeLayout()
+	view := model.View()
+	footer := ansi.Strip(model.footerLines()[0])
+	for _, fact := range []string{"NORMAL", "◉ 1", "project…icy.ex  search ●", "change 1/2", "◐ 2/3", "E 1", "config: defaults"} {
+		if !strings.Contains(footer, fact) {
+			t.Fatalf("essential fact %q missing: %q", fact, footer)
+		}
+	}
+	if ansi.StringWidth(footer) != 80 || strings.Contains(footer, "More ›") {
+		t.Fatalf("the compact forms should fit in 80 columns: %q", footer)
+	}
+	zone := waitForZone(t, model, zoneIDModelineSegment(2))
+	click := tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+	packet, handled := model.semanticMousePacket(click)
+	if !handled || string(packet) != string(protocol.EncodeGUIExecuteCommand("buffer_list")) {
+		t.Fatalf("compacted filename lost its command: %v", packet)
+	}
+	updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY}))
+	hovered := updated.(Model)
+	if got := ansi.Strip(hovered.View().Content); strings.Contains(got, "project_search_timeout_and_retry_policy.ex") {
+		t.Fatalf("an unfit hover must not paint a separate overlay")
+	}
+}
+
+func TestModelineOverflowOpensSharedInspectionAndRestoresFullRowOnResize(t *testing.T) {
+	status := richModeline()
+	model := New(32, 24, nil)
+	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
+	model.layout = model.computeLayout()
+	_ = model.View()
+	footer := ansi.Strip(model.footerLines()[0])
+	if ansi.StringWidth(footer) != 32 || !strings.Contains(footer, "More ›") || !strings.Contains(footer, "NORMAL") {
+		t.Fatalf("overflow control must remain visible beside whole chips: %q", footer)
+	}
+	zone := waitForZone(t, model, zoneIDModelineMore)
+	packet, handled := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft}))
+	if !handled || string(packet) != string(protocol.EncodeGUIExecuteCommand("inspect_modeline")) {
+		t.Fatalf("More must open the same BEAM command as the keyboard, got %v", packet)
+	}
+	next, _ := model.Update(tea.WindowSizeMsg{Width: 150, Height: 38})
+	footer = ansi.Strip(next.(Model).footerLines()[0])
+	if strings.Contains(footer, "More ›") || !strings.Contains(footer, status.Left[2].Text) || !strings.Contains(footer, "config: defaults") {
+		t.Fatalf("widening should restore the full modeline: %q", footer)
+	}
+}
+
+func TestModelineMoreTeachesTheActiveInspectionKey(t *testing.T) {
+	status := richModeline()
+	status.ModelineInspectionKey = "SPC h m"
+	model := New(32, 24, nil)
+	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
+	model.layout = model.computeLayout()
+	shown := model.View()
+	zone := waitForZone(t, model, zoneIDModelineMore)
+	updated, _ := updateFromPublishedView(model, shown, tea.MouseMotionMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY}))
+	hovered := updated.(Model)
+	if footer := ansi.Strip(hovered.footerLines()[0]); !strings.Contains(footer, status.ModelineInspectionKey) {
+		t.Fatalf("More should teach the active inspection key when the echo lane fits it: %q", footer)
+	}
+	status.ModelineInspectionKey = ""
+	hovered.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
+	if footer := ansi.Strip(hovered.footerLines()[0]); strings.Contains(footer, "SPC h m") {
+		t.Fatalf("More must not advertise an inactive leader key: %q", footer)
+	}
+}
+
+func TestModelineMoreDoesNotClaimACoveredCell(t *testing.T) {
+	model := New(32, 10, nil)
+	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: richModeline()}
+	model.layout = model.computeLayout()
+	_ = model.View()
+	zone := waitForZone(t, model, zoneIDModelineMore)
+	model.chrome[generated.OPGuiHoverPopup] = protocol.ChromePayload{Hover: protocol.HoverPopup{
+		Visible: true, Focused: true, Lines: []protocol.RichLine{{Segments: []protocol.RichSegment{{Text: "Modeline"}}}},
+	}}
+	model.surfacePlacements = []generated.SurfacePlacement{{
+		SurfaceID: surfaceIDHoverPopup, Z: 290,
+		Rect: generated.Rect{Row: uint16(zone.StartY - model.layout.grid.Y), Width: 32, Height: 1},
+	}}
+	click := tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+	if packet, handled := model.semanticMousePacket(click); handled || packet != nil {
+		t.Fatalf("a covered More cell belongs to the placed hover, not the modeline: %v", packet)
+	}
+}
+
+func TestModelineMinimumWidthStillShowsTheOverflowControlWithPendingKeys(t *testing.T) {
+	model := New(modelineMinimumWidth, 24, nil)
+	status := richModeline()
+	status.PendingKeys = strings.Repeat("9", 40)
+	footer := ansi.Strip(model.renderStatusSegments(status))
+	if ansi.StringWidth(footer) != modelineMinimumWidth || !strings.Contains(footer, "More") || !strings.Contains(footer, "NORMAL") {
+		t.Fatalf("pending keys must not clip the continuation affordance: %q", footer)
 	}
 }
 
@@ -206,6 +316,20 @@ func TestModelineNoticeReservesAtMostAThird(t *testing.T) {
 	}
 	if !strings.Contains(footer, "a long notice") {
 		t.Fatalf("the notice should still show, cut to its room: %q", footer)
+	}
+}
+
+func TestNoticeReservationDoesNotShortenEssentialLabelsThatFitTheRow(t *testing.T) {
+	model := New(80, 24, nil)
+	status := boardModeline()
+	status.Left[2].HasCompact = true
+	status.Left[2].Compact = "chrome…ex ●"
+	status.Message = strings.Repeat("a long notice ", 20)
+	footer := ansi.Strip(model.renderStatusSegments(status))
+	for _, fact := range []string{"◉ Needs you", "chrome_state.ex ●", "◐ 2/3", "E 1"} {
+		if !strings.Contains(footer, fact) {
+			t.Fatalf("a notice's reservation shortened an essential label %q: %q", fact, footer)
+		}
 	}
 }
 

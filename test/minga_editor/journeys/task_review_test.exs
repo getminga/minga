@@ -872,6 +872,55 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert buffer_cursor(ctx) == {0, 0}
   end
 
+  test "native Review inspection retains exact selection and rejects a replaced source revision",
+       %{tmp_dir: dir} do
+    ctx = start_native_review_editor(dir)
+    change(ctx.buffer, "FIRST\nsecond\nthird", "a")
+    change(ctx.buffer, "FIRST\nsecond\nTHIRD", "b")
+    send_keys_sync(ctx, "<SPC>ar")
+    review = await_review(ctx, :open)
+    state = editor_state(ctx)
+    inspect = MingaEditor.Shell.Traditional.ModelineInspection
+    hover = MingaEditor.Shell.Traditional.HoverPopupWorkflow
+    inspected = inspect.open(state)
+    popup = inspected.shell_runtime.state.hover_popup
+    assert %{target: target} = review_modeline_segment(ctx, :change)
+    assert {:task_review_selection, :task_review_next, _} = target
+
+    id =
+      Enum.find(2..(tuple_size(popup.links) + 1), fn id ->
+        match?(
+          {:modeline, %{segment: %{target: ^target}}},
+          MingaEditor.HoverPopup.link_at(popup, id)
+        )
+      end)
+
+    assert is_integer(id)
+    assert popup.focused
+
+    next = hover.activate_offer(inspected, popup.offer_id, {:link, id})
+    assert next.shell_runtime.state.hover_popup == nil
+    assert StatusBarData.from_state(next).common.change_position == {2, 2}
+    assert next.workspace.buffers.active == review
+    assert hover.activate_offer(next, popup.offer_id, {:link, id}) == next
+
+    {_, {^review, _, source}} = TaskReviewWorkflow.focused(state)
+
+    replaced = %{
+      inspected
+      | workspace:
+          SessionState.replace_window(
+            inspected.workspace,
+            source,
+            Window.new(source, ctx.buffer, 40, 120)
+          )
+    }
+
+    assert hover.activate_offer(replaced, popup.offer_id, {:link, id}) == replaced
+    Buffer.insert_text(ctx.buffer, "human edit")
+    assert hover.activate_offer(inspected, popup.offer_id, {:link, id}) == inspected
+  end
+
   test "native review diagnostic chips and their key open the selected source, not the review buffer",
        %{tmp_dir: dir} do
     ctx = start_native_review_editor(dir)
@@ -908,6 +957,32 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     send_keys_sync(ctx, "q")
     assert active_window_buffer(ctx) == review
     refute DiagnosticsDrawerWorkflow.focused?(editor_state(ctx))
+
+    :sys.replace_state(ctx.editor, &MingaEditor.Shell.Traditional.ModelineInspection.open/1)
+    popup = editor_state(ctx).shell_runtime.state.hover_popup
+    assert popup.focused
+
+    assert %{target: {:task_review_selection, :diagnostics_list, _} = target} =
+             review_modeline_segment(ctx, :errors)
+
+    id =
+      Enum.find(2..(tuple_size(popup.links) + 1), fn id ->
+        match?(
+          {:modeline, %{segment: %{target: ^target}}},
+          MingaEditor.HoverPopup.link_at(popup, id)
+        )
+      end)
+
+    assert is_integer(id)
+
+    send(
+      ctx.editor,
+      {:minga_input, {:gui_action, {:hover_open_action, popup.offer_id, {:link, id}}}}
+    )
+
+    assert_review_diagnostics(ctx, uri)
+    assert active_window_buffer(ctx) == review
+    send_keys_sync(ctx, "q")
 
     send_keys_sync(ctx, "<SPC>cx")
     assert_review_diagnostics(ctx, uri)

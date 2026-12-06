@@ -22,6 +22,25 @@ public enum ModelineFit {
 
         /// Every kept segment's kind, left to right.
         public var kinds: [String] { (left + right).map(\.segment.kind) }
+
+        func width(gap: CGFloat, measure: (Wire.StatusBarSegment, Bool) -> CGFloat) -> CGFloat {
+            let kept = left + right
+            return kept.reduce(0) { $0 + measure($1.segment, $1.compact) } + CGFloat(max(0, kept.count - 1)) * gap
+        }
+
+        // Show only whole chips before More, which opens the complete modeline document.
+        func prefix(width: CGFloat, gap: CGFloat, measure: (Wire.StatusBarSegment, Bool) -> CGFloat) -> Result {
+            var kept: [Fitted] = []
+            var used: CGFloat = 0
+            for item in left + right {
+                let size = measure(item.segment, item.compact) + (kept.isEmpty ? 0 : gap)
+                if used + size > width { break }
+                used += size
+                kept.append(item)
+            }
+            let split = min(left.count, kept.count)
+            return Result(left: Array(kept.prefix(split)), right: Array(kept.dropFirst(split)))
+        }
     }
 
     /// Applies drop ranks to `segments` (the left cluster's `leftCount` segments, then the right cluster's) until they fit in `width`.
@@ -29,6 +48,7 @@ public enum ModelineFit {
         _ segments: [Wire.StatusBarSegment],
         leftCount: Int,
         width: CGFloat,
+        essentialWidth: CGFloat? = nil,
         gap: CGFloat,
         measure: (Wire.StatusBarSegment, Bool) -> CGFloat
     ) -> Result {
@@ -55,6 +75,11 @@ public enum ModelineFit {
                 } else {
                     dropped[index] = true
                 }
+            }
+        }
+        if total() > (essentialWidth ?? width) {
+            for (index, segment) in segments.enumerated() where segment.drop == 0 && segment.compact != nil {
+                compact[index] = true
             }
         }
 
@@ -140,6 +165,7 @@ struct ModelineSegmentView: View {
                             .font(Typography.font(.small, weight: segment.isBold ? .semibold : .regular))
                             .foregroundStyle(foreground)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
@@ -156,6 +182,8 @@ struct ModelineSegmentView: View {
             .font(Typography.font(.small, weight: .semibold))
             .foregroundStyle(fg)
             .anatomyPart("modeline.modeText", text: segment.text, font: .small)
+            .lineLimit(1)
+            .truncationMode(.middle)
             .padding(.horizontal, Spacing.sm)
             .padding(.vertical, Spacing.hairline)
             .background(RoundedRectangle(cornerRadius: Radius.sm).fill(bg))
@@ -170,10 +198,12 @@ struct ModelineSegmentView: View {
         } else if segment.kind == "errors" {
             Image(systemName: "xmark.circle.fill")
                 .font(Typography.font(.micro))
+                .frame(width: Self.markSize, height: Self.markSize)
                 .foregroundStyle(theme.roleColor(.failure))
         } else if segment.kind == "warnings" {
             Image(systemName: "exclamationmark.triangle")
                 .font(Typography.font(.micro))
+                .frame(width: Self.markSize, height: Self.markSize)
                 .foregroundStyle(theme.roleColor(.warning))
         }
     }

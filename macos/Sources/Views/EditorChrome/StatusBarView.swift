@@ -1,6 +1,6 @@
 /// The modeline: the one place Minga's state is always visible.
 ///
-/// The BEAM sends ordered segments with drop ranks (`Wire.StatusBarSegment`). This view measures the width it has (ADR-0001) and applies the ranks, lowest first, until the row fits. Mode, needs-you, the file name, change position, errors and persistent problems never drop. Each segment is a button that does what its key does, with a tooltip naming its meaning and key, and a VoiceOver label and hint. See docs/design/surfaces.md (Modeline) and docs/design/anatomy.md (Modeline segments).
+/// The BEAM sends ordered segments with drop ranks (`Wire.StatusBarSegment`). This view measures the width it has (ADR-0001) and applies the ranks, lowest first. Mode, needs-you, the file name, change position, errors and persistent problems take precedence. If the compact forms still cannot fit, More opens the BEAM's focused inspection. Each actionable segment is a button that does what its key does, with a tooltip naming its meaning and key, and a VoiceOver label and hint. See docs/design/surfaces.md (Modeline) and docs/design/anatomy.md (Modeline segments).
 
 import AppKit
 import SwiftUI
@@ -56,40 +56,69 @@ public struct StatusBarView: View {
 
     /// The segments the modeline keeps at `width`: the BEAM's order with its drop ranks applied, after room for the echo text and pending keys.
     public func fittedSegments(width: CGFloat) -> ModelineFit.Result {
-        let budget = max(0, width - 2 * Spacing.sm - echoWidth(in: width) - pendingWidth)
+        let essentialWidth = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
+        let budget = max(0, essentialWidth - echoWidth(in: width))
         return ModelineFit.fit(
             state.modelineLeftSegments + state.modelineRightSegments,
             leftCount: state.modelineLeftSegments.count,
             width: budget,
+            essentialWidth: essentialWidth,
             gap: Spacing.md,
             measure: ModelineMetrics.width
         )
     }
 
     /// The left cluster at the leading inset, the echo text between, then pending keys and the right cluster at the trailing inset.
-    private func modelineRow(width: CGFloat) -> some View {
-        let fitted = fittedSegments(width: width)
-        let echo = echoWidth(in: width)
+    func modelineRow(width: CGFloat) -> some View {
+        let budget = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
+        let full = fittedSegments(width: width)
+        let moreLabel = "More ›"
+        let moreWidth = ModelineMetrics.textWidth(moreLabel) + Spacing.md
+        let overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > budget
+            || ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) > width / 3
+        let fitted = overflow ? full.prefix(width: max(0, budget - moreWidth), gap: Spacing.md, measure: ModelineMetrics.width) : full
+        let available = max(0, budget - fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) - (overflow ? moreWidth : 0))
+        let echo = min(echoWidth(in: width), available)
 
         return HStack(spacing: 0) {
             cluster(fitted.left)
-            Spacer(minLength: Spacing.md)
-            if echo > 0 {
-                // The spacers on either side take the echo's two gaps, so the text gets the rest.
+            Spacer(minLength: 0)
+            if echo > 2 * Spacing.md {
                 centerSegment
-                    .frame(maxWidth: max(0, echo - 2 * Spacing.md))
+                    .frame(width: echo - 2 * Spacing.md)
+                    .padding(.horizontal, Spacing.md)
                     .clipped()
-                Spacer(minLength: Spacing.md)
+                Spacer(minLength: 0)
             }
             if !state.pendingKeys.isEmpty {
                 showcmdBadge
+                    .frame(width: pendingWidth(in: width) - Spacing.md)
                     .padding(.trailing, Spacing.md)
             }
             cluster(fitted.right)
+            if overflow {
+                Button {
+                    sendAction?(.executeCommand(name: "inspect_modeline"))
+                } label: {
+                    Text(moreLabel)
+                        .font(Typography.font(.small))
+                        .frame(height: barHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(theme.modelineBarFg)
+                .help(state.modelineInspectionKey.isEmpty ? "Inspect modeline" : "Inspect modeline · \(state.modelineInspectionKey)")
+                .focusable(false)
+                .accessibilityLabel("Inspect modeline")
+                .accessibilityHint(state.modelineInspectionKey.isEmpty ? "" : "Press \(state.modelineInspectionKey)")
+                .pointingHandCursor()
+                .padding(.leading, Spacing.md)
+                .anatomyPart("modeline.control", text: moreLabel)
+                .fixedSize()
+            }
         }
         .padding(.horizontal, Spacing.sm)
         .frame(width: width, height: barHeight, alignment: .leading)
-        .clipped()
     }
 
     private func cluster(_ fitted: [ModelineFit.Fitted]) -> some View {
@@ -129,8 +158,8 @@ public struct StatusBarView: View {
         return max(plain, min(fullNoticeWidth + 2 * Spacing.md, width * 0.75))
     }
 
-    private var pendingWidth: CGFloat {
-        state.pendingKeys.isEmpty ? 0 : ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) + Spacing.md
+    private func pendingWidth(in width: CGFloat) -> CGFloat {
+        state.pendingKeys.isEmpty ? 0 : min(ModelineMetrics.textWidth(state.pendingKeys, monospaced: true), width / 3) + Spacing.md
     }
 
     private var hasCenterStatus: Bool {
@@ -149,7 +178,7 @@ public struct StatusBarView: View {
             .monospacedDigit()
             .foregroundStyle(theme.roleColor(.textMuted))
             .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
+            .truncationMode(.tail)
             .help("Pending keys: \(state.pendingKeys)")
             .accessibilityLabel("Pending keys \(state.pendingKeys)")
     }

@@ -3758,6 +3758,29 @@ func TestPublishedHoverRoutesEachVisibleActionAndWrappedLink(t *testing.T) {
 	}
 }
 
+func TestInlineOnlyHoverPaintsAndRoutesAtTinySize(t *testing.T) {
+	for _, height := range []uint16{1, 2} {
+		out := make(chan []byte, 4)
+		model := New(20, 4, out)
+		model.chrome[generated.OPGuiHoverPopup] = protocol.ChromePayload{Hover: protocol.HoverPopup{
+			Visible: true, Focused: true, Lines: []protocol.RichLine{
+				{Segments: []protocol.RichSegment{{Style: 15, LinkID: 6, Text: "Parser failed"}}},
+			},
+		}}
+		model.chrome[generated.OPGuiHoverAction] = protocol.ChromePayload{HoverAction: protocol.HoverAction{Offer: 71}}
+		model.surfacePlacements = []generated.SurfacePlacement{{SurfaceID: surfaceIDHoverPopup, Z: 290, Rect: generated.Rect{Row: 1, Width: 20, Height: height}}}
+		shown := model.View()
+		if got := ansi.Strip(shown.Content); !strings.Contains(got, "Parser failed") || strings.Contains(got, "Actions") {
+			t.Fatalf("the link-only offer needs a readable body without a footer: %q", got)
+		}
+		zone := waitForZone(t, model, zoneIDHoverLink(71, 6, 0))
+		_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX, Y: zone.StartY}))
+		if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIHoverOpenAction(71, 6)) {
+			t.Fatalf("the painted inline command did not send its exact offer and ID: %x", packets)
+		}
+	}
+}
+
 func TestNarrowHoverPaintsAndActivatesTwoCellLink(t *testing.T) {
 	for _, item := range []struct{ prefix, link string }{{"a", "⌚"}, {"a", "❤️"}, {"a", "［"}, {"🇺", "🇸"}} {
 		out := make(chan []byte, 4)

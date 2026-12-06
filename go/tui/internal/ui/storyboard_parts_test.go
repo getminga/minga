@@ -15,6 +15,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
 )
@@ -527,8 +528,7 @@ func firstInk(grid cellGrid, y, from, to int) int {
 }
 
 // modelineParts finds each segment's visible words on the modeline row, in the order the BEAM sent them. The row is
-// the one near the bottom that shows the first left segment. A left segment that is not there is reported missing; a
-// right segment may be dropped on purpose (the TUI drops the lowest-priority right segments to fit), so it is not.
+// the one near the bottom that shows the first left segment or the explicit overflow control. A rank-zero or compact segment is missing unless the row sends the reader to Inspect modeline.
 func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 	var left []protocol.StatusSegment
 	for _, segment := range status.Left {
@@ -542,7 +542,7 @@ func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 	first := strings.TrimSpace(left[0].Text)
 	y := -1
 	for row := len(grid) - 1; row >= max(len(grid)-3, 0) && y < 0; row-- {
-		if grid.find(row, 0, len(grid[row]), first) >= 0 {
+		if grid.find(row, 0, len(grid[row]), first) >= 0 || modelineMorePart(grid, row) != nil {
 			y = row
 		}
 	}
@@ -550,26 +550,34 @@ func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 		return []storyboardPart{{Part: "modeline", Text: first, Missing: true}}
 	}
 	parts := []storyboardPart{{Part: "modeline", Frame: [4]int{0, y, len(grid[y]), 1}}}
+	more := modelineMorePart(grid, y)
+	if more != nil {
+		parts = append(parts, *more)
+	}
 	x := 0
 	for index, segment := range left {
 		text := strings.TrimSpace(segment.Text)
-		at := grid.find(y, x, len(grid[y]), text)
-		mark := modelineMarkWidth(segment)
-		// A segment with a compact form collapses to its mark and compact words instead of dropping; with no compact
-		// words the mark alone is the segment.
+		display := modelinePartText(segment, text)
+		at := grid.find(y, x, len(grid[y]), display)
+		// A compact count is identified by its mark and words, not a coincidentally matching digit elsewhere in the row.
 		if at < 0 && segment.HasCompact {
-			if compact := strings.TrimSpace(segment.Compact); compact != "" {
-				text = compact
-			} else if state, ok := generated.SpineStateFromWire(segment.State); ok {
-				text, mark = state.Token().Glyph, 0
+			text = strings.TrimSpace(segment.Compact)
+			display = modelinePartText(segment, text)
+			if text == "" {
+				text = display
 			}
-			at = grid.find(y, x, len(grid[y]), text)
+			at = grid.find(y, x, len(grid[y]), display)
 		}
 		if at < 0 {
+			// Optional segments may yield to the rank ladder. Essential and
+			// compact segments need either their full chip or an explicit More.
+			if more != nil || segment.Drop != 0 && !segment.HasCompact {
+				continue
+			}
 			parts = append(parts, storyboardPart{Part: "modeline.segment", Text: segment.Name + ": " + text, Missing: true})
 			continue
 		}
-		start, end := at, at+len([]rune(text))
+		start, end := at, at+ansi.StringWidth(display)
 		// The first segment's words can follow a mode glyph the frontend draws itself; the segment starts at the row's
 		// first ink, so the leading inset is measured to what the user sees first.
 		if index == 0 {
@@ -580,10 +588,6 @@ func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 			pad := modelinePillPaddingH.cols()
 			start, end = max(start-pad, 0), end+pad
 		}
-		// A segment's mark (a state glyph, or E and W before diagnostic counts) is part of the segment.
-		if mark > 0 && start-mark >= 0 {
-			start -= mark
-		}
 		parts = append(parts, storyboardPart{Part: "modeline.segment", Frame: [4]int{start, y, end - start, 1}, Text: segment.Name + ": " + text})
 		x = end
 	}
@@ -593,19 +597,38 @@ func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 			continue
 		}
 		if at := grid.find(y, x, len(grid[y]), text); at >= 0 {
-			parts = append(parts, storyboardPart{Part: "modeline.segment", Frame: [4]int{at, y, len([]rune(text)), 1}, Text: segment.Name + ": " + text})
-			x = at + len([]rune(text))
+			parts = append(parts, storyboardPart{Part: "modeline.segment", Frame: [4]int{at, y, ansi.StringWidth(text), 1}, Text: segment.Name + ": " + text})
+			x = at + ansi.StringWidth(text)
 		}
 	}
 	return parts
 }
 
-// modelineMarkWidth is the cells a segment's mark and its gap take before the segment's words.
-func modelineMarkWidth(segment protocol.StatusSegment) int {
-	if _, ok := generated.SpineStateFromWire(segment.State); ok || segment.Name == "errors" || segment.Name == "warnings" {
-		return 1 + modelineGlyphToWords.cols()
+func modelineMorePart(grid cellGrid, row int) *storyboardPart {
+	end := len(grid[row]) - modelineInset.cols()
+	for _, label := range []string{"More ›", "More"} {
+		start := end - ansi.StringWidth(label)
+		if start >= 0 && grid.find(row, start, end, label) == start {
+			return &storyboardPart{Part: "modeline.control", Text: label, Frame: [4]int{start, row, end - start, 1}}
+		}
 	}
-	return 0
+	return nil
+}
+
+// modelinePartText locates the entire marked segment, not a coincidentally matching count elsewhere in the row.
+func modelinePartText(segment protocol.StatusSegment, words string) string {
+	mark := ""
+	if state, ok := generated.SpineStateFromWire(segment.State); ok {
+		mark = state.Token().Glyph
+	} else if segment.Name == "errors" {
+		mark = "E"
+	} else if segment.Name == "warnings" {
+		mark = "W"
+	}
+	if mark != "" && words != "" {
+		return mark + gap(modelineGlyphToWords) + words
+	}
+	return mark + words
 }
 
 // A surface the semantic model says is on screen but the locator cannot find is reported missing, so the audit fails
@@ -659,6 +682,25 @@ func TestStoryboardPartsLocateACollapsedModelineSegment(t *testing.T) {
 	}
 	if frame := frames["tasks: 2"]; frame != [4]int{11, 0, 1, 1} {
 		t.Fatalf("the compact segment should span its compact words, got %+v", frames)
+	}
+}
+
+func TestStoryboardPartsLocateTheExplicitModelineOverflow(t *testing.T) {
+	grid := cellGrid{strings.Split("  NORMAL         More › ", "")}
+	status := protocol.StatusBar{Left: []protocol.StatusSegment{
+		{Name: "mode", Text: "NORMAL"},
+		{Name: "filename", Text: "an overlong filename"},
+		{Name: "errors", Text: "2"},
+	}}
+	found := false
+	for _, part := range modelineParts(status, grid) {
+		if part.Missing {
+			t.Fatalf("More explicitly represents the remaining modeline facts: %+v", part)
+		}
+		found = found || part.Part == "modeline.control" && part.Text == "More ›"
+	}
+	if !found {
+		t.Fatal("More was not located as a visible control")
 	}
 }
 

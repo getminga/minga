@@ -196,9 +196,10 @@ type StatusBar struct {
 	Review         *StatusReview
 	// Agent is set only for agent-content status bars (content kind 1). It carries
 	// the BEAM-owned conversation total, not the resident transcript count.
-	Agent *StatusAgent
-	Left  []StatusSegment
-	Right []StatusSegment
+	Agent                 *StatusAgent
+	Left                  []StatusSegment
+	Right                 []StatusSegment
+	ModelineInspectionKey string
 }
 
 // StatusAgent is the agent section (0x09) of an agent-content status bar.

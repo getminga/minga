@@ -212,11 +212,15 @@ defmodule MingaEditor.Shell.Traditional.HoverPopupWorkflow do
         offer,
         {:link, id}
       ) do
-    with url when is_binary(url) <- HoverPopup.link_at(popup, id),
-         :ok <- admit_link(state, popup, url) do
-      launch_link(state, url)
-    else
-      _stale_or_unavailable -> state
+    case HoverPopup.link_at(popup, id) do
+      {:documentation_url, url} ->
+        if admit_link(state, popup, url) == :ok, do: launch_link(state, url), else: state
+
+      {:modeline, occurrence} ->
+        MingaEditor.Shell.Traditional.ModelineInspection.activate(state, popup, occurrence)
+
+      nil ->
+        state
     end
   end
 

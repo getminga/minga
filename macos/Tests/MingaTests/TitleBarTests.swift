@@ -84,6 +84,30 @@ struct TitleBarTests {
         }
     }
 
+    @Test("the title bar does not widen the editor beyond a narrow window")
+    func narrowTitleBarKeepsEditorWidth() throws {
+        let gui = GUIState()
+        gui.presentFocusedFile(GUIFileIdentity(
+            basename: "project_search_retry_timeout_policy.ex",
+            directory: "lib/ledger/distinct_directory_with_a_very_long_identity",
+            isFocused: true
+        ))
+
+        let widths: [CGFloat] = [200, 240]
+        for width in widths {
+            let recorder = AnatomyPartRecorder()
+            AnatomyPartRecorder.shared = recorder
+            defer { AnatomyPartRecorder.shared = nil }
+            let host = NSHostingView(rootView: contentView(gui, chrome: .preview))
+            host.frame = NSRect(x: 0, y: 0, width: width, height: 480)
+            host.layoutSubtreeIfNeeded()
+
+            let editor = try #require(recorder.frames.first { $0.name == "test.editor" })
+            #expect(abs(editor.frame.minX) < 0.5)
+            #expect(abs(editor.frame.width - width) < 0.5)
+        }
+    }
+
     @Test("a file at the project root is centered without a directory")
     func mountedRootFileTitle() throws {
         let gui = GUIState()

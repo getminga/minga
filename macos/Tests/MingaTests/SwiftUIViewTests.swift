@@ -289,6 +289,28 @@ struct SemanticPopupViewTests {
         #expect(actions == [.activate(offer: 45, action: 0), .focus(offer: 45), .activate(offer: 45, action: 1)])
     }
 
+    @Test("An inline-only hover renders the same selected action across fragments without a footer")
+    @MainActor func inlineHoverAction() throws {
+        let state = HoverPopupState()
+        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Long filename", linkID: 6),
+            ]),
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Qualifier", linkID: 6),
+            ]),
+        ], openAction: .init(id: 71, showsActions: false, openLabel: ""))
+        let content = try #require(state.content)
+        let result = HoverSelectableDocument(content: content, theme: ThemeColors(), maximumWidth: 160, sendAction: nil)
+            .document(foreground: .labelColor)
+        let url = try #require(URL(string: "minga-hover://71/6"))
+        #expect(result.selectedLink == url)
+        #expect(result.text.attribute(.link, at: 0, effectiveRange: nil) as? URL == url)
+        #expect(result.text.attribute(.link, at: result.text.length - 1, effectiveRange: nil) as? URL == url)
+        let overlay = HoverPopupOverlay(state: state, sendAction: nil).environment(\.themeColors, ThemeColors())
+        #expect(try overlay.inspect().findAll(ViewType.Button.self).isEmpty)
+    }
+
     @Test("Native hover selection copies across logical lines, styling and link text")
     @MainActor func hoverSelectionAcrossRichText() throws {
         let state = HoverPopupState()
@@ -682,12 +704,66 @@ struct StatusBarViewViewTests {
         #expect(tiny.left.first { $0.segment.kind == "minga" }?.compact == true)
     }
 
+    @Test("Measured compact modeline keeps every editing fact and the exact command; overflow keeps whole chips")
+    @MainActor func richModelineFits() {
+        var left = boardLeft
+        left[1] = segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a a", label: "1 task needs you")
+        left[2] = segment(2, "project_search_timeout_and_retry_policy.ex  search ●", kind: "filename", command: "buffer_list", compact: "project…icy.ex  search ●", key: "SPC ,", label: "project_search_timeout_and_retry_policy.ex  search, unsaved")
+        left.append(segment(8, "config: defaults", kind: "problem", command: "open_config"))
+        let state = statusBarState(leftSegments: left, rightSegments: boardRight)
+        let view = StatusBarView(state: state, sendAction: nil)
+        let fitted = view.fittedSegments(width: 480)
+        #expect(fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) <= 480 - 2 * Spacing.sm)
+        #expect(fitted.kinds == ["mode", "needs_you", "filename", "change", "minga", "errors", "problem"])
+        #expect(fitted.left.first { $0.segment.kind == "filename" }?.segment == left[2])
+        #expect(fitted.left.first { $0.segment.kind == "minga" }?.compact == true)
+        let tiny = view.fittedSegments(width: 160)
+        let budget = 160 - 2 * Spacing.sm - Spacing.md - ModelineMetrics.textWidth("More ›")
+        let visible = tiny.prefix(width: budget, gap: Spacing.md, measure: ModelineMetrics.width)
+        #expect(visible.kinds == Array(tiny.kinds.prefix(visible.kinds.count)))
+        #expect(visible.kinds.count < tiny.kinds.count)
+        #expect(visible.width(gap: Spacing.md, measure: ModelineMetrics.width) <= budget)
+        #expect(visible.left.first?.segment == left[0])
+    }
+
+    @Test("More opens Inspect modeline even with an overlong identity and pending keys")
+    @MainActor func modelineOverflowAction() throws {
+        let spy = SpyEncoder()
+        let identity = "project_search_retry_timeout_policy.ex  distinct_directory_with_a_very_long_identity"
+        let state = statusBarState(leftSegments: [
+            boardLeft[0],
+            segment(1, identity, kind: "filename", command: "buffer_list", label: identity)
+        ])
+        state.pendingKeys = String(repeating: "9", count: 40)
+        state.modelineInspectionKey = "SPC h m"
+        let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+        let row = try sut.modelineRow(width: 160).environment(\.themeColors, ThemeColors()).inspect()
+        let more = try #require(row.findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Inspect modeline"
+        })
+        #expect(try more.accessibilityHint().string() == "Press SPC h m")
+        try more.tap()
+        #expect(spy.actions == [.executeCommand(name: "inspect_modeline")])
+    }
+
+    @Test("Notice reservation does not abbreviate essential labels that fit in the actual row")
+    @MainActor func noticeKeepsEssentialLabels() {
+        let left = [
+            segment(0, "NORMAL", kind: "mode"),
+            segment(1, "project_search.ex", kind: "filename", compact: "project…rch.ex"),
+            segment(2, "Minga working 2/3", kind: "minga", drop: 5, compact: "2/3", state: .working)
+        ]
+        let fitted = ModelineFit.fit(left, leftCount: left.count, width: 100, essentialWidth: 480, gap: Spacing.md, measure: ModelineMetrics.width)
+        #expect(fitted.left.first { $0.segment.kind == "filename" }?.compact == false)
+        #expect(fitted.left.first { $0.segment.kind == "minga" }?.compact == true)
+    }
+
     @Test("Each clickable segment runs its key's command and names its meaning and key")
     @MainActor func clickAndTooltip() throws {
         let spy = SpyEncoder()
         let state = statusBarState(leftSegments: boardLeft, rightSegments: boardRight)
         let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
-        let body = try sut.environment(\.themeColors, ThemeColors()).inspect()
+        let body = try sut.modelineRow(width: 1440).environment(\.themeColors, ThemeColors()).inspect()
 
         for button in body.findAll(ViewType.Button.self) {
             try button.tap()
@@ -707,7 +783,7 @@ struct StatusBarViewViewTests {
         let spy = SpyEncoder()
         let state = statusBarState(leftSegments: [segment(0, "Passive", label: "Passive")])
         let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
-        let buttons = try sut.environment(\.themeColors, ThemeColors()).inspect().findAll(ViewType.Button.self)
+        let buttons = try sut.modelineRow(width: 1440).environment(\.themeColors, ThemeColors()).inspect().findAll(ViewType.Button.self)
         #expect(buttons.isEmpty)
         #expect(spy.actions.isEmpty)
     }

@@ -81,6 +81,7 @@ public final class StatusBarState {
     public var modelineSegmentsPresent: Bool = false
     public var modelineLeftSegments: [Wire.StatusBarSegment] = []
     public var modelineRightSegments: [Wire.StatusBarSegment] = []
+    public var modelineInspectionKey = ""
     public var selection: StatusBarUpdate.SelectionInfo = .init(mode: 0, size: 0)
     /// vim showcmd: pending key sequence echoed instantly. Empty when nothing is pending.
     public var pendingKeys: String = ""
@@ -131,6 +132,7 @@ public final class StatusBarState {
         let previousNeedsYou = Self.needsYouLabel(in: self.modelineLeftSegments + self.modelineRightSegments)
         if self.modelineLeftSegments != data.modelineLeftSegments { self.modelineLeftSegments = data.modelineLeftSegments }
         if self.modelineRightSegments != data.modelineRightSegments { self.modelineRightSegments = data.modelineRightSegments }
+        if self.modelineInspectionKey != data.modelineInspectionKey { self.modelineInspectionKey = data.modelineInspectionKey }
         if self.selection != data.selection { self.selection = data.selection }
         if self.pendingKeys != data.pendingKeys { self.pendingKeys = data.pendingKeys }
         if let announcement = Self.needsYouAnnouncement(previous: previousNeedsYou, current: Self.needsYouLabel(in: data.modelineLeftSegments + data.modelineRightSegments)) {
@@ -192,6 +194,7 @@ public final class StatusBarState {
         modelineSegmentsPresent = false
         modelineLeftSegments = []
         modelineRightSegments = []
+        modelineInspectionKey = ""
         selection = .init(mode: 0, size: 0)
         pendingKeys = ""
     }

@@ -40,6 +40,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           :mode_state => Mode.state() | nil,
           optional(:safe_mode) => boolean(),
           :file_name => String.t(),
+          optional(:compact_file_name) => String.t() | nil,
           :filetype => atom(),
           optional(:queue_focused?) => boolean(),
           :dirty_marker => String.t(),
@@ -85,7 +86,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         }
 
   @type render_segment :: ModelineSegment.render_segment()
-  @type gui_segments :: %{left: [Segment.t()], right: [Segment.t()]}
+  @type gui_segments :: %{left: [Segment.t()], right: [Segment.t()], inspection_key: String.t()}
   @type context :: %{
           data: modeline_data(),
           theme: Theme.t(),
@@ -141,7 +142,13 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     left = render_side(left_names, ctx, modeline_segments_table)
     right = render_side(right_names, ctx, modeline_segments_table)
 
-    %{left: left, right: right}
+    inspection_key =
+      case Minga.Keymap.leader_keys_for(ctx.keymap_server, :inspect_modeline) do
+        keys when is_list(keys) -> key_hint(ctx, keys)
+        nil -> ""
+      end
+
+    %{left: left, right: right, inspection_key: inspection_key}
   end
 
   @doc """
@@ -478,6 +485,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           bg: ctx.bar_bg,
           style: [bold: true],
           drop: @never,
+          compact: Integer.to_string(count),
           state: :needs_you,
           label: needs_you_label(count)
         }
@@ -494,6 +502,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   defp file_segment(ctx) do
     name = ctx.data.file_name
     unsaved? = String.trim(ctx.data.dirty_marker) != ""
+    compact = Map.get(ctx.data, :compact_file_name)
+    dirty = if unsaved?, do: " ●", else: ""
 
     # The zero-buffers launchpad (#2689) has no file, so the segment is absent rather than blank.
     if String.trim(name) == "" do
@@ -501,10 +511,11 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     else
       segment = %Segment{
         id: :filename,
-        text: if(unsaved?, do: "#{name} ●", else: name),
+        text: name <> dirty,
         fg: ctx.info_fg,
         bg: ctx.bar_bg,
         drop: @never,
+        compact: if(compact, do: compact <> dirty),
         label: if(unsaved?, do: "#{name}, unsaved", else: name)
       }
 
@@ -743,7 +754,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         names -> "#{Enum.join(names, ", ")} failed"
       end
 
-    [problem_segment(ctx, text, :lsp_info)]
+    [%{problem_segment(ctx, text, :lsp_info) | compact: "LSP failed"}]
   end
 
   defp lsp_segment(_ctx), do: []

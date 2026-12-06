@@ -128,7 +128,7 @@ defmodule MingaEditor.StatusBar.Data do
       end
 
     status = %{status | file: %{status.file | name: name}, dirty?: false}
-    %{data | common: %{common | status: status}, content: content}
+    %{data | common: %{common | status: status, compact_file_name: nil}, content: content}
   end
 
   defp with_tasks_focus(%__MODULE__{} = data, _focus_owner), do: data
@@ -156,13 +156,15 @@ defmodule MingaEditor.StatusBar.Data do
           WorkspaceIntent.file_identities() | nil
         ) :: t()
   defp build_buffer_data(state, buf, file_identities) do
-    filename =
+    {filename, compact} =
       if buf,
-        do: modeline_file_name(state, buf, file_identities),
-        else: no_buffer_file_name(state)
+        do: modeline_file_names(state, buf, file_identities),
+        else: {no_buffer_file_name(state), nil}
+
+    common = build_common_data(state, buf, filename)
 
     %__MODULE__{
-      common: build_common_data(state, buf, filename),
+      common: %{common | compact_file_name: compact},
       content: %StatusBuffer{}
     }
   end
@@ -253,7 +255,7 @@ defmodule MingaEditor.StatusBar.Data do
         git: %StatusGit{branch: branch, diff_summary: summary}
     }
 
-    %{common | status: status, git_degraded: degraded?}
+    %{common | status: status, git_degraded: degraded?, compact_file_name: nil}
   end
 
   @spec build_common_data(EditorState.t() | map(), pid() | nil, String.t()) :: Common.t()
@@ -403,8 +405,8 @@ defmodule MingaEditor.StatusBar.Data do
 
   # CUA with the space leader turned off has no key for a leader binding, so segments name none.
   @spec key_hints?(EditorState.t() | map()) :: boolean()
-  defp key_hints?(%EditorState{interaction: %{editing_model: :cua}}),
-    do: Minga.Config.get(:space_leader) != :off
+  defp key_hints?(%EditorState{interaction: %{editing_model: :cua, options_server: options}}),
+    do: Options.get(options, :space_leader) != :off
 
   defp key_hints?(_state), do: true
 
@@ -483,19 +485,27 @@ defmodule MingaEditor.StatusBar.Data do
       else: "[no file]"
   end
 
-  @spec modeline_file_name(
+  @spec modeline_file_names(
           EditorState.t() | map(),
           pid(),
           WorkspaceIntent.file_identities() | nil
-        ) ::
-          String.t()
-  defp modeline_file_name(state, buf, identities) do
+        ) :: {String.t(), String.t() | nil}
+  defp modeline_file_names(state, buf, identities) do
     name = buf_display_name(buf)
 
-    case modeline_file_identity(state, buf, identities) do
-      %{qualifier: qualifier} when qualifier != "" -> name <> "  " <> qualifier
-      _unique_or_unresolved -> name
-    end
+    qualifier =
+      case modeline_file_identity(state, buf, identities) do
+        %{qualifier: qualifier} when qualifier != "" -> "  " <> qualifier
+        _unique_or_unresolved -> ""
+      end
+
+    # The qualifier is the identity owner's distinguishing suffix. Never abbreviate it independently of the basename.
+    compact =
+      if String.length(name) > 14 do
+        String.slice(name, 0, 7) <> "…" <> String.slice(name, -6, 6) <> qualifier
+      end
+
+    {name <> qualifier, compact}
   end
 
   @spec modeline_file_identity(
@@ -786,6 +796,7 @@ defmodule MingaEditor.StatusBar.Data do
       mode_state: common.mode_state,
       safe_mode: status.safe_mode?,
       file_name: status.file.name,
+      compact_file_name: common.compact_file_name,
       filetype: status.file.filetype,
       dirty_marker: if(status.dirty?, do: " ● ", else: ""),
       cursor_line: status.cursor.line,
