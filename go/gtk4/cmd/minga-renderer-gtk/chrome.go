@@ -44,6 +44,10 @@ type chromeView struct {
 	confirmation                       *reviewConfirmationView
 	actMenu                            *actMenuView
 	preedit                            *gtk.Label
+	modeline                           *gtk.Box
+	modelineOwner                      inputTarget
+	hover                              *gtk.ScrolledWindow
+	hoverFocus                         *gtk.Box
 	fit                                protocol.PickerFit
 	previous                           map[byte]protocol.ChromePayload
 	lastWidth, lastHeight              int
@@ -69,7 +73,7 @@ func (f *frontend) switcherHeight() int {
 func (f *frontend) publishChrome() {
 	ui := &f.chromeView
 	f.showConversation()
-	if ui.lastWidth == f.width && ui.lastHeight == f.height && reflect.DeepEqual(ui.previous, f.scene.chrome) {
+	if ui.lastWidth == f.width && ui.lastHeight == f.height && ui.modelineOwner == f.scene.inputTarget() && reflect.DeepEqual(ui.previous, f.scene.chrome) {
 		f.showOutput()
 		f.showTasks()
 		f.raisePicker()
@@ -79,6 +83,13 @@ func (f *frontend) publishChrome() {
 	mini := f.scene.chrome[generated.OPGuiMinibuffer].Mini
 	keepConfirmation := ui.confirmation != nil && ui.lastWidth == f.width && ui.lastHeight == f.height &&
 		reflect.DeepEqual(ui.previous[generated.OPGuiMinibuffer].Mini, mini)
+	keepHover := ui.hover != nil && ui.lastWidth == f.width && ui.lastHeight == f.height &&
+		reflect.DeepEqual(ui.previous[generated.OPGuiHoverPopup].Hover, f.scene.chrome[generated.OPGuiHoverPopup].Hover) &&
+		ui.previous[generated.OPGuiHoverAction].HoverAction == f.scene.chrome[generated.OPGuiHoverAction].HoverAction
+	keepModeline := ui.modeline != nil && ui.lastWidth == f.width && ui.lastHeight == f.height &&
+		ui.modelineOwner == f.scene.inputTarget() &&
+		reflect.DeepEqual(ui.previous[generated.OPGuiStatusBar].Status, f.scene.chrome[generated.OPGuiStatusBar].Status) &&
+		reflect.DeepEqual(ui.previous[generated.OPGuiTheme].Theme, f.scene.chrome[generated.OPGuiTheme].Theme)
 	ui.lastWidth, ui.lastHeight = f.width, f.height
 	ui.previous = f.scene.chrome
 	kept := ui.widgets[:0]
@@ -87,10 +98,25 @@ func (f *frontend) publishChrome() {
 			kept = append(kept, widget)
 			continue
 		}
+		if keepHover && widget == ui.hover {
+			kept = append(kept, widget)
+			continue
+		}
+		if keepModeline && widget == ui.modeline {
+			kept = append(kept, widget)
+			continue
+		}
 		f.overlays.Remove(widget)
 	}
 	ui.widgets = kept
 	ui.preedit = nil
+	if !keepModeline {
+		ui.modeline = nil
+	}
+	ui.modelineOwner = f.scene.inputTarget()
+	if !keepHover {
+		ui.hover, ui.hoverFocus = nil, nil
+	}
 	if !keepConfirmation {
 		ui.confirmation = nil
 	}
@@ -98,7 +124,7 @@ func (f *frontend) publishChrome() {
 	if home := f.scene.chrome[generated.OPGuiEmptyState].EmptyState; home.Visible {
 		f.showHome(home)
 	}
-	if status, ok := f.scene.chrome[generated.OPGuiStatusBar]; ok {
+	if status, ok := f.scene.chrome[generated.OPGuiStatusBar]; ok && !keepModeline {
 		f.showModeline(status.Status)
 	}
 	if mini.Visible && !keepConfirmation {
@@ -121,6 +147,9 @@ func (f *frontend) publishChrome() {
 		ui.fit = protocol.PickerFit{}
 	}
 	f.showActMenu()
+	if !keepHover {
+		f.showHover()
+	}
 }
 
 func (f *frontend) applyChromeTheme() {
@@ -203,63 +232,6 @@ func controlText(parts ...string) string {
 func inset(box *gtk.Box) {
 	box.SetMarginStart(chromeInset)
 	box.SetMarginEnd(chromeInset)
-}
-
-func (f *frontend) showModeline(status protocol.StatusBar) {
-	bar := gtk.NewBox(gtk.OrientationHorizontal, 0)
-	bar.AddCSSClass("minga-modeline")
-	left := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
-	left.SetHExpand(true)
-	inset(left)
-	right := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
-	inset(right)
-	appendSegments := func(box *gtk.Box, segments []protocol.StatusSegment) {
-		for _, segment := range segments {
-			if segment.Text == "" {
-				continue
-			}
-			if segment.Command != "" {
-				button := actionButton(segment.Text, controlText(segment.Label, segment.Key), func() {
-					if segment.Name != "" && modelineContains(f.scene.chrome[generated.OPGuiStatusBar].Status, segment) {
-						f.send(protocol.EncodeGUIExecuteCommand(segment.Command))
-					}
-				})
-				if segment.Name == "mode" {
-					button.AddCSSClass("mode-pill")
-				}
-				if text, ok := button.Child().(*gtk.Label); ok && segment.FG != 0 && segment.Name != "mode" {
-					text.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", segment.FG, markup(segment.Text)))
-				}
-				box.Append(button)
-			} else {
-				text := label(segment.Text)
-				text.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", segment.FG, markup(segment.Text)))
-				box.Append(text)
-			}
-		}
-	}
-	appendSegments(left, status.Left)
-	appendSegments(right, status.Right)
-	if status.Message != "" {
-		left.Append(label(status.Message))
-	}
-	for _, next := range status.MessageActions {
-		left.Append(actionButton(next.Label, next.Key, func() { f.send(protocol.EncodeGUIExecuteCommand(next.ID)) }))
-	}
-	bar.Append(left)
-	bar.Append(right)
-	f.place(bar, 0, max(0, f.height-modelineHeight), f.width, modelineHeight)
-}
-
-func modelineContains(status protocol.StatusBar, segment protocol.StatusSegment) bool {
-	for _, list := range [][]protocol.StatusSegment{status.Left, status.Right} {
-		for _, current := range list {
-			if current == segment {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (f *frontend) showMinibuffer(mini protocol.Minibuffer) {

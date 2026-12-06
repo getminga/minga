@@ -47,6 +47,41 @@ func TestPickerFullPayloadSupersedesNarrowSelection(t *testing.T) {
 	commit(false, 14, full(0, 4), narrow(7, 14))
 }
 
+func TestModelineInspectorCommitsDocumentAndExactOffer(t *testing.T) {
+	var f frontend
+	commit := func(keyframe bool, payloads ...protocol.ChromePayload) scene {
+		t.Helper()
+		candidate := &frame.Candidate{Keyframe: keyframe}
+		for _, payload := range payloads {
+			candidate.Commands = append(candidate.Commands, protocol.Command{Kind: protocol.CommandChrome, Chrome: payload})
+		}
+		next, err := f.prepareScene(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.scene = next
+		return next
+	}
+	doc := protocol.ChromePayload{Opcode: generated.OPGuiHoverPopup, Hover: protocol.HoverPopup{
+		Visible: true, Focused: true, Lines: []protocol.RichLine{{Segments: []protocol.RichSegment{{Text: "Recover parser", LinkID: 9, Style: 14}}}},
+	}}
+	offer := protocol.ChromePayload{Opcode: generated.OPGuiHoverAction, HoverAction: protocol.HoverAction{Offer: 42}}
+	next := commit(true, doc, offer)
+	if got := next.chrome[generated.OPGuiHoverPopup].Hover; !got.Visible || got.Lines[0].Segments[0].LinkID != 9 || next.chrome[generated.OPGuiHoverAction].HoverAction.Offer != 42 {
+		t.Fatal("committed inspector lost document or exact offer")
+	}
+	doc.Hover.ScrollOffset = 1
+	doc.Hover.Lines = []protocol.RichLine{{Segments: []protocol.RichSegment{{Text: "Recover parser", LinkID: 9, Style: 15}}}}
+	next = commit(false, doc)
+	if got := next.chrome[generated.OPGuiHoverPopup].Hover; got.ScrollOffset != 1 || got.Lines[0].Segments[0].Style != 15 || next.chrome[generated.OPGuiHoverAction].HoverAction.Offer != 42 {
+		t.Fatal("selection delta lost the retained offer")
+	}
+	next = commit(false, protocol.ChromePayload{Opcode: generated.OPGuiHoverPopup}, protocol.ChromePayload{Opcode: generated.OPGuiHoverAction})
+	if next.chrome[generated.OPGuiHoverPopup].Hover.Visible || next.chrome[generated.OPGuiHoverAction].HoverAction.Offer != 0 {
+		t.Fatal("dismissal retained an inspector or an offer")
+	}
+}
+
 func TestPickerWindowKeepsLateSelectionVisibleWithGroupedHeaders(t *testing.T) {
 	items := []protocol.PickerItem{
 		{Group: "Other"},
