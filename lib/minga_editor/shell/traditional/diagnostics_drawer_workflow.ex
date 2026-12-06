@@ -11,6 +11,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.{Window, WindowFocus}
 
@@ -26,25 +27,52 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
 
   def focused?(%EditorState{}), do: false
 
-  @doc "Opens diagnostics for the active window's buffer, including an empty publication."
+  @doc "Opens diagnostics for the focused buffer, or the selected source in native Review."
   @spec open(EditorState.t()) :: EditorState.t()
-  def open(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}} = state) do
-    case SessionState.active_window_struct(state.workspace) do
-      %Window{content: {:buffer, _}} = window ->
-        case capture(window, nil) do
-          {:offered, drawer} ->
-            install(state, TraditionalState.open_diagnostics_drawer(shell, drawer))
-
-          :unavailable ->
-            state |> close() |> NoticeWorkflow.publish("This buffer is no longer available.")
-        end
-
-      _other ->
-        state
+  def open(%EditorState{} = state) do
+    case diagnostic_window(state) do
+      %Window{content: {:buffer, _}} = window -> open(state, window)
+      _other -> state
     end
   end
 
-  def open(%EditorState{} = state), do: state
+  @doc "Opens diagnostics for an exact, already resolved source pane."
+  @spec open(EditorState.t(), Window.t()) :: EditorState.t()
+  def open(
+        %EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}} = state,
+        %Window{content: {:buffer, _}} = window
+      ) do
+    case capture(window, nil) do
+      {:offered, drawer} ->
+        install(state, TraditionalState.open_diagnostics_drawer(shell, drawer))
+
+      :unavailable ->
+        state |> close() |> NoticeWorkflow.publish("This buffer is no longer available.")
+    end
+  end
+
+  def open(%EditorState{} = state, %Window{}), do: state
+
+  @spec diagnostic_window(EditorState.t()) :: Window.t() | nil
+  defp diagnostic_window(state) do
+    review =
+      if MingaEditor.Frontend.gui?(state.frontend.capabilities),
+        do: TaskReviewWorkflow.modeline_review(state)
+
+    case review do
+      {_, :review, {source, buffer, _, _, _, _}} ->
+        case Map.get(state.workspace.windows.map, source) do
+          %Window{content: {:buffer, ^buffer}} = pane -> pane
+          _ -> nil
+        end
+
+      {_, :review, nil} ->
+        nil
+
+      _other ->
+        SessionState.active_window_struct(state.workspace)
+    end
+  end
 
   @doc "Refreshes a retained offer when its publication or empty-state explanation changes."
   @spec refresh(EditorState.t(), Diagnostics.uri()) :: {:updated, EditorState.t()} | :unchanged
