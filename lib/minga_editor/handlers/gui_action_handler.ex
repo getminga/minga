@@ -127,6 +127,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
+  def execute_modeline_target(state, {:task_review_selection, command, target}) do
+    TaskReviewWorkflow.activate_modeline_selection(state, command, target)
+  end
+
   def execute_modeline_target(state, command) when is_atom(command) and command != nil do
     # Chrome actions are not Vim editing operations (dot repeat, replay macro).
     state |> Commands.execute(command) |> normalize_command_result()
@@ -552,10 +556,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          {source, ""} when source > 0 <- Integer.parse(source),
          {source_generation, ""} when source_generation > 0 <- Integer.parse(source_generation),
          {version, ""} when version >= 0 <- Integer.parse(version) do
-      TaskReviewWorkflow.activate_modeline_selection(
+      execute_modeline_target(
         state,
-        action,
-        {window, generation, offer, source, source_generation, version}
+        {:task_review_selection, action,
+         {window, generation, offer, source, source_generation, version}}
       )
     else
       _mismatch -> state
