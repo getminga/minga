@@ -23,7 +23,7 @@ S1 and S2 alone are a better output buffer and nothing more. Plan S1 to S3 as on
 
 Agreed with the session running the Spine epic (#4027) on 2026-11-28.
 
-- **Order:** #4397, then #4388, then the real-frontend measurements left open on #4387, then S1. Neither #4378 nor #4254 needs to land before #4397.
+- **Order:** #4397 and #4388 have shipped, and [#4387's paired real-frontend qualification](https://github.com/getminga/minga/issues/4387#issuecomment-7460377007) passed. This clears the performance spike, not the remaining decisions before S1 or the workstream's starting order.
 - **Zig:** the Spine lands #4060 slice 1 (Zig 0.17) as a standalone toolchain PR. It must merge before S1 writes `minga-run`; S1 does not wait for the rest of #4060. S1 lands the PTY and process-group code as a module, and #4060 slice 2 links it into `minga-terminal`. The module is shared; the helper process and its protocol are not.
 - **Protocol:** prefer #4059 first, and serialize schema changes with it. #4059 owns diagnostic signs, blame and source-edit authorship. S1 owns one command-block description (state, author, exit code, duration), reuses the existing Spine state tokens, and keeps placement separate so a run header and a terminal gutter can show the same facts. Do not extend `gutter_authored_region` to mean command authorship: its revision and unit id are file-review facts. Take wire versions from `main` at integration.
 - **Drawers:** S1 extends `MingaEditor.Shell.Traditional.Drawers`, the existing one-slot stack, and adds an in-grid buffer drawer without changing the Tasks list reservation. #4060 owns the terminal-over-Tasks replay of `windows.drawer_stack`. #4393 and #4379 do not conflict.
@@ -38,17 +38,14 @@ Agreed with the session running the Spine epic (#4027) on 2026-11-28.
 
 ## A prerequisite Spike B found
 
-**R: one range per edit in the resident delta path.** `resident_delta_fetch_range/2` in `lib/minga_editor/render_pipeline/buffer_prefetch.ex` computes one bounding range over every pending edit. Two distant edits in one frame re-send everything between them. This is not specific to runs: an agent editing two places in a file, a multi-site rename and a format that touches the top and the bottom all hit it.
+**R: one range per edit in the resident delta path.** Shipped in [#4397](https://github.com/getminga/minga/issues/4397). Previously, two distant edits in one frame re-sent everything between them, which also affected multi-site renames and other ordinary buffer edits.
 
-- **Order:** R, then S0, then S1. Before S0 a folded window kept up only because it took the windowed path. S0 made it resident, so S0 before R would have moved `*run*` onto the path that froze.
-- **Done when:** `bench/run_buffer_stream.exs` (branch `spike/run-buffer-throughput-4387`) without `RUN_BENCH_SERIAL` shows every flush carried by a row delta, no frame over 16 ms p95 and the Editor mailbox bounded, for scenarios B and C at 50,000 rows; and frame time is measured on both real frontends, which Spike B did not do.
-- **If it cannot be done inside the row-delta path:** one buffer per run, and the design returns to review.
-- Ticket: [#4397](https://github.com/getminga/minga/issues/4397). It changes rendering code the Spine shares, so it needs the same coordination as S0 ([#4388](https://github.com/getminga/minga/issues/4388)).
+- **Qualification:** #4387 passed on both real frontends after R and S0. Interleaved edits and an eviction were consumed by the resident delta path without full hydration, with frame p95 below 16 ms and a bounded Editor mailbox. The fallback to one buffer per run is not recommended.
 
 ## Decisions needed before S1
 
-1. **Accept S0 as a prerequisite.** `*run*` folds its blocks and marks dropped output with a virtual row. S0's code is merged under #4388 (#4513, #4529): an unwrapped window with folds, decoration fold regions or virtual lines is in the resident store. The ticket stays open for its live measurements. A wrapped one is not yet (#4518), and neither is a window that shows a block decoration; `*run*` uses neither.
-2. **Accept or change ADR-0010 and ADR-0011. Done: both accepted on 2026-11-28, ADR-0010 with two conditions (#4397 and the row ceiling).** They fix the run record's owner, the shared runner, the PTY helper and how a buffer drawer is laid out.
+1. **Accept S0 as a prerequisite. Done:** #4388 has shipped folded residence, and #4387 confirmed the unwrapped path with decoration fold regions and a virtual row on both real frontends.
+2. **Accept or change ADR-0010 and ADR-0011. Done:** both accepted on 2026-11-28. ADR-0010's rendering prerequisites have shipped (#4397 and #4388), and Spike B recommends retaining one buffer per project. The buffer-wide budget (under both 65,536 rows and 10 MB) and cheap steady-state eviction remain S1 obligations.
 3. **Head and tail at the cap.** The design keeps the first 2,000 and last 8,000 lines of a run. Confirm, or pick another split.
 
 ## Decisions needed before S4
@@ -79,7 +76,7 @@ Done when: a table of those commands with what each printed and how each ended, 
 
 ### Spike B: an interleaved, folding buffer in the resident store (blocks S1, informs S0)
 
-**Done on the BEAM side; frame time on the real frontends not run.** Result and tables: [#4387](https://github.com/getminga/minga/issues/4387). As the store is today, two runs streaming into one buffer freeze the view, because edits that land in one frame are merged into one bounding range. With one frame per edit the same workload costs 2.5 ms and 4 rows per frame. Recommendation: keep one buffer per project, after the resident delta path fetches one range per edit. The questions below are kept as the record of what was asked.
+**Done.** Result and tables: [#4387 final qualification](https://github.com/getminga/minga/issues/4387#issuecomment-7460377007). The append-only, interleaved folded and middle-eviction cases passed on the real Linux terminal frontend and native macOS frontend. Recommendation: keep one buffer per project. The spike does not prove the steady-state cap or settle retention and the other open decisions before S1; it does not authorize S1 to start. The questions below are kept as the record of what was asked.
 
 `*run*` is not append-only: an older running block grows above newer ones, and eviction deletes in the middle.
 
@@ -115,6 +112,7 @@ Each slice lists what it delivers, the main work, and how to tell it is done. Ti
   - `:!seq 1 3000` shows its output in the drawer with the file still focused, on both frontends.
   - `:!sleep 300` then `x` ends the OS process group; the block reads "Stopped".
   - `:!yes` for ten seconds leaves the Editor responsive and the buffer at its cap.
+  - The Log keeps the buffer-wide budget under both 65,536 rows and 10 MB, and dropping output at the cap does not require a pass over the whole buffer per flush. The one-off eviction in Spike B does not prove this steady-state requirement.
   - A second `:!` of a different command runs beside the first; a rerun of the same command replaces it.
   - `:'<,'>!sort` sorts the selection in one undo step and opens no drawer.
   - Quitting stops running runs, and the quit prompt lists them.
