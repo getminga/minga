@@ -979,7 +979,7 @@ func TestDecodeStatusOperationUsesGeneratedMappingAndKeepsNoticeSeparate(t *test
 }
 
 func TestDecodeStatusModelineSegments(t *testing.T) {
-	left := []byte{3, 0, 1, 0, 1}
+	left := []byte{3, 0, 1, 0, 2}
 	left = append(left, string8("minga")...)
 	left = append(left, 0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33, 1)
 	left = append(left, string16("Minga working 2/3")...)
@@ -997,6 +997,14 @@ func TestDecodeStatusModelineSegments(t *testing.T) {
 	right = append(right, string16("")...)
 	right = append(right, string8("")...)
 	right = append(right, string16("Line 1, column 1")...)
+	right = append(right, string8("modeline_inspection")...)
+	right = append(right, 0, 0, 0, 0, 0, 0, 0)
+	right = append(right, string16("")...)
+	right = append(right, string16("inspect_modeline")...)
+	right = append(right, 1, 0, 0)
+	right = append(right, string16("")...)
+	right = append(right, string8("SPC h m")...)
+	right = append(right, string16("")...)
 	packet := []byte{generated.OPGuiStatusBar, 1}
 	packet = append(packet, section(0x0B, append(left, right...))...)
 
@@ -1011,6 +1019,9 @@ func TestDecodeStatusModelineSegments(t *testing.T) {
 	}
 	if right := status.Right[0]; right.Text != "1:1" || right.Drop != 3 || right.HasCompact || right.Label != "Line 1, column 1" {
 		t.Fatalf("right segment decoded incorrectly: %+v", right)
+	}
+	if status.ModelineInspectionKey != "SPC h m" {
+		t.Fatalf("More shortcut was not decoded separately from the facts: %+v", status)
 	}
 }
 

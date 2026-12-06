@@ -86,7 +86,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         }
 
   @type render_segment :: ModelineSegment.render_segment()
-  @type gui_segments :: %{left: [Segment.t()], right: [Segment.t()]}
+  @type gui_segments :: %{left: [Segment.t()], right: [Segment.t()], inspection_key: String.t()}
   @type context :: %{
           data: modeline_data(),
           theme: Theme.t(),
@@ -142,7 +142,13 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     left = render_side(left_names, ctx, modeline_segments_table)
     right = render_side(right_names, ctx, modeline_segments_table)
 
-    %{left: left, right: right}
+    inspection_key =
+      case Minga.Keymap.leader_keys_for(ctx.keymap_server, :inspect_modeline) do
+        keys when is_list(keys) -> key_hint(ctx, keys)
+        nil -> ""
+      end
+
+    %{left: left, right: right, inspection_key: inspection_key}
   end
 
   @doc """

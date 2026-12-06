@@ -346,8 +346,29 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
     [Writer.to_iodata(writer)]
   end
 
-  @spec encode_modeline_segments(%{left: [Segment.t()], right: [Segment.t()]}) :: iolist()
-  defp encode_modeline_segments(%{left: left, right: right}) do
+  @spec encode_modeline_segments(map()) :: iolist()
+  defp encode_modeline_segments(%{left: left, right: right} = modeline) do
+    # A reserved non-fact record carries the active shortcut for the frontend's local overflow control.
+    right =
+      case Map.get(modeline, :inspection_key, "") do
+        "" ->
+          right
+
+        key ->
+          right ++
+            [
+              %Segment{
+                id: :modeline_inspection,
+                text: "",
+                fg: 0,
+                bg: 0,
+                target: :inspect_modeline,
+                key: key,
+                drop: 1
+              }
+            ]
+      end
+
     Writer.new(@command)
     |> Writer.uint8(:modeline_version, @modeline_format)
     |> Writer.uint16(:modeline_left_count, Enum.count(left))

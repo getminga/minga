@@ -211,7 +211,7 @@ defmodule Minga.Test.Storyboard.Session do
       EditorCase.start_editor(
         if(initial_file?, do: content || File.read!(file), else: ""),
         editor_opts ++
-          Keyword.take(opts, [:capabilities, :agent_provider_module]) ++
+          Keyword.take(opts, [:capabilities, :agent_provider_module, :editing_model]) ++
           option_opts ++ project_opts
       )
 

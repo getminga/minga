@@ -1233,6 +1233,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         var modelineSegmentsPresent = false
         var modelineLeftSegments: [Wire.StatusBarSegment] = []
         var modelineRightSegments: [Wire.StatusBarSegment] = []
+        var modelineInspectionKey = ""
         var selection = StatusBarUpdate.SelectionInfo(mode: 0, size: 0)
         var pendingKeys = ""
         var review: StatusBarUpdate.Review? = nil
@@ -1331,6 +1332,10 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                 let sectionEnd = sStart + sectionLen
                 modelineLeftSegments = try decodeStatusBarSegments(data: data, pos: &segmentPos, count: leftCount, end: sectionEnd, version: version)
                 modelineRightSegments = try decodeStatusBarSegments(data: data, pos: &segmentPos, count: rightCount, end: sectionEnd, version: version)
+                if let control = modelineRightSegments.last, control.kind == "modeline_inspection", control.text.isEmpty, control.command == "inspect_modeline" {
+                    modelineInspectionKey = control.key
+                    modelineRightSegments.removeLast()
+                }
                 guard segmentPos == sectionEnd else { throw ProtocolDecodeError.malformed }
 
             case 0x0C: // Selection: selection_mode(1) + selection_size(4)
@@ -1457,6 +1462,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             modelineSegmentsPresent: modelineSegmentsPresent,
             modelineLeftSegments: modelineLeftSegments,
             modelineRightSegments: modelineRightSegments,
+            modelineInspectionKey: modelineInspectionKey,
             selection: selection,
             pendingKeys: pendingKeys,
             review: review,

@@ -246,6 +246,10 @@ func decodeStatus(payload []byte) (StatusBar, string, int, error) {
 			}
 		case 0x0B:
 			status.Left, status.Right = decodeStatusSegments(section)
+			if n := len(status.Right); n > 0 && status.Right[n-1].Name == "modeline_inspection" && status.Right[n-1].Text == "" && status.Right[n-1].Command == "inspect_modeline" {
+				status.ModelineInspectionKey = status.Right[n-1].Key
+				status.Right = status.Right[:n-1]
+			}
 		case 0x13:
 			if actions, _, err := generated.DecodeGuiStatusBarMessageActions(section, 0, len(section)); err == nil {
 				status.MessageActions = actions

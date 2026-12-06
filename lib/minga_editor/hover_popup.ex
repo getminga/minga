@@ -26,6 +26,7 @@ defmodule MingaEditor.HoverPopup do
             compact_code_lines: nil,
             offer_id: nil,
             links: {},
+            modeline_origin: nil,
             selected_link: nil
 
   @type code_source :: %{
@@ -52,9 +53,18 @@ defmodule MingaEditor.HoverPopup do
              Minga.LSP.PositionEncoding.encoding()}
           | {:open_session, String.t(), String.t() | nil}
 
+  @type destination ::
+          {:documentation_url, String.t()}
+          | {:modeline, MingaEditor.Shell.Traditional.ModelineInspection.occurrence()}
+  @type document_style :: Markdown.style() | {:hover_link, pos_integer()}
+  @type document_line :: {[{String.t(), document_style()}], Markdown.line_type()}
+  @type modeline_row ::
+          {String.t(), Markdown.line_type(),
+           {:modeline, MingaEditor.Shell.Traditional.ModelineInspection.occurrence()} | nil}
+
   @typedoc "A hover popup lifecycle value."
   @type t :: %__MODULE__{
-          content_lines: [Markdown.parsed_line()],
+          content_lines: [document_line()],
           anchor_row: non_neg_integer(),
           anchor_col: non_neg_integer(),
           scroll_offset: non_neg_integer(),
@@ -71,6 +81,7 @@ defmodule MingaEditor.HoverPopup do
           compact_code_lines: [Markdown.parsed_line()] | nil,
           offer_id: pos_integer() | nil,
           links: tuple(),
+          modeline_origin: MingaEditor.Shell.Traditional.ModelineInspection.origin() | nil,
           selected_link: pos_integer() | nil
         }
 
@@ -103,6 +114,47 @@ defmodule MingaEditor.HoverPopup do
       anchor_col: cursor_col,
       alt_content_lines: alternate,
       offer_id: System.unique_integer([:monotonic, :positive])
+    }
+  end
+
+  @doc "Builds a focused modeline document with one offer-local inline action per actionable fact."
+  @spec from_modeline_rows(
+          [modeline_row()],
+          MingaEditor.Shell.Traditional.ModelineInspection.origin(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: t()
+  def from_modeline_rows(rows, origin, anchor_row, anchor_col) do
+    {lines, {links, _row, _id}} =
+      Enum.flat_map_reduce(rows, {[], 0, 2}, fn {text, kind, destination}, {links, row, id} ->
+        parts = String.split(text, "\n")
+
+        {style, links, next_id} =
+          case destination do
+            {:modeline, _occurrence} when id <= 65_535 ->
+              first = Enum.find_index(parts, &(String.trim(&1) != "")) || 0
+              first_text = Enum.at(parts, first)
+              byte = byte_size(first_text) - byte_size(String.trim_leading(first_text))
+              {{:hover_link, id}, [{row + first, byte, destination} | links], id + 1}
+
+            nil ->
+              {if(kind == :header, do: :bold, else: :plain), links, id}
+
+            {:modeline, _occurrence} ->
+              {:plain, links, id}
+          end
+
+        {Enum.map(parts, &{[{&1, style}], kind}), {links, row + length(parts), next_id}}
+      end)
+
+    %__MODULE__{
+      content_lines: lines,
+      anchor_row: anchor_row,
+      anchor_col: anchor_col,
+      focused: true,
+      offer_id: System.unique_integer([:monotonic, :positive]),
+      links: links |> Enum.reverse() |> List.to_tuple(),
+      modeline_origin: origin
     }
   end
 
@@ -141,7 +193,7 @@ defmodule MingaEditor.HoverPopup do
   end
 
   @doc "Returns the preview before focus and the complete document after focus."
-  @spec display_lines(t()) :: [Markdown.parsed_line()]
+  @spec display_lines(t()) :: [document_line()]
   def display_lines(%__MODULE__{focused: false, compact_code_lines: [_ | _] = lines}), do: lines
   def display_lines(%__MODULE__{content_lines: lines}), do: lines
 
@@ -201,14 +253,14 @@ defmodule MingaEditor.HoverPopup do
         {id, :previous} -> Integer.mod(id - 3, count)
       end
 
-    {row, byte, _url} = elem(popup.links, index)
+    {row, byte, _destination} = elem(popup.links, index)
     %{popup | selected_link: index + 2, scroll_offset: row, terminal_scroll_byte: byte}
   end
 
   def select_link(%__MODULE__{} = popup, _direction), do: popup
 
-  @doc "Resolves a documentation link by its action ID within this offer."
-  @spec link_at(t(), non_neg_integer()) :: String.t() | nil
+  @doc "Resolves a trusted inline destination by its action ID within this offer."
+  @spec link_at(t(), non_neg_integer()) :: destination() | nil
   def link_at(%__MODULE__{links: links}, id) when id >= 2 and id - 2 < tuple_size(links),
     do: elem(elem(links, id - 2), 2)
 
@@ -221,7 +273,7 @@ defmodule MingaEditor.HoverPopup do
         {links, _bytes} =
           Enum.reduce(segments, {links, 0}, fn
             {label, {:link, url}}, {links, byte} ->
-              {[{row, byte, url} | links], byte + byte_size(label)}
+              {[{row, byte, {:documentation_url, url}} | links], byte + byte_size(label)}
 
             {text, _style}, {links, byte} ->
               {links, byte + byte_size(text)}

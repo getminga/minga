@@ -77,6 +77,24 @@ defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoderTest do
                <<@op_gui_hover_action, 14::16, 1, 42::64, 1, 0::16, 0::16>>
     end
 
+    test "an inline-only document sends its offer and link IDs without footer capabilities" do
+      model = %HoverPopup{
+        visible?: true,
+        focused?: true,
+        offer_id: 57,
+        content_lines: [
+          %Line{
+            segments: [%Segment{text: "Parser failed", style: {:link, 5, true}}],
+            line_type: :text
+          }
+        ]
+      }
+
+      encoded = HoverPopupEncoder.encode_command(model)
+      assert encoded =~ <<15, 5::16, 13::16, "Parser failed">>
+      assert encoded =~ <<@op_gui_hover_action, 14::16, 1, 57::64, 0, 0::16, 0::16>>
+    end
+
     test "updates a visible offer when its Focus capability changes" do
       preview = %{hover_model() | focused?: false, scroll_offset: 0, open_label: nil}
       {_, caches} = HoverPopupEncoder.encode(preview, Caches.new())

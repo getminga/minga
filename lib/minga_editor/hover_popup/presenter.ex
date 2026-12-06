@@ -1,7 +1,6 @@
 defmodule MingaEditor.HoverPopup.Presenter do
   @moduledoc "Builds hover-popup geometry from its immutable value."
 
-  alias MingaAgent.Markdown
   alias MingaEditor.FloatingWindow
   alias MingaEditor.HoverPopup
   alias MingaEditor.HoverPopup.Terminal
@@ -96,7 +95,7 @@ defmodule MingaEditor.HoverPopup.Presenter do
 
   defp choose_hover_side(_desired_height, _rows_above, _rows_below), do: :below
 
-  @spec content_dimensions([Markdown.parsed_line()]) :: {non_neg_integer(), non_neg_integer()}
+  @spec content_dimensions([HoverPopup.document_line()]) :: {non_neg_integer(), non_neg_integer()}
   defp content_dimensions(lines) do
     Enum.reduce(lines, {0, 0}, fn {segments, _line_type}, {max_width, height} ->
       line_width =

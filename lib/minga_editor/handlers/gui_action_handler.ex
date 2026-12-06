@@ -104,6 +104,34 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   def dispatch(state, action, _opts), do: dispatch_action(state, action)
 
+  @doc "Executes a typed modeline target, shared by direct chrome clicks and inspected actions."
+  @spec execute_modeline_target(
+          state(),
+          atom() | Minga.RenderModel.UI.StatusBar.Segment.review_target()
+        ) :: state()
+  def execute_modeline_target(state, :undo), do: execute_history_command(state, :undo)
+  def execute_modeline_target(state, :redo), do: execute_history_command(state, :redo)
+
+  def execute_modeline_target(state, :select_all),
+    do: execute_text_command(state, &normalize_command_result(Commands.execute(&1, :select_all)))
+
+  def execute_modeline_target(state, :agent_toggle_help),
+    do: AgentCommands.scope_toggle_help(state)
+
+  def execute_modeline_target(state, :agent_close), do: AgentCommands.scope_close(state)
+
+  def execute_modeline_target(state, {:next_minga_change, window, buffer, version, review, point}) do
+    Commands.execute(
+      state,
+      {:next_presented_review_change, {window, buffer, version, review, point}}
+    )
+  end
+
+  def execute_modeline_target(state, command) when is_atom(command) and command != nil do
+    # Chrome actions are not Vim editing operations (dot repeat, replay macro).
+    state |> Commands.execute(command) |> normalize_command_result()
+  end
+
   # ── Internal dispatch clauses ────────────────────────────────────────
 
   @spec dispatch_action(state(), Protocol.GUI.gui_action()) :: state()
@@ -498,22 +526,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     state
   end
 
-  defp dispatch_action(state, {:execute_command, "undo"}),
-    do: execute_history_command(state, :undo)
-
-  defp dispatch_action(state, {:execute_command, "redo"}),
-    do: execute_history_command(state, :redo)
-
-  defp dispatch_action(state, {:execute_command, "select_all"}),
-    do: execute_text_command(state, &normalize_command_result(Commands.execute(&1, :select_all)))
-
-  # The header names its Agent surface even when another panel owns keyboard focus.
-  defp dispatch_action(state, {:execute_command, "agent_toggle_help"}),
-    do: AgentCommands.scope_toggle_help(state)
-
-  defp dispatch_action(state, {:execute_command, "agent_close"}),
-    do: AgentCommands.scope_close(state)
-
   defp dispatch_action(state, {:execute_command, "next_minga_change_at:" <> target}) do
     with [window_text, owner, version_text, review_text, point_text] <-
            String.split(target, ":", parts: 5),
@@ -524,10 +536,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          %Window{id: ^window, content: {:buffer, buffer}} <-
            State.active_window_struct(state.workspace),
          :ok <- validate_presented_review_owner(state, buffer, owner) do
-      Commands.execute(
-        state,
-        {:next_presented_review_change, {window, buffer, version, review, point}}
-      )
+      execute_modeline_target(state, {:next_minga_change, window, buffer, version, review, point})
     else
       _mismatch -> state
     end
@@ -547,14 +556,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, {:execute_command, name_str}) do
-    command = String.to_existing_atom(name_str)
-
-    # Discard any follow-up action (dot_repeat, replay_macro): GUI chrome
-    # buttons are not vim editing operations and don't participate in the
-    # action pipeline.
-    state
-    |> Commands.execute(command)
-    |> normalize_command_result()
+    execute_modeline_target(state, String.to_existing_atom(name_str))
   rescue
     ArgumentError ->
       Minga.Log.warning(:editor, "[execute_command] unrecognized command: #{name_str}")

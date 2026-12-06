@@ -366,6 +366,14 @@ final class HoverDocumentTextView: NSTextView, NSTextViewDelegate {
     private func publishLinkSelection() {
         guard window != nil else { return }
         // A native child registers with its parent on a setter. Do not write from the AX children getter.
+        if let selectedLink, let storage = textStorage {
+            storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+                if value as? URL == selectedLink {
+                    self.scrollRangeToVisible(NSRange(location: range.location, length: min(1, range.length)))
+                    stop.pointee = true
+                }
+            }
+        }
         var current: NSAccessibilityElement?
         for case let child as NSAccessibilityElement in accessibilityChildren() ?? [] where child.accessibilityRole() == .link {
             let selected = selectedLink != nil && child.accessibilityURL() == selectedLink

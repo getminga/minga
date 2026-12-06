@@ -124,6 +124,26 @@ func TestModelineOverflowOpensSharedInspectionAndRestoresFullRowOnResize(t *test
 	}
 }
 
+func TestModelineMoreTeachesTheActiveInspectionKey(t *testing.T) {
+	status := richModeline()
+	status.ModelineInspectionKey = "SPC h m"
+	model := New(32, 24, nil)
+	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
+	model.layout = model.computeLayout()
+	shown := model.View()
+	zone := waitForZone(t, model, zoneIDModelineMore)
+	updated, _ := updateFromPublishedView(model, shown, tea.MouseMotionMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY}))
+	hovered := updated.(Model)
+	if footer := ansi.Strip(hovered.footerLines()[0]); !strings.Contains(footer, status.ModelineInspectionKey) {
+		t.Fatalf("More should teach the active inspection key when the echo lane fits it: %q", footer)
+	}
+	status.ModelineInspectionKey = ""
+	hovered.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
+	if footer := ansi.Strip(hovered.footerLines()[0]); strings.Contains(footer, "SPC h m") {
+		t.Fatalf("More must not advertise an inactive leader key: %q", footer)
+	}
+}
+
 func TestModelineMoreDoesNotClaimACoveredCell(t *testing.T) {
 	model := New(32, 10, nil)
 	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: richModeline()}

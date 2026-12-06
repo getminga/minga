@@ -365,18 +365,24 @@ defmodule MingaEditor.HoverPopupTest do
 
   test "focused link navigation keeps same-label destinations distinct and skips unsafe Markdown" do
     markdown =
-      "[Guide](https://example.com/first)\n\n[Unsafe](file:///tmp/secret)\n\n[Guide](https://example.com/second)"
+      "[Guide](https://example.com/first)\n\n[Unsafe](file:///tmp/secret)\n\n[Command](minga-hover://42/2)\n\n[Guide](https://example.com/second)"
 
     lines = MingaAgent.Markdown.parse(markdown)
     popup = HoverPopup.resolve_code(Builder.new("initial", 1, 1), lines)
     assert HoverPopup.select_link(popup, :next).selected_link == nil
 
     first = popup |> HoverPopup.focus() |> HoverPopup.select_link(:next)
-    assert HoverPopup.link_at(first, first.selected_link) == "https://example.com/first"
+
+    assert HoverPopup.link_at(first, first.selected_link) ==
+             {:documentation_url, "https://example.com/first"}
+
     assert first.scroll_offset == 0
 
     second = HoverPopup.select_link(first, :next)
-    assert HoverPopup.link_at(second, second.selected_link) == "https://example.com/second"
+
+    assert HoverPopup.link_at(second, second.selected_link) ==
+             {:documentation_url, "https://example.com/second"}
+
     assert second.scroll_offset > first.scroll_offset
     assert HoverPopup.link_at(second, 4) == nil
     assert HoverPopup.select_link(second, :next).selected_link == first.selected_link

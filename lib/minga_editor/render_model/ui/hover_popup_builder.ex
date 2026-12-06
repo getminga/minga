@@ -30,7 +30,10 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilder do
       focused?: popup.focused,
       scroll_offset: offset,
       content_lines: lines,
-      offer_id: popup.offer_id,
+      offer_id:
+        if(tuple_size(popup.links) > 0 or popup.code_source != nil or popup.open_action != nil,
+          do: popup.offer_id
+        ),
       actions?: popup.code_source != nil,
       focus_document?: EditorHoverPopup.can_focus_document?(popup),
       open_label: EditorHoverPopup.open_action_label(popup.open_action),
@@ -89,6 +92,9 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilder do
 
   @spec segment_model(tuple(), pos_integer(), pos_integer(), pos_integer() | nil) ::
           {Segment.t(), pos_integer()}
+  defp segment_model({text, {:hover_link, link}}, id, last_link, selected) when link <= last_link,
+    do: {%Segment{text: text, style: {:link, link, link == selected}}, id}
+
   defp segment_model({text, {:link, _url}}, id, last_link, selected) when id <= last_link,
     do: {%Segment{text: text, style: {:link, id, id == selected}}, id + 1}
 

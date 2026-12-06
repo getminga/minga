@@ -3,13 +3,14 @@ defmodule MingaEditor.HoverPopup.Terminal do
 
   alias Minga.Core.WidthOracle
   alias Minga.Core.WidthOracle.Terminal, as: TerminalWidth
+  alias MingaEditor.HoverPopup
   alias MingaAgent.Markdown
 
   @enforce_keys [:columns, :width, :rows]
   defstruct [:columns, :width, :rows]
 
   @type position :: {non_neg_integer(), non_neg_integer()}
-  @typep style :: Markdown.style() | {:hover_link, pos_integer()}
+  @typep style :: HoverPopup.document_style()
   @type line :: {[{String.t(), style()}], Markdown.line_type()}
   @typep indexed_run :: {non_neg_integer(), String.t(), style()}
   @typep row_bounds :: {non_neg_integer(), non_neg_integer()}
@@ -22,7 +23,7 @@ defmodule MingaEditor.HoverPopup.Terminal do
   @oracle %TerminalWidth{}
 
   @doc "Builds an index for the current document variant and terminal width."
-  @spec prepare(t() | nil, [Markdown.parsed_line()], pos_integer(), non_neg_integer()) ::
+  @spec prepare(t() | nil, [HoverPopup.document_line()], pos_integer(), non_neg_integer()) ::
           t() | nil
   def prepare(_previous, _lines, cols, _link_count) when cols < 6, do: nil
 
@@ -57,7 +58,7 @@ defmodule MingaEditor.HoverPopup.Terminal do
     elem(elem(rows, index), 0)
   end
 
-  @spec index([Markdown.parsed_line()], pos_integer(), pos_integer()) :: t()
+  @spec index([HoverPopup.document_line()], pos_integer(), pos_integer()) :: t()
   defp index(lines, columns, last_link) do
     width = measure(lines, max(min(columns, 30) - 4, 2), columns - 4)
 
@@ -77,7 +78,7 @@ defmodule MingaEditor.HoverPopup.Terminal do
     %__MODULE__{columns: columns, width: width + 4, rows: List.to_tuple(rows)}
   end
 
-  @spec measure([Markdown.parsed_line()], pos_integer(), pos_integer()) :: pos_integer()
+  @spec measure([HoverPopup.document_line()], pos_integer(), pos_integer()) :: pos_integer()
   defp measure(_lines, limit, limit), do: limit
 
   defp measure(lines, minimum, limit) do
@@ -88,7 +89,7 @@ defmodule MingaEditor.HoverPopup.Terminal do
     end)
   end
 
-  @spec segments_width_at_most([Markdown.segment()], non_neg_integer(), non_neg_integer()) ::
+  @spec segments_width_at_most([{String.t(), style()}], non_neg_integer(), pos_integer()) ::
           non_neg_integer()
   defp segments_width_at_most([], width, _limit), do: width
   defp segments_width_at_most(_segments, width, limit) when width >= limit, do: limit
@@ -107,7 +108,7 @@ defmodule MingaEditor.HoverPopup.Terminal do
     width_at_most(rest, width + advance, limit)
   end
 
-  @spec index_runs([Markdown.segment()], pos_integer(), pos_integer()) ::
+  @spec index_runs([{String.t(), style()}], pos_integer(), pos_integer()) ::
           {[indexed_run()], pos_integer()}
   defp index_runs(segments, next_link, last_link) do
     {runs, _byte, next_link} =
@@ -126,7 +127,10 @@ defmodule MingaEditor.HoverPopup.Terminal do
     {Enum.reverse(runs), next_link}
   end
 
-  @spec indexed_style(Markdown.style(), pos_integer(), pos_integer()) :: {style(), pos_integer()}
+  @spec indexed_style(style(), pos_integer(), pos_integer()) :: {style(), pos_integer()}
+  defp indexed_style({:hover_link, id}, next, last) when id <= last,
+    do: {{:hover_link, id}, next}
+
   defp indexed_style({:link, _url}, id, last) when id <= last, do: {{:hover_link, id}, id + 1}
   defp indexed_style(style, id, _last), do: {style, id}
 

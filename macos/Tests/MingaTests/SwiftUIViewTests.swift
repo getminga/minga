@@ -289,6 +289,28 @@ struct SemanticPopupViewTests {
         #expect(actions == [.activate(offer: 45, action: 0), .focus(offer: 45), .activate(offer: 45, action: 1)])
     }
 
+    @Test("An inline-only hover renders the same selected action across fragments without a footer")
+    @MainActor func inlineHoverAction() throws {
+        let state = HoverPopupState()
+        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Long filename", linkID: 6),
+            ]),
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Qualifier", linkID: 6),
+            ]),
+        ], openAction: .init(id: 71, showsActions: false, openLabel: ""))
+        let content = try #require(state.content)
+        let result = HoverSelectableDocument(content: content, theme: ThemeColors(), maximumWidth: 160, sendAction: nil)
+            .document(foreground: .labelColor)
+        let url = try #require(URL(string: "minga-hover://71/6"))
+        #expect(result.selectedLink == url)
+        #expect(result.text.attribute(.link, at: 0, effectiveRange: nil) as? URL == url)
+        #expect(result.text.attribute(.link, at: result.text.length - 1, effectiveRange: nil) as? URL == url)
+        let overlay = HoverPopupOverlay(state: state, sendAction: nil).environment(\.themeColors, ThemeColors())
+        #expect(try overlay.inspect().findAll(ViewType.Button.self).isEmpty)
+    }
+
     @Test("Native hover selection copies across logical lines, styling and link text")
     @MainActor func hoverSelectionAcrossRichText() throws {
         let state = HoverPopupState()
@@ -713,11 +735,13 @@ struct StatusBarViewViewTests {
             segment(1, identity, kind: "filename", command: "buffer_list", label: identity)
         ])
         state.pendingKeys = String(repeating: "9", count: 40)
+        state.modelineInspectionKey = "SPC h m"
         let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
         let row = try sut.modelineRow(width: 160).environment(\.themeColors, ThemeColors()).inspect()
         let more = try #require(row.findAll(ViewType.Button.self).first {
             (try? $0.accessibilityLabel().string()) == "Inspect modeline"
         })
+        #expect(try more.accessibilityHint().string() == "Press SPC h m")
         try more.tap()
         #expect(spy.actions == [.executeCommand(name: "inspect_modeline")])
     }

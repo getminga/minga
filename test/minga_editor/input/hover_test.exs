@@ -36,6 +36,41 @@ defmodule MingaEditor.Input.HoverTest do
     MingaEditor.Shell.Traditional.HoverPopupWorkflow.show(state, popup)
   end
 
+  test "an inspected file action cannot adopt a rebound command or a replacement buffer" do
+    alias MingaEditor.Shell.Traditional.ModelineInspection
+    alias MingaEditor.State.Interaction
+    alias MingaEditor.State.Buffers
+    alias MingaEditor.Session.State, as: SessionState
+
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+    state = %{base_state() | interaction: Interaction.new(keymap_server: keymap)}
+    opened = ModelineInspection.open(state)
+    popup = Runtime.state(opened.shell_runtime).hover_popup
+
+    id =
+      Enum.find(2..(tuple_size(popup.links) + 1), fn id ->
+        match?({:modeline, %{segment: %{target: :buffer_list}}}, HoverPopup.link_at(popup, id))
+      end)
+
+    assert is_integer(id)
+
+    :ok = Minga.Keymap.bind(keymap, :normal, "SPC ,", :find_file, "Find file", [])
+    assert HoverPopupWorkflow.activate_offer(opened, popup.offer_id, {:link, id}) == opened
+    :ok = Minga.Keymap.reset(keymap)
+
+    replacement = base_state().workspace.buffers.active
+    buffers = Buffers.add(opened.workspace.buffers, replacement)
+
+    workspace =
+      SessionState.activate_buffer(opened.workspace, buffers, replace_window_content?: true)
+
+    replaced = %{opened | workspace: workspace}
+    assert HoverPopupWorkflow.activate_offer(replaced, popup.offer_id, {:link, id}) == replaced
+
+    Minga.Buffer.move_to(opened.workspace.buffers.active, {0, 1})
+    assert HoverPopupWorkflow.activate_offer(opened, popup.offer_id, {:link, id}) == opened
+  end
+
   describe "handle_key/3 with no hover popup" do
     test "passes through when no hover popup" do
       state = base_state()
@@ -176,7 +211,7 @@ defmodule MingaEditor.Input.HoverTest do
 
       assert {:handled, selected} = Hover.handle_key(scrolled, 9, @none)
       selected_popup = Runtime.state(selected.shell_runtime).hover_popup
-      assert HoverPopup.link_at(selected_popup, 2) == url
+      assert HoverPopup.link_at(selected_popup, 2) == {:documentation_url, url}
 
       link_fragments = fn state ->
         for line <- model.(state).content_lines,

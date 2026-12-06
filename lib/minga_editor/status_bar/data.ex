@@ -396,8 +396,8 @@ defmodule MingaEditor.StatusBar.Data do
 
   # CUA with the space leader turned off has no key for a leader binding, so segments name none.
   @spec key_hints?(EditorState.t() | map()) :: boolean()
-  defp key_hints?(%EditorState{interaction: %{editing_model: :cua}}),
-    do: Minga.Config.get(:space_leader) != :off
+  defp key_hints?(%EditorState{interaction: %{editing_model: :cua, options_server: options}}),
+    do: Options.get(options, :space_leader) != :off
 
   defp key_hints?(_state), do: true
 

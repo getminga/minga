@@ -148,7 +148,7 @@ type Model struct {
 	// subtle footer indicator while the BEAM performs typed-status recovery, and
 	// clears when a valid commit applies.
 	resyncPending bool
-	// modelineHoverSegment is the 1-based index of the modeline segment under the pointer, 0 for none: a local hover preview whose text is read from the current segments.
+	// modelineHoverSegment is the 1-based hovered fact, -1 for More, or 0 for none.
 	modelineHoverSegment int
 	// lastFrameOutcome is set by the production transaction gate itself. Corpus
 	// tests observe it after submission; they never infer or pre-populate status.

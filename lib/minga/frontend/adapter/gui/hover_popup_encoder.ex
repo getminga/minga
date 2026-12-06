@@ -68,8 +68,13 @@ defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoder do
   end
 
   @spec encode_hover_action(HoverPopup.t()) :: binary()
-  defp encode_hover_action(%HoverPopup{actions?: false, focus_document?: false, open_label: nil}),
-    do: <<@op_gui_hover_action, 1::16, 0::8>>
+  defp encode_hover_action(%HoverPopup{
+         offer_id: nil,
+         actions?: false,
+         focus_document?: false,
+         open_label: nil
+       }),
+       do: <<@op_gui_hover_action, 1::16, 0::8>>
 
   defp encode_hover_action(%HoverPopup{} = model) do
     flags = if(model.actions?, do: 1, else: 0) + if(model.focus_document?, do: 2, else: 0)

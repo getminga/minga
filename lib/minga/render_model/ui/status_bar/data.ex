@@ -27,7 +27,13 @@ defmodule Minga.RenderModel.UI.StatusBar.Data do
           | :extension_confirm
           | :tool_confirm
           | :delete_confirm
-  @type modeline_segments :: %{left: [Segment.t()], right: [Segment.t()]} | nil
+  @type modeline_segments ::
+          %{
+            required(:left) => [Segment.t()],
+            required(:right) => [Segment.t()],
+            optional(:inspection_key) => String.t()
+          }
+          | nil
 
   @type t :: %__MODULE__{
           mode: mode(),

@@ -98,10 +98,14 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	}
 	hovered := -1
 	hoverWidth := 0
+	hoverCue := false
 	if message == "" {
 		if hover := m.modelineHoverText(status); hover != "" {
 			message = surface.Foreground(m.palette().ChromeText()).Render(sanitizeTerminalText(hover))
-			hovered = m.modelineHoverSegment - 1
+			hoverCue = true
+			if m.modelineHoverSegment > 0 {
+				hovered = m.modelineHoverSegment - 1
+			}
 			hoverWidth = lipgloss.Width(message) + 2*modelineSegmentGap.cols()
 		}
 	}
@@ -128,9 +132,14 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	right := pending + m.renderModelineCluster(fitted.right) + more
 	available := max(m.width-2*inset-lipgloss.Width(left)-lipgloss.Width(right), 0)
 	if lipgloss.Width(message) > max(available-2*modelineSegmentGap.cols(), 0) {
-		if hovered >= 0 {
+		if hoverCue {
 			message = ""
-			if cue := "Inspect modeline"; ansi.StringWidth(cue) <= max(available-2*modelineSegmentGap.cols(), 0) {
+			room := max(available-2*modelineSegmentGap.cols(), 0)
+			cue := "Inspect modeline"
+			if status.ModelineInspectionKey != "" && ansi.StringWidth(status.ModelineInspectionKey) <= room {
+				cue = status.ModelineInspectionKey
+			}
+			if ansi.StringWidth(cue) <= room {
 				message = surface.Foreground(m.palette().ChromeText()).Render(cue)
 			}
 		} else {
@@ -381,6 +390,12 @@ func (m Model) renderModelineSegment(segment protocol.StatusSegment, compact boo
 // modelineHoverText is what the echo line says while the pointer rests on a modeline segment: its meaning and the key that does what a click does ("1 task needs you · SPC a a").
 // It is read from the current segments, so a segment that changes or goes away takes its hover text with it.
 func (m Model) modelineHoverText(status protocol.StatusBar) string {
+	if m.modelineHoverSegment == -1 {
+		if status.ModelineInspectionKey != "" {
+			return "Inspect modeline · " + status.ModelineInspectionKey
+		}
+		return "Inspect modeline"
+	}
 	index := m.modelineHoverSegment - 1
 	segments := append(append([]protocol.StatusSegment{}, status.Left...), status.Right...)
 	if index < 0 || index >= len(segments) {
@@ -404,6 +419,9 @@ func (m Model) modelineSegmentUnder(msg tea.MouseMsg) int {
 		if zoneInfo := m.zones.Get(zoneIDModelineSegment(index)); zoneInfo != nil && zoneInfo.InBounds(msg) {
 			return index + 1
 		}
+	}
+	if zone := m.zones.Get(zoneIDModelineMore); zone != nil && zone.InBounds(msg) {
+		return -1
 	}
 	return 0
 }

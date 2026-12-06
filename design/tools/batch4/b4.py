@@ -120,12 +120,12 @@ tml(tiny,9,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b")],right="More ›")
 details=tgrid(32,10); tcode(details,9,dim=False,width=32)
 tml(details,9,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b")],right="More ›")
 details.bgrow(1,0,32,SURF); details.put(1,0,"j/k scroll · q close",G.TXT,SURF,"b")
-for row,line in enumerate(["Modeline","Normal mode","1 task needs you · SPC a a","project_search_retry_timeout_","policy.ex  search, unsaved ·","SPC ,"],2):
-    details.bgrow(row,0,32,SURF); details.put(row,0,line,G.CODE,SURF)
+for row,line in enumerate(["Modeline","Tab selects · Enter activates","Normal mode · SPC","1 task needs you · SPC a a","project_search_retry_timeout_","policy.ex  search, unsaved ·"],2):
+    details.bgrow(row,0,32,SURF); details.put(row,0,line,G.CODE,SURF,"bu" if row >= 6 else "u" if row >= 4 else None)
 overflow_example=tterms((g,"TUI 80 × 20","same ladder at 80 columns"),(tiny,"TUI 32 × 10","whole chips and More"),(details,"Inspect modeline","the existing focused document scrolls every continuation"))
 write("Batch4_windows_narrow.dc.html",board("Batch 4: a narrow window",("1280 pt window (drawn at 1060 px)","the modeline drops segments in the fixed order; the drawer truncates goals, not states"),mac,"",overflow_example,
- [("(any key)","unchanged: narrowing changes presentation only"),("SPC h m or More ›","read complete modeline facts and keys; j/k scroll, q/esc return"),("SPC a a, SPC ,, SPC o t","the same drawers, at full window width")],
- "Breakpoints follow measured width, not device. If even compact essentials exceed the row, keep whole chips and use the existing focused hover, without changing the original selection. At 20 columns, the control reads More. The same keyboard and pointer routes work on macOS."))
+ [("(any key)","unchanged: narrowing changes presentation only"),("SPC h m or More ›","read complete modeline facts and keys; Tab selects an underlined fact, Enter or click acts; j/k scroll, q/esc return"),("SPC a a, SPC ,, SPC o t","the same drawers, at full window width")],
+ "Breakpoints follow measured width, not device. If even compact essentials exceed the row, keep whole chips and use the existing focused hover, without changing the original selection. At 20 columns, the control reads More. The same inline actions and keyboard and pointer routes work on macOS."))
 
 # ===== 2. search empties
 mb=minibuf(f'<span style="color:#6cb8f5">/</span><span style="color:#ecebe8;font-family:ui-monospace,monospace">limit_lable</span><span style="color:#e5707a">no matches in this buffer</span><span style="flex:1"></span>{hint("SPC s p","search the project")}{sp()}{hint("esc","cancel")}')

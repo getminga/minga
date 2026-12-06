@@ -101,9 +101,10 @@ public struct StatusBarView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(theme.modelineBarFg)
-                .help("Inspect modeline")
+                .help(state.modelineInspectionKey.isEmpty ? "Inspect modeline" : "Inspect modeline · \(state.modelineInspectionKey)")
                 .focusable(false)
                 .accessibilityLabel("Inspect modeline")
+                .accessibilityHint(state.modelineInspectionKey.isEmpty ? "" : "Press \(state.modelineInspectionKey)")
                 .pointingHandCursor()
                 .padding(.leading, Spacing.md)
                 .anatomyPart("modeline.control", text: moreLabel)
