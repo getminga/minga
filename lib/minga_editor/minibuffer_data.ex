@@ -136,6 +136,7 @@ defmodule MingaEditor.MinibufferData do
   def terminal_footer_rows(state, rows) do
     cond do
       rows >= 5 and review_confirmation?(state) -> 4
+      rows >= 5 and new_task?(state) -> 4
       visible?(state) -> 2
       true -> 1
     end
@@ -155,6 +156,19 @@ defmodule MingaEditor.MinibufferData do
   defp review_confirmation?(%PromptState{kind: :review_confirm}), do: true
 
   defp review_confirmation?(_state), do: false
+
+  @spec new_task?(EditorState.t() | Input.t()) :: boolean()
+  defp new_task?(%EditorState{
+         shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: %{kind: :new_task}}}}}
+       }),
+       do: true
+
+  defp new_task?(%Input{
+         intent: %{frame: %{shell_state: %{modal: {:prompt, %{prompt_ui: %{kind: :new_task}}}}}}
+       }),
+       do: true
+
+  defp new_task?(_), do: false
 
   @doc """
   Extracts structured minibuffer data from the current editor state.
@@ -363,6 +377,30 @@ defmodule MingaEditor.MinibufferData do
   end
 
   @spec overlay_prompt(PromptState.t()) :: t()
+  defp overlay_prompt(%PromptState{kind: :new_task, context: context} = prompt_state) do
+    {label, input, cursor} = PromptState.render_data(prompt_state)
+    summary = PromptState.task_context_summary(context)
+
+    choices = [
+      choice("Start", "Start task with the captured context", "Enter"),
+      choice("Cancel", "Discard this new task", "Escape"),
+      Map.put(choice("@ Add context", "Add, inspect or remove snapshots", ""), :id, "Context")
+    ]
+
+    %__MODULE__{
+      visible: true,
+      generation: prompt_state.generation,
+      mode: @mode_text_prompt,
+      cursor_pos: cursor,
+      prompt: label,
+      input: input,
+      context: summary,
+      selected_index: 0,
+      candidates: choices,
+      total_candidates: length(choices)
+    }
+  end
+
   defp overlay_prompt(prompt_state) do
     {label, input, cursor} = PromptState.render_data(prompt_state)
 

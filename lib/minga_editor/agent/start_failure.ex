@@ -89,6 +89,13 @@ defmodule MingaEditor.Agent.StartFailure do
       remedy: :set_up_provider
     }
 
+  @doc "Keeps the displayed remedy, without the private input needed to execute it."
+  @spec render_snapshot(t()) :: t()
+  def render_snapshot(%__MODULE__{remedy: {:retry, %StartRequest{} = request}} = failure),
+    do: %{failure | remedy: {:retry, StartRequest.new(request.hooks?, request.recover?, nil)}}
+
+  def render_snapshot(%__MODULE__{} = failure), do: failure
+
   @spec service_down(StartRequest.t()) :: t()
   defp service_down(request), do: retry("The Agent service is not running.", request)
 

@@ -309,7 +309,8 @@ defmodule MingaEditor.ProjectHomeTest do
       {:minga_input, {:gui_action, {:empty_state_activate, "action-agent_new_task"}}}
     )
 
-    send_keys_sync(editor, "Add tests<CR>")
+    send_keys_sync(editor, "Add tests")
+    submit_new_task(editor)
 
     assert showing_home?(editor)
     assert editor_state(editor).workspace.keymap_scope == :editor

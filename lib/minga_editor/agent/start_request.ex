@@ -8,6 +8,7 @@ defmodule MingaEditor.Agent.StartRequest do
   alias MingaEditor.Agent.SessionStart
 
   @enforce_keys [:hooks?, :recover?, :follow_up]
+  @derive {Inspect, except: [:follow_up]}
   defstruct @enforce_keys
 
   @type t :: %__MODULE__{

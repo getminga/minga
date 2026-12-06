@@ -35,8 +35,9 @@ public struct MinibufferView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Candidate list (expands upward above the input bar)
-            if state.hasCandidates && state.mode != .reviewConfirm {
+            if state.isNewTask {
+                newTaskControls
+            } else if state.hasCandidates && state.mode != .reviewConfirm {
                 candidateList
             }
 
@@ -83,6 +84,58 @@ public struct MinibufferView: View {
         }
         .onAppear {
             updateAccessibilityFocus()
+        }
+    }
+
+    /// New Task keeps the same two candidate-row heights as a normal text prompt.
+    private var newTaskControls: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: Spacing.md) {
+                Text(state.context)
+                    .font(Typography.font(.small, design: .monospaced))
+                    .foregroundStyle(theme.popupFg)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel("Captured context: \(state.context)")
+                if let context = state.candidates.first(where: { $0.itemID == "Context" }) {
+                    newTaskAction(context)
+                }
+            }
+            .padding(.horizontal, Spacing.lg)
+            .frame(height: candidateHeight)
+            HStack(spacing: Spacing.md) {
+                Spacer(minLength: 0)
+                ForEach(state.candidates.filter { $0.itemID != "Context" }) { candidate in
+                    newTaskAction(candidate)
+                }
+            }
+            .padding(.horizontal, Spacing.lg)
+            .frame(height: candidateHeight)
+        }
+    }
+
+    private func newTaskAction(_ candidate: MinibufferCandidate) -> some View {
+        let generation = state.generation
+        return Button {
+            activate(candidate, offeredGeneration: generation)
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                Text(candidate.label)
+                if !candidate.annotation.isEmpty {
+                    Text(candidate.annotation)
+                        .font(Typography.font(.small, design: .monospaced))
+                }
+            }
+            .foregroundStyle(theme.popupFg)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.bordered)
+        .focusable(false)
+        .accessibilityLabel(candidate.label)
+        .accessibilityValue(candidate.description)
+        .onChange(of: generation, initial: true) { _, offered in
+            if candidate.itemID == "Start" { state.presentReview(offered) }
         }
     }
 
@@ -154,7 +207,7 @@ public struct MinibufferView: View {
             Spacer(minLength: 4)
 
             // Context (right-aligned, dimmed)
-            if !state.context.isEmpty {
+            if !state.context.isEmpty && !state.isNewTask {
                 if state.isPromptMode {
                     actionKeyBadges
                 } else {

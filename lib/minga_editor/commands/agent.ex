@@ -516,6 +516,7 @@ defmodule MingaEditor.Commands.Agent do
         %TurnRequest{work: {:send, send, _content, raw}} = request,
         answer
       ) do
+    {state, answer} = MingaEditor.Agent.SessionFollowUp.composer_answered(state, request, answer)
     {outcome, notice} = composer_send_outcome(send, answer)
 
     state
@@ -569,6 +570,9 @@ defmodule MingaEditor.Commands.Agent do
           {DraftWorkflow.send_answer(), String.t() | nil}
   defp composer_send_outcome(_send, :session_down),
     do: {:kept, "Agent session unavailable. Your prompt was preserved."}
+
+  defp composer_send_outcome({:first_task, record, _revision, shown}, answer),
+    do: composer_send_outcome({:attached, record, shown}, answer)
 
   defp composer_send_outcome({:attached, _record, _shown}, {:ok, revision}),
     do: {{:sent_attached, revision}, nil}
@@ -776,9 +780,13 @@ defmodule MingaEditor.Commands.Agent do
     do: deliver_unqueued_composer(state, :send_now, content, submission, raw)
 
   defp deliver_held_input(state, kind, content, submission, press) do
-    case DraftWorkflow.queue(state, kind, content, :current, press) do
-      {:saved, updated} -> updated
-      :ordinary -> deliver_unqueued_composer(state, kind, content, submission, elem(press, 1))
+    if MingaEditor.Agent.SessionFollowUp.first_task_open?(state, state.last_conversation) do
+      deliver_first_task_composer(state, kind, content, submission, elem(press, 1))
+    else
+      case DraftWorkflow.queue(state, kind, content, :current, press) do
+        {:saved, updated} -> updated
+        :ordinary -> deliver_unqueued_composer(state, kind, content, submission, elem(press, 1))
+      end
     end
   end
 
@@ -799,11 +807,28 @@ defmodule MingaEditor.Commands.Agent do
        do: deliver_unqueued_composer(state, :send_now, content, submission, :all)
 
   defp deliver_composer_input(state, kind, content, submission) do
-    case DraftWorkflow.queue(state, kind, content) do
-      {:saved, updated} -> updated
-      :ordinary -> deliver_unqueued_composer(state, kind, content, submission, :all)
+    if MingaEditor.Agent.SessionFollowUp.first_task_open?(state, state.last_conversation) do
+      deliver_first_task_composer(state, kind, content, submission, :all)
+    else
+      case DraftWorkflow.queue(state, kind, content) do
+        {:saved, updated} -> updated
+        :ordinary -> deliver_unqueued_composer(state, kind, content, submission, :all)
+      end
     end
   end
+
+  @spec deliver_first_task_composer(
+          state(),
+          :steering | :follow_up,
+          MingaAgent.Session.TurnExecution.content(),
+          term(),
+          String.t() | :all
+        ) :: state()
+  defp deliver_first_task_composer(state, :follow_up, _content, _submission, _raw),
+    do: NoticeWorkflow.publish(state, "Send the first task before queueing a follow-up.")
+
+  defp deliver_first_task_composer(state, :steering, content, submission, raw),
+    do: deliver_unqueued_composer(state, :steering, content, submission, raw)
 
   @spec deliver_unqueued_composer(
           state(),

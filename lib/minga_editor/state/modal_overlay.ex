@@ -46,7 +46,9 @@ defmodule MingaEditor.State.ModalOverlay do
     end
   end
 
-  def render_snapshot({:picker, %PickerPayload{}} = modal), do: modal
+  def render_snapshot({:picker, %PickerPayload{} = payload}),
+    do: {:picker, PickerPayload.render_snapshot(payload)}
+
   def render_snapshot({:completion, %CompletionPayload{}} = modal), do: modal
   def render_snapshot({:command_completion, %CommandCompletionPayload{}} = modal), do: modal
   def render_snapshot({:conflict, %ConflictPayload{}} = modal), do: modal

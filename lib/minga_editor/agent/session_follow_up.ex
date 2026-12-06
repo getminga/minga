@@ -21,20 +21,25 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   @type work ::
           {:seed, [{:user | :assistant, String.t()}]}
           | {:prompt, String.t(), reference()}
+          | {:attached_task, String.t(), reference(),
+             [MingaAgent.DraftAttachment.text_snapshot()]}
           | {:task_prompt, String.t(), reference(), String.t(), WorkingFolder.launch_selection()}
 
   @typedoc "An explicit copy of a legacy saved record, leaving the current conversation intact."
   @type import_request :: {:import, String.t()}
 
   @typedoc "Work in flight."
-  @type pending :: work() | import_request()
+  @type pending ::
+          work()
+          | import_request()
+          | :first_task
 
-  @typedoc "`{:awaiting, timer}` until the reply or the deadline; `:overdue` after the deadline reported it."
-  @type phase :: {:awaiting, reference()} | :overdue
+  @typedoc "Awaiting or overdue requests may still answer; only a definite refusal permits retry."
+  @type phase :: {:awaiting, reference()} | :overdue | :refused | :uncertain
 
   @type t :: %__MODULE__{
           token: reference(),
-          request: :gen_server.request_id(),
+          request: :gen_server.request_id() | nil,
           conversation: String.t(),
           session: pid(),
           work: pending(),
@@ -42,6 +47,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
         }
 
   @enforce_keys [:token, :request, :conversation, :session, :work, :phase]
+  @derive {Inspect, except: [:work]}
   defstruct @enforce_keys
 
   @doc """
@@ -74,6 +80,15 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     |> track(workspace_id, session, work, Session.request_send_prompt(session, goal))
   end
 
+  def run(state, conversation, session, {:attached_task, goal, id, snapshots} = work)
+      when is_pid(session) and node(session) == node() do
+    request = Session.request_start_attached_task(session, conversation, goal, snapshots)
+
+    state
+    |> TaskWorkflow.bound(id, session)
+    |> track(conversation, session, work, request)
+  end
+
   def run(state, conversation, session, {:task_prompt, goal, id, handle, launch} = work)
       when is_pid(session) and node(session) == node() do
     if TaskWorkflow.in_launch_scope?(state, launch) do
@@ -99,17 +114,26 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   def run(state, _, session, {:task_prompt, _, _, _, _} = work) when is_pid(session),
     do: TaskWorkflow.start_failed(state, work, "A task starts only in a local Agent session.")
 
+  def run(state, _conversation, session, {:attached_task, _, _, _} = work) when is_pid(session) do
+    message = remote_message(work)
+    state |> TaskWorkflow.start_failed(work, message) |> NoticeWorkflow.publish(message)
+  end
+
   def run(state, _workspace_id, session, work) when is_pid(session),
     do: NoticeWorkflow.publish(state, remote_message(work))
 
   @doc "Handles a follow-up reply or request monitor without intercepting unrelated messages."
   @spec response(EditorState.t(), term()) :: {:handled, EditorState.t()} | :unrelated
   def response(%EditorState{agent_connection: %{session_follow_ups: follow_ups}} = state, message) do
-    Enum.find_value(follow_ups, :unrelated, fn {_token, follow_up} ->
-      case :gen_server.check_response(message, follow_up.request) do
-        :no_reply -> nil
-        reply -> {:handled, settle(state, follow_up, reply)}
-      end
+    Enum.find_value(follow_ups, :unrelated, fn
+      {_token, %{request: nil}} ->
+        nil
+
+      {_token, follow_up} ->
+        case :gen_server.check_response(message, follow_up.request) do
+          :no_reply -> nil
+          reply -> {:handled, settle(state, follow_up, reply)}
+        end
     end)
   end
 
@@ -132,11 +156,18 @@ defmodule MingaEditor.Agent.SessionFollowUp do
           String.t(),
           pid(),
           pending(),
-          :gen_server.request_id()
+          :gen_server.request_id() | nil
         ) ::
           EditorState.t()
-  defp track(state, workspace_id, session, work, request) do
-    token = make_ref()
+  @spec track(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          pending(),
+          :gen_server.request_id() | nil,
+          reference()
+        ) :: EditorState.t()
+  defp track(state, workspace_id, session, work, request, token \\ make_ref()) do
     timer = Process.send_after(self(), {:agent_session_follow_up_timeout, token}, @timeout_ms)
 
     EditorState.track_agent_session_follow_up(state, %__MODULE__{
@@ -149,18 +180,241 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     })
   end
 
+  @doc "Whether the conversation's first attached turn is still being adopted or admitted."
+  @spec attached_task_pending?(EditorState.t(), String.t() | nil) :: boolean()
+  def attached_task_pending?(
+        %EditorState{agent_connection: %{session_follow_ups: follow_ups}},
+        id
+      ) do
+    Enum.any?(follow_ups, fn
+      {_, %{conversation: ^id, work: {:attached_task, _, _, _}}} ->
+        true
+
+      {_, %{conversation: ^id, work: :first_task, phase: phase}} ->
+        phase != :refused
+
+      _other ->
+        false
+    end)
+  end
+
+  @doc "Whether the adopted, editable first turn still awaits admission."
+  @spec first_task_open?(EditorState.t(), String.t() | nil) :: boolean()
+  def first_task_open?(state, record) do
+    match?(%{work: :first_task, phase: :refused}, first_task(state, record))
+  end
+
+  @doc "Claims the exact adopted first turn before a canonical composer request leaves the Editor."
+  @spec claim_composer(EditorState.t(), String.t(), pid(), Session.composer_send(), reference()) ::
+          {:ok, EditorState.t(), Session.composer_send()} | {:error, String.t()}
+  def claim_composer(state, record, session, send, token) do
+    case first_task(state, record) do
+      nil ->
+        {:ok, state, send}
+
+      %{work: :first_task, phase: :refused, session: ^session} = follow_up ->
+        with {:attached, ^record, shown} <- send,
+             {:ok, revision, ^shown} when is_integer(revision) <-
+               MingaEditor.Agent.DraftWorkflow.first_task_offer(state, record, session),
+             :ok <- confirm_current_session(state, follow_up) do
+          claimed =
+            state
+            |> EditorState.finish_agent_session_follow_up(follow_up.token)
+            |> track(record, session, :first_task, nil, token)
+
+          {:ok, claimed, {:first_task, record, revision, shown}}
+        else
+          _changed ->
+            {:error,
+             "The first task's saved draft changed or is not ready. Review it and send again."}
+        end
+
+      _pending ->
+        {:error, "The first task has not been confirmed on this session. Do not send again."}
+    end
+  end
+
+  @doc "Settles only the correlated first-turn claim, before the composer releases another press."
+  @spec composer_answered(EditorState.t(), MingaEditor.Agent.TurnRequest.t(), term()) ::
+          {EditorState.t(), term()}
+  def composer_answered(
+        state,
+        %{
+          token: token,
+          conversation: record,
+          session: session,
+          work: {:send, {:first_task, record, revision, _}, _, _}
+        },
+        answer
+      ) do
+    case Map.get(state.agent_connection.session_follow_ups, token) do
+      %{conversation: ^record, session: ^session, work: :first_task, request: nil, phase: phase} =
+          claim
+      when phase == :overdue or elem(phase, 0) == :awaiting ->
+        cancel_timer(phase)
+        state = EditorState.finish_agent_session_follow_up(state, token)
+
+        if current_session?(state, claim) do
+          settle_composer_answer(state, claim, revision, answer)
+        else
+          {first_task_uncertain(state, claim), :session_down}
+        end
+
+      _stale ->
+        {state, :session_down}
+    end
+  end
+
+  def composer_answered(state, _request, answer), do: {state, answer}
+
+  @spec confirm_current_session(EditorState.t(), t()) :: :ok | {:error, :session_changed}
+  defp confirm_current_session(state, follow_up) do
+    if current_session?(state, follow_up), do: :ok, else: {:error, :session_changed}
+  end
+
+  @spec settle_composer_answer(EditorState.t(), t(), non_neg_integer(), term()) ::
+          {EditorState.t(), term()}
+  defp settle_composer_answer(state, claim, revision, answer) do
+    case answer do
+      {:ok, consumed} when consumed == revision + 1 ->
+        {state, answer}
+
+      {:accepted, consumed, _} when consumed == revision + 1 ->
+        {state, answer}
+
+      {:error, {:conversation_persistence_failed, {:draft_commit_uncertain, _, _, _}}} ->
+        {first_task_uncertain(state, claim), answer}
+
+      {:error, reason} ->
+        {first_task_refused(state, claim, reason), answer}
+
+      _unconfirmed ->
+        {first_task_uncertain(state, claim), :session_down}
+    end
+  end
+
+  @spec first_task(EditorState.t(), String.t() | nil) :: t() | nil
+  defp first_task(state, record) do
+    Enum.find_value(state.agent_connection.session_follow_ups, fn
+      {_, %{conversation: ^record, work: :first_task} = follow_up} -> follow_up
+      {_, %{conversation: ^record, work: {:attached_task, _, _, _}} = follow_up} -> follow_up
+      _ -> nil
+    end)
+  end
+
+  @spec current_session?(EditorState.t(), t()) :: boolean()
+  defp current_session?(state, %{conversation: record, session: session}) do
+    case Conversations.fetch(state, record) do
+      {:ok, %Conversation{session: ^session}} ->
+        true
+
+      {:ok, _replacement} ->
+        false
+
+      :error ->
+        match?(
+          {:ok, _},
+          MingaEditor.Agent.Tasks.fetch(state.agent_connection.tasks, session, record)
+        )
+    end
+  end
+
+  @doc "Retries only a definitely refused first attached turn, on its original session."
+  @spec retry_attached_task(EditorState.t(), pid(), String.t() | nil) ::
+          {:handled, EditorState.t()} | :unrelated
+  def retry_attached_task(state, session, record) do
+    follow_up =
+      Enum.find_value(state.agent_connection.session_follow_ups, fn
+        {_, %{work: {:attached_task, _, _, _}} = follow_up} ->
+          matching_task(follow_up, session, record)
+
+        {_, %{work: :first_task} = follow_up} ->
+          matching_task(follow_up, session, record)
+
+        _other ->
+          nil
+      end)
+
+    case follow_up do
+      nil ->
+        :unrelated
+
+      %{phase: :refused, session: ^session} ->
+        if current_session?(state, follow_up),
+          do: {:handled, retry_refused(state, follow_up)},
+          else:
+            {:handled,
+             NoticeWorkflow.publish(
+               state,
+               "The original first-task session changed. Do not send again."
+             )}
+
+      _pending_or_uncertain ->
+        {:handled,
+         NoticeWorkflow.publish(
+           state,
+           "The first task has not been confirmed on this session. Do not send again."
+         )}
+    end
+  end
+
+  @spec matching_task(t(), pid(), String.t() | nil) :: t() | nil
+  defp matching_task(follow_up, session, record) do
+    if follow_up.conversation == record or (is_nil(record) and follow_up.session == session),
+      do: follow_up
+  end
+
+  @spec retry_refused(EditorState.t(), t()) :: EditorState.t()
+  defp retry_refused(state, %{
+         token: token,
+         session: session,
+         conversation: record,
+         work: {:attached_task, goal, _, snapshots} = work
+       }) do
+    state
+    |> EditorState.finish_agent_session_follow_up(token)
+    |> track(
+      record,
+      session,
+      work,
+      Session.request_start_attached_task(session, record, goal, snapshots)
+    )
+  end
+
+  defp retry_refused(
+         state,
+         %{session: session, conversation: record, work: :first_task} = follow_up
+       ) do
+    case MingaEditor.Agent.DraftWorkflow.first_task_offer(state, record, session) do
+      {:ok, revision, shown} ->
+        state
+        |> EditorState.finish_agent_session_follow_up(follow_up.token)
+        |> track(
+          record,
+          session,
+          :first_task,
+          Session.request_admit_attached_task(session, record, revision, shown)
+        )
+
+      {:error, message} ->
+        NoticeWorkflow.publish(state, message)
+    end
+  end
+
   @spec settle(EditorState.t(), t(), {:reply, term()} | {:error, {term(), term()}}) ::
           EditorState.t()
   defp settle(state, follow_up, reply) do
     cancel_timer(follow_up.phase)
     state = EditorState.finish_agent_session_follow_up(state, follow_up.token)
 
-    case reply do
-      {:reply, result} ->
-        answered(state, follow_up, result)
-
-      {:error, {_reason, _session}} ->
-        exited(state, follow_up)
+    if (follow_up.work == :first_task or match?({:attached_task, _, _, _}, follow_up.work)) and
+         not current_session?(state, follow_up) do
+      first_task_uncertain(state, follow_up)
+    else
+      case reply do
+        {:reply, result} -> answered(state, follow_up, result)
+        {:error, {_reason, _session}} -> exited(state, follow_up)
+      end
     end
   end
 
@@ -176,6 +430,12 @@ defmodule MingaEditor.Agent.SessionFollowUp do
         :failed,
         "The session exited before accepting the task."
       )
+
+  defp exited(state, %{work: {:attached_task, _, _, _}} = follow_up),
+    do: first_task_uncertain(state, follow_up)
+
+  defp exited(state, %{work: :first_task} = follow_up),
+    do: first_task_uncertain(state, follow_up)
 
   defp exited(state, %__MODULE__{work: work}),
     do: NoticeWorkflow.publish(state, exited_message(work))
@@ -193,6 +453,53 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   defp answered(state, %__MODULE__{work: {:prompt, _goal, _id}}, :ok), do: state
 
   defp answered(state, %__MODULE__{work: {:prompt, _goal, _id}}, {:queued, _kind}), do: state
+
+  defp answered(state, %{work: {:attached_task, _, _, _}} = follow_up, {:ok, revision, shown}) do
+    # The durable draft becomes the only editable authority. Keep no original revision or attachment list for retry.
+    track(
+      state,
+      follow_up.conversation,
+      follow_up.session,
+      :first_task,
+      Session.request_admit_attached_task(
+        follow_up.session,
+        follow_up.conversation,
+        revision,
+        shown
+      )
+    )
+  end
+
+  defp answered(state, %{work: :first_task} = follow_up, {:ok, revision}),
+    do: finish_adopted_task(state, follow_up, revision)
+
+  defp answered(state, %{work: :first_task} = follow_up, {:accepted, revision, _}),
+    do: finish_adopted_task(state, follow_up, revision)
+
+  defp answered(
+         state,
+         %{work: {:attached_task, _, _, _}} = follow_up,
+         {:error, {:draft_commit_uncertain, _, _, _}}
+       ),
+       do: first_task_uncertain(state, follow_up)
+
+  defp answered(
+         state,
+         %{work: :first_task} = follow_up,
+         {:error, {:conversation_persistence_failed, {:draft_commit_uncertain, _, _, _}}}
+       ),
+       do: first_task_uncertain(state, follow_up)
+
+  defp answered(state, %{work: {:attached_task, _, _, _}} = follow_up, {:error, reason}),
+    do: first_task_refused(state, follow_up, reason)
+
+  defp answered(state, %{work: :first_task} = follow_up, {:error, reason}) do
+    state
+    |> first_task_refused(follow_up, reason)
+    |> bind_adopted_draft(follow_up)
+    |> MingaEditor.Agent.DraftWorkflow.rearm_first_task(follow_up.conversation)
+  end
+
   defp answered(state, %__MODULE__{work: {:task_prompt, _, _, _, _}}, :ok), do: state
 
   defp answered(state, %__MODULE__{work: {:task_prompt, _, _, _, _}}, {:sent, _target}), do: state
@@ -237,6 +544,26 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   defp answered(state, %__MODULE__{work: {:seed, _messages}} = follow_up, {:error, reason}),
     do: report_in_session(state, follow_up.session, InlineAsk.seed_failure_message(reason))
 
+  @spec first_task_refused(EditorState.t(), t(), term()) :: EditorState.t()
+  defp first_task_refused(state, follow_up, reason) do
+    message = "did not start: #{prompt_error(reason)}"
+
+    state
+    |> EditorState.track_agent_session_follow_up(%{follow_up | request: nil, phase: :refused})
+    |> TaskWorkflow.observe(follow_up.session, {:error, message})
+    |> NoticeWorkflow.publish("The new task " <> message)
+  end
+
+  @spec first_task_uncertain(EditorState.t(), t()) :: EditorState.t()
+  defp first_task_uncertain(state, follow_up) do
+    message = "The new task could not be confirmed. Do not send again."
+
+    state
+    |> EditorState.track_agent_session_follow_up(%{follow_up | request: nil, phase: :uncertain})
+    |> TaskWorkflow.observe(follow_up.session, {:error, message})
+    |> NoticeWorkflow.publish(message)
+  end
+
   # The failure appears in the conversation that asked for the work.
   @spec report_in_session(EditorState.t(), pid(), String.t()) :: EditorState.t()
   defp report_in_session(state, session, message) do
@@ -251,6 +578,34 @@ defmodule MingaEditor.Agent.SessionFollowUp do
       match?({:ok, %Conversation{session: ^session}}, Conversations.fetch(state, id))
   end
 
+  @spec finish_adopted_task(EditorState.t(), t(), non_neg_integer()) :: EditorState.t()
+  defp finish_adopted_task(
+         state,
+         %{conversation: id, session: session, work: :first_task} = follow_up,
+         revision
+       ) do
+    state
+    |> MingaEditor.Agent.DraftWorkflow.first_task_admitted(
+      id,
+      {session, id},
+      revision - 1,
+      revision
+    )
+    |> bind_adopted_draft(follow_up)
+  end
+
+  @spec bind_adopted_draft(EditorState.t(), t()) :: EditorState.t()
+  defp bind_adopted_draft(%{last_conversation: id} = state, %__MODULE__{
+         conversation: id,
+         session: session
+       }) do
+    if Conversations.session(state) == session,
+      do: MingaEditor.Agent.DraftWorkflow.bind(state),
+      else: state
+  end
+
+  defp bind_adopted_draft(state, _follow_up), do: state
+
   @spec overdue_message(pending()) :: String.t()
   defp overdue_message({:import, _source_id}),
     do: "Could not confirm that the legacy conversation was imported."
@@ -260,6 +615,12 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   defp overdue_message({:prompt, _, _}), do: "The session has not yet answered the new task."
 
+  defp overdue_message({:attached_task, _, _, _}),
+    do: "The session has not yet confirmed captured context. Do not send again."
+
+  defp overdue_message(:first_task),
+    do: "The session has not yet answered the new task. Do not send again."
+
   defp overdue_message({:task_prompt, _, _, _, _}),
     do: "The session has not yet answered the new task."
 
@@ -267,13 +628,16 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   defp remote_message({:prompt, _goal, _id}),
     do: "A task starts only in a local Agent session."
 
+  defp remote_message({:attached_task, _, _, _}),
+    do: "A task with captured context starts only in a local Agent session."
+
   defp remote_message({:seed, _messages}),
     do: "Inline Ask history can be added only to a local Agent session."
 
   defp remote_message({:import, _source_id}),
     do: "Legacy sessions can be imported only from a local conversation."
 
-  @spec exited_message(work()) :: String.t()
+  @spec exited_message(pending()) :: String.t()
 
   defp exited_message({:seed, _messages}),
     do: "The agent session stopped before Inline Ask history was added."
@@ -288,6 +652,18 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   defp prompt_error(:provider_not_ready), do: "the model was still starting"
   defp prompt_error(:project_mismatch), do: "the working folder did not match the launch checkout"
   defp prompt_error(:task_session_busy), do: "the conversation already had an active turn"
+  defp prompt_error(:not_persistent), do: "the conversation does not support saved context"
+
+  defp prompt_error(:attachment_route_unsupported),
+    do: "the selected model cannot accept text attachments"
+
+  defp prompt_error(:draft_attachments_too_large), do: "context exceeds the model's prompt limit"
+  defp prompt_error({:stale_draft_revision, _}), do: "the new conversation's draft changed"
+  defp prompt_error(:draft_attachments_changed), do: "the saved first draft changed"
+
+  defp prompt_error(reason) when reason in [:eisdir, :enospc, :eacces, :erofs, :disk_full],
+    do: "the captured context could not be saved to disk"
+
   defp prompt_error({:hook_veto, message}), do: message
 
   defp prompt_error(reason) do

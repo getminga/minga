@@ -103,6 +103,9 @@ defmodule MingaEditor.Input.WhichKey do
             when group_key == {?h, 0} ->
               Bindings.bind(acc, [group_key, key], :inspect_modeline, description)
 
+            {key, %{command: :agent_new_task, description: description}}, acc ->
+              Bindings.bind(acc, [{?a, 0}, key], :agent_new_task, description)
+
             _binding, acc ->
               acc
           end)

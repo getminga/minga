@@ -173,6 +173,60 @@ defmodule MingaEditor.Agent.SessionStartTest do
       assert failed.agent_connection.session_starts == %{}
     end
 
+    test "a refused pre-bind New Task retries the same conversation with its frozen context" do
+      owner = self()
+
+      manager =
+        spawn_link(fn ->
+          for _ <- 1..2 do
+            receive do
+              {:"$gen_call", from, {:start_session, opts}} ->
+                send(owner, {:attempt, opts[:session_id]})
+                GenServer.reply(from, {:error, :no_capacity})
+            end
+          end
+        end)
+
+      goal = "Explain selection"
+      snapshots = [{:selection, "a", "a", "captured secret"}]
+
+      opened =
+        AgentSession.start_conversation(state(manager),
+          follow_up: {:attached_task, goal, make_ref(), snapshots}
+        )
+
+      assert_receive {:attempt, id}
+      failed = AgentSessionStart.settle(opened)
+
+      assert {:failed,
+              %StartFailure{
+                remedy:
+                  {:retry, %StartRequest{follow_up: {:attached_task, ^goal, task, ^snapshots}}}
+              } = failure} =
+               failed.workspace.agent_ui.chat_lifecycle
+
+      refute inspect(failure) =~ "captured secret"
+      rendered = MingaEditor.Agent.UIState.render_snapshot(failed.workspace.agent_ui)
+
+      assert {:failed, %StartFailure{remedy: {:retry, %StartRequest{follow_up: nil}}}} =
+               rendered.chat_lifecycle
+
+      refute :erlang.term_to_binary(rendered) =~ "captured secret"
+      again = AgentSession.retry_start(failed)
+      assert_receive {:attempt, ^id}
+
+      assert [
+               %{
+                 start_request: %StartRequest{
+                   follow_up: {:attached_task, ^goal, ^task, ^snapshots}
+                 }
+               }
+             ] =
+               Map.values(again.agent_connection.session_starts)
+
+      _settled = AgentSessionStart.settle(again)
+    end
+
     test "a manager that exits during the start fails the starting split and keeps the draft" do
       manager = spawn(fn -> receive(do: ({:"$gen_call", _from, _request} -> exit(:crashed))) end)
       opened = state(manager) |> AgentCommands.toggle_agent_split() |> draft("kept")

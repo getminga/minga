@@ -40,7 +40,6 @@ defmodule Minga.Test.Storyboard.Session do
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.StatusBar.Data, as: StatusBarData
   alias MingaEditor.UI.Picker.MatchEffect
-  alias MingaEditor.UI.Prompt.NewTask
 
   @mod_ctrl MingaEditor.Input.mod_ctrl()
 
@@ -2062,22 +2061,21 @@ defmodule Minga.Test.Storyboard.Session do
 
   @spec step(EditorCase.editor_ctx(), Keys.step()) :: map()
   defp step(ctx, {:key, 13, 0}) do
-    goal =
-      case EditorCase.editor_state(ctx) do
-        %{
-          agent_connection: %{agent_provider_module: Minga.Test.SessionSlowMockProvider},
-          shell_runtime: %{
-            state: %{modal: {:prompt, %{prompt_ui: %{handler: NewTask, text: text}}}}
-          }
-        } ->
-          String.trim(text)
+    case EditorCase.editor_state(ctx) do
+      %{
+        shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: %{kind: :new_task, text: text}}}}}
+      } = state ->
+        goal = String.trim(text)
+        next = EditorCase.submit_new_task(ctx)
 
-        _other ->
-          ""
-      end
+        if goal != "" and
+             state.agent_connection.agent_provider_module == Minga.Test.SessionSlowMockProvider,
+           do: await_drawer_task_turn!(ctx, goal),
+           else: next
 
-    state = EditorCase.send_key_sync(ctx, 13, 0)
-    if goal == "", do: state, else: await_drawer_task_turn!(ctx, goal)
+      _other ->
+        EditorCase.send_key_sync(ctx, 13, 0)
+    end
   end
 
   defp step(ctx, {:key, ?., @mod_ctrl}) do

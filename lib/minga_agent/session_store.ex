@@ -287,7 +287,8 @@ defmodule MingaAgent.SessionStore do
   defp uncertain_metadata_change(:rename), do: :session_rename_uncertain
   defp uncertain_metadata_change(:archive), do: :session_archive_uncertain
 
-  @type draft_admission :: draft_revision() | {draft_revision(), String.t()}
+  @type draft_admission ::
+          draft_revision() | {draft_revision(), String.t()} | {:first_task, draft_revision()}
 
   @doc "Reconciles an exact composer submission. A refusal advances the draft revision to fence late delivery."
   @spec composer_admission(String.t(), draft_revision(), String.t(), String.t() | nil, keyword()) ::
@@ -372,6 +373,9 @@ defmodule MingaAgent.SessionStore do
   @doc "Commits the admitted request and consumes the exact draft revision in the same record."
   @spec save_submitted_draft(session_data(), draft_admission(), String.t() | nil, keyword()) ::
           :ok | {:error, term()}
+  def save_submitted_draft(data, {:first_task, expected}, config_dir, opts),
+    do: save_changed_draft(data, expected, config_dir, opts, :admit_first_task)
+
   def save_submitted_draft(data, {expected, submission_id}, config_dir, opts),
     do: save_changed_draft(data, expected, config_dir, opts, {:admit_draft, submission_id})
 
@@ -400,6 +404,7 @@ defmodule MingaAgent.SessionStore do
 
   @typep draft_change ::
            :admit_draft
+           | :admit_first_task
            | {:admit_draft, String.t()}
            | :queue_transition
            | {:recall, draft_encoding()}
@@ -477,6 +482,8 @@ defmodule MingaAgent.SessionStore do
   defp changed_draft(_draft, {:recall, encoded}), do: {:ok, encoded, :queue_transition}
   defp changed_draft(_draft, :queue_transition), do: {:ok, {nil, nil}, :queue_transition}
   defp changed_draft(_draft, {:admit_draft, _submission_id}), do: {:ok, {nil, nil}, :admit_draft}
+
+  defp changed_draft(%DraftSnapshot{}, :admit_first_task), do: {:ok, {nil, nil}, :admit_draft}
 
   defp changed_draft(%DraftSnapshot{attachments: [_ | _]}, :admit_draft),
     do: {:ok, {nil, nil}, :admit_draft}
@@ -601,10 +608,12 @@ defmodule MingaAgent.SessionStore do
   defp resolve_attachment_text(_store, [], results, _bytes), do: {:ok, Enum.reverse(results)}
 
   defp resolve_attachment_text(store, [attachment | rest], results, bytes) do
-    with {:ok, text} <- DraftAttachment.read_text(store, attachment),
-         total = bytes + byte_size(text),
-         true <- total <= 1_048_576 || {:error, :draft_attachments_too_large} do
-      resolve_attachment_text(store, rest, [{attachment, text} | results], total)
+    with {:ok, text} <- DraftAttachment.read_text(store, attachment) do
+      total = bytes + byte_size(text)
+
+      if total <= DraftAttachment.max_batch_bytes(),
+        do: resolve_attachment_text(store, rest, [{attachment, text} | results], total),
+        else: {:error, :draft_attachments_too_large}
     end
   end
 
@@ -677,6 +686,108 @@ defmodule MingaAgent.SessionStore do
       with_record_workflow(path, fn ->
         attach_text_at_revision(path, id, expected, draft, snapshot, opts)
       end)
+    end
+  end
+
+  @doc "Adopts the complete ordered context of a newly started task as its first draft revision."
+  @spec adopt_task_draft(
+          String.t(),
+          String.t(),
+          [DraftAttachment.text_snapshot()],
+          String.t() | nil,
+          keyword()
+        ) ::
+          {:ok, draft_revision(), [DraftAttachment.identity()]} | {:error, term()}
+  def adopt_task_draft(id, goal, [_ | _] = snapshots, config_dir, opts) do
+    path = session_record_path(id, config_dir)
+
+    with :ok <- validate_presentation_id(id),
+         :ok <- validate_artifact_opts(opts),
+         :ok <- DraftAttachment.validate_text_batch(snapshots),
+         {:ok, _encoded} <-
+           encode_draft(%DraftSnapshot{
+             text: goal,
+             cursor: {0, 0},
+             paste_blocks: [],
+             attachments: []
+           }) do
+      with_record_workflow(path, fn ->
+        adopt_empty_task_draft(path, id, goal, snapshots, opts)
+      end)
+    end
+  end
+
+  @spec adopt_empty_task_draft(
+          String.t(),
+          String.t(),
+          String.t(),
+          [DraftAttachment.text_snapshot()],
+          keyword()
+        ) ::
+          {:ok, draft_revision(), [DraftAttachment.identity()]} | {:error, term()}
+  defp adopt_empty_task_draft(path, id, goal, snapshots, opts) do
+    with {:ok, record, %{presentation: {0, nil}} = facts} <- read_record_for_write(path, id, opts),
+         {:ok, store} <- ensure_artifact_store(id, opts) do
+      capture_task_draft(path, id, {record, facts}, store, goal, snapshots, opts)
+    else
+      {:ok, _, %{presentation: {revision, _}}} -> {:error, {:stale_draft_revision, revision}}
+      {:error, _} = error -> error
+    end
+  end
+
+  @spec capture_task_draft(
+          String.t(),
+          String.t(),
+          {map(), writable_record_facts()},
+          GenServer.server(),
+          String.t(),
+          [DraftAttachment.text_snapshot()],
+          keyword()
+        ) ::
+          {:ok, draft_revision(), [DraftAttachment.identity()]} | {:error, term()}
+  defp capture_task_draft(path, id, record, store, goal, snapshots, opts) do
+    case capture_task_snapshots(store, snapshots, [], []) do
+      {:ok, attachments, pins} ->
+        draft = %DraftSnapshot{
+          text: goal,
+          cursor: {0, 0},
+          paste_blocks: [],
+          attachments: attachments
+        }
+
+        result =
+          with {:ok, encoded} <- encode_draft(draft),
+               {:ok, revision} <-
+                 save_presentation_revision(path, id, record, 0, encoded, opts, :attach_draft) do
+            {:ok, revision, Enum.map(attachments, &DraftAttachment.identity/1)}
+          end
+
+        Enum.each(pins, &ArtifactStore.release(store, &1))
+        result
+
+      {:error, reason, pins} ->
+        Enum.each(pins, &ArtifactStore.release(store, &1))
+        {:error, reason}
+    end
+  end
+
+  @spec capture_task_snapshots(
+          GenServer.server(),
+          [DraftAttachment.text_snapshot()],
+          [DraftSnapshot.attachment()],
+          [tuple()]
+        ) ::
+          {:ok, [DraftSnapshot.attachment()], [tuple()]} | {:error, term(), [tuple()]}
+  defp capture_task_snapshots(_store, [], attachments, pins),
+    do: {:ok, Enum.reverse(attachments), pins}
+
+  defp capture_task_snapshots(store, [snapshot | rest], attachments, pins) do
+    case DraftAttachment.capture_text(store, snapshot) do
+      {:ok, attachment, pin} ->
+        capture_task_snapshots(store, rest, [attachment | attachments], [pin | pins])
+
+      {:error, reason} ->
+        {:error, reason, pins}
     end
   end
 

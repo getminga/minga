@@ -32,6 +32,7 @@ defmodule MingaEditor.UI.Picker.Item do
   alias MingaEditor.UI.Picker.Item.Status
 
   @enforce_keys [:id, :label]
+  @derive {Inspect, except: [:meta]}
   defstruct [
     :id,
     :label,
@@ -61,4 +62,9 @@ defmodule MingaEditor.UI.Picker.Item do
           active: boolean(),
           meta: map()
         }
+
+  @doc "Keeps only the visual fields of an attachment choice, including its bounded inspection page."
+  @spec attachment_display(t()) :: t()
+  def attachment_display(%__MODULE__{} = item),
+    do: %{item | id: :display, meta: Map.take(item.meta, [:rows])}
 end

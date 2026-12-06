@@ -201,14 +201,17 @@ defmodule MingaAgent.Test.PrefixSessionCase do
         send(owner, {:wire_request, count, wire})
       end
 
-      call? =
-        Keyword.get(opts, :tool_call?, true) and
-          (count == 1 or
-             (Keyword.get(opts, :each_prompt?, false) and List.last(messages).role == :user))
+      if Keyword.get(opts, :fail_transport) == count do
+        {:error, :model_not_found}
+      else
+        call? =
+          Keyword.get(opts, :tool_call?, true) and
+            (count == 1 or
+               (Keyword.get(opts, :each_prompt?, false) and List.last(messages).role == :user))
 
-      chunks = response_chunks(call?, count, opts)
-
-      stream_response(model, chunks)
+        chunks = response_chunks(call?, count, opts)
+        stream_response(model, chunks)
+      end
     end
 
     session_opts = [

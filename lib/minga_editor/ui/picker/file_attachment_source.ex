@@ -20,7 +20,9 @@ defmodule MingaEditor.UI.Picker.FileAttachmentSource do
   }
 
   @typep origin ::
-           {MingaEditor.State.Conversation.id(), MingaEditor.Agent.DraftSave.target()} | nil
+           {MingaEditor.State.Conversation.id(), MingaEditor.Agent.DraftSave.target()}
+           | {:new_task, reference()}
+           | nil
 
   @doc "Opens the project file selector, optionally bound to the invoking Agent draft."
   @spec open(State.t(), origin()) :: State.t()
@@ -38,7 +40,10 @@ defmodule MingaEditor.UI.Picker.FileAttachmentSource do
     PickerUI.open(state, __MODULE__, Map.put(context, :origin, origin))
   catch
     :exit, _reason ->
-      PickerUI.open(state, __MODULE__, %{project_error: "Project service is unavailable."})
+      PickerUI.open(state, __MODULE__, %{
+        project_error: "Project service is unavailable.",
+        origin: origin
+      })
   end
 
   @doc "Returns the captured project activation for either picker stage."
@@ -121,6 +126,17 @@ defmodule MingaEditor.UI.Picker.FileAttachmentSource do
     context
     |> Context.with_picker_context(%{source: snapshot})
     |> SelectionAttachmentTargetSource.candidates()
+  end
+
+  defp destination_items({:new_task, _} = origin, _context, snapshot) do
+    [
+      %Item{
+        id: origin,
+        label: "This new task",
+        description: "File snapshot",
+        meta: %{source: snapshot}
+      }
+    ]
   end
 
   defp destination_items(origin, _context, snapshot) do

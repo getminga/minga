@@ -126,6 +126,19 @@ defmodule MingaEditor.UI.Picker do
     refilter(%{picker | items: items, candidates: candidates})
   end
 
+  @doc "Returns an attachment chooser's display rows without private candidate data."
+  @spec attachment_display(t() | nil) :: t() | nil
+  def attachment_display(nil), do: nil
+
+  def attachment_display(%__MODULE__{} = picker) do
+    %{
+      picker
+      | items: Enum.map(picker.items, &Item.attachment_display/1),
+        filtered: Enum.map(picker.filtered, &Item.attachment_display/1),
+        candidates: []
+    }
+  end
+
   # ── Query manipulation ──────────────────────────────────────────────────────
 
   @doc "Appends a character to the query and refilters."

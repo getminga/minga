@@ -1113,6 +1113,598 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, 5, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
   end
 
+  test "new task adopts ordered context once before the real request encoder", context do
+    session = start_session(context, tool_call?: false, wire?: true)
+    id = Session.session_id(session)
+    opts = [artifact_runtime: context.runtime]
+    goal = "Explain this"
+
+    snapshots = [
+      {:selection, "/project/a.ex", "a.ex", "unsaved α\n"},
+      {:file, "/project/b.ex", "b.ex", "captured second\n"}
+    ]
+
+    request = Session.request_start_attached_task(session, id, goal, snapshots)
+    assert {:reply, {:ok, 1, shown}} = :gen_server.wait_response(request, @timeout)
+    refute_received {:transport_request, _, _, _}
+    request = Session.request_admit_attached_task(session, id, 1, shown)
+    assert {:reply, {:ok, 2}} = :gen_server.wait_response(request, @timeout)
+    assert_receive {:transport_request, 1, messages, _}, @timeout
+
+    expected = [
+      goal,
+      "\n\nSelection snapshot: a.ex\nunsaved α\n",
+      "\n\nFile snapshot: b.ex\ncaptured second\n"
+    ]
+
+    assert Enum.map(List.last(messages).content, & &1.text) == expected
+    assert_receive {:wire_request, 1, wire}, @timeout
+    user = Enum.find(wire["input"], &(&1["role"] == "user"))
+    assert Enum.map(user["content"], & &1["text"]) == expected
+    await_idle(session)
+    assert {:ok, 2, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
+    retry = Session.request_start_attached_task(session, id, goal, snapshots)
+
+    assert {:reply, {:error, {:stale_draft_revision, 2}}} =
+             :gen_server.wait_response(retry, @timeout)
+
+    replay = Session.request_admit_attached_task(session, id, 1, shown)
+
+    assert {:reply, {:error, :draft_attachments_changed}} =
+             :gen_server.wait_response(replay, @timeout)
+
+    refute_received {:transport_request, _, _, _}
+  end
+
+  test "a nonpersistent session refuses New Task context without a goal-only request", context do
+    session = start_session(context, tool_call?: false, session_opts: [persist?: false])
+    id = Session.session_id(session)
+
+    request =
+      Session.request_start_attached_task(session, id, "goal", [{:selection, "a", "a", "unsaved"}])
+
+    assert {:reply, {:error, :not_persistent}} = :gen_server.wait_response(request, @timeout)
+    refute_received {:transport_request, _, _, _}
+
+    assert {:ok, 0, nil} =
+             SessionStore.read_presentation(id, context.store_dir,
+               artifact_runtime: context.runtime
+             )
+  end
+
+  test "failed New Task adoption does not send a partial request", context do
+    session = start_session(context, tool_call?: false)
+    id = Session.session_id(session)
+
+    request =
+      Session.request_start_attached_task(session, id, "goal", [
+        {:selection, "a", "a", "unsaved"},
+        {:file, "b", "b", ""}
+      ])
+
+    assert {:reply, {:error, :invalid_attachment_text}} =
+             :gen_server.wait_response(request, @timeout)
+
+    refute_received {:transport_request, _, _, _}
+
+    assert {:ok, 0, nil} =
+             SessionStore.read_presentation(id, context.store_dir,
+               artifact_runtime: context.runtime
+             )
+  end
+
+  test "an unresolved model refuses attached New Task and retains the adopted draft", context do
+    session =
+      start_session(context, model: "openai:missing-model", provider?: false, tool_call?: false)
+
+    id = Session.session_id(session)
+    opts = [artifact_runtime: context.runtime]
+
+    request =
+      Session.request_start_attached_task(session, id, "goal", [{:selection, "a", "a", "unsaved"}])
+
+    assert {:reply, {:ok, 1, shown}} = :gen_server.wait_response(request, @timeout)
+    request = Session.request_admit_attached_task(session, id, 1, shown)
+
+    assert {:reply, {:error, :attachment_route_unsupported}} =
+             :gen_server.wait_response(request, @timeout)
+
+    refute_received {:transport_request, _, _, _}
+
+    assert {:ok, 1, %DraftSnapshot{text: "goal", attachments: [attachment]}} =
+             SessionStore.read_presentation(id, context.store_dir, opts)
+
+    assert {:ok, ^attachment, "unsaved"} =
+             SessionStore.read_draft_attachment(
+               id,
+               DraftAttachment.identity(attachment),
+               context.store_dir,
+               opts
+             )
+  end
+
+  test "drawer retry preserves frozen input until adoption, then admits the exact saved first draft once",
+       context do
+    alias MingaEditor.Agent.{SessionFollowUp, TaskWorkflow}
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow, as: Drawer
+
+    session =
+      start_session(context,
+        model: "openai:missing-model",
+        provider?: false,
+        tool_call?: false,
+        wire?: true
+      )
+
+    id = Session.session_id(session)
+    opts = [artifact_runtime: context.runtime]
+    goal = "Explain captured context"
+    snapshots = [{:selection, "a", "a", "unsaved α"}, {:buffer, "b", "b", "second snapshot"}]
+    record = Path.join(SessionStore.sessions_dir(context.store_dir), "#{id}.json")
+    File.mkdir_p!(Path.dirname(record))
+    # An unavailable record refuses adoption before any transport admission.
+    moved = if File.exists?(record), do: File.rename!(record, record <> ".held")
+    File.mkdir!(record)
+
+    state = TestHelpers.base_state(rendering: :disabled)
+    state = TaskWorkflow.follow(state, session, session_id: id, title: goal)
+    state = SessionFollowUp.run(state, id, session, {:attached_task, goal, make_ref(), snapshots})
+    failed = first_task_reply(state)
+
+    assert [%{phase: :refused, work: {:attached_task, ^goal, _, ^snapshots}}] =
+             Map.values(failed.agent_connection.session_follow_ups)
+
+    assert SessionFollowUp.attached_task_pending?(failed, id)
+    refute inspect(failed.agent_connection.session_follow_ups) =~ "unsaved α"
+    refute_received {:transport_request, _, _, _}
+
+    File.rmdir!(record)
+    if moved == :ok, do: File.rename!(record <> ".held", record)
+    assert {:ok, 0, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
+
+    retrying = failed |> Drawer.open() |> Drawer.run(:tasks_retry)
+
+    assert [pending = %{phase: {:awaiting, _}}] =
+             Map.values(retrying.agent_connection.session_follow_ups)
+
+    overdue = SessionFollowUp.timeout(retrying, pending.token)
+    not_resent = Drawer.run(overdue, :tasks_retry)
+
+    assert not_resent.agent_connection.session_follow_ups ==
+             overdue.agent_connection.session_follow_ups
+
+    adopted = first_task_reply(not_resent)
+    refused = first_task_reply(adopted)
+
+    assert [%{phase: :refused, work: :first_task}] =
+             Map.values(refused.agent_connection.session_follow_ups)
+
+    assert {:ok, 1, %DraftSnapshot{text: ^goal} = saved} =
+             SessionStore.read_presentation(id, context.store_dir, opts)
+
+    shown = Enum.map(saved.attachments, &DraftAttachment.identity/1)
+
+    assert {:ok, 1, retained} =
+             SessionStore.resolve_draft_attachments(id, shown, context.store_dir, opts)
+
+    assert Enum.map(retained, &elem(&1, 1)) == ["unsaved α", "second snapshot"]
+    refute_received {:transport_request, _, _, _}
+
+    # Opening the refused task restores the canonical saved composer. Drawer Retry must
+    # also retire that presentation once the exact revision is admitted.
+    alias MingaEditor.Agent.{DraftSave, PromptBuffer, UIState}
+    alias MingaEditor.State.{Conversation, Conversations}
+
+    assert {:ok, ui} = PromptBuffer.restore_draft(UIState.new(), saved)
+    buffer = ui.panel.prompt_buffer
+    marker = Minga.Buffer.inspection_marker(buffer)
+    draft_save = DraftSave.loading({session, id}, buffer, make_ref(), marker)
+    ui = UIState.project_draft_save(ui, DraftSave.loaded(draft_save, 1, marker, saved))
+    refused = Conversations.open(refused, Conversation.attach(Conversation.new(id, ui), session))
+
+    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol")
+    final = refused |> Drawer.run(:tasks_retry) |> first_task_reply()
+    assert final.agent_connection.session_follow_ups == %{}
+    assert {:ok, %{ui: settled}} = Conversations.fetch(final, id)
+    assert PromptBuffer.input_empty?(settled)
+    assert settled.draft_save.attachments == []
+    assert_receive {:transport_request, 1, messages, _}, @timeout
+
+    expected = [
+      goal,
+      "\n\nSelection snapshot: a\nunsaved α",
+      "\n\nBuffer snapshot: b\nsecond snapshot"
+    ]
+
+    assert Enum.map(List.last(messages).content, & &1.text) == expected
+    assert_receive {:wire_request, 1, wire}, @timeout
+    user = Enum.find(wire["input"], &(&1["role"] == "user"))
+    assert Enum.map(user["content"], & &1["text"]) == expected
+    await_idle(session)
+    assert {:ok, 2, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
+    refute_received {:transport_request, _, _, _}
+  end
+
+  test "a successful composer admission retires the refused first draft before drawer Retry continues the same task",
+       context do
+    alias MingaEditor.Agent.{
+      DraftSave,
+      DraftWorkflow,
+      PromptBuffer,
+      SessionFollowUp,
+      TaskWorkflow,
+      TurnRequest,
+      UIState
+    }
+
+    alias MingaEditor.Commands.Agent
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.Shell.Traditional.{TasksDrawerWorkflow, Workflow}
+    alias MingaEditor.State.{Conversation, Conversations}
+
+    session =
+      start_session(context,
+        model: "openai:missing-model",
+        provider?: false,
+        tool_call?: false,
+        wire?: true,
+        fail_transport: 1
+      )
+
+    id = Session.session_id(session)
+    opts = [artifact_runtime: context.runtime]
+    goal = "Explain the captured source"
+    snapshots = [{:selection, "a", "a", "original unsaved"}, {:file, "b", "b", "original file"}]
+
+    refused =
+      TestHelpers.base_state(rendering: :disabled)
+      |> TaskWorkflow.follow(session, session_id: id, title: goal)
+      |> SessionFollowUp.run(id, session, {:attached_task, goal, make_ref(), snapshots})
+      |> first_task_reply()
+      |> first_task_reply()
+
+    assert [%{phase: :refused, work: :first_task}] =
+             Map.values(refused.agent_connection.session_follow_ups)
+
+    assert {:ok, 1, saved} = SessionStore.read_presentation(id, context.store_dir, opts)
+    refute_received {:transport_request, _, _, _}
+
+    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol")
+    assert {:ok, ui} = PromptBuffer.restore_draft(UIState.new(), saved)
+    buffer = ui.panel.prompt_buffer
+    marker = Minga.Buffer.inspection_marker(buffer)
+    save = DraftSave.loading({session, id}, buffer, make_ref(), marker)
+
+    ui =
+      ui
+      |> UIState.project_connection(Session.editor_snapshot(session).connection)
+      |> UIState.project_draft_save(DraftSave.loaded(save, 1, marker, saved))
+
+    opened =
+      refused
+      |> Conversations.open(Conversation.attach(Conversation.new(id, ui), session))
+      |> Conversations.remember(id)
+      |> Workflow.install_agent_ui(ui)
+
+    revised_goal = "Explain the revised source"
+    revised = PromptBuffer.set_prompt_text(opened.workspace.agent_ui, revised_goal)
+    opened = Workflow.install_agent_ui(opened, revised)
+    [removed | _] = saved.attachments
+
+    opened =
+      opened
+      |> DraftWorkflow.remove_attachment(id, {session, id}, DraftAttachment.identity(removed))
+      |> first_task_draft_reply(session, id)
+
+    opened =
+      opened
+      |> DraftWorkflow.attach_text(
+        id,
+        {session, id},
+        {:buffer, "c", "c", "replacement captured bytes"}
+      )
+      |> first_task_draft_reply(session, id)
+
+    assert {:ok, revision, current} = SessionStore.read_presentation(id, context.store_dir, opts)
+    assert revision > 1 and current.text == revised_goal
+    shown = Enum.map(current.attachments, &DraftAttachment.identity/1)
+    ui = opened.workspace.agent_ui
+
+    opened = %{
+      opened
+      | frontend: MingaEditor.State.Frontend.composer_input(opened.frontend, ui.draft_save.offer)
+    }
+
+    assert {:attached, {^session, ^id}, ^shown} = DraftWorkflow.submission(opened)
+    sending = Agent.submit_prompt(opened)
+
+    assert [
+             request = %{
+               session: ^session,
+               work: {:send, {:first_task, ^id, ^revision, ^shown}, _, ^revised_goal}
+             }
+           ] =
+             Map.values(sending.agent_connection.turn_requests)
+
+    assert [%{token: token, phase: {:awaiting, _}, work: :first_task}] =
+             Map.values(sending.agent_connection.session_follow_ups)
+
+    assert request.token == token
+
+    for stale <- [
+          %{request | token: make_ref()},
+          %{request | conversation: "other"},
+          %{request | session: self()},
+          %{request | work: {:continue, {id, "other"}}},
+          %{request | work: {:send, :follow_up, "queued", "queued"}}
+        ] do
+      assert {^sending, _} =
+               SessionFollowUp.composer_answered(sending, stale, {:ok, revision + 1})
+    end
+
+    # Retry while the canonical send is in flight cannot arm another first-task request.
+    sending = sending |> TasksDrawerWorkflow.open() |> TasksDrawerWorkflow.run(:tasks_retry)
+
+    assert [%{token: ^token, work: :first_task}] =
+             Map.values(sending.agent_connection.session_follow_ups)
+
+    assert sending.shell_runtime.state.notice.message =~ "Do not send again"
+
+    # The same claim stays fenced when overdue, lost, or bound to a replaced session.
+    sending = SessionFollowUp.timeout(sending, token)
+    overdue_retry = TasksDrawerWorkflow.run(sending, :tasks_retry)
+
+    assert overdue_retry.agent_connection.session_follow_ups ==
+             sending.agent_connection.session_follow_ups
+
+    {lost, :session_down} = SessionFollowUp.composer_answered(sending, request, :session_down)
+
+    assert [%{phase: :uncertain, work: :first_task}] =
+             Map.values(lost.agent_connection.session_follow_ups)
+
+    assert {:handled, blocked} = SessionFollowUp.retry_attached_task(lost, session, id)
+    assert blocked.agent_connection.session_follow_ups == lost.agent_connection.session_follow_ups
+    replaced = Conversations.update(sending, id, &Conversation.attach(&1, self()))
+
+    {invalidated, :session_down} =
+      SessionFollowUp.composer_answered(replaced, request, {:ok, revision + 1})
+
+    assert [%{phase: :uncertain, work: :first_task}] =
+             Map.values(invalidated.agent_connection.session_follow_ups)
+
+    # Focus can move while the request is out. Its answer still settles the issuing composer.
+    other_ui = UIState.new()
+
+    sending =
+      sending
+      |> Conversations.open(Conversation.new("other", other_ui))
+      |> Conversations.remember("other")
+      |> Workflow.install_agent_ui(other_ui)
+
+    settled =
+      receive do
+        {[:alias | _], _} = reply ->
+          assert {:handled, next} = TurnRequest.response(sending, reply)
+          next
+      after
+        @timeout -> flunk("expected canonical composer admission")
+      end
+
+    assert settled.agent_connection.session_follow_ups == %{}
+    assert {:ok, %{ui: admitted_ui}} = Conversations.fetch(settled, id)
+    assert PromptBuffer.input_empty?(admitted_ui)
+    assert settled.last_conversation == "other"
+    assert {:ok, consumed, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
+    assert consumed == revision + 1
+    assert_receive {:transport_request, 1, _messages, _}, @timeout
+    assert_receive {:wire_request, 1, first_wire}, @timeout
+
+    expected = [
+      revised_goal,
+      "\n\nBuffer snapshot: c\nreplacement captured bytes",
+      "\n\nFile snapshot: b\noriginal file"
+    ]
+
+    assert [user] = Enum.filter(first_wire["input"], &(&1["role"] == "user"))
+    assert Enum.map(user["content"], & &1["text"]) == expected
+    refute_received {:transport_request, _, _, _}
+
+    # The first actual transport failed after admission. Retry must continue that history,
+    # not adopt or submit the now-consumed saved draft as another user message.
+    assert_receive {:agent_event, ^session, {:error, message}}, @timeout
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _}}, @timeout
+    failed = TaskWorkflow.observe(settled, session, {:error, message})
+    retried = TasksDrawerWorkflow.run(failed, :tasks_retry)
+    assert retried.agent_connection.session_follow_ups == %{}
+    assert_receive {:transport_request, 2, _messages, _}, @timeout
+    assert_receive {:wire_request, 2, retry_wire}, @timeout
+
+    assert [^user, %{"content" => [%{"text" => continuation}]}] =
+             Enum.filter(retry_wire["input"], &(&1["role"] == "user"))
+
+    assert continuation =~ "continue from where you left off"
+    await_idle(session)
+    admitted_text = Enum.join(expected)
+
+    assert [{:user, ^admitted_text}] =
+             Enum.filter(Session.messages(session), &match?({:user, _}, &1))
+
+    assert {:ok, ^consumed, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
+    refute_received {:transport_request, _, _, _}
+  end
+
+  for send_path <- [:drawer, :composer] do
+    @tag send_path: send_path
+    test "the revised first turn with its last attachment removed consumes the exact saved revision (#{send_path})",
+         %{send_path: send_path} = context do
+      alias MingaEditor.Agent.{
+        DraftSave,
+        DraftWorkflow,
+        PromptBuffer,
+        SessionFollowUp,
+        TaskWorkflow,
+        TurnRequest,
+        UIState
+      }
+
+      alias MingaEditor.Commands.Agent
+      alias MingaEditor.RenderPipeline.TestHelpers
+      alias MingaEditor.Shell.Traditional.{TasksDrawerWorkflow, Workflow}
+      alias MingaEditor.State.{Conversation, Conversations}
+
+      session =
+        start_session(context,
+          model: "openai:missing-model",
+          provider?: false,
+          tool_call?: false,
+          wire?: true
+        )
+
+      id = Session.session_id(session)
+      opts = [artifact_runtime: context.runtime]
+
+      refused =
+        TestHelpers.base_state(rendering: :disabled)
+        |> TaskWorkflow.follow(session, session_id: id, title: "initial goal")
+        |> SessionFollowUp.run(
+          id,
+          session,
+          {:attached_task, "initial goal", make_ref(),
+           [{:selection, "a", "a", "removed private bytes"}]}
+        )
+        |> first_task_reply()
+        |> first_task_reply()
+
+      assert {:ok, 1, %DraftSnapshot{attachments: [attachment]} = saved} =
+               SessionStore.read_presentation(id, context.store_dir, opts)
+
+      assert :ok = Session.set_model(session, "openai:gpt-6.1-sol")
+      assert {:ok, ui} = PromptBuffer.restore_draft(UIState.new(), saved)
+      buffer = ui.panel.prompt_buffer
+      marker = Minga.Buffer.inspection_marker(buffer)
+      save = DraftSave.loading({session, id}, buffer, make_ref(), marker)
+
+      ui =
+        ui
+        |> UIState.project_connection(Session.editor_snapshot(session).connection)
+        |> UIState.project_draft_save(DraftSave.loaded(save, 1, marker, saved))
+
+      opened =
+        refused
+        |> Conversations.open(Conversation.attach(Conversation.new(id, ui), session))
+        |> Conversations.remember(id)
+        |> Workflow.install_agent_ui(ui)
+
+      opened =
+        opened
+        |> DraftWorkflow.remove_attachment(
+          id,
+          {session, id},
+          DraftAttachment.identity(attachment)
+        )
+        |> first_task_draft_reply(session, id)
+
+      goal = "Revised plain goal"
+
+      opened =
+        Workflow.install_agent_ui(
+          opened,
+          PromptBuffer.set_prompt_text(opened.workspace.agent_ui, goal)
+        )
+
+      blocked = opened |> TasksDrawerWorkflow.open() |> TasksDrawerWorkflow.run(:tasks_retry)
+
+      assert [%{work: :first_task, phase: :refused}] =
+               Map.values(blocked.agent_connection.session_follow_ups)
+
+      assert blocked.shell_runtime.state.notice.message =~ "unsaved edits"
+      refute_received {:transport_request, _, _, _}
+
+      assert {:error, saving} = DraftWorkflow.before_close(blocked, id)
+      ready = first_task_draft_reply(saving, session, id)
+
+      assert {:ok, revision, %DraftSnapshot{text: ^goal, attachments: []}} =
+               SessionStore.read_presentation(id, context.store_dir, opts)
+
+      settled =
+        case send_path do
+          :drawer ->
+            ready |> TasksDrawerWorkflow.run(:tasks_retry) |> first_task_reply()
+
+          :composer ->
+            ui = ready.workspace.agent_ui
+
+            ready = %{
+              ready
+              | frontend:
+                  MingaEditor.State.Frontend.composer_input(ready.frontend, ui.draft_save.offer)
+            }
+
+            sending = Agent.submit_prompt(ready)
+
+            assert [%{work: {:send, {:first_task, ^id, ^revision, []}, _, ^goal}}] =
+                     Map.values(sending.agent_connection.turn_requests)
+
+            receive do
+              {[:alias | _], _} = reply ->
+                assert {:handled, next} = TurnRequest.response(sending, reply)
+                next
+            after
+              @timeout -> flunk("expected plain first task admission")
+            end
+        end
+
+      assert settled.agent_connection.session_follow_ups == %{}
+      assert PromptBuffer.input_empty?(settled.workspace.agent_ui)
+      assert_receive {:wire_request, 1, wire}, @timeout
+
+      assert [%{"content" => [%{"text" => ^goal}]}] =
+               Enum.filter(wire["input"], &(&1["role"] == "user"))
+
+      assert_receive {:transport_request, 1, _, _}, @timeout
+      await_idle(session)
+      assert {:ok, consumed, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
+      assert consumed == revision + 1
+      refute_received {:transport_request, _, _, _}
+    end
+  end
+
+  defp first_task_draft_reply(state, session, id) do
+    receive do
+      {:composer_draft_result, ^session, ^id, {^id, ref}, result} ->
+        MingaEditor.Agent.DraftWorkflow.handle_result(state, session, id, id, ref, result)
+    after
+      @timeout -> flunk("expected saved composer revision")
+    end
+  end
+
+  test "New Task crash status omits frozen source and goal", _context do
+    message =
+      {:start_attached_task, "record", "private goal",
+       [{:selection, "file", "file", "private source"}]}
+
+    status =
+      Session.format_status(%{state: message, log: [message], message: message, reason: message})
+
+    assert status == %{
+             state: :redacted,
+             log: :redacted,
+             message: :start_attached_task,
+             reason: :redacted
+           }
+  end
+
+  defp first_task_reply(state) do
+    receive do
+      {[:alias | _], _} = reply ->
+        assert {:handled, state} = MingaEditor.Agent.SessionFollowUp.response(state, reply)
+        state
+    after
+      @timeout -> flunk("expected first task reply")
+    end
+  end
+
   test "equal source reloads and OAuth provider restart preserve opaque history and selected skills",
        context do
     write_skill(context, "selected")

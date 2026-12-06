@@ -236,7 +236,8 @@ defmodule MingaEditor.PickerUI do
     new_state =
       MingaEditor.Shell.Traditional.ModalWorkflow.open(
         new_state,
-        {:picker, PickerPayload.new(picker_state)}
+        {:picker,
+         PickerPayload.new(picker_state, return_prompt: task_return_prompt(state, context))}
       )
 
     {new_state, revision}
@@ -470,9 +471,28 @@ defmodule MingaEditor.PickerUI do
 
     MingaEditor.Shell.Traditional.ModalWorkflow.open(
       new_state,
-      {:picker, PickerPayload.new(picker_state)}
+      {:picker,
+       PickerPayload.new(picker_state, return_prompt: task_return_prompt(state, context))}
     )
   end
+
+  @spec task_return_prompt(state(), map() | nil) ::
+          MingaEditor.State.ModalOverlay.Prompt.t() | nil
+  defp task_return_prompt(
+         %{
+           shell_runtime: %{
+             state: %{
+               modal:
+                 {:prompt,
+                  %{prompt_ui: %{kind: :new_task, context: %{opening: opening}}} = payload}
+             }
+           }
+         },
+         %{origin: {:new_task, opening}}
+       ),
+       do: payload
+
+  defp task_return_prompt(_state, _context), do: nil
 
   @spec picker_results(module()) :: :bounded | :all
   defp picker_results(MingaEditor.UI.Picker.CommandHelpSource), do: :all
@@ -1975,7 +1995,13 @@ defmodule MingaEditor.PickerUI do
       | buffer_lifecycle: BufferLifecycle.expect_buffer(state.buffer_lifecycle, :open)
     }
 
-    MingaEditor.Shell.Traditional.ModalWorkflow.dismiss(state)
+    case state.shell_runtime.state.modal do
+      {:picker, %PickerPayload{return_prompt: %MingaEditor.State.ModalOverlay.Prompt{} = prompt}} ->
+        ModalWorkflow.transition(state, {:prompt, prompt})
+
+      _other ->
+        MingaEditor.Shell.Traditional.ModalWorkflow.dismiss(state)
+    end
   end
 
   @doc """
@@ -2161,6 +2187,11 @@ defmodule MingaEditor.PickerUI do
          } = state
        ),
        do: restore_live_origin(state)
+
+  defp restore_picker_origin(
+         %{shell_runtime: %{state: %{modal: {:picker, %{return_prompt: prompt}}}}} = state
+       )
+       when prompt != nil, do: state
 
   defp restore_picker_origin(
          %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: picker_ui}}}}} = state

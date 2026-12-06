@@ -70,7 +70,8 @@ defmodule MingaEditor.Commands.AgentSplitToggleTest do
     editor = open_editor()
     send_keys_sync(editor, "<SPC>av")
     {alpha, alpha_session} = attached_conversation(editor)
-    send_keys_sync(editor, "draft for alpha<Esc><Esc>q<SPC>anBeta goal<CR>")
+    send_keys_sync(editor, "draft for alpha<Esc><Esc>q<SPC>anBeta goal")
+    submit_new_task(editor)
 
     {beta, beta_session} = attached_conversation(editor)
     refute beta == alpha

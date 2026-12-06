@@ -203,7 +203,8 @@ defmodule MingaEditor.Commands.Launchpad do
   end
 
   defp run_activation(state, {:command, :agent_new_task}) do
-    MingaEditor.PromptUI.open(state, MingaEditor.UI.Prompt.NewTask, context: %{background: true})
+    prompt = MingaEditor.UI.Prompt.NewTask
+    prompt.open(state, prompt.context(state, true))
   end
 
   defp run_activation(state, {:command, command}), do: Commands.execute(state, command)

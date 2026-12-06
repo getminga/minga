@@ -13,9 +13,12 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State
   alias MingaEditor.UI.Picker.{Context, Item, Source}
+  alias MingaEditor.UI.Prompt.NewTask
+  alias MingaEditor.Agent.SelectionAttachment
 
-  @typep origin :: {Conversation.id(), DraftSave.target()}
-  @typep page :: {DraftAttachment.identity(), non_neg_integer(), [non_neg_integer()]}
+  @typep origin :: {Conversation.id(), DraftSave.target()} | {:new_task, reference()}
+  @typep identity :: DraftAttachment.identity() | reference()
+  @typep page :: {identity(), non_neg_integer(), [non_neg_integer()]}
   # Keep the whole page visible in the stacked terminal picker's one-row preview.
   @row_cells 16
   @min_terminal_cols 24
@@ -23,6 +26,14 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
 
   @doc "Opens the attachment inspector without changing prompt editing state."
   @spec open(State.t()) :: State.t()
+  def open(
+        %State{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: %{kind: :new_task}}}}}} =
+          state
+      ) do
+    {origin, attachments} = NewTask.origin(state)
+    PickerUI.open(state, __MODULE__, %{origin: origin, attachments: attachments})
+  end
+
   def open(
         %State{
           workspace: %{
@@ -89,6 +100,27 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
 
   @impl true
   @spec async_fetch(Context.t()) :: {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
+  def async_fetch(%Context{
+        picker_ui: %{context: %{origin: {:new_task, _} = origin, attachments: attachments}}
+      }) do
+    items =
+      for {identity, {kind, source, label, text}} <- attachments do
+        %Item{
+          id: {:page, origin, {identity, 0, []}},
+          label: "#{DraftAttachment.snapshot_label(kind)}: #{literal(label)}",
+          description: "#{byte_size(text)} bytes · #{literal(source)}"
+        }
+      end
+
+    {:ok,
+     items ++
+       [
+         %Item{id: {:add_file, origin}, label: "Attach project file…"},
+         %Item{id: {:add_buffer, origin}, label: "Attach current buffer"},
+         %Item{id: {:add_diagnostics, origin}, label: "Attach current diagnostics"}
+       ], %{status: "Choose context to add or inspect."}}
+  end
+
   def async_fetch(%Context{picker_ui: %{context: %{origin: origin, attachments: attachments}}}) do
     items =
       for {kind, _source, label, revision, {:snapshot, %Reference{bytes: bytes, token: token}}} <-
@@ -178,9 +210,9 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
     )
   end
 
-  def on_select(%Item{id: {:page, {_owner, target} = origin, {identity, _, _} = page}}, state) do
+  def on_select(%Item{id: {:page, origin, {identity, _, _} = page}}, state) do
     with true <- current_snapshot?(state, origin, identity),
-         {:ok, fetch} <- attachment_fetch(state, target, identity) do
+         {:ok, fetch} <- attachment_fetch(state, origin, identity) do
       PickerUI.open(state, __MODULE__, %{origin: origin, page: page, fetch: fetch})
     else
       _unavailable -> stale(state)
@@ -193,6 +225,12 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
     else
       stale(state)
     end
+  end
+
+  def on_select(%Item{id: {:remove, {:new_task, opening} = origin, identity}}, state) do
+    if current_snapshot?(state, origin, identity),
+      do: NewTask.remove(state, opening, identity),
+      else: stale(state)
   end
 
   def on_select(%Item{id: {:remove, {owner, target} = origin, identity}}, state) do
@@ -208,17 +246,57 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
     end
   end
 
+  def on_select(%Item{id: {:add_buffer, {:new_task, opening}}}, state) do
+    case NewTask.source_buffer(state, opening) do
+      buffer when is_pid(buffer) ->
+        case SelectionAttachment.capture_buffer(state) do
+          {:ok, snapshot} -> NewTask.attach(state, opening, snapshot)
+          {:error, reason} -> NoticeWorkflow.publish(state, "Cannot attach buffer: #{reason}")
+        end
+
+      _changed ->
+        stale(state)
+    end
+  end
+
+  def on_select(%Item{id: {:add_diagnostics, {:new_task, opening} = origin}}, state) do
+    case NewTask.source_buffer(state, opening) do
+      buffer when is_pid(buffer) ->
+        MingaEditor.UI.Picker.DiagnosticAttachmentSource.open_buffer(state, buffer, origin)
+
+      _changed ->
+        stale(state)
+    end
+  end
+
   def on_select(%Item{id: :list}, state), do: open(state)
   def on_select(_item, state), do: state
 
-  @spec attachment_fetch(State.t(), DraftSave.target(), DraftAttachment.identity()) ::
-          {:ok, (-> Session.composer_result())} | :unavailable
-  defp attachment_fetch(_state, {session, record}, identity) when node(session) == node() do
+  @spec attachment_fetch(State.t(), origin(), identity()) ::
+          {:ok, (-> term())} | :unavailable
+  defp attachment_fetch(state, {:new_task, _} = origin, identity) do
+    case current_origin(state) do
+      {^origin, attachments} ->
+        case List.keyfind(attachments, identity, 0) do
+          {^identity, {kind, source, label, text}} ->
+            {:ok, fn -> {:ok, {kind, source, label, nil, nil}, text} end}
+
+          nil ->
+            :unavailable
+        end
+
+      _changed ->
+        :unavailable
+    end
+  end
+
+  defp attachment_fetch(_state, {_owner, {session, record}}, identity)
+       when node(session) == node() do
     # minga:allow-blocking — async_fetch/1 runs this closure in the picker fetch worker (async?/0 is true)
     {:ok, fn -> Session.read_draft_attachment(session, record, identity) end}
   end
 
-  defp attachment_fetch(state, {session, _record}, identity) do
+  defp attachment_fetch(state, {_owner, {session, _record}}, identity) do
     case SessionClient.driver(state, session) do
       %SessionClient.Attachment{} = driver ->
         {:ok, fn -> SessionClient.drive(driver, {:composer, {:inspect_attachment, identity}}) end}
@@ -228,8 +306,11 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
     end
   end
 
-  @spec current_origin(State.t()) :: {origin(), [DraftSnapshot.attachment()]} | nil
-  defp current_origin(
+  @spec current_origin(State.t()) :: {origin(), list()} | nil
+  defp current_origin(state), do: NewTask.origin(state) || composer_origin(state)
+
+  @spec composer_origin(State.t()) :: {origin(), [DraftSnapshot.attachment()]} | nil
+  defp composer_origin(
          %State{
            last_conversation: id,
            workspace: %{
@@ -243,10 +324,24 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
     if Conversations.session(state) == session, do: {{id, target}, attachments}
   end
 
-  defp current_origin(_state), do: nil
+  defp composer_origin(_state), do: nil
 
-  @spec current_snapshot?(State.t(), origin(), DraftAttachment.identity()) :: boolean()
+  @spec current_snapshot?(State.t(), origin(), identity()) :: boolean()
   defp current_snapshot?(state, origin, identity) do
+    case origin do
+      {:new_task, _} ->
+        case current_origin(state) do
+          {^origin, offers} -> List.keymember?(offers, identity, 0)
+          _changed -> false
+        end
+
+      _composer ->
+        current_composer_snapshot?(state, origin, identity)
+    end
+  end
+
+  @spec current_composer_snapshot?(State.t(), origin(), identity()) :: boolean()
+  defp current_composer_snapshot?(state, origin, identity) do
     case current_origin(state) do
       {^origin, attachments} ->
         Enum.any?(attachments, &(DraftAttachment.identity(&1) == identity))
@@ -258,7 +353,7 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
 
   @spec page_items(
           origin(),
-          DraftAttachment.identity(),
+          identity(),
           {non_neg_integer(), [non_neg_integer()]},
           non_neg_integer(),
           non_neg_integer(),

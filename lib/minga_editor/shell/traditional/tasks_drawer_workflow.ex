@@ -690,11 +690,35 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @doc "Opens the \"New task ›\" prompt over the drawer, so the new task appears selected when it starts."
   @spec new_task(EditorState.t()) :: EditorState.t()
   def new_task(%EditorState{} = state) do
+    context = MingaEditor.UI.Prompt.NewTask.context(state)
     state = if focused?(state), do: state, else: open(state)
 
     state
     |> Arrival.cancel_child_inspect()
-    |> MingaEditor.PromptUI.open(MingaEditor.UI.Prompt.NewTask)
+    |> MingaEditor.UI.Prompt.NewTask.open(context)
+  end
+
+  @doc "Returns focus and Visual selection to the exact invoking source when New Task is canceled."
+  @spec cancel_new_task(EditorState.t(), tuple()) :: EditorState.t()
+  def cancel_new_task(state, {window, buffer, mode, mode_state, input_focused, drawer, focused?}) do
+    state = if drawer == :tasks, do: state, else: close(state)
+    state = if focused?, do: state, else: update(state, &TraditionalState.blur_drawer/1)
+
+    case state.workspace do
+      %{windows: %{active: ^window}, buffers: %{active: ^buffer}} ->
+        if input_focused do
+          MingaEditor.Commands.Agent.scope_focus_input(state)
+        else
+          %{
+            state
+            | workspace:
+                MingaEditor.Session.State.transition_mode(state.workspace, mode, mode_state)
+          }
+        end
+
+      _changed ->
+        state
+    end
   end
 
   @doc "Commits a query from the shared text prompt, preserving an admitted visible row."
@@ -728,17 +752,23 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   end
 
   @spec retry_entry(EditorState.t(), Entry.t()) :: EditorState.t()
-  defp retry_entry(state, %Entry{pid: pid} = entry) do
-    case Entry.state(entry) do
-      :waiting ->
-        :ok = Session.abort(pid)
-        continued(state, Session.continue(pid))
+  defp retry_entry(state, %Entry{pid: pid, task_id: task} = entry) do
+    case MingaEditor.Agent.SessionFollowUp.retry_attached_task(state, pid, task) do
+      {:handled, state} ->
+        state
 
-      retryable when retryable in [:failed, :stopped] ->
-        continued(state, Session.continue(pid))
+      :unrelated ->
+        case Entry.state(entry) do
+          :waiting ->
+            :ok = Session.abort(pid)
+            continued(state, Session.continue(pid))
 
-      _other ->
-        NoticeWorkflow.publish(state, "Only a waiting, failed or stopped task can be retried")
+          retryable when retryable in [:failed, :stopped] ->
+            continued(state, Session.continue(pid))
+
+          _other ->
+            NoticeWorkflow.publish(state, "Only a waiting, failed or stopped task can be retried")
+        end
     end
   catch
     :exit, _reason -> NoticeWorkflow.publish(state, "That task's session is not running")

@@ -16,6 +16,44 @@ defmodule MingaAgent.DraftAttachment do
 
   @max_bytes 32_768
   @media_type "text/plain"
+  @max_batch_entries 128
+  @max_batch_bytes 1_048_576
+
+  @doc "Maximum total retained text resolved for one attached prompt."
+  @spec max_batch_bytes() :: pos_integer()
+  def max_batch_bytes, do: @max_batch_bytes
+
+  @doc "Checks a complete ordered batch before staging any artifact."
+  @spec validate_text_batch([text_snapshot()]) :: :ok | {:error, term()}
+  def validate_text_batch(snapshots) do
+    snapshots
+    |> Enum.reduce_while({0, 0}, fn
+      {kind, source, label, text}, {count, bytes}
+      when kind in [:selection, :buffer, :file, :diagnostics] and
+             is_binary(text) and byte_size(text) in 1..@max_bytes ->
+        cond do
+          count == @max_batch_entries or bytes + byte_size(text) > @max_batch_bytes ->
+            {:halt, {:error, :draft_attachments_too_large}}
+
+          not (valid_label?(source) and valid_label?(label) and String.valid?(text)) ->
+            {:halt, {:error, :invalid_attachment_text}}
+
+          true ->
+            {:cont, {count + 1, bytes + byte_size(text)}}
+        end
+
+      _, _ ->
+        {:halt, {:error, :invalid_attachment_text}}
+    end)
+    |> case do
+      {:error, _} = error -> error
+      {_, _} -> :ok
+    end
+  end
+
+  @spec valid_label?(term()) :: boolean()
+  defp valid_label?(value),
+    do: is_binary(value) and byte_size(value) in 1..4096 and String.valid?(value)
 
   @doc "Returns the maximum exact text payload admitted for one snapshot."
   @spec max_bytes() :: pos_integer()

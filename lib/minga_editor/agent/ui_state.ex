@@ -443,11 +443,14 @@ defmodule MingaEditor.Agent.UIState do
 
   @doc "Returns a renderer-boundary copy whose transcript travels separately as presentation changes."
   @spec render_snapshot(t()) :: t()
-  def render_snapshot(%__MODULE__{panel: panel} = state) do
-    case Panel.render_snapshot(panel) do
-      ^panel -> state
-      snapshot -> %{state | panel: snapshot}
-    end
+  def render_snapshot(%__MODULE__{panel: panel, chat_lifecycle: lifecycle} = state) do
+    lifecycle =
+      case lifecycle do
+        {:failed, failure} -> {:failed, StartFailure.render_snapshot(failure)}
+        other -> other
+      end
+
+    %{state | panel: Panel.render_snapshot(panel), chat_lifecycle: lifecycle}
   end
 
   @doc "Records transcript scroll metrics observed during rendering."

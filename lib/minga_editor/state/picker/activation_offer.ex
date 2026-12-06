@@ -72,6 +72,18 @@ defmodule MingaEditor.State.Picker.ActivationOffer do
   @spec offered_items(t()) :: [item_entry()]
   def offered_items(%__MODULE__{items: items}), do: items
 
+  @doc "Keeps the opaque wire activation IDs, without the attachment choice's private identity or payload."
+  @spec attachment_display(t()) :: t()
+  def attachment_display(%__MODULE__{} = offer) do
+    %{
+      offer
+      | items:
+          Enum.map(offer.items, fn {id, index, item} ->
+            {id, index, Item.attachment_display(item)}
+          end)
+    }
+  end
+
   @doc "Resolves an item only when both opaque identity components match this offer."
   @spec resolve_item(t(), non_neg_integer(), non_neg_integer()) ::
           {:ok, non_neg_integer(), Item.t()} | :error
