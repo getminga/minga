@@ -34,6 +34,8 @@ func (s scene) inputTarget() inputTarget {
 		target.offer = s.chrome[generated.OPGuiActMenu].ActMenu.OfferID
 	case pickerFocusSurface:
 		target.generation = uint64(s.chrome[generated.OPGuiPicker].Picker.Generation)
+	case hoverFocusSurface:
+		target.offer = s.chrome[generated.OPGuiHoverAction].HoverAction.Offer
 	default:
 		id := uint16(owner.WindowID)
 		if owner.Surface == 2 && s.chrome[generated.OPGuiAgentChat].AgentChat.InputFocused {
@@ -103,6 +105,9 @@ func (f *frontend) modalFocus() (gtk.Widgetter, focusable, bool) {
 			return confirmation.panel, confirmation.question, true
 		}
 		return nil, nil, true
+	}
+	if f.owner().Surface == hoverFocusSurface && f.chromeView.hoverFocus != nil {
+		return f.chromeView.hover, f.chromeView.hoverFocus, true
 	}
 	return nil, nil, false
 }
@@ -320,7 +325,7 @@ func (f *frontend) acceptsText() bool {
 	if owner.Surface == 16 {
 		return f.actMenuAcceptsText()
 	}
-	if owner.Surface == 14 {
+	if owner.Surface == 14 || owner.Surface == hoverFocusSurface {
 		return false
 	}
 	if owner.Surface == 2 {
