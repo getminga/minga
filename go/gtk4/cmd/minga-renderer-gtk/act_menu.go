@@ -389,7 +389,7 @@ func (ui *actMenuView) afterPaint() {
 }
 
 func actMenuPosition(windowWidth, bottom, width, height, anchorX, anchorY, pitch int) (x, y int) {
-	x, y = (windowWidth-width)/2, (bottom-height)/2
+	x, y = centeredModalPosition(windowWidth, bottom, width, height)
 	if anchorX >= 0 && anchorY >= 0 {
 		x, y = anchorX, anchorY+pitch+chromeGap
 		if y+height > bottom-chromeInset {
@@ -456,8 +456,13 @@ func (f *frontend) showActMenu() {
 	w, h := f.modalSize()
 	ui.root.SetSizeRequest(w, h)
 	ui.scrim.SetSizeRequest(w, h)
-	bottom := f.height - f.minibufferAreaHeight()
-	width := max(1, min(actMenuWidth, f.width-2*chromeInset))
+	anchorX, anchorY := f.actMenuAnchor(menu)
+	centered := anchorX < 0 || anchorY < 0
+	spaceWidth, bottom := f.width, f.height-f.minibufferAreaHeight()
+	if centered {
+		spaceWidth, bottom = w, h
+	}
+	width := max(1, min(actMenuWidth, spaceWidth-2*chromeInset))
 	budget := max(1, bottom-2*chromeInset)
 	_, titleHeight, _, _ := ui.title.Measure(gtk.OrientationVertical, max(1, width-2*chromeInset))
 	_, bodyHeight, _, _ := ui.body.Measure(gtk.OrientationVertical, width)
@@ -471,8 +476,16 @@ func (f *frontend) showActMenu() {
 	ui.titleScroll.SetSizeRequest(width, titleHeight)
 	ui.bodyScroll.SetSizeRequest(width, bodyHeight)
 	ui.panel.SetSizeRequest(width, height)
-	anchorX, anchorY := f.actMenuAnchor(menu)
-	x, y := actMenuPosition(f.width, max(1, bottom), width, height, anchorX, anchorY, f.rowHeight)
-	x, y = f.editorToWindow(x, y)
+	if centered {
+		// GtkFixed sizes a child to its native requisition. The title,
+		// controls and scroll views can require more than our row budget.
+		// Center that measured card, not the requested minimum.
+		_, width, _, _ = ui.panel.Measure(gtk.OrientationHorizontal, -1)
+		_, height, _, _ = ui.panel.Measure(gtk.OrientationVertical, width)
+	}
+	x, y := actMenuPosition(spaceWidth, max(1, bottom), width, height, anchorX, anchorY, f.rowHeight)
+	if !centered {
+		x, y = f.editorToWindow(x, y)
+	}
 	ui.root.Move(ui.panel, float64(x), float64(y))
 }

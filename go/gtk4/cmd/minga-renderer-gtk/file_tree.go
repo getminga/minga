@@ -137,15 +137,57 @@ func (f *frontend) publishSidebar() {
 	}
 	if f.sidebar == nil {
 		ui := f.newFileTree(item.ID)
-		f.sidebar = ui
 		f.split.SetStartChild(ui.panel)
-		// The native Paned owns this allocation and clamps it against the
-		// trailing column's measured minimum, including at compact widths.
-		preferred := clamp(max(240, int(item.PreferredWidth)*max(1, f.cellWidth)), 180, 560)
-		available := f.root.Width()
-		f.split.SetPosition(max(1, min(preferred, max(140, available-280), available-max(1, f.cellWidth))))
+		f.sidebar = ui
+		f.sidebarPreferred = clamp(max(240, int(item.PreferredWidth)*max(1, f.cellWidth)), 180, 560)
+		f.resizeSidebar()
 	}
 	f.sidebar.update(f, tree)
+}
+
+// available excludes the native divider. Keep a readable editor wherever
+// possible, then yield only as far as the compact sidebar and one source cell.
+func sidebarWidth(preferred, available, cellWidth int) int {
+	upper := max(1, min(560, max(140, available-280), available-max(1, cellWidth)))
+	return clamp(preferred, min(180, upper), upper)
+}
+
+func (f *frontend) sidebarSpace() int {
+	// The internal divider is a native Paned child, not a grid column.
+	start, end := glib.InternObject(f.split.StartChild()).Native(), glib.InternObject(f.split.EndChild()).Native()
+	for child := f.split.FirstChild(); child != nil; child = gtk.BaseWidget(child).NextSibling() {
+		if native := glib.InternObject(child).Native(); native != start && native != end {
+			width, _, _, _ := gtk.BaseWidget(child).Measure(gtk.OrientationHorizontal, -1)
+			return max(1, f.root.Width()-width)
+		}
+	}
+	return max(1, f.root.Width())
+}
+
+func (f *frontend) resizeSidebar() {
+	if f.sidebar == nil || f.sizingSidebar {
+		return
+	}
+	f.sidebarAvailable = f.sidebarSpace()
+	f.sidebarPresented = sidebarWidth(f.sidebarPreferred, f.sidebarAvailable, f.cellWidth)
+	if f.split.Position() != f.sidebarPresented {
+		f.sizingSidebar = true
+		f.split.SetPosition(f.sidebarPresented)
+		f.sizingSidebar = false
+	}
+}
+
+func (f *frontend) sidebarPositionChanged() {
+	if f.sidebar == nil || f.sizingSidebar {
+		return
+	}
+	if available := f.sidebarSpace(); available == f.sidebarAvailable {
+		position := sidebarWidth(f.split.Position(), available, f.cellWidth)
+		if position != f.sidebarPresented {
+			f.sidebarPreferred = clamp(position, 180, 560)
+		}
+	}
+	f.resizeSidebar()
 }
 
 func (f *frontend) newFileTree(id string) *fileTreeView {
@@ -446,9 +488,14 @@ func (ui *fileTreeView) updateRows(f *frontend, tree protocol.FileTree) {
 		row := ui.rows[model.ID]
 		edit := treeEdit(model)
 		if row != nil && row.edit != nil && row.edit.identity == edit {
+			// A new authoritative presentation for this same edit is the
+			// result of accepting its previous confirmation. Text may be
+			// identical on failure, so content equality is not an ack.
+			if row.generation != tree.Generation {
+				row.edit.pending = false
+			}
 			if row.edit.authored != model.EditingText {
 				row.edit.authored = model.EditingText
-				row.edit.pending = false
 				row.edit.widget.SetText(model.EditingText)
 			}
 			row.generation, row.model = tree.Generation, model

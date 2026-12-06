@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
@@ -23,6 +24,22 @@ func treeSidebar() protocol.ChromePayload {
 	return protocol.ChromePayload{Opcode: generated.OPGuiSidebars, Sidebars: protocol.Sidebars{
 		Visible: true, ActiveID: "project", Items: []protocol.Sidebar{{ID: "project", SemanticKind: "file_tree", Visible: true}, {ID: "git", SemanticKind: "git_status", Visible: true}},
 	}}
+}
+
+func TestNativeSidebarSizingBounds(t *testing.T) {
+	for _, tc := range []struct{ preference, available, cell, want int }{
+		{300, 1199, 10, 300},
+		{900, 1199, 10, 560},
+		{10, 1199, 10, 180},
+		{560, 479, 10, 199},
+		{180, 419, 10, 140},
+		{560, 149, 10, 139},
+		{560, 20, 10, 10},
+	} {
+		if got := sidebarWidth(tc.preference, tc.available, tc.cell); got != tc.want {
+			t.Fatalf("sidebarWidth(%d,%d,%d) = %d, want %d", tc.preference, tc.available, tc.cell, got, tc.want)
+		}
+	}
 }
 
 func TestFileTreeTransactionSelectionAndHost(t *testing.T) {
@@ -187,17 +204,50 @@ func TestNativeFileTreeEntryCommitOwner(t *testing.T) {
 	if len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIFileTreeEditConfirm(0x12345678, "oldλ")) {
 		t.Fatalf("entry activation = %x", packets)
 	}
+	// A selection-only or unrelated publication cannot unlock an in-flight attempt.
+	ui.update(&f, p.Tree)
+	entry.widget.Object.Emit("activate")
+	if len(packets) != 1 {
+		t.Fatal("duplicate confirmation before authoritative result")
+	}
+	// A failed attempt is re-presented under the same token. The second result
+	// has identical text, but a new authoritative generation.
+	p.Tree.Generation++
+	p.Tree.Rows = slices.Clone(p.Tree.Rows)
+	p.Tree.Rows[1].EditingText = "oldλ"
+	f.scene.chrome[generated.OPGuiFileTree] = p
+	ui.update(&f, p.Tree)
+	entry.widget.Object.Emit("activate")
+	if ui.entry != entry || len(packets) != 2 {
+		t.Fatal("first failed attempt did not reopen the entry")
+	}
+	p.Tree.Generation++
+	f.scene.chrome[generated.OPGuiFileTree] = p
+	ui.update(&f, p.Tree)
+	entry.widget.Object.Emit("activate")
+	if ui.entry != entry || len(packets) != 3 || !bytes.Equal(packets[1], packets[2]) {
+		t.Fatal("identical failed attempt did not reopen for retry")
+	}
+	p.Tree.Generation++
+	f.scene.chrome[generated.OPGuiFileTree] = p
+	ui.update(&f, p.Tree)
+	ui.finishEdit(&f, entry, true)
+	if len(packets) != 4 || !bytes.Equal(packets[3], protocol.EncodeGUIFileTreeEditCancel()) {
+		t.Fatal("identical failed attempt did not reopen for cancellation")
+	}
+	p.Tree.Rows = slices.Clone(p.Tree.Rows)
+	p.Tree.Rows[1].EditingText = "old"
 	p.Tree.Rows[1].EditingToken++
 	f.scene.chrome[generated.OPGuiFileTree] = p
 	f.scene.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: fileTreeEditSurface, Responder: 3, Generation: p.Tree.Rows[1].EditingToken}}
 	ui.update(&f, p.Tree)
 	entry.widget.Object.Emit("activate")
 	ui.finishEdit(&f, entry, true)
-	if len(packets) != 1 || ui.entry == entry || ui.entry.widget.Text() != "old" {
+	if len(packets) != 4 || ui.entry == entry || ui.entry.widget.Text() != "old" {
 		t.Fatalf("retired native entry could affect replacement: %x", packets)
 	}
 	ui.finishEdit(&f, ui.entry, true)
-	if len(packets) != 2 || !bytes.Equal(packets[1], protocol.EncodeGUIFileTreeEditCancel()) {
+	if len(packets) != 5 || !bytes.Equal(packets[4], protocol.EncodeGUIFileTreeEditCancel()) {
 		t.Fatalf("replacement cancel = %x", packets)
 	}
 	empty := protocol.FileTree{Visible: true, Status: fileTreeEmpty, Generation: 8, Empty: &generated.EmptyList{
@@ -208,14 +258,14 @@ func TestNativeFileTreeEntryCommitOwner(t *testing.T) {
 	ui.update(&f, empty)
 	action := ui.emptyRows[0].Child().(*gtk.Button)
 	action.Emit("clicked")
-	if len(packets) != 3 || !bytes.Equal(packets[2], protocol.EncodeGUIExecuteCommand("tree_new_file")) {
+	if len(packets) != 6 || !bytes.Equal(packets[5], protocol.EncodeGUIExecuteCommand("tree_new_file")) {
 		t.Fatalf("authored empty action did not dispatch: %x", packets)
 	}
 	loading := protocol.FileTree{Visible: true, Status: fileTreeLoading, Generation: 9}
 	f.scene.chrome[generated.OPGuiFileTree] = protocol.ChromePayload{Tree: loading}
 	ui.update(&f, loading)
 	action.Emit("clicked")
-	if len(packets) != 3 || ui.list.FirstChild() == nil || ui.list.FirstChild().(*gtk.ListBoxRow).Child().(*gtk.Label).Text() != "Loading files…" {
+	if len(packets) != 6 || ui.list.FirstChild() == nil || ui.list.FirstChild().(*gtk.ListBoxRow).Child().(*gtk.Label).Text() != "Loading files…" {
 		t.Fatal("loading retained stale empty action or failed to present state")
 	}
 	failure := protocol.FileTree{Visible: true, Status: fileTreeError, Generation: 9, Error: "Folder unavailable"}

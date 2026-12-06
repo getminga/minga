@@ -112,13 +112,16 @@ func TestPickerWindowKeepsLateSelectionVisibleWithGroupedHeaders(t *testing.T) {
 	}
 }
 
-func TestPickerTopKeepsNativeRowsAboveFooter(t *testing.T) {
-	const bottom, height = 140, 112
-	if got := pickerTop(98, bottom, height); got != 28 {
-		t.Fatalf("picker at %d clips behind its footer; want 28", got)
-	}
-	if got := pickerTop(16, bottom, height); got != 16 {
-		t.Fatalf("picker moved from an anchor that already fits: %d", got)
+func TestCenteredModalUsesWholeNativeWindow(t *testing.T) {
+	for _, tc := range []struct{ w, h, cardW, cardH, x, y int }{
+		{1200, 754, 680, 300, 260, 227},
+		{480, 574, 480, 300, 0, 137},
+		{100, 100, 120, 120, 0, 0},
+	} {
+		x, y := centeredModalPosition(tc.w, tc.h, tc.cardW, tc.cardH)
+		if x != tc.x || y != tc.y {
+			t.Fatalf("center (%d,%d), want (%d,%d)", x, y, tc.x, tc.y)
+		}
 	}
 }
 

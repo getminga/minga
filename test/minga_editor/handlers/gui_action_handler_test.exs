@@ -1096,6 +1096,49 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     end
   end
 
+  @tag :tmp_dir
+  test "identical failed native creates publish a new result under the same edit token", %{
+    sidebar_registry: table,
+    tmp_dir: root
+  } do
+    {state, _target} = targeted_tree_state(table, root)
+    generation = FileTreeState.presentation_generation(state.workspace.file_tree)
+
+    state =
+      GuiActionHandler.dispatch(state, %MingaEditor.Target{
+        surface: :file_tree,
+        intent: :new_file,
+        generation: generation,
+        item_id: ""
+      })
+
+    token = FileTreeState.editing(state.workspace.file_tree).token
+    text = "active.txt/child.txt"
+    attempt = {:file_tree_edit_confirm, token, text}
+
+    state = GuiActionHandler.dispatch(state, attempt)
+    first_generation = FileTreeState.presentation_generation(state.workspace.file_tree)
+    assert first_generation != generation
+    assert %{token: ^token, text: ^text} = FileTreeState.editing(state.workspace.file_tree)
+
+    state = GuiActionHandler.dispatch(state, attempt)
+    second_generation = FileTreeState.presentation_generation(state.workspace.file_tree)
+    assert second_generation != first_generation
+    assert %{token: ^token, text: ^text} = FileTreeState.editing(state.workspace.file_tree)
+    assert %{surface: :inline_edit, generation: ^token} = FocusOwner.derive(state)
+    assert File.read!(Path.join(root, "active.txt")) == "active"
+    refute File.exists?(Path.join(root, text))
+
+    stale = GuiActionHandler.dispatch(state, {:file_tree_edit_confirm, token + 1, "wrong.txt"})
+    assert FileTreeState.presentation_generation(stale.workspace.file_tree) == second_generation
+    assert %{token: ^token, text: ^text} = FileTreeState.editing(stale.workspace.file_tree)
+    refute File.exists?(Path.join(root, "wrong.txt"))
+
+    cancelled = GuiActionHandler.dispatch(state, :file_tree_edit_cancel)
+    assert %{surface: :file_tree} = FocusOwner.derive(cancelled)
+    refute FileTreeState.editing(cancelled.workspace.file_tree)
+  end
+
   test "completion acceptance uses the named candidate instead of the highlighted candidate", %{
     sidebar_registry: table
   } do
