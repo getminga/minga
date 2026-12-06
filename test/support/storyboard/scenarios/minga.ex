@@ -922,6 +922,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     assert review_text_has?(model, "2 of 4 changes kept")
     assert review_text_has?(model, "In a file: ]h next change")
     assert review_text_has?(model, ":copen reopens quickfix")
+    segments = Model.modeline_segments(model)
+
+    case Enum.find(segments, &(&1.id == :filename)) do
+      %{text: "*minga-review*"} ->
+        refute Enum.any?(segments, &(&1.id == :change))
+
+      %{text: filename} ->
+        assert filename =~ Path.basename(@review_file)
+
+        assert %{
+                 text: "change 1/2",
+                 target: {:task_review_selection, :task_review_next, _},
+                 key: "]h"
+               } =
+                 Enum.find(segments, &(&1.id == :change))
+    end
+
     model |> assert_focus(:editor) |> assert_mode(:normal)
   end
 

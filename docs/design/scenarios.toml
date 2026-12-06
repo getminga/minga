@@ -1279,6 +1279,7 @@ exits = [
   { key = "=", click = "Diff", to = "minga.review.diff_inline" },
   { key = "Y", click = "Keep all", to = "minga.review.keep_all.confirm" },
   { key = "]h / [h", click = "change row", to = "minga.review.buffer", note = "Selects a change without leaving review." },
+  { key = "]h", click = "native modeline change chip", to = "minga.review.buffer", note = "Advances from the presented selection, wrapping as the Review key does." },
   { key = "↩", click = "Go to", to = "minga.review.in_file" },
   { key = "q", click = "Close", to = "edit.plain" },
   { key = "q (while Minga works here)", click = "", to = "edit.working" },

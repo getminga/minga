@@ -533,6 +533,26 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:execute_command, "task_review_selection:" <> target}) do
+    with [command, window, generation, offer, source, source_generation, version] <-
+           String.split(target, ":", parts: 7),
+         action when action != nil <- task_review_modeline_command(command),
+         {window, ""} when window > 0 <- Integer.parse(window),
+         {generation, ""} when generation > 0 <- Integer.parse(generation),
+         {offer, ""} when offer > 0 <- Integer.parse(offer),
+         {source, ""} when source > 0 <- Integer.parse(source),
+         {source_generation, ""} when source_generation > 0 <- Integer.parse(source_generation),
+         {version, ""} when version >= 0 <- Integer.parse(version) do
+      TaskReviewWorkflow.activate_modeline_selection(
+        state,
+        action,
+        {window, generation, offer, source, source_generation, version}
+      )
+    else
+      _mismatch -> state
+    end
+  end
+
   defp dispatch_action(state, {:execute_command, "copy_git_path:" <> target}) do
     panel = SidebarWorkflow.git_status_panel(state)
 
@@ -1400,6 +1420,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp validate_presented_review_owner(_state, _buffer, _owner), do: :stale
+
+  @spec task_review_modeline_command(String.t()) :: :task_review_next | :diagnostics_list | nil
+  defp task_review_modeline_command("task_review_next"), do: :task_review_next
+  defp task_review_modeline_command("diagnostics_list"), do: :diagnostics_list
+  defp task_review_modeline_command(_unknown), do: nil
 
   @spec route_panel_action_to_extension(state(), String.t(), atom() | String.t(), map()) ::
           state()

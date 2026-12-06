@@ -14,9 +14,17 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
   @typedoc "A text style option, as custom modeline segments declare them."
   @type style :: keyword()
 
+  @typedoc "The presented Review document, selection offer, and exact source pane and text revision."
+  @type task_review_selection ::
+          {review_window :: non_neg_integer(), document_generation :: pos_integer(),
+           offer :: pos_integer(), source_window :: non_neg_integer(),
+           source_generation :: pos_integer(), source_version :: non_neg_integer()}
+
   @type review_target ::
           {:next_minga_change, non_neg_integer(), pid(), non_neg_integer(), pos_integer(),
            non_neg_integer()}
+          | {:task_review_selection, :task_review_next | :diagnostics_list,
+             task_review_selection()}
 
   @type t :: %__MODULE__{
           id: atom(),

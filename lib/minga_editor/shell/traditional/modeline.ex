@@ -527,7 +527,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
             drop: @never,
             target: Map.get(ctx.data, :change_target),
             key: "]h",
-            label: "Minga's change #{index} of #{total}"
+            label: change_label(Map.get(ctx.data, :change_target), index, total)
           }
         ]
 
@@ -535,6 +535,12 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         []
     end
   end
+
+  @spec change_label(Segment.review_target() | nil, pos_integer(), pos_integer()) :: String.t()
+  defp change_label({:task_review_selection, :task_review_next, _}, index, total),
+    do: "Next change (Minga's change #{index} of #{total})"
+
+  defp change_label(_target, index, total), do: "Minga's change #{index} of #{total}"
 
   @spec git_segment(context()) :: [Segment.t()]
   defp git_segment(ctx) do
@@ -717,7 +723,14 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       label: "#{count} #{plural(count, noun, noun <> "s")}"
     }
 
-    with_leader_key(segment, ctx, @diagnostics_keys)
+    case Map.get(ctx.data, :change_target) do
+      {:task_review_selection, :task_review_next, selection} ->
+        segment = with_command_key(segment, ctx, :diagnostics_list)
+        %{segment | target: {:task_review_selection, :diagnostics_list, selection}}
+
+      _other ->
+        with_leader_key(segment, ctx, @diagnostics_keys)
+    end
   end
 
   # A failed language server is a persistent problem: it takes the diagnostics slot and never drops.
