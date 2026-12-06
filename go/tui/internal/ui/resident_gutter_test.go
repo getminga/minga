@@ -300,6 +300,56 @@ func TestHiddenNumbersKeepFoldAndAuthorshipInsideReservation(t *testing.T) {
 	}
 }
 
+func TestHiddenNumbersPreserveFullWidthAnnotationsAndTheirVisibleTargets(t *testing.T) {
+	const windowID, epoch, generation, revision = 7, 10, 41, 11
+	head := protocol.AuthoredGutterRegion{Role: protocol.AuthoredGutterPending, Unit: 42, FirstLine: 0, LastLine: 0}
+	for _, sign := range []string{"AB", "界"} {
+		for _, tc := range []struct {
+			name       string
+			display    byte
+			generation uint64
+			mark       string
+			packet     []byte
+		}{
+			{"no fold", 0, 0, "▚", protocol.EncodeGUIReviewRibbonAct(windowID, revision, head, 0, 2)},
+			{"closed fold", 1, generation, "▸", protocol.EncodeGUIFoldToggleAtLine(windowID, generation, 0)},
+			{"open fold off cursor", 4, generation, " ", protocol.EncodeGUIFoldToggleAtLine(windowID, generation, 0)},
+		} {
+			t.Run(sign+"/"+tc.name, func(t *testing.T) {
+				window := residentWindowCommand(windowID, epoch, 3, protocol.CommandWindowContent)
+				window.Window.AccessibilityGeneration = tc.generation
+				window.Window.Geometry.ContentRect = protocol.Rect{Width: 9, Height: 3}
+				window.Window.Geometry.TextRect = protocol.Rect{Col: 3, Width: 6, Height: 3}
+				window.Window.Geometry.ViewportRows = 3
+				window.Window.Rows[0].Text = "123456"
+				gutter := residentGutterCommand(windowID, epoch, 3, false, map[uint32]protocol.GutterEntry{
+					0: {BufferLine: 0, DisplayType: tc.display, SignType: 8, SignText: sign, FoldEndLine: 2},
+				})
+				gutter.Chrome.WindowGutter.LineNumberWidth = 0
+				gutter.Chrome.WindowGutter.LineNumberStyle = 3
+				gutter.Chrome.WindowGutter.SignColWidth = 3
+				gutter.Chrome.WindowGutter.CursorLine = 1
+				gutter.Chrome.WindowGutter.AuthorshipUpdate = &protocol.GutterAuthorshipUpdate{
+					Kind: protocol.GutterAuthorshipSnapshot, Revision: revision, Added: []protocol.AuthoredGutterRegion{head},
+				}
+				model := applyTo(t, New(9, 15, nil), beginFrame(1, 0), testThemeCommand(), window, gutter, commitFrame(1))
+				view := model.View()
+				line := strings.SplitN(xansi.Strip(view.Content), "\n", 2)[0]
+				if want := sign + tc.mark + "123456"; line != want {
+					t.Fatalf("painted row = %q, want %q", line, want)
+				}
+				for col, want := range [][]byte{nil, nil, tc.packet} {
+					view.OnMouse(tea.MouseClickMsg(tea.Mouse{X: col, Y: 0, Button: tea.MouseLeft}))
+					hit := model.presentedClick.take()
+					if hit.claimed != (want != nil) || !bytes.Equal(hit.packet, want) {
+						t.Errorf("click on column %d: sent %x, want %x", col, hit.packet, want)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestFoldClickKeepsTheFlushedColumnBesideASign(t *testing.T) {
 	const windowID, epoch = 7, 10
 	window := residentWindowCommand(windowID, epoch, 3, protocol.CommandWindowContent)

@@ -2430,7 +2430,7 @@ func TestPresentationScrollUsesMatchingOverscanGutterRows(t *testing.T) {
 
 	model.previewVerticalScroll(model.frames.Windows[7], 1)
 	scrolled := strings.Join(stripRenderedLines(model.renderWindowRows(model.frames.Windows[7])), "|")
-	if !strings.Contains(scrolled, "C bottom") || strings.Contains(scrolled, "D bottom") {
+	if !strings.Contains(scrolled, "C bottom") || !strings.Contains(scrolled, "D below") || strings.Contains(scrolled, "D bottom") {
 		t.Fatalf("locally shifted content should keep matching gutter rows, got %q", scrolled)
 	}
 }

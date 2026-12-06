@@ -338,24 +338,29 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 		var twist gutterTwist
 		var reviewMark protocol.GutterReviewMarkKind
 		var entry protocol.GutterEntry
-		var hasEntry bool
+		var hasEntry, entryLoaded bool
 		if hasGutter && gutterWidth > 0 {
-			if trackFolds {
-				entry, hasEntry = presentedGutterEntry(resident, gutter, sourceRowIndex, row, hasRow)
-			}
 			if hasRow {
 				reviewMark = gutter.ReviewMarks[row.ID]
 				twist = gutterTwistAt(gutter.Authorship, row, rowIndex, painted.rows[:min(height, len(painted.rows))])
 			}
+			// A hidden-number twist may share unused gutter space with the sign.
+			// Resolve the same entry for its hit target even without fold tracking.
+			if trackFolds || (gutterHits != nil && twist.ink != 0 && gutter.LineNumberWidth == 0) {
+				entry, hasEntry = presentedGutterEntry(resident, gutter, sourceRowIndex, row, hasRow)
+				entryLoaded = true
+			}
 			// During a fold reveal each target names the row painted here, so a press acts on the row the user saw.
 			if gutterHits != nil {
 				if twist.ink != 0 {
-					*gutterHits = append(*gutterHits, gutterActHit{
-						x: x + gutterTwistCell(gutter), y: y + rowIndex, glyph: gutterTwistVariant(twist.ink).Token().Glyph,
-						window: window.ID, revision: gutter.Authorship.Revision, head: twist.head, authored: true,
-					})
+					if cell := gutterTwistCell(gutter, entry, hasEntry, reviewMark); cell >= 0 {
+						*gutterHits = append(*gutterHits, gutterActHit{
+							x: x + cell, y: y + rowIndex, glyph: gutterTwistVariant(twist.ink).Token().Glyph,
+							window: window.ID, revision: gutter.Authorship.Revision, head: twist.head, authored: true,
+						})
+					}
 				}
-				if hasEntry && gutter.SignColWidth > gutterSignCells && gutterFoldGlyph(entry) != "" {
+				if trackFolds && hasEntry && gutter.SignColWidth > gutterSignCells && gutterFoldGlyph(entry) != "" {
 					// An open fold off the cursor row keeps its click target on the blank cell its mark leaves.
 					glyph := gutterFoldMark(entry, cursor)
 					if glyph == "" {
@@ -409,7 +414,7 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 		}
 		gutterText := ""
 		if hasGutter && gutterWidth > 0 {
-			if !trackFolds {
+			if !entryLoaded {
 				entry, hasEntry = presentedGutterEntry(resident, gutter, sourceRowIndex, row, hasRow)
 			}
 			gutterText = m.renderGutterEntry(gutter, cursor, entry, hasEntry, twist.ink, reviewMark, cursorline, cursorlineBG)
@@ -1413,13 +1418,22 @@ func gutterRenderWidth(gutter protocol.Gutter) int {
 	return int(gutter.LineNumberWidth) + int(gutter.SignColWidth)
 }
 
-func gutterTwistCell(gutter protocol.Gutter) int {
-	if gutter.LineNumberWidth == 0 {
-		// Use the leading sign cell when there is no number padding;
-		// the fold control must keep its own cell.
+// gutterTwistCell chooses only a cell the BEAM has reserved. With numbers
+// hidden, a two-cell annotation keeps both sign cells. The twist may then use
+// the fold cell only when no fold control (including an unpainted open fold)
+// owns it. If all three cells are occupied, omit the twist and its hit target.
+func gutterTwistCell(gutter protocol.Gutter, entry protocol.GutterEntry, hasEntry bool, reviewMark protocol.GutterReviewMarkKind) int {
+	if gutter.LineNumberWidth != 0 {
+		return gutterRenderWidth(gutter) - 1
+	}
+	if !hasEntry || reviewMark == protocol.GutterReviewRemoved || entry.SignType != 8 ||
+		displayWidth(strings.TrimRight(entry.SignText, " ")) < gutterSignCells {
 		return 0
 	}
-	return gutterRenderWidth(gutter) - 1
+	if gutter.SignColWidth > gutterSignCells && gutterFoldGlyph(entry) == "" {
+		return gutterFoldCell(gutter)
+	}
+	return -1
 }
 
 // gutterCursor is the cursor as the gutter draws it.
@@ -1449,7 +1463,11 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 		bg = clBG
 	}
 	leadingMark, mark := "", ""
+	twistCell := -1
 	if twist != 0 {
+		twistCell = gutterTwistCell(gutter, entry, hasEntry, reviewMark)
+	}
+	if twistCell >= 0 {
 		variant := gutterTwistVariant(twist)
 		token := variant.Token()
 		markBg := bg
@@ -1469,7 +1487,7 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 			markStyle = markStyle.Background(palette.Role(token.Shade))
 		}
 		mark = markStyle.Render(token.Glyph)
-		if gutter.LineNumberWidth == 0 {
+		if gutter.LineNumberWidth == 0 && twistCell == 0 {
 			leadingMark, mark = mark, ""
 		}
 		width--
@@ -1498,7 +1516,7 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 		numberStyle = numberStyle.Foreground(m.palette().GitAdded())
 	}
 	content := numberStyle.Render(m.gutterLineNumber(gutter, cursor, entry))
-	// The columns read number, sign, fold mark on every frontend: the mark sits in the cell beside the text's padding.
+	// Number, sign, fold mark, then number padding when present.
 	signWidth := int(gutter.SignColWidth)
 	hasFoldCell := signWidth > gutterSignCells
 	if hasFoldCell {
@@ -1521,7 +1539,7 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 		}
 		content += signStyle.Render(sign)
 	}
-	if hasFoldCell {
+	if hasFoldCell && twistCell != gutterFoldCell(gutter) {
 		fold := gutterFoldMark(entry, cursor)
 		if fold == "" {
 			content += cellStyle.Render(" ")
