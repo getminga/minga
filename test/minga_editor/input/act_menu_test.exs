@@ -77,6 +77,8 @@ defmodule MingaEditor.Input.ActMenuTest do
 
     assert keep.label == "Keep change"
     assert reject.label == "Reject change"
+    assert keep.detail == "Accept replacement on 48 lines"
+    assert reject.detail == "Remove Minga text; restore 288 bytes"
 
     assert {:handled, kept} = ActMenuInput.handle_key(open, ?y, 0)
     assert NoticeWorkflow.message(kept) == "Kept 1 Minga change"
@@ -96,11 +98,13 @@ defmodule MingaEditor.Input.ActMenuTest do
 
     state = send_keys_sync(ctx, "g.")
 
-    assert %{title: "○ Minga’s change · 48 lines · unreviewed", lead: [keep, reject]} =
+    assert %{title: "○ Selection · 48 lines · 1 whole Minga change", lead: [keep, reject]} =
              state |> ActMenuWorkflow.current() |> ActMenu.model()
 
     assert keep.label == "Keep change"
     assert reject.label == "Reject change"
+    assert keep.detail == "Accept Minga text on 48 lines; leave removals"
+    assert reject.detail == "Remove Minga text; restore 288 bytes; your edits stay"
     send_keys_sync(ctx, "y")
     assert Buffer.prepare_review(buffer, {:task, {:minga, "task"}}) == :empty
     assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "other"}})
@@ -111,11 +115,62 @@ defmodule MingaEditor.Input.ActMenuTest do
     buffer = state.workspace.buffers.active
     replace(buffer, {0, 0}, 5, "", "task")
 
-    assert %{title: "○ Minga’s change · 5 bytes removed · unreviewed"} =
+    assert %{title: "○ Minga’s change · 5 bytes removed · unreviewed", lead: [keep, reject]} =
              state
              |> ActMenuWorkflow.open_file(:caret)
              |> ActMenuWorkflow.current()
              |> ActMenu.model()
+
+    assert keep.detail == "Leave 5 bytes removed"
+    assert reject.detail == "Restore 5 bytes"
+    open = ActMenuWorkflow.open_file(state, :caret)
+    assert {:handled, _} = ActMenuInput.handle_key(open, ?n, 0)
+    assert Buffer.content(buffer) == "gone\nstill here\n"
+  end
+
+  test "an insertion into a human line offers removal of only the added text" do
+    state = TestHelpers.base_state(content: "human text\n")
+    buffer = state.workspace.buffers.active
+    replace(buffer, {0, 6}, 0, "added ", "task")
+    :ok = Buffer.move_to(buffer, {0, 6})
+
+    open = ActMenuWorkflow.open_file(state, :caret)
+
+    assert %{
+             title: "○ Minga’s change · 1 line · unreviewed",
+             lead: [keep, reject],
+             selected: selected
+           } =
+             open |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert selected == keep.id
+    assert keep.detail == "Accept added text on 1 line"
+    assert reject.detail == "Remove Minga text"
+    assert {:handled, _} = ActMenuInput.handle_key(open, ?n, 0)
+    assert Buffer.content(buffer) == "human text\n"
+  end
+
+  test "a partial character selection describes the whole offered change and stale pointer Reject is refused" do
+    ctx = start_editor("one\ntwo\nthree\n")
+    buffer = active_buffer(ctx)
+    replace(buffer, {0, 0}, 8, "ONE\nTWO\n", "task")
+    :ok = Buffer.move_to(buffer, {0, 0})
+
+    selection = send_keys_sync(ctx, "vlg.")
+
+    assert %{
+             id: offer,
+             title: "○ Selection · 1 line · 1 whole Minga change",
+             lead: [keep, reject]
+           } =
+             selection |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert keep.detail == "Accept Minga text on 2 lines; leave removals"
+    assert reject.detail == "Remove Minga text; restore 6 bytes; your edits stay"
+    :ok = Buffer.move_to(buffer, {1, 0})
+    refused = ActMenuWorkflow.click(selection, offer, reject.id)
+    assert NoticeWorkflow.message(refused) == "The target changed. Open the act menu again."
+    assert Buffer.content(buffer) == "ONE\nTWO\nthree\n"
   end
 
   test "Enter keeps the exact grouped review at the caret, not the later ribbon" do
@@ -249,24 +304,39 @@ defmodule MingaEditor.Input.ActMenuTest do
     buffer = active_buffer(ctx)
     change(buffer, 0, "ONE", "first")
     change(buffer, 2, "TWO", "second")
+    :ok = Buffer.move_to(buffer, {1, 0})
+    Buffer.insert_text(buffer, "my ")
     :ok = Buffer.move_to(buffer, {0, 0})
 
     selection = send_keys_sync(ctx, "Vjjg.")
 
-    assert %{title: "○ 2 Minga changes · 2 lines · unreviewed"} =
+    assert %{
+             title: "○ Selection · 3 lines · 2 whole Minga changes",
+             lead: [keep, reject],
+             selected: selected
+           } =
              selection |> ActMenuWorkflow.current() |> ActMenu.model()
 
-    send_keys_sync(ctx, "/Reject<CR><Esc>")
-    assert buffer_content(ctx) == "ONE\ngap\nTWO\n"
+    assert selected == keep.id
+    assert keep.detail == "Accept Minga text on 2 lines; leave removals"
+    assert reject.detail == "Remove Minga text; restore 6 bytes; your edits stay"
+
+    filtered = send_keys_sync(ctx, "/Reject")
+
+    assert %{lead: [^reject], rows: [], selected: nil} =
+             filtered |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    send_keys_sync(ctx, "<CR><Esc>")
+    assert buffer_content(ctx) == "ONE\nmy gap\nTWO\n"
     assert editor_mode(ctx) == :visual
     assert buffer_cursor(ctx) == {2, 0}
 
     send_keys_sync(ctx, "g.nn")
-    assert buffer_content(ctx) == "ONE\ngap\nTWO\n"
+    assert buffer_content(ctx) == "ONE\nmy gap\nTWO\n"
     assert editor_mode(ctx) == :visual
 
     send_keys_sync(ctx, "g.ny")
-    assert buffer_content(ctx) == "one\ngap\ntwo\n"
+    assert buffer_content(ctx) == "one\nmy gap\ntwo\n"
   end
 
   test "closing the menu from Insert restores typing at the original point" do

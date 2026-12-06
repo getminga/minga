@@ -2357,6 +2357,25 @@ defmodule Minga.Buffer.UndoHistory do
 
   def keep_sources(%__MODULE__{}, _stale_target), do: {:error, :stale_review}
 
+  @doc "Counts the exact direct inverse splices of an offer, excluding derived formatter whitespace."
+  @spec review_reversal_extent(t(), review_target()) ::
+          {removed :: non_neg_integer(), restored :: non_neg_integer()} | :blocked
+  def review_reversal_extent(%__MODULE__{next_tick: revision} = history, {revision, units}) do
+    groups = Enum.flat_map(units, &elem(&1, 1))
+
+    case review_allowed(history, groups, :reject) do
+      :ok ->
+        history.provenance
+        |> Provenance.review_reversal(groups)
+        |> Enum.reduce({0, 0}, fn {_point, removed, restored}, {remove, restore} ->
+          {remove + removed, restore + byte_size(restored)}
+        end)
+
+      {:blocked, _reason} ->
+        :blocked
+    end
+  end
+
   @doc "Retires proved kept sources without changing the undo tick or the saved version."
   @spec retire_kept(t(), [Provenance.keep_interval()]) :: {t(), [Provenance.byte_range()]}
   def retire_kept(%__MODULE__{} = history, intervals) do

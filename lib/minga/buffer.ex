@@ -1092,10 +1092,10 @@ defmodule Minga.Buffer do
           | {:error, BufferProcess.review_selection_error()}
   defdelegate prepare_review(server, selection), to: BufferProcess
 
-  @doc "Prepares a review decision with its full source footprint and visual-selection ribbon count."
+  @doc "Prepares a review decision with its source footprint, visual selection extent and reversal counts."
   @spec prepare_review_with_extent(t(), BufferProcess.review_selection()) ::
           {:ok, BufferProcess.review_target(), Minga.Buffer.UndoHistory.review_scope(),
-           pos_integer(), Minga.Buffer.ReviewRibbon.extent()}
+           pos_integer(), BufferProcess.review_extent()}
           | :empty
           | {:error, BufferProcess.review_selection_error()}
   defdelegate prepare_review_with_extent(server, selection), to: BufferProcess
