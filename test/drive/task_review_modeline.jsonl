@@ -1,10 +1,12 @@
-# #5135: drive the actual native Review modeline at normal and compact widths. The stand-in's write leaves two separated source changes.
+# #5135: drive the actual native Review modeline at normal and compact widths. Edits in two files leave two source changes.
 # Native stale-reference proof, if supported by list_targets: retain the change chip's actual targetRef before navigating, then after ]h attempt that exact reference without re-listing. Require staleReference and unchanged selection. At this base the driver issues targetRef only for ambiguous AX controls, so the unique change chip cannot supply a reference; a click by old name or coordinate is not a stale semantic witness. The Linux Review journey replays the original encoded selection offer instead.
-{"action":"launch","copy":{"mix.exs":"test/drive/fixtures/mix.exs.fixture"},"files":{"review.txt":"alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\niota\nkappa\n"},"open":"review.txt","config":["set :lsp_auto_start, false"],"agent":[{"reply":"Changing the first and last lines.","edits":[{"write":"review.txt","text":"ALPHA\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\niota\nKAPPA\n"}],"done":"Changed two separated lines."}],"width":1440,"height":900}
+{"action":"launch","copy":{"mix.exs":"test/drive/fixtures/mix.exs.fixture"},"files":{"review.txt":"alpha\nbeta\ngamma\n","z-other.txt":"iota\nkappa\nlambda\n"},"open":"review.txt","config":["set :lsp_auto_start, false"],"agent":[{"reply":"Changing both files.","edits":[{"edit":"review.txt","old":"alpha","new":"ALPHA"},{"edit":"z-other.txt","old":"kappa","new":"KAPPA"}],"done":"Changed both files."}],"width":1440,"height":900}
 {"action":"key","keys":"<Space>av"}
 {"action":"waitFrame","quietMs":12000,"timeoutMs":60000}
-{"action":"text","text":"Change the first and last lines"}
+{"action":"text","text":"Change the first file and the other file"}
 {"action":"key","keys":"<Esc><CR>"}
+{"action":"waitFrame","quietMs":1500}
+{"action":"click","target":"window/button:Approve (y)"}
 {"action":"waitFrame","quietMs":1500}
 {"action":"click","target":"window/button:Approve (y)"}
 {"action":"waitFrame","quietMs":1500}
@@ -16,10 +18,10 @@
 {"action":"capture","name":"normal-first"}
 {"action":"assert","capture":"normal-first","that":"buffer","op":"==","value":"*minga-review* [RO]"}
 {"action":"targets"}
-{"action":"hover","target":"modeline/segment:Next change (Minga's change 1 of 2)"}
+{"action":"hover","target":"modeline/button:Next change (Minga's change 1 of 2)"}
 {"action":"waitFrame","quietMs":800}
 {"action":"capture","name":"normal-hover"}
-{"action":"click","target":"modeline/segment:Next change (Minga's change 1 of 2)"}
+{"action":"click","target":"modeline/button:Next change (Minga's change 1 of 2)"}
 {"action":"waitFrame","quietMs":1000}
 {"action":"capture","name":"normal-click"}
 {"action":"assert","capture":"normal-click","that":"cursor.row","op":"!=","value":"$normal-first.cursor.row"}
@@ -31,10 +33,10 @@
 {"action":"waitFrame","quietMs":1000}
 {"action":"capture","name":"compact-first"}
 {"action":"targets"}
-{"action":"hover","target":"modeline/segment:Next change (Minga's change 1 of 2)"}
+{"action":"hover","target":"modeline/button:Next change (Minga's change 1 of 2)"}
 {"action":"waitFrame","quietMs":800}
 {"action":"capture","name":"compact-hover"}
-{"action":"click","target":"modeline/segment:Next change (Minga's change 1 of 2)"}
+{"action":"click","target":"modeline/button:Next change (Minga's change 1 of 2)"}
 {"action":"waitFrame","quietMs":1000}
 {"action":"capture","name":"compact-click"}
 {"action":"assert","capture":"compact-click","that":"cursor.row","op":"!=","value":"$compact-first.cursor.row"}
