@@ -22,6 +22,8 @@ defmodule MingaEditor.StatusBar.PlanLimitSegmentTest do
   alias MingaEditor.State.Tab
   alias MingaEditor.State.TabBar
   alias MingaEditor.StatusBar.Data
+  alias MingaEditor.State.RouteUsage
+  alias MingaEditor.StatusBar.PlanLimit
   alias MingaEditor.Session.State, as: SessionState
 
   setup do
@@ -85,6 +87,47 @@ defmodule MingaEditor.StatusBar.PlanLimitSegmentTest do
 
     state = report(editor_state(nil), ctx, utilization: 0.9)
     assert plan_limit_segment(state) == nil
+  end
+
+  test "unregistering the active route clears only its own usage and modeline segment", ctx do
+    state = report(editor_state(ctx.selection), ctx, utilization: 0.9)
+    assert {"Claude 90% · 5h", _, _, _, _} = plan_limit_segment(state)
+
+    other_source = {:extension, :other_bridge}
+
+    register_other = fn ->
+      {:ok, reporter} =
+        InferenceRouteRegistry.register(ctx.registry,
+          source: other_source,
+          id: "other",
+          module: FixtureInferenceRoute,
+          display_name: "Other Route",
+          short_name: "Claude"
+        )
+
+      reporter
+    end
+
+    other = %{ctx | reporter: register_other.()}
+    state = report(state, other, utilization: 0.95)
+    assert {"Claude 90% · 5h", _, _, _, _} = plan_limit_segment(state)
+
+    :ok = InferenceRouteRegistry.unregister_source(ctx.registry, other_source)
+    state = receive_status(state)
+    assert {"Claude 90% · 5h", _, _, _, _} = plan_limit_segment(state)
+
+    state = report(state, %{other | reporter: register_other.()}, utilization: 0.95)
+    :ok = InferenceRouteRegistry.unregister_source(ctx.registry, {:extension, :fixture_bridge})
+    state = receive_status(state)
+    assert plan_limit_segment(state) == nil
+
+    usage = state.agent_connection.route_usage
+    now = DateTime.utc_now()
+    to_local = &InferenceRouteRegistry.local_time/1
+    assert RouteUsage.plan_limit(usage, "fixture", now, to_local) == nil
+
+    assert %PlanLimit{text: "Claude 95% · 5h"} =
+             RouteUsage.plan_limit(usage, "other", now, to_local)
   end
 
   defp report(state, ctx, attrs) do
