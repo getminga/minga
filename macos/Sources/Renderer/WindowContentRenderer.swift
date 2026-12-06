@@ -10,6 +10,7 @@
 /// geometry (zero re-rasterization when selection changes).
 
 import MingaProtocol
+import MingaUI
 import Foundation
 import CoreText
 import CoreGraphics
@@ -282,14 +283,37 @@ final class WindowContentRenderer {
             metrics.otherTexturesReused += 1
             return entry
         case .reserved(let reservation):
-            let face = fontManager.primary
-            let nameFont = identity.isFocused ? face.ctFontBold ?? face.ctFont : face.ctFont
-            let line = Self.fileLabelLine(
-                identity, width: CGFloat(width) / scale, nameFont: nameFont, directoryFont: face.ctFont,
+            let (line, baseline) = Self.fileLabelLayout(
+                identity, width: CGFloat(width) / scale, rowHeight: cellHeight,
+                editorFontSize: CTFontGetSize(fontManager.primary.ctFont),
                 primary: nsColor(from: identity.isFocused ? primary : secondary), secondary: nsColor(from: secondary),
                 source: source, reviewInk: nsColor(from: reviewInk)
             )
-            return rasterizeSimpleLineToAtlas(line, maxPixelWidth: width, reservation: reservation, atlas: atlas, metrics: &metrics)
+            return rasterizeSimpleLineToAtlas(line, maxPixelWidth: width, baseline: baseline, reservation: reservation, atlas: atlas, metrics: &metrics)
+        }
+    }
+
+    /// Fits the chrome face to the reserved editor row and centers its actual ascent and descent, including fallback glyphs.
+    static func fileLabelLayout(_ identity: GUIFileIdentity, width: CGFloat, rowHeight: CGFloat, editorFontSize: CGFloat,
+                                primary: NSColor, secondary: NSColor, source: GUIReviewSource? = nil,
+                                reviewInk: NSColor? = nil) -> (line: CTLine, baseline: CGFloat) {
+        var size = min(Typography.Step.body.rawValue, editorFontSize)
+        while true {
+            let nameFont = NSFont.systemFont(ofSize: size, weight: identity.isFocused ? .semibold : .regular) as CTFont
+            let directoryFont = NSFont.systemFont(ofSize: size) as CTFont
+            let line = fileLabelLine(identity, width: width, nameFont: nameFont, directoryFont: directoryFont,
+                                     primary: primary, secondary: secondary, source: source, reviewInk: reviewInk)
+            var ascent: CGFloat = 0, descent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            ascent = max(ascent, ink.maxY)
+            descent = max(descent, -ink.minY)
+            let height = ascent + descent
+            if height <= rowHeight {
+                return (line, descent + (rowHeight - height) / 2)
+            }
+            // A smaller face can reveal a previously truncated fallback glyph, so measure the new line rather than assume its height.
+            size *= min(rowHeight / height, 0.98)
         }
     }
 
@@ -299,8 +323,19 @@ final class WindowContentRenderer {
                               source: GUIReviewSource? = nil, reviewInk: NSColor? = nil) -> CTLine {
         let nameStyle: [NSAttributedString.Key: Any] = [.font: nameFont, .foregroundColor: primary]
         let directoryStyle: [NSAttributedString.Key: Any] = [.font: directoryFont, .foregroundColor: secondary]
-        let mark = identity.isModified ? "● " : ""
-        let name = NSAttributedString(string: mark + identity.basename, attributes: nameStyle)
+        func gap(_ style: [NSAttributedString.Key: Any], delegate: CTRunDelegate) -> NSAttributedString {
+            var attributes = style
+            attributes[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
+            return NSAttributedString(string: " ", attributes: attributes)
+        }
+        let separation = gap(directoryStyle, delegate: fileLabelSeparation)
+        let marker = NSMutableAttributedString()
+        if identity.isModified {
+            marker.append(NSAttributedString(string: "●", attributes: nameStyle))
+            marker.append(gap(nameStyle, delegate: fileLabelMarkerGap))
+        }
+        let name = NSMutableAttributedString(attributedString: marker)
+        name.append(NSAttributedString(string: identity.basename, attributes: nameStyle))
         if let source {
             let positionStyle: [NSAttributedString.Key: Any] = [
                 .font: directoryFont, .foregroundColor: reviewInk ?? secondary
@@ -308,9 +343,11 @@ final class WindowContentRenderer {
             func sourceLine(directory: String, position: String) -> CTLine {
                 let text = NSMutableAttributedString(attributedString: name)
                 if !directory.isEmpty {
-                    text.append(NSAttributedString(string: "  " + directory, attributes: directoryStyle))
+                    text.append(separation)
+                    text.append(NSAttributedString(string: directory, attributes: directoryStyle))
                 }
-                text.append(NSAttributedString(string: "  " + position, attributes: positionStyle))
+                text.append(separation)
+                text.append(NSAttributedString(string: position, attributes: positionStyle))
                 return CTLineCreateWithAttributedString(text)
             }
             let position = "change \(source.ordinal) of \(source.total)"
@@ -324,7 +361,8 @@ final class WindowContentRenderer {
             if CTLineGetTypographicBounds(short, nil, nil, nil) <= width { return short }
 
             let token = NSMutableAttributedString(string: "…", attributes: nameStyle)
-            token.append(NSAttributedString(string: "  " + compact, attributes: positionStyle))
+            token.append(separation)
+            token.append(NSAttributedString(string: compact, attributes: positionStyle))
             let truncation = CTLineCreateWithAttributedString(token)
             return CTLineCreateTruncatedLine(short, width, .end, truncation)
                 ?? CTLineCreateWithAttributedString(NSAttributedString(string: compact, attributes: positionStyle))
@@ -332,7 +370,8 @@ final class WindowContentRenderer {
         func line(_ directory: String) -> CTLine {
             guard !directory.isEmpty else { return CTLineCreateWithAttributedString(name) }
             let text = NSMutableAttributedString(attributedString: name)
-            text.append(NSAttributedString(string: "  " + directory, attributes: directoryStyle))
+            text.append(separation)
+            text.append(NSAttributedString(string: directory, attributes: directoryStyle))
             return CTLineCreateWithAttributedString(text)
         }
         let full = line(identity.displayDirectory)
@@ -349,22 +388,41 @@ final class WindowContentRenderer {
 
         // The truncation token carries the complete qualifier, even when only a prefix of the filename fits.
         let tokenText = NSMutableAttributedString(string: "…", attributes: nameStyle)
-        tokenText.append(NSAttributedString(string: "  " + qualifier, attributes: directoryStyle))
+        tokenText.append(separation)
+        tokenText.append(NSAttributedString(string: qualifier, attributes: directoryStyle))
         let token = CTLineCreateWithAttributedString(tokenText)
         // Keep the modified dot when possible; at the tightest width preserve the start
         // of the qualifier (the distinguishing component precedes any common suffix).
-        let minimum = NSMutableAttributedString(string: mark, attributes: nameStyle)
+        let minimum = NSMutableAttributedString(attributedString: marker)
         minimum.append(NSAttributedString(string: qualifier, attributes: directoryStyle))
         let minimumLine = CTLineCreateWithAttributedString(minimum)
-        let markWidth = CTLineGetTypographicBounds(
-            CTLineCreateWithAttributedString(NSAttributedString(string: mark, attributes: nameStyle)), nil, nil, nil
-        )
+        let markWidth = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(marker), nil, nil, nil)
         if CTLineGetTypographicBounds(token, nil, nil, nil) + markWidth < width,
            let truncated = CTLineCreateTruncatedLine(compact, width, .end, token) {
             return truncated
         }
         let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: directoryStyle))
         return CTLineCreateTruncatedLine(minimumLine, width, .end, ellipsis) ?? minimumLine
+    }
+
+    // A run delegate makes the invisible space's advance an exact point metric, independent of the chosen face.
+    private static let fileLabelSeparation = spacingRun(width: Spacing.xl)
+    private static let fileLabelMarkerGap = spacingRun(width: Spacing.sm)
+
+    private static func spacingRun(width: CGFloat) -> CTRunDelegate {
+        let value = Unmanaged.passRetained(NSNumber(value: Double(width)))
+        var callbacks = CTRunDelegateCallbacks(
+            version: kCTRunDelegateVersion1,
+            dealloc: { Unmanaged<NSNumber>.fromOpaque($0).release() },
+            getAscent: { _ in 0 },
+            getDescent: { _ in 0 },
+            getWidth: { CGFloat(Unmanaged<NSNumber>.fromOpaque($0).takeUnretainedValue().doubleValue) }
+        )
+        guard let delegate = CTRunDelegateCreate(&callbacks, value.toOpaque()) else {
+            value.release()
+            preconditionFailure("Core Text rejected its spacing run delegate")
+        }
+        return delegate
     }
 
     private func rasterizeSimpleTextToAtlas(_ text: String, fg: UInt32, bold: Bool, italic: Bool,
@@ -384,8 +442,8 @@ final class WindowContentRenderer {
                                           reservation: reservation, atlas: atlas, metrics: &metrics)
     }
 
-    private func rasterizeSimpleLineToAtlas(_ ctLine: CTLine, maxPixelWidth: Int, reservation: Reservation,
-                                           atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
+    private func rasterizeSimpleLineToAtlas(_ ctLine: CTLine, maxPixelWidth: Int, baseline: CGFloat? = nil,
+                                           reservation: Reservation, atlas: LineTextureAtlas, metrics: inout FrameMetrics) -> AtlasEntry? {
         let lineWidth = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
         let pixelWidth = min(Int(ceil(lineWidth * scale)), maxPixelWidth)
         guard pixelWidth > 0, linePixelHeight > 0 else { return nil }
@@ -393,7 +451,7 @@ final class WindowContentRenderer {
         let result: RasterizeResult
         do {
             result = try rasterizer.rasterize(ctLine, width: pixelWidth, height: linePixelHeight,
-                                              scale: scale, descent: descent)
+                                              scale: scale, descent: baseline ?? descent)
         } catch let failure as NativePresentationFailure {
             nativePresentationFailure = nativePresentationFailure ?? failure
             return nil

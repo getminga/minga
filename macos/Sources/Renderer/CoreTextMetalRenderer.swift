@@ -3286,7 +3286,7 @@ final class CoreTextMetalRenderer {
 
     /// Renders a line number for one gutter row.
     private func renderGutterLineNumber(
-        paint: (text: String, fg: UInt32), gutter: Wire.WindowGutter,
+        paint: (text: String, fg: UInt32, bold: Bool), gutter: Wire.WindowGutter,
         atlasRow: UInt16, yPos: Float, xOffset: Float,
         cellW: Float, scale: Float,
         clipTop: Float, clipBottom: Float,
@@ -3294,15 +3294,15 @@ final class CoreTextMetalRenderer {
         windowRenderer: WindowContentRenderer,
         lineInstances: inout [LineGPU],
     ) {
-        let (numberStr, fg) = paint
+        let (numberStr, fg, bold) = paint
         let lnWidth = Int(gutter.lineNumberWidth)
 
         // Right-align the number within the line number column space.
         let padCols = max(lnWidth - numberStr.count - 1, 0)
 
         let cacheKey = AtlasKey.gutterLineNumber(windowId: gutter.windowId, row: atlasRow)
-        let contentHash = gutterContentHash(text: numberStr, fg: fg)
-        if let entry = windowRenderer.renderSimpleText(numberStr, fg: fg,
+        let contentHash = gutterContentHash(text: numberStr, fg: fg, bold: bold)
+        if let entry = windowRenderer.renderSimpleText(numberStr, fg: fg, bold: bold,
                                              key: cacheKey, contentHash: contentHash, atlas: atlas, metrics: &frameMetrics) {
             let (uvOrigin, uvSize) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
             let xPos = xOffset + Float(padCols) * cellW * scale
@@ -3314,11 +3314,11 @@ final class CoreTextMetalRenderer {
     nonisolated static func gutterNumberPaint(
         row: GUIVisualRow, entry: Wire.GutterEntry?, gutter: Wire.WindowGutter,
         shownCursorLine: UInt32, colors: GutterThemeColors
-    ) -> (text: String, fg: UInt32)? {
+    ) -> (text: String, fg: UInt32, bold: Bool)? {
         guard gutter.lineNumberStyle != .none, gutter.lineNumberWidth > 0 else { return nil }
         let mark = gutter.reviewMarks[row.rowId]
         if mark == .removed && row.rowType == .virtualLine {
-            return ("−", colors.gitDeletedFg)
+            return ("−", colors.gitDeletedFg, false)
         }
         guard let entry, shouldRenderLineNumber(for: entry) else { return nil }
         // A cursor line hidden in a closed fold makes its visible header the current line.
@@ -3330,7 +3330,7 @@ final class CoreTextMetalRenderer {
         )
         let fg = mark == .added && row.sourceLineCount > 0
             ? colors.gitAddedFg : (isCurrent ? colors.currentFg : colors.fg)
-        return (text, fg)
+        return (text, fg, isCurrent && gutter.lineNumberStyle != .relative)
     }
 
     /// Computes the display string and current-line flag for a gutter line number.
@@ -3377,10 +3377,11 @@ final class CoreTextMetalRenderer {
     }
 
     /// Simple content hash for gutter entries.
-    private func gutterContentHash(text: String, fg: UInt32) -> Int {
+    private func gutterContentHash(text: String, fg: UInt32, bold: Bool = false) -> Int {
         var hasher = Hasher()
         hasher.combine(text)
         hasher.combine(fg)
+        hasher.combine(bold)
         return hasher.finalize()
     }
 

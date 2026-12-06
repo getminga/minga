@@ -177,6 +177,8 @@ func TestChromeTokenPartMetricsMatchAnatomy(t *testing.T) {
 		{"whichKeyGroupText", int(whichKeyGroupText.treatment()), int(treatmentFaint)},
 		{"whichKeyLabelText", int(whichKeyLabelText.treatment()), int(treatmentNormal)},
 
+		{"windowLabelGap cols", windowLabelGap.cols(), 2},
+
 		{"modelineInset cols", modelineInset.cols(), 1},
 		{"modelineSegmentGap cols", modelineSegmentGap.cols(), 1},
 		{"modelineGlyphToWords cols", modelineGlyphToWords.cols(), 1},

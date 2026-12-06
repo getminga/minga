@@ -171,9 +171,18 @@ public final class ThemeColors {
     public private(set) var roleColors: [ColorRole: Color] = [:]
     private var roleRGB: [ColorRole: UInt32] = [:]
 
-    /// The theme's colour for a design token colour role. Before the first gui_theme arrives, roles draw in the editor foreground.
+    /// The theme's colour for a design token role. Until a role slot arrives, use its corresponding chrome colour.
     public func roleColor(_ role: ColorRole) -> Color {
-        roleColors[role] ?? editorFg
+        if let color = roleColors[role] { return color }
+        switch role {
+        case .surface: return editorBg
+        case .surfaceRaised: return popupBg
+        case .surfaceBar: return modelineBarBg
+        case .border: return popupBorder
+        case .focus, .you: return accent
+        case .textMuted: return gutterFg
+        default: return editorFg
+        }
     }
 
     public func roleColorRGB(_ role: ColorRole) -> UInt32 {
