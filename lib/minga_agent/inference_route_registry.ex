@@ -150,15 +150,17 @@ defmodule MingaAgent.InferenceRouteRegistry do
     :exit, _reason -> {:unreachable, unregistered_message(route_id)}
   end
 
-  @doc "Records that a usage limit refused a request on the selection's catalog route, for every session on it."
+  # Wait only for the in-memory owner. Discovery rebuilds asynchronously.
+  # A timeout could let the turn finish before the queued write commits.
+  @doc "Records a usage limit on the selection's catalog route and commits its discovery revision before returning."
   @spec usage_limit_observed(server(), ModelSelection.t() | nil, UsageLimit.t()) :: :ok
   def usage_limit_observed(server, selection, %UsageLimit{} = limit),
-    do: GenServer.cast(server, {:usage_limit_observed, selection, limit})
+    do: GenServer.call(server, {:usage_limit_observed, selection, limit}, :infinity)
 
-  @doc "Clears the usage limit on the selection's route after a request on it succeeded."
+  @doc "Clears the selection's route usage limit and commits its discovery revision before returning."
   @spec usage_limit_lifted(server(), ModelSelection.t() | nil) :: :ok
   def usage_limit_lifted(server, selection),
-    do: GenServer.cast(server, {:usage_limit_lifted, selection})
+    do: GenServer.call(server, {:usage_limit_lifted, selection}, :infinity)
 
   @doc "Returns the usage limits sessions observed on catalog routes."
   @spec usage_limits(server()) :: UsageLimits.t()
@@ -381,14 +383,13 @@ defmodule MingaAgent.InferenceRouteRegistry do
      }}
   end
 
-  @impl true
-  def handle_cast({:usage_limit_observed, selection, limit}, state) do
-    {:noreply,
+  def handle_call({:usage_limit_observed, selection, limit}, _from, state) do
+    {:reply, :ok,
      put_usage_limits(state, UsageLimits.observed(state.usage_limits, selection, limit))}
   end
 
-  def handle_cast({:usage_limit_lifted, selection}, state) do
-    {:noreply,
+  def handle_call({:usage_limit_lifted, selection}, _from, state) do
+    {:reply, :ok,
      put_usage_limits(state, UsageLimits.request_succeeded(state.usage_limits, selection))}
   end
 

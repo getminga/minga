@@ -8,11 +8,46 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.Entry
   alias MingaAgent.Test.FixtureInferenceRoute
+  alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.UsageLimit
 
   setup do
     name = :"inference_route_registry_#{System.unique_integer([:positive])}"
     start_supervised!({InferenceRouteRegistry, name: name})
     %{registry: name}
+  end
+
+  test "missing selections and removed contributed routes do not change catalog usage limits",
+       %{registry: registry} do
+    selection =
+      ModelSelectionFixture.selection(request_provider: :openai_codex)
+
+    limit = UsageLimit.unknown("ChatGPT")
+    :ok = InferenceRouteRegistry.usage_limit_observed(registry, selection, limit)
+    limits = InferenceRouteRegistry.usage_limits(registry)
+
+    {:ok, _reporter} = InferenceRouteRegistry.register(registry, spec({:extension, :one}))
+
+    contributed =
+      ModelSelectionFixture.selection(
+        request_provider: :contributed,
+        origin: {:contributed, "fixture", "fixture-model"},
+        route_id: "fixture/fixture-model",
+        model_id: "fixture-model",
+        model_provider: "fixture"
+      )
+
+    :ok = InferenceRouteRegistry.unregister_source(registry, {:extension, :one})
+    revision = InferenceRouteRegistry.discovery_revision(registry)
+    before = :atomics.get(revision, 1)
+
+    for selection <- [nil, contributed] do
+      assert :ok = InferenceRouteRegistry.usage_limit_observed(registry, selection, limit)
+      assert :ok = InferenceRouteRegistry.usage_limit_lifted(registry, selection)
+    end
+
+    assert :atomics.get(revision, 1) == before
+    assert InferenceRouteRegistry.usage_limits(registry) == limits
   end
 
   defp spec(source, id \\ "fixture"),
