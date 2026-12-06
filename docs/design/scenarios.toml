@@ -2589,7 +2589,7 @@ exits = [
   { key = "typing", click = "click the filter field, then type", to = "minga.act_menu.filtered" },
   { key = "esc", click = "click outside", to = "minga.review.in_file" },
 ]
-notes = "The same menu opens on a diagnostic, a file row, a task row, a terminal command block and in pickers (Batch7_act_targets, Batch7_act_picker); right-click opens it too."
+notes = "Keep and Reject explain the exact pending replacement. The same menu opens on a diagnostic, a file row, a task row, a terminal command block and in pickers (Batch7_act_targets, Batch7_act_picker); right-click opens it too."
 
 [[scenario]]
 id = "minga.act_menu.filtered"
@@ -2623,6 +2623,7 @@ exits = [
   { key = "n", click = "Reject 2 changes", to = "edit.prompt", note = "confirms first" },
   { key = "esc", click = "click outside", to = "edit.visual", note = "the selection is kept" },
 ]
+notes = "The three selected lines contain two separate pending Minga changes and a human edit. The header gives the selection extent, the decision bar gives the whole Minga contribution, and Reject explains what it restores while preserving the human edit."
 
 [[scenario]]
 id = "minga.review.diff_inline"
