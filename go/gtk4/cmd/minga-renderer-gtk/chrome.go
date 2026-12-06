@@ -44,6 +44,7 @@ type chromeView struct {
 	conversation                       *conversationView
 	confirmation                       *reviewConfirmationView
 	actMenu                            *actMenuView
+	completion                         *completionView
 	preedit                            *gtk.Label
 	modeline                           *gtk.Box
 	modelineOwner                      inputTarget
@@ -79,6 +80,7 @@ func (f *frontend) publishChrome() {
 		f.showOutput()
 		f.showTasks()
 		f.showLocationDrawer()
+		f.showCompletion()
 		f.raisePicker()
 		f.showActMenu()
 		return
@@ -154,6 +156,7 @@ func (f *frontend) publishChrome() {
 	if !keepHover {
 		f.showHover()
 	}
+	f.showCompletion()
 }
 
 func (f *frontend) applyChromeTheme() {
