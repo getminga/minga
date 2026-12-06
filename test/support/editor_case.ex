@@ -1035,6 +1035,21 @@ defmodule Minga.Test.EditorCase do
     do_wait_until(editor, condition, wait_deadline(), message)
   end
 
+  @doc "Waits for an approval received from a Session to reach the editor's agent view before sending its decision keys."
+  @spec wait_for_agent_approval(editor_ctx(), pid(), MingaAgent.ToolApproval.Public.t()) :: map()
+  def wait_for_agent_approval(ctx, session, approval) do
+    wait_until(
+      ctx,
+      fn state ->
+        match?(
+          %{session: ^session, pending_approval: ^approval},
+          MingaEditor.Agent.ViewContext.from_editor_state(state)
+        )
+      end,
+      message: "the editor did not present the session's tool approval"
+    )
+  end
+
   # How long a wait may last before the test fails. It is a failure bound, not a budget the condition must fit in:
   # a wait returns as soon as its condition holds, and a short bound fails a correct test on a busy machine.
   @wait_deadline_ms 30_000
