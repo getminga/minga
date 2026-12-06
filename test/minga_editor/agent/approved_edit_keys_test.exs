@@ -110,10 +110,15 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
 
     # The composer opens in Insert; Normal-mode Enter sends.
     send_keys_sync(ctx, "Replace the TODO line<Esc><CR>")
-    assert_receive {:agent_event, ^session, {:approval_pending, _approval}}, @event_timeout
+
+    assert_receive {:agent_event, ^session, {:approval_pending, %{name: "edit_file"} = approval}},
+                   @event_timeout
+
+    wait_for_agent_approval(ctx, session, approval)
 
     send_keys_sync(ctx, "<Esc>y")
     assert_receive {:agent_event, ^session, {:status_changed, :idle}}, @event_timeout
+    assert Minga.Buffer.content(ctx.buffer) == "Title: Minga bridge test\n"
     session
   end
 
