@@ -214,6 +214,25 @@ defmodule Minga.Test.MockLSPServer.Script do
     send_response(id, edits)
   end
 
+  defp handle_message(%{
+         "method" => "mock/notices",
+         "id" => id,
+         "params" => %{"notices" => notices}
+       }) do
+    for %{"method" => method, "params" => params} <- notices do
+      case method do
+        "window/showMessageRequest" -> send_request("show-message-request-901", method, params)
+        _ -> send_notification(method, params)
+      end
+    end
+
+    send_response(id, nil)
+  end
+
+  defp handle_message(%{"method" => "mock/exit"}) do
+    System.halt(17)
+  end
+
   defp handle_message(%{"method" => "mock/transcript", "id" => id} = request) do
     documents = Process.get(:documents, %{})
     events = Process.get(:transcript, [])

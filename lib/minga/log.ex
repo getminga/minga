@@ -103,6 +103,12 @@ defmodule Minga.Log do
     maybe_log(:error, subsystem, message_or_fun)
   end
 
+  @doc "Logs a user-visible lifecycle message regardless of subsystem log level."
+  @spec message(level(), subsystem(), String.t()) :: :ok
+  def message(level, subsystem, message) when is_binary(message) do
+    emit(level, subsystem, message, nil)
+  end
+
   @doc """
   Returns the effective log level for a subsystem.
 
@@ -134,24 +140,27 @@ defmodule Minga.Log do
           msg when is_binary(msg) -> msg
         end
 
-      # Route to *Messages* directly when the OTP primary level filter
-      # would suppress this message (e.g., :info suppressed by level: :warning).
-      # For levels that pass the OTP filter, Minga.LoggerHandler already
-      # routes to *Messages* so we stay out of the way to avoid duplicates.
-      maybe_route_to_messages(level, subsystem, message, stored_by)
-      metadata = [minga_subsystem: subsystem]
-      metadata = if subsystem == :gui, do: [{:minga_gui, true} | metadata], else: metadata
-      metadata = if stored_by, do: [{:minga_stored_by, stored_by} | metadata], else: metadata
-
-      case level do
-        :debug -> Logger.debug(message, metadata)
-        :info -> Logger.info(message, metadata)
-        :warning -> Logger.warning(message, metadata)
-        :error -> Logger.error(message, metadata)
-      end
+      emit(level, subsystem, message, stored_by)
     end
 
     :ok
+  end
+
+  @spec emit(level(), subsystem(), String.t(), pid() | nil) :: :ok
+  defp emit(level, subsystem, message, stored_by) do
+    # When the OTP primary filter suppresses the message, route it directly.
+    # Otherwise LoggerHandler publishes it, so there is exactly one event.
+    maybe_route_to_messages(level, subsystem, message, stored_by)
+    metadata = [minga_subsystem: subsystem]
+    metadata = if subsystem == :gui, do: [{:minga_gui, true} | metadata], else: metadata
+    metadata = if stored_by, do: [{:minga_stored_by, stored_by} | metadata], else: metadata
+
+    case level do
+      :debug -> Logger.debug(message, metadata)
+      :info -> Logger.info(message, metadata)
+      :warning -> Logger.warning(message, metadata)
+      :error -> Logger.error(message, metadata)
+    end
   end
 
   @spec maybe_route_to_messages(level(), subsystem(), String.t(), pid() | nil) :: :ok
