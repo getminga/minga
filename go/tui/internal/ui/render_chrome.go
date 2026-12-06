@@ -723,7 +723,7 @@ func (m Model) renderPicker(picker protocol.Picker, preview protocol.PickerPrevi
 
 	lines := m.renderPickerList(title, picker, layout.listHeight, m.width)
 	if layout.hasPreview {
-		lines = append(lines, m.renderPickerPreview(preview, max(layout.height-len(lines)-len(layout.remedy)-1, 1), m.width)...)
+		lines = append(lines, m.renderPickerPreview(preview, max(layout.height-len(lines)-layout.remedy.height()-1, 1), m.width)...)
 	}
 	lines = m.appendPickerHelp(lines, picker, layout.remedy)
 	return takeLines(m.fillPopupLines(lines, layout.height, m.width), layout.height)
@@ -737,7 +737,7 @@ type pickerLayout struct {
 	listHeight  int
 	hasPreview  bool
 	sidePreview bool
-	remedy      []string
+	remedy      pickerRemedyPage
 }
 
 // pickerLayout sizes the popup for a model whose width is the popup's content width.
@@ -753,12 +753,12 @@ func (m Model) pickerLayout(picker protocol.Picker, preview protocol.PickerPrevi
 			minBodyRows = (minBodyRows-1)*2 + 1
 		}
 		maxRemedyRows := max(m.popoverFrame().contentHeight(m.layout.grid.Height)-minBodyRows-1, 0)
-		layout.remedy = m.pickerRemedyLines(remedy, maxRemedyRows)
-		if len(layout.remedy) > 0 {
-			layout.height = max(layout.height, minBodyRows+len(layout.remedy)+1)
+		layout.remedy = m.pickerRemedyPage(picker, index, remedy, maxRemedyRows)
+		if height := layout.remedy.height(); height > 0 {
+			layout.height = max(layout.height, minBodyRows+height+1)
 		}
 	}
-	helpHeight := len(layout.remedy) + 1
+	helpHeight := layout.remedy.height() + 1
 	bodyHeight := layout.height - helpHeight
 	if layout.sidePreview {
 		layout.listHeight = max(bodyHeight, 1)
@@ -1018,28 +1018,10 @@ func (m Model) renderPickerHelp(picker protocol.Picker, width int) string {
 	return renderPadded(rowStyle, leftText+spacer+rightText, width)
 }
 
-// pickerRemedyLines gives the selected error's detail its own wrapped lines above the key hints.
-// It uses the same height budget as the item window, so the lines never cover selectable rows.
-func (m Model) pickerRemedyLines(remedy string, maxRows int) []string {
-	if maxRows <= 0 {
-		return nil
-	}
-	room := max(m.width-listRowTrailingInset.cols()*2, 1)
-	lines := wrapText(remedy, room)
-	if len(lines) > maxRows {
-		lines = lines[:maxRows]
-		lines[maxRows-1] = ansi.TruncateWc(lines[maxRows-1]+"…", room, "…")
-	}
-	return lines
-}
-
-func (m Model) appendPickerHelp(lines []string, picker protocol.Picker, remedy []string) []string {
-	if len(remedy) > 0 {
-		p := m.palette()
-		style := lipgloss.NewStyle().Foreground(p.PopupText()).Background(p.PopupChrome()).Width(m.width).ColorWhitespace(true)
-		for _, line := range remedy {
-			lines = append(lines, renderPadded(style, gap(listRowTrailingInset)+line, m.width))
-		}
+func (m Model) appendPickerHelp(lines []string, picker protocol.Picker, remedy pickerRemedyPage) []string {
+	lines = append(lines, m.renderPickerRemedy(remedy)...)
+	if remedy.compact {
+		return lines
 	}
 	return append(lines, m.renderPickerHelp(picker, m.width))
 }

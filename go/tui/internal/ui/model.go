@@ -99,11 +99,12 @@ type Model struct {
 	output            outputDrawerState
 	// timelineFirstPath is a discardable reading anchor in the BEAM-ordered file list.
 	// New offers and review-status changes never select or reveal a file.
-	timelineFirstPath string
-	agentHelpScroll   int
-	agent             agentPanel
-	feedback          feedbackState
-	now               func() time.Time
+	timelineFirstPath  string
+	agentHelpScroll    int
+	pickerRemedyScroll pickerRemedyScroll
+	agent              agentPanel
+	feedback           feedbackState
+	now                func() time.Time
 	// latency records end-to-end keystroke-to-write samples (ticket #2215).
 	// It is a pointer so the recorder persists across value-copied Model
 	// updates. hudVisible toggles the on-screen p50/p99 overlay at runtime.
@@ -458,6 +459,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
+		if component == "picker" && m.presentPickerRemedyKey(msg) {
+			break
+		}
 		if packet, handled := m.localPreviewActivationPacket(msg, component); handled {
 			m.sendSemanticInput(packet)
 			break
@@ -581,6 +585,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if hit.fileTreeRow != nil {
 				m.mouseDrag = hit.fileTreeRow.dragOrigin()
+			}
+			if hit.pickerRemedy.delta != 0 {
+				m.applyPickerRemedyPress(hit.pickerRemedy)
 			}
 			if hit.packet != nil && m.send(hit.packet) && hit.completionWheel {
 				m.discardUnsequencedCompletionPreview()
@@ -734,6 +741,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	m.refreshAgentQueueViewport()
 	m.reportAgentPromptFit()
+	m.reconcilePickerRemedy()
 	m.reportPickerFit()
 	m.viewport.SetWidth(max(m.width, 1))
 	m.viewport.SetHeight(m.layout.body.Height)

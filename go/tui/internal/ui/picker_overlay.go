@@ -16,6 +16,7 @@ type pickerPointerZones struct {
 	box        uiRect
 	generation uint32
 	items      [maxPopupRows]uint32
+	remedy     pickerRemedyScroll
 }
 
 func pickerPointerZone(row int) string {
