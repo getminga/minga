@@ -1008,6 +1008,11 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
         :rename ->
           assert FileTreeState.editing(result.workspace.file_tree).source_path == target.path
 
+          assert %{surface: :inline_edit, responder: :inline_edit, generation: token} =
+                   FocusOwner.derive(result)
+
+          assert token == FileTreeState.editing(result.workspace.file_tree).token
+
         :delete ->
           assert result.workspace.editing.mode == :delete_confirm
           assert result.workspace.editing.mode_state.path == target.path
@@ -1020,6 +1025,11 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
           editing = FileTreeState.editing(result.workspace.file_tree)
           assert editing.parent_path == target.path
           assert editing.type == creation
+
+          assert %{surface: :inline_edit, responder: :inline_edit, generation: token} =
+                   FocusOwner.derive(result)
+
+          assert token == editing.token
       end
     end
   end
@@ -1033,7 +1043,13 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     tree = FileTreeState.tree(state.workspace.file_tree)
     {:ok, tree} = ProjectFileTree.select_path(tree, target.path)
     file_tree = FileTreeState.set_tree(state.workspace.file_tree, tree)
-    state = %{state | workspace: SessionState.set_file_tree(state.workspace, file_tree)}
+
+    state = %{
+      state
+      | workspace: SessionState.set_file_tree(state.workspace, FileTreeState.unfocus(file_tree))
+    }
+
+    assert %{surface: :editor} = FocusOwner.derive(state)
     generation = FileTreeState.presentation_generation(file_tree)
 
     for intent <- [:new_file, :new_folder] do
@@ -1051,6 +1067,12 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       editing = FileTreeState.editing(result.workspace.file_tree)
       assert editing.parent_path == root
 
+      assert %{surface: :inline_edit, responder: :inline_edit, generation: token} =
+               FocusOwner.derive(result)
+
+      assert token == editing.token
+      assert result.workspace.buffers.active == state.workspace.buffers.active
+
       assert ProjectFileTree.selected_entry(FileTreeState.tree(result.workspace.file_tree)).path ==
                target.path
 
@@ -1060,9 +1082,16 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
         assert File.dir?(Path.join(root, "at-root"))
         refute File.exists?(Path.join(target.path, "at-root"))
+        assert %{surface: :file_tree} = FocusOwner.derive(confirmed)
+        refute FileTreeState.editing(confirmed.workspace.file_tree)
 
         assert ProjectFileTree.selected_entry(FileTreeState.tree(confirmed.workspace.file_tree)).path ==
                  target.path
+      else
+        cancelled = GuiActionHandler.dispatch(result, :file_tree_edit_cancel)
+        assert %{surface: :file_tree} = FocusOwner.derive(cancelled)
+        refute FileTreeState.editing(cancelled.workspace.file_tree)
+        assert cancelled.workspace.buffers.active == state.workspace.buffers.active
       end
     end
   end

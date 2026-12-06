@@ -15,7 +15,10 @@ import (
 // adding an index-addressed sender back into events.go fails this inventory.
 func TestGUISendersUseOnlyRemainingActions(t *testing.T) {
 	remaining := map[string]bool{
-		"GUIActionFileTreeDrop":              false,
+		"GUIActionFileTreeDrop": false,
+		// Inline confirmation names the current edit token. Cancellation is fenced by the native entry owner before sending.
+		"GUIActionFileTreeEditConfirm":       false,
+		"GUIActionFileTreeEditCancel":        false,
 		"GUIActionExecuteCommand":            false,
 		"GUIActionAgentToolToggle":           false,
 		"GUIActionAgentToolApproval":         false,

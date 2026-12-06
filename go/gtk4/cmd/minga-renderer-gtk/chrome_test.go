@@ -122,22 +122,14 @@ func TestPickerTopKeepsNativeRowsAboveFooter(t *testing.T) {
 	}
 }
 
-func TestPickerBackdropTargetsCommittedBackingSurface(t *testing.T) {
-	// The first backdrop cell is inside the wire picker. Clicking outside
-	// GTK's native card must find a different wire cell, not activate a row.
-	backdrop := protocol.Rect{Row: 3, Col: 5, Width: 40, Height: 20}
-	card := protocol.Rect{Row: 3, Col: 5, Width: 30, Height: 20}
-	placements := []generated.SurfacePlacement{
-		{SurfaceID: pickerBackdropID, Rect: backdrop},
-		{SurfaceID: pickerSurfaceID, Rect: card},
-	}
+func TestPickerBackdropDismissesExactGenerationWithoutGridPlacement(t *testing.T) {
 	var packets [][]byte
 	f := frontend{send: func(packet []byte) bool {
 		packets = append(packets, packet)
 		return true
 	}}
 	f.scene.chrome = map[byte]protocol.ChromePayload{
-		generated.OPGuiSurfaceLayout: {Placements: placements},
+		// A native docked switcher may have no editor-grid backdrop.
 		generated.OPGuiFocusOwner: {FocusOwner: generated.GuiFocusOwnerFields{
 			Surface: pickerFocusSurface, Generation: 7, Responder: pickerQueryResponder,
 		}},
@@ -146,22 +138,20 @@ func TestPickerBackdropTargetsCommittedBackingSurface(t *testing.T) {
 		f.scene.chrome[generated.OPGuiPicker] = protocol.ChromePayload{Picker: protocol.Picker{
 			Visible: true, Generation: 7, Presentation: presentation,
 		}}
-		f.pressPickerBackdrop(0, 2, 1)
+		f.pressPickerBackdrop(7)
 	}
-	want := protocol.EncodeMouseEvent(3, 44, 0, 2, protocol.MousePress, 1)
+	want := protocol.EncodeGUISemanticItemActivate(2, 3, 7, nil)
 	if len(packets) != 2 || !bytes.Equal(packets[0], want) || !bytes.Equal(packets[1], want) {
 		t.Fatalf("outside presses must reach the BEAM backdrop for each picker presentation, got %x", packets)
 	}
-	// There is no legal backdrop cell if the wire card covers it completely.
-	placements[1].Rect = backdrop
-	f.pressPickerBackdrop(0, 0, 1)
-	placements[1].Rect = card
+	f.pressPickerBackdrop(0)
+	f.pressPickerBackdrop(6)
 	picker := f.scene.chrome[generated.OPGuiPicker]
 	picker.Picker.Generation++
 	f.scene.chrome[generated.OPGuiPicker] = picker
-	f.pressPickerBackdrop(0, 0, 1)
+	f.pressPickerBackdrop(7)
 	if len(packets) != 2 {
-		t.Fatalf("invalid or stale backing surface emitted a pointer action: %x", packets[2:])
+		t.Fatalf("stale or absent picker identity emitted a dismissal: %x", packets[2:])
 	}
 }
 
@@ -240,13 +230,13 @@ func TestSwitcherTemporarilyOccupiesTheNativeDrawerSlot(t *testing.T) {
 		anchor:                12,
 	}
 	original := f.nativeFooterHeight()
-	if original <= modelineHeight {
+	if original <= 0 {
 		t.Fatal("open output did not reserve native space")
 	}
 	f.scene.chrome[generated.OPGuiPicker] = protocol.ChromePayload{
 		Picker: protocol.Picker{Visible: true, Presentation: protocol.PickerSwitcher},
 	}
-	if got := f.nativeFooterHeight(); got != modelineHeight+f.switcherHeight() || f.outputHeight() != 0 {
+	if got := f.nativeFooterHeight(); got != f.switcherHeight() || f.outputHeight() != 0 {
 		t.Fatalf("switcher did not cover the output slot: %d", got)
 	}
 	delete(f.scene.chrome, generated.OPGuiPicker)

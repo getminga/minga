@@ -769,8 +769,12 @@ defmodule MingaEditor.Mouse do
   defp focus_target(state, %TextTarget{window_id: 65_534} = target),
     do: MingaEditor.Agent.PromptInput.focus(state, target)
 
-  defp focus_target(state, target),
-    do: WindowFocus.focus_buffer_result(state, target_window_id(target), target_buffer(target))
+  defp focus_target(state, target) do
+    case WindowFocus.focus_buffer_result(state, target_window_id(target), target_buffer(target)) do
+      {:ok, focused} -> {:ok, MingaEditor.Commands.FileTree.leave_focus(focused)}
+      error -> error
+    end
+  end
 
   @spec focus_and_move_target(state(), text_target(), text_position()) ::
           {:ok, state(), text_position()} | {:error, atom()}

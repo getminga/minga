@@ -1377,6 +1377,30 @@ defmodule MingaEditor.MouseTest do
   end
 
   describe "presented text targets" do
+    test "clicking the already active source pane returns keyboard ownership from the file tree" do
+      {state, buffer} = start_mouse_state("a😀b\nsecond")
+      tree = Minga.Project.FileTree.new(System.tmp_dir!())
+      file_tree = MingaEditor.State.FileTree.open(state.workspace.file_tree, tree, nil)
+
+      workspace =
+        state.workspace
+        |> SessionState.set_file_tree(file_tree)
+        |> SessionState.set_keymap_scope(:file_tree)
+
+      state = %{state | workspace: workspace}
+      assert %{surface: :file_tree} = MingaEditor.FocusOwner.derive(state)
+      window = state.workspace.windows.active
+      event = text_event(state, :press)
+      target = text_target(state, buffer, BufferProcess.version(buffer), {0, 5})
+
+      state = Mouse.handle_text_event(state, event, target)
+
+      assert %{surface: :editor} = MingaEditor.FocusOwner.derive(state)
+      assert state.workspace.windows.active == window
+      assert BufferProcess.cursor(buffer) == {0, 5}
+      assert BufferProcess.content(buffer) == "a😀b\nsecond"
+    end
+
     test "a source-version change rejects the resolved position before moving" do
       {state, buffer} = start_mouse_state("alpha\nbeta")
       stale_version = BufferProcess.version(buffer)

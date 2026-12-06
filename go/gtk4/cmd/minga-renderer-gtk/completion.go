@@ -46,12 +46,13 @@ func completionSelected(c protocol.Completion) int {
 }
 
 type completionView struct {
-	root                  *gtk.Fixed
-	panel                 *gtk.Box
-	model                 protocol.Completion
-	placement, backdrop   protocol.Rect
-	width, height, bottom int
-	activated             bool
+	root                      *gtk.Fixed
+	panel                     *gtk.Box
+	model                     protocol.Completion
+	placement, backdrop       protocol.Rect
+	width, height, bottom     int
+	windowWidth, windowHeight int
+	activated                 bool
 }
 
 func (f *frontend) completionOwnsPointer() bool {
@@ -89,27 +90,29 @@ func (f *frontend) showCompletion() {
 	placed, ok := f.placement(completionSurfaceID)
 	backdrop, hasBackdrop := f.placement(completionBackdropID)
 	bottom := max(0, f.height-f.nativeFooterHeight())
+	w, h := f.modalSize()
 	visible := f.completionOwnsPointer() && ok && hasBackdrop && completionSelected(c) >= 0 && bottom > 0 && f.width > 0
 	if view := ui.completion; view != nil {
 		if visible && view.width == f.width && view.height == f.height && view.bottom == bottom &&
+			view.windowWidth == w && view.windowHeight == h &&
 			view.placement == placed && view.backdrop == backdrop && reflect.DeepEqual(view.model, c) {
-			if last := f.overlays.LastChild(); last != nil && glib.InternObject(last).Native() != glib.InternObject(view.root).Native() {
-				view.root.InsertAfter(f.overlays, last)
+			if last := f.modalLayer.LastChild(); last != nil && glib.InternObject(last).Native() != glib.InternObject(view.root).Native() {
+				view.root.InsertAfter(f.modalLayer, last)
 			}
 			return
 		}
 		ui.completion = nil
-		f.overlays.Remove(view.root)
+		f.removeModal(view.root)
 	}
 	if !visible {
 		return
 	}
-	view := &completionView{model: c, placement: placed, backdrop: backdrop, width: f.width, height: f.height, bottom: bottom}
+	view := &completionView{model: c, placement: placed, backdrop: backdrop, width: f.width, height: f.height, bottom: bottom, windowWidth: w, windowHeight: h}
 	view.root = gtk.NewFixed()
-	view.root.SetSizeRequest(f.width, f.height)
+	view.root.SetSizeRequest(w, h)
 	view.root.SetOverflow(gtk.OverflowHidden)
 	outside := gtk.NewDrawingArea()
-	outside.SetSizeRequest(f.width, f.height)
+	outside.SetSizeRequest(w, h)
 	click := gtk.NewGestureClick()
 	click.SetButton(0)
 	click.ConnectPressed(func(count int, _, _ float64) {
@@ -256,9 +259,10 @@ func (f *frontend) showCompletion() {
 		y -= height
 	}
 	panel.SetSizeRequest(width, height)
+	x, y = f.editorToWindow(x, y)
 	view.root.Put(panel, float64(x), float64(y))
 	ui.completion = view
-	f.overlays.Put(view.root, 0, 0)
+	f.putModal(view.root)
 }
 
 // Use the committed placement for horizontal and vertical anchoring, clamping
