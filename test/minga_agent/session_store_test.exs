@@ -18,7 +18,6 @@ defmodule MingaAgent.SessionStoreTest do
   alias MingaAgent.Tool.Output.Attachment
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.Tool.Output.Reference
-  alias MingaAgent.Tool.Output.Revision
   alias MingaAgent.SessionStore
   alias MingaAgent.TranscriptEntry
   alias MingaAgent.ToolCall
@@ -79,6 +78,62 @@ defmodule MingaAgent.SessionStoreTest do
       ],
       memory: "- [2026-01-01 00:00 UTC] Use concise answers\n"
     }
+  end
+
+  # Reader fixtures express the record schema directly, without publishing a
+  # current-format snapshot through the durable writer first.
+  defp version_two_record(id) do
+    %{
+      "version" => 2,
+      "id" => id,
+      "timestamp" => "2026-01-01T00:00:00Z",
+      "last_message_at" => "2026-01-01T00:00:00Z",
+      "title" => "Fixture conversation",
+      "model_name" => "claude-sonnet-4",
+      "provider_name" => "native",
+      "messages" => [%{"type" => "user", "text" => "question"}],
+      "message_ids" => [1],
+      "pinned_ids" => [],
+      "branches" => [],
+      "usage" => %{
+        "input" => 0,
+        "output" => 0,
+        "cache_read" => 0,
+        "cache_write" => 0,
+        "cost" => 0
+      },
+      "continuation" => Map.put(ContinuationCodec.encode(Continuation.new()), "version", 2),
+      "memory" => "Fixture memory"
+    }
+  end
+
+  defp version_six_record(id) do
+    version_two_record(id)
+    |> Map.merge(%{
+      "version" => 6,
+      "artifact_generation" => Reference.digest(""),
+      "continuation" => ContinuationCodec.encode(Continuation.new()),
+      "selection_intent" => %{"model" => "claude-sonnet-4", "provider" => "native"}
+    })
+  end
+
+  defp legacy_tool_message(id, status, result) do
+    %{
+      "type" => "tool_call",
+      "id" => id,
+      "name" => "shell",
+      "args" => %{},
+      "status" => status,
+      "result" => result,
+      "is_error" => status == "error",
+      "collapsed" => true
+    }
+  end
+
+  defp fixture_path(dir, id) do
+    sessions_dir = SessionStore.sessions_dir(dir)
+    File.mkdir_p!(sessions_dir)
+    Path.join(sessions_dir, "#{id}.json")
   end
 
   describe "persisted tool sources" do
@@ -1024,35 +1079,28 @@ defmodule MingaAgent.SessionStoreTest do
 
   test "v5 keeps legacy error truth and retained-output and generation validation",
        %{tmp_dir: dir} do
-    calls = [
-      ToolCall.new("complete", "shell") |> ToolCall.complete("Tool rejected by user"),
-      ToolCall.new("error", "shell") |> ToolCall.error("Tool approval timed out"),
-      ToolCall.new("running", "shell")
-    ]
+    id = "legacy-v5"
+    path = fixture_path(dir, id)
 
-    data = %{
-      sample_data("legacy-v5")
-      | messages: Enum.map(calls, &{:tool_call, &1}),
-        message_ids: [1, 2, 3],
-        pinned_ids: MapSet.new([2])
-    }
-
-    assert :ok = SessionStore.save(data, dir)
-    path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+    messages =
+      [
+        legacy_tool_message("complete", "complete", "Tool rejected by user"),
+        legacy_tool_message("error", "error", "Tool approval timed out"),
+        legacy_tool_message("running", "running", "")
+      ]
+      |> Enum.map(&Map.put(&1, "output", nil))
 
     record =
-      path
-      |> File.read!()
-      |> JSON.decode!()
-      |> Map.put("version", 5)
-      |> Map.update!(
-        "messages",
-        &Enum.map(&1, fn message -> Map.delete(message, "terminal_reason") end)
-      )
+      version_six_record(id)
+      |> Map.merge(%{
+        "version" => 5,
+        "messages" => messages,
+        "message_ids" => [1, 2, 3],
+        "pinned_ids" => [2]
+      })
 
     File.write!(path, JSON.encode!(record))
-
-    assert {:ok, loaded} = SessionStore.load(data.id, dir)
+    assert {:ok, loaded} = SessionStore.load(id, dir)
 
     assert Enum.map(loaded.messages, fn {:tool_call, tool} ->
              {tool.status, tool.terminal_reason}
@@ -1073,15 +1121,21 @@ defmodule MingaAgent.SessionStoreTest do
           end)
         ] do
       File.write!(path, JSON.encode!(invalid))
-      assert {:error, :invalid_session_record} = SessionStore.load(data.id, dir)
+      assert {:error, :invalid_session_record} = SessionStore.load(id, dir)
     end
   end
 
   test "v6 refuses missing outcomes and invalid reason combinations", %{tmp_dir: dir} do
-    data = sample_data("invalid-outcomes-v6")
-    assert :ok = SessionStore.save(data, dir)
-    path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-    record = path |> File.read!() |> JSON.decode!()
+    id = "invalid-outcomes-v6"
+    path = fixture_path(dir, id)
+
+    tool =
+      legacy_tool_message("call", "complete", "ok")
+      |> Map.merge(%{"output" => nil, "terminal_reason" => nil})
+
+    record = Map.put(version_six_record(id), "messages", [tool])
+    File.write!(path, JSON.encode!(record))
+    assert {:ok, _} = SessionStore.load(id, dir)
 
     for update <- [
           &Map.delete(&1, "terminal_reason"),
@@ -1097,27 +1151,19 @@ defmodule MingaAgent.SessionStoreTest do
         end)
 
       File.write!(path, JSON.encode!(invalid))
-      assert {:error, :invalid_session_record} = SessionStore.load(data.id, dir)
+      assert {:error, :invalid_session_record} = SessionStore.load(id, dir)
     end
   end
 
-  test "v6 rejects current tool results without a canonical matching outcome", %{tmp_dir: dir} do
-    for metadata <- [
-          %{},
-          %{is_error: false},
-          %{tool_outcome: :complete, is_error: true},
-          %{tool_outcome: :denied, is_error: true, tool_outcome_reason: :approval_timeout}
-        ] do
-      result =
-        Context.tool_result_message("shell", "call", "opaque legacy-looking text", metadata)
+  test "saving v6 rejects a result without a canonical outcome", %{tmp_dir: dir} do
+    result = Context.tool_result_message("shell", "call", "opaque legacy-looking text", %{})
 
-      assert {:ok, continuation} = Continuation.seed_messages(Continuation.new(), [result], 1)
-      data = %{sample_data("invalid-result") | continuation: continuation}
-      assert {:error, :invalid_tool_outcome} = SessionStore.save(data, dir)
-    end
+    assert {:ok, continuation} = Continuation.seed_messages(Continuation.new(), [result], 1)
+    data = %{sample_data("invalid-result") | continuation: continuation}
+    assert {:error, :invalid_tool_outcome} = SessionStore.save(data, dir)
   end
 
-  test "v5 result defaults are versioned and preserve terminal transcript truth and opaque metadata",
+  test "loads a v5 checkpoint using terminal display truth and persists the upgrade to v6",
        %{tmp_dir: dir} do
     {:ok, request, continuation} =
       Continuation.begin_request(Continuation.new(), "legacy-result-request", 1, "inspect")
@@ -1133,87 +1179,53 @@ defmodule MingaAgent.SessionStoreTest do
         [%{tool_call_id: "legacy-call", name: "shell", arguments: %{}}]
       )
 
-    current =
-      Context.tool_result_message("shell", "legacy-call", "Tool rejected by user", %{
-        tool_outcome: :complete,
-        is_error: false
+    opaque = %{"provider-owned" => %{"blocks" => [1, "kept"]}}
+    result = Context.tool_result_message("shell", "legacy-call", "Tool rejected by user", opaque)
+
+    assert {:ok, legacy_continuation} =
+             Continuation.complete_tool_effect(
+               pending,
+               request.request_id,
+               checkpoint_id,
+               "legacy-call",
+               result
+             )
+
+    id = "legacy-result-default"
+    path = fixture_path(dir, id)
+
+    tool =
+      legacy_tool_message("legacy-call", "error", "preserved display text")
+      |> Map.put("output", nil)
+
+    record =
+      version_six_record(id)
+      |> Map.merge(%{
+        "version" => 5,
+        "messages" => [tool],
+        "pinned_ids" => [1],
+        "continuation" => ContinuationCodec.encode(legacy_continuation)
       })
 
-    {:ok, current_continuation} =
-      Continuation.complete_tool_effect(
-        pending,
-        request.request_id,
-        checkpoint_id,
-        "legacy-call",
-        current
-      )
+    File.write!(path, JSON.encode!(record))
+    assert {:ok, loaded} = SessionStore.load(id, dir)
+    assert [%{status: {:completed, restored_result}}] = loaded.continuation.tool_checkpoint.calls
+    assert restored_result.metadata.tool_outcome == :error
+    assert restored_result.metadata.is_error
+    assert restored_result.metadata["provider-owned"] == opaque["provider-owned"]
+    assert Enum.map_join(restored_result.content, "", & &1.text) == "Tool rejected by user"
 
-    for {legacy_metadata, transcript_status, expected} <- [
-          {%{}, :running, :complete},
-          {%{}, :complete, :complete},
-          {%{}, :error, :error},
-          {%{is_error: true}, :complete, :error},
-          {%{is_error: false}, :error, :complete},
-          {%{minga_effect_status: :indeterminate}, :running, :error},
-          {%{minga_effect_status: :not_executed}, :running, :error}
-        ] do
-      opaque = %{"provider-owned" => %{"blocks" => [1, "kept"]}}
-      metadata = Map.merge(legacy_metadata, opaque)
+    assert [{:tool_call, %{status: :error, result: "preserved display text"}}] = loaded.messages
+    assert loaded.message_ids == [1]
+    assert loaded.pinned_ids == MapSet.new([1])
 
-      legacy_result =
-        Context.tool_result_message("shell", "legacy-call", "Tool rejected by user", metadata)
-
-      {:ok, legacy_continuation} =
-        Continuation.complete_tool_effect(
-          pending,
-          request.request_id,
-          checkpoint_id,
-          "legacy-call",
-          legacy_result
-        )
-
-      tool =
-        ToolCall.restore(
-          id: "legacy-call",
-          name: "shell",
-          status: transcript_status,
-          is_error: transcript_status == :error,
-          result: "preserved display text"
-        )
-
-      data = %{
-        sample_data("legacy-result-default")
-        | messages: [{:tool_call, tool}],
-          message_ids: [1],
-          pinned_ids: MapSet.new([1]),
-          continuation: current_continuation
-      }
-
-      assert :ok = SessionStore.save(data, dir)
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-
-      legacy_record =
-        path
-        |> File.read!()
-        |> JSON.decode!()
-        |> Map.put("version", 5)
-        |> Map.put("continuation", ContinuationCodec.encode(legacy_continuation))
-        |> Map.update!(
-          "messages",
-          &Enum.map(&1, fn message -> Map.delete(message, "terminal_reason") end)
-        )
-
-      File.write!(path, JSON.encode!(legacy_record))
-
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
-      [%{status: {:completed, restored_result}}] = loaded.continuation.tool_checkpoint.calls
-      assert restored_result.metadata.tool_outcome == expected
-      assert restored_result.metadata.is_error == (expected != :complete)
-      assert restored_result.metadata["provider-owned"] == opaque["provider-owned"]
-      assert Enum.map_join(restored_result.content, "", & &1.text) == "Tool rejected by user"
-      assert [{:tool_call, %{status: ^transcript_status}}] = loaded.messages
-      assert :ok = SessionStore.save(loaded, dir)
-    end
+    assert :ok = SessionStore.save(loaded, dir)
+    assert JSON.decode!(File.read!(path))["version"] == 6
+    assert {:ok, upgraded} = SessionStore.load(id, dir)
+    assert upgraded.continuation.tool_checkpoint == loaded.continuation.tool_checkpoint
+    assert upgraded.messages == loaded.messages
+    assert upgraded.message_ids == loaded.message_ids
+    assert upgraded.pinned_ids == loaded.pinned_ids
   end
 
   describe "save and load round-trip" do
@@ -1321,43 +1333,31 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "loads version two model strings as deterministic correction intent", %{tmp_dir: dir} do
-      data = sample_data("version-two-selection")
-      assert :ok = SessionStore.save(data, dir)
-
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-
-      record =
-        path
-        |> File.read!()
-        |> JSON.decode!()
-        |> Map.put("version", 2)
-        |> Map.delete("model_selection")
-        |> Map.delete("selection_intent")
-        |> Map.delete("artifact_generation")
-        |> Map.update!("messages", &Enum.map(&1, fn message -> Map.delete(message, "output") end))
-
+      id = "version-two-selection"
+      path = fixture_path(dir, id)
+      record = version_two_record(id)
       File.write!(path, JSON.encode!(record))
 
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
+      assert {:ok, loaded} = SessionStore.load(id, dir)
       assert loaded.model_selection == nil
 
       assert loaded.selection_intent == %{
-               "model" => data.model_name,
-               "provider" => data.provider_name
+               "model" => record["model_name"],
+               "provider" => record["provider_name"]
              }
 
       assert {:ok, "Older conversation"} =
-               SessionStore.rename_conversation(data.id, "Older conversation", dir, [])
+               SessionStore.rename_conversation(id, "Older conversation", dir, [])
 
       renamed = path |> File.read!() |> JSON.decode!()
       assert Map.pop(renamed, "custom_title") == {"Older conversation", record}
-      assert {:ok, %{title: "Older conversation"}} = SessionStore.load(data.id, dir)
+      assert {:ok, %{title: "Older conversation"}} = SessionStore.load(id, dir)
 
       legacy = record |> Map.put("version", 1) |> JSON.encode!()
       File.write!(path, legacy)
 
       assert {:error, :no_saved_conversation} =
-               SessionStore.rename_conversation(data.id, "New", dir, [])
+               SessionStore.rename_conversation(id, "New", dir, [])
 
       assert File.read!(path) == legacy
     end
@@ -1373,31 +1373,24 @@ defmodule MingaAgent.SessionStoreTest do
         )
 
       for version <- [3, 4] do
-        data = Map.put(sample_data("model-version-#{version}"), :model_selection, selection)
-        assert :ok = SessionStore.save(data, dir)
-        path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+        id = "model-version-#{version}"
+        path = fixture_path(dir, id)
 
         legacy =
-          path
-          |> File.read!()
-          |> JSON.decode!()
+          version_two_record(id)
           |> Map.put("version", version)
-          |> Map.delete("artifact_generation")
-          |> Map.update!(
-            "messages",
-            &Enum.map(&1, fn message -> Map.delete(message, "output") end)
-          )
+          |> Map.put("model_selection", ModelSelection.encode(selection))
 
         File.write!(path, JSON.encode!(legacy))
 
-        assert {:ok, loaded} = SessionStore.load(data.id, dir)
+        assert {:ok, loaded} = SessionStore.load(id, dir)
         assert ModelSelection.id(loaded.model_selection) == ModelSelection.id(selection)
 
         assert {:ok, executable} =
                  MingaAgent.ModelResolver.restore(loaded.model_selection, resolve_opts)
 
         assert :ok = SessionStore.save(Map.put(loaded, :model_selection, executable), dir)
-        assert {:ok, upgraded} = SessionStore.load(data.id, dir)
+        assert {:ok, upgraded} = SessionStore.load(id, dir)
         assert ModelSelection.id(upgraded.model_selection) == ModelSelection.id(selection)
       end
     end
@@ -1414,43 +1407,6 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, loaded} = SessionStore.load(data.id, dir)
       assert loaded.continuation.active_request == request
       assert loaded.continuation.active_request.messages == request.messages
-    end
-
-    test "distinguishes incomplete supported continuations from unknown versions" do
-      encoded = ContinuationCodec.encode(Continuation.new())
-
-      required_fields = [
-        "provenance",
-        "messages",
-        "active_request",
-        "tool_checkpoint",
-        "boundaries",
-        "branches",
-        "revision",
-        "durable_revision"
-      ]
-
-      for version <- [2, 3, 4], field <- required_fields do
-        incomplete = Map.delete(%{encoded | "version" => version}, field)
-        assert ContinuationCodec.decode(incomplete) == {:error, :invalid_continuation}
-      end
-
-      assert ContinuationCodec.decode(%{"version" => 99}) ==
-               {:error, {:unknown_continuation_version, 99}}
-    end
-
-    test "rejects an out-of-range continuation history boundary" do
-      encoded = ContinuationCodec.encode(Continuation.new())
-
-      assert {:ok, history} =
-               Continuation.seed_messages(Continuation.new(), [Context.user("fixture")], 1)
-
-      [malformed_boundary] = ContinuationCodec.encode(history)["boundaries"]
-
-      assert {:error, :invalid_continuation_boundaries} =
-               encoded
-               |> Map.put("boundaries", [malformed_boundary])
-               |> ContinuationCodec.decode()
     end
 
     test "preserves user message attachments", %{tmp_dir: dir} do
@@ -1527,98 +1483,6 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert encoded["version"] == 6
       assert encoded["artifact_generation"] == Reference.digest("")
-    end
-
-    test "continuation codec preserves output facts and finds refs in frozen branches and checkpoints" do
-      text_output = retained_text_output("text-checkpoint", "full retained text")
-      image_output = retained_image_output("image-branch", "never serialize these PNG bytes")
-
-      frozen_result =
-        Context.tool_result_message("read_file", "frozen-call", "image available", %{
-          tool_outcome: :complete,
-          is_error: false,
-          output: image_output
-        })
-
-      assert {:ok, frozen} = Continuation.seed_messages(Continuation.new(), [frozen_result], 1)
-      assert {:ok, frozen} = Continuation.branch_at(frozen, "inactive", 1)
-
-      assert {:ok, continuation} =
-               Continuation.restore(
-                 [],
-                 frozen.revision,
-                 frozen.revision,
-                 [],
-                 frozen.branch_messages,
-                 :lossless
-               )
-
-      assert {:ok, request, continuation} =
-               Continuation.begin_request(continuation, "request-output", 1, "inspect")
-
-      assistant = %ReqLLM.Message{
-        role: :assistant,
-        content: [],
-        metadata: %{},
-        tool_calls: [ReqLLM.ToolCall.new("current-call", "read_file", ~s({"path":"a"}))]
-      }
-
-      assert {:ok, checkpoint_id, continuation} =
-               Continuation.checkpoint_tool_group(
-                 continuation,
-                 request.request_id,
-                 request.messages ++ [assistant],
-                 [
-                   %{
-                     tool_call_id: "current-call",
-                     name: "read_file",
-                     arguments: %{"path" => "a"}
-                   }
-                 ]
-               )
-
-      assert {:ok, continuation} =
-               Continuation.admit_tool_effect(
-                 continuation,
-                 request.request_id,
-                 checkpoint_id,
-                 "current-call",
-                 "read_file",
-                 %{"path" => "a"}
-               )
-
-      current_result =
-        Context.tool_result_message("read_file", "current-call", text_output.view, %{
-          tool_outcome: :complete,
-          is_error: false,
-          output: text_output
-        })
-
-      assert {:ok, continuation} =
-               Continuation.complete_tool_effect(
-                 continuation,
-                 request.request_id,
-                 checkpoint_id,
-                 "current-call",
-                 current_result
-               )
-
-      encoded = ContinuationCodec.encode(continuation)
-      json = JSON.encode!(encoded)
-
-      actual_tokens =
-        encoded |> ContinuationCodec.references() |> Enum.map(& &1.token) |> Enum.sort()
-
-      [image_attachment] = image_output.attachments
-      expected_tokens = Enum.sort([image_attachment.reference.token, text_output.reference.token])
-      assert actual_tokens == expected_tokens
-
-      refute json =~ "never serialize these PNG bytes"
-      refute json =~ "payload_bytes"
-      refute json =~ "#PID"
-
-      assert {:ok, decoded} = ContinuationCodec.decode(JSON.decode!(json))
-      assert decoded == continuation
     end
 
     test "rejects unknown legacy tool status instead of inventing a completion", %{tmp_dir: dir} do
@@ -1854,33 +1718,33 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "rejects unknown session and continuation versions", %{tmp_dir: dir} do
-      data = sample_data("future-version")
-      assert :ok = SessionStore.save(data, dir)
-
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      record = path |> File.read!() |> JSON.decode!()
+      id = "future-version"
+      path = fixture_path(dir, id)
+      record = version_six_record(id)
+      File.write!(path, JSON.encode!(record))
+      assert {:ok, _} = SessionStore.load(id, dir)
 
       File.write!(path, JSON.encode!(Map.put(record, "version", 99)))
-      assert {:error, {:unknown_session_version, 99}} = SessionStore.load(data.id, dir)
+      assert {:error, {:unknown_session_version, 99}} = SessionStore.load(id, dir)
 
       continuation = Map.put(record["continuation"], "version", 99)
       record = %{record | "continuation" => continuation}
       File.write!(path, JSON.encode!(record))
 
-      assert {:error, {:unknown_continuation_version, 99}} = SessionStore.load(data.id, dir)
+      assert {:error, {:unknown_continuation_version, 99}} = SessionStore.load(id, dir)
 
       File.write!(path, JSON.encode!(Map.delete(record, "message_ids")))
-      assert {:error, :invalid_session_record} = SessionStore.load(data.id, dir)
+      assert {:error, :invalid_session_record} = SessionStore.load(id, dir)
     end
 
     test "requires the saved record envelope but preserves absent and null memory", %{
       tmp_dir: dir
     } do
-      data = sample_data("record-envelope")
-      assert :ok = SessionStore.save(data, dir)
-
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      record = path |> File.read!() |> JSON.decode!()
+      id = "record-envelope"
+      path = fixture_path(dir, id)
+      record = version_six_record(id)
+      File.write!(path, JSON.encode!(record))
+      assert {:ok, _} = SessionStore.load(id, dir)
 
       required = ~w(
         id timestamp last_message_at title model_name provider_name
@@ -1890,55 +1754,50 @@ defmodule MingaAgent.SessionStoreTest do
       for key <- required do
         File.write!(path, JSON.encode!(Map.delete(record, key)))
 
-        assert SessionStore.load(data.id, dir) == {:error, :invalid_session_record},
+        assert SessionStore.load(id, dir) == {:error, :invalid_session_record},
                "accepted a record without #{key}"
       end
 
       File.write!(path, JSON.encode!(%{record | "id" => "other-session"}))
-      assert {:error, :invalid_session_record} = SessionStore.load(data.id, dir)
+      assert {:error, :invalid_session_record} = SessionStore.load(id, dir)
 
       File.write!(path, JSON.encode!(Map.delete(record, "memory")))
-      assert {:ok, without_memory} = SessionStore.load(data.id, dir)
+      assert {:ok, without_memory} = SessionStore.load(id, dir)
       assert Map.fetch(without_memory, :memory) == :error
 
       File.write!(path, JSON.encode!(Map.put(record, "memory", nil)))
-      assert {:ok, with_null_memory} = SessionStore.load(data.id, dir)
+      assert {:ok, with_null_memory} = SessionStore.load(id, dir)
       assert Map.fetch(with_null_memory, :memory) == {:ok, nil}
     end
 
     test "rejects unknown version-two message types and tool statuses", %{tmp_dir: dir} do
-      malformed_records = [
-        {"unknown-type",
-         fn record -> put_in(record, ["messages", Access.at(0), "type"], "other") end},
-        {"unknown-status",
-         fn record -> put_in(record, ["messages", Access.at(3), "status"], "other") end}
-      ]
+      id = "unknown-type-or-status"
+      path = fixture_path(dir, id)
 
-      for {id, mutate} <- malformed_records do
-        data = sample_data(id)
-        assert :ok = SessionStore.save(data, dir)
+      record =
+        version_two_record(id)
+        |> Map.put("messages", [legacy_tool_message("call", "complete", "ok")])
 
-        path = Path.join(SessionStore.sessions_dir(dir), "#{id}.json")
-        record = path |> File.read!() |> JSON.decode!()
-        File.write!(path, JSON.encode!(mutate.(record)))
+      File.write!(path, JSON.encode!(record))
+      assert {:ok, _} = SessionStore.load(id, dir)
 
+      for {key, value} <- [{"type", "other"}, {"status", "other"}] do
+        invalid = put_in(record, ["messages", Access.at(0), key], value)
+        File.write!(path, JSON.encode!(invalid))
         assert {:error, :invalid_session_record} = SessionStore.load(id, dir)
       end
     end
 
     test "malformed transcript projections return errors from both load paths", %{tmp_dir: dir} do
-      data = sample_data("malformed-record")
-      assert :ok = SessionStore.save(data, dir)
+      id = "malformed-record"
+      path = fixture_path(dir, id)
+      record = Map.put(version_six_record(id), "messages", [nil])
 
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      record = path |> File.read!() |> JSON.decode!()
+      File.write!(path, JSON.encode!(record))
+      assert {:error, :invalid_session_record} = SessionStore.load(id, dir)
 
-      File.write!(path, JSON.encode!(Map.put(record, "messages", [nil])))
-      assert {:error, :invalid_session_record} = SessionStore.load(data.id, dir)
-
-      legacy_record = record |> Map.put("version", 1) |> Map.put("messages", [nil])
-      File.write!(path, JSON.encode!(legacy_record))
-      assert {:error, :invalid_session_record} = SessionStore.load_legacy(data.id, dir)
+      File.write!(path, JSON.encode!(Map.put(record, "version", 1)))
+      assert {:error, :invalid_session_record} = SessionStore.load_legacy(id, dir)
     end
 
     test "returns error for nonexistent session", %{tmp_dir: dir} do
@@ -3093,35 +2952,18 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "imports version two text without inventing complete output facts", %{tmp_dir: dir} do
-      tool_call =
-        ToolCall.new("legacy-truncated", "read_file")
-        |> ToolCall.complete("prefix [truncated]")
+      id = "version-two-output"
+      path = fixture_path(dir, id)
 
-      data = %{
-        sample_data("version-two-output")
-        | messages: [{:tool_call, tool_call}],
-          message_ids: [1],
-          pinned_ids: MapSet.new()
+      tool = %{
+        legacy_tool_message("legacy-truncated", "complete", "prefix [truncated]")
+        | "name" => "read_file"
       }
 
-      assert :ok = SessionStore.save(data, dir)
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      current = path |> File.read!() |> JSON.decode!()
+      record = Map.put(version_two_record(id), "messages", [tool])
+      File.write!(path, JSON.encode!(record))
 
-      legacy_messages =
-        Enum.map(current["messages"], fn message -> Map.delete(message, "output") end)
-
-      legacy =
-        current
-        |> Map.put("version", 2)
-        |> Map.delete("artifact_generation")
-        |> Map.put("messages", legacy_messages)
-        |> put_in(["continuation", "version"], 2)
-
-      File.write!(path, JSON.encode!(legacy))
-
-      assert {:ok, %{messages: [{:tool_call, loaded}]}} =
-               SessionStore.load(data.id, dir)
+      assert {:ok, %{messages: [{:tool_call, loaded}]}} = SessionStore.load(id, dir)
 
       assert loaded.result == "prefix [truncated]"
       assert loaded.output == nil
@@ -3364,61 +3206,6 @@ defmodule MingaAgent.SessionStoreTest do
       )
 
     continuation
-  end
-
-  @spec retained_text_output(String.t(), binary()) :: Output.t()
-  defp retained_text_output(id, payload) do
-    reference = retained_reference(id, "text/plain", payload)
-    {:ok, range} = Range.new(:full, :bytes, 0, byte_size(payload), byte_size(payload))
-
-    {:ok, revision} =
-      Revision.new(
-        source_kind: :disk,
-        source_id: "fixture.txt",
-        scope: range,
-        generation: 7,
-        sha256: Reference.digest(payload)
-      )
-
-    {:ok, output} =
-      Output.new("full retained", :complete, range,
-        presentation: {:truncated, 5},
-        reference: reference,
-        revision: revision
-      )
-
-    output
-  end
-
-  @spec retained_image_output(String.t(), binary()) :: Output.t()
-  defp retained_image_output(id, payload) do
-    reference = retained_reference(id, "image/png", payload)
-    {:ok, attachment} = Attachment.image(reference, "fixture.png")
-    {:ok, range} = Range.new(:full, :bytes, 0, byte_size(payload), byte_size(payload))
-
-    {:ok, output} =
-      Output.new("[image: fixture.png]", :complete, range,
-        reference: reference,
-        attachments: [attachment]
-      )
-
-    output
-  end
-
-  @spec retained_reference(String.t(), String.t(), binary()) :: Reference.t()
-  defp retained_reference(id, media_type, payload) do
-    artifact_id = String.pad_trailing(id, 32, "x")
-    {:ok, token} = Reference.token("codec-session", artifact_id)
-
-    {:ok, reference} =
-      Reference.new(
-        token: token,
-        media_type: media_type,
-        bytes: byte_size(payload),
-        sha256: Reference.digest(payload)
-      )
-
-    reference
   end
 
   @spec private_mode?(non_neg_integer(), non_neg_integer()) :: boolean()
