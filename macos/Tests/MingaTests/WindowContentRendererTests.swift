@@ -460,9 +460,21 @@ struct WindowContentFrameMetricsTests {
 
     @Test("Compact duplicate labels keep the distinguishing directory and modified dot")
     @MainActor func compactFileLabelKeepsDistinguishingDirectory() {
-        let font = CTFontCreateWithName("Menlo" as CFString, 13, nil)
-        func reference(_ text: String) -> CTLine {
-            CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        let regular = NSFont.systemFont(ofSize: Typography.Step.body.rawValue) as CTFont
+        let focused = NSFont.systemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold) as CTFont
+        func reference(_ basename: String, _ trailing: String, nameFont: CTFont, modified: Bool = false) -> CTLine {
+            let name = (modified ? "● " : "") + basename
+            let text = NSMutableAttributedString(string: name, attributes: [.font: nameFont])
+            text.append(NSAttributedString(string: " " + trailing, attributes: [.font: regular]))
+            return CTLineCreateWithAttributedString(text)
+        }
+        func width(_ basename: String, _ trailing: String, nameFont: CTFont, modified: Bool = false) -> CGFloat {
+            func advance(_ text: String, font: CTFont) -> CGFloat {
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+                return CTLineGetTypographicBounds(line, nil, nil, nil)
+            }
+            return ceil(advance(basename, font: nameFont) + Spacing.xl + advance(trailing, font: regular)
+                        + (modified ? advance("●", font: nameFont) + Spacing.sm : 0))
         }
         func glyphs(_ line: CTLine) -> [CGGlyph] {
             guard let runs = CTLineGetGlyphRuns(line) as NSArray as? [CTRun] else {
@@ -476,10 +488,11 @@ struct WindowContentFrameMetricsTests {
             }
         }
         // A full parent fits in a wide pane without repeating the basename.
-        let wide = reference("● config.ex  services/platform/api/src")
-        let api = reference("● config.ex  api/src")
-        let web = reference("config.ex  web/src")
-        let width = ceil(CTLineGetTypographicBounds(api, nil, nil, nil))
+        let wide = reference("config.ex", "services/platform/api/src", nameFont: focused, modified: true)
+        let api = reference("config.ex", "api/src", nameFont: focused, modified: true)
+        let web = reference("config.ex", "web/src", nameFont: regular)
+        let compactWidth = max(width("config.ex", "api/src", nameFont: focused, modified: true),
+                               width("config.ex", "web/src", nameFont: regular))
         let left = GUIFileIdentity(basename: "config.ex", directory: "services/platform/api/src",
                                    qualifier: "api/src", isFocused: true, isModified: true, showsLabel: true)
         let right = GUIFileIdentity(basename: "config.ex", directory: "services/platform/web/src",
@@ -487,32 +500,57 @@ struct WindowContentFrameMetricsTests {
         let external = GUIFileIdentity(basename: "config.ex", directory: "", qualifier: "web/src", isFocused: false)
         for (identity, expected) in [(left, api), (right, web), (external, web)] {
             let line = WindowContentRenderer.fileLabelLine(
-                identity, width: width, nameFont: font, directoryFont: font, primary: .white, secondary: .gray
+                identity, width: compactWidth, nameFont: identity.isFocused ? focused : regular,
+                directoryFont: regular, primary: .white, secondary: .gray
             )
             #expect(glyphs(line) == glyphs(expected))
         }
         let full = WindowContentRenderer.fileLabelLine(
-            left, width: 1_000, nameFont: font, directoryFont: font, primary: .white, secondary: .gray
+            left, width: 1_000, nameFont: focused, directoryFont: regular, primary: .white, secondary: .gray
         )
         #expect(glyphs(full) == glyphs(wide))
+        let directoryIndex = ("● config.ex" as NSString).length
+        let directoryGap = CTLineGetOffsetForStringIndex(full, directoryIndex + 1, nil)
+            - CTLineGetOffsetForStringIndex(full, directoryIndex, nil)
+        #expect(abs(directoryGap - Spacing.xl) < 0.05)
+        let markerGap = CTLineGetOffsetForStringIndex(full, 2, nil) - CTLineGetOffsetForStringIndex(full, 1, nil)
+        #expect(abs(markerGap - Spacing.sm) < 0.05)
 
         let source = GUIReviewSource(ordinal: 1, total: 2, path: "/work/services/platform/api/src/config.ex")
-        let wanted = reference("● config.ex  change 1 of 2")
+        let wanted = reference("config.ex", "change 1 of 2", nameFont: focused, modified: true)
         let review = WindowContentRenderer.fileLabelLine(
-            left, width: ceil(CTLineGetTypographicBounds(wanted, nil, nil, nil)),
-            nameFont: font, directoryFont: font, primary: .white, secondary: .gray, source: source
+            left, width: width("config.ex", "change 1 of 2", nameFont: focused, modified: true),
+            nameFont: focused, directoryFont: regular, primary: .white, secondary: .gray, source: source
         )
         #expect(glyphs(review) == glyphs(wanted))
 
         let named = GUIFileIdentity(basename: "project_search.ex", directory: "lib/ledger/search",
                                     isFocused: false, isModified: true, showsLabel: true)
         let exact = GUIReviewSource(ordinal: 1, total: 2, path: "/work/lib/ledger/search/project_search.ex")
-        let shortest = reference("● project_search.ex  1/2")
+        let shortest = reference("project_search.ex", "1/2", nameFont: regular, modified: true)
         let compact = WindowContentRenderer.fileLabelLine(
-            named, width: ceil(CTLineGetTypographicBounds(shortest, nil, nil, nil)),
-            nameFont: font, directoryFont: font, primary: .white, secondary: .gray, source: exact
+            named, width: width("project_search.ex", "1/2", nameFont: regular, modified: true),
+            nameFont: regular, directoryFont: regular, primary: .white, secondary: .gray, source: exact
         )
         #expect(glyphs(compact) == glyphs(shortest))
+    }
+
+    @Test("Pane labels fit their actual glyph bounds in a short editor row")
+    @MainActor func fileLabelFitsCustomRowMetrics() {
+        let identity = GUIFileIdentity(basename: "Ág_日本.swift", directory: "work/🚀", qualifier: "", isFocused: true)
+        for rowHeight in [CGFloat(7), 11, 18] {
+            let (line, baseline) = WindowContentRenderer.fileLabelLayout(
+                identity, width: 1_000, rowHeight: rowHeight, editorFontSize: 12, primary: .white, secondary: .gray
+            )
+            var ascent: CGFloat = 0, descent: CGFloat = 0
+            let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            #expect(width > 0)
+            #expect(baseline - descent >= -0.01)
+            #expect(baseline + ascent <= rowHeight + 0.01)
+            #expect(baseline + ink.minY >= -0.01)
+            #expect(baseline + ink.maxY <= rowHeight + 0.01)
+        }
     }
 
     @Test("Atlas slot demand ignores retained rows outside the visible pane")
