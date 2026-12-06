@@ -189,7 +189,9 @@ func (m Model) presentedPickerRemedyHandler(layers []*lipgloss.Layer) (func(tea.
 func (m *Model) applyPickerRemedyPress(press pickerRemedyPress) {
 	picker, _ := m.picker()
 	component, _ := m.focusedComponent()
-	if component != "picker" || !picker.Visible || m.pickerPendingInputSeq != 0 || m.pickerAwaitingUnsequencedInput {
+	// The published control names its exact record and page, unlike a keyboard
+	// preview. Unsequenced input must not block reading a newly committed record.
+	if component != "picker" || !picker.Visible || m.pickerPendingInputSeq != 0 {
 		return
 	}
 	remedy := m.currentPickerRemedy(picker)
