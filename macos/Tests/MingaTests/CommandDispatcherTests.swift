@@ -51,11 +51,18 @@ struct CommandDispatcherRoutingTests {
 
     @Test("A cold start with no waiting control commits normally")
     @MainActor func coldStartWithoutLocalEditorRecovery() {
-        let (dispatcher, gui) = makeDispatcher()
+        let appState = AppState()
+        let gui = appState.gui
+        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        appState.startup = .waiting
+        #expect(appState.startupCover == .startup(.waiting))
         var changes: [Bool] = []
         var firstFrames = 0
         dispatcher.onLocalEditorRecoveryChanged = { changes.append($0) }
-        dispatcher.onFirstRender = { firstFrames += 1 }
+        dispatcher.onFirstRender = {
+            firstFrames += 1
+            appState.startup = nil
+        }
 
         // The original candidate never reached the frontend. The replacement can have a newer generation without a wait.
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 2))
@@ -66,12 +73,18 @@ struct CommandDispatcherRoutingTests {
         #expect(firstFrames == 1)
         #expect(changes.isEmpty)
         #expect(!gui.localEditorRecoveryPaused)
+        #expect(appState.startupCover == .hidden)
+        #expect(appState.hasReceivedFirstFrame)
         #expect(gui.localEditorInputEpoch == 0)
     }
 
     @Test("An offered first frame fences recovery before its ACK, whether committed or rejected", arguments: [true, false])
     @MainActor func localEditorRecoveryRequiresExactCommit(firstFrameCommits: Bool) {
-        let (dispatcher, gui) = makeDispatcher()
+        let appState = AppState()
+        let gui = appState.gui
+        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        appState.startup = .waiting
+        #expect(appState.startupCover == .startup(.waiting))
         let menuFence = NativeMenuInputFence(gui: gui, currentEvent: { nil })
         let beforeWait = menuFence.capture()
         let encoder = SpyEncoder()
@@ -89,13 +102,16 @@ struct CommandDispatcherRoutingTests {
             }
         }
         dispatcher.onTransactionResult = { results.append($0) }
-        dispatcher.onFirstRender = { firstFrames += 1 }
+        dispatcher.onFirstRender = {
+            firstFrames += 1
+            appState.startup = nil
+        }
         dispatcher.onFramePresented = { presentedFrames += 1 }
 
         func frame(_ generation: UInt32, _ seq: UInt32, valid: Bool = true) {
             dispatcher.dispatch(.beginFrame(frameSeq: seq, baseFrameSeq: 0, generation: generation))
-            if valid { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
-            dispatcher.dispatch(.commitFrame(frameSeq: seq, seq: 0))
+            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            dispatcher.dispatch(.commitFrame(frameSeq: valid ? seq : seq + 1, seq: 0))
         }
         func selectAll(_ acquired: NativeMenuInputFence.Action) {
             NativeMenuTextRouter.route(.selectAll, acquired: acquired, encoder: encoder, responder: editorResponder) { _, _ in
@@ -108,18 +124,21 @@ struct CommandDispatcherRoutingTests {
         frame(1, 1, valid: firstFrameCommits)
         let firstResult: FrameTransactionResult = firstFrameCommits
             ? .applied(generation: 1, frameSeq: 1)
-            : .rejected(generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0, reason: .missingTheme)
+            : .rejected(generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0, reason: .commitSequenceMismatch(openFrameSeq: 1, commitFrameSeq: 2))
         let firstPresentationCount = firstFrameCommits ? 1 : 0
         #expect(results == [firstResult])
         #expect(firstFrames == firstPresentationCount)
         #expect(presentedFrames == firstPresentationCount)
         #expect(!gui.localEditorRecoveryPaused)
+        #expect(appState.startupCover == (firstFrameCommits ? .hidden : .startup(.waiting)))
         let priorGeneration = dispatcher.lastCommittedGeneration
         let priorSequence = dispatcher.lastCommittedFrameSeq
         let priorPublications = dispatcher.publicationCount
 
         dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: true, generation: 0, frameSeq: 0))
         #expect(gui.localEditorRecoveryPaused)
+        #expect(appState.startupCover == (firstFrameCommits ? .hidden : .localEditorRecovery))
+        #expect(appState.hasReceivedFirstFrame == firstFrameCommits)
         #expect(gui.localEditorInputEpoch == 1)
         #expect(dispatcher.lastCommittedGeneration == priorGeneration)
         #expect(dispatcher.lastCommittedFrameSeq == priorSequence)
@@ -129,6 +148,9 @@ struct CommandDispatcherRoutingTests {
         #expect(results == [firstResult])
         if !firstFrameCommits {
             #expect(dispatcher.committedEditorSnapshot == nil)
+            // A startup deadline may fire before the first replacement. The local wait still owns the cover, not the retry UI.
+            appState.startup = .slow(canRetry: true)
+            #expect(appState.startupCover == .localEditorRecovery)
         }
         let duringWait = menuFence.capture()
         selectAll(beforeWait)
@@ -139,6 +161,7 @@ struct CommandDispatcherRoutingTests {
         dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: false, generation: 1, frameSeq: 1))
         dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: false, generation: 2, frameSeq: 2))
         #expect(gui.localEditorRecoveryPaused)
+        #expect(appState.startupCover == (firstFrameCommits ? .hidden : .localEditorRecovery))
         #expect(gui.localEditorInputEpoch == 1)
 
         frame(2, 2)
@@ -146,6 +169,9 @@ struct CommandDispatcherRoutingTests {
         #expect(firstFrames == 1)
         #expect(presentedFrames == firstPresentationCount + 1)
         #expect(gui.localEditorRecoveryPaused)
+        // The first real committed replacement removes the opaque cover, but the committed scene remains paused until exact resume.
+        #expect(appState.hasReceivedFirstFrame)
+        #expect(appState.startupCover == .hidden)
         dispatcher.dispatch(.localEditorRecovery(token: 1, waiting: false, generation: 2, frameSeq: 2))
         dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: false, generation: 2, frameSeq: 1))
         #expect(gui.localEditorRecoveryPaused)
@@ -154,6 +180,7 @@ struct CommandDispatcherRoutingTests {
         #expect(encoder.actions.isEmpty)
 
         dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: false, generation: 2, frameSeq: 2))
+        #expect(appState.startupCover == .hidden)
         #expect(!gui.localEditorRecoveryPaused)
         #expect(gui.localEditorInputEpoch == 2)
         selectAll(beforeWait)

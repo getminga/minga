@@ -79,7 +79,15 @@ struct MingaApp: App {
                 .focusEffectDisabled()
                 .background(EditorWindowIdentifierSetter(onAttach: appDelegate.configureEditorWindow))
                 .overlay {
-                    if let startup = appDelegate.appState.startup {
+                    switch appDelegate.appState.startupCover {
+                    case .localEditorRecovery:
+                        // No committed editor scene exists, so retain the opaque startup cover without its loading or restart actions.
+                        LocalEditorRecoveryNotice()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(.background)
+                            .allowsHitTesting(false)
+                            .transition(.identity)
+                    case .startup(let startup):
                         StartupOverlay(
                             startup: startup,
                             compilingExtension: appDelegate.appState.compilingExtension,
@@ -89,6 +97,8 @@ struct MingaApp: App {
                             onQuit: { appDelegate.quitDuringStartup() }
                         )
                         .transition(.opacity)
+                    case .hidden:
+                        EmptyView()
                     }
                 }
                 // Scene-owned URL delivery preserves the window and its Metal view's redraw lifecycle.
@@ -1762,15 +1772,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func keepWaitingForStartup() {
-        guard case .slow(let canRetry) = appState.startup else { return }
+        guard case .startup(.slow(let canRetry)) = appState.startupCover else { return }
         appState.startup = .waitingLonger(canRetry: canRetry)
     }
 
     var canRestartInSafeMode: Bool { beamManager?.isSafeMode == false }
 
     func retryStartup(inSafeMode: Bool) {
-        guard let manager = beamManager, !inSafeMode || canRestartInSafeMode else { return }
-        switch appState.startup {
+        guard case .startup(let startup) = appState.startupCover,
+              let manager = beamManager, !inSafeMode || canRestartInSafeMode else { return }
+        switch startup {
         case .slow(true), .waitingLonger(true), .failed(_, true):
             appState.startup = .retrying
             appState.compilingExtension = nil
@@ -1782,7 +1793,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func quitDuringStartup() {
-        guard !appState.hasReceivedFirstFrame else { return }
+        guard case .startup = appState.startupCover else { return }
         coreLifecycle?.abandonStartup()
         NSApp.terminate(nil)
     }

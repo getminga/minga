@@ -539,6 +539,20 @@ private struct FocusedFileTitleView: View {
     }
 }
 
+/// The same local recovery notice covers startup when no committed editor scene exists yet.
+public struct LocalEditorRecoveryNotice: View {
+    public init() {}
+
+    public var body: some View {
+        Text("Reconnecting to the editor · input paused")
+            .font(Typography.font(.body, weight: .semibold))
+            .padding(Spacing.md)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.md))
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("minga.editor.reconnecting")
+    }
+}
+
 /// ContentView observes AppState and switches from a placeholder to the
 /// editor surface once the AppDelegate finishes initialization.
 ///
@@ -714,12 +728,7 @@ public struct ContentView<EditorSurface: View>: View {
         .allowsHitTesting(!gui.localEditorRecoveryPaused)
         .overlay {
             if gui.localEditorRecoveryPaused {
-                Text("Reconnecting to the editor · input paused")
-                    .font(Typography.font(.body, weight: .semibold))
-                    .padding(Spacing.md)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.md))
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("minga.editor.reconnecting")
+                LocalEditorRecoveryNotice()
             }
         }
         .navigationTitle(focusedFile?.accessibilityName ?? chrome.title)

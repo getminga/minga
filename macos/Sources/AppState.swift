@@ -18,6 +18,11 @@ final class AppState {
     var startup: StartupPresentation? = .starting
     var compilingExtension: String?
     var hasReceivedFirstFrame: Bool { startup == nil }
+    /// The startup cover must show the local interruption even when no first frame has committed.
+    var startupCover: StartupCover {
+        guard let startup else { return .hidden }
+        return gui.localEditorRecoveryPaused ? .localEditorRecovery : .startup(startup)
+    }
     /// All GUI chrome sub-states in a single container.
     let gui: GUIState
     let menuInput: NativeMenuInputFence
@@ -78,11 +83,17 @@ struct ProfileEditorWindowFrame {
     }
 }
 
-enum StartupPresentation {
+enum StartupPresentation: Equatable {
     case starting
     case waiting
     case slow(canRetry: Bool)
     case waitingLonger(canRetry: Bool)
     case retrying
     case failed(message: String, canRetry: Bool)
+}
+
+enum StartupCover: Equatable {
+    case hidden
+    case startup(StartupPresentation)
+    case localEditorRecovery
 }
