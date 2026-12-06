@@ -470,7 +470,13 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       with_options(fn options ->
         Options.set(options, :modeline_left_segments, [:percent])
         Options.set(options, :modeline_right_segments, [])
-        assert segment(%{@base_data | cursor_line: 9}, :percent).text == "100%"
+
+        for {line, text} <- [{0, "0%"}, {4, "44%"}, {9, "100%"}] do
+          assert %Segment{text: ^text, label: label} =
+                   segment(%{@base_data | cursor_line: line}, :percent)
+
+          assert label == "#{text} through the file"
+        end
       end)
     end
 

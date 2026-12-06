@@ -527,6 +527,7 @@ type presentedMouseClick struct {
 	packet          []byte
 	output          outputDrawerPress
 	pickerRemedy    pickerRemedyPress
+	taskReview      taskReviewPress
 	claimed         bool
 	maskedGit       bool
 	openSidebarHit  bool // The published sidebar was not covered by a modal.
@@ -641,9 +642,10 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			hover(click)
 		}
 		if ok && taskReview != nil {
-			if packet, hit := taskReview(click); hit {
+			if packet, press, hit := taskReview(click); hit {
 				claim.claimed = true
 				claim.packet = packet
+				claim.taskReview = press
 				return nil
 			}
 		}

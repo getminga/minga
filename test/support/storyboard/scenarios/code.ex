@@ -106,7 +106,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
         recognize: &diagnostic_hover?/1,
         checks: [
           Check.new(
-            "the diagnostic precedes signature and docs, with one Act menu",
+            "the warning and checker precede the message, signature and docs, with one Act menu",
             &diagnostic_hover/1
           )
         ]
@@ -262,11 +262,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
   defp diagnostic_hover?(model) do
     case leading_diagnostic(hover_lines(model, false)) do
       {diagnostic, _rest}
-      when diagnostic in [@diagnostic_error, @diagnostic_warning, @diagnostic_info] ->
+      when diagnostic in [
+             "▌ Error · Expert " <> @diagnostic_error,
+             "▌ Warning · Expert " <> @diagnostic_warning,
+             "▌ Info · Expert " <> @diagnostic_info
+           ] ->
         true
 
       {diagnostic, rest} ->
-        diagnostic =~ @diagnostic and Enum.any?(rest, &String.contains?(&1, @hover_summary))
+        diagnostic == "▌ Warning · Expert " <> @diagnostic and
+          Enum.any?(rest, &String.contains?(&1, @hover_summary))
 
       nil ->
         false
@@ -278,7 +283,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
     assert {diagnostic, [_language, signature, _fence, "", docs]} =
              leading_diagnostic(hover_lines(model, false))
 
-    assert diagnostic =~ @diagnostic
+    assert diagnostic == "▌ Warning · Expert " <> @diagnostic
     assert signature =~ @hover_signature
     assert docs =~ @hover_summary
     assert %{actions?: true, open_label: nil} = model.ui.hover_popup

@@ -81,6 +81,14 @@ Parts, all tagged with `.anatomyPart`:
 
 The wordmark and file title line up with the centers of the traffic lights. In full screen they sit at the center of the bar. The background is `surface_bar`. Nothing else sits in the bar; a sidebar's header sits at the top of the sidebar column, below it.
 
+## Window labels
+
+When at least two buffer windows are visible, the label occupies one reserved editor row and starts at the leading edge of its text (ADR-0009). The focused window's basename uses `body` semibold in `text`; other basenames use regular `body` in `text_muted`. The directory uses regular `body` in `text_muted` in every window. On macOS the label uses the body size or the editor font size, whichever is smaller, and reduces further if its actual glyphs need more height than the reserved row. It centers the glyphs within that row without changing the editor's geometry. In the TUI the focused basename is bold and the others are regular.
+
+The gap between the basename and directory, and before a Review change position, is `xl` (16 pt on macOS, 2 columns in the TUI). The unsaved dot uses `sm` between the mark and name.
+
+Gutter numbers use the editor's monospaced font and cell pitch, not a fixed chrome size. Ordinary numbers use the gutter's secondary text colour; the current line uses the theme's current-number colour and bold in absolute and hybrid numbering. This keeps the code and its numbers aligned when the editor font changes.
+
 ## Drawer
 
 A real split along the bottom of the window. Structure: divider, header, body.

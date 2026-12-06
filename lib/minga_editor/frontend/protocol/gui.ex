@@ -282,7 +282,11 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.action()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
-             | {:decision, :task_review_keep | :task_review_reject | :task_review_keep_all}
+             | {:decision,
+                :task_review_keep
+                | :task_review_reject
+                | :task_review_keep_all
+                | :task_review_diff}
              | {:fit, pos_integer(), pos_integer()}}
           | {:agent_notification_open, alert :: <<_::128>>}
           | {:agent_stop_turn, {String.t(), String.t()}}
@@ -840,8 +844,15 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         @gui_action_task_review_action,
         <<window::16, generation::64, offer::64, kind>>
       )
-      when generation > 0 and offer > 0 and kind in 1..3 do
-    command = elem({:task_review_keep, :task_review_reject, :task_review_keep_all}, kind - 1)
+      when generation > 0 and offer > 0 and kind in [1, 2, 3, 5] do
+    command =
+      case kind do
+        1 -> :task_review_keep
+        2 -> :task_review_reject
+        3 -> :task_review_keep_all
+        5 -> :task_review_diff
+      end
+
     {:ok, {:task_review_action, window, generation, offer, {:decision, command}}}
   end
 

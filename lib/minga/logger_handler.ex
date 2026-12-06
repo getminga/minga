@@ -186,22 +186,36 @@ defmodule Minga.LoggerHandler do
   def changing_config(_action, _old, new), do: {:ok, new}
 
   @spec log(:logger.log_event(), :logger.handler_config()) :: :ok
-  def log(%{level: level, msg: msg, meta: meta}, _config) do
-    text = format_message(level, msg, meta)
+  # The lifecycle publisher has already delivered this event. Other OTP handlers
+  # still receive the original log record, but this handler must not echo it.
+  def log(%{meta: %{minga_message_published: true}}, _config), do: :ok
 
+  def log(%{level: level, msg: msg, meta: meta}, _config) do
+    publish_event(
+      %Minga.Events.LogMessageEvent{
+        text: format_message(level, msg, meta),
+        level: event_level(level),
+        subsystem: Map.get(meta, :minga_subsystem),
+        stored_by: Map.get(meta, :minga_stored_by)
+      },
+      level
+    )
+  end
+
+  @doc "Publishes a classified message, or queues it before the archive subscribes."
+  @spec publish(Minga.Events.LogMessageEvent.t()) :: :ok
+  def publish(%Minga.Events.LogMessageEvent{} = event), do: publish_event(event, event.level)
+
+  @spec publish_event(Minga.Events.LogMessageEvent.t(), atom()) :: :ok
+  defp publish_event(event, buffered_level) do
     # Buffer when the Events registry isn't yet up (very early boot, before
     # Foundation.Supervisor has started) or when no subscribers are listening
     # yet (Minga.Log.MessagesBuffer hasn't booted). Once the wrapper subscribes,
     # broadcasts reach it directly and the ETS buffer is drained on its init.
     if has_subscribers?() do
-      Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{
-        text: text,
-        level: event_level(level),
-        subsystem: Map.get(meta, :minga_subsystem),
-        stored_by: Map.get(meta, :minga_stored_by)
-      })
+      Minga.Events.broadcast(:log_message, event)
     else
-      buffer_message(text, level)
+      buffer_message(event.text, buffered_level)
     end
   end
 

@@ -63,6 +63,8 @@ type Model struct {
 	taskReviewPaint    *taskReviewPaint
 	taskReviewFit      taskReviewFit
 	taskReviewKeys     *taskReviewKeyPresentation
+	taskReviewExpanded taskReviewMore
+	taskReviewPage     int
 	gitStatusHits      *gitStatusHits
 	gitHitRevision     uint64
 	reviewHitRevision  uint64
@@ -161,11 +163,11 @@ type Model struct {
 	// motion starts animations and schedules their frames; it holds the reduced-motion choice.
 	motion motionClock
 	// foldMotion is the running fold reveal, if any: a discardable presentation over the committed store.
-	foldMotion                 foldMotion
-	completionPendingInputSeq  uint32
-	completionAwaitingSequence bool
-	pickerPendingInputSeq      uint32
-	pickerAwaitingPaste        bool // Paste has no sequence; fence the next accepted key instead.
+	foldMotion                     foldMotion
+	completionPendingInputSeq      uint32
+	completionAwaitingSequence     bool
+	pickerPendingInputSeq          uint32
+	pickerAwaitingUnsequencedInput bool // Fence the next accepted key after paste or pointer navigation.
 	// lastPickerFit is the picker row fit last sent to the BEAM, so each picker reports once and again only when its rows change.
 	lastPickerFit protocol.PickerFit
 	// transcript is the resident agent-chat transcript store (#2654). It folds
@@ -406,6 +408,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.ClearScreen
 		}
 	case tea.WindowSizeMsg:
+		m.taskReviewExpanded = taskReviewMore{}
 		m.width = msg.Width
 		m.height = msg.Height
 		m.modelineHoverSegment = 0
@@ -438,9 +441,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case presentedReviewChoice:
 		m.sendSemanticInput(protocol.EncodeGUISemanticItemActivate(4, 1, msg.generation, []byte(msg.choice)))
 	case presentedTaskReviewKey:
-		if msg.target.Offer != 0 {
+		if m.currentTaskReviewDecision(msg) {
 			m.sendSemanticInput(protocol.EncodeTaskReviewDecision(msg.target.Window, msg.target.Generation, msg.target.Offer, msg.kind))
 		}
+	case presentedTaskReviewFieldKey:
+		target := msg.hit.target
+		if m.currentTaskReviewFieldKey(msg) {
+			m.sendSemanticInput(protocol.EncodeTaskReviewField(target.Window, target.Generation, target.Offer, msg.hit.line, msg.hit.field))
+		}
+	case presentedTaskReviewMore:
+		m.navigateTaskReviewMore(msg)
 	case tea.KeyPressMsg:
 		component, _ := m.focusedComponent()
 		if component == "agent_queue" || component == "act_menu" {
@@ -524,7 +534,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.discardUnsequencedCompletionPreview()
 			}
 			if component == "picker" {
-				m.pickerAwaitingPaste = true
+				m.pickerAwaitingUnsequencedInput = true
 				m.localPresentation.discardIdentity(presentationPicker)
 			}
 		}
@@ -581,6 +591,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break // The press could belong to either side of the terminal write.
 		}
 		if hit.claimed && !hit.maskedGit && !hit.sidebarModal {
+			if hit.taskReview.target.Window != 0 {
+				if !m.currentTaskReviewPress(hit.taskReview) {
+					break
+				}
+				if hit.taskReview.more.target.Window != 0 {
+					m.navigateTaskReviewMore(presentedTaskReviewMore{more: hit.taskReview.more, expanded: hit.taskReview.expanded, page: hit.taskReview.page, next: hit.taskReview.next})
+					break
+				}
+			}
 			if hit.output.target.offer != 0 {
 				m.outputDrawerIntent(hit.output.target, hit.output.intent)
 			}
@@ -633,6 +652,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// an unobscured editor pane can accept a column displacement.
 				if m.layout.body.Contains(mouse.X, mouse.Y) && !m.editorTextOccluded(mouse.X, mouse.Y) {
 					m.scrollWindowByWheel(mouse, delta, true)
+				}
+				break
+			}
+			// The picker owns the modal backdrop, including wheel navigation.
+			// Route to the BEAM's picker handler rather than scrolling the pane underneath.
+			if m.pickerVisible() {
+				if packet, ok := m.mousePacket(msg); ok && m.send(packet) {
+					m.pickerAwaitingUnsequencedInput = true
+					m.localPresentation.discardIdentity(presentationPicker)
 				}
 				break
 			}
@@ -884,6 +912,10 @@ func (m *Model) composeBody() string {
 	m.lineCache.resetCounters()
 	var gutterHits []gutterActHit
 	content, hits, fitted := m.renderBody(&gutterHits)
+	if m.taskReviewExpanded.target.Window != 0 && (m.taskReviewPaint == nil || m.taskReviewPaint.moreLayer == nil) {
+		m.taskReviewExpanded = taskReviewMore{}
+		m.taskReviewPage = 0
+	}
 	m.fittedBody = fitted
 	if !slices.Equal(m.gutterHits, gutterHits) {
 		m.gutterHitRevision++
@@ -1211,7 +1243,7 @@ func (m *Model) applyMutation(command protocol.Command) {
 		}
 		if command.Chrome.Opcode == generated.OPGuiPicker && !command.Chrome.Picker.Visible {
 			m.pickerPendingInputSeq = 0
-			m.pickerAwaitingPaste = false
+			m.pickerAwaitingUnsequencedInput = false
 		}
 		if command.Chrome.Opcode == generated.OPGuiDiagnosticsDrawer {
 			next := &command.Chrome.DiagnosticsDrawer

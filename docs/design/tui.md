@@ -8,7 +8,7 @@ The Go TUI is not a fallback that gets a simplified design. It draws the same sc
 - **Titles and help live in borders.** A pane's title and counts sit in its top border; its key hints sit in its bottom border, and only while it has focus. Nothing stacks extra hint lines above the modeline.
 - **The first terminal row belongs to the editor.** Unsplit files have no pane label; labels distinguish actual splits. The terminal’s window title remains outside the grid.
 - **Surface tints.** Drawers, which-key and menus sit on the theme's surface colour, one step away from the editor background. A one-cell padding inside every panel.
-- **Overlays float.** Which-key, the tasks drawer, the switcher and menus are layers over the editor (`lipgloss.NewLayer` and the canvas compositor, already used in `go/tui`), with a soft drop shadow of dim half-blocks on the right and bottom. The code stays visible underneath; while a drawer has focus, the editor dims slightly.
+- **Overlays float.** Pickers and menus are layers over the editor (`lipgloss.NewLayer` and the canvas compositor, already used in `go/tui`). Where there is room beside or below a floating panel, dim `▌` and `▀` half-blocks shade the blank editor cells using their background and the theme's text colour. Text and its pointer targets stay intact. Full-width panels, which-key and bottom drawers have no shadow; a switcher anchored above the modeline may shade its side but never the footer. While a drawer has focus, the editor dims slightly.
 - **Selection.** A full-width background bar on the selected row, plus a `▌` in the row's state colour.
 - **Modeline.** Segments are coloured blocks with one-cell gaps, no powerline arrows. The mode pill is the only fully saturated block.
 - **Diff.** Removed lines on a faint tint of `git.deleted_fg`, added lines on a faint tint of `git.added_fg` (the derived diff tints in [themes.md](themes.md)).
@@ -36,7 +36,7 @@ Some features need a modern terminal. Each one is detected at startup and degrad
 
 | Feature | Mechanism | Without it |
 |---|---|---|
-| 24-bit colour | truecolor | 256 or 16 colours via the colour profile |
+| 24-bit colour | truecolor | 256 or 16 colours via the colour profile; floating panels keep their plain border without a shadow when the blend cannot be drawn |
 | Curly and dotted underlines | SGR 4:3 and 4:4 | plain underline |
 | Underline colour | SGR 58 | underline in the text colour |
 | Clickable `file:line` | OSC 8 hyperlinks | plain text; `gf` still opens it |

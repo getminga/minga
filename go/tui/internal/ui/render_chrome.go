@@ -345,10 +345,10 @@ func (m Model) renderModelineCluster(segments []fittedSegment) string {
 // renderModelineSegment draws one segment: the mode pill as the one saturated block, a state's glyph before its words, E and W as the marks of error and warning counts, and the compact form as the state glyph and its compact text.
 func (m Model) renderModelineSegment(segment protocol.StatusSegment, compact bool) string {
 	theme := m.palette()
-	style := lipgloss.NewStyle().Foreground(theme.ChromeText()).Background(theme.ChromeSurface())
+	style := modelineText.style(theme).Foreground(theme.ChromeText()).Background(theme.ChromeSurface())
 	if segment.Name == "mode" {
 		bg, fg := m.modeColors(segment.Text)
-		style = style.Background(bg).Foreground(fg).Bold(true).Padding(0, modelinePillPaddingH.cols())
+		style = style.Background(bg).Foreground(fg).Bold(true).Padding(padding(modelinePillPaddingV, modelinePillPaddingH))
 	}
 	if segment.FG != 0 {
 		style = style.Foreground(lipgloss.Color(fmt.Sprintf("#%06X", segment.FG)))

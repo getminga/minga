@@ -3,8 +3,15 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
   # Completion includes durable checkpoints and shared filesystem waits, not a five-second event SLA.
   @durable_workflow_timeout 30_000
+  alias MingaAgent.InferenceRouteRegistry
+  alias MingaAgent.InferenceRouteRegistry.UsageLimits
+  alias MingaAgent.ModelCandidate
+  alias MingaAgent.ModelDiscovery
+  alias MingaAgent.ModelSelection.Credential.OAuth
+  alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
+  alias MingaAgent.UsageLimit
 
   describe "MCP crash handling" do
     test "adds a system message and can still run a builtin tool" do
@@ -332,6 +339,191 @@ defmodule MingaAgent.SessionProviderErrorTest do
         assert lifted.usage_limit == nil
       end
     end
+
+    test "turn outcomes wait for the shared route revision, in both directions" do
+      dir = Minga.Test.TempDir.create!()
+      parent = self()
+      resets_at = DateTime.utc_now() |> DateTime.add(86_400) |> DateTime.truncate(:second)
+      registry = :"ordered_usage_routes_#{System.unique_integer([:positive])}"
+      registry_pid = start_supervised!({InferenceRouteRegistry, name: registry})
+
+      inventory = fn conn ->
+        Req.Test.json(conn, %{"models" => [%{"slug" => "gpt-6.1-sol", "visibility" => "list"}]})
+      end
+
+      limited =
+        start_failing_native_session(
+          Path.join(dir, "limited"),
+          fn _ ->
+            send(parent, {:limited_request, self()})
+
+            receive do
+              :respond -> {:error, usage_limit_error(resets_at)}
+            end
+          end,
+          [plug: inventory],
+          inference_routes: registry
+        )
+
+      recovered =
+        start_failing_native_session(
+          Path.join(dir, "recovered"),
+          fn _ ->
+            send(parent, {:recovery_request, self()})
+
+            receive do
+              :respond ->
+                build_stream_response([
+                  ReqLLM.StreamChunk.text("back again"),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+                ])
+            end
+          end,
+          [plug: inventory],
+          inference_routes: registry
+        )
+
+      # Same provider, different account: neither of these turn outcomes may change its limit.
+      unrelated =
+        ModelSelectionFixture.selection(
+          request_provider: :openai_codex,
+          credential: OAuth.new("different-account", Path.join(dir, "unrelated.json"))
+        )
+
+      unrelated_limit = UsageLimit.unknown("ChatGPT")
+      :ok = InferenceRouteRegistry.usage_limit_observed(registry, unrelated, unrelated_limit)
+
+      owners = [limited, recovered]
+      before_observation = discovery_tokens(owners, nil)
+      revision = InferenceRouteRegistry.discovery_revision(registry)
+      before = InferenceRouteRegistry.revision_value(revision)
+      assert :ok = Session.send_prompt(limited, "hello", :infinity)
+      assert_receive {:limited_request, request}, @durable_workflow_timeout
+      selection = Session.model_selection(limited)
+
+      limit = %UsageLimit{
+        service: "ChatGPT",
+        plan: "pro",
+        window_minutes: 10_080,
+        resets_at: resets_at
+      }
+
+      hold_usage_commit(registry_pid, limited, request, {:usage_limit_observed, selection, limit})
+
+      assert_receive {:agent_event, ^limited, {:error, _message}}, @durable_workflow_timeout
+      assert InferenceRouteRegistry.revision_value(revision) == before + 1
+      refute_old_discovery(before_observation)
+      before_lift = discovery_tokens(owners, limit)
+      assert_unrelated_limit(registry, unrelated, unrelated_limit)
+
+      assert :ok = Session.send_prompt(recovered, "try again", :infinity)
+      assert_receive {:recovery_request, request}, @durable_workflow_timeout
+      selection = Session.model_selection(recovered)
+
+      hold_usage_commit(registry_pid, recovered, request, {:usage_limit_lifted, selection})
+
+      assert_receive {:agent_event, ^recovered, {:status_changed, :idle}},
+                     @durable_workflow_timeout
+
+      assert InferenceRouteRegistry.revision_value(revision) == before + 2
+      refute_old_discovery(before_lift)
+      discovery_tokens(owners, nil)
+      assert_unrelated_limit(registry, unrelated, unrelated_limit)
+    end
+
+    test "losing the registry during a request does not lose the terminal provider outcome" do
+      dir = Minga.Test.TempDir.create!()
+      parent = self()
+      registry = :"lost_usage_routes_#{System.unique_integer([:positive])}"
+      start_supervised!({InferenceRouteRegistry, name: registry})
+      resets_at = DateTime.add(DateTime.utc_now(), 86_400)
+
+      sessions =
+        for outcome <- [:error, :idle] do
+          session =
+            start_failing_native_session(
+              Path.join(dir, Atom.to_string(outcome)),
+              fn _ ->
+                send(parent, {outcome, self()})
+
+                receive do
+                  :respond ->
+                    case outcome do
+                      :error ->
+                        {:error, usage_limit_error(resets_at)}
+
+                      :idle ->
+                        build_stream_response([
+                          ReqLLM.StreamChunk.text("done"),
+                          ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+                        ])
+                    end
+                end
+              end,
+              [],
+              inference_routes: registry
+            )
+
+          assert :ok = Session.send_prompt(session, "hello", :infinity)
+          assert_receive {^outcome, request}, @durable_workflow_timeout
+          {session, outcome, request}
+        end
+
+      :ok = stop_supervised(registry)
+
+      for {session, outcome, request} <- sessions do
+        send(request, :respond)
+
+        assert_receive {:agent_event, ^session, {:status_changed, ^outcome}},
+                       @durable_workflow_timeout
+
+        assert Session.status(session) == outcome
+      end
+    end
+  end
+
+  # Hold the owner until the Session attempts its write, forcing the old reverse ordering.
+  # Matching the call rather than a cast proves there is an acknowledgement to wait for.
+  defp hold_usage_commit(registry, session, request, mutation) do
+    :ok = :sys.suspend(registry)
+    :erlang.trace(session, true, [:send])
+
+    try do
+      send(request, :respond)
+
+      assert_receive {:trace, ^session, :send, message, ^registry}
+                     when (tuple_size(message) == 2 and elem(message, 1) == mutation) or
+                            (tuple_size(message) == 3 and elem(message, 2) == mutation),
+                     @durable_workflow_timeout
+
+      assert {:"$gen_call", _, ^mutation} = message
+      refute_received {:agent_event, ^session, {:error, _}}
+      refute_received {:agent_event, ^session, {:status_changed, :error}}
+      refute_received {:agent_event, ^session, {:status_changed, :idle}}
+    after
+      :erlang.trace(session, false, [:send])
+      :ok = :sys.resume(registry)
+    end
+  end
+
+  defp discovery_tokens(owners, limit) do
+    for owner <- owners do
+      assert {:ok, candidates, _notice, token} = Session.discover_available_models(owner)
+      assert [candidate] = remote_candidates(candidates)
+      assert candidate.usage_limit == limit
+      assert ModelDiscovery.current?(owner, token)
+      {owner, token}
+    end
+  end
+
+  defp refute_old_discovery(tokens) do
+    for {owner, token} <- tokens, do: refute(ModelDiscovery.current?(owner, token))
+  end
+
+  defp assert_unrelated_limit(registry, selection, limit) do
+    candidates = [ModelCandidate.new(selection, [], nil)]
+    usage = InferenceRouteRegistry.usage_limits(registry)
+    assert [%{usage_limit: ^limit}] = UsageLimits.annotate(usage, candidates, DateTime.utc_now())
   end
 
   describe "provider error presentation" do

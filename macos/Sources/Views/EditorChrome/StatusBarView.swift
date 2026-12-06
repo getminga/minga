@@ -41,7 +41,13 @@ public struct StatusBarView: View {
         }
         .frame(height: barHeight)
         .anatomyPart("modeline")
-        .background(theme.modelineBarBg)
+        .background(theme.roleColor(.surfaceBar))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(theme.roleColor(.border))
+                .frame(height: Spacing.pixel)
+                .allowsHitTesting(false)
+        }
         .focusable(false)
         .focusEffectDisabled()
     }
@@ -170,7 +176,7 @@ public struct StatusBarView: View {
         Text(state.pendingKeys)
             .font(Typography.font(.small, design: .monospaced))
             .monospacedDigit()
-            .foregroundStyle(theme.modelineBarFg.opacity(0.45))
+            .foregroundStyle(theme.roleColor(.textMuted))
             .lineLimit(1)
             .truncationMode(.tail)
             .help("Pending keys: \(state.pendingKeys)")
@@ -324,7 +330,7 @@ public struct StatusBarView: View {
         ForEach(Array(state.messageActions.enumerated()), id: \.offset) { _, action in
             Text("·")
                 .font(Typography.font(.small))
-                .foregroundStyle(theme.modelineBarFg.opacity(0.45))
+                .foregroundStyle(theme.roleColor(.textMuted))
                 .padding(.horizontal, Spacing.md - Spacing.xs)
             Button {
                 sendAction?(.executeCommand(name: action.id))
@@ -332,7 +338,7 @@ public struct StatusBarView: View {
                 HStack(spacing: Spacing.xs) {
                     Text(action.key)
                         .font(Typography.monospacedSmall)
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(theme.roleColor(.focus))
                     if words {
                         Text(action.label)
                             .font(Typography.font(.small))
@@ -375,8 +381,8 @@ public struct StatusBarView: View {
         if state.isRecordingMacro, let reg = state.macroRegister {
             HStack(spacing: Spacing.xs) {
                 Circle()
-                    .fill(Color.red)
-                    .frame(width: 6, height: 6)
+                    .fill(theme.roleColor(.you))
+                    .frame(width: Spacing.sm, height: Spacing.sm)
                 Text("recording @\(String(reg))")
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.modelineBarFg.opacity(0.8))

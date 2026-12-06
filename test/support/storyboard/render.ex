@@ -522,6 +522,10 @@ defmodule Minga.Test.Storyboard.Render do
   @spec extra_targets(String.t()) :: [target()]
   defp extra_targets(@compact_macos_scenario), do: [macos_target(@compact_macos_size)]
 
+  defp extra_targets("code.diagnostics.hover") do
+    for theme <- @themes, do: %{macos_target(@compact_macos_size) | theme: theme}
+  end
+
   defp extra_targets(id)
        when id in [
               "edit.modeline.essential",

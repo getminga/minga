@@ -8,8 +8,8 @@ from grid import *
 W,H=150,38
 g=Grid(W,H)
 LW=52
-g.box(0,0,36,LW,FOCUS,SURF,title=[("*minga-review*",TXT,"b")],right=[("SPC a r",FAINT)],
-      bottom=[("y",TXT),(" keep ",DIM),("n",TXT),(" reject ",DIM),("=",TXT),(" diff ",DIM),("Y",TXT),(" all ",DIM),("]h",TXT),(" next ",DIM),("q",TXT),(" close",DIM)])
+g.box(0,0,36,LW,FOCUS,SURF,title=[("*minga-review*",TXT,"b")],right=[("SPC a r",FAINT)])
+g.segs(35,2,[("y",TXT),(" Keep ",DIM),("n",TXT),(" Reject ",DIM),("=",TXT),(" Diff ",DIM),("Y",TXT),(" Keep all ",DIM),("q",TXT),(" Close ",DIM),("? More",PURPLE)])
 T="#5b5e68"
 g.segs(2,2,[("● ",GREEN),("Show the plan limit instead of “rate limited”",TXT,None,"b")])
 g.segs(3,2,[("│",T),("  Done 3 min ago · 3 files · ",DIM),("+40",GREEN),(" ",DIM),("−12",RED)])
@@ -60,6 +60,6 @@ annot="""<h4>What renders what</h4>
 <div class="it"><span class="k">Header path</span> <code>lib/minga_editor/session</code> is an OSC 8 hyperlink (Lip Gloss v2 <code>Hyperlink</code>) to the folder.</div>
 <div class="it"><span class="k">Review tree</span> <code>lipgloss/tree</code> with <code>tree.RoundedEnumerator</code>-style connectors (├─ └─ │) for task › section › file › change, in a dim enumerator style. Files fold with <code>za</code> like any Vim fold. Every row is Minga's work, so list rows carry no twist; the twist lives only in the code gutter. The section names say what is unreviewed and what is kept.</div>
 <div class="it"><span class="k">Diff</span> rendered in place: removed lines on a red-tinted background, added lines on a green tint, the twist ribbon in the authorship column. Tints come from the theme's diff roles, so they survive 256 colours.</div>
-<div class="it"><span class="k">Keys</span> in the bottom border of the review buffer only. In the file, y n = q stay Vim.</div>
+<div class="it"><span class="k">Keys</span> in the bottom border of the review buffer only. Fit whole key and label pairs; <code>? More</code> (or <code>?…</code> at compact widths) opens a temporary list of all offered actions inside the Review pane. On short panes, <code>&gt; Next</code> cycles through the pages. Escape dismisses the list without moving the selected change. In the file, y n = q stay Vim.</div>
 <div class="it"><span class="k">Header</span> file name bold, path dim, change position in Minga's purple, all inside the top border.</div>"""
 open(OUT_DIR+"/V41TuiReview.dc.html","w").write(page("TUI: review",body,annot))

@@ -935,7 +935,7 @@ exits = [
   { key = "K", click = "Focus (macOS) or click the documentation body (TUI)", to = "code.hover.focused" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "The TUI board shows older diagnostic action buttons. Use g. to open the shared act menu with diagnostic actions and Ask Minga."
+notes = "The diagnostic names its severity and checker (when provided) before its message, signature and docs. The TUI board shows older diagnostic action buttons. Use g. to open the shared act menu with diagnostic actions and Ask Minga."
 
 [[scenario]]
 id = "code.diagnostics.list"
@@ -1339,7 +1339,7 @@ exits = [
   { key = "q", click = "Close", to = "edit.plain" },
   { key = "q (while Minga works here)", click = "", to = "edit.working" },
 ]
-notes = "After the last change is decided, the buffer needs a defined end state: see minga.review.all_decided."
+notes = "After the last change is decided, the buffer needs a defined end state: see minga.review.all_decided. In narrow TUI splits, ? More reveals all the offered Review keys and labels without moving the selected change."
 
 [[scenario]]
 id = "minga.review.in_file"
@@ -2693,7 +2693,7 @@ exits = [
   { key = "=", click = "Hide diff", to = "minga.review.buffer" },
   { key = "esc", click = "", to = "minga.review.buffer", keyboard_only = "Hide diff is the pointer action for dismissing the inline preview" },
 ]
-notes = "Task Review expands the diff inline. The Act menu shows a focused preview over the file; Esc closes it and returns to the same pending change."
+notes = "Task Review expands the diff inline. In narrow TUI splits, ? More reveals the full Hide diff hint and other offered actions without moving the selected change. The Act menu shows a focused preview over the file; Esc closes it and returns to the same pending change."
 
 [[scenario]]
 id = "files.file_list"

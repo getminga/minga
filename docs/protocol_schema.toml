@@ -1734,6 +1734,7 @@ value = 0x7F
 # Field press (0) follows with logical_line(u32) and field_index(u16).
 # Keep (1), Reject (2), and Keep All (3) refer to the exact displayed decision.
 # Fit (4) follows with positive frontend-measured columns(u16) and body rows(u16); offer is zero.
+# Keyboard Diff (5) toggles the exact presented selection without pointer click admission.
 [[gui_actions]]
 name = "task_review_action"
 value = 0x80

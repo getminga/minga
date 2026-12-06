@@ -201,6 +201,17 @@ defmodule MingaEditor.Input.SubStateHandlersTest do
       end
     end
 
+    test "interrupt leaves the pending approval unanswered", %{approval: approval} do
+      state = base_state(keymap_scope: :agent, agentic_active: true, pending_approval: approval)
+
+      for {codepoint, modifiers} <- [{?g, MingaEditor.Input.mod_ctrl()}, {7, 0}] do
+        next = MingaEditor.Input.Router.route_key(state, codepoint, modifiers)
+
+        assert MingaEditor.Shell.Traditional.State.agent(next.shell_runtime.state).pending_approval ==
+                 approval
+      end
+    end
+
     test "passes unrelated keys through when approval is pending", %{approval: approval} do
       state = base_state(keymap_scope: :agent, agentic_active: true, pending_approval: approval)
       {:passthrough, new_state} = ToolApproval.handle_key(state, ?x, 0)
