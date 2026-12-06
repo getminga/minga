@@ -682,6 +682,40 @@ struct StatusBarViewViewTests {
         #expect(tiny.left.first { $0.segment.kind == "minga" }?.compact == true)
     }
 
+    @Test("Measured compact modeline keeps every editing fact and the exact command; overflow pages fit")
+    @MainActor func richModelineFits() {
+        var left = boardLeft
+        left[1] = segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a a", label: "1 task needs you")
+        left[2] = segment(2, "project_search_timeout_and_retry_policy.ex  search ●", kind: "filename", command: "buffer_list", compact: "project…icy.ex  search ●", key: "SPC ,", label: "project_search_timeout_and_retry_policy.ex  search, unsaved")
+        left.append(segment(8, "config: defaults", kind: "problem", command: "open_config"))
+        let state = statusBarState(leftSegments: left, rightSegments: boardRight)
+        let view = StatusBarView(state: state, sendAction: nil)
+        let fitted = view.fittedSegments(width: 480)
+        #expect(fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) <= 480 - 2 * Spacing.sm)
+        #expect(fitted.kinds == ["mode", "needs_you", "filename", "change", "minga", "errors", "problem"])
+        #expect(fitted.left.first { $0.segment.kind == "filename" }?.segment == left[2])
+        #expect(fitted.left.first { $0.segment.kind == "minga" }?.compact == true)
+        let tiny = view.fittedSegments(width: 160)
+        let budget = 160 - 2 * Spacing.sm - Spacing.md - ModelineMetrics.textWidth("More ›")
+        let pages = tiny.pages(width: budget, gap: Spacing.md, measure: ModelineMetrics.width)
+        #expect(pages.count > 1)
+        #expect(pages.flatMap(\.kinds) == tiny.kinds)
+        #expect(pages.allSatisfy { $0.width(gap: Spacing.md, measure: ModelineMetrics.width) <= budget })
+        #expect(pages.flatMap(\.left).first { $0.segment.kind == "filename" }?.segment == left[2])
+    }
+
+    @Test("Notice reservation does not abbreviate essential labels that fit in the actual row")
+    @MainActor func noticeKeepsEssentialLabels() {
+        let left = [
+            segment(0, "NORMAL", kind: "mode"),
+            segment(1, "project_search.ex", kind: "filename", compact: "project…rch.ex"),
+            segment(2, "Minga working 2/3", kind: "minga", drop: 5, compact: "2/3", state: .working)
+        ]
+        let fitted = ModelineFit.fit(left, leftCount: left.count, width: 100, essentialWidth: 480, gap: Spacing.md, measure: ModelineMetrics.width)
+        #expect(fitted.left.first { $0.segment.kind == "filename" }?.compact == false)
+        #expect(fitted.left.first { $0.segment.kind == "minga" }?.compact == true)
+    }
+
     @Test("Each clickable segment runs its key's command and names its meaning and key")
     @MainActor func clickAndTooltip() throws {
         let spy = SpyEncoder()

@@ -125,6 +125,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:recovery_problem` supplies a config failure or language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
+  `:modeline_context` opens a companion file, tracks the start file against its real saved content with an isolated Git backend, and sends a checklist event to the attached fixture conversation.
+
   `:file_picker_inventory` supplies a list of project-relative file paths before the first input. The scenario still opens, fetches and filters through the live editor.
 
   `:terminal_report` supplies terminal capability entries through the editor's frontend input route.
@@ -260,6 +262,7 @@ defmodule Minga.Test.Storyboard.Session do
     session = %{session | home_window: home_window(ctx)}
     session = seed_review_task(session, Keyword.get(opts, :review_task))
     install_minga_status(ctx, file, Keyword.get(opts, :minga))
+    session = seed_modeline_context(session, Keyword.get(opts, :modeline_context))
 
     session
     |> seed_diagnostics(Keyword.get(opts, :diagnostics, []))
@@ -319,6 +322,56 @@ defmodule Minga.Test.Storyboard.Session do
     }
 
     send(editor, {:minga_event, :lsp_status_changed, event})
+    session
+  end
+
+  @spec seed_modeline_context(t(), keyword() | nil) :: t()
+  defp seed_modeline_context(session, nil), do: session
+
+  defp seed_modeline_context(%__MODULE__{ctx: ctx, root: root, file: file} = session, context) do
+    {relative, content} = Keyword.fetch!(context, :companion)
+    companion = Path.join(root, relative)
+    atomic_write!(companion, content)
+
+    # Use the normal file-opening workflow so the duplicate basename is recorded by the buffer lifecycle.
+    session =
+      session
+      |> press(":")
+      |> paste("e #{companion}")
+      |> press("↩")
+      |> settle()
+      |> press(":")
+      |> paste("e #{file}")
+      |> press("↩")
+      |> settle()
+
+    buffer = EditorCase.active_buffer(ctx)
+    ^file = Buffer.file_path(buffer)
+    :ok = Minga.Git.Stub.set_head(root, Path.relative_to(file, root), File.read!(file))
+    :ok = Minga.Git.Stub.set_branch(root, "main")
+
+    git =
+      ExUnit.Callbacks.start_supervised!(
+        {Minga.Git.Buffer,
+         git_root: root,
+         file_path: file,
+         initial_content: Buffer.content(buffer),
+         backend: Minga.Git.Stub},
+        id: make_ref()
+      )
+
+    Minga.Git.Tracker.put_mapping(buffer, git)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Minga.Git.Tracker.remove_mapping(buffer)
+      Minga.Git.Stub.clear(root)
+    end)
+
+    %{workspace: %{agent_ui: %{connection: %{target: %{session: pid}}}}} =
+      EditorCase.editor_state(ctx)
+
+    send(ctx.editor, {:agent_event, pid, {:todo_plan_updated, Keyword.fetch!(context, :todos)}})
+    _ = EditorCase.editor_state(ctx)
     session
   end
 

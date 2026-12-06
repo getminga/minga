@@ -2,7 +2,7 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
   @moduledoc """
   One modeline segment: what it says, how it is drawn, what a click does, and when it gives way to a narrow window.
 
-  The BEAM decides the segments, their order and their drop ranks. A frontend measures its own width (ADR-0001) and applies the ranks in ascending order until the modeline fits: every segment at the lowest remaining rank is removed together, except a segment with a `compact` form, which collapses to its state mark and `compact` text instead. A segment with `drop: 0` never drops.
+  The BEAM decides the segments, their order and their drop ranks. A frontend measures its own width (ADR-0001) and applies the ranks in ascending order until the modeline fits: every segment at the lowest remaining rank is removed together, except a segment with a `compact` form, which collapses to its state mark and `compact` text instead. A segment with `drop: 0` never drops; its compact label is available after the ordinary ladder is exhausted. If even the essentials cannot share a row, the frontend presents them in bounded pages without changing their targets.
 
   Built-in segment ids, left to right: `:mode`, `:needs_you`, `:filename`, `:change`, `:git`, `:minga`, `:errors`, `:warnings`, `:problem`, then `:filetype` and `:position` in the right cluster. Optional built-in segments and user or extension segments keep the name they were configured with.
 

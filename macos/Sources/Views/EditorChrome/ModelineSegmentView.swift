@@ -13,6 +13,7 @@ public enum ModelineFit {
         public let id: Int
         public let segment: Wire.StatusBarSegment
         public let compact: Bool
+        var limit: CGFloat? = nil
     }
 
     /// The kept segments, split back into the left and right clusters.
@@ -22,6 +23,34 @@ public enum ModelineFit {
 
         /// Every kept segment's kind, left to right.
         public var kinds: [String] { (left + right).map(\.segment.kind) }
+
+        func width(gap: CGFloat, measure: (Wire.StatusBarSegment, Bool) -> CGFloat) -> CGFloat {
+            let kept = left + right
+            return kept.reduce(0) { $0 + ($1.limit ?? measure($1.segment, $1.compact)) } + CGFloat(max(0, kept.count - 1)) * gap
+        }
+
+        // The overflow control cycles whole segments without changing their
+        // command or their accessibility label. An individually overlong
+        // segment gets an explicit middle ellipsis on its own page.
+        func pages(width: CGFloat, gap: CGFloat, measure: (Wire.StatusBarSegment, Bool) -> CGFloat) -> [Result] {
+            var pages: [Result] = []
+            var current: [Fitted] = []
+            var used: CGFloat = 0
+            for var kept in left + right {
+                let size = measure(kept.segment, kept.compact)
+                if !current.isEmpty && used + gap + size > width {
+                    pages.append(Result(left: current, right: []))
+                    current = []
+                    used = 0
+                }
+                if !current.isEmpty { used += gap }
+                if size > width { kept.limit = width }
+                used += min(size, width)
+                current.append(kept)
+            }
+            if !current.isEmpty { pages.append(Result(left: current, right: [])) }
+            return pages
+        }
     }
 
     /// Applies drop ranks to `segments` (the left cluster's `leftCount` segments, then the right cluster's) until they fit in `width`.
@@ -29,6 +58,7 @@ public enum ModelineFit {
         _ segments: [Wire.StatusBarSegment],
         leftCount: Int,
         width: CGFloat,
+        essentialWidth: CGFloat? = nil,
         gap: CGFloat,
         measure: (Wire.StatusBarSegment, Bool) -> CGFloat
     ) -> Result {
@@ -55,6 +85,11 @@ public enum ModelineFit {
                 } else {
                     dropped[index] = true
                 }
+            }
+        }
+        if total() > (essentialWidth ?? width) {
+            for (index, segment) in segments.enumerated() where segment.drop == 0 && segment.compact != nil {
+                compact[index] = true
             }
         }
 
@@ -98,6 +133,7 @@ struct ModelineSegmentView: View {
     let mode: EditorMode
     let barHeight: CGFloat
     let sendAction: ViewActionHandler<StatusBarView.Action>?
+    var limit: CGFloat? = nil
 
     @Environment(\.themeColors) private var theme
 
@@ -140,11 +176,13 @@ struct ModelineSegmentView: View {
                             .font(Typography.font(.small, weight: segment.isBold ? .semibold : .regular))
                             .foregroundStyle(foreground)
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .truncationMode(.middle)
+                            .fixedSize(horizontal: limit == nil, vertical: false)
                     }
                 }
             }
         }
+        .frame(maxWidth: limit, alignment: .leading)
         .frame(height: barHeight)
         .contentShape(Rectangle())
         .anatomyPart("modeline.segment", text: "\(segment.kind): \(words)")
@@ -156,6 +194,8 @@ struct ModelineSegmentView: View {
             .font(Typography.font(.small, weight: .semibold))
             .foregroundStyle(fg)
             .anatomyPart("modeline.modeText", text: segment.text, font: .small)
+            .lineLimit(1)
+            .truncationMode(.middle)
             .padding(.horizontal, Spacing.sm)
             .padding(.vertical, Spacing.hairline)
             .background(RoundedRectangle(cornerRadius: Radius.sm).fill(bg))
@@ -170,10 +210,12 @@ struct ModelineSegmentView: View {
         } else if segment.kind == "errors" {
             Image(systemName: "xmark.circle.fill")
                 .font(Typography.font(.micro))
+                .frame(width: Self.markSize, height: Self.markSize)
                 .foregroundStyle(theme.roleColor(.failure))
         } else if segment.kind == "warnings" {
             Image(systemName: "exclamationmark.triangle")
                 .font(Typography.font(.micro))
+                .frame(width: Self.markSize, height: Self.markSize)
                 .foregroundStyle(theme.roleColor(.warning))
         }
     }

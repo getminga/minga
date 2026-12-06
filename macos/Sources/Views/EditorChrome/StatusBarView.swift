@@ -24,6 +24,7 @@ public struct StatusBarView: View {
     public let state: StatusBarState
     public var feedbackState: FeedbackState?
     @Environment(\.themeColors) private var theme
+    @State private var modelinePage = 0
 
     public let sendAction: ViewActionHandler<Action>?
 
@@ -42,6 +43,8 @@ public struct StatusBarView: View {
         .frame(height: barHeight)
         .anatomyPart("modeline")
         .background(theme.modelineBarBg)
+        .onChange(of: state.modelineLeftSegments) { _, _ in modelinePage = 0 }
+        .onChange(of: state.modelineRightSegments) { _, _ in modelinePage = 0 }
         .focusable(false)
         .focusEffectDisabled()
     }
@@ -50,11 +53,13 @@ public struct StatusBarView: View {
 
     /// The segments the modeline keeps at `width`: the BEAM's order with its drop ranks applied, after room for the echo text and pending keys.
     public func fittedSegments(width: CGFloat) -> ModelineFit.Result {
-        let budget = max(0, width - 2 * Spacing.sm - echoWidth(in: width) - pendingWidth)
+        let essentialWidth = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
+        let budget = max(0, essentialWidth - echoWidth(in: width))
         return ModelineFit.fit(
             state.modelineLeftSegments + state.modelineRightSegments,
             leftCount: state.modelineLeftSegments.count,
             width: budget,
+            essentialWidth: essentialWidth,
             gap: Spacing.md,
             measure: ModelineMetrics.width
         )
@@ -62,34 +67,61 @@ public struct StatusBarView: View {
 
     /// The left cluster at the leading inset, the echo text between, then pending keys and the right cluster at the trailing inset.
     private func modelineRow(width: CGFloat) -> some View {
-        let fitted = fittedSegments(width: width)
-        let echo = echoWidth(in: width)
+        let budget = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
+        let full = fittedSegments(width: width)
+        let moreLabel = "More ›"
+        let moreWidth = ModelineMetrics.textWidth(moreLabel) + Spacing.md
+        let overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > budget
+        let pages = overflow ? full.pages(width: max(0, budget - moreWidth), gap: Spacing.md, measure: ModelineMetrics.width) : [full]
+        let fitted = pages.isEmpty ? full : pages[modelinePage % pages.count]
+        let available = max(0, budget - fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) - (overflow ? moreWidth : 0))
+        let echo = min(echoWidth(in: width), available)
 
         return HStack(spacing: 0) {
             cluster(fitted.left)
-            Spacer(minLength: Spacing.md)
-            if echo > 0 {
-                // The spacers on either side take the echo's two gaps, so the text gets the rest.
+            Spacer(minLength: 0)
+            if echo > 2 * Spacing.md {
                 centerSegment
-                    .frame(maxWidth: max(0, echo - 2 * Spacing.md))
+                    .frame(width: echo - 2 * Spacing.md)
+                    .padding(.horizontal, Spacing.md)
                     .clipped()
-                Spacer(minLength: Spacing.md)
+                Spacer(minLength: 0)
             }
             if !state.pendingKeys.isEmpty {
                 showcmdBadge
+                    .frame(width: pendingWidth(in: width) - Spacing.md)
                     .padding(.trailing, Spacing.md)
             }
             cluster(fitted.right)
+            if overflow {
+                Button {
+                    modelinePage = (modelinePage + 1) % max(pages.count, 1)
+                } label: {
+                    Text(moreLabel)
+                        .font(Typography.font(.small))
+                        .frame(height: barHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(theme.modelineBarFg)
+                .help("More essential modeline facts")
+                .focusable(false)
+                .accessibilityLabel("Next modeline page")
+                .pointingHandCursor()
+                .padding(.leading, Spacing.md)
+                .anatomyPart("modeline.control", text: moreLabel)
+                .fixedSize()
+            }
         }
         .padding(.horizontal, Spacing.sm)
         .frame(width: width, height: barHeight, alignment: .leading)
-        .clipped()
+        .onChange(of: width) { _, _ in modelinePage = 0 }
     }
 
     private func cluster(_ fitted: [ModelineFit.Fitted]) -> some View {
         HStack(spacing: Spacing.md) {
             ForEach(fitted) { kept in
-                ModelineSegmentView(segment: kept.segment, compact: kept.compact, mode: state.mode, barHeight: barHeight, sendAction: sendAction)
+                ModelineSegmentView(segment: kept.segment, compact: kept.compact, mode: state.mode, barHeight: barHeight, sendAction: sendAction, limit: kept.limit)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -123,8 +155,8 @@ public struct StatusBarView: View {
         return max(plain, min(fullNoticeWidth + 2 * Spacing.md, width * 0.75))
     }
 
-    private var pendingWidth: CGFloat {
-        state.pendingKeys.isEmpty ? 0 : ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) + Spacing.md
+    private func pendingWidth(in width: CGFloat) -> CGFloat {
+        state.pendingKeys.isEmpty ? 0 : min(ModelineMetrics.textWidth(state.pendingKeys, monospaced: true), width / 3) + Spacing.md
     }
 
     private var hasCenterStatus: Bool {
@@ -143,7 +175,7 @@ public struct StatusBarView: View {
             .monospacedDigit()
             .foregroundStyle(theme.modelineBarFg.opacity(0.45))
             .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
+            .truncationMode(.tail)
             .help("Pending keys: \(state.pendingKeys)")
             .accessibilityLabel("Pending keys \(state.pendingKeys)")
     }

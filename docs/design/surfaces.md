@@ -28,9 +28,9 @@ The modeline is the spine. It is the one place state is always visible.
 8. Filetype.
 9. Position, always as `240:31`.
 
-**Truncation**, dropped first to last when the window narrows: filetype, position, git, then Minga's words down to the glyph and "2/3". Never dropped: mode, needs-you, the file name, diagnostics with errors, and persistent problem segments.
+**Truncation**, dropped first to last when the window narrows: optional segments, filetype, position, git, then Minga's words down to the glyph and plan step, then warnings. Never dropped: mode, needs-you, the file name, change position, diagnostics with errors, and persistent problem segments. If these still do not fit, the frontend uses the compact labels the BEAM supplied. The filename keeps the distinguishing directory and unsaved dot; the needs-you mark keeps its count. The full label and original action remain available.
 
-**Narrow windows.** Narrowing changes presentation only; every key keeps its meaning. Starting breakpoints, tuned during the build: on macOS about 1360, 1180 and 1000 pt; in the TUI 140, 120, 100 and 80 columns. Drawers truncate task goals before they drop states.
+**Narrow windows.** Narrowing changes presentation only; every key keeps its meaning. At 480 pt on macOS and 80 columns in the TUI, the compact forms fit a full editing modeline. There is no fixed width that can fit arbitrarily long labels or arbitrarily many problems. When the measured essentials exceed the available width, click `More ›` at the trailing edge to cycle through bounded pages of those same segments in order, with the same actions. An individually overlong label is shortened with an ellipsis and retains its full explanation. The overflow control is supported down to 160 pt on macOS and 20 columns in the TUI. Resizing or changing facts returns to the first page. Drawers truncate task goals before they drop states.
 
 **Accessibility.** Each segment is an accessibility element with a label and an action, for example "1 task needs you. Press SPC a a." VoiceOver announces only when needs-you goes from zero to non-zero.
 
@@ -85,7 +85,7 @@ One surface answers "what is this?" for everything: code, diagnostics, Minga's l
 - **Terminal wrapping:** long documentation wraps to the width of the card. Focus the hover to scroll through every continuation, including a paragraph taller than the card. `y` copies the original text without adding the on-screen line breaks. The hover closes if a resize invalidates its source view.
 - **Order:** the most urgent first: the diagnostic, then the signature, then the docs, then attribution ("Minga · 4 min ago · task · change 1 of 2 · unreviewed").
 - **Calm:** fixed position with no jitter, never covers the cursor line, a maximum size and then scrolling, no animation under Reduce Motion.
-- **It teaches keys:** hovering a modeline segment or a glyph shows its meaning and its key ("1 task needs you · SPC a a"). In the terminal the text goes to the echo area instead of a floating tooltip, and only when the terminal reports pointer motion.
+- **It teaches keys:** hovering a modeline segment or a glyph shows its meaning and its key ("1 task needs you · SPC a a"). In the terminal the modeline hint goes to the echo area when it fits, or a bounded popup just above the modeline when it does not, and only when the terminal reports pointer motion.
 - **One source of actions:** the footer offers "Actions `g.`", which opens the act menu, plus at most one direct Open action such as "Open conversation `↩`", rather than repeating the act menu's actions. Each item is a clickable verb with its key beside it ([anatomy](anatomy.md#hover-popover)). Content arrives as BEAM-styled spans, so markdown renders identically in both frontends.
 
 ## Act menu

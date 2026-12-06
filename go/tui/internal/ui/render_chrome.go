@@ -110,15 +110,24 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	// the modeline names the prefix the panel waits on; no timer lives here. It draws in the text_muted role, secondary to the filetype beside it.
 	pending := ""
 	if status.PendingKeys != "" {
-		pending = lipgloss.NewStyle().Foreground(m.palette().Role(generated.ColorRoleTextMuted)).Background(m.palette().ChromeSurface()).Render(status.PendingKeys) + surface.Render(gap(modelineSegmentGap))
+		pending = lipgloss.NewStyle().Foreground(m.palette().Role(generated.ColorRoleTextMuted)).Background(m.palette().ChromeSurface()).Render(m.modelinePendingText(status)) + surface.Render(gap(modelineSegmentGap))
 	}
 	inset := modelineInset.cols()
 	budget := max(m.width-2*inset-lipgloss.Width(pending), 0)
 	segments := make([]protocol.StatusSegment, 0, len(status.Left)+len(status.Right))
 	segments = append(append(segments, status.Left...), status.Right...)
-	fitted := fitModeline(segments, len(status.Left), budget-reserved, hovered, hoverWidth, m.modelineSegmentWidth)
+	fitted := fitModeline(segments, len(status.Left), budget-reserved, budget, hovered, hoverWidth, m.modelineSegmentWidth)
+	more := ""
+	if fitted.width(m.modelineSegmentWidth) > budget {
+		// Even the mandatory compact forms cannot share one row. Keep whole
+		// segments together on explicitly marked, locally navigable pages.
+		control := m.modelineMoreLabel()
+		controlWidth := lipgloss.Width(control) + modelineSegmentGap.cols()
+		fitted = pageModeline(fitted, max(budget-controlWidth, 0), m.modelinePage, m.modelineSegmentWidth)
+		more = surface.Render(gap(modelineSegmentGap)) + m.zones.Mark(zoneIDModelineMore, surface.Foreground(m.palette().ChromeText()).Render(control))
+	}
 	left := m.renderModelineCluster(fitted.left)
-	right := pending + m.renderModelineCluster(fitted.right)
+	right := pending + m.renderModelineCluster(fitted.right) + more
 	available := max(m.width-2*inset-lipgloss.Width(left)-lipgloss.Width(right), 0)
 	if lipgloss.Width(message) > max(available-2*modelineSegmentGap.cols(), 0) {
 		message = m.fitStatusNotice(status, max(available-2*modelineSegmentGap.cols(), 0))
@@ -127,8 +136,51 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	leftSpacer := strings.Repeat(" ", max((available-messageWidth)/2, 0))
 	rightSpacer := strings.Repeat(" ", max(available-messageWidth-len(leftSpacer), 0))
 	edge := surface.Render(gap(modelineInset))
-	// Only segments that never drop are left when the row is still too wide; the terminal edge cuts them.
-	return fitStyled(edge+left+surface.Render(leftSpacer)+message+surface.Render(rightSpacer)+right+edge, m.width)
+	row := edge + left + surface.Render(leftSpacer) + message + surface.Render(rightSpacer) + right + edge
+	if m.width < modelineMinimumWidth {
+		return fitStyled(row, m.width)
+	}
+	return row
+}
+
+// When the full modeline hint cannot fit in the echo lane without displacing a hit target, use the existing bounded popup treatment instead. No additional footer row or keyboard owner is needed.
+func (m Model) modelineHoverLayer() *lipgloss.Layer {
+	status, ok := m.statusBar()
+	if !ok || m.modelineHoverSegment == 0 || m.pickerVisible() || m.whichKeyVisible() || status.Review != nil {
+		return nil
+	}
+	label := sanitizeTerminalText(m.modelineHoverText(status))
+	if label == "" {
+		return nil
+	}
+	segments := append(append([]protocol.StatusSegment{}, status.Left...), status.Right...)
+	budget := m.width - 2*modelineInset.cols()
+	if status.PendingKeys != "" {
+		budget -= ansi.StringWidth(m.modelinePendingText(status)) + modelineSegmentGap.cols()
+	}
+	hoverWidth := ansi.StringWidth(label) + 2*modelineSegmentGap.cols()
+	fitted := fitModeline(segments, len(status.Left), budget, budget, m.modelineHoverSegment-1, hoverWidth, m.modelineSegmentWidth)
+	if m.renderStatusNotice(status) == "" && fitted.width(m.modelineSegmentWidth)+hoverWidth <= budget {
+		return nil
+	}
+	frame := m.popoverFrame()
+	width := min(m.width, ansi.StringWidth(label)+frame.style.GetHorizontalFrameSize())
+	room := frame.contentWidth(width)
+	rows := m.layout.footer.Y - frame.style.GetVerticalFrameSize()
+	if width <= frame.style.GetHorizontalFrameSize() || rows <= 0 {
+		return nil
+	}
+	lines := strings.Split(ansi.Hardwrap(label, room, true), "\n")
+	if len(lines) > rows {
+		lines = lines[:rows]
+		lines[rows-1] = ansi.Truncate(lines[rows-1]+"…", room, "…")
+	}
+	text := frame.render(width, strings.Join(lines, "\n"))
+	return lipgloss.NewLayer(text).X(0).Y(m.layout.footer.Y - lipgloss.Height(text)).Z(302)
+}
+
+func (m Model) modelinePendingText(status protocol.StatusBar) string {
+	return ansi.Truncate(status.PendingKeys, max(m.width/3, 1), "…")
 }
 
 // fittedSegment is one segment the modeline keeps: its index in the BEAM's order and whether it shows its compact form (the state mark and compact text).
@@ -136,6 +188,7 @@ type fittedSegment struct {
 	index   int
 	segment protocol.StatusSegment
 	compact bool
+	limit   int // positive only when a single segment exceeds an overflow page
 }
 
 type fittedModeline struct {
@@ -143,9 +196,64 @@ type fittedModeline struct {
 	right []fittedSegment
 }
 
+func (f fittedModeline) width(measure func(protocol.StatusSegment, bool) int) int {
+	width, count := 0, 0
+	for _, cluster := range [][]fittedSegment{f.left, f.right} {
+		for _, kept := range cluster {
+			width += measure(kept.segment, kept.compact)
+			count++
+		}
+	}
+	return width + max(count-1, 0)*modelineSegmentGap.cols()
+}
+
+const zoneIDModelineMore = "modeline:more"
+const modelineMinimumWidth = 20
+
+func (m Model) modelineMoreLabel() string {
+	if m.width >= modelineMinimumWidth {
+		return "More ›"
+	}
+	return "…"
+}
+
+// Overflow pages preserve the original segment index and exact command. The
+// only text shortened here is an individually overlong segment; its label
+// remains available to hover. Cycling is presentation-only.
+func pageModeline(fitted fittedModeline, width, page int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
+	var pages [][]fittedSegment
+	var current []fittedSegment
+	used := 0
+	for _, cluster := range [][]fittedSegment{fitted.left, fitted.right} {
+		for _, kept := range cluster {
+			w := measure(kept.segment, kept.compact)
+			if len(current) > 0 && used+modelineSegmentGap.cols()+w > width {
+				pages = append(pages, current)
+				current, used = nil, 0
+			}
+			if len(current) > 0 {
+				used += modelineSegmentGap.cols()
+			}
+			if w > width {
+				kept.limit = max(width, 1)
+				w = width
+			}
+			current = append(current, kept)
+			used += w
+		}
+	}
+	if len(current) > 0 {
+		pages = append(pages, current)
+	}
+	if len(pages) == 0 {
+		return fittedModeline{}
+	}
+	return fittedModeline{left: pages[page%len(pages)]}
+}
+
 // fitModeline applies the BEAM's drop ranks in ascending order until the segments, with one segment gap between neighbours in each cluster, fit in width.
 // Every segment at the current rank goes at once; a segment with a compact form collapses instead and stays. Rank 0 never drops.
-func fitModeline(segments []protocol.StatusSegment, leftCount int, width int, hovered int, hoverWidth int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
+func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essentialWidth int, hovered int, hoverWidth int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
 	compact := make([]bool, len(segments))
 	dropped := make([]bool, len(segments))
 	// The left cluster is anchored to its left edge, the right cluster to its right edge.
@@ -199,6 +307,14 @@ func fitModeline(segments []protocol.StatusSegment, leftCount int, width int, ho
 		}
 	}
 	fit(width, false)
+	// Shorten essential facts only when they cannot fit in the actual row, not merely to grant the notice its requested reservation.
+	if total(false, false) > essentialWidth {
+		for i, segment := range segments {
+			if segment.Drop == 0 && segment.HasCompact {
+				compact[i] = true
+			}
+		}
+	}
 	if hovered >= 0 && !dropped[hovered] {
 		limit := width - hoverWidth
 		if total(true, false) > limit && total(true, true) <= limit {
@@ -244,7 +360,13 @@ func (m Model) renderModelineCluster(segments []fittedSegment) string {
 	surface := lipgloss.NewStyle().Background(m.palette().ChromeSurface())
 	parts := make([]string, 0, len(segments))
 	for _, kept := range segments {
-		parts = append(parts, m.zones.Mark(zoneIDModelineSegment(kept.index), m.renderModelineSegment(kept.segment, kept.compact)))
+		text := m.renderModelineSegment(kept.segment, kept.compact)
+		if kept.limit > 0 {
+			prefix := (kept.limit - 1) / 2
+			suffix := kept.limit - prefix - 1
+			text = ansi.Truncate(text, prefix, "") + ansi.TruncateLeft(text, ansi.StringWidth(text)-suffix, "…")
+		}
+		parts = append(parts, m.zones.Mark(zoneIDModelineSegment(kept.index), text))
 	}
 	return strings.Join(parts, surface.Render(gap(modelineSegmentGap)))
 }

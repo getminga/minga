@@ -15,6 +15,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
 )
@@ -553,23 +554,27 @@ func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 	x := 0
 	for index, segment := range left {
 		text := strings.TrimSpace(segment.Text)
-		at := grid.find(y, x, len(grid[y]), text)
-		mark := modelineMarkWidth(segment)
-		// A segment with a compact form collapses to its mark and compact words instead of dropping; with no compact
-		// words the mark alone is the segment.
+		display := modelinePartText(segment, text)
+		at := grid.find(y, x, len(grid[y]), display)
+		// A compact count is identified by its mark and words, not a coincidentally matching digit elsewhere in the row.
 		if at < 0 && segment.HasCompact {
-			if compact := strings.TrimSpace(segment.Compact); compact != "" {
-				text = compact
-			} else if state, ok := generated.SpineStateFromWire(segment.State); ok {
-				text, mark = state.Token().Glyph, 0
+			text = strings.TrimSpace(segment.Compact)
+			display = modelinePartText(segment, text)
+			if text == "" {
+				text = display
 			}
-			at = grid.find(y, x, len(grid[y]), text)
+			at = grid.find(y, x, len(grid[y]), display)
 		}
 		if at < 0 {
+			// An ordinary droppable segment may be absent after fitting. A
+			// compact segment (including Minga) and rank zero still must be found.
+			if segment.Drop != 0 && !segment.HasCompact {
+				continue
+			}
 			parts = append(parts, storyboardPart{Part: "modeline.segment", Text: segment.Name + ": " + text, Missing: true})
 			continue
 		}
-		start, end := at, at+len([]rune(text))
+		start, end := at, at+ansi.StringWidth(display)
 		// The first segment's words can follow a mode glyph the frontend draws itself; the segment starts at the row's
 		// first ink, so the leading inset is measured to what the user sees first.
 		if index == 0 {
@@ -580,10 +585,6 @@ func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 			pad := modelinePillPaddingH.cols()
 			start, end = max(start-pad, 0), end+pad
 		}
-		// A segment's mark (a state glyph, or E and W before diagnostic counts) is part of the segment.
-		if mark > 0 && start-mark >= 0 {
-			start -= mark
-		}
 		parts = append(parts, storyboardPart{Part: "modeline.segment", Frame: [4]int{start, y, end - start, 1}, Text: segment.Name + ": " + text})
 		x = end
 	}
@@ -593,19 +594,27 @@ func modelineParts(status protocol.StatusBar, grid cellGrid) []storyboardPart {
 			continue
 		}
 		if at := grid.find(y, x, len(grid[y]), text); at >= 0 {
-			parts = append(parts, storyboardPart{Part: "modeline.segment", Frame: [4]int{at, y, len([]rune(text)), 1}, Text: segment.Name + ": " + text})
-			x = at + len([]rune(text))
+			parts = append(parts, storyboardPart{Part: "modeline.segment", Frame: [4]int{at, y, ansi.StringWidth(text), 1}, Text: segment.Name + ": " + text})
+			x = at + ansi.StringWidth(text)
 		}
 	}
 	return parts
 }
 
-// modelineMarkWidth is the cells a segment's mark and its gap take before the segment's words.
-func modelineMarkWidth(segment protocol.StatusSegment) int {
-	if _, ok := generated.SpineStateFromWire(segment.State); ok || segment.Name == "errors" || segment.Name == "warnings" {
-		return 1 + modelineGlyphToWords.cols()
+// modelinePartText locates the entire marked segment, not a coincidentally matching count elsewhere in the row.
+func modelinePartText(segment protocol.StatusSegment, words string) string {
+	mark := ""
+	if state, ok := generated.SpineStateFromWire(segment.State); ok {
+		mark = state.Token().Glyph
+	} else if segment.Name == "errors" {
+		mark = "E"
+	} else if segment.Name == "warnings" {
+		mark = "W"
 	}
-	return 0
+	if mark != "" && words != "" {
+		return mark + gap(modelineGlyphToWords) + words
+	}
+	return mark + words
 }
 
 // A surface the semantic model says is on screen but the locator cannot find is reported missing, so the audit fails

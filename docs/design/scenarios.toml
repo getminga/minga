@@ -304,6 +304,41 @@ exits = [
 notes = "Same resting view as edit.plain with Minga's twist, cursor tag and modeline segments. Which-key is clickable on both frontends: the mode pill opens it, every row presses its key and the breadcrumb goes back up, so every leader action is a few clicks away (the macOS menu bar mirrors the same groups)."
 
 [[scenario]]
+id = "edit.modeline.essential"
+journey = "edit"
+title = "Working with a full modeline and a duplicate filename"
+surfaces = ["title_bar", "editor", "gutter", "modeline"]
+states = ["working", "needs_you", "failed"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Edit.dc.html", tui = "V41TuiEdit.dc.html" }
+home = true
+reached_by = "editing a pending Minga change with a plan, another task needing you, diagnostics, Git changes and a config failure"
+exits = [
+  { key = "SPC a a", click = "modeline needs-you segment", to = "minga.tasks.needs_you" },
+  { key = "SPC ,", click = "modeline filename segment", to = "files.switcher" },
+  { key = "SPC c x", click = "modeline error segment", to = "code.diagnostics.list" },
+]
+notes = "The normal and compact renders exercise the rank ladder with real concurrent facts. The file's distinguishing directory and unsaved mark survive compaction, along with the plan step and change position."
+
+[[scenario]]
+id = "edit.modeline.checker_failed"
+journey = "edit"
+title = "Working with a full modeline after a checker fails"
+surfaces = ["title_bar", "editor", "gutter", "modeline", "notifications"]
+states = ["working", "needs_you", "failed"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_windows_narrow.dc.html", tui = "Batch4_windows_narrow.dc.html" }
+home = true
+reached_by = "the language server fails while a pending change is in focus"
+exits = [
+  { key = "SPC c l i", click = "modeline checker failure", to = "code.lsp_info" },
+  { key = "SPC ,", click = "modeline filename segment", to = "files.switcher" },
+]
+notes = "The same editing facts stay present, but a persistent checker failure replaces the diagnostic counts."
+
+[[scenario]]
 id = "edit.plain"
 journey = "edit"
 title = "Editing a file, nothing else happening"

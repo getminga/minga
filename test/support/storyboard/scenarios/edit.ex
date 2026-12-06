@@ -9,12 +9,29 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
   import Minga.Test.Storyboard.Assertions
 
   alias Minga.Buffer.EditSource
+  alias Minga.Diagnostics.Diagnostic
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.Session
+  alias MingaAgent.TodoItem
 
   @search Session.default_file()
+  @rich_file "lib/ledger/search/project_search_retry_timeout_policy.ex"
+  @rich_companion "lib/ledger/fallback/project_search_retry_timeout_policy.ex"
+  @rich_source Path.join(Session.fixture_project(), @search)
+  @external_resource @rich_source
+  @rich_content File.read!(@rich_source)
+  @rich_edits [
+    Session.fixture_edit(
+      @search,
+      380,
+      ~S'"#{label} timed out"',
+      ~S'"#{label} timed out after #{div(@search_timeout_ms, 1000)} s"',
+      EditSource.minga("limits", "guard")
+    ),
+    Session.fixture_edit(@search, 37, "30_000", "20_000", :user)
+  ]
 
   @doc "Every `edit` entry."
   @spec entries() :: [Entry.t()]
@@ -128,6 +145,112 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
         recognize: &(&1.mode == :command and not Model.open?(&1, :which_key))
       )
     ]
+  end
+
+  @doc "State-rich modelines are more specific than the individual recovery and editing scenarios."
+  @spec modeline_entries() :: [Entry.t()]
+  def modeline_entries do
+    [
+      Entry.built("edit.modeline.essential",
+        start: rich_start(:config),
+        reach: "esc g g ] h z z",
+        recognize: &rich_modeline?(&1, "config: defaults"),
+        checks: [
+          Check.new("the whole rank ladder is authored by the real working editor", fn model ->
+            assert_rich(model, "config: defaults", true)
+          end)
+        ]
+      ),
+      Entry.built("edit.modeline.checker_failed",
+        start: rich_start(:lsp),
+        reach: "esc g g ] h z z",
+        recognize: &rich_modeline?(&1, "expert failed"),
+        checks: [
+          Check.new("the failed checker replaces counts, not the editing facts", fn model ->
+            assert_rich(model, "expert failed", false)
+          end)
+        ]
+      )
+    ]
+  end
+
+  @spec rich_start(:config | :lsp) :: keyword()
+  defp rich_start(problem) do
+    [
+      file_name: @rich_file,
+      content: @rich_content,
+      minga: {:thinking, :in_file},
+      tasks: [{"Add tests for the usage-limit classifier", :needs_you}],
+      review_task: [id: "limits", title: "Update the usage limit"],
+      review_edits: @rich_edits,
+      modeline_context: [
+        companion: {@rich_companion, @rich_content},
+        todos: [
+          %TodoItem{id: "1", description: "Inspect retry handling", status: :done},
+          %TodoItem{id: "2", description: "Update the timeout message", status: :in_progress},
+          %TodoItem{id: "3", description: "Run the tests", status: :pending}
+        ]
+      ],
+      diagnostics: [
+        {@rich_file,
+         [
+           %Diagnostic{
+             range: %{start_line: 295, start_col: 15, end_line: 295, end_col: 21},
+             severity: :error,
+             source: "Expert",
+             message: "Invalid column"
+           },
+           %Diagnostic{
+             range: %{start_line: 314, start_col: 41, end_line: 314, end_col: 46},
+             severity: :warning,
+             source: "Expert",
+             message: "Unused variable"
+           }
+         ]}
+      ],
+      recovery_problem: problem
+    ]
+  end
+
+  @spec rich_modeline?(Model.t(), String.t()) :: boolean()
+  defp rich_modeline?(%Model{} = model, problem) do
+    segments = Model.modeline_segments(model)
+
+    home?(model) and Enum.any?(segments, &(&1.id == :change)) and
+      Enum.any?(segments, &(&1.id == :problem and &1.text == problem)) and
+      Enum.any?(
+        segments,
+        &(&1.id == :filename and String.contains?(&1.text, Path.basename(@rich_file)))
+      )
+  end
+
+  @spec assert_rich(Model.t(), String.t(), boolean()) :: Model.t()
+  defp assert_rich(model, problem, checked?) do
+    segments = Model.modeline_segments(model)
+    facts = Map.new(segments, &{&1.id, &1})
+    assert %{drop: 0, target: :which_key_open} = facts.mode
+    assert %{drop: 0, compact: "1", target: :agent_tasks} = facts.needs_you
+    assert %{drop: 0, target: :buffer_list, compact: "project…icy.ex  search ●"} = facts.filename
+    assert facts.filename.label =~ "project_search_retry_timeout_policy.ex  search"
+
+    assert %{drop: 0, target: {:next_minga_change, _, _, _, _, _}, text: "change 1/1"} =
+             facts.change
+
+    assert %{drop: 4, text: "main +" <> _} = facts.git
+    assert %{drop: 5, state: :working, compact: "2/3"} = facts.minga
+    assert %{drop: 0, text: ^problem} = facts.problem
+    assert %{drop: 2} = facts.filetype
+    assert %{drop: 3} = facts.position
+
+    if checked? do
+      assert %{drop: 0, text: "1", target: :diagnostics_list} = facts.errors
+      assert %{drop: 6, text: "1"} = facts.warnings
+    else
+      refute Map.has_key?(facts, :errors)
+      refute Map.has_key?(facts, :warnings)
+    end
+
+    model
   end
 
   @doc "True for plain editing: the resting home view without Minga working in the file or a pending change."

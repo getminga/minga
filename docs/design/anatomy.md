@@ -285,9 +285,9 @@ The footer row lists the hover's actions, for example "Open conversation `↩`" 
 
 An unfocused hover with more documentation on macOS includes **Focus `K`** before **Actions `g.`**. The control disappears after it reveals the full documentation. It does not change the hit targets inside the documentation.
 
-The section order is diagnostic, signature, docs, attribution, as in [surfaces.md](surfaces.md#hover). Headings use `body` semibold, prose `body`, code `Typography.monospacedSmall`, attribution `caption` in the secondary colour. Pointer tooltips in the TUI go to the echo line instead of a popover.
+The section order is diagnostic, signature, docs, attribution, as in [surfaces.md](surfaces.md#hover). Headings use `body` semibold, prose `body`, code `Typography.monospacedSmall`, attribution `caption` in the secondary colour. Pointer tooltips in the TUI normally go to the echo line.
 
-On a narrow terminal, optional modeline segments can give way to the hover hint, but the segment under the pointer stays in place. Move off the modeline to restore the normal layout.
+On a narrow terminal, optional modeline segments can give way to the hover hint, but the segment under the pointer stays in place. When the full hint cannot fit in the echo lane, the existing bounded popup treatment shows its explanation and key above the modeline instead. Move off the modeline to restore the normal layout.
 
 The macOS card uses a border without a shadow, so it does not darken the text outside the card. Documentation and footer actions use the popup's text colour; links and actions are underlined.
 

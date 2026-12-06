@@ -10,6 +10,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
   alias Minga.Test.EditorCase
   alias Minga.Test.Storyboard.Model
+  alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
 
   test "clicking the file segment opens the switcher, as SPC , does" do
@@ -30,6 +31,50 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
     assert Model.open?(clicked, :picker)
     assert clicked.picker_title == pressed.picker_title
+  end
+
+  test "essential modeline facts keep their targets, selection and focus across compact resize" do
+    session =
+      Registry.drive("edit.modeline.essential", rendering: :enabled, width: 150, height: 38)
+
+    try do
+      visual = Session.press(session, "v")
+      before = Session.model(visual)
+      assert before.mode == :visual
+      assert before.focus.surface == :editor
+
+      compact = Session.resize(visual, 80, 24)
+      send(session.ctx.editor, {:minga_input, {:frontend_foreground, :background}})
+      _ = EditorCase.editor_state(session.ctx)
+      send(session.ctx.editor, {:minga_input, {:frontend_foreground, :foreground}})
+      _ = EditorCase.editor_state(session.ctx)
+      after_resize = Session.model(compact)
+
+      assert after_resize.mode == :visual
+      assert after_resize.focus == before.focus
+      assert after_resize.window.cursor == before.window.cursor
+      assert after_resize.ui.status_bar.data.selection == before.ui.status_bar.data.selection
+
+      for id <- [:needs_you, :filename, :change, :minga, :errors, :problem] do
+        fact = Enum.find(Model.modeline_segments(before), &(&1.id == id))
+        assert fact == Enum.find(Model.modeline_segments(after_resize), &(&1.id == id))
+      end
+
+      normal = Session.press(compact, "esc")
+      file = Enum.find(Model.modeline_segments(Session.model(normal)), &(&1.id == :filename))
+
+      assert Model.open?(
+               Session.model(
+                 Session.click(
+                   normal,
+                   {:gui_action, {:execute_command, Atom.to_string(file.target)}}
+                 )
+               ),
+               :picker
+             )
+    after
+      Session.stop(session)
+    end
   end
 
   test "the change segment jumps to the next review head and never retargets a stale click" do
