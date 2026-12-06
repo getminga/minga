@@ -58,9 +58,11 @@ def half(state):
         tmline(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),("Editor restarted.",G.TXT,"#25262c")]," 240:31 ")
     return g
 tui=f'<div style="display:flex;gap:14px">{tterm(half("while"),"TUI","while")}{tterm(half("after"),"","after")}</div>'
+gtk_notice="X11 touchpad scrolling is blocked on the affected device. Use the keyboard or a mouse wheel to scroll. Lift your fingers, then close and reopen Minga."
+gtk_after=f'<div style="margin-top:10px"><div class="lab"><b>GTK on X11 · affected touchpad</b></div><div style="border:1px solid #2e3038;border-radius:6px;overflow:hidden;color:#ecebe8;background:#1e1f24"><div style="padding:4px 8px;text-align:center;background:#25262c">chrome_state.ex</div><div style="padding:6px 8px;background:#23242a;line-height:1.4">{gtk_notice}</div><div style="padding:6px 8px;font-family:monospace">240&nbsp; ws |&gt; payload()</div><div style="padding:4px 8px;background:#25262c">NORMAL &nbsp; Editor restarted.</div></div><div style="margin-top:4px">The independent, wrapping native notice persists until ordinary close and reopen. The editor and its own notice stay usable.</div></div>'
 write("Batch3_errors_crash_reconnect.dc.html",board("Batch 3: the editor restarted",("Local editor restart","the frontend retains the last committed frame and pauses input until the replacement commits"),mac,"",tui,
  [("(replacement committed)","edit.plain, with the one-line notice in the echo area"),("SPC b m","files.messages (the restart notice)"),("esc","edit.plain (dismiss the notice)")],
- "The waiting indication dims the last committed presentation without changing focus or modeline contents. Input is discarded, never queued. Only the exact committed replacement acknowledgement and matching resume restore input. The notice makes no promise about session or draft recovery."))
+ "The waiting indication dims the last committed presentation without changing focus or modeline contents. Input is discarded, never queued. Only the exact committed replacement acknowledgement and matching resume restore fresh input. The notice makes no promise about session or draft recovery."+gtk_after))
 
 # ===== 2. errors.lsp_failed
 ml=modeline(file="chrome_state.ex",minga=seg_state("Failed",'<span style="color:#e5707a">elixir-ls failed</span>',"#e5707a"),right="Elixir")

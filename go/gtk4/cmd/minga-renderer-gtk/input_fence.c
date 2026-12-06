@@ -135,9 +135,9 @@ uintptr_t minga_input_fence_install(uintptr_t widget) {
     return (uintptr_t)fence;
 }
 
-void minga_input_fence_set_waiting(uintptr_t value, int waiting) {
+int minga_input_fence_set_waiting(uintptr_t value, int waiting) {
     InputFence *fence = (InputFence *)value;
-    if (!fence) return;
+    if (!fence) return 0;
     fence->waiting = waiting != 0;
     fence->fenced = TRUE;
     fence->buttons = 0;
@@ -149,4 +149,14 @@ void minga_input_fence_set_waiting(uintptr_t value, int waiting) {
         while (g_hash_table_iter_next(&iter, NULL, NULL))
             g_hash_table_iter_replace(&iter, GINT_TO_POINTER(SCROLL_RETIRED));
     }
+    // Report the acquisition limitation, not the backend alone. Only X11
+    // retains retired smooth devices for the lifetime of this connection.
+    if (!fence->waiting && fence->x11_scroll) {
+        GHashTableIter iter;
+        gpointer phase;
+        g_hash_table_iter_init(&iter, fence->scrolls);
+        while (g_hash_table_iter_next(&iter, NULL, &phase))
+            if (phase == GINT_TO_POINTER(SCROLL_RETIRED)) return 1;
+    }
+    return 0;
 }

@@ -21,10 +21,11 @@ func installLocalInputFence(window *gtk.ApplicationWindow) localInputFence {
 	return fence
 }
 
-func (f localInputFence) setWaiting(waiting bool) {
+// setWaiting reports whether resuming leaves an X11 smooth-scroll device retired.
+func (f localInputFence) setWaiting(waiting bool) bool {
 	var value C.int
 	if waiting {
 		value = 1
 	}
-	C.minga_input_fence_set_waiting(C.uintptr_t(f), value)
+	return C.minga_input_fence_set_waiting(C.uintptr_t(f), value) != 0
 }

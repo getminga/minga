@@ -30,6 +30,7 @@ const (
 	themePopupBG       = 0x20
 	themePopupFG       = 0x21
 )
+const x11ScrollLimitation = "X11 touchpad scrolling is blocked on the affected device. Use the keyboard or a mouse wheel to scroll. Lift your fingers, then close and reopen Minga."
 
 type scene struct {
 	frame.Snapshot
@@ -49,6 +50,7 @@ type frontend struct {
 	backdrop             *gtk.DrawingArea
 	recoveryLabel        *gtk.Label
 	recoveryShade        *gtk.Box
+	x11ScrollNotice      *gtk.Label
 	inputFence           localInputFence
 	font                 *pango.FontDescription
 	frames               frame.State
@@ -110,7 +112,23 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 	f.recoveryLabel.SetVisible(false)
 	root.AddOverlay(f.recoveryLabel)
 	root.SetMeasureOverlay(f.recoveryLabel, false)
-	f.window.SetChild(root)
+	// An independent native notice reserves space above the editor rather than covering a pane or replacing BEAM chrome.
+	f.x11ScrollNotice = gtk.NewLabel(x11ScrollLimitation)
+	f.x11ScrollNotice.SetWrap(true)
+	f.x11ScrollNotice.SetWrapMode(pango.WrapWordChar)
+	f.x11ScrollNotice.SetXAlign(0)
+	f.x11ScrollNotice.SetMarginStart(chromeInset)
+	f.x11ScrollNotice.SetMarginEnd(chromeInset)
+	f.x11ScrollNotice.SetMarginTop(chromeGap)
+	f.x11ScrollNotice.SetMarginBottom(chromeGap)
+	f.x11ScrollNotice.AddCSSClass("minga-popover")
+	f.x11ScrollNotice.SetCanTarget(false)
+	f.x11ScrollNotice.SetVisible(false)
+	content := gtk.NewBox(gtk.OrientationVertical, 0)
+	content.Append(f.x11ScrollNotice)
+	root.SetVExpand(true)
+	content.Append(root)
+	f.window.SetChild(content)
 	f.backdrop.SetFocusable(true)
 	f.backdrop.SetDrawFunc(func(_ *gtk.DrawingArea, cr *cairo.Context, _, _ int) { f.drawBackdrop(cr) })
 	f.backdrop.ConnectResize(f.resize)
@@ -181,6 +199,7 @@ func (f *frontend) accept(commands []protocol.Command) {
 			return
 		case protocol.CommandProtocolError:
 			f.recoveryLabel.SetVisible(false)
+			f.x11ScrollNotice.SetVisible(false)
 			f.failed = true
 			f.input.invalidate()
 			f.window.SetChild(gtk.NewLabel("Minga cannot start: " + command.ProtocolError))
@@ -257,7 +276,7 @@ func (f *frontend) localEditorRecoveryChanged() {
 	waiting := f.frames.WaitingForEditor()
 	f.input.invalidate()
 	f.input.recoveryEpoch = f.input.epoch
-	f.inputFence.setWaiting(waiting)
+	x11Limited := f.inputFence.setWaiting(waiting)
 	if waiting {
 		// Cancel GTK's own press/gesture state as well as our callbacks. Reset is not a focus change.
 		resetInputControllers(f.overlays)
@@ -272,6 +291,15 @@ func (f *frontend) localEditorRecoveryChanged() {
 	}
 	f.recoveryShade.SetVisible(waiting)
 	f.recoveryLabel.SetVisible(waiting)
+	f.showX11ScrollNotice(x11Limited)
+}
+
+func (f *frontend) showX11ScrollNotice(limited bool) {
+	wasVisible := f.x11ScrollNotice.Visible()
+	f.x11ScrollNotice.SetVisible(limited)
+	if limited && !wasVisible {
+		f.window.Announce(x11ScrollLimitation, gtk.AccessibleAnnouncementPriorityLow)
+	}
 }
 
 func resetInputControllers(widget gtk.Widgetter) {

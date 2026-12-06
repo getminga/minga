@@ -2553,7 +2553,7 @@ exits = [
   { key = "SPC b m", click = "mode pill › Buffers › View messages (macOS: also the menu bar)", to = "files.messages" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "ordinary notice acknowledgement in Normal mode" },
 ]
-notes = "The last committed presentation stays visible and dimmed, with Reconnecting to the editor · input paused. No input is queued. After the exact committed replacement and matching resume, the echo and history say Editor restarted. No promise of session or draft recovery."
+notes = "The last committed presentation stays visible and dimmed, with Reconnecting to the editor · input paused. No input is queued. After the exact committed replacement and matching resume, the echo and history say Editor restarted. No promise of session or draft recovery. GTK on X11 shows a separate, wrapping native notice above the editor if the connection has retired a smooth-scroll device. Keyboard and discrete wheel scrolling are available; lift your fingers, then close and reopen Minga through the ordinary quit and startup flow. Wayland accepts fresh smooth scrolling after a native stop and has no such notice. The GTK branch on the board is a local presentation state, not a BEAM transcript or physical touchpad replay."
 
 [[scenario]]
 id = "errors.crash_reconnect.waiting"
