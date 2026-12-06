@@ -224,6 +224,49 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert buffer_content(ctx) == "x"
   end
 
+  @tag :tmp_dir
+  test "even an empty native clipboard read interrupts a held Space", %{
+    clipboard: clipboard,
+    tmp_dir: dir
+  } do
+    hold_reads()
+    path = Path.join(dir, "focus.txt")
+    File.write!(path, "focus")
+
+    ctx =
+      start_editor("focus",
+        file_path: path,
+        project_root: dir,
+        clipboard_server: clipboard,
+        editing_model: :cua
+      )
+
+    send_key_sync(ctx, ?a, 2)
+    assert editor_mode(ctx) == :visual
+
+    assert {:ok, {:gui_action, begin}} =
+             Protocol.decode_event(
+               <<Opcodes.gui_action(), Opcodes.gui_action_space_leader_gesture(), 0>>
+             )
+
+    send_gui_action(ctx, begin)
+
+    paste(ctx)
+    assert_receive {:read_started, worker}
+
+    assert {:ok, release} =
+             Protocol.decode_event(
+               <<Opcodes.gui_action(), Opcodes.gui_action_space_leader_gesture(), 1>>
+             )
+
+    ref = barrier(ctx, 219, fn -> send(ctx.editor, {:minga_input, release}) end)
+    send(worker, {:release, ""})
+    assert {:ok, %{input_seq: 219}} = HeadlessPort.collect_frame(ref)
+    assert buffer_content(ctx) == "focus"
+    assert editor_mode(ctx) == :visual
+    assert Buffer.Process.last_undo_source(ctx.buffer) == nil
+  end
+
   test "a timed out read releases later input and its late text cannot paste", %{
     clipboard: clipboard
   } do

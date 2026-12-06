@@ -19,6 +19,7 @@ defmodule MingaEditor.State.Interaction do
           file_tree_new_file_backend: MingaEditor.Commands.FileTree.NewFileBackend.t(),
           clipboard_server: GenServer.server(),
           clipboard_paste: MingaEditor.Input.ClipboardPaste.t() | nil,
+          native_space: MingaEditor.Input.CUA.SpaceLeader.held() | nil,
           generation: non_neg_integer(),
           keystroke_history: KeystrokeHistory.t(),
           queued_input_edit: MingaEditor.Agent.QueuedInputEdit.edit() | nil,
@@ -35,6 +36,7 @@ defmodule MingaEditor.State.Interaction do
             file_tree_new_file_backend: MingaEditor.Commands.FileTree.SystemNewFileBackend,
             clipboard_server: Minga.Clipboard,
             clipboard_paste: nil,
+            native_space: nil,
             generation: 0,
             keystroke_history: KeystrokeHistory.new(),
             queued_input_edit: nil,
@@ -69,6 +71,11 @@ defmodule MingaEditor.State.Interaction do
   @spec put_clipboard_paste(t(), MingaEditor.Input.ClipboardPaste.t() | nil) :: t()
   def put_clipboard_paste(%__MODULE__{} = interaction, paste),
     do: %{interaction | clipboard_paste: paste}
+
+  @doc "Records or clears the authority of the current physical native Space press."
+  @spec put_native_space(t(), MingaEditor.Input.CUA.SpaceLeader.held() | nil) :: t()
+  def put_native_space(%__MODULE__{} = interaction, gesture),
+    do: %{interaction | native_space: gesture}
 
   @doc "Advances the editor-owned clock before dispatching a user interaction."
   @spec admit(t()) :: t()

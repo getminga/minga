@@ -969,6 +969,7 @@ defmodule MingaEditor do
         {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}},
         state
       ) do
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
     {:noreply, Input.ClipboardPaste.begin(state)}
   end
 
@@ -1363,19 +1364,6 @@ defmodule MingaEditor do
   def handle_info({:minga_input, {:gui_action, action}}, state) do
     tag = gui_action_tag(action)
     state = admit_gui_interaction(state, tag)
-
-    state =
-      if tag == :space_leader_gesture or
-           tag in [
-             :agent_prompt_fit,
-             :picker_fit,
-             :chat_scrolled_away_from_bottom,
-             :chat_returned_to_bottom
-           ] do
-        state
-      else
-        Input.CUA.SpaceLeader.clear_held_space(state)
-      end
 
     snapshot = Input.Router.capture_snapshot(state)
 
@@ -2664,6 +2652,8 @@ defmodule MingaEditor do
   defp admit_pointer_interaction(state, _event), do: state
 
   @spec admit_gui_interaction(EditorState.t(), atom()) :: EditorState.t()
+  defp admit_gui_interaction(state, :space_leader_gesture), do: admit_interaction(state)
+
   defp admit_gui_interaction(state, tag)
        when tag in [
               :agent_prompt_fit,
@@ -2673,5 +2663,9 @@ defmodule MingaEditor do
             ],
        do: state
 
-  defp admit_gui_interaction(state, _tag), do: admit_interaction(state)
+  defp admit_gui_interaction(state, _tag) do
+    state
+    |> Input.CUA.SpaceLeader.clear_held_space()
+    |> admit_interaction()
+  end
 end

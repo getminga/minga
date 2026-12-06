@@ -7,11 +7,7 @@ defmodule MingaEditor.Shell.Traditional.SpaceLeader do
   timer message is already in the Editor mailbox.
 
   The window records an inserted space's buffer, a selection awaiting a literal space, or nil when the focused surface took no text.
-
-  The GUI records the owner of a physically held Space before text is entered. This authority remains independent of the TUI timeout window.
   """
-
-  alias MingaEditor.Input.CUA.SpaceLeader, as: NativeSpaceLeader
 
   @type generation :: non_neg_integer()
   @type target :: pid() | MingaEditor.Input.DocumentSelection.t() | nil
@@ -19,11 +15,10 @@ defmodule MingaEditor.Shell.Traditional.SpaceLeader do
           pending: boolean(),
           generation: generation(),
           timer: reference() | nil,
-          target: target(),
-          held_space: NativeSpaceLeader.held() | nil
+          target: target()
         }
 
-  defstruct pending: false, generation: 0, timer: nil, target: nil, held_space: nil
+  defstruct pending: false, generation: 0, timer: nil, target: nil
 
   @doc "Begins a new pending leader window for its original editing target."
   @spec begin(t(), target()) :: {generation(), t()}
@@ -68,12 +63,4 @@ defmodule MingaEditor.Shell.Traditional.SpaceLeader do
   @doc "Returns the timer handle for best-effort cancellation by a handler."
   @spec timer(t()) :: reference() | nil
   def timer(%__MODULE__{timer: timer}), do: timer
-
-  @doc "Records the original native Space gesture owner, or nil after resolution or interruption."
-  @spec hold_space(t(), NativeSpaceLeader.held() | nil) :: t()
-  def hold_space(%__MODULE__{} = leader, target), do: %{leader | held_space: target}
-
-  @doc "Returns the pending native Space gesture, or nil."
-  @spec held_space(t()) :: NativeSpaceLeader.held() | nil
-  def held_space(%__MODULE__{held_space: target}), do: target
 end

@@ -3,6 +3,8 @@ defmodule MingaEditor.DelayedCallbackShellSwitchTest do
   use ExUnit.Case, async: false
 
   alias MingaEditor.Effect.Outcome
+  alias Minga.Protocol.Opcodes
+  alias MingaEditor.Frontend.Protocol
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Shell.Registry
@@ -129,5 +131,51 @@ defmodule MingaEditor.DelayedCallbackShellSwitchTest do
     refute TraditionalShellState.space_leader_pending?(restored_shell_state)
     assert TraditionalShellState.space_leader_timer(restored_shell_state) == nil
     assert TraditionalShellState.click_regions(restored_shell_state) == %ClickRegions{}
+  end
+
+  test "a physical Space tap reaches the active extension shell as ordinary input" do
+    state = TestHelpers.base_state(backend: :gui, rendering: :disabled)
+    state = ShellWorkflow.switch(state, :fake)
+
+    pending = gesture(state, <<0>>)
+    assert Runtime.state(pending.shell_runtime).events == []
+
+    resolved = gesture(pending, <<1>>)
+    assert Runtime.state(resolved.shell_runtime).events == [:space_input_probe]
+  end
+
+  test "a physical Space begun in one shell cannot be resolved in another" do
+    state = TestHelpers.base_state(backend: :gui, rendering: :disabled)
+
+    foreign = state |> gesture(<<0>>) |> ShellWorkflow.switch(:fake)
+    resolved = gesture(foreign, <<1>>)
+    assert Runtime.state(resolved.shell_runtime).events == []
+
+    restored = resolved |> gesture(<<0>>) |> ShellWorkflow.switch(:traditional)
+    resolved = gesture(restored, <<1>>)
+    refute Minga.Editing.in_leader?(resolved)
+  end
+
+  test "a native gesture is not restored with a stashed shell" do
+    state = TestHelpers.base_state(backend: :gui, rendering: :disabled)
+
+    resolved =
+      state
+      |> gesture(<<0>>)
+      |> ShellWorkflow.switch(:fake)
+      |> ShellWorkflow.switch(:traditional)
+      |> gesture(<<1>>)
+
+    refute Minga.Editing.in_leader?(resolved)
+  end
+
+  defp gesture(state, phase) do
+    assert {:ok, event} =
+             Protocol.decode_event(
+               <<Opcodes.gui_action(), Opcodes.gui_action_space_leader_gesture(), phase::binary>>
+             )
+
+    assert {:noreply, next} = MingaEditor.handle_info({:minga_input, event}, state)
+    next
   end
 end

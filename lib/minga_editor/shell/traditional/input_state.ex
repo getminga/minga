@@ -72,13 +72,4 @@ defmodule MingaEditor.Shell.Traditional.InputState do
   @spec reset_space_leader(t()) :: t()
   def reset_space_leader(%__MODULE__{} = input),
     do: %{input | space_leader: SpaceLeader.reset(input.space_leader)}
-
-  @doc "Records the original native Space gesture owner, or nil after resolution or interruption."
-  @spec hold_space(t(), MingaEditor.Input.CUA.SpaceLeader.held() | nil) :: t()
-  def hold_space(%__MODULE__{} = input, target),
-    do: %{input | space_leader: SpaceLeader.hold_space(input.space_leader, target)}
-
-  @doc "Returns the pending native Space gesture, or nil."
-  @spec held_space(t()) :: MingaEditor.Input.CUA.SpaceLeader.held() | nil
-  def held_space(%__MODULE__{space_leader: leader}), do: SpaceLeader.held_space(leader)
 end

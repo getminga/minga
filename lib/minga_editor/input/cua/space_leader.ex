@@ -16,8 +16,9 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
   alias MingaEditor.Input.DocumentSelection
   alias MingaEditor.Input.Router
   alias MingaEditor.Shell.Runtime
-  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Interaction
 
   @type gesture ::
           :begin
@@ -29,6 +30,7 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
 
   @type held :: %{
           phase: :pending | :repeating,
+          shell: MingaEditor.Shell.Identity.t(),
           focus: Minga.RenderModel.UI.FocusOwner.t(),
           scope: atom(),
           model: module(),
@@ -42,11 +44,16 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
 
   @doc "Consumes a semantic phase of the current physical press. Stale resolutions do nothing."
   @spec handle_gesture(EditorState.t(), gesture()) :: EditorState.t()
-  def handle_gesture(state, :begin), do: hold_space(state, capture(state, :pending))
+  def handle_gesture(state, :begin) do
+    state = ShellWorkflow.ensure_available(state)
+    hold_space(state, capture(state, :pending))
+  end
+
   def handle_gesture(state, :cancel), do: clear_held_space(state)
 
   def handle_gesture(state, gesture) do
-    held = held_space(state)
+    state = ShellWorkflow.ensure_available(state)
+    held = state.interaction.native_space
     state = clear_held_space(state)
 
     if held != nil and held == capture(state, held.phase) do
@@ -73,19 +80,26 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
     workspace = state.workspace
     target = SpaceTarget.resolve(state)
     model = Minga.Editing.active_model(state)
+    shell = Runtime.identity(state.shell_runtime)
+    traditional? = shell.module == MingaEditor.Shell.Traditional
+
+    selection =
+      if traditional? and model == Minga.Editing.Model.CUA,
+        do: DocumentSelection.capture(state)
 
     %{
       phase: phase,
+      shell: shell,
       focus: FocusOwner.derive(state),
       scope: workspace.keymap_scope,
       model: model,
       mode: workspace.editing.mode,
       mode_state: workspace.editing.mode_state,
       target: target,
-      checkpoint: checkpoint(target),
-      selection: if(model == Minga.Editing.Model.CUA, do: DocumentSelection.capture(state)),
+      checkpoint: if(selection, do: selection.checkpoint, else: checkpoint(target)),
+      selection: selection,
       leader?:
-        active?(state) and target != :overlay and not AgentHelp.active?(state) and
+        traditional? and active?(state) and target != :overlay and not AgentHelp.active?(state) and
           not Minga.Editing.owns_next_key?(state)
     }
   catch
@@ -128,8 +142,9 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
 
   defp continue_repeat(state, held) do
     case capture(state, :repeating) do
-      %{focus: focus, scope: scope, target: target} = next
-      when focus == held.focus and scope == held.scope and target == held.target ->
+      %{shell: shell, focus: focus, scope: scope, target: target} = next
+      when shell == held.shell and focus == held.focus and scope == held.scope and
+             target == held.target ->
         hold_space(state, next)
 
       _changed ->
@@ -170,31 +185,11 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
     end
   end
 
-  defp held_space(%EditorState{} = state) do
-    case Runtime.state(state.shell_runtime) do
-      %TraditionalState{} = shell_state -> TraditionalState.held_space(shell_state)
-      _extension_state -> nil
-    end
-  end
+  defp hold_space(%EditorState{interaction: %{native_space: target}} = state, target),
+    do: state
 
-  defp hold_space(%EditorState{} = state, target) do
-    case Runtime.state(state.shell_runtime) do
-      %TraditionalState{} = shell_state ->
-        if TraditionalState.held_space(shell_state) == target do
-          state
-        else
-          shell_state = TraditionalState.hold_space(shell_state, target)
-
-          %{
-            state
-            | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell_state)
-          }
-        end
-
-      _extension_state ->
-        state
-    end
-  end
+  defp hold_space(%EditorState{} = state, target),
+    do: %{state | interaction: Interaction.put_native_space(state.interaction, target)}
 
   defp leader_trie(state) do
     Keymap.leader_trie(state.interaction.keymap_server)
