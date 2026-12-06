@@ -138,6 +138,27 @@ struct KeyboardInputTests {
         #expect(spy.pasteCalls.isEmpty)
     }
 
+    @Test("marked Vim search text follows the minibuffer even when the document retains keyboard focus")
+    @MainActor func markedSearchRetainsKeyboardRouting() throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+        let minibuffer = gui.minibufferState
+        minibuffer.mode = .searchForward
+        minibuffer.visible = true
+        let notFound = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
+        view.insertText("日本", replacementRange: notFound)
+        #expect(spy.keyPressCalls.map(\.codepoint) == [0x65E5, 0x672C])
+
+        view.setMarkedText("ねこ", selectedRange: NSRange(location: 2, length: 0), replacementRange: notFound)
+        minibuffer.visible = false
+        let before = spy.actions
+        view.insertText("猫", replacementRange: notFound)
+        #expect(spy.actions == before)
+    }
+
     @Test("Cmd-V requests ordered clipboard paste instead of sampling the pasteboard")
     @MainActor func keyboardPasteRequestsEditorClipboard() throws {
         let spy = SpyEncoder()

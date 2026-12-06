@@ -2,7 +2,7 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
   @moduledoc """
   Where a CUA space-leader space goes, derived once from the focused surface when SPC arrives.
 
-  Both space-leader paths record this value with the space and retract only from it: `CUA.TUISpaceLeader` types the space itself, and `CUA.SpaceLeader` handles the macOS fallback chord, where the frontend has already sent the space as an ordinary key. A file buffer hidden behind the focused surface is never a target.
+  `CUA.SpaceLeader` records the focused surface when a native Space press begins. `CUA.TUISpaceLeader` uses it to decide whether to insert immediately or wait for a literal Space before replacing a selection. A file hidden behind another surface is never the target.
 
   - `{:buffer, pid}`: the focused file window takes the space as text.
   - `{:composer, pid}`: the focused Agent composer takes the space into that prompt buffer (nil before the composer has one).
@@ -15,9 +15,6 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
   alias MingaEditor.State, as: EditorState
 
   @type t :: {:buffer, pid()} | {:composer, pid() | nil} | :overlay | :no_text
-
-  @typedoc "A recorded space: its target and the position it was typed at, or nil when no text buffer took it."
-  @type held :: {t(), Minga.Buffer.position() | nil}
 
   # FocusOwner surfaces that own their keys below the overlays.
   @surfaces [

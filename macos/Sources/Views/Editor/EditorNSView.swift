@@ -76,6 +76,8 @@ final class EditorNSView: MTKView {
         let windowID: UInt16?
         let contentEpoch: UInt32?
         let focusOwner: Wire.FocusOwner?
+        let minibufferMode: MinibufferMode?
+        let minibufferGeneration: UInt32?
         let documentPresentation: UInt64?
         let peekWindowID: UInt16?
         let peekComposerToken: String?
@@ -3747,6 +3749,7 @@ final class EditorNSView: MTKView {
         // the BEAM knows whether its current CUA document owns a selection.
         // Keep specialized native picker/composer/review key routes intact.
         let documentOwner = target?.focusOwner?.surface == 0
+            && target?.minibufferMode == nil
             && target?.parentComposerPresentation == nil && focusedReviewDecisionWindowID == nil
         let owner: IMEComposition.CommitOwner = documentOwner
             ? .document(windowID: target?.windowID, presentationID: target?.documentPresentation)
@@ -3768,13 +3771,17 @@ final class EditorNSView: MTKView {
     private var currentIMECommitTarget: IMECommitTarget {
         let surface = dispatcher.committedEditorSnapshot?.activeSurface
         let focusOwner = focusPolicy.focusOwnerState.decodedOwner
+        // Vim search and command entry keep the editor responder. Their visible
+        // minibuffer owns composed keys, not the document behind the prompt.
+        let minibuffer = dispatcher.guiState.minibufferState
+        let minibufferMode = minibuffer.visible ? minibuffer.mode : nil
         let peek = dispatcher.guiState.subagentPeekState.metadata.pane.flatMap {
             $0.focused && $0.editing ? $0 : nil
         }
         let chat = dispatcher.guiState.agentChatState
         let parentComposerOwnsText = chat.visible && chat.promptFocused && chat.promptPresentation != 0
         let documentPresentation = surface.flatMap { surface -> UInt64? in
-            guard focusOwner?.surface == 0, !parentComposerOwnsText, peek == nil,
+            guard focusOwner?.surface == 0, minibufferMode == nil, !parentComposerOwnsText, peek == nil,
                   focusOwner?.windowID == UInt32(surface.windowId),
                   let displayed = editorPresentationSnapshot,
                   displayed.content(for: surface.windowId)?.contentEpoch == surface.content.contentEpoch else { return nil }
@@ -3787,6 +3794,8 @@ final class EditorNSView: MTKView {
             windowID: surface?.windowId,
             contentEpoch: surface?.content.contentEpoch,
             focusOwner: focusOwner,
+            minibufferMode: minibufferMode,
+            minibufferGeneration: minibuffer.visible ? minibuffer.generation : nil,
             documentPresentation: documentPresentation,
             peekWindowID: peek?.windowID,
             peekComposerToken: peek?.token,

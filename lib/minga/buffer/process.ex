@@ -2613,14 +2613,23 @@ defmodule Minga.Buffer.Process do
 
       result =
         case kind do
-          :char -> Operation.replace_range(doc, anchor, cursor, text)
-          :line -> Operation.replace_lines(doc, elem(anchor, 0), elem(cursor, 0), text)
+          :characterwise ->
+            Operation.replace_range(doc, anchor, cursor, text)
+
+          :linewise when text == "" ->
+            Operation.delete_lines(doc, elem(anchor, 0), elem(cursor, 0))
+
+          :linewise ->
+            Operation.replace_lines(doc, elem(anchor, 0), elem(cursor, 0), text)
         end
 
       case result do
         {:edited, doc, delta} ->
           next = record_atomic_row_edit(state, doc, delta)
           {:reply, :ok, break_operator_coalescing(next)}
+
+        :unchanged ->
+          {:reply, :ok, state}
 
         {:error, _} = error ->
           {:reply, error, state}

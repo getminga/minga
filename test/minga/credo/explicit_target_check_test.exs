@@ -227,6 +227,23 @@ defmodule Minga.Credo.ExplicitTargetCheckTest do
     end
   end
 
+  test "a marked text commit needs both the named window and its displayed presentation" do
+    for {fields, triggers} <- [
+          {"window_id::16, presentation_id::64", []},
+          {"window_id::16", ["window_id"]},
+          {"window_id::16, ordinal::64", ["window_id"]},
+          {"window_id::16, presentation_id::64, index::16", ["index", "window_id"]}
+        ] do
+      source = """
+      defmodule MingaEditor.Frontend.Protocol.GUI do
+        def decode_gui_action(@gui_action_text_commit, <<1, #{fields}, length::16, text::binary-size(length)>>), do: :ok
+      end
+      """
+
+      assert source |> check() |> Enum.map(& &1.trigger) |> Enum.sort() == triggers
+    end
+  end
+
   test "act-menu positions require the exact offer or painted target contracts" do
     for {opcode, payload, triggers} <- [
           {:gui_action_act_menu_action, "<<offer::64, id::16>>", []},

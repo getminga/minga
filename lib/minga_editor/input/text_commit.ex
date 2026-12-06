@@ -34,17 +34,27 @@ defmodule MingaEditor.Input.TextCommit do
     buffer = state.workspace.buffers.active
     reader = state.render.text_interaction_reader
 
-    with true <- is_pid(buffer) and reader != nil,
-         %{surface: :editor, window_id: ^window_id} <- FocusOwner.derive(state),
-         true <- document_owner?(state),
-         {:ok, {^buffer, version}} <- Reader.source(reader, window_id, presentation_id) do
-      if Minga.Editing.active_model(state) == Minga.Editing.Model.CUA do
-        edit_presented_document(state, buffer, version, text)
-      else
-        if Buffer.version(buffer) == version, do: replay_keys(state, text), else: state
+    if reader && is_pid(buffer) && document_owner?(state) &&
+         FocusOwner.derive(state).window_id == window_id do
+      case Reader.source(reader, window_id, presentation_id) do
+        {:ok, {^buffer, version}} -> commit_to_source(state, buffer, version, text)
+        _stale -> state
       end
     else
-      _stale -> state
+      state
+    end
+  end
+
+  defp commit_to_source(state, buffer, version, text) do
+    cond do
+      Minga.Editing.active_model(state) == Minga.Editing.Model.CUA ->
+        edit_presented_document(state, buffer, version, text)
+
+      Buffer.version(buffer) == version ->
+        replay_keys(state, text)
+
+      true ->
+        state
     end
   end
 
@@ -76,17 +86,17 @@ defmodule MingaEditor.Input.TextCommit do
           else: state
 
       nil ->
-        case Buffer.inspection_marker(buffer) do
-          {^version, position} ->
-            case Buffer.replace_byte_range_if_version(buffer, version, position, 0, text) do
-              {:ok, _revision} -> state
-              {:error, :read_only} -> NoticeWorkflow.publish(state, "Buffer is read-only")
-              {:error, _stale} -> state
-            end
+        insert_at_presented_caret(state, buffer, version, text)
+    end
+  end
 
-          _stale ->
-            state
-        end
+  defp insert_at_presented_caret(state, buffer, version, text) do
+    with {^version, position} <- Buffer.inspection_marker(buffer),
+         {:error, :read_only} <-
+           Buffer.replace_byte_range_if_version(buffer, version, position, 0, text) do
+      NoticeWorkflow.publish(state, "Buffer is read-only")
+    else
+      _edited_or_stale -> state
     end
   end
 
