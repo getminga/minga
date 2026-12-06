@@ -89,14 +89,16 @@ elif mode in ('group', 'flood', 'orphan', 'detached'):
 
 
 class Client:
-    def __init__(self, root, command, *, cwd=None, env=(), version="1"):
+    def __init__(self, root, command, *, cwd=None, env=(), version="1", output_pipe=None):
         self.root = root
         self.group = None
         self.process = subprocess.Popen(
             [str(HELPER), f"--protocol={version}", cwd or str(root), command, *env],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE if output_pipe is None else output_pipe[1], stderr=subprocess.PIPE,
             bufsize=0, cwd=root, env={"HOME": str(root), "INHERITED_ONLY": "not supplied", "OPENAI_API_KEY": "fixture-not-a-secret"},
         )
+        if output_pipe is not None:
+            self.process.stdout = os.fdopen(os.dup(output_pipe[0]), "rb", buffering=0)
 
     def exact(self, size):
         data = bytearray()
@@ -289,6 +291,34 @@ class ProtocolTest(unittest.TestCase):
                 self.assertEqual(client.result(client.frame()), (3, 0))
                 client.exited(1)
                 gone(*pids)
+
+    def test_invalid_control_abandons_blocked_response(self):
+        for close_control in (False, True):
+            with self.subTest(close_control=close_control):
+                output_pipe = os.pipe()
+                try:
+                    with self.client(mode="group", output_pipe=output_pipe) as client:
+                        client.ready()
+                        pids = client.identities()
+                        # Fill the actual response pipe after Ready and before sending invalid control.
+                        # No PTY demand or scheduler timing is needed to make settlement unwritable.
+                        writer = output_pipe[1]
+                        os.set_blocking(writer, False)
+                        for size in (4096, 1):
+                            while True:
+                                try:
+                                    os.write(writer, b"x" * size)
+                                except BlockingIOError:
+                                    break
+                        client.send(b"\0\0\0\1\x07")
+                        if close_control:
+                            client.process.stdin.close()
+                        self.assertEqual(client.process.wait(timeout=4), 1)
+                        gone(*pids)
+                        self.assertEqual(client.process.stderr.read(), b"")
+                finally:
+                    for fd in output_pipe:
+                        os.close(fd)
 
     def test_normal_exit_cleans_up_descendants(self):
         with self.client(mode="orphan") as client:

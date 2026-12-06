@@ -213,8 +213,8 @@ const Channel = struct {
                     terminal_queued = true;
                 }
             }
-            if (self.closed and self.len != 0 and self.sent != self.len) {
-                // A closed owner may also have stopped consuming stdout. Never let a blocked response retain a run.
+            if ((self.closed or self.invalid) and self.len != 0 and self.sent != self.len) {
+                // EOF and malformed control both revoke the owner channel. Never let a blocked response retain a run.
                 try self.flush();
                 if (self.sent != self.len) return error.OutputClosed;
             }
