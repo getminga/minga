@@ -75,16 +75,19 @@ int minga_pty_observe(pid_t child, int *detail) {
 }
 
 int minga_pty_close_extra(void) {
-#ifdef __linux__
-#ifdef SYS_close_range
+#if defined(__linux__) && defined(SYS_close_range)
     if (syscall(SYS_close_range, 4u, UINT_MAX, 0u) == 0) return 0;
 #endif
+    // Darwin's supported SDK has no closefrom; keep stdio and the exec-status fd 3.
     long limit = sysconf(_SC_OPEN_MAX);
-    if (limit < 0) return -1;
-    for (int fd = 4; fd < limit; ++fd) close(fd);
-#else
-    closefrom(4);
-#endif
+    if (limit < 4 || limit > INT_MAX) return -1;
+    for (int fd = 4; fd < limit; ++fd) {
+        int result;
+        do {
+            result = close(fd);
+        } while (result < 0 && errno == EINTR);
+        if (result < 0 && errno != EBADF) return -1;
+    }
     return 0;
 }
 
