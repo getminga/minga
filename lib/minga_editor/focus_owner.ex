@@ -30,6 +30,23 @@ defmodule MingaEditor.FocusOwner do
     }
   end
 
+  @doc "Whether ordinary committed text belongs to the desktop document, including a selected range."
+  @spec cua_document_input?(EditorState.t() | map()) :: boolean()
+  def cua_document_input?(state),
+    do: Minga.Editing.active_model(state) == Minga.Editing.Model.CUA and document_keyboard?(state)
+
+  @doc "Whether the source document owns keyboard input rather than a prompt, leader sequence or overlay."
+  @spec document_keyboard?(EditorState.t() | map()) :: boolean()
+  def document_keyboard?(
+        %EditorState{
+          shell_runtime: %{state: %ShellState{whichkey: %{node: nil}}},
+          workspace: %{keymap_scope: :editor}
+        } = state
+      ),
+      do: derive(state).surface == :editor and buffer_edit_target(state) == :document
+
+  def document_keyboard?(_state), do: false
+
   @doc "The buffer that a locally focused editing command may affect, if any."
   @spec buffer_edit_target(EditorState.t()) :: :document | :composer | :none
   def buffer_edit_target(%EditorState{} = state) do

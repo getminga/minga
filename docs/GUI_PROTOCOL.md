@@ -356,7 +356,7 @@ Back resumes the retained draft without changing its text, cursor, selection or 
 
 Mode values: 0=normal, 1=insert, 2=visual, 3=command, 4=operator_pending, 5=search, 6=replace
 
-Flags bits: bit 0=has_lsp, bit 1=has_git, bit 2=is_dirty, bit 3=safe_mode
+Flags bits: bit 0=has_lsp, bit 1=has_git, bit 2=is_dirty, bit 3=safe_mode, bit 4=cua_document_input. Bit 4 admits native text composition for the focused desktop document, including a selection. It is clear when a prompt, leader sequence, or other surface owns the keyboard. The displayed Vim mode alone cannot distinguish a CUA selection from Vim Visual mode.
 
 When bit 3 is set, the frontend should surface safe mode in the native status bar, for example with a small `[SAFE]` badge next to the mode indicator.
 

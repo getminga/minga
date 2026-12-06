@@ -11,7 +11,6 @@ defmodule MingaEditor.Input.TextCommit do
   alias MingaEditor.Input.Router
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
-  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State
 
@@ -24,7 +23,7 @@ defmodule MingaEditor.Input.TextCommit do
   def handle(state, :ordered, text) do
     state = ShellWorkflow.ensure_available(state)
 
-    if cua_document?(state),
+    if FocusOwner.cua_document_input?(state),
       do: Router.route_paste(state, text),
       else: replay_keys(state, text)
   end
@@ -34,7 +33,7 @@ defmodule MingaEditor.Input.TextCommit do
     buffer = state.workspace.buffers.active
     reader = state.render.text_interaction_reader
 
-    if reader && is_pid(buffer) && document_owner?(state) &&
+    if reader && is_pid(buffer) && FocusOwner.document_keyboard?(state) &&
          FocusOwner.derive(state).window_id == window_id do
       case Reader.source(reader, window_id, presentation_id) do
         {:ok, {^buffer, version}} -> commit_to_source(state, buffer, version, text)
@@ -57,24 +56,6 @@ defmodule MingaEditor.Input.TextCommit do
         state
     end
   end
-
-  # A CUA-owned which-key sequence is independent of the mode FSM. It and
-  # every other keyboard surface must continue to receive ordinary keys.
-  defp cua_document?(state) do
-    Minga.Editing.active_model(state) == Minga.Editing.Model.CUA and document_owner?(state)
-  end
-
-  defp document_owner?(
-         %State{
-           shell_runtime: %{state: %TraditionalState{whichkey: %{node: nil}}},
-           workspace: %{keymap_scope: :editor}
-         } = state
-       ) do
-    FocusOwner.derive(state).surface == :editor and
-      FocusOwner.buffer_edit_target(state) == :document
-  end
-
-  defp document_owner?(_state), do: false
 
   defp edit_presented_document(state, buffer, version, text) do
     case DocumentSelection.capture(state) do

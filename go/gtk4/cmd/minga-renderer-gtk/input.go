@@ -12,20 +12,23 @@ import (
 	"github.com/getminga/minga/go/internal/protocol"
 )
 
+const cuaDocumentInputFlag = 0x10
+
 // The focus owner identifies a surface; the pane's accessibility generation
 // identifies its document. Neither row updates nor presentation tokens are
 // document identities.
 type inputTarget struct {
-	owner      generated.GuiFocusOwnerFields
-	window     uint16
-	mounted    bool
-	generation uint64
-	offer      uint64
+	owner        generated.GuiFocusOwnerFields
+	window       uint16
+	mounted      bool
+	generation   uint64
+	offer        uint64
+	desktopInput bool
 }
 
 func (s scene) inputTarget() inputTarget {
 	owner := s.chrome[generated.OPGuiFocusOwner].FocusOwner
-	target := inputTarget{owner: owner}
+	target := inputTarget{owner: owner, desktopInput: s.desktopDocumentInput(owner)}
 	switch owner.Surface {
 	case actMenuSurface:
 		target.offer = s.chrome[generated.OPGuiActMenu].ActMenu.OfferID
@@ -308,6 +311,10 @@ func (f *frontend) installInput() {
 	f.window.AddController(keys)
 }
 
+func (s scene) desktopDocumentInput(owner generated.GuiFocusOwnerFields) bool {
+	return owner.Surface == 0 && s.chrome[generated.OPGuiStatusBar].Status.Flags&cuaDocumentInputFlag != 0
+}
+
 func (f *frontend) acceptsText() bool {
 	owner := f.owner()
 	if owner.Surface == 16 {
@@ -327,8 +334,9 @@ func (f *frontend) acceptsText() bool {
 		return owner.Responder == pickerQueryResponder || owner.Responder == 2 || owner.Responder == 3
 	}
 	mini := f.scene.chrome[generated.OPGuiMinibuffer].Mini
-	mode := f.scene.chrome[generated.OPGuiStatusBar].Status.Mode
-	return mini.Visible && mini.CursorPos != 0xffff || mode == 1 || mode == 6
+	status := f.scene.chrome[generated.OPGuiStatusBar].Status
+	return mini.Visible && mini.CursorPos != 0xffff || status.Mode == 1 || status.Mode == 6 ||
+		f.scene.desktopDocumentInput(owner)
 }
 
 func (f *frontend) clipboardPaste() {
