@@ -54,6 +54,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       )
       when is_pid(session) and is_pid(buffer) do
     with owner when is_binary(owner) <- front_owner(state),
+         false <- MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
          ^session <- Conversations.session(state),
          true <- node(session) == node() or Map.get(connection, :remote_composer_drafts?, false) do
       ref = make_ref()
@@ -470,7 +471,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         ) ::
           State.t()
   def attach_text(state, owner, target, snapshot) do
-    update_origin(state, owner, &capture_text(state, &1, owner, target, snapshot))
+    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
+      do: NoticeWorkflow.publish(state, "Wait for the first task to finish sending."),
+      else: update_origin(state, owner, &capture_text(state, &1, owner, target, snapshot))
   end
 
   @doc "Removes only the identified captured revision from the still-bound composer."
@@ -482,7 +485,14 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         ) ::
           State.t()
   def remove_attachment(state, owner, target, identity) do
-    update_origin(state, owner, &commit_attachment_removal(state, &1, owner, target, identity))
+    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
+      do: NoticeWorkflow.publish(state, "Wait for the first task to finish sending."),
+      else:
+        update_origin(
+          state,
+          owner,
+          &commit_attachment_removal(state, &1, owner, target, identity)
+        )
   end
 
   @spec commit_attachment_removal(
@@ -592,6 +602,27 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   def queue(%State{} = state, kind, content, expected, press) do
     agent = TraditionalState.agent(state.shell_runtime.state)
 
+    owner = front_owner(state)
+
+    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) or
+         MingaEditor.Agent.SessionFollowUp.first_task_open?(state, owner) do
+      {:saved,
+       NoticeWorkflow.publish(state, "Send the first task before queueing another message.")}
+    else
+      queue_active(state, agent, kind, content, expected, press)
+    end
+  end
+
+  @spec queue_active(
+          State.t(),
+          MingaEditor.State.Agent.t(),
+          TurnExecution.prompt_kind(),
+          TurnExecution.content(),
+          Session.queue_target() | :current,
+          DraftSave.press() | :now
+        ) ::
+          {:saved, State.t()} | :ordinary
+  defp queue_active(state, agent, kind, content, expected, press) do
     with {session, {record, _, _} = target} <- agent.queue_target,
          true <- expected in [:current, target],
          true <- supports_saved_queue?(state.workspace.agent_ui, session),
@@ -723,6 +754,105 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         :stale -> {:unchanged, ui}
       end
     end)
+  end
+
+  @doc "Retires only the saved first-task revision that the drawer just admitted."
+  @spec first_task_admitted(
+          State.t(),
+          Conversation.id(),
+          DraftSave.target(),
+          DraftSave.revision(),
+          DraftSave.revision()
+        ) ::
+          State.t()
+  def first_task_admitted(state, owner, target, previous, revision) do
+    update_origin(state, owner, fn
+      %UIState{
+        draft_save: %DraftSave{
+          target: ^target,
+          request: {:ready, ^previous, marker},
+          buffer: buffer
+        }
+      } = ui ->
+        unchanged? = marker == Buffer.inspection_marker(buffer)
+        taken = if unchanged?, do: PromptBuffer.clear_input_and_scroll(ui), else: ui
+        {:unchanged, taken |> consume_sent_draft(revision, unchanged?) |> arm(owner)}
+
+      %UIState{draft_save: %DraftSave{target: ^target, request: {:loading, _, _}}} = ui ->
+        {:unchanged, UIState.project_draft_save(ui, nil)}
+
+      ui ->
+        {:unchanged, ui}
+    end)
+  end
+
+  @doc "Rearms editing after a definitely refused drawer first-turn request."
+  @spec rearm_first_task(State.t(), Conversation.id()) :: State.t()
+  def rearm_first_task(state, owner) do
+    update_origin(state, owner, fn
+      %UIState{draft_save: %DraftSave{}} = ui -> {:unchanged, arm(ui, owner)}
+      ui -> {:unchanged, ui}
+    end)
+  end
+
+  @doc "The current saved first-turn offer, only when no live composer edit or mutation is outstanding."
+  @spec first_task_offer(State.t(), Conversation.id(), pid()) ::
+          {:ok, :current | DraftSave.revision(), :current | [DraftAttachment.identity()]}
+          | {:error, String.t()}
+  def first_task_offer(state, owner, session) do
+    case Conversations.fetch(state, owner) do
+      {:ok,
+       %Conversation{
+         session: ^session,
+         ui: %UIState{draft_save: nil, panel: %{prompt_buffer: nil}}
+       }} ->
+        {:ok, :current, :current}
+
+      {:ok,
+       %Conversation{
+         session: ^session,
+         ui:
+           %UIState{
+             draft_save: %DraftSave{
+               target: {^session, ^owner},
+               request: {:ready, revision, marker},
+               buffer: buffer,
+               sending: nil,
+               held_presses: [],
+               retirement: nil,
+               attachments: attachments
+             },
+             panel: %{prompt_buffer: buffer}
+           } = ui
+       }} ->
+        ready_first_task_offer(ui, buffer, marker, revision, attachments)
+
+      :error ->
+        {:ok, :current, :current}
+
+      _not_ready ->
+        {:error, "Wait for the first task's saved draft or attachment changes to finish."}
+    end
+  catch
+    :exit, _reason -> {:error, "The first task's composer is unavailable."}
+  end
+
+  @spec ready_first_task_offer(UIState.t(), pid(), term(), DraftSave.revision(), [
+          DraftSnapshot.attachment()
+        ]) ::
+          {:ok, DraftSave.revision(), [DraftAttachment.identity()]} | {:error, String.t()}
+  defp ready_first_task_offer(ui, buffer, marker, revision, attachments) do
+    if marker == Buffer.inspection_marker(buffer) and
+         String.trim(PromptBuffer.prompt_text(ui)) != "" do
+      shown = Enum.map(attachments, &DraftAttachment.identity/1)
+
+      if nil in shown,
+        do: {:error, "Remove unsupported attachments before sending."},
+        else: {:ok, revision, shown}
+    else
+      {:error,
+       "The first task's goal is empty or has unsaved edits. Save the draft and try again."}
+    end
   end
 
   # A composer without a saved draft has no record of the send; its answer applies as it is.
@@ -1577,7 +1707,15 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp save_due(_state, ui, _owner, _token), do: {:unchanged, ui}
 
   @spec persist(State.t(), UIState.t(), DraftSave.t(), Conversation.id()) :: {term(), UIState.t()}
-  defp persist(state, ui, %DraftSave{target: target, buffer: buffer} = save, owner) do
+  defp persist(state, ui, %DraftSave{} = save, owner) do
+    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
+      do: {:unchanged, ui},
+      else: persist_ready(state, ui, save, owner)
+  end
+
+  @spec persist_ready(State.t(), UIState.t(), DraftSave.t(), Conversation.id()) ::
+          {term(), UIState.t()}
+  defp persist_ready(state, ui, %DraftSave{target: target, buffer: buffer} = save, owner) do
     ref = make_ref()
     marker = Buffer.inspection_marker(buffer)
 
@@ -1600,62 +1738,96 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           | {:attached, DraftSave.target(), [DraftAttachment.identity()]}
           | {:remote, DraftSave.target()}
           | {:error, String.t()}
-  def submission(%State{
-        workspace: %{
-          agent_ui: %UIState{
-            draft_save: nil,
-            connection: %{remote_composer_drafts?: true, target: %{session: session}}
-          }
-        }
-      })
-      when node(session) != node(),
-      do: {:error, "Wait for the original Agent conversation to load its saved draft."}
+  def submission(%State{} = state) do
+    owner = state.last_conversation
 
-  def submission(%State{
-        workspace: %{
-          agent_ui: %UIState{
-            draft_save: %DraftSave{target: {session, id}},
-            connection: %{target: %{session: current, session_id: current_id}}
-          }
-        }
-      })
-      when node(session) != node() and (session != current or id != current_id),
-      do: {:error, "The Agent conversation changed. The draft was not sent."}
+    cond do
+      MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner) ->
+        {:error, "Wait for the new task's captured context to be admitted."}
 
-  def submission(%State{
-        workspace: %{
-          agent_ui: %UIState{
-            draft_save: %DraftSave{request: :attachment_review_required, target: {session, _id}}
-          }
-        }
-      })
-      when node(session) != node(),
-      do: {:error, "Open Draft attachments to reload the saved context before sending."}
+      MingaEditor.Agent.SessionFollowUp.first_task_open?(state, owner) ->
+        session = Conversations.session(state)
 
-  def submission(%State{
-        workspace: %{
-          agent_ui: %UIState{draft_save: %DraftSave{request: :blocked, target: {session, _id}}}
-        }
-      })
-      when node(session) != node(),
-      do:
-        {:error,
-         "The saved draft could not be confirmed. Reconnect to the original Agent conversation before sending."}
+        case {submission_for_composer(state), first_task_offer(state, owner, session)} do
+          {{:error, message}, _} ->
+            {:error, message}
 
-  def submission(%State{
-        workspace: %{
-          agent_ui: %UIState{draft_save: %DraftSave{target: {session, _} = target} = save}
-        },
-        frontend: frontend
-      })
-      when node(session) != node() do
+          {_, {:error, message}} ->
+            {:error, message}
+
+          {_, {:ok, revision, shown}} when is_integer(revision) ->
+            {:attached, {session, owner}, shown}
+
+          _ ->
+            {:error, "Wait for the first task's saved draft to load."}
+        end
+
+      true ->
+        submission_for_composer(state)
+    end
+  end
+
+  @spec submission_for_composer(State.t()) ::
+          :ordinary
+          | {:attached, DraftSave.target(), [DraftAttachment.identity()]}
+          | {:remote, DraftSave.target()}
+          | {:error, String.t()}
+  defp submission_for_composer(%State{
+         workspace: %{
+           agent_ui: %UIState{
+             draft_save: nil,
+             connection: %{remote_composer_drafts?: true, target: %{session: session}}
+           }
+         }
+       })
+       when node(session) != node(),
+       do: {:error, "Wait for the original Agent conversation to load its saved draft."}
+
+  defp submission_for_composer(%State{
+         workspace: %{
+           agent_ui: %UIState{
+             draft_save: %DraftSave{target: {session, id}},
+             connection: %{target: %{session: current, session_id: current_id}}
+           }
+         }
+       })
+       when node(session) != node() and (session != current or id != current_id),
+       do: {:error, "The Agent conversation changed. The draft was not sent."}
+
+  defp submission_for_composer(%State{
+         workspace: %{
+           agent_ui: %UIState{
+             draft_save: %DraftSave{request: :attachment_review_required, target: {session, _id}}
+           }
+         }
+       })
+       when node(session) != node(),
+       do: {:error, "Open Draft attachments to reload the saved context before sending."}
+
+  defp submission_for_composer(%State{
+         workspace: %{
+           agent_ui: %UIState{draft_save: %DraftSave{request: :blocked, target: {session, _id}}}
+         }
+       })
+       when node(session) != node(),
+       do:
+         {:error,
+          "The saved draft could not be confirmed. Reconnect to the original Agent conversation before sending."}
+
+  defp submission_for_composer(%State{
+         workspace: %{
+           agent_ui: %UIState{draft_save: %DraftSave{target: {session, _} = target} = save}
+         },
+         frontend: frontend
+       })
+       when node(session) != node() do
     case DraftSave.submission(save, frontend.composer_input_offer) do
       :ordinary -> {:remote, target}
       result -> result
     end
   end
 
-  def submission(%State{workspace: %{agent_ui: ui}, frontend: frontend}),
+  defp submission_for_composer(%State{workspace: %{agent_ui: ui}, frontend: frontend}),
     do: DraftSave.submission(ui.draft_save, frontend.composer_input_offer)
 
   @doc "Submits the displayed attachments without blocking editing or changing another workspace."

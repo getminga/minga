@@ -418,6 +418,61 @@ defmodule MingaAgent.SessionStoreTest do
   end
 
   describe "draft snapshots" do
+    test "new task adopts all context once or leaves the first draft empty", %{tmp_dir: dir} do
+      id = "new-task-draft"
+      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+      opts = [artifact_runtime: runtime]
+      {:ok, store} = ArtifactStores.ensure_record(id, runtime)
+      selection = {:selection, "note.ex", "note.ex", "unsaved text"}
+      file = {:file, "other.ex", "other.ex", "second snapshot"}
+
+      assert {:error, :invalid_attachment_text} =
+               SessionStore.adopt_task_draft(
+                 id,
+                 "goal",
+                 [selection, {:file, "bad", "bad", ""}],
+                 dir,
+                 opts
+               )
+
+      assert {:ok, 0, nil} = SessionStore.read_presentation(id, dir, opts)
+      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+
+      for oversized <- [
+            List.duplicate(selection, 129),
+            List.duplicate({:buffer, "a", "a", String.duplicate("x", 32_768)}, 33)
+          ] do
+        assert {:error, :draft_attachments_too_large} =
+                 SessionStore.adopt_task_draft(id, "goal", oversized, dir, opts)
+
+        assert {:ok, 0, nil} = SessionStore.read_presentation(id, dir, opts)
+        assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+      end
+
+      refused = [fault_injector: %{before_session_snapshot_rename: {:error, :refused}}] ++ opts
+
+      assert {:error, :refused} =
+               SessionStore.adopt_task_draft(id, "goal", [selection, file], dir, refused)
+
+      assert {:ok, 0, nil} = SessionStore.read_presentation(id, dir, opts)
+      assert {:ok, 2} = ArtifactStore.cleanup_unreferenced(store)
+
+      assert {:ok, 1, shown} =
+               SessionStore.adopt_task_draft(id, "goal", [selection, file], dir, opts)
+
+      assert {:ok, 1, %DraftSnapshot{text: "goal", attachments: [first, second]}} =
+               SessionStore.read_presentation(id, dir, opts)
+
+      assert {:ok, 1, [{^first, "unsaved text"}, {^second, "second snapshot"}]} =
+               SessionStore.resolve_draft_attachments(id, shown, dir, opts)
+
+      assert {:error, {:stale_draft_revision, 1}} =
+               SessionStore.adopt_task_draft(id, "other goal", [file], dir, opts)
+
+      assert {:ok, 1, %DraftSnapshot{text: "goal", attachments: [^first, ^second]}} =
+               SessionStore.read_presentation(id, dir, opts)
+    end
+
     test "selection capture rejects stale writes and keeps exact bytes after interrupted publication",
          %{tmp_dir: dir} do
       id = "selection-draft"
@@ -504,6 +559,34 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert {:error, {:stale_draft_revision, 2}} =
                SessionStore.save_submitted_draft(admission, 1, dir, opts)
+    end
+
+    test "a plain first-task admission consumes only an existing exact saved revision", %{
+      tmp_dir: dir
+    } do
+      id = "plain-first-task-admission"
+      draft = draft_snapshot("Revised plain goal")
+      data = sample_data(id)
+      assert {:ok, 1} = SessionStore.save_presentation(id, 0, draft, dir)
+      assert {:error, :draft_unavailable} = SessionStore.save_submitted_draft(data, 1, dir, [])
+
+      assert {:error, {:stale_draft_revision, 1}} =
+               SessionStore.save_submitted_draft(data, {:first_task, 0}, dir, [])
+
+      refused = [fault_injector: %{before_session_snapshot_rename: {:error, :disk_full}}]
+
+      assert {:error, :disk_full} =
+               SessionStore.save_submitted_draft(data, {:first_task, 1}, dir, refused)
+
+      assert {:ok, 1, ^draft} = SessionStore.read_presentation(id, dir)
+      assert :ok = SessionStore.save_submitted_draft(data, {:first_task, 1}, dir, [])
+      assert {:ok, 2, nil} = SessionStore.read_presentation(id, dir)
+
+      assert {:error, {:stale_draft_revision, 2}} =
+               SessionStore.save_submitted_draft(data, {:first_task, 1}, dir, [])
+
+      assert {:error, :draft_unavailable} =
+               SessionStore.save_submitted_draft(data, {:first_task, 2}, dir, [])
     end
 
     test "queue admission transfers the captured artifact from the exact consumed draft", %{

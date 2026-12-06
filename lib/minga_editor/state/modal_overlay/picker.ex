@@ -19,11 +19,12 @@ defmodule MingaEditor.State.ModalOverlay.Picker do
   @type t :: %__MODULE__{
           picker_ui: PickerState.t(),
           owner: owner(),
-          opened_at: integer()
+          opened_at: integer(),
+          return_prompt: MingaEditor.State.ModalOverlay.Prompt.t() | nil
         }
 
   @enforce_keys [:picker_ui]
-  defstruct picker_ui: %PickerState{}, owner: :global, opened_at: 0
+  defstruct picker_ui: %PickerState{}, owner: :global, opened_at: 0, return_prompt: nil
 
   @doc """
   Builds a picker payload wrapping the given `picker_ui` state.
@@ -36,7 +37,8 @@ defmodule MingaEditor.State.ModalOverlay.Picker do
     %__MODULE__{
       picker_ui: picker_ui,
       owner: Keyword.get(opts, :owner, :global),
-      opened_at: Keyword.get(opts, :opened_at, 0)
+      opened_at: Keyword.get(opts, :opened_at, 0),
+      return_prompt: Keyword.get(opts, :return_prompt)
     }
   end
 
@@ -49,4 +51,9 @@ defmodule MingaEditor.State.ModalOverlay.Picker do
   def put_picker_ui(%__MODULE__{} = payload, %PickerState{} = picker_ui) do
     %{payload | picker_ui: picker_ui}
   end
+
+  @doc "The renderer never receives the suspended live prompt."
+  @spec render_snapshot(t()) :: t()
+  def render_snapshot(%__MODULE__{} = payload),
+    do: %{payload | return_prompt: nil, picker_ui: PickerState.render_snapshot(payload.picker_ui)}
 end

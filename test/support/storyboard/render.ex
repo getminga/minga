@@ -393,6 +393,12 @@ defmodule Minga.Test.Storyboard.Render do
   defp macos_chrome_key(:minibuffer, %Model{ui: %{minibuffer: %{mode: :review_confirm}}}),
     do: "review_confirm"
 
+  # New Task's context and action controls occupy the same two fixed native rows as a text prompt.
+  defp macos_chrome_key(:minibuffer, %Model{
+         ui: %{minibuffer: %{candidates: [%{id: "Start"} | _]}}
+       }),
+       do: "minibuffer:2"
+
   defp macos_chrome_key(:minibuffer, %Model{ui: %{minibuffer: minibuffer}}) do
     count = length(minibuffer.candidates)
     overflow = if minibuffer.total_candidates > count, do: ":overflow", else: ""

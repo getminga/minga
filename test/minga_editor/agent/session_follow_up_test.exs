@@ -215,6 +215,38 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       assert reported.shell_runtime.state.notice.message =~ "stopped before Inline Ask history"
       assert reported.agent_connection.session_follow_ups == %{}
     end
+
+    test "an unconfirmed New Task retains its frozen input but Retry cannot resend it", %{
+      state: state
+    } do
+      alias MingaEditor.Agent.SessionFollowUp
+      goal = "Explain exact context"
+      snapshots = [{:selection, "a", "a", "unsaved text"}]
+
+      opened =
+        AgentSession.start_conversation(state,
+          session_start_hook_enabled?: false,
+          follow_up: {:attached_task, goal, make_ref(), snapshots}
+        )
+
+      _provider = assert_provider_held()
+      bound = AgentSessionStart.settle(opened)
+      session = Conversations.session(bound)
+      id = Conversations.focused_id(bound)
+      Process.exit(session, :kill)
+      assert_receive {:DOWN, _, :process, ^session, :killed} = down, 2_000
+      assert {:handled, uncertain} = SessionFollowUp.response(bound, down)
+
+      assert [%{phase: :uncertain, work: {:attached_task, ^goal, _, ^snapshots}}] =
+               Map.values(uncertain.agent_connection.session_follow_ups)
+
+      assert {:handled, blocked} = SessionFollowUp.retry_attached_task(uncertain, session, id)
+
+      assert blocked.agent_connection.session_follow_ups ==
+               uncertain.agent_connection.session_follow_ups
+
+      assert blocked.shell_runtime.state.notice.message =~ "Do not send again"
+    end
   end
 
   describe "an Inline Ask seed into a started session" do

@@ -94,7 +94,6 @@ lib/minga_agent/session/turn_execution.ex	37b24cc8c13ba27df02ce3a7d3287781c67645
 lib/minga_agent/session/turn_execution.ex	723b5def6827658f54e15eb470c095e9c5c1b269249a0832354277fbe587410c	"(byte_size(text) <= @max_pending_bytes and String.valid?(text)) || {:error, :invalid_queue_text}"
 lib/minga_agent/session_store.ex	340ec11674ea8fa991ac682e8b890701004d567f88673445775f6b06df0f0f62	"Enum.all?(lines, &is_binary/1)"
 lib/minga_agent/session_store.ex	9d2606721ccb63153810ce16f07c101c9c9b6ecf06778adfdbfa166e395884d4	"valid_legacy_authority?(data, id)"
-lib/minga_agent/session_store.ex	a27564016bbf0a1d17cab9037c7f1650512671eb36bc0fdfb14bcf8f4bebc61c	"total <= 1_048_576 || {:error, :draft_attachments_too_large}"
 lib/minga_agent/tool/output.ex	da570d03dbf6355ef708bf14a7be8b7d10232e430082db633d506d943dff5280	"String.valid?(view)"
 lib/minga_agent/tool/output/reference.ex	8e60bf131a0644da072da63a5c356ceb75dd0a4a0636fb6b970a53a65a863fb9	"Regex.match?(~r\"\\A[0-9a-f]{64}\\z\", sha256)"
 lib/minga_editor/agent/draft_workflow.ex	33ababa9fabd656091076d95cace4096598acd06b431d4b6853c140e48012c1a	"expected in [:current, target]"

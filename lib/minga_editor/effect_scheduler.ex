@@ -234,6 +234,16 @@ defmodule MingaEditor.EffectScheduler do
     :ok
   end
 
+  @impl true
+  @spec format_status(map()) :: map()
+  def format_status(status) do
+    status
+    |> Map.update!(:state, &Engine.stats/1)
+    |> Map.replace(:message, :redacted)
+    |> Map.replace(:reason, :redacted)
+    |> Map.replace(:log, :redacted)
+  end
+
   @spec reply({term(), State.t()}) :: {:reply, term(), State.t()}
   defp reply({response, state}), do: {:reply, response, state}
 end

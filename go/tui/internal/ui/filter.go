@@ -27,7 +27,11 @@ func (f *InputFilter) Filter(model tea.Model, msg tea.Msg) tea.Msg {
 	case tea.KeyPressMsg:
 		if m, ok := model.(Model); ok && msg.String() == "enter" {
 			mini, _ := m.minibuffer()
-			if promptReviewGeneration(mini) != 0 {
+			component, _ := m.focusedComponent()
+			if newTaskPrompt(mini) && component != "prompt" {
+				return msg
+			}
+			if exactPromptReturn(mini) {
 				epoch := f.outputEpoch.Load()
 				if msg.IsRepeat || epoch&1 != 0 || m.presentedClick == nil {
 					return nil

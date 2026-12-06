@@ -104,6 +104,9 @@ defmodule MingaEditor.UI.Picker.SelectionAttachmentTargetSource do
 
   @impl true
   @spec on_select(Item.t(), State.t()) :: State.t()
+  def on_select(%Item{id: {:new_task, opening}, meta: %{source: source}}, state),
+    do: MingaEditor.UI.Prompt.NewTask.attach(state, opening, source)
+
   def on_select(%Item{id: {owner, target}, meta: %{source: source}}, state),
     do: DraftWorkflow.attach_text(state, owner, target, source)
 

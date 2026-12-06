@@ -73,6 +73,7 @@ defmodule MingaEditor.State.Picker do
           parent: t() | nil
         }
 
+  @derive {Inspect, except: [:context]}
   defstruct picker: nil,
             source: nil,
             callback_source: nil,
@@ -90,6 +91,49 @@ defmodule MingaEditor.State.Picker do
             acknowledged_query_edit_seq: 0,
             activation_offer: %ActivationOffer{generation: 1},
             parent: nil
+
+  @attachment_sources [
+    MingaEditor.UI.Picker.AgentDraftAttachmentSource,
+    MingaEditor.UI.Picker.FileAttachmentSource,
+    MingaEditor.UI.Picker.DiagnosticAttachmentSource,
+    MingaEditor.UI.Picker.SelectionAttachmentTargetSource
+  ]
+
+  @doc "Whether a picker source can carry captured attachment bytes."
+  @spec attachment_source?(module() | nil) :: boolean()
+  def attachment_source?(source), do: source in @attachment_sources
+
+  @doc "Whether the live picker or a suspended parent carries captured attachment data."
+  @spec private_attachment?(t() | nil) :: boolean()
+  def private_attachment?(%__MODULE__{source: source, parent: parent}),
+    do: attachment_source?(source) or private_attachment?(parent)
+
+  def private_attachment?(nil), do: false
+
+  @doc "Returns the display-only picker state; the live context and exact activation choices remain in the Editor."
+  @spec render_snapshot(t()) :: t()
+  def render_snapshot(
+        %__MODULE__{source: MingaEditor.UI.Picker.FileAttachmentSource, context: context} = state
+      )
+      when not is_map(context) or not is_map_key(context, :file) do
+    # The initial file inventory has no captured bytes. Keep its deferred file display metadata.
+    %{state | context: nil, parent: nil}
+  end
+
+  def render_snapshot(%__MODULE__{source: source} = state) when source in @attachment_sources do
+    %{
+      state
+      | context: nil,
+        parent: nil,
+        picker: Picker.attachment_display(state.picker),
+        activation_offer: ActivationOffer.attachment_display(state.activation_offer)
+    }
+  end
+
+  def render_snapshot(%__MODULE__{parent: nil} = state), do: state
+
+  def render_snapshot(%__MODULE__{parent: parent} = state),
+    do: %{state | parent: render_snapshot(parent)}
 
   @doc "True while the open picker has nothing to filter, so it takes list keys instead of text (`MingaEditor.UI.Picker.list_keys?/1`)."
   @spec list_keys?(t()) :: boolean()

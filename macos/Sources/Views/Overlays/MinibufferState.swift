@@ -73,6 +73,10 @@ public final class MinibufferState {
 
     private var presentedReviewGeneration: UInt32 = 0
 
+    public var isNewTask: Bool {
+        mode == .textPrompt && candidates.first?.itemID == "Start"
+    }
+
     /// Marks the exact Confirm control after it enters the SwiftUI view tree.
     func presentReview(_ offeredGeneration: UInt32) {
         if visible, generation == offeredGeneration {
@@ -83,7 +87,7 @@ public final class MinibufferState {
     /// Return may activate the same offer that a pointer can click, not a prompt still waiting to appear.
     public var presentedReview: UInt32? {
         guard visible, generation != 0, generation == presentedReviewGeneration,
-              candidates.contains(where: { $0.itemID == "Confirm" }) else { return nil }
+              candidates.contains(where: { $0.itemID == "Confirm" || $0.itemID == "Start" }) else { return nil }
         return generation
     }
 

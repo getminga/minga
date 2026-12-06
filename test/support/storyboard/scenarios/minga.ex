@@ -434,10 +434,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.task.new",
         start: [tasks: @settled_tasks, agent_provider_module: Minga.Test.SessionSlowMockProvider],
-        reach: "1 SPC a a c f i x",
+        reach: "1 v l l SPC a n f i x",
         recognize: &new_task_prompt?/1,
         checks: [
           Check.new("the prompt says New task ›", &assert(&1.minibuffer_prompt =~ "New task ›")),
+          Check.new("captured selection and context action are shown", fn model ->
+            assert model.ui.minibuffer.context =~ "selection snapshot"
+
+            assert Enum.map(model.ui.minibuffer.candidates, & &1.id) == [
+                     "Start",
+                     "Cancel",
+                     "Context"
+                   ]
+
+            model
+          end),
           Check.new("the task stays selected without the drawer's keyboard hints", fn model ->
             assert %{visible?: true, focused?: false, hints: []} = drawer = model.ui.tasks_drawer
 

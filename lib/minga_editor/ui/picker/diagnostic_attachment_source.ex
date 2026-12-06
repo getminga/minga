@@ -25,14 +25,14 @@ defmodule MingaEditor.UI.Picker.DiagnosticAttachmentSource do
     do: NoticeWorkflow.publish(state, "Open a file before attaching diagnostics.")
 
   @doc "Opens the destination picker for the named buffer, independent of keyboard focus."
-  @spec open_buffer(State.t(), pid()) :: State.t()
-  def open_buffer(state, buffer) do
+  @spec open_buffer(State.t(), pid(), nil | {:new_task, reference()}) :: State.t()
+  def open_buffer(state, buffer, origin \\ nil) do
     case {Buffer.storage(buffer), Buffer.file_path(buffer)} do
       {{:remote, _, _}, _path} ->
         NoticeWorkflow.publish(state, "Diagnostics snapshots are only available for local files.")
 
       {:local, path} when is_binary(path) ->
-        PickerUI.open(state, __MODULE__, %{path: path})
+        PickerUI.open(state, __MODULE__, %{path: path, origin: origin})
 
       {:local, nil} ->
         NoticeWorkflow.publish(state, "Open a file before attaching diagnostics.")
@@ -56,6 +56,20 @@ defmodule MingaEditor.UI.Picker.DiagnosticAttachmentSource do
 
   @impl true
   @spec async_fetch(Context.t()) :: {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
+  def async_fetch(%Context{picker_ui: %{context: %{path: path, origin: {:new_task, _} = origin}}}) do
+    with {:ok, snapshot} <- capture(path) do
+      {:ok,
+       [
+         %Item{
+           id: origin,
+           label: "This new task",
+           description: "Diagnostics snapshot",
+           meta: %{source: snapshot}
+         }
+       ], %{}}
+    end
+  end
+
   def async_fetch(%Context{picker_ui: %{context: %{path: path}}} = context) do
     with {:ok, snapshot} <- capture(path) do
       items =

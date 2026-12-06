@@ -415,6 +415,27 @@ defmodule MingaAgent.Session do
   def request_send_prompt(session, content) when is_pid(session) and is_binary(content),
     do: :gen_server.send_request(session, {:send_prompt, content})
 
+  @doc "Adopts a new local task's snapshots as its exact first saved draft."
+  @spec request_start_attached_task(pid(), String.t(), String.t(), [
+          DraftAttachment.text_snapshot()
+        ]) ::
+          :gen_server.request_id()
+  def request_start_attached_task(session, record, goal, [_ | _] = snapshots)
+      when node(session) == node(),
+      do: :gen_server.send_request(session, {:start_attached_task, record, goal, snapshots})
+
+  @doc "Admits only the exact adopted New Task draft, including its authored goal."
+  @spec request_admit_attached_task(
+          pid(),
+          String.t(),
+          :current | SessionStore.draft_revision(),
+          :current | [DraftAttachment.identity()]
+        ) ::
+          :gen_server.request_id()
+  def request_admit_attached_task(session, record, revision, shown)
+      when node(session) == node(),
+      do: :gen_server.send_request(session, {:admit_attached_task, record, revision, shown})
+
   @doc "Starts a local task's first turn without waiting for the provider."
   @spec request_task_prompt(
           pid(),
@@ -1446,7 +1467,9 @@ defmodule MingaAgent.Session do
           {:idle, record_id :: String.t()}
           | :prompt
           | :follow_up
-          | {:attached, record_id :: String.t(), [DraftAttachment.identity(), ...]}
+          | {:attached, record_id :: String.t(), [DraftAttachment.identity()]}
+          | {:first_task, record_id :: String.t(), SessionStore.draft_revision(),
+             [DraftAttachment.identity()]}
 
   @type queue_target :: {record_id :: String.t(), request_id :: String.t(), pos_integer()}
   @type queue_draft :: {non_neg_integer(), String.t(), [DraftAttachment.identity()], String.t()}
@@ -1954,6 +1977,89 @@ defmodule MingaAgent.Session do
       )
       when node(caller) == node(),
       do: handle_attached_prompt(state, record_id, shown, {content, authored_text}, from)
+
+  def handle_call(
+        {:composer_send, {:first_task, record_id, revision, shown}, content, authored_text},
+        {caller, _tag} = from,
+        state
+      )
+      when node(caller) == node() do
+    with :ok <- validate_composer_record(state, record_id),
+         {:ok, ^revision, %DraftSnapshot{}} <-
+           SessionStore.read_presentation(
+             record_id,
+             state.session_store_dir,
+             artifact_store_opts(state)
+           ) do
+      handle_attached_prompt(state, record_id, shown, {content, authored_text}, from, revision)
+    else
+      {:ok, _, _} -> {:reply, {:error, :draft_attachments_changed}, state}
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:start_attached_task, record_id, goal, snapshots}, {caller, _}, state)
+      when node(caller) == node() and is_binary(goal) do
+    result =
+      with :ok <- validate_composer_record(state, record_id),
+           false <- TurnExecution.active?(state.turn_execution) do
+        SessionStore.adopt_task_draft(
+          record_id,
+          goal,
+          snapshots,
+          state.session_store_dir,
+          artifact_store_opts(state)
+        )
+      else
+        true -> {:error, :attachment_send_busy}
+        {:error, _} = error -> error
+      end
+
+    {:reply, result, state}
+  end
+
+  def handle_call({:start_attached_task, _, _, _}, _from, state),
+    do: {:reply, {:error, :stale_target}, state}
+
+  def handle_call({:admit_attached_task, record_id, expected, shown}, {caller, _} = from, state)
+      when node(caller) == node() do
+    with :ok <- validate_composer_record(state, record_id),
+         {:ok, revision, %DraftSnapshot{} = draft} <-
+           SessionStore.read_presentation(
+             record_id,
+             state.session_store_dir,
+             artifact_store_opts(state)
+           ) do
+      cond do
+        expected not in [:current, revision] ->
+          {:reply, {:error, :draft_attachments_changed}, state}
+
+        String.trim(draft.text) == "" ->
+          {:reply, {:error, "A task needs a goal."}, state}
+
+        draft.paste_blocks != [] ->
+          {:reply, {:error, "Send the saved pasted text from the composer."}, state}
+
+        true ->
+          identities = task_draft_identities(draft, shown)
+
+          handle_attached_prompt(
+            state,
+            record_id,
+            identities,
+            {draft.text, draft.text},
+            from,
+            revision
+          )
+      end
+    else
+      {:ok, _, _} -> {:reply, {:error, :draft_attachments_changed}, state}
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:admit_attached_task, _, _, _}, _from, state),
+    do: {:reply, {:error, :stale_target}, state}
 
   def handle_call({:send_prompt_as, client_pid, content}, _from, state) do
     if driver_allowed?(state, client_pid) do
@@ -6249,14 +6355,29 @@ defmodule MingaAgent.Session do
   defp validate_approval_liveness(_state, _tool_call_id),
     do: {:error, :approval_not_found}
 
+  @spec task_draft_identities(DraftSnapshot.t(), :current | [DraftAttachment.identity()]) ::
+          [DraftAttachment.identity() | nil]
+  defp task_draft_identities(draft, :current),
+    do: Enum.map(draft.attachments, &DraftAttachment.identity/1)
+
+  defp task_draft_identities(_draft, shown), do: shown
+
   @spec handle_attached_prompt(
           state(),
           String.t(),
           [DraftAttachment.identity()],
           prompt_input(),
-          GenServer.from() | nil
+          GenServer.from() | nil,
+          :current | SessionStore.draft_revision()
         ) :: {:reply, term(), state()} | {:noreply, state()} | {:stop, term(), term(), state()}
-  defp handle_attached_prompt(state, record_id, shown, {content, authored_text}, reply_to \\ nil) do
+  defp handle_attached_prompt(
+         state,
+         record_id,
+         shown,
+         {content, authored_text},
+         reply_to \\ nil,
+         expected \\ :current
+       ) do
     with :ok <- validate_composer_record(state, record_id),
          false <- TurnExecution.active?(state.turn_execution),
          {:ok, revision, retained} <-
@@ -6266,9 +6387,18 @@ defmodule MingaAgent.Session do
              state.session_store_dir,
              artifact_store_opts(state)
            ),
+         :ok <-
+           if(expected in [:current, revision],
+             do: :ok,
+             else: {:error, :draft_attachments_changed}
+           ),
          {:ok, prompt} <-
-           DraftAttachment.append_to_prompt(content, retained, state.model_selection) do
-      handle_draft_prompt(state, {prompt, authored_text}, revision, reply_to)
+           if(retained == [] and expected != :current,
+             do: {:ok, content},
+             else: DraftAttachment.append_to_prompt(content, retained, state.model_selection)
+           ) do
+      admission = if expected == :current, do: revision, else: {:first_task, revision}
+      handle_draft_prompt(state, {prompt, authored_text}, admission, reply_to)
     else
       true -> {:reply, {:error, :attachment_send_busy}, state}
       {:error, _reason} = error -> {:reply, error, state}
@@ -7049,6 +7179,9 @@ defmodule MingaAgent.Session do
   @spec acknowledge_consumed_draft({:reply, term(), state()}, draft_admission()) ::
           {:reply, term(), state()}
   defp acknowledge_consumed_draft(reply, :preserve), do: reply
+
+  defp acknowledge_consumed_draft(reply, {:first_task, revision}),
+    do: acknowledge_consumed_draft(reply, revision)
 
   defp acknowledge_consumed_draft(reply, {revision, _submission_id}),
     do: acknowledge_consumed_draft(reply, revision)
@@ -12797,8 +12930,23 @@ defmodule MingaAgent.Session do
 
   @impl GenServer
   @spec format_status(map()) :: map()
+  def format_status(%{message: {operation, _, _, _}} = status)
+      when operation in [:start_attached_task, :admit_attached_task] do
+    status
+    |> redact_status_state()
+    |> Map.replace(:message, operation)
+    |> Map.replace(:reason, :redacted)
+  end
+
+  def format_status(%{message: {:composer_send, {:first_task, _, _, _}, _, _}} = status) do
+    status
+    |> redact_status_state()
+    |> Map.replace(:message, :admit_attached_task)
+    |> Map.replace(:reason, :redacted)
+  end
+
   def format_status(status) do
-    status = status |> Map.replace(:state, :redacted) |> Map.replace(:log, :redacted)
+    status = redact_status_state(status)
 
     case status do
       %{message: {:submit_queued_draft, _, _, _, _}} ->
@@ -12829,6 +12977,10 @@ defmodule MingaAgent.Session do
         status
     end
   end
+
+  @spec redact_status_state(map()) :: map()
+  defp redact_status_state(status),
+    do: status |> Map.replace(:state, :redacted) |> Map.replace(:log, :redacted)
 
   @impl GenServer
   @spec terminate(term(), state()) :: :ok

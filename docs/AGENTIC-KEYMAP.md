@@ -142,7 +142,7 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 | `SPC a a` | Open the [tasks drawer](#in-the-tasks-drawer), or close it when it has the keyboard |
 | `SPC a v` | Open the conversation beside your file, or close the focused conversation. From a source jump, reopen the same conversation and its unsent draft |
 | `SPC a i` | Inspect the latest batch of subagents beside its parent conversation |
-| `SPC a n` | New task: type its goal and it starts beside what you are doing |
+| `SPC a n` | New task: start beside what you are doing, with any Visual selection captured as context |
 | `SPC a S n` | New, empty agent session in the conversation |
 | `SPC a S f` | Choose a folder-blocked tool step and open a new conversation with the original request as an unsent draft |
 | `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the conversation shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too |
@@ -488,7 +488,7 @@ You are here after `SPC a a`, or after clicking the modeline's needs-you segment
 | `t` | Trust that tool for the rest of the turn |
 | `n` | Deny the request |
 | `=` | Show what the request would change; `]h` and `[h` step between changes |
-| `c` | New task: type its goal in the "New task ›" prompt |
+| `c` | New task: type its goal, use `@` to add, inspect or remove captured context, then Enter to start or Escape to cancel |
 | `r` | Retry a waiting, failed or stopped task |
 | `o` | Show the task's recent tool output; `↩` there opens the first `file:line` it names |
 | `i` | Inspect the task: open its conversation |
