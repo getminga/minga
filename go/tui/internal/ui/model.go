@@ -262,6 +262,11 @@ func (m Model) WithTerminalEnvironment(getenv func(string) string) Model {
 	return m
 }
 
+// ManagesTerminalTitle reports whether the runtime may save and restore the title for this session.
+func (m Model) ManagesTerminalTitle() bool {
+	return m.capabilities.Supports(generated.TerminalFeatureTabTitle)
+}
+
 // WithTerminalOverrides applies the features the user forced on or off (terminal.OverridesVariable) and returns one
 // message for every entry it could not use. The renderer calls it before WithTerminalEnvironment, so nothing the
 // frontend works out by itself replaces the user's choice.
@@ -1030,7 +1035,9 @@ func (m Model) View() tea.View {
 	// The terminal reports when its window gets or loses the focus (mode 1004), which the BEAM hears as frontend_foreground.
 	view.ReportFocus = true
 	view.MouseMode = tea.MouseModeAllMotion
-	view.WindowTitle = m.title
+	if m.ManagesTerminalTitle() {
+		view.WindowTitle = m.title
+	}
 	if m.colorProfile == colorprofile.TrueColor {
 		view.BackgroundColor = m.editorBackground()
 		view.ForegroundColor = m.palette().Text()

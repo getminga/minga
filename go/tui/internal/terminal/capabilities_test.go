@@ -18,8 +18,11 @@ func TestEveryDetectedFeatureStartsPendingAndTheOthersAreUnknown(t *testing.T) {
 	caps := NewCapabilities()
 	for _, entry := range caps.Entries() {
 		want := pending
-		if entry.Feature == generated.TerminalFeatureDesktopNotifications {
+		switch entry.Feature {
+		case generated.TerminalFeatureDesktopNotifications:
 			want = fallback
+		case generated.TerminalFeatureTabTitle:
+			want = missing
 		}
 		if entry.Status != want {
 			t.Fatalf("feature %d starts as %d, want %d", entry.Feature, entry.Status, want)
@@ -127,6 +130,7 @@ func TestTheTimeoutLeavesNothingPending(t *testing.T) {
 		generated.TerminalFeatureDesktopNotifications: fallback,
 		generated.TerminalFeatureSynchronizedOutput:   missing,
 		generated.TerminalFeatureFocusReporting:       missing,
+		generated.TerminalFeatureTabTitle:             missing,
 	}
 	entries := caps.Entries()
 	if len(entries) != len(want) {
@@ -192,6 +196,40 @@ func TestStyledUnderlinesAreKnownFromTheTerminalsThatDocumentThem(t *testing.T) 
 			// The environment says nothing about the features the terminal is asked for.
 			if caps.Status(generated.TerminalFeatureKittyKeyboard) != pending {
 				t.Fatal("the environment must not settle a feature the terminal answers for")
+			}
+		})
+	}
+}
+
+func TestTabTitleRequiresDirectVerifiedTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		vars map[string]string
+		want Status
+	}{
+		{"foot", map[string]string{"TERM": "foot"}, detected},
+		{"foot-extra", map[string]string{"TERM": "foot-extra"}, detected},
+		{"unverified", map[string]string{"TERM": "xterm-256color"}, missing},
+		{"tmux", map[string]string{"TERM": "foot", "TMUX": "socket"}, missing},
+		{"screen", map[string]string{"TERM": "foot", "STY": "session"}, missing},
+		{"ssh tty", map[string]string{"TERM": "foot", "SSH_TTY": "/dev/pts/1"}, missing},
+		{"ssh connection", map[string]string{"TERM": "foot", "SSH_CONNECTION": "connection"}, missing},
+		{"ssh client", map[string]string{"TERM": "foot", "SSH_CLIENT": "client"}, missing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caps := NewCapabilities().WithEnvironment(env(tc.vars))
+			feature := generated.TerminalFeatureTabTitle
+			wantSource := SourceUnsettled
+			if tc.want == detected {
+				wantSource = SourceKnownTerminal
+			}
+			for _, expire := range []bool{false, true} {
+				if expire {
+					caps.Expire()
+				}
+				if caps.Status(feature) != tc.want || caps.Source(feature) != wantSource {
+					t.Fatalf("title status/source = %d/%d, want %d/%d", caps.Status(feature), caps.Source(feature), tc.want, wantSource)
+				}
 			}
 		})
 	}
@@ -271,6 +309,7 @@ func TestEveryVerdictSaysHowItWasSettled(t *testing.T) {
 		generated.TerminalFeatureDesktopNotifications: SourceUnsettled,
 		generated.TerminalFeatureSynchronizedOutput:   SourceTimeout,
 		generated.TerminalFeatureFocusReporting:       SourceTimeout,
+		generated.TerminalFeatureTabTitle:             SourceUnsettled,
 	}
 	for _, entry := range caps.Entries() {
 		if entry.Source != want[entry.Feature] {

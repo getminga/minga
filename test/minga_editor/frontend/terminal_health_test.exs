@@ -39,6 +39,17 @@ defmodule MingaEditor.Frontend.TerminalHealthTest do
     assert %{standing: :pending, instead: nil} = row(rows, :focus_reporting)
   end
 
+  test "the title report explains why an unverified terminal keeps its existing title" do
+    report = TerminalReport.new([{:tab_title, :missing, :unsettled}])
+    text = report |> TerminalHealth.lines(%{}) |> Enum.join("\n")
+    assert text =~ ~r/Tab title\s+missing/
+
+    assert text =~
+             "safe title restoration is not established, so Minga leaves the existing title alone"
+
+    refute text =~ ~r/Tab title[^\n]+the terminal did not answer/
+  end
+
   test "a feature the frontend does not mention is not used yet, never missing" do
     rows = TerminalHealth.rows(report())
 

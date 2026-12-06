@@ -734,11 +734,25 @@ func TestFooterFallbackRendersFileIcon(t *testing.T) {
 }
 
 func TestTerminalTitleRetainsSetTitle(t *testing.T) {
-	model := New(120, 24, nil)
-	const title = "Minga — lib/minga/main.ex"
-	model = applyTo(t, model, protocol.Command{Kind: protocol.CommandSetTitle, Title: title})
-	if got := model.View().WindowTitle; got != title {
-		t.Fatalf("terminal window title = %q, want %q", got, title)
+	for _, term := range []string{"foot", "xterm-256color"} {
+		t.Run(term, func(t *testing.T) {
+			model := New(120, 24, nil).WithTerminalEnvironment(func(key string) string {
+				if key == "TERM" {
+					return term
+				}
+				return ""
+			})
+			for _, title := range []string{"Minga working", "[!] Minga needs you", "Minga"} {
+				model = applyTo(t, model, protocol.Command{Kind: protocol.CommandSetTitle, Title: title})
+				want := ""
+				if term == "foot" {
+					want = title
+				}
+				if got := model.View().WindowTitle; got != want {
+					t.Fatalf("terminal window title = %q, want %q", got, want)
+				}
+			}
+		})
 	}
 }
 

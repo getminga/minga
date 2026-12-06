@@ -42,7 +42,7 @@ Some features need a modern terminal. Each one is detected at startup and degrad
 | Clickable `file:line` | OSC 8 hyperlinks | plain text; `gf` still opens it |
 | Every key as pressed | Kitty keyboard protocol: ⌘ passes through, Tab differs from ⌃I, Enter from ⌃M, no Esc delay | keys map to their `SPC` equivalents; ⌘ shortcuts unavailable; Esc alone waits 50 ms (see [Keys](#keys)) |
 | "Needs you" outside the window | OSC 777 desktop notification on directly connected foot, opt-in | in-app attention and the independently opted-in bell |
-| Tab title | OSC 2, e.g. "● Minga needs you" | none |
+| Tab title | OSC 2 with title save and restore (CSI 22;2t and CSI 23;2t) | the existing title stays unchanged |
 | Progress in the tab | OSC 9;4 while Minga works | progress in the modeline only |
 | Exact twist in the gutter | Kitty graphics protocol | two-tone `▚` / `▐` cells |
 | Flicker-free frames | synchronized output (mode 2026) | frames may tear on fast scroll |
@@ -68,6 +68,8 @@ Styled underlines and the underline colour have no query that every terminal ans
 | VTE terminals (GNOME Terminal and others) | `VTE_VERSION` of 5200 or more | VTE 0.52 | the sequences arrived in VTE 0.52 |
 
 Desktop attention has no safe notification query. Minga uses only OSC 777 on directly recognized foot (`TERM=foot` or `foot-extra`), verified on foot 1.28; it never assumes support over SSH or inside tmux or screen. Elsewhere the report lists the fallback. The BEAM selects bell, desktop, both or neither for each newly pending background task from `:agent_notify_terminal` (off by default). No OS helper or speculative OSC is sent. Changing the option takes effect on config reload; unknown focus never alerts.
+
+Minga changes the tab title only where it can restore the preceding title. Direct foot (`TERM=foot` or `foot-extra`) supports the title stack: Minga saves the current title once when the renderer starts, and restores it after terminal cleanup on quit or editor-core disconnect. Other terminals, multiplexers and SSH sessions keep their existing title until safe restoration is established. Minga never asks the terminal to send its title back.
 
 Apple's Terminal is not asked (it prints the query into the screen), and neither is any terminal over SSH, where the terminal at the other end may be one that does the same. A table goes stale, and a terminal's refusal never reaches Minga, so you can force a feature yourself. `set :terminal_features, %{styled_underlines: :on}` in your config turns one on, and `:off` turns one off; `true_color`, `styled_underlines` and `underline_color` can be forced, because those are the ones Minga decides how to draw. The Kitty keyboard protocol, synchronized output and focus reporting cannot: the terminal turns them on and answers for them reliably, so forcing them would only make `:checkhealth terminal` disagree with what happens. What you force wins over everything Minga works out, and `:checkhealth terminal` shows it as forced by you.
 

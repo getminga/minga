@@ -195,6 +195,7 @@ func TestTheTimeoutSettlesWhatTheTerminalNeverAnswered(t *testing.T) {
 		generated.TerminalFeatureDesktopNotifications: generated.TerminalFeatureStatusFallback,
 		generated.TerminalFeatureSynchronizedOutput:   generated.TerminalFeatureStatusMissing,
 		generated.TerminalFeatureFocusReporting:       generated.TerminalFeatureStatusMissing,
+		generated.TerminalFeatureTabTitle:             generated.TerminalFeatureStatusMissing,
 	}
 	if len(report) != len(want) {
 		t.Fatalf("report = %v, want %v", report, want)

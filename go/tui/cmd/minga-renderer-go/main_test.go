@@ -216,6 +216,114 @@ func TestRunSessionNormalUIQuitDoesNotWaitForBlockedInput(t *testing.T) {
 	}
 }
 
+func TestTerminalTitleRestoresAfterBubbleTeaCleanup(t *testing.T) {
+	for _, path := range []string{"quit", "disconnect", "write_failure"} {
+		t.Run(path, func(t *testing.T) {
+			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			reader, beam := io.Pipe()
+			defer beam.Close()
+			out := make(chan []byte, 128)
+			done := make(chan struct{})
+			gate := make(chan struct{})
+			releaseWriter := sync.OnceFunc(func() { close(gate) })
+			defer releaseWriter()
+			var writer io.Writer = io.Discard
+			var wantErr error
+			if path == "write_failure" {
+				wantErr = syscall.EPIPE
+				writer = gatedWriter{gate: gate, started: make(chan struct{}, 1), err: wantErr}
+			}
+			model := ui.NewWithTransport(80, 24, out, done).WithTerminalEnvironment(func(key string) string {
+				if key == "TERM" {
+					return "foot"
+				}
+				return ""
+			})
+			titles := []string{"Minga working", "[!] Minga needs you", "Minga"}
+			trace := &titleTrace{titles: make(chan string, len(titles))}
+			program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(trace), tea.WithWindowSize(80, 24))
+			result := make(chan error, 1)
+			go func() {
+				result <- runTerminalSession(trace, model, func() error {
+					return runSession(program, reader, writer, out, done, stop)
+				})
+			}()
+			for _, title := range titles {
+				packet := append([]byte{generated.OPSetTitle, 0, byte(len(title))}, title...)
+				if err := protocol.WritePacket(beam, packet); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case got := <-trace.titles:
+					if got != title {
+						t.Fatalf("painted title = %q, want %q", got, title)
+					}
+				case <-ctx.Done():
+					t.Fatalf("title %q was never painted", title)
+				}
+				// A duplicate title, as on frame recovery, must not save again.
+				if err := protocol.WritePacket(beam, packet); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch path {
+			case "quit":
+				if err := protocol.WritePacket(beam, []byte{generated.OPRendererShutdown}); err != nil {
+					t.Fatal(err)
+				}
+			case "disconnect":
+				_ = beam.Close()
+			case "write_failure":
+				out <- []byte("input event")
+				releaseWriter()
+			}
+			select {
+			case err := <-result:
+				if !errors.Is(err, wantErr) {
+					t.Fatalf("session error = %v, want %v", err, wantErr)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("session did not end")
+			}
+			output := trace.Bytes()
+			save := []byte("\x1b[22;2t")
+			restore := []byte("\x1b[23;2t")
+			if bytes.Count(output, save) != 1 || bytes.Count(output, restore) != 1 {
+				t.Fatalf("title stack not balanced exactly once: %q", output)
+			}
+			last := bytes.Index(output, restore)
+			for _, sequence := range []string{ansi.SetWindowTitle(""), ansi.ResetModeAltScreenSaveCursor, ansi.ResetModeFocusEvent} {
+				if index := bytes.LastIndex(output, []byte(sequence)); index < 0 || index >= last {
+					t.Fatalf("title restored before terminal cleanup %q: %q", sequence, output)
+				}
+			}
+			if bytes.Index(output, save) >= bytes.Index(output, []byte(ansi.SetWindowTitle(titles[0]))) {
+				t.Fatal("the first title was painted before the save")
+			}
+			farewell := bytes.Index(output, []byte(generated.VoiceFarewell))
+			if path == "quit" && farewell <= last || path != "quit" && farewell != -1 {
+				t.Fatalf("unexpected farewell position %d after restore at %d", farewell, last)
+			}
+		})
+	}
+}
+
+type titleTrace struct {
+	bytes.Buffer
+	titles chan string
+}
+
+func (trace *titleTrace) Write(payload []byte) (int, error) {
+	n, err := trace.Buffer.Write(payload)
+	for _, title := range []string{"Minga working", "[!] Minga needs you", "Minga"} {
+		if bytes.Contains(payload, []byte(ansi.SetWindowTitle(title))) {
+			trace.titles <- title
+		}
+	}
+	return n, err
+}
+
 // TestRendererRestoresTerminalOnEveryExitPath runs a real session on a PTY and
 // ends it each way the renderer can be told to stop. Every path must leave the
 // alternate screen and return without the BEAM closing stdin first, except the
@@ -390,15 +498,13 @@ func TestRunSessionRestoresPTYAfterWriterFailure(t *testing.T) {
 	}
 }
 
-func TestClosedStdoutPipeTerminatesWithSIGPIPE(t *testing.T) {
+func TestClosedStdoutPipeReturnsErrorInsteadOfKillingRenderer(t *testing.T) {
 	if os.Getenv("MINGA_TEST_SIGPIPE_HELPER") == "1" {
-		packets := make(chan []byte, 1)
-		packets <- []byte("packet")
-		close(packets)
-		if err := writePackets(os.Stdout, packets); err != nil {
+		if err := run(); !errors.Is(err, syscall.EPIPE) {
+			fmt.Fprintf(os.Stderr, "renderer startup error = %v, want EPIPE\n", err)
 			os.Exit(42)
 		}
-		os.Exit(43)
+		os.Exit(0)
 	}
 
 	reader, writer, err := os.Pipe()
@@ -408,8 +514,8 @@ func TestClosedStdoutPipeTerminatesWithSIGPIPE(t *testing.T) {
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(os.Args[0], "-test.run=^TestClosedStdoutPipeTerminatesWithSIGPIPE$")
-	command.Env = append(os.Environ(), "MINGA_TEST_SIGPIPE_HELPER=1")
+	command := exec.Command(os.Args[0], "-test.run=^TestClosedStdoutPipeReturnsErrorInsteadOfKillingRenderer$")
+	command.Env = append(os.Environ(), "MINGA_TEST_SIGPIPE_HELPER=1", "MINGA_TTY="+os.DevNull)
 	command.Stdout = writer
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
@@ -417,14 +523,8 @@ func TestClosedStdoutPipeTerminatesWithSIGPIPE(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	err = command.Wait()
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("helper error = %v, want signal exit", err)
-	}
-	status, ok := exitErr.Sys().(syscall.WaitStatus)
-	if !ok || status.Signal() != syscall.SIGPIPE {
-		t.Fatalf("helper status = %v, want SIGPIPE", status)
+	if err := command.Wait(); err != nil {
+		t.Fatalf("renderer did not return the pipe error: %v", err)
 	}
 }
 
