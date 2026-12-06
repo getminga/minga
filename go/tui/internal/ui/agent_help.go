@@ -60,6 +60,15 @@ func (m Model) agentHelpContent(help protocol.AgentHelp, width int) []string {
 	return lines
 }
 
+// In a one-row aperture the title cannot take the only readable row.
+// Keep the content scrollable and reserve a close cell if one can fit.
+func agentHelpContentSize(width, height int) (int, int) {
+	if height == 1 {
+		return max(width-1, 1), 1
+	}
+	return width, height - 1
+}
+
 func (m Model) renderAgentHelp(help protocol.AgentHelp) []string {
 	rect, ok := m.surfaceScreenRect(surfaceIDAgentHelp)
 	if !ok || rect.Width == 0 || rect.Height == 0 {
@@ -67,6 +76,19 @@ func (m Model) renderAgentHelp(help protocol.AgentHelp) []string {
 	}
 	width, height := rect.Width, rect.Height
 	style := lipgloss.NewStyle().Foreground(m.palette().ChromeText()).Background(m.palette().PopupSurface())
+	contentWidth, rows := agentHelpContentSize(width, height)
+	content := m.agentHelpContent(help, contentWidth)
+	start := min(max(m.agentHelpScroll, 0), max(len(content)-rows, 0))
+	if height == 1 {
+		line := style.Render(strings.Repeat(" ", contentWidth))
+		if len(content) > 0 {
+			line = content[start]
+		}
+		if width > 1 {
+			line += m.zones.Mark(zoneIDAgentHelpClose, style.Bold(true).Foreground(m.palette().Accent()).Render("x"))
+		}
+		return []string{line}
+	}
 	closeLabel := "[Close Help]"
 	if width < len(closeLabel) {
 		closeLabel = "Close"
@@ -79,12 +101,6 @@ func (m Model) renderAgentHelp(help protocol.AgentHelp) []string {
 	close := m.zones.Mark(zoneIDAgentHelpClose, style.Bold(true).Foreground(m.palette().Accent()).Render(closeLabel))
 	lines := make([]string, 0, height)
 	lines = append(lines, title+close)
-	if height == 1 {
-		return lines
-	}
-	content := m.agentHelpContent(help, width)
-	rows := height - 1
-	start := min(max(m.agentHelpScroll, 0), max(len(content)-rows, 0))
 	lines = append(lines, content[start:min(start+rows, len(content))]...)
 	blank := style.Render(strings.Repeat(" ", width))
 	for len(lines) < height {
@@ -102,12 +118,12 @@ func (m *Model) scrollAgentHelp(delta int) {
 }
 
 func (m Model) maxAgentHelpScroll(rect uiRect) int {
-	rows := rect.Height - 1
-	if rows <= 0 {
+	width, rows := agentHelpContentSize(rect.Width, rect.Height)
+	if rows <= 0 || width <= 0 {
 		return 0
 	}
 	help, _ := m.agentHelp()
-	return max(len(m.agentHelpContent(help, rect.Width))-rows, 0)
+	return max(len(m.agentHelpContent(help, width))-rows, 0)
 }
 
 func (m *Model) agentHelpWheel(mouse tea.Mouse) bool {

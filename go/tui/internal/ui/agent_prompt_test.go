@@ -2,11 +2,13 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -230,8 +232,8 @@ func TestComposerGrowthReservesControlsAndReportsMaximumCapacity(t *testing.T) {
 					if p.controlsRow >= len(body) {
 						t.Fatalf("controls clipped: %+v", p)
 					}
-					if !strings.Contains(body[p.controlsRow], "Send") && !strings.Contains(body[p.controlsRow], "↑") {
-						t.Fatalf("missing controls in %q", body[p.controlsRow])
+					if !strings.Contains(body[p.controlsRow], "Send") && !strings.Contains(body[p.controlsRow], "Help") && !strings.Contains(body[p.controlsRow], "?") {
+						t.Fatalf("missing Send or Help in %q", body[p.controlsRow])
 					}
 					collapsed := chat
 					collapsed.PromptVisibleRows = 1
@@ -707,7 +709,7 @@ func TestComposerControlConsumerOnlyActivatesVisibleLabel(t *testing.T) {
 				} else {
 					packets[0] = protocol.EncodeGUIAgentComposerSubmit(818, chat.DraftAttachmentOffer)
 				}
-				labels := [4][]string{{"Send", "↑"}, {"Steer", "↪"}, {"Queue Next", "Queue", "+"}, {"Stop", "■"}}
+				labels := [4][]string{{"Send"}, {"Steer"}, {"Queue Next", "Queue"}, {"Stop"}}
 				find := func(alternatives []string, packet []byte) bool {
 					for row := range p.controls.rows {
 						line := body[p.controlsRow+row]
@@ -728,8 +730,9 @@ func TestComposerControlConsumerOnlyActivatesVisibleLabel(t *testing.T) {
 					}
 					return false
 				}
+				disclosed := find([]string{"Help", "?"}, protocol.EncodeGUIExecuteCommand("agent_toggle_help"))
 				for i, alternatives := range labels {
-					if !find(alternatives, packets[i]) && width >= 12 {
+					if !find(alternatives, packets[i]) && !disclosed {
 						t.Fatalf("missing control %q in %q", alternatives, body)
 					}
 				}
@@ -876,6 +879,183 @@ func TestCompactConversationControlsKeepDraftAndDisplayedTargets(t *testing.T) {
 			drainOutboundPackets(out)
 			_, _ = updateFromPublishedView(model, model.View(), tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
 			assertPacketCount(t, drainOutboundPackets(out), protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget), 1)
+		})
+	}
+}
+
+func TestTinyParentComposerDisclosesActionsWithoutTakingChildCells(t *testing.T) {
+	for _, width := range []int{11, 5, 3, 2} {
+		for _, height := range []int{8, 16} {
+			for _, status := range []byte{1, 7} {
+				t.Run(fmt.Sprintf("%dx%d/status%d", width, height, status), func(t *testing.T) {
+					out := make(chan []byte, 64)
+					model := New(40, uint16(height), out)
+					chat := protocol.AgentChat{Visible: true, Status: status, Prompt: "d", PromptVisibleRows: 1, InputFocused: true, StopTarget: composerTestStopTarget()}
+					chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
+					if status == 7 {
+						chat.ContinueTarget = chat.StopTarget
+					}
+					model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("d"), 0, 0, 0, 0, protocol.Selection{}), 818)
+					body := model.layout.body
+					parent := uiRect{X: body.X + 5, Y: body.Y, Width: width, Height: body.Height}
+					peek := peekChromeForTest(1, peekFocused)
+					pane := &peek.Chrome.SubagentPeek.Panes[0]
+					pane.ParentRect = generated.Rect{Col: 5, Width: uint16(width), Height: uint16(body.Height)}
+					pane.PeekRect = generated.Rect{Col: uint16(6 + width), Width: uint16(body.Width - 6 - width), Height: uint16(body.Height)}
+					source := protocol.Rect{Width: 4, Height: uint16(body.Height)}
+					queue := queueTestFixture()
+					queue.Removed, queue.RemovedNote = nil, ""
+					updated, _ := model.Update(port.PacketMsg{Commands: []protocol.Command{
+						beginFrame(2, 1), conversationPlacementCommand(model, parent), peek,
+						queueTestCommand(t, queue),
+						{Kind: protocol.CommandWindowContent, Window: protocol.WindowContent{
+							ID: 7, Rows: []protocol.WindowRow{{ID: 700, Text: "source"}},
+							GeometrySet: true, Geometry: protocol.PaneGeometry{ContentRect: source, TextRect: source},
+						}},
+						{Kind: protocol.CommandTextPresentation, TextPresentation: protocol.TextPresentation{WindowID: 7, PresentationID: 700}},
+						// A source gutter wider than its fitted pane must not
+						// shift the painted parent controls into different cells.
+						{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{Opcode: generated.OPGuiGutter, WindowGutter: protocol.Gutter{
+							WindowID: 7, LineNumberWidth: 3, SignColWidth: 3, Entries: []protocol.GutterEntry{{BufferLine: 0}},
+						}}},
+						commitFrame(2),
+					}})
+					model = updated.(Model)
+					if model.frames.Sequence() != 2 {
+						t.Fatal("child split frame rejected")
+					}
+					shown := model.View()
+					lines := strings.Split(ansi.Strip(shown.Content), "\n")
+					p, ok := model.agentPromptPlacement()
+					if !ok || p.rows < 1 || p.height > parent.Height {
+						t.Fatalf("tiny split lost draft or exceeded its height: %+v", p)
+					}
+					start := model.layout.body.X + p.col - p.prefix
+					controlY := model.layout.body.Y + p.controlsRow
+					x, y := -1, -1
+					for row := range p.controls.rows {
+						line := ansi.Cut(lines[controlY+row], start, start+p.innerWidth)
+						if strings.ContainsAny(line, "↑↪▶■") {
+							t.Fatalf("unexplained turn glyph in tiny pane: %q", line)
+						}
+						label := "Help"
+						if p.innerWidth < len(label) {
+							label = "?"
+						}
+						if off := strings.Index(line, label); off >= 0 {
+							x, y = start+displayWidth(line[:off]), controlY+row
+						}
+					}
+					if x < 0 {
+						t.Fatal("tiny parent has no discoverable Help control")
+					}
+					draft := ansi.Cut(lines[model.layout.body.Y+p.row], model.layout.body.X+p.col, model.layout.body.X+p.col+p.width)
+					if !strings.Contains(draft, "d") {
+						t.Fatalf("tiny parent lost its draft: %q", draft)
+					}
+					for _, line := range lines {
+						if displayWidth(line) > model.width {
+							t.Fatalf("tiny split wrapped across terminal: %q", line)
+						}
+					}
+					drainOutboundPackets(out)
+					_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
+					assertPacketCount(t, drainOutboundPackets(out), protocol.EncodeGUIExecuteCommand("agent_toggle_help"), 1)
+				})
+			}
+		}
+	}
+}
+
+// Exercise Bubble Tea's real renderer and event loop, not a direct call to a
+// newly constructed OnMouse. Identical cells must publish the replacement offer.
+func TestComposerOfferReplacementPublishesNewMouseHandler(t *testing.T) {
+	for _, tc := range []struct {
+		label  string
+		status byte
+	}{
+		{"Send", 0}, {"Steer", 1}, {"Queue Next", 1}, {"Stop", 1}, {"Continue", 7},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			out := make(chan []byte, 128)
+			model := withoutMotion(New(80, 24, out))
+			chat := protocol.AgentChat{Visible: true, Status: tc.status, Prompt: "draft", PromptVisibleRows: 1, InputFocused: true, DraftAttachmentOffer: 12, StopTarget: composerTestStopTarget()}
+			chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
+			if tc.status == 7 {
+				chat.ContinueTarget = chat.StopTarget
+			}
+			chat.PromptPresentation = 818
+			model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{}), 818)
+			x, y := renderedComposerControl(t, model, tc.label)
+			click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
+			packet := func(chat protocol.AgentChat) []byte {
+				switch tc.label {
+				case "Send":
+					return protocol.EncodeGUIAgentComposerSubmit(chat.PromptPresentation, chat.DraftAttachmentOffer)
+				case "Steer", "Queue Next":
+					return protocol.EncodeGUIAgentComposerQueue(chat.PromptPresentation, chat.DraftAttachmentOffer, tc.label == "Queue Next", chat.QueueTarget)
+				case "Continue":
+					return protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)
+				default:
+					return protocol.EncodeGUIAgentStopTurn(chat.StopTarget)
+				}
+			}
+			replacement := chat
+			// Replace only the identity relevant to this control, without
+			// changing any label, enabled state, geometry or draft text.
+			switch tc.label {
+			case "Send":
+				replacement.PromptPresentation++
+			case "Steer", "Queue Next":
+				replacement.QueueTarget.Sequence++
+			case "Stop":
+				replacement.StopTarget.RequestID = "replacement"
+			case "Continue":
+				replacement.ContinueTarget.SessionID = "replacement"
+			}
+			frame := port.PacketMsg{Commands: []protocol.Command{
+				beginFrame(2, 1),
+				{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{Opcode: generated.OPGuiAgentChat, AgentChat: replacement}},
+				{Kind: protocol.CommandTextPresentation, TextPresentation: protocol.TextPresentation{WindowID: protocol.AgentPromptWindowID, PresentationID: replacement.PromptPresentation}},
+				commitFrame(2),
+			}}
+			drainOutboundPackets(out)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithWindowSize(80, 24), tea.WithFPS(120), tea.WithoutSignalHandler())
+			done := make(chan error, 1)
+			go func() { _, err := program.Run(); done <- err }()
+			defer func() {
+				program.Quit()
+				if err := <-done; err != nil && ctx.Err() == nil {
+					t.Errorf("Bubble Tea program: %v", err)
+				}
+			}()
+			awaitClick := func(want []byte) {
+				t.Helper()
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				timeout := time.NewTimer(2 * time.Second)
+				defer timeout.Stop()
+				for {
+					select {
+					case <-ticker.C:
+						program.Send(click)
+					case got := <-out:
+						if bytes.Equal(got, want) {
+							return
+						}
+					case <-timeout.C:
+						t.Fatalf("Bubble Tea never published the exact offer %x", want)
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+			}
+			awaitClick(packet(chat))
+			program.Send(frame)
+			awaitClick(packet(replacement))
+			awaitClick(packet(replacement))
 		})
 	}
 }

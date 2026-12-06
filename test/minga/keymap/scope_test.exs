@@ -223,6 +223,22 @@ defmodule Minga.Keymap.ScopeTest do
       assert Enum.any?(bindings, fn {key, _desc} -> key == "j / k" end)
     end
 
+    test "composer Help names each turn action with its existing key and outcome" do
+      assert [{"Composer", bindings} | _] = Scope.help_groups(:agent, :chat)
+
+      for {key, action} <- [
+            {"Enter (Normal)", "Send"},
+            {"Enter (Normal)", "Steer"},
+            {"Alt+Enter (Insert)", "Queue Next"},
+            {"SPC a s (Normal)", "Stop"},
+            {"Enter (Normal)", "Continue"}
+          ] do
+        assert Enum.any?(bindings, fn {keys, description} ->
+                 String.contains?(keys, key) and String.starts_with?(description, action)
+               end)
+      end
+    end
+
     test "agent chat help advertises only the all-toggle collapse binding" do
       groups = Scope.help_groups(:agent, :chat)
 

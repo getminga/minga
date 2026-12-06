@@ -348,6 +348,17 @@ defmodule Minga.Keymap.Scope.Agent do
   @spec chat_help() :: [Minga.Keymap.Scope.help_group()]
   defp chat_help do
     [
+      {"Composer",
+       [
+         {"i / a / Enter", "Focus the composer"},
+         {"Enter (Insert)", "New line; Esc enters Normal mode"},
+         {"Enter (Normal) / Cmd+Enter", "Send a draft when idle"},
+         {"Enter (Normal) / Cmd+Enter", "Steer the running turn with the draft"},
+         {"Alt+Enter (Insert) / SPC a q f (Normal)", "Queue Next while Minga works"},
+         {"Ctrl-c (Insert) / SPC a s (Normal) / Cmd+.", "Stop; the queue is kept"},
+         {"Enter (Normal) / Cmd+Enter", "Continue the stopped turn when offered; keep the draft"},
+         {"Up / Down", "History / cursor in the composer"}
+       ]},
       {"Tool approval (composer unfocused)",
        [
          {"Esc Esc (Vim)", "Leave INSERT, then leave prompt editing"},
@@ -379,15 +390,6 @@ defmodule Minga.Keymap.Scope.Agent do
        [
          {"y", "Copy code block at cursor"},
          {"Y", "Copy full message at cursor"}
-       ]},
-      {"Composer",
-       [
-         {"i / a / Enter", "Focus the composer"},
-         {"Enter (Insert)", "New line"},
-         {"Enter (Normal) / Cmd+Enter", "Send; steers while Minga works"},
-         {"Alt+Enter", "Queue the next message"},
-         {"Cmd+. / SPC a s", "Stop; the queue is kept"},
-         {"Up / Down", "History / cursor in the composer"}
        ]},
       {"Session",
        [

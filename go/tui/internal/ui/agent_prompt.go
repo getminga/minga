@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"hash/maphash"
 	"strconv"
 	"strings"
 
@@ -248,6 +249,7 @@ const (
 	agentControlSteer
 	agentControlQueue
 	agentControlStop
+	agentControlHelp
 	agentControlQuestion
 	agentControlAttachments
 )
@@ -259,21 +261,23 @@ type agentComposerControlPart struct {
 }
 
 type agentComposerControlLayout struct {
-	parts   [6]agentComposerControlPart
+	parts   [7]agentComposerControlPart
 	rows    int
 	compact bool
 }
 
-// Try complete labels first, including in split panes. Only shorten Queue
-// Next or use the original glyphs when even wrapping cannot fit the budget.
+// Try complete labels first, including in split panes. If even wrapping
+// cannot fit them, keep as many offered actions as fit alongside Help.
 // Each label is an indivisible hit target.
 func layoutAgentComposerControls(chat protocol.AgentChat, width, maxRows int) agentComposerControlLayout {
-	controls := agentTurnControls(chat)
+	var controls [7]agentTurnControl
+	turns := agentTurnControls(chat)
+	copy(controls[:], turns[:])
 	separator := " · "
 	if width < agentSpacedTurnLabelsWidth {
 		separator = gap(spaceXS)
 	}
-	pack := func(controls [4]agentTurnControl, separator string) (agentComposerControlLayout, int, bool) {
+	pack := func(controls [7]agentTurnControl, separator string) (agentComposerControlLayout, int, bool) {
 		layout := agentComposerControlLayout{rows: 1}
 		col := 0
 		for i, control := range controls {
@@ -307,26 +311,29 @@ func layoutAgentComposerControls(chat protocol.AgentChat, width, maxRows int) ag
 		layout.compact = true
 	}
 	if !ok {
-		controls[0].label = "↑"
-		if agentTurnControls(chat)[0].label == "Continue" {
-			controls[0].label = "▶"
+		// Help is the existing keyboard reference, not a second action
+		// dispatcher. Never leave an unexplained symbol or an unreachable
+		// operation when the whole strip cannot fit.
+		help := "Help"
+		if width < len(help) {
+			help = "?"
 		}
-		controls[1].label, controls[2].label, controls[3].label = "↪", "+", "■"
-		if width < 4 {
-			controls[1].label, controls[2].label = "", ""
-			if width == 1 {
-				if agentHasActiveTurn(chat.Status) {
-					controls[0].label = ""
-				} else {
-					controls[3].label = ""
-				}
+		controls[agentControlHelp] = agentTurnControl{help, true}
+		for i := range turns {
+			if !controls[i].enabled {
+				controls[i].label = ""
 			}
 		}
-		separator = ""
-		if width >= 7 {
-			separator = gap(spaceXS)
+		layout, used, ok = pack(controls, gap(spaceXS))
+		// Keep the primary Send/Continue or Stop control when possible.
+		// The disclosed keys cover even the smallest pane.
+		for _, kind := range []agentComposerControlKind{agentControlQueue, agentControlSteer, agentControlStop, agentControlSend} {
+			if ok {
+				break
+			}
+			controls[kind].label = ""
+			layout, used, ok = pack(controls, gap(spaceXS))
 		}
-		layout, used, _ = pack(controls, separator)
 		layout.compact = true
 	}
 	// Do not crowd out a question or a nonempty attachment offer to fit
@@ -485,11 +492,13 @@ func (m *Model) sendAgentPromptScroll(msg tea.MouseMsg, delta int) bool {
 	return true
 }
 
-func (m Model) presentedComposerHandler() func(tea.MouseClickMsg) {
+var composerHitSeed = maphash.MakeSeed()
+
+func (m Model) presentedComposerHandler() (func(tea.MouseClickMsg), uint64) {
 	chat, _ := m.agentChat()
 	p, ok := m.agentPromptPlacement()
 	if !ok {
-		return nil
+		return nil, 0
 	}
 	start, y := m.layout.body.X+p.col-p.prefix, m.layout.body.Y+p.controlsRow
 	// Capture the actual cells and semantic offers from this View. A later
@@ -499,6 +508,8 @@ func (m Model) presentedComposerHandler() func(tea.MouseClickMsg) {
 		packet []byte
 	}
 	var hits []hit
+	var stamp maphash.Hash
+	stamp.SetSeed(composerHitSeed)
 	for _, part := range p.controls.parts {
 		if !part.enabled {
 			continue
@@ -515,12 +526,20 @@ func (m Model) presentedComposerHandler() func(tea.MouseClickMsg) {
 			packet = protocol.EncodeGUIAgentComposerQueue(chat.PromptPresentation, chat.DraftAttachmentOffer, part.kind == agentControlQueue, chat.QueueTarget)
 		case agentControlStop:
 			packet = protocol.EncodeGUIAgentStopTurn(chat.StopTarget)
+		case agentControlHelp:
+			packet = protocol.EncodeGUIExecuteCommand("agent_toggle_help")
 		case agentControlQuestion:
 			packet = protocol.EncodeGUIAgentOpenQuestion(chat.QuestionOffer)
 		case agentControlAttachments:
 			packet = protocol.EncodeGUIExecuteCommand("agent_draft_attachments")
 		}
-		hits = append(hits, hit{uiRect{X: start + part.col, Y: y + part.row, Width: lipgloss.Width(part.label), Height: 1}, packet})
+		box := uiRect{X: start + part.col, Y: y + part.row, Width: lipgloss.Width(part.label), Height: 1}
+		hits = append(hits, hit{box, packet})
+		// Bubble Tea compares View content, not callbacks. The exact packet
+		// and its displayed cells must participate in publication identity.
+		maphash.WriteComparable(&stamp, box)
+		maphash.WriteComparable(&stamp, len(packet))
+		stamp.Write(packet)
 	}
 	var visible []uiRect
 	for row := range p.height - p.border - p.rows {
@@ -533,10 +552,15 @@ func (m Model) presentedComposerHandler() func(tea.MouseClickMsg) {
 					first = x
 				}
 			} else if first >= 0 {
-				visible = append(visible, uiRect{X: first, Y: ry, Width: x - first, Height: 1})
+				box := uiRect{X: first, Y: ry, Width: x - first, Height: 1}
+				visible = append(visible, box)
+				maphash.WriteComparable(&stamp, box)
 				first = -1
 			}
 		}
+	}
+	if len(visible) == 0 {
+		return nil, 0
 	}
 	claim := m.presentedClick
 	return func(click tea.MouseClickMsg) {
@@ -553,7 +577,7 @@ func (m Model) presentedComposerHandler() func(tea.MouseClickMsg) {
 			}
 			return
 		}
-	}
+	}, stamp.Sum64()
 }
 
 func (m Model) agentComposerControlPacket(msg tea.MouseMsg) ([]byte, bool) {
