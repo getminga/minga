@@ -920,9 +920,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @spec changed?(String.t()) :: boolean()
   defp changed?(line), do: String.starts_with?(line, ["+", "-"])
 
-  # An active filter can remove a task from the visible projection without removing the task itself.
-  # Resolve its displayed selection through the same rule as the builder. Outside a filter,
-  # preserve the stale-row guard rather than acting on a different task after a row vanishes.
+  # A filter may hide a still-live row, in which case the builder highlights the first match.
+  # If the exact row identity vanished or was rebound, never activate another task implicitly.
   # Movement, closing and starting a task need no row.
   @spec target_row(EditorState.t(), command()) :: String.t() | nil
   defp target_row(state, command)
@@ -937,15 +936,25 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
        do: selected(state)
 
   defp target_row(state, _command) do
-    if drawers(state).task_filter != "" do
-      selected(state)
-    else
-      ids = row_ids(state)
+    ids = row_ids(state)
+    drawer = drawers(state)
 
-      case drawers(state).selected do
-        nil -> List.first(ids)
-        row -> if row in ids, do: row, else: nil
-      end
+    case drawer.selected do
+      nil ->
+        List.first(ids)
+
+      row ->
+        cond do
+          row in ids ->
+            row
+
+          ids != [] and drawer.task_filter != "" and
+              row in TasksDrawerBuilder.row_ids(state.agent_connection.tasks) ->
+            List.first(ids)
+
+          true ->
+            nil
+        end
     end
   end
 

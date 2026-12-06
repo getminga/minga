@@ -244,37 +244,63 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     assert NoticeWorkflow.message(state) == "That task's review is not connected"
   end
 
-  test "stale Review activation leaves the drawer open after its session loads another conversation" do
-    {state, old_id} = state_with_task([{:status_changed, :thinking}, {:status_changed, :idle}])
-    [displayed] = TasksDrawerBuilder.row_ids(state.agent_connection.tasks)
-    %{pid: session} = TasksDrawerBuilder.entry_for(state.agent_connection.tasks, displayed)
-    new_id = "second-record"
-    replacement = Conversation.new(new_id, UIState.new()) |> Conversation.attach(session)
+  for query <- ["", "Done"] do
+    test "stale Review activation leaves the drawer open after its session loads another conversation (filter #{inspect(query)})" do
+      {state, old_id} = state_with_task([{:status_changed, :thinking}, {:status_changed, :idle}])
+      [displayed] = TasksDrawerBuilder.row_ids(state.agent_connection.tasks)
+      %{pid: session} = TasksDrawerBuilder.entry_for(state.agent_connection.tasks, displayed)
+      new_id = "second-record"
+      replacement = Conversation.new(new_id, UIState.new()) |> Conversation.attach(session)
 
-    after_rebind =
-      state
-      |> TasksDrawerWorkflow.select(displayed)
-      |> Conversations.close(old_id)
-      |> Conversations.open(replacement)
-      |> connect(new_id, session)
+      state =
+        state
+        |> TasksDrawerWorkflow.select(displayed)
+        |> TasksDrawerWorkflow.apply_filter(unquote(query))
 
-    for ignored <- [
-          TasksDrawerWorkflow.click(after_rebind, displayed, "↩"),
-          TasksDrawerWorkflow.run(after_rebind, :tasks_open)
-        ] do
-      assert TasksDrawerWorkflow.focused?(ignored)
-      assert ignored.workspace.windows.active == state.workspace.windows.active
-      refute Windows.find_conversation(ignored.workspace.windows, new_id)
+      before =
+        TasksDrawerBuilder.build(state.agent_connection.tasks, drawers(state), 0, true, nil)
+
+      assert [%{id: ^displayed, selected?: true}] = before.rows
+
+      after_rebind =
+        state
+        |> Conversations.close(old_id)
+        |> Conversations.open(replacement)
+        |> connect(new_id, session)
+
+      [current] = TasksDrawerBuilder.row_ids(after_rebind.agent_connection.tasks)
+      refute current == displayed
+
+      model =
+        TasksDrawerBuilder.build(
+          after_rebind.agent_connection.tasks,
+          drawers(after_rebind),
+          0,
+          true,
+          nil
+        )
+
+      assert [%{id: ^current, selected?: true}] = model.rows
+
+      assert {:handled, keyboard} = MingaEditor.Input.TasksDrawer.handle_key(after_rebind, 13, 0)
+
+      for ignored <- [
+            TasksDrawerWorkflow.click(after_rebind, displayed, "↩"),
+            TasksDrawerWorkflow.run(after_rebind, :tasks_open),
+            keyboard
+          ] do
+        assert TasksDrawerWorkflow.focused?(ignored)
+        assert ignored.workspace.windows.active == state.workspace.windows.active
+        refute Windows.find_conversation(ignored.workspace.windows, new_id)
+      end
+
+      opened =
+        after_rebind
+        |> TasksDrawerWorkflow.select(current)
+        |> TasksDrawerWorkflow.run(:tasks_open)
+
+      assert Conversations.focused_id(opened) == new_id
+      refute TasksDrawerWorkflow.focused?(opened)
     end
-
-    [current] = TasksDrawerBuilder.row_ids(after_rebind.agent_connection.tasks)
-
-    opened =
-      after_rebind
-      |> TasksDrawerWorkflow.select(current)
-      |> TasksDrawerWorkflow.run(:tasks_open)
-
-    assert Conversations.focused_id(opened) == new_id
-    refute TasksDrawerWorkflow.focused?(opened)
   end
 end
