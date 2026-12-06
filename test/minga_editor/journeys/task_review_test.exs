@@ -896,6 +896,107 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert active_window_buffer(ctx) == ctx.buffer
   end
 
+  for origin <- [:open_empty, :clear_while_open] do
+    test "native Review #{origin} permits recovery for its captured source and rejects a replaced pane",
+         %{tmp_dir: dir} do
+      ctx = start_native_review_editor(dir)
+      change(ctx.buffer, "FIRST\nsecond\nthird", "a")
+      uri = SyncServer.path_to_uri(Buffer.file_path(ctx.buffer))
+
+      if unquote(origin) == :clear_while_open do
+        Diagnostics.publish(:review_modeline_test, uri, [
+          %Diagnostic{
+            range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 1},
+            severity: :error,
+            message: "Source problem"
+          }
+        ])
+      end
+
+      on_exit(fn -> Diagnostics.clear(:review_modeline_test, uri) end)
+      send_keys_sync(ctx, "<SPC>ar")
+      review = await_review(ctx, :open)
+
+      # An unavailable checker gives Show what ran a deterministic report to display.
+      :sys.replace_state(ctx.editor, fn state ->
+        lsp =
+          MingaEditor.State.LSP.update_server_status(state.lsp, %Minga.Events.LspStatusEvent{
+            name: :review_source_checker,
+            uri: SyncServer.path_to_uri(dir),
+            status: :crashed,
+            failure: {:server_exited, 1}
+          })
+
+        %{state | lsp: lsp}
+      end)
+
+      send_keys_sync(ctx, "<SPC>cx")
+      assert active_window_buffer(ctx) == review
+      opened = editor_state(ctx)
+      drawer = TraditionalState.diagnostics_drawer(opened.shell_runtime.state)
+      assert {{source, _}, buffer, _, ^uri, _} = DiagnosticsDrawer.source(drawer)
+      assert buffer == ctx.buffer
+
+      if unquote(origin) == :clear_while_open do
+        {old_offer, {{_, _, :error, "Source problem", _}}} = DiagnosticsDrawer.publication(drawer)
+        Diagnostics.clear(:review_modeline_test, uri)
+
+        send(
+          ctx.editor,
+          {:minga_event, :diagnostics_updated,
+           %Minga.Events.DiagnosticsUpdatedEvent{uri: uri, source: :review_modeline_test}}
+        )
+
+        refreshed = editor_state(ctx)
+
+        assert {new_offer, {}} =
+                 DiagnosticsDrawer.publication(
+                   TraditionalState.diagnostics_drawer(refreshed.shell_runtime.state)
+                 )
+
+        refute new_offer == old_offer
+
+        assert DiagnosticsDrawerWorkflow.click(refreshed, old_offer, {:remedy, :lsp_info}) ==
+                 refreshed
+      end
+
+      current = editor_state(ctx)
+      drawer = TraditionalState.diagnostics_drawer(current.shell_runtime.state)
+      assert {offer, {}} = DiagnosticsDrawer.publication(drawer)
+      assert {_, [_, {:lsp_info, "Show what ran"}], _} = DiagnosticsDrawer.recovery(drawer)
+      assert DiagnosticsDrawerWorkflow.focused?(current)
+
+      replaced = %{
+        current
+        | workspace:
+            SessionState.replace_window(
+              current.workspace,
+              source,
+              Window.new(source, buffer, 40, 120)
+            )
+      }
+
+      assert DiagnosticsDrawerWorkflow.click(replaced, offer, {:remedy, :lsp_info}) == replaced
+
+      if unquote(origin) == :open_empty do
+        send_keys_sync(ctx, "j<CR>")
+      else
+        send(
+          ctx.editor,
+          {:minga_input, {:gui_action, {:diagnostics_drawer_action, offer, {:remedy, :lsp_info}}}}
+        )
+      end
+
+      recovered = editor_state(ctx)
+      assert MingaEditor.FocusOwner.derive(recovered).surface == :hover_popup
+      assert active_window_buffer(ctx) == review
+      refute DiagnosticsDrawerWorkflow.focused?(recovered)
+      send_keys_sync(ctx, "q")
+      assert active_window_buffer(ctx) == review
+      assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :editor
+    end
+  end
+
   test "native Review rejects an obsolete source revision, replaced pane, and disconnected task",
        %{tmp_dir: dir} do
     ctx = start_native_review_editor(dir)

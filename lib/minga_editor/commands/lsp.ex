@@ -57,7 +57,7 @@ defmodule MingaEditor.Commands.Lsp do
           do: {name, SyncServer.uri_to_path(uri)}
 
     case failed do
-      [] -> restart_active_clients(state)
+      [] -> restart_buffer_clients(state, state.workspace.buffers.active)
       [key] -> recover(state, key)
       [_ | _] -> restart_failed_client(state, failed)
     end
@@ -68,7 +68,10 @@ defmodule MingaEditor.Commands.Lsp do
   end
 
   def execute(state, :lsp_stop) do
-    keys = Enum.uniq(client_keys_for_active(state) ++ configured_active_keys(state))
+    keys =
+      Enum.uniq(
+        client_keys_for_buffer(state.workspace.buffers.active) ++ configured_active_keys(state)
+      )
 
     case keys do
       [] ->
@@ -125,13 +128,14 @@ defmodule MingaEditor.Commands.Lsp do
     end
   end
 
-  @spec restart_active_clients(state()) :: state()
-  defp restart_active_clients(%{workspace: %{buffers: %{active: nil}}} = state) do
+  @doc "Restarts only the language servers attached to the named buffer, regardless of focus or unrelated failed servers."
+  @spec restart_buffer_clients(state(), pid() | nil) :: state()
+  def restart_buffer_clients(state, nil) do
     NoticeWorkflow.publish(state, "No active buffer")
   end
 
-  defp restart_active_clients(state) do
-    case client_keys_for_active(state) do
+  def restart_buffer_clients(state, buffer) when is_pid(buffer) do
+    case client_keys_for_buffer(buffer) do
       [] ->
         NoticeWorkflow.publish(state, "No LSP server for this buffer")
 
@@ -154,9 +158,9 @@ defmodule MingaEditor.Commands.Lsp do
     end
   end
 
-  @spec client_keys_for_active(state()) :: [{atom(), String.t()}]
-  defp client_keys_for_active(%{workspace: %{buffers: %{active: buf}}}) do
-    buf
+  @spec client_keys_for_buffer(pid()) :: [{atom(), String.t()}]
+  defp client_keys_for_buffer(buffer) do
+    buffer
     |> SyncServer.clients_for_buffer()
     |> Enum.flat_map(&client_key/1)
   end

@@ -5,6 +5,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
   alias Minga.LSP.SyncServer
+  alias MingaEditor.Commands.Lsp, as: LspCommands
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.{DiagnosticsDrawer, NoticeWorkflow}
@@ -191,9 +192,11 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
 
     with {_why, choices, _selected} <- DiagnosticsDrawer.recovery(drawer),
          {^command, _label} <- List.keyfind(choices, command, 0),
-         :current <- remedy_source(state.workspace, source) do
-      next = if command == :lsp_restart, do: state, else: close(state)
-      MingaEditor.Commands.execute(next, command)
+         {:ok, buffer} <- remedy_source(state.workspace, source) do
+      case command do
+        :lsp_restart -> LspCommands.restart_buffer_clients(state, buffer)
+        _global -> MingaEditor.Commands.execute(close(state), command)
+      end
     else
       :unavailable ->
         state
@@ -206,14 +209,14 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   end
 
   @spec remedy_source(SessionState.t(), DiagnosticsDrawer.source()) ::
-          :current | :stale | :unavailable
+          {:ok, pid()} | :stale | :unavailable
   defp remedy_source(workspace, {{window, generation}, buffer, version, uri, revision}) do
     with %Window{id: ^window, accessibility_generation: ^generation, content: {:buffer, ^buffer}} <-
-           SessionState.active_window_struct(workspace),
+           Map.get(workspace.windows.map, window),
          ^uri <- buffer_uri(buffer),
          ^revision <- publication_revision(uri),
          ^version <- Buffer.version(buffer) do
-      :current
+      {:ok, buffer}
     else
       _stale -> :stale
     end
