@@ -19,6 +19,7 @@ defmodule MingaEditor.Agent.CatalogStartup do
   alias MingaEditor.State, as: EditorState
 
   @enforce_keys [:action]
+  @derive {Inspect, except: [:action]}
   defstruct @enforce_keys
 
   @type start :: {:start, String.t(), boolean(), boolean(), SessionStart.follow_up()}

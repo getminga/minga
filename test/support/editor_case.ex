@@ -473,6 +473,23 @@ defmodule Minga.Test.EditorCase do
     get_editor_state(editor)
   end
 
+  @doc "Activates the displayed New Task Start offer, as a semantic frontend does for Return."
+  @spec submit_new_task(editor_ctx()) :: map()
+  def submit_new_task(%{editor: editor} = ctx) do
+    {:prompt, %{prompt_ui: %{kind: :new_task, generation: generation}}} =
+      editor_state(ctx).shell_runtime.state.modal
+
+    target = %MingaEditor.Target{
+      surface: :command_completion,
+      intent: :accept,
+      generation: generation,
+      item_id: "Start"
+    }
+
+    send(editor, {:minga_input, {:gui_action, target}})
+    editor_state(ctx)
+  end
+
   @doc "Sends a Vim key sequence back to back, then waits once for the editor to process it."
   @spec send_keys_async(editor_ctx(), String.t()) :: :ok
   def send_keys_async(%{editor: editor, port: port}, sequence) do

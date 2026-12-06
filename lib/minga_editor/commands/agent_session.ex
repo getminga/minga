@@ -328,6 +328,9 @@ defmodule MingaEditor.Commands.AgentSession do
   defp put_conversation_title(opts, {:prompt, goal, _task}),
     do: Keyword.put(opts, :conversation_title, goal)
 
+  defp put_conversation_title(opts, {:attached_task, goal, _task, _snapshots}),
+    do: Keyword.put(opts, :conversation_title, goal)
+
   defp put_conversation_title(opts, {:task_prompt, goal, _task, _handle, _launch}),
     do: Keyword.put(opts, :conversation_title, goal)
 

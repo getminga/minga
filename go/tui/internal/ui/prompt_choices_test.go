@@ -75,6 +75,43 @@ func TestPromptChoicesUseAuthoredMinibufferRowAtNarrowWidths(t *testing.T) {
 	}
 }
 
+func TestNewTaskPromptKeepsContextGoalAndExactStartReachable(t *testing.T) {
+	for _, width := range []uint16{60, 100} {
+		model := New(width, 24, nil)
+		model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
+		mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 71, Prompt: "New task › ", Input: "Explain", CursorPos: 7, Context: `a.ex: "UNSAVED" (selection snapshot)`, Items: []protocol.MinibufferCandidate{
+			{ID: "Start", Label: "Start", Annotation: "Enter"},
+			{ID: "Cancel", Label: "Cancel", Annotation: "Escape"},
+			{ID: "Context", Label: "@ Add context"},
+		}}
+		rendered := renderPromptChoiceFixture(&model, mini)
+		for _, text := range []string{"UNSAVED", "Explain", "Start", "Cancel", "@ Add context"} {
+			if !strings.Contains(rendered, text) {
+				t.Fatalf("%d-column prompt hid %q: %s", width, text, rendered)
+			}
+		}
+		if model.layout.footer.Height != 4 {
+			t.Fatal("New Task must reserve three rows plus its modeline")
+		}
+		for _, item := range mini.Items {
+			zone := waitForZone(t, model, zoneIDPromptChoice(mini.Generation, item.ID))
+			if zone.StartY != model.layout.footer.Y+1 || zone.EndY != zone.StartY {
+				t.Fatalf("choice escaped action row: %+v", zone)
+			}
+		}
+		start, _ := model.presentedPromptReviewHandler()
+		if start == nil {
+			t.Fatal("displayed Start has no exact activation")
+		}
+		mini.Generation++
+		renderPromptChoiceFixture(&model, mini)
+		packet, ok := start(promptReviewReturn())
+		if !ok || !bytes.Equal(packet, protocol.EncodeGUISemanticItemActivate(4, 1, 71, []byte("Start"))) {
+			t.Fatal("Return did not preserve the displayed offer")
+		}
+	}
+}
+
 func TestReviewPromptFrameFitsTheScopeAndExactChoices(t *testing.T) {
 	model := New(80, 24, nil)
 	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}

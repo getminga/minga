@@ -29,7 +29,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 
 - **One key, one meaning.** Within a context, a key does one thing on every row and every surface.
 - **In a file, `y n = Y q` are always Vim.** Minga's changes are handled with leader keys, a text object and ex commands. Bare single-letter actions live only in special buffers.
-- **Live prompts move into the list.** While a prompt has focus (find file, project search, new task, rename, the command line), actions are rows you reach with `⌃J` / `⌃K` or the arrows and run with `↩`, or click. Typing always edits the query.
+- **Live prompts move into the list.** While a prompt has focus (find file, project search, new task, rename, the command line), actions are rows you reach with `⌃J` / `⌃K` or the arrows and run with `↩`, or click. Typing edits the query, except that `@` in New task opens the context chooser.
 - **Bulk actions confirm.** Keep all and Reject all ask "y/n" in the minibuffer first.
 - **Notices act through leader keys only.** An error notice in the echo area never takes bare keys; its actions are leader bindings such as `SPC c l r`, and `esc` dismisses it in Normal mode only.
 - **`q` closes special buffers and splits; `esc` closes anything transient.** `q` in special buffers and splits (conversation, queue, subagent peek, checklist, attachments, retained history, the observatory) returns you to the window you came from, the way `quit-window` works in Emacs `special-mode` buffers and Doom popups. `esc` cancels or dismisses any transient surface (prompts, pickers, menus, overlays). In the conversation, `q` applies in Normal mode outside the composer, where it is not text.
@@ -89,7 +89,7 @@ SPC a  Minga
 | Keys | Action | Status |
 |---|---|---|
 | `SPC a a` | Tasks drawer | shipped (138, was "Toggle agent split") |
-| `SPC a n` | New task (the minibuffer prompt) | shipped (143, was "New local agent session"; that is now `SPC a S n`) |
+| `SPC a n` | New task (the minibuffer prompt, also from a Visual selection) | shipped (143, was "New local agent session"; that is now `SPC a S n`) |
 | `SPC a s` | Stop; ⌘. on macOS | kept (141) |
 | `SPC a u` | Reject all of a task's changes, after "y/n" | kept key (166), now confirms |
 | `SPC a v` | Conversation split | kept (140) |

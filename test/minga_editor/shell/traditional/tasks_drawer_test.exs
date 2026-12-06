@@ -225,7 +225,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert {:ok, %{state: :done, handle: ^handle}} = submit(ctx, launch, "External note.txt", 1)
     assert {:error, :live_capacity} = submit(ctx, launch, "Second note.txt", 2)
 
-    send_keys_sync(ctx, "<Space>aacordinary<CR>")
+    send_keys_sync(ctx, "<Space>aacordinary")
+    submit_new_task(ctx)
     assert_receive {:scripted_provider_prompt, ordinary, "ordinary"}, 5_000
     ScriptedProvider.continue(ordinary)
 

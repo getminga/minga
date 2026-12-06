@@ -1958,11 +1958,11 @@ final class EditorNSView: MTKView {
         }
 
         if !imeComposition.hasMarkedText, mods == 0, (event.keyCode == 36 || event.keyCode == 76),
-           let generation = dispatcher.guiState.minibufferState.presentedReview {
-            if !event.isARepeat {
+           focusOwner?.ownsPrompt == true, minibuffer.isNewTask || minibuffer.presentedReview != nil {
+            if !event.isARepeat, let generation = minibuffer.presentedReview {
                 encoder.send(.semanticItemActivate(
                     surface: .commandCompletion, intent: 1, generation: generation,
-                    itemID: Data("Confirm".utf8)
+                    itemID: Data((minibuffer.isNewTask ? "Start" : "Confirm").utf8)
                 ))
             }
             return

@@ -247,6 +247,14 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
      [{"This prompt", "c", "Cancel", "esc", "", false, {:prompt, "Cancel"}}]}
   end
 
+  defp prompt_choices(:new_task) do
+    {:neutral, [{"New task", "↩", "Start", "↩", "", false, {:prompt, "Start"}}],
+     [
+       {"New task", "@", "Add or inspect context", "@", "", false, {:prompt, "Context"}},
+       {"New task", "c", "Cancel", "esc", "", false, {:prompt, "Cancel"}}
+     ]}
+  end
+
   @spec open_file(State.t(), Model.anchor() | nil) :: State.t()
   def open_file(%State{} = state, anchor) do
     if available?(state), do: open_current_file(state, anchor), else: state

@@ -2129,7 +2129,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   end
 
   defp open_task(ctx, draft) do
-    send_keys_sync(ctx, "<SPC>anReview #{draft}<CR>")
+    send_keys_sync(ctx, "<SPC>anReview #{draft}")
+    submit_new_task(ctx)
 
     ready =
       wait_until(ctx, fn state ->

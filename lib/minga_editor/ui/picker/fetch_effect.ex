@@ -42,6 +42,11 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
           fetch_identity: term() | nil
         }
 
+  @doc "Whether diagnostics must omit this fetch's executable attachment data."
+  @spec sensitive?(t()) :: boolean()
+  def sensitive?(%__MODULE__{source: source}),
+    do: MingaEditor.State.Picker.attachment_source?(source)
+
   @typedoc "Normalized data allowed to cross from the picker worker to the Editor."
   @type result ::
           {:ok, [MingaEditor.UI.Picker.item()], [Candidate.t()], Source.fetch_meta()}

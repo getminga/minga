@@ -148,6 +148,7 @@ defmodule MingaEditor.PromptUI do
     case PromptState.resolve_activation(payload.prompt_ui, generation, item_id) do
       {:ok, :submit} -> do_submit(state, payload)
       {:ok, :cancel} -> do_cancel(state, payload)
+      {:ok, :context} -> MingaEditor.UI.Picker.AgentDraftAttachmentSource.open(state)
       {:error, _reason} -> state
     end
   end
@@ -198,11 +199,16 @@ defmodule MingaEditor.PromptUI do
     end
   end
 
+  defp handle_prompt_key(state, %PromptPayload{prompt_ui: %{kind: :new_task}}, ?@, mods)
+       when band(mods, @ctrl ||| @alt ||| @cmd) == 0,
+       do: MingaEditor.UI.Picker.AgentDraftAttachmentSource.open(state)
+
   defp handle_prompt_key(state, %PromptPayload{prompt_ui: prompt} = payload, key, mods) do
     context = [keymap_server: state.interaction.keymap_server, prompt_list: false]
 
     case Keymap.resolve_scoped_key(:prompt, :insert, {key, mods}, context) do
       {:command, :prompt_submit} when prompt.kind == :review_value -> state
+      {:command, :prompt_submit} when prompt.kind == :new_task -> state
       {:command, :prompt_complete} when prompt.kind == :review_value -> state
       {:command, :prompt_submit} -> do_submit(state, payload)
       {:command, :prompt_cancel} -> do_cancel(state, payload)
@@ -315,7 +321,8 @@ defmodule MingaEditor.PromptUI do
   @spec install_changed_prompt(state(), PromptState.t(), PromptState.t()) :: state()
   defp install_changed_prompt(state, prompt, prompt), do: state
 
-  defp install_changed_prompt(state, _prompt, next_prompt), do: install_prompt(state, next_prompt)
+  defp install_changed_prompt(state, prompt, next_prompt),
+    do: install_prompt(state, PromptState.refresh_task_offer(prompt, next_prompt))
 
   @spec install_prompt(state(), PromptState.t()) :: state()
   defp install_prompt(state, prompt) do
@@ -336,6 +343,29 @@ defmodule MingaEditor.PromptUI do
          prompt_ui: %PromptState{text: text, context: args, handler: handler}
        }) do
     state |> ModalWorkflow.dismiss() |> invoke(source, handler, :on_submit, [text, args])
+  end
+
+  defp do_submit(state, %PromptPayload{
+         prompt_ui: %{kind: :new_task, text: text, context: context}
+       }) do
+    cond do
+      String.trim(text) == "" ->
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+          state,
+          "A task needs a goal: type what Minga should do"
+        )
+
+      context.error != nil ->
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+          state,
+          "Choose valid context or cancel this task."
+        )
+
+      true ->
+        state
+        |> ModalWorkflow.close()
+        |> then(&MingaEditor.UI.Prompt.NewTask.on_submit(text, &1, context))
+    end
   end
 
   defp do_submit(state, %PromptPayload{
@@ -410,7 +440,7 @@ defmodule MingaEditor.PromptUI do
   defp do_insert(state, prompt, key, mods)
        when key >= 32 and key <= 0x10FFFF and not (key >= 0xD800 and key <= 0xDFFF) and
               band(mods, @ctrl ||| @alt ||| @cmd) == 0 do
-    install_prompt(state, PromptState.insert_text(prompt, <<key::utf8>>))
+    install_changed_prompt(state, prompt, PromptState.insert_text(prompt, <<key::utf8>>))
   end
 
   defp do_insert(state, _prompt, _key, _mods), do: state

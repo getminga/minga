@@ -451,6 +451,57 @@ defmodule MingaEditor do
     :ok
   end
 
+  @impl true
+  @spec format_status(map()) :: map()
+  def format_status(status) do
+    # The OTP debug log may retain an earlier attachment fetch even after its picker closes.
+    status = Map.replace(status, :log, :redacted)
+
+    if private_attachment_modal?(Map.get(status, :state)) or
+         private_attachment_message?(Map.get(status, :message)) do
+      status
+      |> Map.replace(:state, :redacted)
+      |> Map.replace(:message, :attachment_picker)
+      |> Map.replace(:reason, :redacted)
+    else
+      status
+    end
+  end
+
+  @spec private_attachment_modal?(term()) :: boolean()
+  defp private_attachment_modal?(%EditorState{
+         shell_runtime: %{
+           state: %{modal: {:picker, %MingaEditor.State.ModalOverlay.Picker{} = payload}}
+         }
+       }) do
+    MingaEditor.State.Picker.private_attachment?(payload.picker_ui) or
+      match?(%{prompt_ui: %{kind: :new_task}}, payload.return_prompt)
+  end
+
+  defp private_attachment_modal?(%EditorState{
+         shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: %{kind: :new_task}}}}}
+       }),
+       do: true
+
+  defp private_attachment_modal?(_state), do: false
+
+  @spec private_attachment_message?(term()) :: boolean()
+  defp private_attachment_message?({:effect_result, _, %Outcome{} = outcome}),
+    do: private_attachment_outcome?(outcome)
+
+  defp private_attachment_message?({:effect_lifecycle, %Outcome{} = outcome}),
+    do: private_attachment_outcome?(outcome)
+
+  defp private_attachment_message?(_message), do: false
+
+  @spec private_attachment_outcome?(Outcome.t()) :: boolean()
+  defp private_attachment_outcome?(%Outcome{
+         request: %Request{effect: %MingaEditor.UI.Picker.FetchEffect{} = effect}
+       }),
+       do: MingaEditor.UI.Picker.FetchEffect.sensitive?(effect)
+
+  defp private_attachment_outcome?(_outcome), do: false
+
   @spec attach_effect_scheduler(GenServer.server() | nil) :: :ok
   defp attach_effect_scheduler(nil),
     do: raise(ArgumentError, "an Editor effect scheduler is required")

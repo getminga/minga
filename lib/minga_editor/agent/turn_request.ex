@@ -71,19 +71,41 @@ defmodule MingaEditor.Agent.TurnRequest do
         ) :: EditorState.t()
   defp begin_send(state, owner, session, {send, content}, pressed) do
     token = make_ref()
+    # A first turn consumes the entire exact saved draft, never a held prefix of it.
+    if MingaEditor.Agent.SessionFollowUp.first_task_open?(state, owner) and
+         pressed != :all and not DraftWorkflow.only_pressed_text?(state, pressed) do
+      NoticeWorkflow.publish(
+        state,
+        "The first task's saved draft changed. Review it and send again."
+      )
+    else
+      begin_exact_send(state, owner, session, send, content, pressed, token)
+    end
+  end
 
-    case DraftWorkflow.begin_send(state, token, pressed) do
-      {:ok, raw, marked} ->
-        ask(marked, %__MODULE__{
-          token: token,
-          transport: :unsent,
-          conversation: owner,
-          session: session,
-          work: {:send, send, content, raw}
-        })
-
-      :pending ->
-        refuse_second_send(state)
+  @spec begin_exact_send(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          Session.composer_send(),
+          TurnExecution.content(),
+          String.t() | :all,
+          reference()
+        ) :: EditorState.t()
+  defp begin_exact_send(state, owner, session, send, content, pressed, token) do
+    with {:ok, claimed, exact_send} <-
+           MingaEditor.Agent.SessionFollowUp.claim_composer(state, owner, session, send, token),
+         {:ok, raw, marked} <- DraftWorkflow.begin_send(claimed, token, pressed) do
+      ask(marked, %__MODULE__{
+        token: token,
+        transport: :unsent,
+        conversation: owner,
+        session: session,
+        work: {:send, exact_send, content, raw}
+      })
+    else
+      {:error, message} -> NoticeWorkflow.publish(state, message)
+      :pending -> refuse_second_send(state)
     end
   end
 
@@ -110,13 +132,24 @@ defmodule MingaEditor.Agent.TurnRequest do
   @doc "Asks `session` to continue the stopped turn `target` and returns at once."
   @spec continue(EditorState.t(), pid(), {String.t(), String.t()}) :: EditorState.t()
   def continue(%EditorState{} = state, session, {_, _} = target) when is_pid(session) do
-    ask(state, %__MODULE__{
-      token: make_ref(),
-      transport: :unsent,
-      conversation: DraftWorkflow.front_owner(state),
-      session: session,
-      work: {:continue, target}
-    })
+    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(
+         state,
+         DraftWorkflow.front_owner(state)
+       ) or
+         MingaEditor.Agent.SessionFollowUp.first_task_open?(
+           state,
+           DraftWorkflow.front_owner(state)
+         ) do
+      NoticeWorkflow.publish(state, "Send the first task before continuing.")
+    else
+      ask(state, %__MODULE__{
+        token: make_ref(),
+        transport: :unsent,
+        conversation: DraftWorkflow.front_owner(state),
+        session: session,
+        work: {:continue, target}
+      })
+    end
   end
 
   # A request that could not be started is settled at once, as a Session that never answered.

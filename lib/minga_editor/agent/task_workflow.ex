@@ -110,8 +110,14 @@ defmodule MingaEditor.Agent.TaskWorkflow do
 
     follow_up =
       case Keyword.fetch(opts, :receipt) do
-        {:ok, {handle, launch}} -> {:task_prompt, goal, id, handle, launch}
-        :error -> {:prompt, goal, id}
+        {:ok, {handle, launch}} ->
+          {:task_prompt, goal, id, handle, launch}
+
+        :error ->
+          case Keyword.get(opts, :attachments, []) do
+            [] -> {:prompt, goal, id}
+            snapshots -> {:attached_task, goal, id, snapshots}
+          end
       end
 
     {state, conversation} =
@@ -360,6 +366,9 @@ defmodule MingaEditor.Agent.TaskWorkflow do
   @doc "Shows that a drawer-started task could not start, for a start whose follow-up was that task's goal."
   @spec start_failed(EditorState.t(), term(), String.t()) :: EditorState.t()
   def start_failed(%EditorState{} = state, {:prompt, _goal, id}, message) when is_reference(id),
+    do: EditorState.fail_agent_task_start(state, id, message)
+
+  def start_failed(%EditorState{} = state, {:attached_task, _goal, id, _snapshots}, message),
     do: EditorState.fail_agent_task_start(state, id, message)
 
   def start_failed(%EditorState{} = state, {:task_prompt, _goal, id, handle, _launch}, message) do

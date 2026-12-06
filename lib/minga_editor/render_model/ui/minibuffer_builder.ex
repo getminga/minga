@@ -46,7 +46,7 @@ defmodule MingaEditor.RenderModel.UI.MinibufferBuilder do
     label = Map.fetch!(candidate, :label)
 
     %Candidate{
-      id: label,
+      id: Map.get(candidate, :id, label),
       label: label,
       description: Map.get(candidate, :description, ""),
       match_score: Map.get(candidate, :match_score, 0),

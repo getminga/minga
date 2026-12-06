@@ -246,6 +246,24 @@ func promptReviewGeneration(mini protocol.Minibuffer) uint32 {
 	return 0
 }
 
+func newTaskPrompt(mini protocol.Minibuffer) bool {
+	return mini.Visible && mini.Mode == 10 && len(mini.Items) > 0 && mini.Items[0].ID == "Start"
+}
+
+func (m Model) renderNewTaskPrompt(mini protocol.Minibuffer) []string {
+	palette := m.palette()
+	style := lipgloss.NewStyle().Foreground(palette.PopupText()).Background(palette.PopupSurface())
+	summary := style.Render(fit(sanitizeTerminalText(mini.Context), m.width))
+	goal := m.charmInput(mini.Prompt, mini.Input, mini.CursorPos, palette.PopupText())
+	actions := mini
+	actions.Prompt, actions.Input, actions.CursorPos = "", "", 0xFFFF
+	return []string{summary, m.renderPromptChoices(actions), goal}
+}
+
+func exactPromptReturn(mini protocol.Minibuffer) bool {
+	return promptReviewGeneration(mini) != 0 || newTaskPrompt(mini)
+}
+
 func (m Model) presentedPromptReviewHandler() (func(tea.MouseMsg) ([]byte, bool), uint64) {
 	mini, _ := m.minibuffer()
 	if mini.Visible && mini.Mode == reviewConfirmationMode && mini.Generation != 0 {
@@ -273,6 +291,31 @@ func (m Model) presentedPromptReviewHandler() (func(tea.MouseMsg) ([]byte, bool)
 			}
 		}, uint64(generation)
 	}
+	if newTaskPrompt(mini) {
+		component, _ := m.focusedComponent()
+		generation := mini.Generation
+		if component != "prompt" || generation == 0 {
+			return nil, 0
+		}
+		start := m.zones.Get(zoneIDPromptChoice(generation, "Start"))
+		cancel := m.zones.Get(zoneIDPromptChoice(generation, "Cancel"))
+		context := m.zones.Get(zoneIDPromptChoice(generation, "Context"))
+		return func(msg tea.MouseMsg) ([]byte, bool) {
+			click, ok := msg.(tea.MouseClickMsg)
+			if !ok {
+				return nil, false
+			}
+			switch {
+			case start != nil && (isPromptReviewReturn(msg) || (click.Button == tea.MouseLeft && start.InBounds(msg))):
+				return protocol.EncodeGUISemanticItemActivate(4, 1, generation, []byte("Start")), true
+			case click.Button == tea.MouseLeft && cancel != nil && cancel.InBounds(msg):
+				return protocol.EncodeGUISemanticItemActivate(4, 1, generation, []byte("Cancel")), true
+			case click.Button == tea.MouseLeft && context != nil && context.InBounds(msg):
+				return protocol.EncodeGUISemanticItemActivate(4, 1, generation, []byte("Context")), true
+			}
+			return nil, false
+		}, uint64(generation)
+	}
 	generation := promptReviewGeneration(mini)
 	if generation == 0 {
 		return nil, 0
@@ -296,6 +339,9 @@ func (m Model) promptChoiceMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 	mini, ok := m.minibuffer()
 	if !ok || !mini.Visible || mini.Mode != 10 || mini.Generation == 0 {
 		return nil, false
+	}
+	if newTaskPrompt(mini) {
+		return nil, false // New Task actions belong to the flushed presentation.
 	}
 	for _, item := range mini.Items {
 		if item.ID == "Confirm" {
