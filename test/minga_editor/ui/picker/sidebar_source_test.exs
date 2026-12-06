@@ -14,7 +14,7 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
   @git_id Entry.git_status_id()
 
   setup do
-    ctx = start_editor("original file")
+    ctx = start_editor("original file\nsecond line\nthird line")
     source = {:extension, ctx.sidebar_registry}
     :ok = CodeLease.activate_source(source, [__MODULE__])
 
@@ -74,7 +74,7 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     assert_receive {:sidebar_action, ^source, "toggle"}
     assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, @id)
     refute picker_open?(ctx)
-    assert buffer_content(ctx) == "original file"
+    assert buffer_content(ctx) == "original file\nsecond line\nthird line"
   end
 
   test "the leader reopens the picker from a focused generic sidebar", %{ctx: ctx, source: source} do
@@ -93,26 +93,43 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     send_keys_sync(ctx, "<CR>")
     assert_receive {:sidebar_action, ^source, "toggle"}
     assert Sidebar.active_left(ctx.sidebar_registry) == nil
-    assert buffer_content(ctx) == "original file"
+    assert buffer_content(ctx) == "original file\nsecond line\nthird line"
   end
 
-  test "selecting active Git Status closes it after Ctrl-G returns focus to the editor", %{
-    ctx: ctx,
-    source: source
-  } do
-    assert :ok = Sidebar.register_git_status(ctx.sidebar_registry, source)
-    send_keys_sync(ctx, "<SPC>osGit Status<CR>")
-    send_key_sync(ctx, ?\a)
-    assert %{id: @git_id, focused?: false} = Sidebar.active_left(ctx.sidebar_registry)
+  for interrupt <- [:physical, :bel, :palette] do
+    test "#{interrupt} interrupt returns Git Status focus to the file without closing it", %{
+      ctx: ctx,
+      source: source
+    } do
+      assert :ok = Sidebar.register_git_status(ctx.sidebar_registry, source)
+      send_keys_sync(ctx, "<SPC>osGit Status<CR>")
+      assert %{id: @git_id, focused?: true} = Sidebar.active_left(ctx.sidebar_registry)
+      assert buffer_cursor(ctx) == {0, 0}
 
-    send_keys_sync(ctx, "<SPC>osGit Status")
+      case unquote(interrupt) do
+        :physical -> send_key_sync(ctx, ?g, MingaEditor.Input.mod_ctrl())
+        :bel -> send_key_sync(ctx, ?\a)
+        :palette -> send_keys_sync(ctx, "<SPC>:Copy selection or interrupt<CR>")
+      end
 
-    assert %Item{id: {^source, @git_id}, active: true, annotation: nil} =
-             Picker.selected_item(picker_state(ctx))
+      assert %{id: @git_id, focused?: false} = Sidebar.active_left(ctx.sidebar_registry)
+      assert buffer_cursor(ctx) == {0, 0}
+      send_keys_sync(ctx, "j")
+      assert buffer_cursor(ctx) == {1, 0}
 
-    send_keys_sync(ctx, "<CR>")
-    assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, @git_id)
-    assert buffer_content(ctx) == "original file"
+      send_key_sync(ctx, ?g, MingaEditor.Input.mod_ctrl())
+      assert %{id: @git_id, focused?: false} = Sidebar.active_left(ctx.sidebar_registry)
+      assert buffer_cursor(ctx) == {1, 0}
+      assert buffer_content(ctx) == "original file\nsecond line\nthird line"
+
+      send_keys_sync(ctx, "<SPC>osGit Status")
+
+      assert %Item{id: {^source, @git_id}, active: true, annotation: nil} =
+               Picker.selected_item(picker_state(ctx))
+
+      send_keys_sync(ctx, "<CR>")
+      assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, @git_id)
+    end
   end
 
   test "a registered sidebar without a handler is discoverable but cannot run an action", %{

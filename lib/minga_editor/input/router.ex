@@ -12,6 +12,8 @@ defmodule MingaEditor.Input.Router do
   through `post_action_housekeeping/2`.
   """
 
+  import MingaEditor.Input.Interrupt, only: [is_interrupt_key: 2]
+
   alias Minga.Buffer
   alias Minga.Editing
   alias Minga.Extension.InvocationContext
@@ -183,7 +185,9 @@ defmodule MingaEditor.Input.Router do
   end
 
   @spec preclear_notice(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
-  defp preclear_notice(state, 7, 0), do: state
+  defp preclear_notice(state, codepoint, modifiers) when is_interrupt_key(codepoint, modifiers),
+    do: state
+
   defp preclear_notice(state, _codepoint, _modifiers), do: NoticeWorkflow.acknowledge(state)
 
   @spec answer_quit_prompt(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
