@@ -52,6 +52,7 @@ defmodule Minga.Events do
   | `:log_message`     | `LogMessageEvent`     | `text: String.t(), level: :debug \| :info \| :warning \| :error` |
   | `:agent_hook`      | `AgentHookEvent`        | `event, phase, tool_name, tool_call_id, tool_pattern` |
   | `:agent_tools_changed` | `AgentToolsChangedEvent` | `source: term()` |
+  | `:agent_model_discovery_changed` | map | `session: pid()`; resident model rows or notice changed |
   | `:inference_route_status_changed` | `MingaAgent.InferenceRoute.StatusChangedEvent` | `route_id: String.t(), short_name: String.t(), status: Status.t()` |
   | `:face_overrides_changed` | `FaceOverridesChangedEvent` | `buffer: pid(), overrides: map()` |
   | `:frontend_foreground_changed` | `FrontendForegroundChangedEvent` | `status: :foreground \| :background \| :unknown` |
@@ -514,6 +515,7 @@ defmodule Minga.Events do
           | :agent_desktop_notification
           | :agent_hook
           | :agent_tools_changed
+          | :agent_model_discovery_changed
           | :inference_route_status_changed
           | :background_subagent_started
           | :foreground_subagent_changed
@@ -735,6 +737,7 @@ defmodule Minga.Events do
         ) :: :ok
   @spec broadcast(:agent_mcp_servers_changed, map()) :: :ok
   @spec broadcast(:agent_tools_changed, AgentToolsChangedEvent.t()) :: :ok
+  @spec broadcast(:agent_model_discovery_changed, %{session: pid()}) :: :ok
   @spec broadcast(
           :inference_route_status_changed,
           MingaAgent.InferenceRoute.StatusChangedEvent.t()

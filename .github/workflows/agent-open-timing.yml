@@ -2,6 +2,15 @@ name: Shipping Agent-open timing
 
 on:
   workflow_dispatch:
+    inputs:
+      baseline_revision:
+        description: Optional full source SHA for an interleaved comparison on the same runner
+        type: string
+        default: ''
+      model_picker:
+        description: Also measure first frame, input-ready, and populated picker
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -9,7 +18,7 @@ permissions:
 jobs:
   terminal-agent-open:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       MIX_ENV: prod
       EXQLITE_USE_SYSTEM: ''
@@ -33,7 +42,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ steps.versions.outputs.go }}
-          cache-dependency-path: go/tui/go.sum
+          cache-dependency-path: go/go.sum
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ steps.versions.outputs.zig }}
@@ -63,15 +72,48 @@ jobs:
           mix native.build.tui
           mix compile --warnings-as-errors
           MINGA_RELEASE_ERTS_RECEIPT="$RUNNER_TEMP/agent-open-erts/receipt.json" mix release.tui --no-compile
+      - name: Assemble the baseline with the same runtime and toolchain
+        if: inputs.baseline_revision != ''
+        env:
+          BASELINE_REVISION: ${{ inputs.baseline_revision }}
+        run: |
+          set -euo pipefail
+          [[ "$BASELINE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags --depth=1 origin "$BASELINE_REVISION"
+          baseline="$RUNNER_TEMP/minga-timing-baseline"
+          git worktree add --detach "$baseline" "$BASELINE_REVISION"
+          cmp .tool-versions "$baseline/.tool-versions"
+          cmp scripts/release_erts_sources.json "$baseline/scripts/release_erts_sources.json"
+          cd "$baseline"
+          mix deps.get --only prod
+          mix native.build.tui
+          mix compile --warnings-as-errors
+          MINGA_RELEASE_ERTS_RECEIPT="$RUNNER_TEMP/agent-open-erts/receipt.json" mix release.tui --no-compile
       - name: Measure cold and warm opens
+        env:
+          BASELINE_REVISION: ${{ inputs.baseline_revision }}
+          MODEL_PICKER: ${{ inputs.model_picker }}
         run: |
           set -euo pipefail
           output="$RUNNER_TEMP/minga-agent-open-timing"
+          args=()
+          if [[ "$MODEL_PICKER" == "true" ]]; then
+            args+=(--model-picker)
+          fi
+          if [[ -n "$BASELINE_REVISION" ]]; then
+            args+=(--baseline-launcher "$RUNNER_TEMP/minga-timing-baseline/_build/prod/rel/minga/launchers/minga" --baseline-revision "$BASELINE_REVISION")
+          fi
           python scripts/journey_agent_open.py \
             --launcher _build/prod/rel/minga/launchers/minga \
-            --revision "$(git rev-parse HEAD)" --output "$output"
-          jq -r '.timing | to_entries[] | "- \(.key): n=\(.value.samples), p50 \(.value.p50_ms) ms, p95 \(.value.p95_ms) ms"' \
-            "$output/summary.json" >> "$GITHUB_STEP_SUMMARY"
+            --revision "$(git rev-parse HEAD)" --output "$output" "${args[@]}"
+          if [[ -n "$BASELINE_REVISION" ]]; then
+            for label in baseline candidate; do
+              printf '## %s\n' "$label" >> "$GITHUB_STEP_SUMMARY"
+              jq -r '.timing | to_entries[] | "- \(.key): n=\(.value.samples), p50 \(.value.p50_ms) ms, p95 \(.value.p95_ms) ms"' "$output/$label/summary.json" >> "$GITHUB_STEP_SUMMARY"
+            done
+          else
+            jq -r '.timing | to_entries[] | "- \(.key): n=\(.value.samples), p50 \(.value.p50_ms) ms, p95 \(.value.p95_ms) ms"' "$output/summary.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

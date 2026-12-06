@@ -8,8 +8,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/getminga/minga/go/tui/internal/generated"
-	"github.com/getminga/minga/go/tui/internal/protocol"
+	renderframe "github.com/getminga/minga/go/internal/frame"
+	"github.com/getminga/minga/go/internal/generated"
+	"github.com/getminga/minga/go/internal/protocol"
 )
 
 const reviewTestGeneration = 99
@@ -98,8 +99,8 @@ func reviewTreeFixture(t *testing.T, out chan []byte) (Model, protocol.Command) 
 	}
 	lease := protocol.Command{Kind: protocol.CommandTextPresentation, TextPresentation: protocol.TextPresentation{WindowID: 2, PresentationID: 42}}
 	model := applyTo(t, New(80, 24, out), beginFrame(1, 0), testThemeCommand(), protocol.Command{Kind: protocol.CommandWindowContent, Window: window}, source, lease, owner, chrome, commitFrame(1))
-	if model.lastFrameOutcome != frameOutcomeApplied {
-		t.Fatalf("Review fixture rejected: %+v", model.lastTerminalRejection)
+	if model.lastFrameOutcome != renderframe.Applied {
+		t.Fatalf("Review fixture rejected: %v", model.lastFrameOutcome)
 	}
 	return model, chrome
 }
@@ -242,7 +243,7 @@ func TestTaskReviewRejectedFrameCannotReplacePresentedNodes(t *testing.T) {
 		t.Fatal("staged Review painted before commit")
 	}
 	rejected := applyTo(t, staged, commitFrame(3))
-	if strings.Contains(renderedBody(rejected), "new title") || rejected.taskReviews[rankWindowID].target.offer != 100 {
+	if strings.Contains(renderedBody(rejected), "new title") || rejected.taskReviews[rankWindowID].Target.Offer != 100 {
 		t.Fatal("rejected Review replaced a committed document")
 	}
 	// A valid update changes only one node, retaining unrelated file fields.

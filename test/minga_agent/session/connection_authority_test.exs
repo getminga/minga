@@ -799,10 +799,14 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     owner = self()
 
     probe = fn ->
-      send(owner, {:apple_selection_probe, self()})
+      if Process.get(:controlled_apple_selection_probe) do
+        send(owner, {:apple_selection_probe, self()})
 
-      receive do
-        {:finish_apple_probe, result} -> result
+        receive do
+          {:finish_apple_probe, result} -> result
+        end
+      else
+        {:error, :helper_missing}
       end
     end
 
@@ -816,7 +820,13 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
       )
 
     original = target(session)
-    direct = Task.async(fn -> Session.set_model(session, "apple:system") end)
+
+    direct =
+      Task.async(fn ->
+        Process.put(:controlled_apple_selection_probe, true)
+        Session.set_model(session, "apple:system")
+      end)
+
     assert_receive {:apple_selection_probe, caller}
     assert caller == direct.pid
     assert Session.model_selection(session) == nil
@@ -826,7 +836,10 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert target(session) == original
 
     targeted =
-      Task.async(fn -> Session.set_model_for_target(session, original, "apple:system") end)
+      Task.async(fn ->
+        Process.put(:controlled_apple_selection_probe, true)
+        Session.set_model_for_target(session, original, "apple:system")
+      end)
 
     assert_receive {:apple_selection_probe, caller}
     assert caller == targeted.pid
@@ -835,6 +848,8 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     send(caller, {:finish_apple_probe, {:ok, 4_096}})
     assert {:error, :stale_target} = Task.await(targeted)
     assert Session.model_selection(session) == nil
+
+    Process.put(:controlled_apple_selection_probe, true)
 
     assert {:error, :stale_target} =
              Session.set_model_for_target(session, original, "apple:system")

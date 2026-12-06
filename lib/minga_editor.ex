@@ -409,6 +409,7 @@ defmodule MingaEditor do
     EventBus.subscribe(:option_changed, events_registry)
     EventBus.subscribe(:extension_updates_available, events_registry)
     EventBus.subscribe(:inference_route_status_changed, events_registry)
+    EventBus.subscribe(:agent_model_discovery_changed, events_registry)
 
     if state.frontend.backend != :headless do
       Startup.announce_git_extended_opt_in(state.workspace.file_tree.project_root)
@@ -2207,6 +2208,16 @@ defmodule MingaEditor do
        ) do
     state = MingaEditor.Agent.ConnectionSetup.oauth_saved(state, target)
     {:noreply, schedule_render(state, 16)}
+  end
+
+  defp route_agent_event(state, session, {:model_discovery_updated, revision, ids})
+       when is_integer(revision) and revision > 0 and is_list(ids) do
+    next =
+      state
+      |> MingaEditor.UI.Picker.AgentModelSource.remote_discovery_changed(session, revision, ids)
+      |> MingaEditor.Commands.AgentSubStates.remote_discovery_changed(session, revision, ids)
+
+    {:noreply, if(next == state, do: state, else: schedule_render(next, 16))}
   end
 
   defp route_agent_event(state, session_pid, event) do

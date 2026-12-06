@@ -24,7 +24,6 @@ defmodule MingaEditor.Agent.SlashCommand do
   alias MingaEditor.Remote.SessionClient
   alias Minga.Config
   alias Minga.Core.Plural
-  alias Minga.Log
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
   alias MingaEditor.State.Conversations
@@ -143,11 +142,21 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec completion_candidates(state(), String.t()) :: [completion_candidate()]
   def completion_candidates(state, input) when is_binary(input) do
     if model_argument_input?(input) do
-      model_completion_candidates(available_model_entries(state), input)
+      cached_model_completions(state, input)
     else
       input
       |> completions()
       |> Enum.map(&command_completion_candidate/1)
+    end
+  end
+
+  @spec cached_model_completions(state(), String.t()) :: [completion_candidate()]
+  defp cached_model_completions(state, input) do
+    with session when is_pid(session) <- Conversations.session(state),
+         {:ok, entries, _token} <- cached_model_entries(session) do
+      model_completion_candidates(input, entries)
+    else
+      _unavailable -> []
     end
   end
 
@@ -172,7 +181,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     %{label: name, insert: name, description: description}
   end
 
-  @doc "Returns whether slash input is completing a model argument."
+  @doc "Whether the slash input is completing a model argument rather than a command name."
   @spec model_argument_input?(String.t()) :: boolean()
   def model_argument_input?(input), do: String.match?(input, ~r/^model\s+/)
 
@@ -183,9 +192,9 @@ defmodule MingaEditor.Agent.SlashCommand do
     |> String.trim_leading()
   end
 
-  @doc "Filters an already discovered model inventory without querying the Session."
-  @spec model_completion_candidates([map()], String.t()) :: [completion_candidate()]
-  def model_completion_candidates(entries, input) do
+  @doc "Filters prepared exact model routes for the current model argument."
+  @spec model_completion_candidates(String.t(), [model_entry()]) :: [completion_candidate()]
+  def model_completion_candidates(input, entries) do
     entries
     |> filter_model_entries(model_argument_prefix(input))
     |> Enum.map(&model_completion_candidate/1)
@@ -247,75 +256,32 @@ defmodule MingaEditor.Agent.SlashCommand do
     end)
   end
 
-  @spec available_model_entries(state()) :: [map()]
-  defp available_model_entries(state) do
-    case MingaEditor.State.Conversations.session(state) do
-      session when is_pid(session) -> safe_session_models(session)
-      _no_session -> []
-    end
-  end
+  @typedoc "An exact route identity and its selection, prepared for slash argument filtering."
+  @type model_entry :: {String.t(), ModelSelection.t()}
 
-  @spec safe_session_models(pid()) :: [map()]
-  defp safe_session_models(session) do
-    # minga:allow-blocking — explicit cached-inventory query; interactive argument lookup uses SlashModelCompletion.
-    case Session.get_available_models(session) do
-      {:ok, candidates} when is_list(candidates) ->
-        model_entries(candidates)
-
-      {:error, reason} ->
-        Log.warning(
-          :agent,
-          "Slash model completion failed for session #{inspect(session)}: #{inspect(reason)}"
-        )
-
-        []
-
-      unexpected ->
-        Log.warning(
-          :agent,
-          "Slash model completion returned an invalid result for session #{inspect(session)}: #{inspect(unexpected)}"
-        )
-
-        []
-    end
-  catch
-    :exit, reason ->
-      Log.warning(
-        :agent,
-        "Slash model completion lost session #{inspect(session)}: #{inspect(reason)}"
-      )
-
-      []
-  end
-
-  @doc "Projects exact executable selections into searchable completion entries."
-  @spec model_entries([term()]) :: [map()]
+  @doc "Prepares candidate identities once for a completion query."
+  @spec model_entries([ModelCandidate.t()]) :: [model_entry()]
   def model_entries(candidates) do
-    Enum.flat_map(candidates, fn
-      %ModelCandidate{selection: selection, favorite: favorite} ->
-        route = selection.route
+    for %ModelCandidate{selection: selection} <- candidates do
+      {ModelSelection.id(selection), selection}
+    end
+  end
 
-        [
-          %{
-            "id" => ModelSelection.id(selection),
-            "name" => route.display_name,
-            "model_id" => route.model_id,
-            "provider" => route.model_provider,
-            "route" => completion_route_name(route),
-            "protocol" => route.execution.wire_protocol,
-            "endpoint" => route_endpoint(route.execution),
-            "credential" => ModelSelection.credential_id(selection.credential),
-            "support" => :unverified,
-            "favorite" => favorite,
-            "context_window" => selection.policy.limits.context,
-            "cost" => selection.policy.cost,
-            "capabilities" => selection.policy.capabilities
-          }
-        ]
+  @doc "Reads the native resident snapshot. Other backends require a worker lookup."
+  @spec cached_model_entries(pid()) ::
+          {:ok, [model_entry()], MingaAgent.ModelDiscovery.token() | nil} | :unavailable
+  def cached_model_entries(session) do
+    case Session.cached_available_models(session) do
+      {:ok, candidates, _notice, validity} ->
+        if Session.model_discovery_current?(session, validity) do
+          {:ok, model_entries(candidates), validity}
+        else
+          {:ok, [], nil}
+        end
 
-      _invalid ->
-        []
-    end)
+      :unavailable ->
+        :unavailable
+    end
   end
 
   @spec completion_route_name(ModelSelection.Route.t()) :: String.t()
@@ -328,92 +294,64 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp route_endpoint(%{transport: "in_process"}), do: "On device"
   defp route_endpoint(%{base_url: base_url, path: path}), do: base_url <> path
 
-  @spec filter_model_entries([map()], String.t()) :: [map()]
+  @spec filter_model_entries([model_entry()], String.t()) :: [model_entry()]
   defp filter_model_entries(entries, ""), do: entries
 
   defp filter_model_entries(entries, prefix) do
     lower = String.downcase(prefix)
 
     entries
-    |> Enum.filter(fn model ->
-      [
-        model_id(model),
-        model_name(model),
-        model_provider(model),
-        model["model_id"],
-        model["route"]
-      ]
+    |> Enum.filter(fn {id, selection} ->
+      route = selection.route
+
+      [id, route.display_name, route.model_id, route.model_provider, completion_route_name(route)]
       |> Enum.any?(&String.contains?(String.downcase(&1), lower))
     end)
-    |> Enum.sort_by(fn model ->
-      id = model_id(model) |> String.downcase()
-      name = model_name(model) |> String.downcase()
+    |> Enum.sort_by(fn {id, selection} ->
+      id = String.downcase(id)
+      name = String.downcase(selection.route.display_name)
 
-      case {String.starts_with?(id, lower), String.starts_with?(name, lower)} do
-        {true, _} -> {0, id}
-        {_, true} -> {1, id}
-        _ -> {2, id}
+      cond do
+        String.starts_with?(id, lower) -> {0, id}
+        String.starts_with?(name, lower) -> {1, id}
+        true -> {2, id}
       end
     end)
   end
 
-  @spec model_completion_candidate(map()) :: completion_candidate()
-  defp model_completion_candidate(model) do
-    id = model_id(model)
-
+  @spec model_completion_candidate(model_entry()) :: completion_candidate()
+  defp model_completion_candidate({id, selection}) do
     %{
-      label: "#{model_name(model)} · #{model["route"]}",
+      label: "#{selection.route.display_name} · #{completion_route_name(selection.route)}",
       insert: "model #{id}",
-      description: model_description(model)
+      description: model_description(selection)
     }
   end
 
-  @spec model_description(map()) :: String.t()
-  defp model_description(model) do
-    route =
-      case {Map.get(model, "protocol"), Map.get(model, "support")} do
-        {protocol, :verified} when is_binary(protocol) -> "#{protocol} verified"
-        {protocol, _support} when is_binary(protocol) -> "#{protocol} unverified"
-        _other -> ""
-      end
+  @spec model_description(ModelSelection.t()) :: String.t()
+  defp model_description(selection) do
+    route = selection.route
 
     [
-      model_name(model),
-      model_provider(model),
-      route,
-      model_endpoint(model),
-      model_credential(model),
-      model_capabilities(model),
-      model_context(model)
+      route.display_name,
+      route.model_provider,
+      "#{route.execution.wire_protocol} unverified",
+      route_endpoint(route.execution),
+      ModelSelection.credential_id(selection.credential),
+      model_capabilities(selection.policy.capabilities),
+      model_context(selection.policy.limits.context)
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("  ")
   end
 
-  @spec model_id(map()) :: String.t()
-  defp model_id(model), do: model |> Map.get("id", "") |> to_string()
-
-  @spec model_name(map()) :: String.t()
-  defp model_name(model), do: model |> Map.get("name", model_id(model)) |> to_string()
-
-  @spec model_provider(map()) :: String.t()
-  defp model_provider(model), do: model |> Map.get("provider", "") |> to_string()
-
-  @spec model_endpoint(map()) :: String.t()
-  defp model_endpoint(model), do: model |> Map.get("endpoint", "") |> to_string()
-
-  @spec model_credential(map()) :: String.t()
-  defp model_credential(model), do: model |> Map.get("credential", "") |> to_string()
-
   @spec model_capabilities(map()) :: String.t()
-  defp model_capabilities(%{"capabilities" => capabilities}) do
-    tools = capability_label(Map.get(capabilities, :tools))
-    images = capability_label(Map.get(capabilities, :images))
-    streaming = capability_label(Map.get(capabilities, :streaming))
+  defp model_capabilities(capabilities) do
+    tools = capability_label(capabilities.tools)
+    images = capability_label(capabilities.images)
+    streaming = capability_label(capabilities.streaming)
     "tools #{tools}, images #{images}, streaming #{streaming}"
   end
-
-  defp model_capabilities(_model), do: ""
 
   @spec capability_label(ModelSelection.capability() | nil) :: String.t()
   defp capability_label(true), do: "yes"
@@ -421,11 +359,9 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp capability_label(:unknown), do: "unknown"
   defp capability_label(nil), do: "unknown"
 
-  @spec model_context(map()) :: String.t()
-  defp model_context(%{"context_window" => ctx}) when is_integer(ctx) and ctx >= 1000,
-    do: "#{div(ctx, 1000)}k ctx"
-
-  defp model_context(_model), do: ""
+  @spec model_context(integer() | nil) :: String.t()
+  defp model_context(ctx) when is_integer(ctx) and ctx >= 1000, do: "#{div(ctx, 1000)}k ctx"
+  defp model_context(_ctx), do: ""
 
   @doc """
   Returns true if the given text is a slash command (starts with /).

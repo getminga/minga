@@ -42,10 +42,10 @@ graph LR
         SW_RENDER --> SW_WIN
     end
 
-    subgraph GTK["GTK4 (Linux, planned)"]
+    subgraph GTK["GTK4 (Linux)"]
         GTK_PROTO["Protocol<br/>decoder/encoder"]
         GTK_CHROME["GTK4<br/>native chrome"]
-        GTK_RENDER["Cairo/GL<br/>editor surface"]
+        GTK_RENDER["Pango + Cairo<br/>editor surface"]
 
         GTK_PROTO --> GTK_CHROME
         GTK_PROTO --> GTK_RENDER
@@ -65,8 +65,8 @@ graph LR
     PORT -- "render commands + GUI chrome" --> SW_PROTO
     SW_PROTO -- "input events" --> PORT
 
-    PORT -. "render commands + GUI chrome" .-> GTK_PROTO
-    GTK_PROTO -. "input events" .-> PORT
+    PORT -- "render commands + GUI chrome" --> GTK_PROTO
+    GTK_PROTO -- "input events" --> PORT
 
     PORT -- "render commands + GUI chrome" --> GO_PROTO
     GO_PROTO -- "input events" --> PORT
@@ -283,6 +283,8 @@ graph TD
     SVC --> AGENTREG["Agent contribution registries"]
     SVC --> ROUTEREG["InferenceRouteRegistry<br/><i>contributed model routes</i>"]
     SVC --> LOADER["Config.Loader"]
+    SVC --> MODELDISCSUP["ModelDiscovery.Supervisor<br/><i>DynamicSupervisor</i>"]
+    MODELDISCSUP --> MODELDISC["ModelDiscovery<br/><i>lazy resident model inventory</i>"]
     SVC --> LSPSUP["LSP.Supervisor<br/><i>DynamicSupervisor</i>"]
     LSPSUP --> LSP1["LSP Client: elixir-ls"]
     LSPSUP --> LSP2["LSP Client: lua-ls"]
@@ -376,7 +378,7 @@ The BEAM is excellent at concurrency and isolation. It is terrible at putting pi
 Minga's frontends use the best native toolkit for their rendering surface, but they consume one BEAM-owned Semantic UI contract for shared visible UI:
 
 - **macOS: Swift + Metal.** SwiftUI renders chrome (breadcrumb, file tree, status bar, popups) as native views. Metal renders the editor text surface with GPU-accelerated glyph rasterization via CoreText. This gives macOS users native scrolling, system fonts, trackpad gestures, and full accessibility support.
-- **Linux: GTK4 (planned).** GTK4 widgets for chrome, Cairo or OpenGL for the text surface. Native Wayland/X11 integration, IME support, system theming.
+- **Linux: Go + GTK4.** GTK renders the editing controls and exposes named panes and visible document text to screen readers. Pango lays out the editor text and Cairo draws it. The GTK and terminal frontends share the Go protocol decoder, frame transaction and resident row store. On Wayland or X11, `minga` opens the GTK frontend when installed; use `minga --tui` for the terminal.
 - **Terminal: Go + Bubble Tea.** The terminal frontend is a semantic Charm/Bubble Tea client that renders the same Semantic UI models as native GUI clients, and it is the only terminal frontend. The launch path is BEAM-owned: Minga starts the editor core, spawns the Go renderer as a Port, and passes `MINGA_TTY` so Go can drive the real terminal while stdin/stdout remain the packet protocol. See [Charm TUI Renderer](CHARM_TUI.md).
 - **Parser: Zig + tree-sitter.** Zig remains parser infrastructure (the `minga-parser` Port); it embeds the tree-sitter C grammars directly and stays in place regardless of the terminal frontend choice.
 
@@ -446,7 +448,7 @@ The subagent peek keeps the parent transcript and its result intact while the se
 
 Completed single-file edits attach an admitted local source receipt to the exact transcript invocation. The resident `gui_agent_transcript` stream (`0x86`) carries the verified filename and an opaque source offer separately from retained tool output. Both frontends echo the message ID and offer with `agent_open_transcript_source` (`0x81`); the Editor revalidates the conversation, projection and current project before using the ordinary file opener. The frontend never supplies a local pathname.
 
-Any process that implements the frontend behavior and speaks this protocol can serve as a Minga rendering backend. Frontend identity is opaque to product behavior; capabilities describe the surface and feature support. The macOS Swift frontend is the polish reference, the Go terminal frontend is the only terminal frontend, and GTK4 remains planned for Linux.
+Any process that implements the frontend behavior and speaks this protocol can serve as a Minga rendering backend. Frontend identity is opaque to product behavior; capabilities describe the surface and feature support. The macOS Swift frontend is the polish reference, GTK4 is the native Linux editor, and the Go terminal frontend is the only terminal frontend.
 
 ### The Render Model and the rendering pipeline
 

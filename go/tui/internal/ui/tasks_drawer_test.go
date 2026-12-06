@@ -8,8 +8,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/getminga/minga/go/tui/internal/generated"
-	"github.com/getminga/minga/go/tui/internal/protocol"
+	"github.com/getminga/minga/go/internal/generated"
+	"github.com/getminga/minga/go/internal/protocol"
+	"github.com/getminga/minga/go/internal/tasks"
 )
 
 func tasksDrawerModel(t *testing.T, focused uint8) Model {
@@ -23,14 +24,14 @@ func tasksDrawerModel(t *testing.T, focused uint8) Model {
 			Hints:    []generated.TasksDrawerHint{{Key: "/", Label: "Filter"}, {Key: "esc", Label: "Clear filter"}, {Key: "j/k", Label: "move"}, {Key: "q", Label: "close"}},
 			Rows: []generated.TasksDrawerRow{
 				{
-					ID: "t1", Flags: tasksDrawerRowFlagSelected, State: 2, Title: "Add tests for the classifier",
+					ID: "t1", Flags: tasks.Selected, State: 2, Title: "Add tests for the classifier",
 					Words: "Needs you · wants to change a file", Age: "2m",
 					Detail:        []generated.TasksDrawerLine{{Text: "Create test/usage_limit_test.exs +86"}},
 					Actions:       []generated.TasksDrawerHint{{Key: "y", Label: "Approve once"}, {Key: "n", Label: "Deny"}},
 					ApprovalOffer: 51,
 				},
 				{ID: "t2", State: 1, Title: "Show the plan limit", Words: "Running edit_file", Age: "4m"},
-				{ID: "t2.s1", Depth: 1, Flags: tasksDrawerRowFlagLast, State: 1, Title: "Fact-check", Words: "Working", Age: "now"},
+				{ID: "t2.s1", Depth: 1, Flags: tasks.LastChild, State: 1, Title: "Fact-check", Words: "Working", Age: "now"},
 			},
 		}},
 	}
@@ -115,11 +116,13 @@ func TestTasksDrawerKeyKeepsItsPaintedOfferAcrossNewCommits(t *testing.T) {
 	}
 	replaced := model.chrome[generated.OPGuiTasksDrawer]
 	replaced.TasksDrawer.KeyOffer = 52
+	replaced.TasksDrawer.Rows[0].ApprovalOffer = 52
 	model.chrome[generated.OPGuiTasksDrawer] = replaced
 	model.View()
 	fresh := model.tasksKeyboard.current
 	repeated := tea.KeyPressMsg(tea.Key{Code: 'n', Mod: tea.ModAlt, IsRepeat: true})
 	replaced.TasksDrawer.KeyOffer = 0
+	replaced.TasksDrawer.Rows[0].ApprovalOffer = 0
 	model.chrome[generated.OPGuiTasksDrawer] = replaced
 	model.View()
 	answerless := model.tasksKeyboard.current
@@ -230,7 +233,7 @@ func TestTasksApprovalLabelsDistinguishLongTargetsAt80By24(t *testing.T) {
 		drawer.TasksDrawer.Rows[0].Detail[0].Text = title
 		drawer.TasksDrawer.Rows[0].ApprovalOffer = offer
 		drawer.TasksDrawer.KeyOffer = offer
-		drawer.TasksDrawer.View = tasksDrawerViewList
+		drawer.TasksDrawer.View = tasks.ListView
 		model.chrome[generated.OPGuiTasksDrawer] = drawer
 		delete(model.chrome, generated.OPGuiActMenu)
 		model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 14}}
@@ -244,7 +247,7 @@ func TestTasksApprovalLabelsDistinguishLongTargetsAt80By24(t *testing.T) {
 			t.Fatalf("drawer click = %x for %s", got.packet, filename)
 		}
 
-		drawer.TasksDrawer.View, drawer.TasksDrawer.ViewTitle = tasksDrawerViewDiff, title
+		drawer.TasksDrawer.View, drawer.TasksDrawer.ViewTitle = tasks.DiffView, title
 		model.chrome[generated.OPGuiTasksDrawer] = drawer
 		if shown := model.View(); !strings.Contains(ansi.Strip(shown.Content), filename) {
 			t.Fatalf("Diff clipped the request filename on 80×24:\n%s", ansi.Strip(shown.Content))
@@ -334,7 +337,7 @@ func TestTasksDrawerShowsADiffFromItsOffsetAndAsksItsQuestion(t *testing.T) {
 	model := New(100, 24, nil)
 	drawer := generated.GuiTasksDrawerFields{
 		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks",
-		View: tasksDrawerViewDiff, ViewTitle: "Add tests · Create a_test.exs +2", ViewOffset: 1,
+		View: tasks.DiffView, ViewTitle: "Add tests · Create a_test.exs +2", ViewOffset: 1,
 		ViewLines: []generated.TasksDrawerLine{{Text: "@@ -0,0 +1,2 @@"}, {Text: "+ defmodule ATest do"}, {Text: "+ end"}},
 		Prompt:    "Stop “Plan limit”? y stop · n keep it running",
 	}
@@ -355,7 +358,7 @@ func TestTasksDrawerKeepsTheSelectedRowOnScreen(t *testing.T) {
 	for _, title := range []string{"one", "two", "three", "four", "five", "six", "seven"} {
 		rows = append(rows, generated.TasksDrawerRow{ID: title, State: 1, Title: title, Words: "Working"})
 	}
-	rows[6].Flags = tasksDrawerRowFlagSelected
+	rows[6].Flags = tasks.Selected
 	drawer := generated.GuiTasksDrawerFields{Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks", Rows: rows}
 	text := ansi.Strip(strings.Join(model.renderTasksDrawer(drawer, 100, 6), "\n"))
 	if !strings.Contains(text, "seven") || strings.Contains(text, " one ") {
@@ -432,7 +435,7 @@ func TestNarrowTasksDrawerRowsCutWithEllipsisAndKeepTheirGaps(t *testing.T) {
 	}
 
 	asking := generated.TasksDrawerRow{
-		ID: "t1", Flags: tasksDrawerRowFlagSelected, State: 2, Title: "Add tests",
+		ID: "t1", Flags: tasks.Selected, State: 2, Title: "Add tests",
 		Words: "Needs you · wants to change a file", Age: "2m",
 		Detail: []generated.TasksDrawerLine{{Text: "Create test/usage_limit_test.exs +86"}},
 		Actions: []generated.TasksDrawerHint{
@@ -464,7 +467,7 @@ func TestNarrowTasksDrawerRowsCutWithEllipsisAndKeepTheirGaps(t *testing.T) {
 func TestNarrowTasksDrawerViewHeadingKeepsItsTrailingInset(t *testing.T) {
 	model := New(100, 24, nil)
 	drawer := generated.GuiTasksDrawerFields{
-		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks", View: tasksDrawerViewDiff,
+		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks", View: tasks.DiffView,
 		ViewTitle: "Add tests for the usage-limit classifier · Create test/minga_agent/usage_limit_test.exs +86",
 		ViewLines: []generated.TasksDrawerLine{{Text: "+ defmodule ATest do"}},
 	}

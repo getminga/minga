@@ -59,6 +59,7 @@ defmodule MingaAgent.ModelResolverTest do
     ]
 
     assert ModelResolver.candidates(opts) == []
+    assert ModelResolver.candidates(Keyword.put(opts, :current, "ms2_previous_selection")) == []
   end
 
   test "an unsupported credential does not enable catalog discovery" do
@@ -313,6 +314,33 @@ defmodule MingaAgent.ModelResolverTest do
              ModelResolver.resolve(api_key_id, oauth_only)
 
     assert message =~ "The exact saved route is no longer available"
+  end
+
+  test "provider-scoped listing preserves ambiguity of a bare model alias" do
+    openai_model = %{@catalog_model | aliases: ["shared-alias"]}
+
+    other_provider = %{
+      @catalog_model
+      | id: "other-model",
+        provider: :google,
+        aliases: ["shared-alias"]
+    }
+
+    opts =
+      Snapshot.new(%{"openai" => :env}, nil)
+      |> resolver_opts()
+      |> Keyword.put(:models, [openai_model, other_provider])
+
+    assert [candidate] = ModelResolver.candidates(opts)
+    assert candidate.selection.route.model_provider == "openai"
+
+    assert {:ok, selected} = ModelResolver.resolve("openai:not-a-codex-name", opts)
+    assert candidate.selection == selected
+
+    assert {:error, {:invalid_model_selection, message}} =
+             ModelResolver.resolve("shared-alias", opts)
+
+    assert message =~ "ambiguous"
   end
 
   test "account discovery exposes only listed wire IDs without hiding API-key routes" do

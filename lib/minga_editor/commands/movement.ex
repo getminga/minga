@@ -51,6 +51,7 @@ defmodule MingaEditor.Commands.Movement do
   @command_specs [
     {:move_left, "Move cursor left", true},
     {:move_right, "Move cursor right", true},
+    {:move_after_character, "Move after the current character on this line", true},
     {:move_up, "Move cursor up", true},
     {:move_down, "Move cursor down", true},
     {:move_logical_up, "Move cursor up (logical line)", true},
@@ -152,6 +153,11 @@ defmodule MingaEditor.Commands.Movement do
     end
 
     state |> reset_desired_col() |> discard_stale_replace_history()
+  end
+
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :move_after_character) do
+    Buffer.move_after_character(buf)
+    reset_desired_col(state)
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}, editing: editing}} = state, :move_up) do

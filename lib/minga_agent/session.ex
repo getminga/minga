@@ -22,7 +22,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Branch
   alias MingaAgent.Checklist
   alias Minga.Extension.CodeLease
-  alias MingaAgent.CodexModels
+  alias MingaAgent.ModelDiscovery
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Credentials
   alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
@@ -181,11 +181,7 @@ defmodule MingaAgent.Session do
           model_selection: ModelSelection.t() | nil,
           model_defaults: {Options.server(), GenServer.server()} | nil,
           unresolved_route: unresolved_route() | nil,
-          model_discovery:
-            {:atomics.atomics_ref(), CodexModels.result(),
-             ModelResolver.apple_availability() | nil}
-            | nil,
-          model_discovery_request: reference() | nil,
+          model_discovery_opts: keyword() | nil,
           apple_selection_probe:
             {reference(), pid(), ConnectionTarget.t(), ModelResolver.intent()} | nil,
           pending_model_change: ModelSelection.t() | String.t() | nil,
@@ -1189,52 +1185,54 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :get_available_models, 10_000)
   end
 
-  @doc "Refreshes model and contributed route availability in the calling worker and lists available routes."
+  @doc "Reads the local native session's prepared model snapshot without calling the Session."
+  @spec cached_available_models(pid()) :: ModelDiscovery.snapshot() | :unavailable
+  def cached_available_models(session), do: ModelDiscovery.cached(session)
+
+  @doc "Requests a stale inventory refresh without waiting. Remote sessions use their own node."
+  @spec request_model_discovery(pid()) :: :ok
+  def request_model_discovery(session) when is_pid(session) and node(session) == node(),
+    do: ModelDiscovery.request(session)
+
+  def request_model_discovery(session) when is_pid(session),
+    do: GenServer.cast({ModelDiscovery, node(session)}, {:request, session, false})
+
+  def request_model_discovery(_session), do: :ok
+
+  @doc "Reads the authoritative resident rows in a calling worker, including for remote sessions."
+  @spec remote_cached_available_models(pid()) ::
+          {:ok, [ModelCandidate.t()], String.t() | nil, pos_integer()} | :unavailable
+  def remote_cached_available_models(session) when is_pid(session) do
+    :erpc.call(node(session), ModelDiscovery, :remote_cached, [session])
+  catch
+    :error, {:erpc, _reason} -> :unavailable
+  end
+
+  @doc "Waits for discovery in a calling worker, on the session's authoritative node."
   @spec discover_available_models(GenServer.server()) ::
-          {:ok, term(), String.t() | :superseded | nil, :atomics.atomics_ref() | nil}
-          | {:error, term()}
+          ModelDiscovery.snapshot() | {:error, term()}
   def discover_available_models(session) do
-    case GenServer.call(session, :begin_model_discovery) do
-      {:native, ref, credential, credential_opts, resolver_opts} ->
-        refresh_inference_routes(resolver_opts, credential_opts)
-        apple = ModelResolver.apple_availability(resolver_opts)
-        codex = fetch_codex_models(credential, credential_opts)
-        GenServer.call(session, {:finish_model_discovery, ref, credential, codex, apple})
+    case GenServer.call(session, :model_discovery_context) do
+      {:native, pid, selection, opts} ->
+        case :erpc.call(node(pid), ModelDiscovery, :await, [pid, selection, opts]) do
+          :unavailable ->
+            {:error, :discovery_unavailable}
+
+          {:ok, candidates, notice, _validity} when node(pid) != node() ->
+            {:ok, candidates, notice, nil}
+
+          snapshot ->
+            snapshot
+        end
 
       :local ->
         with {:ok, candidates} <- get_available_models(session), do: {:ok, candidates, nil, nil}
     end
   end
 
-  # Route availability callbacks run in this calling worker, never in the Session or Editor process.
-  @spec refresh_inference_routes(keyword(), keyword()) :: :ok
-  defp refresh_inference_routes(resolver_opts, credential_opts) do
-    resolver_opts
-    |> inference_route_registry()
-    |> MingaAgent.InferenceRouteRegistry.refresh_availability(
-      route_credential_fn: route_credential_fn(credential_opts)
-    )
-
-    :ok
-  catch
-    :exit, _reason -> :ok
-  end
-
   @spec inference_route_registry(keyword()) :: GenServer.server()
   defp inference_route_registry(resolver_opts),
     do: Keyword.get(resolver_opts, :inference_routes, MingaAgent.InferenceRouteRegistry)
-
-  @spec route_credential_fn(keyword()) ::
-          (String.t() ->
-             {:ok, MingaAgent.InferenceRoute.route_credential()} | {:error, String.t()})
-  defp route_credential_fn(credential_opts) do
-    fn route_id ->
-      case MingaAgent.Credentials.route_credential(route_id, credential_opts) do
-        {:ok, credential} -> {:ok, credential}
-        {:error, {:route_unavailable, remedy}} -> {:error, remedy}
-      end
-    end
-  end
 
   @doc """
   Lists registered model routes that declare a setup action. Runs in the calling worker.
@@ -1258,31 +1256,21 @@ defmodule MingaAgent.Session do
   @spec check_inference_route(GenServer.server(), String.t()) ::
           {:ok, MingaAgent.InferenceRouteRegistry.Entry.t()} | {:error, :unsupported | :not_found}
   def check_inference_route(session, route_id) when is_binary(route_id) do
-    with {:ok, registry, credential_opts} <- GenServer.call(session, :inference_route_context) do
-      registry
-      |> MingaAgent.InferenceRouteRegistry.refresh_availability(
-        route_ids: [route_id],
-        route_credential_fn: route_credential_fn(credential_opts)
-      )
-      |> Enum.find(&(&1.spec.id == route_id))
-      |> case do
-        nil -> {:error, :not_found}
-        entry -> {:ok, entry}
-      end
+    case GenServer.call(session, :model_discovery_context) do
+      {:native, pid, selection, opts} ->
+        :erpc.call(node(pid), ModelDiscovery, :check_route, [pid, selection, opts, route_id])
+
+      :local ->
+        {:error, :unsupported}
     end
   catch
     :exit, _reason -> {:error, :not_found}
   end
 
-  @spec fetch_codex_models(ModelSelection.Credential.OAuth.t() | nil, keyword()) ::
-          CodexModels.result()
-  defp fetch_codex_models(nil, _opts), do: {:error, :not_loaded}
-  defp fetch_codex_models(credential, opts), do: CodexModels.fetch(credential, opts)
-
   @doc "Checks discovery publication without calling the Session process."
-  @spec model_discovery_current?(pid(), :atomics.atomics_ref()) :: boolean()
+  @spec model_discovery_current?(pid(), ModelDiscovery.token()) :: boolean()
   def model_discovery_current?(session, validity) do
-    Process.alive?(session) and :atomics.get(validity, 1) == 1
+    ModelDiscovery.current?(session, validity)
   end
 
   @doc "Fetches available commands from the provider."
@@ -1857,8 +1845,10 @@ defmodule MingaAgent.Session do
       model_selection: model_selection,
       model_defaults: Keyword.get(opts, :model_defaults),
       unresolved_route: nil,
-      model_discovery: nil,
-      model_discovery_request: nil,
+      model_discovery_opts:
+        if(provider_module == MingaAgent.Providers.Native,
+          do: discovery_context_opts(opts, provider_opts)
+        ),
       apple_selection_probe: nil,
       pending_model_change: nil,
       pending_thinking_level: if(model_selection, do: nil, else: initial_reasoning),
@@ -1897,6 +1887,10 @@ defmodule MingaAgent.Session do
         Keyword.get(opts, :subscribers, []),
         Keyword.get(opts, :start_token)
       )
+
+    if is_list(state.model_discovery_opts) do
+      ModelDiscovery.register(self(), state.model_selection, state.model_discovery_opts)
+    end
 
     # Start configured providers asynchronously; unconfigured sessions retain drafts.
     if credentials_configured? do
@@ -2852,58 +2846,30 @@ defmodule MingaAgent.Session do
     {:reply, state.model_selection, state}
   end
 
-  def handle_call(:begin_model_discovery, _from, state)
-      when state.provider.module == MingaAgent.Providers.Native do
-    credential = state.credentials_snapshot_fn.().oauth_ref
-    ref = make_ref()
-    credential_opts = Keyword.get(state.provider.opts, :credential_opts, [])
-    resolver_opts = Keyword.get(state.provider.opts, :model_resolver_opts, [])
-
-    {:reply, {:native, ref, credential, credential_opts, resolver_opts},
-     %{state | model_discovery_request: ref}}
+  def handle_call(:model_discovery_context, _from, %{model_discovery_opts: opts} = state)
+      when is_list(opts) do
+    {:reply, {:native, self(), state.model_selection, opts}, state}
   end
 
-  def handle_call(:begin_model_discovery, _from, state), do: {:reply, :local, state}
+  def handle_call(:model_discovery_context, _from, state), do: {:reply, :local, state}
 
   def handle_call(:inference_route_context, _from, state)
       when state.provider.module == MingaAgent.Providers.Native do
     resolver_opts = Keyword.get(state.provider.opts, :model_resolver_opts, [])
     credential_opts = Keyword.get(state.provider.opts, :credential_opts, [])
-    {:reply, {:ok, inference_route_registry(resolver_opts), credential_opts}, state}
+
+    case GenServer.whereis(inference_route_registry(resolver_opts)) do
+      pid when is_pid(pid) -> {:reply, {:ok, pid, credential_opts}, state}
+      nil -> {:reply, {:error, :unsupported}, state}
+    end
   end
 
   def handle_call(:inference_route_context, _from, state),
     do: {:reply, {:error, :unsupported}, state}
 
-  def handle_call(
-        {:finish_model_discovery, ref, credential, codex, apple},
-        _from,
-        %{model_discovery_request: ref} = state
-      )
-      when is_reference(ref) do
-    snapshot = state.credentials_snapshot_fn.()
-
-    if credential == snapshot.oauth_ref do
-      state = invalidate_model_discovery(state)
-      validity = :atomics.new(1, [])
-      :atomics.put(validity, 1, 1)
-      state = %{state | model_discovery: {validity, codex, apple}}
-
-      notice = model_discovery_notice(credential, codex, apple, state.model_selection)
-      candidates = discovered_model_candidates(state, snapshot)
-      {:reply, {:ok, candidates, notice, validity}, state}
-    else
-      {:reply, local_model_discovery(state, snapshot), invalidate_model_discovery(state)}
-    end
-  end
-
-  def handle_call({:finish_model_discovery, _ref, _credential, _codex, _apple}, _from, state) do
-    {:reply, local_model_discovery(state, state.credentials_snapshot_fn.()), state}
-  end
-
   def handle_call(:get_available_models, _from, state)
       when state.provider.module == MingaAgent.Providers.Native do
-    {:reply, {:ok, discovered_model_candidates(state, state.credentials_snapshot_fn.())}, state}
+    {:reply, {:ok, discovered_model_candidates(state, :list)}, state}
   end
 
   def handle_call(
@@ -3005,8 +2971,7 @@ defmodule MingaAgent.Session do
         _from,
         %{provider: %{module: MingaAgent.Providers.Native}} = state
       ) do
-    snapshot = state.credentials_snapshot_fn.()
-    candidates = discovered_model_candidates(state, snapshot, false)
+    candidates = discovered_model_candidates(state, :cycle)
 
     case next_model_candidate(candidates) do
       %ModelCandidate{selection: selection} ->
@@ -4680,13 +4645,25 @@ defmodule MingaAgent.Session do
   end
 
   def handle_cast(:refresh_credentials, state) do
-    {:noreply, state |> invalidate_model_discovery() |> refresh_credentials_state()}
+    {:noreply, state |> retry_model_discovery() |> refresh_credentials_state()}
   end
 
   @impl GenServer
   @spec handle_info(term(), state()) :: {:noreply, state()} | {:stop, term(), state()}
   def handle_info(:start_provider, state) do
     {state, _result} = maybe_start_provider_result(state)
+    {:noreply, state}
+  end
+
+  def handle_info({:model_discovery_updated, _publication}, state) do
+    remote_subscribers =
+      Enum.filter(
+        SubscriberLifecycle.subscribers(state.subscriber_lifecycle),
+        &(node(&1) != node())
+      )
+
+    relay_resident_models(remote_subscribers)
+
     {:noreply, state}
   end
 
@@ -8594,7 +8571,6 @@ defmodule MingaAgent.Session do
 
     {state, _readiness_result} =
       %{state | connection: connection}
-      |> invalidate_model_discovery()
       |> refresh_credentials_state_result()
 
     state = publish_connection(state)
@@ -8679,7 +8655,7 @@ defmodule MingaAgent.Session do
 
     {state, result} =
       %{state | provider: lifecycle, connection: connection}
-      |> invalidate_model_discovery()
+      |> retry_model_discovery()
       |> refresh_credentials_state_result()
 
     state = publish_connection(state)
@@ -8764,7 +8740,7 @@ defmodule MingaAgent.Session do
        ) do
     opts = model_resolution_opts(state, require_apple_ready: false)
 
-    case ModelResolver.resolve(intent, opts) do
+    case resolve_model_choice(intent, opts) do
       {:ok, %ModelSelection{route: %{request_provider: :apple}}} ->
         stage_apple_model_selection(state, intent, caller, opts)
 
@@ -8782,6 +8758,23 @@ defmodule MingaAgent.Session do
       "Model switching requires the Native provider and a resolved model selection. Use the model picker or /model command."},
      state}
   end
+
+  # Resident candidate metadata avoids a full catalog traversal for opaque picker IDs.
+  # Restore still validates the exact current route and credential before activation.
+  @spec resolve_model_choice(ModelResolver.intent(), keyword()) ::
+          {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}
+  defp resolve_model_choice("ms2_" <> _rest = id, opts) do
+    with {:ok, candidates, _, {_validity, _versions, _route_version}} <-
+           cached_available_models(self()),
+         %ModelCandidate{selection: selection} <-
+           Enum.find(candidates, &(ModelSelection.id(&1.selection) == id)) do
+      ModelResolver.restore(selection, opts)
+    else
+      _unavailable -> ModelResolver.resolve(id, opts)
+    end
+  end
+
+  defp resolve_model_choice(intent, opts), do: ModelResolver.resolve(intent, opts)
 
   @spec stage_apple_model_selection(state(), ModelResolver.intent(), pid(), keyword()) ::
           {:reply, term(), state()}
@@ -8899,6 +8892,7 @@ defmodule MingaAgent.Session do
         state
 
       _changed ->
+        ModelDiscovery.selection_changed(self(), state.model_selection)
         invalidate_connection(state, :selection)
     end
   end
@@ -8973,6 +8967,24 @@ defmodule MingaAgent.Session do
     end)
 
     state
+  end
+
+  @spec relay_resident_models([pid()]) :: :ok
+  defp relay_resident_models([]), do: :ok
+
+  defp relay_resident_models(subscribers) do
+    case ModelDiscovery.remote_cached(self()) do
+      {:ok, rows, _notice, revision} ->
+        ids = Enum.map(rows, &ModelSelection.id(&1.selection))
+
+        Enum.each(
+          subscribers,
+          &send(&1, {:agent_event, self(), {:model_discovery_updated, revision, ids}})
+        )
+
+      :unavailable ->
+        :ok
+    end
   end
 
   @spec notify_event_log_failure(state(), Failure.t()) :: :ok
@@ -10041,94 +10053,84 @@ defmodule MingaAgent.Session do
   defp maybe_put_model_selection(opts, %ModelSelection{} = selection),
     do: opts |> Keyword.delete(:thinking_level) |> Keyword.put(:model_selection, selection)
 
-  @spec invalidate_model_discovery(state()) :: state()
-  defp invalidate_model_discovery(state) do
-    case state.model_discovery do
-      {validity, _codex, _apple} -> :atomics.put(validity, 1, 0)
-      nil -> :ok
-    end
+  @spec discovery_context_opts(keyword(), keyword()) :: keyword()
+  defp discovery_context_opts(opts, provider_opts) do
+    [
+      {:resolver_opts, Keyword.get(provider_opts, :model_resolver_opts, [])},
+      {:credential_opts, Keyword.get(provider_opts, :credential_opts, [])},
+      {:config, Keyword.get(provider_opts, :config)},
+      {:snapshot_fn, Keyword.get(opts, :credentials_snapshot_fn)},
+      {:events_registry, Keyword.get(opts, :events_registry)},
+      {:context_id, Keyword.get(opts, :model_discovery_context_id)}
+    ]
+    |> Enum.reject(fn {_key, value} -> value in [nil, []] end)
+  end
 
-    %{state | model_discovery: nil, model_discovery_request: nil}
+  @spec retry_model_discovery(state()) :: state()
+  defp retry_model_discovery(state) do
+    ModelDiscovery.retry(self())
+    state
   end
 
   @spec invalidate_apple_model_discovery(state()) :: state()
   defp invalidate_apple_model_discovery(state) do
-    case state.model_discovery do
-      {validity, codex, _apple} ->
-        :atomics.put(validity, 1, 0)
-        %{state | model_discovery: {validity, codex, nil}, model_discovery_request: nil}
-
-      nil ->
-        %{state | model_discovery_request: nil}
-    end
+    ModelDiscovery.apple_unavailable(self())
+    state
   end
 
-  @spec local_model_discovery(state(), CredentialSnapshot.t()) ::
-          {:ok, [ModelCandidate.t()], :superseded, nil}
-  defp local_model_discovery(state, snapshot) do
-    candidates = discovered_model_candidates(%{state | model_discovery: nil}, snapshot)
-    {:ok, candidates, :superseded, nil}
-  end
+  @spec discovered_model_candidates(state(), :list | :cycle) :: [ModelCandidate.t()]
+  defp discovered_model_candidates(state, purpose) do
+    candidates =
+      case cached_available_models(self()) do
+        # Cycling can precede the first publication. Fresh local API-key candidates
+        # need no provider probe. Never revive an invalidated generation or a
+        # contributed or OAuth row from an unverified snapshot.
+        {:ok, [], _, {_, {0, 0, 0}, _}} when purpose == :cycle ->
+          state
+          |> local_catalog_candidates()
+          |> Enum.filter(&match?(%ModelSelection.Credential.ApiKey{}, &1.selection.credential))
 
-  @spec model_discovery_notice(
-          ModelSelection.Credential.OAuth.t() | nil,
-          CodexModels.result(),
-          ModelResolver.apple_availability(),
-          ModelSelection.t() | nil
-        ) :: String.t() | nil
-  defp model_discovery_notice(credential, codex, apple, selection) do
-    codex_notice =
-      case {credential, codex} do
-        {%ModelSelection.Credential.OAuth{}, {:error, reason}} -> CodexModels.message(reason)
-        _available_or_unconfigured -> nil
-      end
+        {:ok, candidates, _, {_validity, _versions, _route_version}} ->
+          annotate_session_candidates(candidates, state.model_selection)
 
-    apple_notice = apple_discovery_notice(apple, selection)
-
-    case Enum.reject([codex_notice, apple_notice], &is_nil/1) do
-      [] -> nil
-      notices -> Enum.join(notices, " ")
-    end
-  end
-
-  @spec apple_discovery_notice(ModelResolver.apple_availability(), ModelSelection.t() | nil) ::
-          String.t() | nil
-  defp apple_discovery_notice({:ok, _context}, _selection), do: nil
-
-  defp apple_discovery_notice({:error, reason}, %ModelSelection{
-         route: %{request_provider: :apple}
-       }),
-       do: ModelResolver.apple_unavailable_message(reason)
-
-  defp apple_discovery_notice({:error, reason}, _selection)
-       when reason in [:unsupported, :helper_missing],
-       do: nil
-
-  defp apple_discovery_notice({:error, reason}, _selection),
-    do: ModelResolver.apple_unavailable_message(reason)
-
-  @spec discovered_model_candidates(state(), CredentialSnapshot.t(), boolean()) ::
-          [ModelCandidate.t()]
-  defp discovered_model_candidates(state, snapshot, include_apple? \\ true) do
-    {codex, apple} =
-      case state.model_discovery do
-        {_ref, codex, apple} -> {codex, apple}
-        nil -> {{:error, :not_loaded}, nil}
+        :unavailable ->
+          local_catalog_candidates(state)
       end
 
     candidates =
-      ModelResolver.candidates(
-        model_resolution_opts(state,
-          current: state.model_selection,
-          credential_snapshot: snapshot,
-          apple_discovery: if(include_apple?, do: apple),
-          codex_models: codex
-        )
-      )
+      if purpose == :list,
+        do: candidates,
+        else: Enum.reject(candidates, &(&1.selection.route.request_provider == :apple))
 
     state
     |> observed_usage_limits()
     |> UsageLimits.annotate(candidates, DateTime.utc_now())
+  end
+
+  @spec local_catalog_candidates(state()) :: [ModelCandidate.t()]
+  defp local_catalog_candidates(state) do
+    ModelResolver.candidates(
+      model_resolution_opts(state,
+        current: state.model_selection,
+        codex_models: {:error, :not_loaded}
+      )
+    )
+  end
+
+  @spec annotate_session_candidates([ModelCandidate.t()], ModelSelection.t() | nil) ::
+          [ModelCandidate.t()]
+  defp annotate_session_candidates(candidates, selection) do
+    id = if selection, do: ModelSelection.id(selection)
+
+    {current, rest} =
+      Enum.split_with(candidates, &(ModelSelection.id(&1.selection) == id))
+
+    Enum.map(current, &%{&1 | current: true, usage_limit: nil}) ++
+      Enum.map(rest, fn candidate ->
+        if candidate.current or not is_nil(candidate.usage_limit),
+          do: %{candidate | current: false, usage_limit: nil},
+          else: candidate
+      end)
   end
 
   # The limits every session observed on catalog routes. Without the registry, no limit is known.
@@ -10169,22 +10171,37 @@ defmodule MingaAgent.Session do
 
   defp model_change_allowed(_state), do: :ok
 
+  @typep route_admission :: ModelDiscovery.route_admission() | :not_required
+
   @spec apply_resolved_model_selection(state(), ModelSelection.t()) ::
           {:ok, state()} | {:error, term()}
   defp apply_resolved_model_selection(state, selection) do
-    with :ok <- model_change_allowed(state), do: apply_allowed_model_selection(state, selection)
+    with :ok <- model_change_allowed(state),
+         {:ok, admission} <- route_admission(state, selection) do
+      apply_allowed_model_selection(state, selection, admission)
+    end
   end
 
-  @spec apply_allowed_model_selection(state(), ModelSelection.t()) ::
+  @spec route_admission(state(), ModelSelection.t()) ::
+          {:ok, route_admission()} | {:error, String.t()}
+  defp route_admission(
+         state,
+         %ModelSelection{route: %{origin: {:contributed, _, _}}} = selection
+       ),
+       do: ModelDiscovery.route_admission(self(), selection, state.model_discovery_opts)
+
+  defp route_admission(_state, _selection), do: {:ok, :not_required}
+
+  @spec apply_allowed_model_selection(state(), ModelSelection.t(), route_admission()) ::
           {:ok, state()} | {:error, term()}
-  defp apply_allowed_model_selection(%{provider: provider} = state, selection)
+  defp apply_allowed_model_selection(%{provider: provider} = state, selection, admission)
        when ProviderLifecycle.is_detached(provider) do
     prepared =
       state |> install_model_selection(selection) |> install_credential_readiness(:configured)
 
     case start_loaded_provider(prepared) do
       {:ok, staged} ->
-        case commit_model_selection(staged, state, selection) do
+        case commit_model_selection(staged, state, selection, admission) do
           {:ok, committed} ->
             {:ok, finish_loaded_provider_attachment(committed, state.provider)}
 
@@ -10198,16 +10215,16 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp apply_allowed_model_selection(state, selection) do
-    commit_model_selection(state, state, selection)
+  defp apply_allowed_model_selection(state, selection, admission) do
+    commit_model_selection(state, state, selection, admission)
   end
 
-  @spec commit_model_selection(state(), state(), ModelSelection.t()) ::
+  @spec commit_model_selection(state(), state(), ModelSelection.t(), route_admission()) ::
           {:ok, state()} | {:error, term()}
-  defp commit_model_selection(state, previous, selection) do
+  defp commit_model_selection(state, previous, selection, admission) do
     operation = {:model, selection, model_transition(previous.model_selection, selection)}
 
-    with {:ok, committed, :ok} <- refresh_continuation_prefix(state, operation) do
+    with {:ok, committed, :ok} <- refresh_continuation_prefix(state, operation, :wait, admission) do
       {:ok,
        committed
        |> commit_connection_selection(previous)
@@ -11002,31 +11019,34 @@ defmodule MingaAgent.Session do
   # `:defer` answers `{:pending, token}` when the provider is still counting the prefix, and
   # the provider's `{:prefix_preview_ready, token, reply}` finishes it; `:wait` waits for that
   # report for a short time and refuses after it.
-  @spec refresh_continuation_prefix(state(), term(), :wait | :defer) ::
+  @spec refresh_continuation_prefix(state(), term(), :wait | :defer, route_admission()) ::
           {:ok, state(), term()} | {:pending, reference()} | {:error, term()}
-  defp refresh_continuation_prefix(state, operation, wait \\ :wait)
+  defp refresh_continuation_prefix(state, operation, wait \\ :wait, admission \\ :not_required)
 
   defp refresh_continuation_prefix(
          %{continuation: %Continuation{active_request: %Request{}}},
          _operation,
-         _wait
+         _wait,
+         _admission
        ),
        do: {:error, :request_active}
 
   defp refresh_continuation_prefix(
          %{continuation: %Continuation{tool_checkpoint: %{}}},
          _operation,
-         _wait
+         _wait,
+         _admission
        ),
        do: {:error, :effect_reconciliation_required}
 
-  defp refresh_continuation_prefix(%{admission: %{}}, _operation, _wait),
+  defp refresh_continuation_prefix(%{admission: %{}}, _operation, _wait, _admission),
     do: {:error, :request_active}
 
   defp refresh_continuation_prefix(
          %{provider: %{module: MingaAgent.Providers.Native}} = state,
          operation,
-         wait
+         wait,
+         admission
        ) do
     provider_pid = ProviderLifecycle.pid(state.provider)
 
@@ -11052,7 +11072,7 @@ defmodule MingaAgent.Session do
            state.prefix_count_wait
          ) do
       {:ok, candidate, token, result} ->
-        commit_native_prefix_preview(state, operation, candidate, token, result)
+        commit_native_prefix_preview(state, operation, candidate, token, result, admission)
 
       {:pending, token} ->
         {:pending, token}
@@ -11062,7 +11082,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp refresh_continuation_prefix(state, :current, _wait) do
+  defp refresh_continuation_prefix(state, :current, _wait, _admission) do
     case state.provider.module.get_state(ProviderLifecycle.pid(state.provider)) do
       {:ok, %{system_prompt: prompt}} when is_binary(prompt) ->
         identity = %{native_contract: :provider_owned, provider: state.provider.module}
@@ -11080,7 +11100,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp refresh_continuation_prefix(_state, _operation, _wait),
+  defp refresh_continuation_prefix(_state, _operation, _wait, _admission),
     do: {:error, :provider_prefix_transition_unavailable}
 
   @spec question_schema_enabled?(state(), Prefix.t() | :unknown, term()) :: boolean()
@@ -11188,16 +11208,25 @@ defmodule MingaAgent.Session do
           term(),
           MingaAgent.Session.Prefix.t(),
           reference(),
-          term()
+          term(),
+          route_admission()
         ) ::
           {:ok, state(), term()} | {:error, term()}
-  defp commit_native_prefix_preview(state, operation, prefix, token, result) do
+  defp commit_native_prefix_preview(
+         state,
+         operation,
+         prefix,
+         token,
+         result,
+         admission \\ :not_required
+       ) do
     provider = ProviderLifecycle.pid(state.provider)
 
     with {:ok, status, continuation} <-
            transition_model_prefix(state.continuation, operation, prefix),
          :ok <- validate_native_prefix_preview(provider, token, continuation.messages),
          candidate = prefix_transition_candidate(state, operation, continuation),
+         :ok <- validate_route_admission(admission),
          {:ok, committed} <- commit_prefix_transition(state, candidate, status),
          :ok <- GenServer.call(provider, {:commit_prefix_preview, token}) do
       committed =
@@ -11212,6 +11241,10 @@ defmodule MingaAgent.Session do
         error
     end
   end
+
+  @spec validate_route_admission(route_admission()) :: :ok | {:error, String.t()}
+  defp validate_route_admission(:not_required), do: :ok
+  defp validate_route_admission(admission), do: ModelDiscovery.validate_route_admission(admission)
 
   @spec transition_model_prefix(Continuation.t(), term(), Prefix.t()) ::
           {:ok, :applied | :unchanged, Continuation.t()} | {:error, term()}
@@ -12398,6 +12431,7 @@ defmodule MingaAgent.Session do
 
   @spec finish_loaded_session_restore(state()) :: {:ok, state()}
   defp finish_loaded_session_restore(state) do
+    ModelDiscovery.selection_changed(self(), state.model_selection)
     state = publish_connection(state)
     broadcast(state, {:status_changed, :idle})
     broadcast(state, :messages_changed)

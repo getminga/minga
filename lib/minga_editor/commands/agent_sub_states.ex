@@ -16,11 +16,13 @@ defmodule MingaEditor.Commands.AgentSubStates do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
+  alias MingaEditor.Remote.SessionClient
   alias Minga.Buffer
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Commands.AgentSession
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.State.{Conversation, Conversations}
 
   import Bitwise
 
@@ -63,7 +65,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
         %{
           workspace: %{
             agent_ui: %{
-              panel: %{mention_completion: %{model_lookup: _, candidates: [_ | _]} = comp}
+              panel: %{mention_completion: %{model_session: _, candidates: [_ | _]} = comp}
             }
           }
         } = state,
@@ -102,7 +104,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
         %{
           workspace: %{
             agent_ui: %{
-              panel: %{mention_completion: %{model_lookup: _, candidates: [_ | _]} = comp}
+              panel: %{mention_completion: %{model_session: _, candidates: [_ | _]} = comp}
             }
           }
         } = state,
@@ -169,6 +171,168 @@ defmodule MingaEditor.Commands.AgentSubStates do
     end
   end
 
+  @doc "Refreshes an active model argument when its resident Session publishes discovery rows."
+  @spec model_discovery_changed(state(), pid()) :: state()
+  def model_discovery_changed(state, session) do
+    case active_model_completion(state, session) do
+      {:ok, input, line, col, _completion} ->
+        refresh_slash_completion(state, input, line, col)
+
+      :inactive ->
+        state
+    end
+  end
+
+  @doc "Refreshes remote model arguments at an authoritative revision, invalidating older requests."
+  @spec remote_discovery_changed(state(), pid(), pos_integer(), [String.t()]) :: state()
+  def remote_discovery_changed(state, session, revision, ids) do
+    case active_model_completion(state, session) do
+      {:ok, input, line, col, completion} ->
+        if newer_model_revision?(completion, revision) do
+          ids = MapSet.new(ids)
+
+          retained =
+            Enum.filter(
+              lookup_entries(completion.model_lookup),
+              &MapSet.member?(ids, elem(&1, 0))
+            )
+
+          lookup = request_model_lookup(state, session, retained, true)
+          put_model_argument(state, {input, line, col}, session, completion, lookup, revision)
+        else
+          state
+        end
+
+      :inactive ->
+        # A background composer must not revive a snapshot from before this event.
+        retire_model_completion(state, session, &newer_model_revision?(&1, revision))
+    end
+  end
+
+  @spec newer_model_revision?(map(), pos_integer()) :: boolean()
+  defp newer_model_revision?(completion, revision) do
+    case Map.get(completion, :model_revision) do
+      current when is_integer(current) -> revision > current
+      nil -> true
+    end
+  end
+
+  @doc "Accepts a worker lookup only into the exact model argument editing session that requested it."
+  @spec finish_model_lookup(
+          state(),
+          pid(),
+          reference(),
+          SlashModelCompletion.result() | :unavailable
+        ) ::
+          {:ok, state()} | {:stale, state()}
+  def finish_model_lookup(state, session, request_id, result) do
+    case active_model_completion(state, session) do
+      {:ok, input, line, col,
+       %{model_lookup: {:pending, ^session, ^request_id, retained}} = completion} ->
+        expected = Map.get(completion, :model_revision)
+
+        case result do
+          {entries, revision}
+          when is_nil(expected) or (is_integer(revision) and revision >= expected) ->
+            lookup = settled_lookup(state, session, completion, {entries, revision})
+
+            state =
+              put_model_argument(state, {input, line, col}, session, completion, lookup, revision)
+
+            {:ok, state}
+
+          _stale_or_unavailable ->
+            lookup = {retained, {:ready, session, retained}}
+
+            state =
+              put_model_argument(state, {input, line, col}, session, completion, lookup, expected)
+
+            {:stale, state}
+        end
+
+      _inactive_or_replaced ->
+        {:stale,
+         retire_model_completion(state, session, fn
+           %{model_lookup: {:pending, ^session, ^request_id, _entries}} -> true
+           _other -> false
+         end)}
+    end
+  end
+
+  @spec settled_lookup(state(), pid(), map(), SlashModelCompletion.result()) ::
+          {[SlashCommand.model_entry()], model_lookup()}
+  defp settled_lookup(state, session, completion, {entries, nil}) do
+    # A native local Session may have registered its resident snapshot while the legacy query ran.
+    model_argument_entries(state, session, %{
+      completion
+      | model_lookup: {:ready, session, entries}
+    })
+  end
+
+  defp settled_lookup(_state, session, _completion, {entries, _revision}),
+    do: {entries, {:ready, session, entries}}
+
+  @spec active_model_completion(state(), pid()) ::
+          {:ok, String.t(), non_neg_integer(), non_neg_integer(), map()} | :inactive
+  defp active_model_completion(
+         %{shell_runtime: %{state: %{modal: :none}}, workspace: workspace} = state,
+         session
+       ) do
+    panel = workspace.agent_ui.panel
+
+    if panel.input_focused and workspace.editing.mode in [:insert, :cua] and
+         (workspace.keymap_scope == :agent or
+            (workspace.keymap_scope == :editor and panel.visible)) and
+         Conversations.session(state) == session do
+      model_argument_at_cursor(state, session, panel.mention_completion)
+    else
+      :inactive
+    end
+  end
+
+  defp active_model_completion(_state, _session), do: :inactive
+
+  @spec model_argument_at_cursor(state(), pid(), map() | nil) ::
+          {:ok, String.t(), non_neg_integer(), non_neg_integer(), map()} | :inactive
+  defp model_argument_at_cursor(state, session, %{model_session: session} = completion) do
+    case slash_command_token_at_cursor(state) do
+      {input, line, col} ->
+        if SlashCommand.model_argument_input?(input),
+          do: {:ok, input, line, col, completion},
+          else: :inactive
+
+      nil ->
+        :inactive
+    end
+  end
+
+  defp model_argument_at_cursor(_state, _session, _completion), do: :inactive
+
+  @spec retire_model_completion(state(), pid(), (map() -> boolean())) :: state()
+  defp retire_model_completion(state, session, retire?) do
+    with id when is_binary(id) <- Conversations.id_for_session(state, session),
+         {:ok,
+          %Conversation{
+            session: ^session,
+            ui: %{panel: %{mention_completion: %{model_session: ^session} = completion}} = ui
+          }} <- Conversations.fetch(state, id) do
+      if retire?.(completion),
+        do: clear_model_completion(state, id, ui),
+        else: state
+    else
+      _other -> state
+    end
+  end
+
+  @spec clear_model_completion(state(), String.t(), UIState.t()) :: state()
+  defp clear_model_completion(state, id, ui) do
+    cleared = UIState.clear_mention_completion(ui)
+
+    if state.last_conversation == id,
+      do: MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, cleared),
+      else: Conversations.put_ui(state, id, cleared)
+  end
+
   @doc "Reopens model argument completion after ordinary composer insertion."
   @spec refresh_model_argument(state()) :: state()
   def refresh_model_argument(state) do
@@ -190,33 +354,6 @@ defmodule MingaEditor.Commands.AgentSubStates do
        do: update_slash_completion(nil, state)
 
   defp dismiss_model_argument(state), do: state
-
-  @doc "Installs a completed lookup only in the exact still-active model argument."
-  @spec finish_model_lookup(state(), pid(), reference(), [map()]) :: {:ok, state()} | :stale
-  def finish_model_lookup(state, session, id, entries) do
-    panel = state.workspace.agent_ui.panel
-
-    with ^session <- MingaEditor.State.Conversations.session(state),
-         %{
-           input_focused: true,
-           mention_completion: %{
-             model_lookup: {:pending, ^session, ^id},
-             prefix: prefix,
-             anchor_line: line,
-             anchor_col: col
-           }
-         } <- panel do
-      case slash_command_token_at_cursor(state) do
-        {^prefix, ^line, ^col} ->
-          {:ok, install_model_candidates(state, prefix, line, col, {:listed, session, entries})}
-
-        _changed ->
-          {:ok, update_slash_completion(nil, state)}
-      end
-    else
-      _changed -> :stale
-    end
-  end
 
   # ── Tool approval commands ─────────────────────────────────────────────────
 
@@ -361,76 +498,181 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   @spec refresh_slash_completion(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
           state()
-  defp refresh_slash_completion(state, input, line, col) do
+  defp refresh_slash_completion(state, input, anchor_line, anchor_col) do
     if SlashCommand.model_argument_input?(input) do
-      refresh_model_completion(state, input, line, col)
+      refresh_model_argument(state, input, anchor_line, anchor_col)
     else
       case SlashCommand.completion_candidates(state, input) do
         [] ->
           update_slash_completion(nil, state)
 
         candidates ->
-          update_slash_completion(slash_completion_state(candidates, input, line, col), state)
+          candidates
+          |> slash_completion_state(input, anchor_line, anchor_col, nil)
+          |> update_slash_completion(state)
       end
     end
   end
 
-  @spec refresh_model_completion(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
+  @typep model_lookup ::
+           {:pending, pid(), reference(), [SlashCommand.model_entry()]}
+           | {:ready, pid(), [SlashCommand.model_entry()]}
+           | {:resident, pid(), MingaAgent.ModelDiscovery.token(), [SlashCommand.model_entry()]}
+           | nil
+
+  @spec refresh_model_argument(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
           state()
-  defp refresh_model_completion(state, input, line, col) do
-    session = MingaEditor.State.Conversations.session(state)
-    previous = state.workspace.agent_ui.panel.mention_completion
+  defp refresh_model_argument(state, input, line, col) do
+    case Conversations.session(state) do
+      session when is_pid(session) ->
+        previous = state.workspace.agent_ui.panel.mention_completion
 
-    case {session, previous} do
-      {session, %{model_lookup: {:listed, session, _} = lookup}} when is_pid(session) ->
-        install_model_candidates(state, input, line, col, lookup)
-
-      {session, %{model_lookup: {:pending, session, _} = lookup}} when is_pid(session) ->
-        install_model_candidates(state, input, line, col, lookup)
-
-      {session, _} when is_pid(session) ->
-        case SlashModelCompletion.request(state, session) do
-          {:ok, id} -> install_model_candidates(state, input, line, col, {:pending, session, id})
-          :error -> update_slash_completion(nil, state)
+        unless match?(%{model_session: ^session}, previous) do
+          Session.request_model_discovery(session)
         end
 
-      _ ->
+        install_model_argument(state, input, line, col, session, previous)
+
+      _no_session ->
         update_slash_completion(nil, state)
     end
   end
 
-  @spec install_model_candidates(
+  @spec install_model_argument(
           state(),
           String.t(),
           non_neg_integer(),
           non_neg_integer(),
-          tuple()
+          pid(),
+          map() | nil
         ) :: state()
-  defp install_model_candidates(state, input, line, col, lookup) do
-    candidates =
-      case lookup do
-        {:listed, _, entries} -> SlashCommand.model_completion_candidates(entries, input)
-        {:pending, _, _} -> []
-      end
+  defp install_model_argument(state, input, line, col, session, previous) do
+    lookup = model_argument_entries(state, session, previous)
 
-    comp = slash_completion_state(candidates, input, line, col)
-    update_slash_completion(Map.put(comp, :model_lookup, lookup), state)
+    revision =
+      if match?(%{model_session: ^session}, previous), do: Map.get(previous, :model_revision)
+
+    put_model_argument(state, {input, line, col}, session, previous, lookup, revision)
   end
+
+  @spec put_model_argument(
+          state(),
+          {String.t(), non_neg_integer(), non_neg_integer()},
+          pid(),
+          map() | nil,
+          {[SlashCommand.model_entry()], model_lookup()},
+          pos_integer() | nil
+        ) :: state()
+  defp put_model_argument(
+         state,
+         {input, line, col},
+         session,
+         previous,
+         {entries, lookup},
+         revision
+       ) do
+    completion =
+      input
+      |> SlashCommand.model_completion_candidates(entries)
+      |> slash_completion_state(input, line, col, previous)
+      |> Map.merge(%{model_session: session, model_lookup: lookup, model_revision: revision})
+
+    update_slash_completion(completion, state)
+  end
+
+  @spec model_argument_entries(state(), pid(), map() | nil) ::
+          {[SlashCommand.model_entry()], model_lookup()}
+  defp model_argument_entries(state, session, previous) do
+    if node(session) != node() or SessionClient.driver(state, session) != nil do
+      fallback_model_entries(state, session, previous, true)
+    else
+      local_model_entries(state, session, previous)
+    end
+  end
+
+  @spec local_model_entries(state(), pid(), map() | nil) ::
+          {[SlashCommand.model_entry()], model_lookup()}
+  defp local_model_entries(state, session, %{
+         model_lookup: {:resident, session, token, entries} = lookup
+       }) do
+    if Session.model_discovery_current?(session, token),
+      do: {entries, lookup},
+      else: local_model_entries(state, session, nil)
+  end
+
+  defp local_model_entries(state, session, previous) do
+    case SlashCommand.cached_model_entries(session) do
+      {:ok, entries, nil} -> {entries, nil}
+      {:ok, entries, token} -> {entries, {:resident, session, token, entries}}
+      :unavailable -> fallback_model_entries(state, session, previous, false)
+    end
+  end
+
+  @spec fallback_model_entries(state(), pid(), map() | nil, boolean()) ::
+          {[SlashCommand.model_entry()], model_lookup()}
+  defp fallback_model_entries(
+         _state,
+         session,
+         %{model_lookup: {:ready, session, entries} = lookup},
+         _remote?
+       ),
+       do: {entries, lookup}
+
+  defp fallback_model_entries(
+         _state,
+         session,
+         %{model_lookup: {:pending, session, _id, entries} = lookup},
+         _remote?
+       ),
+       do: {entries, lookup}
+
+  defp fallback_model_entries(state, session, _previous, remote?),
+    do: request_model_lookup(state, session, [], remote?)
+
+  @spec request_model_lookup(state(), pid(), [SlashCommand.model_entry()], boolean()) ::
+          {[SlashCommand.model_entry()], model_lookup()}
+  defp request_model_lookup(state, session, entries, remote?) do
+    request = SlashModelCompletion.request(session, remote?)
+
+    case SlashModelCompletion.admit(state, request) do
+      :ok -> {entries, {:pending, session, request.id, entries}}
+      :error -> {entries, {:ready, session, entries}}
+    end
+  end
+
+  @spec lookup_entries(model_lookup()) :: [SlashCommand.model_entry()]
+  defp lookup_entries({:ready, _, entries}), do: entries
+  defp lookup_entries({:pending, _, _, entries}), do: entries
+  defp lookup_entries({:resident, _, _, entries}), do: entries
+  defp lookup_entries(nil), do: []
 
   @spec slash_completion_state(
           [SlashCommand.completion_candidate()],
           String.t(),
           non_neg_integer(),
-          non_neg_integer()
+          non_neg_integer(),
+          map() | nil
         ) :: map()
-  defp slash_completion_state(candidates, input, anchor_line, anchor_col) do
+  defp slash_completion_state(candidates, input, line, col, previous) do
+    insertions = Enum.map(candidates, & &1.insert)
+
+    selected =
+      case previous do
+        %{candidates: old_insertions, selected: selected} ->
+          old_insert = Enum.at(old_insertions, selected)
+          Enum.find_index(insertions, &(&1 == old_insert)) || 0
+
+        _other ->
+          0
+      end
+
     %{
       prefix: input,
       all_files: [],
-      candidates: Enum.map(candidates, & &1.insert),
-      selected: 0,
-      anchor_line: anchor_line,
-      anchor_col: anchor_col,
+      candidates: insertions,
+      selected: selected,
+      anchor_line: line,
+      anchor_col: col,
       slash_candidates: Enum.map(candidates, &{&1.label, &1.description})
     }
   end
@@ -466,33 +708,39 @@ defmodule MingaEditor.Commands.AgentSubStates do
   defp leading_slash_token?("/model " <> _argument), do: true
 
   defp leading_slash_token?("/" <> rest) do
-    not String.contains?(rest, [" ", "\t", "\n"])
+    SlashCommand.model_argument_input?(rest) or not String.contains?(rest, [" ", "\t", "\n"])
   end
 
   defp leading_slash_token?(_text), do: false
 
   @spec accept_model_completion(state(), map(), boolean()) :: state()
-  defp accept_model_completion(
-         state,
-         %{
-           model_lookup: {:listed, session, _},
-           prefix: prefix,
-           anchor_line: line,
-           anchor_col: col
-         } = comp,
-         submit?
-       ) do
-    with ^session <- MingaEditor.State.Conversations.session(state),
-         {^prefix, ^line, ^col} <- slash_command_token_at_cursor(state),
-         insert when is_binary(insert) <- Enum.at(comp.candidates, comp.selected) do
-      text = "/" <> insert <> " "
-      state = sync_mention_to_buffer(state, text, 0, String.length(text))
-      state = update_slash_completion(nil, state)
-      if submit?, do: AgentCommands.submit_slash_command(state, text), else: state
-    else
-      _changed -> update_slash_completion(nil, state)
+  defp accept_model_completion(state, %{model_session: session} = comp, submit?) do
+    case active_model_completion(state, session) do
+      {:ok, prefix, line, col, ^comp}
+      when prefix == comp.prefix and line == comp.anchor_line and col == comp.anchor_col ->
+        if current_model_lookup?(comp.model_lookup),
+          do: insert_model_completion(state, comp, submit?),
+          else: refresh_slash_completion(state, prefix, line, col)
+
+      _changed ->
+        update_slash_completion(nil, state)
     end
   end
+
+  @spec insert_model_completion(state(), map(), boolean()) :: state()
+  defp insert_model_completion(state, comp, submit?) do
+    insert = Enum.at(comp.candidates, comp.selected)
+    text = "/" <> insert <> " "
+    state = sync_mention_to_buffer(state, text, 0, String.length(text))
+    state = update_slash_completion(nil, state)
+    if submit?, do: AgentCommands.submit_slash_command(state, text), else: state
+  end
+
+  @spec current_model_lookup?(model_lookup()) :: boolean()
+  defp current_model_lookup?({:resident, session, token, _entries}),
+    do: Session.model_discovery_current?(session, token)
+
+  defp current_model_lookup?(_lookup), do: true
 
   @spec accept_slash_completion(state(), map()) :: state()
   defp accept_slash_completion(state, comp) do

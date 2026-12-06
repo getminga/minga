@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"charm.land/lipgloss/v2"
-	"github.com/getminga/minga/go/tui/internal/generated"
-	"github.com/getminga/minga/go/tui/internal/protocol"
+	"github.com/getminga/minga/go/internal/generated"
+	"github.com/getminga/minga/go/internal/protocol"
 )
 
 func reviewGutterWindow(id, col uint16, resident, removed bool) protocol.Command {
@@ -74,7 +74,7 @@ func TestReviewGutterReplacesInkWithoutTextChanges(t *testing.T) {
 				reviewGutterCommand(sibling, tc.resident, false, false, nil), lease(first), lease(sibling), commitFrame(1))
 			render := func(id uint16) ([]string, []gutterActHit) {
 				var hits []gutterActHit
-				lines := model.renderWindowRowsWithHits(model.windows[id], 0, 0, &hits)
+				lines := model.renderWindowRowsWithHits(model.frames.Windows[id], 0, 0, &hits)
 				return lines, hits
 			}
 			assertCell := func(line string, col int, glyph, fg, attrs string) {
@@ -142,14 +142,14 @@ func TestReviewGutterRejectsStaleVisualRowsAtomically(t *testing.T) {
 				content := reviewGutterWindow(id, 0, resident, true)
 				model := applyTo(t, New(30, 8, nil), beginFrame(1, 0), testThemeCommand(), content,
 					reviewGutterCommand(id, resident, true, false, map[uint64]protocol.GutterReviewMarkKind{101: protocol.GutterReviewRemoved}), commitFrame(1))
-				before := model.renderWindowRows(model.windows[id])
+				before := model.renderWindowRows(model.frames.Windows[id])
 				bad := reviewGutterCommand(id, resident, true, true, tc.marks)
 				if tc.replaceText {
 					bad = reviewGutterWindow(id, 0, resident, false)
 				}
 				model = applyTo(t, model, beginFrame(2, 1), bad, commitFrame(2))
-				after := model.renderWindowRows(model.windows[id])
-				if model.lastCommittedSeq != 1 || !slices.Equal(before, after) {
+				after := model.renderWindowRows(model.frames.Windows[id])
+				if model.frames.Sequence() != 1 || !slices.Equal(before, after) {
 					t.Fatal("invalid review mark published a new frame")
 				}
 			})

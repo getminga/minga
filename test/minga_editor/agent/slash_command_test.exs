@@ -114,15 +114,36 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     Minga.Test.SessionCase.start_test_session(session_opts)
   end
 
-  defp model_candidate(model_id, display_name \\ nil) do
-    selection =
-      ModelSelectionFixture.selection(
-        model_id: model_id,
-        display_name: display_name || model_id,
-        model_provider: "test"
+  defp start_native_models(dir, models) do
+    resolver_opts = ModelSelectionFixture.resolver_opts()
+    registry = :"slash_model_routes_#{System.unique_integer([:positive])}"
+    start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry})
+
+    models =
+      Enum.flat_map(models, fn {id, name} ->
+        ModelSelectionFixture.resolver_opts(model_id: id, display_name: name)[:models]
+      end)
+
+    session =
+      start_session(dir,
+        provider: MingaAgent.Providers.Native,
+        model: "openai:no-such-model",
+        credentials_snapshot_fn: fn ->
+          MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil)
+        end,
+        provider_opts: [
+          mcp_enabled?: false,
+          model_resolver_opts:
+            Keyword.merge(resolver_opts,
+              models: models,
+              inference_routes: registry,
+              apple_availability_fn: fn -> {:error, :unsupported} end
+            )
+        ]
       )
 
-    %ModelCandidate{selection: selection, favorite: false, current: false}
+    assert {:ok, _, _, _} = Session.discover_available_models(session)
+    session
   end
 
   describe "slash_command?/1" do
@@ -239,18 +260,18 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     end
 
     test "returns exact model route candidates after model and a space", %{tmp_dir: dir} do
-      candidate = model_candidate("gpt-4o", "GPT-4o")
-      session = start_session(dir, provider_opts: [candidates: [candidate]])
+      session = start_native_models(dir, [{"gpt-4o", "GPT-4o"}])
+      assert {:ok, [candidate], _, _} = Session.cached_available_models(session)
 
       assert [completion] =
                SlashCommand.completion_candidates(mock_state(session: session), "model gpt")
 
       id = MingaAgent.ModelSelection.id(candidate.selection)
-      assert completion.label == "GPT-4o · test API"
+      assert completion.label == "GPT-4o · openai"
       assert completion.insert == "model #{id}"
       assert completion.description =~ "GPT-4o"
-      assert completion.description =~ "test:env"
-      assert completion.description =~ "tools yes, images yes, streaming yes"
+      assert completion.description =~ "openai:env"
+      assert completion.description =~ "tools yes, images no, streaming yes"
     end
 
     test "renders every exact route when many are available", %{tmp_dir: dir} do
@@ -262,17 +283,37 @@ defmodule MingaEditor.Agent.SlashCommandTest do
             |> String.pad_leading(2, "0")
             |> then(&"zz-#{&1}")
 
-          model_candidate(model_id)
+          {model_id, model_id}
         end)
 
-      session = start_session(dir, provider_opts: [candidates: candidates])
+      session = start_native_models(dir, candidates)
+      assert {:ok, models, _, _} = Session.cached_available_models(session)
+
+      assert Enum.sort(Enum.map(models, & &1.selection.route.model_id)) ==
+               Enum.sort(Enum.map(candidates, &elem(&1, 0)))
 
       inserts =
         SlashCommand.completion_candidates(mock_state(session: session), "model zz")
         |> Enum.map(& &1.insert)
 
-      expected = Enum.map(candidates, &"model #{MingaAgent.ModelSelection.id(&1.selection)}")
+      expected = Enum.map(models, &"model #{MingaAgent.ModelSelection.id(&1.selection)}")
       assert MapSet.new(inserts) == MapSet.new(expected)
+    end
+
+    test "an unsupported Session does not block argument completion", %{tmp_dir: dir} do
+      session = start_session(dir)
+      :sys.suspend(session)
+
+      try do
+        task =
+          Task.async(fn ->
+            SlashCommand.completion_candidates(mock_state(session: session), "model gpt")
+          end)
+
+        assert Task.await(task, 1_000) == []
+      after
+        :sys.resume(session)
+      end
     end
   end
 

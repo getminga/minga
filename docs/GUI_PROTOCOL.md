@@ -1909,6 +1909,6 @@ Note: GUI chrome commands are sent after `batch_end`. They are separate from the
 | Non-opcode constants | `macos/Sources/Protocol/ProtocolConstants.swift` | Swift |
 | Test harness | `macos/TestHarness/main.swift` | Swift |
 
-### Linux GUI (planned)
+### Linux GUI
 
-The GTK4 frontend will need its own protocol decoder implementing the same opcodes. When building it, use the BEAM encoder and integration tests as the reference, not the Swift decoder (which may have platform-specific assumptions).
+The GTK4 editor and terminal frontend share the Go decoder in `go/internal/port` and the frame transaction and resident rows in `go/internal/frame`. Both frontends use `go/internal/review` for the resident Review document, `go/internal/tasks` for displayed approval identities, `go/internal/transcript` for conversation update admission, and `go/internal/drawerfollow` for output following. Their presentation differs: the GTK application in `go/gtk4/cmd/minga-renderer-gtk` uses native widgets and drawing, while the TUI uses Bubble Tea and Lip Gloss. GTK publishes frame acknowledgements when a complete snapshot is installed and activates text presentation IDs when the corresponding rows are drawn and available for pointer input.

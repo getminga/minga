@@ -1,38 +1,30 @@
 defmodule MingaEditor.Effects.ExternalFormatResult do
   @moduledoc "Typed external formatter worker result awaiting atomic buffer application."
 
-  @enforce_keys [:buffer, :version, :content, :diagnostics]
-  defstruct [:buffer, :version, :content, :diagnostics, :file_path, file_name: "scratch"]
+  alias Minga.Buffer.TextSnapshot
+
+  @enforce_keys [:buffer, :identity, :content, :diagnostics]
+  defstruct [:buffer, :identity, :content, :diagnostics, file_name: "scratch"]
 
   @type t :: %__MODULE__{
           buffer: pid(),
-          version: non_neg_integer(),
+          identity: TextSnapshot.identity(),
           content: String.t(),
           diagnostics: String.t(),
-          file_name: String.t(),
-          file_path: String.t() | nil
+          file_name: String.t()
         }
 
-  @doc "Builds a formatter result tied to the buffer version that was formatted."
-  @spec new(pid(), non_neg_integer(), String.t()) :: t()
-  def new(buffer, version, content), do: new(buffer, version, content, "scratch", "")
-
-  @doc "Builds a formatter result with display metadata captured by the worker."
-  @spec new(pid(), non_neg_integer(), String.t(), String.t()) :: t()
-  def new(buffer, version, content, file_name), do: new(buffer, version, content, file_name, "")
-
-  @doc "Builds a formatter result with display metadata, diagnostics, and its captured path."
-  @spec new(pid(), non_neg_integer(), String.t(), String.t(), String.t(), String.t() | nil) :: t()
-  def new(buffer, version, content, file_name, diagnostics, file_path \\ nil)
-      when is_pid(buffer) and is_integer(version) and version >= 0 and is_binary(content) and
-             is_binary(file_name) and is_binary(diagnostics) do
+  @doc "Builds a formatter result tied to the exact file snapshot that was formatted."
+  @spec new(pid(), TextSnapshot.identity(), String.t(), String.t(), String.t()) :: t()
+  def new(buffer, identity, content, file_name \\ "scratch", diagnostics \\ "")
+      when is_pid(buffer) and is_binary(content) and is_binary(file_name) and
+             is_binary(diagnostics) do
     %__MODULE__{
       buffer: buffer,
-      version: version,
+      identity: identity,
       content: content,
       diagnostics: diagnostics,
-      file_name: file_name,
-      file_path: file_path
+      file_name: file_name
     }
   end
 end
