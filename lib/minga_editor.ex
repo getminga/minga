@@ -970,6 +970,7 @@ defmodule MingaEditor do
         {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}},
         state
       ) do
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
     {:noreply, Input.ClipboardPaste.begin(state)}
   end
 
@@ -982,6 +983,7 @@ defmodule MingaEditor do
 
   def handle_info({:minga_input, {:ready, width, height}}, %MingaEditor.State{} = state) do
     StartupTimer.mark(:frontend_ready_received)
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
 
     # Query capabilities from the frontend (may have been sent in extended ready).
     caps = Startup.fetch_capabilities(state.frontend.port_manager)
@@ -1029,6 +1031,9 @@ defmodule MingaEditor do
   # The frontend moved to the foreground or to the background. The editor keeps the fact for its own "needs you"
   # alert, and tells the rest of Minga once per change: a reader below the editor cannot ask the editor for it.
   def handle_info({:minga_input, {:frontend_foreground, status}}, %MingaEditor.State{} = state) do
+    state =
+      if status == :background, do: Input.CUA.SpaceLeader.clear_held_space(state), else: state
+
     case MingaEditor.State.report_frontend_foreground(state, status) do
       {state, :unchanged} -> {:noreply, state}
       {state, status} -> {:noreply, announce_frontend_foreground(state, status)}
@@ -1076,7 +1081,7 @@ defmodule MingaEditor do
     # Record the input correlation sequence (ticket #2215) so the render that
     # this keystroke triggers echoes it on commit_frame for latency resolution.
     state = %{state | frontend: MingaEditor.State.Frontend.correlate_input(state.frontend, seq)}
-    state = Input.CUA.SpaceLeader.note_key(state, codepoint, modifiers)
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
 
     new_state =
       Minga.Telemetry.span([:minga, :input, :dispatch], %{input_seq: seq}, fn ->
@@ -1100,6 +1105,7 @@ defmodule MingaEditor do
 
   # ── Payload-bearing paste event (terminal bracketed paste and IME) ──
   def handle_info({:minga_input, {:paste_event, text}}, state) do
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
     {:noreply, Input.Router.dispatch_paste(admit_interaction(state), text)}
   end
 
@@ -1117,7 +1123,10 @@ defmodule MingaEditor do
         state
       ) do
     state = admit_pointer_interaction(state, event_type)
-    state = Input.CUA.SpaceLeader.clear_held_space(state)
+
+    state =
+      if event_type == :motion, do: state, else: Input.CUA.SpaceLeader.clear_held_space(state)
+
     snapshot = Input.Router.capture_snapshot(state)
 
     new_state =
@@ -1149,7 +1158,11 @@ defmodule MingaEditor do
       )
       when reader != nil do
     state = admit_pointer_interaction(state, event.event_type)
-    state = Input.CUA.SpaceLeader.clear_held_space(state)
+
+    state =
+      if event.event_type == :motion,
+        do: state,
+        else: Input.CUA.SpaceLeader.clear_held_space(state)
 
     target =
       if event.event_type == :release and
@@ -1352,6 +1365,7 @@ defmodule MingaEditor do
   def handle_info({:minga_input, {:gui_action, action}}, state) do
     tag = gui_action_tag(action)
     state = admit_gui_interaction(state, tag)
+
     snapshot = Input.Router.capture_snapshot(state)
 
     # Span the synchronous dispatch so slow GUI actions still on the input path
@@ -2649,6 +2663,8 @@ defmodule MingaEditor do
   defp admit_pointer_interaction(state, _event), do: state
 
   @spec admit_gui_interaction(EditorState.t(), atom()) :: EditorState.t()
+  defp admit_gui_interaction(state, :space_leader_gesture), do: admit_interaction(state)
+
   defp admit_gui_interaction(state, tag)
        when tag in [
               :agent_prompt_fit,
@@ -2658,5 +2674,9 @@ defmodule MingaEditor do
             ],
        do: state
 
-  defp admit_gui_interaction(state, _tag), do: admit_interaction(state)
+  defp admit_gui_interaction(state, _tag) do
+    state
+    |> Input.CUA.SpaceLeader.clear_held_space()
+    |> admit_interaction()
+  end
 end

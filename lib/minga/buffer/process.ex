@@ -251,7 +251,7 @@ defmodule Minga.Buffer.Process do
   end
 
   @doc "Inserts a character at the current cursor position."
-  @spec insert_char(GenServer.server(), String.t(), EditSource.t()) :: :ok
+  @spec insert_char(GenServer.server(), String.t(), EditSource.t()) :: :ok | {:error, :read_only}
   def insert_char(server, char, source \\ EditSource.user()) do
     GenServer.call(server, {:insert_text, char, source})
   end
@@ -353,6 +353,18 @@ defmodule Minga.Buffer.Process do
   def replace_lines(server, start_line, end_line, new_text, source \\ EditSource.user())
       when start_line >= 0 and end_line >= 0 and is_binary(new_text) do
     GenServer.call(server, {:replace_lines, start_line, end_line, new_text, source})
+  end
+
+  @doc "Replaces a selection in one undo step after checking the live caret and change sequence."
+  @spec replace_selection(
+          GenServer.server(),
+          Selection.kind(),
+          Document.position(),
+          String.t() | :line_break,
+          Cursor.checkpoint() | :current
+        ) :: :ok | {:error, :read_only | :stale | Operation.edit_error()}
+  def replace_selection(server, kind, anchor, replacement, checkpoint) do
+    GenServer.call(server, {:replace_selection, kind, anchor, replacement, checkpoint})
   end
 
   @doc "Cuts a selection against the live caret in one buffer mailbox turn."
@@ -2589,6 +2601,47 @@ defmodule Minga.Buffer.Process do
   def handle_call({:replace_lines, start_line, end_line, new_text, source}, _from, state) do
     result = Operation.replace_lines(state.document, start_line, end_line, new_text)
     {:reply, :ok, record_operation(state, result, source)}
+  end
+
+  def handle_call({:replace_selection, _, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:replace_selection, kind, anchor, replacement, checkpoint}, _from, state) do
+    doc = state.document
+    cursor = Document.cursor(doc)
+
+    if checkpoint == :current or checkpoint == {cursor, ChangeLog.sequence(state.change_log)} do
+      text =
+        if replacement == :line_break,
+          do: Lines.separator_for_insert(doc, elem(min(anchor, cursor), 0)),
+          else: replacement
+
+      result =
+        case kind do
+          :characterwise ->
+            Operation.replace_range(doc, anchor, cursor, text)
+
+          :linewise when text == "" ->
+            Operation.delete_lines(doc, elem(anchor, 0), elem(cursor, 0))
+
+          :linewise ->
+            Operation.replace_lines(doc, elem(anchor, 0), elem(cursor, 0), text)
+        end
+
+      case result do
+        {:edited, doc, delta} ->
+          next = record_atomic_row_edit(state, doc, delta)
+          {:reply, :ok, break_operator_coalescing(next)}
+
+        :unchanged ->
+          {:reply, :ok, state}
+
+        {:error, _} = error ->
+          {:reply, error, state}
+      end
+    else
+      {:reply, {:error, :stale}, state}
+    end
   end
 
   def handle_call({:cut_selection, _, _, _}, _from, %{read_only: true} = state),

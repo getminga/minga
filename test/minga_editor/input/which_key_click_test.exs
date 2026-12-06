@@ -43,7 +43,8 @@ defmodule MingaEditor.Input.WhichKeyClickTest do
         options_server: options
       )
 
-    send_gui_action(ctx, {:space_leader_chord, ?f, 0})
+    send_gui_action(ctx, {:space_leader_gesture, :begin})
+    send_gui_action(ctx, {:space_leader_gesture, {:chord, ?f, 0}})
     assert leader_open?(ctx)
 
     click_at(ctx, {0, 0})

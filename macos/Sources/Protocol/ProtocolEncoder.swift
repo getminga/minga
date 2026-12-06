@@ -190,6 +190,12 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             return firstOversizedString(in: paths, limit: Int(UInt16.max))
         case .paste(let text):
             return oversizedString(text, limit: Int(UInt16.max))
+        case .textCommit(let text, let origin):
+            if case .document(let windowID, let presentationID) = origin,
+               windowID == 0 || presentationID == 0 {
+                return .invalidPayload("Composition needs its displayed document")
+            }
+            return oversizedString(text, limit: Int(UInt16.max))
         case .log(_, let message):
             return oversizedString(message, limit: Int(UInt16.max))
         case .emptyStateActivate(let id):
@@ -361,7 +367,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
              .fileTreeRefresh, .togglePanel, .systemWillSleep,
              .systemDidWake, .powerThermalState, .commandCopy, .commandCut,
              .agentToolToggle,
-             .spaceLeaderChord, .spaceLeaderRetract, .chatScrolledAwayFromBottom,
+             .spaceLeaderGesture, .chatScrolledAwayFromBottom,
              .chatReturnedToBottom, .scrollToLine, .scrollToVisualRank, .foldToggleAtLine, .focusWindow,
              .configQuery, .fontSizeAdjust, .searchFocus, .searchNext, .agentStartRemedy,
              .searchPrevious, .searchDismiss, .agentNotificationOpen:
@@ -427,6 +433,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             writeU32(&buf, 1, sequence)
             writeFrame(buf)
         case .paste(let text): encodePasteEvent(text: text)
+        case .textCommit(let text, let origin): encodeTextCommit(text: text, origin: origin)
         case .log(let level, let message): encodeLog(level: level, message: message)
         case .emptyStateActivate(let id): encodeEmptyStateActivate(id: id)
         case .taskReviewAction(let windowID, let generation, let offer, let intent):
@@ -620,10 +627,9 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         case .gitFetch(let panelID): encodeGitPanelAction(GUI_ACTION_GIT_FETCH, panelID: panelID)
         case .gitCommitAmend(let panelID, let message): encodeGitCommit(panelID: panelID, message: message, amend: true)
         case .gitPullAndRetry(let toastID): encodeGitPullAndRetry(toastID: toastID)
-        case .spaceLeaderChord(let codepoint, let modifiers): encodeSpaceLeaderChord(codepoint: codepoint, modifiers: modifiers)
+        case .spaceLeaderGesture(let gesture): encodeSpaceLeaderGesture(gesture)
         case .whichKeyPress(let path, let codepoint, let modifiers): encodeWhichKeyPress(path: path, codepoint: codepoint, modifiers: modifiers)
         case .whichKeyBack(let path): encodeWhichKeyBack(path: path)
-        case .spaceLeaderRetract(let codepoint, let modifiers): encodeSpaceLeaderRetract(codepoint: codepoint, modifiers: modifiers)
         case .findPasteboardSearch(let text, let direction): encodeFindPasteboardSearch(text: text, direction: direction)
         case .chatScrolledAwayFromBottom: encodeChatScrolledAwayFromBottom()
         case .chatReturnedToBottom: encodeChatReturnedToBottom()
@@ -974,6 +980,30 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         if textLen > 0 {
             buf.replaceSubrange(3..<(3 + textLen), with: text.utf8)
         }
+        writeFrame(buf)
+    }
+
+    /// A complete IME commit travels in one frame, optionally naming its displayed document.
+    private func encodeTextCommit(text: String, origin: TextCommitOrigin) {
+        let textLen = text.utf8.count
+        let lengthOffset: Int
+        var buf: Data
+        switch origin {
+        case .ordered:
+            lengthOffset = 3
+            buf = Data(count: lengthOffset + 2 + textLen)
+            buf[2] = 0
+        case .document(let windowID, let presentationID):
+            lengthOffset = 13
+            buf = Data(count: lengthOffset + 2 + textLen)
+            buf[2] = 1
+            writeU16(&buf, 3, windowID)
+            writeU64(&buf, 5, presentationID)
+        }
+        buf[0] = OP_GUI_ACTION
+        buf[1] = GUI_ACTION_TEXT_COMMIT
+        writeU16(&buf, lengthOffset, UInt16(textLen))
+        buf.replaceSubrange((lengthOffset + 2)..<buf.count, with: text.utf8)
         writeFrame(buf)
     }
 
@@ -1402,29 +1432,24 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         writeFrame(buf)
     }
 
-    /// Send a gui_action: space_leader_chord.
-    /// Clean chord: SPC was never sent. The BEAM enters leader mode directly.
-    /// Layout: opcode(1) + action_type(1) + codepoint(4) + modifiers(1).
-    private func encodeSpaceLeaderChord(codepoint: UInt32, modifiers: UInt8) {
-        var buf = Data(count: 7)
-        buf[0] = OP_GUI_ACTION
-        buf[1] = GUI_ACTION_SPACE_LEADER_CHORD
-        writeU32(&buf, 2, codepoint)
-        buf[6] = modifiers
-        writeFrame(buf)
-    }
-
-    /// Send a gui_action: space_leader_retract.
-    /// Fallback chord: SPC was already sent (grace timer fired). The BEAM
-    /// deletes the space and enters leader mode.
-    /// Same wire format as chord (the BEAM needs the key that triggered it).
-    private func encodeSpaceLeaderRetract(codepoint: UInt32, modifiers: UInt8) {
-        var buf = Data(count: 7)
-        buf[0] = OP_GUI_ACTION
-        buf[1] = GUI_ACTION_SPACE_LEADER_RETRACT
-        writeU32(&buf, 2, codepoint)
-        buf[6] = modifiers
-        writeFrame(buf)
+    /// Send a phase of a physical Space press, with a key payload only for chords.
+    private func encodeSpaceLeaderGesture(_ gesture: SpaceLeaderGesture) {
+        let header = [OP_GUI_ACTION, GUI_ACTION_SPACE_LEADER_GESTURE]
+        switch gesture {
+        case .begin: writeFrame(Data(header + [0]))
+        case .tap: writeFrame(Data(header + [1]))
+        case .repeatInitial: writeFrame(Data(header + [2]))
+        case .repeatNext: writeFrame(Data(header + [3]))
+        case .chord(let codepoint, let modifiers):
+            var buf = Data(count: 8)
+            buf[0] = OP_GUI_ACTION
+            buf[1] = GUI_ACTION_SPACE_LEADER_GESTURE
+            buf[2] = 4
+            writeU32(&buf, 3, codepoint)
+            buf[7] = modifiers
+            writeFrame(buf)
+        case .cancel: writeFrame(Data(header + [5]))
+        }
     }
 
     /// Send a gui_action: find_pasteboard_search.

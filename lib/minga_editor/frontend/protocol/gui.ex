@@ -150,10 +150,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_git_unstage_all Opcodes.gui_action_git_unstage_all()
   @gui_action_git_commit Opcodes.gui_action_git_commit()
   @gui_action_git_open_file Opcodes.gui_action_git_open_file()
-  @gui_action_space_leader_chord Opcodes.gui_action_space_leader_chord()
+  @gui_action_space_leader_gesture Opcodes.gui_action_space_leader_gesture()
+  @gui_action_text_commit Opcodes.gui_action_text_commit()
   @gui_action_which_key_press Opcodes.gui_action_which_key_press()
   @gui_action_which_key_back Opcodes.gui_action_which_key_back()
-  @gui_action_space_leader_retract Opcodes.gui_action_space_leader_retract()
   @gui_action_find_pasteboard_search Opcodes.gui_action_find_pasteboard_search()
   @gui_action_file_tree_edit_confirm Opcodes.gui_action_file_tree_edit_confirm()
   @gui_action_file_tree_edit_cancel Opcodes.gui_action_file_tree_edit_cancel()
@@ -315,12 +315,13 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:git_commit, panel_id :: pos_integer(), message :: String.t(), amend? :: boolean()}
           | {:git_open_file, panel_id :: pos_integer(), path :: String.t(), section :: 0..3}
           | {:git_open_diff, panel_id :: pos_integer(), path :: String.t(), section :: 0..3}
-          | {:space_leader_chord, codepoint :: non_neg_integer(), modifiers :: non_neg_integer()}
+          | {:space_leader_gesture, :begin | :tap | :repeat_initial | :repeat_next | :cancel}
+          | {:space_leader_gesture,
+             {:chord, codepoint :: non_neg_integer(), modifiers :: non_neg_integer()}}
+          | {:text_commit, :ordered | {:document, pos_integer(), pos_integer()}, String.t()}
           | {:which_key_press, path :: String.t(), codepoint :: non_neg_integer(),
              modifiers :: non_neg_integer()}
           | {:which_key_back, path :: String.t()}
-          | {:space_leader_retract, codepoint :: non_neg_integer(),
-             modifiers :: non_neg_integer()}
           | {:find_pasteboard_search, text :: String.t(), direction :: non_neg_integer()}
           | {:file_tree_drop, DropIntent.t()}
           | {:fold_toggle_at_line, window_id :: non_neg_integer(),
@@ -1057,11 +1058,37 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       when panel_id > 0,
       do: {:ok, {:git_commit, panel_id, message, true}}
 
+  def decode_gui_action(@gui_action_space_leader_gesture, <<0>>),
+    do: {:ok, {:space_leader_gesture, :begin}}
+
+  def decode_gui_action(@gui_action_space_leader_gesture, <<1>>),
+    do: {:ok, {:space_leader_gesture, :tap}}
+
+  def decode_gui_action(@gui_action_space_leader_gesture, <<2>>),
+    do: {:ok, {:space_leader_gesture, :repeat_initial}}
+
+  def decode_gui_action(@gui_action_space_leader_gesture, <<3>>),
+    do: {:ok, {:space_leader_gesture, :repeat_next}}
+
+  def decode_gui_action(@gui_action_space_leader_gesture, <<4, codepoint::32, modifiers::8>>),
+    do: {:ok, {:space_leader_gesture, {:chord, codepoint, modifiers}}}
+
+  def decode_gui_action(@gui_action_space_leader_gesture, <<5>>),
+    do: {:ok, {:space_leader_gesture, :cancel}}
+
+  def decode_gui_action(@gui_action_text_commit, <<0, length::16, text::binary-size(length)>>) do
+    if String.valid?(text), do: {:ok, {:text_commit, :ordered, text}}, else: :error
+  end
+
   def decode_gui_action(
-        @gui_action_space_leader_chord,
-        <<codepoint::32, modifiers::8>>
-      ),
-      do: {:ok, {:space_leader_chord, codepoint, modifiers}}
+        @gui_action_text_commit,
+        <<1, window_id::16, presentation_id::64, length::16, text::binary-size(length)>>
+      )
+      when window_id > 0 and presentation_id > 0 do
+    if String.valid?(text),
+      do: {:ok, {:text_commit, {:document, window_id, presentation_id}, text}},
+      else: :error
+  end
 
   def decode_gui_action(
         @gui_action_which_key_press,
@@ -1074,12 +1101,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<path_len::16, path::binary-size(path_len)>>
       ),
       do: {:ok, {:which_key_back, path}}
-
-  def decode_gui_action(
-        @gui_action_space_leader_retract,
-        <<codepoint::32, modifiers::8>>
-      ),
-      do: {:ok, {:space_leader_retract, codepoint, modifiers}}
 
   def decode_gui_action(
         @gui_action_find_pasteboard_search,

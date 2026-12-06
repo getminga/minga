@@ -273,6 +273,7 @@ defmodule MingaEditor.StatusBar.Data do
       status: %SemanticStatusData{
         mode: mode,
         safe_mode?: Minga.SafeMode.active?(),
+        cua_document_input?: MingaEditor.FocusOwner.cua_document_input?(state),
         dirty?: dirty?,
         cursor: %StatusCursor{line: line, col: col, line_count: line_count},
         diagnostics: %StatusDiagnostics{

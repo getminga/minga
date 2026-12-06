@@ -1,6 +1,22 @@
 import Foundation
 import MingaProtocol
 
+/// Physical resolution of one native Space press. The BEAM owns its target.
+nonisolated public enum SpaceLeaderGesture: Equatable, Sendable {
+    case begin
+    case tap
+    case repeatInitial
+    case repeatNext
+    case chord(codepoint: UInt32, modifiers: UInt8)
+    case cancel
+}
+
+/// Unmarked text follows input order; marked document text requires the displayed source.
+nonisolated public enum TextCommitOrigin: Equatable, Sendable {
+    case ordered
+    case document(windowID: UInt16, presentationID: UInt64)
+}
+
 nonisolated public enum SemanticItemSurface: UInt8, Equatable, Sendable {
     case completion = 1
     case picker = 2
@@ -98,6 +114,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     /// Asks for a frame whose commit echoes `sequence` once the BEAM has handled every event sent before it (#4656).
     case inputBarrier(sequence: UInt32)
     case paste(String)
+    /// One committed string. A marked document composition names its displayed source.
+    case textCommit(String, origin: TextCommitOrigin)
     case log(level: UInt8, message: String)
     case emptyStateActivate(id: String)
     /// A pointer interaction with the committed row and its approval offer, if any.
@@ -170,12 +188,11 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case gitFetch(panelID: UInt64)
     case gitCommitAmend(panelID: UInt64, message: String)
     case gitPullAndRetry(toastID: UInt64)
-    case spaceLeaderChord(codepoint: UInt32, modifiers: UInt8)
+    case spaceLeaderGesture(SpaceLeaderGesture)
     /// Presses a which-key row's key while the panel on `path` is still open.
     case whichKeyPress(path: String, codepoint: UInt32, modifiers: UInt8)
     /// Goes back up the which-key breadcrumb to the crumb on `path`.
     case whichKeyBack(path: String)
-    case spaceLeaderRetract(codepoint: UInt32, modifiers: UInt8)
     case findPasteboardSearch(text: String, direction: UInt8)
     case chatScrolledAwayFromBottom
     case chatReturnedToBottom

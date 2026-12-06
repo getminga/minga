@@ -444,7 +444,7 @@ defmodule Minga.Editing do
         VimModel.from_editor(state.workspace.editing.mode, state.workspace.editing.mode_state)
 
       CUAModel ->
-        CUAModel.from_editor()
+        CUAModel.from_editor(state.workspace.editing.mode, state.workspace.editing.mode_state)
     end
   end
 end

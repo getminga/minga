@@ -28,4 +28,33 @@ if ! timeout 60 xvfb-run -a bash -euo pipefail -c '
   exit 1
 fi
 printf 'GTK smoke original\n' | cmp - 'review draft.txt'
+
+# A desktop selection is still reported as Visual mode; GTK must let its input
+# method compose text without giving Vim Visual commands to that input method.
+printf 'first\nsecond' > desktop-selection.txt
+cp desktop-selection.txt original.txt
+printf 'use Minga.Config\nset :editing_model, :cua\n' > desktop.exs
+if ! GTK_IM_MODULE=gtk-im-context-simple timeout 60 xvfb-run -a bash -euo pipefail -c '
+  python3 "$1" fresh minga --config "$PWD/desktop.exs" "$PWD/desktop-selection.txt" > desktop.log 2>&1 &
+  editor=$!
+  trap "kill $editor 2>/dev/null || true" EXIT
+  until window=$(xdotool search --onlyvisible --name "desktop-selection[.]txt" | head -n 1); do
+    kill -0 "$editor"
+    sleep 0.05
+  done
+  xdotool windowfocus --sync "$window"
+  xdotool key --clearmodifiers ctrl+a ctrl+shift+u
+  xdotool type 732b
+  xdotool key Return ctrl+s
+  until cmp -s <(printf "猫") desktop-selection.txt; do kill -0 "$editor"; sleep 0.05; done
+  xdotool key ctrl+z ctrl+s
+  until cmp -s original.txt desktop-selection.txt; do kill -0 "$editor"; sleep 0.05; done
+  xdotool key ctrl+q
+  wait "$editor"
+' bash "$profile_launcher"; then
+  if [[ -f desktop.log ]]; then cat desktop.log >&2; fi
+  od -An -tx1 desktop-selection.txt >&2
+  exit 1
+fi
+echo 'GTK4 replaced a desktop selection with one Unicode commit and restored both original lines with one undo.'
 echo 'GTK4 opened, edited, saved, and quit successfully.'

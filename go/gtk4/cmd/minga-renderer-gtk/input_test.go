@@ -9,6 +9,32 @@ import (
 	"github.com/getminga/minga/go/internal/protocol"
 )
 
+func TestCUASelectionAdmitsIMEWithoutGivingVimVisualItsPendingText(t *testing.T) {
+	var packets [][]byte
+	f := frontend{
+		scene: scene{chrome: map[byte]protocol.ChromePayload{
+			generated.OPGuiFocusOwner: {FocusOwner: generated.GuiFocusOwnerFields{WindowID: 1}},
+			generated.OPGuiStatusBar:  {Status: protocol.StatusBar{Mode: 2, Flags: cuaDocumentInputFlag}},
+		}},
+		send: func(packet []byte) bool { packets = append(packets, packet); return true },
+	}
+	f.input.transition(f.scene.inputTarget())
+	binding := f.input.binding
+	if !f.acceptsText() {
+		t.Fatal("desktop selection refused native IME input")
+	}
+	f.commitInputText(binding, "日本")
+	f.scene.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: protocol.StatusBar{Mode: 2}}
+	f.input.transition(f.scene.inputTarget())
+	if f.acceptsText() {
+		t.Fatal("Vim Visual mode claimed ordinary modal keys for the IME")
+	}
+	f.commitInputText(binding, "旧")
+	if len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodePaste("日本")) {
+		t.Fatalf("composition crossed input owners: %x", packets)
+	}
+}
+
 func TestHeldPhysicalKeyCannotCrossDecisionSurfaces(t *testing.T) {
 	var input inputState
 	const key = 29

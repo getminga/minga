@@ -371,12 +371,11 @@ struct AgentPromptPresentationTests {
         editor.mouseDragged(with: drag)
         let up = try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: outsideWindowPoint, modifierFlags: [], timestamp: 2, windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0))
         editor.mouseUp(with: up)
+        let beforeTyping = spy.actions.count
         editor.insertText("typed 界", replacementRange: NSRange(location: NSNotFound, length: 0))
-        let typed = spy.actions.compactMap { action -> UInt32? in
-            if case .keyPress(let codepoint, _, _, _) = action { return codepoint }
-            return nil
-        }
-        #expect(typed == "typed 界".unicodeScalars.map(\.value))
+        // The click/drag reaches the prompt before this unmarked AppKit commit.
+        // Send the whole string in order so the BEAM routes it to that owner.
+        #expect(Array(spy.actions.dropFirst(beforeTyping)) == [.textCommit("typed 界", origin: .ordered)])
         let targets = spy.actions.compactMap { action -> EditorTextTarget? in
             if case .editorText(let target, _, _, _, _, _, _, _, _) = action { return target }
             return nil

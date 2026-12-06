@@ -163,6 +163,11 @@ defmodule Minga.Credo.ExplicitTargetCheck do
 
   defp physical_capacity?(_opcode, _fields), do: false
 
+  defp act_target?(:gui_action_text_commit, [1, window, presentation, length, text]) do
+    act_fields([window, presentation, length]) == [window_id: 16, presentation_id: 64, length: 16] and
+      length_field?([text], :length)
+  end
+
   defp act_target?(:gui_action_act_menu_action, fields),
     do: act_fields(fields) in [[offer: 64, id: 16], [offer: 64, id: 16, visible: 8]]
 

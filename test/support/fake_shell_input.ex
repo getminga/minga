@@ -12,8 +12,9 @@ defmodule MingaEditor.Test.FakeShellInput do
           non_neg_integer(),
           non_neg_integer()
         ) :: MingaEditor.Input.Handler.result()
-  def handle_key(%EditorState{} = state, ?x, 0) do
-    {runtime, workspace} = Runtime.route_event(state.shell_runtime, state.workspace, :input_probe)
+  def handle_key(%EditorState{} = state, codepoint, 0) when codepoint in [?x, ?\s] do
+    event = if codepoint == ?x, do: :input_probe, else: :space_input_probe
+    {runtime, workspace} = Runtime.route_event(state.shell_runtime, state.workspace, event)
 
     state =
       state

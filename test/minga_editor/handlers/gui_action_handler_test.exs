@@ -133,7 +133,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
     original = Minga.Buffer.content(state.workspace.buffers.active)
 
-    handled = GuiActionHandler.dispatch(state, {:space_leader_chord, ?j, 0})
+    held = GuiActionHandler.dispatch(state, {:space_leader_gesture, :begin})
+    handled = GuiActionHandler.dispatch(held, {:space_leader_gesture, {:chord, ?j, 0}})
 
     # Vim Normal: the withheld SPC replays as a leader key, never as text.
     assert Minga.Buffer.content(handled.workspace.buffers.active) == original
@@ -151,14 +152,15 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     refute_receive {:"$gen_cast", {:render, _, _, _}}, 0
   end
 
-  describe "space_leader_chord in CUA mode" do
+  describe "space leader gesture in CUA mode" do
     test "a chord that matches a leader binding enters the leader and types nothing", %{
       sidebar_registry: table
     } do
       state = cua_state(table)
       original = Minga.Buffer.content(state.workspace.buffers.active)
 
-      handled = GuiActionHandler.dispatch(state, {:space_leader_chord, ?f, 0})
+      held = GuiActionHandler.dispatch(state, {:space_leader_gesture, :begin})
+      handled = GuiActionHandler.dispatch(held, {:space_leader_gesture, {:chord, ?f, 0}})
 
       assert Minga.Buffer.content(handled.workspace.buffers.active) == original
       assert Runtime.state(handled.shell_runtime).whichkey.node != nil
@@ -169,7 +171,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     } do
       state = cua_state(table)
 
-      handled = GuiActionHandler.dispatch(state, {:space_leader_chord, ?~, 0})
+      held = GuiActionHandler.dispatch(state, {:space_leader_gesture, :begin})
+      handled = GuiActionHandler.dispatch(held, {:space_leader_gesture, {:chord, ?~, 0}})
 
       assert Minga.Buffer.content(handled.workspace.buffers.active) ==
                " ~line one\nline two\nline three"

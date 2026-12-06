@@ -38,6 +38,61 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFocusTest do
       assert picker_open?(ctx)
       assert buffer_content(ctx) == "focus"
     end
+
+    test "a terminal Space chord over Select All opens Find File without making an edit", %{
+      tmp_dir: dir
+    } do
+      ctx = cua_tui_editor(dir)
+      send_key_sync(ctx, ?a, 2)
+      send_keys_async(ctx, "<SPC>ff")
+      assert picker_open?(ctx)
+      assert buffer_content(ctx) == "focus"
+      refute Minga.Buffer.dirty?(ctx.buffer)
+    end
+
+    test "a terminal Space tap over Select All replaces it once and is undoable", %{tmp_dir: dir} do
+      ctx = cua_tui_editor(dir)
+      send_key_sync(ctx, ?a, 2)
+      state = send_key_sync(ctx, 32)
+
+      send(
+        ctx.editor,
+        {:space_leader_timeout, state.shell_runtime.state.input.space_leader.generation}
+      )
+
+      editor_state(ctx)
+      assert buffer_content(ctx) == " "
+      send_key_sync(ctx, ?z, 2)
+      assert buffer_content(ctx) == "focus"
+    end
+
+    for {following, expected} <- [{"!", " !"}, {"<SPC>", "  "}] do
+      test "a second terminal key #{following} follows the space replacement", %{tmp_dir: dir} do
+        ctx = cua_tui_editor(dir)
+        send_key_sync(ctx, ?a, 2)
+        send_keys_async(ctx, "<SPC>" <> unquote(following))
+        assert buffer_content(ctx) == unquote(expected)
+      end
+    end
+
+    test "a deferred terminal Space cannot consume an edited-then-restored selection", %{
+      tmp_dir: dir
+    } do
+      ctx = cua_tui_editor(dir)
+      send_key_sync(ctx, ?a, 2)
+      state = send_key_sync(ctx, 32)
+      :ok = Minga.Buffer.insert_text(ctx.buffer, "!")
+      :ok = Minga.Buffer.undo(ctx.buffer)
+
+      send(
+        ctx.editor,
+        {:space_leader_timeout, state.shell_runtime.state.input.space_leader.generation}
+      )
+
+      editor_state(ctx)
+      assert buffer_content(ctx) == "focus"
+      assert editor_mode(ctx) == :visual
+    end
   end
 
   for surface <- [:agent_chat, :output_drawer] do

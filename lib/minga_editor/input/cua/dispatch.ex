@@ -33,7 +33,8 @@ defmodule MingaEditor.Input.CUA.Dispatch do
           MingaEditor.Input.Handler.result()
   def handle_key(state, codepoint, modifiers) do
     key = {codepoint, modifiers}
-    cua_state = Minga.Editing.Model.CUA.from_editor()
+    editing = state.workspace.editing
+    cua_state = Minga.Editing.Model.CUA.from_editor(editing.mode, editing.mode_state)
 
     {_mode, commands, _new_cua_state} =
       Minga.Editing.Model.CUA.process_key(cua_state, key)
@@ -47,6 +48,21 @@ defmodule MingaEditor.Input.CUA.Dispatch do
   end
 
   @spec execute_command(Minga.Editing.Model.command(), EditorState.t()) :: EditorState.t()
+  defp execute_command({:replace_selection, replacement}, state) do
+    if MingaEditor.FocusOwner.buffer_edit_target(state) == :document,
+      do: Paste.replace_selection(state, replacement),
+      else: state
+  end
+
+  defp execute_command(:dismiss_selection, state) do
+    if MingaEditor.FocusOwner.buffer_edit_target(state) == :document,
+      do: %{
+        state
+        | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)
+      },
+      else: state
+  end
+
   defp execute_command(command, state) do
     if MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command) do
       case Commands.execute(state, command) do

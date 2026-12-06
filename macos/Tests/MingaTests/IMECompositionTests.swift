@@ -110,4 +110,23 @@ struct IMECompositionTests {
 
         #expect(comp.markedRange == NSRange(location: 0, length: 3))
     }
+
+    @Test("multi-scalar AppKit document callbacks retain one text commit, while single keys and other owners keep key routing")
+    func orderedCommitDisposition() {
+        let owner = IMEComposition.CommitOwner.document(windowID: nil, presentationID: nil)
+        #expect(IMEComposition.commitDisposition("日本", wasComposing: false, owner: owner) == .ordered)
+        #expect(IMEComposition.commitDisposition("e\u{301}", wasComposing: false, owner: owner) == .ordered)
+        #expect(IMEComposition.commitDisposition("a", wasComposing: false, owner: owner) == .keys)
+        #expect(IMEComposition.commitDisposition("日本", wasComposing: false, owner: .other) == .keys)
+    }
+
+    @Test("marked document text carries its original source or is discarded")
+    func markedCommitDisposition() {
+        let exact = IMEComposition.CommitOwner.document(windowID: 2, presentationID: 41)
+        #expect(IMEComposition.commitDisposition("日本", wasComposing: true, owner: exact) == .document(windowID: 2, presentationID: 41))
+        #expect(IMEComposition.commitDisposition("日", wasComposing: true, owner: exact) == .document(windowID: 2, presentationID: 41))
+        #expect(IMEComposition.commitDisposition("日本", wasComposing: true, owner: .document(windowID: 2, presentationID: nil)) == .discard)
+        #expect(IMEComposition.commitDisposition("日本", wasComposing: true, owner: .other) == .keys)
+        #expect(IMEComposition.commitDisposition("日本", wasComposing: true, owner: .unknown) == .discard)
+    }
 }

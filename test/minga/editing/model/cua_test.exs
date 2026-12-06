@@ -113,7 +113,7 @@ defmodule Minga.Editing.Model.CUATest do
     test "typing with active selection replaces it" do
       state = %CUA{selection: %{anchor: {0, 0}}}
       {:cua, commands, new_state} = CUA.process_key(state, {?x, 0})
-      assert commands == [:delete_visual_selection, {:insert_char, "x"}]
+      assert commands == [{:replace_selection, "x"}]
       assert new_state.selection == nil
     end
   end
@@ -251,7 +251,7 @@ defmodule Minga.Editing.Model.CUATest do
     test "backspace with selection deletes selection" do
       state = %CUA{selection: %{anchor: {0, 0}}}
       {:cua, cmds, new_state} = CUA.process_key(state, {@backspace, 0})
-      assert cmds == [:delete_visual_selection]
+      assert cmds == [{:replace_selection, ""}]
       assert new_state.selection == nil
     end
 
@@ -263,7 +263,7 @@ defmodule Minga.Editing.Model.CUATest do
     test "escape clears selection" do
       state = %CUA{selection: %{anchor: {0, 0}}}
       {:cua, cmds, new_state} = CUA.process_key(state, {@escape, 0})
-      assert cmds == []
+      assert cmds == [:dismiss_selection]
       assert new_state.selection == nil
     end
   end

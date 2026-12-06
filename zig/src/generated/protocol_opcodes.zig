@@ -4,7 +4,7 @@
 
 // Protocol version.
 
-pub const PROTOCOL_VERSION: u16 = 84;
+pub const PROTOCOL_VERSION: u16 = 85;
 
 // Input
 
@@ -175,8 +175,8 @@ pub const GUI_ACTION_GIT_STAGE_ALL: u8 = 0x1B;
 pub const GUI_ACTION_GIT_UNSTAGE_ALL: u8 = 0x1C;
 pub const GUI_ACTION_GIT_COMMIT: u8 = 0x1D;
 pub const GUI_ACTION_GIT_OPEN_FILE: u8 = 0x1E;
-pub const GUI_ACTION_SPACE_LEADER_CHORD: u8 = 0x22;
-pub const GUI_ACTION_SPACE_LEADER_RETRACT: u8 = 0x23;
+pub const GUI_ACTION_SPACE_LEADER_GESTURE: u8 = 0x82;
+pub const GUI_ACTION_TEXT_COMMIT: u8 = 0x83;
 pub const GUI_ACTION_FIND_PASTEBOARD_SEARCH: u8 = 0x24;
 pub const GUI_ACTION_FILE_TREE_EDIT_CONFIRM: u8 = 0x2D;
 pub const GUI_ACTION_FILE_TREE_EDIT_CANCEL: u8 = 0x2E;

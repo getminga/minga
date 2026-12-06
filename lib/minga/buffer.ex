@@ -597,7 +597,7 @@ defmodule Minga.Buffer do
   # ── Editing ────────────────────────────────────────────────────────
 
   @doc "Insert a single character at the cursor."
-  @spec insert_char(t(), String.t(), Minga.Buffer.EditSource.t()) :: :ok
+  @spec insert_char(t(), String.t(), Minga.Buffer.EditSource.t()) :: :ok | {:error, :read_only}
   defdelegate insert_char(server, char, source \\ Minga.Buffer.EditSource.user()),
     to: BufferProcess
 
@@ -841,6 +841,16 @@ defmodule Minga.Buffer do
   @spec change_lines(t(), non_neg_integer(), non_neg_integer()) ::
           {:ok, String.t()} | {:error, :read_only}
   defdelegate change_lines(server, first_line, last_line), to: BufferProcess
+
+  @doc "Replaces the selected text at the live caret, or at an exact captured caret and revision for deferred input."
+  @spec replace_selection(
+          t(),
+          Minga.Buffer.Selection.kind(),
+          position(),
+          String.t() | :line_break,
+          Cursor.checkpoint() | :current
+        ) :: :ok | {:error, :read_only | :stale | Minga.Buffer.Operation.edit_error()}
+  defdelegate replace_selection(server, kind, anchor, replacement, checkpoint), to: BufferProcess
 
   @doc "Replace the entire buffer content."
   @spec replace_content(t(), String.t(), Minga.Buffer.State.edit_source()) ::

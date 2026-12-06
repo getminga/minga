@@ -77,26 +77,36 @@ defmodule MingaEditor.Input.Paste do
   def handle(state, _text), do: state
 
   @spec paste_document(EditorState.t(), String.t()) :: EditorState.t()
-  defp paste_document(
-         %{
-           workspace: %{
-             buffers: %{active: buf},
-             editing: %{mode: :visual, mode_state: %VisualState{} = visual_state}
-           }
-         } = state,
-         text
-       ) do
-    cursor = Buffer.cursor(buf)
-
-    buf
-    |> isolate_undo(fn -> apply_selection_replacement(buf, visual_state, cursor, text) end)
-    |> finish_selection_paste(state)
-  end
+  defp paste_document(%{workspace: %{editing: %{mode: :visual}}} = state, text),
+    do: replace_selection(state, text)
 
   defp paste_document(%{workspace: %{buffers: %{active: buf}}} = state, text) do
     buf
     |> isolate_undo(fn -> Buffer.insert_text(buf, text) end)
     |> finish_insertion_paste(state)
+  end
+
+  @doc "Replaces the focused document selection as one edit, without copying it to a register."
+  @spec replace_selection(
+          EditorState.t(),
+          String.t() | :line_break,
+          Minga.Buffer.Cursor.checkpoint() | :current
+        ) :: EditorState.t()
+  def replace_selection(
+        %{
+          workspace: %{
+            buffers: %{active: buf},
+            editing: %{mode: :visual, mode_state: %VisualState{} = visual}
+          }
+        } = state,
+        replacement,
+        checkpoint \\ :current
+      ) do
+    kind = if visual.visual_type == :line, do: :linewise, else: :characterwise
+
+    buf
+    |> Buffer.replace_selection(kind, visual.visual_anchor, replacement, checkpoint)
+    |> finish_selection_paste(state)
   end
 
   @spec isolate_undo(pid(), (-> paste_result())) :: paste_result()
@@ -111,31 +121,8 @@ defmodule MingaEditor.Input.Paste do
     result
   end
 
-  @spec apply_selection_replacement(
-          pid(),
-          VisualState.t(),
-          {non_neg_integer(), non_neg_integer()},
-          String.t()
-        ) :: paste_result()
-  defp apply_selection_replacement(
-         buf,
-         %VisualState{visual_type: :char, visual_anchor: {start_line, start_col}},
-         {end_line, end_col},
-         text
-       ) do
-    Buffer.apply_edit(buf, start_line, start_col, end_line, end_col, text)
-  end
-
-  defp apply_selection_replacement(
-         buf,
-         %VisualState{visual_type: :line, visual_anchor: {start_line, _}},
-         {end_line, _},
-         text
-       ) do
-    Buffer.replace_lines(buf, start_line, end_line, text)
-  end
-
-  @spec finish_selection_paste(paste_result(), EditorState.t()) :: EditorState.t()
+  @spec finish_selection_paste(paste_result() | {:error, :stale}, EditorState.t()) ::
+          EditorState.t()
   defp finish_selection_paste(:ok, state) do
     %{
       state
@@ -143,6 +130,7 @@ defmodule MingaEditor.Input.Paste do
     }
   end
 
+  defp finish_selection_paste({:error, :stale}, state), do: state
   defp finish_selection_paste({:error, :read_only}, state), do: read_only_notice(state)
 
   # The buffer rejected the replacement and is unchanged, so the selection stays for another try.

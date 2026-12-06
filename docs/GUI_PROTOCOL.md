@@ -356,7 +356,7 @@ Back resumes the retained draft without changing its text, cursor, selection or 
 
 Mode values: 0=normal, 1=insert, 2=visual, 3=command, 4=operator_pending, 5=search, 6=replace
 
-Flags bits: bit 0=has_lsp, bit 1=has_git, bit 2=is_dirty, bit 3=safe_mode
+Flags bits: bit 0=has_lsp, bit 1=has_git, bit 2=is_dirty, bit 3=safe_mode, bit 4=cua_document_input. Bit 4 admits native text composition for the focused desktop document, including a selection. It is clear when a prompt, leader sequence, or other surface owns the keyboard. The displayed Vim mode alone cannot distinguish a CUA selection from Vim Visual mode.
 
 When bit 3 is set, the frontend should surface safe mode in the native status bar, for example with a small `[SAFE]` badge next to the mode indicator.
 
@@ -1388,8 +1388,9 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x1C | git_unstage_all | panel_id(8) | Unstage all changes in the offered Git Status panel's repository |
 | 0x1D | git_commit | panel_id(8) + amend(1) + msg_len(2) + msg(msg_len) | Commit with the draft message, or amend when `amend` is 1 |
 | 0x1E | git_open_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Open the displayed file in the editor |
-| 0x22 | space_leader_chord | codepoint(4) + modifiers(1) | Enter leader mode from a clean Space chord |
-| 0x23 | space_leader_retract | codepoint(4) + modifiers(1) | Retract a literal Space and enter leader mode |
+| 0x22–0x23 | retired | — | Replaced by `space_leader_gesture`; rejected by protocol v85 |
+| 0x82 | space_leader_gesture | phase(1), plus codepoint(4) + modifiers(1) for phase 4 | Begin (0), tap (1), initial repeat (2), subsequent repeat (3), chord (4), or cancel (5) a physical Space press. Begin binds the original BEAM owner without an edit; resolutions from a changed or interrupted owner are ignored. |
+| 0x83 | text_commit | origin(1), plus window_id(2) + presentation_id(8) for origin 1, then text_len(2) + UTF-8 text | One committed native string. Ordered input (0) is resolved by the current keyboard owner; marked document composition (1) is admitted only against its original displayed source. CUA document text is a single bulk edit, not separate key presses. |
 | 0x24 | find_pasteboard_search | direction(1) + text_len(2) + text(text_len) | Search from the macOS find pasteboard |
 | 0x2D | file_tree_edit_confirm | edit_token(4) + text_len(2) + text(text_len) | Confirm the matching admitted file tree inline edit |
 | 0x2E | file_tree_edit_cancel | (empty) | Cancel file tree inline edit |

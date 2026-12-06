@@ -1,95 +1,76 @@
-/// Tests for the space-leader chord detector.
-///
-/// `SpaceLeaderChord` owns the chord-versus-space decision that `EditorNSView` performs for every SPC press.
-/// Each transition is tested from every phase so a new phase or event fails here first.
-
 @testable import MingaUI
 import Testing
 
-@Suite("Space leader chord detector")
+@Suite("Space leader physical gesture detector")
 @MainActor
 struct SpaceLeaderChordTests {
-    enum Event: Sendable {
-        case spaceDown
-        case spaceRepeat
-        case key(UInt32, UInt8)
-        case grace
-        case spaceUp
-    }
-
-    private static let keyA: UInt32 = 0x61
-    private static let shiftedA: UInt32 = 0x41
-    private static let shift: UInt8 = 0x01
-
-    private func run(_ events: [Event]) -> (effects: [SpaceLeaderChord.Effect], phase: SpaceLeaderChord.Phase) {
+    @Test("Space stays pending for the entire physical hold and release types a single tap")
+    func holdAndTap() {
         var detector = SpaceLeaderChord()
-        let effects = events.map { event -> SpaceLeaderChord.Effect in
-            switch event {
-            case .spaceDown: detector.spaceDown(isRepeat: false)
-            case .spaceRepeat: detector.spaceDown(isRepeat: true)
-            case .key(let codepoint, let modifiers): detector.keyDown(codepoint: codepoint, modifiers: modifiers)
-            case .grace: detector.graceExpired()
-            case .spaceUp: detector.spaceUp()
-            }
-        }
-        return (effects, detector.phase)
+        #expect(detector.spaceDown(isRepeat: false) == .begin)
+        #expect(detector.phase == .pending)
+        #expect(detector.spaceUp() == .tap)
+        #expect(detector.spaceUp() == .consumed)
     }
 
-    private func phase(after events: [Event]) -> SpaceLeaderChord.Phase {
-        run(events).phase
+    @Test("A chord consumes the held Space, including late hardware repeats and release")
+    func chord() {
+        var detector = SpaceLeaderChord()
+        #expect(detector.spaceDown(isRepeat: false) == .begin)
+        #expect(detector.keyDown(codepoint: 0x41, modifiers: 1) == .chord(codepoint: 0x41, modifiers: 1))
+        #expect(detector.spaceDown(isRepeat: true) == .consumed)
+        #expect(detector.keyDown(codepoint: 0x66, modifiers: 0) == .passThrough)
+        #expect(detector.spaceUp() == .consumed)
     }
 
-    @Test("every phase answers every event", arguments: [
-        // From idle.
-        ([], Event.spaceDown, SpaceLeaderChord.Effect.startGrace, SpaceLeaderChord.Phase.pending),
-        ([], .spaceRepeat, .sendSpaces(1), .idle),
-        ([], .key(0x61, 0), .passThrough, .idle),
-        ([], .grace, .consumed, .idle),
-        ([], .spaceUp, .consumed, .idle),
-        // From pending: SPC is held inside the grace window and nothing was sent.
-        ([.spaceDown], .key(0x61, 0), .chord(codepoint: 0x61, modifiers: 0), .idle),
-        ([.spaceDown], .key(0x41, 0x01), .chord(codepoint: 0x41, modifiers: 0x01), .idle),
-        ([.spaceDown], .grace, .sendSpaces(1), .sent),
-        ([.spaceDown], .spaceUp, .sendSpaces(1), .idle),
-        ([.spaceDown], .spaceRepeat, .sendSpaces(2), .idle),
-        ([.spaceDown], .spaceDown, .startGrace, .pending),
-        // From sent: the grace window ended with SPC still held, so one space is already out.
-        ([.spaceDown, .grace], .key(0x61, 0), .retract(codepoint: 0x61, modifiers: 0), .idle),
-        ([.spaceDown, .grace], .grace, .consumed, .sent),
-        ([.spaceDown, .grace], .spaceUp, .consumed, .idle),
-        ([.spaceDown, .grace], .spaceRepeat, .sendSpaces(1), .idle),
-        ([.spaceDown, .grace], .spaceDown, .startGrace, .pending),
-    ] as [([Event], Event, SpaceLeaderChord.Effect, SpaceLeaderChord.Phase)])
-    func transition(prefix: [Event], event: Event, effect: SpaceLeaderChord.Effect, next: SpaceLeaderChord.Phase) {
-        let result = run(prefix + [event])
-        #expect(result.effects.last == effect)
-        #expect(result.phase == next)
+    @Test("Hardware repeat commits the held space and first repeat, then stays literal until release")
+    func repeatSpaces() {
+        var detector = SpaceLeaderChord()
+        #expect(detector.spaceDown(isRepeat: false) == .begin)
+        #expect(detector.spaceDown(isRepeat: true) == .repeatInitial)
+        #expect(detector.spaceDown(isRepeat: true) == .repeatNext)
+        #expect(detector.spaceUp() == .cancel)
+        #expect(detector.phase == .idle)
     }
 
-    @Test("a held SPC chord emits one chord and no space, whichever key is released first")
-    func chordInBothReleaseOrders() {
-        for releases in [[Event.spaceUp, .grace], [.grace, .spaceUp]] {
-            let effects = run([.spaceDown, .key(Self.keyA, 0)] + releases).effects
-            #expect(effects.filter { if case .chord = $0 { true } else { false } }.count == 1)
-            #expect(!effects.contains { if case .sendSpaces = $0 { true } else { false } })
+    @Test("Typing another key after repeat is ordinary input, not a chord")
+    func repeatThenKey() {
+        var detector = SpaceLeaderChord()
+        _ = detector.spaceDown(isRepeat: false)
+        _ = detector.spaceDown(isRepeat: true)
+        #expect(detector.keyDown(codepoint: 0x66, modifiers: 0) == .passThrough)
+        #expect(detector.spaceDown(isRepeat: true) == .consumed)
+        #expect(detector.spaceUp() == .consumed)
+    }
+
+    @Test("Two physical taps resolve separately")
+    func doubleSpace() {
+        var detector = SpaceLeaderChord()
+        for _ in 0..<2 {
+            #expect(detector.spaceDown(isRepeat: false) == .begin)
+            #expect(detector.spaceUp() == .tap)
         }
     }
 
-    @Test("a SPC tap and a held SPC released alone each type exactly one space")
-    func lonelySpaceTypesOneSpace() {
-        for events in [[Event.spaceDown, .spaceUp, .grace], [.spaceDown, .grace, .spaceUp]] {
-            let effects = run(events).effects
-            let spaces = effects.reduce(0) { total, effect in
-                if case .sendSpaces(let count) = effect { total + count } else { total }
-            }
-            #expect(spaces == 1)
-            #expect(phase(after: events) == .idle)
+    @Test("Cancellation suppresses repeats and release but not the next physical press")
+    func interrupt() {
+        for repeating in [false, true] {
+            var detector = SpaceLeaderChord()
+            _ = detector.spaceDown(isRepeat: false)
+            if repeating { _ = detector.spaceDown(isRepeat: true) }
+            #expect(detector.cancel() == .cancel)
+            #expect(detector.spaceDown(isRepeat: true) == .consumed)
+            #expect(detector.spaceUp() == .consumed)
+            #expect(detector.spaceDown(isRepeat: false) == .begin)
+            #expect(detector.spaceUp() == .tap)
         }
     }
 
-    @Test("auto-repeat while SPC is held types spaces and a later key is ordinary text")
-    func repeatEndsTheLeader() {
-        let effects = run([.spaceDown, .grace, .spaceRepeat, .spaceRepeat, .key(Self.keyA, 0), .spaceUp]).effects
-        #expect(effects == [.startGrace, .sendSpaces(1), .sendSpaces(1), .sendSpaces(1), .passThrough, .consumed])
+    @Test("Repeat of a non-intercepted press remains ordinary input")
+    func uninterceptedRepeat() {
+        var detector = SpaceLeaderChord()
+        #expect(detector.spaceDown(isRepeat: true) == .passThrough)
+        #expect(detector.keyDown(codepoint: 0x66, modifiers: 0) == .passThrough)
+        #expect(detector.spaceUp() == .consumed)
     }
 }

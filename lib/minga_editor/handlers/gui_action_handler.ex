@@ -595,13 +595,12 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:which_key_back, path}),
     do: MingaEditor.Input.WhichKey.back(state, path)
 
-  defp dispatch_action(state, {:space_leader_chord, codepoint, modifiers}) do
-    MingaEditor.Input.CUA.SpaceLeader.handle_chord(state, codepoint, modifiers)
+  defp dispatch_action(state, {:space_leader_gesture, gesture}) do
+    MingaEditor.Input.CUA.SpaceLeader.handle_gesture(state, gesture)
   end
 
-  defp dispatch_action(state, {:space_leader_retract, codepoint, modifiers}) do
-    MingaEditor.Input.CUA.SpaceLeader.handle_retract(state, codepoint, modifiers)
-  end
+  defp dispatch_action(state, {:text_commit, origin, text}),
+    do: MingaEditor.Input.TextCommit.handle(state, origin, text)
 
   defp dispatch_action(
          %{workspace: %{buffers: %{active: buf}}} = state,

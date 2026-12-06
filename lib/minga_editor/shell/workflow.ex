@@ -8,6 +8,7 @@ defmodule MingaEditor.Shell.Workflow do
   directly and execute in the Editor process that owns their timers.
   """
 
+  alias MingaEditor.Input.CUA.SpaceLeader
   alias MingaEditor.Shell.Entry
   alias MingaEditor.Shell.Registry
   alias MingaEditor.Shell.Runtime
@@ -77,6 +78,7 @@ defmodule MingaEditor.Shell.Workflow do
       "Shell #{inspect(resolved.id)} registry identity changed; resetting shell state"
     )
 
+    state = SpaceLeader.clear_held_space(state)
     render = MingaEditor.State.Render.invalidate_layout(state.render)
     state = %{state | shell_runtime: runtime, render: render}
     NoticeWorkflow.publish(state, "Shell #{resolved.display_name} reloaded")
@@ -90,6 +92,7 @@ defmodule MingaEditor.Shell.Workflow do
     )
 
     state = DeactivationWorkflow.run(state)
+    state = SpaceLeader.clear_held_space(state)
     runtime = state.shell_runtime
     initialized_state = initialize_shell_state(default.module, Runtime.state(runtime))
     runtime = Runtime.fallback_from_removed(runtime, default, initialized_state)
@@ -126,6 +129,7 @@ defmodule MingaEditor.Shell.Workflow do
   @spec activate_resolved(EditorState.t(), Entry.t()) :: EditorState.t()
   defp activate_resolved(state, target) do
     state = DeactivationWorkflow.run(state)
+    state = SpaceLeader.clear_held_space(state)
     initialized_state = activation_default(state.shell_runtime, target)
     runtime = Runtime.activate(state.shell_runtime, target, initialized_state)
     render = MingaEditor.State.Render.invalidate_layout(state.render)

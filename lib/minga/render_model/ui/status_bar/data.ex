@@ -32,6 +32,7 @@ defmodule Minga.RenderModel.UI.StatusBar.Data do
   @type t :: %__MODULE__{
           mode: mode(),
           safe_mode?: boolean(),
+          cua_document_input?: boolean(),
           dirty?: boolean(),
           cursor: Cursor.t(),
           diagnostics: Diagnostics.t(),
@@ -51,6 +52,7 @@ defmodule Minga.RenderModel.UI.StatusBar.Data do
 
   defstruct mode: :normal,
             safe_mode?: false,
+            cua_document_input?: false,
             dirty?: false,
             cursor: %Cursor{},
             diagnostics: %Diagnostics{},

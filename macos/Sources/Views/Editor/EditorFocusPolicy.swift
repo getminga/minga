@@ -50,10 +50,10 @@ final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Records the authoritative owner only after its frame commits.
     func focusOwnerDidChange(_ owner: Wire.FocusOwner) {
-        let gainedActMenu = owner.ownsActMenu && decodedOwner?.ownsActMenu != true
+        let ownerChanged = decodedOwner != owner && (decodedOwner != nil || owner.ownsActMenu)
         decodedOwner = owner
         focusOwnerState.publish(owner: owner)
-        if gainedActMenu { (editorView as? EditorNSView)?.actMenuTookKeyboardFocus() }
+        if ownerChanged { (editorView as? EditorNSView)?.keyboardOwnerDidChange() }
         applyDecodedOwner()
     }
 

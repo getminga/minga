@@ -69,7 +69,10 @@ defmodule MingaEditor.Input.WhichKey do
   end
 
   def handle_key(
-        %{workspace: %{editing: %{mode: :visual}, buffers: %{active: buffer}}} = state,
+        %{
+          interaction: %{editing_model: :vim},
+          workspace: %{editing: %{mode: :visual}, buffers: %{active: buffer}}
+        } = state,
         ?\s,
         0
       )
