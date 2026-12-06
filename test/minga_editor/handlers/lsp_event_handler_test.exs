@@ -1807,6 +1807,72 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       refute_received {:lsp_request, "textDocument/hover", _, _, _}
     end
 
+    for {cols, rows} <- [{120, 40}, {80, 24}] do
+      test "raw gutter departure keeps code hover dismissed at #{cols}x#{rows}" do
+        content = "caret\ntarget rest\n"
+        state = file_buffer_state(content)
+        buffer = state.workspace.buffers.active
+        register_lsp_client(buffer, start_fake_lsp_client())
+
+        frontend =
+          MingaEditor.State.Frontend.new(
+            backend: :tui,
+            rendering: :disabled,
+            terminal_viewport: MingaEditor.Viewport.new(unquote(rows), unquote(cols))
+          )
+
+        state = %{state | frontend: frontend}
+        layout = MingaEditor.Layout.get(state)
+        %{content: {row, col, _, _}} = MingaEditor.Layout.active_window_layout(layout, state)
+        gutter_width = MingaEditor.Mouse.HitTest.buffer_gutter_width(buffer, 3)
+        source_row = row + 1
+        source_col = col + gutter_width + 2
+
+        state = Router.dispatch_mouse(state, source_row, source_col, :none, 0, :motion, 1)
+        assert %Mouse{hover: {:active, {^source_row, ^source_col}, timer}} = state.workspace.mouse
+        assert is_reference(timer)
+        Process.cancel_timer(timer)
+        view = CodeHoverWorkflow.dwell_view(state, source_row, source_col, nil)
+        timeout = {:timeout, timer, {:mouse_hover_timeout, view}}
+        assert {:noreply, state} = MingaEditor.handle_info(timeout, state)
+
+        assert_receive {:lsp_request, "textDocument/hover",
+                        %{"position" => %{"line" => 1, "character" => 2}}, _, ref}
+
+        response = %{
+          "contents" => "Exact target",
+          "range" => %{
+            "start" => %{"line" => 1, "character" => 0},
+            "end" => %{"line" => 1, "character" => 6}
+          }
+        }
+
+        {state, [:render_now]} =
+          LspEventHandler.handle(state, {:lsp_response, ref, {:ok, response}})
+
+        assert %{code_range: {{1, 0}, {1, 6}}} = Runtime.state(state.shell_runtime).hover_popup
+        assert Minga.Buffer.cursor(buffer) == {0, 0}
+
+        gutter_col = col + 1
+        state = Router.dispatch_mouse(state, source_row, gutter_col, :none, 0, :motion, 1)
+        assert Runtime.state(state.shell_runtime).hover_popup == nil
+        assert %Mouse{hover: {:active, {^source_row, ^gutter_col}, nil}} = state.workspace.mouse
+        assert CodeHoverWorkflow.dwell_view(state, source_row, gutter_col, nil) == nil
+
+        # A stale timer or direct legacy source lookup must not revive the hover.
+        assert {:noreply, ^state} = MingaEditor.handle_info(timeout, state)
+        assert CodeHoverWorkflow.open_pointer(state) == state
+        assert Runtime.state(state.shell_runtime).pending_hover == nil
+        refute_received {:lsp_request, "textDocument/hover", _, _, _}
+        assert Minga.Buffer.cursor(buffer) == {0, 0}
+        assert Minga.Buffer.content(buffer) == content
+
+        # Presses retain the historical gutter-to-line-start mapping.
+        Router.dispatch_mouse(state, source_row, gutter_col, :left, 0, :press, 1)
+        assert Minga.Buffer.cursor(buffer) == {1, 0}
+      end
+    end
+
     test "pointer shows a diagnostic only inside its range; K shows the line's diagnostic" do
       state = file_buffer_state("hello world\n")
 

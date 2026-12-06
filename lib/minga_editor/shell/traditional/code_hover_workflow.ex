@@ -34,7 +34,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   def dwell_view(state, _row, _col, %TextEvent{window_id: window}), do: pane_view(state, window)
 
   def dwell_view(state, row, col, nil) do
-    case HitTest.resolve_buffer(state, row, col) do
+    case HitTest.resolve_text(state, row, col) do
       {:buffer, %{window_id: window}} -> pane_view(state, window)
       _outside -> nil
     end
@@ -636,7 +636,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
 
   @spec legacy_pointer_source(State.t(), integer(), integer()) :: HoverPopup.code_source() | nil
   defp legacy_pointer_source(state, row, col) do
-    with {:buffer, target} <- HitTest.resolve_buffer(state, row, col),
+    with {:buffer, target} <- HitTest.resolve_text(state, row, col),
          %Window{viewport: viewport} <- Map.get(state.workspace.windows.map, target.window_id) do
       %{
         trigger: :pointer,
