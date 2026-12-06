@@ -1082,7 +1082,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     with {review, {buffer, id, _, _, _} = pane} <- focused_current(state),
          {_, ^pane, _, view, _} <- mounted(state.workspace),
          {:ok, window} <- Windows.fetch(state.workspace.windows, id) do
-      {line, col} = Buffer.cursor(buffer)
+      {line, col} = review_cursor(review, view, buffer)
       node = ReviewPresentation.node_at(view, line)
       key = cursor_selection(review, view, window.fold_map, node)
       window = Window.unfold_containing(window, [line])
@@ -1099,6 +1099,23 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       end
     else
       _ -> state
+    end
+  end
+
+  @spec review_cursor(TaskReview.t(), ReviewPresentation.t(), Buffer.t()) ::
+          Buffer.Document.position()
+  defp review_cursor(review, view, buffer) do
+    {line, _col} = cursor = Buffer.cursor(buffer)
+
+    if empty_review?(review) do
+      # The caret is the selection in an empty Review; the committed action rows
+      # constrain ordinary buffer motion, including arrows, without another cursor.
+      rows = for %{kind: :empty_action, line: row} <- view.nodes, do: row
+      position = {Enum.min_by(rows, &abs(&1 - line)), 0}
+      if position != cursor, do: :ok = Buffer.move_to(buffer, position)
+      position
+    else
+      cursor
     end
   end
 
@@ -1250,6 +1267,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec jump(State.t()) :: State.t()
   def jump(state) do
     case focused_current(state) do
+      {%TaskReview{pending: [], unavailable: [], decisions: []} = review, pane} ->
+        activate_empty_action(state, review, pane)
+
       {%TaskReview{pending: [], unavailable: [], decisions: [_ | _]}, {_, _, _, target, _}} ->
         reply_to_task(state, target)
 
@@ -1265,6 +1285,18 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
       nil ->
         NoticeWorkflow.publish(state, "The review location is unavailable")
+    end
+  end
+
+  @spec activate_empty_action(State.t(), TaskReview.t(), pane()) :: State.t()
+  defp activate_empty_action(state, review, {buffer, _, _, _, _} = pane) do
+    with {^review, ^pane, _, view, _} <- mounted(state.workspace),
+         {line, _} <- Buffer.cursor(buffer),
+         %{kind: :empty_action, fields: fields} <- ReviewPresentation.node_at(view, line),
+         {:command, _} = action <- Enum.find_value(fields, & &1.action) do
+      activate_action(state, review, pane, action)
+    else
+      _ -> state
     end
   end
 
@@ -2351,8 +2383,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           Buffer.Document.position()
         ) :: {ReviewPresentation.node_id(), non_neg_integer()} | nil
   defp display_anchor(nil, %TaskReview{} = prior, prior_view, review, revision, {line, col}) do
-    if revision == :description or (is_nil(review.selected) and prior.pending != []) do
-      node_anchor(ReviewPresentation.node_at(prior_view, line), col)
+    cond do
+      empty_review?(review) ->
+        if empty_review?(prior),
+          do: node_anchor(ReviewPresentation.node_at(prior_view, line), col)
+
+      revision == :description or (is_nil(review.selected) and prior.pending != []) ->
+        node_anchor(ReviewPresentation.node_at(prior_view, line), col)
+
+      true ->
+        nil
     end
   end
 

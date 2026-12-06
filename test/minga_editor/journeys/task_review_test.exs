@@ -43,6 +43,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   alias MingaEditor.Session.Capture
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.{NoticeWorkflow, TaskReviewWorkflow, Workflow}
+  alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
   alias MingaEditor.Shell.Traditional.{DiagnosticsDrawer, DiagnosticsDrawerWorkflow}
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Runtime
@@ -132,6 +133,99 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
       {id, _} = Windows.find_conversation(state.workspace.windows, @task)
       WindowFocus.focus(state, id)
     end)
+  end
+
+  test "empty Review selects and clamps the authored recovery rows with real keys", %{
+    tmp_dir: dir
+  } do
+    ctx = start_review_editor(dir)
+    send_keys_sync(ctx, "<SPC>ar")
+    review = await_review(ctx, :open)
+    {_, _, show, _, _} = semantic_review_target(ctx, :agent_tasks)
+    {_, _, new, _, _} = semantic_review_target(ctx, :agent_new_task)
+    assert Buffer.cursor(review) == {show, 0}
+
+    for {key, row} <- [
+          {?k, show},
+          {57_352, show},
+          {?j, new},
+          {?j, new},
+          {57_353, new},
+          {?k, show},
+          {57_353, new},
+          {57_352, show}
+        ] do
+      state = send_key_sync(ctx, key)
+      assert Buffer.cursor(review) == {row, 0}, "unexpected selection after key #{key}"
+      assert {_, {^review, _, _}} = TaskReviewWorkflow.focused(state)
+      assert Windows.active_struct(state.workspace.windows).cursor == {row, 0}
+    end
+
+    assert TasksDrawerWorkflow.focused?(send_keys_sync(ctx, "<CR>"))
+    send_keys_sync(ctx, "q")
+    assert TaskReviewWorkflow.focused(editor_state(ctx))
+    send_keys_sync(ctx, "j<CR>")
+    assert minibuffer(ctx) =~ "New task ›"
+    send_keys_sync(ctx, "<Esc>")
+    assert TaskReviewWorkflow.focused(editor_state(ctx))
+
+    for command <- [:agent_tasks, :agent_new_task] do
+      {id, generation, line, field, offer} = semantic_review_target(ctx, command)
+
+      send(
+        ctx.editor,
+        {:minga_input,
+         {:gui_action, {:task_review_action, id, generation, offer, {:press, line, field}}}}
+      )
+
+      state = editor_state(ctx)
+
+      if command == :agent_tasks do
+        assert TasksDrawerWorkflow.focused?(state)
+        send_keys_sync(ctx, "q")
+      else
+        assert minibuffer(ctx) =~ "New task ›"
+        send_keys_sync(ctx, "<Esc>")
+      end
+    end
+
+    send_keys_sync(ctx, "<SPC>aa")
+    assert TasksDrawerWorkflow.focused?(editor_state(ctx))
+    send_keys_sync(ctx, "q<SPC>an")
+    assert minibuffer(ctx) =~ "New task ›"
+    send_keys_sync(ctx, "<Esc>q")
+    assert active_window_buffer(ctx) == ctx.buffer
+    assert Buffer.content(ctx.buffer) == @original
+  end
+
+  test "a refresh to pending Review invalidates the empty recovery rows", %{tmp_dir: dir} do
+    ctx = start_review_editor(dir)
+    send_keys_sync(ctx, "<SPC>ar")
+    review = await_review(ctx, :open)
+    send_keys_sync(ctx, "j")
+    {id, generation, line, field, offer} = semantic_review_target(ctx, :agent_new_task)
+    assert Buffer.cursor(review) == {line, 0}
+
+    change(ctx.buffer, "FIRST\nsecond\nthird", "a")
+
+    wait_until(ctx, fn state ->
+      match?({%TaskReview{pending: [_ | _]}, {^review, _, _}}, TaskReviewWorkflow.focused(state))
+    end)
+
+    send(
+      ctx.editor,
+      {:minga_input,
+       {:gui_action, {:task_review_action, id, generation, offer, {:press, line, field}}}}
+    )
+
+    state = editor_state(ctx)
+    assert {_, {^review, _, _}} = TaskReviewWorkflow.focused(state)
+    refute minibuffer(ctx) =~ "New task ›"
+    refute TasksDrawerWorkflow.focused?(state)
+    send_keys_sync(ctx, "<CR>")
+    assert active_window_buffer(ctx) == ctx.buffer
+    assert Buffer.cursor(ctx.buffer) == {0, 0}
+    assert Buffer.content(ctx.buffer) == "FIRST\nsecond\nthird"
   end
 
   test "the review opens once beside a split, previews, and confirms Keep all", %{tmp_dir: dir} do
