@@ -28,6 +28,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
+    ignore:
+      # GTK builds target Ubuntu 24.04 (GLib 2.80); gotk4 0.4 requires newer GLib APIs.
+      - dependency-name: github.com/diamondburned/gotk4/pkg
+        versions: [">= 0.4.0"]
     groups:
       go-minor-patch:
         patterns: ["*"]
