@@ -1,0 +1,44 @@
+version: 2
+updates:
+  - package-ecosystem: mix
+    directories:
+      - /
+      - /sdk
+    schedule:
+      interval: cron
+      cronjob: "0 8 * * *"
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+      exclude:
+        - llm_db
+        - req_llm
+    groups:
+      llm-catalog:
+        patterns: ["llm_db", "req_llm"]
+      elixir-minor-patch:
+        patterns: ["*"]
+        exclude-patterns: ["llm_db", "req_llm"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directories:
+      - /go
+      - /go/gtk4
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      go-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Dependabot discovers Xcode's committed Package.resolved and project.pbxproj.
+  # If a version requirement changes, sync the source in macos/project.yml too.
+  - package-ecosystem: swift
+    directory: /macos
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+
+# Zig has no package dependencies; the vendored tree-sitter sources are updated separately.
