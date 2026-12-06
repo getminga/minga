@@ -20,6 +20,10 @@ func (f *frontend) modalSize() (int, int) {
 	return max(1, f.root.Width()), max(1, f.root.Height())
 }
 
+func centeredModalPosition(windowWidth, windowHeight, width, height int) (int, int) {
+	return max(0, (windowWidth-width)/2), max(0, (windowHeight-height)/2)
+}
+
 func (f *frontend) putModal(root gtk.Widgetter) {
 	f.modalLayer.Put(root, 0, 0)
 	f.modalLayer.SetVisible(true)

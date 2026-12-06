@@ -569,7 +569,7 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	rowHeight := max(listingRowHeight, headingHeight, queryHeight, detailHeight)
 	topHeight := headingHeight + queryHeight + detailHeight
 	bottom := max(0, f.height-f.nativeFooterHeight())
-	available := bottom
+	available := h
 	if picker.Presentation == protocol.PickerSwitcher {
 		available = f.switcherHeight()
 	}
@@ -582,7 +582,7 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 			topHeight -= headingHeight
 		}
 	}
-	width := min(680, f.width)
+	width := min(680, w)
 	if picker.Presentation == protocol.PickerSwitcher {
 		width = f.width
 	}
@@ -620,18 +620,12 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 		bodyRows = max(rows, previewRows)
 	}
 	height := topHeight + bodyRows*rowHeight
-	y := bottom - height
-	if placed, ok := f.placement(pickerSurfaceID); ok {
-		y = int(placed.Row) * f.rowHeight
-	}
+	x, y := centeredModalPosition(w, h, width, height)
 	if picker.Presentation == protocol.PickerSwitcher {
 		width, height = f.width, available
-		y = bottom
-	} else {
-		y = pickerTop(y, bottom, height)
+		x, y = f.editorToWindow(0, bottom)
 	}
 	ui.pickerPanel.SetSizeRequest(max(width, 1), max(height, 1))
-	x, y := f.editorToWindow((f.width-width)/2, y)
 	ui.pickerRoot.Move(ui.pickerPanel, float64(x), float64(y))
 	fit := protocol.PickerFit{Generation: generation, Rows: uint16(end - start)}
 	if fit.Rows != 0 && fit.Generation != 0 && fit != ui.fit && f.send(protocol.EncodeGUIPickerFit(fit)) {
@@ -758,11 +752,6 @@ func pickerPreviewMarkup(line protocol.PreviewLine) string {
 	}
 	text.WriteString("</span>")
 	return text.String()
-}
-
-// The wire's top is a grid-cell anchor, not an allocation for native GTK rows.
-func pickerTop(anchor, bottom, height int) int {
-	return min(max(anchor, 0), max(0, bottom-height))
 }
 
 func appendPickerHeader(parent *gtk.Box, text, class string, height, inset int) {

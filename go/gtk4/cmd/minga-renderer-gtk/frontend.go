@@ -43,31 +43,33 @@ type scene struct {
 }
 
 type frontend struct {
-	window               *gtk.ApplicationWindow
-	root                 *gtk.Overlay
-	split                *gtk.Paned
-	modalLayer           *gtk.Fixed
-	modelineLayer        *gtk.Fixed
-	sidebar              *fileTreeView
-	modelineWidth        int
-	fixed                *gtk.Fixed
-	overlays             *gtk.Fixed
-	backdrop             *gtk.DrawingArea
-	font                 *pango.FontDescription
-	frames               frame.State
-	scene                scene
-	panes                map[uint16]*pane
-	reviewViews          map[uint16]*reviewView
-	reviewFit            reviewFit
-	chromeView           chromeView
-	input                inputState
-	presentations        map[uint64]uint16
-	send                 func([]byte) bool
-	stop                 func()
-	cellWidth, rowHeight int
-	width, height        int
-	cols, rows           uint16
-	failed               bool
+	window                                               *gtk.ApplicationWindow
+	root                                                 *gtk.Overlay
+	split                                                *gtk.Paned
+	modalLayer                                           *gtk.Fixed
+	modelineLayer                                        *gtk.Fixed
+	sidebar                                              *fileTreeView
+	sidebarPreferred, sidebarPresented, sidebarAvailable int
+	sizingSidebar                                        bool
+	modelineWidth                                        int
+	fixed                                                *gtk.Fixed
+	overlays                                             *gtk.Fixed
+	backdrop                                             *gtk.DrawingArea
+	font                                                 *pango.FontDescription
+	frames                                               frame.State
+	scene                                                scene
+	panes                                                map[uint16]*pane
+	reviewViews                                          map[uint16]*reviewView
+	reviewFit                                            reviewFit
+	chromeView                                           chromeView
+	input                                                inputState
+	presentations                                        map[uint64]uint16
+	send                                                 func([]byte) bool
+	stop                                                 func()
+	cellWidth, rowHeight                                 int
+	width, height                                        int
+	cols, rows                                           uint16
+	failed                                               bool
 }
 
 func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *frontend {
@@ -90,6 +92,7 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 	f.split.SetResizeEndChild(true)
 	f.split.SetShrinkStartChild(true)
 	f.split.SetShrinkEndChild(false)
+	f.split.NotifyProperty("position", f.sidebarPositionChanged)
 	editor := gtk.NewOverlay()
 	editor.SetChild(f.backdrop)
 	// The trailing column stays mounted when its optional leading sibling changes.
@@ -117,6 +120,7 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 	f.window.SetChild(f.root)
 	footerAllocation.ConnectResize(func(width, _ int) {
 		f.modelineWidth = width
+		f.resizeSidebar()
 		if f.cellWidth != 0 {
 			f.publishChrome()
 			f.applyFocus()
