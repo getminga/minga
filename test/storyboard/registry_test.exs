@@ -152,6 +152,60 @@ defmodule Minga.Storyboard.RegistryTest do
     )
   end
 
+  @tag scenario: "files.project_find"
+  test "Enter and a row click open the exact project file offered by the finder" do
+    entry = Registry.fetch!("files.project_find")
+
+    for action <- [:keyboard, :pointer] do
+      Explorer.with_session(fn -> Registry.drive(entry) end, fn session ->
+        original = Minga.Test.EditorCase.active_window_buffer(session.ctx)
+        assert {:ok, original_path} = Minga.Project.Root.canonical_path(session.file)
+
+        assert {:ok, ^original_path} =
+                 Minga.Project.Root.canonical_path(Minga.Buffer.file_path(original))
+
+        model = Session.model(session)
+        assert Registry.classify(model) == entry.id
+        assert model.focus.surface == :picker
+
+        picker = model.ui.picker
+
+        assert %{load_status: :ready, empty: nil, enter_selects?: true, filtered_count: 2} =
+                 picker
+
+        assert %{activation_id: id, label: label, description: "lib"} =
+                 Enum.at(picker.items, picker.selected_index)
+
+        assert id != 0 and id == picker.selected_item_id
+        [_, filename] = String.split(label, " ", parts: 2)
+        assert filename in ["retry_one.ex", "retry_two.ex"]
+        relative = Path.join("lib", filename)
+
+        assert {:ok, expected} =
+                 Minga.Project.Root.canonical_path(Path.join(session.root, relative))
+
+        assert File.read!(expected) == relative <> "\n"
+        refute original_path == expected
+
+        opened =
+          case action do
+            :keyboard ->
+              Session.press(session, "↩")
+
+            :pointer ->
+              Session.click(
+                session,
+                {:gui_action, {:picker_item_activate, picker.activation_generation, id}}
+              )
+          end
+
+        assert Registry.classify(Session.model(opened)) == "edit.plain"
+        buffer = Minga.Test.EditorCase.active_window_buffer(opened.ctx)
+        assert Minga.Buffer.file_path(buffer) == expected
+      end)
+    end
+  end
+
   @tag scenario: "minga.conversation.source_link"
   test "the source picker and filename open the same completed edit and return to the draft" do
     entry = Registry.fetch!("minga.conversation.source_link")
