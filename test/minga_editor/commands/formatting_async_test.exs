@@ -41,7 +41,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
              resource: {:buffer, ^buffer},
              policy: %{mode: :latest_wins, max_queued: 0},
              effect: %ExternalFormat{buffer: ^buffer, formatter: "cat"}
-           } = ExternalFormat.request(buffer, "cat", 1)
+           } = ExternalFormat.request(buffer, Buffer.file_sync_revision(buffer), "cat", 1)
   end
 
   @tag :tmp_dir
@@ -51,17 +51,24 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     buffer = self()
 
     assert %Request{effect: %ExternalFormat{directory: ^directory}} =
-             ExternalFormat.request(buffer, "cat", 1, nil, directory)
+             ExternalFormat.request(buffer, {nil, 0, 0}, "cat", 1, nil, directory)
 
     assert %Request{effect: %ExternalFormat{directory: nil}} =
-             ExternalFormat.request(buffer, "cat", 1, nil, Path.join(directory, "gone"))
+             ExternalFormat.request(
+               buffer,
+               {nil, 0, 0},
+               "cat",
+               1,
+               nil,
+               Path.join(directory, "gone")
+             )
   end
 
   test "completed formatting applies only to the captured buffer version" do
     state = base_state("hello world\n")
     buffer = state.workspace.buffers.active
     {state, request} = external_request(state, buffer)
-    result = ExternalFormatResult.new(buffer, Buffer.version(buffer), "HELLO WORLD\n")
+    result = ExternalFormatResult.new(buffer, Buffer.file_sync_revision(buffer), "HELLO WORLD\n")
 
     {new_state, outcome} = ExternalFormat.apply(state, Outcome.completed(request, result))
 
@@ -82,7 +89,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     result =
       ExternalFormatResult.new(
         buffer,
-        Buffer.version(buffer),
+        Buffer.file_sync_revision(buffer),
         "formatted:original\n",
         "scratch",
         "formatter warning: optional setting ignored\n"
@@ -115,7 +122,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     version = Buffer.version(buffer)
     continuation = {:save_after_format, buffer, version, :save}
     {state, request} = external_request(state, buffer, continuation)
-    result = ExternalFormatResult.new(buffer, version, "HELLO\n")
+    result = ExternalFormatResult.new(buffer, Buffer.file_sync_revision(buffer), "HELLO\n")
 
     {new_state, _outcome} = ExternalFormat.apply(state, Outcome.completed(request, result))
 
@@ -132,16 +139,16 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     requested_version = Buffer.version(buffer)
     continuation = {:save_after_format, buffer, requested_version, :save}
     Buffer.replace_content(buffer, "user edit\n")
-    worker_version = Buffer.version(buffer)
+    worker_identity = Buffer.file_sync_revision(buffer)
     {state, request} = external_request(state, buffer, continuation)
-    result = ExternalFormatResult.new(buffer, worker_version, "FORMATTED NEW\n")
+    result = ExternalFormatResult.new(buffer, worker_identity, "FORMATTED NEW\n")
 
     {new_state, outcome} = ExternalFormat.apply(state, Outcome.completed(request, result))
 
     assert Buffer.content(buffer) == "user edit\n"
     assert File.read!(path) == "old\n"
     assert feedback(new_state).status == :stale
-    assert outcome.value == {:stale, :buffer_version_changed}
+    assert outcome.value == {:stale, :buffer_snapshot_changed}
 
     assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(new_state) ==
              "Save skipped: buffer changed during formatting"
@@ -155,13 +162,22 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     requested_version = Buffer.version(buffer)
     continuation = {:save_after_format, buffer, requested_version, :save}
 
-    assert {:ok, committed_version} =
-             Buffer.replace_content_if_version(buffer, requested_version, "FORMATTED\n", :lsp)
+    assert {:ok, committed_identity} =
+             Buffer.replace_content_if_snapshot(
+               buffer,
+               Buffer.file_sync_revision(buffer),
+               "FORMATTED\n",
+               :lsp
+             )
 
     Buffer.insert_text(buffer, "user ")
 
     new_state =
-      BufferManagement.continue_after_format(state, continuation, {:committed, committed_version})
+      BufferManagement.continue_after_format(
+        state,
+        continuation,
+        {:committed, committed_identity}
+      )
 
     assert File.read!(path) == "old\n"
     assert Buffer.dirty?(buffer)
@@ -179,13 +195,22 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
 
     continuation = {:save_after_format, buffer, requested_version, {:save_as, intent}}
 
-    assert {:ok, committed_version} =
-             Buffer.replace_content_if_version(buffer, requested_version, "FORMATTED\n", :lsp)
+    assert {:ok, committed_identity} =
+             Buffer.replace_content_if_snapshot(
+               buffer,
+               Buffer.file_sync_revision(buffer),
+               "FORMATTED\n",
+               :lsp
+             )
 
     Buffer.insert_text(buffer, "user ")
 
     new_state =
-      BufferManagement.continue_after_format(state, continuation, {:committed, committed_version})
+      BufferManagement.continue_after_format(
+        state,
+        continuation,
+        {:committed, committed_identity}
+      )
 
     refute File.exists?(target)
     assert Buffer.file_path(buffer) == nil
@@ -298,19 +323,82 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
              "Save skipped: buffer changed during formatting"
   end
 
+  test "timeout fallback cannot save an edited and undone snapshot" do
+    path = tmp_path("external-format-timeout-undo.txt")
+    File.write!(path, "original\n")
+    state = base_state("original\n", file_path: path)
+    buffer = state.workspace.buffers.active
+    assert :ok = Buffer.insert_text(buffer, "local ")
+    assert :ok = Buffer.break_undo_coalescing(buffer)
+    version = Buffer.version(buffer)
+    continuation = {:save_after_format, buffer, version, :save}
+    {state, request} = external_request(state, buffer, continuation)
+
+    assert :ok = Buffer.insert_text(buffer, "temporary ")
+    assert :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == version
+
+    {new_state, _outcome} = ExternalFormat.apply(state, Outcome.failed(request, :timeout))
+
+    assert Buffer.content(buffer) == "local original\n"
+    assert File.read!(path) == "original\n"
+    assert Buffer.dirty?(buffer)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(new_state) ==
+             "Save skipped: buffer changed during formatting"
+  end
+
+  test "timeout fallback after Save As does not save the new file on behalf of the old one" do
+    path = tmp_path("external-format-timeout-source.txt")
+    target = tmp_path("external-format-timeout-destination.txt")
+    File.write!(path, "original\n")
+    state = base_state("original\n", file_path: path)
+    buffer = state.workspace.buffers.active
+    assert :ok = Buffer.insert_text(buffer, "local ")
+    version = Buffer.version(buffer)
+    continuation = {:save_after_format, buffer, version, :save}
+    {state, request} = external_request(state, buffer, continuation)
+
+    state = BufferManagement.execute(state, {:execute_ex_command, {:save_as, [target]}})
+    assert Buffer.file_path(buffer) == target
+    assert Buffer.version(buffer) == version
+    assert File.read!(target) == "local original\n"
+
+    {new_state, _outcome} = ExternalFormat.apply(state, Outcome.failed(request, :timeout))
+
+    assert Buffer.content(buffer) == "local original\n"
+    assert File.read!(path) == "original\n"
+    assert File.read!(target) == "local original\n"
+    refute Buffer.dirty?(buffer)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(new_state) ==
+             "Save skipped: buffer changed during formatting"
+  end
+
+  test "a worker starting after an edit does not format the newer snapshot" do
+    state = base_state("original\n")
+    buffer = state.workspace.buffers.active
+    {_state, request} = external_request(state, buffer)
+    Buffer.insert_text(buffer, "new ")
+
+    assert {:error, :stale} = ExternalFormat.run(request.effect)
+    assert Buffer.content(buffer) == "new original\n"
+  end
+
   test "successful replacement does not query a buffer that closes after replying" do
     buffer =
       spawn(fn ->
         receive do
-          {:"$gen_call", from, {:replace_content_if_version, 0, "FORMATTED\n", :formatter}} ->
-            GenServer.reply(from, {:ok, 1})
+          {:"$gen_call", from,
+           {:replace_content_if_snapshot, {nil, 0, 0}, "FORMATTED\n", :formatter}} ->
+            GenServer.reply(from, {:ok, {nil, 1, 1}})
         end
       end)
 
     monitor = Process.monitor(buffer)
     state = base_state("hello\n")
-    {state, request} = external_request(state, buffer)
-    result = ExternalFormatResult.new(buffer, 0, "FORMATTED\n", "closed.ex")
+    {state, request} = external_request(state, buffer, nil, {nil, 0, 0})
+    result = ExternalFormatResult.new(buffer, {nil, 0, 0}, "FORMATTED\n", "closed.ex")
 
     {new_state, outcome} = ExternalFormat.apply(state, Outcome.completed(request, result))
 
@@ -325,7 +413,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     state = base_state("hello world\n")
     buffer = state.workspace.buffers.active
     {state, request} = external_request(state, buffer)
-    result = ExternalFormatResult.new(buffer, Buffer.version(buffer), "STALE\n")
+    result = ExternalFormatResult.new(buffer, Buffer.file_sync_revision(buffer), "STALE\n")
     Buffer.replace_content(buffer, "modified\n")
 
     {new_state, outcome} = ExternalFormat.apply(state, Outcome.completed(request, result))
@@ -333,15 +421,15 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     assert Buffer.content(buffer) == "modified\n"
     assert feedback(new_state).message == "Buffer changed, format skipped"
     assert feedback(new_state).status == :stale
-    assert outcome.value == {:stale, :buffer_version_changed}
+    assert outcome.value == {:stale, :buffer_snapshot_changed}
   end
 
   test "a mutation queued after the atomic external commit is not overwritten" do
     state = base_state("hello world\n")
     buffer = state.workspace.buffers.active
     {state, request} = external_request(state, buffer)
-    version = Buffer.version(buffer)
-    result = ExternalFormatResult.new(buffer, version, "FORMATTED\n")
+    identity = Buffer.file_sync_revision(buffer)
+    result = ExternalFormatResult.new(buffer, identity, "FORMATTED\n")
     :ok = :sys.suspend(buffer)
 
     task =
@@ -357,7 +445,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
 
     assert_receive {:trace, ^task_pid, :send,
                     {:"$gen_call", {_from, _tag},
-                     {:replace_content_if_version, ^version, "FORMATTED\n", :formatter}},
+                     {:replace_content_if_snapshot, ^identity, "FORMATTED\n", :formatter}},
                     ^buffer},
                    @effect_timeout
 
@@ -384,13 +472,69 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     assert Buffer.content(buffer) == "hello world\n"
   end
 
+  test "an edit and undo queued after formatter commit do not authorize the delayed save" do
+    path = tmp_path("external-format-commit-undo.txt")
+    File.write!(path, "original\n")
+    state = base_state("original\n", file_path: path)
+    buffer = state.workspace.buffers.active
+    {_, version, _} = identity = Buffer.file_sync_revision(buffer)
+    continuation = {:save_after_format, buffer, version, :save}
+    {state, request} = external_request(state, buffer, continuation)
+    result = ExternalFormatResult.new(buffer, identity, "FORMATTED\n")
+    :ok = :sys.suspend(buffer)
+
+    task =
+      Task.async(fn ->
+        receive do
+          :apply_result -> ExternalFormat.apply(state, Outcome.completed(request, result))
+        end
+      end)
+
+    task_pid = task.pid
+    1 = :erlang.trace(task_pid, true, [:send])
+    send(task_pid, :apply_result)
+
+    assert_receive {:trace, ^task_pid, :send,
+                    {:"$gen_call", {_from, _tag},
+                     {:replace_content_if_snapshot, ^identity, "FORMATTED\n", :formatter}},
+                    ^buffer},
+                   @effect_timeout
+
+    # Both calls are already in the buffer mailbox before the replacement can reply.
+    # The save is sent only after that reply, so it must see the post-undo sequence.
+    insert_tag = make_ref()
+    undo_tag = make_ref()
+
+    send(
+      buffer,
+      {:"$gen_call", {self(), insert_tag}, {:insert_text, "!", Minga.Buffer.EditSource.user()}}
+    )
+
+    send(buffer, {:"$gen_call", {self(), undo_tag}, :undo})
+    :ok = :sys.resume(buffer)
+    assert_receive {^insert_tag, :ok}, @effect_timeout
+    assert_receive {^undo_tag, :ok}, @effect_timeout
+    {new_state, _outcome} = Task.await(task)
+
+    assert Buffer.content(buffer) == "FORMATTED\n"
+    assert File.read!(path) == "original\n"
+    assert Buffer.dirty?(buffer)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(new_state) ==
+             "Save skipped: buffer changed during formatting"
+  end
+
   test "read-only and closed buffers produce typed failures" do
     read_only_state = base_state("hello\n", read_only: true)
     read_only_buffer = read_only_state.workspace.buffers.active
     {read_only_state, read_only_request} = external_request(read_only_state, read_only_buffer)
 
     read_only_result =
-      ExternalFormatResult.new(read_only_buffer, Buffer.version(read_only_buffer), "HELLO\n")
+      ExternalFormatResult.new(
+        read_only_buffer,
+        Buffer.file_sync_revision(read_only_buffer),
+        "HELLO\n"
+      )
 
     {read_only_state, read_only_outcome} =
       ExternalFormat.apply(
@@ -408,7 +552,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     {closed_state, closed_request} = external_request(closed_state, closed_buffer)
 
     closed_result =
-      ExternalFormatResult.new(closed_buffer, Buffer.version(closed_buffer), "HELLO\n")
+      ExternalFormatResult.new(closed_buffer, Buffer.file_sync_revision(closed_buffer), "HELLO\n")
 
     monitor = Process.monitor(closed_buffer)
     Process.exit(closed_buffer, :kill)
@@ -463,7 +607,7 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
     result =
       ExternalFormatResult.new(
         buffer,
-        Buffer.version(buffer),
+        Buffer.file_sync_revision(buffer),
         "LINE ONE\nLINE TWO\nLINE THREE\n"
       )
 
@@ -480,8 +624,14 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
   @spec feedback(EditorState.t()) :: MingaEditor.State.Operation.t()
   defp feedback(state), do: OperationFeedback.selected(state.feedback.operation_feedback)
 
-  @spec external_request(EditorState.t(), pid(), term() | nil) :: {EditorState.t(), Request.t()}
-  defp external_request(state, buffer, continuation \\ nil) do
+  @spec external_request(
+          EditorState.t(),
+          pid(),
+          term() | nil,
+          Minga.Buffer.TextSnapshot.identity() | nil
+        ) ::
+          {EditorState.t(), Request.t()}
+  defp external_request(state, buffer, continuation \\ nil, identity \\ nil) do
     {operation_feedback, operation} =
       OperationFeedback.start(
         state.feedback.operation_feedback,
@@ -495,7 +645,8 @@ defmodule MingaEditor.Commands.FormattingAsyncTest do
       | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)
     }
 
-    {state, ExternalFormat.request(buffer, "cat", operation.id, continuation)}
+    identity = identity || Buffer.file_sync_revision(buffer)
+    {state, ExternalFormat.request(buffer, identity, "cat", operation.id, continuation)}
   end
 
   defp tmp_path(name) do

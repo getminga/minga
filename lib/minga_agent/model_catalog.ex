@@ -37,14 +37,12 @@ defmodule MingaAgent.ModelCatalog do
 
   @doc "Starts a background load unless the catalog is loaded or already loading."
   @spec preload(GenServer.server()) :: :ok
-  def preload(server \\ __MODULE__) do
-    if loaded?(), do: :ok, else: GenServer.cast(server, :preload)
-  end
+  def preload(server \\ __MODULE__), do: GenServer.cast(server, :preload)
 
   @doc "Waits for the catalog, joining a load in progress. Call it off the Editor."
   @spec load(GenServer.server(), timeout()) :: result()
   def load(server \\ __MODULE__, timeout \\ :infinity) do
-    if loaded?(), do: {:ok, :ready}, else: GenServer.call(server, :load, timeout)
+    GenServer.call(server, :load, timeout)
   catch
     :exit, reason ->
       Minga.Log.warning(:agent, fn ->
@@ -67,9 +65,18 @@ defmodule MingaAgent.ModelCatalog do
   end
 
   @impl GenServer
-  def handle_cast(:preload, state), do: {:noreply, begin_load(state, :preload, nil)}
+  def handle_cast(:preload, %{load: {_ref, _waiters}} = state), do: {:noreply, state}
+
+  def handle_cast(:preload, state) do
+    if state.loaded?.(),
+      do: {:noreply, state},
+      else: {:noreply, begin_load(state, :preload, nil)}
+  end
 
   @impl GenServer
+  def handle_call(:load, from, %{load: {_ref, _waiters}} = state),
+    do: {:noreply, begin_load(state, :start, from)}
+
   def handle_call(:load, from, state) do
     if state.loaded?.(),
       do: {:reply, {:ok, :ready}, state},
@@ -136,6 +143,7 @@ defmodule MingaAgent.ModelCatalog do
   @spec load_packaged_catalog() :: result()
   defp load_packaged_catalog do
     _providers = LLMDB.providers()
+    MingaAgent.ModelResolver.prepare_catalog()
     {:ok, :ready}
   end
 end

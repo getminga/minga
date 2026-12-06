@@ -92,7 +92,7 @@ defmodule MingaEditor.Agent.SessionStartTest do
       session = Conversations.session(bound)
       on_exit(fn -> MingaAgent.SessionManager.stop_session_by_pid(session) end)
 
-      assert %{model_lookup: {:pending, ^session, request}, prefix: "model gpt"} =
+      assert %{model_lookup: {:pending, ^session, request, []}, prefix: "model gpt"} =
                bound.workspace.agent_ui.panel.mention_completion
 
       assert_receive {:effect_result, ^scheduler,

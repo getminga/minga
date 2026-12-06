@@ -18,7 +18,7 @@ defmodule Minga.LSP.BufferEdit do
           PositionEncoding.encoding(),
           :agent | :lsp | Minga.Buffer.Author.key()
         ) ::
-          {:ok, non_neg_integer()} | {:error, TextEdit.error() | :read_only | :stale}
+          {:ok, TextSnapshot.identity()} | {:error, TextEdit.error() | :read_only | :stale}
   def apply(pid, %TextSnapshot{content: content} = snapshot, edits, encoding, source) do
     with {:ok, replacement} <- TextEdit.apply(content, edits, encoding) do
       Buffer.replace_content_if_snapshot(

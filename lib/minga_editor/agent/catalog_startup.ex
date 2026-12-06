@@ -40,14 +40,22 @@ defmodule MingaEditor.Agent.CatalogStartup do
   @doc """
   Loads the model catalog in the background after launch.
 
-  `MingaAgent.ModelCatalog` runs the load in a low-priority task, after the first frame is dispatched. A session start that arrives during it joins the same load, and an Agent opened after it finishes starts its session without waiting. Disabled with `config :minga, agent_catalog_preload: false`.
+  `MingaAgent.ModelDiscovery` starts provider discovery and the shared catalog load after the first frame is dispatched. A session start during loading joins the same job. Disabled with `config :minga, agent_catalog_preload: false`.
   """
   @spec preload(EditorState.t()) :: EditorState.t()
   def preload(state) do
-    if Application.get_env(:minga, :agent_catalog_preload, true) and not catalog_ready?(state),
-      do: ModelCatalog.preload()
+    if state.agent_connection.agent_provider_module in [nil, MingaAgent.Providers.Native] and
+         Application.get_env(:minga, :agent_catalog_preload, true) do
+      _started =
+        Task.Supervisor.start_child(
+          Minga.Eval.TaskSupervisor,
+          &MingaAgent.ModelDiscovery.preload/0
+        )
+    end
 
     state
+  catch
+    :exit, _reason -> state
   end
 
   @impl true

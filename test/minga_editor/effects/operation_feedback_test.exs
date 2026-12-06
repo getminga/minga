@@ -13,7 +13,7 @@ defmodule MingaEditor.Effects.OperationFeedbackTest do
 
   test "ExternalFormat translates queued and running lifecycle feedback" do
     {state, operation} = start_operation(:external_format, "Format")
-    request = ExternalFormat.request(self(), "cat", operation.id)
+    request = ExternalFormat.request(self(), {nil, 0, 0}, "cat", operation.id)
 
     {state, _outcome} = ExternalFormat.apply(state, Outcome.queued(request, 1, 2))
     operation = feedback(state, operation.id)

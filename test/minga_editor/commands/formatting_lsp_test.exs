@@ -43,7 +43,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
       }
     ]
 
-    assert {:ok, _version} =
+    assert {:ok, committed_identity} =
              Formatting.apply_lsp_edits(
                buffer,
                edits,
@@ -52,6 +52,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
              )
 
     assert BufferProcess.content(buffer) == "a(x, y)\n"
+    assert committed_identity == BufferProcess.file_sync_revision(buffer)
     assert BufferProcess.last_undo_source(buffer) == :formatter
   end
 

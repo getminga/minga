@@ -15,9 +15,7 @@ defmodule MingaAgent.ModelCatalogTest do
     )
   end
 
-  # Waits through the owner's own request, so the real catalog's global load
-  # state cannot short-circuit the probe.
-  defp request_load(catalog), do: GenServer.call(catalog, :load)
+  defp request_load(catalog), do: ModelCatalog.load(catalog)
 
   test "a catalog load error keeps the public result and logs its cause" do
     catalog = start_catalog(fn -> raise LLMDB.LoadError, reason: :probe_disk_full end)
@@ -41,5 +39,37 @@ defmodule MingaAgent.ModelCatalogTest do
 
     assert log =~ "Model catalog load crashed"
     assert log =~ ":probe_loader_crashed"
+  end
+
+  test "a load joins preparation even after the underlying catalog reports ready" do
+    parent = self()
+    epoch = :atomics.new(1, [])
+    supervisor = start_supervised!(Task.Supervisor)
+
+    loader = fn ->
+      :atomics.put(epoch, 1, 1)
+      send(parent, {:catalog_preparing, self()})
+
+      receive do
+        :prepared -> {:ok, :ready}
+      end
+    end
+
+    catalog =
+      start_supervised!(
+        {ModelCatalog,
+         name: nil,
+         task_supervisor: supervisor,
+         loader: loader,
+         loaded?: fn -> :atomics.get(epoch, 1) != 0 end}
+      )
+
+    ModelCatalog.preload(catalog)
+    assert_receive {:catalog_preparing, task}
+    request = :gen_server.send_request(catalog, :load)
+    :sys.get_state(catalog)
+    assert :gen_server.wait_response(request, 0) == :timeout
+    send(task, :prepared)
+    assert :gen_server.wait_response(request, 1_000) == {:reply, {:ok, :ready}}
   end
 end

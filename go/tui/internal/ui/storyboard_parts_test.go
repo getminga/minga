@@ -15,8 +15,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/getminga/minga/go/tui/internal/generated"
-	"github.com/getminga/minga/go/tui/internal/protocol"
+	"github.com/getminga/minga/go/internal/generated"
+	"github.com/getminga/minga/go/internal/protocol"
 )
 
 // storyboardPart is one measured instance of an anatomy part.
@@ -223,7 +223,7 @@ func storyboardFoldParts(model Model, grid cellGrid) []storyboardPart {
 		if _, semanticReview := model.taskReviews[id]; semanticReview {
 			continue
 		}
-		window := model.windows[id]
+		window := model.frames.Windows[id]
 		gutter, hasGutter := model.windowGutter(id)
 		_, height := model.windowRenderDimensions(window, hasGutter, gutter)
 		painted := model.windowVisibleRows(window, model.presentationSourceStart(window, height), height)
@@ -702,10 +702,10 @@ func TestStoryboardFoldPartsFindTheCapsuleAndCloserOfEachClosedHeader(t *testing
 	model := applyTo(t, New(48, uint16(len(rows)+2), nil), beginFrame(1, 0), testThemeCommand(), commitFrame(1))
 	gutter := protocol.Gutter{WindowID: 7, ContentHeight: uint16(len(rows)), CursorLine: 28, LineNumberStyle: 1,
 		LineNumberWidth: 3, SignColWidth: 3, Entries: entries}
-	model.gutters = map[uint16]protocol.Gutter{7: gutter}
+	model.frames.Gutters = map[uint16]protocol.Gutter{7: gutter}
 	model.putWindow(protocol.WindowContent{ID: 7, Rows: rows})
 	grid := cellGrid{}
-	for _, line := range model.renderWindowRows(model.windows[7]) {
+	for _, line := range model.renderWindowRows(model.frames.Windows[7]) {
 		canvas := lipgloss.NewCanvas(48, 1).Compose(lipgloss.NewLayer(line))
 		row := make([]string, 48)
 		for x := range row {
