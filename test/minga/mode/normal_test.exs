@@ -31,8 +31,8 @@ defmodule Minga.Mode.NormalTest do
       end
 
       execute_transition_cases = [
-        {{?a, 0}, [:move_right], :insert},
-        {{?A, 0}, [:move_to_line_end, :move_right], :insert},
+        {{?a, 0}, [:move_after_character], :insert},
+        {{?A, 0}, [:move_to_line_end, :move_after_character], :insert},
         {{?I, 0}, [:move_to_line_start], :insert},
         {{?o, 0}, [:insert_line_below], :insert},
         {{?O, 0}, [:insert_line_above], :insert},

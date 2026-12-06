@@ -718,6 +718,10 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:move, direction})
   end
 
+  @doc "Moves to the insertion position after the current character, staying on its row."
+  @spec move_after_character(GenServer.server()) :: :ok
+  def move_after_character(server), do: GenServer.call(server, :move_after_character)
+
   @doc "Moves the cursor to an exact position."
   @spec move_to(GenServer.server(), Document.position()) :: :ok
   def move_to(server, {line, col} = pos) when line >= 0 and col >= 0 do
@@ -2952,6 +2956,11 @@ defmodule Minga.Buffer.Process do
 
   def handle_call({:move, direction}, _from, state) do
     new_buf = Cursor.move(state.document, direction)
+    {:reply, :ok, %{state | document: new_buf}}
+  end
+
+  def handle_call(:move_after_character, _from, state) do
+    new_buf = Cursor.move_after_character(state.document)
     {:reply, :ok, %{state | document: new_buf}}
   end
 
