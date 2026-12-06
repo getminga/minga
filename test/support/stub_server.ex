@@ -167,6 +167,7 @@ defmodule Minga.Test.StubServer do
       active_tool_name: Map.get(state, :active_tool_name),
       connection: Map.get(state, :connection)
     }
+    |> Map.merge(Map.take(state, [:checklist, :pending_question, :stop_target]))
   end
 
   @spec toggle_pinned_id(MapSet.t(pos_integer()), pos_integer()) :: MapSet.t(pos_integer())

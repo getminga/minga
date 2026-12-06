@@ -421,7 +421,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end
   end
 
-  @doc "Projects connection and display status for a conversation not currently presented."
+  @doc "Projects connection, display status and attributed file activity for a conversation not currently presented."
   @spec background_conversation_event(EditorState.t(), String.t(), term()) :: EditorState.t()
   def background_conversation_event(
         state,
@@ -445,6 +445,29 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
       activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
       Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
+    end)
+  end
+
+  def background_conversation_event(
+        state,
+        id,
+        {:file_changed, conversation, path, _before, _after, _tool_call, _tool_name}
+      )
+      when is_reference(conversation) do
+    Conversations.update(state, id, fn
+      %Conversation{
+        session: pid,
+        ui:
+          %{connection: %{target: %{session: pid, session_id: ^id}, conversation: ^conversation}} =
+              ui
+      } = entry ->
+        Conversation.set_ui(
+          entry,
+          MingaEditor.Agent.FileEventWorkflow.project_file_activity(ui, id, path)
+        )
+
+      stale ->
+        stale
     end)
   end
 

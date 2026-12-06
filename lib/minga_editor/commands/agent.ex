@@ -67,16 +67,25 @@ defmodule MingaEditor.Commands.Agent do
   def toggle_agent_split(state) do
     state = ShellWorkflow.ensure_available(state)
 
-    case {Conversations.focused_id(state), state.last_conversation} do
-      {id, _last} when is_binary(id) ->
+    case MingaEditor.Agent.WorkspaceStatus.modeline_id(state) do
+      id when is_binary(id) -> toggle_presented_conversation(state, id)
+      nil -> state |> AgentSession.start_conversation([]) |> scope_focus_input()
+    end
+  end
+
+  @doc "Toggles only the conversation named by the presented modeline, refusing stale activations."
+  @spec toggle_presented_conversation(state(), String.t()) :: state()
+  def toggle_presented_conversation(state, id) when is_binary(id) do
+    cond do
+      MingaEditor.Agent.WorkspaceStatus.modeline_id(state) != id ->
+        state
+
+      Conversations.focused_id(state) == id ->
         ConversationWorkflow.close_visible(state)
 
-      {nil, id} when is_binary(id) ->
+      true ->
         opened = open_session(state, id)
         if Conversations.focused_id(opened) == id, do: scope_focus_input(opened), else: opened
-
-      {nil, nil} ->
-        state |> AgentSession.start_conversation([]) |> scope_focus_input()
     end
   end
 

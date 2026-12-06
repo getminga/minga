@@ -49,6 +49,40 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
   end
 
+  @doc "Hydrates the followed task from the Session's accepted ordered capture, without replaying attention events."
+  @spec hydrate(EditorState.t(), pid(), MingaAgent.Session.editor_snapshot()) :: EditorState.t()
+  def hydrate(
+        %EditorState{} = state,
+        session,
+        %{
+          connection: %MingaAgent.Session.ConnectionSnapshot{
+            target: %{session: session, session_id: id}
+          }
+        } = snapshot
+      )
+      when is_pid(session) and is_binary(id) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: ^session}} ->
+        case Tasks.fetch(state.agent_connection.tasks, session) do
+          {:ok, %{task_id: ^id}} ->
+            observe(state, session, {:editor_snapshot, id, snapshot})
+
+          {:ok, %{task_id: other}} when is_binary(other) ->
+            state
+
+          _unbound ->
+            state
+            |> follow(session, session_id: id)
+            |> observe(session, {:editor_snapshot, id, snapshot})
+        end
+
+      _stale ->
+        state
+    end
+  end
+
+  def hydrate(%EditorState{} = state, _session, _snapshot), do: state
+
   @doc "Follows a session the editor started or attached to, named by its goal when known."
   @spec follow(EditorState.t(), pid(), keyword()) :: EditorState.t()
   def follow(%EditorState{} = state, session, opts \\ []) when is_pid(session) do

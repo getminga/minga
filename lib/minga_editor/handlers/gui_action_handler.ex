@@ -108,7 +108,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   @doc "Executes a typed modeline target, shared by direct chrome clicks and inspected actions."
   @spec execute_modeline_target(
           state(),
-          atom() | Minga.RenderModel.UI.StatusBar.Segment.review_target()
+          Minga.RenderModel.UI.StatusBar.Segment.target()
         ) :: state()
   def execute_modeline_target(state, :undo), do: execute_history_command(state, :undo)
   def execute_modeline_target(state, :redo), do: execute_history_command(state, :redo)
@@ -130,6 +130,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   def execute_modeline_target(state, {:task_review_selection, command, target}) do
     TaskReviewWorkflow.activate_modeline_selection(state, command, target)
+  end
+
+  def execute_modeline_target(state, {:toggle_agent_conversation, id}) do
+    AgentCommands.toggle_presented_conversation(state, id)
   end
 
   def execute_modeline_target(state, command) when is_atom(command) and command != nil do
@@ -530,6 +534,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
     state
   end
+
+  defp dispatch_action(state, {:execute_command, "toggle_agent_conversation:" <> id}),
+    do: execute_modeline_target(state, {:toggle_agent_conversation, id})
 
   defp dispatch_action(state, {:execute_command, "next_minga_change_at:" <> target}) do
     with [window_text, owner, version_text, review_text, point_text] <-

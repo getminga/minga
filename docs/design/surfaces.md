@@ -24,9 +24,10 @@ The modeline is the spine. It is the one place state is always visible.
 4. Change position, only when the cursor is inside one of Minga's changes: "change 1/2".
 5. Git branch and change count: "main +11".
 6. Minga: the state glyph and words, in regular weight in the state's colour role. "Minga here 2/3" when Minga is working in this file, "Minga editing retry.ex 2/3" when it is working in another, and the state's word when it is not editing a file ("Minga working", "Minga stopped"). When Minga needs you, this segment shows only the needs-you glyph and "Minga" (with "2/3" if there is a plan), because segment 2 already says it; its tooltip says "Minga is waiting for you".
+   The state, file, plan and tooltip describe the same conversation: the remembered conversation in ordinary source, the task under Review (including its bound source), or the parent conversation in a peek. The tooltip names the task's goal and explains a wait, failure or retry when the task has reported one. The separate needs-you segment counts all tasks requiring attention, including failed starts. `SPC a v` and the Minga segment open that same conversation; a click from a superseded conversation does nothing.
 7. Diagnostics: error and warning marks with counts, the error count in the failure role. While a checker is broken, a persistent problem segment takes this slot instead ("elixir-ls failed", "config: defaults"), so a clean count is never shown when nothing is checking.
 8. Filetype.
-9. Position, always as `240:31`.
+9. Position as `240:31` when the focused surface has a source caret. Conversation, queue and subagent peek omit source filetype and position; their own composer and transcript already show focus. A board that shows a source position while these surfaces have focus is not a position contract.
 
 **Truncation**, dropped first to last when the window narrows: optional segments, filetype, position, git, then Minga's words down to the glyph and plan step, then warnings. Mode, needs-you, the file name, change position, diagnostics with errors, and persistent problems take precedence over all of these. If they still do not fit, use the compact labels the BEAM supplied. The filename keeps the distinguishing directory and unsaved dot; the needs-you mark keeps its count.
 
@@ -165,7 +166,7 @@ The composer is a real buffer. It starts in Insert; `↩` is a newline in Insert
 
 `*minga-queue*` sits between the transcript and the composer. It appears when there is a message waiting or removed, or when `SPC a q q` focuses it. Each row is a whole message with its attachments. `dd` removes it, `p` or `P` puts it back after or before another row in the same queue, and `↩` moves it into the local composer for editing. In a remote conversation, `↩` opens a separate editor and keeps the message queued. `q` returns focus to the composer or transcript. The list scrolls within its block rather than pushing the composer off screen.
 
-While the queue has focus, both frontends keep its name near the start of the modeline, even if the normal filename segment is hidden or on the right. If the conversation disconnects, the queue releases keyboard focus and hides. Reconnecting shows pending messages without focusing them.
+While the queue has focus, both frontends keep its name near the start of the modeline, after the mode and any needs-you segment, even if the normal filename segment is hidden or on the right. If the conversation disconnects, the queue releases keyboard focus and hides. Reconnecting shows pending messages without focusing them.
 
 The queue labels removals "Removed, not sent." They can go back into the queue, but Minga keeps only the newest eight, subject to a combined size limit. On the ninth removal, or when that size limit removes earlier entries, Minga says which count is gone for good. Removed entries live only in memory and do not survive closing Minga.
 

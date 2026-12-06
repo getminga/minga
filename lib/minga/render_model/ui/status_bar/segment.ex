@@ -26,13 +26,15 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
           | {:task_review_selection, :task_review_next | :diagnostics_list,
              task_review_selection()}
 
+  @type target :: atom() | review_target() | {:toggle_agent_conversation, String.t()} | nil
+
   @type t :: %__MODULE__{
           id: atom(),
           text: String.t(),
           fg: non_neg_integer(),
           bg: non_neg_integer(),
           style: style(),
-          target: atom() | review_target() | nil,
+          target: target(),
           drop: non_neg_integer(),
           compact: String.t() | nil,
           state: Tokens.state_id() | nil,

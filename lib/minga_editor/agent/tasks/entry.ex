@@ -12,6 +12,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   """
 
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
+  alias MingaAgent.Checklist
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.Tasks.Subagent
@@ -169,6 +170,37 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   end
 
   @spec apply_event(t(), term(), integer()) :: t()
+  defp apply_event(
+         %__MODULE__{task_id: id} = entry,
+         {:editor_snapshot, id,
+          %{
+            status: status,
+            checklist: checklist,
+            pending_approval: approval,
+            pending_question: question
+          } = snapshot},
+         now
+       )
+       when is_binary(id) do
+    {_revision, todos} = Checklist.snapshot(checklist)
+    entry = change_status(entry, status)
+
+    # A capture replaces live offers, rather than replaying them as new requests.
+    entry =
+      case approval do
+        nil -> %{entry | approval: nil}
+        %PublicApproval{} -> apply_event(entry, {:approval_pending, approval}, now)
+      end
+
+    %{
+      entry
+      | question: question,
+        activity: Activity.set_todos(entry.activity, todos),
+        failure: Map.get(snapshot, :error),
+        stop_target: Map.get(snapshot, :stop_target)
+    }
+  end
+
   defp apply_event(entry, {:status_changed, status}, _now), do: change_status(entry, status)
 
   defp apply_event(entry, {:display_status_changed, :approval_waiting}, _now), do: entry
@@ -437,30 +469,35 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   end
 
   @spec state_words(state() | nil, t(), integer()) :: String.t()
-  defp state_words(:needs_you, %__MODULE__{approval: nil, question: nil} = entry, _now),
-    do: join([word(:needs_you), save_wait_words(entry)])
-
-  defp state_words(:needs_you, %__MODULE__{approval: nil}, _now),
-    do: join([word(:needs_you), "has a question"])
-
-  defp state_words(:needs_you, entry, _now),
-    do: join([word(:needs_you), request_words(entry.approval)])
+  defp state_words(state, entry, now) when state in [:needs_you, :waiting, :failed],
+    do: join([word(state), reason(entry, now)])
 
   defp state_words(:working, entry, _now),
     do: join([entry.activity.active_action, step_words(Activity.progress(entry.activity))])
 
-  defp state_words(:waiting, %__MODULE__{waiting: {:retry, at, reason}}, now),
-    do: join([word(:waiting), "#{retry_reason(reason)}, retry in #{seconds_until(at, now)} s"])
-
-  defp state_words(:waiting, %__MODULE__{waiting: {:limit, message}}, _now),
-    do: join([word(:waiting), message])
-
-  defp state_words(:failed, entry, _now), do: join([word(:failed), entry.failure])
   defp state_words(:stopped, _entry, _now), do: word(:stopped)
   defp state_words(:done, _entry, _now), do: word(:done)
 
   # A task with a goal that has not begun its first turn, like a drawer-started task before its prompt lands.
   defp state_words(nil, _entry, _now), do: "Starting"
+
+  @doc "The actual reason a task needs attention, is waiting or failed, without its state word."
+  @spec reason(t(), integer()) :: String.t() | nil
+  def reason(%__MODULE__{} = entry, now), do: reason(state(entry), entry, now)
+
+  @spec reason(state() | nil, t(), integer()) :: String.t() | nil
+  defp reason(:needs_you, %__MODULE__{approval: nil, question: nil} = entry, _now),
+    do: save_wait_words(entry)
+
+  defp reason(:needs_you, %__MODULE__{approval: nil}, _now), do: "has a question"
+  defp reason(:needs_you, entry, _now), do: request_words(entry.approval)
+
+  defp reason(:waiting, %__MODULE__{waiting: {:retry, at, reason}}, now),
+    do: "#{retry_reason(reason)}, retry in #{seconds_until(at, now)} s"
+
+  defp reason(:waiting, %__MODULE__{waiting: {:limit, message}}, _now), do: message
+  defp reason(:failed, entry, _now), do: entry.failure
+  defp reason(_state, _entry, _now), do: nil
 
   @doc "What a task that waits for you to save a file says, naming the latest file: \"Waiting for you to save lib/a.ex\", or nil when it does not wait."
   @spec save_wait_words(t()) :: String.t() | nil

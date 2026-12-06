@@ -23,7 +23,7 @@ defmodule MingaEditor.Agent.Tasks do
 
   @type t :: %__MODULE__{
           entries: %{pid() => Entry.t()},
-          starting: %{reference() => Starting.t()},
+          starting: %{(reference() | String.t()) => Starting.t()},
           next_seq: non_neg_integer()
         }
 
@@ -130,6 +130,13 @@ defmodule MingaEditor.Agent.Tasks do
       :error ->
         tasks
     end
+  end
+
+  @doc "Includes a failed conversation without a task row in the drawer's read-only projection."
+  @spec project_failed_conversation(t(), String.t(), String.t(), String.t()) :: t()
+  def project_failed_conversation(%__MODULE__{} = tasks, id, title, reason) do
+    start = %Starting{id: id, seq: tasks.next_seq, title: title, started_at: nil, failure: reason}
+    %{tasks | starting: Map.put(tasks.starting, id, start), next_seq: tasks.next_seq + 1}
   end
 
   @doc "Names a followed task by its goal, when it has none yet."
@@ -279,8 +286,14 @@ defmodule MingaEditor.Agent.Tasks do
 
   @doc "How many tasks need you."
   @spec needs_you_count(t()) :: non_neg_integer()
-  def needs_you_count(%__MODULE__{entries: entries}),
-    do: Enum.count(entries, fn {_pid, entry} -> Entry.state(entry) == :needs_you end)
+  def needs_you_count(%__MODULE__{} = tasks) do
+    Enum.count(tree(tasks), &attention_node?/1)
+  end
+
+  @doc "Whether a visible row needs attention, including a task that could not start."
+  @spec attention_node?(node_t()) :: boolean()
+  def attention_node?(%{item: %Starting{} = start}), do: Starting.state(start) == :failed
+  def attention_node?(node), do: node_state(node) == :needs_you
 
   @doc "How many tasks and subagents show each state, for the drawer header."
   @spec counts(t()) :: %{Entry.state() => pos_integer()}
@@ -354,7 +367,7 @@ defmodule MingaEditor.Agent.Tasks do
 
   @spec sort_key(Entry.t() | Starting.t()) :: {non_neg_integer(), integer(), integer()}
   defp sort_key(%Starting{} = start),
-    do: {Map.fetch!(@state_rank, Starting.state(start)), -start.started_at, -start.seq}
+    do: {Map.fetch!(@state_rank, Starting.state(start)), -(start.started_at || 0), -start.seq}
 
   defp sort_key(entry),
     do: {Map.fetch!(@state_rank, Entry.state(entry)), -entry.changed_at, -entry.seq}

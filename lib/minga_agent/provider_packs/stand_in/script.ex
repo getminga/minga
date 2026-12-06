@@ -12,6 +12,8 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
         "done": "Added it."}]
 
   The stand-in edits the way a model does, through tool calls that Minga's native loop runs, approves and records: it reads each file it changes with `read_file` to learn its revision, then calls `write_file`, `edit_file` or `delete_file` with that revision. `create` needs no read. This module is pure: `respond/2` decides the next events from the script and the messages of one request, which is how a route tells a new prompt from a tool follow-up.
+
+  An optional `plan` is the arguments to `todo_write` (`expected_revision` and `tasks`). It runs before the file reads and edits, so the real session publishes its checklist while an edit is waiting.
   """
 
   alias MingaAgent.InferenceRoute.{Event, Message, ToolCall}
@@ -24,13 +26,18 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
           | {:delete, String.t()}
 
   @typedoc "What the stand-in does for one prompt."
-  @type turn :: %{reply: String.t() | nil, edits: [edit()], done: String.t() | nil}
+  @type turn :: %{
+          required(:reply) => String.t() | nil,
+          required(:edits) => [edit()],
+          required(:done) => String.t() | nil,
+          optional(:plan) => map()
+        }
 
   @typedoc "A parsed script: one turn per prompt, in order."
   @type t :: [turn()]
 
   @revision_pattern ~r/\[expected_revision: ([^\]\s]+)\]/
-  @call_id_pattern ~r/\Astand-in-(\d+)-(read|edit)-(\d+)\z/
+  @call_id_pattern ~r/\Astand-in-(\d+)-(plan|read|edit)-(\d+)\z/
 
   @doc "Parses a script from its JSON text."
   @spec parse(String.t()) :: {:ok, t()} | {:error, String.t()}
@@ -65,16 +72,26 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
 
   @spec parse_turn(term()) :: {:ok, turn()} | {:error, String.t()}
   defp parse_turn(turn) when is_map(turn) do
-    with :ok <- known_keys(turn, ~w(reply edits done), "a turn"),
+    with :ok <- known_keys(turn, ~w(reply edits done plan), "a turn"),
          {:ok, reply} <- optional_text(turn, "reply"),
          {:ok, done} <- optional_text(turn, "done"),
          {:ok, edits} <- parse_edits(Map.get(turn, "edits", [])),
-         :ok <- one_edit_per_file(edits) do
-      {:ok, %{reply: reply, edits: edits, done: done}}
+         :ok <- one_edit_per_file(edits),
+         {:ok, plan} <- parse_plan(Map.get(turn, "plan")) do
+      parsed = %{reply: reply, edits: edits, done: done}
+      {:ok, if(plan, do: Map.put(parsed, :plan, plan), else: parsed)}
     end
   end
 
-  defp parse_turn(_turn), do: {:error, "a turn is an object with reply, edits and done"}
+  defp parse_turn(_turn), do: {:error, "a turn is an object with reply, edits, done and plan"}
+
+  @spec parse_plan(term()) :: {:ok, map() | nil} | {:error, String.t()}
+  defp parse_plan(nil), do: {:ok, nil}
+
+  defp parse_plan(%{"expected_revision" => revision, "tasks" => tasks} = plan)
+       when is_integer(revision) and revision >= 0 and is_list(tasks), do: {:ok, plan}
+
+  defp parse_plan(_plan), do: {:error, "plan needs expected_revision and tasks"}
 
   @spec parse_edits(term()) :: {:ok, [edit()]} | {:error, String.t()}
   defp parse_edits(edits) when is_list(edits) do
@@ -181,9 +198,15 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
         ]
 
       turn ->
-        text_events(turn.reply) ++ first_calls(index, turn)
+        text_events(turn.reply) ++ plan_or_edits(index, turn)
     end
   end
+
+  @spec plan_or_edits(non_neg_integer(), turn()) :: [Event.t()]
+  defp plan_or_edits(index, %{plan: plan}),
+    do: then_finish([tool_call(index, "plan", 0, "todo_write", plan)], :tool_calls)
+
+  defp plan_or_edits(index, turn), do: first_calls(index, turn)
 
   @spec first_calls(non_neg_integer(), turn()) :: [Event.t()]
   defp first_calls(_index, %{edits: [], done: done}),
@@ -207,6 +230,12 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
     {results, calls} = last_step(newest_first)
 
     case Enum.map(calls, &parse_call_id/1) do
+      [{index, "plan", _position} | _] ->
+        case Enum.at(turns, index) do
+          nil -> [{:finish, :stop}]
+          turn -> first_calls(index, turn)
+        end
+
       [{index, "read", _position} | _] ->
         case Enum.at(turns, index) do
           nil -> [{:finish, :stop}]

@@ -482,6 +482,124 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       assert TraditionalState.agent(retired.shell_runtime.state).pending_approval == nil
     end
 
+    test "ordered restored captures hydrate one exact task's plan and pending attention" do
+      alias MingaAgent.Checklist
+      alias MingaAgent.Question
+      alias MingaEditor.Agent.Tasks
+      alias MingaEditor.StatusBar.Data
+
+      a = start_supervised!({StubServer, []}, id: :restored_source)
+      b = start_supervised!({StubServer, arrival_observer: self()}, id: :restored_task)
+      id = fixture_id(2)
+      approval = approval_for(id, "restored-turn", "approval")
+
+      question_target = %Question.Target{
+        session_id: id,
+        request_id: "restored-turn",
+        checkpoint_id: "checkpoint",
+        tool_call_id: "question"
+      }
+
+      {:ok, question} = Question.new("Which ledger?", ["Local", "Remote"])
+
+      {:ok, checklist} =
+        Checklist.replace(Checklist.new(), 0, [
+          %{"id" => "read", "description" => "Read", "status" => "done"},
+          %{"id" => "edit", "description" => "Edit", "status" => "in_progress"},
+          %{"id" => "verify", "description" => "Verify", "status" => "pending"}
+        ])
+
+      connection = %ConnectionSnapshot{
+        target: ConnectionTarget.new(b, id, nil, make_ref()),
+        credential_readiness: :configured,
+        model_selection: nil,
+        provider_phase: :running,
+        operation: :idle,
+        problem: nil
+      }
+
+      state =
+        [named_fixture(1, "A", a), named_fixture(2, "B", b)]
+        |> base_state(1)
+        |> connect_arrivals([a, b])
+        |> TaskWorkflow.follow(b, session_id: id, title: "Restored ledger goal")
+        |> switch_conversation(2)
+
+      assert_receive {:capture_requested, ^b, token}
+      pre_fence = [{:todo_plan_updated, []}]
+
+      :ok =
+        GenServer.call(
+          b,
+          {:release_capture,
+           %{
+             status: :tool_executing,
+             display_status: :approval_waiting,
+             connection: connection,
+             checklist: checklist,
+             pending_approval: approval,
+             pending_question: nil
+           }, pre_fence}
+        )
+
+      assert_receive {:agent_event, ^b, {:todo_plan_updated, []}} = before
+      state = handle(state, before)
+      assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^token, _}} = capture
+      state = handle(state, capture)
+
+      assert %{minga_id: ^id, minga_state: :needs_you, minga_progress: {2, 3}, needs_you_count: 1} =
+               Data.from_state(state).common
+
+      assert {:ok, %{approval: %{approval: ^approval, offer: offer}}} =
+               Tasks.fetch(state.agent_connection.tasks, b, id)
+
+      state = handle(state, {:agent_event, b, {:approval_pending, approval}})
+
+      assert {:ok, %{approval: %{offer: ^offer}}} =
+               Tasks.fetch(state.agent_connection.tasks, b, id)
+
+      state = handle(state, {:agent_event, b, {:approval_resolved, approval.target, :approve}})
+      assert Data.from_state(state).common.needs_you_count == 0
+
+      state = state |> arrive(1, a) |> switch_conversation(2)
+      assert_receive {:capture_requested, ^b, question_token}
+
+      :ok =
+        GenServer.call(
+          b,
+          {:release_capture,
+           %{
+             status: :tool_executing,
+             display_status: :tool_executing,
+             connection: connection,
+             checklist: checklist,
+             pending_approval: nil,
+             pending_question: {question_target, question}
+           }, []}
+        )
+
+      assert_receive {:agent_event, ^b, {:editor_arrival_ready, ^question_token, _}} =
+                       question_capture
+
+      state = handle(state, question_capture)
+
+      assert %{
+               minga_id: ^id,
+               minga_state: :needs_you,
+               minga_progress: {2, 3},
+               needs_you_count: 1,
+               minga_detail: "has a question"
+             } = Data.from_state(state).common
+
+      assert {:ok, %{approval: nil, question: {^question_target, ^question}}} =
+               Tasks.fetch(state.agent_connection.tasks, b, id)
+
+      state = handle(state, {:agent_event, b, {:question_answered, question_target}})
+      state = handle(state, {:agent_event, b, {:todo_plan_updated, []}})
+      assert %{needs_you_count: 0, minga_progress: nil} = Data.from_state(state).common
+      assert handle(state, capture) == state
+    end
+
     test "a turn that finishes in the background shows idle on return and the next turn counts from zero" do
       a = start_supervised!({StubServer, []}, id: :foreground)
       b = start_supervised!({StubServer, []}, id: :background)

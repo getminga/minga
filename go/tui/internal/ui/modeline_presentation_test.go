@@ -134,6 +134,52 @@ func TestModelineSameCellsPublishDifferentCommandAndLabel(t *testing.T) {
 	}
 }
 
+func TestModelineTaskTargetRemainsExactBesideNoticeAndPendingKeys(t *testing.T) {
+	for _, width := range []uint16{80, 120} {
+		out := make(chan []byte, 64)
+		model := New(width, 24, out)
+		status := protocol.StatusBar{
+			Left: []protocol.StatusSegment{
+				{Name: "mode", Text: "NORMAL", Command: "which_key_open"},
+				{Name: "needs_you", Text: "Needs you 2", Label: "2 tasks need you", State: 2, HasCompact: true, Compact: "2", Command: "agent_tasks"},
+				{Name: "filename", Text: "ledger.txt", Command: "buffer_list"},
+				{Name: "minga", Text: "Minga working 1/2", Label: "Minga is working, Task: First goal, step 1 of 2", Key: "SPC a v", State: 1, Drop: 5, HasCompact: true, Compact: "1/2", Command: "toggle_agent_conversation:first"},
+			},
+			Message:        "No matches for ledger in this buffer",
+			MessageActions: []generated.EmptyListAction{{ID: "notice_action:1:search_project", Label: "search the project", Key: "SPC s p"}},
+			PendingKeys:    "SPC a",
+		}
+		commit := func() tea.View {
+			model.applyMutation(protocol.Command{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{
+				Opcode: generated.OPGuiStatusBar, Status: status,
+			}})
+			model = applyTo(t, model)
+			return model.View()
+		}
+		first := commit()
+		zone := waitForZone(t, model, zoneIDModelineSegment(3))
+		point := tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft}
+		if footer := ansi.Strip(model.footerLines()[0]); !strings.Contains(footer, "1/2") || !strings.Contains(footer, "SPC a") {
+			t.Fatalf("%d: task progress or pending keys missing: %q", width, footer)
+		}
+		// A decoded status frame owns a new segment slice; committed views must not share mutable fixture data.
+		status.Left = append([]protocol.StatusSegment(nil), status.Left...)
+		status.Left[3].Command = "toggle_agent_conversation:second"
+		status.Left[3].Label = "Minga is working, Task: Second goal, step 1 of 2"
+		second := commit()
+		drainOutboundPackets(out)
+		updated, _ := updateFromPublishedView(model, first, tea.MouseClickMsg(point))
+		model = updated.(Model)
+		if packets := drainOutboundPackets(out); len(packets) != 0 {
+			t.Fatalf("%d: stale task hit retargeted: %x", width, packets)
+		}
+		updateFromPublishedView(model, second, tea.MouseClickMsg(point))
+		if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIExecuteCommand("toggle_agent_conversation:second")) {
+			t.Fatalf("%d: fresh task hit lost exact identity: %x", width, packets)
+		}
+	}
+}
+
 func TestModelineWhichKeyLeavesExposedChipsInteractive(t *testing.T) {
 	for _, size := range [][2]uint16{{80, 24}, {140, 40}} {
 		out := make(chan []byte, 64)

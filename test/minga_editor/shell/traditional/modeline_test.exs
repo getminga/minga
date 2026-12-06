@@ -77,8 +77,8 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
 
           assert [
                    %Segment{id: :mode},
-                   %Segment{id: :filename, text: "*minga-queue*", drop: 0},
-                   %Segment{id: :needs_you}
+                   %Segment{id: :needs_you},
+                   %Segment{id: :filename, text: "*minga-queue*", drop: 0}
                  ] = left
 
           assert [%Segment{id: :position}] = right
@@ -199,7 +199,9 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
 
       elsewhere = Map.merge(@full_data, %{minga_file: "/p/lib/retry.ex", minga_here?: false})
       assert segment(elsewhere, :minga).text == "Minga editing retry.ex 2/3"
-      assert segment(elsewhere, :minga).label == "Minga is working, editing retry.ex, step 2 of 3"
+
+      assert segment(elsewhere, :minga).label ==
+               "Minga is working, editing /p/lib/retry.ex, step 2 of 3"
 
       # Only the working state says where; needs-you is said once, by its own segment, so Minga's says only "Minga".
       waiting = Map.merge(elsewhere, %{agent_status: :approval_waiting, needs_you_count: 1})

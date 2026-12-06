@@ -1,15 +1,15 @@
 defmodule MingaEditor.Agent.Tasks.Starting do
   @moduledoc """
-  A task you started from the tasks drawer whose session has not bound yet.
+  A task whose session has not bound yet, including a failed conversation start projected for display.
 
   It shows at once, working and selected, so starting a task answers in the frame you pressed `↩`. When its session binds it becomes that session's task; when the start fails it shows as failed with the reason, until you start another task or close it with a new start.
   """
 
   @type t :: %__MODULE__{
-          id: reference(),
+          id: reference() | String.t(),
           seq: non_neg_integer(),
           title: String.t(),
-          started_at: integer(),
+          started_at: integer() | nil,
           failure: String.t() | nil
         }
 
