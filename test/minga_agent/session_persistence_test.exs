@@ -953,8 +953,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert Session.status(session) == :thinking
   end
 
-  test "delivery-in-progress recovery preserves the durable checkpoint and current session" do
-    dir = Minga.Test.TempDir.create!()
+  test "delivery-in-progress recovery preserves the durable checkpoint and current session",
+       %{tmp_dir: dir} do
     runtime = start_artifact_runtime(dir)
     record = "delivery-in-progress-checkpoint"
     call_id = "in-progress-call"
@@ -1174,77 +1174,11 @@ defmodule MingaAgent.SessionPersistenceTest do
              ])
   end
 
-  test "compaction retains only the current resumable display boundary" do
-    continuation = Continuation.new()
-
-    {:ok, first_request, continuation} =
-      Continuation.begin_request(continuation, "first", 1, "first prompt")
-
-    first_outcome =
-      MingaAgent.Session.Outcome.new(
-        first_request,
-        Enum.concat(first_request.messages, [ReqLLM.Context.assistant("first answer")])
-      )
-
-    {:ok, continuation} = Continuation.complete(continuation, first_outcome, 2)
-
-    {:ok, second_request, continuation} =
-      Continuation.begin_request(continuation, "second", 3, "second prompt")
-
-    second_outcome =
-      MingaAgent.Session.Outcome.new(
-        second_request,
-        Enum.concat(second_request.messages, [ReqLLM.Context.assistant("second answer")])
-      )
-
-    {:ok, continuation} = Continuation.complete(continuation, second_outcome, 4)
-
-    compacted_messages = [
-      ReqLLM.Context.system("summary"),
-      ReqLLM.Context.user("second prompt"),
-      ReqLLM.Context.assistant("second answer")
-    ]
-
-    assert {:ok, compacted} = Continuation.replace_messages(continuation, compacted_messages)
-    assert {:error, :branch_not_resumable} = Continuation.branch_at(compacted, "old", 2)
-    assert {:ok, current} = Continuation.branch_at(compacted, "current", 4)
-    assert current.messages == compacted_messages
-  end
-
-  test "completion rejects a system message prepended before an existing request system prompt" do
-    assert {:ok, continuation} =
-             Continuation.restore(
-               [ReqLLM.Context.system("durable system prompt")],
-               0,
-               0,
-               [],
-               %{},
-               :lossless
-             )
-
-    {:ok, request, continuation} =
-      Continuation.begin_request(continuation, "prefix-check", 1, "approved prompt")
-
-    outcome =
-      MingaAgent.Session.Outcome.new(
-        request,
-        Enum.concat(
-          [ReqLLM.Context.system("unrequested system message") | request.messages],
-          [ReqLLM.Context.assistant("response")]
-        )
-      )
-
-    assert {:error, :invalid_checkpoint_progression} =
-             Continuation.complete(continuation, outcome, 2)
-  end
-
-  test "completed boundaries point to the assistant entry before usage", %{tmp_dir: dir} do
+  test "completed boundaries point to the assistant entry before usage" do
     session =
       start_test_session(
         provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
-        persist?: true,
-        session_store_dir: dir
+        provider_opts: [test_pid: self()]
       )
 
     assert :ok = Session.subscribe(session)
@@ -1897,9 +1831,8 @@ defmodule MingaAgent.SessionPersistenceTest do
            end)
   end
 
-  test "restart installs each saved outcome before ToolEnd without reviving approvals" do
-    dir = Minga.Test.TempDir.create!()
-
+  test "restart installs each saved outcome before ToolEnd without reviving approvals",
+       %{tmp_dir: dir} do
     {:ok, request, continuation} =
       Continuation.begin_request(
         Continuation.new(),
@@ -2047,8 +1980,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert Session.editor_snapshot(session).display_status == :idle
   end
 
-  test "loading a retained tool result uses the session's configured artifact runtime after restart" do
-    dir = Minga.Test.TempDir.create!()
+  test "loading a retained tool result uses the session's configured artifact runtime after restart",
+       %{tmp_dir: dir} do
     runtime = start_artifact_runtime(dir)
     record = "private-runtime-load"
     key = {:delivery, "private-runtime-checkpoint", "read"}
@@ -2093,8 +2026,8 @@ defmodule MingaAgent.SessionPersistenceTest do
              ArtifactStore.fetch(reopened, restored.reference, restored.selection)
   end
 
-  test "live Stop and provider death reconcile retained output without replacing a saved winner" do
-    dir = Minga.Test.TempDir.create!()
+  test "live Stop and provider death reconcile retained output without replacing a saved winner",
+       %{tmp_dir: dir} do
     runtime = start_artifact_runtime(dir)
 
     # :stop is the old abort; :user_stop is Stop (⌘. or SPC a s), which ends the turn stopped.
@@ -2341,11 +2274,8 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "restart reconciles admitted and pending calls without replay and preserves opaque provider content",
        %{tmp_dir: dir} do
-    record_id =
-      "interrupted-checkpoint-" <>
-        Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-
-    on_exit(fn -> ArtifactStores.delete_record(record_id) end)
+    runtime = start_artifact_runtime(dir)
+    record_id = "interrupted-checkpoint"
 
     {:ok, request, continuation} =
       Continuation.begin_request(Continuation.new(), "request-#{record_id}", 11, [
@@ -2418,7 +2348,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         arguments
       )
 
-    {:ok, artifact_store} = ArtifactStores.ensure_record(record_id)
+    {:ok, artifact_store} = ArtifactStores.ensure_record(record_id, runtime)
 
     {:ok, capture_spec} =
       CaptureSpec.new(
@@ -2450,7 +2380,8 @@ defmodule MingaAgent.SessionPersistenceTest do
                  continuation: admitted,
                  usage: %MingaAgent.TurnUsage{}
                },
-               dir
+               dir,
+               artifact_runtime: runtime
              )
 
     session =
@@ -2458,7 +2389,8 @@ defmodule MingaAgent.SessionPersistenceTest do
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
-        persist?: true
+        persist?: true,
+        artifact_runtime: runtime
       )
 
     assert :ok = Session.load_session(session, record_id)
@@ -2471,7 +2403,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                false
            end)
 
-    assert {:ok, recovered} = SessionStore.load(record_id, dir)
+    assert {:ok, recovered} = SessionStore.load(record_id, dir, artifact_runtime: runtime)
     assert recovered.continuation.tool_checkpoint == nil
     assert Enum.at(recovered.continuation.messages, -3) === assistant
 

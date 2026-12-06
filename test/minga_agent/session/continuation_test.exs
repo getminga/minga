@@ -4,8 +4,14 @@ defmodule MingaAgent.Session.ContinuationTest do
   alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.ContinuationCodec
   alias MingaAgent.Session.Outcome
+  alias MingaAgent.Session.Transcript
+  alias MingaAgent.ToolCall, as: DisplayToolCall
+  alias MingaAgent.TurnUsage
   alias MingaAgent.Tool.Output
+  alias MingaAgent.Tool.Output.Attachment
   alias MingaAgent.Tool.Output.Range
+  alias MingaAgent.Tool.Output.Reference
+  alias MingaAgent.Tool.Output.Revision
   alias ReqLLM.Context
   alias ReqLLM.Message
   alias ReqLLM.Message.ContentPart
@@ -582,6 +588,287 @@ defmodule MingaAgent.Session.ContinuationTest do
     assert later_branch.messages == messages
   end
 
+  test "compaction retains only the current resumable display boundary" do
+    continuation = Continuation.new()
+
+    {:ok, first_request, continuation} =
+      Continuation.begin_request(continuation, "first", 1, "first prompt")
+
+    first_outcome =
+      MingaAgent.Session.Outcome.new(
+        first_request,
+        Enum.concat(first_request.messages, [ReqLLM.Context.assistant("first answer")])
+      )
+
+    {:ok, continuation} = Continuation.complete(continuation, first_outcome, 2)
+
+    {:ok, second_request, continuation} =
+      Continuation.begin_request(continuation, "second", 3, "second prompt")
+
+    second_outcome =
+      MingaAgent.Session.Outcome.new(
+        second_request,
+        Enum.concat(second_request.messages, [ReqLLM.Context.assistant("second answer")])
+      )
+
+    {:ok, continuation} = Continuation.complete(continuation, second_outcome, 4)
+
+    compacted_messages = [
+      ReqLLM.Context.system("summary"),
+      ReqLLM.Context.user("second prompt"),
+      ReqLLM.Context.assistant("second answer")
+    ]
+
+    assert {:ok, compacted} = Continuation.replace_messages(continuation, compacted_messages)
+    assert {:error, :branch_not_resumable} = Continuation.branch_at(compacted, "old", 2)
+    assert {:ok, current} = Continuation.branch_at(compacted, "current", 4)
+    assert current.messages == compacted_messages
+  end
+
+  test "completion rejects a system message prepended before an existing request system prompt" do
+    assert {:ok, continuation} =
+             Continuation.restore(
+               [ReqLLM.Context.system("durable system prompt")],
+               0,
+               0,
+               [],
+               %{},
+               :lossless
+             )
+
+    {:ok, request, continuation} =
+      Continuation.begin_request(continuation, "prefix-check", 1, "approved prompt")
+
+    outcome =
+      MingaAgent.Session.Outcome.new(
+        request,
+        Enum.concat(
+          [ReqLLM.Context.system("unrequested system message") | request.messages],
+          [ReqLLM.Context.assistant("response")]
+        )
+      )
+
+    assert {:error, :invalid_checkpoint_progression} =
+             Continuation.complete(continuation, outcome, 2)
+  end
+
+  test "distinguishes incomplete supported continuations from unknown versions" do
+    encoded = ContinuationCodec.encode(Continuation.new())
+
+    required_fields = [
+      "provenance",
+      "messages",
+      "active_request",
+      "tool_checkpoint",
+      "boundaries",
+      "branches",
+      "revision",
+      "durable_revision"
+    ]
+
+    for version <- [2, 3, 4], field <- required_fields do
+      incomplete = Map.delete(%{encoded | "version" => version}, field)
+      assert ContinuationCodec.decode(incomplete) == {:error, :invalid_continuation}
+    end
+
+    assert ContinuationCodec.decode(%{"version" => 99}) ==
+             {:error, {:unknown_continuation_version, 99}}
+  end
+
+  test "rejects an out-of-range continuation history boundary" do
+    encoded = ContinuationCodec.encode(Continuation.new())
+
+    assert {:ok, history} =
+             Continuation.seed_messages(Continuation.new(), [Context.user("fixture")], 1)
+
+    [malformed_boundary] = ContinuationCodec.encode(history)["boundaries"]
+
+    assert {:error, :invalid_continuation_boundaries} =
+             encoded
+             |> Map.put("boundaries", [malformed_boundary])
+             |> ContinuationCodec.decode()
+  end
+
+  test "v6 rejects current tool results without a canonical matching outcome" do
+    transcript = Transcript.new([], ~U[2026-01-01 00:00:00Z], make_ref())
+
+    for metadata <- [
+          %{},
+          %{is_error: false},
+          %{tool_outcome: :complete, is_error: true},
+          %{tool_outcome: :denied, is_error: true, tool_outcome_reason: :approval_timeout}
+        ] do
+      result =
+        Context.tool_result_message("shell", "call", "opaque legacy-looking text", metadata)
+
+      assert {:ok, continuation} = Continuation.seed_messages(Continuation.new(), [result], 1)
+
+      assert {:error, :invalid_tool_outcome} =
+               Continuation.restore_tool_outcomes(continuation, 6, transcript)
+    end
+  end
+
+  test "v5 result defaults are versioned and preserve terminal transcript truth and opaque metadata" do
+    {:ok, request, continuation} =
+      Continuation.begin_request(Continuation.new(), "legacy-result-request", 1, "inspect")
+
+    assistant = Context.assistant("", tool_calls: [ToolCall.new("legacy-call", "shell", "{}")])
+
+    {:ok, checkpoint_id, pending} =
+      Continuation.checkpoint_tool_group(
+        continuation,
+        request.request_id,
+        request.messages ++ [assistant],
+        [%{tool_call_id: "legacy-call", name: "shell", arguments: %{}}]
+      )
+
+    timestamp = ~U[2026-01-01 00:00:00Z]
+    base_transcript = Transcript.new([], timestamp, make_ref())
+    opaque = %{"provider-owned" => %{"blocks" => [1, "kept"]}}
+
+    for {legacy_metadata, transcript_status, expected} <- [
+          {%{}, :running, :complete},
+          {%{}, :complete, :complete},
+          {%{}, :error, :error},
+          {%{is_error: true}, :complete, :error},
+          {%{is_error: false}, :error, :complete},
+          {%{minga_effect_status: :indeterminate}, :running, :error},
+          {%{minga_effect_status: :not_executed}, :running, :error}
+        ] do
+      legacy_result =
+        Context.tool_result_message(
+          "shell",
+          "legacy-call",
+          "Tool rejected by user",
+          Map.merge(legacy_metadata, opaque)
+        )
+
+      {:ok, legacy_continuation} =
+        Continuation.complete_tool_effect(
+          pending,
+          request.request_id,
+          checkpoint_id,
+          "legacy-call",
+          legacy_result
+        )
+
+      tool =
+        DisplayToolCall.restore(
+          id: "legacy-call",
+          name: "shell",
+          status: transcript_status,
+          is_error: transcript_status == :error,
+          result: "preserved display text"
+        )
+
+      messages = [{:tool_call, tool}]
+      pins = MapSet.new([1])
+
+      transcript =
+        Transcript.restore(base_transcript, messages, [1], [], TurnUsage.new(), pins, timestamp)
+
+      assert {:ok, restored} =
+               Continuation.restore_tool_outcomes(legacy_continuation, 5, transcript)
+
+      [%{status: {:completed, restored_result}}] = restored.tool_checkpoint.calls
+      assert restored_result.metadata.tool_outcome == expected
+      assert restored_result.metadata.is_error == (expected != :complete)
+      assert restored_result.metadata["provider-owned"] == opaque["provider-owned"]
+      assert Enum.map_join(restored_result.content, "", & &1.text) == "Tool rejected by user"
+      assert Transcript.messages(transcript) == messages
+      assert Transcript.pinned_ids(transcript) == pins
+      assert {:ok, ^restored} = Continuation.restore_tool_outcomes(restored, 6, transcript)
+    end
+  end
+
+  describe "retained output codec" do
+    test "preserves output facts and finds refs in frozen branches and checkpoints" do
+      text_output = retained_text_output("text-checkpoint", "full retained text")
+      image_output = retained_image_output("image-branch", "never serialize these PNG bytes")
+
+      frozen_result =
+        Context.tool_result_message("read_file", "frozen-call", "image available", %{
+          tool_outcome: :complete,
+          is_error: false,
+          output: image_output
+        })
+
+      assert {:ok, frozen} = Continuation.seed_messages(Continuation.new(), [frozen_result], 1)
+      assert {:ok, frozen} = Continuation.branch_at(frozen, "inactive", 1)
+
+      assert {:ok, continuation} =
+               Continuation.restore(
+                 [],
+                 frozen.revision,
+                 frozen.revision,
+                 [],
+                 frozen.branch_messages,
+                 :lossless
+               )
+
+      assert {:ok, request, continuation} =
+               Continuation.begin_request(continuation, "request-output", 1, "inspect")
+
+      assistant = %Message{
+        role: :assistant,
+        content: [],
+        metadata: %{},
+        tool_calls: [ToolCall.new("current-call", "read_file", ~s({"path":"a"}))]
+      }
+
+      assert {:ok, checkpoint_id, continuation} =
+               Continuation.checkpoint_tool_group(
+                 continuation,
+                 request.request_id,
+                 request.messages ++ [assistant],
+                 [%{tool_call_id: "current-call", name: "read_file", arguments: %{"path" => "a"}}]
+               )
+
+      assert {:ok, continuation} =
+               Continuation.admit_tool_effect(
+                 continuation,
+                 request.request_id,
+                 checkpoint_id,
+                 "current-call",
+                 "read_file",
+                 %{"path" => "a"}
+               )
+
+      current_result =
+        Context.tool_result_message("read_file", "current-call", text_output.view, %{
+          tool_outcome: :complete,
+          is_error: false,
+          output: text_output
+        })
+
+      assert {:ok, continuation} =
+               Continuation.complete_tool_effect(
+                 continuation,
+                 request.request_id,
+                 checkpoint_id,
+                 "current-call",
+                 current_result
+               )
+
+      encoded = ContinuationCodec.encode(continuation)
+      json = JSON.encode!(encoded)
+
+      actual_tokens =
+        encoded |> ContinuationCodec.references() |> Enum.map(& &1.token) |> Enum.sort()
+
+      [image_attachment] = image_output.attachments
+      expected_tokens = Enum.sort([image_attachment.reference.token, text_output.reference.token])
+      assert actual_tokens == expected_tokens
+
+      refute json =~ "never serialize these PNG bytes"
+      refute json =~ "payload_bytes"
+      refute json =~ "#PID"
+
+      assert {:ok, decoded} = ContinuationCodec.decode(JSON.decode!(json))
+      assert decoded == continuation
+    end
+  end
+
   test "v2 codec rejects malformed ReqLLM message fields" do
     malformed_messages = [
       %Message{role: :ok, content: []},
@@ -983,5 +1270,60 @@ defmodule MingaAgent.Session.ContinuationTest do
 
     assert next_completed.active_request == next_request
     assert Continuation.tool_call_completed?(next_completed, "call-a")
+  end
+
+  @spec retained_text_output(String.t(), binary()) :: Output.t()
+  defp retained_text_output(id, payload) do
+    reference = retained_reference(id, "text/plain", payload)
+    {:ok, range} = Range.new(:full, :bytes, 0, byte_size(payload), byte_size(payload))
+
+    {:ok, revision} =
+      Revision.new(
+        source_kind: :disk,
+        source_id: "fixture.txt",
+        scope: range,
+        generation: 7,
+        sha256: Reference.digest(payload)
+      )
+
+    {:ok, output} =
+      Output.new("full retained", :complete, range,
+        presentation: {:truncated, 5},
+        reference: reference,
+        revision: revision
+      )
+
+    output
+  end
+
+  @spec retained_image_output(String.t(), binary()) :: Output.t()
+  defp retained_image_output(id, payload) do
+    reference = retained_reference(id, "image/png", payload)
+    {:ok, attachment} = Attachment.image(reference, "fixture.png")
+    {:ok, range} = Range.new(:full, :bytes, 0, byte_size(payload), byte_size(payload))
+
+    {:ok, output} =
+      Output.new("[image: fixture.png]", :complete, range,
+        reference: reference,
+        attachments: [attachment]
+      )
+
+    output
+  end
+
+  @spec retained_reference(String.t(), String.t(), binary()) :: Reference.t()
+  defp retained_reference(id, media_type, payload) do
+    artifact_id = String.pad_trailing(id, 32, "x")
+    {:ok, token} = Reference.token("codec-session", artifact_id)
+
+    {:ok, reference} =
+      Reference.new(
+        token: token,
+        media_type: media_type,
+        bytes: byte_size(payload),
+        sha256: Reference.digest(payload)
+      )
+
+    reference
   end
 end
