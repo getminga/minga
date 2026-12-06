@@ -6,11 +6,14 @@ defmodule MingaEditor.Shell.Traditional.BlockedReviewWorkflow do
   alias Minga.RenderModel.UI.EmptyList.Action
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.InFileReview
+  alias MingaEditor.Shell.Traditional.ModelineInspection
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.WhichKey
+
+  @type inspection :: {ModelineInspection.origin(), ShellState.blocked_review()}
 
   @actions [
     %Action{id: "reject_blocking_change", key: "SPC a d", label: "Reject"},
@@ -72,6 +75,43 @@ defmodule MingaEditor.Shell.Traditional.BlockedReviewWorkflow do
     do: key in [?y, ?d]
 
   defp offered_key?(_shell, _key, _mods), do: false
+
+  @doc "Transfers the visible blocker into an inspection, retiring the direct shortcut offer."
+  @spec capture_inspection(EditorState.t()) :: {inspection() | nil, EditorState.t()}
+  def capture_inspection(
+        %{
+          workspace: %{buffers: %{active: buffer}},
+          shell_runtime: %{
+            state: %ShellState{
+              notice: %Notice{actions: @actions},
+              blocked_review: {buffer, _} = offer
+            }
+          }
+        } = state
+      ) do
+    {{ModelineInspection.origin(state), offer}, put_offer(state, nil)}
+  end
+
+  def capture_inspection(state), do: {nil, state}
+
+  @doc "Executes only the admitted blocker, in its original source context."
+  @spec decide_inspection(EditorState.t(), inspection() | nil, :keep | :reject) :: EditorState.t()
+  def decide_inspection(state, {origin, {buffer, target}}, decision) do
+    if ModelineInspection.origin(state) == origin do
+      InFileReview.sequence(
+        state,
+        {:decide_blocking_change, buffer, target, decision},
+        &decide_prepared/2
+      )
+    else
+      state
+    end
+  catch
+    :exit, _reason ->
+      NoticeWorkflow.publish(state, "Nothing changed. The original buffer is unavailable.")
+  end
+
+  def decide_inspection(state, nil, _decision), do: state
 
   @spec decide(EditorState.t(), pid(), :keep | :reject) :: EditorState.t()
   def decide(state, buffer, decision) do

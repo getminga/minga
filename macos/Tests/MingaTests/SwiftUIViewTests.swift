@@ -661,6 +661,10 @@ struct StatusBarViewViewTests {
         // A message longer than three quarters of the bar takes exactly three quarters and truncates there.
         let long = notice(String(repeating: "No matches for a very long query in this buffer ", count: 4), [search])
         #expect(long.echoWidth(in: 610) == 610 * 0.75)
+        let compact = notice("No references to normalize_path (no server)", [search, ask])
+        #expect(compact.noticeFit(width: compact.fullNoticeWidth) == .labels)
+        #expect(compact.noticeFit(width: compact.shortestNoticeWidth - 20) == .keys)
+        #expect(compact.noticeFit(width: 40) == .details)
     }
 
     @Test("A notice that names next steps reads in the chrome text colour; other echo text stays secondary")
@@ -744,6 +748,33 @@ struct StatusBarViewViewTests {
         #expect(try more.accessibilityHint().string() == "Press SPC h m")
         try more.tap()
         #expect(spy.actions == [.executeCommand(name: "inspect_modeline")])
+    }
+
+    @Test("An exact notice route survives essential pressure and shares More only at the tiny width")
+    @MainActor func modelineNoticeOverflow() throws {
+        let spy = SpyEncoder()
+        var left = boardLeft
+        left[2] = segment(2, String(repeating: "x", count: 90), kind: "filename", command: "buffer_list")
+        let action = Wire.EmptyListAction(id: "notice_action:1:search_project", key: "SPC s p", label: "search the project")
+        let state = StatusBarState()
+        state.announce = { _ in }
+        state.update(from: statusBarUpdate(message: "No matches for missing in this buffer", leftSegments: left, rightSegments: boardRight, messageActions: [action]))
+        let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+        let compact = sut.rowFit(width: 480)
+        #expect(compact.moreTarget == "inspect_modeline")
+        #expect(compact.segments.kinds.starts(with: ["mode", "needs_you"]))
+        #expect(compact.echo >= ModelineMetrics.textWidth("Actions…") + 2 * Spacing.md)
+        let tiny = sut.rowFit(width: 160)
+        #expect(tiny.moreTarget == "inspect_modeline_notice:" + action.id)
+        #expect(tiny.echo == 0)
+        #expect(tiny.segments.kinds.first == "mode")
+        let row = try sut.modelineRow(width: 160).environment(\.themeColors, ThemeColors()).inspect()
+        let more = try #require(row.findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Inspect modeline and notice"
+        })
+        try more.tap()
+        #expect(spy.actions == [.executeCommand(name: "inspect_modeline_notice:" + action.id)])
+        #expect(sut.rowFit(width: 2000).moreTarget == nil)
     }
 
     @Test("Notice reservation does not abbreviate essential labels that fit in the actual row")

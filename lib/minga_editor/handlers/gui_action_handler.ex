@@ -16,6 +16,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.ModelineInspection
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.SignatureHelpWorkflow
@@ -578,6 +579,19 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       _stale -> state
     end
   end
+
+  defp dispatch_action(state, {:execute_command, "notice_action:" <> _ = target}) do
+    case NoticeWorkflow.presented_action(state, target) do
+      nil -> state
+      action -> dispatch_action(NoticeWorkflow.acknowledge(state), {:execute_command, action.id})
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "notice_details:" <> target}),
+    do: NoticeWorkflow.inspect_presented(state, target)
+
+  defp dispatch_action(state, {:execute_command, "inspect_modeline_notice:" <> target}),
+    do: ModelineInspection.open_with_notice(state, target)
 
   defp dispatch_action(state, {:execute_command, name_str}) do
     execute_modeline_target(state, String.to_existing_atom(name_str))

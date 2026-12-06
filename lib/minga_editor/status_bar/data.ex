@@ -423,11 +423,42 @@ defmodule MingaEditor.StatusBar.Data do
 
   defp plan_limit(_state), do: nil
 
+  @doc "Projects the notice targets and the same optional key hints for the echo and its inspection picker."
   @spec notice_actions(EditorState.t() | map()) :: [Minga.RenderModel.UI.EmptyList.Action.t()]
-  defp notice_actions(%{shell_runtime: %{state: %{notice: %Notice{actions: actions}}}}),
-    do: actions
+  def notice_actions(
+        %{shell_runtime: %{state: %{notice: %Notice{actions: [_ | _]} = notice}}} = state
+      ) do
+    keymap = keymap_server(state)
+    hints? = key_hints?(state)
 
-  defp notice_actions(_state), do: []
+    Enum.map(notice.actions, fn action ->
+      key =
+        if hints?,
+          do: notice_action_key(action, keymap),
+          else: ""
+
+      %{action | id: Notice.action_target(notice, action), key: key}
+    end)
+  end
+
+  def notice_actions(_state), do: []
+
+  # The blocked Review notice names a captured decision, not the ordinary
+  # cursor-based command whose leader sequence enters that decision.
+  @spec notice_action_key(Minga.RenderModel.UI.EmptyList.Action.t(), term()) :: String.t()
+  defp notice_action_key(%{id: "reject_blocking_change", key: key}, keymap),
+    do: blocked_review_key(:reject_minga_change, key, keymap)
+
+  defp notice_action_key(%{id: "keep_blocking_change", key: key}, keymap),
+    do: blocked_review_key(:keep_minga_change, key, keymap)
+
+  defp notice_action_key(%{id: id}, keymap),
+    do: Minga.Keymap.Active.leader_key(String.to_existing_atom(id), keymap)
+
+  @spec blocked_review_key(atom(), String.t(), term()) :: String.t()
+  defp blocked_review_key(command, key, keymap) do
+    if Minga.Keymap.Active.leader_key(command, keymap) == key, do: key, else: ""
+  end
 
   @spec notice_message(EditorState.t() | map()) :: String.t() | nil
   defp notice_message(%{

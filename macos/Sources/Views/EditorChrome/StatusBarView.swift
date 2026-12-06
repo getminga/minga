@@ -56,8 +56,9 @@ public struct StatusBarView: View {
 
     /// The segments the modeline keeps at `width`: the BEAM's order with its drop ranks applied, after room for the echo text and pending keys.
     public func fittedSegments(width: CGFloat) -> ModelineFit.Result {
-        let essentialWidth = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
-        let budget = max(0, essentialWidth - echoWidth(in: width))
+        let available = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
+        let essentialWidth = max(0, available - noticeMinimumWidth)
+        let budget = max(0, available - echoWidth(in: width))
         return ModelineFit.fit(
             state.modelineLeftSegments + state.modelineRightSegments,
             leftCount: state.modelineLeftSegments.count,
@@ -68,23 +69,42 @@ public struct StatusBarView: View {
         )
     }
 
+    private var noticeMinimumWidth: CGFloat {
+        guard !state.messageActions.isEmpty, !state.isRecordingMacro, !state.message.isEmpty else { return 0 }
+        return ModelineMetrics.textWidth("Actions…") + 2 * Spacing.md
+    }
+
+    /// The fitted row reserves the last recovery route before falling back to More.
+    func rowFit(width: CGFloat) -> (segments: ModelineFit.Result, echo: CGFloat, moreTarget: String?) {
+        let budget = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
+        let essentialBudget = max(0, budget - noticeMinimumWidth)
+        let full = fittedSegments(width: width)
+        let moreWidth = ModelineMetrics.textWidth("More ›") + Spacing.md
+        let overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > essentialBudget
+            || ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) > width / 3
+        let protected = full.left.prefix { $0.segment.kind == "mode" || $0.segment.kind == "needs_you" }
+        let protectedWidth = protected.reduce(CGFloat(0)) { $0 + ModelineMetrics.width($1.segment, compact: $1.compact) }
+            + CGFloat(max(0, protected.count - 1)) * Spacing.md
+        let combined = overflow && noticeMinimumWidth > 0 && essentialBudget - moreWidth < protectedWidth
+        let fitted = overflow ? full.prefix(width: max(0, (combined ? budget : essentialBudget) - moreWidth), gap: Spacing.md, measure: ModelineMetrics.width) : full
+        let available = max(0, budget - fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) - (overflow ? moreWidth : 0))
+        let echo = combined ? 0 : min(echoWidth(in: width), available)
+        let target = combined ? state.messageActions.first.map { "inspect_modeline_notice:" + $0.id } : overflow ? "inspect_modeline" : nil
+        return (fitted, echo, target)
+    }
+
     /// The left cluster at the leading inset, the echo text between, then pending keys and the right cluster at the trailing inset.
     func modelineRow(width: CGFloat) -> some View {
-        let budget = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
-        let full = fittedSegments(width: width)
+        let fit = rowFit(width: width)
+        let fitted = fit.segments
+        let echo = fit.echo
         let moreLabel = "More ›"
-        let moreWidth = ModelineMetrics.textWidth(moreLabel) + Spacing.md
-        let overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > budget
-            || ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) > width / 3
-        let fitted = overflow ? full.prefix(width: max(0, budget - moreWidth), gap: Spacing.md, measure: ModelineMetrics.width) : full
-        let available = max(0, budget - fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) - (overflow ? moreWidth : 0))
-        let echo = min(echoWidth(in: width), available)
 
         return HStack(spacing: 0) {
             cluster(fitted.left)
             Spacer(minLength: 0)
             if echo > 2 * Spacing.md {
-                centerSegment
+                centerSegment(width: echo - 2 * Spacing.md)
                     .frame(width: echo - 2 * Spacing.md)
                     .padding(.horizontal, Spacing.md)
                     .clipped()
@@ -96,9 +116,10 @@ public struct StatusBarView: View {
                     .padding(.trailing, Spacing.md)
             }
             cluster(fitted.right)
-            if overflow {
+            if let target = fit.moreTarget {
+                let title = target == "inspect_modeline" ? "Inspect modeline" : "Inspect modeline and notice"
                 Button {
-                    sendAction?(.executeCommand(name: "inspect_modeline"))
+                    sendAction?(.executeCommand(name: target))
                 } label: {
                     Text(moreLabel)
                         .font(Typography.font(.small))
@@ -107,10 +128,10 @@ public struct StatusBarView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(theme.modelineBarFg)
-                .help(state.modelineInspectionKey.isEmpty ? "Inspect modeline" : "Inspect modeline · \(state.modelineInspectionKey)")
+                .help(target == "inspect_modeline" && !state.modelineInspectionKey.isEmpty ? "\(title) · \(state.modelineInspectionKey)" : title)
                 .focusable(false)
-                .accessibilityLabel("Inspect modeline")
-                .accessibilityHint(state.modelineInspectionKey.isEmpty ? "" : "Press \(state.modelineInspectionKey)")
+                .accessibilityLabel(title)
+                .accessibilityHint(target == "inspect_modeline" && !state.modelineInspectionKey.isEmpty ? "Press \(state.modelineInspectionKey)" : "")
                 .pointingHandCursor()
                 .padding(.leading, Spacing.md)
                 .anatomyPart("modeline.control", text: moreLabel)
@@ -130,22 +151,34 @@ public struct StatusBarView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    /// The width of the notice with its steps' keys only, measured as `noticeLine` lays it out: the message, then per step a padded dot and the key in the monospaced small face, with the stack's spacing between them.
-    var shortestNoticeWidth: CGFloat {
-        let mono = NSFont.monospacedSystemFont(ofSize: Typography.Step.small.rawValue, weight: .regular)
-        let steps = state.messageActions.reduce(CGFloat(0)) { width, action in
-            let key = ceil((action.key as NSString).size(withAttributes: [.font: mono]).width)
+    /// The indivisible steps, measured with the same faces and spacing as the buttons.
+    private var noticeKeysWidth: CGFloat {
+        state.messageActions.reduce(CGFloat(0)) { width, action in
+            let key = action.key.isEmpty ? ModelineMetrics.textWidth(action.label) : ModelineMetrics.textWidth(action.key, weight: .medium, monospaced: true)
             let dot = ModelineMetrics.textWidth("·") + 2 * (Spacing.md - Spacing.xs)
             return width + dot + key + 2 * Spacing.xs
         }
-        return ceil(ModelineMetrics.textWidth(state.message)) + steps
+    }
+
+    var shortestNoticeWidth: CGFloat {
+        ModelineMetrics.textWidth(state.message) + noticeKeysWidth
     }
 
     /// The width of the notice with each step's key and word, measured as `noticeLine` lays out its first form: the keys-only width plus, per step, the gap and the word in the small face.
     var fullNoticeWidth: CGFloat {
         state.messageActions.reduce(shortestNoticeWidth) { width, action in
-            width + Spacing.xs + ceil(ModelineMetrics.textWidth(action.label))
+            width + (action.key.isEmpty ? 0 : Spacing.xs + ModelineMetrics.textWidth(action.label))
         }
+    }
+
+    enum NoticeFit: Equatable {
+        case labels, keys, details
+    }
+
+    func noticeFit(width: CGFloat) -> NoticeFit {
+        if width >= fullNoticeWidth { return .labels }
+        if width >= noticeKeysWidth + ModelineMetrics.textWidth("…") { return .keys }
+        return .details
     }
 
     /// Room for the echo text: what it needs, at most a third of the bar, nothing when there is no text.
@@ -155,7 +188,7 @@ public struct StatusBarView: View {
         guard hasCenterStatus else { return 0 }
         let plain = min(ModelineMetrics.textWidth(centerText) + 2 * Spacing.md, width * 0.34)
         guard !state.messageActions.isEmpty, centerText == state.message else { return plain }
-        return max(plain, min(fullNoticeWidth + 2 * Spacing.md, width * 0.75))
+        return max(noticeMinimumWidth, plain, min(fullNoticeWidth + 2 * Spacing.md, width * 0.75))
     }
 
     private func pendingWidth(in width: CGFloat) -> CGFloat {
@@ -324,10 +357,10 @@ public struct StatusBarView: View {
 
     // MARK: - Notice actions
 
-    /// The next steps a notice names (docs/design/anatomy.md, "Notice"): a centred dot, then each key in the accent colour and its word in the chrome text colour. Each is a button that runs its command. Without `words`, only the keys show, for a narrow echo line.
+    /// Each button names the actual notice offer, not its position in the latest list.
     @ViewBuilder
     private func noticeActions(words: Bool) -> some View {
-        ForEach(Array(state.messageActions.enumerated()), id: \.offset) { _, action in
+        ForEach(state.messageActions, id: \.id) { action in
             Text("·")
                 .font(Typography.font(.small))
                 .foregroundStyle(theme.roleColor(.textMuted))
@@ -336,10 +369,12 @@ public struct StatusBarView: View {
                 sendAction?(.executeCommand(name: action.id))
             } label: {
                 HStack(spacing: Spacing.xs) {
-                    Text(action.key)
-                        .font(Typography.monospacedSmall)
-                        .foregroundStyle(theme.roleColor(.focus))
-                    if words {
+                    if !action.key.isEmpty {
+                        Text(action.key)
+                            .font(Typography.monospacedSmall)
+                            .foregroundStyle(theme.roleColor(.focus))
+                    }
+                    if words || action.key.isEmpty {
                         Text(action.label)
                             .font(Typography.font(.small))
                             .foregroundStyle(theme.modelineBarFg)
@@ -349,8 +384,9 @@ public struct StatusBarView: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .anatomyPart("notice.action", text: words ? "\(action.key) \(action.label)" : action.key, font: .small)
-            .accessibilityLabel(Text("\(action.label), \(action.key)"))
+            .anatomyPart("notice.action", text: action.key.isEmpty ? action.label : words ? "\(action.key) \(action.label)" : action.key, font: .small)
+            .accessibilityLabel(Text(action.key.isEmpty ? action.label : "\(action.label), \(action.key)"))
+            .help(action.key.isEmpty ? action.label : "\(action.label) · \(action.key)")
         }
     }
 
@@ -359,25 +395,60 @@ public struct StatusBarView: View {
         namesNextSteps ? 1 : 0.9
     }
 
-    /// What happened is the point of a notice, so the message stays whole: the next steps first give up their words and keep their keys, and only a message that cannot fit on its own truncates.
+    /// Full labels first, then intact keys, then a bounded route to the complete notice.
     @ViewBuilder
-    private var noticeLine: some View {
+    private func noticeLine(width: CGFloat) -> some View {
         let message = Text(state.message)
             .font(Typography.font(.small))
             .foregroundStyle(theme.modelineBarFg.opacity(Self.messageOpacity(namesNextSteps: !state.messageActions.isEmpty)))
             .lineLimit(1)
+            .truncationMode(state.messageActions.isEmpty ? .tail : .middle)
             .anatomyPart("notice.message", text: state.message, font: .small)
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Spacing.xs) { message.fixedSize(); noticeActions(words: true) }
-            HStack(spacing: Spacing.xs) { message.fixedSize(); noticeActions(words: false) }
-            message.truncationMode(.tail)
+        if let first = state.messageActions.first {
+            let details = "notice_details:" + first.id
+            let fit = noticeFit(width: width)
+            if fit != .details {
+                HStack(spacing: Spacing.xs) {
+                    Button {
+                        sendAction?(.executeCommand(name: details))
+                    } label: {
+                        message
+                    }
+                    .buttonStyle(.plain)
+                    .id(details)
+                    .help("Inspect notice and next steps: \(state.message)")
+                    .accessibilityLabel(state.message)
+                    .accessibilityHint("Inspect notice and next steps")
+                    noticeActions(words: fit == .labels)
+                }
+            } else {
+                Button {
+                    sendAction?(.executeCommand(name: details))
+                } label: {
+                    HStack(spacing: Spacing.xs) {
+                        if width >= ModelineMetrics.textWidth("Actions…") + Spacing.xs + ModelineMetrics.textWidth("…") {
+                            message
+                        }
+                        Text("Actions…")
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.focus))
+                            .fixedSize()
+                    }
+                }
+                .buttonStyle(.plain)
+                .id(details)
+                .help("Inspect notice and next steps: \(state.message)")
+                .accessibilityLabel("Inspect notice and next steps: \(state.message)")
+            }
+        } else {
+            message
         }
     }
 
     // MARK: - Center segment (transient indicators)
 
     @ViewBuilder
-    private var centerSegment: some View {
+    private func centerSegment(width: CGFloat) -> some View {
         if state.isRecordingMacro, let reg = state.macroRegister {
             HStack(spacing: Spacing.xs) {
                 Circle()
@@ -389,14 +460,14 @@ public struct StatusBarView: View {
             }
         } else if !state.message.isEmpty {
             HStack(spacing: Spacing.xs) {
-                if feedbackState?.showingSpinner == true, FeedbackState.isInflight(state.message) {
+                if state.messageActions.isEmpty, feedbackState?.showingSpinner == true, FeedbackState.isInflight(state.message) {
                     ProgressView()
                         .controlSize(.mini)
                         .scaleEffect(0.7)
                         .frame(width: 14, height: 14)
                         .transition(.opacity)
                 }
-                noticeLine
+                noticeLine(width: width)
             }
         }
     }

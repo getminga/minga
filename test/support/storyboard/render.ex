@@ -28,7 +28,12 @@ defmodule Minga.Test.Storyboard.Render do
   @strip_tui_size "120x40"
   @standard_macos_size "1440"
   @compact_macos_size "480"
-  @compact_macos_scenario "search.buffer.no_results"
+  @compact_notice_scenarios [
+    "search.buffer.no_results",
+    "code.actions.none",
+    "code.references.none",
+    "start.open_dir.restored"
+  ]
   @macos_geometry_path "test/storyboard/macos_geometry.json"
   @external_resource @macos_geometry_path
   @macos_geometry @macos_geometry_path |> File.read!() |> JSON.decode!()
@@ -520,7 +525,11 @@ defmodule Minga.Test.Storyboard.Render do
   defp designed?(id), do: id in Inventory.designed_ids()
 
   @spec extra_targets(String.t()) :: [target()]
-  defp extra_targets(@compact_macos_scenario), do: [macos_target(@compact_macos_size)]
+  defp extra_targets(id) when id in @compact_notice_scenarios,
+    do: [macos_target(@compact_macos_size)]
+
+  defp extra_targets("edit.modeline.notice"),
+    do: [macos_target(@compact_macos_size), tui_target({20, 24})]
 
   defp extra_targets("code.diagnostics.hover") do
     for theme <- @themes, do: %{macos_target(@compact_macos_size) | theme: theme}
@@ -550,23 +559,23 @@ defmodule Minga.Test.Storyboard.Render do
 
   @spec standard_sizes() :: [target()]
   defp standard_sizes do
-    tui =
-      for {cols, rows} <- @tui_sizes do
-        %{
-          frontend: :tui,
-          theme: @strip_theme,
-          size: "#{cols}x#{rows}",
-          cols: cols,
-          rows: rows,
-          grid_cols: cols,
-          grid_rows: rows,
-          window: nil,
-          chrome_grid: %{},
-          prompt_fit: nil
-        }
-      end
+    Enum.map(@tui_sizes, &tui_target/1) ++ [macos_target(@standard_macos_size)]
+  end
 
-    tui ++ [macos_target(@standard_macos_size)]
+  @spec tui_target({pos_integer(), pos_integer()}) :: target()
+  defp tui_target({cols, rows}) do
+    %{
+      frontend: :tui,
+      theme: @strip_theme,
+      size: "#{cols}x#{rows}",
+      cols: cols,
+      rows: rows,
+      grid_cols: cols,
+      grid_rows: rows,
+      window: nil,
+      chrome_grid: %{},
+      prompt_fit: nil
+    }
   end
 
   @spec macos_target(String.t()) :: target()

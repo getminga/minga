@@ -691,6 +691,20 @@ defmodule MingaEditor.Commands.Search do
     end
   end
 
+  @doc "Opens project search with an explicitly admitted recovery query, without consulting another offer."
+  @spec open_project_search(state(), String.t() | nil) :: state()
+  def open_project_search(state, query) do
+    %{
+      state
+      | workspace:
+          MingaEditor.Session.State.transition_mode(
+            state.workspace,
+            :search_prompt,
+            %Minga.Mode.SearchPromptState{input: query || ""}
+          )
+    }
+  end
+
   commands(@command_specs)
 
   # A query a notice offered (a buffer search that found nothing) starts the prompt.
@@ -700,17 +714,9 @@ defmodule MingaEditor.Commands.Search do
       {offer, search} =
         SearchData.take_project_offer(state.workspace.search, System.monotonic_time(:millisecond))
 
-      workspace = MingaEditor.Session.State.set_search(state.workspace, search)
-
-      %{
-        state
-        | workspace:
-            MingaEditor.Session.State.transition_mode(
-              workspace,
-              :search_prompt,
-              %Minga.Mode.SearchPromptState{input: offer || ""}
-            )
-      }
+      state
+      |> then(&%{&1 | workspace: MingaEditor.Session.State.set_search(&1.workspace, search)})
+      |> open_project_search(offer)
     end
   )
 
