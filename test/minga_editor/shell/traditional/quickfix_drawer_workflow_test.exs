@@ -60,6 +60,9 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
 
   test "Enter jumps to the highlighted item and keeps the drawer on screen without the keyboard",
        ctx do
+    assert {:handled, unchanged} = DrawerInput.handle_paste(ctx.shown, "must not edit the file")
+    assert unchanged == ctx.shown
+    assert Buffer.content(ctx.shown.workspace.buffers.active) == "scratch"
     {:handled, moved} = DrawerInput.handle_key(ctx.shown, ?j, 0)
     {:handled, jumped} = DrawerInput.handle_key(moved, 13, 0)
 

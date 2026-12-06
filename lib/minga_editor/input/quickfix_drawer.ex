@@ -8,6 +8,7 @@ defmodule MingaEditor.Input.QuickfixDrawer do
   @behaviour MingaEditor.Input.Handler
 
   alias Minga.{Editing, Keymap}
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Input
   alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow, as: Drawer
   alias MingaEditor.State
@@ -15,9 +16,8 @@ defmodule MingaEditor.Input.QuickfixDrawer do
   @impl true
   @spec handle_key(State.t(), non_neg_integer(), non_neg_integer()) :: Input.Handler.result()
   def handle_key(state, cp, mods) do
-    mode = Editing.binding_state(state)
-
-    if Drawer.focused?(state) and not Input.key_sequence_pending?(state) do
+    if FocusOwner.derive(state).surface == :quickfix and not Input.key_sequence_pending?(state) do
+      mode = Editing.binding_state(state)
       prefix = Drawer.awaited_key(state)
       state = if prefix, do: Drawer.await_key(state, nil), else: state
       state |> resolve(prefix, mode, {cp, mods}) |> dispatch(state, cp, mods, mode)
@@ -29,7 +29,7 @@ defmodule MingaEditor.Input.QuickfixDrawer do
   @impl true
   @spec handle_paste(State.t(), String.t()) :: Input.Handler.result()
   def handle_paste(state, _text) do
-    if MingaEditor.FocusOwner.derive(state).surface == :quickfix,
+    if FocusOwner.derive(state).surface == :quickfix,
       do: {:handled, state},
       else: {:passthrough, state}
   end

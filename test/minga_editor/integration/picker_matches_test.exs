@@ -9,6 +9,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
   alias Minga.Session.Swap
   alias MingaEditor.{FocusOwner, Quickfix, ResultList, ResultListWorkflow}
   alias MingaEditor.Handlers.BufferRegistry
+  alias MingaEditor.RenderPipeline.FrameIntent
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.{ActMenu, ActMenuWorkflow, NoticeWorkflow}
   alias MingaEditor.State.{Pins, TabBar}
@@ -317,6 +318,72 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     destination = ctx |> send_key_sync(13) |> displayed_buffer()
     assert Buffer.file_path(destination) == target
     assert Buffer.cursor(destination) == {1, 7}
+  end
+
+  test "searching again from focused Quickfix leaves its selection and caret until the new list is accepted",
+       %{tmp_dir: dir} do
+    ctx = start_project(dir, ["first.txt", "second.txt", "replacement.txt"], input_only: true)
+    File.write!(Path.join(dir, "first.txt"), "needle one\n")
+    File.write!(Path.join(dir, "second.txt"), "needle two\n")
+    replacement = Path.join(dir, "replacement.txt")
+    File.write!(replacement, "prefix othermark\n")
+
+    :ok =
+      Minga.Test.ProjectSearchStub.set_results(dir, [
+        %{file: "first.txt", line: 1, col: 0, text: "needle one"},
+        %{file: "second.txt", line: 1, col: 0, text: "needle two"}
+      ])
+
+    send_keys_sync(ctx, "ll<Space>sp")
+    send_keys_sync(ctx, "needle")
+    send_key_sync(ctx, 13)
+    wait_for_matches(ctx, "", 2)
+    send_key_sync(ctx, ?q, 0x02)
+    await_quickfix_drawer(ctx)
+
+    focused = send_keys_sync(ctx, "jkj")
+    old = focused.interaction.quickfix
+    assert FocusOwner.derive(focused).surface == :quickfix
+    assert FrameIntent.from_editor_state(focused).quickfix_drawer.selected == 2
+    assert Buffer.cursor(ctx.buffer) == {0, 2}
+
+    :ok =
+      Minga.Test.ProjectSearchStub.set_results(dir, [
+        %{file: "replacement.txt", line: 1, col: 7, text: "prefix othermark"}
+      ])
+
+    prompt = send_keys_sync(ctx, "<Space>sp")
+    assert prompt.workspace.editing.mode == :search_prompt
+    assert FocusOwner.derive(prompt).surface == :editor
+
+    typed = send_keys_sync(ctx, "othermark")
+    assert typed.workspace.editing.mode_state.input == "othermark"
+    assert typed.interaction.quickfix == old
+    assert FrameIntent.from_editor_state(typed).quickfix_drawer.selected == 2
+    assert Buffer.cursor(ctx.buffer) == {0, 2}
+
+    send_key_sync(ctx, 13)
+    picker = wait_for_matches(ctx, "", 1)
+    assert FocusOwner.derive(picker).surface == :picker
+    assert picker.workspace.search.project_query == "othermark"
+    assert picker.interaction.quickfix == old
+    assert FrameIntent.from_editor_state(picker).quickfix_drawer.selected == 2
+    assert displayed_buffer(picker) == ctx.buffer
+    assert Buffer.cursor(ctx.buffer) == {0, 2}
+
+    send_key_sync(ctx, ?q, 0x02)
+    accepted = await_quickfix_drawer(ctx)
+    new = accepted.interaction.quickfix
+    assert new.id != old.id
+    assert Quickfix.labels(new) == {{"replacement.txt:1", "prefix othermark"}}
+    assert new.current == nil
+    assert FrameIntent.from_editor_state(accepted).quickfix_drawer.selected == 1
+    assert displayed_buffer(accepted) == ctx.buffer
+    assert Buffer.cursor(ctx.buffer) == {0, 2}
+
+    destination = ctx |> send_key_sync(13) |> displayed_buffer()
+    assert Buffer.file_path(destination) == replacement
+    assert Buffer.cursor(destination) == {0, 7}
   end
 
   test "workspace-symbol exports use the LSP client's UTF-16 columns in Quickfix", %{tmp_dir: dir} do

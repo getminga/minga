@@ -4,6 +4,7 @@ defmodule MingaEditor.Input.DiagnosticsDrawer do
   @behaviour MingaEditor.Input.Handler
 
   alias Minga.{Editing, Keymap}
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Input
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow, as: Drawer
   alias MingaEditor.State
@@ -11,9 +12,8 @@ defmodule MingaEditor.Input.DiagnosticsDrawer do
   @impl true
   @spec handle_key(State.t(), non_neg_integer(), non_neg_integer()) :: Input.Handler.result()
   def handle_key(state, cp, mods) do
-    mode = Editing.binding_state(state)
-
-    if Drawer.focused?(state) and not Input.key_sequence_pending?(state) do
+    if FocusOwner.derive(state).surface == :diagnostics and not Input.key_sequence_pending?(state) do
+      mode = Editing.binding_state(state)
       binding_mode = if mode == :cua, do: :cua, else: :normal
 
       binding =
@@ -30,7 +30,7 @@ defmodule MingaEditor.Input.DiagnosticsDrawer do
   @impl true
   @spec handle_paste(State.t(), String.t()) :: Input.Handler.result()
   def handle_paste(state, _text) do
-    if MingaEditor.FocusOwner.derive(state).surface == :diagnostics,
+    if FocusOwner.derive(state).surface == :diagnostics,
       do: {:handled, state},
       else: {:passthrough, state}
   end

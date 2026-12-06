@@ -582,6 +582,9 @@ func paneLabel(w protocol.WindowContent) string {
 
 func (p *pane) press(count, button, mods byte, x, y float64) {
 	f, shown := p.frontend, p.shown
+	if button == 0 && f.closeLocationDrawerOutside() {
+		return
+	}
 	if shown.token == 0 || y < 0 {
 		return
 	}
