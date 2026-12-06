@@ -39,14 +39,14 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
 
     :ok = InferenceRouteRegistry.unregister_source(registry, {:extension, :one})
     revision = InferenceRouteRegistry.discovery_revision(registry)
-    before = :atomics.get(revision, 1)
+    before = InferenceRouteRegistry.revision_value(revision)
 
     for selection <- [nil, contributed] do
       assert :ok = InferenceRouteRegistry.usage_limit_observed(registry, selection, limit)
       assert :ok = InferenceRouteRegistry.usage_limit_lifted(registry, selection)
     end
 
-    assert :atomics.get(revision, 1) == before
+    assert InferenceRouteRegistry.revision_value(revision) == before
     assert InferenceRouteRegistry.usage_limits(registry) == limits
   end
 

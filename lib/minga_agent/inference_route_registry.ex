@@ -39,6 +39,9 @@ defmodule MingaAgent.InferenceRouteRegistry do
   @typedoc "Inference route registry server."
   @type server :: GenServer.server()
 
+  @typedoc "Read handle for the registry's atomic revision and catalog usage facts."
+  @opaque discovery_ref :: :ets.tid()
+
   @typedoc "Registration failure reason."
   @type register_error ::
           {:duplicate_route_id, String.t(), existing_source :: Spec.source(),
@@ -54,9 +57,8 @@ defmodule MingaAgent.InferenceRouteRegistry do
   @type state :: %{
           routes: %{String.t() => Entry.t()},
           reporters: %{String.t() => Reporter.t()},
-          usage_limits: UsageLimits.t(),
           events: Minga.Events.registry() | nil,
-          discovery_revision: :atomics.atomics_ref(),
+          discovery_revision: discovery_ref(),
           discovery_guards: %{String.t() => :atomics.atomics_ref()}
         }
 
@@ -166,9 +168,26 @@ defmodule MingaAgent.InferenceRouteRegistry do
   @spec usage_limits(server()) :: UsageLimits.t()
   def usage_limits(server), do: GenServer.call(server, :usage_limits)
 
-  @doc "Returns the registration and availability revision used to guard resident picker snapshots."
-  @spec discovery_revision(server()) :: :atomics.atomics_ref()
+  @doc "Returns the read handle guarding resident picker snapshots."
+  @spec discovery_revision(server()) :: discovery_ref()
   def discovery_revision(server), do: GenServer.call(server, :discovery_revision)
+
+  @doc "Reads the owner's committed revision without sending a process message."
+  @spec revision_value(discovery_ref()) :: non_neg_integer() | :unavailable
+  def revision_value(ref) do
+    :ets.lookup_element(ref, :discovery, 2)
+  rescue
+    ArgumentError -> :unavailable
+  end
+
+  @doc "Reads the revision and catalog usage facts from one atomic owner publication."
+  @spec discovery_snapshot(discovery_ref()) :: {non_neg_integer(), UsageLimits.t()} | :unavailable
+  def discovery_snapshot(ref) do
+    [{:discovery, revision, limits}] = :ets.lookup(ref, :discovery)
+    {revision, limits}
+  rescue
+    ArgumentError -> :unavailable
+  end
 
   @doc "Returns guards for the exact registered model and account identities."
   @spec discovery_guards(server()) :: %{String.t() => :atomics.atomics_ref()}
@@ -255,13 +274,16 @@ defmodule MingaAgent.InferenceRouteRegistry do
   def init(opts) do
     maybe_register_cleanup_callback(Keyword.get(opts, :name, __MODULE__))
 
+    # The registry is the sole writer; cached discovery readers never wait on its mailbox.
+    discovery = :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
+    :ets.insert(discovery, {:discovery, 0, UsageLimits.new()})
+
     {:ok,
      %{
        routes: %{},
        reporters: %{},
-       usage_limits: UsageLimits.new(),
        events: Keyword.fetch!(opts, :events),
-       discovery_revision: :atomics.new(1, []),
+       discovery_revision: discovery,
        discovery_guards: %{}
      }}
   end
@@ -311,7 +333,10 @@ defmodule MingaAgent.InferenceRouteRegistry do
     {:reply, state.routes |> Map.values() |> Enum.sort_by(& &1.spec.id), state}
   end
 
-  def handle_call(:usage_limits, _from, state), do: {:reply, state.usage_limits, state}
+  def handle_call(:usage_limits, _from, state) do
+    {_revision, limits} = discovery_snapshot(state.discovery_revision)
+    {:reply, limits, state}
+  end
 
   def handle_call(:discovery_revision, _from, state),
     do: {:reply, state.discovery_revision, state}
@@ -389,13 +414,13 @@ defmodule MingaAgent.InferenceRouteRegistry do
   end
 
   def handle_call({:usage_limit_observed, selection, limit}, _from, state) do
-    {:reply, :ok,
-     put_usage_limits(state, UsageLimits.observed(state.usage_limits, selection, limit))}
+    update_usage_limits(state, &UsageLimits.observed(&1, selection, limit))
+    {:reply, :ok, state}
   end
 
   def handle_call({:usage_limit_lifted, selection}, _from, state) do
-    {:reply, :ok,
-     put_usage_limits(state, UsageLimits.request_succeeded(state.usage_limits, selection))}
+    update_usage_limits(state, &UsageLimits.request_succeeded(&1, selection))
+    {:reply, :ok, state}
   end
 
   @spec generation_current?({:atomics.atomics_ref(), integer(), integer()}) :: boolean()
@@ -425,18 +450,28 @@ defmodule MingaAgent.InferenceRouteRegistry do
     end
   end
 
-  @spec put_usage_limits(state(), UsageLimits.t()) :: state()
-  defp put_usage_limits(%{usage_limits: limits} = state, limits), do: state
+  @spec update_usage_limits(state(), (UsageLimits.t() -> UsageLimits.t())) :: :ok
+  defp update_usage_limits(state, update) do
+    {revision, limits} = discovery_snapshot(state.discovery_revision)
 
-  defp put_usage_limits(state, limits) do
-    discovery_changed(state, :result)
-    %{state | usage_limits: limits}
+    case update.(limits) do
+      ^limits ->
+        :ok
+
+      updated ->
+        :ets.insert(state.discovery_revision, {:discovery, revision + 1, updated})
+        notify_discovery_changed(:result)
+    end
   end
 
   @spec discovery_changed(state(), :registration | :result) :: :ok
   defp discovery_changed(state, change) do
-    :atomics.add(state.discovery_revision, 1, 1)
+    :ets.update_counter(state.discovery_revision, :discovery, {2, 1})
+    notify_discovery_changed(change)
+  end
 
+  @spec notify_discovery_changed(:registration | :result) :: :ok
+  defp notify_discovery_changed(change) do
     if Process.whereis(MingaAgent.ModelDiscovery),
       do: MingaAgent.ModelDiscovery.routes_changed(self(), change),
       else: :ok

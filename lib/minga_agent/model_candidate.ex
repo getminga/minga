@@ -39,9 +39,11 @@ defmodule MingaAgent.ModelCandidate do
     }
   end
 
-  @doc "Marks the candidate's route as refusing requests until the usage limit resets."
-  @spec limited_by(t(), UsageLimit.t()) :: t()
-  def limited_by(%__MODULE__{} = candidate, %UsageLimit{} = limit),
+  @doc "Sets or clears the candidate's catalog route usage limit."
+  @spec limited_by(t(), UsageLimit.t() | nil) :: t()
+  def limited_by(%__MODULE__{usage_limit: limit} = candidate, limit), do: candidate
+
+  def limited_by(%__MODULE__{} = candidate, limit),
     do: %{candidate | usage_limit: limit}
 
   @doc "Returns true unless a contributed route has not reported that it is ready."

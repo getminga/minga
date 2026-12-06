@@ -396,7 +396,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
       owners = [limited, recovered]
       before_observation = discovery_tokens(owners, nil)
       revision = InferenceRouteRegistry.discovery_revision(registry)
-      before = :atomics.get(revision, 1)
+      before = InferenceRouteRegistry.revision_value(revision)
       assert :ok = Session.send_prompt(limited, "hello", :infinity)
       assert_receive {:limited_request, request}, @durable_workflow_timeout
       selection = Session.model_selection(limited)
@@ -411,7 +411,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
       hold_usage_commit(registry_pid, limited, request, {:usage_limit_observed, selection, limit})
 
       assert_receive {:agent_event, ^limited, {:error, _message}}, @durable_workflow_timeout
-      assert :atomics.get(revision, 1) == before + 1
+      assert InferenceRouteRegistry.revision_value(revision) == before + 1
       refute_old_discovery(before_observation)
       before_lift = discovery_tokens(owners, limit)
       assert_unrelated_limit(registry, unrelated, unrelated_limit)
@@ -425,7 +425,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
       assert_receive {:agent_event, ^recovered, {:status_changed, :idle}},
                      @durable_workflow_timeout
 
-      assert :atomics.get(revision, 1) == before + 2
+      assert InferenceRouteRegistry.revision_value(revision) == before + 2
       refute_old_discovery(before_lift)
       discovery_tokens(owners, nil)
       assert_unrelated_limit(registry, unrelated, unrelated_limit)
