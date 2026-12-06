@@ -468,7 +468,7 @@ struct SemanticPopupViewTests {
 
 // MARK: - WhichKeyOverlay
 
-@Suite("WhichKeyOverlay View Structure")
+@Suite("WhichKeyOverlay View Structure", .serialized)
 struct WhichKeyOverlayViewTests {
 
     @Test("Hidden which-key renders nothing")
@@ -491,8 +491,12 @@ struct WhichKeyOverlayViewTests {
                 .init(kind: 1, key: "b", label: "Buffers ›", section: "Files", platformKey: "⌘S"),
             ])
         let sut = WhichKeyOverlay(state: WhichKeyState(model: model))
-            .environment(\.themeColors, ThemeColors())
-        let strings = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let column = try #require(WhichKeyLayout.columns(sut.state.sections, maxRows: 12, displayScale: 2).first)
+        let parts = [AnyView(sut.breadcrumb), AnyView(sut.hints), AnyView(sut.columnView(column))]
+        let strings = try parts.flatMap { part in
+            try part.environment(\.themeColors, ThemeColors()).inspect()
+                .findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        }
 
         for text in ["SPC", "a", "Minga", "· 1 needs you", "back", "Files", "f", "Find file", "· 2", "b", "Buffers ›", "⌘S"] {
             #expect(strings.contains(text), "missing \(text)")
@@ -507,14 +511,199 @@ struct WhichKeyOverlayViewTests {
             entries: [.init(kind: 1, key: "q", codepoint: 0x71, label: "Queue ›", section: "Conversation")])
         var sent: [WhichKeyOverlay.Action] = []
         let sut = WhichKeyOverlay(state: WhichKeyState(model: model), sendAction: { sent.append($0) })
-            .environment(\.themeColors, ThemeColors())
-        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let column = try #require(WhichKeyLayout.columns(sut.state.sections, maxRows: 12, displayScale: 2).first)
+        let buttons = try [AnyView(sut.breadcrumb), AnyView(sut.columnView(column))].flatMap { part in
+            try part.environment(\.themeColors, ThemeColors()).inspect().findAll(ViewType.Button.self)
+        }
 
         // The SPC crumb and the Queue row are buttons; the open group's crumb is not.
         #expect(buttons.count == 2)
         for button in buttons { try button.tap() }
         #expect(sent.contains(.back(path: "SPC")))
         #expect(sent.contains(.press(path: "SPC a", codepoint: 0x71, modifiers: 0)))
+    }
+
+    @Test("Mounted picker Commands fits its window without moving the picker, source or modeline")
+    @MainActor func mountedPickerCommands() async throws {
+        let gui = GUIState()
+        gui.statusBarState.update(from: PreviewFixtures.statusBarUpdate(agentVisible: false))
+        gui.pickerState.update(
+            visible: true, selectedIndex: 0, filteredCount: 1, totalCount: 1,
+            title: "Find file", query: "settings", hasPreview: false,
+            rawItems: [.init(iconColor: 0, flags: 0, label: "settings.txt", description: "", annotation: "",
+                             matchPositions: [], activationID: 17)],
+            queryGeneration: 3, activationGeneration: 7,
+            hints: [.init(keys: "⌃T", word: "pin"), .init(keys: "⌃V", word: "split")], presentation: .switcher
+        )
+        let entries: [Wire.WhichKeyEntry] = [
+            .init(kind: 0, key: "C-.", label: "Act on the highlighted row"),
+            .init(kind: 0, key: "C-j", label: "Next"),
+            .init(kind: 0, key: "C-k", label: "Previous"),
+            .init(kind: 0, key: "C-q", label: "Send matches to Quickfix"),
+            .init(kind: 0, key: "C-t", label: "Pin or unpin the highlighted file"),
+            .init(kind: 0, key: "C-v", label: "Open in a split"),
+            .init(kind: 0, key: "ESC", label: "Close"),
+            .init(kind: 0, key: "PgDn", label: "Page down"),
+            .init(kind: 0, key: "PgUp", label: "Page up"),
+            .init(kind: 0, key: "RET", label: "Open the selection"),
+            .init(kind: 0, key: "TAB", label: "Complete")
+        ]
+        let model = Wire.WhichKey(visible: true, path: "Picker",
+                                 breadcrumb: [.init(key: "Picker", label: "Commands", path: "Picker")],
+                                 hints: [.init(key: "esc", label: "close")], entries: entries)
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let root = ContentView(gui: gui, encoder: { nil }, editorGeometry: { .preview },
+                               chrome: WindowChrome(isFullScreen: true, title: "Minga", backgroundIsDark: true),
+                               onAgentChatVisibleChange: { _ in }) {
+            Color.clear.anatomyPart("test.editor")
+        }
+        .environment(\.themeColors, PreviewFixtures.theme())
+        .environment(\.displayScale, 2)
+        let host = NSHostingView(rootView: root)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 650),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        let shellNames = ["drawer", "modeline", "test.editor", "prompt.query"]
+
+        func settle(width: CGFloat, open: Bool) async throws -> [AnatomyPartFrame] {
+            for _ in 0..<100 {
+                host.layoutSubtreeIfNeeded()
+                let parts = recorder.frames
+                let rows = parts.filter { $0.name == "whichKey.entry" }
+                if shellNames.allSatisfy({ name in parts.contains { $0.name == name } }),
+                   shellNames.filter({ $0 != "prompt.query" }).allSatisfy({ name in
+                       parts.contains { $0.name == name && abs($0.frame.minX) < 0.5 && abs($0.frame.width - width) < 0.5 }
+                   }),
+                   rows.count == (open ? entries.count : 0),
+                   parts.filter({ $0.name == "whichKey.entryKey" || $0.name == "whichKey.entryLabel" }).count == (open ? 2 * entries.count : 0),
+                   parts.contains(where: { $0.name == "whichKey.panel" }) == open {
+                    return parts
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("Mounted Commands did not settle at \(width)pt (open: \(open)): \(recorder.frames)")
+            return recorder.frames
+        }
+
+        var wideKeys: [String: CGFloat] = [:]
+        var wideLabelWidth: CGFloat = 0
+        for width: CGFloat in [900, 160, 200, 240] {
+            window.setContentSize(CGSize(width: width, height: 650))
+            let resting = try await settle(width: width, open: false)
+            gui.whichKeyState.update(model)
+            let opened = try await settle(width: width, open: true)
+            func part(_ name: String, in parts: [AnatomyPartFrame]) throws -> CGRect {
+                try #require(parts.first { $0.name == name }).frame
+            }
+            let panel = try part("whichKey.panel", in: opened)
+            let modeline = try part("modeline", in: opened)
+            #expect(abs(host.bounds.width - width) < 0.5)
+            #expect(panel.minX >= Spacing.md - 0.5 && panel.maxX <= width - Spacing.md + 0.5)
+            #expect(abs(panel.maxY - modeline.minY + Spacing.md) < 0.5)
+            for name in shellNames {
+                let before = try part(name, in: resting)
+                let after = try part(name, in: opened)
+                #expect(before == after, "\(name) moved when Commands opened at \(width)pt")
+                if name != "prompt.query" {
+                    #expect(abs(after.minX) < 0.5 && abs(after.width - width) < 0.5)
+                }
+            }
+            let rows = opened.filter { $0.name == "whichKey.entry" }
+            #expect(rows.map(\.text) == entries.map { "\($0.key) \($0.label)" })
+            for part in opened where part.name.hasPrefix("whichKey.") {
+                #expect(panel.insetBy(dx: -0.5, dy: -0.5).contains(part.frame), "\(part.name) escapes panel at \(width)pt: \(part.frame)")
+            }
+            let keyParts = opened.filter { $0.name == "whichKey.entryKey" }
+            let labelParts = opened.filter { $0.name == "whichKey.entryLabel" }
+            let longest = try #require(labelParts.first { $0.text == "Pin or unpin the highlighted file" })
+            let hint = try #require(opened.first { $0.name == "whichKey.hint" })
+            let breadcrumb = try #require(opened.first { $0.name == "whichKey.breadcrumb" })
+            #expect(hint.text == "esc close")
+            #expect(breadcrumb.text == "Picker Commands")
+            if width == 900 {
+                wideKeys = Dictionary(uniqueKeysWithValues: keyParts.compactMap { part in
+                    part.text.map { ($0, part.frame.width) }
+                })
+                wideLabelWidth = longest.frame.width
+            } else {
+                for key in keyParts {
+                    let full = try #require(wideKeys[key.text ?? ""])
+                    #expect(abs(key.frame.width - full) < 0.5)
+                }
+                #expect(longest.frame.width < wideLabelWidth)
+                #expect(labelParts.allSatisfy { $0.frame.width >= 24 })
+            }
+            gui.whichKeyState.hide()
+            let closed = try await settle(width: width, open: false)
+            #expect(try part("prompt.query", in: closed) == part("prompt.query", in: resting))
+            #expect(gui.pickerState.query == "settings")
+        }
+    }
+
+    @Test("A short narrow panel scrolls wrapped groups to the last command while the header stays put")
+    @MainActor func wrappedGroupsScroll() async throws {
+        let entries = (0..<27).map { index in
+            Wire.WhichKeyEntry(kind: index == 0 ? 1 : 0, key: "\(index + 1)",
+                               label: index == 0 ? "A remarkably long group name ›" : "Command \(index + 1) with a long label",
+                               section: index < 15 ? "First group" : "Second group",
+                               platformKey: index == 0 ? "⌘S" : "")
+        }
+        let state = WhichKeyState(model: .init(visible: true, path: "SPC a",
+            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+            hints: [.init(key: "⌫", label: "back"), .init(key: "esc", label: "close")], entries: entries))
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let host = NSHostingView(rootView: WhichKeyOverlay(state: state)
+            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.displayScale, 2))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 144, height: 240),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+
+        func overflowingScroll(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, let document = scroll.documentView,
+               document.bounds.height > scroll.contentView.bounds.height {
+                return scroll
+            }
+            return view.subviews.lazy.compactMap { overflowingScroll(in: $0) }.first
+        }
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if overflowingScroll(in: host) != nil,
+               recorder.frames.filter({ $0.name == "whichKey.entry" }).count == entries.count,
+               recorder.frames.filter({ ["whichKey.breadcrumb", "whichKey.hint"].contains($0.name) }).count == 3,
+               recorder.frames.contains(where: { $0.name == "whichKey.panel" }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let scroll = try #require(overflowingScroll(in: host))
+        let document = try #require(scroll.documentView)
+        let panel = try #require(recorder.frames.first { $0.name == "whichKey.panel" }).frame
+        let header = recorder.frames.filter { ["whichKey.breadcrumb", "whichKey.hint"].contains($0.name) }
+        #expect(header.count == 3)
+        #expect(panel.minX >= -0.5 && panel.maxX <= 144.5 && abs(panel.maxY - 240) < 0.5)
+        let rows = recorder.frames.filter { $0.name == "whichKey.entry" }
+        #expect(rows.map(\.text) == entries.map { "\($0.key) \($0.label)" })
+        #expect(rows.allSatisfy { $0.frame.minX >= panel.minX && $0.frame.maxX <= panel.maxX })
+        let lastText = "27 Command 27 with a long label"
+        let bottom = document.isFlipped ? document.bounds.maxY - scroll.contentView.bounds.height : document.bounds.minY
+        scroll.contentView.scroll(to: CGPoint(x: scroll.contentView.bounds.minX, y: bottom))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if recorder.frames.contains(where: { $0.name == "whichKey.entry" && $0.text == lastText && panel.contains($0.frame) }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let last = try #require(recorder.frames.first { $0.name == "whichKey.entry" && $0.text == lastText })
+        #expect(panel.contains(last.frame))
+        #expect(last.frame.minY >= (header.map(\.frame.maxY).max() ?? 0))
+        #expect(recorder.frames.filter { ["whichKey.breadcrumb", "whichKey.hint"].contains($0.name) } == header)
     }
 
     @Test("The fade-in fits the 120 ms budget, and Reduce Motion turns it off")

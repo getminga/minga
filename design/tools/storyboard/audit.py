@@ -133,12 +133,12 @@ def which_key(audit, frame, parts, mac):
     tolerance = MAC_TOLERANCE if mac else 0
     trailing = by_part(parts, "whichKey.entryCount") + by_part(parts, "whichKey.platformKey")
     headings = by_part(parts, "whichKey.groupName")
-    cols = cluster_columns(keys, labels, mac)
+    bands = which_key_bands(parts, keys, labels, mac)
     pitch = scale.row_pitch if mac else scale.rows("whichKeyEntryRows")
     key_to_label = scale.mac("whichKeyKeyToLabel") if mac else scale.cols("whichKeyKeyToLabel")
     column_gap = scale.mac("whichKeyColumnGap") if mac else scale.cols("whichKeyColumnGap")
     inset = scale.mac("whichKeyInsetH") if mac else scale.cols("whichKeyInsetH")
-    for index, column in enumerate(cols):
+    for column, next_column in (pair for cols in bands for pair in zip(cols, cols[1:] + [None])):
         key_edge = max(k["frame"][0] + k["frame"][2] for k, _ in column)
         label_edges = {l["frame"][0] for _, l in column}
         label_edge = min(label_edges)
@@ -148,7 +148,7 @@ def which_key(audit, frame, parts, mac):
             audit.flag(frame, "whichKey.entryLabel", "one leading edge per key column", label_edge, max(label_edges))
         for (key, _), (next_key, _) in zip(column, column[1:]):
             if heading_between(headings, key, next_key):
-                # A new band of columns starts under its own group names (the TUI wraps sections that do not fit).
+                # The TUI and older exports can have multiple bands without recorded column frames.
                 continue
             step = next_key["frame"][1] - key["frame"][1]
             audit.check(frame, "whichKey.entry", "entry pitch", pitch, step, tolerance)
@@ -157,12 +157,12 @@ def which_key(audit, frame, parts, mac):
             for key, label in column:
                 if key.get("baseline") is not None and label.get("baseline") is not None:
                     audit.check(frame, "whichKey.entry", "one baseline per row", key["baseline"], label["baseline"], MAC_TOLERANCE)
-        if index + 1 < len(cols):
-            next_left = min(k["frame"][0] for k, _ in cols[index + 1])
+        if next_column is not None:
+            next_left = min(k["frame"][0] for k, _ in next_column)
             # The column ends after its longest entry: the label and, when shown, its count and ⌘ key.
             right = max(row_right(label, trailing, next_left, mac) for _, label in column)
             audit.check(frame, "whichKey.column", "column gap", column_gap, next_left - right, tolerance)
-    first = min(k["frame"][0] for k, _ in cols[0])
+    first = min(k["frame"][0] for cols in bands if cols for k, _ in cols[0])
     border = 0 if mac else 1
     audit.check(frame, "whichKey.panel", "inset", inset, first - panel[0] - border, tolerance)
     for part in keys + labels + trailing:
@@ -190,6 +190,25 @@ def heading_between(headings, key, next_key):
     top, bottom = key["frame"][1], next_key["frame"][1]
     left = key["frame"][0]
     return any(top < h["frame"][1] < bottom and h["frame"][0] <= left + key["frame"][2] for h in headings)
+
+
+def which_key_bands(parts, keys, labels, mac):
+    """Native column frames identify the top of each band, even when columns reuse the same x in another band."""
+    columns = by_part(parts, "whichKey.column") if mac else []
+    tops = sorted({column["frame"][1] for column in columns})
+    if len(tops) <= 1:
+        return [cluster_columns(keys, labels, mac)]
+
+    # All columns in a band are top-aligned. Partition the text by the next band's top, not by horizontal overlap.
+    bounds = [float("-inf"), *tops[1:], float("inf")]
+    return [
+        cluster_columns(
+            [key for key in keys if top <= key["frame"][1] < bottom],
+            [label for label in labels if top <= label["frame"][1] < bottom],
+            mac,
+        )
+        for top, bottom in zip(bounds, bounds[1:])
+    ]
 
 
 def cluster_columns(keys, labels, mac):
