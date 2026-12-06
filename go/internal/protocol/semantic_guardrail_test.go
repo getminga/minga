@@ -80,7 +80,7 @@ func TestSemanticFrontendOpcodesAreAccountedFor(t *testing.T) {
 		generated.OPGuiFocusOwner:           "decoded focus ownership; BEAM retains TUI input routing",
 
 		generated.OPGuiSubagentPeekTranscript: "independent resident child transcript",
-		generated.OPAgentDesktopNotification:  "out-of-band needs-you alert; rings the bell, ignores withdrawals",
+		generated.OPAgentDesktopNotification:  "out-of-band authorized terminal attention; ignores native and withdrawal kinds",
 	}
 	payloads := map[byte][]byte{
 		generated.OPBeginFrame:              {generated.OPBeginFrame, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1},
@@ -155,7 +155,7 @@ func TestSemanticFrontendOpcodesAreAccountedFor(t *testing.T) {
 		generated.OPGuiFocusOwner:           {0xAA, 0, 10, 1, 8, 0, 0, 0, 7, 0, 0, 0, 9},
 
 		generated.OPGuiSubagentPeekTranscript: {generated.OPGuiSubagentPeekTranscript, 0, 0, 0, 11, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0},
-		generated.OPAgentDesktopNotification:  {generated.OPAgentDesktopNotification, 1, 17: 1},
+		generated.OPAgentDesktopNotification:  {generated.OPAgentDesktopNotification, 5, 17: 1},
 	}
 
 	schemaOpcodes := make(map[byte]struct{}, len(generated.GoRequiredOpcodes)+len(generated.GoSkippedOpcodes))

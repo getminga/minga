@@ -26,8 +26,11 @@ func (m *Model) applyCommands(commands []protocol.Command) tea.Cmd {
 			m.protocolError = command.ProtocolError
 			m.logToMessages(protocol.LogLevelErr, "Go TUI protocol error: %s", command.ProtocolError)
 		case protocol.CommandAgentAlert:
-			if command.AgentAlertNeedsYou {
+			if command.AgentAlertBell {
 				cmds = append(cmds, tea.Raw("\a"))
+			}
+			if command.AgentAlertDesktop && m.capabilities.Supports(generated.TerminalFeatureDesktopNotifications) {
+				cmds = append(cmds, tea.Raw("\x1b]777;notify;Minga needs you;A task is waiting for your answer.\x1b\\"))
 			}
 		case protocol.CommandRendererShutdown:
 			if m.farewell != nil {

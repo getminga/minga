@@ -33,7 +33,7 @@ g1.put(1,7,"╳",PURPLED); g1.put(2,7,"┃",PURPLED); g1.put(3,7,"┃",PURPLED)
 ml(g1,6,W,[(" NORMAL ","#12304a",BLUE,"b"),(" ",None),(" ◉ Needs you ",AMBER,"#3a3120","b"),(" ",None),(" ◐ Minga 2/3 ",PURPLE,"#25262c")],[(" 234:7 ",TXT,"#30313a")])
 notif='''<div style="position:absolute;right:10px;top:64px;width:290px;background:rgba(48,49,56,0.97);border:1px solid rgba(255,255,255,0.12);border-radius:12px;padding:10px 12px;box-shadow:0 12px 30px rgba(0,0,0,0.55);font-size:11.5px;line-height:15px;color:#e6e4df;display:flex;gap:10px">
 <div style="width:30px;height:30px;border-radius:7px;background:#14151a;display:flex;align-items:center;justify-content:center;font:11px Menlo;color:#a5a39e;flex:none">&gt;_</div>
-<div><div style="font-weight:600">Minga needs you</div><div style="color:#c9c7c2">A task is waiting for your answer.</div><div style="color:#7a7c85;font-size:10.5px;margin-top:3px">from the terminal · OSC 777 notify (OSC 9 fallback)</div></div></div>'''
+<div><div style="font-weight:600">Minga needs you</div><div style="color:#c9c7c2">A task is waiting for your answer.</div><div style="color:#7a7c85;font-size:10.5px;margin-top:3px">from the terminal · OSC 777 on foot, opt-in</div></div></div>'''
 f1=frame("1  Needs you, from inside the terminal","tab title, tab progress, desktop notification",g1.html("tg small"),
          tabs=[tab("Minga needs you · minga",True,progress=66,dot=AMBER),tab("zsh"),tab("logs")],notif=notif)
 
@@ -91,7 +91,7 @@ feat=[("24-bit colour","truecolor",True,"256 then 16 colours via colorprofile"),
       ("Underline colour","SGR 58",True,"underline in text colour"),
       ("Hyperlinks","OSC 8",True,"plain text paths, gf still opens them"),
       ("Kitty keyboard protocol","CSI u",True,"⌘ keys map to SPC equivalents"),
-      ("Desktop notifications","OSC 9 / OSC 777",True,"bell and tab title only"),
+      ("Desktop notifications","OSC 777 (foot)",True,"in-app attention; bell only if enabled"),
       ("Tab progress","OSC 9;4",True,"progress in the modeline only"),
       ("Exact twist in the gutter","Kitty graphics",False,"two-tone ▚ ▐ cells (in use)"),
       ("Synchronized output","mode 2026",True,"frames may tear on fast scroll"),
@@ -109,7 +109,7 @@ body=f'''<div style="display:flex;flex-direction:column;gap:16px;width:1130px">
 <div>{f5}</div></div>'''
 annot="""<h4>Terminal powers</h4>
 <div class="it">Bubble Tea v2 and Lip Gloss v2 can do more than draw cells. Each power is detected at startup, listed in <code>:checkhealth terminal</code>, and degrades quietly.</div>
-<div class="it"><span class="k">1</span> the window title (OSC 2, set from the Bubble Tea view) reads "● Minga needs you"; OSC 9;4 draws progress in the tab while Minga works; OSC 777 (or OSC 9) raises a desktop notification only for needs-you.</div>
+<div class="it"><span class="k">1</span> the window title (OSC 2, set from the Bubble Tea view) reads "● Minga needs you"; OSC 9;4 draws progress in the tab while Minga works; OSC 777 raises an opted-in desktop notification on supported foot terminals only when a background task starts needing you. Unknown terminals keep in-app attention and an independently opted-in bell.</div>
 <div class="it"><span class="k">2</span> Bubble Tea v2 keyboard enhancements enable the Kitty protocol: ⌘ passes through, Tab and ⌃I differ, Esc is instant.</div>
 <div class="it"><span class="k">3</span> <code>tea.FocusMsg</code> and <code>tea.BlurMsg</code>: dim borders and a hollow cursor when the terminal loses focus.</div>
 <div class="it"><span class="k">4</span> every colour role is a <code>lipgloss.LightDark</code> pair; <code>tea.BackgroundColorMsg</code> picks the side.</div>

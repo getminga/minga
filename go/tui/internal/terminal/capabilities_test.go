@@ -17,8 +17,12 @@ const (
 func TestEveryDetectedFeatureStartsPendingAndTheOthersAreUnknown(t *testing.T) {
 	caps := NewCapabilities()
 	for _, entry := range caps.Entries() {
-		if entry.Status != pending {
-			t.Fatalf("feature %d starts as %d, want pending", entry.Feature, entry.Status)
+		want := pending
+		if entry.Feature == generated.TerminalFeatureDesktopNotifications {
+			want = fallback
+		}
+		if entry.Status != want {
+			t.Fatalf("feature %d starts as %d, want %d", entry.Feature, entry.Status, want)
 		}
 		if caps.Supports(entry.Feature) {
 			t.Fatalf("feature %d is used before the terminal answered", entry.Feature)
@@ -27,6 +31,33 @@ func TestEveryDetectedFeatureStartsPendingAndTheOthersAreUnknown(t *testing.T) {
 	for _, feature := range []Feature{generated.TerminalFeatureHyperlinks, generated.TerminalFeatureUnknown, 200} {
 		if got := caps.Status(feature); got != unknown {
 			t.Fatalf("feature %d that this frontend does not detect = %d, want unknown", feature, got)
+		}
+	}
+}
+
+func TestDesktopNotificationRequiresKnownDirectFoot(t *testing.T) {
+	feature := generated.TerminalFeatureDesktopNotifications
+	for _, tc := range []struct {
+		vars map[string]string
+		want Status
+	}{
+		{map[string]string{"TERM": "foot"}, detected},
+		{map[string]string{"TERM": "foot-extra"}, detected},
+		{map[string]string{"TERM": "foot", "TMUX": "1"}, fallback},
+		{map[string]string{"TERM": "foot", "STY": "1"}, fallback},
+		{map[string]string{"TERM": "foot", "SSH_TTY": "/dev/pts/1"}, fallback},
+		{map[string]string{"TERM": "foot", "SSH_CONNECTION": "remote"}, fallback},
+		{map[string]string{"TERM": "xterm-256color"}, fallback},
+		{map[string]string{"TERM": "xterm-kitty"}, fallback},
+		{nil, fallback},
+	} {
+		caps := NewCapabilities().WithEnvironment(env(tc.vars))
+		caps.Expire()
+		if got := caps.Status(feature); got != tc.want {
+			t.Fatalf("%v: desktop status %d, want %d", tc.vars, got, tc.want)
+		}
+		if caps.Supports(feature) != (tc.want == detected) {
+			t.Fatalf("%v: unexpected desktop support", tc.vars)
 		}
 	}
 }
@@ -89,12 +120,13 @@ func TestTheTimeoutLeavesNothingPending(t *testing.T) {
 		t.Fatal("the timeout must settle the features the terminal did not answer for")
 	}
 	want := map[Feature]Status{
-		generated.TerminalFeatureTrueColor:          detected,
-		generated.TerminalFeatureStyledUnderlines:   fallback,
-		generated.TerminalFeatureUnderlineColor:     fallback,
-		generated.TerminalFeatureKittyKeyboard:      fallback,
-		generated.TerminalFeatureSynchronizedOutput: missing,
-		generated.TerminalFeatureFocusReporting:     missing,
+		generated.TerminalFeatureTrueColor:            detected,
+		generated.TerminalFeatureStyledUnderlines:     fallback,
+		generated.TerminalFeatureUnderlineColor:       fallback,
+		generated.TerminalFeatureKittyKeyboard:        fallback,
+		generated.TerminalFeatureDesktopNotifications: fallback,
+		generated.TerminalFeatureSynchronizedOutput:   missing,
+		generated.TerminalFeatureFocusReporting:       missing,
 	}
 	entries := caps.Entries()
 	if len(entries) != len(want) {
@@ -232,12 +264,13 @@ func TestEveryVerdictSaysHowItWasSettled(t *testing.T) {
 	caps.Expire()
 
 	want := map[Feature]Source{
-		generated.TerminalFeatureTrueColor:          SourceAnswered,
-		generated.TerminalFeatureStyledUnderlines:   SourceKnownTerminal,
-		generated.TerminalFeatureUnderlineColor:     SourceKnownTerminal,
-		generated.TerminalFeatureKittyKeyboard:      SourceTimeout,
-		generated.TerminalFeatureSynchronizedOutput: SourceTimeout,
-		generated.TerminalFeatureFocusReporting:     SourceTimeout,
+		generated.TerminalFeatureTrueColor:            SourceAnswered,
+		generated.TerminalFeatureStyledUnderlines:     SourceKnownTerminal,
+		generated.TerminalFeatureUnderlineColor:       SourceKnownTerminal,
+		generated.TerminalFeatureKittyKeyboard:        SourceTimeout,
+		generated.TerminalFeatureDesktopNotifications: SourceUnsettled,
+		generated.TerminalFeatureSynchronizedOutput:   SourceTimeout,
+		generated.TerminalFeatureFocusReporting:       SourceTimeout,
 	}
 	for _, entry := range caps.Entries() {
 		if entry.Source != want[entry.Feature] {

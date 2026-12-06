@@ -33,13 +33,14 @@ defmodule MingaEditor.Frontend.TerminalHealth do
     {:hyperlinks, "Clickable file:line", "plain text; gf still opens it", nil},
     {:kitty_keyboard, "Every key as pressed",
      "legacy keys: no ⌘ shortcuts, and Esc on its own waits 50 ms", nil},
-    {:desktop_notifications, "\"Needs you\" outside the window", "the bell and the title", nil},
+    {:desktop_notifications, "\"Needs you\" outside the window",
+     "in-app attention and the bell only if enabled", "desktop attention is unavailable"},
     {:tab_title, "Tab title", nil, "no title in the terminal's tab"},
     {:tab_progress, "Progress in the tab", "progress in the modeline only", nil},
     {:kitty_graphics, "Exact twist in the gutter", "two-tone cells", nil},
     {:synchronized_output, "Flicker-free frames", nil, "frames may tear on a fast scroll"},
     {:focus_reporting, "Focus awareness", nil,
-     "nothing dims when the terminal is in the background"},
+     "nothing dims in the background and background alerts are off"},
     {:clipboard_osc52, "Clipboard through the terminal", "the system clipboard tool", nil}
   ]
 
@@ -55,7 +56,11 @@ defmodule MingaEditor.Frontend.TerminalHealth do
         name: name,
         standing: standing,
         source: source,
-        instead: instead(standing, replacement, loss)
+        instead:
+          if(feature == :desktop_notifications and standing == :detected,
+            do: "Desktop alerts use OSC 777 (foot) when enabled.",
+            else: instead(standing, replacement, loss)
+          )
       }
     end
   end
@@ -211,7 +216,7 @@ defmodule MingaEditor.Frontend.TerminalHealth do
       "  set :terminal_features, %{styled_underlines: :on}",
       "true_color, styled_underlines and underline_color can be forced :on or :off.",
       "Those are the ones Minga decides how to draw.",
-      "The terminal turns the others on and answers for them, so they cannot be forced.",
+      "Other features cannot be forced; desktop alerts require a known supported terminal.",
       "",
       "Run :checkhealth terminal again after changing terminals."
     ]

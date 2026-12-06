@@ -2,7 +2,7 @@ defmodule MingaEditor.Frontend.Manager.AgentNotifications do
   @moduledoc """
   Best-effort admission of "a task needs you" alerts and reliable withdrawal of admitted ones.
 
-  The editor decides when to alert (`MingaEditor.Agent.TaskWorkflow`) and `MingaAgent.Notifier` publishes the alert with its task's session as the owner. Each session has at most one admitted alert. It is withdrawn when the editor says so, or when the session stops, through the owner monitor. macOS posts and removes a notification; the terminal frontend rings its bell and ignores withdrawals.
+  The editor decides when to alert (`MingaEditor.Agent.TaskWorkflow`) and `MingaAgent.Notifier` publishes the alert with its task's session as the owner and the resolved delivery kind. Each session has at most one admitted alert. It is withdrawn when the editor says so, or when the session stops, through the owner monitor. macOS posts and removes a notification; the terminal delivers the selected supported effects and ignores withdrawals.
 
   Alerts must not occupy the renderer's required control queue or turn slow rendering into a terminal transport failure.
   """
@@ -14,7 +14,8 @@ defmodule MingaEditor.Frontend.Manager.AgentNotifications do
   defstruct admitted: %{}, withdrawals: MapSet.new()
 
   @typep id :: <<_::128>>
-  @typep kind :: :needs_you | :withdrawn
+  @typep delivery :: :needs_you | :bell | :desktop | :bell_and_desktop
+  @typep kind :: delivery() | :withdrawn
   @type t :: %__MODULE__{
           admitted: %{pid() => {id(), reference()}},
           withdrawals: MapSet.t(id())
@@ -33,7 +34,8 @@ defmodule MingaEditor.Frontend.Manager.AgentNotifications do
     end
   end
 
-  def send_notification(state, %{kind: :needs_you, id: id, owner: owner} = event) do
+  def send_notification(state, %{kind: kind, id: id, owner: owner} = event)
+      when kind in [:needs_you, :bell, :desktop, :bell_and_desktop] do
     case Map.get(state.agent_notifications.admitted, owner) do
       {^id, _ref} ->
         state
@@ -43,13 +45,13 @@ defmodule MingaEditor.Frontend.Manager.AgentNotifications do
         state |> owner_down(owner, ref) |> send_notification(event)
 
       nil ->
-        admit(state, id, owner)
+        admit(state, kind, id, owner)
     end
   end
 
-  @spec admit(State.t(), id(), pid()) :: State.t()
-  defp admit(state, id, owner) do
-    case write(state, :needs_you, id) do
+  @spec admit(State.t(), delivery(), id(), pid()) :: State.t()
+  defp admit(state, kind, id, owner) do
+    case write(state, kind, id) do
       {:accepted, state} ->
         output = state.agent_notifications
         admitted = Map.put(output.admitted, owner, {id, Process.monitor(owner)})

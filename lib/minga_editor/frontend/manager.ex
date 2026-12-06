@@ -205,7 +205,7 @@ defmodule MingaEditor.Frontend.Manager do
 
     result = {:ok, start_port(state, port_opener)}
 
-    # macOS posts the "needs you" alert; the terminal frontend rings its bell. The editor decides when to send it.
+    # The editor authorizes each needs-you alert; the frontend delivers its selected presentation.
     if Keyword.get(opts, :backend) in [:gui, :tui] do
       Minga.Events.subscribe(:agent_desktop_notification)
     end

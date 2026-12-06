@@ -13,6 +13,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Terminal do
     {:styled_underlines, :detected, :user},
     {:underline_color, :fallback, :timeout},
     {:kitty_keyboard, :detected, :answered},
+    {:desktop_notifications, :detected, :known_terminal},
     {:synchronized_output, :missing, :answered},
     {:focus_reporting, :pending, :unsettled},
     {:clipboard_osc52, :fallback, :answered}
@@ -56,6 +57,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Terminal do
                        ~r/Underline colour\s+fallback\s+the terminal did not answer/
 
               assert model.help_text =~ "Minga uses an underline in the text colour."
+              assert model.help_text =~ "Desktop alerts use OSC 777 (foot) when enabled."
               assert model.help_text =~ ~r/Focus awareness\s+asking/
               assert model.help_text =~ ~r/Tab title\s+not used yet/
               model

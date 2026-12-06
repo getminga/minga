@@ -24,6 +24,7 @@ var reported = []Feature{
 	generated.TerminalFeatureStyledUnderlines,
 	generated.TerminalFeatureUnderlineColor,
 	generated.TerminalFeatureKittyKeyboard,
+	generated.TerminalFeatureDesktopNotifications,
 	generated.TerminalFeatureSynchronizedOutput,
 	generated.TerminalFeatureFocusReporting,
 }
@@ -80,12 +81,13 @@ type Entry struct {
 	Source  Source
 }
 
-// NewCapabilities starts detection: every reported feature is pending until the terminal answers or the timeout settles it.
+// NewCapabilities starts detection. Desktop notification support defaults to fallback because there is no safe query for it.
 func NewCapabilities() Capabilities {
 	var capabilities Capabilities
 	for _, feature := range reported {
 		capabilities.status[feature] = generated.TerminalFeatureStatusPending
 	}
+	capabilities.status[generated.TerminalFeatureDesktopNotifications] = generated.TerminalFeatureStatusFallback
 	return capabilities
 }
 
@@ -98,6 +100,10 @@ func (c Capabilities) WithEnvironment(getenv func(string) string) Capabilities {
 	}
 	for _, feature := range terminal.Features {
 		c.settle(feature, generated.TerminalFeatureStatusDetected, SourceKnownTerminal)
+	}
+	// OSC 777 is verified on foot. Do not trust inherited terminal identification over SSH.
+	if terminal.Name == "foot" && getenv("SSH_TTY") == "" && getenv("SSH_CONNECTION") == "" && getenv("SSH_CLIENT") == "" {
+		c.settle(generated.TerminalFeatureDesktopNotifications, generated.TerminalFeatureStatusDetected, SourceKnownTerminal)
 	}
 	return c
 }

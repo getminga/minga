@@ -271,13 +271,13 @@ The BEAM sends one "a task needs you" alert, or its withdrawal, outside a render
 
 ```
 opcode:      u8 = 0x61
-kind:        u8    (1 = needs you, 2 = withdrawn)
+kind:        u8    (1 = native needs you, 2 = withdrawn, 3 = terminal bell, 4 = terminal desktop, 5 = both terminal effects)
 identity:    [16]u8
 ```
 
 The BEAM decides when to alert (`MingaEditor.Agent.TaskWorkflow`): a task has just started needing you, because an approval or a question became pending, while the frontend reports that Minga is in the background (`frontend_foreground`, `0x13`). A task that keeps needing you is not alerted again. When the task stops needing you, wherever it was answered, the BEAM withdraws the alert with the same identity, and it withdraws it too when the task's session stops. A frontend never checks whether it is active before it posts: the BEAM is the authority.
 
-The macOS app posts a notification for kind `1` and removes it for kind `2`. A click on the notification sends the `agent_notification_open` gui_action (`0x72`) with the same identity, and the BEAM opens the tasks drawer on that task. The terminal frontend receives the alert only when the user set `:agent_notify_terminal` to ring the bell; it writes BEL to its terminal for kind `1` and ignores kind `2`.
+The macOS app posts a notification for kind `1` and removes it for kind `2`. A click on the notification sends the `agent_notification_open` gui_action (`0x72`) with the same identity, and the BEAM opens the tasks drawer on that task. The BEAM resolves the current `:agent_notify_terminal` option per alert: `:off` sends nothing; kinds `3` and `5` write BEL, and kinds `4` and `5` write a single fixed-text OSC 777 notification only when the terminal capability is detected. The terminal ignores native and withdrawal kinds; a terminal notification already sent cannot be recalled. Native frontends ignore terminal-only kinds.
 
 ---
 

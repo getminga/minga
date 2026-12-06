@@ -374,12 +374,24 @@ defmodule MingaEditor.Frontend.Protocol do
   end
 
   @doc "Encodes a privacy-safe \"a task needs you\" alert, or the withdrawal of the alert with the same identity."
-  @spec encode_agent_desktop_notification(:needs_you | :withdrawn, <<_::128>>) :: binary()
+  @spec encode_agent_desktop_notification(
+          :needs_you | :withdrawn | :bell | :desktop | :bell_and_desktop,
+          <<_::128>>
+        ) :: binary()
   def encode_agent_desktop_notification(:needs_you, <<id::128>>),
     do: <<@op_agent_desktop_notification, 1, id::128>>
 
   def encode_agent_desktop_notification(:withdrawn, <<id::128>>),
     do: <<@op_agent_desktop_notification, 2, id::128>>
+
+  def encode_agent_desktop_notification(:bell, <<id::128>>),
+    do: <<@op_agent_desktop_notification, 3, id::128>>
+
+  def encode_agent_desktop_notification(:desktop, <<id::128>>),
+    do: <<@op_agent_desktop_notification, 4, id::128>>
+
+  def encode_agent_desktop_notification(:bell_and_desktop, <<id::128>>),
+    do: <<@op_agent_desktop_notification, 5, id::128>>
 
   @spec u32(non_neg_integer()) :: non_neg_integer()
   defp u32(value), do: Bitwise.band(value, 0xFFFFFFFF)

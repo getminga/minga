@@ -66,10 +66,8 @@ func TestEqualCapabilitiesEncodeToEqualReports(t *testing.T) {
 	if !bytes.Equal(EncodeTerminalReport(first), EncodeTerminalReport(second)) {
 		t.Fatal("the report must depend on the capabilities value alone")
 	}
-	// Each entry is feature, status, source. true_color (1) detected (2), answered by the terminal (1); then
-	// styled_underlines (2), underline_color (3), kitty_keyboard (5), synchronized_output (10) and focus_reporting (11),
-	// all pending (1) and unsettled (0).
-	want := []byte{0x62, 0, 19, 6, 1, 2, 1, 2, 1, 0, 3, 1, 0, 5, 1, 0, 10, 1, 0, 11, 1, 0}
+	// Desktop notification support is fallback (4), unsettled (0), until a known terminal identifies it.
+	want := []byte{0x62, 0, 22, 7, 1, 2, 1, 2, 1, 0, 3, 1, 0, 5, 1, 0, 6, 4, 0, 10, 1, 0, 11, 1, 0}
 	if got := EncodeTerminalReport(first); !bytes.Equal(got, want) {
 		t.Fatalf("report = % x, want % x", got, want)
 	}

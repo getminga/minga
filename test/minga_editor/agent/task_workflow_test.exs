@@ -79,13 +79,13 @@ defmodule MingaEditor.Agent.TaskWorkflowTest do
       asking = FakeTaskSession.start(ctx.editor, "Add tests", :needs_you)
 
       assert_receive {:minga_event, :agent_desktop_notification,
-                      %{kind: :needs_you, id: <<_::128>> = id, owner: ^asking}}
+                      %{kind: :bell, id: <<_::128>> = id, owner: ^asking}}
 
       # Still needing you: a question while the approval is pending, and more work, alert nothing more.
       send(ctx.editor, {:agent_event, asking, {:question_requested, {"q", 1}, %{}}})
       send(ctx.editor, {:agent_event, asking, :output_streamed})
       _ = tasks(ctx)
-      refute_received {:minga_event, :agent_desktop_notification, %{kind: :needs_you}}
+      refute_received {:minga_event, :agent_desktop_notification, _alert}
 
       send(ctx.editor, {:agent_event, asking, {:question_answered, {"q", 1}}})
       approval = FakeTaskSession.approval(asking)
@@ -101,7 +101,7 @@ defmodule MingaEditor.Agent.TaskWorkflowTest do
       ctx = alerting_editor()
       foreground(ctx, :background)
       asking = FakeTaskSession.start(ctx.editor, "Add tests", :needs_you)
-      assert_receive {:minga_event, :agent_desktop_notification, %{kind: :needs_you, id: id}}
+      assert_receive {:minga_event, :agent_desktop_notification, %{kind: :bell, id: id}}
 
       target = FakeTaskSession.approval(asking).target
 
@@ -120,7 +120,7 @@ defmodule MingaEditor.Agent.TaskWorkflowTest do
       ctx = alerting_editor()
       foreground(ctx, :background)
       asking = FakeTaskSession.start(ctx.editor, "Add tests", :needs_you)
-      assert_receive {:minga_event, :agent_desktop_notification, %{kind: :needs_you, id: id}}
+      assert_receive {:minga_event, :agent_desktop_notification, %{kind: :bell, id: id}}
 
       # A detached remote session stays alive, so the frontend's monitor on it never fires.
       :sys.replace_state(ctx.editor, &MingaEditor.Agent.TaskWorkflow.stopped(&1, asking))

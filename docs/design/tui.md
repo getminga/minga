@@ -41,7 +41,7 @@ Some features need a modern terminal. Each one is detected at startup and degrad
 | Underline colour | SGR 58 | underline in the text colour |
 | Clickable `file:line` | OSC 8 hyperlinks | plain text; `gf` still opens it |
 | Every key as pressed | Kitty keyboard protocol: ⌘ passes through, Tab differs from ⌃I, Enter from ⌃M, no Esc delay | keys map to their `SPC` equivalents; ⌘ shortcuts unavailable; Esc alone waits 50 ms (see [Keys](#keys)) |
-| "Needs you" outside the window | OSC 9 or OSC 777 desktop notification | bell and title change only |
+| "Needs you" outside the window | OSC 777 desktop notification on directly connected foot, opt-in | in-app attention and the independently opted-in bell |
 | Tab title | OSC 2, e.g. "● Minga needs you" | none |
 | Progress in the tab | OSC 9;4 while Minga works | progress in the modeline only |
 | Exact twist in the gutter | Kitty graphics protocol | two-tone `▚` / `▐` cells |
@@ -66,6 +66,8 @@ Styled underlines and the underline colour have no query that every terminal ans
 | foot | `TERM=foot` or `foot-extra` | | implements Kitty's underline sequences |
 | Alacritty | `TERM=alacritty` | | implements Kitty's underline sequences |
 | VTE terminals (GNOME Terminal and others) | `VTE_VERSION` of 5200 or more | VTE 0.52 | the sequences arrived in VTE 0.52 |
+
+Desktop attention has no safe notification query. Minga uses only OSC 777 on directly recognized foot (`TERM=foot` or `foot-extra`), verified on foot 1.28; it never assumes support over SSH or inside tmux or screen. Elsewhere the report lists the fallback. The BEAM selects bell, desktop, both or neither for each newly pending background task from `:agent_notify_terminal` (off by default). No OS helper or speculative OSC is sent. Changing the option takes effect on config reload; unknown focus never alerts.
 
 Apple's Terminal is not asked (it prints the query into the screen), and neither is any terminal over SSH, where the terminal at the other end may be one that does the same. A table goes stale, and a terminal's refusal never reaches Minga, so you can force a feature yourself. `set :terminal_features, %{styled_underlines: :on}` in your config turns one on, and `:off` turns one off; `true_color`, `styled_underlines` and `underline_color` can be forced, because those are the ones Minga decides how to draw. The Kitty keyboard protocol, synchronized output and focus reporting cannot: the terminal turns them on and answers for them reliably, so forcing them would only make `:checkhealth terminal` disagree with what happens. What you force wins over everything Minga works out, and `:checkhealth terminal` shows it as forced by you.
 

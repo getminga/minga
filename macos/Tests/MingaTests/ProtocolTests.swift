@@ -398,8 +398,14 @@ struct ProtocolDecoderTests {
             #expect(size == 18)
         }
 
-        // Completion (2 was outcome) and failure kinds are gone; an unknown kind is malformed.
-        for kind: UInt8 in [0, 3, 4] {
+        // Terminal-only kinds are bounded, non-rendering commands on macOS.
+        for kind: UInt8 in [3, 4, 5] {
+            let (command, size) = try decodeCommand(data: Data([OP_AGENT_DESKTOP_NOTIFICATION, kind] + bytes), offset: 0)
+            #expect(command == nil)
+            #expect(size == 18)
+        }
+
+        for kind: UInt8 in [0, 6, 255] {
             #expect(throws: ProtocolDecodeError.self) {
                 try decodeCommand(data: Data([OP_AGENT_DESKTOP_NOTIFICATION, kind] + bytes), offset: 0)
             }

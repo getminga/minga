@@ -19,6 +19,7 @@ import (
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/port"
 	"github.com/getminga/minga/go/internal/protocol"
+	"github.com/getminga/minga/go/tui/internal/terminal"
 )
 
 func (m Model) composeFrame(content string) string {
@@ -4187,26 +4188,45 @@ func TestOnlyRendererShutdownAsksForTheFarewell(t *testing.T) {
 	}
 }
 
-func TestNeedsYouAlertRingsTheBellOnceAndAWithdrawalRingsNothing(t *testing.T) {
+func TestAuthorizedTerminalAttention(t *testing.T) {
+	const notification = "\x1b]777;notify;Minga needs you;A task is waiting for your answer.\x1b\\"
 	for _, tc := range []struct {
-		name     string
-		commands []protocol.Command
-		bells    int
+		name          string
+		kind          byte
+		bell, desktop int
 	}{
-		{"needs you", []protocol.Command{{Kind: protocol.CommandAgentAlert, Size: 18, AgentAlertNeedsYou: true}}, 1},
-		{"withdrawn", []protocol.Command{{Kind: protocol.CommandAgentAlert, Size: 18}}, 0},
-		{"inside an open transaction", []protocol.Command{
-			{Kind: protocol.CommandBeginFrame, Size: 13, FrameSeq: 1, Generation: 1},
-			{Kind: protocol.CommandAgentAlert, Size: 18, AgentAlertNeedsYou: true},
-		}, 1},
+		{"native", 1, 0, 0},
+		{"withdrawn", 2, 0, 0},
+		{"bell", 3, 1, 0},
+		{"desktop", 4, 0, 1},
+		{"both", 5, 1, 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			model := NewWithTransport(80, 24, make(chan []byte, 8), make(chan struct{}))
-			_, cmd := model.Update(port.PacketMsg{Commands: tc.commands})
-			if got := countRaw(cmd, "\a"); got != tc.bells {
-				t.Fatalf("bells = %d, want %d", got, tc.bells)
-			}
-		})
+		for _, term := range []string{"foot", "xterm-256color"} {
+			t.Run(tc.name+"/"+term, func(t *testing.T) {
+				model := NewWithTransport(80, 24, make(chan []byte, 8), make(chan struct{}))
+				model.capabilities = terminal.NewCapabilities().WithEnvironment(func(name string) string {
+					if name == "TERM" {
+						return term
+					}
+					return ""
+				})
+				alert, err := protocol.DecodeCommand(append([]byte{generated.OPAgentDesktopNotification, tc.kind}, make([]byte, 16)...))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, cmd := model.Update(port.PacketMsg{Commands: []protocol.Command{
+					{Kind: protocol.CommandBeginFrame, Size: 13, FrameSeq: 1, Generation: 1},
+					alert,
+				}})
+				wantDesktop := tc.desktop
+				if term != "foot" {
+					wantDesktop = 0
+				}
+				if bell, desktop := countRaw(cmd, "\a"), countRaw(cmd, notification); bell != tc.bell || desktop != wantDesktop {
+					t.Fatalf("bell=%d desktop=%d, want %d/%d", bell, desktop, tc.bell, wantDesktop)
+				}
+			})
+		}
 	}
 }
 
