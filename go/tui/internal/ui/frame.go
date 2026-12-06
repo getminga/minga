@@ -10,8 +10,8 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/getminga/minga/go/tui/internal/generated"
-	"github.com/getminga/minga/go/tui/internal/protocol"
+	"github.com/getminga/minga/go/internal/generated"
+	"github.com/getminga/minga/go/internal/protocol"
 )
 
 func (m Model) composeFrameWithLayers(content string, menu *lipgloss.Layer) (string, []*lipgloss.Layer, []gutterActHit) {
@@ -169,7 +169,7 @@ func (m Model) dimEditorSource(canvas *lipgloss.Canvas) {
 		if id == protocol.AgentPromptWindowID {
 			continue
 		}
-		window := m.windows[id]
+		window := m.frames.Windows[id]
 		if placement, ok := m.semanticWindowPlacement(window); ok {
 			dim(uiRect{X: m.layout.body.X + placement.col, Y: m.layout.body.Y + placement.row, Width: placement.width, Height: placement.height})
 		}

@@ -1,0 +1,231 @@
+package main
+
+import (
+	"bytes"
+	"testing"
+
+	"github.com/getminga/minga/go/internal/frame"
+	"github.com/getminga/minga/go/internal/generated"
+	"github.com/getminga/minga/go/internal/protocol"
+)
+
+func TestPickerFullPayloadSupersedesNarrowSelection(t *testing.T) {
+	var f frontend
+	full := func(selected uint16, revision uint32) protocol.ChromePayload {
+		return protocol.ChromePayload{Opcode: generated.OPGuiPicker, Picker: protocol.Picker{
+			Visible: true, Generation: 7, ListRevision: revision, Selected: selected,
+			Items: []protocol.PickerItem{{ActivationID: 51}, {ActivationID: 97}, {ActivationID: 14}},
+		}}
+	}
+	narrow := func(generation, id uint32) protocol.ChromePayload {
+		return protocol.ChromePayload{
+			Opcode:          generated.OPGuiPickerSelection,
+			PickerSelection: protocol.PickerSelection{Generation: generation, SelectedID: id},
+		}
+	}
+	commit := func(keyframe bool, wantID uint32, chrome ...protocol.ChromePayload) {
+		t.Helper()
+		candidate := frame.Candidate{Keyframe: keyframe}
+		for _, payload := range chrome {
+			candidate.Commands = append(candidate.Commands, protocol.Command{Kind: protocol.CommandChrome, Chrome: payload})
+		}
+		next, err := f.prepareScene(&candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.scene = next
+		picker := next.chrome[generated.OPGuiPicker].Picker
+		if got := picker.Items[picker.Selected].ActivationID; got != wantID {
+			t.Fatalf("visible selection is ID %d, want %d", got, wantID)
+		}
+	}
+	commit(true, 97, full(1, 1))
+	commit(false, 14, narrow(7, 14))
+	commit(false, 51, full(0, 2))
+	commit(false, 51, narrow(6, 14), narrow(7, 99))
+	commit(false, 97, narrow(7, 14), full(1, 3))
+	commit(false, 14, full(0, 4), narrow(7, 14))
+}
+
+func TestPickerWindowKeepsLateSelectionVisibleWithGroupedHeaders(t *testing.T) {
+	items := []protocol.PickerItem{
+		{Group: "Other"},
+		{Group: "Changed", Subgroup: "Task A"},
+		{Group: "Changed", Subgroup: "Task A"},
+		{Group: "Changed", Subgroup: "Task B"},
+		{Group: "Changed", Subgroup: "Task B"},
+		{Group: "Recent", Subgroup: "Task B"},
+	}
+	for _, tc := range []struct {
+		name                     string
+		selected, budget         int
+		wantStart, wantEnd, rows int
+		wantHeaders              bool
+	}{
+		{"selection scrolls past the first group", 4, 4, 3, 5, 4, true},
+		{"shorter window repeats both headings", 4, 3, 4, 5, 3, true},
+		{"single row keeps the selection instead of headings", 4, 1, 4, 5, 1, false},
+		{"subgroup repeats under a different group", 5, 7, 3, 6, 7, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start, end, rows, headers := pickerWindow(items, tc.selected, tc.budget)
+			if start != tc.wantStart || end != tc.wantEnd || rows != tc.rows || headers != tc.wantHeaders {
+				t.Fatalf("viewport [%d,%d) is %d slots with headers=%v; want [%d,%d), %d slots with headers=%v",
+					start, end, rows, headers, tc.wantStart, tc.wantEnd, tc.rows, tc.wantHeaders)
+			}
+		})
+	}
+}
+
+func TestPickerTopKeepsNativeRowsAboveFooter(t *testing.T) {
+	const bottom, height = 140, 112
+	if got := pickerTop(98, bottom, height); got != 28 {
+		t.Fatalf("picker at %d clips behind its footer; want 28", got)
+	}
+	if got := pickerTop(16, bottom, height); got != 16 {
+		t.Fatalf("picker moved from an anchor that already fits: %d", got)
+	}
+}
+
+func TestPickerBackdropTargetsCommittedBackingSurface(t *testing.T) {
+	// The first backdrop cell is inside the wire picker. Clicking outside
+	// GTK's native card must find a different wire cell, not activate a row.
+	backdrop := protocol.Rect{Row: 3, Col: 5, Width: 40, Height: 20}
+	card := protocol.Rect{Row: 3, Col: 5, Width: 30, Height: 20}
+	placements := []generated.SurfacePlacement{
+		{SurfaceID: pickerBackdropID, Rect: backdrop},
+		{SurfaceID: pickerSurfaceID, Rect: card},
+	}
+	var packets [][]byte
+	f := frontend{send: func(packet []byte) bool {
+		packets = append(packets, packet)
+		return true
+	}}
+	f.scene.chrome = map[byte]protocol.ChromePayload{
+		generated.OPGuiSurfaceLayout: {Placements: placements},
+		generated.OPGuiFocusOwner: {FocusOwner: generated.GuiFocusOwnerFields{
+			Surface: pickerFocusSurface, Generation: 7, Responder: pickerQueryResponder,
+		}},
+	}
+	for _, presentation := range []protocol.PickerPresentation{protocol.PickerPopup, protocol.PickerSwitcher} {
+		f.scene.chrome[generated.OPGuiPicker] = protocol.ChromePayload{Picker: protocol.Picker{
+			Visible: true, Generation: 7, Presentation: presentation,
+		}}
+		f.pressPickerBackdrop(0, 2, 1)
+	}
+	want := protocol.EncodeMouseEvent(3, 44, 0, 2, protocol.MousePress, 1)
+	if len(packets) != 2 || !bytes.Equal(packets[0], want) || !bytes.Equal(packets[1], want) {
+		t.Fatalf("outside presses must reach the BEAM backdrop for each picker presentation, got %x", packets)
+	}
+	// There is no legal backdrop cell if the wire card covers it completely.
+	placements[1].Rect = backdrop
+	f.pressPickerBackdrop(0, 0, 1)
+	placements[1].Rect = card
+	picker := f.scene.chrome[generated.OPGuiPicker]
+	picker.Picker.Generation++
+	f.scene.chrome[generated.OPGuiPicker] = picker
+	f.pressPickerBackdrop(0, 0, 1)
+	if len(packets) != 2 {
+		t.Fatalf("invalid or stale backing surface emitted a pointer action: %x", packets[2:])
+	}
+}
+
+func TestPickerItemActivationUsesPaintedListRevision(t *testing.T) {
+	var packets [][]byte
+	f := frontend{send: func(packet []byte) bool {
+		packets = append(packets, packet)
+		return true
+	}}
+	f.scene.chrome = map[byte]protocol.ChromePayload{
+		generated.OPGuiFocusOwner: {FocusOwner: generated.GuiFocusOwnerFields{
+			Surface: pickerFocusSurface, Generation: 7,
+		}},
+		generated.OPGuiPicker: {Picker: protocol.Picker{
+			Visible: true, Generation: 7, ListRevision: 3,
+			Items: []protocol.PickerItem{{ActivationID: 97}, {ActivationID: 14}},
+		}},
+	}
+	f.activatePickerItem(6, 3, 14)
+	f.activatePickerItem(7, 2, 14)
+	f.activatePickerItem(7, 3, 97)
+	if want := protocol.EncodeGUISemanticItemActivate(2, 1, 7, pickerID(97)); len(packets) != 1 || !bytes.Equal(packets[0], want) {
+		t.Fatalf("only the current offered row should activate: got %x", packets)
+	}
+}
+
+func TestPickerPreviewFitsWithoutSacrificingSelectedResult(t *testing.T) {
+	items := make([]protocol.PickerItem, 12)
+	for i := range items {
+		items[i] = protocol.PickerItem{Group: "Files", Subgroup: "Current project"}
+	}
+	picker := protocol.Picker{HasPreview: true, Items: items, Selected: 10}
+	preview := protocol.PickerPreview{Visible: true, Lines: make([]protocol.PreviewLine, 8)}
+	for _, tc := range []struct {
+		name           string
+		presentation   protocol.PickerPresentation
+		width, fit     int
+		results, lines int
+		split          bool
+	}{
+		{"wide card", protocol.PickerPopup, 680, 6, 6, 6, true},
+		{"narrow card", protocol.PickerPopup, 360, 6, 3, 3, false},
+		{"one slot keeps the result", protocol.PickerPopup, 360, 1, 1, 0, false},
+		{"switcher ignores preview", protocol.PickerSwitcher, 680, 6, 6, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			picker.Presentation = tc.presentation
+			results, lines, split := pickerPreviewFit(picker, preview, tc.width, tc.fit)
+			if results != tc.results || lines != tc.lines || split != tc.split {
+				t.Fatalf("result budget %d, preview rows %d, split=%v; want %d, %d, %v", results, lines, split, tc.results, tc.lines, tc.split)
+			}
+			start, end, rows, _ := pickerWindow(items, int(picker.Selected), results)
+			if start > int(picker.Selected) || end <= int(picker.Selected) || rows > results {
+				t.Fatalf("selected result %d not actionable in [%d,%d) / %d slots", picker.Selected, start, end, rows)
+			}
+		})
+	}
+}
+
+func TestPickerPreviewPreservesSourceTextAndStyle(t *testing.T) {
+	line := protocol.PreviewLine{Segments: []protocol.PreviewSegment{
+		{Text: "  a < b && "},
+		{Text: "x", FG: 0x12abcd, Bold: true},
+	}}
+	want := `<span font_family="monospace">  a &lt; b &amp;&amp; <span foreground="#12abcd"><b>x</b></span></span>`
+	if got := pickerPreviewMarkup(line); got != want {
+		t.Fatalf("preview text/style = %q; want %q", got, want)
+	}
+}
+
+func TestSwitcherTemporarilyOccupiesTheNativeDrawerSlot(t *testing.T) {
+	f := frontend{height: 700}
+	f.scene.chrome = map[byte]protocol.ChromePayload{}
+	f.scene.output = outputState{
+		GuiOutputDrawerFields: generated.GuiOutputDrawerFields{Offer: 7, HeightPercent: 25},
+		anchor:                12,
+	}
+	original := f.nativeFooterHeight()
+	if original <= modelineHeight {
+		t.Fatal("open output did not reserve native space")
+	}
+	f.scene.chrome[generated.OPGuiPicker] = protocol.ChromePayload{
+		Picker: protocol.Picker{Visible: true, Presentation: protocol.PickerSwitcher},
+	}
+	if got := f.nativeFooterHeight(); got != modelineHeight+f.switcherHeight() || f.outputHeight() != 0 {
+		t.Fatalf("switcher did not cover the output slot: %d", got)
+	}
+	delete(f.scene.chrome, generated.OPGuiPicker)
+	if got := f.nativeFooterHeight(); got != original || f.scene.output.anchor != 12 {
+		t.Fatalf("closing switcher did not restore output geometry and reading position: %d", got)
+	}
+}
+
+func TestMinibufferKeepsSelectedSuggestionVisible(t *testing.T) {
+	for _, tc := range []struct{ selected, fit, want int }{
+		{0, 3, 0}, {2, 3, 0}, {3, 3, 1}, {9, 3, 7}, {9, 1, 9}, {65535, 3, 0},
+	} {
+		if got := minibufferStart(10, tc.selected, tc.fit); got != tc.want {
+			t.Fatalf("selection %d, fit %d: visible start = %d, want %d", tc.selected, tc.fit, got, tc.want)
+		}
+	}
+}
