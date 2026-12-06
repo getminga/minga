@@ -879,7 +879,7 @@ exits = [
   { key = "K", click = "Focus (macOS) or click the documentation body (TUI)", to = "code.hover.focused" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "The TUI board shows older diagnostic action buttons. Use g. to open the shared act menu with diagnostic actions and Ask Minga."
+notes = "The diagnostic names its severity and checker (when provided) before its message, signature and docs. The TUI board shows older diagnostic action buttons. Use g. to open the shared act menu with diagnostic actions and Ask Minga."
 
 [[scenario]]
 id = "code.diagnostics.list"

@@ -1244,6 +1244,61 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert Minga.Buffer.cursor(buffer) == cursor
     end
 
+    test "diagnostic hover names the actual severity and source with the theme's roles" do
+      alias Minga.Core.Face
+      alias MingaEditor.State.Appearance
+      alias MingaEditor.UI.Theme
+
+      state = file_buffer_state("hello\n")
+      buffer = state.workspace.buffers.active
+      uri = Minga.LSP.SyncServer.path_to_uri(Minga.Buffer.file_path(buffer))
+      on_exit(fn -> Minga.Diagnostics.clear(:hover_test, uri) end)
+
+      for {severity, word, role, source} <- [
+            {:error, "Error", :failure, "Expert"},
+            {:warning, "Warning", :warning, "Credo"},
+            {:info, "Info", :info, "ElixirLS"},
+            {:hint, "Hint", :info, nil},
+            {:warning, "Warning", :warning, ""}
+          ] do
+        Minga.Diagnostics.publish(:hover_test, uri, [
+          %Minga.Diagnostics.Diagnostic{
+            message: "First line\nSecond line",
+            severity: severity,
+            source: source,
+            range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 5}
+          }
+        ])
+
+        :sys.get_state(Minga.Diagnostics)
+
+        for theme_name <- [:catppuccin_frappe, :astrodark, :catppuccin_latte] do
+          theme = Theme.get!(theme_name)
+          themed = %{state | appearance: Appearance.select_theme(state.appearance, theme)}
+          opened = CodeHoverWorkflow.open_cursor(themed)
+          popup = Runtime.state(opened.shell_runtime).hover_popup
+
+          assert [
+                   {heading, :text},
+                   {[{"First line", :plain}], :text},
+                   {[{"Second line", :plain}], :text}
+                 ] =
+                   HoverPopup.display_lines(popup)
+
+          assert [{label, {:syntax, %Face{fg: color, bold: true}}} | checker] = heading
+          assert label == "▌ #{word}"
+          assert color == Theme.role_color(theme, role)
+
+          if source in [nil, ""] do
+            assert checker == []
+          else
+            assert [{" · " <> ^source, {:syntax, %Face{fg: muted}}}] = checker
+            assert muted == Theme.role_color(theme, :text_muted)
+          end
+        end
+      end
+    end
+
     test "a diagnostic stays above the signature and first paragraph; focus adds the full docs" do
       state = file_buffer_state("hello\n")
       buffer = state.workspace.buffers.active
@@ -1263,7 +1318,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       local_only = CodeHoverWorkflow.open_cursor(state)
 
       assert HoverPopup.copy_text(Runtime.state(local_only.shell_runtime).hover_popup) ==
-               "Unknown call"
+               "▌ Warning\nUnknown call"
 
       register_lsp_client(buffer, start_fake_lsp_client())
       state = CodeHoverWorkflow.open_cursor(state)
@@ -1282,7 +1337,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       end
 
       preview = lines.(state)
-      assert hd(preview) == "Unknown call"
+      assert ["▌ Warning", "Unknown call" | _] = preview
       assert signature = Enum.find_index(preview, &(&1 == "hello(name)"))
       assert paragraph = Enum.find_index(preview, &(&1 == "First paragraph."))
       assert signature < paragraph
@@ -1303,7 +1358,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         )
 
       %{offer_id: replacement_offer} = Runtime.state(replacement.shell_runtime).hover_popup
-      assert lines.(replacement) == ["Unknown call", "", "Another first paragraph."]
+      assert lines.(replacement) == ["▌ Warning", "Unknown call", "", "Another first paragraph."]
 
       stale_click = focus_hover_offer(replacement, first_offer)
       assert lines.(stale_click) == lines.(replacement)
@@ -1347,7 +1402,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         assert %HoverPopup{focused: true, pending_code: nil, code_range: {{0, 0}, {0, 1}}} =
                  popup = Runtime.state(updated.shell_runtime).hover_popup
 
-        assert HoverPopup.copy_text(popup) == "Still here"
+        assert HoverPopup.copy_text(popup) == "▌ Warning\nStill here"
         assert Minga.Buffer.cursor(buffer) == {0, 0}
       end
     end
@@ -1756,10 +1811,14 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert Runtime.state(outside.shell_runtime).hover_popup == nil
 
       inside = state |> point_at(0, 7) |> CodeHoverWorkflow.open_pointer()
-      assert HoverPopup.copy_text(Runtime.state(inside.shell_runtime).hover_popup) == "Bad world"
+
+      assert HoverPopup.copy_text(Runtime.state(inside.shell_runtime).hover_popup) ==
+               "▌ Warning\nBad world"
 
       asked = CodeHoverWorkflow.open_cursor(state)
-      assert HoverPopup.copy_text(Runtime.state(asked.shell_runtime).hover_popup) == "Bad world"
+
+      assert HoverPopup.copy_text(Runtime.state(asked.shell_runtime).hover_popup) ==
+               "▌ Warning\nBad world"
     end
 
     test "inlay debounce clears the timer ref" do
