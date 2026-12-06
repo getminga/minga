@@ -52,7 +52,7 @@ NOTE='border:1px dashed rgba(255,255,255,0.22);border-radius:10px;background:rgb
 # ---------- V41Edit
 ladder = f'''
 <div style="position:absolute;left:28px;right:28px;bottom:46px;{NOTE};padding:12px 16px 14px">
-  <div style="color:#8f8d88;font-size:11.5px;font-style:italic;margin-bottom:10px">Board note, not UI: the same modeline as the window narrows. Filetype and position go first, then git, then Minga's words. Mode, needs you, file, change and errors stay.</div>
+  <div style="color:#8f8d88;font-size:11.5px;font-style:italic;margin-bottom:10px">Board note, not UI: the same modeline as the window narrows. Change position describes the caret's actual pending change; Minga describes the remembered or bound conversation, with progress only when reported. Mode, needs you, file, change and errors take precedence; More reveals the full facts.</div>
   <div style="display:flex;flex-direction:column;gap:8px">
     <div style="display:flex;align-items:center;gap:12px"><span style="width:70px;color:#8f8d88;font-size:11px;text-align:right">1440 pt</span><div style="width:1180px;border-radius:4px;overflow:hidden">{mline(0)}</div></div>
     <div style="display:flex;align-items:center;gap:12px"><span style="width:70px;color:#8f8d88;font-size:11px;text-align:right">1000 pt</span><div style="width:820px;border-radius:4px;overflow:hidden">{mline(1)}</div></div>
@@ -61,7 +61,7 @@ ladder = f'''
 </div>'''
 edit = HEAD.format(title="V4.1: editing, the modeline carries state") + titlebar() + f'''
 <div style="flex:1;padding-top:16px;font-family:{MONO};font-size:13px;color:#c9c7c2;position:relative">
-{code41()}
+{code41(minga_line=None)}
 </div>
 {ladder}
 ''' + mline(0) + TAIL

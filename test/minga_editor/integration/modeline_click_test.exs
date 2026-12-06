@@ -130,6 +130,81 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     end
   end
 
+  test "the working modeline follows the real change, task, and source across compact resize" do
+    session = Registry.drive("edit.working", rendering: :enabled, width: 120, height: 40)
+
+    try do
+      before = Session.model(session)
+      facts = Map.new(Model.modeline_segments(before), &{&1.id, &1})
+      assert %{text: "change 1/2"} = facts.change
+
+      assert %{text: "Minga here 2/3", target: {:toggle_agent_conversation, "limits"}} =
+               facts.minga
+
+      compact = Session.resize(session, 80, 24)
+      compact_facts = Map.new(Model.modeline_segments(Session.model(compact)), &{&1.id, &1})
+
+      assert Map.take(compact_facts, [:mode, :filename, :change, :needs_you, :minga]) ==
+               Map.take(facts, [:mode, :filename, :change, :needs_you, :minga])
+
+      next = Session.press(compact, "] h")
+      assert %{text: "change 2/2"} = change_segment(next)
+      first = Session.press(next, "[ h")
+      assert %{text: "change 1/2"} = change_segment(first)
+      next = Session.click(first, {:gui_action, {:execute_command, encoded_review_target(first)}})
+      assert %{text: "change 2/2"} = change_segment(next)
+
+      source = Session.model(next)
+      inspected = Session.press(next, "SPC h m")
+      assert HoverPopup.copy_text(inspection(inspected)) =~ facts.minga.label
+      restored = Session.model(Session.press(inspected, "esc"))
+      assert restored.focus == source.focus
+      assert restored.window.cursor == source.window.cursor
+
+      companion = Path.join(session.root, "lib/ledger/search/companion.ex")
+
+      other =
+        next
+        |> Session.press(":")
+        |> Session.paste("e #{companion}")
+        |> Session.press("↩")
+        |> Session.settle()
+
+      other_facts = Map.new(Model.modeline_segments(Session.model(other)), &{&1.id, &1})
+      refute Map.has_key?(other_facts, :change)
+
+      assert %{
+               text: "Minga editing project_search.ex 2/3",
+               target: {:toggle_agent_conversation, "limits"}
+             } = other_facts.minga
+
+      opened = Session.press(other, "SPC a v")
+
+      assert MingaEditor.State.Conversations.focused_id(EditorCase.editor_state(opened.ctx)) ==
+               "limits"
+
+      closed =
+        Session.click(
+          opened,
+          {:gui_action, {:execute_command, "toggle_agent_conversation:limits"}}
+        )
+
+      assert Session.model(closed).focus.surface == :editor
+      assert Session.model(closed).ui.status_bar.data.file.name == "companion.ex"
+
+      reopened =
+        Session.click(
+          closed,
+          {:gui_action, {:execute_command, "toggle_agent_conversation:limits"}}
+        )
+
+      assert MingaEditor.State.Conversations.focused_id(EditorCase.editor_state(reopened.ctx)) ==
+               "limits"
+    after
+      Session.stop(session)
+    end
+  end
+
   test "the change segment jumps to the next review head and never retargets a stale click" do
     session =
       Session.start(

@@ -161,7 +161,12 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 			_, echo, found := strings.Cut(footer, " 1 task needs you")
 			body, _, _ := strings.Cut(echo, "  ")
 			if !found || "1 task needs you"+body != hint {
-				t.Fatalf("pointer over needs-you did not draw the exact echo %q: %q", hint, footer)
+				// The real working fixture's compact row may have room only for the active inspection key.
+				// At normal widths the full explanation remains required.
+				key := status.ModelineInspectionKey
+				if model.width > 80 || key == "" || strings.Contains(ansi.Strip(resting), key) || !strings.Contains(footer, key) {
+					t.Fatalf("pointer over needs-you did not draw the exact echo %q or its compact inspection key: %q", hint, footer)
+				}
 			}
 			point.Button = tea.MouseLeft
 			dwell.View().OnMouse(tea.MouseClickMsg(point))

@@ -124,7 +124,7 @@ exits = [
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
 ]
-notes = "*home*: project name and path, branch and change count, Recent in this project (1 to 9), this project's Minga tasks with state glyphs, next actions as an action list. A resting view: q does nothing. SPC p h returns here from anywhere."
+notes = "*home*: project name and path, branch and change count, Recent in this project (1 to 9), this project's Minga tasks with state glyphs, next actions as an action list. The modeline names Home without filetype or source coordinates. A resting view: q does nothing. SPC p h returns here from anywhere."
 
 [[scenario]]
 id = "start.open_dir.restored"
@@ -301,7 +301,7 @@ exits = [
   { key = "SPC c x", click = "mode pill › Code › List diagnostics (macOS: also the menu bar)", to = "code.diagnostics.none" },
   { key = "SPC o t", click = "mode pill › Open › Terminal (macOS: also the menu bar)", to = "terminal.drawer" },
 ]
-notes = "Same resting view as edit.plain with Minga's twist, cursor tag and modeline segments. Which-key is clickable on both frontends: the mode pill opens it, every row presses its key and the breadcrumb goes back up, so every leader action is a few clicks away (the macOS menu bar mirrors the same groups)."
+notes = "Same resting view as edit.plain with Minga's twist and modeline segments. The change position is shown only inside a real pending source change, and progress only after the exact remembered task reports a plan. The Minga segment opens that conversation, not a manufactured cursor tag; More inspects the full facts at compact widths."
 
 [[scenario]]
 id = "edit.modeline.essential"

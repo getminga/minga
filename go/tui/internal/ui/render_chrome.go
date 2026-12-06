@@ -106,6 +106,7 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	}
 	hovered := -1
 	hoverWidth := 0
+	hoverFallbackWidth := 0
 	hoverCue := false
 	if message == "" {
 		if index, cue := m.modelineHoverCue(status); cue != "" {
@@ -113,6 +114,9 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 			message = surface.Foreground(m.palette().ChromeText()).Render(sanitizeTerminalText(cue))
 			hoverCue = true
 			hoverWidth = lipgloss.Width(message) + 2*modelineSegmentGap.cols()
+			if status.ModelineInspectionKey != "" {
+				hoverFallbackWidth = ansi.StringWidth(status.ModelineInspectionKey) + 2*modelineSegmentGap.cols()
+			}
 		}
 	}
 	// showcmd: echo the pending key sequence as a dim segment at the head of the right cluster so every keypress is acknowledged instantly (issue #2666).
@@ -127,7 +131,7 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	segments := make([]protocol.StatusSegment, 0, len(status.Left)+len(status.Right))
 	segments = append(append(segments, status.Left...), status.Right...)
 	essentialBudget := max(budget-noticeMinimum, 0)
-	fitted := fitModeline(segments, len(status.Left), budget-reserved, essentialBudget, hovered, hoverWidth, m.modelineSegmentWidth)
+	fitted := fitModeline(segments, len(status.Left), budget-reserved, essentialBudget, hovered, hoverWidth, hoverFallbackWidth, m.modelineSegmentWidth)
 	more := ""
 	moreZone := ""
 	if fitted.width(m.modelineSegmentWidth) > essentialBudget || m.modelinePendingText(status) != status.PendingKeys {
@@ -272,7 +276,7 @@ func (f fittedModeline) prefix(width int, measure func(protocol.StatusSegment, b
 
 // fitModeline applies the BEAM's drop ranks in ascending order until the segments, with one segment gap between neighbours in each cluster, fit in width.
 // Every segment at the current rank goes at once; a segment with a compact form collapses instead and stays. Rank 0 never drops.
-func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essentialWidth int, hovered int, hoverWidth int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
+func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essentialWidth int, hovered int, hoverWidth, hoverFallbackWidth int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
 	compact := make([]bool, len(segments))
 	dropped := make([]bool, len(segments))
 	// The left cluster is anchored to its left edge, the right cluster to its right edge.
@@ -336,6 +340,11 @@ func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essent
 	}
 	if hovered >= 0 && !dropped[hovered] {
 		limit := width - hoverWidth
+		// If the full explanation cannot fit, an active inspection key is still useful.
+		// Reserve only that key, and only when doing so keeps the hovered chip fixed.
+		if hoverFallbackWidth > 0 && total(true, true) > limit {
+			limit = width - hoverFallbackWidth
+		}
 		if total(true, false) > limit && total(true, true) <= limit {
 			fit(limit, true)
 		}

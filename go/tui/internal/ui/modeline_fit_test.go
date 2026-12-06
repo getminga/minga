@@ -293,6 +293,36 @@ func TestNarrowModelineMakesRoomWithoutMovingTheHoveredSegment(t *testing.T) {
 	}
 }
 
+func TestModelineCompactHoverOffersInspectionKeyWhenFullCueCannotFit(t *testing.T) {
+	status := boardModeline()
+	status.Left[2].Text = "project_search.ex ●"
+	status.Left[5].Text = "Minga here 2/3"
+	status.Left = status.Left[:6]
+	status.ModelineInspectionKey = "SPC h m"
+	model := New(80, 24, nil)
+	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
+	model.layout = model.computeLayout()
+	view := model.View()
+	zone := waitForZone(t, model, zoneIDModelineSegment(1))
+	before := ansi.Strip(model.footerLines()[0])
+	updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(tea.Mouse{X: zone.StartX + 1, Y: zone.StartY}))
+	hovered := updated.(Model)
+	after := ansi.Strip(hovered.footerLines()[0])
+	for _, fact := range []string{"NORMAL", "Needs you", "project_search.ex", "change 1/2", "2/3", "SPC h m"} {
+		if !strings.Contains(after, fact) {
+			t.Fatalf("missing %q in the compact hover: %q", fact, after)
+		}
+	}
+	hovered.View().OnMouse(tea.MouseClickMsg(tea.Mouse{X: zone.StartX + 1, Y: zone.StartY, Button: tea.MouseLeft}))
+	if hit := hovered.presentedClick.take(); !hit.claimed || string(hit.packet) != string(protocol.EncodeGUIExecuteCommand("agent_tasks")) {
+		t.Fatalf("compact hover changed its exact target: %+v", hit)
+	}
+	updated, _ = hovered.Update(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0}))
+	if cleared := ansi.Strip(updated.(Model).footerLines()[0]); cleared != before {
+		t.Fatalf("leaving the modeline did not restore the row: %q", cleared)
+	}
+}
+
 func TestNarrowModelineKeepsOptionalSegmentsWhenTheFullCueCannotFit(t *testing.T) {
 	model := New(70, 24, nil)
 	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: boardModeline()}
