@@ -1970,6 +1970,10 @@ defmodule Minga.Buffer.Process do
     for {:minga, id} when is_binary(id) <- UndoHistory.review_target_tasks(target), do: id
   end
 
+  @doc "Whether two captured review targets name the identical buffer, history revision and whole units."
+  @spec same_review_target?(review_target(), review_target()) :: boolean()
+  def same_review_target?(left, right), do: left === right
+
   @doc "Names the selected scope and exact unit count, and returns one single-buffer decision target."
   @spec prepare_review(GenServer.server(), review_selection()) ::
           {:ok, review_target(), UndoHistory.review_scope(), pos_integer()}

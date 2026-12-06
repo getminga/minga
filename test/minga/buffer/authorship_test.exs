@@ -61,6 +61,10 @@ defmodule Minga.Buffer.AuthorshipTest do
     minga_replace(second, "after\nlocal\n")
 
     assert {:ok, initial, @task, 1} = Minga.Buffer.prepare_review(first, :latest)
+    assert {:ok, same, @task, 1} = Minga.Buffer.prepare_review(first, :latest)
+    assert BufferProcess.same_review_target?(initial, same)
+    assert {:ok, other, @task, 1} = Minga.Buffer.prepare_review(second, :latest)
+    refute BufferProcess.same_review_target?(initial, other)
     assert {:error, :stale_review} = Minga.Buffer.decide_review(second, initial, :reject)
     assert BufferProcess.content(second) == "after\nlocal\n"
 
@@ -69,6 +73,7 @@ defmodule Minga.Buffer.AuthorshipTest do
     assert BufferProcess.content(first) == "after\nlocal!\n"
 
     assert {:ok, current, @task, 1} = Minga.Buffer.prepare_review(first, :latest)
+    refute BufferProcess.same_review_target?(initial, current)
     assert {:ok, [receipt]} = Minga.Buffer.decide_review(first, current, :reject)
     assert BufferProcess.content(first) == "before\nlocal!\n"
     assert :ok = Minga.Buffer.restore_review(first, receipt)
@@ -156,6 +161,8 @@ defmodule Minga.Buffer.AuthorshipTest do
 
     assert {nil, {deletion, @task, {:removed_bytes, 4}, {[2], 2}, :gap}} =
              BufferProcess.hover_attribution_at(buffer, {4, 0}, version)
+
+    refute BufferProcess.same_review_target?(first, deletion)
 
     assert :ok = BufferProcess.move_to(buffer, {4, 0})
     assert {:ok, ^deletion, @task, 1} = Minga.Buffer.prepare_review(buffer, {:cursor, 1})

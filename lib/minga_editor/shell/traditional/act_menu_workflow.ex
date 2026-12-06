@@ -328,24 +328,32 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
          expected \\ :unobserved
        ) do
     case Buffer.prepare_review_with_extent(buffer, selection) do
-      {:ok, target, _, _, _} = offer when expected == :unobserved or expected == target ->
-        open_review(state, anchor, source, offer, continuation)
+      {:ok, target, _, _, _} = offer ->
+        if review_target_matches?(expected, target),
+          do: open_review(state, anchor, source, offer, continuation),
+          else: stale(state)
 
-      {:ok, _, _, _, _} ->
-        stale(state)
-
-      {:error, :stale_selection} ->
-        stale(state)
-
-      empty_or_invalid
-      when empty_or_invalid in [:empty, {:error, :invalid_range}] and
-             expected in [:unobserved, nil] ->
-        show_file(state, anchor, ordinary_source, buffer, cursor)
+      empty_or_invalid when empty_or_invalid in [:empty, {:error, :invalid_range}] ->
+        if review_target_matches?(expected, nil),
+          do: show_file(state, anchor, ordinary_source, buffer, cursor),
+          else: stale(state)
 
       _changed ->
         stale(state)
     end
   end
+
+  @spec review_target_matches?(
+          BufferProcess.review_target() | nil | :unobserved,
+          BufferProcess.review_target() | nil
+        ) :: boolean()
+  defp review_target_matches?(:unobserved, _actual), do: true
+  defp review_target_matches?(nil, nil), do: true
+  defp review_target_matches?(nil, _actual), do: false
+  defp review_target_matches?(_expected, nil), do: false
+
+  defp review_target_matches?(expected, actual),
+    do: BufferProcess.same_review_target?(expected, actual)
 
   @spec open_ribbon(State.t(), Window.id(), pos_integer(), ReviewRibbon.head(), Model.anchor()) ::
           State.t()
