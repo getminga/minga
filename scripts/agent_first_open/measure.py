@@ -284,11 +284,11 @@ def measure_open(launch, keys, expects_session, offset_ns, seconds):
 
 
 def return_to_editor(launch, seconds):
-    posts = post_keys(launch.pid, ["escape", "space", "a", "a"])
+    posts = post_keys(launch.pid, ["escape", "space", "a", "v"])
     after_us = posts[-1]["realtime_ns"] // 1000
     launch.wait_for(
         lambda: next((e for e in launch.events if e["event"] == "minga.command.execute.stop"
-                      and e.get("command") == ":toggle_agentic_view" and e["start_us"] >= after_us - 2_000), None),
+                      and e.get("command") == ":toggle_agent_split" and e["start_us"] >= after_us - 2_000), None),
         "return to the editor", seconds,
     )
     time.sleep(1.0)
@@ -301,12 +301,16 @@ def run_scenario(app, out, scenario, args, record):
         launched_ns = launch.start()
         first = launch.wait_for(lambda: launch.presented[0] if launch.presented else None, "first presented frame", args.timeout)
         offset = realtime_minus_uptime_ns()
-        record({"scenario": scenario, "condition": "launch", "first_presented_ms": round((first["uptime_ns"] + offset - launched_ns) / 1e6, 3)})
         launch.wait_for(lambda: launch.find("trace_ready", 0), "trace collector", args.timeout)
         if timing == "later":
             time.sleep(args.later_delay)
         condition = "immediate" if timing == "immediate" else "later-first"
         sample = measure_open(launch, OPEN_KEYS[kind], True, offset, args.timeout)
+        first_input_us = sample["key_posts_ns"][0] // 1000
+        first_input = launch.wait_for(lambda: launch.find("minga.input.dispatch.stop", first_input_us), "first processed input", args.timeout)
+        presented_ns = int(first["presented_time"] * 1e9) if first["presented_time"] > 0 else first["uptime_ns"]
+        record({"scenario": scenario, "condition": "launch", "first_presented_ms": round((presented_ns + offset - launched_ns) / 1e6, 3),
+                "first_input_ms": round((first_input["at_us"] * 1000 - launched_ns) / 1e6, 3)})
         record({"scenario": scenario, "condition": condition, "command": kind, **sample})
         for _ in range(args.repeats):
             return_to_editor(launch, args.timeout)
@@ -383,6 +387,9 @@ def main():
     summary = {}
     for sample in samples:
         if sample["condition"] == "launch":
+            cell = summary.setdefault(f"launch:{sample['scenario']}", {})
+            for endpoint in ("first_presented_ms", "first_input_ms"):
+                cell.setdefault(endpoint, []).append(sample[endpoint])
             continue
         cell = summary.setdefault(f"{sample['command']}:{sample['condition']}", {})
         for endpoint in ("composer_emit_ms", "composer_emit_receipt_attribution_ms", "composer_presented_ms", "send_ready_ms", "final_key_dispatch_ms"):

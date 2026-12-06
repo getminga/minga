@@ -185,6 +185,14 @@ jobs:
             python3 scripts/agent_first_open/measure.py --app "$(cat "$RUNNER_TEMP/baseline-app")" --revision "$BASELINE_REVISION" --output "$output/baseline" --scenarios n-immediate --runs 20 --attempts 1
           fi
           python3 scripts/agent_first_open/measure.py --app "$(cat "$RUNNER_TEMP/candidate-app")" --revision "$(git rev-parse HEAD)" --output "$output/candidate" --scenarios n-immediate --runs 20 --attempts 1
+      - name: Verify native model picker and conversation switching
+        if: ${{ !cancelled() && inputs.model_picker }}
+        env:
+          MIX_ENV: dev
+        run: |
+          set -euo pipefail
+          mix deps.get
+          scripts/minga-drive run test/drive/model_discovery.jsonl --out "$RUNNER_TEMP/minga-native-agent-open-timing/driver"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

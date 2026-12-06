@@ -718,19 +718,22 @@ defmodule MingaEditor.Commands.AgentSubStates do
     case active_model_completion(state, session) do
       {:ok, prefix, line, col, ^comp}
       when prefix == comp.prefix and line == comp.anchor_line and col == comp.anchor_col ->
-        if current_model_lookup?(comp.model_lookup) do
-          insert = Enum.at(comp.candidates, comp.selected)
-          text = "/" <> insert <> " "
-          state = sync_mention_to_buffer(state, text, 0, String.length(text))
-          state = update_slash_completion(nil, state)
-          if submit?, do: AgentCommands.submit_slash_command(state, text), else: state
-        else
-          refresh_slash_completion(state, prefix, line, col)
-        end
+        if current_model_lookup?(comp.model_lookup),
+          do: insert_model_completion(state, comp, submit?),
+          else: refresh_slash_completion(state, prefix, line, col)
 
       _changed ->
         update_slash_completion(nil, state)
     end
+  end
+
+  @spec insert_model_completion(state(), map(), boolean()) :: state()
+  defp insert_model_completion(state, comp, submit?) do
+    insert = Enum.at(comp.candidates, comp.selected)
+    text = "/" <> insert <> " "
+    state = sync_mention_to_buffer(state, text, 0, String.length(text))
+    state = update_slash_completion(nil, state)
+    if submit?, do: AgentCommands.submit_slash_command(state, text), else: state
   end
 
   @spec current_model_lookup?(model_lookup()) :: boolean()
