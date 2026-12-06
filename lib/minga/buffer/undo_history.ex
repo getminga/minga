@@ -1973,6 +1973,30 @@ defmodule Minga.Buffer.UndoHistory do
     |> build_review_regions(history, ranges, members)
   end
 
+  @doc "Returns source regions in the selection belonging only to the exact offered units."
+  @spec offered_review_regions(
+          t(),
+          review_target(),
+          {non_neg_integer(), non_neg_integer(), boolean()}
+        ) :: [review_region()]
+  def offered_review_regions(
+        %__MODULE__{next_tick: revision} = history,
+        {revision, units},
+        bounds
+      ) do
+    members =
+      for {_task, [unit | _] = groups} <- units, group <- groups, into: %{}, do: {group, unit}
+
+    sites =
+      Enum.filter(
+        sites_in_ranges(history.provenance, [bounds]),
+        &is_map_key(members, elem(&1, 0))
+      )
+
+    {regions, _members} = build_review_regions(sites, history, [bounds], members)
+    regions
+  end
+
   @spec build_review_regions(
           [Provenance.review_site()],
           t(),
@@ -2356,6 +2380,20 @@ defmodule Minga.Buffer.UndoHistory do
     do: {:ok, Provenance.keep_sources(history.provenance, Enum.flat_map(units, &elem(&1, 1)))}
 
   def keep_sources(%__MODULE__{}, _stale_target), do: {:error, :stale_review}
+
+  @doc "Counts the exact direct inverse of an offer and its proven replacement shape, excluding derived formatter whitespace."
+  @spec review_reversal_extent(t(), review_target()) :: Provenance.reversal_extent() | :blocked
+  def review_reversal_extent(%__MODULE__{next_tick: revision} = history, {revision, units}) do
+    groups = Enum.flat_map(units, &elem(&1, 1))
+
+    case review_allowed(history, groups, :reject) do
+      :ok ->
+        Provenance.review_reversal_extent(history.provenance, groups)
+
+      {:blocked, _reason} ->
+        :blocked
+    end
+  end
 
   @doc "Retires proved kept sources without changing the undo tick or the saved version."
   @spec retire_kept(t(), [Provenance.keep_interval()]) :: {t(), [Provenance.byte_range()]}

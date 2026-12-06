@@ -2,11 +2,13 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -223,19 +225,15 @@ func TestComposerGrowthReservesControlsAndReportsMaximumCapacity(t *testing.T) {
 					if p.rows != min(visible, p.maxRows) {
 						t.Fatalf("growth did not use authoritative visible rows: %+v", p)
 					}
-					physicalRows := max(model.bodyHeight()-agentPanelHeaderRows(model.bodyHeight())-2*p.border-1, 0)
+					physicalRows := max(model.bodyHeight()-agentPanelHeaderRows(model.bodyHeight())-2*p.border-p.controls.rows, 0)
 					if p.maxRows != physicalRows {
 						t.Fatalf("fit = %d, want physical capacity %d", p.maxRows, physicalRows)
 					}
 					if p.controlsRow >= len(body) {
 						t.Fatalf("controls clipped: %+v", p)
 					}
-					label := "Send"
-					if p.innerWidth < 48 {
-						label = "↑"
-					}
-					if !strings.Contains(body[p.controlsRow], label) {
-						t.Fatalf("missing controls in %q", body[p.controlsRow])
+					if !strings.Contains(body[p.controlsRow], "Send") && !strings.Contains(body[p.controlsRow], "Help") && !strings.Contains(body[p.controlsRow], "?") {
+						t.Fatalf("missing Send or Help in %q", body[p.controlsRow])
 					}
 					collapsed := chat
 					collapsed.PromptVisibleRows = 1
@@ -490,9 +488,9 @@ func TestPromptControlsUseCommandsAndNewlineRemainsKeyInput(t *testing.T) {
 		model := New(12, 6, out)
 		chat := protocol.AgentChat{Visible: true, Status: status, Prompt: "raw", PromptVisibleRows: 8, InputFocused: true, StopTarget: composerTestStopTarget()}
 		model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("one", "two", "three"), 0, 0, 0, 0, protocol.Selection{}), 700)
-		label := "↑"
+		label := "Send"
 		if status != 0 {
-			label = "■"
+			label = "Stop"
 		}
 		x, y := renderedComposerControl(t, model, label)
 		drainOutboundPackets(out)
@@ -701,18 +699,8 @@ func TestComposerControlConsumerOnlyActivatesVisibleLabel(t *testing.T) {
 				controlStart := model.layout.body.X + p.col - p.prefix
 				controlY := model.layout.body.Y + p.controlsRow
 				body := strings.Split(ansi.Strip(model.content()), "\n")
-				line := body[p.controlsRow]
-				labels := [4]string{"Send", "Steer", "Queue Next", "Stop"}
-				switch {
-				case p.innerWidth == 1 && (status == 1 || status == 2 || status == 5):
-					labels = [4]string{"", "", "", "■"}
-				case p.innerWidth == 1:
-					labels = [4]string{"↑", "", "", ""}
-				case p.innerWidth < 4:
-					labels = [4]string{"↑", "", "", "■"}
-				case p.innerWidth < 48:
-					labels = [4]string{"↑", "↪", "+", "■"}
-				}
+				type cell struct{ row, col int }
+				wantAt := make(map[cell][]byte)
 				var packets [4][]byte
 				if status == 1 || status == 2 || status == 5 {
 					packets[1] = protocol.EncodeGUIAgentComposerQueue(818, chat.DraftAttachmentOffer, false, chat.QueueTarget)
@@ -721,66 +709,56 @@ func TestComposerControlConsumerOnlyActivatesVisibleLabel(t *testing.T) {
 				} else {
 					packets[0] = protocol.EncodeGUIAgentComposerSubmit(818, chat.DraftAttachmentOffer)
 				}
-				wantAt := make(map[int][]byte)
-				cursor := controlStart
-				for i, label := range labels {
-					if i > 0 && p.innerWidth >= 7 {
-						cursor++
-						if p.innerWidth >= 48 {
-							cursor += 2
+				labels := [4][]string{{"Send"}, {"Steer"}, {"Queue Next", "Queue"}, {"Stop"}}
+				find := func(alternatives []string, packet []byte) bool {
+					for row := range p.controls.rows {
+						line := body[p.controlsRow+row]
+						for _, label := range alternatives {
+							off := strings.Index(line, label)
+							if off < 0 || (label == "+" && strings.HasPrefix(line[off:], "+2")) {
+								continue
+							}
+							col := displayWidth(line[:off]) - controlStart
+							if col < 0 || col+displayWidth(label) > p.innerWidth {
+								t.Fatalf("control %q clipped in %q", label, line)
+							}
+							for x := col; x < col+displayWidth(label); x++ {
+								wantAt[cell{row, x}] = packet
+							}
+							return true
 						}
 					}
-					width := displayWidth(label)
-					if width > 0 {
-						if cursor+width > controlStart+p.innerWidth {
-							t.Fatalf("control %q clipped at width %d", label, p.innerWidth)
-						}
-						from := strings.Index(line, label)
-						if from < 0 || displayWidth(line[:from]) != cursor {
-							t.Fatalf("%q not visible at %d: %q", label, cursor, line)
-						}
-						for x := cursor; x < cursor+width; x++ {
-							wantAt[x-controlStart] = packets[i]
-						}
+					return false
+				}
+				disclosed := find([]string{"Help", "?"}, protocol.EncodeGUIExecuteCommand("agent_toggle_help"))
+				for i, alternatives := range labels {
+					if !find(alternatives, packets[i]) && !disclosed {
+						t.Fatalf("missing control %q in %q", alternatives, body)
 					}
-					cursor += width
 				}
-				attachmentLabel := "Attachments (2)"
-				attachmentStart := strings.Index(line, attachmentLabel)
-				if attachmentStart < 0 {
-					attachmentLabel = "+2"
-					attachmentStart = strings.Index(line, attachmentLabel)
-				}
-				if attachmentStart >= 0 {
-					attachmentStart = displayWidth(line[:attachmentStart]) - controlStart
-				}
-				wantAttachments := protocol.EncodeGUIExecuteCommand("agent_draft_attachments")
+				find([]string{"Attachments (2)", "+2"}, protocol.EncodeGUIExecuteCommand("agent_draft_attachments"))
 				drainOutboundPackets(out)
-				for cell := range p.innerWidth {
-					var want []byte
-					switch {
-					case wantAt[cell] != nil:
-						want = wantAt[cell]
-					case attachmentStart >= 0 && cell >= attachmentStart && cell < attachmentStart+len(attachmentLabel):
-						want = wantAttachments
-					}
-					click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: controlStart + cell, Y: controlY})
-					updated, _ := updateFromPublishedView(model, model.View(), click)
-					model = updated.(Model)
-					actionPackets := 0
-					for _, outbound := range drainOutboundPackets(out) {
-						if len(outbound) != 0 && outbound[0] == generated.OPKeyPress {
-							t.Fatalf("control/help cell %d entered mode-dependent key dispatch: %x", cell, outbound)
-						}
-						if len(outbound) > 1 && outbound[0] == generated.OPGuiAction && (outbound[1] == generated.GUIActionExecuteCommand || outbound[1] == generated.GUIActionAgentComposerSubmit || outbound[1] == generated.GUIActionAgentComposerQueue || outbound[1] == generated.GUIActionAgentStopTurn) {
-							actionPackets++
-							if want == nil || !bytes.Equal(outbound, want) {
-								t.Fatalf("help/padding cell %d submitted/stopped draft: %x", cell, outbound)
+				for row := range p.controls.rows {
+					for col := range p.innerWidth {
+						want := wantAt[cell{row, col}]
+						click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: controlStart + col, Y: controlY + row})
+						updated, _ := updateFromPublishedView(model, model.View(), click)
+						model = updated.(Model)
+						actionPackets := 0
+						for _, outbound := range drainOutboundPackets(out) {
+							if len(outbound) != 0 && outbound[0] == generated.OPKeyPress {
+								t.Fatalf("control/help cell %d,%d entered mode-dependent key dispatch: %x", row, col, outbound)
+							}
+							if len(outbound) > 1 && outbound[0] == generated.OPGuiAction && (outbound[1] == generated.GUIActionExecuteCommand || outbound[1] == generated.GUIActionAgentComposerSubmit || outbound[1] == generated.GUIActionAgentComposerQueue || outbound[1] == generated.GUIActionAgentStopTurn) {
+								actionPackets++
+								if want == nil || !bytes.Equal(outbound, want) {
+									t.Fatalf("help/padding cell %d,%d submitted/stopped draft: %x", row, col, outbound)
+								}
 							}
 						}
-					}
-					if want != nil && actionPackets != 1 {
-						t.Fatalf("visible label cell %d emitted %d command packets", cell, actionPackets)
+						if want != nil && actionPackets != 1 {
+							t.Fatalf("visible label cell %d,%d emitted %d command packets", row, col, actionPackets)
+						}
 					}
 				}
 			})
@@ -789,39 +767,295 @@ func TestComposerControlConsumerOnlyActivatesVisibleLabel(t *testing.T) {
 }
 
 func TestComposerQuestionAndAttachmentsStayClickableAcrossWidthChanges(t *testing.T) {
-	for _, tc := range []struct {
-		width             uint16
-		question, context string
-	}{
-		{35, "Answer question", "+2"},
-		{36, "Answer question", "+2"},
-		{51, "Answer question", "Attachments (2)"},
-		{52, "Question", "+2"},
-	} {
-		t.Run(fmt.Sprint(tc.width), func(t *testing.T) {
+	for _, width := range []uint16{35, 36, 51, 52} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			out := make(chan []byte, 64)
-			model := New(tc.width, 20, out)
+			model := New(width, 20, out)
 			chat := protocol.AgentChat{Visible: true, Status: 2, Prompt: "draft", PromptVisibleRows: 1, QuestionOffer: 257, QuestionPrompt: "A question", DraftAttachmentCount: 2}
 			model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{}), 818)
 			for _, action := range []struct {
-				label  string
+				labels []string
 				packet []byte
 			}{
-				{tc.question, protocol.EncodeGUIAgentOpenQuestion(257)},
-				{tc.context, protocol.EncodeGUIExecuteCommand("agent_draft_attachments")},
+				{[]string{"Answer question", "Question"}, protocol.EncodeGUIAgentOpenQuestion(257)},
+				{[]string{"Attachments (2)", "+2"}, protocol.EncodeGUIExecuteCommand("agent_draft_attachments")},
 			} {
 				p, _ := model.agentPromptPlacement()
-				y := model.layout.body.Y + p.controlsRow
-				line := strings.Split(ansi.Strip(model.View().Content), "\n")[y]
-				off := strings.Index(line, action.label)
-				if off < 0 {
-					t.Fatalf("%q not visible in %q", action.label, line)
+				lines := strings.Split(ansi.Strip(model.View().Content), "\n")
+				x, y := -1, -1
+				for row := range p.controls.rows {
+					line := lines[model.layout.body.Y+p.controlsRow+row]
+					for _, label := range action.labels {
+						if off := strings.Index(line, label); off >= 0 {
+							x, y = displayWidth(line[:off]), model.layout.body.Y+p.controlsRow+row
+							break
+						}
+					}
 				}
-				x := displayWidth(line[:off])
+				if x < 0 {
+					t.Fatalf("%q not visible in %q", action.labels, lines)
+				}
 				drainOutboundPackets(out)
 				_, _ = updateFromPublishedView(model, model.View(), tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
 				assertPacketCount(t, drainOutboundPackets(out), action.packet, 1)
 			}
+		})
+	}
+}
+
+func TestCompactConversationControlsKeepDraftAndDisplayedTargets(t *testing.T) {
+	for _, size := range [][2]int{{80, 24}, {48, 12}, {48, 8}} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			out := make(chan []byte, 64)
+			model := New(uint16(size[0]), uint16(size[1]), out)
+			chat := protocol.AgentChat{Visible: true, Status: 1, Prompt: "draft", PromptVisibleRows: 1, PromptVimMode: 1, InputFocused: true, DraftAttachmentOffer: 12, StopTarget: composerTestStopTarget()}
+			chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
+			chat.ComposerHints = []generated.ComposerHint{{Keys: "⌃C", Action: "stop"}, {Keys: "esc ↩", Action: "send"}, {Keys: "⌥↩", Action: "queue"}}
+			prompt := decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{})
+			model = commitPrompt(t, model, chat, prompt, 818)
+			split := func(model *Model) {
+				body := model.layout.body
+				half := body.Width / 2
+				pane := protocol.Rect{Width: uint16(half), Height: uint16(body.Height)}
+				seq := model.frames.Sequence() + 1
+				commands := []protocol.Command{
+					beginFrame(seq, model.frames.Sequence()),
+					conversationPlacementCommand(*model, uiRect{X: body.X + half, Y: body.Y, Width: body.Width - half, Height: body.Height}),
+					{Kind: protocol.CommandWindowContent, Window: protocol.WindowContent{
+						ID: 7, Rows: []protocol.WindowRow{{ID: 700, Text: "source"}},
+						GeometrySet: true, Geometry: protocol.PaneGeometry{ContentRect: pane, TextRect: pane},
+					}},
+					{Kind: protocol.CommandTextPresentation, TextPresentation: protocol.TextPresentation{WindowID: 7, PresentationID: 700}},
+				}
+				if model.transcript.len() == 0 {
+					commands = append(commands, transcriptCommand(protocol.AgentTranscript{Present: true, Mode: 0, Epoch: 1, Messages: []protocol.AgentChatMessage{{ID: 1, Kind: agentKindSystem, Text: "memo"}}}))
+				}
+				commands = append(commands, commitFrame(seq))
+				updated, _ := model.Update(port.PacketMsg{Commands: commands})
+				*model = updated.(Model)
+				if model.frames.Sequence() != seq {
+					t.Fatal("split frame rejected")
+				}
+			}
+			split(&model)
+			frame := ansi.Strip(model.View().Content)
+			for _, label := range []string{"Send", "Steer", "Queue Next", "Stop", "draft", "Help", "memo", "⌃C stop"} {
+				if !strings.Contains(frame, label) {
+					t.Fatalf("missing %q in %q", label, frame)
+				}
+			}
+			for _, action := range []struct {
+				label string
+				queue bool
+			}{{"Steer", false}, {"Queue Next", true}} {
+				x, y := renderedComposerControl(t, model, action.label)
+				shown := model.View()
+				replacement := chat
+				replacement.QueueTarget.RequestID = "replacement"
+				replacement.QueueTarget.Sequence++
+				replacement.DraftAttachmentOffer++
+				updated, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+				model = commitPrompt(t, updated.(Model), replacement, prompt, 819)
+				split(&model)
+				drainOutboundPackets(out)
+				_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
+				packets := drainOutboundPackets(out)
+				assertPacketCount(t, packets, protocol.EncodeGUIAgentComposerQueue(818, chat.DraftAttachmentOffer, action.queue, chat.QueueTarget), 1)
+				assertPacketCount(t, packets, protocol.EncodeGUIAgentComposerQueue(819, replacement.DraftAttachmentOffer, action.queue, replacement.QueueTarget), 0)
+				updated, _ = model.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+				model = commitPrompt(t, updated.(Model), chat, prompt, 818)
+				split(&model)
+			}
+			chat.Status, chat.Prompt = 7, ""
+			chat.ContinueTarget = chat.StopTarget
+			chat.ComposerHints = []generated.ComposerHint{{Keys: "esc ↩", Action: "continue"}, {Keys: "esc", Action: "normal"}}
+			model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows(""), 0, 0, 0, 0, protocol.Selection{}), 820)
+			split(&model)
+			frame = ansi.Strip(model.View().Content)
+			if !strings.Contains(frame, "Ask Minga") || !strings.Contains(frame, "Continue") {
+				t.Fatalf("stopped composer lost its complete placeholder or action: %q", frame)
+			}
+			x, y := renderedComposerControl(t, model, "Continue")
+			drainOutboundPackets(out)
+			_, _ = updateFromPublishedView(model, model.View(), tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
+			assertPacketCount(t, drainOutboundPackets(out), protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget), 1)
+		})
+	}
+}
+
+func TestTinyParentComposerDisclosesActionsWithoutTakingChildCells(t *testing.T) {
+	for _, width := range []int{11, 5, 3, 2} {
+		for _, height := range []int{8, 16} {
+			for _, status := range []byte{1, 7} {
+				t.Run(fmt.Sprintf("%dx%d/status%d", width, height, status), func(t *testing.T) {
+					out := make(chan []byte, 64)
+					model := New(40, uint16(height), out)
+					chat := protocol.AgentChat{Visible: true, Status: status, Prompt: "d", PromptVisibleRows: 1, InputFocused: true, StopTarget: composerTestStopTarget()}
+					chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
+					if status == 7 {
+						chat.ContinueTarget = chat.StopTarget
+					}
+					model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("d"), 0, 0, 0, 0, protocol.Selection{}), 818)
+					body := model.layout.body
+					parent := uiRect{X: body.X + 5, Y: body.Y, Width: width, Height: body.Height}
+					peek := peekChromeForTest(1, peekFocused)
+					pane := &peek.Chrome.SubagentPeek.Panes[0]
+					pane.ParentRect = generated.Rect{Col: 5, Width: uint16(width), Height: uint16(body.Height)}
+					pane.PeekRect = generated.Rect{Col: uint16(6 + width), Width: uint16(body.Width - 6 - width), Height: uint16(body.Height)}
+					source := protocol.Rect{Width: 4, Height: uint16(body.Height)}
+					queue := queueTestFixture()
+					queue.Removed, queue.RemovedNote = nil, ""
+					updated, _ := model.Update(port.PacketMsg{Commands: []protocol.Command{
+						beginFrame(2, 1), conversationPlacementCommand(model, parent), peek,
+						queueTestCommand(t, queue),
+						{Kind: protocol.CommandWindowContent, Window: protocol.WindowContent{
+							ID: 7, Rows: []protocol.WindowRow{{ID: 700, Text: "source"}},
+							GeometrySet: true, Geometry: protocol.PaneGeometry{ContentRect: source, TextRect: source},
+						}},
+						{Kind: protocol.CommandTextPresentation, TextPresentation: protocol.TextPresentation{WindowID: 7, PresentationID: 700}},
+						// A source gutter wider than its fitted pane must not
+						// shift the painted parent controls into different cells.
+						{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{Opcode: generated.OPGuiGutter, WindowGutter: protocol.Gutter{
+							WindowID: 7, LineNumberWidth: 3, SignColWidth: 3, Entries: []protocol.GutterEntry{{BufferLine: 0}},
+						}}},
+						commitFrame(2),
+					}})
+					model = updated.(Model)
+					if model.frames.Sequence() != 2 {
+						t.Fatal("child split frame rejected")
+					}
+					shown := model.View()
+					lines := strings.Split(ansi.Strip(shown.Content), "\n")
+					p, ok := model.agentPromptPlacement()
+					if !ok || p.rows < 1 || p.height > parent.Height {
+						t.Fatalf("tiny split lost draft or exceeded its height: %+v", p)
+					}
+					start := model.layout.body.X + p.col - p.prefix
+					controlY := model.layout.body.Y + p.controlsRow
+					x, y := -1, -1
+					for row := range p.controls.rows {
+						line := ansi.Cut(lines[controlY+row], start, start+p.innerWidth)
+						if strings.ContainsAny(line, "↑↪▶■") {
+							t.Fatalf("unexplained turn glyph in tiny pane: %q", line)
+						}
+						label := "Help"
+						if p.innerWidth < len(label) {
+							label = "?"
+						}
+						if off := strings.Index(line, label); off >= 0 {
+							x, y = start+displayWidth(line[:off]), controlY+row
+						}
+					}
+					if x < 0 {
+						t.Fatal("tiny parent has no discoverable Help control")
+					}
+					draft := ansi.Cut(lines[model.layout.body.Y+p.row], model.layout.body.X+p.col, model.layout.body.X+p.col+p.width)
+					if !strings.Contains(draft, "d") {
+						t.Fatalf("tiny parent lost its draft: %q", draft)
+					}
+					for _, line := range lines {
+						if displayWidth(line) > model.width {
+							t.Fatalf("tiny split wrapped across terminal: %q", line)
+						}
+					}
+					drainOutboundPackets(out)
+					_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
+					assertPacketCount(t, drainOutboundPackets(out), protocol.EncodeGUIExecuteCommand("agent_toggle_help"), 1)
+				})
+			}
+		}
+	}
+}
+
+// Exercise Bubble Tea's real renderer and event loop, not a direct call to a
+// newly constructed OnMouse. Identical cells must publish the replacement offer.
+func TestComposerOfferReplacementPublishesNewMouseHandler(t *testing.T) {
+	for _, tc := range []struct {
+		label  string
+		status byte
+	}{
+		{"Send", 0}, {"Steer", 1}, {"Queue Next", 1}, {"Stop", 1}, {"Continue", 7},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			out := make(chan []byte, 128)
+			model := withoutMotion(New(80, 24, out))
+			chat := protocol.AgentChat{Visible: true, Status: tc.status, Prompt: "draft", PromptVisibleRows: 1, InputFocused: true, DraftAttachmentOffer: 12, StopTarget: composerTestStopTarget()}
+			chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
+			if tc.status == 7 {
+				chat.ContinueTarget = chat.StopTarget
+			}
+			chat.PromptPresentation = 818
+			model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{}), 818)
+			x, y := renderedComposerControl(t, model, tc.label)
+			click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
+			packet := func(chat protocol.AgentChat) []byte {
+				switch tc.label {
+				case "Send":
+					return protocol.EncodeGUIAgentComposerSubmit(chat.PromptPresentation, chat.DraftAttachmentOffer)
+				case "Steer", "Queue Next":
+					return protocol.EncodeGUIAgentComposerQueue(chat.PromptPresentation, chat.DraftAttachmentOffer, tc.label == "Queue Next", chat.QueueTarget)
+				case "Continue":
+					return protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)
+				default:
+					return protocol.EncodeGUIAgentStopTurn(chat.StopTarget)
+				}
+			}
+			replacement := chat
+			// Replace only the identity relevant to this control, without
+			// changing any label, enabled state, geometry or draft text.
+			switch tc.label {
+			case "Send":
+				replacement.PromptPresentation++
+			case "Steer", "Queue Next":
+				replacement.QueueTarget.Sequence++
+			case "Stop":
+				replacement.StopTarget.RequestID = "replacement"
+			case "Continue":
+				replacement.ContinueTarget.SessionID = "replacement"
+			}
+			frame := port.PacketMsg{Commands: []protocol.Command{
+				beginFrame(2, 1),
+				{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{Opcode: generated.OPGuiAgentChat, AgentChat: replacement}},
+				{Kind: protocol.CommandTextPresentation, TextPresentation: protocol.TextPresentation{WindowID: protocol.AgentPromptWindowID, PresentationID: replacement.PromptPresentation}},
+				commitFrame(2),
+			}}
+			drainOutboundPackets(out)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithWindowSize(80, 24), tea.WithFPS(120), tea.WithoutSignalHandler())
+			done := make(chan error, 1)
+			go func() { _, err := program.Run(); done <- err }()
+			defer func() {
+				program.Quit()
+				if err := <-done; err != nil && ctx.Err() == nil {
+					t.Errorf("Bubble Tea program: %v", err)
+				}
+			}()
+			awaitClick := func(want []byte) {
+				t.Helper()
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				timeout := time.NewTimer(2 * time.Second)
+				defer timeout.Stop()
+				for {
+					select {
+					case <-ticker.C:
+						program.Send(click)
+					case got := <-out:
+						if bytes.Equal(got, want) {
+							return
+						}
+					case <-timeout.C:
+						t.Fatalf("Bubble Tea never published the exact offer %x", want)
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+			}
+			awaitClick(packet(chat))
+			program.Send(frame)
+			awaitClick(packet(replacement))
+			awaitClick(packet(replacement))
 		})
 	}
 }

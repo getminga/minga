@@ -4,6 +4,7 @@ defmodule MingaEditor.Input.AgentHelpTest do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.FocusTree
+  alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.AgentHelp
@@ -99,14 +100,46 @@ defmodule MingaEditor.Input.AgentHelpTest do
     refute Enum.any?(SurfaceRegistry.placements(picker), &(&1.surface_id == :agent_help))
   end
 
-  defp help_state(mode) do
+  test "Help uses the editor area when a terminal split cannot show readable instructions" do
+    area = {1, 0, 40, 11}
+
+    for rect <- [{1, 10, 9, 11}, {1, 10, 3, 11}, {1, 10, 20, 1}] do
+      {state, prompt} = help_state(:normal, %Capabilities{frontend_type: :tui, semantic_ui: true})
+      id = state.workspace.windows.active
+
+      layout = %Layout{
+        terminal: {0, 0, 40, 14},
+        editor_area: area,
+        window_layouts: %{id => %{total: rect, content: rect}},
+        status_bar: {12, 0, 40, 1},
+        minibuffer: {13, 0, 40, 1}
+      }
+
+      state = %{state | render: Render.stage_layout(state.render, layout)}
+
+      for source <- [state, RenderInput.from_editor_state(state)] do
+        tree = FocusTree.from_state(source)
+        assert SurfaceRegistry.rect_for_in(SurfaceRegistry.from_tree(tree), :agent_help) == area
+        assert %{content_type: :agent_help} = FocusTree.hit_test(tree, 1, 0)
+      end
+
+      closed = GuiActionHandler.dispatch(state, {:execute_command, "agent_dismiss_help"})
+      assert closed.workspace.windows == state.workspace.windows
+      assert Minga.Buffer.content(prompt) == @draft
+    end
+  end
+
+  defp help_state(mode, capabilities \\ %Capabilities{}) do
     prompt = start_supervised!({Minga.Buffer, content: @draft}, id: {:help_prompt, make_ref()})
 
     ui = %UIState{
       panel: %UIState.Panel{input_focused: true, prompt_buffer: prompt, help_visible: true}
     }
 
-    state = TestHelpers.base_state(backend: :gui) |> Workflow.install_agent_ui(ui)
+    state =
+      TestHelpers.base_state(backend: :gui, capabilities: capabilities)
+      |> Workflow.install_agent_ui(ui)
+
     id = state.workspace.windows.active
 
     windows =

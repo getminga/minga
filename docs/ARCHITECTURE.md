@@ -504,7 +504,7 @@ Review reserves a stable one-column presentation margin without changing fronten
 
 The changed-file timeline stays mounted while an Agent chat or Review body is active, including before the first file arrives. The BEAM assigns a fixed three-row terminal band above status and any visible minibuffer; native chrome reserves its fixed height outside the reported content grid. File count never changes this allocation.
 
-Agent Help is an independent `Minga.RenderModel.UI.AgentHelp` value encoded through `gui_agent_help` (`0xAB`), so hiding Chat during Review does not remove Help. It overlays the fitted pane without changing editor row allocation or focus ownership. Frontends retain only discardable Help presentation scroll.
+Agent Help is an independent `Minga.RenderModel.UI.AgentHelp` value encoded through `gui_agent_help` (`0xAB`), so hiding Chat during Review does not remove Help. It overlays the fitted pane (or the editor area in a squeezed terminal) without changing editor row allocation or focus ownership. Frontends retain only discardable Help presentation scroll.
 
 Ordinary deltas retain omitted panes. To retire a pane's content, geometry, cursor and accessibility together, the render pipeline checks which panes will actually emit before building resident buffer models. If a pane was removed, the pipeline selects a base-zero keyframe up front, so the remaining panes supply full rows even when their text did not change.
 

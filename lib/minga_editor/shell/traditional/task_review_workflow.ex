@@ -10,6 +10,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias Minga.Events.{BufferChangedEvent, BufferEvent}
   alias Minga.Session.ReviewIndex
   alias Minga.RenderModel.Window, as: RenderWindow
+  alias Minga.RenderModel.UI.StatusBar.Segment
   alias MingaAgent.Session.ConnectionTarget
   alias MingaEditor.Agent.DiffReview
   alias MingaEditor.Agent.EditTimeline
@@ -32,6 +33,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.QuickfixWorkflow
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
@@ -492,6 +494,51 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
       _ ->
         source_modeline(workspace)
     end
+  end
+
+  @doc "Binds a modeline action to the presented Review offer and its exact mounted source."
+  @spec modeline_selection_target(State.t(), source_selection()) ::
+          Segment.task_review_selection()
+  def modeline_selection_target(state, {source, buffer, _, _, _, _}) do
+    {_, {_, window, _, _, _}, _, view, _} = mounted_review(state.workspace)
+    {:ok, pane} = Windows.fetch(state.workspace.windows, source)
+
+    {window, view.generation, view.offer, source, pane.accessibility_generation,
+     Buffer.version(buffer)}
+  end
+
+  @doc "Activates a native modeline action only while its presented selection and source are current."
+  @spec activate_modeline_selection(
+          State.t(),
+          :task_review_next | :diagnostics_list,
+          Segment.task_review_selection()
+        ) :: State.t()
+  def activate_modeline_selection(
+        state,
+        command,
+        {window, generation, offer, source, source_generation, version}
+      ) do
+    with %{surface: :editor} <- FocusOwner.derive(state),
+         :normal <- Minga.Editing.mode(state),
+         {_, {_, ^window, _, _, _}} <- focused_current(state),
+         {_, _, _, %{generation: ^generation, offer: ^offer}, _} <-
+           mounted_review(state.workspace),
+         {^source, buffer, path, review_offer, _, _} <- source_selection(state.workspace),
+         {:ok,
+          %Window{accessibility_generation: ^source_generation, content: {:buffer, ^buffer}} =
+            pane} <-
+           Windows.fetch(state.workspace.windows, source),
+         ^path <- Buffer.file_path(buffer),
+         :ok <- Buffer.review_offer_current(buffer, version, review_offer) do
+      case command do
+        :task_review_next -> MingaEditor.Commands.execute(state, :task_review_next)
+        :diagnostics_list -> DiagnosticsDrawerWorkflow.open(state, pane)
+      end
+    else
+      _stale -> state
+    end
+  catch
+    :exit, {:noproc, _} -> state
   end
 
   @spec source_modeline(SessionState.t()) ::

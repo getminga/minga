@@ -213,9 +213,18 @@ defmodule MingaEditor.StatusBar.Data do
           WorkspaceIntent.file_identities() | nil
         ) ::
           t()
-  defp native_review_data(state, {_, source, _, _, ordinal, total}, file_identities) do
+  defp native_review_data(state, {_, source, _, _, ordinal, total} = selection, file_identities) do
     data = build_buffer_data(state, source, file_identities)
-    %{data | common: %{data.common | change_position: {ordinal, total}, change_target: nil}}
+    target = TaskReviewWorkflow.modeline_selection_target(state, selection)
+
+    %{
+      data
+      | common: %{
+          data.common
+          | change_position: {ordinal, total},
+            change_target: {:task_review_selection, :task_review_next, target}
+        }
+    }
   end
 
   defp native_review_data(state, nil, _file_identities) do

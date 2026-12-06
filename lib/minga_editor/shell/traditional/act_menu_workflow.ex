@@ -663,26 +663,33 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
           Model.anchor() | nil,
           ActMenu.file_source(),
           {:ok, Minga.Buffer.Process.review_target(), UndoHistory.review_scope(), pos_integer(),
-           ReviewRibbon.extent()},
+           BufferProcess.review_extent()},
           PendingKeep.continuation()
         ) :: State.t()
-  defp open_review(state, anchor, file, {:ok, target, scope, count, extent}, continuation) do
+  defp open_review(
+         state,
+         anchor,
+         file,
+         {:ok, target, scope, count, {extent, selected_lines, reversal}},
+         continuation
+       ) do
     # The target already owns the whole history decision. At a twist, its
     # several underlying units are one visible action and one receipt.
     count = if continuation == :notice, do: 1, else: count
     {subject, changes} = review_subject(count)
+    selection? = is_integer(selected_lines)
+    section = if selection?, do: "This selection", else: "This change"
+    title = review_title(subject, extent, selected_lines, count)
 
     lead = [
-      {"This change", "y", "Keep #{changes}", "SPC a y", "Leaves Minga’s edits in place", false,
-       {:review, :keep}},
-      {"This change", "n", "Reject #{changes}", "SPC a d", "Undoes only Minga’s edits", true,
-       {:review, :reject}}
+      {section, "y", "Keep #{changes}", "SPC a y", keep_consequence(extent, reversal, selection?),
+       false, {:review, :keep}},
+      {section, "n", "Reject #{changes}", "SPC a d", reject_consequence(reversal, selection?),
+       true, {:review, :reject}}
     ]
 
-    title = "○ " <> subject <> review_size(extent) <> " · unreviewed"
-
     source = {:review, file, target, count, continuation}
-    rows = review_rows(file, scope, continuation)
+    rows = review_rows(file, scope, continuation, section)
     replace(state, ActMenu.new(title, :minga, anchor, source, lead, rows))
   end
 
@@ -697,17 +704,86 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp review_size({:removed_bytes, bytes}), do: " · #{bytes} bytes removed"
   defp review_size(:none), do: ""
 
-  @spec review_rows(ActMenu.file_source(), UndoHistory.review_scope(), PendingKeep.continuation()) ::
+  @spec review_title(String.t(), ReviewRibbon.extent(), pos_integer() | nil, pos_integer()) ::
+          String.t()
+  defp review_title(subject, extent, nil, _count),
+    do: "○ " <> subject <> review_size(extent) <> " · unreviewed"
+
+  defp review_title(_subject, _extent, selected_lines, count) do
+    changes = if count == 1, do: "1 whole Minga change", else: "#{count} whole Minga changes"
+    "○ Selection · #{line_count(selected_lines)} · #{changes}"
+  end
+
+  @spec keep_consequence(
+          ReviewRibbon.extent(),
+          Minga.Buffer.Provenance.reversal_extent() | :blocked,
+          boolean()
+        ) :: String.t()
+  defp keep_consequence({:lines, lines}, {removed, 0, _}, false) when removed > 0,
+    do: "Accept added text on #{line_count(lines)}"
+
+  defp keep_consequence({:lines, lines}, {_, _, true}, false),
+    do: "Accept replacement on #{line_count(lines)}"
+
+  defp keep_consequence({:lines, lines}, reversal, _selection?) do
+    detail = "Accept Minga text on #{line_count(lines)}"
+
+    if match?({_, restored, _} when restored > 0, reversal),
+      do: detail <> "; leave removals",
+      else: detail
+  end
+
+  defp keep_consequence({:removed_bytes, bytes}, _reversal, _selection?),
+    do: "Leave #{byte_count(bytes)} removed"
+
+  defp keep_consequence(:none, _reversal, _selection?), do: "Keep current text"
+
+  @spec reject_consequence(Minga.Buffer.Provenance.reversal_extent() | :blocked, boolean()) ::
+          String.t()
+  defp reject_consequence(:blocked, _selection?), do: "Blocked by overlapping edits"
+
+  defp reject_consequence(reversal, selection?) do
+    detail =
+      case reversal do
+        {removed, restored, _} when removed > 0 and restored > 0 ->
+          "Remove Minga text; restore #{byte_count(restored)}"
+
+        {removed, 0, _} when removed > 0 ->
+          "Remove Minga text"
+
+        {0, restored, _} when restored > 0 ->
+          "Restore #{byte_count(restored)}"
+
+        {0, 0, _} ->
+          "Undo Minga’s change only"
+      end
+
+    if selection?, do: detail <> "; your edits stay", else: detail
+  end
+
+  @spec line_count(pos_integer()) :: String.t()
+  defp line_count(1), do: "1 line"
+  defp line_count(lines), do: "#{lines} lines"
+
+  @spec byte_count(pos_integer()) :: String.t()
+  defp byte_count(1), do: "1 byte"
+  defp byte_count(bytes), do: "#{bytes} bytes"
+
+  @spec review_rows(
+          ActMenu.file_source(),
+          UndoHistory.review_scope(),
+          PendingKeep.continuation(),
+          String.t()
+        ) ::
           [ActMenu.choice()]
-  defp review_rows({_, buffer, _, _}, scope, continuation) do
-    rows = [{"This change", "=", "Show diff", "=", "", false, {:review, :preview}}]
+  defp review_rows({_, buffer, _, _}, scope, continuation, section) do
+    rows = [{section, "=", "Show diff", "=", "", false, {:review, :preview}}]
 
     conversation =
       case scope do
         {:minga, task} when is_binary(task) ->
           [
-            {"This change", "o", "Open conversation", "", "", false,
-             {:review, {:conversation, task}}}
+            {section, "o", "Open conversation", "", "", false, {:review, {:conversation, task}}}
           ]
 
         _multiple ->

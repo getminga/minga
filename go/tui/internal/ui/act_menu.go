@@ -123,6 +123,19 @@ func (m Model) floatingActMenu() (*lipgloss.Layer, actMenuPresentation) {
 	inset = strings.Repeat(" ", insetWidth)
 	bottom := m.actMenuBottom()
 	budget := max(bottom-2, 0)
+	leadWidth, leadRows := 0, 0
+	var details [][]string
+	if len(menu.Lead) > 0 {
+		leadWidth = (inside - len(menu.Lead) + 1) / len(menu.Lead)
+		if leadWidth > 0 {
+			details = make([][]string, len(menu.Lead))
+			leadRows = decisionBarRows
+			for i, row := range menu.Lead {
+				details[i] = strings.Split(ansi.WrapWc(sanitizeTerminalText(row.Detail), leadWidth, ""), "\n")
+				leadRows = max(leadRows, 1+len(details[i]))
+			}
+		}
+	}
 	lines := make([]string, 0, min(bottom, len(menu.Rows)*2+decisionBarRows+2))
 	queryWidth := min(displayWidth(query), max(inside/2, 1))
 	titleWidth := max(inside-queryWidth-2*spaceMD.cols(), 0)
@@ -137,6 +150,12 @@ func (m Model) floatingActMenu() (*lipgloss.Layer, actMenuPresentation) {
 			title = ""
 		}
 	}
+	if !painted.bound && displayWidth(menu.Title) > titleWidth {
+		wrapped := strings.Split(ansi.WrapWc(sanitizeTerminalText(menu.Title), max(inside-2*insetWidth, 1), ""), "\n")
+		if len(wrapped)+leadRows+boolCell(selectedInList) <= budget {
+			title, titleLines = "", wrapped
+		}
+	}
 	query = fitStyled(clipWithEllipsis(sanitizeTerminalText(query), queryWidth), queryWidth)
 	header := edge.Render(border.TopLeft)
 	if title != "" {
@@ -145,9 +164,12 @@ func (m Model) floatingActMenu() (*lipgloss.Layer, actMenuPresentation) {
 	header += edge.Render(strings.Repeat(border.Top, max(inside-displayWidth(title)-queryWidth-boolCell(title != ""), 0))) + queryStyle.Render(query) + edge.Render(border.TopRight)
 	lines = append(lines, header)
 	if len(titleLines) != 0 {
-		reserved := decisionBarRows*boolCell(len(menu.Lead) > 0) + 2*boolCell(len(menu.Rows) > 0)
-		labelBudget := max(0, budget-reserved)
-		painted.targetVisible = len(titleLines) <= labelBudget
+		labelBudget := budget
+		if painted.bound {
+			reserved := decisionBarRows*boolCell(len(menu.Lead) > 0) + 2*boolCell(len(menu.Rows) > 0)
+			labelBudget = max(0, budget-reserved)
+			painted.targetVisible = len(titleLines) <= labelBudget
+		}
 		for _, part := range takeLines(titleLines, labelBudget) {
 			width := max(inside-2*insetWidth, 0)
 			painted.targetVisible = painted.targetVisible && displayWidth(part) <= width
@@ -157,18 +179,17 @@ func (m Model) floatingActMenu() (*lipgloss.Layer, actMenuPresentation) {
 		}
 	}
 
-	// In a cramped terminal, give the selected list row room before the
-	// decision's consequence line; an ordinary-height menu always draws both.
-	leadHeight := min(max(budget-boolCell(selectedInList), 0), decisionBarRows)
-	if len(menu.Lead) > 0 && leadHeight > 0 {
+	// Reserve the selected list row on short screens. Otherwise give the
+	// equal decision cards as many rows as their consequence text needs.
+	leadHeight := min(max(budget-boolCell(selectedInList), 0), leadRows)
+	if leadHeight > 0 {
 		leadTop := len(lines)
-		leadWidth := (inside - len(menu.Lead) + 1) / len(menu.Lead)
 		if leadWidth > 0 {
 			// If either shortcut would crowd its label, neither card shows one.
 			if leadWithHint > leadWidth {
 				leadHintWidth = 0
 			}
-			var leadLines [decisionBarRows]string
+			leadLines := make([]string, leadHeight)
 			for i, row := range menu.Lead {
 				top, detail := base.Bold(true), muted
 				if row.ID == menu.Selected {
@@ -176,19 +197,27 @@ func (m Model) floatingActMenu() (*lipgloss.Layer, actMenuPresentation) {
 					detail = selected
 				}
 				label := actMenuLeadLabel(actMenuKeyLabel(row), row.Hint, leadWidth, leadHintWidth)
-				texts := [decisionBarRows]string{label, sanitizeTerminalText(row.Detail)}
-				styles := [decisionBarRows]lipgloss.Style{top, detail}
 				for line := range leadHeight {
+					text, style := label, top
+					if line > 0 {
+						text, style = "", detail
+						if line <= len(details[i]) {
+							text = details[i][line-1]
+							if line == leadHeight-1 && line < len(details[i]) {
+								text = clipWithEllipsis(strings.Join(details[i][line-1:], " "), leadWidth)
+							}
+						}
+					}
 					if i != 0 {
 						leadLines[line] += edge.Render(border.Left)
 					}
-					leadLines[line] += styles[line].Render(lipgloss.PlaceHorizontal(leadWidth, lipgloss.Center, clipWithEllipsis(texts[line], leadWidth)))
+					leadLines[line] += style.Render(lipgloss.PlaceHorizontal(leadWidth, lipgloss.Center, clipWithEllipsis(text, leadWidth)))
 				}
 				if row.ID != 0 {
 					painted.rows = append(painted.rows, actMenuRowHit{uiRect{X: 1 + i*(leadWidth+1), Y: leadTop, Width: leadWidth, Height: leadHeight}, row.ID})
 				}
 			}
-			for _, line := range leadLines[:leadHeight] {
+			for _, line := range leadLines {
 				lines = append(lines, edge.Render(border.Left)+line+edge.Render(border.Right))
 			}
 			budget -= leadHeight

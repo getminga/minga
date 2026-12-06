@@ -273,8 +273,7 @@ func timelineMinibufferCommand(t *testing.T, visible bool) protocol.Command {
 func TestTimelineCommittedChromeKeepsComposedPromptAndReviewStationary(t *testing.T) {
 	for _, size := range []struct {
 		width, height uint16
-		sendLabel     string
-	}{{140, 40, "Send"}, {60, 24, "↑"}} {
+	}{{140, 40}, {60, 24}} {
 		for _, state := range []struct {
 			mode string
 			mini bool
@@ -426,7 +425,7 @@ func TestTimelineCommittedChromeKeepsComposedPromptAndReviewStationary(t *testin
 						}
 						x, y := model.layout.body.X+p.col, model.layout.body.Y+p.row
 						assertText(x, y, "draft stays")
-						assertText(x-p.prefix, model.layout.body.Y+p.controlsRow, size.sendLabel)
+						assertText(x-p.prefix, model.layout.body.Y+p.controlsRow, "Send")
 						assertText(model.layout.grid.X+int(placements[0].Rect.Col)+1, band.Y-1, "╰")
 						if view.Cursor == nil || view.Cursor.X != x+2 || view.Cursor.Y != y {
 							t.Fatalf("prompt caret lost the shared physical transform: %+v", view.Cursor)

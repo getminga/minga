@@ -1025,6 +1025,39 @@ func TestDecodeStatusModelineSegments(t *testing.T) {
 	}
 }
 
+func TestDecodeStatusReviewModelineTargetsAreOpaque(t *testing.T) {
+	targets := []string{
+		"task_review_selection:task_review_next:3:4294967297:4294967298:1:4294967299:9",
+		"task_review_selection:diagnostics_list:3:4294967297:4294967298:1:4294967299:9",
+	}
+	body := []byte{3, 0, 2, 0, 0}
+	for i, name := range []string{"change", "errors"} {
+		body = append(body, string8(name)...)
+		body = append(body, 0, 0, 0, 0, 0, 0, 0)
+		body = append(body, string16("1")...)
+		body = append(body, string16(targets[i])...)
+		body = append(body, 0, 0, 0)
+		body = append(body, string16("")...)
+		body = append(body, string8("")...)
+		body = append(body, string16("")...)
+	}
+	packet := append([]byte{generated.OPGuiStatusBar, 1}, section(0x0B, body)...)
+	command, err := DecodeCommand(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(command.Chrome.Status.Left); got != len(targets) {
+		t.Fatalf("decoded %d targets, want %d", got, len(targets))
+	}
+	for i, target := range targets {
+		got := EncodeGUIExecuteCommand(command.Chrome.Status.Left[i].Command)
+		want := append([]byte{generated.OPGuiAction, generated.GUIActionExecuteCommand}, string16(target)...)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("Review target changed between modeline decode and action encode: %q", got)
+		}
+	}
+}
+
 func TestDecodeStatusModelineIgnoresAnotherFormat(t *testing.T) {
 	section2 := []byte{2, 0, 1, 0, 0}
 	section2 = append(section2, string8("mode")...)

@@ -88,7 +88,7 @@ func TestApprovalWaitingStatusIsStaticAndStoppable(t *testing.T) {
 		}
 	}
 	chat := protocol.AgentChat{Visible: true, Status: 5, Prompt: "unfinished draft", StopTarget: composerTestStopTarget()}
-	controls := agentTurnControls(chat, 80)
+	controls := agentTurnControls(chat)
 	if controls[0].enabled || !controls[3].enabled {
 		t.Fatal("approval waiting must disable Send and allow Stop")
 	}
@@ -108,11 +108,11 @@ func TestApprovalWaitingStatusIsStaticAndStoppable(t *testing.T) {
 
 func TestStartingAgentKeepsDraftButDisablesSend(t *testing.T) {
 	chat := protocol.AgentChat{Visible: true, Lifecycle: protocol.AgentChatStarting, Prompt: "typed while starting", PromptPresentation: 1}
-	if agentTurnControls(chat, 80)[0].enabled {
+	if agentTurnControls(chat)[0].enabled {
 		t.Fatal("Send must stay disabled while the Agent session starts")
 	}
 	chat.Lifecycle = protocol.AgentChatConversation
-	if !agentTurnControls(chat, 80)[0].enabled {
+	if !agentTurnControls(chat)[0].enabled {
 		t.Fatal("Send must enable once the conversation is live")
 	}
 }

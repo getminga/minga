@@ -507,12 +507,33 @@ defmodule MingaEditor.FocusTree do
   defp add_agent_help_overlay(root, state, layout) do
     case {Input.AgentHelp.active?(state), active_window_layout(layout, state)} do
       {true, %{content: {_row, _col, width, height} = rect}} when width > 0 and height > 0 ->
+        rect = agent_help_rect(rect, state, layout)
         append_root_child(root, TreeNode.new(:agent_help, rect, handler: Input.OverlaySink))
 
       _ ->
         root
     end
   end
+
+  # Help is the disclosure for an action strip that cannot fit. A squeezed
+  # terminal pane must not squeeze the reference into unreadable fragments.
+  @spec agent_help_rect(Layout.rect(), EditorState.t() | RenderInput.t(), Layout.t()) ::
+          Layout.rect()
+  defp agent_help_rect({_row, _col, width, height} = rect, state, layout)
+       when width < 20 or height < 2 do
+    case state do
+      %RenderInput{intent: %{frame: %{capabilities: %{frontend_type: :tui}}}} ->
+        layout.editor_area
+
+      %EditorState{frontend: %{capabilities: %{frontend_type: :tui}}} ->
+        layout.editor_area
+
+      _ ->
+        rect
+    end
+  end
+
+  defp agent_help_rect(rect, _state, _layout), do: rect
 
   @spec add_picker_overlay(t(), map(), Layout.t()) :: t()
   defp add_picker_overlay(

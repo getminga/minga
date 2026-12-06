@@ -8,6 +8,11 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   alias Minga.Config.Options
   alias Minga.Core.{Decorations, Unicode}
   alias Minga.Editing.Fold.Range, as: FoldRange
+  alias Minga.Diagnostics
+  alias Minga.Diagnostics.Diagnostic
+  alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
+  alias Minga.LSP.SyncServer
+  alias Minga.RenderModel.UI.StatusBar
   alias Minga.RenderModel.Window.Row
   alias MingaAgent.Session
   alias MingaAgent.{SessionManager, SessionStore}
@@ -24,6 +29,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   alias MingaEditor.LayoutPreset
   alias MingaEditor.FoldMap
   alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Mouse
   alias MingaEditor.Mouse.HitTest
   alias MingaEditor.Mouse.Target.Text, as: TextTarget
@@ -37,6 +43,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   alias MingaEditor.Session.Capture
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.{NoticeWorkflow, TaskReviewWorkflow, Workflow}
+  alias MingaEditor.Shell.Traditional.{DiagnosticsDrawer, DiagnosticsDrawerWorkflow}
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.{BufferLifecycle, Conversation, Conversations, Windows}
@@ -803,7 +811,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
         assert status.status.file.name == "review.ex"
         assert status.status.file.filetype == :elixir
         assert status.change_position == {1, 2}
-        assert status.change_target == nil
+        assert {:task_review_selection, :task_review_next, _} = status.change_target
       else
         # The terminal's 52-column pane reserves two columns for its rounded frame.
         assert width == 50
@@ -823,6 +831,255 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
         assert status.status.file.name == "*minga-review*"
       end
     end
+  end
+
+  test "native modeline navigation uses the presented Review selection and wraps as the key does",
+       %{tmp_dir: dir} do
+    ctx = start_native_review_editor(dir)
+    change(ctx.buffer, "FIRST\nsecond\nthird", "a")
+    change(ctx.buffer, "FIRST\nsecond\nTHIRD", "b")
+    send_keys_sync(ctx, "<SPC>ar")
+    review = await_review(ctx, :open)
+
+    first = encoded_modeline_action(ctx, :task_review_next)
+
+    assert %{text: "change 1/2", key: "]h", label: "Next change (Minga's change 1 of 2)"} =
+             review_modeline_segment(ctx, :change)
+
+    click_modeline(ctx, first)
+    assert %{text: "change 2/2"} = review_modeline_segment(ctx, :change)
+    second = encoded_modeline_action(ctx, :task_review_next)
+    click_modeline(ctx, first)
+    assert %{text: "change 2/2"} = review_modeline_segment(ctx, :change)
+
+    click_modeline(ctx, second)
+    assert %{text: "change 1/2"} = review_modeline_segment(ctx, :change)
+    click_modeline(ctx, first)
+    assert %{text: "change 1/2"} = review_modeline_segment(ctx, :change)
+
+    send_keys_sync(ctx, "]h")
+    assert %{text: "change 2/2"} = review_modeline_segment(ctx, :change)
+    send_keys_sync(ctx, "]h")
+    assert %{text: "change 1/2"} = review_modeline_segment(ctx, :change)
+    assert active_window_buffer(ctx) == review
+
+    current = encoded_modeline_action(ctx, :task_review_next)
+    send_keys_sync(ctx, "<CR>")
+    assert active_window_buffer(ctx) == ctx.buffer
+    assert buffer_cursor(ctx) == {0, 0}
+    click_modeline(ctx, current)
+    assert active_window_buffer(ctx) == ctx.buffer
+    assert buffer_cursor(ctx) == {0, 0}
+  end
+
+  test "native review diagnostic chips and their key open the selected source, not the review buffer",
+       %{tmp_dir: dir} do
+    ctx = start_native_review_editor(dir)
+    change(ctx.buffer, "FIRST\nsecond\nthird", "a")
+    change(ctx.buffer, "FIRST\nsecond\nTHIRD", "b")
+    uri = SyncServer.path_to_uri(Buffer.file_path(ctx.buffer))
+
+    diagnostic = %Diagnostic{
+      range: %{start_line: 1, start_col: 1, end_line: 1, end_col: 2},
+      severity: :error,
+      message: "Only in the reviewed file"
+    }
+
+    Diagnostics.publish(:review_modeline_test, uri, [
+      diagnostic,
+      %{diagnostic | severity: :warning}
+    ])
+
+    on_exit(fn -> Diagnostics.clear(:review_modeline_test, uri) end)
+    send_keys_sync(ctx, "<SPC>ar")
+    review = await_review(ctx, :open)
+
+    assert %{text: "1", key: "SPC c x", target: target} = review_modeline_segment(ctx, :errors)
+    assert %{text: "1", key: "SPC c x", target: ^target} = review_modeline_segment(ctx, :warnings)
+    stale = encoded_modeline_action(ctx, :diagnostics_list)
+    send_keys_sync(ctx, "]h")
+    click_modeline(ctx, stale)
+    refute DiagnosticsDrawerWorkflow.focused?(editor_state(ctx))
+
+    current = encoded_modeline_action(ctx, :diagnostics_list)
+    click_modeline(ctx, current)
+    assert_review_diagnostics(ctx, uri)
+    assert active_window_buffer(ctx) == review
+    send_keys_sync(ctx, "q")
+    assert active_window_buffer(ctx) == review
+    refute DiagnosticsDrawerWorkflow.focused?(editor_state(ctx))
+
+    send_keys_sync(ctx, "<SPC>cx")
+    assert_review_diagnostics(ctx, uri)
+    send_keys_sync(ctx, "<CR>")
+    assert active_window_buffer(ctx) == ctx.buffer
+    assert buffer_cursor(ctx) == {1, 1}
+
+    click_modeline(ctx, current)
+    refute DiagnosticsDrawerWorkflow.focused?(editor_state(ctx))
+    assert active_window_buffer(ctx) == ctx.buffer
+  end
+
+  for origin <- [:open_empty, :clear_while_open] do
+    test "native Review #{origin} permits recovery for its captured source and rejects a replaced pane",
+         %{tmp_dir: dir} do
+      ctx = start_native_review_editor(dir)
+      change(ctx.buffer, "FIRST\nsecond\nthird", "a")
+      uri = SyncServer.path_to_uri(Buffer.file_path(ctx.buffer))
+
+      if unquote(origin) == :clear_while_open do
+        Diagnostics.publish(:review_modeline_test, uri, [
+          %Diagnostic{
+            range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 1},
+            severity: :error,
+            message: "Source problem"
+          }
+        ])
+      end
+
+      on_exit(fn -> Diagnostics.clear(:review_modeline_test, uri) end)
+      send_keys_sync(ctx, "<SPC>ar")
+      review = await_review(ctx, :open)
+
+      # An unavailable checker gives Show what ran a deterministic report to display.
+      :sys.replace_state(ctx.editor, fn state ->
+        lsp =
+          MingaEditor.State.LSP.update_server_status(state.lsp, %Minga.Events.LspStatusEvent{
+            name: :review_source_checker,
+            uri: SyncServer.path_to_uri(dir),
+            status: :crashed,
+            failure: {:server_exited, 1}
+          })
+
+        %{state | lsp: lsp}
+      end)
+
+      send_keys_sync(ctx, "<SPC>cx")
+      assert active_window_buffer(ctx) == review
+      opened = editor_state(ctx)
+      drawer = TraditionalState.diagnostics_drawer(opened.shell_runtime.state)
+      assert {{source, _}, buffer, _, ^uri, _} = DiagnosticsDrawer.source(drawer)
+      assert buffer == ctx.buffer
+
+      if unquote(origin) == :clear_while_open do
+        {old_offer, {{_, _, :error, "Source problem", _}}} = DiagnosticsDrawer.publication(drawer)
+        Diagnostics.clear(:review_modeline_test, uri)
+
+        send(
+          ctx.editor,
+          {:minga_event, :diagnostics_updated,
+           %Minga.Events.DiagnosticsUpdatedEvent{uri: uri, source: :review_modeline_test}}
+        )
+
+        refreshed = editor_state(ctx)
+
+        assert {new_offer, {}} =
+                 DiagnosticsDrawer.publication(
+                   TraditionalState.diagnostics_drawer(refreshed.shell_runtime.state)
+                 )
+
+        refute new_offer == old_offer
+
+        assert DiagnosticsDrawerWorkflow.click(refreshed, old_offer, {:remedy, :lsp_info}) ==
+                 refreshed
+      end
+
+      current = editor_state(ctx)
+      drawer = TraditionalState.diagnostics_drawer(current.shell_runtime.state)
+      assert {offer, {}} = DiagnosticsDrawer.publication(drawer)
+      assert {_, [_, {:lsp_info, "Show what ran"}], _} = DiagnosticsDrawer.recovery(drawer)
+      assert DiagnosticsDrawerWorkflow.focused?(current)
+
+      replaced = %{
+        current
+        | workspace:
+            SessionState.replace_window(
+              current.workspace,
+              source,
+              Window.new(source, buffer, 40, 120)
+            )
+      }
+
+      assert DiagnosticsDrawerWorkflow.click(replaced, offer, {:remedy, :lsp_info}) == replaced
+
+      if unquote(origin) == :open_empty do
+        send_keys_sync(ctx, "j<CR>")
+      else
+        send(
+          ctx.editor,
+          {:minga_input, {:gui_action, {:diagnostics_drawer_action, offer, {:remedy, :lsp_info}}}}
+        )
+      end
+
+      recovered = editor_state(ctx)
+      assert MingaEditor.FocusOwner.derive(recovered).surface == :hover_popup
+      assert active_window_buffer(ctx) == review
+      refute DiagnosticsDrawerWorkflow.focused?(recovered)
+      send_keys_sync(ctx, "q")
+      assert active_window_buffer(ctx) == review
+      assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :editor
+    end
+  end
+
+  test "native Review rejects an obsolete source revision, replaced pane, and disconnected task",
+       %{tmp_dir: dir} do
+    ctx = start_native_review_editor(dir)
+    change(ctx.buffer, "FIRST\nsecond\nthird", "a")
+    change(ctx.buffer, "FIRST\nsecond\nTHIRD", "b")
+    send_keys_sync(ctx, "<SPC>ar")
+    review = await_review(ctx, :open)
+    state = editor_state(ctx)
+    target = encoded_modeline_action(ctx, :task_review_next)
+    {_, {^review, _, source}} = TaskReviewWorkflow.focused(state)
+
+    replacement = Window.new(source, ctx.buffer, 40, 120)
+    workspace = SessionState.replace_window(state.workspace, source, replacement)
+    replaced = %{state | workspace: workspace}
+    assert GuiActionHandler.dispatch(replaced, {:execute_command, target}) == replaced
+
+    Buffer.insert_text(ctx.buffer, "human edit")
+    assert GuiActionHandler.dispatch(state, {:execute_command, target}) == state
+
+    connect_review(ctx, "replacement-task")
+    disconnected = editor_state(ctx)
+    click_modeline(ctx, target)
+    assert active_window_buffer(ctx) == review
+    assert StatusBarData.from_state(disconnected).common.change_target == nil
+    assert review_modeline_segment(ctx, :change) == nil
+  end
+
+  test "native Review completion removes the selected source and both modeline actions", %{
+    tmp_dir: dir
+  } do
+    ctx = start_native_review_editor(dir)
+    change(ctx.buffer, "FIRST\nsecond\nthird", "a")
+    uri = SyncServer.path_to_uri(Buffer.file_path(ctx.buffer))
+
+    Diagnostics.publish(:review_modeline_test, uri, [
+      %Diagnostic{
+        range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 1},
+        severity: :error,
+        message: "An error in the source"
+      }
+    ])
+
+    on_exit(fn -> Diagnostics.clear(:review_modeline_test, uri) end)
+
+    send_keys_sync(ctx, "<SPC>ar")
+    review = await_review(ctx, :open)
+    change = encoded_modeline_action(ctx, :task_review_next)
+    diagnostics = encoded_modeline_action(ctx, :diagnostics_list)
+    send_review_decision(ctx, "n")
+    assert ^review = await_review(ctx, :decide)
+    assert StatusBarData.from_state(editor_state(ctx)).common.status.file.name == ""
+    assert review_modeline_segment(ctx, :change) == nil
+    assert review_modeline_segment(ctx, :errors) == nil
+    click_modeline(ctx, change)
+    click_modeline(ctx, diagnostics)
+    refute DiagnosticsDrawerWorkflow.focused?(editor_state(ctx))
+    assert active_window_buffer(ctx) == review
+    send_keys_sync(ctx, "q")
+    assert active_window_buffer(ctx) == ctx.buffer
   end
 
   test "Close still dismisses the mounted review after its connection changes", %{tmp_dir: dir} do
@@ -1924,9 +2181,57 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     ctx
   end
 
-  defp connect_review(ctx) do
+  defp start_native_review_editor(dir) do
+    start_review_editor(dir,
+      project_root: dir,
+      width: 180,
+      height: 40,
+      capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true}
+    )
+  end
+
+  defp review_modeline_data(ctx) do
+    state = editor_state(ctx)
+    StatusBarData.with_modeline_segments(StatusBarData.from_state(state), state.appearance.theme)
+  end
+
+  defp review_modeline_segment(ctx, id) do
+    %{left: left, right: right} = review_modeline_data(ctx).common.status.modeline_segments
+    Enum.find(left ++ right, &(&1.id == id))
+  end
+
+  defp encoded_modeline_action(ctx, command) do
+    packet =
+      StatusBarEncoder.encode_command(%StatusBar{
+        content_kind: :buffer,
+        data: review_modeline_data(ctx).common.status
+      })
+
+    [target] = Regex.run(~r/task_review_selection:#{command}:(?:\d+:){5}\d+/, packet)
+    target
+  end
+
+  defp click_modeline(ctx, target) do
+    send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, target}}})
+    editor_state(ctx)
+  end
+
+  defp assert_review_diagnostics(ctx, uri) do
+    state = editor_state(ctx)
+    assert DiagnosticsDrawerWorkflow.focused?(state)
+    drawer = TraditionalState.diagnostics_drawer(state.shell_runtime.state)
+    assert {_, buffer, _, ^uri, _} = DiagnosticsDrawer.source(drawer)
+    assert buffer == ctx.buffer
+
+    assert {_,
+            {{_, {1, 1}, :error, "Only in the reviewed file", _},
+             {_, {1, 1}, :warning, "Only in the reviewed file", _}}} =
+             DiagnosticsDrawer.publication(drawer)
+  end
+
+  defp connect_review(ctx, task \\ @task) do
     connection = %ConnectionSnapshot{
-      target: ConnectionTarget.new(self(), @task, nil, make_ref()),
+      target: ConnectionTarget.new(self(), task, nil, make_ref()),
       credential_readiness: :configured,
       model_selection: nil,
       provider_phase: :running,

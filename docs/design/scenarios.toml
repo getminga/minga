@@ -1335,6 +1335,7 @@ exits = [
   { key = "=", click = "Diff", to = "minga.review.diff_inline" },
   { key = "Y", click = "Keep all", to = "minga.review.keep_all.confirm" },
   { key = "]h / [h", click = "change row", to = "minga.review.buffer", note = "Selects a change without leaving review." },
+  { key = "]h", click = "native modeline change chip", to = "minga.review.buffer", note = "Advances from the presented selection, wrapping as the Review key does." },
   { key = "↩", click = "Go to", to = "minga.review.in_file" },
   { key = "q", click = "Close", to = "edit.plain" },
   { key = "q (while Minga works here)", click = "", to = "edit.working" },
@@ -1379,7 +1380,7 @@ exits = [
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
-notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height."
+notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep the turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
 
 [[scenario]]
 id = "minga.conversation.source_link"
@@ -1692,7 +1693,7 @@ exits = [
   { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
 ]
-notes = "Says what was interrupted and what was already changed. The modeline reads \"Minga stopped\"; the queue is kept; Continue resumes the same task."
+notes = "Says what was interrupted and what was already changed. The modeline reads \"Minga stopped\"; the queue is kept; Continue resumes the same task. The compact terminal composer names Continue and shows its applicable key when it fits."
 
 [[scenario]]
 id = "minga.conversation.folder_recovery"
@@ -2645,7 +2646,7 @@ exits = [
   { key = "typing", click = "click the filter field, then type", to = "minga.act_menu.filtered" },
   { key = "esc", click = "click outside", to = "minga.review.in_file" },
 ]
-notes = "The same menu opens on a diagnostic, a file row, a task row, a terminal command block and in pickers (Batch7_act_targets, Batch7_act_picker); right-click opens it too."
+notes = "Keep and Reject explain the exact pending replacement. The same menu opens on a diagnostic, a file row, a task row, a terminal command block and in pickers (Batch7_act_targets, Batch7_act_picker); right-click opens it too."
 
 [[scenario]]
 id = "minga.act_menu.filtered"
@@ -2679,6 +2680,7 @@ exits = [
   { key = "n", click = "Reject 2 changes", to = "edit.prompt", note = "confirms first" },
   { key = "esc", click = "click outside", to = "edit.visual", note = "the selection is kept" },
 ]
+notes = "The three selected lines contain two separate pending Minga changes and a human edit. The header gives the selection extent, the decision bar gives the whole Minga contribution, and Reject explains what it restores while preserving the human edit."
 
 [[scenario]]
 id = "minga.review.diff_inline"

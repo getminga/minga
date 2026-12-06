@@ -409,6 +409,13 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
     "next_minga_change_at:#{window}:#{owner}:#{text}:#{review}:#{point}"
   end
 
+  defp encode_modeline_target(
+         {:task_review_selection, command,
+          {window, generation, offer, source, source_generation, version}}
+       ) do
+    "task_review_selection:#{command}:#{window}:#{generation}:#{offer}:#{source}:#{source_generation}:#{version}"
+  end
+
   defp encode_modeline_target(target), do: Atom.to_string(target)
 
   @spec encode_modeline_attrs(keyword()) :: non_neg_integer()

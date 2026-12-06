@@ -757,7 +757,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         checks: [
           Check.new("Keep is safe by default, and preview has its own group", fn model ->
             assert %{
-                     lead: [%{id: keep, label: "Keep change"}, %{label: "Reject change"}],
+                     lead: [
+                       %{id: keep, label: "Keep change", detail: "Accept replacement on 1 line"},
+                       %{label: "Reject change", detail: "Remove Minga text; restore 8 bytes"}
+                     ],
                      selected: keep
                    } =
                      model.ui.act_menu
@@ -794,8 +797,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: &match?(%Model{mode: :visual, ui: %{act_menu: %{query: ""}}}, &1),
         checks: [
           Check.new("Two separate edits are offered together without leaving Visual", fn model ->
-            assert %{lead: [%{label: "Keep 2 changes"}, %{label: "Reject 2 changes"}]} =
-                     model.ui.act_menu
+            assert %{
+                     title: "○ Selection · 3 lines · 2 whole Minga changes",
+                     lead: [
+                       %{
+                         id: keep,
+                         label: "Keep 2 changes",
+                         detail: "Accept Minga text on 2 lines; leave removals"
+                       },
+                       %{
+                         label: "Reject 2 changes",
+                         detail: "Remove Minga text; restore 8 bytes; your edits stay"
+                       }
+                     ],
+                     selected: keep
+                   } = model.ui.act_menu
 
             assert Enum.any?(model.ui.act_menu.rows, &(&1.label == "Rewrite selection"))
             model |> assert_focus(:act_menu) |> assert_mode(:visual)
@@ -814,11 +830,27 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec act_menu_start(1 | 2) :: keyword()
   defp act_menu_start(1),
-    do: [review_edits: Enum.take(review_edits(), 1), review_task: @review_task]
+    do: [review_edits: [act_menu_replacement()], review_task: @review_task]
 
   defp act_menu_start(2) do
-    [first, _unchanged_line, last] = review_edits()
-    [review_edits: [first, last], review_task: @review_task]
+    [_first, middle, last] = review_edits()
+
+    [
+      review_edits: [act_menu_replacement(), put_elem(middle, 3, EditSource.user()), last],
+      review_task: @review_task
+    ]
+  end
+
+  @spec act_menu_replacement() ::
+          {Minga.Buffer.Document.position(), non_neg_integer(), binary(), EditSource.t()}
+  defp act_menu_replacement do
+    Session.fixture_edit(
+      @review_file,
+      259,
+      "line: line_num,",
+      "line: 1,",
+      EditSource.minga(@review_task[:id], "line")
+    )
   end
 
   @spec review_start(boolean()) :: keyword()
@@ -890,6 +922,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     assert review_text_has?(model, "2 of 4 changes kept")
     assert review_text_has?(model, "In a file: ]h next change")
     assert review_text_has?(model, ":copen reopens quickfix")
+    segments = Model.modeline_segments(model)
+
+    case Enum.find(segments, &(&1.id == :filename)) do
+      %{text: "*minga-review*"} ->
+        refute Enum.any?(segments, &(&1.id == :change))
+
+      %{text: filename} ->
+        assert filename =~ Path.basename(@review_file)
+
+        assert %{
+                 text: "change 1/2",
+                 target: {:task_review_selection, :task_review_next, _},
+                 key: "]h"
+               } =
+                 Enum.find(segments, &(&1.id == :change))
+    end
+
     model |> assert_focus(:editor) |> assert_mode(:normal)
   end
 

@@ -182,16 +182,23 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
   @spec visible(t()) :: {[entry()], [entry()]}
   defp visible(%__MODULE__{query: ""} = menu), do: {menu.lead, menu.rows}
 
+  # A filtered review decision still needs its consequence card, even when
+  # only Keep or Reject matches. It retains the original action and safe selection.
+  defp visible(%__MODULE__{source: {:review, _, _, _, _}, query: query} = menu) do
+    query = String.downcase(query)
+
+    {Enum.filter(menu.lead, &matches_query?(&1, query)),
+     Enum.filter(menu.rows, &matches_query?(&1, query))}
+  end
+
   defp visible(%__MODULE__{query: query} = menu) do
     query = String.downcase(query)
 
-    matches =
-      Enum.filter(menu.lead ++ menu.rows, fn {row, _} ->
-        String.contains?(String.downcase(row.label), query)
-      end)
-
-    {[], matches}
+    {[], Enum.filter(menu.lead ++ menu.rows, &matches_query?(&1, query))}
   end
+
+  @spec matches_query?(entry(), String.t()) :: boolean()
+  defp matches_query?({row, _}, query), do: String.contains?(String.downcase(row.label), query)
 
   @spec visible_entries(t()) :: [entry()]
   defp visible_entries(menu) do

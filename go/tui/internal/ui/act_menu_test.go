@@ -117,6 +117,34 @@ func TestActMenuAlignsBothShortcutsAndKeepsConsequencesInsideTheWidthCap(t *test
 	}
 }
 
+func TestActMenuSelectionConsequencesRemainReadableAndClickable(t *testing.T) {
+	menu := reviewActMenuFixture()
+	menu.Title = "○ Selection · 3 lines · 2 whole Minga changes"
+	menu.Lead[0].Label = "Keep 2 changes"
+	menu.Lead[0].Detail = "Accept Minga text on 2 lines; leave removals"
+	menu.Lead[1].Label = "Reject 2 changes"
+	menu.Lead[1].Detail = "Remove Minga text; restore 45 bytes; your edits stay"
+	for _, size := range [][2]uint16{{80, 24}, {80, 10}, {120, 40}} {
+		model := applyTo(t, New(size[0], size[1], nil), frame(actMenuCommand(menu))...)
+		view := model.View()
+		plain := ansi.Strip(view.Content)
+		for _, text := range []string{menu.Title, "y Keep 2 changes", "n Reject 2 changes", "Accept Minga text on 2 lines;", "leave removals", "Remove Minga text; restore 45", "bytes; your edits stay"} {
+			if !strings.Contains(plain, text) {
+				t.Fatalf("%dx%d missing %q:\n%s", size[0], size[1], text, plain)
+			}
+		}
+		_, shown := model.floatingActMenu()
+		x, y := actMenuCell(t, view, "your edits stay")
+		click := tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft})
+		if got, want := shown.click(click), protocol.EncodeGUIActMenuAction(menu.OfferID, 11); !bytes.Equal(got, want) {
+			t.Fatalf("wrapped Reject consequence sent %x, want %x", got, want)
+		}
+		if shown.rows[0].box.Height != shown.rows[1].box.Height || shown.box.Y+shown.box.Height > model.layout.footer.Y {
+			t.Fatalf("decision bar hit regions do not fit: %+v", shown)
+		}
+	}
+}
+
 func TestActMenuClickUsesPublishedOfferUntilAnotherViewIsPainted(t *testing.T) {
 	out := make(chan []byte, 64)
 	model := New(80, 24, out)

@@ -572,10 +572,11 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	git := m.presentedGitStatusHandler(layers)
 	sidebar, sidebarStamp := m.presentedSidebarHandler(layers)
 	var agent func(tea.MouseClickMsg)
+	var composerStamp uint64
 	if !m.pickerVisible() {
 		agent = m.presentedConflictHandler()
 		if agent == nil {
-			agent = m.presentedComposerHandler()
+			agent, composerStamp = m.presentedComposerHandler()
 		}
 	}
 	toolOffer, toolOfferStamp := m.presentedAgentToolOfferHandler(layers)
@@ -696,7 +697,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			}
 		}
 		return nil
-	}, targetStamp ^ pickerRemedyStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ output.stamp()
+	}, targetStamp ^ pickerRemedyStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ output.stamp() ^ composerStamp
 }
 
 func (m Model) presentedPopupWheel(layers []*lipgloss.Layer) (func(tea.MouseMsg) []byte, uint16) {

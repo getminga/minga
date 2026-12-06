@@ -9,6 +9,11 @@ defmodule MingaEditor.Commands.LspTest do
   alias Minga.Test.LspIsolation
   alias Minga.Test.MockLSPServer
   alias MingaEditor.Commands.Lsp, as: LspCommands
+  alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.{DiagnosticsDrawer, DiagnosticsDrawerWorkflow}
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.State.{Buffers, Windows}
+  alias MingaEditor.{Window, WindowTree}
 
   import MingaEditor.RenderPipeline.TestHelpers
 
@@ -57,6 +62,65 @@ defmodule MingaEditor.Commands.LspTest do
 
       assert Enum.map(picker.items, & &1.id) ==
                [{:expert, "/projects/one"}, {:expert, "/projects/two"}]
+    end
+
+    @tag :tmp_dir
+    test "an empty drawer restarts only its captured inactive source's attached server", %{
+      tmp_dir: root
+    } do
+      source_root = Path.join(root, "source")
+      active_root = Path.join(root, "active")
+      File.mkdir!(source_root)
+      File.mkdir!(active_root)
+      config = MockLSPServer.server_config()
+      {:ok, source_client} = LSPSupervisor.ensure_client(config, source_root)
+      {:ok, active_client} = LSPSupervisor.ensure_client(config, active_root)
+
+      state = gui_state(rows: 40, cols: 120)
+      active = state.workspace.buffers.active
+      source = start_supervised!({Minga.Buffer, content: "reviewed source"})
+      source_window = Window.new(2, source, 40, 60)
+      {:ok, tree} = WindowTree.split(state.workspace.windows.tree, 1, :vertical, 2)
+
+      windows =
+        state.workspace.windows
+        |> Windows.set_tree(tree)
+        |> Windows.add_window(source_window)
+        |> Windows.set_next_id(3)
+
+      workspace =
+        state.workspace
+        |> SessionState.set_windows(windows)
+        |> SessionState.set_buffers(Buffers.add_background(state.workspace.buffers, source))
+
+      state = %{
+        state
+        | workspace: workspace,
+          lsp: record_failure(state.lsp, :mock_lsp, active_root)
+      }
+
+      SyncServer.put_clients(source, [source_client])
+      SyncServer.put_clients(active, [active_client])
+
+      on_exit(fn ->
+        SyncServer.remove_buffer(source)
+        SyncServer.remove_buffer(active)
+      end)
+
+      opened = DiagnosticsDrawerWorkflow.open(state, source_window)
+      drawer = TraditionalState.diagnostics_drawer(opened.shell_runtime.state)
+      assert {offer, {}} = DiagnosticsDrawer.publication(drawer)
+      assert {_, [{:lsp_restart, _} | _], _} = DiagnosticsDrawer.recovery(drawer)
+      assert DiagnosticsDrawerWorkflow.focused?(opened)
+
+      restarted = DiagnosticsDrawerWorkflow.click(opened, offer, {:remedy, :lsp_restart})
+      assert DiagnosticsDrawerWorkflow.focused?(restarted)
+      assert restarted.workspace.buffers.active == active
+      assert restarted.workspace.windows.active == 1
+      :sys.get_state(SyncServer)
+      assert {:ok, replacement} = LSPSupervisor.find_client({:mock_lsp, source_root})
+      refute replacement == source_client
+      assert LSPSupervisor.find_client({:mock_lsp, active_root}) == {:ok, active_client}
     end
   end
 
