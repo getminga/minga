@@ -8,10 +8,10 @@ defmodule MingaEditor.Shell.Traditional.SpaceLeader do
 
   The window records an inserted space's buffer, a selection awaiting a literal space, or nil when the focused surface took no text.
 
-  The GUI path has no window: the frontend holds SPC, sends it as an ordinary key when the hold outlasts its grace period, and sends a retract with the next key. `held_space` records where that ordinary space went, independently of the TUI window, until the next key consumes or clears it.
+  The GUI records the owner of a physically held Space before text is entered. This authority remains independent of the TUI timeout window.
   """
 
-  alias MingaEditor.Input.CUA.SpaceTarget
+  alias MingaEditor.Input.CUA.SpaceLeader, as: NativeSpaceLeader
 
   @type generation :: non_neg_integer()
   @type target :: pid() | MingaEditor.Input.DocumentSelection.t() | nil
@@ -20,7 +20,7 @@ defmodule MingaEditor.Shell.Traditional.SpaceLeader do
           generation: generation(),
           timer: reference() | nil,
           target: target(),
-          held_space: SpaceTarget.held() | nil
+          held_space: NativeSpaceLeader.held() | nil
         }
 
   defstruct pending: false, generation: 0, timer: nil, target: nil, held_space: nil
@@ -69,11 +69,11 @@ defmodule MingaEditor.Shell.Traditional.SpaceLeader do
   @spec timer(t()) :: reference() | nil
   def timer(%__MODULE__{timer: timer}), do: timer
 
-  @doc "Records where a frontend-sent space went, or nil when the last key was not a space."
-  @spec hold_space(t(), SpaceTarget.held() | nil) :: t()
+  @doc "Records the original native Space gesture owner, or nil after resolution or interruption."
+  @spec hold_space(t(), NativeSpaceLeader.held() | nil) :: t()
   def hold_space(%__MODULE__{} = leader, target), do: %{leader | held_space: target}
 
-  @doc "Returns where the last frontend-sent space went, or nil."
-  @spec held_space(t()) :: SpaceTarget.held() | nil
+  @doc "Returns the pending native Space gesture, or nil."
+  @spec held_space(t()) :: NativeSpaceLeader.held() | nil
   def held_space(%__MODULE__{held_space: target}), do: target
 end

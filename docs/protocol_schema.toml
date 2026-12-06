@@ -126,7 +126,8 @@ version = "2.0.0"
 # protocol_version 82 (#4688) adds the pane-scoped semantic Review document, exact presented review actions and selected comparison row marks in gui_gutter.
 # protocol_version 83 (#4923) adds verified source links to plain and styled completed tool rows and their exact activation.
 # protocol_version 84 (#4809) appends picker presentation (0 popup, 1 switcher drawer) and adds the switcher's action hints section.
-protocol_version = 84
+# protocol_version 85 replaces speculative native Space insertion/retraction with an ordered physical gesture.
+protocol_version = 85
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1337,13 +1338,13 @@ value = 0x1D
 name = "git_open_file"
 value = 0x1E
 
-[[gui_actions]]
-name = "space_leader_chord"
-value = 0x22
+# 0x22 and 0x23 retired: speculative Space chord/retract.
 
 [[gui_actions]]
-name = "space_leader_retract"
-value = 0x23
+# Payload: phase(u8): 0 begin, 1 tap, 2 first repeat, 3 subsequent repeat,
+# 4 chord + codepoint(u32) + modifiers(u8), 5 cancel.
+name = "space_leader_gesture"
+value = 0x82
 
 [[gui_actions]]
 name = "find_pasteboard_search"

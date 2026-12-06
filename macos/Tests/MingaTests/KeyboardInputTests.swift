@@ -924,7 +924,8 @@ struct KeyboardInputTests {
         #expect(view.focusPolicy.routeAgentOverlayEvent(spaceUp) == nil)
         #expect(view.focusPolicy.routeAgentOverlayEvent(commandChanged) == nil)
         #expect(view.focusPolicy.routeAgentOverlayEvent(quit) === quit)
-        #expect(spy.keyPressCalls.map(\.codepoint) == [27, 27, 0x20])
+        #expect(spy.keyPressCalls.map(\.codepoint) == [27, 27])
+        #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.tap)])
         #expect(spy.mouseEventCalls.count == 1)
 
         view.setAgentChatVisible(false)
@@ -993,34 +994,23 @@ struct KeyboardInputTests {
 
     private enum SpaceLeaderTraffic: Equatable {
         case space
-        case chord(UInt32, UInt8)
-        case retract(UInt32, UInt8)
+        case gesture(SpaceLeaderGesture)
     }
 
     /// The space-leader actions and typed spaces the view sent, in order.
     private func spaceLeaderTraffic(_ spy: SpyEncoder) -> [SpaceLeaderTraffic] {
         spy.actions.compactMap { action in
             switch action {
-            case .spaceLeaderChord(let codepoint, let modifiers): .chord(codepoint, modifiers)
-            case .spaceLeaderRetract(let codepoint, let modifiers): .retract(codepoint, modifiers)
+            case .spaceLeaderGesture(let gesture): .gesture(gesture)
             case .keyPress(0x20, 0, _, _): .space
             default: nil
             }
         }
     }
 
-    /// Waits well past the 30ms grace window so a pending SPC has had every chance to become a space.
+    /// Waits well past the former 30ms grace timer: time alone must not resolve the press.
     private func outlastGraceWindow() async throws {
         try await Task.sleep(for: .milliseconds(150))
-    }
-
-    /// Waits until the grace timer has sent the held SPC as a space, so a loaded machine cannot turn a late chord into a clean one.
-    private func waitForGraceSpace(_ spy: SpyEncoder) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !spaceLeaderTraffic(spy).contains(.space), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try #require(spaceLeaderTraffic(spy) == [.space])
     }
 
     @Test("a held SPC chord sends one chord and never the space, whichever key is released first")
@@ -1040,7 +1030,7 @@ struct KeyboardInputTests {
             }
             try await outlastGraceWindow()
 
-            #expect(spaceLeaderTraffic(spy) == [.chord(0x61, 0)])
+            #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.chord(codepoint: 0x61, modifiers: 0))])
         }
     }
 
@@ -1055,7 +1045,7 @@ struct KeyboardInputTests {
         view.keyUp(with: try spaceEvent(.keyUp))
         try await outlastGraceWindow()
 
-        #expect(spaceLeaderTraffic(spy) == [.chord(0x41, 0x01)])
+        #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.chord(codepoint: 0x41, modifiers: 0x01))])
     }
 
     @Test("a SPC tap types exactly one space")
@@ -1067,7 +1057,7 @@ struct KeyboardInputTests {
         view.keyUp(with: try spaceEvent(.keyUp))
         try await outlastGraceWindow()
 
-        #expect(spaceLeaderTraffic(spy) == [.space])
+        #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.tap)])
     }
 
     @Test("a SPC held past the grace window and released alone types exactly one space")
@@ -1077,23 +1067,25 @@ struct KeyboardInputTests {
 
         view.keyDown(with: try spaceEvent())
         try await outlastGraceWindow()
+        #expect(spaceLeaderTraffic(spy) == [.gesture(.begin)])
         view.keyUp(with: try spaceEvent(.keyUp))
         try await outlastGraceWindow()
 
-        #expect(spaceLeaderTraffic(spy) == [.space])
+        #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.tap)])
     }
 
-    @Test("a key pressed after the grace window retracts the sent space instead of sending a second one")
-    @MainActor func spaceLeaderLateChordRetracts() async throws {
+    @Test("a key pressed long after Space down resolves as a chord without typing a space")
+    @MainActor func spaceLeaderLongChord() async throws {
         let spy = SpyEncoder()
         let view = try #require(makeRequiredView(spy: spy))
 
         view.keyDown(with: try spaceEvent())
-        try await waitForGraceSpace(spy)
+        try await outlastGraceWindow()
+        #expect(spaceLeaderTraffic(spy) == [.gesture(.begin)])
         view.keyDown(with: try letterEvent())
         view.keyUp(with: try spaceEvent(.keyUp))
 
-        #expect(spaceLeaderTraffic(spy) == [.space, .retract(0x61, 0)])
+        #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.chord(codepoint: 0x61, modifiers: 0))])
     }
 
     @Test("auto-repeat while SPC is held types spaces and never opens the leader")
@@ -1108,7 +1100,18 @@ struct KeyboardInputTests {
         view.keyDown(with: try letterEvent())
         view.keyUp(with: try spaceEvent(.keyUp))
 
-        #expect(spaceLeaderTraffic(spy) == [.space, .space, .space])
+        #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.repeatInitial), .gesture(.repeatNext)])
+    }
+
+    @Test("a change of keyboard owner cancels the deferred Space")
+    @MainActor func spaceLeaderCancelledOnFocusChange() throws {
+        let spy = SpyEncoder()
+        let view = try #require(makeRequiredView(spy: spy))
+        view.keyDown(with: try spaceEvent())
+        view.keyboardOwnerDidChange()
+        view.keyDown(with: try spaceEvent(isRepeat: true))
+        view.keyUp(with: try spaceEvent(.keyUp))
+        #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.cancel)])
     }
 
     // MARK: - Control key bypass

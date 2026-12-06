@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 84
+  def protocol_version, do: 85
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -317,10 +317,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_git_commit, do: 0x1D
   @spec gui_action_git_open_file() :: non_neg_integer()
   def gui_action_git_open_file, do: 0x1E
-  @spec gui_action_space_leader_chord() :: non_neg_integer()
-  def gui_action_space_leader_chord, do: 0x22
-  @spec gui_action_space_leader_retract() :: non_neg_integer()
-  def gui_action_space_leader_retract, do: 0x23
+  @spec gui_action_space_leader_gesture() :: non_neg_integer()
+  def gui_action_space_leader_gesture, do: 0x82
   @spec gui_action_find_pasteboard_search() :: non_neg_integer()
   def gui_action_find_pasteboard_search, do: 0x24
   @spec gui_action_file_tree_edit_confirm() :: non_neg_integer()

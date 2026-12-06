@@ -6,7 +6,8 @@ defmodule MingaEditor.Input.CUA.SpaceLeaderTest do
     test "SPC f f typed as a chord opens find-file and leaves the buffer unchanged" do
       ctx = start_editor("hello world")
 
-      send_gui_action(ctx, {:space_leader_chord, ?f, 0})
+      send_gui_action(ctx, {:space_leader_gesture, :begin})
+      send_gui_action(ctx, {:space_leader_gesture, {:chord, ?f, 0}})
       send_keys_sync(ctx, "f")
 
       assert picker_open?(ctx)

@@ -1,6 +1,16 @@
 import Foundation
 import MingaProtocol
 
+/// Physical resolution of one native Space press. The BEAM owns its target.
+nonisolated public enum SpaceLeaderGesture: Equatable, Sendable {
+    case begin
+    case tap
+    case repeatInitial
+    case repeatNext
+    case chord(codepoint: UInt32, modifiers: UInt8)
+    case cancel
+}
+
 nonisolated public enum SemanticItemSurface: UInt8, Equatable, Sendable {
     case completion = 1
     case picker = 2
@@ -170,12 +180,11 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case gitFetch(panelID: UInt64)
     case gitCommitAmend(panelID: UInt64, message: String)
     case gitPullAndRetry(toastID: UInt64)
-    case spaceLeaderChord(codepoint: UInt32, modifiers: UInt8)
+    case spaceLeaderGesture(SpaceLeaderGesture)
     /// Presses a which-key row's key while the panel on `path` is still open.
     case whichKeyPress(path: String, codepoint: UInt32, modifiers: UInt8)
     /// Goes back up the which-key breadcrumb to the crumb on `path`.
     case whichKeyBack(path: String)
-    case spaceLeaderRetract(codepoint: UInt32, modifiers: UInt8)
     case findPasteboardSearch(text: String, direction: UInt8)
     case chatScrolledAwayFromBottom
     case chatReturnedToBottom

@@ -1388,8 +1388,8 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x1C | git_unstage_all | panel_id(8) | Unstage all changes in the offered Git Status panel's repository |
 | 0x1D | git_commit | panel_id(8) + amend(1) + msg_len(2) + msg(msg_len) | Commit with the draft message, or amend when `amend` is 1 |
 | 0x1E | git_open_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Open the displayed file in the editor |
-| 0x22 | space_leader_chord | codepoint(4) + modifiers(1) | Enter leader mode from a clean Space chord |
-| 0x23 | space_leader_retract | codepoint(4) + modifiers(1) | Retract a literal Space and enter leader mode |
+| 0x22–0x23 | retired | — | Replaced by `space_leader_gesture`; rejected by protocol v85 |
+| 0x82 | space_leader_gesture | phase(1), plus codepoint(4) + modifiers(1) for phase 4 | Begin (0), tap (1), initial repeat (2), subsequent repeat (3), chord (4), or cancel (5) a physical Space press. Begin binds the original BEAM owner without an edit; resolutions from a changed or interrupted owner are ignored. |
 | 0x24 | find_pasteboard_search | direction(1) + text_len(2) + text(text_len) | Search from the macOS find pasteboard |
 | 0x2D | file_tree_edit_confirm | edit_token(4) + text_len(2) + text(text_len) | Confirm the matching admitted file tree inline edit |
 | 0x2E | file_tree_edit_cancel | (empty) | Cancel file tree inline edit |

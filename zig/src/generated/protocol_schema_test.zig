@@ -153,8 +153,7 @@ test "generated opcode constants match schema" {
     try std.testing.expectEqual(@as(u8, 0x1C), opcodes.GUI_ACTION_GIT_UNSTAGE_ALL);
     try std.testing.expectEqual(@as(u8, 0x1D), opcodes.GUI_ACTION_GIT_COMMIT);
     try std.testing.expectEqual(@as(u8, 0x1E), opcodes.GUI_ACTION_GIT_OPEN_FILE);
-    try std.testing.expectEqual(@as(u8, 0x22), opcodes.GUI_ACTION_SPACE_LEADER_CHORD);
-    try std.testing.expectEqual(@as(u8, 0x23), opcodes.GUI_ACTION_SPACE_LEADER_RETRACT);
+    try std.testing.expectEqual(@as(u8, 0x82), opcodes.GUI_ACTION_SPACE_LEADER_GESTURE);
     try std.testing.expectEqual(@as(u8, 0x24), opcodes.GUI_ACTION_FIND_PASTEBOARD_SEARCH);
     try std.testing.expectEqual(@as(u8, 0x2D), opcodes.GUI_ACTION_FILE_TREE_EDIT_CONFIRM);
     try std.testing.expectEqual(@as(u8, 0x2E), opcodes.GUI_ACTION_FILE_TREE_EDIT_CANCEL);
@@ -375,8 +374,7 @@ test "protocol re-exports generated opcode constants" {
     try std.testing.expectEqual(opcodes.GUI_ACTION_GIT_UNSTAGE_ALL, protocol.GUI_ACTION_GIT_UNSTAGE_ALL);
     try std.testing.expectEqual(opcodes.GUI_ACTION_GIT_COMMIT, protocol.GUI_ACTION_GIT_COMMIT);
     try std.testing.expectEqual(opcodes.GUI_ACTION_GIT_OPEN_FILE, protocol.GUI_ACTION_GIT_OPEN_FILE);
-    try std.testing.expectEqual(opcodes.GUI_ACTION_SPACE_LEADER_CHORD, protocol.GUI_ACTION_SPACE_LEADER_CHORD);
-    try std.testing.expectEqual(opcodes.GUI_ACTION_SPACE_LEADER_RETRACT, protocol.GUI_ACTION_SPACE_LEADER_RETRACT);
+    try std.testing.expectEqual(opcodes.GUI_ACTION_SPACE_LEADER_GESTURE, protocol.GUI_ACTION_SPACE_LEADER_GESTURE);
     try std.testing.expectEqual(opcodes.GUI_ACTION_FIND_PASTEBOARD_SEARCH, protocol.GUI_ACTION_FIND_PASTEBOARD_SEARCH);
     try std.testing.expectEqual(opcodes.GUI_ACTION_FILE_TREE_EDIT_CONFIRM, protocol.GUI_ACTION_FILE_TREE_EDIT_CONFIRM);
     try std.testing.expectEqual(opcodes.GUI_ACTION_FILE_TREE_EDIT_CANCEL, protocol.GUI_ACTION_FILE_TREE_EDIT_CANCEL);
@@ -598,8 +596,7 @@ test "protocol exposes generated opcode declarations" {
         if (!@hasDecl(protocol, "GUI_ACTION_GIT_UNSTAGE_ALL")) @compileError("missing GUI_ACTION_GIT_UNSTAGE_ALL");
         if (!@hasDecl(protocol, "GUI_ACTION_GIT_COMMIT")) @compileError("missing GUI_ACTION_GIT_COMMIT");
         if (!@hasDecl(protocol, "GUI_ACTION_GIT_OPEN_FILE")) @compileError("missing GUI_ACTION_GIT_OPEN_FILE");
-        if (!@hasDecl(protocol, "GUI_ACTION_SPACE_LEADER_CHORD")) @compileError("missing GUI_ACTION_SPACE_LEADER_CHORD");
-        if (!@hasDecl(protocol, "GUI_ACTION_SPACE_LEADER_RETRACT")) @compileError("missing GUI_ACTION_SPACE_LEADER_RETRACT");
+        if (!@hasDecl(protocol, "GUI_ACTION_SPACE_LEADER_GESTURE")) @compileError("missing GUI_ACTION_SPACE_LEADER_GESTURE");
         if (!@hasDecl(protocol, "GUI_ACTION_FIND_PASTEBOARD_SEARCH")) @compileError("missing GUI_ACTION_FIND_PASTEBOARD_SEARCH");
         if (!@hasDecl(protocol, "GUI_ACTION_FILE_TREE_EDIT_CONFIRM")) @compileError("missing GUI_ACTION_FILE_TREE_EDIT_CONFIRM");
         if (!@hasDecl(protocol, "GUI_ACTION_FILE_TREE_EDIT_CANCEL")) @compileError("missing GUI_ACTION_FILE_TREE_EDIT_CANCEL");

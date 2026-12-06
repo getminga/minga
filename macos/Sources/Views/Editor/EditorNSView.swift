@@ -261,13 +261,6 @@ final class EditorNSView: MTKView {
     /// Phase of the current SPC press. `SpaceLeaderChord` decides chord versus space; this view only performs its effects.
     private var spaceLeader = SpaceLeaderChord()
 
-    /// Timer for the grace period (30ms). If it fires, the held SPC becomes a typed space.
-    private var spaceGraceTimer: DispatchWorkItem?
-
-    /// Grace period in milliseconds. 30ms is below perceptual threshold for
-    /// typing latency but long enough to catch fast key chords.
-    private let leaderGraceMs: Int = 30
-
     // MARK: - Cursor blink
 
     /// Whether the cursor is currently visible in the blink cycle.
@@ -361,8 +354,7 @@ final class EditorNSView: MTKView {
         scrollIndicatorDragOffset = nil
         scrollIndicatorTarget = nil
         isDraggingScrollIndicator = false
-        spaceGraceTimer?.cancel()
-        spaceGraceTimer = nil
+        applySpaceLeader(spaceLeader.cancel())
         cancelResizeFlushTask()
         // Unlike the thumb drag above (always flushed), a pending resize is deliberately
         // discarded here: the window is being torn down, so there is no surface left for
@@ -712,9 +704,7 @@ final class EditorNSView: MTKView {
         hardResetSmoothScroll()
         foldTransition = nil
         foldWatchedContents = [:]
-        spaceGraceTimer?.cancel()
-        spaceGraceTimer = nil
-        spaceLeader = SpaceLeaderChord()
+        _ = spaceLeader.cancel()
         lastCommandHeld = false
         clearOptimisticTextInputMode()
         cancelResizeFlushTask()
@@ -1338,6 +1328,7 @@ final class EditorNSView: MTKView {
     @objc private func windowDidResignKey(_ notification: Notification) {
         refreshAccessibilityNativeFocus()
         stopCursorBlink()
+        applySpaceLeader(spaceLeader.cancel())
         // The window lost key while the thumb may still be held (system modal, Cmd-Tab, Mission
         // Control): no mouseUp is guaranteed, so discard the drag with its final target flushed
         // rather than leave the reconcile gate stuck open (Critical 1b / Critical 2, policy b).
@@ -1387,6 +1378,7 @@ final class EditorNSView: MTKView {
         cancelIMEComposition()
         let result = super.resignFirstResponder()
         if result {
+            applySpaceLeader(spaceLeader.cancel())
             clearAccessibilityNativeFocus()
             stopCursorBlink()
         }
@@ -1886,26 +1878,38 @@ final class EditorNSView: MTKView {
            event.charactersIgnoringModifiers == "g",
            recoveryManager?.handleCtrlG() == true
         {
+            applySpaceLeader(spaceLeader.cancel())
             return
         }
 
         let focusOwner = focusPolicy.focusOwnerState.decodedOwner
         let ownsActMenu = focusOwner?.ownsActMenu == true
 
-        // ── Space leader key-chord interception ──
-        // When SPC is pending or held, intercept chord keys before any other processing.
-        // Skip when IME is composing or when the current mode treats SPC as typed text.
-        if !ownsActMenu && !imeComposition.hasMarkedText && !spaceLeaderShouldTreatSpaceLiterally() {
-            if let chars = event.charactersIgnoringModifiers, chars == " ", mods == 0 {
-                applySpaceLeader(spaceLeader.spaceDown(isRepeat: event.isARepeat))
-                return
+        // Resolve an intercepted physical press even if its release arrives
+        // after the mode changed. A new press in a literal-text mode bypasses
+        // interception; the BEAM validates the origin of every deferred press.
+        let interceptSpace = !ownsActMenu && !imeComposition.hasMarkedText && !spaceLeaderShouldTreatSpaceLiterally()
+        if event.keyCode == 49 && (mods == 0 || (event.isARepeat && spaceLeader.phase != .idle)) {
+            if interceptSpace || (event.isARepeat && spaceLeader.phase != .idle) {
+                let effect = spaceLeader.spaceDown(isRepeat: event.isARepeat)
+                if effect != .passThrough {
+                    applySpaceLeader(effect)
+                    return
+                }
+            } else if !event.isARepeat {
+                // A previous press may have lost key-up on a focus change.
+                // This new literal press and its repeats belong to the current mode.
+                applySpaceLeader(spaceLeader.cancel())
+                spaceLeader = SpaceLeaderChord()
             }
-
+        } else if interceptSpace {
             let effect = spaceLeader.keyDown(codepoint: codepoint(from: event, mods: mods), modifiers: mods)
             if effect != .passThrough {
                 applySpaceLeader(effect)
                 return
             }
+        } else {
+            applySpaceLeader(spaceLeader.cancel())
         }
 
         // ── Cmd+V paste interception ──
@@ -2022,8 +2026,8 @@ final class EditorNSView: MTKView {
     override func keyUp(with event: NSEvent) {
         heldReviewKeys.remove(event.keyCode)
         heldTasksKeys.remove(event.keyCode)
-        // Space leader key-chord: SPC keyUp clears the chord state.
-        if let chars = event.charactersIgnoringModifiers, chars == " " {
+        // Key-up uses physical identity, even if modifiers changed while held.
+        if event.keyCode == 49 {
             applySpaceLeader(spaceLeader.spaceUp())
         }
     }
@@ -2071,35 +2075,26 @@ final class EditorNSView: MTKView {
     // MARK: - Space leader helpers
 
     /// Deferred spaces and text composition from the prior surface must not filter a newly opened offer.
-    func actMenuTookKeyboardFocus() {
-        spaceGraceTimer?.cancel()
-        spaceGraceTimer = nil
-        spaceLeader = SpaceLeaderChord()
+    func keyboardOwnerDidChange() {
+        applySpaceLeader(spaceLeader.cancel())
         cancelIMECompositionIfTargetChanged()
     }
 
-    /// Performs one space-leader effect. The grace timer runs only while the detector holds a pending SPC.
+    /// Physical resolution is sent as an intent; no literal text is emitted before it.
     private func applySpaceLeader(_ effect: SpaceLeaderChord.Effect) {
-        spaceGraceTimer?.cancel()
-        spaceGraceTimer = nil
-
+        let gesture: SpaceLeaderGesture
         switch effect {
-        case .passThrough, .consumed:
-            break
-        case .startGrace:
-            let timer = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.applySpaceLeader(self.spaceLeader.graceExpired())
-            }
-            spaceGraceTimer = timer
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(leaderGraceMs), execute: timer)
-        case .sendSpaces(let count):
-            for _ in 0..<count { sendKeyPress(codepoint: 0x20, modifiers: 0) }
+        case .passThrough, .consumed: return
+        case .begin: gesture = .begin
+        case .tap: gesture = .tap
+        case .repeatInitial: gesture = .repeatInitial
+        case .repeatNext: gesture = .repeatNext
         case .chord(let codepoint, let modifiers):
-            sendSpaceLeaderChord(codepoint: codepoint, modifiers: modifiers)
-        case .retract(let codepoint, let modifiers):
-            sendSpaceLeaderRetract(codepoint: codepoint, modifiers: modifiers)
+            gesture = .chord(codepoint: codepoint, modifiers: modifiers)
+        case .cancel: gesture = .cancel
         }
+        if effect != .begin && effect != .cancel { recoveryManager?.onKeySent() }
+        encoder.send(.spaceLeaderGesture(gesture))
     }
 
     /// Extract a codepoint from an event for the chord gui_action.
@@ -4020,16 +4015,6 @@ final class EditorNSView: MTKView {
         guard optimisticTextInputMode else { return }
         optimisticTextInputMode = false
         optimisticTextInputModeToken &+= 1
-    }
-
-    private func sendSpaceLeaderChord(codepoint: UInt32, modifiers: UInt8) {
-        recoveryManager?.onKeySent()
-        encoder.send(.spaceLeaderChord(codepoint: codepoint, modifiers: modifiers))
-    }
-
-    private func sendSpaceLeaderRetract(codepoint: UInt32, modifiers: UInt8) {
-        recoveryManager?.onKeySent()
-        encoder.send(.spaceLeaderRetract(codepoint: codepoint, modifiers: modifiers))
     }
 
     // MARK: - Helpers

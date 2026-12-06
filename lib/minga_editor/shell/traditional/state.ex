@@ -907,12 +907,12 @@ defmodule MingaEditor.Shell.Traditional.State do
   def reset_space_leader(%__MODULE__{} = state),
     do: %{state | input: InputState.reset_space_leader(state.input)}
 
-  @doc "Records where a frontend-sent space went, or nil when the last key was not a space."
-  @spec hold_space(t(), MingaEditor.Input.CUA.SpaceTarget.held() | nil) :: t()
+  @doc "Records the original native Space gesture owner, or nil after resolution or interruption."
+  @spec hold_space(t(), MingaEditor.Input.CUA.SpaceLeader.held() | nil) :: t()
   def hold_space(%__MODULE__{} = state, target),
     do: %{state | input: InputState.hold_space(state.input, target)}
 
-  @doc "Returns where the last frontend-sent space went, or nil."
-  @spec held_space(t()) :: MingaEditor.Input.CUA.SpaceTarget.held() | nil
+  @doc "Returns the pending native Space gesture, or nil."
+  @spec held_space(t()) :: MingaEditor.Input.CUA.SpaceLeader.held() | nil
   def held_space(%__MODULE__{input: input}), do: InputState.held_space(input)
 end
