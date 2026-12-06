@@ -372,4 +372,73 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
     assert second_model_id == ctx.second_model_id
   end
+
+  for operation <- [:set_model, :cycle_model] do
+    test "#{operation} cannot commit a route replaced during provider preview", ctx do
+      {:ok, _script} = FixtureInferenceRoute.script(ctx.model_id, [text("ready")])
+      store_dir = Path.join(ctx.dir, "sessions")
+      session = start_route_session(ctx, persist?: true, session_store_dir: store_dir)
+      assert {:ok, _, nil, _} = Session.discover_available_models(session)
+      assert :ok = Session.set_model(session, "#{ctx.route_id}:#{ctx.model_id}")
+      assert :ok = Session.send_prompt(session, "warm up")
+      assert_request(ctx.model_id)
+      await_turn_complete()
+
+      selection = Session.model_selection(session)
+      session_id = Session.session_id(session)
+      assert {:ok, saved_before} = SessionStore.load(session_id, store_dir)
+      provider = Session.get_provider(session)
+      assert {:ok, entry} = InferenceRouteRegistry.lookup(ctx.registry, ctx.route_id)
+      request = model_change_request(unquote(operation), ctx)
+
+      :ok = :sys.suspend(provider)
+      :erlang.trace(session, true, [:send])
+
+      pending =
+        try do
+          pending = :gen_server.send_request(session, request)
+
+          assert_receive {:trace, ^session, :send, {:"$gen_call", _, {:preview_prefix, _, _}},
+                          ^provider},
+                         @event_timeout
+
+          assert {:ok, reporter} =
+                   InferenceRouteRegistry.register(ctx.registry, entry.spec, config: entry.config)
+
+          assert :ok =
+                   InferenceRouteRegistry.report_status(
+                     ctx.registry,
+                     reporter,
+                     {:ready, "fixture@example.com"}
+                   )
+
+          pending
+        after
+          :erlang.trace(session, false, [:send])
+          :ok = :sys.resume(provider)
+        end
+
+      assert {:reply, {:error, message}} = :gen_server.receive_response(pending, @event_timeout)
+      assert is_binary(message) and message =~ "refresh"
+      assert Session.model_selection(session) == selection
+      assert {:ok, saved_after} = SessionStore.load(session_id, store_dir)
+      assert saved_after.model_selection == saved_before.model_selection
+
+      assert {:ok, _, nil, _} = Session.discover_available_models(session)
+
+      assert {:reply, result} =
+               :gen_server.receive_response(
+                 :gen_server.send_request(session, request),
+                 @event_timeout
+               )
+
+      assert result == :ok or match?({:ok, _}, result)
+      assert Session.model_selection(session).route.model_id == ctx.second_model_id
+    end
+  end
+
+  defp model_change_request(:set_model, ctx),
+    do: {:set_model, "#{ctx.route_id}:#{ctx.second_model_id}"}
+
+  defp model_change_request(:cycle_model, _ctx), do: :cycle_model
 end

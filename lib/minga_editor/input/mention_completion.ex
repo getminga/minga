@@ -56,16 +56,17 @@ defmodule MingaEditor.Input.MentionCompletion do
   defp complete_or_pass(state, @enter, mods) when mods != 0,
     do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
 
-  # An empty/pending model inventory must not swallow a manually entered command.
+  # An empty/pending model inventory must not swallow a manual submission.
   defp complete_or_pass(
          %{
            workspace: %{
-             agent_ui: %{panel: %{mention_completion: %{model_lookup: _, candidates: []}}}
+             agent_ui: %{panel: %{mention_completion: %{model_session: _, candidates: []}}}
            }
          } = state,
-         @enter,
+         cp,
          0
-       ),
+       )
+       when cp in [@enter, 9],
        do: {:passthrough, AgentCommands.handle_mention_key(state, @escape, 0)}
 
   # Horizontal movement belongs to the composer, not the completion query.

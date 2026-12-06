@@ -254,8 +254,14 @@ defmodule MingaAgent.Credentials do
   def store(provider, key, opts \\ []) when is_binary(provider) and is_binary(key) do
     configured_path = credentials_path(opts)
 
-    with :ok <- ensure_directory(Path.dirname(configured_path)) do
-      update_api_keys(configured_path, &Map.put(&1, provider, key))
+    with :ok <- ensure_directory(Path.dirname(configured_path)),
+         :ok <- update_api_keys(configured_path, &Map.put(&1, provider, key)) do
+      # A guarded connection save installs the runtime key before waking discovery.
+      # Explicit environment snapshots never mutate the real process environment.
+      if Keyword.get(opts, :activate_runtime?, false) and not Keyword.has_key?(opts, :env),
+        do: System.put_env(env_var_for(provider), key)
+
+      notify_discovery(configured_path)
     end
   end
 
@@ -272,7 +278,17 @@ defmodule MingaAgent.Credentials do
 
   def revoke(provider, opts) when is_binary(provider) do
     path = credentials_path(opts)
-    update_api_keys(path, &Map.delete(&1, provider))
+
+    with :ok <- update_api_keys(path, &Map.delete(&1, provider)) do
+      notify_discovery(path)
+    end
+  end
+
+  @spec notify_discovery(String.t()) :: :ok
+  defp notify_discovery(path) do
+    if Process.whereis(MingaAgent.ModelDiscovery),
+      do: MingaAgent.ModelDiscovery.credential_file_changed(path, :api_key),
+      else: :ok
   end
 
   @doc """
@@ -657,8 +673,9 @@ defmodule MingaAgent.Credentials do
     File.mkdir_p(dir)
   end
 
+  @doc "Returns the configured API-key file path, without reading its contents."
   @spec credentials_path(keyword()) :: String.t()
-  defp credentials_path(opts) do
+  def credentials_path(opts) do
     config_dir =
       Keyword.get(opts, :config_dir) ||
         System.get_env("XDG_CONFIG_HOME") ||

@@ -406,10 +406,18 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
         state = walk_keys(state, [{127, 0}, {127, 0}, {127, 0}, {127, 0}])
         assert [_, _] = state.workspace.agent_ui.panel.mention_completion.candidates
 
-        state = walk_keys(state, [{57_353, 0}])
-        assert state.workspace.agent_ui.panel.mention_completion.selected == 1
         selected = Enum.at(selections, 1)
         selected_id = ModelSelection.id(selected)
+        completion = state.workspace.agent_ui.panel.mention_completion
+        assert Enum.at(completion.candidates, completion.selected) == "model #{selected_id}"
+
+        state = walk_keys(state, [{57_352, 0}])
+        completion = state.workspace.agent_ui.panel.mention_completion
+        assert Enum.at(completion.candidates, completion.selected) != "model #{selected_id}"
+
+        state = walk_keys(state, [{57_353, 0}])
+        completion = state.workspace.agent_ui.panel.mention_completion
+        assert Enum.at(completion.candidates, completion.selected) == "model #{selected_id}"
 
         state = walk_keys(state, Enum.map(~c"sonnetjunk", &{&1, 0}))
         Minga.Buffer.move_to(state.workspace.agent_ui.panel.prompt_buffer, {0, 13})
@@ -482,7 +490,9 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
           anchor_line: 0,
           anchor_col: 0,
           slash_candidates: [],
-          model_lookup: {:listed, self(), []}
+          model_session: self(),
+          model_lookup: {:ready, self(), []},
+          model_revision: nil
         }
 
         state =

@@ -90,19 +90,9 @@ defmodule MingaAgent.Credentials.Secret do
   @spec store_api_key(String.t(), String.t(), keyword()) ::
           :ok | {:error, :credential_store_failed}
   defp store_api_key(provider, key, opts) do
-    case Credentials.store(provider, key, opts) do
-      :ok -> activate_runtime(provider, key, opts)
+    case Credentials.store(provider, key, Keyword.put(opts, :activate_runtime?, true)) do
+      :ok -> :ok
       {:error, _reason} -> {:error, :credential_store_failed}
-    end
-  end
-
-  @spec activate_runtime(String.t(), String.t(), keyword()) :: :ok
-  defp activate_runtime(provider, key, opts) do
-    # Explicit environment snapshots are isolated credential contexts. They must
-    # not mutate the real process environment that their readers do not consume.
-    case Keyword.fetch(opts, :env) do
-      {:ok, _isolated_environment} -> :ok
-      :error -> System.put_env(Credentials.env_var_for(provider), key)
     end
   end
 end

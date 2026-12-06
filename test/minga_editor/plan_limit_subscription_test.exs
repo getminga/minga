@@ -9,4 +9,13 @@ defmodule MingaEditor.PlanLimitSubscriptionTest do
              ctx.events_registry
            )
   end
+
+  test "the Editor listens for updated model discovery snapshots" do
+    ctx = start_editor("hello")
+
+    assert ctx.editor in Minga.Events.subscribers(
+             :agent_model_discovery_changed,
+             ctx.events_registry
+           )
+  end
 end

@@ -1,0 +1,594 @@
+defmodule MingaAgent.ModelDiscoveryTest do
+  use ExUnit.Case, async: true
+
+  alias MingaAgent.CodexModels
+  alias MingaAgent.Credentials.Snapshot
+  alias MingaAgent.InferenceRouteRegistry
+  alias MingaAgent.ModelDiscovery
+  alias MingaAgent.ModelResolver
+  alias MingaAgent.ModelSelection.Credential.OAuth
+  alias MingaAgent.Test.{FixtureInferenceRoute, ModelSelectionFixture}
+
+  setup do
+    events = :"discovery_events_#{System.unique_integer([:positive])}"
+    registry = :"discovery_routes_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    start_supervised!({InferenceRouteRegistry, name: registry})
+    Minga.Events.subscribe(:agent_model_discovery_changed, events)
+
+    opts = [
+      config: %MingaAgent.Config{},
+      context_id: make_ref(),
+      events_registry: events,
+      snapshot_fn: fn -> Snapshot.new(%{"openai" => :env}, nil) end,
+      resolver_opts:
+        ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+        |> Keyword.put(:inference_routes, registry)
+    ]
+
+    %{opts: opts, registry: registry}
+  end
+
+  test "fast rows arrive while another provider is blocked and conversations share the check", %{
+    opts: opts
+  } do
+    parent = self()
+    other = start_supervised!({Agent, fn -> nil end})
+
+    opts =
+      put_resolver(opts, :apple_availability_fn, fn ->
+        send(parent, {:apple_probe, self()})
+
+        receive do
+          :finish -> {:error, :unsupported}
+        end
+      end)
+
+    ModelDiscovery.register(parent, nil, opts)
+    assert_receive {:apple_probe, probe}, 2_000
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+    assert {:ok, [candidate], _, token} = ModelDiscovery.cached(parent)
+    assert candidate.selection.route.request_provider == :openai
+    assert ModelDiscovery.current?(parent, token)
+
+    ModelDiscovery.register(other, candidate.selection, opts)
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^other}}, 2_000
+    assert {:ok, [%{current: true}], _, _} = ModelDiscovery.cached(other)
+
+    # An abandoned worker and repeated opens do not start another provider probe or cancel it.
+    waiter = Task.async(fn -> ModelDiscovery.await(parent, nil, opts) end)
+    Task.shutdown(waiter, :brutal_kill)
+    ModelDiscovery.request(parent)
+    ModelDiscovery.request(other)
+    :sys.get_state(ModelDiscovery)
+    refute_received {:apple_probe, _duplicate}
+
+    send(probe, :finish)
+
+    assert {:ok, [%{current: true}], nil, _} =
+             ModelDiscovery.await(other, candidate.selection, opts)
+
+    assert {:ok, [%{current: false}], nil, _} = ModelDiscovery.cached(parent)
+  end
+
+  @tag :tmp_dir
+  test "same-account re-login rejects a superseded inventory and preserves other providers",
+       %{opts: opts, tmp_dir: tmp_dir} do
+    parent = self()
+    oauth_path = Path.join(tmp_dir, "oauth.json")
+    oauth = OAuth.new("fixture-account", oauth_path)
+
+    opts =
+      opts
+      |> Keyword.put(:credential_opts, oauth_path: oauth_path, env: %{})
+      |> Keyword.put(:snapshot_fn, fn -> Snapshot.new(%{"openai" => :env}, oauth) end)
+      |> put_resolver(:codex_fetch_fn, fn credential, _opts ->
+        send(parent, {:codex_probe, self(), credential})
+
+        receive do
+          {:inventory, result} -> result
+        end
+      end)
+
+    ModelDiscovery.register(parent, nil, opts)
+    assert_receive {:codex_probe, first, ^oauth}, 2_000
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+    assert {:ok, rows, _, old_token} = ModelDiscovery.cached(parent)
+    assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai))
+    refute Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
+
+    assert :ok =
+             MingaAgent.OAuth.write_oauth_file(
+               %{
+                 access: "fixture-access",
+                 refresh: "fixture-refresh",
+                 account_id: "fixture-account",
+                 expires: System.system_time(:millisecond) + 60_000
+               },
+               oauth_path
+             )
+
+    assert {:ok, rows, _, _} = ModelDiscovery.cached(parent)
+    assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai))
+    refute ModelDiscovery.current?(parent, old_token)
+    assert_receive {:codex_probe, second, ^oauth}, 2_000
+    assert first != second
+
+    inventory =
+      CodexModels.from_response(oauth, %{
+        "models" => [%{"slug" => "gpt-6.1-sol", "visibility" => "list"}]
+      })
+
+    send(first, {:inventory, inventory})
+    send(second, {:inventory, {:error, :request_failed}})
+
+    assert {:ok, rows, notice, _} = ModelDiscovery.await(parent, nil, opts)
+    assert notice =~ "Could not verify"
+    assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai))
+    refute Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
+
+    ModelDiscovery.retry(parent)
+    assert_receive {:codex_probe, retry, ^oauth}, 2_000
+    send(retry, {:inventory, inventory})
+    assert {:ok, rows, nil, _} = ModelDiscovery.await(parent, nil, opts)
+    assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
+  end
+
+  @tag :tmp_dir
+  test "external same-account atomic replacement rejects a pending inventory", %{
+    opts: opts,
+    tmp_dir: dir
+  } do
+    parent = self()
+    path = Path.join(dir, "oauth.json")
+    File.write!(path, "old credential")
+    oauth = OAuth.new("same-account", path)
+
+    opts =
+      opts
+      |> Keyword.put(:credential_opts, oauth_path: path, env: %{})
+      |> Keyword.put(:snapshot_fn, fn -> Snapshot.new(%{"openai" => :env}, oauth) end)
+      |> put_resolver(:codex_fetch_fn, fn credential, _opts ->
+        send(parent, {:codex_probe, self(), credential})
+
+        receive do
+          {:inventory, result} -> result
+        end
+      end)
+
+    ModelDiscovery.register(parent, nil, opts)
+    assert_receive {:codex_probe, first, ^oauth}, 2_000
+    replacement = path <> ".replacement"
+    File.write!(replacement, "new credential")
+    File.rename!(replacement, path)
+
+    inventory =
+      CodexModels.from_response(oauth, %{
+        "models" => [%{"slug" => "gpt-6.1-sol", "visibility" => "list"}]
+      })
+
+    send(first, {:inventory, inventory})
+    assert_receive {:codex_probe, second, ^oauth}, 3_000
+    refute first == second
+    assert {:ok, rows, _, _} = ModelDiscovery.cached(parent)
+    refute Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
+
+    send(second, {:inventory, {:error, :request_failed}})
+    assert {:ok, rows, notice, _} = ModelDiscovery.await(parent, nil, opts)
+    assert notice =~ "Could not verify"
+    refute Enum.any?(rows, &(&1.selection.route.request_provider == :openai_codex))
+  end
+
+  test "a failed provider can retry while another provider is pending", %{opts: opts} do
+    parent = self()
+    oauth = OAuth.new("same-account", "/tmp/discovery-retry-fixture.json")
+
+    opts =
+      opts
+      |> Keyword.put(:snapshot_fn, fn -> Snapshot.new(%{"openai" => :env}, oauth) end)
+      |> put_resolver(:codex_fetch_fn, fn _credential, _opts ->
+        send(parent, {:codex_probe, self()})
+
+        receive do
+          :fail -> {:error, :request_failed}
+        end
+      end)
+      |> put_resolver(:apple_availability_fn, fn ->
+        send(parent, {:apple_probe, self()})
+
+        receive do
+          :finish -> {:error, :unsupported}
+        end
+      end)
+
+    ModelDiscovery.register(parent, nil, opts)
+    assert_receive {:codex_probe, first}, 2_000
+    assert_receive {:apple_probe, apple}, 2_000
+    send(first, :fail)
+
+    await_snapshot(parent, fn {:ok, _, notice, _} ->
+      is_binary(notice) and notice =~ "Could not verify"
+    end)
+
+    ModelDiscovery.retry(parent)
+    assert_receive {:codex_probe, second}, 2_000
+    refute first == second
+    refute_received {:apple_probe, _duplicate}
+    send(second, :fail)
+    send(apple, :finish)
+    assert {:ok, _, notice, _} = ModelDiscovery.await(parent, nil, opts)
+    assert notice =~ "Could not verify"
+  end
+
+  @tag :tmp_dir
+  test "API key writes and removal refresh registered snapshots without opening a picker",
+       %{opts: opts, tmp_dir: tmp_dir} do
+    parent = self()
+    target = Path.join(tmp_dir, "target")
+    alias_dir = Path.join(tmp_dir, "alias")
+    nested = Path.join(target, "nested")
+    File.mkdir_p!(nested)
+    File.ln_s!(nested, alias_dir)
+
+    credential_opts = [
+      config_dir: alias_dir <> "/..",
+      env: %{},
+      oauth_path: Path.join(tmp_dir, "oauth.json")
+    ]
+
+    writer_opts = Keyword.put(credential_opts, :config_dir, target)
+
+    opts = opts |> Keyword.delete(:snapshot_fn) |> Keyword.put(:credential_opts, credential_opts)
+    ModelDiscovery.register(parent, nil, opts)
+    assert {:ok, [], nil, _} = ModelDiscovery.await(parent, nil, opts)
+
+    assert :ok = MingaAgent.Credentials.store("openai", "fixture-key", writer_opts)
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+    assert {:ok, [candidate], nil, token} = ModelDiscovery.await(parent, nil, opts)
+    assert candidate.selection.route.request_provider == :openai
+
+    assert :ok = MingaAgent.Credentials.revoke("openai", writer_opts)
+    refute ModelDiscovery.current?(parent, token)
+    assert {:ok, [], nil, _} = ModelDiscovery.cached(parent)
+    assert {:ok, [], nil, _} = ModelDiscovery.await(parent, nil, opts)
+  end
+
+  test "route registrations refresh without a picker and removals invalidate resident rows", %{
+    opts: opts,
+    registry: registry
+  } do
+    parent = self()
+    ModelDiscovery.register(parent, nil, opts)
+    assert {:ok, [_api_key], nil, _} = ModelDiscovery.await(parent, nil, opts)
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+
+    spec = [
+      source: {:extension, :discovery},
+      id: "fixture",
+      module: FixtureInferenceRoute,
+      display_name: "Fixture"
+    ]
+
+    assert {:ok, _} = InferenceRouteRegistry.register(registry, spec)
+
+    assert {:ok, _} =
+             InferenceRouteRegistry.register(
+               registry,
+               Keyword.merge(spec, source: {:extension, :other}, id: "other")
+             )
+
+    assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^parent}}, 2_000
+    assert {:ok, rows, nil, token} = ModelDiscovery.await(parent, nil, opts)
+
+    assert Enum.any?(
+             rows,
+             &match?(
+               %{selection: %{route: %{origin: {:contributed, "fixture", "fixture-model"}}}},
+               &1
+             )
+           )
+
+    assert :ok = InferenceRouteRegistry.unregister_source(registry, {:extension, :discovery})
+    refute ModelDiscovery.current?(parent, token)
+    assert {:ok, rows, nil, _} = ModelDiscovery.cached(parent)
+
+    assert Enum.any?(
+             rows,
+             &match?(%{selection: %{route: %{origin: {:contributed, "other", _}}}}, &1)
+           )
+
+    refute Enum.any?(
+             rows,
+             &match?(%{selection: %{route: %{origin: {:contributed, "fixture", _}}}}, &1)
+           )
+
+    assert {:ok, rows, nil, _} = ModelDiscovery.await(parent, nil, opts)
+    assert Enum.any?(rows, &(&1.selection.route.request_provider == :openai))
+  end
+
+  test "an injected ready report admits before inventory publication and binds the exact route",
+       %{opts: opts, registry: registry} do
+    parent = self()
+
+    opts =
+      Keyword.put(opts, :snapshot_fn, fn ->
+        send(parent, {:snapshot_pending, self()})
+
+        receive do
+          :finish -> Snapshot.new(%{}, nil)
+        end
+      end)
+
+    spec = fixture_spec()
+    assert {:ok, reporter} = InferenceRouteRegistry.register(registry, spec)
+
+    assert :ok =
+             InferenceRouteRegistry.report_status(
+               registry,
+               reporter,
+               {:ready, "fixture@example.com"}
+             )
+
+    selection = fixture_selection(opts)
+
+    assert {:ok, proof} = ModelDiscovery.route_admission(parent, selection, opts)
+    assert_receive {:snapshot_pending, snapshot_worker}, 2_000
+    assert {:ok, [], _, _} = ModelDiscovery.cached(parent)
+    assert :ok = ModelDiscovery.validate_route_admission(proof)
+
+    assert :ok = InferenceRouteRegistry.report_usage(registry, reporter, [])
+    assert :ok = ModelDiscovery.validate_route_admission(proof)
+
+    assert :ok = InferenceRouteRegistry.report_status(registry, reporter, {:ready, "other"})
+    assert {:error, _} = ModelDiscovery.validate_route_admission(proof)
+    assert {:error, account_error} = ModelDiscovery.route_admission(parent, selection, opts)
+    assert account_error =~ "account changed"
+
+    assert :ok =
+             InferenceRouteRegistry.report_status(
+               registry,
+               reporter,
+               {:unavailable, :not_signed_in, FixtureInferenceRoute.remedy()}
+             )
+
+    assert {:error, remedy} = ModelDiscovery.route_admission(parent, selection, opts)
+    assert remedy == FixtureInferenceRoute.remedy()
+
+    assert :ok =
+             InferenceRouteRegistry.report_status(
+               registry,
+               reporter,
+               {:ready, "fixture@example.com"}
+             )
+
+    assert {:ok, before_registration} = ModelDiscovery.route_admission(parent, selection, opts)
+    assert {:ok, _new_reporter} = InferenceRouteRegistry.register(registry, spec)
+    assert {:error, _} = ModelDiscovery.validate_route_admission(before_registration)
+
+    send(snapshot_worker, :finish)
+    assert {:ok, _, _, _} = ModelDiscovery.await(parent, nil, opts)
+  end
+
+  @tag :tmp_dir
+  test "a joining session cannot admit stale ready evidence during a same-account API replacement",
+       %{opts: opts, registry: registry, tmp_dir: dir} do
+    parent = self()
+    other = start_supervised!({Agent, fn -> nil end})
+    config_dir = Path.join(dir, "config")
+    alias_dir = Path.join(dir, "alias")
+    File.mkdir_p!(config_dir)
+    File.ln_s!(config_dir, alias_dir)
+    credential_opts = [config_dir: config_dir, env: %{}]
+    path = MingaAgent.Credentials.credentials_path(credential_opts)
+    File.mkdir_p!(Path.dirname(path))
+    write_route_file(path, "hang", parent)
+    opts = Keyword.put(opts, :credential_opts, credential_opts)
+
+    assert {:ok, reporter} = InferenceRouteRegistry.register(registry, fixture_spec())
+    assert :ok = InferenceRouteRegistry.report_status(registry, reporter, {:ready, "never"})
+    selection = fixture_selection(opts)
+
+    # A context that has never read the file cannot rely on the ready report.
+    assert {:error, refreshing} = ModelDiscovery.route_admission(parent, selection, opts)
+    assert refreshing =~ "refreshing"
+    assert_receive {:fixture_availability_worker, "fixture", old_probe}, 2_000
+
+    writer_opts = Keyword.put(credential_opts, :config_dir, alias_dir)
+    assert :ok = MingaAgent.Credentials.store("openai", "new-key", writer_opts)
+    assert_receive {:fixture_availability_worker, "fixture", current_probe}, 2_000
+    refute old_probe == current_probe
+
+    send(old_probe, :never)
+    assert :unavailable = ModelDiscovery.cached(other)
+    assert {:error, refreshing} = ModelDiscovery.route_admission(other, selection, opts)
+    assert refreshing =~ "refreshing"
+    assert {:ok, rows, _, _} = ModelDiscovery.cached(other)
+    refute Enum.any?(rows, &(&1.selection.route.request_provider == :contributed))
+
+    # A newer report with the same account label still supersedes the probe.
+    assert :ok = InferenceRouteRegistry.report_status(registry, reporter, {:ready, "never"})
+    send(current_probe, :never)
+    assert {:ok, _, _, _} = ModelDiscovery.await(parent, nil, opts)
+    assert {:error, refreshing} = ModelDiscovery.route_admission(other, selection, opts)
+    assert refreshing =~ "refreshing"
+    assert_receive {:fixture_availability_worker, "fixture", retry_probe}, 2_000
+    send(retry_probe, :never)
+    assert {:ok, _, _, _} = ModelDiscovery.await(other, nil, opts)
+    assert {:ok, proof} = ModelDiscovery.route_admission(other, selection, opts)
+    assert :ok = ModelDiscovery.validate_route_admission(proof)
+
+    # An external atomic replacement is visible at commit even before polling.
+    replacement = path <> ".replacement"
+    write_route_file(replacement, "hang", parent)
+    File.rename!(replacement, path)
+    assert {:error, _} = ModelDiscovery.validate_route_admission(proof)
+    assert {:error, refreshing} = ModelDiscovery.route_admission(other, selection, opts)
+    assert refreshing =~ "refreshing"
+    assert_receive {:fixture_availability_worker, "fixture", replacement_probe}, 2_000
+    send(replacement_probe, :never)
+    assert {:ok, _, _, _} = ModelDiscovery.await(other, nil, opts)
+    assert {:ok, new_proof} = ModelDiscovery.route_admission(other, selection, opts)
+    assert :ok = ModelDiscovery.validate_route_admission(new_proof)
+
+    assert :ok = MingaAgent.Credentials.store("openai", "another-key", writer_opts)
+    assert {:error, _} = ModelDiscovery.validate_route_admission(new_proof)
+    assert_receive {:fixture_availability_worker, "fixture", final_probe}, 2_000
+    send(final_probe, :never)
+    assert {:ok, _, _, _} = ModelDiscovery.await(other, nil, opts)
+    assert {:ok, last_proof} = ModelDiscovery.route_admission(other, selection, opts)
+    Agent.stop(other)
+    assert {:error, _} = ModelDiscovery.validate_route_admission(last_proof)
+  end
+
+  @tag :tmp_dir
+  test "an API credential replacement cannot republish old ready route inventory", %{
+    opts: opts,
+    registry: registry,
+    tmp_dir: dir
+  } do
+    parent = self()
+    credential_opts = [config_dir: dir, env: %{}, oauth_path: Path.join(dir, "oauth.json")]
+    path = MingaAgent.Credentials.credentials_path(credential_opts)
+    File.mkdir_p!(Path.dirname(path))
+    write_route_file(path, "ready", parent)
+    opts = Keyword.put(opts, :credential_opts, credential_opts)
+
+    assert {:ok, _} =
+             InferenceRouteRegistry.register(registry,
+               source: {:extension, :route_refresh},
+               id: "fixture",
+               module: FixtureInferenceRoute,
+               display_name: "Fixture"
+             )
+
+    ModelDiscovery.register(parent, nil, opts)
+    assert_receive {:fixture_availability_checked, "fixture", _first}, 2_000
+    assert {:ok, rows, nil, _} = ModelDiscovery.await(parent, nil, opts)
+    assert Enum.any?(rows, &(&1.selection.route.request_provider == :contributed))
+
+    write_route_file(path, "hang", parent)
+    assert :ok = MingaAgent.Credentials.store("openai", "new-key", credential_opts)
+    assert_receive {:fixture_availability_worker, "fixture", blocked}, 2_000
+
+    assert {:ok, rows, _, _} =
+             await_snapshot(parent, fn {:ok, rows, _, _} ->
+               Enum.any?(rows, &(&1.selection.route.request_provider == :openai))
+             end)
+
+    refute Enum.any?(rows, &(&1.selection.route.request_provider == :contributed))
+    send(blocked, :never)
+    assert {:ok, rows, nil, _} = ModelDiscovery.await(parent, nil, opts)
+
+    assert Enum.any?(rows, fn candidate ->
+             candidate.selection.route.request_provider == :contributed and
+               candidate.inference_route.status.availability == {:ready, "never"}
+           end)
+  end
+
+  @tag :tmp_dir
+  test "a route check waiter cannot accept a replacement registration", %{
+    opts: opts,
+    registry: registry,
+    tmp_dir: dir
+  } do
+    parent = self()
+    credential_opts = [config_dir: dir, env: %{}, oauth_path: Path.join(dir, "oauth.json")]
+    path = MingaAgent.Credentials.credentials_path(credential_opts)
+    File.mkdir_p!(Path.dirname(path))
+    write_route_file(path, "hang", parent)
+    opts = Keyword.put(opts, :credential_opts, credential_opts)
+
+    spec = [
+      source: {:extension, :route_waiter},
+      id: "fixture",
+      module: FixtureInferenceRoute,
+      display_name: "Fixture"
+    ]
+
+    assert {:ok, _} = InferenceRouteRegistry.register(registry, spec)
+    waiter = Task.async(fn -> ModelDiscovery.check_route(parent, nil, opts, "fixture") end)
+    assert_receive {:fixture_availability_worker, "fixture", old_probe}, 2_000
+
+    assert {:ok, _} =
+             InferenceRouteRegistry.register(registry, spec,
+               config: [models: [FixtureInferenceRoute.model(id: "replacement")]]
+             )
+
+    assert_receive {:fixture_availability_worker, "fixture", new_probe}, 2_000
+    send(old_probe, :never)
+    assert Task.await(waiter) == {:error, :not_found}
+    send(new_probe, :never)
+    assert {:ok, rows, nil, _} = ModelDiscovery.await(parent, nil, opts)
+
+    assert Enum.any?(
+             rows,
+             &match?(
+               %{selection: %{route: %{origin: {:contributed, "fixture", "replacement"}}}},
+               &1
+             )
+           )
+  end
+
+  test "authoritative remote read carries an ordered revision", %{opts: opts} do
+    parent = self()
+    ModelDiscovery.register(parent, nil, opts)
+    assert {:ok, [candidate], nil, _} = ModelDiscovery.await(parent, nil, opts)
+
+    assert {:ok, [^candidate], nil, first} =
+             MingaAgent.Session.remote_cached_available_models(parent)
+
+    ModelDiscovery.selection_changed(parent, candidate.selection)
+
+    assert {:ok, [%{current: true}], nil, second} =
+             await_snapshot(parent, fn {:ok, rows, _, _} -> Enum.any?(rows, & &1.current) end)
+             |> then(fn _ -> MingaAgent.Session.remote_cached_available_models(parent) end)
+
+    assert second > first
+  end
+
+  defp fixture_spec do
+    [
+      source: {:extension, :route_admission},
+      id: "fixture",
+      module: FixtureInferenceRoute,
+      display_name: "Fixture"
+    ]
+  end
+
+  defp fixture_selection(opts) do
+    resolver_opts = Keyword.put(opts[:resolver_opts], :config, opts[:config])
+    assert {:ok, selection} = ModelResolver.resolve("fixture:fixture-model", resolver_opts)
+    selection
+  end
+
+  defp write_route_file(path, mode, owner) do
+    File.write!(
+      path,
+      JSON.encode!(%{
+        "routes" => %{
+          "fixture" => %{
+            "env" => %{
+              "FIXTURE_AVAILABILITY" => mode,
+              "FIXTURE_OBSERVER" => FixtureInferenceRoute.observer_env(owner),
+              "FIXTURE_PROBE_CONTROL" => FixtureInferenceRoute.observer_env(owner)
+            }
+          }
+        }
+      })
+    )
+  end
+
+  defp await_snapshot(session, predicate) do
+    snapshot = ModelDiscovery.cached(session)
+
+    if snapshot != :unavailable and predicate.(snapshot) do
+      snapshot
+    else
+      assert_receive {:minga_event, :agent_model_discovery_changed, %{session: ^session}}, 3_000
+      await_snapshot(session, predicate)
+    end
+  end
+
+  defp put_resolver(opts, key, value),
+    do: Keyword.update!(opts, :resolver_opts, &Keyword.put(&1, key, value))
+end

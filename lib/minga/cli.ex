@@ -716,9 +716,11 @@ defmodule Minga.CLI do
     case MingaAgent.Runtime.start_gateway(port: port, ip: ip, auth_token: auth_token) do
       {:ok, _pid} ->
         Minga.Log.info(:agent, "Headless Gateway listening on #{:inet.ntoa(ip)}:#{port}")
+        MingaAgent.ModelDiscovery.preload()
 
       {:error, {:already_started, _pid}} ->
         Minga.Log.info(:agent, "Headless Gateway already running on #{:inet.ntoa(ip)}:#{port}")
+        MingaAgent.ModelDiscovery.preload()
 
       {:error, reason} ->
         abort_startup("Failed to start Gateway: #{inspect(reason)}")

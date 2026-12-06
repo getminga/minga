@@ -90,14 +90,14 @@ defmodule MingaAgent.CodexModels do
   @doc "Explains discovery failure without exposing credentials or response bodies."
   @spec message(term()) :: String.t()
   def message({:http_status, 401}),
-    do: "Codex model discovery requires a new login. Run /login, then reopen /model."
+    do: "Codex model discovery requires a new login. Run /login."
 
   def message(:not_loaded),
-    do: "Codex model availability is still being checked. Reopen /model when the check finishes."
+    do: "Checking which models are available to this Codex account."
 
   def message(_reason),
     do:
-      "Could not verify the models available to this Codex account. Retry /model or choose a configured API-key route."
+      "Could not verify the models available to this Codex account. Retry the connection or choose a configured API-key route."
 
   @spec collect_model(term(), {:ok, MapSet.t(String.t()), MapSet.t(String.t())}) ::
           {:cont, {:ok, MapSet.t(String.t()), MapSet.t(String.t())}}

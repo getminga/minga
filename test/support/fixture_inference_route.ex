@@ -79,8 +79,22 @@ defmodule MingaAgent.Test.FixtureInferenceRoute do
       "ready" -> {:ready, Map.get(env, "FIXTURE_ACCOUNT", "fixture@example.com")}
       "unavailable" -> {:unavailable, :not_signed_in, @remedy}
       "raise" -> raise "fixture availability failed"
-      "hang" -> receive(do: (:never -> {:ready, "never"}))
+      "hang" -> await_fixture_probe(route_id, env)
       "invalid" -> :ready
+    end
+  end
+
+  @spec await_fixture_probe(String.t(), map()) :: MingaAgent.InferenceRoute.availability()
+  defp await_fixture_probe(route_id, env) do
+    if observer = Map.get(env, "FIXTURE_PROBE_CONTROL") do
+      send(
+        :erlang.list_to_pid(String.to_charlist(observer)),
+        {:fixture_availability_worker, route_id, self()}
+      )
+    end
+
+    receive do
+      :never -> {:ready, "never"}
     end
   end
 

@@ -171,6 +171,16 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       else: MingaEditor.schedule_render(next, 16)
   end
 
+  def dispatch(state, :agent_model_discovery_changed, %{session: session}, _msg)
+      when is_pid(session) do
+    next =
+      state
+      |> AgentModelSource.discovery_changed(session)
+      |> MingaEditor.Commands.AgentSubStates.model_discovery_changed(session)
+
+    if next == state, do: state, else: MingaEditor.schedule_render(next, 16)
+  end
+
   def dispatch(
         state,
         :command_done,

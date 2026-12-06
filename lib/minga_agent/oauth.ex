@@ -181,7 +181,7 @@ defmodule MingaAgent.OAuth do
   def write_oauth_file(tokens, path \\ oauth_path(), opts \\ []) do
     case Store.install(path, oauth_file_payload(tokens), opts) do
       :ok ->
-        :ok
+        notify_discovery(path)
 
       {:error, :oauth_file_busy} ->
         {:error, "OAuth credentials are busy. Try again after the current request finishes."}
@@ -193,7 +193,17 @@ defmodule MingaAgent.OAuth do
 
   @doc "Removes the Codex OAuth entry without touching other providers."
   @spec revoke_oauth_file(String.t()) :: :ok | {:error, term()}
-  def revoke_oauth_file(path), do: Store.remove(path, @provider_key)
+  def revoke_oauth_file(path) do
+    with :ok <- Store.remove(path, @provider_key),
+         do: notify_discovery(path)
+  end
+
+  @spec notify_discovery(String.t()) :: :ok
+  defp notify_discovery(path) do
+    if Process.whereis(MingaAgent.ModelDiscovery),
+      do: MingaAgent.ModelDiscovery.credential_file_changed(path, :oauth),
+      else: :ok
+  end
 
   @doc "Resolves the Codex OAuth credential in coordination with install and revoke."
   @spec resolve_oauth_file(String.t()) ::

@@ -13,16 +13,14 @@ defmodule MingaAgent.Test.ModelPickerSession do
 
   @impl true
   @spec handle_call(
-          :begin_model_discovery
-          | :get_available_models
+          :get_available_models
           | :inference_route_context
           | {:set_model_for_target, MingaAgent.Session.ConnectionTarget.t(), String.t()},
           GenServer.from(),
           candidates()
         ) ::
-          {:reply, :local | {:ok, candidates()} | :ok | {:error, :unsupported | :missing_model},
+          {:reply, {:ok, candidates()} | :ok | {:error, :unsupported | :missing_model},
            candidates()}
-  def handle_call(:begin_model_discovery, _from, candidates), do: {:reply, :local, candidates}
 
   def handle_call(:inference_route_context, _from, candidates),
     do: {:reply, {:error, :unsupported}, candidates}
