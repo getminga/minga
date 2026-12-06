@@ -150,6 +150,7 @@ Two ways to review, for two situations.
 - The task with its state and summary ("Done 3 min ago · 3 files · +40 −12").
 - "Unreviewed" and "Kept" sections as a tree of files and changes, each change described in words ("@@ 231 replaced 1 line with 3").
 - Keys in the header: `y` keep, `n` reject, `=` diff, `Y` keep all, `]h` next, `↩` go to, `q` close.
+- In the terminal, the Review keys live in the bottom border. When all offered key and label pairs cannot fit there, `? More` (or `?…` in a compact split) opens a temporary list with complete clickable hints. Press `esc` or `?` to dismiss the list without moving the selected change.
 - `:Minga review` also fills the quickfix list with unreviewed changes, so `]q` and `:cdo` work.
 - On macOS, the pane header names `*minga-review*`, the title says `chrome_state.ex review · lib/minga_editor/session`, and the modeline names the selected source file and change position. The source facts disappear when no change is selected.
 

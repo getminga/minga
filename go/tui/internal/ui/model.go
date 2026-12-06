@@ -63,6 +63,7 @@ type Model struct {
 	taskReviewPaint    *taskReviewPaint
 	taskReviewFit      taskReviewFit
 	taskReviewKeys     *taskReviewKeyPresentation
+	taskReviewExpanded taskReviewMore
 	gitStatusHits      *gitStatusHits
 	gitHitRevision     uint64
 	reviewHitRevision  uint64
@@ -406,6 +407,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.ClearScreen
 		}
 	case tea.WindowSizeMsg:
+		m.taskReviewExpanded = taskReviewMore{}
 		m.width = msg.Width
 		m.height = msg.Height
 		// Resize is a structural change: every cached line was composed at the
@@ -437,9 +439,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case presentedReviewChoice:
 		m.sendSemanticInput(protocol.EncodeGUISemanticItemActivate(4, 1, msg.generation, []byte(msg.choice)))
 	case presentedTaskReviewKey:
-		if msg.target.Offer != 0 {
+		if m.currentTaskReviewDecision(msg) {
 			m.sendSemanticInput(protocol.EncodeTaskReviewDecision(msg.target.Window, msg.target.Generation, msg.target.Offer, msg.kind))
 		}
+	case presentedTaskReviewFieldKey:
+		target := msg.hit.target
+		if m.currentTaskReviewFieldKey(msg) {
+			m.sendSemanticInput(protocol.EncodeTaskReviewField(target.Window, target.Generation, target.Offer, msg.hit.line, msg.hit.field))
+		}
+	case presentedTaskReviewMore:
+		m.toggleTaskReviewMore(msg.more, msg.expanded)
 	case tea.KeyPressMsg:
 		component, _ := m.focusedComponent()
 		if component == "agent_queue" || component == "act_menu" {
@@ -580,6 +589,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break // The press could belong to either side of the terminal write.
 		}
 		if hit.claimed && !hit.maskedGit && !hit.sidebarModal {
+			if hit.taskReview.target.Window != 0 {
+				if !m.currentTaskReviewPress(hit.taskReview) {
+					break
+				}
+				if hit.taskReview.more.target.Window != 0 {
+					m.toggleTaskReviewMore(hit.taskReview.more, hit.taskReview.expanded)
+					break
+				}
+			}
 			if hit.output.target.offer != 0 {
 				m.outputDrawerIntent(hit.output.target, hit.output.intent)
 			}
@@ -883,6 +901,9 @@ func (m *Model) composeBody() string {
 	m.lineCache.resetCounters()
 	var gutterHits []gutterActHit
 	content, hits, fitted := m.renderBody(&gutterHits)
+	if m.taskReviewExpanded.target.Window != 0 && (m.taskReviewPaint == nil || m.taskReviewPaint.moreLayer == nil) {
+		m.taskReviewExpanded = taskReviewMore{}
+	}
 	m.fittedBody = fitted
 	if !slices.Equal(m.gutterHits, gutterHits) {
 		m.gutterHitRevision++

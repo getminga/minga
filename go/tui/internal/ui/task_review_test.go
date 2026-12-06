@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	renderframe "github.com/getminga/minga/go/internal/frame"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
@@ -49,6 +50,10 @@ func reviewTestToolbar() []generated.TaskReviewNode {
 }
 
 func reviewTreeFixture(t *testing.T, out chan []byte) (Model, protocol.Command) {
+	return reviewTreeFixtureSized(t, out, 80, 24, 39, 8)
+}
+
+func reviewTreeFixtureSized(t *testing.T, out chan []byte, cols, height, reviewCols, reviewRows uint16) (Model, protocol.Command) {
 	t.Helper()
 	nodes := []generated.TaskReviewNode{
 		reviewNode("task", "", 0, generated.TaskReviewNodeKindTask, 0, reviewField(generated.TaskReviewFieldRoleTitle, "Fix plan limits", 0)),
@@ -80,10 +85,10 @@ func reviewTreeFixture(t *testing.T, out chan []byte) (Model, protocol.Command) 
 	window := rankWindow(rows, 0, 0)
 	window.CursorVisible, window.CursorRow, window.CursorCol = true, 3, uint16(displayWidth("│ └─ "))
 	window.Rows[3].Spans = []protocol.Span{{StartCol: window.CursorCol, EndCol: window.CursorCol + 2, FG: 0xffffff, BG: 0x223344}}
-	window.Geometry.TotalRect = protocol.Rect{Width: 39, Height: 8}
-	window.Geometry.ContentRect = protocol.Rect{Row: 1, Col: 1, Width: 37, Height: 6}
+	window.Geometry.TotalRect = protocol.Rect{Width: reviewCols, Height: reviewRows}
+	window.Geometry.ContentRect = protocol.Rect{Row: 1, Col: 1, Width: reviewCols - 2, Height: reviewRows - 2}
 	window.Geometry.TextRect = window.Geometry.ContentRect
-	window.Geometry.ViewportCols, window.Geometry.ViewportRows = 37, 6
+	window.Geometry.ViewportCols, window.Geometry.ViewportRows = reviewCols-2, reviewRows-2
 	window.ReviewFrame = generated.PaneReviewFrame{Flags: 3}
 	window.AccessibilityGeneration = 57
 	window.HiddenRowsSet = true
@@ -93,12 +98,12 @@ func reviewTreeFixture(t *testing.T, out chan []byte) (Model, protocol.Command) 
 	chrome.Chrome.TaskReview.ClosedGroups = []generated.TaskReviewFold{{Line: 5}}
 	owner := focusOwnerCommand(0, 0)
 	owner.Chrome.FocusOwner.WindowID = uint32(window.ID)
-	source := splitLabelWindow(2, 40, 40, 0, "other", "source original", 2001, 11, 0)
+	source := splitLabelWindow(2, reviewCols+1, cols-reviewCols-1, 0, "other", "source original", 2001, 11, 0)
 	for line := 1; line <= 4; line++ {
 		source.Window.Rows = append(source.Window.Rows, protocol.WindowRow{ID: uint64(2001 + line), BufferLine: uint32(line), SourceLines: 1, Text: "source untouched lower row"})
 	}
 	lease := protocol.Command{Kind: protocol.CommandTextPresentation, TextPresentation: protocol.TextPresentation{WindowID: 2, PresentationID: 42}}
-	model := applyTo(t, New(80, 24, out), beginFrame(1, 0), testThemeCommand(), protocol.Command{Kind: protocol.CommandWindowContent, Window: window}, source, lease, owner, chrome, commitFrame(1))
+	model := applyTo(t, New(cols, height, out), beginFrame(1, 0), testThemeCommand(), protocol.Command{Kind: protocol.CommandWindowContent, Window: window}, source, lease, owner, chrome, commitFrame(1))
 	if model.lastFrameOutcome != renderframe.Applied {
 		t.Fatalf("Review fixture rejected: %v", model.lastFrameOutcome)
 	}
@@ -301,42 +306,172 @@ func TestTaskReviewBulkOfferDoesNotRequireSelectedChange(t *testing.T) {
 	}
 }
 
+func reviewFullToolbar(diff string) []generated.TaskReviewNode {
+	return []generated.TaskReviewNode{
+		reviewNode("actions", "", 0xfffffff1, generated.TaskReviewNodeKindActions, 0,
+			reviewField(generated.TaskReviewFieldRoleKeepKey, "y", protocol.TaskReviewSelectedCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Keep", protocol.TaskReviewSelectedCommand),
+			reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
+			reviewField(generated.TaskReviewFieldRoleRejectKey, "n", protocol.TaskReviewSelectedCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Reject", protocol.TaskReviewSelectedCommand),
+			reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
+			reviewField(generated.TaskReviewFieldRoleKey, "=", protocol.TaskReviewSelectedCommand), reviewField(generated.TaskReviewFieldRoleAction, " "+diff, protocol.TaskReviewSelectedCommand),
+			reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
+			reviewField(generated.TaskReviewFieldRoleKey, "Y", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " Keep all", protocol.TaskReviewCommand),
+			reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
+			reviewField(generated.TaskReviewFieldRoleKey, "]h", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " Next", protocol.TaskReviewCommand),
+			reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
+			reviewField(generated.TaskReviewFieldRoleKey, "↩", protocol.TaskReviewSelectedCommand), reviewField(generated.TaskReviewFieldRoleAction, " Go to", protocol.TaskReviewSelectedCommand),
+			reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
+			reviewField(generated.TaskReviewFieldRoleKey, "q", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " Close", protocol.TaskReviewCommand)),
+		reviewNode("secondary", "", 0xfffffff2, generated.TaskReviewNodeKindActions, 0,
+			reviewField(generated.TaskReviewFieldRoleKey, "[h", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " Prev", protocol.TaskReviewCommand),
+			reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
+			reviewField(generated.TaskReviewFieldRoleKey, "Tab", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " Talk", protocol.TaskReviewCommand),
+			reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
+			reviewField(generated.TaskReviewFieldRoleKey, ":Minga review", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " Quickfix", protocol.TaskReviewCommand)),
+	}
+}
+
+func reviewKey(t *testing.T, model Model, key tea.Key) Model {
+	t.Helper()
+	model.View()
+	binding := model.taskReviewKeys.current
+	if binding == nil {
+		t.Fatal("missing Review keyboard binding")
+	}
+	updated, _ := model.Update(binding.capture(tea.KeyPressMsg(key)))
+	return updated.(Model)
+}
+
 func TestTaskReviewCompactFooterKeepsDecisionAndDiffLabels(t *testing.T) {
-	for _, diff := range []string{"Diff", "Hide diff"} {
-		t.Run(diff, func(t *testing.T) {
-			model, chrome := reviewTreeFixture(t, nil) // 80×24, Review beside source
-			actions := reviewNode("actions", "", 0xfffffff1, generated.TaskReviewNodeKindActions, 0,
-				reviewField(generated.TaskReviewFieldRoleKeepKey, "y", protocol.TaskReviewSelectedCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Keep", protocol.TaskReviewSelectedCommand),
-				reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
-				reviewField(generated.TaskReviewFieldRoleRejectKey, "n", protocol.TaskReviewSelectedCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Reject", protocol.TaskReviewSelectedCommand),
-				reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
-				reviewField(generated.TaskReviewFieldRoleKey, "=", protocol.TaskReviewSelectedCommand), reviewField(generated.TaskReviewFieldRoleAction, " "+diff, protocol.TaskReviewSelectedCommand),
-				reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
-				reviewField(generated.TaskReviewFieldRoleKey, "Y", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " Keep all", protocol.TaskReviewCommand),
-				reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
-				reviewField(generated.TaskReviewFieldRoleKey, "]h", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " Next", protocol.TaskReviewCommand),
-				reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
-				reviewField(generated.TaskReviewFieldRoleKey, "↩", protocol.TaskReviewSelectedCommand), reviewField(generated.TaskReviewFieldRoleAction, " Go to", protocol.TaskReviewSelectedCommand),
-				reviewField(generated.TaskReviewFieldRolePlain, " ", 0),
-				reviewField(generated.TaskReviewFieldRoleKey, "q", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " Close", protocol.TaskReviewCommand))
+	for _, size := range []struct{ cols, rows, reviewCols uint16 }{{150, 38, 52}, {80, 24, 39}, {60, 24, 29}, {48, 24, 23}} {
+		for _, diff := range []string{"Diff", "Hide diff"} {
+			model, chrome := reviewTreeFixtureSized(t, nil, size.cols, size.rows, size.reviewCols, size.rows-1)
 			chrome.Chrome.TaskReview.ReplaceNodes = 0
-			chrome.Chrome.TaskReview.Nodes = []generated.TaskReviewNode{actions}
+			chrome.Chrome.TaskReview.Nodes = reviewFullToolbar(diff)
 			model = applyTo(t, model, beginFrame(2, 1), chrome, commitFrame(2))
-			view := model.View()
-			footer := strings.Split(renderedBody(model), "\n")[7]
-			if !strings.Contains(footer, "y Keep n Reject = "+diff+" Y all") {
-				t.Fatalf("compact Review lost labeled actions: %q", footer)
+			footer := strings.Split(renderedBody(model), "\n")[size.rows-2]
+			if !strings.Contains(footer, "?") || !strings.Contains(footer, "y Keep n Reject") {
+				t.Fatalf("%dx%d lost compact disclosure or decisions: %q", size.cols, size.rows, footer)
 			}
-			for _, index := range []uint16{0, 1, 3, 4, 6, 7, 9, 10} {
-				hit := findTaskReviewHit(t, model, actions.Line, index)
-				view.OnMouse(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: hit.box.X + hit.box.Width - 1, Y: hit.box.Y}))
-				click := model.presentedClick.take()
-				want := protocol.EncodeTaskReviewField(rankWindowID, reviewTestGeneration, 100, actions.Line, index)
-				if !click.claimed || !bytes.Equal(click.packet, want) {
-					t.Fatalf("visible field %d sent %x, want %x", index, click.packet, want)
+			if size.cols >= 80 && (!strings.Contains(footer, "= "+diff) || !strings.Contains(footer, "q")) {
+				t.Fatalf("%dx%d compact Review lost labeled decisions or close: %q", size.cols, size.rows, footer)
+			}
+			model = reviewKey(t, model, tea.Key{Code: '?', Text: "?"})
+			view := model.View()
+			plain := ansi.Strip(view.Content)
+			for _, label := range []string{"y Keep", "n Reject", "= " + diff, "Y Keep all", "]h Next", "↩ Go to", "q Close", "[h Prev", "Tab Talk", ":Minga review", "Quickfix", "? Back"} {
+				if !strings.Contains(plain, label) {
+					t.Fatalf("%dx%d missing full action %q:\n%s", size.cols, size.rows, label, plain)
 				}
 			}
-		})
+			layer := model.taskReviewPaint.moreLayer
+			if layer.GetX()+layer.Width() > int(size.reviewCols) {
+				t.Fatalf("%dx%d disclosure overlaps source", size.cols, size.rows)
+			}
+			for _, hit := range model.taskReviewPaint.moreHits {
+				view.OnMouse(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: hit.box.X + hit.box.Width - 1, Y: hit.box.Y}))
+				click := model.presentedClick.take()
+				want := protocol.EncodeTaskReviewField(rankWindowID, reviewTestGeneration, 100, hit.line, hit.field)
+				if !click.claimed || !bytes.Equal(click.packet, want) {
+					t.Fatalf("visible field %d/%d sent %x, want %x", hit.line, hit.field, click.packet, want)
+				}
+			}
+			model = reviewKey(t, model, tea.Key{Code: tea.KeyEsc})
+			if model.taskReviewPaint.moreLayer != nil || model.taskReviews[rankWindowID].Selected != 3 {
+				t.Fatal("disclosure changed the selected change or failed to dismiss")
+			}
+		}
+	}
+}
+
+func TestTaskReviewWideFooterShowsAllActionsWithoutDisclosure(t *testing.T) {
+	model, chrome := reviewTreeFixtureSized(t, nil, 150, 38, 110, 37)
+	chrome.Chrome.TaskReview.ReplaceNodes = 0
+	chrome.Chrome.TaskReview.Nodes = reviewFullToolbar("Diff")
+	model = applyTo(t, model, beginFrame(2, 1), chrome, commitFrame(2))
+	footer := strings.Split(renderedBody(model), "\n")[36]
+	for _, label := range []string{"y Keep", "n Reject", "= Diff", "Y Keep all", "]h Next", "↩ Go to", "q Close", "[h Prev", "Tab Talk", ":Minga review Quickfix"} {
+		if !strings.Contains(footer, label) {
+			t.Fatalf("wide footer lost %q: %q", label, footer)
+		}
+	}
+	if model.taskReviewPaint.more.target.Window != 0 {
+		t.Fatal("wide footer added an unnecessary disclosure")
+	}
+}
+
+func TestTaskReviewDisclosureInputUsesExactOffer(t *testing.T) {
+	out := make(chan []byte, 128)
+	model, chrome := reviewTreeFixtureSized(t, out, 80, 24, 39, 23)
+	chrome.Chrome.TaskReview.ReplaceNodes = 0
+	chrome.Chrome.TaskReview.Nodes = reviewFullToolbar("Diff")
+	model = applyTo(t, model, beginFrame(2, 1), chrome, commitFrame(2))
+	drainOutboundPackets(out)
+	box := model.taskReviewPaint.moreBox
+	moreClick := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: box.X, Y: box.Y})
+	model.View().OnMouse(moreClick)
+	updated, _ := model.Update(moreClick)
+	model = updated.(Model)
+	if model.taskReviewPaint.moreLayer == nil || len(drainOutboundPackets(out)) != 0 {
+		t.Fatal("pointer disclosure changed BEAM state")
+	}
+	oldView := model.View()
+	oldKeys := model.taskReviewKeys.current
+	goTo := model.taskReviewPaint.jump
+	model = reviewKey(t, model, tea.Key{Code: tea.KeyEnter})
+	if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeTaskReviewField(rankWindowID, reviewTestGeneration, 100, goTo.line, goTo.field)) {
+		t.Fatalf("Go to key did not name the displayed change: %x", packets)
+	}
+	var secondaryHit taskReviewHit
+	for _, hit := range model.taskReviewPaint.moreHits {
+		if hit.line == 0xfffffff2 {
+			secondaryHit = hit
+			break
+		}
+	}
+	click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: secondaryHit.box.X, Y: secondaryHit.box.Y})
+	model.View().OnMouse(click)
+	updated, _ = model.Update(click)
+	model = updated.(Model)
+	if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeTaskReviewField(rankWindowID, reviewTestGeneration, 100, secondaryHit.line, secondaryHit.field)) {
+		t.Fatalf("secondary pointer action lost exact field: %x", packets)
+	}
+	chrome.Chrome.TaskReview.Offer = 101
+	chrome.Chrome.TaskReview.SelectedLine = 6
+	chrome.Chrome.TaskReview.Nodes = nil
+	model = applyTo(t, model, beginFrame(3, 2), chrome, commitFrame(3))
+	drainOutboundPackets(out)
+	oldView.OnMouse(click)
+	updated, _ = model.Update(click)
+	model = updated.(Model)
+	model.Update(oldKeys.capture(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter})))
+	if packets := drainOutboundPackets(out); len(packets) != 0 || model.taskReviewPaint.moreLayer != nil {
+		t.Fatalf("old offer activated a field or retained the disclosure: %x", packets)
+	}
+	model = reviewKey(t, model, tea.Key{Code: 'y', Text: "y"})
+	if packets := drainOutboundPackets(out); len(packets) != 0 {
+		t.Fatalf("hidden selected change activated a decision: %x", packets)
+	}
+	model = reviewKey(t, model, tea.Key{Code: '?', Text: "?"})
+	beforeResize := model.View()
+	stale := model.taskReviewKeys.current
+	updated, _ = model.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	model = updated.(Model)
+	drainOutboundPackets(out)
+	beforeResize.OnMouse(click)
+	updated, _ = model.Update(click)
+	model = updated.(Model)
+	model.Update(stale.capture(tea.KeyPressMsg(tea.Key{Code: 'Y', Text: "Y"})))
+	if model.taskReviewPaint.moreLayer != nil || len(drainOutboundPackets(out)) != 0 {
+		t.Fatal("resize retained an old pointer or bulk key")
+	}
+	owner := focusOwnerCommand(0, 0)
+	owner.Chrome.FocusOwner.WindowID = 2
+	model = applyTo(t, model, beginFrame(4, 3), owner, commitFrame(4))
+	drainOutboundPackets(out)
+	model.Update(stale.capture(tea.KeyPressMsg(tea.Key{Code: '?', Text: "?"})))
+	if model.View().InputBinding != nil || len(drainOutboundPackets(out)) != 0 {
+		t.Fatal("stale Review key intercepted source input")
 	}
 }
 
