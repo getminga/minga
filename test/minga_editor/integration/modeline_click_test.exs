@@ -85,7 +85,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
       {session, pages} = inspect_rows(session, [], 120)
       assert Enum.join(pages) == String.replace(complete, "\n", "")
-      assert length(pages) > 10
+      assert Enum.count_until(pages, 11) == 11
 
       previous = inspection(session)
       session = Session.press(session, "k")

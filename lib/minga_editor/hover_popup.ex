@@ -129,20 +129,7 @@ defmodule MingaEditor.HoverPopup do
       Enum.flat_map_reduce(rows, {[], 0, 2}, fn {text, kind, destination}, {links, row, id} ->
         parts = String.split(text, "\n")
 
-        {style, links, next_id} =
-          case destination do
-            {:modeline, _occurrence} when id <= 65_535 ->
-              first = Enum.find_index(parts, &(String.trim(&1) != "")) || 0
-              first_text = Enum.at(parts, first)
-              byte = byte_size(first_text) - byte_size(String.trim_leading(first_text))
-              {{:hover_link, id}, [{row + first, byte, destination} | links], id + 1}
-
-            nil ->
-              {if(kind == :header, do: :bold, else: :plain), links, id}
-
-            {:modeline, _occurrence} ->
-              {:plain, links, id}
-          end
+        {style, links, next_id} = modeline_row_action(parts, kind, destination, links, row, id)
 
         {Enum.map(parts, &{[{&1, style}], kind}), {links, row + length(parts), next_id}}
       end)
@@ -157,6 +144,25 @@ defmodule MingaEditor.HoverPopup do
       modeline_origin: origin
     }
   end
+
+  @spec modeline_row_action(
+          [String.t()],
+          atom(),
+          destination() | nil,
+          list(),
+          non_neg_integer(),
+          pos_integer()
+        ) :: {atom() | {:hover_link, pos_integer()}, list(), pos_integer()}
+  defp modeline_row_action(parts, _kind, {:modeline, _} = destination, links, row, id)
+       when id <= 65_535 do
+    first = Enum.find_index(parts, &(String.trim(&1) != "")) || 0
+    first_text = Enum.at(parts, first)
+    byte = byte_size(first_text) - byte_size(String.trim_leading(first_text))
+    {{:hover_link, id}, [{row + first, byte, destination} | links], id + 1}
+  end
+
+  defp modeline_row_action(_parts, :header, nil, links, _row, id), do: {:bold, links, id}
+  defp modeline_row_action(_parts, _kind, _destination, links, _row, id), do: {:plain, links, id}
 
   @doc "Binds code hover actions to the observed buffer and source position."
   @spec bind_code(t(), code_source()) :: t()

@@ -348,34 +348,34 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
 
   @spec encode_modeline_segments(map()) :: iolist()
   defp encode_modeline_segments(%{left: left, right: right} = modeline) do
-    # A reserved non-fact record carries the active shortcut for the frontend's local overflow control.
-    right =
-      case Map.get(modeline, :inspection_key, "") do
-        "" ->
-          right
-
-        key ->
-          right ++
-            [
-              %Segment{
-                id: :modeline_inspection,
-                text: "",
-                fg: 0,
-                bg: 0,
-                target: :inspect_modeline,
-                key: key,
-                drop: 1
-              }
-            ]
-      end
+    inspection = inspection_segment(Map.get(modeline, :inspection_key, ""))
 
     Writer.new(@command)
     |> Writer.uint8(:modeline_version, @modeline_format)
     |> Writer.uint16(:modeline_left_count, Enum.count(left))
-    |> Writer.uint16(:modeline_right_count, Enum.count(right))
+    |> Writer.uint16(:modeline_right_count, Enum.count(right) + Enum.count(inspection))
     |> Writer.append(Enum.map(left, &encode_modeline_segment/1))
     |> Writer.append(Enum.map(right, &encode_modeline_segment/1))
+    |> Writer.append(inspection)
     |> Writer.to_iodata()
+  end
+
+  # A reserved non-fact record carries the active shortcut for the frontend's local overflow control.
+  @spec inspection_segment(String.t()) :: [iolist()]
+  defp inspection_segment(""), do: []
+
+  defp inspection_segment(key) do
+    [
+      encode_modeline_segment(%Segment{
+        id: :modeline_inspection,
+        text: "",
+        fg: 0,
+        bg: 0,
+        target: :inspect_modeline,
+        key: key,
+        drop: 1
+      })
+    ]
   end
 
   @spec encode_modeline_segment(Segment.t()) :: iolist()
