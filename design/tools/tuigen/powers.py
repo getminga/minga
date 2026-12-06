@@ -89,7 +89,7 @@ g5.box(0,0,15,W*2+3,FOCUS,SURF,title=[("*minga-health*",SUB),("  Terminal",TXT,"
 feat=[("24-bit colour","truecolor",True,"256 then 16 colours via colorprofile"),
       ("Curly and dotted underlines","SGR 4:3, 4:4",True,"plain underline"),
       ("Underline colour","SGR 58",True,"underline in text colour"),
-      ("Hyperlinks","OSC 8",True,"plain text paths, gf still opens them"),
+      ("External URL hyperlinks","OSC 8",None,"plain URL text"),
       ("Kitty keyboard protocol","CSI u",True,"⌘ keys map to SPC equivalents"),
       ("Desktop notifications","OSC 777 (foot)",True,"in-app attention; bell only if enabled"),
       ("Tab title","OSC 2 / CSI t",True,"leave existing title unchanged"),
@@ -98,10 +98,11 @@ feat=[("24-bit colour","truecolor",True,"256 then 16 colours via colorprofile"),
       ("Synchronized output","mode 2026",True,"frames may tear on fast scroll"),
       ("Focus reporting","mode 1004",True,"no unfocused dimming"),
       ("Clipboard","OSC 52",True,"system clipboard via pbcopy")]
-g5.segs(1,3,[("Feature".ljust(33),DIM,None,"b"),("Protocol".ljust(18),DIM,None,"b"),("Status".ljust(10),DIM,None,"b"),("If missing, Minga uses",DIM,None,"b")])
+g5.segs(1,3,[("Feature".ljust(33),DIM,None,"b"),("Protocol".ljust(18),DIM,None,"b"),("Status".ljust(14),DIM,None,"b"),("If missing, Minga uses",DIM,None,"b")])
 for i,(f,proto,ok,fb) in enumerate(feat):
     r=2+i
-    g5.segs(r,3,[(("● " if ok else "○ "),GREEN if ok else SAND),(f.ljust(31),TXT),(proto.ljust(18),SUB),(("yes" if ok else "fallback").ljust(10),GREEN if ok else SAND),(fb,DIM if ok else SAND)])
+    status, color = ("not used yet", DIM) if ok is None else ("yes", GREEN) if ok else ("fallback", SAND)
+    g5.segs(r,3,[(("● " if ok else "○ "),color),(f.ljust(31),TXT),(proto.ljust(18),SUB),(status.ljust(14),color),(fb,SAND if ok is False else DIM)])
 f5=frame("5  :checkhealth terminal","what this terminal can do, and what Minga falls back to",g5.html("tg small"))
 
 body=f'''<div style="display:flex;flex-direction:column;gap:16px;width:1130px">
@@ -109,11 +110,11 @@ body=f'''<div style="display:flex;flex-direction:column;gap:16px;width:1130px">
 <div style="display:flex;gap:18px;align-items:flex-start"><div style="width:556px">{f3}</div><div style="width:556px">{f4}</div></div>
 <div>{f5}</div></div>'''
 annot="""<h4>Terminal powers</h4>
-<div class="it">Bubble Tea v2 and Lip Gloss v2 can do more than draw cells. Each power is detected at startup, listed in <code>:checkhealth terminal</code>, and degrades quietly.</div>
+<div class="it">Bubble Tea v2 and Lip Gloss v2 can do more than draw cells. Powers Minga uses are detected at startup, listed in <code>:checkhealth terminal</code>, and degrade quietly. Planned powers read "not used yet".</div>
 <div class="it"><span class="k">1</span> the window title (OSC 2, set from the Bubble Tea view) reads "● Minga needs you"; OSC 9;4 draws progress in the tab while Minga works; OSC 777 raises an opted-in desktop notification on supported foot terminals only when a background task starts needing you. Unknown terminals keep in-app attention and an independently opted-in bell.</div>
 <div class="it">Direct foot saves the preceding title once (CSI 22;2t) and restores it on exit (CSI 23;2t). Without verified restoration, Minga leaves the existing title alone.</div>
 <div class="it"><span class="k">2</span> Bubble Tea v2 keyboard enhancements enable the Kitty protocol: ⌘ passes through, Tab and ⌃I differ, Esc is instant.</div>
 <div class="it"><span class="k">3</span> <code>tea.FocusMsg</code> and <code>tea.BlurMsg</code>: dim borders and a hollow cursor when the terminal loses focus.</div>
 <div class="it"><span class="k">4</span> every colour role is a <code>lipgloss.LightDark</code> pair; <code>tea.BackgroundColorMsg</code> picks the side.</div>
-<div class="it"><span class="k">5</span> a normal buffer built with <code>lipgloss/table</code>. A missing feature is a fallback, never an error.</div>"""
+<div class="it"><span class="k">5</span> a normal buffer built with <code>lipgloss/table</code>. A missing feature is a fallback, never an error. External URL capability detection and general OSC 8 presentation are planned; diagnostic and Quickfix row navigation is already independent of the terminal's hyperlink support. Planned output references use exact in-editor actions too.</div>"""
 open(OUT_DIR+"/V41TuiTerminalPowers.dc.html","w").write(page("TUI: terminal powers",body,annot))

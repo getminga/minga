@@ -66,9 +66,9 @@ for i,(t,c,bg) in enumerate(out):
     else:
         g.put(r,2,plain[:TW-4],col,b)
 tmode(g,18,parts=[(" *minga-output* ",G.TXT,"#30313a","b"),(" ◆ 1 failed ",G.RED,"#3a2328","b")],right=" 5:4 ")
-write("Batch2_minga_task_output.dc.html",board("Batch 2: a task's output",("o on a failed or waiting row","the run's output as a read-only buffer; the failure is highlighted and its paths open"),mac,"",tterm(g,"TUI","same buffer, paths are OSC 8 links"),
+write("Batch2_minga_task_output.dc.html",board("Batch 2: a task's output",("o on a failed or waiting row","target: read-only output buffer with highlighted failures and exact local references"),mac,"",tterm(g,"TUI","planned exact in-editor references, independent of OSC 8"),
  [("r","minga.tasks.working (retry the task)"),("f","minga.conversation (asks Minga to fix it, with this output attached)"),("↩ on a file:line","edit.plain (opens the file at that line)"),("]] / [[","next / previous failure"),("q","minga.tasks.list")],
- "Read only: Vim motions, search and yank work, nothing edits the log. A waiting task's output shows the same buffer with the Waiting state and its retry time."))
+ "Read only: Vim motions, search and yank work, nothing edits the log. A waiting task's output shows the same buffer with the Waiting state and its retry time. Today's Tasks output drawer only opens the first matching reference with Enter. Highlighted failures and exact per-reference navigation are target behavior, not shipped. Runs S1 (#4389) owns the shared output matcher."))
 
 # ===== 3. start.first_run
 def opt(sel,label,note=""):

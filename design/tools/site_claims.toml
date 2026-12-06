@@ -13,17 +13,19 @@ pattern = "checkhealth"
 paths = ["lib", "go/tui"]
 reason = "no :checkhealth ex command"
 
+# Generic output location actions belong to Runs S1. A matcher alone is not a reason to promote copy before those actions ship.
 [[claim]]
 phrase = "clickable file:line"
-pattern = "\\]8;|Hyperlink"
-paths = ["go/tui"]
-reason = "the TUI does not emit OSC 8 links"
+pattern = "(?m)^defmodule Minga\\.Run\\.Matcher do"
+paths = ["lib/minga/run/matcher.ex"]
+reason = "generic exact in-editor output references are planned in Runs S1 (#4389); OSC 8 links do not prove them"
 
+# The general external URL claim is separate from the existing Review folder link.
 [[claim]]
 phrase = "OSC 8"
-pattern = "\\]8;|Hyperlink"
-paths = ["go/tui"]
-reason = "the TUI does not emit OSC 8 links"
+pattern = "\\.Hyperlink\\("
+paths = ["go/tui/internal/ui/agent_chat_panel.go"]
+reason = "general external URL hyperlink presentation is planned; the Review directory link does not prove it"
 
 [[claim]]
 phrase = "tab progress"

@@ -32,14 +32,14 @@ Colours come from theme roles ([themes.md](themes.md)), never literals, and each
 
 ## Terminal capabilities
 
-Some features need a modern terminal. Each one is detected at startup and degrades quietly; none is required.
+Some features need a modern terminal. Minga detects the features it uses at startup and degrades quietly; none is required. Planned features are not reported as available.
 
 | Feature | Mechanism | Without it |
 |---|---|---|
 | 24-bit colour | truecolor | 256 or 16 colours via the colour profile; floating panels keep their plain border without a shadow when the blend cannot be drawn |
 | Curly and dotted underlines | SGR 4:3 and 4:4 | plain underline |
 | Underline colour | SGR 58 | underline in the text colour |
-| Clickable `file:line` | OSC 8 hyperlinks | plain text; `gf` still opens it |
+| External URL hyperlinks (planned) | OSC 8 hyperlinks | plain URL text |
 | Every key as pressed | Kitty keyboard protocol: ⌘ passes through, Tab differs from ⌃I, Enter from ⌃M, no Esc delay | keys map to their `SPC` equivalents; ⌘ shortcuts unavailable; Esc alone waits 50 ms (see [Keys](#keys)) |
 | "Needs you" outside the window | OSC 777 desktop notification on directly connected foot, opt-in | in-app attention and the independently opted-in bell |
 | Tab title | OSC 2 with title save and restore (CSI 22;2t and CSI 23;2t) | the existing title stays unchanged |
@@ -49,7 +49,9 @@ Some features need a modern terminal. Each one is detected at startup and degrad
 | Focus awareness | focus reporting (mode 1004) | no unfocused dimming |
 | Clipboard | OSC 52 | system clipboard tool |
 
-The terminal's answers arrive after startup, or never. Each feature is pending until the terminal answers or two seconds have passed; after that it is detected, or it uses its fallback, or it is missing when nothing replaces it. The frontend keeps one value for this and tells the BEAM the same value (`terminal_report` in [`docs/PROTOCOL.md`](../PROTOCOL.md)), so the report cannot differ from what is drawn.
+Local source references are not a terminal capability. In the diagnostics and Quickfix drawers, pressing Enter or clicking a row already opens its exact location inside the current Minga editor. The BEAM owns those typed targets. Test and command output references are planned through the Runs matcher ([#4389](https://github.com/getminga/minga/issues/4389)), and interactive terminal blocks through [#4060](https://github.com/getminga/minga/issues/4060) and [#4061](https://github.com/getminga/minga/issues/4061). Their keyboard and pointer actions must work without OSC 8; no local path is handed to an external opener or routed through a URI bridge. OSC 8 is a separate way to present genuine external URLs to the host terminal.
+
+The terminal's answers arrive after startup, or never. Each feature Minga uses is pending until the terminal answers or two seconds have passed; after that it is detected, or it uses its fallback, or it is missing when nothing replaces it. The frontend keeps one value for this and tells the BEAM the same value (`terminal_report` in [`docs/PROTOCOL.md`](../PROTOCOL.md)), so the report cannot differ from what is drawn.
 
 Styled underlines and the underline colour have no query that every terminal answers: iTerm and the VTE terminals draw them and answer no terminfo query. So each of the two is settled in one of three ways, and the frontend remembers which:
 
@@ -78,6 +80,8 @@ The choice reaches the terminal frontend when it starts, as the `MINGA_TERMINAL_
 Focus reporting does two jobs: when the terminal window loses focus, the borders that mark the focused pane or drawer take their quiet colour. The terminal itself draws the inactive cursor (for example, a hollow block in foot). Minga keeps the same pane, selection, cursor position and draft, so focus returning restores the editing presentation. If the terminal never reports focus, Minga keeps its foreground appearance and does not treat it as being in the background. Focus reporting also lets "needs you" escalate to a notification because you are not looking.
 
 `:checkhealth terminal` opens a page listing each feature: whether this terminal has it, how Minga found out (the terminal answered, it is a terminal known to have it, the terminal did not answer, or you forced it), and what Minga uses instead when it does not. Users should never have to guess why two terminals behave differently. A feature Minga does not use in a terminal yet reads "not used yet", never "missing". In the macOS app the page says in one sentence that this is not a terminal. `:checkhealth` on its own lists the pages that exist.
+
+The hyperlink capability describes external URL presentation only. Its detection and general URL rendering are not implemented yet, so the design calls for "not used yet", not a claim that the terminal can open local file locations. Today's Help still uses the old "Clickable file:line" label; that label and its fallback text do not describe working local navigation. Local navigation is not gated by this report.
 
 The page opens below the current pane in the read-only Help buffer. Scroll with the usual motions or the wheel. Press `q`, `Esc`, or `SPC b d` to return to the pane you opened it from. Running another Help command reuses the open split.
 
