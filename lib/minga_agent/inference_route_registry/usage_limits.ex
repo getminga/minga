@@ -37,24 +37,30 @@ defmodule MingaAgent.InferenceRouteRegistry.UsageLimits do
 
   def request_succeeded(%__MODULE__{} = limits, nil), do: limits
 
-  @doc "Marks each candidate whose route has a limit still in force at `now`."
+  @doc "Marks fresh candidates whose route has a limit still in force at `now`."
   @spec annotate(t(), [ModelCandidate.t()], DateTime.t()) :: [ModelCandidate.t()]
   def annotate(%__MODULE__{routes: routes}, candidates, _now) when routes == %{}, do: candidates
 
-  def annotate(%__MODULE__{routes: routes}, candidates, %DateTime{} = now) do
+  def annotate(%__MODULE__{} = limits, candidates, %DateTime{} = now),
+    do: reconcile(limits, candidates, now)
+
+  @doc "Replaces resident annotations with current limits, including cleared and expired limits."
+  @spec reconcile(t(), [ModelCandidate.t()], DateTime.t()) :: [ModelCandidate.t()]
+  def reconcile(%__MODULE__{routes: routes}, candidates, _now) when routes == %{},
+    do: Enum.map(candidates, &ModelCandidate.limited_by(&1, nil))
+
+  def reconcile(%__MODULE__{routes: routes}, candidates, %DateTime{} = now) do
     Enum.map(candidates, fn %ModelCandidate{selection: selection} = candidate ->
-      case Map.fetch(routes, route(selection)) do
-        {:ok, limit} -> limit_in_force(candidate, limit, now)
-        :error -> candidate
-      end
+      limit = current_limit(Map.get(routes, route(selection)), now)
+      ModelCandidate.limited_by(candidate, limit)
     end)
   end
 
-  @spec limit_in_force(ModelCandidate.t(), UsageLimit.t(), DateTime.t()) :: ModelCandidate.t()
-  defp limit_in_force(candidate, limit, now) do
-    if UsageLimit.in_force?(limit, now),
-      do: ModelCandidate.limited_by(candidate, limit),
-      else: candidate
+  @spec current_limit(UsageLimit.t() | nil, DateTime.t()) :: UsageLimit.t() | nil
+  defp current_limit(nil, _now), do: nil
+
+  defp current_limit(%UsageLimit{} = limit, now) do
+    if UsageLimit.in_force?(limit, now), do: limit
   end
 
   @spec route(ModelSelection.t()) :: route()

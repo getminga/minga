@@ -4,6 +4,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   alias Minga.Buffer
   alias Minga.Buffer.CursorContext
   alias Minga.Buffer.InspectionSnapshot
+  alias Minga.Core.Face
   alias Minga.Core.PositionEncoding, as: ExactPosition
   alias Minga.Diagnostics
   alias Minga.LSP.{Client, HoverContent, PositionEncoding, SyncServer}
@@ -23,6 +24,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Mouse
   alias MingaEditor.State.Tab
+  alias MingaEditor.UI.Theme
 
   @typedoc "Pane identity and committed view captured when pointer dwell begins."
   @type dwell_view :: {Tab.id() | nil, Window.id(), pid(), Viewport.t()}
@@ -242,7 +244,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   @spec open_at(State.t(), HoverPopup.code_source(), String.t()) :: State.t()
   defp open_at(state, source, line_text) do
     uri = source.path && SyncServer.path_to_uri(source.path)
-    diagnostics = diagnostic_lines(uri, source, line_text)
+    diagnostics = diagnostic_lines(uri, source, line_text, state.appearance.theme)
     {attribution, action} = attribution(state, source)
     sections = {diagnostics, attribution}
     local_lines = Builder.local_code(sections)
@@ -403,20 +405,48 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   end
 
   # `K` reports the cursor line's diagnostic, as before; the pointer reports only one whose range it is over.
-  @spec diagnostic_lines(String.t() | nil, HoverPopup.code_source(), String.t()) :: [
+  @spec diagnostic_lines(String.t() | nil, HoverPopup.code_source(), String.t(), Theme.t()) :: [
           MingaAgent.Markdown.parsed_line()
         ]
-  defp diagnostic_lines(nil, _source, _line_text), do: []
+  defp diagnostic_lines(nil, _source, _line_text, _theme), do: []
 
-  defp diagnostic_lines(uri, source, line_text) do
+  defp diagnostic_lines(uri, source, line_text, theme) do
     case source_diagnostics(uri, source, line_text) do
       [diagnostic | _] ->
-        Enum.map(String.split(diagnostic.message, "\n"), fn text -> {[{text, :plain}], :text} end)
+        heading = diagnostic_heading(diagnostic, theme)
+
+        message =
+          Enum.map(String.split(diagnostic.message, "\n"), fn text ->
+            {[{text, :plain}], :text}
+          end)
+
+        [{heading, :text} | message]
 
       [] ->
         []
     end
   end
+
+  @spec diagnostic_heading(Diagnostics.Diagnostic.t(), Theme.t()) :: [
+          MingaAgent.Markdown.segment()
+        ]
+  defp diagnostic_heading(%{severity: severity, source: source}, theme) do
+    {word, role} = diagnostic_severity(severity)
+    label = {"▌ #{word}", {:syntax, Face.new(fg: Theme.role_color(theme, role), bold: true)}}
+
+    if is_binary(source) and String.trim(source) != "" do
+      [label, {" · #{source}", {:syntax, Face.new(fg: Theme.role_color(theme, :text_muted))}}]
+    else
+      [label]
+    end
+  end
+
+  @spec diagnostic_severity(Diagnostics.Diagnostic.severity()) ::
+          {String.t(), Minga.Design.Tokens.color_role()}
+  defp diagnostic_severity(:error), do: {"Error", :failure}
+  defp diagnostic_severity(:warning), do: {"Warning", :warning}
+  defp diagnostic_severity(:info), do: {"Info", :info}
+  defp diagnostic_severity(:hint), do: {"Hint", :info}
 
   @spec source_diagnostics(String.t(), HoverPopup.code_source(), String.t()) :: [
           Diagnostics.Diagnostic.t()

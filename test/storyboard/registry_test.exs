@@ -96,7 +96,7 @@ defmodule Minga.Storyboard.RegistryTest do
           if entry == "code.diagnostics.hover", do: Session.press(session, "K"), else: session
 
         assert focused |> Session.model() |> Registry.classify() == "code.hover.focused"
-        model = focused |> Session.press("j j j j j j") |> Session.model()
+        model = focused |> Session.press("j j j j j j j j j j j j") |> Session.model()
 
         assert %{visible?: true, focused?: true, actions?: true, content_lines: lines} =
                  model.ui.hover_popup
@@ -108,6 +108,59 @@ defmodule Minga.Storyboard.RegistryTest do
                  )
                end),
                "the final documentation link was not reachable from #{entry}"
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
+  @tag scenario: "code.diagnostics.hover"
+  test "the wrapped diagnostic leads the compact hover and focus and Actions retain its source" do
+    alias Minga.Test.Storyboard.Render
+
+    for {width, height} <- [{80, 24}, {120, 40}], theme <- Render.themes() do
+      session =
+        Registry.drive("code.diagnostics.hover",
+          width: width,
+          height: height,
+          theme: theme,
+          rendering: :enabled,
+          capabilities: Render.capabilities(:tui)
+        )
+
+      try do
+        model = Session.model(session)
+
+        assert %{focused?: false, actions?: true, open_label: nil, content_lines: lines} =
+                 model.ui.hover_popup
+
+        assert [heading, first, continuation | _] = lines
+        assert Enum.map_join(heading.segments, & &1.text) == "▌ Warning · Expert"
+        assert Enum.map_join(first.segments, & &1.text) =~ "Function parse_rg_json_line/1"
+        assert Enum.map_join(continuation.segments, & &1.text) =~ "Ledger.Search.ProjectSearch"
+
+        view = Map.take(model.window, [:cursor, :top, :left])
+        focused = session |> Session.press("K") |> Session.model()
+        assert %{focused?: true, actions?: true} = focused.ui.hover_popup
+        scrolled = session |> Session.press("j j j j j j j j j j j j") |> Session.model()
+
+        assert Enum.any?(scrolled.ui.hover_popup.content_lines, fn line ->
+                 Enum.any?(line.segments, &(&1.text == "ripgrep JSON output reference"))
+               end)
+
+        closed = session |> Session.press("q") |> Session.model()
+        refute closed.ui.hover_popup.visible?
+        assert Map.take(closed.window, [:cursor, :top, :left]) == view
+
+        action = session |> Session.press("K g.") |> Session.model()
+        refute action.ui.hover_popup.visible?
+
+        assert [%{label: "Fix", detail: detail, section: "This diagnostic"}] =
+                 action.ui.act_menu.lead
+
+        assert detail =~ "parse_rg_json_line/1"
+
+        assert Map.take(action.window, [:cursor, :top, :left]) == view
       after
         Session.stop(session)
       end
@@ -150,6 +203,60 @@ defmodule Minga.Storyboard.RegistryTest do
         assert Registry.classify(queue) == "minga.queue.empty"
       end
     )
+  end
+
+  @tag scenario: "files.project_find"
+  test "Enter and a row click open the exact project file offered by the finder" do
+    entry = Registry.fetch!("files.project_find")
+
+    for action <- [:keyboard, :pointer] do
+      Explorer.with_session(fn -> Registry.drive(entry) end, fn session ->
+        original = Minga.Test.EditorCase.active_window_buffer(session.ctx)
+        assert {:ok, original_path} = Minga.Project.Root.canonical_path(session.file)
+
+        assert {:ok, ^original_path} =
+                 Minga.Project.Root.canonical_path(Minga.Buffer.file_path(original))
+
+        model = Session.model(session)
+        assert Registry.classify(model) == entry.id
+        assert model.focus.surface == :picker
+
+        picker = model.ui.picker
+
+        assert %{load_status: :ready, empty: nil, enter_selects?: true, filtered_count: 2} =
+                 picker
+
+        assert %{activation_id: id, label: label, description: "lib"} =
+                 Enum.at(picker.items, picker.selected_index)
+
+        assert id != 0 and id == picker.selected_item_id
+        [_, filename] = String.split(label, " ", parts: 2)
+        assert filename in ["retry_one.ex", "retry_two.ex"]
+        relative = Path.join("lib", filename)
+
+        assert {:ok, expected} =
+                 Minga.Project.Root.canonical_path(Path.join(session.root, relative))
+
+        assert File.read!(expected) == relative <> "\n"
+        refute original_path == expected
+
+        opened =
+          case action do
+            :keyboard ->
+              Session.press(session, "↩")
+
+            :pointer ->
+              Session.click(
+                session,
+                {:gui_action, {:picker_item_activate, picker.activation_generation, id}}
+              )
+          end
+
+        assert Registry.classify(Session.model(opened)) == "edit.plain"
+        buffer = Minga.Test.EditorCase.active_window_buffer(opened.ctx)
+        assert Minga.Buffer.file_path(buffer) == expected
+      end)
+    end
   end
 
   @tag scenario: "minga.conversation.source_link"

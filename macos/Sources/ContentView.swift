@@ -744,8 +744,8 @@ public struct ContentView<EditorSurface: View>: View {
         }
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(theme.tabSeparatorFg.opacity(0.3))
-                .frame(height: 1)
+                .fill(theme.roleColor(.border))
+                .frame(height: Spacing.pixel)
                 .allowsHitTesting(false)
         }
         .background {

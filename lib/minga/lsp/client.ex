@@ -546,12 +546,7 @@ defmodule Minga.LSP.Client do
 
       :error ->
         msg = "#{server_config.name}: #{server_config.command} not found on PATH"
-        Log.warning(:lsp, msg)
-
-        Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{
-          text: msg,
-          level: :warning
-        })
+        Log.message(:warning, :lsp, msg)
 
         {:stop, {:server_not_found, server_config.command}}
     end
@@ -859,9 +854,7 @@ defmodule Minga.LSP.Client do
   # Unexpected exit: server died on its own.
   def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
     msg = "LSP server #{state.server_config.name} exited with code #{code}"
-    Log.warning(:lsp, msg)
-
-    Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{text: msg, level: :warning})
+    Log.message(:warning, :lsp, msg)
 
     stop_failed_server(%{state | port: nil}, {:server_exited, code})
   end
@@ -869,9 +862,7 @@ defmodule Minga.LSP.Client do
   # Unexpected port crash.
   def handle_info({:EXIT, port, reason}, %{port: port} = state) do
     msg = "LSP server #{state.server_config.name} crashed: #{inspect(reason)}"
-    Log.warning(:lsp, msg)
-
-    Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{text: msg, level: :warning})
+    Log.message(:warning, :lsp, msg)
 
     stop_failed_server(%{state | port: nil}, {:port_crashed, reason})
   end
@@ -1123,8 +1114,7 @@ defmodule Minga.LSP.Client do
 
   defp handle_method_response("initialize", {:error, error}, _from, state) do
     msg = "LSP #{state.server_config.name} initialization failed: #{inspect(error)}"
-    Log.error(:lsp, msg)
-    Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{text: msg, level: :error})
+    Log.message(:error, :lsp, msg)
     send(self(), {:initialize_failed, error})
     state
   end
@@ -1243,8 +1233,7 @@ defmodule Minga.LSP.Client do
     {severity, level} = lsp_message_severity(type)
     text = "[LSP/#{severity}] #{state.server_config.name}: #{message}"
 
-    Log.info(:lsp, text)
-    Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{text: text, level: level})
+    Log.message(level, :lsp, text)
   end
 
   @spec lsp_message_severity(integer()) :: {String.t(), Minga.Events.LogMessageEvent.level()}

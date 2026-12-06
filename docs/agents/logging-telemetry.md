@@ -20,10 +20,10 @@ Current subsystems: `:render`, `:lsp`, `:agent`, `:editor`, `:config`, `:port`, 
 
 **Two-tier logging model:** These are two distinct tiers of the same pipeline, not competing mechanisms.
 
-- **`Minga.API.message(text)`** is the unconditional tier. Use it for user-visible lifecycle events that should always appear in `*Messages*` regardless of log level settings: file open/save/close, config reload, format-on-save, editor startup. It publishes a log-message event without calling the Editor synchronously.
+- **`Minga.API.message(text)`** and **`Minga.Log.message(level, subsystem, text)`** are the unconditional tier. Use them for user-visible lifecycle events that should always appear in `*Messages*` regardless of log level settings: file open/save/close, config reload, format-on-save, editor startup. Both publish a log-message event without calling the Editor synchronously. Use `Minga.Log.message/3` when the event has a specific severity or subsystem. Its event delivery does not depend on OTP Logger; the separate Logger record remains subject to OTP filtering for the log file.
 - **`Minga.Log.{level}(:subsystem, text)`** is the filterable tier. Use it for diagnostic output gated by per-subsystem log levels: LSP traces, render timing, debug context.
 
-Decision rule: if the user would be confused by its absence, use `Minga.API.message/1`. If it's noise unless you're debugging, use `Minga.Log`.
+Decision rule: if the user would be confused by its absence, use the unconditional tier. If it's noise unless you're debugging, use the filterable tier.
 
 **Zig side:** Use `std.log` for debug output. Parser protocol log events pass through `Minga.Parser.EventRouter` to the editor's highlight handler and appear in `*Messages*` with a `[PARSER/{level}]` prefix. Frontend log events are handled separately by `MingaEditor.Frontend.Manager`.
 

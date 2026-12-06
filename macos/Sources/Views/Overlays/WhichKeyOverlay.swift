@@ -51,12 +51,11 @@ public struct WhichKeyOverlay: View {
             .padding(.vertical, Spacing.md)
             .background(
                 RoundedRectangle(cornerRadius: Radius.lg)
-                    .fill(theme.popupBg)
-                    .shadow(color: .black.opacity(0.4), radius: 12, y: -4)
+                    .fill(theme.roleColor(.surfaceRaised))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: Radius.lg)
-                    .strokeBorder(theme.popupBorder.opacity(0.5), lineWidth: 1)
+                    .strokeBorder(theme.roleColor(.border), lineWidth: Spacing.pixel)
             )
             .anatomyPart("whichKey.panel")
             .transition(.opacity.animation(Self.fadeAnimation(reduceMotion: reduceMotion)))
@@ -100,12 +99,12 @@ public struct WhichKeyOverlay: View {
         if key == "⌫" {
             Image(systemName: "delete.left")
                 .font(Typography.font(.caption))
-                .foregroundStyle(theme.accent)
+                .foregroundStyle(theme.roleColor(.focus))
                 .accessibilityLabel("Backspace")
         } else {
             Text(key)
                 .font(Typography.monospacedSmall)
-                .foregroundStyle(theme.accent)
+                .foregroundStyle(theme.roleColor(.focus))
         }
     }
 
@@ -139,7 +138,7 @@ public struct WhichKeyOverlay: View {
         let words = HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
             Text(crumb.key)
                 .font(Typography.monospacedSmall)
-                .foregroundStyle(theme.accent)
+                .foregroundStyle(theme.roleColor(.focus))
             if !crumb.label.isEmpty {
                 Text(crumb.label)
                     .font(Typography.font(.small, weight: .semibold))
@@ -171,7 +170,7 @@ public struct WhichKeyOverlay: View {
         VStack(alignment: .leading, spacing: 0) {
             if column.hasHeading {
                 Text(column.title)
-                    .font(Typography.font(.caption))
+                    .font(Typography.font(.caption, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.textMuted))
                     .lineLimit(1)
                     .anatomyPart("whichKey.groupName", text: column.title, font: .caption)
@@ -194,7 +193,7 @@ public struct WhichKeyOverlay: View {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(entry.key)
                     .font(Typography.monospacedSmall)
-                    .foregroundStyle(theme.accent)
+                    .foregroundStyle(theme.roleColor(.focus))
                     .anatomyPart("whichKey.entryKey", text: entry.key, font: .small, monospaced: true)
                     .frame(width: keyWidth, alignment: .leading)
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {

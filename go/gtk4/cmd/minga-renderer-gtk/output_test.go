@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"math"
 	"testing"
 
 	"github.com/getminga/minga/go/internal/generated"
@@ -40,18 +41,25 @@ func TestOutputViewportRemainsOnSecondHoldThroughEarlierReplies(t *testing.T) {
 }
 
 func TestOutputHoldDoesNotAdvanceOnFailedSendOrChangedOffer(t *testing.T) {
-	current := generated.GuiOutputDrawerFields{Offer: 71, StreamInstance: 4, Follow: 1, ReplaceRows: 1, AnchorID: 0, ScrollSequence: 7, Rows: []generated.OutputDrawerRow{{ID: 1}, {ID: 2}, {ID: 3}}}
+	current := generated.GuiOutputDrawerFields{Offer: 71, StreamInstance: 4, Follow: 1, ReplaceRows: 1, AnchorID: 0, ScrollSequence: math.MaxUint32, Rows: []generated.OutputDrawerRow{{ID: 1}, {ID: 2}, {ID: 3}}}
 	drawer, err := (outputState{}).prepare(current, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sends := 0
-	f := &frontend{scene: scene{output: drawer}, send: func([]byte) bool { sends++; return false }}
+	f := &frontend{scene: scene{output: drawer}, send: func(packet []byte) bool {
+		sends++
+		want := protocol.EncodeOutputViewport(current.Offer, current.StreamInstance, protocol.OutputScrolledAway, 1, 1)
+		if !bytes.Equal(packet, want) {
+			t.Fatalf("wrapped hold sent %x, want %x", packet, want)
+		}
+		return false
+	}}
 	f.outputAction(drawer.target(), protocol.OutputScrolledAway, 1)
 	if f.scene.output.anchor != 0 || sends != 1 {
 		t.Fatal("failed send moved the viewport")
 	}
-	if seq, _ := f.scene.output.follow.NextHold(); seq != 8 {
+	if seq, _ := f.scene.output.follow.NextHold(); seq != 1 {
 		t.Fatalf("failed send advanced the sequence to %d", seq)
 	}
 	current.Offer++
@@ -62,6 +70,67 @@ func TestOutputHoldDoesNotAdvanceOnFailedSendOrChangedOffer(t *testing.T) {
 	f.outputAction(drawer.target(), protocol.OutputScrolledAway, 1)
 	if f.scene.output.anchor != 0 || sends != 1 {
 		t.Fatal("old offer acted on its replacement")
+	}
+}
+
+func TestOutputReplacementIgnoresOldHoldRepliesAndControls(t *testing.T) {
+	const fit = 2
+	initial := generated.GuiOutputDrawerFields{
+		Offer: 71, StreamInstance: 4, Follow: 1, ReplaceRows: 1,
+		Rows: []generated.OutputDrawerRow{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}},
+	}
+	for _, replacement := range []struct {
+		name       string
+		target     outputTarget
+		closeFirst bool
+	}{
+		{"new offer", outputTarget{72, 4}, false},
+		{"new stream", outputTarget{71, 5}, false},
+		{"close and reopen", outputTarget{72, 4}, true},
+	} {
+		t.Run(replacement.name, func(t *testing.T) {
+			drawer, err := (outputState{}).prepare(initial, fit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, drawer.follow = drawer.follow.NextHold()
+			drawer.anchor = 1
+			old := drawer.target()
+			reply := initial
+			reply.ReplaceRows, reply.Rows, reply.ScrollSequence, reply.ResumeGeneration = 0, nil, 1, 1
+			sends := 0
+			f := &frontend{scene: scene{output: drawer}, send: func([]byte) bool { sends++; return true }}
+			apply := func(update generated.GuiOutputDrawerFields) {
+				t.Helper()
+				f.scene.output, err = f.scene.output.prepare(update, fit)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if replacement.closeFirst {
+				apply(generated.GuiOutputDrawerFields{})
+				apply(reply)
+				if f.scene.output.Offer != 0 || len(f.scene.output.Rows) != 0 {
+					t.Fatal("late reply resurrected closed output")
+				}
+				f.outputAction(old, protocol.OutputLatest, 0)
+			}
+			next := initial
+			next.Offer, next.StreamInstance = replacement.target.offer, replacement.target.stream
+			next.Follow, next.AnchorID = 0, 2
+			apply(next)
+			f.outputAction(old, protocol.OutputLatest, 0)
+			f.outputAction(old, protocol.OutputScrolledAway, 1)
+			apply(reply)
+			if got := f.scene.output.visible(fit)[0].ID; got != 2 || sends != 0 || f.scene.output.target() != replacement.target {
+				t.Fatalf("old reply or control moved replacement: top %d, sends %d, target %v", got, sends, f.scene.output.target())
+			}
+			next.Follow, next.AnchorID, next.ResumeGeneration, next.ReplaceRows, next.Rows = 1, 0, 1, 0, nil
+			apply(next)
+			if got := f.scene.output.visible(fit)[0].ID; got != 3 {
+				t.Fatalf("old hold blocked matching resume: top %d, want 3", got)
+			}
+		})
 	}
 }
 
