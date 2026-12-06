@@ -86,7 +86,7 @@ g.fill(16,0,TW,"#1b1c21")
 x=g.segs(16,1,[("◆ ",G.RED,"#1b1c21"),("~/.config/minga/config.exs:14",G.BLUE,"#1b1c21","bu"),(" undefined function set/3. Minga opened with the defaults.",G.TXT,"#1b1c21")])
 g.fill(17,0,TW,"#1b1c21"); g.segs(17,3,[("SPC f p",G.TXT,"#1b1c21"),(" open at line 14   ",G.DIM,"#1b1c21"),("SPC h r",G.TXT,"#1b1c21"),(" reload   ",G.DIM,"#1b1c21"),("esc",G.TXT,"#1b1c21"),(" dismiss",G.DIM,"#1b1c21")])
 tmline(g,18,"NORMAL",[(" *scratch* ",G.TXT,"#30313a","b"),(" ◆ config: defaults ",G.RED,"#3a2328","b")]," 1:1 ")
-write("Batch3_errors_config_error.dc.html",board("Batch 3: config failed to load",("config.exs failed","Minga still opens, with the defaults, and points at the exact line"),mac,"",tterm(g,"TUI","the path is an OSC 8 link; the segment stays until the config loads"),
+write("Batch3_errors_config_error.dc.html",board("Batch 3: config failed to load",("config.exs failed","Minga still opens, with the defaults, and points at the exact line"),mac,"",tterm(g,"TUI","Open config visits the failing line inside Minga; the segment stays until the config loads"),
  [("SPC f p","edit.plain (config.exs, cursor on line 14)"),("SPC h r","edit.plain (reloads; the notice and segment clear on success, or update with the new error)"),("esc (Normal)","edit.plain (dismiss the notice; the segment stays)")],
  "The modeline segment \"config: defaults\" keeps the state honest after the notice fades. The same notice appears when a reload fails while you work, without replacing settings that already loaded."))
 

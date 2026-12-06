@@ -222,9 +222,9 @@ for i,(f,t) in enumerate(items):
     bg=SEL if i==0 else None
     d.put(r,3,f,G.BLUE,bg,"u"); d.put(r,3+len(f)+2,t,G.CODE,bg)
 blit(g,d,10); tml(g,18,"NORMAL",[(" *quickfix* ",G.TXT,"#30313a","b"),(" 1 of 4 ",G.SUB,"#25262c")])
-write("Batch4_search_quickfix.dc.html",board("Batch 4: the quickfix list",(":Minga review  ·  ⌃Q from project search","Vim's quickfix, filled by Minga's changes or a search, in the drawer style"),mac,"",tterm(g,"TUI","bubbles/list rows, OSC 8 paths, the selection bar"),
- [("↩","edit.plain (the file at that line; the drawer stays)"),("]q / [q","edit.plain (next / previous item, from anywhere)"),(":cdo / :cfdo","edit.plain (run a command over every item; listed in which-key under SPC s q, not on screen)"),("q / esc","edit.plain (closes the drawer; the list remains for ]q)")],
- "No per-row marks: every item here is one of Minga's changes and the header says so. A list that mixes sources would show a thin authorship strand per row instead. ]q keeps working after the drawer closes, as in Vim."))
+write("Batch4_search_quickfix.dc.html",board("Batch 4: the quickfix list",(":Minga review  ·  ⌃Q from project search","Vim's quickfix, filled by Minga's changes or a search, in the drawer style"),mac,"",tterm(g,"TUI","bubbles/list rows, local location labels, the selection bar"),
+ [("↩ or click row","edit.plain (the exact file and line; the drawer stays)"),("]q / [q","edit.plain (next / previous item, from anywhere)"),(":cdo / :cfdo","edit.plain (run a command over every item; listed in which-key under SPC s q, not on screen)"),("q / esc","edit.plain (closes the drawer; the list remains for ]q)")],
+ "No per-row marks: every item here is one of Minga's changes and the header says so. A list that mixes sources would show a thin authorship strand per row instead. Row activation already uses the BEAM's typed location, whether or not the terminal supports OSC 8. ]q keeps working after the drawer closes, as in Vim."))
 
 # ===== 6. git.blame
 # One row per code line; every line belongs to a commit. Consecutive lines from the same

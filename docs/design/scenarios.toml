@@ -784,7 +784,7 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Filled by :Minga review or project search. Items from :Minga review carry the twist mark. ↩ jumps and the drawer stays open."
+notes = "Filled by :Minga review or project search. Items from :Minga review carry the twist mark. Enter or row click already visits the typed local target inside Minga and keeps the drawer open, independent of OSC 8."
 
 [[scenario]]
 id = "search.replace"
@@ -970,6 +970,7 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
+notes = "Enter or row click already visits the exact diagnostic location from the captured publication inside Minga; the line:column label is not an external hyperlink."
 
 [[scenario]]
 id = "code.diagnostics.none"
@@ -1624,11 +1625,11 @@ boards = { macos = "Batch2_minga_task_output.dc.html", tui = "Batch2_minga_task_
 exits = [
   { key = "r", click = "Retry", to = "minga.tasks.working" },
   { key = "f (planned)", click = "Ask Minga to fix (planned)", to = "minga.conversation" },
-  { key = "↩", click = "file:line link", to = "edit.plain", note = "on a file:line" },
+  { key = "↩", click = "file:line link (planned)", to = "edit.plain", note = "target: exact offered local location, independent of OSC 8; shipped Enter opens the first matching reference" },
   { key = "]] / [[", click = "", to = "minga.task.output", note = "next or previous failure" },
   { key = "q", click = "close", to = "minga.tasks.list" },
 ]
-notes = "Opened with o on a failed or waiting row. Read-only buffer: the error is highlighted and file:line references are links. Ask Minga to fix with the output attached is planned, not bound in the shipped drawer."
+notes = "Opened with o on a failed or waiting row. The target is a read-only buffer with highlighted failures and exact in-editor reference actions, not external hyperlinks. Today's Tasks drawer has a first-match Enter shortcut, not per-reference actions. The shared output matcher is planned in Runs S1 (#4389). Ask Minga to fix with the output attached is planned, not bound in the shipped drawer."
 
 [[scenario]]
 id = "minga.review.keep_all.confirm"
@@ -1940,6 +1941,7 @@ exits = [
   { key = "exit", click = "", to = "edit.working" },
   { key = "SPC a a", click = "mode pill › Minga › Tasks, opened over the terminal drawer (macOS: also the menu bar)", to = "windows.drawer_stack" },
 ]
+notes = "Planned interactive terminal (#4060) and command blocks (#4061). Local references use BEAM-owned exact locations from the command's context, independent of OSC 8."
 
 [[scenario]]
 id = "terminal.minga_shell"
@@ -1956,6 +1958,7 @@ exits = [
   { key = "⌃C, ⌘. or SPC a s", click = "", to = "terminal.minga_shell" },
   { key = "q", click = "close split", to = "edit.working" },
 ]
+notes = "Planned Runs output uses the shared matcher from S1 (#4389) for exact local references inside Minga, not external file links."
 
 [[scenario]]
 id = "terminal.capabilities"
@@ -1971,7 +1974,7 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "close", to = "edit.plain" },
 ]
-notes = "The report names OSC 777 for supported desktop attention, or in-app attention and an independently opted-in bell for the fallback."
+notes = "The report names OSC 777 for supported desktop attention, or in-app attention and an independently opted-in bell for the fallback. External URL hyperlink detection/presentation is planned, separate from local reference actions; OSC 8 does not indicate whether Minga can visit an exact local file location."
 
 [[scenario]]
 id = "terminal.drawer.normal"
@@ -2589,7 +2592,7 @@ exits = [
   { key = "SPC h r", click = "Reload", to = "edit.plain" },
   { key = "esc", click = "dismiss", to = "edit.plain", note = "Normal mode only" },
 ]
-notes = "Minga opens with defaults. The notice names file:line and the error; the modeline segment \"config: defaults\" stays until the config loads and is never dropped."
+notes = "Minga opens with defaults. The notice names file:line and the error; the existing Open config action visits the exact line inside Minga, not through an external hyperlink. The modeline segment \"config: defaults\" stays until the config loads and is never dropped."
 
 [[scenario]]
 id = "code.hover.focused"

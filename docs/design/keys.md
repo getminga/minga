@@ -223,6 +223,8 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `f` | Ask Minga to fix it, with the output attached |
 | `q` | Close |
 
+Exact per-reference activation is still the target design. Today's Tasks output drawer uses Enter to open the first matching `file:line`; the planned shared output matcher belongs to Runs S1 (#4389). Local actions stay inside Minga and do not depend on terminal hyperlink support.
+
 `]]` / `[[` mean "next block in a read-only buffer" here, as they do for command blocks in the terminal and siblings in the subagent peek.
 
 ## Quit prompt

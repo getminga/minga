@@ -103,11 +103,11 @@ Each slice lists what it delivers, the main work, and how to tell it is done. Ti
   - `Minga.Buffer.Blocks`: block ranges committed in the same call as the text.
   - `*run*` as a buffer: header row decorations, folds, colour spans, caps with head and tail, the dropped-lines marker as a virtual row.
   - The run drawer as a drawer kind, laid out in rows inside the grid (ADR-0011). Minimal reveal: you started it, Normal mode, no prompt open, slot free, 8 rows kept.
-  - Keys in the focused buffer: `q`, `esc`, `x`, `r`, `]]`, `[[`, `za`. `SPC c o`. Links with `↩`, `go` and ⌘-click through the generic `path:line` matcher. `SPC m t o` becomes an alias.
+  - Keys in the focused buffer: `q`, `esc`, `x`, `r`, `]]`, `[[`, `za`. `SPC c o`. Exact local location actions with `↩`, `go` and ⌘-click through the shared generic `Minga.Run.Matcher` (`path:line[:col]`, resolved from the run's captured cwd). `SPC m t o` becomes an alias.
   - `:{range}!cmd` as a filter and `:r !cmd` as an insert.
   - Delete `Minga.CommandOutput`; fix the "Building Minga" notification copy by removing those notifications.
   - `Minga.Session.EventRecorder` (`lib/minga/session/event_recorder.ex`) subscribes to and persists `:command_done`. Move it and its tests to terminal run outcomes, not every progress event, and keep historical records readable.
-  - #4062 expects clickable `file:line` links in test output. Keep that behaviour on the new output path.
+  - #4062 expects exact local `file:line` navigation in test output, independent of OSC 8. S1 (#4389) delivers this on the new output path using BEAM-owned targets, not external file URIs. #4060/#4061 will consume the shared matcher for interactive terminal blocks; existing diagnostic and Quickfix row actions keep their own typed targets.
 - **Done when:**
   - `:!seq 1 3000` shows its output in the drawer with the file still focused, on both frontends.
   - `:!sleep 300` then `x` ends the OS process group; the block reads "Stopped".
@@ -126,7 +126,7 @@ Each slice lists what it delivers, the main work, and how to tell it is done. Ti
 ### S3: errors and the quickfix core
 
 - **Delivers:** `]q` and `[q` from any window, the `:c*` commands, entry marks, the error stepper, watch cycles, progress.
-- **Work:** `Minga.Run.Matcher` and its registry with built-ins for the languages that have test runners; extending the existing `MingaEditor.Quickfix` (`lib/minga_editor/quickfix.ex`; `]q` / `[q` are already bound) with runs as a source, a list stack and the missing `:c*` commands; entry anchoring through buffer change deltas; which run takes the list (seen, superseded, unvisited entries); the `→` and severity marks in the sign column.
+- **Work:** extend S1's `Minga.Run.Matcher` and its registry with built-ins for the languages that have test runners; extend the existing `MingaEditor.Quickfix` (`lib/minga_editor/quickfix.ex`; `]q` / `[q` are already bound) with runs as a source, a list stack and the missing `:c*` commands; entry anchoring through buffer change deltas; which run takes the list (seen, superseded, unvisited entries); the `→` and severity marks in the sign column.
 - **Done when:** a failing `mix test` then `]q` lands on the assertion line with the drawer cursor following; typing ten lines above an error and pressing `]q` still lands on it; a passing rerun leaves `]q` saying "No errors"; `npm test` in watch mode replaces its list each cycle; the loop "run, first error, fix, rerun, green" is 8 keys.
 
 ### S4: the reveal
