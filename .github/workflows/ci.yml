@@ -417,7 +417,7 @@ jobs:
         run: |
           tar -cf "$RUNNER_TEMP/elixir-test-build.tar" \
             _build/test/lib/minga \
-            priv/minga-{parser,hook-runner,shell-output-reader,clone-tree,lsp-guard} \
+            priv/minga-{parser,hook-runner,shell-output-reader,clone-tree,lsp-guard,run} \
             zig/zig-out/bin/minga-parser
       - uses: actions/upload-artifact@v4
         with:
@@ -647,6 +647,11 @@ jobs:
 
       - name: Run Zig tests
         run: cd zig && zig build test
+
+      - name: Verify native run helper protocol and process cleanup
+        run: |
+          (cd zig && zig build run-install -Doptimize=ReleaseSafe -Dcpu=baseline)
+          python3 test/zig/run_protocol_test.py zig/zig-out/bin/minga-run
 
       - name: Check tree-sitter queries compile against grammars
         run: cd zig && zig build query-check

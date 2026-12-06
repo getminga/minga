@@ -2,7 +2,7 @@ defmodule Mix.Tasks.Native.Build.Support do
   @moduledoc """
   Builds native support binaries required by BEAM tests and GUI packaging.
 
-  This builds the Zig parser and helpers (hook runner, shell output reader, overlay clone helper). It is the explicit replacement for the old implicit native build hidden inside `mix compile`.
+  This builds the Zig parser and helpers (hook runner, shell output reader, overlay clone helper, language server guard, and PTY run helper). It is the explicit replacement for the old implicit native build hidden inside `mix compile`.
   """
 
   use Mix.Task
