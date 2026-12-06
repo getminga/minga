@@ -53,6 +53,45 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     refute TasksDrawerWorkflow.focused?(state)
   end
 
+  test "Enter opens the displayed matching task after the selected task finishes" do
+    {state, finished_id} = state_with_task([{:status_changed, :thinking}])
+    {:ok, %{session: finished_session}} = Conversations.fetch(state, finished_id)
+    {:ok, remaining_session} = Minga.Test.StubServer.start_link()
+    remaining_id = "remaining-task"
+
+    remaining =
+      Conversation.new(remaining_id, UIState.new()) |> Conversation.attach(remaining_session)
+
+    state =
+      state
+      |> Conversations.open(remaining)
+      |> TaskWorkflow.follow(remaining_session, session_id: remaining_id, title: "Remaining task")
+      |> TaskWorkflow.observe(remaining_session, {:status_changed, :thinking})
+
+    finished_row = child_row(state, "Add tests")
+    remaining_row = child_row(state, "Remaining task")
+
+    state =
+      state
+      |> TasksDrawerWorkflow.select(finished_row)
+      |> TasksDrawerWorkflow.apply_filter("Working")
+
+    model = TasksDrawerBuilder.build(state.agent_connection.tasks, drawers(state), 0, true, nil)
+
+    assert %{"Add tests" => true, "Remaining task" => false} =
+             Map.new(model.rows, &{&1.title, &1.selected?})
+
+    state = TaskWorkflow.observe(state, finished_session, {:status_changed, :idle})
+
+    model = TasksDrawerBuilder.build(state.agent_connection.tasks, drawers(state), 0, true, nil)
+    assert [%{id: ^remaining_row, selected?: true, title: "Remaining task"}] = model.rows
+
+    assert {:handled, opened} = MingaEditor.Input.TasksDrawer.handle_key(state, 13, 0)
+    assert Conversations.focused_id(opened) == remaining_id
+    assert Windows.find_conversation(opened.workspace.windows, remaining_id)
+    refute TasksDrawerWorkflow.focused?(opened)
+  end
+
   test "the only action for an oversized approval opens its actual conversation" do
     path = String.duplicate("tool argument ", 7_000)
 
