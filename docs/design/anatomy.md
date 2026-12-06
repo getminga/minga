@@ -219,6 +219,8 @@ The command line, confirmations, and the query row of a picker.
 
 The prompt label uses `body` semibold; the query uses `body`. Picker results are list rows.
 
+When the selected picker row reports an error, the terminal wraps its explanation above the ordinary key hints, leaving room for the selected row and its section headers. A current-value mark keeps its column across the whole offered list, including when the marked row scrolls out of view.
+
 ## Empty state
 
 Every empty state and every notice with actions, as listed in [surfaces.md](surfaces.md#empty-states-and-notices-with-actions).
