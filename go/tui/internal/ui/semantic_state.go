@@ -350,7 +350,7 @@ func (m *Model) localPreviewActivationPacket(msg tea.KeyPressMsg, component stri
 			return protocol.EncodeGUISemanticItemActivate(byte(presentationCompletion), 1, preview.generation, []byte(preview.itemID)), true
 		}
 	}
-	if preview, ok := m.localPresentation.identityPreview(presentationPicker); component == "picker" && ok && m.pickerPendingInputSeq == 0 && !m.pickerAwaitingPaste {
+	if preview, ok := m.localPresentation.identityPreview(presentationPicker); component == "picker" && ok && m.pickerPendingInputSeq == 0 && !m.pickerAwaitingUnsequencedInput {
 		// Remapped Enter and key sequences stay with the BEAM.
 		if picker, present := m.picker(); present && picker.Visible && picker.EnterSelects && picker.ModePrefix == "" && preview.generation == picker.Generation && preview.listRevision == picker.ListRevision {
 			index := pickerItemIndexByID(picker, preview.itemID)
@@ -372,8 +372,8 @@ func (m *Model) localPreviewActivationPacket(msg tea.KeyPressMsg, component stri
 // previewPickerNavigation moves the local picker highlight for a key press already sent to the BEAM.
 // Unpredicted input leaves selection to the BEAM until a sequenced key is acknowledged.
 func (m *Model) previewPickerNavigation(keyPress []byte, sequence uint32) bool {
-	if m.pickerPendingInputSeq != 0 || m.pickerAwaitingPaste {
-		m.pickerAwaitingPaste = false
+	if m.pickerPendingInputSeq != 0 || m.pickerAwaitingUnsequencedInput {
+		m.pickerAwaitingUnsequencedInput = false
 		m.pickerPendingInputSeq = sequence
 		return false
 	}

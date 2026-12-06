@@ -130,9 +130,16 @@ func TestPickerRemedyOldPaintedControlCannotPageReplacementText(t *testing.T) {
 	picker := modelPickerFixture(2)
 	picker.Generation, picker.ListRevision, picker.SelectedID = 51, 7, 3
 	picker.Items[2].Description = longPickerRemedy
-	model.chrome[generated.OPGuiPicker] = protocol.ChromePayload{Picker: picker}
-	model.applyMutation(focusOwnerCommand(1, 8))
-	markPickerFitReported(&model)
+	picker.Items[1].Description = "Second record. " + longPickerRemedy
+	picker.Items[1].Status = "Unavailable"
+	picker.Items[1].StatusTone = generated.PickerStatusToneError
+	picker.Keys = defaultPickerMovementKeys()
+	picker.EnterSelects = true
+	model = applyTo(t, model, frame(
+		protocol.Command{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{Opcode: generated.OPGuiPicker, Picker: picker}},
+		focusOwnerCommand(1, 8),
+	)...)
+	drainOutboundPackets(out)
 	old := model.View()
 	zone := model.zones.Get(pickerRemedyNextZone)
 	if zone == nil {
@@ -145,5 +152,51 @@ func TestPickerRemedyOldPaintedControlCannotPageReplacementText(t *testing.T) {
 	model = updated.(Model)
 	if text := ansi.Strip(model.View().Content); !strings.Contains(text, "Different explanation.") || !strings.Contains(text, "Details 1/") || len(drainOutboundPackets(out)) != 0 {
 		t.Fatalf("stale pager changed replacement text or activated a row:\n%s", text)
+	}
+
+	// Wheel navigation reaches the BEAM without a key sequence. Its committed
+	// selection must invalidate an old control, but the new one must work.
+	old = model.View()
+	zone = model.zones.Get(pickerRemedyNextZone)
+	if zone == nil {
+		t.Fatal("replacement record has no next control")
+	}
+	click = tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+	updated, _ = updateFromPublishedView(model, old, tea.MouseWheelMsg{X: click.X, Y: click.Y, Button: tea.MouseWheelUp})
+	model = updated.(Model)
+	col, row := model.layout.grid.Translate(click.X, click.Y)
+	want := protocol.EncodeMouseEvent(int16(row), int16(col), 0x40, 0, protocol.MousePress, 1)
+	if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], want) {
+		t.Fatalf("wheel did not reach the picker: %x, want %x", packets, want)
+	}
+	model = applyTo(t, model, beginFrame(2, 1), protocol.Command{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{
+		Opcode:          generated.OPGuiPickerSelection,
+		PickerSelection: protocol.PickerSelection{Generation: 51, SelectedID: 2},
+	}}, commitFrame(2))
+	drainOutboundPackets(out)
+
+	updated, _ = updateFromPublishedView(model, old, click)
+	model = updated.(Model)
+	shown := model.View()
+	if text := ansi.Strip(shown.Content); !strings.Contains(text, "Second record.") || !strings.Contains(text, "Details 1/") || len(drainOutboundPackets(out)) != 0 {
+		t.Fatalf("stale pre-wheel control paged the newly selected record:\n%s", text)
+	}
+	zone = model.zones.Get(pickerRemedyNextZone)
+	if zone == nil {
+		t.Fatal("newly selected record has no next control")
+	}
+	updated, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+	model = updated.(Model)
+	if text := ansi.Strip(model.View().Content); !strings.Contains(text, "Details 2/") || len(drainOutboundPackets(out)) != 0 {
+		t.Fatalf("newly selected record's pointer control did not page locally:\n%s", text)
+	}
+
+	// Reading the committed row must not re-arm speculative keyboard activation.
+	updated, _ = model.Update(ctrlKey('j'))
+	model = updated.(Model)
+	drainOutboundPackets(out)
+	model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeKeyPress(13, 0, 2)) {
+		t.Fatalf("Return activated a speculative selection after remedy paging: %x", packets)
 	}
 }

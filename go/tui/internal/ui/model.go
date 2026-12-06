@@ -163,11 +163,11 @@ type Model struct {
 	// motion starts animations and schedules their frames; it holds the reduced-motion choice.
 	motion motionClock
 	// foldMotion is the running fold reveal, if any: a discardable presentation over the committed store.
-	foldMotion                 foldMotion
-	completionPendingInputSeq  uint32
-	completionAwaitingSequence bool
-	pickerPendingInputSeq      uint32
-	pickerAwaitingPaste        bool // Paste has no sequence; fence the next accepted key instead.
+	foldMotion                     foldMotion
+	completionPendingInputSeq      uint32
+	completionAwaitingSequence     bool
+	pickerPendingInputSeq          uint32
+	pickerAwaitingUnsequencedInput bool // Fence the next accepted key after paste or pointer navigation.
 	// lastPickerFit is the picker row fit last sent to the BEAM, so each picker reports once and again only when its rows change.
 	lastPickerFit protocol.PickerFit
 	// transcript is the resident agent-chat transcript store (#2654). It folds
@@ -533,7 +533,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.discardUnsequencedCompletionPreview()
 			}
 			if component == "picker" {
-				m.pickerAwaitingPaste = true
+				m.pickerAwaitingUnsequencedInput = true
 				m.localPresentation.discardIdentity(presentationPicker)
 			}
 		}
@@ -651,6 +651,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// an unobscured editor pane can accept a column displacement.
 				if m.layout.body.Contains(mouse.X, mouse.Y) && !m.editorTextOccluded(mouse.X, mouse.Y) {
 					m.scrollWindowByWheel(mouse, delta, true)
+				}
+				break
+			}
+			// The picker owns the modal backdrop, including wheel navigation.
+			// Route to the BEAM's picker handler rather than scrolling the pane underneath.
+			if m.pickerVisible() {
+				if packet, ok := m.mousePacket(msg); ok && m.send(packet) {
+					m.pickerAwaitingUnsequencedInput = true
+					m.localPresentation.discardIdentity(presentationPicker)
 				}
 				break
 			}
@@ -1229,7 +1238,7 @@ func (m *Model) applyMutation(command protocol.Command) {
 		}
 		if command.Chrome.Opcode == generated.OPGuiPicker && !command.Chrome.Picker.Visible {
 			m.pickerPendingInputSeq = 0
-			m.pickerAwaitingPaste = false
+			m.pickerAwaitingUnsequencedInput = false
 		}
 		if command.Chrome.Opcode == generated.OPGuiDiagnosticsDrawer {
 			next := &command.Chrome.DiagnosticsDrawer

@@ -30,7 +30,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Terminal do
           options: [terminal_features: %{styled_underlines: :on, underline_color: :on}]
         ],
         reach: "1 : checkhealth SPC terminal ↩",
-        click_reach: {:pending, 4062},
+        click_reach: [
+          {:gui_action, {:empty_state_activate, "recent-1"}},
+          {:gui_action, {:execute_command, "which_key_open"}},
+          {:gui_action, {:which_key_press, "SPC", ?:, 0}},
+          {:picker_item,
+           "󰘳 checkhealth_terminal: Show what this terminal can do and what Minga falls back to"}
+        ],
         recognize: &capability_page?/1,
         checks: [
           Check.new("the editor focuses the read-only Help split", fn model ->
