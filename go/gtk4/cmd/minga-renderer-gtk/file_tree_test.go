@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"os"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -153,16 +151,12 @@ func TestFileTreeRowIntentAndInlineTokenFences(t *testing.T) {
 	}
 }
 
-// This test is explicitly run under an isolated native Wayland display. It
-// exercises the actual GTK entry's committed text and activate signal, not a
-// claim that synthetic insertion proves physical IM composition.
+// Exercise the actual GTK entry's committed text and activate signal in an
+// isolated native test process, not physical IM composition.
 func TestNativeFileTreeEntryCommitOwner(t *testing.T) {
-	if os.Getenv("MINGA_GTK_NATIVE_TEST") != "1" {
-		t.Skip("requires private GTK display")
+	if !nativeGTKTest(t) {
+		return
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	gtk.Init()
 	var packets [][]byte
 	f := frontend{send: func(p []byte) bool { packets = append(packets, p); return true }}
 	p := treePayload(7, "opaque:a")
