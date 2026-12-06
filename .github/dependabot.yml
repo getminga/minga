@@ -5,11 +5,20 @@ updates:
       - /
       - /sdk
     schedule:
-      interval: weekly
+      interval: cron
+      cronjob: "0 8 * * *"
     open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+      exclude:
+        - llm_db
+        - req_llm
     groups:
+      llm-catalog:
+        patterns: ["llm_db", "req_llm"]
       elixir-minor-patch:
         patterns: ["*"]
+        exclude-patterns: ["llm_db", "req_llm"]
         update-types: [minor, patch]
 
   - package-ecosystem: gomod
