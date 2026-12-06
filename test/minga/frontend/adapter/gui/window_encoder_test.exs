@@ -1095,7 +1095,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
         authorship,
         {6, {self(), 1, {6, 0}}, [{0, 69}]},
         [{5, 6}],
-        [{:kept, {5, 2}, 6}],
+        Minga.RenderModel.Window.Gutter.AuthorshipIndex.new([{:kept, {5, 2}, 6}, unrelated]),
         []
       )
 

@@ -17,6 +17,7 @@ defmodule MingaEditor.Renderer.BufferChanges do
   alias MingaEditor.Renderer.ResidentWindowState
   alias MingaEditor.Renderer.RenderWindow
   alias MingaEditor.Renderer.State
+  alias MingaEditor.Renderer.SourceAuthorship
 
   @doc "Reconciles lifecycle, consumes changed buffers once, and materializes pipeline input."
   @spec prepare(State.t(), Intent.t()) :: {State.t(), Input.t()}
@@ -73,7 +74,12 @@ defmodule MingaEditor.Renderer.BufferChanges do
     # This call is intentionally unconditional. Besides advancing changed buffers,
     # it closes the consume/fetch race when a retry reuses an older editor intent.
     prior_ranges = pending_affected_ranges(state.resident_windows, buffer)
-    consumed = safe_consume(buffer, observed_version, prior_ranges)
+
+    base =
+      state.observed_buffers |> ObservedBuffers.review_source(buffer) |> SourceAuthorship.base()
+
+    consumed = safe_consume(buffer, observed_version, prior_ranges, base)
+    observed = ObservedBuffers.install_review(state.observed_buffers, buffer, consumed)
     residents = fanout(state.resident_windows, buffer, consumed)
 
     delta_count =
@@ -92,14 +98,19 @@ defmodule MingaEditor.Renderer.BufferChanges do
       }
     )
 
-    %{state | resident_windows: residents}
+    %{state | resident_windows: residents, observed_buffers: observed}
     |> State.record_edits(buffer, consumed)
   end
 
-  @spec safe_consume(pid(), non_neg_integer(), [{non_neg_integer(), non_neg_integer()}]) ::
+  @spec safe_consume(
+          pid(),
+          non_neg_integer(),
+          [RendererConsume.line_range()],
+          RendererConsume.review_base()
+        ) ::
           RendererConsume.t()
-  defp safe_consume(buffer, fallback_version, prior_ranges) do
-    Minga.Buffer.renderer_consume(buffer, prior_ranges)
+  defp safe_consume(buffer, fallback_version, prior_ranges, base) do
+    Minga.Buffer.renderer_consume(buffer, prior_ranges, base)
   catch
     :exit, _ ->
       %RendererConsume{
@@ -109,7 +120,8 @@ defmodule MingaEditor.Renderer.BufferChanges do
         changes: :reset_required,
         snapshot: nil,
         review_lease: nil,
-        review_damage: :reset_required
+        review_damage: :reset_required,
+        review_observation: :unavailable
       }
   end
 
@@ -169,7 +181,14 @@ defmodule MingaEditor.Renderer.BufferChanges do
     map =
       Map.new(intent.windows, fn {id, %WindowIntent{} = carrier} ->
         cache = State.window_cache(state, id)
-        {id, RenderWindow.materialize(id, carrier, cache)}
+
+        source =
+          case carrier.content do
+            {:buffer, buffer} -> ObservedBuffers.review_source(state.observed_buffers, buffer)
+            _ -> nil
+          end
+
+        {id, RenderWindow.materialize(id, carrier, cache, source)}
       end)
 
     windows =

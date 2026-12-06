@@ -58,6 +58,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
           fold_ranges: [FoldRange.t()],
           popup_meta: PopupActive.t() | nil,
           render_cache: RenderCache.t(),
+          source_authorship: MingaEditor.Renderer.SourceAuthorship.t() | nil,
           scroll_velocity: ScrollVelocity.t(),
           scroll_detach_cursor: Buffer.position() | nil,
           scroll_echo_anchor: Viewport.scroll_anchor() | nil,
@@ -66,10 +67,15 @@ defmodule MingaEditor.Renderer.RenderWindow do
         }
 
   @enforce_keys @fields
-  defstruct @fields ++ [content_fit: nil]
+  defstruct @fields ++ [content_fit: nil, source_authorship: nil]
 
-  @spec materialize(MingaEditor.Window.id(), WindowIntent.t(), RenderCache.t()) :: t()
-  def materialize(id, %WindowIntent{} = carrier, %RenderCache{} = cache) do
+  @spec materialize(
+          MingaEditor.Window.id(),
+          WindowIntent.t(),
+          RenderCache.t(),
+          MingaEditor.Renderer.SourceAuthorship.t() | nil
+        ) :: t()
+  def materialize(id, %WindowIntent{} = carrier, %RenderCache{} = cache, source \\ nil) do
     %__MODULE__{
       id: id,
       accessibility_generation: carrier.accessibility_generation,
@@ -81,6 +87,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
       fold_ranges: carrier.fold_ranges,
       popup_meta: carrier.popup_meta,
       render_cache: cache,
+      source_authorship: source,
       scroll_velocity: carrier.scroll_velocity,
       scroll_detach_cursor: carrier.scroll_detach_cursor,
       scroll_echo_anchor: carrier.scroll_echo_anchor,

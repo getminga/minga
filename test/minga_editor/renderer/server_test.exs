@@ -12,6 +12,8 @@ defmodule MingaEditor.Renderer.ServerTest do
   alias Minga.Core.Decorations
   alias Minga.RenderModel.Window.Row
   alias Minga.RenderModel.Window.LineIdentity
+  alias Minga.RenderModel.Window.Gutter.Authorship
+  alias Minga.Buffer.EditSource
   alias MingaEditor.Frontend.ResourcePolicy
   alias MingaEditor.Frontend.Manager
   alias MingaEditor.Frontend.Protocol
@@ -1526,6 +1528,127 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert_receive {:render_done, %RenderReceipt{frame_seq: 20}}, @async_render_timeout
     end
 
+    test "an intervening distant edit preserves the exact consumed gutter until the next acknowledgement" do
+      parent = self()
+
+      pipeline =
+        resident_probe_pipeline(
+          parent,
+          fn input, scrolls ->
+            if input.frame_seq == 20 do
+              source = scrolls[1].window.source_authorship
+              send(parent, {:authorship_paused, source.lease})
+              receive do: (:continue_authorship -> :ok)
+            end
+          end,
+          fn seq, model ->
+            if seq in [2, 20, 21], do: send(parent, {:authorship_model, seq, model})
+          end
+        )
+
+      seed = fn buffer ->
+        assert :ok =
+                 Minga.Buffer.apply_edit(
+                   buffer,
+                   40,
+                   0,
+                   40,
+                   0,
+                   "X",
+                   EditSource.minga("task", "insert")
+                 )
+
+        assert :ok =
+                 Minga.Buffer.apply_edit(
+                   buffer,
+                   200,
+                   0,
+                   200,
+                   0,
+                   "Y",
+                   EditSource.minga("task", "far")
+                 )
+
+        assert :ok =
+                 Minga.Buffer.apply_edit(
+                   buffer,
+                   220,
+                   0,
+                   220,
+                   0,
+                   "",
+                   EditSource.minga("other", "delete")
+                 )
+      end
+
+      {renderer, snapshot, buffer, epoch} = start_warm_resident_renderer(300, pipeline, seed)
+      assert_receive {:authorship_model, 2, initial}, @async_render_timeout
+
+      assert [{:text, head, {40, 0}, 40}, {:text, far, {200, 0}, 200}, {:gap, gap, {220, 0}}] =
+               Authorship.regions(initial.gutter.authorship)
+
+      :ok = Minga.Buffer.move_to(buffer, {40, 0})
+      :ok = Minga.Buffer.insert_text(buffer, "!")
+      expected_a = String.split(Minga.Buffer.content(buffer), "\n")
+      :erlang.trace(buffer, true, [:receive, {:tracer, self()}])
+
+      RendererServer.cast_snapshot(renderer, Submission.full(snapshot.intent), 20)
+      assert_receive {:authorship_paused, lease_a}, @async_render_timeout
+      assert {:ok, fresh_a} = Minga.Buffer.render_review_regions(buffer, lease_a, [{0, 299}])
+      :ok = Minga.Buffer.move_to(buffer, {100, 0})
+      :ok = Minga.Buffer.insert_text(buffer, "distant\n")
+      expected_b = String.split(Minga.Buffer.content(buffer), "\n")
+      send(renderer, :continue_authorship)
+
+      assert_receive {:authorship_model, 20, frame_a}, @async_render_timeout
+
+      assert_receive {:resident_probe, 20, 1, false, 1, [{40, 1, 1}], ^epoch},
+                     @async_render_timeout
+
+      assert frame_a.gutter.authorship.lease == lease_a
+      assert {:text, head, {40, 1}, 40} in fresh_a
+      assert {:gap, gap, {220, 0}} in fresh_a
+      assert {:text, far, {200, 0}, 200} in fresh_a
+
+      assert {:error, :stale_selection} =
+               Minga.Buffer.prepare_review(
+                 buffer,
+                 {:presented_ribbon, lease_a, {:text, head, {40, 1}}}
+               )
+
+      rows_a =
+        assert_authorship_frame(
+          initial.rows,
+          initial.gutter.authorship,
+          frame_a,
+          expected_a,
+          fresh_a
+        )
+
+      RendererServer.frame_status(renderer, {:frame_applied, 1, 20})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 20}}, @async_render_timeout
+      assert_one_authorship_consume(buffer, renderer)
+
+      RendererServer.cast_snapshot(renderer, Submission.full(snapshot.intent), 21)
+      assert_receive {:authorship_model, 21, frame_b}, @async_render_timeout
+
+      assert_receive {:resident_probe, 21, 1, false, 2, [{100, 1, 2}], ^epoch},
+                     @async_render_timeout
+
+      assert {:ok, fresh_b} =
+               Minga.Buffer.render_review_regions(buffer, frame_b.gutter.authorship.lease, [
+                 {0, 300}
+               ])
+
+      assert {:gap, gap, {221, 0}} in fresh_b
+      assert {:text, far, {201, 0}, 201} in fresh_b
+      assert_authorship_frame(rows_a, frame_a.gutter.authorship, frame_b, expected_b, fresh_b)
+      RendererServer.frame_status(renderer, {:frame_applied, 1, 21})
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 21}}, @async_render_timeout
+      assert_one_authorship_consume(buffer, renderer)
+      :erlang.trace(buffer, false, [:receive])
+    end
+
     test "transaction recovery materializes every warm resident row then resumes targeted deltas" do
       {renderer, snapshot, buffer, epoch} = start_warm_resident_renderer(130)
       attach_line_fetch_handler()
@@ -1810,11 +1933,12 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
   end
 
-  defp start_warm_resident_renderer(line_count, pipeline \\ nil) do
+  defp start_warm_resident_renderer(line_count, pipeline \\ nil, seed \\ fn _ -> :ok end) do
     content = Enum.map_join(0..(line_count - 1), "\n", &"line #{&1}")
     state = build_editor_state(:tui, nil, content)
     buffer = state.workspace.buffers.active
     {:ok, false} = Minga.Buffer.Process.set_option(buffer, :wrap, false)
+    seed.(buffer)
 
     capabilities = %{
       state.frontend.capabilities
@@ -1886,7 +2010,11 @@ defmodule MingaEditor.Renderer.ServerTest do
       expected_version: 1
   end
 
-  defp resident_probe_pipeline(parent) do
+  defp resident_probe_pipeline(
+         parent,
+         before_content \\ fn _, _ -> :ok end,
+         after_content \\ fn _, _ -> :ok end
+       ) do
     fn input ->
       input = RenderPipeline.compute_layout(input)
       layout = Layout.get(input)
@@ -1897,8 +2025,11 @@ defmodule MingaEditor.Renderer.ServerTest do
       {scrolls, input} =
         MingaEditor.RenderPipeline.Scroll.scroll_windows(input, layout, prefetched)
 
+      before_content.(input, scrolls)
+
       {contents, _cursor, output} = Content.build_content(input, scrolls)
       model = contents |> List.first() |> Map.fetch!(:models) |> List.first()
+      after_content.(input.frame_seq, model)
 
       keyframe? =
         input.intent.frame.force_keyframe? or input.caches.last_acknowledged_frame_seq == 0
@@ -1928,6 +2059,54 @@ defmodule MingaEditor.Renderer.ServerTest do
               last_frame_keyframe?: keyframe?
           }
       }
+    end
+  end
+
+  defp assert_authorship_frame(rows, previous, frame, expected_text, expected_marks) do
+    rows =
+      Enum.reduce(Enum.reverse(frame.row_delta.splices), rows, fn splice, rows ->
+        Enum.take(rows, splice.start_index) ++
+          splice.insert_rows ++
+          Enum.drop(rows, splice.start_index + splice.delete_count)
+      end)
+
+    assert Enum.map(rows, & &1.text) == expected_text
+    assert {:patch, _, _, added, removed} = Authorship.update(previous, frame.gutter.authorship)
+
+    applied =
+      previous
+      |> Authorship.regions()
+      |> MapSet.new()
+      |> MapSet.difference(MapSet.new(removed))
+      |> MapSet.union(MapSet.new(added))
+
+    assert applied == MapSet.new(expected_marks)
+    assert MapSet.new(Authorship.regions(frame.gutter.authorship)) == applied
+    rows
+  end
+
+  defp assert_one_authorship_consume(buffer, renderer) do
+    ref = :erlang.trace_delivered(buffer)
+    assert_receive {:trace_delivered, ^buffer, ^ref}
+    calls = collect_authorship_calls(buffer, renderer, [])
+    assert Enum.count(calls, &match?({:renderer_consume, _, _}, &1)) == 1
+    refute Enum.any?(calls, &match?({:render_review_regions, _, _}, &1))
+
+    refute Enum.any?(calls, fn
+             {:render_lines, _, _, count} -> count >= 300
+             _ -> false
+           end)
+  end
+
+  defp collect_authorship_calls(buffer, renderer, acc) do
+    receive do
+      {:trace, ^buffer, :receive, {:"$gen_call", {^renderer, _}, message}} ->
+        collect_authorship_calls(buffer, renderer, [message | acc])
+
+      {:trace, ^buffer, :receive, _} ->
+        collect_authorship_calls(buffer, renderer, acc)
+    after
+      0 -> acc
     end
   end
 

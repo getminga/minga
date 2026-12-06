@@ -97,7 +97,8 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
          consumed
        ) do
     cache = update_renderer_cache(window.render_cache, buffer, consumed)
-    {id, %{window | render_cache: cache}}
+    source = MingaEditor.Renderer.SourceAuthorship.install(nil, consumed)
+    {id, %{window | render_cache: cache, source_authorship: source}}
   end
 
   defp update_renderer_window(entry, _buffer, _consumed), do: entry

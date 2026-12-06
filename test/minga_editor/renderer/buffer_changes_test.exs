@@ -1,8 +1,10 @@
 defmodule MingaEditor.Renderer.BufferChangesTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Buffer
+  alias Minga.Buffer.{EditSource, Provenance, UndoHistory}
   alias MingaEditor.RenderPipeline.{Intent, TestHelpers, WindowIntent}
-  alias MingaEditor.Renderer.{BufferChanges, RenderWindow, State, WindowCache}
+  alias MingaEditor.Renderer.{BufferChanges, RenderWindow, SourceAuthorship, State, WindowCache}
   alias MingaEditor.Shell.Traditional.ClickRegions
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Windows
@@ -24,12 +26,20 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     calls = trace_buffer_calls(buffer, fn -> BufferChanges.prepare(state, intent) end)
     {state, input} = calls.result
 
-    assert Enum.count(calls.messages, &match?({:renderer_consume, _}, &1)) == 1
+    assert Enum.count(calls.messages, &match?({:renderer_consume, _, _}, &1)) == 1
     refute Enum.any?(calls.messages, &match?(:version, &1))
 
     for id <- [1, 2] do
       assert RenderWindow.expected_buffer_version(input.windows.map[id]) == version
     end
+
+    assert input.windows.map[1].source_authorship == input.windows.map[2].source_authorship
+
+    assert [{:you, {1, 0}, 1}] =
+             MingaEditor.Renderer.SourceAuthorship.overlapping(
+               input.windows.map[1].source_authorship,
+               [{0, 2}]
+             )
 
     first_pending = state.resident_windows[1].render_cache.pending_edit_deltas
     second_pending = state.resident_windows[2].render_cache.pending_edit_deltas
@@ -42,6 +52,56 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     assert first_snapshot.lines == ["changed two"]
     refute Map.has_key?(Map.from_struct(first_snapshot), :document)
     assert {:ok, []} = Minga.Buffer.consume_edit_deltas(buffer, :renderer)
+  end
+
+  test "append after history recovery replaces distant authorship without resetting text lineage" do
+    content = Enum.map_join(0..99, "\n", &"line #{&1}")
+    buffer = start_supervised!({Buffer, content: content})
+
+    assert {:ok, _} =
+             Minga.Buffer.Process.replace_byte_range_if_version(
+               buffer,
+               Buffer.version(buffer),
+               {40, 0},
+               0,
+               "X",
+               EditSource.minga("task", "step")
+             )
+
+    initial = Buffer.renderer_consume(buffer)
+    source = SourceAuthorship.install(nil, initial)
+    assert [{:text, _, {40, 0}, 40}] = SourceAuthorship.overlapping(source, [{0, 99}])
+
+    # Simulate history bookkeeping getting one byte ahead of the document without changing its lease.
+    # The append must run the actual install_document recovery, not an explicit cache reset.
+    :sys.replace_state(buffer, fn state ->
+      history = state.undo_history
+
+      provenance =
+        Provenance.edit(history.provenance, :untracked, UndoHistory.size(history), "", "!")
+
+      %{state | undo_history: %{history | provenance: provenance}}
+    end)
+
+    assert Minga.Buffer.Process.author_at(buffer, {40, 0}) == {:minga, "task"}
+    assert :ok = Buffer.append(buffer, "\noutput")
+    assert Minga.Buffer.Process.author_at(buffer, {40, 0}) == :unattributed
+
+    next = Buffer.renderer_consume(buffer, [], SourceAuthorship.base(source))
+    updated = SourceAuthorship.install(source, next)
+
+    assert SourceAuthorship.overlapping(updated, [{0, 100}]) == []
+    assert next.review_observation == {:snapshot, []}
+    assert next.review_damage == :reset_required
+    assert next.review_lease != initial.review_lease
+    assert SourceAuthorship.base(updated) == {next.review_lease, initial.change_sequence + 1}
+    assert {:ok, []} = Buffer.render_review_regions(buffer, next.review_lease, [{0, 100}])
+
+    assert {:ok, [%{start_position: {99, 7}, new_end_position: {100, 6}}]} = next.changes
+    assert %{first_line: 99, lines: ["line 99", "output"], extra_ranges: []} = next.snapshot
+
+    assert %{review_observation: :retain, changes: {:ok, []}, snapshot: nil} =
+             Buffer.renderer_consume(buffer, [], SourceAuthorship.base(updated))
   end
 
   test "windowed build completion consumes pending edit and hydration inputs" do
@@ -113,10 +173,12 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     second = start_supervised!({Minga.Buffer.Process, content: "second"}, id: :second_buffer)
     {state, _} = BufferChanges.prepare(State.new([]), intent(first, 0))
     first_ref = state.observed_buffers.monitors[first]
+    assert Map.has_key?(state.observed_buffers.authorship, first)
 
     {state, _} = BufferChanges.prepare(state, intent(second, 0))
     refute Map.has_key?(state.observed_buffers.monitors, first)
     assert Map.has_key?(state.observed_buffers.monitors, second)
+    assert Map.keys(state.observed_buffers.authorship) == [second]
 
     assert Enum.all?(state.resident_windows, fn {_id, resident} ->
              resident.buffer == second and resident.hydration == :buffer_replacement and
@@ -131,6 +193,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     assert {dropped, true} = State.drop_buffer_down(state, second_ref, second)
     assert dropped.resident_windows == %{}
     assert dropped.observed_buffers.monitors == %{}
+    assert dropped.observed_buffers.authorship == %{}
   end
 
   test "a buffer's edit history lasts as long as the renderer observes the buffer" do
@@ -248,6 +311,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     refute binary =~ "MingaEditor.Renderer.WindowCache"
     refute binary =~ "ResidentWindowState"
     refute binary =~ "ResidentStore"
+    refute binary =~ "SourceAuthorship"
     refute binary =~ "MingaEditor.RenderPipeline.Input"
 
     invalid_intent = :erlang.binary_to_term(:erlang.term_to_binary(%{windows: bounded.windows}))
@@ -260,7 +324,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
       ~w(accessibility_generation authoritative_scroll_seq content content_fit cursor fold_map fold_ranges horizontal_pan_ack popup_meta scroll_detach_cursor scroll_echo_anchor scroll_velocity viewport)a
 
     render_window_fields =
-      [:id, :render_cache | window_intent_fields] |> Enum.sort()
+      [:id, :render_cache, :source_authorship | window_intent_fields] |> Enum.sort()
 
     assert Enum.all?(bounded.windows, fn {id, carrier} ->
              render_window = RenderWindow.materialize(id, carrier, WindowCache.reset())

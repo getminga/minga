@@ -59,7 +59,7 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     assert :ok = Buffer.save(buffer)
     :ok = GitBuffer.observe(git, buffer, Buffer.file_observation(buffer), :cached_head)
     assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
-    %{review_lease: before_commit} = Buffer.renderer_consume(buffer)
+    %{review_lease: before_commit, change_sequence: sequence} = Buffer.renderer_consume(buffer)
 
     assert {:ok, [{:you, {0, 0}, 0}, {:you, {1, 0}, 1}]} =
              Buffer.render_review_regions(buffer, before_commit, [{0, 1}])
@@ -69,12 +69,34 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     :ok = GitBuffer.observe(git, buffer, Buffer.file_observation(buffer), :refresh_head)
     assert_receive {:minga_event, :buffer_review_changed, %Events.BufferEvent{buffer: ^buffer}}
 
-    assert %{review_lease: partial, review_damage: {:since, ^before_commit, [{0, 0}]}} =
-             Buffer.renderer_consume(buffer)
+    base = {before_commit, sequence}
+
+    assert %{
+             review_lease: partial,
+             review_damage: {:since, ^before_commit, [{0, 0}]},
+             review_observation: {:repair, ^base, [{0, 1}], [{:you, {1, 0}, 1}]}
+           } =
+             Buffer.renderer_consume(buffer, [], base)
 
     assert {:ok, [{:you, {1, 0}, 1}]} = Buffer.render_review_regions(buffer, partial, [{0, 1}])
     assert Buffer.author_at(buffer, {0, 0}) == :you
     assert Buffer.content(buffer) == "A\nB\n" <> String.duplicate("x", 1_000)
+
+    # Compact through both consumers. The exact Git proof must survive, so
+    # the human mark on the already committed first row doesn't reappear.
+    assert :reset_required = Buffer.consume_edit_deltas(buffer, :lsp)
+    apply_edit(buffer, {1, 0}, 1, "C", EditSource.user())
+    assert {:ok, [_]} = Buffer.consume_edit_deltas(buffer, :lsp)
+    base = {partial, sequence}
+
+    assert %{review_lease: compacted, review_observation: {:snapshot, repairs}} =
+             Buffer.renderer_consume(buffer, [], base)
+
+    assert {:you, {1, 0}, 1} in repairs
+    refute Enum.any?(repairs, &match?({:you, {0, _}, _}, &1))
+
+    assert {:ok, [{:you, {1, 0}, 1}]} =
+             Buffer.render_review_regions(buffer, compacted, [{0, 1}])
 
     apply_edit(buffer, {0, 0}, 1, "!", EditSource.user())
     %{review_lease: edited} = Buffer.renderer_consume(buffer)

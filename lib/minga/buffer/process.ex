@@ -1740,10 +1740,15 @@ defmodule Minga.Buffer.Process do
   `prior_affected_ranges` are ranges still pending from an earlier consume. Each changed range is read
   separately, so two edits far apart do not copy the lines between them.
   """
-  @spec renderer_consume(GenServer.server(), [{non_neg_integer(), non_neg_integer()}]) ::
+  @spec renderer_consume(
+          GenServer.server(),
+          [RendererConsume.line_range()],
+          RendererConsume.review_base()
+        ) ::
           RendererConsume.t()
-  def renderer_consume(server, prior_affected_ranges \\ []) when is_list(prior_affected_ranges) do
-    GenServer.call(server, {:renderer_consume, prior_affected_ranges})
+  def renderer_consume(server, prior_affected_ranges \\ [], review_base \\ :none)
+      when is_list(prior_affected_ranges) do
+    GenServer.call(server, {:renderer_consume, prior_affected_ranges, review_base})
   end
 
   @doc "Fetches only a requested line range when the buffer is still at `expected_version`."
@@ -3759,14 +3764,21 @@ defmodule Minga.Buffer.Process do
   def handle_call({:confirm_scratch_save, _version}, _from, state), do: {:reply, :stale, state}
 
   def handle_call({:consume_edit_deltas, consumer_id}, _from, state) do
+    state = advance_git_authorship(state)
     {result, change_log} = ChangeLog.take_unseen_changes(state.change_log, consumer_id)
     {:reply, result, %{state | change_log: change_log}}
   end
 
-  def handle_call({:renderer_consume, prior_affected_ranges}, _from, state) do
+  def handle_call({:renderer_consume, prior_affected_ranges, review_base}, _from, state) do
+    state = advance_git_authorship(state)
     {changes, change_log} = ChangeLog.take_unseen_changes(state.change_log, :renderer)
     lease = renderer_review_lease(state)
     {review_damage, remaining_damage} = ReviewDamage.consume(state.review_damage, lease)
+    sequence = ChangeLog.sequence(change_log)
+
+    observation =
+      renderer_review_observation(state, review_base, lease, sequence, review_damage, changes)
+
     state = %{state | change_log: change_log, review_damage: remaining_damage}
 
     version = BufState.version(state)
@@ -3774,11 +3786,12 @@ defmodule Minga.Buffer.Process do
     result = %RendererConsume{
       version: version,
       line_count: Document.line_count(state.document),
-      change_sequence: ChangeLog.sequence(change_log),
+      change_sequence: sequence,
       changes: changes,
       snapshot: renderer_changed_snapshot(state, changes, prior_affected_ranges),
       review_lease: lease,
-      review_damage: review_damage
+      review_damage: review_damage,
+      review_observation: observation
     }
 
     {:reply, result, state}
@@ -3927,6 +3940,7 @@ defmodule Minga.Buffer.Process do
       state
       |> install_document(new_doc, &UndoHistory.record_untracked(&1, [appended]))
       |> BufState.record_clean_change()
+      |> record_untracked_review_edit(state, [delta])
       |> record_edit(delta, EditSource.unknown())
 
     {:reply, :ok, new_state}
@@ -8805,6 +8819,31 @@ defmodule Minga.Buffer.Process do
 
   defp current_git_authorship(_state), do: :unknown
 
+  # Resolve the Git projection while the edit proof still exists, before either
+  # consumer can compact the log. Losing that proof invalidates sparse repair.
+  @spec advance_git_authorship(state()) :: state()
+  defp advance_git_authorship(%{file_path: path, git_authorship: {path, base, ink}} = state) do
+    sequence = ChangeLog.sequence(state.change_log)
+
+    case ChangeLog.changes_since(state.change_log, base) do
+      {:ok, ^sequence, []} ->
+        state
+
+      {:ok, ^sequence, deltas} ->
+        %{state | git_authorship: {path, sequence, GitAuthorship.through_edits(ink, deltas)}}
+
+      {:reset_required, ^sequence} ->
+        %{
+          state
+          | git_authorship: {path, sequence, :unknown},
+            git_authorship_revision: state.git_authorship_revision + 1,
+            review_damage: nil
+        }
+    end
+  end
+
+  defp advance_git_authorship(state), do: state
+
   @spec revise_review_position(
           state(),
           {non_neg_integer(), pos_integer(), ReviewPosition.t()} | nil,
@@ -9702,7 +9741,7 @@ defmodule Minga.Buffer.Process do
        ),
        do: state
 
-  defp record_review_edit(state, previous, deltas, :user) do
+  defp record_review_edit(state, previous, deltas, source) when source in [:user, :unknown] do
     if UndoHistory.local_user_review_edit?(previous.undo_history, state.undo_history) do
       before = renderer_review_lease(previous)
       after_edit = renderer_review_lease(state)
@@ -9718,6 +9757,19 @@ defmodule Minga.Buffer.Process do
 
   defp record_review_edit(state, _previous, _deltas, _source),
     do: %{state | review_damage: nil, review_position_index: nil}
+
+  @spec record_untracked_review_edit(state(), state(), [EditDelta.t()]) :: state()
+  defp record_untracked_review_edit(state, previous, deltas) do
+    if UndoHistory.review_epoch(previous.undo_history) ==
+         UndoHistory.review_epoch(state.undo_history) do
+      before = renderer_review_lease(previous)
+      after_edit = renderer_review_lease(state)
+      damage = ReviewDamage.edit(previous.review_damage, before, after_edit, deltas)
+      %{state | review_damage: damage, review_position_index: nil}
+    else
+      %{state | review_damage: nil, review_position_index: nil}
+    end
+  end
 
   @spec publish_change_log(state(), ChangeLog.t()) :: state()
   defp publish_change_log(state, change_log) do
@@ -10084,6 +10136,67 @@ defmodule Minga.Buffer.Process do
       {:error, :invalid_range}
     end
   end
+
+  @spec renderer_review_observation(
+          state(),
+          RendererConsume.review_base(),
+          RendererConsume.review_lease(),
+          ChangeLog.sequence(),
+          RendererConsume.review_damage(),
+          ChangeLog.unseen_changes()
+        ) :: RendererConsume.review_observation()
+  defp renderer_review_observation(
+         _state,
+         {lease, sequence},
+         lease,
+         sequence,
+         {:since, lease, []},
+         {:ok, []}
+       ),
+       do: :retain
+
+  defp renderer_review_observation(
+         state,
+         {{_, _, {_, base_git}} = base, from} = key,
+         {_, _, {_, current_git}},
+         sequence,
+         {:since, base, semantic},
+         {:ok, deltas}
+       )
+       when from <= sequence and sequence - from == length(deltas) do
+    # A Git range can shrink or split a projected strand without any text edit.
+    # Include the neighboring surviving fragments before replacing the old interval.
+    semantic =
+      if base_git == current_git,
+        do: semantic,
+        else: Enum.map(semantic, fn {first, last} -> {max(0, first - 1), last + 1} end)
+
+    damage = ReviewDamage.merge_ranges(semantic, ReviewDamage.topology_ranges(deltas))
+    {covered, regions} = review_repairs(state, damage)
+    {:repair, key, covered, regions}
+  end
+
+  defp renderer_review_observation(state, _base, _lease, _sequence, _damage, _changes) do
+    {:snapshot,
+     render_review_region_ranges(state, [{0, Document.line_count(state.document) - 1}])}
+  end
+
+  @spec review_repairs(state(), [RendererConsume.line_range()]) ::
+          {[RendererConsume.line_range()], [RendererConsume.review_region()]}
+  defp review_repairs(_state, []), do: {[], []}
+
+  defp review_repairs(state, ranges) do
+    regions = render_review_region_ranges(state, ranges)
+    extents = for region <- regions, extent <- review_region_extent(region), do: extent
+    covered = ReviewDamage.merge_ranges(ranges, extents)
+
+    if covered == ranges, do: {covered, regions}, else: review_repairs(state, covered)
+  end
+
+  @spec review_region_extent(RendererConsume.review_region()) :: [RendererConsume.line_range()]
+  defp review_region_extent({:text, _, {first, _}, last}), do: [{first, last}]
+  defp review_region_extent({:gap, _, _}), do: []
+  defp review_region_extent({_, {first, _}, last}), do: [{first, last}]
 
   @spec render_review_region_ranges(state(), [RendererConsume.line_range()]) ::
           [RendererConsume.review_region()]

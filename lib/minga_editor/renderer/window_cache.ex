@@ -689,6 +689,9 @@ defmodule MingaEditor.Renderer.WindowCache do
           RendererConsume.review_damage(),
           {:ok, [Minga.Buffer.EditDelta.t()]} | :reset_required
         ) :: t()
+  def with_review_lease(%__MODULE__{} = cache, lease, :reset_required, _changes),
+    do: %{cache | review_lease: lease, pending_review_damage: :reset_required}
+
   def with_review_lease(%__MODULE__{review_lease: lease} = cache, lease, _damage, _changes),
     do: cache
 

@@ -519,7 +519,8 @@ defmodule MingaEditor.Renderer.State do
       state
       | caches: Caches.reset_frontend_state(state.caches, recovery_generation),
         font_registry: FontRegistry.require_reregistration(state.font_registry),
-        resident_windows: residents
+        resident_windows: residents,
+        observed_buffers: ObservedBuffers.reset_review(state.observed_buffers)
     }
   end
 

@@ -6,7 +6,7 @@ defmodule Minga.Buffer.RendererConsume do
   `:renderer` consumer. `snapshot` is an optional bounded line payload for the
   affected range; it never contains a document.
 
-  `review_lease` binds a separate authorship query to the same buffer and text observation. Keep can change the lease without publishing a text delta.
+  The review payload is sparse and qualified by the same lease and change sequence as text.
   """
 
   alias Minga.Buffer.ChangeLog
@@ -28,6 +28,13 @@ defmodule Minga.Buffer.RendererConsume do
           | {:gap, pos_integer(), Minga.Buffer.Position.t()}
           | {:kept | :you | :shared, Minga.Buffer.Position.t(), non_neg_integer()}
 
+  @type review_base :: :none | {review_lease(), ChangeLog.sequence()}
+  @type review_observation ::
+          :unavailable
+          | :retain
+          | {:repair, {review_lease(), ChangeLog.sequence()}, [line_range()], [review_region()]}
+          | {:snapshot, [review_region()]}
+
   @enforce_keys [
     :version,
     :line_count,
@@ -35,7 +42,8 @@ defmodule Minga.Buffer.RendererConsume do
     :changes,
     :snapshot,
     :review_lease,
-    :review_damage
+    :review_damage,
+    :review_observation
   ]
   defstruct @enforce_keys
 
@@ -46,6 +54,7 @@ defmodule Minga.Buffer.RendererConsume do
           changes: {:ok, [EditDelta.t()]} | :reset_required,
           snapshot: RenderSnapshot.t() | nil,
           review_lease: review_lease() | nil,
-          review_damage: review_damage()
+          review_damage: review_damage(),
+          review_observation: review_observation()
         }
 end
