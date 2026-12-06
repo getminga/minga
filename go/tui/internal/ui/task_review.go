@@ -21,6 +21,7 @@ type taskReviewHit struct {
 	field  uint16
 	action byte
 	bulk   bool
+	text   string
 }
 
 type taskReviewPane struct {
@@ -37,9 +38,18 @@ type taskReviewCursor struct {
 }
 
 type taskReviewPaint struct {
-	panes  []taskReviewPane
-	hits   []taskReviewHit
-	cursor taskReviewCursor
+	panes      []taskReviewPane
+	hits       []taskReviewHit
+	cursor     taskReviewCursor
+	more       taskReviewMore
+	moreBox    uiRect
+	backBox    uiRect
+	nextBox    uiRect
+	morePage   int
+	morePages  int
+	moreLayer  *lipgloss.Layer
+	moreHits   []taskReviewHit
+	diff, jump taskReviewHit
 }
 
 func (m Model) addTaskReviewBody(window protocol.WindowContent, review taskReviewState, box uiRect, add func(uiRect, []string)) {
@@ -272,8 +282,8 @@ func (m Model) renderTaskReviewNode(window protocol.WindowContent, review taskRe
 }
 
 func (m Model) addTaskReviewHit(target taskReviewTarget, line uint32, index int, field generated.TaskReviewField, x, y, width int) {
-	if m.taskReviewPaint != nil && width > 0 && field.Action != 0 {
-		m.taskReviewPaint.hits = append(m.taskReviewPaint.hits, taskReviewHit{box: uiRect{X: x, Y: y, Width: width, Height: 1}, target: target, line: line, field: uint16(index), action: field.Action})
+	if m.taskReviewPaint != nil && width > 0 && field.Action != 0 && m.layout.body.Contains(x, y) && m.layout.body.Contains(x+width-1, y) {
+		m.taskReviewPaint.hits = append(m.taskReviewPaint.hits, taskReviewHit{box: uiRect{X: x, Y: y, Width: width, Height: 1}, target: target, line: line, field: uint16(index), action: field.Action, text: field.Text})
 	}
 }
 
@@ -285,6 +295,44 @@ type reviewBorderPair struct {
 	priority   int
 }
 
+// This is only a disclosure of the current Review's existing action fields.
+// An offer, focus or geometry change discards the disclosure.
+type taskReviewMore struct {
+	target          taskReviewTarget
+	selected        uint32
+	box             uiRect
+	focusGeneration uint64
+	width, height   int
+}
+
+func (m Model) taskReviewOwnsKeyboard(target taskReviewTarget) bool {
+	component, _ := m.focusedComponent()
+	owner, _ := m.committedFocusOwner()
+	status, _ := m.statusBar()
+	return owner.WindowID == uint32(target.Window) && component == "editor" && status.Mode == 0 &&
+		status.PendingKeys == "" && m.protocolError == "" && !m.pickerVisible() && !m.whichKeyVisible() && m.actMenu().Visible == 0
+}
+
+func (m *Model) navigateTaskReviewMore(event presentedTaskReviewMore) {
+	paint := m.taskReviewPaint
+	if event.more.target.Window == 0 || paint == nil || paint.more != event.more ||
+		event.expanded != (paint.moreLayer != nil) || event.page != paint.morePage || !m.taskReviewOwnsKeyboard(event.more.target) {
+		return
+	}
+	if event.next {
+		if paint.morePages > 1 {
+			m.taskReviewPage = (paint.morePage + 1) % paint.morePages
+		}
+		return
+	}
+	if event.expanded {
+		m.taskReviewExpanded = taskReviewMore{}
+	} else {
+		m.taskReviewExpanded = event.more
+	}
+	m.taskReviewPage = 0
+}
+
 func (m Model) taskReviewBorderLabels(review taskReviewState, box uiRect, room, inset int) (string, string) {
 	base := lipgloss.NewStyle().Background(m.editorBackground()).Foreground(m.palette().Text())
 	x, y := m.layout.body.X+box.X+inset, m.layout.body.Y+box.Y
@@ -293,9 +341,7 @@ func (m Model) taskReviewBorderLabels(review taskReviewState, box uiRect, room, 
 	hcol := 0
 	for _, line := range review.PinnedLines() {
 		node := review.Pinned[line]
-		if node.Kind == generated.TaskReviewNodeKindActions && line != 0xfffffff1 {
-			continue // Secondary actions retain their BEAM keyboard bindings.
-		}
+		// Both pinned action rows are part of the same committed offer.
 		for i, field := range node.Fields {
 			if node.Kind == generated.TaskReviewNodeKindHeader {
 				text := ansi.TruncateWc(sanitizeTerminalText(field.Text), max(room-hcol, 0), "…")
@@ -319,33 +365,41 @@ func (m Model) taskReviewBorderLabels(review taskReviewState, box uiRect, room, 
 			switch field.Text {
 			case "y", "n", "=":
 				priority = 0
-			case "Y", "q":
+			case "q":
 				priority = 1
 			}
-			label := strings.TrimSpace(node.Fields[i+1].Text)
-			pairs = append(pairs, reviewBorderPair{node: node, key: i, label: i + 1, labelText: label, width: displayWidth(field.Text) + spaceSM.cols() + displayWidth(label), priority: priority})
+			label := strings.TrimSpace(sanitizeTerminalText(node.Fields[i+1].Text))
+			pairs = append(pairs, reviewBorderPair{node: node, key: i, label: i + 1, labelText: label, width: displayWidth(sanitizeTerminalText(field.Text)) + spaceSM.cols() + displayWidth(label), priority: priority})
 		}
 	}
 	total := max(len(pairs)-1, 0) * spaceSM.cols()
 	for _, pair := range pairs {
 		total += pair.width
 	}
+	show := make([]bool, len(pairs))
+	moreLabel := ""
+	used := 0
 	if total > room {
-		// Keep the bulk action readable and available beside source at
-		// compact widths; its hit still names the full logical label.
-		for i := range pairs {
-			pair := &pairs[i]
-			if pair.node.Fields[pair.key].Text == "Y" {
-				compact := strings.TrimPrefix(pair.labelText, "Keep ")
-				pair.width -= displayWidth(pair.labelText) - displayWidth(compact)
-				pair.labelText = compact
+		// Reserve a complete disclosure before fitting any hints. Keep the
+		// decision labels intact, including the changing Diff label.
+		moreLabel = "? More"
+		primaryWidth := 0
+		for _, pair := range pairs {
+			if pair.priority <= 1 {
+				primaryWidth += pair.width + spaceSM.cols()
 			}
 		}
+		if primaryWidth+displayWidth(moreLabel) > room {
+			moreLabel = "?…"
+		}
+		if displayWidth(moreLabel) > room {
+			moreLabel = "?"
+		}
+		used = displayWidth(moreLabel)
 	}
-	show := make([]bool, len(pairs))
-	used := 0
 	for priority := 0; priority <= 2; priority++ {
-		for i, pair := range pairs {
+		for i := range pairs {
+			pair := &pairs[i]
 			if pair.priority != priority {
 				continue
 			}
@@ -356,11 +410,28 @@ func (m Model) taskReviewBorderLabels(review taskReviewState, box uiRect, room, 
 			if used+gapWidth+pair.width <= room {
 				show[i] = true
 				used += gapWidth + pair.width
+			} else if priority == 1 && used+gapWidth+1 <= room {
+				// Keep q visible even when its full label fits only in More.
+				pair.labelText = ""
+				show[i] = true
+				used += gapWidth + 1
 			}
 		}
 	}
 	fcol := 0
 	fy := y + box.Height - 1
+	if paint := m.taskReviewPaint; paint != nil {
+		for _, pair := range pairs {
+			key := pair.node.Fields[pair.key]
+			hit := taskReviewHit{target: review.Target, line: pair.node.Line, field: uint16(pair.key), action: key.Action, text: key.Text}
+			switch key.Text {
+			case "=":
+				paint.diff = hit
+			case "↩":
+				paint.jump = hit
+			}
+		}
+	}
 	for i, pair := range pairs {
 		if !show[i] {
 			continue
@@ -372,11 +443,11 @@ func (m Model) taskReviewBorderLabels(review taskReviewState, box uiRect, room, 
 		key := pair.node.Fields[pair.key]
 		label := pair.node.Fields[pair.label]
 		k := sanitizeTerminalText(key.Text)
-		l := gap(spaceSM) + sanitizeTerminalText(pair.labelText)
-		keyStyle, labelStyle := m.reviewFieldStyle(base, key, false), m.reviewFieldStyle(base, label, false)
-		if key.Action == protocol.TaskReviewSelectedCommand && (review.Target.Offer == 0 || !reviewSelectionVisible(m.taskReviewPaint, review.Target, review.Selected, nil)) {
-			keyStyle, labelStyle = base.Foreground(m.palette().Muted()), base.Foreground(m.palette().Muted())
+		l := ""
+		if pair.labelText != "" {
+			l = gap(spaceSM) + pair.labelText
 		}
+		keyStyle, labelStyle := m.reviewActionStyles(base, review, key, label)
 		footer.WriteString(keyStyle.Render(k))
 		m.addTaskReviewBorderHit(review.Target, pair.node.Line, pair.key, key, x+fcol, fy, displayWidth(k), key.Text == "Y")
 		fcol += displayWidth(k)
@@ -384,7 +455,140 @@ func (m Model) taskReviewBorderLabels(review taskReviewState, box uiRect, room, 
 		m.addTaskReviewBorderHit(review.Target, pair.node.Line, pair.label, label, x+fcol, fy, displayWidth(l), key.Text == "Y")
 		fcol += displayWidth(l)
 	}
+	if moreLabel != "" && room > 0 {
+		if fcol != 0 {
+			footer.WriteString(gap(spaceSM))
+			fcol += spaceSM.cols()
+		}
+		footer.WriteString(base.Foreground(m.palette().Accent()).Bold(true).Render(moreLabel))
+		if paint := m.taskReviewPaint; paint != nil && m.layout.body.Contains(x+fcol, fy) && m.layout.body.Contains(x+fcol+displayWidth(moreLabel)-1, fy) {
+			screen := uiRect{X: m.layout.body.X + box.X, Y: y, Width: box.Width, Height: box.Height}
+			more := taskReviewMore{review.Target, review.Selected, screen, m.frames.Windows[review.Target.Window].AccessibilityGeneration, m.width, m.height}
+			paint.more = more
+			paint.moreBox = uiRect{X: x + fcol, Y: fy, Width: displayWidth(moreLabel), Height: 1}
+			if m.taskReviewExpanded == more && m.taskReviewOwnsKeyboard(more.target) {
+				m.addReviewMore(review, more, pairs)
+			}
+		}
+	}
 	return header.String(), footer.String()
+}
+
+func (m Model) reviewActionStyles(base lipgloss.Style, review taskReviewState, key, label generated.TaskReviewField) (lipgloss.Style, lipgloss.Style) {
+	if key.Action == protocol.TaskReviewSelectedCommand && (review.Target.Offer == 0 || !reviewSelectionVisible(m.taskReviewPaint, review.Target, review.Selected, nil)) {
+		muted := base.Foreground(m.palette().Muted())
+		return muted, muted
+	}
+	return m.reviewFieldStyle(base, key, false), m.reviewFieldStyle(base, label, false)
+}
+
+// Reveal complete offered fields within the pane, reserving one transient
+// navigation row. On small panes the frame gives way before the action text.
+func (m Model) addReviewMore(review taskReviewState, more taskReviewMore, pairs []reviewBorderPair) {
+	frame := m.popoverFrame()
+	inner, minimum := displayWidth("? Back"), displayWidth("? Back")
+	for _, pair := range pairs {
+		key := sanitizeTerminalText(pair.node.Fields[pair.key].Text)
+		label := strings.TrimSpace(sanitizeTerminalText(pair.node.Fields[pair.label].Text))
+		kw, lw := displayWidth(key), displayWidth(label)
+		inner = max(inner, kw+spaceSM.cols()+lw)
+		minimum = max(minimum, max(kw, lw))
+	}
+	paneWidth := min(more.box.Width, m.layout.body.X+m.layout.body.Width-more.box.X)
+	paneHeight := min(more.box.Height-1, m.layout.body.Y+m.layout.body.Height-more.box.Y)
+	if paneWidth < minimum+frame.style.GetHorizontalFrameSize() || paneHeight < frame.style.GetVerticalFrameSize()+2 {
+		frame = m.popupFrameFor(radiusSM, spaceHairline, spaceHairline)
+	}
+	width := min(paneWidth, inner+frame.style.GetHorizontalFrameSize())
+	available := frame.contentWidth(width)
+	capacity := frame.contentHeight(paneHeight) - 1
+	if capacity < 1 || available < displayWidth("> ?") {
+		return
+	}
+	base := lipgloss.NewStyle().Background(m.palette().PopupSurface()).Foreground(m.palette().Text())
+	var rows []string
+	var hits []taskReviewHit
+	var starts []int
+	starts = append(starts, 0)
+	for _, pair := range pairs {
+		key, label := pair.node.Fields[pair.key], pair.node.Fields[pair.label]
+		k, l := sanitizeTerminalText(key.Text), strings.TrimSpace(sanitizeTerminalText(label.Text))
+		kw, lw := displayWidth(k), displayWidth(l)
+		keyStyle, labelStyle := m.reviewActionStyles(base, review, key, label)
+		addHit := func(field generated.TaskReviewField, index, col, row, cells int) {
+			hits = append(hits, taskReviewHit{box: uiRect{X: col, Y: row, Width: cells, Height: 1}, target: review.Target,
+				line: pair.node.Line, field: uint16(index), action: field.Action, bulk: key.Text == "Y", text: field.Text})
+		}
+		if kw+spaceSM.cols()+lw <= available {
+			addHit(key, pair.key, 0, len(rows), kw)
+			addHit(label, pair.label, kw+spaceSM.cols(), len(rows), lw)
+			rows = append(rows, keyStyle.Render(k)+labelStyle.Render(gap(spaceSM)+l))
+		} else {
+			keyRows := strings.Split(ansi.Hardwrap(k, available, true), "\n")
+			labelRows := strings.Split(ansi.Hardwrap(l, available, true), "\n")
+			// Keep a pair on one page whenever it fits there.
+			if count := len(keyRows) + len(labelRows); count <= capacity && len(rows)-starts[len(starts)-1]+count > capacity {
+				starts = append(starts, len(rows))
+			}
+			for _, part := range keyRows {
+				addHit(key, pair.key, 0, len(rows), displayWidth(part))
+				rows = append(rows, keyStyle.Render(part))
+			}
+			for _, part := range labelRows {
+				addHit(label, pair.label, 0, len(rows), displayWidth(part))
+				rows = append(rows, labelStyle.Render(part))
+			}
+		}
+		for len(rows)-starts[len(starts)-1] >= capacity {
+			starts = append(starts, starts[len(starts)-1]+capacity)
+		}
+	}
+	if starts[len(starts)-1] == len(rows) {
+		starts = starts[:len(starts)-1]
+	}
+	p := m.taskReviewPaint
+	p.morePages = len(starts)
+	p.morePage = min(m.taskReviewPage, p.morePages-1)
+	first, end := starts[p.morePage], len(rows)
+	if p.morePage+1 < p.morePages {
+		end = starts[p.morePage+1]
+	}
+	pageRows := rows[first:end]
+	back, next := "? Back", ""
+	if p.morePages > 1 {
+		next = "> Next"
+		if displayWidth(next)+spaceSM.cols()+displayWidth(back) > available {
+			next = ">"
+		}
+	}
+	nav := next
+	if next != "" {
+		nav += gap(spaceSM)
+	}
+	if displayWidth(nav)+displayWidth(back) > available {
+		back = "?"
+	}
+	nav += back
+	pageRows = append(pageRows, base.Foreground(m.palette().Accent()).Bold(true).Render(nav))
+	height := len(pageRows) + frame.style.GetVerticalFrameSize()
+	x, y := more.box.X, more.box.Y+paneHeight-height
+	contentX := x + frame.style.GetBorderLeftSize() + frame.style.GetPaddingLeft()
+	contentY := y + frame.style.GetBorderTopSize() + frame.style.GetPaddingTop()
+	for _, hit := range hits {
+		if hit.box.Y >= first && hit.box.Y < end {
+			hit.box.X += contentX
+			hit.box.Y += contentY - first
+			p.moreHits = append(p.moreHits, hit)
+		}
+	}
+	navY := contentY + len(pageRows) - 1
+	backX := contentX
+	if next != "" {
+		p.nextBox = uiRect{X: contentX, Y: navY, Width: displayWidth(next), Height: 1}
+		backX += displayWidth(next) + spaceSM.cols()
+	}
+	p.backBox = uiRect{X: backX, Y: navY, Width: displayWidth(back), Height: 1}
+	p.moreLayer = lipgloss.NewLayer(frame.render(width, strings.Join(pageRows, "\n"))).X(x).Y(y).Z(2)
 }
 
 func (m Model) addTaskReviewBorderHit(target taskReviewTarget, line uint32, index int, field generated.TaskReviewField, x, y, width int, bulk bool) {
@@ -400,8 +604,11 @@ func (m Model) addTaskReviewBorderHit(target taskReviewTarget, line uint32, inde
 
 var taskReviewHitSeed = maphash.MakeSeed()
 
-func reviewLayerCovers(layers []*lipgloss.Layer, x, y int) bool {
+func reviewLayerCovers(layers []*lipgloss.Layer, x, y int, except ...*lipgloss.Layer) bool {
 	for _, layer := range layers {
+		if len(except) != 0 && layer == except[0] {
+			continue
+		}
 		if layer.GetZ() > 1 && (uiRect{X: layer.GetX(), Y: layer.GetY(), Width: layer.Width(), Height: layer.Height()}).Contains(x, y) {
 			return true
 		}
@@ -409,57 +616,134 @@ func reviewLayerCovers(layers []*lipgloss.Layer, x, y int) bool {
 	return false
 }
 
-func (m Model) presentedTaskReviewHandler(layers []*lipgloss.Layer) (func(tea.MouseClickMsg) ([]byte, bool), uint64) {
+type taskReviewPress struct {
+	target            taskReviewTarget
+	width, height     int
+	more              taskReviewMore
+	hit               taskReviewHit
+	pane              taskReviewPane
+	expanded, focused bool
+	page              int
+	next              bool
+}
+
+func (m Model) currentTaskReviewPress(press taskReviewPress) bool {
+	paint := m.taskReviewPaint
+	if paint == nil || press.width != m.width || press.height != m.height ||
+		m.taskReviews[press.target.Window].Target != press.target ||
+		press.focused != m.taskReviewOwnsKeyboard(press.target) || press.expanded != (paint.moreLayer != nil) || press.page != paint.morePage {
+		return false
+	}
+	for _, pane := range paint.panes {
+		if pane != press.pane {
+			continue
+		}
+		if press.hit.action == 0 {
+			return true
+		}
+		for _, hits := range [][]taskReviewHit{paint.hits, paint.moreHits} {
+			for _, hit := range hits {
+				if hit == press.hit {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (m Model) presentedTaskReviewHandler(layers []*lipgloss.Layer) (func(tea.MouseClickMsg) ([]byte, taskReviewPress, bool), uint64) {
 	paint := m.taskReviewPaint
 	if paint == nil || len(paint.panes) == 0 || m.pickerVisible() || m.whichKeyVisible() {
 		return nil, 0
 	}
-	// Stamp exact value targets, even when only the decision offer changes.
 	var stamp uint64
+	var focused taskReviewTarget
 	for _, pane := range paint.panes {
 		stamp ^= maphash.Comparable(taskReviewHitSeed, pane)
+		if m.taskReviewOwnsKeyboard(pane.target) {
+			focused = pane.target
+		}
 	}
 	for _, hit := range paint.hits {
 		stamp ^= maphash.Comparable(taskReviewHitSeed, hit)
 	}
-	return func(click tea.MouseClickMsg) ([]byte, bool) {
-		if reviewLayerCovers(layers, click.X, click.Y) {
-			return nil, false
+	for _, hit := range paint.moreHits {
+		stamp ^= maphash.Comparable(taskReviewHitSeed, hit)
+	}
+	stamp ^= maphash.Comparable(taskReviewHitSeed, paint.more)
+	stamp ^= maphash.Comparable(taskReviewHitSeed, paint.moreBox)
+	stamp ^= maphash.Comparable(taskReviewHitSeed, paint.backBox)
+	stamp ^= maphash.Comparable(taskReviewHitSeed, paint.nextBox)
+	stamp ^= maphash.Comparable(taskReviewHitSeed, paint.morePage)
+	return func(click tea.MouseClickMsg) ([]byte, taskReviewPress, bool) {
+		x, y := click.X, click.Y
+		if reviewLayerCovers(layers, x, y, paint.moreLayer) {
+			return nil, taskReviewPress{}, false
+		}
+		press := func(pane taskReviewPane, hits []taskReviewHit) ([]byte, taskReviewPress, bool) {
+			if click.Button != tea.MouseLeft {
+				return nil, taskReviewPress{}, true
+			}
+			context := taskReviewPress{target: pane.target, width: m.width, height: m.height, pane: pane,
+				expanded: paint.moreLayer != nil, focused: focused == pane.target, page: paint.morePage}
+			for _, hit := range hits {
+				if !hit.box.Contains(x, y) {
+					continue
+				}
+				context.hit = hit
+				target := hit.target
+				selected := reviewSelectionVisible(paint, target, pane.selected, layers)
+				if hit.action == protocol.TaskReviewSelectedCommand && (!selected || target.Offer == 0) || hit.bulk && target.Offer == 0 {
+					return nil, context, true
+				}
+				return protocol.EncodeTaskReviewField(target.Window, target.Generation, target.Offer, hit.line, hit.field), context, true
+			}
+			if pane.focusGeneration != 0 {
+				return protocol.EncodeGUIFocusWindow(pane.target.Window, pane.focusGeneration), context, true
+			}
+			return nil, context, true
 		}
 		for _, pane := range paint.panes {
-			if !pane.box.Contains(click.X, click.Y) {
-				continue
-			}
-			if click.Button != tea.MouseLeft {
-				return nil, true
-			}
-			for _, hit := range paint.hits {
-				if hit.box.Contains(click.X, click.Y) {
-					target := hit.target
-					selected := reviewSelectionVisible(paint, target, pane.selected, layers)
-					if hit.action == protocol.TaskReviewSelectedCommand && (!selected || target.Offer == 0) || hit.bulk && target.Offer == 0 {
-						return nil, true
+			if pane.target == paint.more.target {
+				if click.Button == tea.MouseLeft && (paint.backBox.Contains(x, y) || paint.nextBox.Contains(x, y)) {
+					return nil, taskReviewPress{target: pane.target, width: m.width, height: m.height, more: paint.more, pane: pane, expanded: true, focused: true, page: paint.morePage, next: paint.nextBox.Contains(x, y)}, true
+				}
+				if layer := paint.moreLayer; layer != nil && (uiRect{X: layer.GetX(), Y: layer.GetY(), Width: layer.Width(), Height: layer.Height()}).Contains(x, y) {
+					return press(pane, paint.moreHits)
+				}
+				if click.Button == tea.MouseLeft && paint.moreBox.Contains(x, y) {
+					if focused == pane.target {
+						return nil, taskReviewPress{target: pane.target, width: m.width, height: m.height, more: paint.more, pane: pane, expanded: paint.moreLayer != nil, focused: true, page: paint.morePage}, true
 					}
-					if !selected && !hit.bulk {
-						target.Offer = 0
-					}
-					return protocol.EncodeTaskReviewField(target.Window, target.Generation, target.Offer, hit.line, hit.field), true
+					return protocol.EncodeGUIFocusWindow(pane.target.Window, pane.focusGeneration), taskReviewPress{target: pane.target, width: m.width, height: m.height, pane: pane}, true
 				}
 			}
-			// Whitespace is still part of the pane, never a raw editor click
-			// against the unpainted logical buffer rows below it.
-			if pane.focusGeneration != 0 {
-				return protocol.EncodeGUIFocusWindow(pane.target.Window, pane.focusGeneration), true
+			if pane.box.Contains(x, y) {
+				return press(pane, paint.hits)
 			}
-			return nil, true
 		}
-		return nil, false
+		return nil, taskReviewPress{}, false
 	}, stamp
 }
 
 type presentedTaskReviewKey struct {
-	target taskReviewTarget
-	kind   byte
+	target        taskReviewTarget
+	kind          byte
+	width, height int
+	expanded      bool
+}
+
+type presentedTaskReviewFieldKey struct {
+	hit           taskReviewHit
+	width, height int
+}
+
+type presentedTaskReviewMore struct {
+	more     taskReviewMore
+	expanded bool
+	page     int
+	next     bool
 }
 
 // The binding is reused until the exact displayed decision context changes.
@@ -468,15 +752,34 @@ type taskReviewKeyPresentation struct {
 }
 
 type taskReviewKeyBinding struct {
-	target       taskReviewTarget
-	single, bulk bool
-	binding      *tea.InputBinding
+	target        taskReviewTarget
+	single, bulk  bool
+	more          taskReviewMore
+	expanded      bool
+	page          int
+	canPage       bool
+	diff, jump    taskReviewHit
+	width, height int
+	binding       *tea.InputBinding
 }
 
 func (b *taskReviewKeyBinding) capture(key tea.KeyPressMsg) tea.Msg {
 	cp, mods, ordinary := keyIdentity(key.Key())
 	if !ordinary || mods != 0 {
 		return key
+	}
+	if cp == '?' && b.more.target.Window != 0 || cp == 27 && b.expanded || cp == '>' && b.expanded && b.canPage {
+		if key.IsRepeat {
+			return presentedTaskReviewMore{}
+		}
+		return presentedTaskReviewMore{more: b.more, expanded: b.expanded, page: b.page, next: cp == '>'}
+	}
+	if cp == 13 {
+		field := b.jump
+		if key.IsRepeat || field.target.Offer == 0 || field.action == protocol.TaskReviewSelectedCommand && !b.single {
+			return presentedTaskReviewFieldKey{}
+		}
+		return presentedTaskReviewFieldKey{field, b.width, b.height}
 	}
 	var kind byte
 	switch cp {
@@ -486,6 +789,11 @@ func (b *taskReviewKeyBinding) capture(key tea.KeyPressMsg) tea.Msg {
 		kind = protocol.TaskReviewReject
 	case 'Y':
 		kind = protocol.TaskReviewKeepAll
+	case '=':
+		if b.diff.target.Offer == 0 {
+			return presentedTaskReviewKey{}
+		}
+		kind = protocol.TaskReviewDiff
 	default:
 		return key
 	}
@@ -495,7 +803,7 @@ func (b *taskReviewKeyBinding) capture(key tea.KeyPressMsg) tea.Msg {
 	if kind == protocol.TaskReviewKeepAll && !b.bulk || kind != protocol.TaskReviewKeepAll && !b.single {
 		return presentedTaskReviewKey{}
 	}
-	return presentedTaskReviewKey{b.target, kind}
+	return presentedTaskReviewKey{b.target, kind, b.width, b.height, b.expanded}
 }
 
 func reviewSelectionVisible(paint *taskReviewPaint, target taskReviewTarget, selected uint32, layers []*lipgloss.Layer) bool {
@@ -503,39 +811,84 @@ func reviewSelectionVisible(paint *taskReviewPaint, target taskReviewTarget, sel
 		return false
 	}
 	for _, hit := range paint.hits {
-		if hit.target == target && hit.line == selected && !reviewLayerCovers(layers, hit.box.X, hit.box.Y) {
+		if hit.target == target && hit.line == selected && !reviewLayerCovers(layers, hit.box.X, hit.box.Y, paint.moreLayer) {
 			return true
 		}
 	}
 	return false
 }
 
+func reviewBulkVisible(paint *taskReviewPaint, target taskReviewTarget, layers []*lipgloss.Layer) bool {
+	for _, hits := range [][]taskReviewHit{paint.hits, paint.moreHits} {
+		for _, hit := range hits {
+			if hit.target == target && hit.bulk && !reviewLayerCovers(layers, hit.box.X, hit.box.Y, paint.moreLayer) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m Model) taskReviewKeyContext(target taskReviewTarget, width, height int) bool {
+	return target.Offer != 0 && m.taskReviewOwnsKeyboard(target) && width == m.width && height == m.height && m.taskReviewPaint != nil
+}
+
+func (m Model) currentTaskReviewDecision(key presentedTaskReviewKey) bool {
+	if !m.taskReviewKeyContext(key.target, key.width, key.height) || key.expanded != (m.taskReviewPaint.moreLayer != nil) {
+		return false
+	}
+	review := m.taskReviews[key.target.Window]
+	if review.Target != key.target {
+		// Preserve the exact older offer; the BEAM rejects it rather than
+		// retargeting consent to the new selection.
+		return true
+	}
+	if key.kind == protocol.TaskReviewKeepAll {
+		return reviewBulkVisible(m.taskReviewPaint, key.target, nil)
+	}
+	if key.kind == protocol.TaskReviewDiff && m.taskReviewPaint.diff.target != key.target {
+		return false
+	}
+	return reviewSelectionVisible(m.taskReviewPaint, key.target, review.Selected, nil)
+}
+
+func (m Model) currentTaskReviewFieldKey(key presentedTaskReviewFieldKey) bool {
+	target := key.hit.target
+	if !m.taskReviewKeyContext(target, key.width, key.height) {
+		return false
+	}
+	review := m.taskReviews[target.Window]
+	paint := m.taskReviewPaint
+	return review.Target == target && key.hit == paint.jump &&
+		(key.hit.action != protocol.TaskReviewSelectedCommand || reviewSelectionVisible(paint, target, review.Selected, nil))
+}
+
 func (m Model) taskReviewKeyboard(layers []*lipgloss.Layer) *tea.InputBinding {
-	component, _ := m.focusedComponent()
 	owner, _ := m.committedFocusOwner()
 	review, ok := m.taskReviews[uint16(owner.WindowID)]
-	status, _ := m.statusBar()
-	if !ok || component != "editor" || status.Mode != 0 || status.PendingKeys != "" || m.protocolError != "" || m.taskReviewPaint == nil || m.pickerVisible() || m.whichKeyVisible() || m.actMenu().Visible != 0 {
+	if !ok || !m.taskReviewOwnsKeyboard(review.Target) || m.taskReviewPaint == nil {
 		m.taskReviewKeys.current = nil
 		return nil
 	}
 	target := review.Target
 	// Keep/Reject require a visible current change. Bulk decisions instead
 	// require the exact visible, uncovered Keep All control BEAM supplied.
-	single := target.Offer != 0 && reviewSelectionVisible(m.taskReviewPaint, target, review.Selected, layers)
-	bulk := false
-	if target.Offer != 0 {
-		for _, hit := range m.taskReviewPaint.hits {
-			if hit.target == target && hit.bulk && !reviewLayerCovers(layers, hit.box.X, hit.box.Y) {
-				bulk = true
-				break
-			}
+	paint := m.taskReviewPaint
+	single := target.Offer != 0 && reviewSelectionVisible(paint, target, review.Selected, layers)
+	bulk := target.Offer != 0 && reviewBulkVisible(paint, target, layers)
+	more := paint.more
+	if reviewLayerCovers(layers, paint.moreBox.X, paint.moreBox.Y, paint.moreLayer) {
+		more = taskReviewMore{}
+	}
+	next := taskReviewKeyBinding{target: target, single: single, bulk: bulk, more: more, expanded: paint.moreLayer != nil, page: paint.morePage, canPage: paint.morePages > 1, diff: paint.diff, jump: paint.jump, width: m.width, height: m.height}
+	if current := m.taskReviewKeys.current; current != nil {
+		old := *current
+		old.binding = nil
+		if old == next {
+			return current.binding
 		}
 	}
-	if current := m.taskReviewKeys.current; current != nil && current.target == target && current.single == single && current.bulk == bulk {
-		return current.binding
-	}
-	binding := &taskReviewKeyBinding{target: target, single: single, bulk: bulk}
+	binding := &next
 	binding.binding = tea.NewInputBinding(binding.capture, nil)
 	m.taskReviewKeys.current = binding
 	return binding.binding

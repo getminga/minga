@@ -370,6 +370,30 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert Buffer.content(ctx.buffer) == "FIRST\nsecond\nthird"
   end
 
+  test "fresh presented Diff keys toggle twice without entering the pointer click series", %{
+    tmp_dir: dir
+  } do
+    ctx = start_review_editor(dir)
+    change(ctx.buffer, "FIRST\nsecond\nthird", "a")
+    send_keys_sync(ctx, "<SPC>ar")
+    review = await_review(ctx, :open)
+
+    old_key = review_decision_action(ctx, "=")
+    mouse = editor_state(ctx).workspace.mouse
+    send_review_decision(ctx, "=")
+    assert ^review = await_review(ctx, :diff)
+    assert Buffer.content(review) =~ "+ FIRST"
+    assert editor_state(ctx).workspace.mouse == mouse
+
+    send(ctx.editor, {:minga_input, {:gui_action, old_key}})
+    editor_state(ctx)
+    assert Buffer.content(review) =~ "+ FIRST"
+
+    send_review_decision(ctx, "=")
+    refute Buffer.content(review) =~ "+ FIRST"
+    assert editor_state(ctx).workspace.mouse == mouse
+  end
+
   test "pointer actions select and decide only the change from the painted review", %{
     tmp_dir: dir
   } do
@@ -2002,7 +2026,12 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   defp review_decision_action(ctx, key) do
     command =
       Map.fetch!(
-        %{"y" => :task_review_keep, "n" => :task_review_reject, "Y" => :task_review_keep_all},
+        %{
+          "y" => :task_review_keep,
+          "n" => :task_review_reject,
+          "Y" => :task_review_keep_all,
+          "=" => :task_review_diff
+        },
         key
       )
 

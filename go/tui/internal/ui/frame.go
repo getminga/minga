@@ -23,6 +23,9 @@ func (m Model) composeFrameWithLayers(content string, menu *lipgloss.Layer) (str
 // one full-width line per row, so it paints every cell of the frame.
 func (m Model) composeFrameCovering(content string, menu *lipgloss.Layer, covers bool, output *lipgloss.Layer) (string, []*lipgloss.Layer, []gutterActHit) {
 	var overlays []*lipgloss.Layer
+	if p := m.taskReviewPaint; p != nil && p.moreLayer != nil {
+		overlays = append(overlays, p.moreLayer)
+	}
 	if timeline := m.timelineLayer(); timeline != nil {
 		overlays = append(overlays, timeline)
 	}
