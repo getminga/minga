@@ -272,8 +272,8 @@ func TestSubagentPeekCompactResultAndMessageAction(t *testing.T) {
 }
 
 func TestSubagentPeekInspectionActionsKeepExactTargetsInShortAndNormalPanes(t *testing.T) {
-	for _, size := range []struct{ width, height uint16 }{{70, 30}, {39, 20}, {20, 8}} {
-		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+	for _, size := range []struct{ width, height, siblings uint16 }{{70, 30, 2}, {39, 20, 2}, {39, 7, 8}, {20, 20, 8}, {20, 8, 2}, {20, 8, 8}, {20, 8, 16}, {20, 6, 2}, {14, 12, 8}} {
+		t.Run(fmt.Sprintf("%dx%d/%d siblings", size.width, size.height, size.siblings), func(t *testing.T) {
 			m := residentModel(t, 0)
 			updated, _ := m.Update(tea.WindowSizeMsg{Width: 150, Height: 38})
 			m = updated.(Model)
@@ -282,6 +282,17 @@ func TestSubagentPeekInspectionActionsKeepExactTargetsInShortAndNormalPanes(t *t
 			pane.ParentRect = generated.Rect{Width: 24, Height: size.height}
 			pane.PeekRect = generated.Rect{Col: 25, Width: size.width, Height: size.height}
 			pane.CursorRow, pane.CursorColumn = 1, 3
+			pane.Elapsed = "7s"
+			for i := uint16(2); i < size.siblings; i++ {
+				pane.Siblings = append(pane.Siblings, generated.SubagentPeekSibling{Token: fmt.Sprintf("child-%d", i+1), State: 1})
+			}
+			// A densely packed strip may omit some marks. It must retain the
+			// selected sibling at either end of the committed order.
+			if size.siblings == 16 {
+				pane.Index = size.siblings
+				pane.Title = "Final child"
+				pane.Token = pane.Siblings[len(pane.Siblings)-1].Token
+			}
 			updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{
 				beginFrame(1, 0), testThemeCommand(), peek,
 				conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 24, Height: int(size.height)}),
@@ -293,10 +304,44 @@ func TestSubagentPeekInspectionActionsKeepExactTargetsInShortAndNormalPanes(t *t
 			message := "i Message this subagent"
 			if size.width == 20 {
 				message = "i Message subagent"
+			} else if size.width == 14 {
+				message = "i Message"
 			}
-			for _, label := range []string{"q Close", "]] Next", "[[ Prev", "Brief", "za", message, "界é!", "CHILD ACTIVITY", "The first citations"} {
+			result, activity := "The first citations", "CHILD ACTIVITY"
+			if size.width == 14 {
+				result, activity = "The first", "ACTIVITY"
+			}
+			for _, label := range []string{"q Close", "]] Next", "[[ Prev", "Brief", "za", message, "界é!", activity, result} {
 				if !strings.Contains(screen, label) {
 					t.Fatalf("inspection lost %q:\n%s", label, screen)
+				}
+			}
+			if size.height >= 20 && !strings.Contains(screen, "Working · 7s") {
+				t.Fatalf("roomy inspection lost the inspected child's state and elapsed time:\n%s", screen)
+			}
+			// For eight siblings there is room for every mark, even with only
+			// four chrome rows. The full count and every exact target survive.
+			if size.siblings == 8 {
+				if !strings.Contains(screen, "2 of 8") {
+					t.Fatalf("inspection lost the sibling count:\n%s", screen)
+				}
+				for _, sibling := range pane.Siblings {
+					zone := m.zones.Get(peekZone(protocol.SubagentPeekSibling, 17, pane.Token, sibling.Token))
+					if zone == nil {
+						t.Fatalf("missing exact sibling mark %s:\n%s", sibling.Token, screen)
+					}
+					shown.OnMouse(tea.MouseClickMsg{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+					want := protocol.EncodeGUISubagentPeekAction(protocol.SubagentPeekSibling, 17, pane.Token, sibling.Token, 0, 0)
+					if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+						t.Fatalf("sibling %s sent %x, want %x", sibling.Token, hit.packet, want)
+					}
+				}
+			}
+			target := "child-a"
+			if size.siblings == 16 {
+				target = "child-15"
+				if !strings.Contains(screen, "16/16") || m.zones.Get(peekZone(protocol.SubagentPeekSibling, 17, pane.Token, pane.Token)) == nil {
+					t.Fatalf("packed overflow lost its selected sibling or count:\n%s", screen)
 				}
 			}
 			for _, action := range []struct {
@@ -304,17 +349,21 @@ func TestSubagentPeekInspectionActionsKeepExactTargetsInShortAndNormalPanes(t *t
 				zone, target string
 				row, column  uint32
 			}{
-				{protocol.SubagentPeekSibling, "child-a", "child-a", 0, 0},
+				{protocol.SubagentPeekSibling, target, target, 0, 0},
 				{protocol.SubagentPeekBrief, "", "", 0, 0},
 				{protocol.SubagentPeekCompose, "focus", "", 1, 3},
 				{protocol.SubagentPeekClose, "", "", 0, 0},
 			} {
-				zone := m.zones.Get(peekZone(action.kind, 17, "child-b", action.zone))
+				if size.height == 6 && action.kind == protocol.SubagentPeekSibling {
+					// With only two header rows the sibling keys still fit, not the strip.
+					continue
+				}
+				zone := m.zones.Get(peekZone(action.kind, 17, pane.Token, action.zone))
 				if zone == nil {
 					t.Fatalf("missing exact action %v", action.kind)
 				}
 				shown.OnMouse(tea.MouseClickMsg{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
-				want := protocol.EncodeGUISubagentPeekAction(action.kind, 17, "child-b", action.target, action.row, action.column)
+				want := protocol.EncodeGUISubagentPeekAction(action.kind, 17, pane.Token, action.target, action.row, action.column)
 				if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
 					t.Fatalf("action %v sent %x, want %x", action.kind, hit.packet, want)
 				}

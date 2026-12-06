@@ -360,6 +360,14 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		return m.zones.Mark(peekZone(action, pane.WindowID, pane.Token, token), label)
 	}
 	inspecting := pane.Flags&(peekFocused|peekEditing) == peekFocused
+	// Budget the essential body rows before fitting any optional sibling chrome.
+	editing := pane.Flags&peekEditing != 0
+	sending := pane.Flags&peekSending != 0
+	actionRows := 1
+	draftReserve := boolInt((editing || pane.Prompt != "") && height > actionRows)
+	transcriptReserve := boolInt(height > actionRows+draftReserve)
+	resultReserve := boolInt(pane.Flags&peekHasResult != 0 && height > actionRows+draftReserve+transcriptReserve)
+	headerRoom := max(height-actionRows-draftReserve-transcriptReserve-resultReserve, 0)
 	closeLabel := "×"
 	if inspecting {
 		closeLabel = "q Close"
@@ -383,61 +391,87 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		mark := base.Foreground(p.Role(token.Role)).Render(token.Glyph)
 		status = line(mark + text.Render(clipWithEllipsis(" "+token.Word+" · "+pane.Elapsed, width-displayWidth(mark))))
 	}
-	var siblings strings.Builder
-	used := 0
-	flushSiblings := func() {
-		lines = append(lines, line(siblings.String()))
-		siblings.Reset()
-		used = 0
-	}
+	glyphs := make([]string, 0, len(pane.Siblings))
+	selected := 0
 	for _, sibling := range pane.Siblings {
 		state, ok := generated.SpineStateFromWire(sibling.State)
 		if !ok {
 			continue
 		}
 		token := state.Token()
-		columns := displayWidth(token.Glyph)
-		if used != 0 && used+columns+1 > width {
-			flushSiblings()
+		if pane.Token == sibling.Token {
+			selected = len(glyphs)
 		}
 		glyph := base.Foreground(p.Role(token.Role)).Reverse(pane.Token == sibling.Token).Render(token.Glyph)
-		siblings.WriteString(control(protocol.SubagentPeekSibling, sibling.Token, glyph))
-		siblings.WriteByte(' ')
-		used += columns + 1
+		glyphs = append(glyphs, control(protocol.SubagentPeekSibling, sibling.Token, glyph))
 	}
 	count := fmt.Sprintf("%d of %d", pane.Index, len(pane.Siblings))
-	if used != 0 && used+len(count) > width {
-		flushSiblings()
-	}
-	siblings.WriteString(count)
+	siblingRows := peekSiblingRows(glyphs, gap(spaceXS), count, width)
+	var navigation []string
 	if inspecting {
-		hint := "]] Next" + gap(spaceXL) + "[[ Prev"
-		if used+len(count)+spaceXL.cols()+displayWidth(hint) <= width {
-			siblings.WriteString(gap(spaceXL) + text.Render(hint))
+		next, prev := "]] Next", "[[ Prev"
+		hint := next + gap(spaceXL) + prev
+		if displayWidth(hint) > width {
+			hint = next + gap(spaceXS) + prev
+		}
+		canInline := func(rows []string) bool {
+			return len(rows)+2 <= headerRoom && displayWidth(rows[len(rows)-1])+spaceXL.cols()+displayWidth(hint) <= width
+		}
+		if !canInline(siblingRows) && len(siblingRows)+3 > headerRoom {
+			packed := peekSiblingRows(glyphs, "", count, width)
+			if canInline(packed) {
+				siblingRows = packed
+			}
+		}
+		if canInline(siblingRows) {
+			siblingRows[len(siblingRows)-1] += gap(spaceXL) + text.Render(hint)
 		} else {
-			// Reuse the status row when the sibling strip cannot fit its keys.
-			status = ""
-			lines = append(lines, line(text.Render(hint)))
+			if displayWidth(hint) <= width {
+				navigation = []string{line(text.Render(hint))}
+			} else {
+				navigation = []string{line(text.Render(next)), line(text.Render(prev))}
+			}
+			siblingRoom := max(headerRoom-2-len(navigation), 0)
+			if len(siblingRows) > siblingRoom {
+				// The actions must fit even when the sibling strip wraps. Pack its
+				// single-cell state marks first, keeping the selected child in view
+				// if not even the packed strip can fit. The keys still reach every sibling.
+				siblingRows = nil
+				if siblingRoom > 0 {
+					capacity := max(width*siblingRoom-displayWidth(count)-spaceXS.cols(), 0)
+					if capacity < len(glyphs) {
+						count = fmt.Sprintf("%d/%d", pane.Index, len(pane.Siblings))
+						capacity = max(width*siblingRoom-displayWidth(count)-spaceXS.cols(), 0)
+					}
+					start := min(max(selected-capacity/2, 0), max(len(glyphs)-capacity, 0))
+					siblingRows = peekSiblingRows(glyphs[start:min(start+capacity, len(glyphs))], "", count, width)
+				}
+			}
 		}
 	}
-	flushSiblings()
-	briefLabel := "▸ Brief" + gap(spaceXL) + "za"
+	briefLabel := "▸ Brief"
 	if pane.Flags&peekBriefOpen != 0 {
-		briefLabel = "▾ Brief" + gap(spaceXL) + "za"
+		briefLabel = "▾ Brief"
 	}
-	lines = append(lines, line(control(protocol.SubagentPeekBrief, "", text.Bold(true).Render(briefLabel))))
-	// Reserve the cursor row, action, transcript and a result body row before
-	// spending any remaining height on more draft rows or optional chrome.
+	if inspecting {
+		briefLabel += gap(spaceXL) + "za"
+	}
+	brief := control(protocol.SubagentPeekBrief, "", text.Bold(true).Render(briefLabel))
+	if inspecting && headerRoom == len(navigation)+1 && displayWidth(briefLabel)+spaceXS.cols()+displayWidth(closeLabel) <= width {
+		// At this height even the title must yield. Keep both exact actions
+		// together rather than clipping either of their key/label pairs.
+		lines = append(navigation, line(brief+gap(spaceXS)+control(protocol.SubagentPeekClose, "", text.Render(closeLabel))))
+	} else {
+		lines = append(lines, navigation...)
+		for _, row := range siblingRows {
+			lines = append(lines, line(row))
+		}
+		lines = append(lines, line(brief))
+	}
 	// In inspection, keep the action cues ahead of extra draft lines.
-	editing := pane.Flags&peekEditing != 0
-	sending := pane.Flags&peekSending != 0
-	actionRows := 1
-	draftReserve := boolInt((editing || pane.Prompt != "") && height > actionRows)
-	transcriptReserve := boolInt(height > actionRows+draftReserve)
-	resultReserve := boolInt(pane.Flags&peekHasResult != 0 && height > actionRows+draftReserve+transcriptReserve)
 	chromeReserve := 0
 	if inspecting {
-		chromeReserve = min(len(lines), max(height-actionRows-draftReserve-transcriptReserve-resultReserve, 0))
+		chromeReserve = min(len(lines), headerRoom)
 	}
 	draft := strings.Split(pane.Prompt, "\n")
 	draftCount := min(min(len(draft), 3), max(height-actionRows-transcriptReserve-resultReserve-chromeReserve, 0))
@@ -460,6 +494,9 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		}
 		if displayWidth(key+label) > width {
 			label = "Message child"
+		}
+		if displayWidth(key+label) > width {
+			label = "Message"
 		}
 		content := composerText.Bold(true).Foreground(p.Accent()).Render(clipWithEllipsis(key+label, width))
 		composer = append(composer, control(protocol.SubagentPeekCompose, "focus", composerLine(content)))
@@ -552,6 +589,41 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		lines = append(lines, line(""))
 	}
 	return append(lines, footer...)
+}
+
+// Fit whole clickable marks, then the sibling count, without clipping a mark.
+func peekSiblingRows(glyphs []string, spacing, count string, width int) []string {
+	var rows []string
+	var row strings.Builder
+	used := 0
+	spacingColumns := displayWidth(spacing)
+	flush := func() {
+		rows = append(rows, row.String())
+		row.Reset()
+		used = 0
+	}
+	for _, glyph := range glyphs {
+		columns := displayWidth(glyph)
+		if used != 0 && used+spacingColumns+columns > width {
+			flush()
+		}
+		if used != 0 {
+			row.WriteString(spacing)
+			used += spacingColumns
+		}
+		row.WriteString(glyph)
+		used += columns
+	}
+	countGap := gap(spaceXS)
+	if used != 0 && used+displayWidth(countGap)+displayWidth(count) > width {
+		flush()
+	}
+	if used != 0 {
+		row.WriteString(countGap)
+	}
+	row.WriteString(count)
+	flush()
+	return rows
 }
 
 // Leave most of the pane for the transcript and composer, but give a wrapped
