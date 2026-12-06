@@ -110,6 +110,7 @@ struct SubagentPeekView: View {
                                     .frame(width: 12, height: 12)
                                     .padding(Spacing.xs)
                                     .background(RoundedRectangle(cornerRadius: Radius.sm).fill(theme.agentCodeBg.opacity(pane.token == sibling.token ? 1 : 0)))
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .help(sibling.title)
