@@ -27,12 +27,15 @@ final class FocusTestApplicationScope {
         try #require(Bundle.main.bundleURL.lastPathComponent == "MingaTestHost.app", "Unexpected host bundle: \(diagnostics)")
         try #require(Bundle.main.executableURL?.lastPathComponent == "MingaTestHost", "Unexpected host executable: \(diagnostics)")
         // The host owns run() and launch completion; this scope only observes.
+        // Retain the successful observation; Launch Services can return a transient false
+        // on a subsequent query even after this host has demonstrably finished launching.
+        var launchReady = app.isRunning && NSRunningApplication.current.isFinishedLaunching
         for _ in 0..<100 {
-            if app.isRunning && NSRunningApplication.current.isFinishedLaunching { break }
+            if launchReady { break }
             try await Task.sleep(for: .milliseconds(10))
+            launchReady = app.isRunning && NSRunningApplication.current.isFinishedLaunching
         }
-        try #require(app.isRunning, "Native host has no application event loop: \(diagnostics)")
-        try #require(NSRunningApplication.current.isFinishedLaunching, "Native host has not finished launching: \(diagnostics)")
+        try #require(launchReady, "Native host did not reach its running, finished-launching state: \(diagnostics)")
         try #require(app.activationPolicy() == .regular, "Native host must establish regular activation policy: \(diagnostics)")
 
         let names: [Notification.Name] = [

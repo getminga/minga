@@ -70,7 +70,8 @@ runs:
           priv/minga-clone-tree
           priv/minga-lsp-guard
           priv/minga-hook-runner
-        key: swift-zig-helpers-v2-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('zig/src/clone_tree_main.zig', 'zig/src/lsp_guard.c', 'zig/src/hook_runner_main.zig', '.github/actions/swift-correctness/action.yml') }}
+          priv/minga-run
+        key: swift-zig-helpers-v3-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('zig/src/clone_tree_main.zig', 'zig/src/lsp_guard.c', 'zig/src/hook_runner_main.zig', 'zig/src/pty.zig', 'zig/src/pty_os.c', 'zig/src/run_main.zig', 'zig/build.zig', '.github/actions/swift-correctness/action.yml') }}
 
     - uses: mlugg/setup-zig@v2
       if: steps.zig-helpers.outputs.cache-hit != 'true'
@@ -85,6 +86,7 @@ runs:
         (cd zig && zig build-exe src/clone_tree_main.zig -lc -femit-bin=../priv/minga-clone-tree)
         zig cc -std=c11 -Wall -Wextra -Werror zig/src/lsp_guard.c -o priv/minga-lsp-guard
         (cd zig && zig build-exe src/hook_runner_main.zig -lc -femit-bin=../priv/minga-hook-runner)
+        (cd zig && zig build run-install -Doptimize=ReleaseSafe && cp zig-out/bin/minga-run ../priv/minga-run)
 
     - name: Save built Zig helpers
       if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.zig-helpers.outputs.cache-hit != 'true'
@@ -94,6 +96,7 @@ runs:
           priv/minga-clone-tree
           priv/minga-lsp-guard
           priv/minga-hook-runner
+          priv/minga-run
         key: ${{ steps.zig-helpers.outputs.cache-primary-key }}
 
     - name: Test real overlay clone helper against APFS
@@ -108,6 +111,12 @@ runs:
       run: |
         codesign --force --sign - --identifier minga-lsp-guard priv/minga-lsp-guard
         python3 test/scripts/lsp_process_cleanup_test.py
+
+    - name: Verify native run helper protocol and process cleanup
+      shell: bash
+      run: |
+        codesign --force --sign - --identifier minga-run priv/minga-run
+        python3 test/zig/run_protocol_test.py priv/minga-run
 
     - name: Test native result classification and document types
       shell: bash

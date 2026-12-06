@@ -174,6 +174,22 @@ pub fn build(b: *std.Build) void {
     }
     b.installArtifact(shell_output_reader_exe);
 
+    const run_exe = b.addExecutable(.{
+        .use_llvm = use_lld,
+        .use_lld = use_lld,
+        .name = "minga-run",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/run_main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    run_exe.root_module.addCSourceFile(.{ .file = b.path("src/pty_os.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    const install_run = b.addInstallArtifact(run_exe, .{});
+    b.getInstallStep().dependOn(&install_run.step);
+    b.step("run-install", "Install the PTY run helper").dependOn(&install_run.step);
+
     // ── Clone tree (copy-on-write clone for agent overlays) ──────────────
     const clone_tree_exe = b.addExecutable(.{
         .use_llvm = use_lld,

@@ -186,6 +186,8 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
         helpers.append("minga-clone-tree")
     if (source_tree / "zig/src/lsp_guard.c").is_file():
         helpers.append("minga-lsp-guard")
+    if (source_tree / "zig/src/run_main.zig").is_file():
+        helpers.append("minga-run")
     for name in helpers:
         path = priv / name
         require_file(path, executable=True)

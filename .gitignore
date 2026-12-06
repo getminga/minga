@@ -38,6 +38,7 @@ erl_crash.dump
 /priv/minga-shell-output-reader
 /priv/minga-clone-tree
 /priv/minga-lsp-guard
+/priv/minga-run
 /priv/minga-apple-inference
 /priv/minga-apple-inference.next-*
 /priv/minga-test-harness

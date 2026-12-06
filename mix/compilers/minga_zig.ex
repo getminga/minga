@@ -4,7 +4,7 @@ defmodule Mix.Tasks.Compile.MingaZig do
 
   Builds the tree-sitter parser (`minga-parser`), hook runner
   (`minga-hook-runner`), shell output reader (`minga-shell-output-reader`),
-  overlay clone helper (`minga-clone-tree`), and language server guard (`minga-lsp-guard`).
+  overlay clone helper (`minga-clone-tree`), language server guard (`minga-lsp-guard`), and PTY run helper (`minga-run`).
 
   This task is intentionally not registered in the project's compiler list. Native binaries are built by explicit Makefile and CI steps, not by every `mix compile`.
 
@@ -17,7 +17,7 @@ defmodule Mix.Tasks.Compile.MingaZig do
 
   @zig_dir "zig"
   @priv_dir "priv"
-  @native_names ~w(minga-parser minga-hook-runner minga-shell-output-reader minga-clone-tree minga-lsp-guard)
+  @native_names ~w(minga-parser minga-hook-runner minga-shell-output-reader minga-clone-tree minga-lsp-guard minga-run)
   @optimize if Mix.env() == :prod, do: "ReleaseSafe", else: "Debug"
 
   @impl true
