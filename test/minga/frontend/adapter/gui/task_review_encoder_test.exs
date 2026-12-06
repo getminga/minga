@@ -62,16 +62,24 @@ defmodule Minga.Frontend.Adapter.GUI.TaskReviewEncoderTest do
     assert GUI.decode_gui_action(opcode, <<12::16, 54::64, 63::64, 0, 0xFFFFFFF0::32, 1::16>>) ==
              {:ok, {:task_review_action, 12, 54, 63, {:press, 0xFFFFFFF0, 1}}}
 
-    assert GUI.decode_gui_action(opcode, <<12::16, 54::64, 63::64, 2>>) ==
-             {:ok, {:task_review_action, 12, 54, 63, {:decision, :task_review_reject}}}
-
-    assert GUI.decode_gui_action(opcode, <<12::16, 54::64, 63::64, 5>>) ==
-             {:ok, {:task_review_action, 12, 54, 63, {:decision, :task_review_diff}}}
+    for {kind, command} <- [
+          {1, :task_review_keep},
+          {2, :task_review_reject},
+          {3, :task_review_keep_all},
+          {5, :task_review_diff}
+        ] do
+      assert GUI.decode_gui_action(opcode, <<12::16, 54::64, 63::64, kind>>) ==
+               {:ok, {:task_review_action, 12, 54, 63, {:decision, command}}}
+    end
 
     assert GUI.decode_gui_action(opcode, <<12::16, 54::64, 0::64, 4, 42::16, 19::16>>) ==
              {:ok, {:task_review_action, 12, 54, 0, {:fit, 42, 19}}}
 
     for invalid <- [
+          <<12::16, 54::64, 63::64, 0>>,
+          <<12::16, 54::64, 63::64, 4>>,
+          <<12::16, 54::64, 63::64, 6>>,
+          <<12::16, 54::64, 63::64, 255>>,
           <<12::16, 0::64, 63::64, 2>>,
           <<12::16, 54::64, 0::64, 2>>,
           <<12::16, 54::64, 0::64, 5>>,
