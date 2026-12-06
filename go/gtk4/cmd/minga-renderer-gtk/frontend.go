@@ -272,6 +272,10 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 				}
 			case generated.OPGuiPickerSelection:
 				applyPickerSelection(next.chrome, chrome.PickerSelection)
+			case generated.OPGuiDiagnosticsDrawer, generated.OPGuiQuickfixDrawer:
+				if err := retainLocationRows(next.chrome, chrome); err != nil {
+					return scene{}, &frame.Rejection{Reason: protocol.RejectDecodeFailure, Description: err.Error()}
+				}
 			case generated.OPGuiOutputDrawer:
 				update := chrome.OutputDrawer
 				if candidate.Keyframe && update.Offer != 0 && update.ReplaceRows == 0 {
@@ -408,6 +412,8 @@ func (f *frontend) applyFocus() {
 		root, target = tasks.panel, tasks.title
 	} else if output := f.chromeView.output; owner.Surface == 18 && output != nil {
 		root, target = output.panel, output.title
+	} else if locations := f.chromeView.locations; locations != nil && owner.Surface == locations.surface() {
+		root, target = locations.panel, locations.panel
 	} else if review := f.reviewViews[uint16(owner.WindowID)]; review != nil {
 		root, target = review.view, review.view
 	} else if conversation := f.conversationFocus(); conversation != nil {

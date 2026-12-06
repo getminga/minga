@@ -40,6 +40,7 @@ type chromeView struct {
 	pickerDetail                       *gtk.Label
 	output                             *outputView
 	tasks                              *tasksView
+	locations                          *locationDrawerView
 	conversation                       *conversationView
 	confirmation                       *reviewConfirmationView
 	actMenu                            *actMenuView
@@ -52,11 +53,12 @@ type chromeView struct {
 	previous                           map[byte]protocol.ChromePayload
 	lastWidth, lastHeight              int
 	css                                *gtk.CSSProvider
+	locationColors                     [3]uint32
 	modelBG, modelFG, popupBG, popupFG uint32
 }
 
 func (f *frontend) nativeFooterHeight() int {
-	return modelineHeight + f.minibufferAreaHeight() + f.outputHeight() + f.tasksHeight() + f.switcherHeight()
+	return modelineHeight + f.minibufferAreaHeight() + f.outputHeight() + f.tasksHeight() + f.locationDrawerHeight() + f.switcherHeight()
 }
 
 func (f *frontend) switcherVisible() bool {
@@ -76,6 +78,7 @@ func (f *frontend) publishChrome() {
 	if ui.lastWidth == f.width && ui.lastHeight == f.height && ui.modelineOwner == f.scene.inputTarget() && reflect.DeepEqual(ui.previous, f.scene.chrome) {
 		f.showOutput()
 		f.showTasks()
+		f.showLocationDrawer()
 		f.raisePicker()
 		f.showActMenu()
 		return
@@ -132,6 +135,7 @@ func (f *frontend) publishChrome() {
 	}
 	f.showOutput()
 	f.showTasks()
+	f.showLocationDrawer()
 	if which := f.scene.chrome[generated.OPGuiWhichKey].Which; which.Visible {
 		f.showWhichKey(which)
 	}
@@ -156,13 +160,15 @@ func (f *frontend) applyChromeTheme() {
 	ui := &f.chromeView
 	bg, fg := f.fixtureColor(themeModelineBG, 0x242424), f.fixtureColor(themeModelineFG, 0xe5e5e5)
 	popBG, popFG := f.fixtureColor(themePopupBG, bg), f.fixtureColor(themePopupFG, fg)
+	locations := [3]uint32{f.fixtureColor(byte(generated.ColorRoleFocus), fg), f.fixtureColor(byte(generated.ColorRoleFailure), fg), f.fixtureColor(byte(generated.ColorRoleWarning), fg)}
 	if ui.css == nil {
 		ui.css = gtk.NewCSSProvider()
 		gtk.StyleContextAddProviderForDisplay(f.window.Widget.Display(), ui.css, 600)
-	} else if ui.modelBG == bg && ui.modelFG == fg && ui.popupBG == popBG && ui.popupFG == popFG {
+	} else if ui.modelBG == bg && ui.modelFG == fg && ui.popupBG == popBG && ui.popupFG == popFG && ui.locationColors == locations {
 		return
 	}
 	ui.modelBG, ui.modelFG, ui.popupBG, ui.popupFG = bg, fg, popBG, popFG
+	ui.locationColors = locations
 	ui.css.LoadFromData(fmt.Sprintf(`.minga-modeline { background-color: #%06x; color: #%06x; box-shadow: inset 0 1px alpha(currentColor, 0.15); }
 .minga-popover { background-color: #%06x; color: #%06x; }
 .minga-card { border-radius: 8px; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.18); }
@@ -181,7 +187,20 @@ func (f *frontend) applyChromeTheme() {
 .minga-output button { min-height: 0; padding-top: 2px; padding-bottom: 2px; }
 .minga-output-list { background: transparent; color: inherit; }
 .minga-output-list row { padding: 0; }
-.minga-output-list row.selected { color: inherit; }`, bg, fg, popBG, popFG))
+.minga-output-list row.selected { color: inherit; }
+.minga-locations { border-top: 1px solid alpha(currentColor, 0.35); }
+.minga-locations.focused { border-top-color: #%06x; }
+.minga-location-list { background: transparent; color: inherit; }
+.minga-location-list row { padding: 0; color: inherit; border-left: 3px solid transparent; }
+.minga-location-list row:selected { color: inherit; background-color: alpha(currentColor, 0.19); border-left-color: #%06x; }
+.minga-location-list row:selected.error { border-left-color: #%06x; }
+.minga-location-list row:selected.warning { border-left-color: #%06x; }
+.minga-location-list row.error .location-mark { color: #%06x; }
+.minga-location-list row.warning .location-mark { color: #%06x; }
+.minga-location-list .location-path, .minga-location-list row.quickfix .location-mark { color: #%06x; }
+.minga-location-list row:hover { background-color: alpha(currentColor, 0.10); }
+.minga-location-list button.location-row-action { padding: 0; }`, bg, fg, popBG, popFG,
+		locations[0], locations[0], locations[1], locations[2], locations[1], locations[2], locations[0]))
 }
 
 type sizedWidget interface {

@@ -72,6 +72,55 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     end
   end
 
+  test "the focused diagnostics drawer yields the project search prompt without moving its highlight or caret",
+       ctx do
+    Diagnostics.publish(:diagnostics_drawer_test, ctx.uri, [
+      %{
+        ctx.diagnostic
+        | range: %{start_line: 0, start_col: 1, end_line: 0, end_col: 2},
+          message: "First diagnostic"
+      },
+      ctx.diagnostic
+    ])
+
+    opened = DiagnosticsDrawerWorkflow.open(ctx.opened)
+    assert FocusOwner.derive(opened).surface == :diagnostics
+
+    selected =
+      Enum.reduce(~c"jkj", opened, fn key, state -> Router.route_key(state, key, 0) end)
+
+    before = FrameIntent.from_editor_state(selected).diagnostics_drawer
+    assert before.selected == elem(elem(before.rows, 1), 0)
+    assert {:handled, ^selected} = DrawerInput.handle_paste(selected, "ignored")
+
+    prompt =
+      Enum.reduce(~c" sp", selected, fn key, state -> Router.route_key(state, key, 0) end)
+
+    assert prompt.workspace.editing.mode == :search_prompt
+    assert FocusOwner.derive(prompt).surface == :editor
+    assert {:passthrough, ^prompt} = DrawerInput.handle_paste(prompt, "othermark")
+
+    typed =
+      Enum.reduce(~c"othermark", prompt, fn key, state -> Router.route_key(state, key, 0) end)
+
+    assert typed.workspace.editing.mode_state.input == "othermark"
+    assert FrameIntent.from_editor_state(typed).diagnostics_drawer.selected == before.selected
+    assert Buffer.cursor(ctx.buffer) == {0, 0}
+
+    picker = Router.route_key(typed, 13, 0)
+    assert FocusOwner.derive(picker).surface == :picker
+    assert picker.workspace.search.project_query == "othermark"
+    assert FrameIntent.from_editor_state(picker).diagnostics_drawer.offer == before.offer
+    assert FrameIntent.from_editor_state(picker).diagnostics_drawer.selected == before.selected
+    assert Buffer.cursor(ctx.buffer) == {0, 0}
+
+    restored = Router.route_key(picker, 27, 0)
+    assert FocusOwner.derive(restored).surface == :diagnostics
+    visited = Router.route_key(restored, 13, 0)
+    assert Buffer.cursor(ctx.buffer) == {1, 4}
+    refute DiagnosticsDrawerWorkflow.focused?(visited)
+  end
+
   test "an updated source replaces the visible offer and rejects a late click", ctx do
     Diagnostics.publish(:diagnostics_drawer_test, ctx.uri, [
       %{ctx.diagnostic | message: "Updated report"}

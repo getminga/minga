@@ -18,12 +18,13 @@ const cuaDocumentInputFlag = 0x10
 // identifies its document. Neither row updates nor presentation tokens are
 // document identities.
 type inputTarget struct {
-	owner        generated.GuiFocusOwnerFields
-	window       uint16
-	mounted      bool
-	generation   uint64
-	offer        uint64
-	desktopInput bool
+	owner           generated.GuiFocusOwnerFields
+	window          uint16
+	mounted         bool
+	generation      uint64
+	offer           uint64
+	minibufferInput bool
+	desktopInput    bool
 }
 
 func (s scene) inputTarget() inputTarget {
@@ -36,6 +37,12 @@ func (s scene) inputTarget() inputTarget {
 		target.generation = uint64(s.chrome[generated.OPGuiPicker].Picker.Generation)
 	case hoverFocusSurface:
 		target.offer = s.chrome[generated.OPGuiHoverAction].HoverAction.Offer
+	case diagnosticsFocusSurface:
+		target.offer = s.chrome[generated.OPGuiDiagnosticsDrawer].DiagnosticsDrawer.Offer
+		target.minibufferInput = s.minibufferInput()
+	case quickfixFocusSurface:
+		target.offer = s.chrome[generated.OPGuiQuickfixDrawer].QuickfixDrawer.Offer
+		target.minibufferInput = s.minibufferInput()
 	default:
 		id := uint16(owner.WindowID)
 		if owner.Surface == 2 && s.chrome[generated.OPGuiAgentChat].AgentChat.InputFocused {
@@ -250,7 +257,7 @@ func (f *frontend) installInput() {
 			f.moveNativeFocus(gtk.DirTabBackward)
 			return true
 		}
-		if !i.composing && mods == 0 && (keyval == gdk.KEY_Return || keyval == gdk.KEY_KP_Enter || keyval == gdk.KEY_space) {
+		if !i.composing && !f.scene.minibufferInput() && mods == 0 && (keyval == gdk.KEY_Return || keyval == gdk.KEY_KP_Enter || keyval == gdk.KEY_space) {
 			if button, ok := f.window.Focus().(*gtk.Button); ok {
 				if repeated {
 					return true
@@ -293,7 +300,7 @@ func (f *frontend) installInput() {
 		}
 		if !i.composing {
 			if f.actMenuKey(r, mods, repeated) || f.reviewConfirmationKey(r, mods, repeated) ||
-				f.tasksKey(r, mods, repeated) || f.reviewKey(r, mods, repeated) {
+				f.tasksKey(r, mods, repeated) || f.locationDrawerKey(r, mods, repeated) || f.reviewKey(r, mods, repeated) {
 				return true
 			}
 		}
@@ -320,10 +327,18 @@ func (s scene) desktopDocumentInput(owner generated.GuiFocusOwnerFields) bool {
 	return owner.Surface == 0 && s.chrome[generated.OPGuiStatusBar].Status.Flags&cuaDocumentInputFlag != 0
 }
 
+func (s scene) minibufferInput() bool {
+	mini := s.chrome[generated.OPGuiMinibuffer].Mini
+	return mini.Visible && mini.CursorPos != 0xffff
+}
+
 func (f *frontend) acceptsText() bool {
 	owner := f.owner()
 	if owner.Surface == 16 {
 		return f.actMenuAcceptsText()
+	}
+	if owner.Surface == diagnosticsFocusSurface || owner.Surface == quickfixFocusSurface {
+		return f.scene.minibufferInput()
 	}
 	if owner.Surface == 14 || owner.Surface == hoverFocusSurface {
 		return false
@@ -338,9 +353,8 @@ func (f *frontend) acceptsText() bool {
 	if owner.Responder != 0 {
 		return owner.Responder == pickerQueryResponder || owner.Responder == 2 || owner.Responder == 3
 	}
-	mini := f.scene.chrome[generated.OPGuiMinibuffer].Mini
 	status := f.scene.chrome[generated.OPGuiStatusBar].Status
-	return mini.Visible && mini.CursorPos != 0xffff || status.Mode == 1 || status.Mode == 6 ||
+	return f.scene.minibufferInput() || status.Mode == 1 || status.Mode == 6 ||
 		f.scene.desktopDocumentInput(owner)
 }
 
