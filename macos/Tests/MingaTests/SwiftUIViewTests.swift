@@ -763,7 +763,7 @@ struct StatusBarViewViewTests {
         let spy = SpyEncoder()
         let state = statusBarState(leftSegments: boardLeft, rightSegments: boardRight)
         let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
-        let body = try sut.environment(\.themeColors, ThemeColors()).inspect()
+        let body = try sut.modelineRow(width: 1440).environment(\.themeColors, ThemeColors()).inspect()
 
         for button in body.findAll(ViewType.Button.self) {
             try button.tap()
@@ -783,7 +783,7 @@ struct StatusBarViewViewTests {
         let spy = SpyEncoder()
         let state = statusBarState(leftSegments: [segment(0, "Passive", label: "Passive")])
         let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
-        let buttons = try sut.environment(\.themeColors, ThemeColors()).inspect().findAll(ViewType.Button.self)
+        let buttons = try sut.modelineRow(width: 1440).environment(\.themeColors, ThemeColors()).inspect().findAll(ViewType.Button.self)
         #expect(buttons.isEmpty)
         #expect(spy.actions.isEmpty)
     }
