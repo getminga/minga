@@ -142,6 +142,9 @@ defmodule Minga.Buffer.Provenance do
 
   @typep kept_gaps :: %{optional(Locator.t()) => Run.origin() | nil}
   @type change :: {non_neg_integer(), non_neg_integer(), binary()}
+  @type reversal_extent ::
+          {removed :: non_neg_integer(), restored :: non_neg_integer(), replacement? :: boolean()}
+  @typep replacement_origins :: {MapSet.t(pos_integer()), MapSet.t(pos_integer())} | :mixed
   @typep saved_run ::
            {non_neg_integer(), author(), group_id() | nil, [group_id()], [Run.overlap()],
             binary() | nil, Change.id() | nil, [Change.id()], [group_id()], [group_id()],
@@ -903,6 +906,46 @@ defmodule Minga.Buffer.Provenance do
   @doc "Reads the inverse byte splices for exactly these applied groups, without building a reverted document."
   @spec review_reversal(t(), nonempty_list(group_id())) :: [change()]
   def review_reversal(%__MODULE__{} = prov, ids) do
+    {touched, groups} = reversal_projection(prov, ids)
+
+    for id <- :gb_sets.to_list(touched),
+        {:ok, run, offset} = RunTree.fetch(prov.tree, id),
+        run.live != live?(run, groups) do
+      if run.live, do: {offset, run.bytes, ""}, else: {offset, 0, run.text}
+    end
+  end
+
+  @doc "Counts inverse bytes and proves whether all changed runs belong to paired replacement origins."
+  @spec review_reversal_extent(t(), nonempty_list(group_id())) :: reversal_extent()
+  def review_reversal_extent(%__MODULE__{} = prov, ids) do
+    {touched, groups} = reversal_projection(prov, ids)
+    selected = MapSet.new(ids)
+
+    {removed, restored, origins} =
+      for id <- :gb_sets.to_list(touched),
+          {:ok, run, _offset} = RunTree.fetch(prov.tree, id),
+          run.live != live?(run, groups),
+          reduce: {0, 0, {MapSet.new(), MapSet.new()}} do
+        {removed, restored, origins} ->
+          origins = reversal_origins(origins, run, selected)
+
+          if run.live,
+            do: {removed + run.bytes, restored, origins},
+            else: {removed, restored + byte_size(run.text), origins}
+      end
+
+    replacement? =
+      case origins do
+        {written, preimages} -> removed > 0 and restored > 0 and MapSet.equal?(written, preimages)
+        :mixed -> false
+      end
+
+    {removed, restored, replacement?}
+  end
+
+  @spec reversal_projection(t(), nonempty_list(group_id())) ::
+          {:gb_sets.set(Locator.t()), %{group_id() => Group.t()}}
+  defp reversal_projection(prov, ids) do
     [first | rest] = Enum.map(ids, &Map.fetch!(prov.groups, &1).runs)
     touched = Enum.reduce(rest, first, &:gb_sets.union/2)
 
@@ -913,12 +956,28 @@ defmodule Minga.Buffer.Provenance do
         &Map.update!(&2, &1, fn group -> %{group | applied: false} end)
       )
 
-    for id <- :gb_sets.to_list(touched),
-        {:ok, run, offset} = RunTree.fetch(prov.tree, id),
-        run.live != live?(run, groups) do
-      if run.live, do: {offset, run.bytes, ""}, else: {offset, 0, run.text}
+    {touched, groups}
+  end
+
+  @spec reversal_origins(replacement_origins(), Run.t(), MapSet.t(group_id())) ::
+          replacement_origins()
+  defp reversal_origins(:mixed, _run, _selected), do: :mixed
+
+  defp reversal_origins(
+         {written, preimages},
+         %Run{live: true, origin: {:replace, id, _, _}},
+         _selected
+       ),
+       do: {MapSet.put(written, id), preimages}
+
+  defp reversal_origins({written, preimages}, %Run{live: false, gap_origins: origins}, selected) do
+    case Enum.filter(origins, fn {group, _origin} -> MapSet.member?(selected, group) end) do
+      [{_, {:replace, id, _, _}}] -> {written, MapSet.put(preimages, id)}
+      _ -> :mixed
     end
   end
+
+  defp reversal_origins(_origins, _run, _selected), do: :mixed
 
   @doc """
   Takes out, as an untracked change, the whitespace that a newer `layout` group wrote inside the text of the `targets` groups.

@@ -174,7 +174,7 @@ defmodule Minga.Buffer.Process do
   @type review_selection_error :: :invalid_range | :stale_selection
   @type review_extent ::
           {ReviewRibbon.extent(), selected_lines :: pos_integer() | nil,
-           {removed :: non_neg_integer(), restored :: non_neg_integer()} | :blocked}
+           Provenance.reversal_extent() | :blocked}
   @type listing_info :: %{
           name: String.t() | nil,
           file_path: String.t() | nil,
@@ -9918,8 +9918,8 @@ defmodule Minga.Buffer.Process do
     {scope, unit_count} = UndoHistory.review_summary(target)
 
     count =
-      if bounds,
-        do: length(ReviewRibbon.regions(state.undo_history, state.document, [bounds])),
+      if bounds && unit_count > 1,
+        do: ReviewRibbon.decision_count(state.undo_history, state.document, target, bounds),
         else: unit_count
 
     {:ok, sources} = UndoHistory.keep_sources(state.undo_history, target)

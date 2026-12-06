@@ -263,6 +263,62 @@ defmodule Minga.Buffer.ReviewRibbon do
          do: at(history, doc, next)
   end
 
+  @doc """
+  Counts distinct offered decisions, joining adjacent same-task source pieces as one twist.
+
+  One unit can appear in several separated regions. Its identity joins all of them, even when one of those regions is adjacent to another offered unit.
+  """
+  @spec decision_count(UndoHistory.t(), Document.t(), UndoHistory.review_target(), bounds()) ::
+          pos_integer()
+  def decision_count(history, document, target, bounds) do
+    {links, _previous} =
+      history
+      |> UndoHistory.offered_review_regions(target, bounds)
+      |> Enum.reduce({%{}, nil}, fn {unit, _, _} = piece, {links, previous} ->
+        links = Map.put_new(links, unit, [])
+
+        links =
+          case previous do
+            {other, _, _} when unit != other ->
+              if connected?(history, document, previous, piece) do
+                links
+                |> Map.update!(unit, &[other | &1])
+                |> Map.update!(other, &[unit | &1])
+              else
+                links
+              end
+
+            _ ->
+              links
+          end
+
+        {links, piece}
+      end)
+
+    {_seen, count} =
+      Enum.reduce(links, {MapSet.new(), 0}, fn {unit, _}, {seen, count} ->
+        if MapSet.member?(seen, unit),
+          do: {seen, count},
+          else: {visit_units([unit], links, seen), count + 1}
+      end)
+
+    count
+  end
+
+  @spec visit_units(
+          [Provenance.group_id()],
+          %{Provenance.group_id() => [Provenance.group_id()]},
+          MapSet.t(Provenance.group_id())
+        ) ::
+          MapSet.t(Provenance.group_id())
+  defp visit_units([], _links, seen), do: seen
+
+  defp visit_units([unit | rest], links, seen) do
+    if MapSet.member?(seen, unit),
+      do: visit_units(rest, links, seen),
+      else: visit_units(Map.fetch!(links, unit) ++ rest, links, MapSet.put(seen, unit))
+  end
+
   @doc "Returns the inclusive source rows occupied by a ribbon or a standalone anchor."
   @spec source_rows(Document.t(), non_neg_integer(), non_neg_integer()) ::
           {non_neg_integer(), non_neg_integer()}

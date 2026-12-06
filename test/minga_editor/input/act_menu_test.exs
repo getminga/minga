@@ -110,6 +110,61 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "other"}})
   end
 
+  test "a Visual selection across separated regions of one unit offers only one whole change" do
+    ctx = start_editor("prefix\nabc\nhuman\na ghi\ntrailing\nlater")
+    buffer = active_buffer(ctx)
+    step = EditSource.minga("task", "split")
+    replace_with_source(buffer, {1, 0}, 3, "ABC", step)
+    replace_with_source(buffer, {3, 2}, 3, "GHI", step)
+    change(buffer, 5, "LATER", "other")
+    :ok = Buffer.move_to(buffer, {2, 0})
+    :ok = Buffer.insert_text(buffer, "my ")
+    :ok = Buffer.move_to(buffer, {1, 0})
+
+    selection = send_keys_sync(ctx, "Vjjg.")
+
+    assert %{
+             title: "○ Selection · 3 lines · 1 whole Minga change",
+             lead: [keep, reject],
+             selected: selected
+           } = selection |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert selected == keep.id
+    assert keep.label == "Keep change"
+    assert keep.detail == "Accept Minga text on 2 lines; leave removals"
+    assert reject.label == "Reject change"
+    assert reject.detail == "Remove Minga text; restore 6 bytes; your edits stay"
+
+    # One decision requires no multi-change confirmation, even across two heads.
+    send_keys_sync(ctx, "n")
+    assert buffer_content(ctx) == "prefix\nabc\nmy human\na ghi\ntrailing\nLATER"
+    assert Buffer.prepare_review(buffer, {:task, {:minga, "task"}}) == :empty
+    assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "other"}})
+  end
+
+  test "a split unit connects adjacent same-task regions without counting either region twice" do
+    ctx = start_editor("aaa\nbbb\ngap\nccc\nddd\n")
+    buffer = active_buffer(ctx)
+    step = EditSource.minga("task", "split")
+    replace_with_source(buffer, {0, 0}, 3, "AAA", step)
+    replace_with_source(buffer, {3, 0}, 3, "CCC", step)
+    change(buffer, 1, "BBB", "task")
+    change(buffer, 4, "DDD", "task")
+    :ok = Buffer.move_to(buffer, {0, 0})
+
+    selection = send_keys_sync(ctx, "Vjjjjg.")
+
+    assert %{title: "○ Selection · 5 lines · 1 whole Minga change", lead: [keep, reject]} =
+             selection |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert keep.label == "Keep change"
+    assert keep.detail == "Accept Minga text on 4 lines; leave removals"
+    assert reject.detail == "Remove Minga text; restore 12 bytes; your edits stay"
+    send_keys_sync(ctx, "y")
+    assert Buffer.prepare_review(buffer, {:task, {:minga, "task"}}) == :empty
+    assert buffer_content(ctx) == "AAA\nBBB\ngap\nCCC\nDDD\n"
+  end
+
   test "a deletion-only offer describes the removed text rather than its surviving anchor row" do
     state = TestHelpers.base_state(content: "gone\nstill here\n")
     buffer = state.workspace.buffers.active
@@ -148,6 +203,46 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert reject.detail == "Remove Minga text"
     assert {:handled, _} = ActMenuInput.handle_key(open, ?n, 0)
     assert Buffer.content(buffer) == "human text\n"
+  end
+
+  test "one step inserting and deleting in different places is not a replacement" do
+    state = TestHelpers.base_state(content: "human line\nmiddle\ngone\nlast\n")
+    buffer = state.workspace.buffers.active
+    step = EditSource.minga("task", "disjoint insertion and deletion")
+    replace_with_source(buffer, {0, 0}, 0, "added\n", step)
+    replace_with_source(buffer, {3, 0}, 5, "", step)
+    :ok = Buffer.move_to(buffer, {1, 0})
+    :ok = Buffer.insert_text(buffer, "my ")
+    :ok = Buffer.move_to(buffer, {0, 0})
+
+    open = ActMenuWorkflow.open_file(state, :caret)
+
+    assert %{
+             title: "○ Minga’s change · 1 line · unreviewed",
+             lead: [keep, reject],
+             selected: selected
+           } =
+             open |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert selected == keep.id
+    assert keep.detail == "Accept Minga text on 1 line; leave removals"
+    assert reject.detail == "Remove Minga text; restore 5 bytes"
+    assert {:handled, _} = ActMenuInput.handle_key(open, ?n, 0)
+    assert Buffer.content(buffer) == "my human line\nmiddle\ngone\nlast\n"
+  end
+
+  test "a direct replacement with both origin sides retains the replacement explanation" do
+    state = TestHelpers.base_state(content: "one human\n")
+    buffer = state.workspace.buffers.active
+    replace(buffer, {0, 0}, 3, "TWO", "task")
+    :ok = Buffer.move_to(buffer, {0, 0})
+
+    open = ActMenuWorkflow.open_file(state, :caret)
+    assert %{lead: [keep, reject]} = open |> ActMenuWorkflow.current() |> ActMenu.model()
+    assert keep.detail == "Accept replacement on 1 line"
+    assert reject.detail == "Remove Minga text; restore 3 bytes"
+    assert {:handled, _} = ActMenuInput.handle_key(open, ?n, 0)
+    assert Buffer.content(buffer) == "one human\n"
   end
 
   test "a partial character selection describes the whole offered change and stale pointer Reject is refused" do
@@ -393,9 +488,10 @@ defmodule MingaEditor.Input.ActMenuTest do
   defp change(buffer, row, text, task),
     do: replace(buffer, {row, 0}, byte_size(text), text, task)
 
-  defp replace(buffer, position, removed, text, task) do
-    source = EditSource.minga(task, text)
+  defp replace(buffer, position, removed, text, task),
+    do: replace_with_source(buffer, position, removed, text, EditSource.minga(task, text))
 
+  defp replace_with_source(buffer, position, removed, text, source) do
     assert {:ok, _receipt} =
              BufferProcess.replace_byte_range_if_version(
                buffer,

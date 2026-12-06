@@ -716,20 +716,19 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @spec keep_consequence(
           ReviewRibbon.extent(),
-          {non_neg_integer(), non_neg_integer()} | :blocked,
+          Minga.Buffer.Provenance.reversal_extent() | :blocked,
           boolean()
         ) :: String.t()
-  defp keep_consequence({:lines, lines}, reversal, selection?) do
-    kind =
-      case reversal do
-        {removed, 0} when removed > 0 and not selection? -> "added text"
-        {removed, restored} when removed > 0 and restored > 0 and not selection? -> "replacement"
-        _ -> "Minga text"
-      end
+  defp keep_consequence({:lines, lines}, {removed, 0, _}, false) when removed > 0,
+    do: "Accept added text on #{line_count(lines)}"
 
-    detail = "Accept #{kind} on #{line_count(lines)}"
+  defp keep_consequence({:lines, lines}, {_, _, true}, false),
+    do: "Accept replacement on #{line_count(lines)}"
 
-    if selection? and match?({_, restored} when restored > 0, reversal),
+  defp keep_consequence({:lines, lines}, reversal, _selection?) do
+    detail = "Accept Minga text on #{line_count(lines)}"
+
+    if match?({_, restored, _} when restored > 0, reversal),
       do: detail <> "; leave removals",
       else: detail
   end
@@ -739,23 +738,23 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   defp keep_consequence(:none, _reversal, _selection?), do: "Keep current text"
 
-  @spec reject_consequence({non_neg_integer(), non_neg_integer()} | :blocked, boolean()) ::
+  @spec reject_consequence(Minga.Buffer.Provenance.reversal_extent() | :blocked, boolean()) ::
           String.t()
   defp reject_consequence(:blocked, _selection?), do: "Blocked by overlapping edits"
 
   defp reject_consequence(reversal, selection?) do
     detail =
       case reversal do
-        {removed, restored} when removed > 0 and restored > 0 ->
+        {removed, restored, _} when removed > 0 and restored > 0 ->
           "Remove Minga text; restore #{byte_count(restored)}"
 
-        {removed, 0} when removed > 0 ->
+        {removed, 0, _} when removed > 0 ->
           "Remove Minga text"
 
-        {0, restored} when restored > 0 ->
+        {0, restored, _} when restored > 0 ->
           "Restore #{byte_count(restored)}"
 
-        {0, 0} ->
+        {0, 0, _} ->
           "Undo Minga’s change only"
       end
 
