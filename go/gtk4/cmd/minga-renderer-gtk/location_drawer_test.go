@@ -2,10 +2,10 @@ package main
 
 import (
 	"bytes"
-	"runtime"
 	"testing"
 
 	"github.com/diamondburned/gotk4/pkg/core/glib"
+	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/getminga/minga/go/internal/frame"
@@ -139,12 +139,11 @@ func TestLocationDrawerYieldsToSharedMinibufferInput(t *testing.T) {
 }
 
 func TestLocationDrawerRetiresHeldHeaderActionOnSelectionChange(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if !gtk.InitCheck() {
-		t.Skip("GTK display unavailable")
+	if !nativeGTKTest(t) {
+		return
 	}
 	app := gtk.NewApplication("dev.mingacode.LocationHeaderTest", gio.ApplicationNonUnique)
+	completed := false
 	app.ConnectActivate(func() {
 		window := gtk.NewApplicationWindow(app)
 		window.SetDefaultSize(680, 500)
@@ -157,6 +156,7 @@ func TestLocationDrawerRetiresHeldHeaderActionOnSelectionChange(t *testing.T) {
 			sent *[][]byte
 			next uint64
 			want []byte
+			held *gtk.Button
 		}
 		var fixtures []fixture
 		for _, d := range []locationDrawer{
@@ -179,38 +179,72 @@ func TestLocationDrawerRetiresHeldHeaderActionOnSelectionChange(t *testing.T) {
 				next = 102
 				want = protocol.EncodeGUIDiagnosticsDrawerAction(41, 1, 102)
 			}
-			fixtures = append(fixtures, fixture{d.title, f, ui, &sent, next, want})
+			fixtures = append(fixtures, fixture{name: d.title, f: f, ui: ui, sent: &sent, next: next, want: want})
 		}
 		window.Present()
-		glib.TimeoutAdd(200, func() {
-			defer app.Quit()
+		clock, ok := window.FrameClock().(*gdk.FrameClock)
+		if !ok {
+			t.Error("presented window has no frame clock")
+			app.Quit()
+			return
+		}
+		// Wait for the product's after-paint handlers to commit both selections.
+		// Change the selection between frames, then wait for real presentation again.
+		changed, queued := false, false
+		clock.ConnectAfterPaint(func() {
+			if queued || completed {
+				return
+			}
 			for _, tc := range fixtures {
-				ui := tc.ui
-				if !ui.painted || !ui.panel.Mapped() {
-					t.Errorf("%s: fixture was not presented", tc.name)
-					continue
-				}
-				held := ui.jump
-				next := ui.model
-				next.selected = tc.next
-				ui.update(tc.f, next)
-				// Until the new target is painted, even its fresh button
-				// cannot activate the old presented selection.
-				ui.jump.Emit("clicked")
-				ui.afterPaint()
-				// Simulate release/click delivery to the original native
-				// control, now retired by a keyboard selection update.
-				held.Emit("clicked")
-				if len(*tc.sent) != 0 {
-					t.Errorf("%s: unpainted or retired header sent %x", tc.name, *tc.sent)
-					continue
-				}
-				ui.jump.Emit("clicked")
-				if len(*tc.sent) != 1 || !bytes.Equal((*tc.sent)[0], tc.want) {
-					t.Errorf("%s: fresh native activation = %x, want %x", tc.name, *tc.sent, tc.want)
+				if !tc.ui.painted || !tc.ui.panel.Mapped() || tc.ui.paintedSelection.selected != tc.ui.model.selected {
+					return
 				}
 			}
+			queued = true
+			glib.IdleAdd(func() {
+				queued = false
+				if !changed {
+					for i := range fixtures {
+						tc := &fixtures[i]
+						ui := tc.ui
+						tc.held = ui.jump
+						next := ui.model
+						next.selected = tc.next
+						ui.update(tc.f, next)
+						// Until the new target is painted, even its fresh button cannot activate the old presented selection.
+						ui.jump.Emit("clicked")
+					}
+					changed = true
+					window.QueueDraw()
+					return
+				}
+				for _, tc := range fixtures {
+					ui := tc.ui
+					// Simulate release/click delivery to the retired native control after keyboard selection and presentation.
+					tc.held.Emit("clicked")
+					if len(*tc.sent) != 0 {
+						t.Errorf("%s: unpainted or retired header sent %x", tc.name, *tc.sent)
+						continue
+					}
+					ui.jump.Emit("clicked")
+					if len(*tc.sent) != 1 || !bytes.Equal((*tc.sent)[0], tc.want) {
+						t.Errorf("%s: fresh native activation = %x, want %x", tc.name, *tc.sent, tc.want)
+					}
+					t.Logf("%s: presented selection %d, retired and fresh header checked", tc.name, tc.next)
+				}
+				completed = true
+				app.Quit()
+			})
+		})
+		glib.TimeoutSecondsAdd(15, func() {
+			t.Error("timed out waiting for both location drawer presentations")
+			app.Quit()
 		})
 	})
-	app.Run([]string{"location-header-test"})
+	if status := app.Run([]string{"location-header-test"}); status != 0 {
+		t.Errorf("GTK application exited with status %d", status)
+	}
+	if !completed {
+		t.Error("location header fixture did not complete")
+	}
 }

@@ -2,11 +2,11 @@ package main
 
 import (
 	"bytes"
-	"runtime"
 	"slices"
 	"testing"
 
 	"github.com/diamondburned/gotk4/pkg/core/glib"
+	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/getminga/minga/go/internal/generated"
@@ -148,12 +148,11 @@ func modelineChildren(bar *gtk.Box) ([]string, map[string]*gtk.Button) {
 // This is a controlled semantic fixture, not a BEAM session. It uses the real
 // GTK widget measurement, allocation and activation paths under Xvfb.
 func TestNativeModelineWidgets(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if !gtk.InitCheck() {
-		t.Skip("GTK display unavailable")
+	if !nativeGTKTest(t) {
+		return
 	}
 	app := gtk.NewApplication("dev.mingacode.ModelineTest", gio.ApplicationNonUnique)
+	completed := false
 	app.ConnectActivate(func() {
 		var sent [][]byte
 		f := newFrontend(app, func(packet []byte) bool { sent = append(sent, packet); return true }, app.Quit)
@@ -161,7 +160,45 @@ func TestNativeModelineWidgets(t *testing.T) {
 		status := modelineFixture()
 		f.scene.chrome = map[byte]protocol.ChromePayload{generated.OPGuiStatusBar: {Status: status}}
 		f.window.Present()
-		glib.TimeoutAdd(150, func() {
+		// Resize and hover allocation are asynchronous on Wayland. Advance only after a real frame satisfies the stage's presentation condition.
+		afterFrame := func(stage string, ready func() bool, next func()) {
+			clock, ok := f.window.FrameClock().(*gdk.FrameClock)
+			if !ok {
+				t.Error("presented window has no frame clock")
+				app.Quit()
+				return
+			}
+			queued := false
+			var signal glib.SignalHandle
+			deadline := glib.TimeoutSecondsAdd(10, func() {
+				t.Errorf("timed out waiting for %s presentation (width %d)", stage, f.width)
+				app.Quit()
+			})
+			signal = clock.ConnectAfterPaint(func() {
+				if queued {
+					return
+				}
+				queued = true
+				glib.IdleAdd(func() {
+					queued = false
+					if !ready() {
+						f.window.QueueDraw()
+						return
+					}
+					clock.HandlerDisconnect(signal)
+					glib.SourceRemove(deadline)
+					next()
+				})
+			})
+			f.window.QueueDraw()
+		}
+		// Wayland compositors own the size of a mapped toplevel. Map the same fixture at each requested default size instead of assuming an in-place resize is accepted.
+		presentAt := func(width int) {
+			f.window.SetVisible(false)
+			f.window.SetDefaultSize(width, 720)
+			f.window.Present()
+		}
+		afterFrame("normal modeline", func() bool { return f.width >= 1000 && f.chromeView.modeline != nil && f.chromeView.modeline.Mapped() }, func() {
 			text, buttons := modelineChildren(f.chromeView.modeline)
 			t.Logf("normal %d px: %q", f.width, text)
 			for _, want := range []string{"NORMAL", "◉ Needs you 2", "project/lib/retry.ex ●", "change 1/2", "main +11", "◐ Minga here 2/3", "⊗ 2", "⚠ 1", "config: defaults", "SPC a", "Elixir", "261:43"} {
@@ -222,8 +259,8 @@ func TestNativeModelineWidgets(t *testing.T) {
 			if hint := replacement["NORMAL"].TooltipText(); hint != "Normal mode · Commands" {
 				t.Errorf("mode chip advertised an unavailable shortcut: %q", hint)
 			}
-			f.window.SetDefaultSize(490, 720)
-			glib.TimeoutAdd(200, func() {
+			presentAt(490)
+			afterFrame("compact modeline", func() bool { return f.width <= 490 }, func() {
 				text, buttons = modelineChildren(f.chromeView.modeline)
 				t.Logf("compact %d px: %q", f.width, text)
 				if f.width >= 600 || slices.Contains(text, "main +11") || slices.Contains(text, "Elixir") || !slices.Contains(text, "More ›") {
@@ -259,7 +296,13 @@ func TestNativeModelineWidgets(t *testing.T) {
 					generated.OPGuiFocusOwner:  {FocusOwner: generated.GuiFocusOwnerFields{Surface: hoverFocusSurface}},
 				}
 				f.publishChrome()
-				glib.TimeoutAdd(150, func() {
+				afterFrame("scrolled inspection", func() bool {
+					if f.chromeView.hover == nil || !f.chromeView.hover.Mapped() {
+						return false
+					}
+					adjustment := f.chromeView.hover.VAdjustment()
+					return adjustment.PageSize() > 0 && adjustment.Value() > 0
+				}, func() {
 					adjustment := f.chromeView.hover.VAdjustment()
 					if adjustment.Upper() <= adjustment.PageSize() {
 						t.Error("inspection document cannot scroll")
@@ -315,8 +358,9 @@ func TestNativeModelineWidgets(t *testing.T) {
 					notice.PendingKeys = ""
 					f.scene.chrome = map[byte]protocol.ChromePayload{generated.OPGuiStatusBar: {Status: notice}}
 					f.publishChrome()
-					f.window.SetDefaultSize(220, 720)
-					glib.TimeoutAdd(200, func() {
+					presentAt(220)
+					// The native header can impose a minimum a few pixels wider than the default size.
+					afterFrame("extreme modeline", func() bool { return f.width <= 230 }, func() {
 						texts, controls := modelineChildren(f.chromeView.modeline)
 						t.Logf("extreme notice %d px: %q", f.width, texts)
 						if !slices.Contains(texts, "NORMAL") || !slices.Contains(texts, "◉ 2") {
@@ -344,11 +388,17 @@ func TestNativeModelineWidgets(t *testing.T) {
 						if len(sent) != before {
 							t.Error("stale notice activated replacement")
 						}
+						completed = true
 						app.Quit()
 					})
 				})
 			})
 		})
 	})
-	app.Run([]string{"modeline-test"})
+	if status := app.Run([]string{"modeline-test"}); status != 0 {
+		t.Errorf("GTK application exited with status %d", status)
+	}
+	if !completed {
+		t.Error("native modeline fixture did not complete")
+	}
 }
