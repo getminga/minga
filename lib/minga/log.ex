@@ -103,10 +103,11 @@ defmodule Minga.Log do
     maybe_log(:error, subsystem, message_or_fun)
   end
 
-  @doc "Logs a user-visible lifecycle message regardless of subsystem log level."
+  @doc "Publishes a user-visible lifecycle message independently of Logger and subsystem filters."
   @spec message(level(), subsystem(), String.t()) :: :ok
   def message(level, subsystem, message) when is_binary(message) do
-    emit(level, subsystem, message, nil)
+    Minga.LoggerHandler.publish(message_event(level, subsystem, message, nil))
+    write_logger(level, subsystem, message, nil, minga_message_published: true)
   end
 
   @doc """
@@ -148,10 +149,14 @@ defmodule Minga.Log do
 
   @spec emit(level(), subsystem(), String.t(), pid() | nil) :: :ok
   defp emit(level, subsystem, message, stored_by) do
-    # When the OTP primary filter suppresses the message, route it directly.
-    # Otherwise LoggerHandler publishes it, so there is exactly one event.
+    # Ordinary diagnostic logs retain the existing OTP fallback and file filtering.
     maybe_route_to_messages(level, subsystem, message, stored_by)
-    metadata = [minga_subsystem: subsystem]
+    write_logger(level, subsystem, message, stored_by, [])
+  end
+
+  @spec write_logger(level(), subsystem(), String.t(), pid() | nil, keyword()) :: :ok
+  defp write_logger(level, subsystem, message, stored_by, metadata) do
+    metadata = [{:minga_subsystem, subsystem} | metadata]
     metadata = if subsystem == :gui, do: [{:minga_gui, true} | metadata], else: metadata
     metadata = if stored_by, do: [{:minga_stored_by, stored_by} | metadata], else: metadata
 
@@ -170,17 +175,23 @@ defmodule Minga.Log do
     msg_priority = Map.fetch!(@level_priority, level)
 
     if otp_priority > msg_priority do
-      prefix = if subsystem == :gui, do: "GUI", else: subsystem
-
-      Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{
-        text: "[#{prefix}/#{level}] " <> message,
-        level: level,
-        subsystem: subsystem,
-        stored_by: stored_by
-      })
+      Minga.Events.broadcast(:log_message, message_event(level, subsystem, message, stored_by))
     end
 
     :ok
+  end
+
+  @spec message_event(level(), subsystem(), String.t(), pid() | nil) ::
+          Minga.Events.LogMessageEvent.t()
+  defp message_event(level, subsystem, message, stored_by) do
+    prefix = if subsystem == :gui, do: "GUI", else: subsystem
+
+    %Minga.Events.LogMessageEvent{
+      text: "[#{prefix}/#{level}] " <> message,
+      level: level,
+      subsystem: subsystem,
+      stored_by: stored_by
+    }
   end
 
   @spec safe_get_option(Minga.Config.option_name()) :: atom()
