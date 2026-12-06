@@ -34,7 +34,7 @@ printf 'GTK smoke original\n' | cmp - 'review draft.txt'
 printf 'first\nsecond' > desktop-selection.txt
 cp desktop-selection.txt original.txt
 printf 'use Minga.Config\nset :editing_model, :cua\n' > desktop.exs
-if ! GTK_IM_MODULE=gtk-im-context-simple timeout 60 xvfb-run -a bash -euo pipefail -c '
+if ! GTK_IM_MODULE=gtk-im-context-simple timeout 60 xvfb-run -a dbus-run-session -- bash -euo pipefail -c '
   python3 "$1" fresh minga --config "$PWD/desktop.exs" "$PWD/desktop-selection.txt" > desktop.log 2>&1 &
   editor=$!
   trap "kill $editor 2>/dev/null || true" EXIT
@@ -43,7 +43,43 @@ if ! GTK_IM_MODULE=gtk-im-context-simple timeout 60 xvfb-run -a bash -euo pipefa
     sleep 0.05
   done
   xdotool windowfocus --sync "$window"
-  xdotool key --clearmodifiers ctrl+a ctrl+shift+u
+  # The window title and X11 key delivery are not acknowledgements of a
+  # committed editor frame. Observe the modeline mode from the native
+  # presentation before exercising the selection-specific IM path.
+  wait_for_mode() {
+    /usr/bin/python3 - "$@" <<PY
+import sys
+import time
+
+import pyatspi
+from gi.repository import GLib
+
+modes = tuple(f"{mode} mode · Commands" for mode in sys.argv[1:])
+
+def wait_for_mode():
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            button = pyatspi.findDescendant(
+                pyatspi.Registry.getDesktop(0),
+                lambda node: node.getRole() == pyatspi.ROLE_PUSH_BUTTON
+                and node.name.startswith(modes)
+                and node.getState().contains(pyatspi.STATE_SHOWING),
+            )
+            if button is not None:
+                return
+        except GLib.Error:
+            pass  # A native object may disappear between accessibility calls.
+        time.sleep(0.05)
+    raise SystemExit(f"GTK modeline did not present any of {modes}")
+
+wait_for_mode()
+PY
+  }
+  wait_for_mode Normal
+  xdotool key --clearmodifiers ctrl+a
+  wait_for_mode Visual V-line
+  xdotool key --clearmodifiers ctrl+shift+u
   xdotool type 732b
   xdotool key Return ctrl+s
   until cmp -s <(printf "猫") desktop-selection.txt; do kill -0 "$editor"; sleep 0.05; done
