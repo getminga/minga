@@ -473,6 +473,43 @@ struct FocusReplayWindowTests {
         let wideQueryWidth = try #require(wide["prompt.query"]).frame.width
         #expect(wideQueryWidth > 80)
 
+        // These are the actual Picker Commands wire facts. Which-key does not take keyboard ownership from the picker.
+        let commands = Wire.WhichKey(visible: true, path: "Picker",
+            breadcrumb: [.init(key: "Picker", label: "Commands", path: "Picker")],
+            hints: [.init(key: "esc", label: "close")], entries: [
+                .init(kind: 0, key: "C-.", label: "Act on the highlighted row"),
+                .init(kind: 0, key: "C-t", label: "Pin or unpin the highlighted file"),
+                .init(kind: 0, key: "ESC", label: "Close"),
+                .init(kind: 0, key: "PgDn", label: "Page down")
+            ])
+        var frameSequence: UInt32 = 2
+        func commit(_ commands: [RenderCommand]) throws {
+            frameSequence += 1
+            dispatcher.dispatch(.beginFrame(frameSeq: frameSequence, baseFrameSeq: frameSequence - 1, generation: 1))
+            for command in commands { dispatcher.dispatch(command) }
+            dispatcher.dispatch(.commitFrame(frameSeq: frameSequence, seq: 0))
+            dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+        }
+
+        func settledCommands(visible: Bool) async throws -> [AnatomyPartFrame] {
+            for _ in 0..<100 {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let parts = recorder.frames.filter { $0.name.hasPrefix("whichKey.") }
+                if visible {
+                    if parts.contains(where: { $0.name == "whichKey.panel" }),
+                       parts.filter({ $0.name == "whichKey.entry" }).count == commands.entries.count {
+                        return parts
+                    }
+                } else if parts.isEmpty {
+                    return parts
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("Commands did not settle (visible: \(visible)): \(recorder.frames)")
+            return recorder.frames.filter { $0.name.hasPrefix("whichKey.") }
+        }
+
         var expectedQuery = ""
         for width: CGFloat in [240, 200, 160, 900] {
             window.setContentSize(CGSize(width: width, height: 650))
@@ -547,8 +584,51 @@ struct FocusReplayWindowTests {
                 #expect(field.currentEditor()?.string == expectedQuery)
                 #expect(field.stringValue == expectedQuery)
             }
+            if scenario == .ordinary {
+                let fieldEditor = try #require(field.currentEditor() as? NSTextView)
+                let selection = fieldEditor.selectedRange()
+                let source = editor.convert(editor.bounds, to: host)
+                // The BEAM keeps the picker owner during both commits. Do not repair focus from the test.
+                for visible in [true, false] {
+                    try commit([.guiWhichKey(visible ? commands : .hidden),
+                                .guiFocusOwner(.init(responder: 1, surface: 8, windowID: 1, generation: 3))])
+                    let commandParts = try await settledCommands(visible: visible)
+                    let current = try await parts(at: width)
+                    for name in names {
+                        #expect(current[name]?.frame == presented[name]?.frame, "\(name) moved with Commands at \(width)pt")
+                    }
+                    #expect(editor.convert(editor.bounds, to: host) == source)
+                    #expect(field.convert(field.bounds, to: host) == actualField)
+                    if visible {
+                        let panel = try #require(commandParts.first { $0.name == "whichKey.panel" }).frame
+                        let bar = try #require(current["modeline"]).frame
+                        #expect(panel.minX >= Spacing.md - 0.5 && panel.maxX <= width - Spacing.md + 0.5)
+                        #expect(abs(panel.maxY - bar.minY + Spacing.md) < 0.5)
+                        #expect(commandParts.allSatisfy { panel.insetBy(dx: -0.5, dy: -0.5).contains($0.frame) })
+                    }
+                    let focused = try await settle(kind: "picker_query", editor: editor, host: host, window: window,
+                                                  application: application, observation: "Commands \(visible ? "opened" : "closed") at \(width)pt")
+                    #expect(focused === field)
+                    try assertIdentity(focused, kind: "picker_query", editor: editor, window: window, observation: "Commands \(visible) at \(width)pt")
+                    #expect(field.currentEditor() === fieldEditor)
+                    #expect(fieldEditor.selectedRange() == selection)
+                    #expect(field.currentEditor()?.string == expectedQuery)
+                    #expect(field.stringValue == expectedQuery)
+                }
+            }
         }
         #expect(field.currentEditor()?.string == expectedQuery)
+        if scenario == .ordinary {
+            try commit([
+                .guiPicker(visible: false, selectedIndex: 0, filteredCount: 0, totalCount: 0, title: "", query: "",
+                           hasPreview: false, items: [], modePrefix: "", loadStatus: .ready,
+                           queryGeneration: 0, acknowledgedQueryEditSeq: 0, activationGeneration: 0),
+                .guiFocusOwner(.init(responder: 0, surface: 0, windowID: 1, generation: 0))
+            ])
+            let source = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                                         application: application, observation: "switcher closed after Commands")
+            try assertIdentity(source, kind: "editor_view", editor: editor, window: window, observation: "switcher closed after Commands")
+        }
     }
 
     private func settle(

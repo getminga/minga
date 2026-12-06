@@ -1,9 +1,7 @@
 /// The which-key panel (docs/design/surfaces.md, docs/design/anatomy.md "Which-key panel").
 ///
-/// One panel anchored above the modeline: the breadcrumb and the panel's own keys in a 24 pt header row, then one
-/// column per section the BEAM sends, each with its name dim above it and as wide as its longest entry. Rows sit on the
-/// 24 pt row pitch; keys sit in a fixed key column (the column's widest key plus `md`) in the accent colour. Group
-/// names and plain counts use the secondary colour. ⌘ keys use the panel foreground so the small symbols stay legible.
+/// One panel anchored above the modeline: the breadcrumb and the panel's own keys, then the sections the BEAM sends, each as wide as its longest entry when there is room. Columns wrap into bands before labels truncate.
+/// Rows sit on the 24 pt row pitch; keys sit in a fixed key column (the column's widest key plus `md`) in the accent colour. Group names and plain counts use the secondary colour. ⌘ keys use the panel foreground so the small symbols stay legible.
 /// A needs-you or error count draws in that state's role, as the modeline does. Fades in within 120 ms, and not at all under Reduce Motion.
 ///
 /// Every row and every breadcrumb crumb is a button (docs/design/surfaces.md, Mouse): a row presses its key, a crumb
@@ -43,45 +41,72 @@ public struct WhichKeyOverlay: View {
 
     public var body: some View {
         if state.visible && !state.entries.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                header
-                columns
+            // The window offers the overlay its available region, not the other way round. A long command must never become a minimum width of the shell.
+            GeometryReader { geometry in
+                WhichKeyPlacement(available: geometry.size) { panel }
             }
-            .padding(.horizontal, Spacing.lg)
-            .padding(.vertical, Spacing.md)
-            .background(
-                RoundedRectangle(cornerRadius: Radius.lg)
-                    .fill(theme.roleColor(.surfaceRaised))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Radius.lg)
-                    .strokeBorder(theme.roleColor(.border), lineWidth: Spacing.pixel)
-            )
-            .anatomyPart("whichKey.panel")
             .transition(.opacity.animation(Self.fadeAnimation(reduceMotion: reduceMotion)))
         }
+    }
+
+    private var panel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header.fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .vertical) {
+                columns.fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical) {
+                    columns
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .id(state.path)
+            }
+        }
+        .padding(.horizontal, Spacing.lg)
+        .padding(.vertical, Spacing.md)
+        .background(
+            RoundedRectangle(cornerRadius: Radius.lg)
+                .fill(theme.roleColor(.surfaceRaised))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.lg)
+                .strokeBorder(theme.roleColor(.border), lineWidth: Spacing.pixel)
+        )
+        .anatomyPart("whichKey.panel")
     }
 
     // MARK: - Header
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
-            breadcrumb
-            Spacer(minLength: Spacing.xl)
-            // Hint to next hint is xl, as in drawer hints and the TUI's two columns (anatomy rule 6).
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.xl) {
-                ForEach(Array(state.hints.enumerated()), id: \.offset) { _, hint in
-                    HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
-                        hintKey(hint.key)
-                        Text(hint.label)
-                            .font(Typography.font(.caption))
-                            .foregroundStyle(theme.roleColor(.textMuted))
-                    }
-                    .anatomyPart("whichKey.hint", text: "\(hint.key) \(hint.label)", font: .caption)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+                breadcrumb
+                Spacer(minLength: Spacing.xl)
+                hints
+            }
+            .frame(height: Self.rowPitch)
+
+            // Keep the title and close/back keys on separate lines when they cannot share a row.
+            VStack(alignment: .leading, spacing: 0) {
+                breadcrumb.frame(height: Self.rowPitch)
+                hints.frame(height: Self.rowPitch)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        .frame(height: Self.rowPitch)
+    }
+
+    var hints: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xl) {
+            ForEach(Array(state.hints.enumerated()), id: \.offset) { _, hint in
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                    hintKey(hint.key)
+                    Text(hint.label)
+                        .font(Typography.font(.caption))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .anatomyPart("whichKey.hint", text: "\(hint.key) \(hint.label)", font: .caption)
+            }
+        }
     }
 
     /// The colour role a count's tone names: the needs-you and failure state roles, as the modeline draws the same facts, or the secondary colour for a plain count.
@@ -112,7 +137,7 @@ public struct WhichKeyOverlay: View {
         state.breadcrumb.map { $0.label.isEmpty ? $0.key : "\($0.key) \($0.label)" }.joined(separator: " › ")
     }
 
-    private var breadcrumb: some View {
+    var breadcrumb: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
             ForEach(Array(state.breadcrumb.enumerated()), id: \.offset) { index, crumb in
                 if index > 0 {
@@ -146,7 +171,9 @@ public struct WhichKeyOverlay: View {
             }
         }
         if crumb.path == state.path {
-            words
+            words.accessibilityElement(children: .ignore)
+                .accessibilityLabel(crumb.label.isEmpty ? crumb.key : "\(crumb.key) \(crumb.label)")
+                .help(crumb.label.isEmpty ? crumb.key : "\(crumb.key) \(crumb.label)")
         } else {
             Button(action: { sendAction?(.back(path: crumb.path)) }) { words }
                 .buttonStyle(.plain)
@@ -159,14 +186,14 @@ public struct WhichKeyOverlay: View {
     // MARK: - Columns
 
     private var columns: some View {
-        HStack(alignment: .top, spacing: Spacing.panel) {
+        WhichKeyColumnFlow(columnGap: Spacing.panel, bandGap: Spacing.md) {
             ForEach(WhichKeyLayout.columns(state.sections, maxRows: Self.maxRowsPerColumn, displayScale: displayScale)) { column in
                 columnView(column)
             }
         }
     }
 
-    private func columnView(_ column: WhichKeyLayout.Column) -> some View {
+    func columnView(_ column: WhichKeyLayout.Column) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if column.hasHeading {
                 Text(column.title)
@@ -180,9 +207,7 @@ public struct WhichKeyOverlay: View {
                 entryRow(entry, keyWidth: column.keyWidth)
             }
         }
-        // A row fills its column so the whole row is the click target; the column itself stays as wide as its
-        // longest entry, so the columns pack from the leading edge instead of sharing out the panel's width.
-        .fixedSize(horizontal: true, vertical: false)
+        // A row fills its column, but the column accepts the width of its band.
         .anatomyPart("whichKey.column")
     }
 
@@ -192,6 +217,7 @@ public struct WhichKeyOverlay: View {
         }) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(entry.key)
+                    .fixedSize(horizontal: true, vertical: false)
                     .font(Typography.monospacedSmall)
                     .foregroundStyle(theme.roleColor(.focus))
                     .anatomyPart("whichKey.entryKey", text: entry.key, font: .small, monospaced: true)
@@ -203,7 +229,8 @@ public struct WhichKeyOverlay: View {
                         .font(Typography.font(.body))
                         .foregroundStyle(entry.isGroup ? theme.roleColor(.group) : theme.popupFg)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .truncationMode(entry.isGroup ? .middle : .tail)
+                        .layoutPriority(1)
                         .anatomyPart("whichKey.entryLabel", text: entry.label, font: .body)
                     if !entry.count.isEmpty {
                         Text(entry.count)
@@ -214,7 +241,9 @@ public struct WhichKeyOverlay: View {
                     }
                     if !entry.platformKey.isEmpty {
                         Text(entry.platformKey)
+                            .fixedSize(horizontal: true, vertical: false)
                             .font(Typography.font(.body, weight: .bold, design: .monospaced))
+                            .lineLimit(1)
                             .foregroundStyle(theme.popupFg)
                             .anatomyPart("whichKey.platformKey", text: entry.platformKey, font: .body, monospaced: true)
                     }
@@ -252,6 +281,64 @@ private struct WhichKeyRowButton<Label: View>: View {
         )
         .onHover { hovered = $0 }
         .pointingHandCursor()
+    }
+}
+
+/// The region is allocated by the window. Measure the panel's preferred width, cap it to that region, and anchor the fitted panel at the bottom without affecting sibling views.
+private struct WhichKeyPlacement: Layout {
+    let available: CGSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        available
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let panel = subviews.first else { return }
+        let width = min(panel.sizeThatFits(.unspecified).width, bounds.width)
+        panel.place(at: CGPoint(x: bounds.midX, y: bounds.maxY), anchor: .bottom,
+                    proposal: ProposedViewSize(width: width, height: bounds.height))
+    }
+}
+
+/// Pack whole columns in semantic order. Only a column wider than the available band needs compression; never offer its ideal width back to the window as a minimum.
+private struct WhichKeyColumnFlow: Layout {
+    let columnGap: CGFloat
+    let bandGap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrangement(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = arrangement(width: bounds.width, subviews: subviews).frames
+        for (column, frame) in zip(subviews, frames) {
+            column.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                         anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func arrangement(width: CGFloat, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var bandHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        for column in subviews {
+            let ideal = column.sizeThatFits(.unspecified)
+            let columnWidth = min(ideal.width, width)
+            let height = column.sizeThatFits(ProposedViewSize(width: columnWidth, height: nil)).height
+            if x > 0 && x + columnGap + columnWidth > width {
+                y += bandHeight + bandGap
+                x = 0
+                bandHeight = 0
+            }
+            if x > 0 { x += columnGap }
+            frames.append(CGRect(x: x, y: y, width: columnWidth, height: height))
+            x += columnWidth
+            usedWidth = max(usedWidth, x)
+            bandHeight = max(bandHeight, height)
+        }
+        return (CGSize(width: usedWidth, height: y + bandHeight), frames)
     }
 }
 

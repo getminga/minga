@@ -47,6 +47,22 @@ class RuleTest(unittest.TestCase):
             parts.append(part("whichKey.entryLabel", 100 + inset + 7 + gap, y, 60, 14, baseline=y + 11))
         return parts
 
+    def wrapped_which_key(self, column_gap=24):
+        # Match the native 480pt export: three columns in the first band, and a wider column at the same x below.
+        parts = [part("whichKey.panel", 8, 526, 464, 274)]
+        columns = [(20, 558, 118.5), (138.5 + column_gap, 558, 117),
+                   (255.5 + 2 * column_gap, 558, 133.5), (20, 679, 130)]
+        for x, y, width in columns:
+            parts.append(part("whichKey.column", x, y, width, 113))
+            parts.append(part("whichKey.groupName", x, y, 25, 13))
+            for row in range(4):
+                top = y + 17 + row * 24
+                parts.append(part("whichKey.entry", x, top, width, 24))
+                parts.append(part("whichKey.entryKey", x, top + 5.5, 7, 14, baseline=top + 16))
+                label_width = width - 15 if row == 3 else 30
+                parts.append(part("whichKey.entryLabel", x + 15, top + 4.5, label_width, 15, baseline=top + 16))
+        return parts
+
     def rules(self):
         return {(f["part"], f["rule"]) for f in self.audit.findings}
 
@@ -58,6 +74,31 @@ class RuleTest(unittest.TestCase):
         audit.which_key(self.audit, FRAME, self.which_key(pitch=22, gap=6, inset=10), mac=True)
         self.assertEqual(self.rules(), {("whichKey.entry", "entry pitch"), ("whichKey.entry", "key to label"),
                                         ("whichKey.panel", "inset")})
+
+    def test_native_wrapped_columns_have_independent_gaps(self):
+        audit.which_key(self.audit, FRAME, self.wrapped_which_key(), mac=True)
+        self.assertEqual(self.audit.findings, [])
+
+    def test_native_wrapped_columns_still_measure_wrong_gaps(self):
+        audit.which_key(self.audit, FRAME, self.wrapped_which_key(column_gap=18), mac=True)
+        self.assertEqual(self.rules(), {("whichKey.column", "column gap")})
+        self.assertEqual(self.audit.findings[0]["actual"], [18])
+        self.assertEqual(self.audit.findings[0]["count"], 2)
+
+    def test_native_wrapped_columns_still_measure_entries_and_clipping(self):
+        parts = self.wrapped_which_key()
+        for label in audit.by_part(parts, "whichKey.entryLabel"):
+            if label["frame"][1] > 679:
+                label["frame"][0] += 2
+        last_label = parts[-1]
+        last_label["frame"][0] += 2
+        last_label["frame"][2] = 450
+        last_key = parts[-2]
+        last_key["frame"][1] += 1
+        audit.which_key(self.audit, FRAME, parts, mac=True)
+        self.assertEqual(self.rules(), {("whichKey.entry", "entry pitch"), ("whichKey.entry", "key to label"),
+                                        ("whichKey.entryLabel", "one leading edge per key column"),
+                                        ("whichKey.entryLabel", "nothing clips")})
 
     def test_a_label_cut_without_an_ellipsis_fails(self):
         parts = self.which_key()
