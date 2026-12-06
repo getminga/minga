@@ -5,11 +5,15 @@ defmodule MingaEditor.Renderer.ObservedBuffers do
   Only a `:DOWN` with both the PID and its current monitor reference retires a buffer.
   """
 
+  alias Minga.Buffer.RendererConsume
+  alias MingaEditor.Renderer.SourceAuthorship
+
   @type t :: %__MODULE__{
-          monitors: %{optional(pid()) => reference()}
+          monitors: %{optional(pid()) => reference()},
+          authorship: %{optional(pid()) => SourceAuthorship.t()}
         }
 
-  defstruct monitors: %{}
+  defstruct monitors: %{}, authorship: %{}
 
   @spec new() :: t()
   def new, do: %__MODULE__{}
@@ -25,7 +29,11 @@ defmodule MingaEditor.Renderer.ObservedBuffers do
         {buffer, Map.get_lazy(observed.monitors, buffer, fn -> Process.monitor(buffer) end)}
       end)
 
-    %{observed | monitors: monitors}
+    %{
+      observed
+      | monitors: monitors,
+        authorship: Map.take(observed.authorship, Map.keys(monitors))
+    }
   end
 
   @spec drop_down(t(), reference(), pid()) :: {t(), boolean()}
@@ -33,12 +41,30 @@ defmodule MingaEditor.Renderer.ObservedBuffers do
       when is_reference(ref) and is_pid(buffer) do
     case Map.get(observed.monitors, buffer) do
       ^ref ->
-        {%{observed | monitors: Map.delete(observed.monitors, buffer)}, true}
+        {%{
+           observed
+           | monitors: Map.delete(observed.monitors, buffer),
+             authorship: Map.delete(observed.authorship, buffer)
+         }, true}
 
       _other ->
         {observed, false}
     end
   end
+
+  @spec review_source(t(), pid()) :: SourceAuthorship.t() | nil
+  def review_source(%__MODULE__{authorship: sources}, buffer), do: Map.get(sources, buffer)
+
+  @spec install_review(t(), pid(), RendererConsume.t()) :: t()
+  def install_review(%__MODULE__{} = observed, buffer, consumed) do
+    case SourceAuthorship.install(review_source(observed, buffer), consumed) do
+      nil -> %{observed | authorship: Map.delete(observed.authorship, buffer)}
+      source -> %{observed | authorship: Map.put(observed.authorship, buffer, source)}
+    end
+  end
+
+  @spec reset_review(t()) :: t()
+  def reset_review(%__MODULE__{} = observed), do: %{observed | authorship: %{}}
 
   @spec monitored_versions(t(), %{optional(pid()) => non_neg_integer()}) :: %{
           optional(pid()) => non_neg_integer()

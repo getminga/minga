@@ -257,7 +257,7 @@ defmodule MingaEditor.Renderer.TextPresentationsTest do
     first = {self(), 2, {5, 0}}
     next = {self(), 2, {6, 0}}
     gutter = Authorship.new(10, first, [{0, 0}], [{:text, 1, {0, 0}, 0}], :resident)
-    changed = Authorship.patch(gutter, {11, next, [{0, 0}]}, [], [], [])
+    changed = Authorship.patch(gutter, {11, next, [{0, 0}]}, [], gutter.index, [])
     assert Authorship.update(gutter, changed) == {:patch, 10, 11, [], []}
 
     frame = fn authorship ->

@@ -15,7 +15,6 @@ defmodule MingaEditor.RenderModel.Window.Builder do
   window's content rect, with fold/wrap adjustments applied).
   """
 
-  alias Minga.Buffer
   alias Minga.Buffer.RendererConsume
   alias Minga.Buffer.ReviewDamage
   alias Minga.Config
@@ -61,6 +60,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
   alias Minga.RenderModel.Window.DocumentHighlight
   alias Minga.RenderModel.Window.Gutter
   alias Minga.RenderModel.Window.Gutter.Authorship
+  alias MingaEditor.Renderer.SourceAuthorship
   alias Minga.RenderModel.Window.Gutter.ResidentRows
   alias Minga.RenderModel.Window.GutterEntry
   alias Minga.RenderModel.Window.GutterMetrics
@@ -3921,8 +3921,11 @@ defmodule MingaEditor.RenderModel.Window.Builder do
           Authorship.t() | nil
   defp gutter_authorship(
          %WindowScroll{
-           window: %{render_cache: %{review_lease: {buffer, version, _} = lease} = cache},
-           snapshot: %{version: version, line_count: line_count}
+           window: %{
+             render_cache: %{review_lease: {_, version, _} = lease} = cache,
+             source_authorship: %SourceAuthorship{lease: lease, sequence: sequence} = source
+           },
+           snapshot: %{version: version, change_sequence: sequence, line_count: line_count}
          },
          :buffer,
          visual_entries,
@@ -3933,7 +3936,8 @@ defmodule MingaEditor.RenderModel.Window.Builder do
     coverage = if match?({:resident, _}, row_store_mode), do: :resident, else: :windowed
 
     case {cache.gutter_authorship, cache.pending_review_damage, coverage} do
-      {%Authorship{lease: ^lease, ranges: ^ranges, coverage: ^coverage} = authorship, _, _} ->
+      {%Authorship{lease: ^lease, ranges: ^ranges, coverage: ^coverage} = authorship, damage, _}
+      when damage != :reset_required ->
         authorship
 
       {%Authorship{lease: base, coverage: :resident} = previous, {:since, base, semantic},
@@ -3941,31 +3945,28 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         deltas = cache.pending_edit_deltas
         damage = ReviewDamage.merge_ranges(semantic, ReviewDamage.topology_ranges(deltas))
 
-        {damage, observed} = fetch_gutter_repairs!(buffer, lease, damage, version)
-
         Authorship.patch(
           previous,
           {gutter_revision(frame_seq), lease, ranges},
           damage,
-          observed,
+          source.index,
           deltas
         )
 
-      {%Authorship{lease: ^lease, coverage: :windowed} = previous, _, :windowed} ->
-        reuse_windowed_authorship(previous, buffer, ranges, version, frame_seq)
+      {%Authorship{lease: ^lease, coverage: :windowed} = previous, damage, :windowed}
+      when damage != :reset_required ->
+        reuse_windowed_authorship(previous, source, ranges, frame_seq)
 
       {_, _, :windowed} ->
-        {covered, regions} = fetch_gutter_repairs!(buffer, lease, ranges, version)
+        {covered, regions} = gutter_repairs(source, ranges)
         Authorship.new(gutter_revision(frame_seq), lease, covered, regions, :windowed)
 
-      _reset_or_windowed ->
-        regions = fetch_gutter_authorship!(buffer, lease, ranges, version)
-
-        Authorship.new(
+      _reset ->
+        Authorship.from_index(
           gutter_revision(frame_seq),
           lease,
           ranges,
-          regions,
+          source.index,
           coverage
         )
     end
@@ -3980,18 +3981,17 @@ defmodule MingaEditor.RenderModel.Window.Builder do
 
   @spec reuse_windowed_authorship(
           Authorship.t(),
-          pid(),
+          SourceAuthorship.t(),
           [RendererConsume.line_range()],
-          non_neg_integer(),
           non_neg_integer() | nil
         ) :: Authorship.t()
-  defp reuse_windowed_authorship(previous, buffer, ranges, version, frame_seq) do
+  defp reuse_windowed_authorship(previous, source, ranges, frame_seq) do
     case ReviewDamage.missing_ranges(ranges, previous.ranges) do
       [] ->
         previous
 
       missing ->
-        {fresh_ranges, fresh} = fetch_gutter_repairs!(buffer, previous.lease, missing, version)
+        {fresh_ranges, fresh} = gutter_repairs(source, missing)
         cached = Authorship.overlapping(previous, ranges)
         retained = ReviewDamage.merge_ranges(pending_extents(cached), fresh_ranges)
         covered = ReviewDamage.merge_ranges(ranges, retained)
@@ -4004,40 +4004,15 @@ defmodule MingaEditor.RenderModel.Window.Builder do
   defp pending_extents(regions),
     do: for({:text, _unit, {first, _}, last} <- regions, do: {first, last})
 
-  @spec fetch_gutter_repairs!(
-          pid(),
-          RendererConsume.review_lease(),
-          [RendererConsume.line_range()],
-          non_neg_integer()
-        ) :: {[RendererConsume.line_range()], [RendererConsume.review_region()]}
-  defp fetch_gutter_repairs!(_buffer, _lease, [], _version), do: {[], []}
+  @spec gutter_repairs(SourceAuthorship.t(), [RendererConsume.line_range()]) ::
+          {[RendererConsume.line_range()], [RendererConsume.review_region()]}
+  defp gutter_repairs(_source, []), do: {[], []}
 
-  defp fetch_gutter_repairs!(buffer, lease, damage, version) do
-    observed = fetch_gutter_authorship!(buffer, lease, damage, version)
+  defp gutter_repairs(source, damage) do
+    observed = SourceAuthorship.overlapping(source, damage)
     expanded = ReviewDamage.merge_ranges(damage, pending_extents(observed))
 
-    if expanded == damage,
-      do: {damage, observed},
-      else: fetch_gutter_repairs!(buffer, lease, expanded, version)
-  end
-
-  @spec fetch_gutter_authorship!(
-          pid(),
-          RendererConsume.review_lease(),
-          [RendererConsume.line_range()],
-          non_neg_integer()
-        ) :: [RendererConsume.review_region()]
-  defp fetch_gutter_authorship!(buffer, lease, ranges, version) do
-    case Buffer.render_review_regions(buffer, lease, ranges) do
-      {:ok, regions} ->
-        regions
-
-      :stale ->
-        raise MingaEditor.Renderer.StaleBufferError, buffer: buffer, expected_version: version
-    end
-  catch
-    :exit, {reason, {GenServer, :call, _}} when reason != :timeout ->
-      raise MingaEditor.Renderer.StaleBufferError, buffer: buffer, expected_version: version
+    if expanded == damage, do: {damage, observed}, else: gutter_repairs(source, expanded)
   end
 
   @spec authorship_ranges(term(), [visual_row_entry()], pos_integer()) ::

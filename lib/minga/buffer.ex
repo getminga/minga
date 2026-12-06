@@ -1390,10 +1390,14 @@ defmodule Minga.Buffer do
           Minga.Buffer.RenderSnapshot.t()
   defdelegate render_snapshot(server, first_line, count), to: BufferProcess
 
-  @doc "Atomically consumes renderer deltas and snapshots each line range they changed."
-  @spec renderer_consume(t(), [{non_neg_integer(), non_neg_integer()}]) ::
-          Minga.Buffer.RendererConsume.t()
-  defdelegate renderer_consume(server, prior_affected_ranges \\ []), to: BufferProcess
+  @doc "Atomically consumes renderer deltas, changed text ranges and sparse authorship facts."
+  @spec renderer_consume(
+          t(),
+          [Minga.Buffer.RendererConsume.line_range()],
+          Minga.Buffer.RendererConsume.review_base()
+        ) :: Minga.Buffer.RendererConsume.t()
+  defdelegate renderer_consume(server, prior_affected_ranges \\ [], review_base \\ :none),
+    to: BufferProcess
 
   @doc "Returns a bounded line range only when the expected version is still current."
   @spec render_lines(t(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::

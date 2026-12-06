@@ -846,7 +846,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
 
       calls = trace_buffer_calls(buffer, fn -> build_frame(state) end)
 
-      assert Enum.count(calls.messages, &match?({:renderer_consume, _}, &1)) == 1
+      assert Enum.count(calls.messages, &match?({:renderer_consume, _, _}, &1)) == 1
       refute Enum.any?(calls.messages, &match?({:render_lines, _, _, _}, &1))
       refute Enum.any?(calls.messages, &match?(:version, &1))
     end
@@ -1072,8 +1072,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       assert kept.rows == []
       refute Enum.any?(keep_calls.messages, &match?({:render_lines, _, _, 301}, &1))
 
-      assert [{:render_review_regions, _, [{219, 222}]}] =
-               Enum.filter(keep_calls.messages, &match?({:render_review_regions, _, _}, &1))
+      refute Enum.any?(keep_calls.messages, &match?({:render_review_regions, _, _}, &1))
     end
 
     test "a discarded frame does not lose disjoint Keep patches based on the last accepted frame" do
@@ -1103,8 +1102,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       assert {:patch, _, _, ^kept, ^before} =
                Authorship.update(initial.gutter.authorship, latest.gutter.authorship)
 
-      assert [{:render_review_regions, _, [{39, 41}, {219, 221}]}] =
-               Enum.filter(calls.messages, &match?({:render_review_regions, _, _}, &1))
+      refute Enum.any?(calls.messages, &match?({:render_review_regions, _, _}, &1))
     end
 
     test "ordinary typing updates only the touched authored rows" do
@@ -1124,8 +1122,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
                {:text, far, {220, 0}, 220}
              ]
 
-      assert [{:render_review_regions, _, [{39, 41}]}] =
-               Enum.filter(calls.messages, &match?({:render_review_regions, _, _}, &1))
+      refute Enum.any?(calls.messages, &match?({:render_review_regions, _, _}, &1))
 
       assert {:patch, _, _, added, [{:text, ^near, {40, 0}, 40}]} =
                Authorship.update(initial.gutter.authorship, latest.gutter.authorship)
@@ -1159,8 +1156,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
 
       assert MapSet.new(added) == MapSet.new(current)
 
-      assert [{:render_review_regions, _, [{9, 12}, {40, 42}]}] =
-               Enum.filter(calls.messages, &match?({:render_review_regions, _, _}, &1))
+      refute Enum.any?(calls.messages, &match?({:render_review_regions, _, _}, &1))
     end
 
     test "a text composition change fetches complete source before replacing residence" do
@@ -2752,7 +2748,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       assert model.row_delta.result_row_count == 303
 
       # One buffer call reads both ranges together with the edits. No second fetch can go stale.
-      assert Enum.count(calls.messages, &match?({:renderer_consume, _}, &1)) == 1
+      assert Enum.count(calls.messages, &match?({:renderer_consume, _, _}, &1)) == 1
       refute Enum.any?(calls.messages, &match?({:render_lines, _, _, _}, &1))
 
       # Applying the delta to the rows the frontend held gives the same rows as a fresh render.

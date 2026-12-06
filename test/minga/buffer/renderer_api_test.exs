@@ -24,6 +24,50 @@ defmodule Minga.Buffer.RendererAPITest do
     assert {:ok, []} = Buffer.consume_edit_deltas(buffer, :renderer)
   end
 
+  test "authorship observations retain exact bases, repair disjoint edits, and snapshot on lost proof" do
+    buffer = start_supervised!({Buffer, content: Enum.map_join(0..99, "\n", &"line #{&1}")})
+    edit_at(buffer, {40, 0}, 0, "X", EditSource.minga("task", "first"))
+    edit_at(buffer, {80, 0}, 1, "", EditSource.minga("task", "delete"))
+
+    assert %{review_observation: {:snapshot, [{:text, first, {40, 0}, 40}, {:gap, gap, {80, 0}}]}} =
+             initial = Buffer.renderer_consume(buffer)
+
+    base = {initial.review_lease, initial.change_sequence}
+    assert %{review_observation: :retain} = Buffer.renderer_consume(buffer, [], base)
+
+    edit_at(buffer, {10, 0}, 0, "\n", EditSource.unknown())
+    edit_at(buffer, {41, 0}, 0, "!", EditSource.user())
+
+    assert %{review_observation: {:repair, ^base, [{9, 12}, {40, 42}], regions}} =
+             repaired = Buffer.renderer_consume(buffer, [], base)
+
+    assert MapSet.new(regions) ==
+             MapSet.new([{:you, {10, 0}, 10}, {:you, {41, 0}, 41}, {:text, first, {41, 1}, 41}])
+
+    assert %{review_observation: {:snapshot, fresh}, snapshot: nil, changes: {:ok, []}} =
+             Buffer.renderer_consume(buffer, [], base)
+
+    assert {:gap, gap, {81, 0}} in fresh
+    assert {:text, first, {41, 1}, 41} in fresh
+
+    assert %{review_observation: :retain} =
+             Buffer.renderer_consume(
+               buffer,
+               [],
+               {repaired.review_lease, repaired.change_sequence}
+             )
+  end
+
+  test "unattributed appends repair empty coverage rather than reseeding authorship" do
+    buffer = start_supervised!({Buffer, content: "one\ntwo"})
+    assert %{review_observation: {:snapshot, []}} = first = Buffer.renderer_consume(buffer)
+    base = {first.review_lease, first.change_sequence}
+    assert :ok = Buffer.append(buffer, "\nthree")
+
+    assert %{review_observation: {:repair, ^base, [{0, 3}], []}, changes: {:ok, [_]}} =
+             Buffer.renderer_consume(buffer, [], base)
+  end
+
   @tag :tmp_dir
   test "publishes one monotonic revision across batched edits, undo, replacement and open", %{
     tmp_dir: directory
@@ -530,8 +574,14 @@ defmodule Minga.Buffer.RendererAPITest do
                EditSource.minga("two", "two")
              )
 
-    assert %RendererConsume{review_lease: before, review_damage: :reset_required} =
+    assert %RendererConsume{
+             review_lease: before,
+             review_damage: :reset_required,
+             change_sequence: sequence
+           } =
              Buffer.renderer_consume(buffer)
+
+    base = {before, sequence}
 
     for name <- ["one", "two"] do
       task = {:minga, name}
@@ -543,11 +593,13 @@ defmodule Minga.Buffer.RendererAPITest do
              review_lease: after_keep,
              review_damage: {:since, ^before, [{0, 1}, {3, 4}]},
              changes: {:ok, []},
-             snapshot: nil
-           } = Buffer.renderer_consume(buffer)
+             snapshot: nil,
+             review_observation:
+               {:repair, ^base, [{0, 1}, {3, 4}], [{:kept, {0, 0}, 0}, {:kept, {4, 3}, 4}]}
+           } = Buffer.renderer_consume(buffer, [], base)
 
-    assert %RendererConsume{review_damage: {:since, ^after_keep, []}} =
-             Buffer.renderer_consume(buffer)
+    assert %RendererConsume{review_damage: {:since, ^after_keep, []}, review_observation: :retain} =
+             Buffer.renderer_consume(buffer, [], {after_keep, sequence})
   end
 
   test "keeping the middle unit splits the pending ribbon and refreshes its warm rank" do
@@ -816,8 +868,9 @@ defmodule Minga.Buffer.RendererAPITest do
     before = Buffer.renderer_consume(opened)
     assert :ok = Buffer.open(opened, other)
 
-    assert %RendererConsume{changes: :reset_required} =
-             consumed = Buffer.renderer_consume(opened)
+    assert %RendererConsume{changes: :reset_required, review_observation: {:snapshot, []}} =
+             consumed =
+             Buffer.renderer_consume(opened, [], {before.review_lease, before.change_sequence})
 
     assert consumed.change_sequence > before.change_sequence
     assert consumed.line_count != before.line_count

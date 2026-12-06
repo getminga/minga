@@ -85,7 +85,7 @@ defmodule MingaEditor.Renderer.ResidentWindowState do
       RenderCache.with_review_lease(
         cache,
         source.review_lease,
-        source.review_damage,
+        observation_damage(source),
         source.changes
       )
 
@@ -98,6 +98,15 @@ defmodule MingaEditor.Renderer.ResidentWindowState do
         change_sequence: source.change_sequence
     }
   end
+
+  @spec observation_damage(RendererConsume.t()) :: RendererConsume.review_damage()
+  defp observation_damage(%RendererConsume{review_observation: {:repair, {base, _}, ranges, _}}),
+    do: {:since, base, ranges}
+
+  defp observation_damage(%RendererConsume{review_observation: :retain, review_lease: lease}),
+    do: {:since, lease, []}
+
+  defp observation_damage(_source), do: :reset_required
 
   @doc "Requests one explicit full hydration in a fresh content epoch."
   @spec require_hydration(

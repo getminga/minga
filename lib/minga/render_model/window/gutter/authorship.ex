@@ -34,44 +34,55 @@ defmodule Minga.RenderModel.Window.Gutter.Authorship do
           :resident | :windowed
         ) :: t()
   def new(revision, lease, ranges, regions, coverage) do
+    from_index(revision, lease, ranges, AuthorshipIndex.new(regions), coverage)
+  end
+
+  @doc "Shares the renderer's immutable source root for a resident projection."
+  @spec from_index(
+          pos_integer(),
+          RendererConsume.review_lease(),
+          [RendererConsume.line_range()],
+          AuthorshipIndex.t(),
+          :resident | :windowed
+        ) :: t()
+  def from_index(revision, lease, ranges, index, coverage) do
     %__MODULE__{
       revision: revision,
       lease: lease,
       ranges: ranges,
       coverage: coverage,
-      index: AuthorshipIndex.new(regions)
+      index: index
     }
   end
 
-  @doc "Replaces only the source intervals whose author facts changed."
+  @doc "Compares a repaired resident root with the last accepted window credit."
   @spec patch(
           t(),
           {pos_integer(), RendererConsume.review_lease(), [RendererConsume.line_range()]},
           [RendererConsume.line_range()],
-          [region()],
+          AuthorshipIndex.t(),
           [EditDelta.t()]
         ) :: t()
-  def patch(%__MODULE__{} = previous, {revision, lease, ranges}, damage, replacements, deltas) do
-    {moved, first_shift} = AuthorshipIndex.apply_deltas(previous.index, deltas)
-    observed = MapSet.new(replacements)
-    touched = AuthorshipIndex.overlapping(moved, damage)
+  def patch(%__MODULE__{} = previous, {revision, lease, ranges}, damage, index, deltas) do
+    first_shift =
+      Enum.reduce(deltas, nil, fn
+        %EditDelta{
+          start_position: {start, _},
+          old_end_position: {old, _},
+          new_end_position: {new, _}
+        },
+        first
+        when old != new ->
+          affected = max(0, start - 1)
+          if first, do: min(first, affected), else: affected
 
-    index =
-      AuthorshipIndex.replace(
-        moved,
-        touched |> MapSet.difference(observed) |> MapSet.to_list(),
-        observed |> MapSet.difference(touched) |> MapSet.to_list()
-      )
+        _delta, first ->
+          first
+      end)
 
-    {old, new} =
-      if deltas == [] do
-        {touched, observed}
-      else
-        wire_ranges = wire_damage(damage, first_shift, previous.ranges, ranges)
-
-        {AuthorshipIndex.overlapping(previous.index, wire_ranges),
-         AuthorshipIndex.overlapping(index, wire_ranges)}
-      end
+    wire_ranges = wire_damage(damage, first_shift, previous.ranges, ranges)
+    old = AuthorshipIndex.overlapping(previous.index, wire_ranges)
+    new = AuthorshipIndex.overlapping(index, wire_ranges)
 
     removed = old |> MapSet.difference(new) |> Enum.sort()
     added = new |> MapSet.difference(old) |> Enum.sort()

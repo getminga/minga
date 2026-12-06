@@ -449,9 +449,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
         snapshot,
         {6, {self(), 1, {6, 0}}, [{0, 9}]},
         [{1, 2}],
-        [
-          {:kept, {1, 2}, 2}
-        ],
+        Minga.RenderModel.Window.Gutter.AuthorshipIndex.new([{:kept, {1, 2}, 2}]),
         []
       )
 

@@ -15,7 +15,8 @@ defmodule MingaEditor.Renderer.EditHistoryTest do
       changes: changes,
       snapshot: nil,
       review_lease: nil,
-      review_damage: :reset_required
+      review_damage: :reset_required,
+      review_observation: :unavailable
     }
   end
 
