@@ -75,7 +75,7 @@ right=f'''<div style="width:620px;flex:none;display:flex;flex-direction:column;b
       </div>
     </div>
   </div>
-  <div class="mono" style="margin:10px 16px 14px;padding:10px 12px;border-radius:8px;background:#2b2c33;border:1px solid rgba(255,255,255,0.09);min-height:44px;box-sizing:border-box;font-size:13px;color:#7a7c85">Message this subagent</div>
+  <div class="mono" style="margin:10px 16px 14px;padding:10px 12px;border-radius:8px;background:#2b2c33;border:1px solid rgba(255,255,255,0.09);min-height:44px;box-sizing:border-box;font-size:13px;color:#ecebe8"><span style="color:#6cb8f5">i</span> Message this subagent</div>
 </div>'''
 head=open(BOARDS+'/V41Talk.dc.html').read()
 pre=head[:head.index('</div><div style="flex:1;display:flex;min-height:0">')]

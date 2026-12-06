@@ -1376,7 +1376,7 @@ exits = [
   { key = "↩ in the child composer", click = "Send", to = "minga.subagent.peek" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "]] / [[ step through sibling subagents here, as they mean next block in read-only buffers; ]t keeps next class/module. Each conversation uses its own committed split bounds without covering the other pane."
+notes = "The inspection shows ]] Next, [[ Prev, za Brief, i Message this subagent and q Close, including compact splits. Return sends only inside the child composer. Each conversation uses its own committed split bounds without covering the other pane."
 
 [[scenario]]
 id = "minga.tasks.list"

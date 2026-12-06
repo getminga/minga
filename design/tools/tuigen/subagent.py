@@ -32,7 +32,7 @@ RX=LW+1; RW=W-RX
 g.box(0,RX,36,RW,FOCUS,SURF,
       title=[("Review the marketing site",DIM),(" › ",FAINT),("● ",GREEN),("Editorial and Jargon Roaster",TXT,"b")],
       right=[("◐ ◐ ",PURPLED),("●",GREEN),(" ◐",PURPLED),("  3 of 4",SUB)],
-      bottom=[("]]",BLUE),(" next  ",DIM),("[[",BLUE),(" prev  ",DIM),("za",BLUE),(" fold  ",DIM),("↩",BLUE),(" open  ",DIM),("q",BLUE),(" close",DIM)])
+      bottom=[("]]",BLUE),(" next  ",DIM),("[[",BLUE),(" prev  ",DIM),("za",BLUE),(" fold  ",DIM),("i",BLUE),(" message  ",DIM),("q",BLUE),(" close",DIM)])
 # selection mark under the selected sibling glyph in the strip
 strip_len=len("◐ ◐ ●  ◐  3 of 4")
 sx=RX+RW-2-(len("◐ ◐ ● ◐  3 of 4")+2)+1
@@ -58,7 +58,7 @@ for i in range(len(res)+3):
 for i,l in enumerate(res): g.put(14+i,x+4,l,TXT,RES)
 g.put(14+len(res)+1-1+1,x+4,"11 more findings in the full report",SUB,RES)
 g.box(31,RX+2,4,RW-4,BORDER,SURF)
-g.put(32,RX+4,"Message this subagent",FAINT,SURF)
+g.segs(32,RX+4,[("i ",BLUE,SURF),("Message this subagent",TXT,SURF,"b")])
 # modeline + echo
 r=36; g.fill(r,0,W,"#25262c")
 g.segs(r,0,[(" NORMAL ","#12304a",BLUE,"b"),(" ",None,"#25262c"),(" *minga: Editorial and Jargon Roaster* ",TXT,"#30313a","b"),(" ",None,"#25262c"),

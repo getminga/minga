@@ -238,7 +238,7 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 |---|---|---|
 | `]]` / `[[` | Next / previous sibling subagent | changed; replaces the proposed `]t` / `[t`, which keep "next class/module" (`normal_prefixes.ex:54`) |
 | `za` | Fold or unfold the Brief | |
-| `↩` | Open the full conversation | |
+| `i` | Message this subagent | |
 | `q` | Close | |
 
 ## Live prompts
