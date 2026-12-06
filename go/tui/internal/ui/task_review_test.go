@@ -99,6 +99,12 @@ func reviewTreeFixtureSized(t *testing.T, out chan []byte, cols, height, reviewC
 	owner := focusOwnerCommand(0, 0)
 	owner.Chrome.FocusOwner.WindowID = uint32(window.ID)
 	source := splitLabelWindow(2, reviewCols+1, cols-reviewCols-1, 0, "other", "source original", 2001, 11, 0)
+	if height < 24 {
+		source.Window.Geometry.TotalRect.Height = height - 1
+		source.Window.Geometry.ContentRect.Height = height - 2
+		source.Window.Geometry.TextRect = source.Window.Geometry.ContentRect
+		source.Window.Geometry.ViewportRows = height - 2
+	}
 	for line := 1; line <= 4; line++ {
 		source.Window.Rows = append(source.Window.Rows, protocol.WindowRow{ID: uint64(2001 + line), BufferLine: uint32(line), SourceLines: 1, Text: "source untouched lower row"})
 	}
@@ -380,6 +386,101 @@ func TestTaskReviewCompactFooterKeepsDecisionAndDiffLabels(t *testing.T) {
 			if model.taskReviewPaint.moreLayer != nil || model.taskReviews[rankWindowID].Selected != 3 {
 				t.Fatal("disclosure changed the selected change or failed to dismiss")
 			}
+		}
+	}
+}
+
+func TestTaskReviewDisclosurePagesFitShortestAndNarrowestPanes(t *testing.T) {
+	for _, size := range []struct{ cols, rows, reviewCols uint16 }{{80, 10, 39}, {24, 7, 11}, {12, 7, 5}, {12, 4, 5}} {
+		out := make(chan []byte, 128)
+		model, chrome := reviewTreeFixtureSized(t, out, size.cols, size.rows, size.reviewCols, size.rows-1)
+		toolbar := reviewFullToolbar("Hide diff")
+		chrome.Chrome.TaskReview.ReplaceNodes = 0
+		chrome.Chrome.TaskReview.Nodes = toolbar
+		model = applyTo(t, model, beginFrame(2, 1), chrome, commitFrame(2))
+		drainOutboundPackets(out)
+		model = reviewKey(t, model, tea.Key{Code: '?', Text: "?"})
+		seen := map[[2]uint32]bool{}
+		for page := 0; ; page++ {
+			paint := model.taskReviewPaint
+			view := model.View()
+			layer := paint.moreLayer
+			if layer == nil || paint.morePages < 2 || paint.morePage != page {
+				t.Fatalf("%+v page %d not presented", size, page)
+			}
+			box := paint.more.box
+			if layer.GetX() < box.X || layer.GetY() < box.Y ||
+				layer.GetX()+layer.Width() > box.X+box.Width ||
+				layer.GetY()+layer.Height() > box.Y+box.Height-1 ||
+				layer.GetY()+layer.Height() > model.layout.body.Y+model.layout.body.Height {
+				t.Fatalf("%+v page %d escaped pane/body: (%d,%d) %dx%d", size, page, layer.GetX(), layer.GetY(), layer.Width(), layer.Height())
+			}
+			visibleSelection := reviewSelectionVisible(paint, paint.more.target, paint.more.selected, nil)
+			for _, hit := range paint.moreHits {
+				seen[[2]uint32{hit.line, uint32(hit.field)}] = true
+				if !model.layout.body.Contains(hit.box.X+hit.box.Width-1, hit.box.Y) ||
+					hit.box.X+hit.box.Width > layer.GetX()+layer.Width() {
+					t.Fatalf("%+v invisible hit %+v", size, hit)
+				}
+				click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: hit.box.X, Y: hit.box.Y})
+				view.OnMouse(click)
+				claim := model.presentedClick.take()
+				var want []byte
+				if hit.action != protocol.TaskReviewSelectedCommand || visibleSelection {
+					want = protocol.EncodeTaskReviewField(rankWindowID, reviewTestGeneration, 100, hit.line, hit.field)
+				}
+				if !claim.claimed || !bytes.Equal(claim.packet, want) {
+					t.Fatalf("%+v page %d hit %+v sent %x want %x", size, page, hit, claim.packet, want)
+				}
+			}
+			if page+1 == paint.morePages {
+				break
+			}
+			click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: paint.nextBox.X, Y: paint.nextBox.Y})
+			if page%2 == 0 {
+				model = reviewKey(t, model, tea.Key{Code: '>', Text: ">"})
+				// A press from the page just replaced cannot skip another page.
+				view.OnMouse(click)
+			} else {
+				view.OnMouse(click)
+			}
+			updated, _ := model.Update(click)
+			model = updated.(Model)
+			if len(drainOutboundPackets(out)) != 0 || model.taskReviews[rankWindowID].Selected != 3 {
+				t.Fatal("paging dispatched a BEAM action")
+			}
+		}
+		for _, node := range toolbar {
+			for i, field := range node.Fields {
+				if field.Action != 0 && !seen[[2]uint32{node.Line, uint32(i)}] {
+					t.Fatalf("%+v missing offered field %d/%d", size, node.Line, i)
+				}
+			}
+		}
+		back := model.taskReviewPaint.backBox
+		click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: back.X, Y: back.Y})
+		model.View().OnMouse(click)
+		updated, _ := model.Update(click)
+		model = updated.(Model)
+		if model.taskReviewPaint.moreLayer != nil || len(drainOutboundPackets(out)) != 0 {
+			t.Fatal("Back did not dismiss locally")
+		}
+	}
+}
+
+func TestTaskReviewDiffKeyUsesKeyboardOfferNotPointerField(t *testing.T) {
+	out := make(chan []byte, 128)
+	model, chrome := reviewTreeFixtureSized(t, out, 80, 24, 39, 23)
+	chrome.Chrome.TaskReview.ReplaceNodes = 0
+	for i, label := range []string{"Diff", "Hide diff"} {
+		offer := uint64(100 + i)
+		chrome.Chrome.TaskReview.Offer = offer
+		chrome.Chrome.TaskReview.Nodes = reviewFullToolbar(label)
+		model = applyTo(t, model, beginFrame(uint32(i+2), uint32(i+1)), chrome, commitFrame(uint32(i+2)))
+		drainOutboundPackets(out)
+		model = reviewKey(t, model, tea.Key{Code: '=', Text: "="})
+		if got := drainOutboundPackets(out); len(got) != 1 || !bytes.Equal(got[0], protocol.EncodeTaskReviewDecision(rankWindowID, reviewTestGeneration, offer, protocol.TaskReviewDiff)) {
+			t.Fatalf("Diff key used wrong route or offer: %x", got)
 		}
 	}
 }

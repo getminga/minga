@@ -64,6 +64,7 @@ type Model struct {
 	taskReviewFit      taskReviewFit
 	taskReviewKeys     *taskReviewKeyPresentation
 	taskReviewExpanded taskReviewMore
+	taskReviewPage     int
 	gitStatusHits      *gitStatusHits
 	gitHitRevision     uint64
 	reviewHitRevision  uint64
@@ -448,7 +449,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sendSemanticInput(protocol.EncodeTaskReviewField(target.Window, target.Generation, target.Offer, msg.hit.line, msg.hit.field))
 		}
 	case presentedTaskReviewMore:
-		m.toggleTaskReviewMore(msg.more, msg.expanded)
+		m.navigateTaskReviewMore(msg)
 	case tea.KeyPressMsg:
 		component, _ := m.focusedComponent()
 		if component == "agent_queue" || component == "act_menu" {
@@ -594,7 +595,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					break
 				}
 				if hit.taskReview.more.target.Window != 0 {
-					m.toggleTaskReviewMore(hit.taskReview.more, hit.taskReview.expanded)
+					m.navigateTaskReviewMore(presentedTaskReviewMore{more: hit.taskReview.more, expanded: hit.taskReview.expanded, page: hit.taskReview.page, next: hit.taskReview.next})
 					break
 				}
 			}
@@ -903,6 +904,7 @@ func (m *Model) composeBody() string {
 	content, hits, fitted := m.renderBody(&gutterHits)
 	if m.taskReviewExpanded.target.Window != 0 && (m.taskReviewPaint == nil || m.taskReviewPaint.moreLayer == nil) {
 		m.taskReviewExpanded = taskReviewMore{}
+		m.taskReviewPage = 0
 	}
 	m.fittedBody = fitted
 	if !slices.Equal(m.gutterHits, gutterHits) {
