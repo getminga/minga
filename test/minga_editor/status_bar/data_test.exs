@@ -1,17 +1,24 @@
 defmodule MingaEditor.StatusBar.DataTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Buffer
+  alias Minga.Buffer.EditSource
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Git.Buffer, as: GitBuffer
   alias Minga.Git.Stub, as: GitStub
   alias Minga.Config.ModelineSegments
   alias Minga.Config.Options
+  alias Minga.Keymap.Active
+  alias Minga.Project.FileTree
+  alias Minga.Project.FileTree.BufferSync
   alias Minga.Mode.VisualState
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.UIState
   alias MingaEditor.LayoutPreset
+  alias MingaEditor.Input.Router
+  alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.StatusBar.Data
@@ -29,6 +36,9 @@ defmodule MingaEditor.StatusBar.DataTest do
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Feedback
+  alias MingaEditor.State.ExtensionSurfaces
+  alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.Interaction
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.Tab
   alias MingaEditor.State.TabBar
@@ -990,6 +1000,229 @@ defmodule MingaEditor.StatusBar.DataTest do
       operation: :idle,
       problem: nil
     }
+  end
+
+  describe "modeline shortcut applicability" do
+    test "Commands appears only at its root, not inside a prefix or a picker" do
+      state = shortcut_state()
+
+      assert %{target: :which_key_open, label: "Normal mode · Commands", key: "SPC"} =
+               segment(state, :mode)
+
+      pending = Router.dispatch(state, 32, 0)
+      assert pending.shell_runtime.state.whichkey.node != nil
+      assert %{target: :which_key_open, key: ""} = segment(pending, :mode)
+      closed = Router.dispatch(pending, 27, 0)
+      picker = PickerUI.open(closed, MingaEditor.UI.Picker.BufferSource)
+      assert {:picker, _} = picker.shell_runtime.state.modal
+      assert %{target: :which_key_open, key: ""} = segment(picker, :mode)
+    end
+
+    test "pending r consumes Space as replacement text, not Commands" do
+      state = shortcut_state()
+      buffer = state.workspace.buffers.active
+      assert %{key: "SPC"} = segment(state, :mode)
+      pending = Router.dispatch(state, ?r, 0)
+      assert %{target: :which_key_open, key: ""} = segment(pending, :mode)
+      replaced = Router.dispatch(pending, 32, 0)
+      assert Buffer.content(buffer) == " bc"
+      assert %{key: "SPC"} = segment(replaced, :mode)
+      assert replaced.shell_runtime.state.whichkey.node == nil
+    end
+
+    @tag :tmp_dir
+    test "focused trees teach Commands only while browsing with unclaimed Space", %{tmp_dir: root} do
+      File.write!(Path.join(root, "file.txt"), "body")
+      state = tree_state(root)
+      other = tree_state(root)
+      assert MingaEditor.FocusOwner.derive(state).surface == :file_tree
+      assert %{key: "SPC"} = segment(state, :mode)
+
+      filtering = tree_key(state, ?/)
+      assert filtering.workspace.file_tree.interaction == :filtering
+      assert %{target: :which_key_open, key: ""} = segment(filtering, :mode)
+      filtered = tree_key(filtering, 32)
+      filtered = complete_filter(filtered)
+      assert %{filter: " "} = FileTreeState.tree(filtered.workspace.file_tree)
+      assert filtered.shell_runtime.state.whichkey.node == nil
+      browsing = tree_key(filtered, 27)
+      assert %{key: "SPC"} = segment(browsing, :mode)
+
+      :ok =
+        Minga.Keymap.bind(
+          state.interaction.keymap_server,
+          {:file_tree, :normal},
+          "SPC",
+          :tree_toggle_help,
+          "Tree help",
+          []
+        )
+
+      assert %{target: :which_key_open, key: ""} = segment(browsing, :mode)
+      help = tree_key(browsing, 32)
+      assert help.workspace.file_tree.interaction == :help
+      assert help.shell_runtime.state.whichkey.node == nil
+      assert %{key: ""} = segment(help, :mode)
+
+      assert %{key: "SPC"} = segment(other, :mode)
+      commands = tree_key(other, 32)
+      assert commands.shell_runtime.state.whichkey.node != nil
+      closed_tree = commands |> Router.dispatch(?o, 0) |> Router.dispatch(?p, 0)
+      refute FileTreeState.visible?(closed_tree.workspace.file_tree)
+      assert closed_tree.workspace.keymap_scope == :editor
+      assert Router.dispatch(closed_tree, ?i, 0).workspace.editing.mode == :insert
+    end
+
+    test "CUA document Space inserts text, rather than opening Commands" do
+      state = shortcut_state(:cua)
+      assert %{target: :which_key_open, key: ""} = segment(state, :mode)
+      inserted = Router.dispatch(state, 32, 0)
+      assert Buffer.content(inserted.workspace.buffers.active) == " abc"
+      assert inserted.shell_runtime.state.whichkey.node == nil
+    end
+  end
+
+  describe "modeline review position projection" do
+    test "editing between pending regions leaves the modeline inactive until reaching a region" do
+      {state, buffer} = review_state()
+      assert %{text: "change 1/2"} = segment(state, :change)
+      Buffer.move_to(buffer, {1, 0})
+      refute segment(state, :change)
+      replace_review_text(buffer, {1, 0}, 0, "!", EditSource.user())
+      assert Buffer.content(buffer) == "ABC\n!separator\nDEF"
+      refute segment(state, :change)
+      Buffer.move_to(buffer, {2, 0})
+      assert %{text: "change 2/2"} = segment(state, :change)
+    end
+
+    test "a human insertion inside a ribbon does not add a head or become a target" do
+      {state, buffer} = review_state()
+      assert %{text: "change 1/2"} = segment(state, :change)
+      replace_review_text(buffer, {0, 1}, 0, "!", EditSource.user())
+      Buffer.move_to(buffer, {0, 0})
+      assert %{text: "change 1/2"} = segment(state, :change)
+      Buffer.move_to(buffer, {0, 1})
+      refute segment(state, :change)
+      Buffer.move_to(buffer, {0, 2})
+      assert %{text: "change 1/2"} = segment(state, :change)
+      assert {:ok, first, _, _} = Buffer.prepare_review(buffer, {:cursor, 1})
+      assert :ok = Buffer.decide_review(buffer, first, :keep)
+      Buffer.move_to(buffer, {2, 0})
+      assert %{text: "change 1/1"} = segment(state, :change)
+    end
+  end
+
+  defp shortcut_state(model \\ :vim, content \\ "abc") do
+    events = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
+    start_supervised!({Elixir.Registry, keys: :duplicate, name: events}, id: events)
+    keymap = start_supervised!({Active, name: nil}, id: {:keymap, events})
+
+    options =
+      start_supervised!({Options, name: nil, events_registry: events}, id: {:options, events})
+
+    if model == :cua, do: Options.set(options, :space_leader, :off)
+
+    state =
+      MingaEditor.RenderPipeline.TestHelpers.base_state(
+        content: content,
+        rendering: :disabled,
+        events_registry: events
+      )
+
+    interaction =
+      Interaction.new(editing_model: model, keymap_server: keymap, options_server: options)
+
+    %{
+      state
+      | interaction: interaction,
+        extension_surfaces:
+          ExtensionSurfaces.install_events_registry(state.extension_surfaces, events)
+    }
+  end
+
+  defp tree_state(root) do
+    state = shortcut_state()
+    tasks = start_supervised!({Task.Supervisor, []}, id: {:tree_tasks, make_ref()})
+
+    scheduler =
+      start_supervised!({MingaEditor.EffectScheduler, task_supervisor: tasks},
+        id: {:tree_scheduler, make_ref()}
+      )
+
+    :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+    tree = root |> FileTree.new() |> FileTree.refresh()
+
+    buffer =
+      start_supervised!(
+        {Buffer,
+         content: "",
+         buffer_type: :nofile,
+         buffer_name: "*File Tree*",
+         read_only: true,
+         unlisted: true,
+         events_registry: state.extension_surfaces.events_registry},
+        id: {:tree_buffer, make_ref()}
+      )
+
+    BufferSync.sync(buffer, tree)
+
+    workspace =
+      state.workspace
+      |> SessionState.set_file_tree(FileTreeState.open(%FileTreeState{}, tree, buffer))
+      |> SessionState.set_keymap_scope(:file_tree)
+
+    %{state | workspace: workspace, effect_scheduler: scheduler}
+  end
+
+  defp tree_key(state, key) do
+    assert {:handled, updated} = MingaEditor.Input.FileTreeHandler.handle_key(state, key, 0)
+    updated
+  end
+
+  defp complete_filter(state) do
+    scheduler = state.effect_scheduler
+    token = state.workspace.file_tree.filter_request.token
+
+    assert_receive {:effect_result, ^scheduler,
+                    %MingaEditor.Effect.Outcome{request: %{id: ^token}, value: {:completed, _}} =
+                      outcome},
+                   2_000
+
+    assert :ok = MingaEditor.EffectScheduler.claim(scheduler, outcome)
+
+    assert {state, %MingaEditor.Effect.Outcome{value: {:completed, _}} = applied} =
+             MingaEditor.FileTree.FilterWalk.apply(state, outcome)
+
+    :ok = MingaEditor.EffectScheduler.finalize(scheduler, applied)
+    state
+  end
+
+  defp review_state do
+    state = shortcut_state(:vim, "abc\nseparator\ndef")
+    buffer = state.workspace.buffers.active
+    replace_review_text(buffer, {0, 0}, 3, "ABC", EditSource.minga("task", "first"))
+    replace_review_text(buffer, {2, 0}, 3, "DEF", EditSource.minga("task", "second"))
+    Buffer.move_to(buffer, {0, 0})
+    {state, buffer}
+  end
+
+  defp replace_review_text(buffer, position, length, text, source) do
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(
+               buffer,
+               Buffer.version(buffer),
+               position,
+               length,
+               text,
+               source
+             )
+  end
+
+  defp segment(state, id) do
+    %{left: left, right: right} =
+      Data.with_modeline_segments(Data.from_state(state), state.appearance.theme).common.status.modeline_segments
+
+    Enum.find(left ++ right, &(&1.id == id))
   end
 
   defp state_with_tab_bar(tab_bar) do

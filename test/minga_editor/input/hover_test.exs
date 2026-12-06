@@ -1,6 +1,10 @@
 defmodule MingaEditor.Input.HoverTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Buffer
+  alias Minga.Buffer.EditSource
+  alias Minga.Config.Options
+  alias Minga.Keymap.Active
   alias MingaEditor.Editing
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.HoverPopup
@@ -9,6 +13,14 @@ defmodule MingaEditor.Input.HoverTest do
   alias MingaEditor.Input.Hover
   alias MingaEditor.RenderModel.UI.HoverPopupBuilder
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.ModelineInspection
+  alias MingaEditor.State.Buffers
+  alias MingaEditor.State.ExtensionSurfaces
+  alias MingaEditor.State.Interaction
+  alias MingaEditor.State.Parser
+  alias MingaEditor.StatusBar.Data
+  alias MingaEditor.VimState
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.State.Registers
 
@@ -347,6 +359,270 @@ defmodule MingaEditor.Input.HoverTest do
       assert {:handled, new_state} = Hover.handle_mouse(state, 0, 0, :left, @none, :press, 1)
       assert %HoverPopup{focused: true} = Runtime.state(new_state.shell_runtime).hover_popup
     end
+  end
+
+  describe "modeline inspection" do
+    @tag :tmp_dir
+    test "tiny inspection traverses every wrapped row of a long file qualifier and pending keys",
+         %{tmp_dir: root} do
+      state = qualified_file_state(root)
+      pending = String.duplicate("9", 40)
+      editing = state.workspace.editing
+
+      editing =
+        VimState.set_mode_state(editing, %{editing.mode_state | count: String.to_integer(pending)})
+
+      state = %{state | workspace: SessionState.set_editing(state.workspace, editing)}
+      assert Data.from_state(state).common.status.pending_keys == pending
+
+      state = ModelineInspection.open(state)
+      popup = inspection(state)
+      assert popup.focused
+      complete = HoverPopup.copy_text(popup)
+
+      assert complete =~
+               "project_search_retry_timeout_policy.ex  distinct_directory_with_a_very_long_identity"
+
+      assert complete =~ "SPC ,"
+      assert complete =~ "Pending keys: #{pending}"
+
+      for fact <- modeline_segments(HoverPopupWorkflow.dismiss(state)),
+          fact.drop == 0 or fact.id == :minga do
+        assert complete =~ fact.label
+        assert complete =~ fact.key
+      end
+
+      assert {_row, _col, width, height} = Presenter.terminal_box(popup, {4, 20})
+      assert width <= 20 and height <= 3
+
+      {last, pages} = inspect_rows(state, [], 120)
+      assert Enum.join(pages) == String.replace(complete, "\n", "")
+      assert Enum.count_until(pages, 11) == 11
+      previous = inspection(last)
+      back = hover_key(last, ?k)
+      refute scroll_position(inspection(back)) == scroll_position(previous)
+      refute hover_model(hover_key(back, ?q)).visible?
+    end
+
+    @tag :tmp_dir
+    test "a wrapped fact has one Tab stop and its captured link still opens the file switcher", %{
+      tmp_dir: root
+    } do
+      state = root |> qualified_file_state(rows: 24, cols: 80) |> ModelineInspection.open()
+      offer = inspection(state)
+      file_id = link_id(offer, :buffer_list)
+
+      assert {:noreply, resized} =
+               MingaEditor.handle_info({:minga_input, {:resize, 20, 4}}, state)
+
+      assert inspection(resized).offer_id == offer.offer_id
+      selected = select_target(resized, :buffer_list)
+      assert selected_visible?(selected, file_id)
+      next = hover_key(selected, 9)
+      refute inspection(next).selected_link == file_id
+      previous = hover_key(next, 9, 0x01)
+      assert selected_visible?(previous, file_id)
+      scrolled = hover_key(previous, ?j)
+
+      assert Enum.any?(hover_model(scrolled).content_lines, fn line ->
+               Enum.any?(line.segments, &match?(%{style: {:link, ^file_id, false}}, &1))
+             end)
+
+      activated = HoverPopupWorkflow.activate_offer(scrolled, offer.offer_id, {:link, file_id})
+      assert {:picker, _} = activated.shell_runtime.state.modal
+    end
+
+    test "keyless CUA facts offer inline actions and reject stale parser links" do
+      state = inspection_state(content: "one\ntwo\n", editing_model: :cua)
+      failure = Minga.Config.LoadFailure.new("/config.exs", "bad config", 3)
+      state = MingaEditor.Handlers.Notifications.report_config_load(state, failure)
+      state = %{state | parser: Parser.report_status(state.parser, :unavailable)}
+      buffer = state.workspace.buffers.active
+      cursor = Buffer.cursor(buffer)
+
+      assert %{target: :parser_restart, key: ""} =
+               Enum.find(modeline_segments(state), &(&1.text == "Parser failed"))
+
+      assert Data.with_modeline_segments(Data.from_state(state), state.appearance.theme).common.status.modeline_segments.inspection_key ==
+               ""
+
+      opened = ModelineInspection.open(state)
+      offer = inspection(opened)
+      parser_id = link_id(offer, :parser_restart)
+      assert is_integer(parser_id)
+      assert is_integer(link_id(offer, :open_config))
+      refute link_id(offer, :open_config) == parser_id
+      selected = select_target(opened, :parser_restart)
+      assert selected_visible?(selected, parser_id)
+
+      restarted = %{selected | parser: Parser.report_status(selected.parser, :available)}
+      refute Enum.any?(modeline_segments(restarted), &(&1.text == "Parser failed"))
+
+      assert HoverPopupWorkflow.activate_offer(restarted, offer.offer_id, {:link, parser_id}) ==
+               restarted
+
+      assert inspection(restarted).offer_id == offer.offer_id
+
+      closed = hover_key(restarted, ?q)
+      assert Buffer.cursor(buffer) == cursor
+      newer = ModelineInspection.open(closed)
+      assert HoverPopupWorkflow.activate_offer(newer, offer.offer_id, {:link, parser_id}) == newer
+      selected = select_target(newer, :buffer_list)
+      assert selected_visible?(selected, link_id(inspection(newer), :buffer_list))
+      activated = hover_key(selected, 13)
+      assert {:picker, _} = activated.shell_runtime.state.modal
+      refute hover_model(activated).visible?
+    end
+
+    test "review inspection uses the exact captured revision, not a fresh active-buffer motion" do
+      state = inspection_state(content: "abc\nseparator\ndef", rows: 24, cols: 80)
+      buffer = state.workspace.buffers.active
+      review_edit(buffer, {0, 0}, "ABC", "first")
+      review_edit(buffer, {2, 0}, "DEF", "second")
+      Buffer.move_to(buffer, {0, 0})
+
+      opened = ModelineInspection.open(state)
+      offer = inspection(opened)
+      id = link_id(offer, review_target(state))
+      activated = HoverPopupWorkflow.activate_offer(opened, offer.offer_id, {:link, id})
+      assert Buffer.cursor(buffer) == {2, 0}
+
+      Buffer.move_to(buffer, {0, 0})
+      stale = ModelineInspection.open(activated)
+      popup = inspection(stale)
+      id = link_id(popup, review_target(activated))
+      assert {:ok, second, _, _} = Buffer.prepare_review(buffer, :latest)
+      assert :ok = Buffer.decide_review(buffer, second, :keep)
+      assert HoverPopupWorkflow.activate_offer(stale, popup.offer_id, {:link, id}) == stale
+      assert Buffer.cursor(buffer) == {0, 0}
+    end
+  end
+
+  defp inspection_state(opts) do
+    registry = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    keymap = start_supervised!({Active, name: nil})
+    options = start_supervised!({Options, name: nil, events_registry: registry})
+    editing_model = Keyword.get(opts, :editing_model, :vim)
+    if editing_model == :cua, do: Options.set(options, :space_leader, :off)
+
+    state =
+      base_state(
+        Keyword.merge([rows: 4, cols: 20, rendering: :disabled, events_registry: registry], opts)
+      )
+
+    interaction =
+      Interaction.new(
+        editing_model: editing_model,
+        keymap_server: keymap,
+        options_server: options
+      )
+
+    %{
+      state
+      | interaction: interaction,
+        extension_surfaces:
+          ExtensionSurfaces.install_events_registry(state.extension_surfaces, registry)
+    }
+  end
+
+  defp qualified_file_state(root, opts \\ []) do
+    state = inspection_state(Keyword.put(opts, :content, "example"))
+    buffer = state.workspace.buffers.active
+    filename = "project_search_retry_timeout_policy.ex"
+    first = Path.join([root, "distinct_directory_with_a_very_long_identity", filename])
+    second = Path.join([root, "other", filename])
+
+    for path <- [first, second] do
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "example")
+    end
+
+    assert :ok = Buffer.open(buffer, first)
+
+    other =
+      start_supervised!(
+        {Buffer, file_path: second, events_registry: state.extension_surfaces.events_registry}
+      )
+
+    workspace =
+      SessionState.set_buffers(
+        state.workspace,
+        Buffers.add_background(state.workspace.buffers, other)
+      )
+
+    MingaEditor.Handlers.BufferRegistry.monitor_buffers(%{state | workspace: workspace}, [
+      buffer,
+      other
+    ])
+  end
+
+  defp inspection(state), do: state.shell_runtime.state.hover_popup
+  defp hover_model(state), do: state |> Context.from_editor_state() |> HoverPopupBuilder.build()
+
+  defp hover_key(state, key, mods \\ 0) do
+    assert {:handled, updated} = Hover.handle_key(state, key, mods)
+    updated
+  end
+
+  defp modeline_segments(state) do
+    %{left: left, right: right} =
+      Data.with_modeline_segments(Data.from_state(state), state.appearance.theme).common.status.modeline_segments
+
+    left ++ right
+  end
+
+  defp link_id(popup, target) do
+    Enum.find(2..(tuple_size(popup.links) + 1), fn id ->
+      match?({:modeline, %{segment: %{target: ^target}}}, HoverPopup.link_at(popup, id))
+    end)
+  end
+
+  defp select_target(state, target) do
+    id = link_id(inspection(state), target)
+    assert is_integer(id)
+
+    Enum.reduce_while(1..tuple_size(inspection(state).links), state, fn _, acc ->
+      next = hover_key(acc, 9)
+      if inspection(next).selected_link == id, do: {:halt, next}, else: {:cont, next}
+    end)
+  end
+
+  defp selected_visible?(state, id) do
+    Enum.any?(hover_model(state).content_lines, fn line ->
+      Enum.any?(line.segments, &match?(%{style: {:link, ^id, true}}, &1))
+    end)
+  end
+
+  defp inspect_rows(_state, _rows, 0), do: flunk("inspection never reached its last page")
+
+  defp inspect_rows(state, rows, limit) do
+    assert %{focused?: true, content_lines: [line]} = hover_model(state)
+    row = Enum.map_join(line.segments, & &1.text)
+    next = hover_key(state, ?j)
+    rows = [row | rows]
+
+    if scroll_position(inspection(state)) == scroll_position(inspection(next)) do
+      {next, Enum.reverse(rows)}
+    else
+      inspect_rows(next, rows, limit - 1)
+    end
+  end
+
+  defp scroll_position(popup), do: {popup.scroll_offset, popup.terminal_scroll_byte}
+
+  defp review_target(state), do: Enum.find(modeline_segments(state), &(&1.id == :change)).target
+
+  defp review_edit(buffer, pos, text, step) do
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(
+               buffer,
+               Buffer.version(buffer),
+               pos,
+               3,
+               text,
+               EditSource.minga("task", step)
+             )
   end
 
   describe "handle_key/3 o (expand) on focused hover" do
