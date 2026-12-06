@@ -1579,7 +1579,7 @@ func markdownCodeCardMessage() protocol.AgentChatMessage {
 	}
 }
 
-func TestAgentChatAssistantStyledLinesPreserveCodeIndentationAndOverflow(t *testing.T) {
+func TestAgentChatAssistantStyledLinesPreserveCodeIndentationAndAllProse(t *testing.T) {
 	model := New(80, 24, nil)
 	styledLines := []protocol.AgentStyledLine{
 		{{Text: "Here is code", FG: 0xBBC2CF}},
@@ -1595,8 +1595,8 @@ func TestAgentChatAssistantStyledLinesPreserveCodeIndentationAndOverflow(t *test
 	if !strings.Contains(view, "      def hello do") || !strings.Contains(view, "        :world") {
 		t.Fatalf("styled assistant should preserve code indentation: %q", view)
 	}
-	if !strings.Contains(view, "… +3 lines · ⏎ expand") {
-		t.Fatalf("styled assistant should show overflow affordance: %q", view)
+	if !strings.Contains(view, "line 11") {
+		t.Fatalf("styled assistant should retain the final line: %q", view)
 	}
 }
 
@@ -1640,8 +1640,8 @@ func TestAgentChatAssistantMixedProseAndInlineCodeOmitsCodeIndicator(t *testing.
 	}
 
 	view := ansi.Strip(strings.Join(model.renderAgentAssistantMessage(msg, 36), "\n"))
-	if strings.Contains(view, "›") {
-		t.Fatalf("mixed prose and inline code should not show code truncation indicator: %q", view)
+	if strings.Contains(view, "›") || !strings.Contains(view, "truncate") {
+		t.Fatalf("mixed prose and inline code should wrap without losing the end: %q", view)
 	}
 }
 

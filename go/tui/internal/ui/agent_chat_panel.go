@@ -92,7 +92,6 @@ const (
 	agentThinkingCollapsedLines = 1
 	agentThinkingExpandedLines  = 5
 	agentToolExpandedLines      = 10
-	agentAssistantStyledLines   = 12
 )
 
 func (m Model) renderAgentChatPanel(chat protocol.AgentChat) []string {
@@ -122,7 +121,7 @@ func (m Model) insetAgentLine(line string, width int) string {
 		return line
 	}
 	inset := lipgloss.NewStyle().Background(p.AgentPanel()).Render(" ")
-	return lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(fitStyled(inset+line, width))
+	return fitAgentTranscriptRow(inset+line, width, lipgloss.NewStyle().Background(p.AgentPanel()))
 }
 
 func (m Model) renderAgentChatPanelWithLimit(chat protocol.AgentChat, width int, limit int) []string {
@@ -530,17 +529,21 @@ func (m Model) renderAgentSystemMessage(msg protocol.AgentChatMessage, width int
 	markerText := lipgloss.NewStyle().Bold(true).Foreground(markerColor).Background(p.AgentPanel()).Render(marker)
 	labelText := lipgloss.NewStyle().Bold(true).Foreground(markerColor).Background(p.AgentPanel()).Render(" " + label)
 	lead := gap(agentTranscriptInset) + markerText + labelText
-	indent := strings.Repeat(" ", lipgloss.Width(lead))
-	bodyStyle := lipgloss.NewStyle().Foreground(textColor).Background(p.AgentPanel())
-	rowStyle := lipgloss.NewStyle().Background(p.AgentPanel()).Width(width)
-	lines := agentSystemBodyLines(msg, width)
-	out := make([]string, 0, len(lines))
+	base := lipgloss.NewStyle().Background(p.AgentPanel())
+	bodyStyle := base.Foreground(textColor)
+	lines, separate := agentSystemBodyLines(msg, width)
+	out := make([]string, 0, len(lines)+boolInt(separate))
+	indent := strings.Repeat(" ", displayWidth(lead)) + gap(spaceXL)
+	if separate {
+		out = append(out, fitAgentTranscriptRow(clipWithEllipsis(lead, width), width, base))
+		indent = gap(agentTranscriptBodyIndent)
+	}
 	for index, text := range lines {
 		head := indent
-		if index == 0 {
-			head = lead
+		if index == 0 && !separate {
+			head = lead + gap(spaceXL)
 		}
-		out = append(out, rowStyle.Render(fitStyled(head+bodyStyle.Render(gap(spaceXL)+text), width)))
+		out = append(out, fitAgentTranscriptRow(head+bodyStyle.Render(text), width, base))
 	}
 	return out
 }
@@ -554,30 +557,23 @@ func agentSystemLabel(msg protocol.AgentChatMessage) (marker, label string, atte
 	return "i", "System", false
 }
 
-// agentSystemBodyLines wraps a system row's text to the width beside its label. A long
-// row keeps its last words, which often say what to do, instead of being clipped.
-func agentSystemBodyLines(msg protocol.AgentChatMessage, width int) []string {
+// Keep a system message beside its label when there is room. In a compact
+// transcript the label gets its own row, rather than clipping narrow continuations.
+func agentSystemBodyLines(msg protocol.AgentChatMessage, width int) ([]string, bool) {
 	marker, label, _ := agentSystemLabel(msg)
 	lead := gap(agentTranscriptInset) + marker + " " + label + gap(spaceXL)
+	room := width - displayWidth(lead) - agentTranscriptInset.cols()
+	separate := room < 8
+	if separate {
+		room = width - agentTranscriptBodyIndent.cols() - agentTranscriptInset.cols()
+	}
 	text := strings.Join(strings.Fields(msg.Text), " ")
-	return strings.Split(ansi.Wrap(text, agentTranscriptTextWidth(width, lead), ""), "\n")
+	return agentWrappedText(text, max(room, 1)), separate
 }
 
 func (m Model) renderAgentUserMessage(msg protocol.AgentChatMessage, width int) []string {
-	p := m.palette()
-	lines := compactTextLines(msg.Text, max(width-12, 8), 2)
-	if len(lines) == 0 {
-		lines = []string{""}
-	}
-	// The speaker's label in its colour role above plain text (docs/design/surfaces.md).
-	header := lipgloss.NewStyle().Bold(true).Foreground(p.Role(generated.ColorRoleYou)).Background(p.AgentPanel()).Render(gap(agentTranscriptInset) + "You")
-	out := []string{lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(fitStyled(header, width))}
-	bodyStyle := lipgloss.NewStyle().Foreground(p.AgentText()).Background(p.AgentPanel())
-	for _, bodyLine := range lines {
-		line := bodyStyle.Render(gap(agentTranscriptBodyIndent) + firstCompactLine(bodyLine, agentTranscriptTextWidth(width, gap(agentTranscriptBodyIndent))))
-		out = append(out, lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(fitStyled(line, width)))
-	}
-	return out
+	rows, lead := agentPlainProseRows(msg, width)
+	return m.renderAgentPlainProseRows(msg.Kind, rows, lead, width, 0, len(rows)+1)
 }
 
 func (m Model) renderAgentAssistantMessage(msg protocol.AgentChatMessage, width int) []string {
@@ -586,20 +582,8 @@ func (m Model) renderAgentAssistantMessage(msg protocol.AgentChatMessage, width 
 		return m.renderAgentRichAssistantRows(msg, layout, width, 0, height)
 	}
 
-	p := m.palette()
-	out := []string{m.renderAgentAssistantHeader(width)}
-
-	lines := compactTextLines(msg.Text, max(width-12, 8), 3)
-	if len(lines) == 0 {
-		lines = []string{""}
-	}
-	rail := lipgloss.NewStyle().Foreground(p.AgentAssistantBorder()).Background(p.AgentPanel()).Render(agentProseRail)
-	bodyStyle := lipgloss.NewStyle().Foreground(p.AgentText()).Background(p.AgentPanel())
-	for _, bodyLine := range lines {
-		line := rail + bodyStyle.Render(firstCompactLine(bodyLine, agentTranscriptTextWidth(width, rail)))
-		out = append(out, lipgloss.NewStyle().Background(p.AgentPanel()).Width(width).Render(fitStyled(line, width)))
-	}
-	return out
+	rows, lead := agentPlainProseRows(msg, width)
+	return m.renderAgentPlainProseRows(msg.Kind, rows, lead, width, 0, len(rows)+1)
 }
 
 func (m Model) renderAgentMarkdownBlock(block protocol.AgentMarkdownBlock, width int) []string {
@@ -751,7 +735,8 @@ func (m Model) renderAgentToolMessage(msg protocol.AgentChatMessage, width int) 
 	} else if msg.SourceLink != nil {
 		lines = []string{m.renderAgentSourceStep(msg, lead, width)}
 	} else {
-		text := lipgloss.NewStyle().Foreground(p.AgentText()).Background(surface).Render(firstCompactLine(agentToolStepText(msg), agentTranscriptTextWidth(width, lead)))
+		label := strings.Join(strings.Fields(agentToolStepText(msg)), " ")
+		text := lipgloss.NewStyle().Foreground(p.AgentText()).Background(surface).Render(clipWithEllipsis(label, agentTranscriptTextWidth(width, lead)))
 		lines = []string{lipgloss.NewStyle().Background(surface).Width(width).Render(fitStyled(lead+text, width))}
 	}
 
@@ -1163,7 +1148,7 @@ func (m Model) renderAgentUsageMessage(msg protocol.AgentChatMessage, width int)
 	if usage.CostMicros > 0 {
 		text += " · " + formatAgentCost(usage.CostMicros)
 	}
-	return lipgloss.NewStyle().Foreground(p.Muted()).Background(p.AgentPanel()).Width(width).Render(fitStyled(text, width))
+	return lipgloss.NewStyle().Foreground(p.Muted()).Background(p.AgentPanel()).Width(width).Render(fitStyled(clipWithEllipsis(text, width), width))
 }
 
 func formatAgentCost(micros uint32) string {

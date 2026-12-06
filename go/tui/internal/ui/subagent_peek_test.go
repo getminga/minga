@@ -181,3 +181,255 @@ func TestSubagentPeekNarrowHeaderAndSiblingStripKeepChildIdentity(t *testing.T) 
 		t.Fatalf("the last visible glyph did not select its child: %x", hit.packet)
 	}
 }
+
+func TestSubagentPeekCompactResultAndMessageAction(t *testing.T) {
+	m := residentModel(t, 0)
+	peek := peekChromeForTest(1, peekFocused|peekHasResult)
+	pane := &peek.Chrome.SubagentPeek.Panes[0]
+	pane.Prompt = ""
+	pane.Result = "First result sentence with several words. Another result sentence with more detail. An extra paragraph that makes scrolling necessary at both widths. The final evidence remains reachable."
+	pane.ParentRect = generated.Rect{Width: 24, Height: 20}
+	pane.PeekRect = generated.Rect{Col: 25, Width: 20, Height: 20}
+	peek.Chrome.SubagentPeek.Steps[0].Label = "Started Editorial and Jargon Roaster"
+	parent := protocol.AgentChatMessage{ID: 3, Kind: agentKindTool, Collapsed: true}
+	child := protocol.AgentChatMessage{ID: 1, Kind: agentKindUser, Text: "Review the whole site and keep every word of this child goal."}
+	updated, _ := m.Update(port.PacketMsg{Commands: []protocol.Command{
+		beginFrame(1, 0), testThemeCommand(), peek,
+		conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 24, Height: 20}),
+		transcriptCommand(replaceFrame(1, parent)), peekTranscriptForTest(replaceFrame(1, child)), commitFrame(1),
+	}})
+	m = updated.(Model)
+	shown := m.View()
+	screen := ansi.Strip(shown.Content)
+	for _, label := range []string{"Editorial and Jarg…", "Message subagent", "child goal."} {
+		if !strings.Contains(screen, label) {
+			t.Fatalf("compact split lost %q:\n%s", label, screen)
+		}
+	}
+	link := m.zones.Get(peekZone(protocol.SubagentPeekStarted, 16, "", "child-a"))
+	if link == nil {
+		t.Fatal("shortened Started link has no target")
+	}
+	shown.OnMouse(tea.MouseClickMsg{X: link.StartX, Y: link.StartY, Button: tea.MouseLeft})
+	want := protocol.EncodeGUISubagentPeekAction(protocol.SubagentPeekStarted, 16, "", "child-a", 0, 0)
+	if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+		t.Fatalf("shortened link lost exact child identity: %x", hit.packet)
+	}
+	result := m.zones.Get(peekResultScrollZone)
+	if result == nil || result.StartY == result.EndY {
+		t.Fatal("result does not expose a scrollable rectangle")
+	}
+	wheel := tea.MouseWheelMsg{X: result.StartX + 1, Y: result.StartY, Button: tea.MouseWheelDown}
+	for range 8 {
+		updated, _ = m.Update(wheel)
+		m = updated.(Model)
+		shown = m.View()
+	}
+	screen = ansi.Strip(shown.Content)
+	if !strings.Contains(screen, "reachable.") || !strings.Contains(screen, "Message subagent") {
+		t.Fatalf("scrolling the result lost its end or message action:\n%s", screen)
+	}
+	compose := m.zones.Get(peekZone(protocol.SubagentPeekCompose, 17, "child-a", "0/0"))
+	if compose == nil {
+		t.Fatal("compact message action has no click target")
+	}
+	shown.OnMouse(tea.MouseClickMsg{X: compose.StartX, Y: compose.StartY, Button: tea.MouseLeft})
+	want = protocol.EncodeGUISubagentPeekAction(protocol.SubagentPeekCompose, 17, "child-a", "", 0, 0)
+	if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+		t.Fatalf("compact message action lost exact child identity: %x", hit.packet)
+	}
+
+	// A wider committed pane has fewer result rows. Scrolling up must start
+	// from the displayed (clamped) offset, not the old narrow layout's end.
+	resized := peek
+	resized.Chrome.SubagentPeek.Panes = []generated.SubagentPeekPane{*pane}
+	resized.Chrome.SubagentPeek.Panes[0].PeekRect.Width = 24
+	updated, _ = m.Update(tea.WindowSizeMsg{Width: 84, Height: 30})
+	m = updated.(Model)
+	updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{beginFrame(2, 1), resized, commitFrame(2)}})
+	m = updated.(Model)
+	shown = m.View()
+	if !strings.Contains(ansi.Strip(shown.Content), "Message this subagent") {
+		t.Fatal("resize did not restore the full message action")
+	}
+	result = m.zones.Get(peekResultScrollZone)
+	if result == nil {
+		t.Fatal("resized result lost its scroll region")
+	}
+	before := ansi.Strip(shown.Content)
+	wheel = tea.MouseWheelMsg{X: result.StartX + 1, Y: result.StartY, Button: tea.MouseWheelUp}
+	for i := range 8 {
+		updated, _ = m.Update(wheel)
+		m = updated.(Model)
+		shown = m.View()
+		if i == 0 && ansi.Strip(shown.Content) == before {
+			t.Fatal("first scroll after widening did not move from the displayed end")
+		}
+	}
+	if screen := ansi.Strip(shown.Content); !strings.Contains(screen, "First result sentence") {
+		t.Fatalf("scrolling after resize did not reveal the start of the result:\n%s", screen)
+	}
+}
+
+func TestSubagentPeekConstrainedHeightKeepsDraftSendAndScrollableContent(t *testing.T) {
+	for height := 4; height <= 16; height++ {
+		t.Run(fmt.Sprint(height), func(t *testing.T) {
+			testSubagentPeekConstrainedHeight(t, height)
+		})
+	}
+}
+
+func testSubagentPeekConstrainedHeight(t *testing.T, height int) {
+	t.Helper()
+	m := residentModel(t, 0)
+	peek := peekChromeForTest(1, peekFocused|peekHasResult|peekEditing|peekBriefOpen)
+	pane := &peek.Chrome.SubagentPeek.Panes[0]
+	pane.ParentRect = generated.Rect{Width: 24, Height: uint16(max(height, 15))}
+	pane.PeekRect = generated.Rect{Col: 25, Width: 20, Height: uint16(height)}
+	pane.Prompt = "draft one\ndraft two\ndraft three"
+	pane.CursorRow, pane.CursorColumn = 2, 6
+	pane.Brief = "Brief head and more text to scroll to BRIEF_TAIL"
+	pane.Result = "RESULT_HEAD " + strings.Repeat("more result text ", 12) + "RESULT_TAIL"
+	pane.Notice = "Notice"
+	parent := protocol.AgentChatMessage{ID: 3, Kind: agentKindTool, Collapsed: true}
+	child := protocol.AgentChatMessage{ID: 1, Kind: agentKindAssistant, Text: "CHILD_HEAD " + strings.Repeat("more child text ", 8) + "CHILD_TAIL"}
+	updated, _ := m.Update(port.PacketMsg{Commands: []protocol.Command{
+		beginFrame(1, 0), testThemeCommand(), peek,
+		conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 24, Height: max(height, 15)}),
+		transcriptCommand(replaceFrame(1, parent)), peekTranscriptForTest(replaceFrame(1, child)), commitFrame(1),
+	}})
+	m = updated.(Model)
+	shown := m.View()
+	screen := ansi.Strip(shown.Content)
+	labels := []string{"draft three", "[Send]", "CHILD_TAIL", "RESULT_HEAD"}
+	if height >= 6 {
+		labels = append(labels, "draft one", "draft two")
+	}
+	if height >= 7 {
+		labels = append(labels, "Result")
+	}
+	for _, label := range labels {
+		if !strings.Contains(screen, label) {
+			t.Fatalf("%d-row pane lost %q:\n%s", height, label, screen)
+		}
+	}
+	wheelUntil := func(zoneID, want string, button tea.MouseButton) {
+		t.Helper()
+		zone := m.zones.Get(zoneID)
+		if zone == nil {
+			t.Fatalf("missing scroll region %s", zoneID)
+		}
+		wheel := tea.MouseWheelMsg{X: zone.StartX + 1, Y: zone.StartY, Button: button}
+		for range 60 {
+			updated, _ = m.Update(wheel)
+			m = updated.(Model)
+			shown = m.View()
+			if strings.Contains(ansi.Strip(shown.Content), want) {
+				return
+			}
+		}
+		t.Fatalf("scrolling %s could not reach %q:\n%s", zoneID, want, ansi.Strip(shown.Content))
+	}
+	wheelUntil(peekResultScrollZone, "RESULT_TAIL", tea.MouseWheelDown)
+	if height >= 15 {
+		wheelUntil(peekBriefScrollZone, "BRIEF_TAIL", tea.MouseWheelDown)
+	}
+
+	// Wheel over the actual one-row transcript, not over either detail.
+	for y, row := range strings.Split(ansi.Strip(shown.Content), "\n") {
+		if !strings.Contains(row, "CHILD_TAIL") {
+			continue
+		}
+		wheel := tea.MouseWheelMsg{X: m.layout.body.X + int(pane.PeekRect.Col) + 1, Y: y, Button: tea.MouseWheelUp}
+		for range 60 {
+			updated, _ = m.Update(wheel)
+			m = updated.(Model)
+			shown = m.View()
+			if strings.Contains(ansi.Strip(shown.Content), "CHILD_HEAD") {
+				break
+			}
+		}
+		break
+	}
+	if !strings.Contains(ansi.Strip(shown.Content), "CHILD_HEAD") {
+		t.Fatalf("constrained transcript cannot scroll to its first words:\n%s", ansi.Strip(shown.Content))
+	}
+	for _, target := range []struct {
+		id   string
+		want []byte
+	}{
+		{peekZone(protocol.SubagentPeekCompose, 17, "child-a", "2/0"), protocol.EncodeGUISubagentPeekAction(protocol.SubagentPeekCompose, 17, "child-a", "", 2, 0)},
+		{peekZone(protocol.SubagentPeekSubmit, 17, "child-a", ""), protocol.EncodeGUISubagentPeekAction(protocol.SubagentPeekSubmit, 17, "child-a", "", 0, 0)},
+	} {
+		zone := m.zones.Get(target.id)
+		if zone == nil || zone.StartY >= int(pane.PeekRect.Height) {
+			t.Fatalf("missing or clipped composer action %s", target.id)
+		}
+		shown.OnMouse(tea.MouseClickMsg{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+		if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, target.want) {
+			t.Fatalf("constrained compose/submit lost exact target: %x want %x", hit.packet, target.want)
+		}
+	}
+}
+
+func TestSubagentPeekTinyStartedLinksDistinguishAndActivateEachChild(t *testing.T) {
+	m := residentModel(t, 0)
+	parent := []protocol.AgentChatMessage{{ID: 3, Kind: agentKindTool, Collapsed: true}, {ID: 4, Kind: agentKindTool, Collapsed: true}}
+	updated, _ := m.Update(port.PacketMsg{Commands: []protocol.Command{
+		beginFrame(1, 0), testThemeCommand(), peekChromeForTest(0, 0),
+		conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 14, Height: 25}),
+		transcriptCommand(replaceFrame(1, parent...)), commitFrame(1),
+	}})
+	m = updated.(Model)
+	shown := m.View()
+	screen := ansi.Strip(shown.Content)
+	for _, child := range []struct{ name, token string }{{"Audit", "child-a"}, {"Review", "child-b"}} {
+		zone := m.zones.Get(peekZone(protocol.SubagentPeekStarted, 16, "", child.token))
+		if zone == nil || !strings.Contains(strings.Split(screen, "\n")[zone.StartY], child.name) {
+			t.Fatalf("12-column transcript cannot distinguish %s:\n%s", child.name, screen)
+		}
+		shown.OnMouse(tea.MouseClickMsg{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+		want := protocol.EncodeGUISubagentPeekAction(protocol.SubagentPeekStarted, 16, "", child.token, 0, 0)
+		if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+			t.Fatalf("compact link %s lost exact target: %x want %x", child.name, hit.packet, want)
+		}
+	}
+}
+
+func TestSubagentPeekSharedPrefixLinksKeepMeaningfulNamesAndExactTargets(t *testing.T) {
+	for _, fixture := range []struct {
+		names, distinctions [2]string
+	}{
+		{[2]string{"Audit sources", "Audit links and targets"}, [2]string{"sourc", "links"}},
+		{[2]string{"Audit very long sources", "Audit very long links"}, [2]string{"sourc", "links"}},
+		{[2]string{"Audit very long sources with common ending", "Audit very long links with common ending"}, [2]string{"[1]", "[2]"}},
+	} {
+		names := fixture.names
+		t.Run(names[0]+" vs "+names[1], func(t *testing.T) {
+			m := residentModel(t, 0)
+			peek := peekChromeForTest(0, 0)
+			peek.Chrome.SubagentPeek.Steps[0].Label = "Started " + names[0]
+			peek.Chrome.SubagentPeek.Steps[1].Label = "Started " + names[1]
+			parent := []protocol.AgentChatMessage{{ID: 3, Kind: agentKindTool, Collapsed: true}, {ID: 4, Kind: agentKindTool, Collapsed: true}}
+			updated, _ := m.Update(port.PacketMsg{Commands: []protocol.Command{
+				beginFrame(1, 0), testThemeCommand(), peek,
+				conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 17, Height: 25}),
+				transcriptCommand(replaceFrame(1, parent...)), commitFrame(1),
+			}})
+			m = updated.(Model)
+			shown := m.View()
+			screen := strings.Split(ansi.Strip(shown.Content), "\n")
+			for _, child := range []struct{ distinction, token string }{{fixture.distinctions[0], "child-a"}, {fixture.distinctions[1], "child-b"}} {
+				zone := m.zones.Get(peekZone(protocol.SubagentPeekStarted, 16, "", child.token))
+				if zone == nil || !strings.Contains(screen[zone.StartY], child.distinction) || strings.Contains(screen[zone.StartY], "Started") {
+					t.Fatalf("12 available label cells lost %s:\n%s", child.distinction, strings.Join(screen, "\n"))
+				}
+				shown.OnMouse(tea.MouseClickMsg{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+				want := protocol.EncodeGUISubagentPeekAction(protocol.SubagentPeekStarted, 16, "", child.token, 0, 0)
+				if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+					t.Fatalf("shared-prefix link %s lost exact target: %x want %x", child.distinction, hit.packet, want)
+				}
+			}
+		})
+	}
+}

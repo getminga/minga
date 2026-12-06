@@ -5,6 +5,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
 	"github.com/rivo/uniseg"
 )
@@ -23,8 +24,13 @@ func agentTranscriptTextWidth(width int, lead string) int {
 
 const agentProseTabWidth = 4
 
-// Source offsets for wrapped blocks only. Text and style stay in the resident message.
-type agentProseLayout map[int][]agentProseRow
+// Width-dependent presentation layout. Plain rows share one wrapped string;
+// styled rows retain source offsets rather than copies of the styled runs.
+type agentProseLayout struct {
+	plain  []string
+	styled map[int][]agentProseRow
+	lead   int
+}
 
 type agentProsePosition struct{ run, offset int }
 
@@ -35,7 +41,7 @@ type agentProseRow struct {
 
 func layoutAgentProse(lines []protocol.AgentStyledLine, width int) []agentProseRow {
 	var rows []agentProseRow
-	for lineIndex, line := range lines[:min(len(lines), agentAssistantStyledLines)] {
+	for lineIndex, line := range lines {
 		if agentStyledLineIsAllCode(line) {
 			if rows != nil {
 				rows = append(rows, agentProseRow{line: lineIndex})
@@ -95,17 +101,106 @@ func layoutAgentProse(lines []protocol.AgentStyledLine, width int) []agentProseR
 	return rows
 }
 
-func agentProseBodyWidth(width int) int {
-	return max(width-agentProseRailWidth, 1)
+// Keep the widest grapheme that can fit the pane, even if its terminal width
+// is greater than the usual body minimum. This is measured once per layout.
+func agentProseRequiredWidth(text string, required, width int) int {
+	state := -1
+	for text != "" && required < width {
+		cluster, rest, cells, next := uniseg.FirstGraphemeClusterInString(text, state)
+		if len(cluster) > 1 {
+			cells = displayWidth(cluster)
+		}
+		required = min(width, max(required, cells))
+		text, state = rest, next
+	}
+	return required
 }
 
-func (m Model) renderAgentProseRows(lines []protocol.AgentStyledLine, wrapped []agentProseRow, width, start, count int) []string {
+func agentStyledProseLead(message protocol.AgentChatMessage, width int) int {
+	required := min(width, 4)
+	measure := func(lines []protocol.AgentStyledLine) {
+		for _, line := range lines {
+			if required == width {
+				return
+			}
+			if agentStyledLineIsAllCode(line) {
+				continue
+			}
+			for _, run := range line {
+				required = agentProseRequiredWidth(run.Text, required, width)
+			}
+		}
+	}
+	if len(message.MarkdownBlocks) == 0 {
+		measure(message.StyledLines)
+	} else {
+		for _, block := range message.MarkdownBlocks {
+			if agentMarkdownBlockIsProse(block) {
+				measure(block.Lines)
+			}
+		}
+	}
+	return min(agentProseRailWidth, max(width-required, 0))
+}
+
+func agentPlainProseRows(message protocol.AgentChatMessage, width int) ([]string, int) {
+	preferred := agentProseRailWidth
+	if message.Kind == agentKindUser {
+		preferred = agentTranscriptBodyIndent.cols()
+	}
+	required := agentProseRequiredWidth(message.Text, min(width, 4), width)
+	lead := min(preferred, max(width-required, 0))
+	remaining := width - lead
+	rightInset := min(agentTranscriptInset.cols(), max(remaining-required, 0))
+	return agentWrappedText(message.Text, max(remaining-rightInset, 1)), lead
+}
+
+// Match the terminal's cell widths (including terminals without grapheme clustering).
+func agentWrappedText(text string, width int) []string {
+	if !strings.ContainsAny(text, "\n\t") && displayWidth(text) <= width {
+		return []string{text}
+	}
+	text = strings.ReplaceAll(text, "\t", strings.Repeat(" ", agentProseTabWidth))
+	return strings.Split(ansi.WrapWc(text, width, ""), "\n")
+}
+
+// Fit and pad with the same cell accounting used to wrap and compose the transcript.
+func fitAgentTranscriptRow(value string, width int, pad lipgloss.Style) string {
+	if displayWidth(value) > width {
+		value = ansi.TruncateWc(value, width, "")
+	}
+	if remaining := width - displayWidth(value); remaining > 0 {
+		value += pad.Render(strings.Repeat(" ", remaining))
+	}
+	return value
+}
+
+func (m Model) renderAgentPlainProseRows(kind byte, rows []string, leadWidth, width, start, count int) []string {
+	p := m.palette()
+	base := lipgloss.NewStyle().Background(p.AgentPanel())
+	out := make([]string, 0, count)
+	if start == 0 {
+		if kind == agentKindUser {
+			header := base.Bold(true).Foreground(p.Role(generated.ColorRoleYou)).Render(gap(agentTranscriptInset) + "You")
+			out = append(out, base.Width(width).Render(fitStyled(header, width)))
+		} else {
+			out = append(out, m.renderAgentAssistantHeader(width))
+		}
+	}
+	lead := strings.Repeat(" ", leadWidth)
+	body := base.Foreground(p.AgentText())
+	for _, row := range rows[max(start-1, 0):min(start+count-1, len(rows))] {
+		out = append(out, fitAgentTranscriptRow(body.Render(lead+row), width, base))
+	}
+	return out
+}
+
+func (m Model) renderAgentProseRows(lines []protocol.AgentStyledLine, wrapped []agentProseRow, leadWidth, width, start, count int) []string {
 	p := m.palette()
 	surface := p.AgentPanel()
-	rail := lipgloss.NewStyle().Foreground(p.AgentAssistantBorder()).Background(surface).Render(agentProseRail)
+	rail := lipgloss.NewStyle().Foreground(p.AgentAssistantBorder()).Background(surface).Render(strings.Repeat(" ", leadWidth))
 	pad := lipgloss.NewStyle().Background(surface)
-	visible := min(len(lines), agentAssistantStyledLines)
-	bodyRows := visible
+	bodyRows := len(lines)
 	if wrapped != nil {
 		bodyRows = len(wrapped)
 	}
@@ -117,7 +212,7 @@ func (m Model) renderAgentProseRows(lines []protocol.AgentStyledLine, wrapped []
 		}
 		line := lines[row.line]
 		if agentStyledLineIsAllCode(line) {
-			body := m.renderAgentStyledLine(line, agentProseBodyWidth(width))
+			body := m.renderAgentStyledLine(line, max(width-leadWidth, 1))
 			out = append(out, lipgloss.NewStyle().Background(surface).Width(width).Render(fitStyled(rail+body, width)))
 			continue
 		}
@@ -138,16 +233,7 @@ func (m Model) renderAgentProseRows(lines []protocol.AgentStyledLine, wrapped []
 				body.WriteString(agentStyledRunStyle(run, surface).TabWidth(agentProseTabWidth).Render(run.Text[from:to]))
 			}
 		}
-		styled := rail + body.String()
-		styled = ansi.TruncateWc(styled, width, "")
-		if remaining := width - displayWidth(styled); remaining > 0 {
-			styled += pad.Render(strings.Repeat(" ", remaining))
-		}
-		out = append(out, styled)
-	}
-	if hidden := len(lines) - visible; hidden > 0 && start <= bodyRows && bodyRows < start+count {
-		more := lipgloss.NewStyle().Foreground(p.Muted()).Background(surface).Render("… +" + pluralCount(hidden, "line") + " · ⏎ expand")
-		out = append(out, lipgloss.NewStyle().Background(surface).Width(width).Render(fitStyled(rail+more, width)))
+		out = append(out, fitAgentTranscriptRow(rail+body.String(), width, pad))
 	}
 	return out
 }
