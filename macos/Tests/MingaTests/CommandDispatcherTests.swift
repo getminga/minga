@@ -2866,7 +2866,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
         let before = try #require(dispatcher.committedEditorSnapshot?.surface(for: 1))
         let colors = GutterThemeColors()
-        func paint(_ surface: PresentedWindowSurface, index: Int) throws -> (text: String, fg: UInt32)? {
+        func paint(_ surface: PresentedWindowSurface, index: Int) throws -> (text: String, fg: UInt32, bold: Bool)? {
             let row = try #require(surface.content.rowStore.row(at: index))
             return CoreTextMetalRenderer.gutterNumberPaint(
                 row: row, entry: surface.gutterEntry(atRowIndex: index), gutter: surface.renderGutter,
@@ -2876,13 +2876,13 @@ struct CommandDispatcherStagingTests {
         // The non-source row gets only paint, not a source-number entry.
         #expect(before.gutterEntry(atRowIndex: 1) == nil)
         let removed = try #require(try paint(before, index: 1))
-        #expect(removed.text == "−" && removed.fg == colors.gitDeletedFg)
+        #expect(removed.text == "−" && removed.fg == colors.gitDeletedFg && !removed.bold)
         // The added row is outside the two-row viewport, but stays marked in the resident store.
         let added = try #require(try paint(before, index: 2))
-        #expect(added.text == "2" && added.fg == colors.gitAddedFg)
+        #expect(added.text == "2" && added.fg == colors.gitAddedFg && added.bold)
         #expect(try paint(before, index: 3) == nil)
         let ordinary = try #require(try paint(before, index: 4))
-        #expect(ordinary.text == "1" && ordinary.fg == colors.fg)
+        #expect(ordinary.text == "1" && ordinary.fg == colors.fg && !ordinary.bold)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiGutter(data: update(.retainResident(identity), authorship: .retain(revision: 4))))
@@ -2891,7 +2891,7 @@ struct CommandDispatcherStagingTests {
         #expect(before.content.rowStore.version === after.content.rowStore.version)
         #expect(try paint(after, index: 1) == nil)
         let kept = try #require(try paint(after, index: 2))
-        #expect(kept.text == "2" && kept.fg == colors.currentFg)
+        #expect(kept.text == "2" && kept.fg == colors.currentFg && kept.bold)
         #expect(after.renderGutter.authorship?.region(at: 1, pin: false, continuation: false)?.region.role == .kept)
     }
 

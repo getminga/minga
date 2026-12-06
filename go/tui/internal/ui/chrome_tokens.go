@@ -239,6 +239,9 @@ const (
 	whichKeyLabelText    = textBody
 )
 
+// Window labels.
+const windowLabelGap = spaceXL
+
 // Modeline segments.
 const (
 	modelineInset        = spaceSM
