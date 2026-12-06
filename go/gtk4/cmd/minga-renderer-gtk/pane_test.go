@@ -7,6 +7,7 @@ import (
 	"github.com/diamondburned/gotk4/pkg/cairo"
 	"github.com/diamondburned/gotk4/pkg/pango"
 	"github.com/diamondburned/gotk4/pkg/pangocairo"
+	"github.com/getminga/minga/go/internal/frame/frametest"
 	"github.com/getminga/minga/go/internal/protocol"
 )
 
@@ -61,6 +62,83 @@ func TestGutterLineNumberModes(t *testing.T) {
 	}
 }
 
+func TestStationaryTwistHoverRetiresWhenFoldProjectionChanges(t *testing.T) {
+	command := paneGeometryWindow()
+	window := &command.Window
+	window.ResidentRows = true
+	window.Rows = frametest.ShapeRows(1, frametest.N(), frametest.N(), frametest.N(), frametest.N(), frametest.N())
+	window.Geometry.TotalLines, window.Geometry.TotalVisualRows = 5, 5
+	var f frontend
+	commitPaneCandidate(t, &f, 1, 1, 0, command)
+	open := f.scene.Rows[window.ID]
+	closed, err := open.WithWireHiddenRows(protocol.WindowContent{
+		HiddenRowsSet: true, HiddenRows: []protocol.HiddenRowRange{{StartRow: 1, RowCount: 2}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := protocol.AuthoredGutterRegion{Role: protocol.AuthoredGutterPending, Unit: 42, FirstLine: 2, LastLine: 2}
+	g := protocol.Gutter{AuthorshipUpdate: &protocol.GutterAuthorshipUpdate{Revision: 11, Added: []protocol.AuthoredGutterRegion{head}}, LineNumberWidth: 3, SignColWidth: 3}
+	g.Authorship, _ = g.ResolveAuthorship(protocol.Gutter{})
+	painted := presentedPane{token: 11, rowHeight: 20, textY: 20, textEnd: 120, rows: make([]paintedRow, 5)}
+	painted.rows[2].twist = paintedTwist{cell: foldCell{40, 48}, head: head}
+	p := pane{window: *window, rows: open, gutter: g, shown: painted}
+	const x, y = 44, 70
+	if !p.twistHoverAt(x, y) || p.twistHoverBasisChanged(*window, open, g, false) {
+		t.Fatal("unchanged publication lost its painted head")
+	}
+	if !open.SameRows(closed) || closed.Hidden().IndexOf(2) == open.Hidden().IndexOf(2) {
+		t.Fatal("fixture must change the visible row under the pointer without replacing the row tree")
+	}
+	if !p.twistHoverBasisChanged(*window, closed, g, false) {
+		t.Fatal("fold publication retained the stale hover basis")
+	}
+	p.invalidateTwistHover()
+	if p.twistHoverAt(x, y) {
+		t.Fatal("motion before the new fold paint rearmed a stale head")
+	}
+}
+
+func TestPaddedGutterSignUsesTheSameInkForFitAndPaint(t *testing.T) {
+	canvas := cairo.CreateImageSurface(cairo.FormatARGB32, 200, 30)
+	cr := cairo.Create(canvas)
+	layout := pango.NewLayout(pangocairo.CreateContext(cr))
+	layout.SetFontDescription(pango.FontDescriptionFromString("Monospace 12"))
+	layout.SetText("M")
+	cw, _ := layout.PixelSize()
+	for _, tc := range []struct {
+		name        string
+		numbers     byte
+		mark, want  string
+		authored    bool
+		sign, twist foldCell // in grid cells
+	}{
+		{"numbered annotation", 3, "A ", "A", true, foldCell{3, 4}, foldCell{5, 6}},
+		{"ordinary annotation", 3, "A ", "A", false, foldCell{3, 4}, foldCell{}},
+		{"hidden numbers", 0, "A ", "A", true, foldCell{1, 2}, foldCell{0, 1}},
+		{"wide annotation keeps both cells", 0, "界 ", "界", true, foldCell{0, 2}, foldCell{}},
+		{"leading space is not trailing padding", 0, " A ", " A", true, foldCell{0, 2}, foldCell{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := protocol.Gutter{LineNumberWidth: tc.numbers, SignColWidth: 3}
+			foldX := (max(int(tc.numbers)-1, 0) + 2) * cw
+			label, sign, twist := gutterSignPaint(g, foldCell{foldX, foldX + cw}, tc.mark, tc.authored, (int(tc.numbers)+3)*cw, cw)
+			pixels := func(cell foldCell) foldCell { return foldCell{cell.left * cw, cell.right * cw} }
+			if label != tc.want || sign != pixels(tc.sign) || twist != pixels(tc.twist) {
+				t.Fatalf("paint = %q, %+v, %+v; want %q, %+v, %+v in cells", label, sign, twist, tc.want, tc.sign, tc.twist)
+			}
+			if tc.want == "A" {
+				layout.SetText(label)
+				layout.SetWidth((sign.right - sign.left) * pangoScale)
+				layout.SetEllipsize(pango.EllipsizeEnd)
+				if layout.IsEllipsized() {
+					t.Fatalf("one-cell annotation %q was ellipsized in its reserved cell", label)
+				}
+			}
+		})
+	}
+}
+
 func TestGutterFoldCell(t *testing.T) {
 	const cellWidth = 8
 	g := protocol.Gutter{LineNumberWidth: 4, SignColWidth: 3, CursorLine: 12}
@@ -74,15 +152,15 @@ func TestGutterFoldCell(t *testing.T) {
 		want      foldCell
 		glyph     string
 	}{
-		{"closed beside sign", protocol.WindowRowFoldStart, 8, 1, 3, 56, foldCell{48, 56}, "▸"},
-		{"open at cursor", protocol.WindowRowNormal, 12, 4, 3, 56, foldCell{48, 56}, "▾"},
-		{"open away from cursor", protocol.WindowRowNormal, 8, 4, 3, 56, foldCell{48, 56}, ""},
+		{"closed beside sign", protocol.WindowRowFoldStart, 8, 1, 3, 56, foldCell{40, 48}, "▸"},
+		{"open at cursor", protocol.WindowRowNormal, 12, 4, 3, 56, foldCell{40, 48}, "▾"},
+		{"open away from cursor", protocol.WindowRowNormal, 8, 4, 3, 56, foldCell{40, 48}, ""},
 		{"ordinary row", protocol.WindowRowNormal, 8, 0, 3, 56, foldCell{}, ""},
 		{"continuation", protocol.WindowRowWrapContinuation, 8, 4, 3, 56, foldCell{}, ""},
 		{"virtual row", protocol.WindowRowVirtualLine, 8, 4, 3, 56, foldCell{}, ""},
 		{"block row", protocol.WindowRowBlockDecoration, 8, 4, 3, 56, foldCell{}, ""},
 		{"no fold column", protocol.WindowRowFoldStart, 8, 1, 2, 48, foldCell{}, ""},
-		{"clipped fold column", protocol.WindowRowFoldStart, 8, 1, 3, 52, foldCell{}, ""},
+		{"clipped fold column", protocol.WindowRowFoldStart, 8, 1, 3, 44, foldCell{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g.SignColWidth = tc.signWidth
@@ -137,8 +215,8 @@ func TestPaneFoldPressUsesPaintedGenerationAndLine(t *testing.T) {
 		x      float64
 		want   []byte
 	}{
-		{0, 48, protocol.EncodeGUIFoldToggleAtLine(windowID, generation, 42)},
-		{2, 55, protocol.EncodeGUIActMenuFoldTarget(windowID, generation, 42)},
+		{0, 40, protocol.EncodeGUIFoldToggleAtLine(windowID, generation, 42)},
+		{2, 47, protocol.EncodeGUIActMenuFoldTarget(windowID, generation, 42)},
 	} {
 		sent = nil
 		p.press(1, tc.button, 0, tc.x, 45)
@@ -146,10 +224,10 @@ func TestPaneFoldPressUsesPaintedGenerationAndLine(t *testing.T) {
 			t.Fatalf("fold press sent %x, drag %+v; want %x and no drag", sent, p.drag, tc.want)
 		}
 	}
-	if got := p.shown.foldPacket(0, 49, 25); got != nil {
+	if got := p.shown.foldPacket(0, 41, 25); got != nil {
 		t.Fatalf("ordinary row claimed fold press: %x", got)
 	}
-	if got := p.shown.foldPacket(0, 49, 60); got != nil {
+	if got := p.shown.foldPacket(0, 41, 60); got != nil {
 		t.Fatalf("below painted rows claimed fold press: %x", got)
 	}
 
@@ -161,7 +239,8 @@ func TestPaneFoldPressUsesPaintedGenerationAndLine(t *testing.T) {
 		offset uint32
 		col    uint16
 	}{
-		{47, 0, 7},
+		{39, 0, 7},
+		{48, 0, 7},
 		{56, 0, 7},
 		{float64(56 + width + 4), 6, uint16((56 + width + 4) / cellWidth)},
 	} {
