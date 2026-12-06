@@ -369,9 +369,14 @@ defmodule MingaAgent.InferenceRouteRegistry do
 
   def handle_call({:unregister_source, source}, _from, state) do
     removed =
-      for {id, %Entry{spec: %Spec{source: ^source}}} <- state.routes, do: id
+      for {id, %Entry{spec: %Spec{source: ^source} = spec}} <- state.routes do
+        invalidate_discovery_guard(state, id)
 
-    Enum.each(removed, &invalidate_discovery_guard(state, &1))
+        {:ok, status} = Status.new({:unavailable, :unregistered, unregistered_message(id)})
+        publish_status(state.events, spec, status)
+        id
+      end
+
     if removed != [], do: discovery_changed(state, :registration)
 
     {:reply, :ok,
@@ -442,20 +447,21 @@ defmodule MingaAgent.InferenceRouteRegistry do
   defp put_status(state, %Entry{status: status} = entry, status), do: put_route(state, entry)
 
   defp put_status(state, %Entry{spec: spec} = entry, status) do
-    publish_status(state.events, %StatusChangedEvent{
-      route_id: spec.id,
-      short_name: Spec.short_name(spec),
-      status: status
-    })
+    publish_status(state.events, spec, status)
 
     put_route(state, Entry.with_status(entry, status))
   end
 
-  @spec publish_status(Minga.Events.registry() | nil, StatusChangedEvent.t()) :: :ok
-  defp publish_status(nil, _event), do: :ok
+  @spec publish_status(Minga.Events.registry() | nil, Spec.t(), Status.t()) :: :ok
+  defp publish_status(nil, _spec, _status), do: :ok
 
-  defp publish_status(events, event),
-    do: Minga.Events.broadcast(:inference_route_status_changed, event, events)
+  defp publish_status(events, spec, status) do
+    Minga.Events.broadcast(
+      :inference_route_status_changed,
+      %StatusChangedEvent{route_id: spec.id, short_name: Spec.short_name(spec), status: status},
+      events
+    )
+  end
 
   @spec default_events(server()) :: Minga.Events.registry() | nil
   defp default_events(__MODULE__), do: Minga.Events.default_registry()
