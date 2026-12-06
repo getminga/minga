@@ -61,6 +61,8 @@ struct SubagentPeekView: View {
     let sendAction: ViewActionHandler<AgentChatView.Action>?
     @Environment(\.themeColors) private var theme
 
+    private var inspecting: Bool { pane.focused && !pane.editing }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
@@ -70,16 +72,33 @@ struct SubagentPeekView: View {
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
-                Button { send(.close) } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close subagent peek")
+                Button { send(.close) } label: {
+                    if inspecting {
+                        Text("q Close").font(Typography.monospacedSmall).fixedSize()
+                    } else {
+                        Image(systemName: "xmark")
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close subagent peek")
             }
-            if let state = SpineState(wire: pane.state) {
-                HStack(spacing: Spacing.sm) {
+            HStack(spacing: Spacing.sm) {
+                if let state = SpineState(wire: pane.state) {
                     StateMark(state: state).frame(width: 12, height: 12)
                     Text("\(state.word) · \(pane.elapsed)")
                         .font(Typography.font(.small))
                         .foregroundStyle(theme.agentMutedFg)
+                        .lineLimit(1)
+                }
+                if inspecting {
+                    Spacer(minLength: 0)
+                    HStack(spacing: Spacing.md) {
+                        Text("]] Next")
+                        Text("[[ Prev")
+                    }
+                    .font(Typography.monospacedSmall)
+                    .foregroundStyle(theme.agentMutedFg)
+                    .fixedSize()
                 }
             }
             HStack(spacing: Spacing.sm) {
@@ -109,10 +128,14 @@ struct SubagentPeekView: View {
                 HStack(spacing: Spacing.sm) {
                     Image(systemName: pane.briefOpen ? "chevron.down" : "chevron.right")
                     Text("Brief").font(Typography.font(.body, weight: .semibold))
-                    Text("za").font(Typography.monospacedSmall).foregroundStyle(theme.agentMutedFg)
+                    if inspecting {
+                        Text("za").font(Typography.monospacedSmall).foregroundStyle(theme.agentMutedFg)
+                    }
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Brief")
+            .help("Toggle brief (za)")
             if pane.briefOpen { detail(pane.brief) }
 
             Button { send(.inspect) } label: {
@@ -157,7 +180,27 @@ struct SubagentPeekView: View {
             if !pane.notice.isEmpty {
                 Text(pane.notice).font(Typography.font(.small)).foregroundStyle(theme.agentSecondaryFg)
             }
-            Text("Message this subagent").font(Typography.font(.small, weight: .medium))
+            if pane.editing || pane.sending {
+                Text("Message this subagent").font(Typography.font(.small, weight: .medium))
+            } else {
+                Button {
+                    send(.compose, row: pane.cursorRow, column: pane.cursorColumn)
+                } label: {
+                    HStack(spacing: Spacing.xs) {
+                        if inspecting {
+                            Text("i").font(Typography.monospacedSmall)
+                        }
+                        ViewThatFits(in: .horizontal) {
+                            Text("Message this subagent").fixedSize()
+                            Text("Message child").fixedSize()
+                        }
+                    }
+                    .font(Typography.font(.small, weight: .semibold))
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Message this subagent")
+                .help("Message this subagent (i)")
+            }
             if !pane.prompt.isEmpty || pane.editing {
                 ScrollViewReader { scroll in
                     ScrollView([.vertical, .horizontal]) {
@@ -175,18 +218,17 @@ struct SubagentPeekView: View {
                         if pane.editing { scroll.scrollTo(Int(row)) }
                     }
                 }
-            } else {
-                Button("Compose") { send(.compose) }
-                    .buttonStyle(.borderless)
-                    .help("Message this subagent (i)")
             }
             if pane.sending {
                 Text("Sending…").font(Typography.font(.small))
             } else if pane.editing {
-                Button("Send") { send(.submit) }
-                    .buttonStyle(.borderless)
-                    .disabled(pane.prompt.isEmpty)
-                    .help("Send to this subagent (Return)")
+                HStack(spacing: Spacing.sm) {
+                    Button("Send") { send(.submit) }
+                        .buttonStyle(.borderless)
+                        .disabled(pane.prompt.isEmpty)
+                        .help("Send to this subagent (Return)")
+                    Text("Esc · inspect").font(Typography.monospacedSmall).foregroundStyle(theme.agentMutedFg)
+                }
             }
         }
         .padding(Spacing.sm)

@@ -233,11 +233,11 @@ See [marks](marks.md#diagnostics) for underlines and signs.
 
 When a task fans out into subagents, each subagent can be inspected without leaving the parent conversation. `SPC a i`, or `↩` on a "Started ◐ Fact-Check Auditor" line, opens the subagent as a split on the right:
 
-- **Header**: breadcrumb (parent task › subagent), its state and time ("Done · worked 3m"), and a sibling strip of glyphs ("◐ ◐ ● ◐  3 of 4"). `]]` and `[[` step through siblings in place; each glyph is clickable.
-- **Brief**: what the parent asked, folded by default (`za`).
+- **Header**: breadcrumb (parent task › subagent), its state and time ("Done · worked 3m"), and a sibling strip of glyphs ("◐ ◐ ● ◐  3 of 4"). The visible `]]` Next and `[[` Prev hints explain how to step through siblings in place; each glyph is clickable. `q` Close returns to the parent conversation.
+- **Brief**: what the parent asked, folded by default. Its header teaches `za` and can be clicked to fold or unfold it.
 - **So far**: live activity as sentences with state glyphs.
 - **Result**: what it handed back to the parent.
-- **Composer**: "Message this subagent".
+- **Composer**: a distinct "Message this subagent" action teaches `i` and opens the exact child's draft. Return sends only from inside the child composer; Escape returns to inspection without losing the draft.
 
 The parent conversation reports progress as tool-step lines ("1 of 4 reports in"). There is no permanent third column of siblings; the full list is the tasks drawer's tree, one key away.
 

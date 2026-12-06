@@ -168,7 +168,7 @@ func TestSubagentPeekNarrowHeaderAndSiblingStripKeepChildIdentity(t *testing.T) 
 	}})
 	m = updated.(Model)
 	shown := m.View()
-	if !strings.Contains(ansi.Strip(shown.Content), "Terminal Audit ×") {
+	if !strings.Contains(ansi.Strip(shown.Content), "Terminal Audit q Close") {
 		t.Fatal("the narrow header lost the selected child name or its close control")
 	}
 	last := m.zones.Get(peekZone(protocol.SubagentPeekSibling, 17, "child-1", "child-16"))
@@ -201,7 +201,7 @@ func TestSubagentPeekCompactResultAndMessageAction(t *testing.T) {
 	m = updated.(Model)
 	shown := m.View()
 	screen := ansi.Strip(shown.Content)
-	for _, label := range []string{"Editorial and Jarg…", "Message subagent", "child goal."} {
+	for _, label := range []string{"Editorial and Jarg…", "i Message subagent", "]] Next", "[[ Prev", "Brief", "za", "q Close", "child goal."} {
 		if !strings.Contains(screen, label) {
 			t.Fatalf("compact split lost %q:\n%s", label, screen)
 		}
@@ -229,7 +229,7 @@ func TestSubagentPeekCompactResultAndMessageAction(t *testing.T) {
 	if !strings.Contains(screen, "reachable.") || !strings.Contains(screen, "Message subagent") {
 		t.Fatalf("scrolling the result lost its end or message action:\n%s", screen)
 	}
-	compose := m.zones.Get(peekZone(protocol.SubagentPeekCompose, 17, "child-a", "0/0"))
+	compose := m.zones.Get(peekZone(protocol.SubagentPeekCompose, 17, "child-a", "focus"))
 	if compose == nil {
 		t.Fatal("compact message action has no click target")
 	}
@@ -268,6 +268,58 @@ func TestSubagentPeekCompactResultAndMessageAction(t *testing.T) {
 	}
 	if screen := ansi.Strip(shown.Content); !strings.Contains(screen, "First result sentence") {
 		t.Fatalf("scrolling after resize did not reveal the start of the result:\n%s", screen)
+	}
+}
+
+func TestSubagentPeekInspectionActionsKeepExactTargetsInShortAndNormalPanes(t *testing.T) {
+	for _, size := range []struct{ width, height uint16 }{{70, 30}, {39, 20}, {20, 8}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			m := residentModel(t, 0)
+			updated, _ := m.Update(tea.WindowSizeMsg{Width: 150, Height: 38})
+			m = updated.(Model)
+			peek := peekChromeForTest(2, peekFocused|peekHasResult)
+			pane := &peek.Chrome.SubagentPeek.Panes[0]
+			pane.ParentRect = generated.Rect{Width: 24, Height: size.height}
+			pane.PeekRect = generated.Rect{Col: 25, Width: size.width, Height: size.height}
+			pane.CursorRow, pane.CursorColumn = 1, 3
+			updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{
+				beginFrame(1, 0), testThemeCommand(), peek,
+				conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 24, Height: int(size.height)}),
+				peekTranscriptForTest(replaceFrame(7, protocol.AgentChatMessage{ID: 3, Kind: agentKindAssistant, Text: "CHILD ACTIVITY"})), commitFrame(1),
+			}})
+			m = updated.(Model)
+			shown := m.View()
+			screen := ansi.Strip(shown.Content)
+			message := "i Message this subagent"
+			if size.width == 20 {
+				message = "i Message subagent"
+			}
+			for _, label := range []string{"q Close", "]] Next", "[[ Prev", "Brief", "za", message, "界é!", "CHILD ACTIVITY", "The first citations"} {
+				if !strings.Contains(screen, label) {
+					t.Fatalf("inspection lost %q:\n%s", label, screen)
+				}
+			}
+			for _, action := range []struct {
+				kind         protocol.SubagentPeekAction
+				zone, target string
+				row, column  uint32
+			}{
+				{protocol.SubagentPeekSibling, "child-a", "child-a", 0, 0},
+				{protocol.SubagentPeekBrief, "", "", 0, 0},
+				{protocol.SubagentPeekCompose, "focus", "", 1, 3},
+				{protocol.SubagentPeekClose, "", "", 0, 0},
+			} {
+				zone := m.zones.Get(peekZone(action.kind, 17, "child-b", action.zone))
+				if zone == nil {
+					t.Fatalf("missing exact action %v", action.kind)
+				}
+				shown.OnMouse(tea.MouseClickMsg{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+				want := protocol.EncodeGUISubagentPeekAction(action.kind, 17, "child-b", action.target, action.row, action.column)
+				if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+					t.Fatalf("action %v sent %x, want %x", action.kind, hit.packet, want)
+				}
+			}
+		})
 	}
 }
 

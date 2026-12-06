@@ -1,0 +1,38 @@
+import MingaProtocol
+@testable import MingaUI
+import SwiftUI
+import Testing
+import ViewInspector
+
+@Suite("Subagent inspection controls")
+struct SubagentPeekViewTests {
+    @Test("Inspection controls address the displayed child and resume its saved draft", arguments: [620, 220])
+    @MainActor func inspectionActions(width: Int) throws {
+        let rect = Wire.SubagentPeek.Rect(row: 0, col: 0, width: 40, height: 24)
+        let first = Wire.SubagentPeek.Sibling(token: "first", title: "Audit", state: 1)
+        let second = Wire.SubagentPeek.Sibling(token: "second", title: "Review", state: 1)
+        let pane = Wire.SubagentPeek.Pane(
+            windowID: 8, parentRect: rect, peekRect: rect, token: second.token,
+            parent: "Parent", title: second.title, state: 1, elapsed: "1s",
+            index: 2, siblings: [first, second], brief: "Inspect", result: "Report", prompt: "Saved draft",
+            cursorRow: 0, cursorColumn: 5, flags: 17, notice: ""
+        )
+        let spy = SpyEncoder()
+        let view = SubagentPeekView(pane: pane, transcript: AgentChatState(), sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        })
+        .environment(\.themeColors, ThemeColors())
+        .frame(width: CGFloat(width))
+        let buttons = try view.inspect().findAll(ViewType.Button.self)
+        for label in ["Audit", "Brief", "Message this subagent", "Close subagent peek"] {
+            let button = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == label })
+            try button.tap()
+        }
+        #expect(spy.actions == [
+            .subagentPeek(.sibling, windowID: 8, displayed: "second", target: "first", row: 0, column: 0),
+            .subagentPeek(.brief, windowID: 8, displayed: "second", target: "", row: 0, column: 0),
+            .subagentPeek(.compose, windowID: 8, displayed: "second", target: "", row: 0, column: 5),
+            .subagentPeek(.close, windowID: 8, displayed: "second", target: "", row: 0, column: 0)
+        ])
+    }
+}

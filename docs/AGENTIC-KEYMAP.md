@@ -174,7 +174,7 @@ In a file, the crossing in the gutter marks the start of a pending Minga change.
 
 **In a subagent peek**
 
-Click a **Started** row in the parent conversation to inspect that child. From the parent transcript, `Tab` cycles through visible Started rows and `↩` opens the selected one.
+Click a **Started** row in the parent conversation to inspect that child. From the parent transcript, `Tab` cycles through visible Started rows and `↩` opens the selected one. In the peek, click a sibling glyph, the Brief header, Message this subagent or Close to use the same actions as the keys below. Return sends only while editing the child draft.
 
 | Keys | Action |
 |------|--------|

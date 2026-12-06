@@ -134,7 +134,12 @@ func peekZonePacket(id string, column uint32, pane generated.SubagentPeekPane) [
 	}
 	kind := protocol.SubagentPeekAction(action)
 	target := parts[3]
-	if kind == protocol.SubagentPeekCompose {
+	if kind == protocol.SubagentPeekCompose && target == "focus" {
+		if pane.Token != parts[2] {
+			return nil
+		}
+		row, column, target = pane.CursorRow, pane.CursorColumn, ""
+	} else if kind == protocol.SubagentPeekCompose {
 		line, start, ok := strings.Cut(target, "/")
 		n, rowErr := strconv.ParseUint(line, 10, 32)
 		offset, offsetErr := strconv.ParseUint(start, 10, 32)
@@ -354,7 +359,11 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		}
 		return m.zones.Mark(peekZone(action, pane.WindowID, pane.Token, token), label)
 	}
-	const closeLabel = "×"
+	inspecting := pane.Flags&(peekFocused|peekEditing) == peekFocused
+	closeLabel := "×"
+	if inspecting {
+		closeLabel = "q Close"
+	}
 	titleGap := gap(spaceXS)
 	separator := titleGap + "›" + titleGap
 	titleRoom := width - displayWidth(closeLabel) - displayWidth(titleGap)
@@ -367,11 +376,12 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		close = text.Bold(true).Render(title) + titleGap + close
 	}
 	lines := []string{line(close)}
+	status := ""
 	state, ok := generated.SpineStateFromWire(pane.State)
 	if ok {
 		token := state.Token()
 		mark := base.Foreground(p.Role(token.Role)).Render(token.Glyph)
-		lines = append(lines, line(mark+text.Render(clipWithEllipsis(" "+token.Word+" · "+pane.Elapsed, width-displayWidth(mark)))))
+		status = line(mark + text.Render(clipWithEllipsis(" "+token.Word+" · "+pane.Elapsed, width-displayWidth(mark))))
 	}
 	var siblings strings.Builder
 	used := 0
@@ -400,6 +410,16 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		flushSiblings()
 	}
 	siblings.WriteString(count)
+	if inspecting {
+		hint := "]] Next" + gap(spaceXL) + "[[ Prev"
+		if used+len(count)+spaceXL.cols()+displayWidth(hint) <= width {
+			siblings.WriteString(gap(spaceXL) + text.Render(hint))
+		} else {
+			// Reuse the status row when the sibling strip cannot fit its keys.
+			status = ""
+			lines = append(lines, line(text.Render(hint)))
+		}
+	}
 	flushSiblings()
 	briefLabel := "▸ Brief" + gap(spaceXL) + "za"
 	if pane.Flags&peekBriefOpen != 0 {
@@ -408,25 +428,47 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	lines = append(lines, line(control(protocol.SubagentPeekBrief, "", text.Bold(true).Render(briefLabel))))
 	// Reserve the cursor row, action, transcript and a result body row before
 	// spending any remaining height on more draft rows or optional chrome.
-	actionRows := boolInt(pane.Flags&(peekEditing|peekSending) != 0)
-	draftReserve := boolInt(height > actionRows)
+	// In inspection, keep the action cues ahead of extra draft lines.
+	editing := pane.Flags&peekEditing != 0
+	sending := pane.Flags&peekSending != 0
+	actionRows := 1
+	draftReserve := boolInt((editing || pane.Prompt != "") && height > actionRows)
 	transcriptReserve := boolInt(height > actionRows+draftReserve)
 	resultReserve := boolInt(pane.Flags&peekHasResult != 0 && height > actionRows+draftReserve+transcriptReserve)
+	chromeReserve := 0
+	if inspecting {
+		chromeReserve = min(len(lines), max(height-actionRows-draftReserve-transcriptReserve-resultReserve, 0))
+	}
 	draft := strings.Split(pane.Prompt, "\n")
-	draftCount := min(min(len(draft), 3), max(height-actionRows-transcriptReserve-resultReserve, 0))
+	draftCount := min(min(len(draft), 3), max(height-actionRows-transcriptReserve-resultReserve-chromeReserve, 0))
+	if !editing && pane.Prompt == "" {
+		draftCount = 0
+	}
 	first := max(min(int(pane.CursorRow)-draftCount+1, len(draft)-draftCount), 0)
 	composer := make([]string, 0, draftCount+actionRows)
+	composerBase := base.Background(p.AgentCodeSurface())
+	composerText := composerBase.Foreground(p.AgentText())
+	composerLine := func(content string) string { return fitAgentTranscriptRow(content, width, composerBase) }
+	if !editing && !sending {
+		label := "Message this subagent"
+		key := ""
+		if inspecting {
+			key = "i "
+		}
+		if displayWidth(key+label) > width {
+			label = "Message subagent"
+		}
+		if displayWidth(key+label) > width {
+			label = "Message child"
+		}
+		content := composerText.Bold(true).Foreground(p.Accent()).Render(clipWithEllipsis(key+label, width))
+		composer = append(composer, control(protocol.SubagentPeekCompose, "focus", composerLine(content)))
+	}
 	for index, row := range draft[first : first+draftCount] {
 		start := 0
 		var content string
 		switch {
-		case pane.Prompt == "" && pane.Flags&peekEditing == 0:
-			label := "Message this subagent"
-			if displayWidth(label) > width {
-				label = "Message subagent"
-			}
-			content = text.Render(clipWithEllipsis(label, width))
-		case pane.Flags&peekEditing != 0 && first+index == int(pane.CursorRow):
+		case editing && first+index == int(pane.CursorRow):
 			cursor := min(int(pane.CursorColumn), len(row))
 			before, after := row[:cursor], row[cursor:]
 			used := displayWidth(before)
@@ -444,24 +486,28 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 				caret = rest[0]
 				after = after[len(caret):]
 			}
-			content = text.Render(before[start:]) + text.Reverse(true).Render(caret) + text.Render(after)
+			content = composerText.Render(before[start:]) + composerText.Reverse(true).Render(caret) + composerText.Render(after)
 		default:
-			content = text.Render(row)
+			content = composerText.Render(row)
 		}
-		composer = append(composer, control(protocol.SubagentPeekCompose, fmt.Sprintf("%d/%d", first+index, start), line(content)))
+		composer = append(composer, control(protocol.SubagentPeekCompose, fmt.Sprintf("%d/%d", first+index, start), composerLine(content)))
 	}
 	if pane.Flags&peekSending != 0 {
-		composer = append(composer, line(text.Render("Sending…")))
-	} else if pane.Flags&peekEditing != 0 {
-		send := control(protocol.SubagentPeekSubmit, "", text.Render("[Send]"))
+		composer = append(composer, composerLine(composerText.Render("Sending…")))
+	} else if editing {
+		send := control(protocol.SubagentPeekSubmit, "", composerText.Foreground(p.Accent()).Bold(true).Render("[Send]"))
 		hint := gap(spaceXL) + "Esc · inspect"
 		if displayWidth("[Send]")+displayWidth(hint) <= width {
-			send += text.Render(hint)
+			send += composerText.Render(hint)
 		}
-		composer = append(composer, line(send))
+		composer = append(composer, composerLine(send))
 	}
 	chromeBudget := height - len(composer) - transcriptReserve - resultReserve
-	resultHeading := resultReserve > 0 && chromeBudget > 0
+	// The status and Result heading yield before the existing action rows.
+	resultHeading := resultReserve > 0 && chromeBudget > 0 && (!inspecting || chromeBudget > len(lines))
+	if status != "" && chromeBudget-boolInt(resultHeading) > len(lines) {
+		lines = append(lines[:1], append([]string{status}, lines[1:]...)...)
+	}
 	chromeBudget -= boolInt(resultHeading)
 	lines = takeLines(lines, chromeBudget)
 	remaining := chromeBudget - len(lines)
