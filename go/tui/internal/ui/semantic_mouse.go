@@ -299,6 +299,9 @@ func (m Model) semanticMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 		return packet, true
 	}
 	if m.layout.footer.Contains(mouse.X, mouse.Y) {
+		if m.floatingOverlayContains(mouse.X, mouse.Y) {
+			return nil, false // Let the placed overlay receive the raw pointer event, not the covered modeline.
+		}
 		return m.footerMousePacket(msg)
 	}
 	return nil, false
@@ -1167,6 +1170,9 @@ func (m Model) modelineMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
+	if zone := m.zones.Get(zoneIDModelineMore); zone != nil && zone.InBounds(msg) {
+		return protocol.EncodeGUIExecuteCommand("inspect_modeline"), true
+	}
 	segments := make([]protocol.StatusSegment, 0, len(status.Left)+len(status.Right))
 	segments = append(segments, status.Left...)
 	segments = append(segments, status.Right...)
@@ -1194,6 +1200,11 @@ func (m Model) modelineMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 // modePillMousePacket answers a click on the mode pill even while a picker is open: the pill opens the picker's own
 // keys over it (docs/design/surfaces.md, Mouse), so the click must not count as a click outside the picker.
 func (m Model) modePillMousePacket(msg tea.MouseMsg) ([]byte, bool) {
+	if winner, ok := m.overlayWinner(); ok {
+		if rect, placed := m.surfaceScreenRect(winner.surfaceID); placed && rect.Contains(msg.Mouse().X, msg.Mouse().Y) {
+			return nil, false
+		}
+	}
 	status, ok := m.statusBar()
 	if !ok {
 		return nil, false

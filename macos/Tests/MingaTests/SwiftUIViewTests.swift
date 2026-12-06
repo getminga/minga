@@ -682,7 +682,7 @@ struct StatusBarViewViewTests {
         #expect(tiny.left.first { $0.segment.kind == "minga" }?.compact == true)
     }
 
-    @Test("Measured compact modeline keeps every editing fact and the exact command; overflow pages fit")
+    @Test("Measured compact modeline keeps every editing fact and the exact command; overflow keeps whole chips")
     @MainActor func richModelineFits() {
         var left = boardLeft
         left[1] = segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a a", label: "1 task needs you")
@@ -697,11 +697,29 @@ struct StatusBarViewViewTests {
         #expect(fitted.left.first { $0.segment.kind == "minga" }?.compact == true)
         let tiny = view.fittedSegments(width: 160)
         let budget = 160 - 2 * Spacing.sm - Spacing.md - ModelineMetrics.textWidth("More ›")
-        let pages = tiny.pages(width: budget, gap: Spacing.md, measure: ModelineMetrics.width)
-        #expect(pages.count > 1)
-        #expect(pages.flatMap(\.kinds) == tiny.kinds)
-        #expect(pages.allSatisfy { $0.width(gap: Spacing.md, measure: ModelineMetrics.width) <= budget })
-        #expect(pages.flatMap(\.left).first { $0.segment.kind == "filename" }?.segment == left[2])
+        let visible = tiny.prefix(width: budget, gap: Spacing.md, measure: ModelineMetrics.width)
+        #expect(visible.kinds == Array(tiny.kinds.prefix(visible.kinds.count)))
+        #expect(visible.kinds.count < tiny.kinds.count)
+        #expect(visible.width(gap: Spacing.md, measure: ModelineMetrics.width) <= budget)
+        #expect(visible.left.first?.segment == left[0])
+    }
+
+    @Test("More opens Inspect modeline even with an overlong identity and pending keys")
+    @MainActor func modelineOverflowAction() throws {
+        let spy = SpyEncoder()
+        let identity = "project_search_retry_timeout_policy.ex  distinct_directory_with_a_very_long_identity"
+        let state = statusBarState(leftSegments: [
+            boardLeft[0],
+            segment(1, identity, kind: "filename", command: "buffer_list", label: identity)
+        ])
+        state.pendingKeys = String(repeating: "9", count: 40)
+        let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+        let row = try sut.modelineRow(width: 160).environment(\.themeColors, ThemeColors()).inspect()
+        let more = try #require(row.findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Inspect modeline"
+        })
+        try more.tap()
+        #expect(spy.actions == [.executeCommand(name: "inspect_modeline")])
     }
 
     @Test("Notice reservation does not abbreviate essential labels that fit in the actual row")

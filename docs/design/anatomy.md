@@ -287,7 +287,7 @@ An unfocused hover with more documentation on macOS includes **Focus `K`** befor
 
 The section order is diagnostic, signature, docs, attribution, as in [surfaces.md](surfaces.md#hover). Headings use `body` semibold, prose `body`, code `Typography.monospacedSmall`, attribution `caption` in the secondary colour. Pointer tooltips in the TUI normally go to the echo line.
 
-On a narrow terminal, optional modeline segments can give way to the hover hint, but the segment under the pointer stays in place. When the full hint cannot fit in the echo lane, the existing bounded popup treatment shows its explanation and key above the modeline instead. Move off the modeline to restore the normal layout.
+On a narrow terminal, optional modeline segments can give way to a full hover hint, but the segment under the pointer stays in place. If the hint cannot fit, the echo area names Inspect modeline where there is room, otherwise the row stays as it was. The More control and `SPC h m` open the existing focused hover document, with its normal placement, focus, scrolling and hit containment. The document wraps long labels and keys without cutting them. No separate modeline overlay paints on pointer motion.
 
 The macOS card uses a border without a shadow, so it does not darken the text outside the card. Documentation and footer actions use the popup's text colour; links and actions are underlined.
 
@@ -305,7 +305,7 @@ What it measures, per frontend, theme and size:
 | One leading edge per key column; one baseline per row | within 0.5 pt, baselines from the font's ascender | exact, in cells |
 | Nothing clips; truncated text ends in `…` | a part outside its container | a label shown as a prefix without `…` |
 | Hit targets at least one row pitch tall | the modeline and its controls | not applicable |
-| Every part the semantic model shows is found | not applicable (the view reports its own frame) | a which-key panel, entry or left modeline segment not found in the cells is a finding, not a skipped rule |
+| Every part the semantic model shows is found | not applicable (the view reports its own frame) | a which-key panel or entry not found in the cells is a finding; an essential modeline segment is found either as a whole chip or behind a visible More control |
 | The same part measures the same everywhere | across scenarios at one theme and size | the same |
 
 Parts measured today: the which-key panel and its entries, and the modeline with its segments and controls. A closed fold's capsule and count are measured once a built storyboard scenario shows a fold; none does yet. A surface ticket that builds a part tags it on macOS (`.anatomyPart`), teaches the TUI locator in `go/tui/internal/ui/storyboard_parts_test.go` to find it by its semantic text, and adds its rules to the audit. The local check runs the audit after drawing both frontends.

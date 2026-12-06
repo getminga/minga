@@ -13,7 +13,6 @@ public enum ModelineFit {
         public let id: Int
         public let segment: Wire.StatusBarSegment
         public let compact: Bool
-        var limit: CGFloat? = nil
     }
 
     /// The kept segments, split back into the left and right clusters.
@@ -26,30 +25,21 @@ public enum ModelineFit {
 
         func width(gap: CGFloat, measure: (Wire.StatusBarSegment, Bool) -> CGFloat) -> CGFloat {
             let kept = left + right
-            return kept.reduce(0) { $0 + ($1.limit ?? measure($1.segment, $1.compact)) } + CGFloat(max(0, kept.count - 1)) * gap
+            return kept.reduce(0) { $0 + measure($1.segment, $1.compact) } + CGFloat(max(0, kept.count - 1)) * gap
         }
 
-        // The overflow control cycles whole segments without changing their
-        // command or their accessibility label. An individually overlong
-        // segment gets an explicit middle ellipsis on its own page.
-        func pages(width: CGFloat, gap: CGFloat, measure: (Wire.StatusBarSegment, Bool) -> CGFloat) -> [Result] {
-            var pages: [Result] = []
-            var current: [Fitted] = []
+        // Show only whole chips before More, which opens the complete modeline document.
+        func prefix(width: CGFloat, gap: CGFloat, measure: (Wire.StatusBarSegment, Bool) -> CGFloat) -> Result {
+            var kept: [Fitted] = []
             var used: CGFloat = 0
-            for var kept in left + right {
-                let size = measure(kept.segment, kept.compact)
-                if !current.isEmpty && used + gap + size > width {
-                    pages.append(Result(left: current, right: []))
-                    current = []
-                    used = 0
-                }
-                if !current.isEmpty { used += gap }
-                if size > width { kept.limit = width }
-                used += min(size, width)
-                current.append(kept)
+            for item in left + right {
+                let size = measure(item.segment, item.compact) + (kept.isEmpty ? 0 : gap)
+                if used + size > width { break }
+                used += size
+                kept.append(item)
             }
-            if !current.isEmpty { pages.append(Result(left: current, right: [])) }
-            return pages
+            let split = min(left.count, kept.count)
+            return Result(left: Array(kept.prefix(split)), right: Array(kept.dropFirst(split)))
         }
     }
 
@@ -133,7 +123,6 @@ struct ModelineSegmentView: View {
     let mode: EditorMode
     let barHeight: CGFloat
     let sendAction: ViewActionHandler<StatusBarView.Action>?
-    var limit: CGFloat? = nil
 
     @Environment(\.themeColors) private var theme
 
@@ -177,12 +166,11 @@ struct ModelineSegmentView: View {
                             .foregroundStyle(foreground)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .fixedSize(horizontal: limit == nil, vertical: false)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
             }
         }
-        .frame(maxWidth: limit, alignment: .leading)
         .frame(height: barHeight)
         .contentShape(Rectangle())
         .anatomyPart("modeline.segment", text: "\(segment.kind): \(words)")

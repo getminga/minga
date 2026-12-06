@@ -205,6 +205,7 @@ Click a **Started** row in the parent conversation to inspect that child. From t
 | `SPC h v` | Describe an option |
 | `SPC h a` | Search commands and options by word |
 | `SPC h l` | Show your recent keystrokes |
+| `SPC h m` | Inspect the complete modeline, including facts that do not fit and their keys; also works in Visual mode. Scroll with `j` / `k`, return with `q` or `esc` |
 | `SPC h r` | Reload your config |
 | `SPC h t` | Pick a theme |
 | `SPC h T` | Start the interactive tutorial |

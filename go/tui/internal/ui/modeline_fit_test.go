@@ -97,40 +97,49 @@ func TestRichModelineFitsEssentialFactsAndExactTargets(t *testing.T) {
 	}
 	updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY}))
 	hovered := updated.(Model)
-	if got := ansi.Strip(hovered.View().Content); !strings.Contains(got, "SPC ,") || !strings.Contains(got, "project_search_timeout_and_retry_policy.ex") {
-		t.Fatalf("the compact filename needs its full hover explanation")
+	if got := ansi.Strip(hovered.View().Content); strings.Contains(got, "project_search_timeout_and_retry_policy.ex") {
+		t.Fatalf("an unfit hover must not paint a separate overlay")
 	}
 }
 
-func TestModelineOverflowPagesExposeEveryEssentialSegment(t *testing.T) {
+func TestModelineOverflowOpensSharedInspectionAndRestoresFullRowOnResize(t *testing.T) {
 	status := richModeline()
 	model := New(32, 24, nil)
 	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
 	model.layout = model.computeLayout()
-	seen := map[string]bool{}
-	for range 12 {
-		view := model.View()
-		footer := ansi.Strip(model.footerLines()[0])
-		if ansi.StringWidth(footer) != 32 || !strings.Contains(footer, "More ›") {
-			t.Fatalf("overflow control must remain visible: %q", footer)
-		}
-		for _, fact := range []string{"NORMAL", "◉ 1", "search ●", "change 1/2", "◐ 2/3", "E 1", "config: defaults"} {
-			seen[fact] = seen[fact] || strings.Contains(footer, fact)
-		}
-		zone := waitForZone(t, model, zoneIDModelineMore)
-		next, _ := updateFromPublishedView(model, view, tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft}))
-		model = next.(Model)
+	_ = model.View()
+	footer := ansi.Strip(model.footerLines()[0])
+	if ansi.StringWidth(footer) != 32 || !strings.Contains(footer, "More ›") || !strings.Contains(footer, "NORMAL") {
+		t.Fatalf("overflow control must remain visible beside whole chips: %q", footer)
 	}
-	for fact, found := range seen {
-		if !found {
-			t.Errorf("overflow never exposed %q", fact)
-		}
+	zone := waitForZone(t, model, zoneIDModelineMore)
+	packet, handled := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft}))
+	if !handled || string(packet) != string(protocol.EncodeGUIExecuteCommand("inspect_modeline")) {
+		t.Fatalf("More must open the same BEAM command as the keyboard, got %v", packet)
 	}
-	// The cycle returns to the initial page and resizing removes the continuation.
 	next, _ := model.Update(tea.WindowSizeMsg{Width: 150, Height: 38})
-	footer := ansi.Strip(next.(Model).footerLines()[0])
+	footer = ansi.Strip(next.(Model).footerLines()[0])
 	if strings.Contains(footer, "More ›") || !strings.Contains(footer, status.Left[2].Text) || !strings.Contains(footer, "config: defaults") {
 		t.Fatalf("widening should restore the full modeline: %q", footer)
+	}
+}
+
+func TestModelineMoreDoesNotClaimACoveredCell(t *testing.T) {
+	model := New(32, 10, nil)
+	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: richModeline()}
+	model.layout = model.computeLayout()
+	_ = model.View()
+	zone := waitForZone(t, model, zoneIDModelineMore)
+	model.chrome[generated.OPGuiHoverPopup] = protocol.ChromePayload{Hover: protocol.HoverPopup{
+		Visible: true, Focused: true, Lines: []protocol.RichLine{{Segments: []protocol.RichSegment{{Text: "Modeline"}}}},
+	}}
+	model.surfacePlacements = []generated.SurfacePlacement{{
+		SurfaceID: surfaceIDHoverPopup, Z: 290,
+		Rect: generated.Rect{Row: uint16(zone.StartY - model.layout.grid.Y), Width: 32, Height: 1},
+	}}
+	click := tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft})
+	if packet, handled := model.semanticMousePacket(click); handled || packet != nil {
+		t.Fatalf("a covered More cell belongs to the placed hover, not the modeline: %v", packet)
 	}
 }
 
@@ -139,7 +148,7 @@ func TestModelineMinimumWidthStillShowsTheOverflowControlWithPendingKeys(t *test
 	status := richModeline()
 	status.PendingKeys = strings.Repeat("9", 40)
 	footer := ansi.Strip(model.renderStatusSegments(status))
-	if ansi.StringWidth(footer) != modelineMinimumWidth || !strings.Contains(footer, "More ›") {
+	if ansi.StringWidth(footer) != modelineMinimumWidth || !strings.Contains(footer, "More") || !strings.Contains(footer, "NORMAL") {
 		t.Fatalf("pending keys must not clip the continuation affordance: %q", footer)
 	}
 }

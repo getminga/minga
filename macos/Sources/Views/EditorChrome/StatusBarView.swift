@@ -1,6 +1,6 @@
 /// The modeline: the one place Minga's state is always visible.
 ///
-/// The BEAM sends ordered segments with drop ranks (`Wire.StatusBarSegment`). This view measures the width it has (ADR-0001) and applies the ranks, lowest first, until the row fits. Mode, needs-you, the file name, change position, errors and persistent problems never drop. Each segment is a button that does what its key does, with a tooltip naming its meaning and key, and a VoiceOver label and hint. See docs/design/surfaces.md (Modeline) and docs/design/anatomy.md (Modeline segments).
+/// The BEAM sends ordered segments with drop ranks (`Wire.StatusBarSegment`). This view measures the width it has (ADR-0001) and applies the ranks, lowest first. Mode, needs-you, the file name, change position, errors and persistent problems take precedence. If the compact forms still cannot fit, More opens the BEAM's focused inspection. Each actionable segment is a button that does what its key does, with a tooltip naming its meaning and key, and a VoiceOver label and hint. See docs/design/surfaces.md (Modeline) and docs/design/anatomy.md (Modeline segments).
 
 import AppKit
 import SwiftUI
@@ -24,7 +24,6 @@ public struct StatusBarView: View {
     public let state: StatusBarState
     public var feedbackState: FeedbackState?
     @Environment(\.themeColors) private var theme
-    @State private var modelinePage = 0
 
     public let sendAction: ViewActionHandler<Action>?
 
@@ -43,8 +42,6 @@ public struct StatusBarView: View {
         .frame(height: barHeight)
         .anatomyPart("modeline")
         .background(theme.modelineBarBg)
-        .onChange(of: state.modelineLeftSegments) { _, _ in modelinePage = 0 }
-        .onChange(of: state.modelineRightSegments) { _, _ in modelinePage = 0 }
         .focusable(false)
         .focusEffectDisabled()
     }
@@ -66,14 +63,14 @@ public struct StatusBarView: View {
     }
 
     /// The left cluster at the leading inset, the echo text between, then pending keys and the right cluster at the trailing inset.
-    private func modelineRow(width: CGFloat) -> some View {
+    func modelineRow(width: CGFloat) -> some View {
         let budget = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
         let full = fittedSegments(width: width)
         let moreLabel = "More ›"
         let moreWidth = ModelineMetrics.textWidth(moreLabel) + Spacing.md
         let overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > budget
-        let pages = overflow ? full.pages(width: max(0, budget - moreWidth), gap: Spacing.md, measure: ModelineMetrics.width) : [full]
-        let fitted = pages.isEmpty ? full : pages[modelinePage % pages.count]
+            || ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) > width / 3
+        let fitted = overflow ? full.prefix(width: max(0, budget - moreWidth), gap: Spacing.md, measure: ModelineMetrics.width) : full
         let available = max(0, budget - fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) - (overflow ? moreWidth : 0))
         let echo = min(echoWidth(in: width), available)
 
@@ -95,7 +92,7 @@ public struct StatusBarView: View {
             cluster(fitted.right)
             if overflow {
                 Button {
-                    modelinePage = (modelinePage + 1) % max(pages.count, 1)
+                    sendAction?(.executeCommand(name: "inspect_modeline"))
                 } label: {
                     Text(moreLabel)
                         .font(Typography.font(.small))
@@ -104,9 +101,9 @@ public struct StatusBarView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(theme.modelineBarFg)
-                .help("More essential modeline facts")
+                .help("Inspect modeline")
                 .focusable(false)
-                .accessibilityLabel("Next modeline page")
+                .accessibilityLabel("Inspect modeline")
                 .pointingHandCursor()
                 .padding(.leading, Spacing.md)
                 .anatomyPart("modeline.control", text: moreLabel)
@@ -115,13 +112,12 @@ public struct StatusBarView: View {
         }
         .padding(.horizontal, Spacing.sm)
         .frame(width: width, height: barHeight, alignment: .leading)
-        .onChange(of: width) { _, _ in modelinePage = 0 }
     }
 
     private func cluster(_ fitted: [ModelineFit.Fitted]) -> some View {
         HStack(spacing: Spacing.md) {
             ForEach(fitted) { kept in
-                ModelineSegmentView(segment: kept.segment, compact: kept.compact, mode: state.mode, barHeight: barHeight, sendAction: sendAction, limit: kept.limit)
+                ModelineSegmentView(segment: kept.segment, compact: kept.compact, mode: state.mode, barHeight: barHeight, sendAction: sendAction)
             }
         }
         .fixedSize(horizontal: true, vertical: false)

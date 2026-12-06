@@ -522,7 +522,12 @@ defmodule Minga.Test.Storyboard.Render do
   @spec extra_targets(String.t()) :: [target()]
   defp extra_targets(@compact_macos_scenario), do: [macos_target(@compact_macos_size)]
 
-  defp extra_targets(id) when id in ["edit.modeline.essential", "edit.modeline.checker_failed"] do
+  defp extra_targets(id)
+       when id in [
+              "edit.modeline.essential",
+              "edit.modeline.checker_failed",
+              "edit.modeline.inspect"
+            ] do
     for theme <- @themes, do: %{macos_target(@compact_macos_size) | theme: theme}
   end
 

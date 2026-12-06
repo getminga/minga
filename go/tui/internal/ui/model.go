@@ -150,7 +150,6 @@ type Model struct {
 	resyncPending bool
 	// modelineHoverSegment is the 1-based index of the modeline segment under the pointer, 0 for none: a local hover preview whose text is read from the current segments.
 	modelineHoverSegment int
-	modelinePage         int
 	// lastFrameOutcome is set by the production transaction gate itself. Corpus
 	// tests observe it after submission; they never infer or pre-populate status.
 	lastFrameOutcome renderframe.Outcome
@@ -409,7 +408,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.modelinePage = 0
 		m.modelineHoverSegment = 0
 		// Resize is a structural change: every cached line was composed at the
 		// old width, so drop the cache and take the full composition path
@@ -623,13 +621,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.sendSemanticInput(packet)
 				}
 				break // Covered Git cells do not fall through to the editor.
-			}
-		}
-		if press && click.Button == tea.MouseLeft && !m.pickerVisible() && !m.whichKeyVisible() {
-			if zone := m.zones.Get(zoneIDModelineMore); zone != nil && zone.InBounds(msg) {
-				m.modelinePage++
-				m.modelineHoverSegment = 0
-				break
 			}
 		}
 		if hit.sidebarModal {
@@ -1201,7 +1192,6 @@ func (m *Model) applyMutation(command protocol.Command) {
 		if command.Chrome.Opcode == generated.OPGuiStatusBar {
 			old := m.chrome[generated.OPGuiStatusBar].Status
 			if !slices.Equal(old.Left, command.Chrome.Status.Left) || !slices.Equal(old.Right, command.Chrome.Status.Right) {
-				m.modelinePage = 0
 				m.modelineHoverSegment = 0
 			}
 			previous, _ := reviewModelineTarget(m.chrome[generated.OPGuiStatusBar].Status)

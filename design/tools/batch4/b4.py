@@ -106,7 +106,7 @@ rows='''<div style="padding:4px 0;font-size:12.5px">
 <div style="height:24px;display:flex;align-items:center;gap:10px;padding:0 14px">%s<span style="color:#dcdce2">Update the agent docs</span><span style="flex:1"></span><span style="color:#8f8d88">Done</span></div></div>'''%(B.st("Needs you",12),B.st("Working",12),B.st("Done",12))
 dr=drawer(("*minga-tasks*","Minga Tasks"),'',f'{hint("↩","open")}{sp()}{hint("q","close")}',rows,h=118)
 macn=macwin(editor_area(code(6))+dr+narrow_ml(),title="chrome_state.ex",path="…/session",w=1060,h=380)
-mac=f'<div style="display:flex;gap:22px;align-items:flex-start">{macn}<div class="ex" style="width:300px;padding-top:4px"><h4>Dropped, in order</h4><div>1. filetype (Elixir)</div><div>2. position (240:31)</div><div>3. git (main +11)</div><div>4. Minga\'s words: "Minga here 2/3" becomes the glyph and 2/3</div><h4 style="margin-top:10px">Never dropped</h4><div>mode, needs-you, the file name, errors</div><div style="margin-top:10px">The title path shortens from the left with an ellipsis; the file name never does. Drawer rows truncate the goal, never the state word.</div></div></div>'
+mac=f'<div style="display:flex;gap:22px;align-items:flex-start">{macn}<div class="ex" style="width:300px;padding-top:4px"><h4>Dropped, in order</h4><div>1. filetype (Elixir)</div><div>2. position (240:31)</div><div>3. git (main +11)</div><div>4. Minga\'s words: "Minga here 2/3" becomes the glyph and 2/3</div><div style="margin-top:10px">Mode, needs-you, file identity, change and errors take precedence. If even the compact facts cannot fit, More opens the focused modeline document. The title path shortens from the left with an ellipsis. Drawer rows truncate the goal, never the state word.</div></div></div>'
 g=tgrid(80,20); tcode(g,9,dim=False,width=80)
 d=tbox(g,0,6,80,[("*minga-tasks*",G.SUB),("  Minga Tasks",G.TXT,"b")],[("↩",G.TXT),(" open  ",G.DIM),("q",G.TXT),(" close",G.DIM)])
 d.bgrow(1,1,78,"#3a3120"); d.segs(1,2,[("◉ ",G.AMBER,"#3a3120"),("Add tests for the usage-limit…",G.TXT,"#3a3120","b")]); d.put(1,68,"Needs you",G.AMBER,"#3a3120")
@@ -115,9 +115,17 @@ d.segs(3,2,[("● ",G.GREEN),("Update the agent docs",G.CODE)]); d.put(3,74,"Don
 blit(g,d,11)
 tml(g,18,"NORMAL",[(" ◉ 1 ",G.AMBER,"#3a3120","b"),(" chrome_state.ex ",G.TXT,"#30313a","b"),(" change 1/2 ",G.PURPLE,"#2e2840"),(" ◐ 2/3 ",G.PURPLE,"#25262c"),(" E 1 ",G.RED,"#3a2328","b")])
 g.fill(19,0,80,"#1e1f24")
-write("Batch4_windows_narrow.dc.html",board("Batch 4: a narrow window",("1280 pt window (drawn at 1060 px)","the modeline drops segments in the fixed order; the drawer truncates goals, not states"),mac,"",tterm(g,"TUI 80 × 24","same order at 80 columns"),
- [("(any key)","unchanged: narrowing changes presentation only"),("SPC a a, SPC ,, SPC o t","the same drawers, at full window width")],
- "Breakpoints follow width, not device: at 1440 pt everything shows; below about 1360 pt filetype and position go; below about 1180 pt git goes; below about 1000 pt Minga's words collapse to the glyph and 2/3. In the TUI the same ladder runs at 140, 120, 100 and 80 columns."))
+tiny=tgrid(32,10); tcode(tiny,9,dim=False,width=32)
+tml(tiny,9,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b")],right="More ›")
+details=tgrid(32,10); tcode(details,9,dim=False,width=32)
+tml(details,9,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b")],right="More ›")
+details.bgrow(1,0,32,SURF); details.put(1,0,"j/k scroll · q close",G.TXT,SURF,"b")
+for row,line in enumerate(["Modeline","Normal mode","1 task needs you · SPC a a","project_search_retry_timeout_","policy.ex  search, unsaved ·","SPC ,"],2):
+    details.bgrow(row,0,32,SURF); details.put(row,0,line,G.CODE,SURF)
+overflow_example=tterms((g,"TUI 80 × 20","same ladder at 80 columns"),(tiny,"TUI 32 × 10","whole chips and More"),(details,"Inspect modeline","the existing focused document scrolls every continuation"))
+write("Batch4_windows_narrow.dc.html",board("Batch 4: a narrow window",("1280 pt window (drawn at 1060 px)","the modeline drops segments in the fixed order; the drawer truncates goals, not states"),mac,"",overflow_example,
+ [("(any key)","unchanged: narrowing changes presentation only"),("SPC h m or More ›","read complete modeline facts and keys; j/k scroll, q/esc return"),("SPC a a, SPC ,, SPC o t","the same drawers, at full window width")],
+ "Breakpoints follow measured width, not device. If even compact essentials exceed the row, keep whole chips and use the existing focused hover, without changing the original selection. At 20 columns, the control reads More. The same keyboard and pointer routes work on macOS."))
 
 # ===== 2. search empties
 mb=minibuf(f'<span style="color:#6cb8f5">/</span><span style="color:#ecebe8;font-family:ui-monospace,monospace">limit_lable</span><span style="color:#e5707a">no matches in this buffer</span><span style="flex:1"></span>{hint("SPC s p","search the project")}{sp()}{hint("esc","cancel")}')

@@ -77,41 +77,41 @@ defmodule MingaEditor.Input.WhichKey do
         0
       )
       when is_pid(buffer),
-      do: open_visual_review(state, buffer)
+      do: open_visual_leader(state, buffer)
 
   def handle_key(state, _codepoint, _modifiers), do: {:passthrough, state}
 
-  @spec open_visual_review(state(), pid()) :: MingaEditor.Input.Handler.result()
-  defp open_visual_review(state, buffer) do
+  @spec open_visual_leader(state(), pid()) :: MingaEditor.Input.Handler.result()
+  defp open_visual_leader(state, buffer) do
     root = Minga.Keymap.leader_trie(state.interaction.keymap_server)
+    version = Buffer.version(buffer)
 
-    case Bindings.lookup(root, {?a, 0}) do
-      {:prefix, group} ->
-        version = Buffer.version(buffer)
-
-        review_root =
-          Enum.reduce(group.children, Bindings.new(), fn
+    visual_root =
+      Enum.reduce(root.children, Bindings.new(), fn
+        {group_key, group}, acc ->
+          Enum.reduce(group.children, acc, fn
             {key, %{command: command, description: description}}, acc
-            when command in [:keep_minga_change, :reject_minga_change] ->
+            when group_key == {?a, 0} and command in [:keep_minga_change, :reject_minga_change] ->
               Bindings.bind(
                 acc,
-                [{?a, 0}, key],
+                [group_key, key],
                 {:review_visual, buffer, version, command},
                 description
               )
 
+            {key, %{command: :inspect_modeline, description: description}}, acc
+            when group_key == {?h, 0} ->
+              Bindings.bind(acc, [group_key, key], :inspect_modeline, description)
+
             _binding, acc ->
               acc
           end)
+      end)
 
-        if map_size(review_root.children) > 0 do
-          {:handled, Commands.execute(state, {:leader_start, review_root, ["SPC"]})}
-        else
-          {:passthrough, state}
-        end
-
-      _ ->
-        {:passthrough, state}
+    if map_size(visual_root.children) > 0 do
+      {:handled, Commands.execute(state, {:leader_start, visual_root, ["SPC"]})}
+    else
+      {:passthrough, state}
     end
   end
 

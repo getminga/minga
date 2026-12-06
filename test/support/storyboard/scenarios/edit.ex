@@ -19,6 +19,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
   @search Session.default_file()
   @rich_file "lib/ledger/search/project_search_retry_timeout_policy.ex"
   @rich_companion "lib/ledger/fallback/project_search_retry_timeout_policy.ex"
+  @inspection_file "lib/ledger/distinct_directory_with_a_very_long_identity/project_search_retry_timeout_policy.ex"
   @rich_source Path.join(Session.fixture_project(), @search)
   @external_resource @rich_source
   @rich_content File.read!(@rich_source)
@@ -161,6 +162,24 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           end)
         ]
       ),
+      Entry.built("edit.modeline.inspect",
+        start: rich_start(:config, @inspection_file),
+        reach: "esc g g ] h z z SPC h m",
+        recognize: fn model ->
+          match?(%{focused?: true}, model.ui.hover_popup) and
+            Enum.any?(model.ui.hover_popup.content_lines, fn line ->
+              Enum.any?(line.segments, &(&1.text == "Modeline"))
+            end)
+        end,
+        checks: [
+          Check.new("the modeline facts open in the ordinary focused hover", fn model ->
+            assert Model.open?(model, :hover_popup)
+            assert model.focus.surface == :hover_popup
+            assert model.mode == :normal
+            model
+          end)
+        ]
+      ),
       Entry.built("edit.modeline.checker_failed",
         start: rich_start(:lsp),
         reach: "esc g g ] h z z",
@@ -174,10 +193,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
     ]
   end
 
-  @spec rich_start(:config | :lsp) :: keyword()
-  defp rich_start(problem) do
+  @spec rich_start(:config | :lsp, String.t()) :: keyword()
+  defp rich_start(problem, file \\ @rich_file) do
     [
-      file_name: @rich_file,
+      file_name: file,
       content: @rich_content,
       minga: {:thinking, :in_file},
       tasks: [{"Add tests for the usage-limit classifier", :needs_you}],
@@ -192,7 +211,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
         ]
       ],
       diagnostics: [
-        {@rich_file,
+        {file,
          [
            %Diagnostic{
              range: %{start_line: 295, start_col: 15, end_line: 295, end_col: 21},

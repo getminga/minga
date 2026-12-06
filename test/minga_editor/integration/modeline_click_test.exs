@@ -12,6 +12,113 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
+  alias MingaEditor.HoverPopup
+  alias MingaEditor.HoverPopup.Presenter
+
+  test "the keyboard and More inspect the same rich facts without losing a visual selection" do
+    session =
+      Registry.drive("edit.modeline.essential", rendering: :enabled, width: 80, height: 24)
+
+    try do
+      visual = Session.press(session, "v l")
+      before = Session.model(visual)
+      assert before.mode == :visual
+
+      keyboard = Session.press(visual, "SPC h m")
+      assert %{focused?: true} = Session.model(keyboard).ui.hover_popup
+      keyboard_text = HoverPopup.copy_text(inspection(keyboard))
+
+      for fact <- Model.modeline_segments(before) do
+        if fact.drop == 0 or fact.id == :minga do
+          assert keyboard_text =~ fact.label
+          assert keyboard_text =~ fact.key
+        end
+      end
+
+      closed = Session.press(keyboard, "q")
+      refute Model.open?(Session.model(closed), :hover_popup)
+
+      pointer = Session.click(closed, {:gui_action, {:execute_command, "inspect_modeline"}})
+      assert HoverPopup.copy_text(inspection(pointer)) == keyboard_text
+      restored = Session.model(Session.press(pointer, "esc"))
+      assert restored.mode == :visual
+      assert restored.focus == before.focus
+      assert restored.window.cursor == before.window.cursor
+      assert restored.ui.status_bar.data.selection == before.ui.status_bar.data.selection
+    after
+      Session.stop(session)
+    end
+  end
+
+  test "tiny inspection traverses every wrapped row of a long file qualifier and pending keys" do
+    qualifier = "distinct_directory_with_a_very_long_identity"
+    filename = "project_search_retry_timeout_policy.ex"
+
+    session =
+      Registry.drive("edit.modeline.inspect", rendering: :enabled, width: 80, height: 24)
+
+    try do
+      session = session |> Session.press("q") |> Session.resize(20, 4)
+
+      pending = String.duplicate("9", 40)
+      session = Session.press(session, Enum.join(String.graphemes(pending), " "))
+      before = Session.model(session)
+      assert before.ui.status_bar.data.pending_keys == pending
+
+      session = Session.click(session, {:gui_action, {:execute_command, "inspect_modeline"}})
+      popup = inspection(session)
+      assert popup.focused
+      complete = HoverPopup.copy_text(popup)
+      assert complete =~ "#{filename}  #{qualifier}"
+      assert complete =~ "SPC ,"
+      assert complete =~ "Pending keys: #{pending}"
+
+      for fact <- Model.modeline_segments(before) do
+        if fact.drop == 0 or fact.id == :minga do
+          assert complete =~ fact.label
+          assert complete =~ fact.key
+        end
+      end
+
+      assert {_row, _col, width, height} = Presenter.terminal_box(popup, {4, 20})
+      assert width <= 20 and height <= 3
+
+      {session, pages} = inspect_rows(session, [], 120)
+      assert Enum.join(pages) == String.replace(complete, "\n", "")
+      assert length(pages) > 10
+
+      previous = inspection(session)
+      session = Session.press(session, "k")
+
+      assert inspection(session).terminal_scroll_byte != previous.terminal_scroll_byte or
+               inspection(session).scroll_offset != previous.scroll_offset
+
+      refute Model.open?(Session.model(Session.press(session, "q")), :hover_popup)
+    after
+      Session.stop(session)
+    end
+  end
+
+  defp inspection(session),
+    do: EditorCase.editor_state(session.ctx).shell_runtime.state.hover_popup
+
+  defp inspect_rows(_session, _rows, 0), do: flunk("inspection never reached its last page")
+
+  defp inspect_rows(session, rows, limit) do
+    before = inspection(session)
+    assert %{focused?: true, content_lines: [line]} = Session.model(session).ui.hover_popup
+    row = Enum.map_join(line.segments, & &1.text)
+    next = Session.press(session, "j")
+    after_scroll = inspection(next)
+    rows = [row | rows]
+
+    if {before.scroll_offset, before.terminal_scroll_byte} ==
+         {after_scroll.scroll_offset, after_scroll.terminal_scroll_byte} do
+      {next, Enum.reverse(rows)}
+    else
+      inspect_rows(next, rows, limit - 1)
+    end
+  end
 
   test "clicking the file segment opens the switcher, as SPC , does" do
     session = Session.start() |> Session.open_file()

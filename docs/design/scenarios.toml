@@ -318,8 +318,27 @@ exits = [
   { key = "SPC a a", click = "modeline needs-you segment", to = "minga.tasks.needs_you" },
   { key = "SPC ,", click = "modeline filename segment", to = "files.switcher" },
   { key = "SPC c x", click = "modeline error segment", to = "code.diagnostics.list" },
+  { key = "SPC h m", click = "modeline More or mode pill › Help › Inspect modeline", to = "edit.modeline.inspect" },
 ]
 notes = "The normal and compact renders exercise the rank ladder with real concurrent facts. The file's distinguishing directory and unsaved mark survive compaction, along with the plan step and change position."
+
+[[scenario]]
+id = "edit.modeline.inspect"
+journey = "edit"
+title = "Inspect complete modeline facts"
+surfaces = ["modeline", "hover_popup"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_windows_narrow.dc.html", tui = "Batch4_windows_narrow.dc.html" }
+reached_by = "SPC h m or the More control when the full editing modeline cannot fit"
+transient = true
+exits = [
+  { key = "j / k, ⌃D / ⌃U", click = "scroll", to = "edit.modeline.inspect" },
+  { key = "q", to = "edit.modeline.essential", keyboard_only = "esc does the same" },
+  { key = "esc", click = "click outside", to = "edit.modeline.essential" },
+]
+notes = "The focused hover wraps and scrolls the complete semantic explanations and keys, including the duplicate file's identity. It leaves the caret and selection in place."
 
 [[scenario]]
 id = "edit.modeline.checker_failed"

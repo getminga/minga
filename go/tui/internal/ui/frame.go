@@ -39,9 +39,6 @@ func (m Model) composeFrameCovering(content string, menu *lipgloss.Layer, covers
 		overlays = append(overlays, output)
 	}
 	overlays = append(overlays, m.floatingOverlayLayers()...)
-	if hover := m.modelineHoverLayer(); hover != nil {
-		overlays = append(overlays, hover)
-	}
 	indexed := m.colorProfile == colorprofile.ANSI256 || m.colorProfile == colorprofile.ANSI
 	if covers && len(overlays) == 0 && menu == nil && frameFastPath {
 		// Full-width content hides the background layer. Only indexed color needs to inspect those cells before output.
