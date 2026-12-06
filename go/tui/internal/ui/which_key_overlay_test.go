@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
@@ -58,6 +59,8 @@ func whichKeyModel(width, height uint16) Model {
 func TestWhichKeyPanelIsFullWidthAboveTheModelineWithoutAShadow(t *testing.T) {
 	for _, size := range [][2]uint16{{80, 24}, {120, 40}, {150, 38}} {
 		model := whichKeyModel(size[0], size[1])
+		updated, _ := model.Update(tea.ColorProfileMsg{Profile: colorprofile.TrueColor})
+		model = updated.(Model)
 		layer := model.floatingWhichKeyLayer()
 		if layer == nil {
 			t.Fatalf("%v: which-key layer did not render", size)
@@ -69,10 +72,12 @@ func TestWhichKeyPanelIsFullWidthAboveTheModelineWithoutAShadow(t *testing.T) {
 		if bottom := layer.GetY() + lipgloss.Height(content); bottom != int(size[1])-model.footerRows() {
 			t.Fatalf("%v: panel ends on row %d, want directly above the modeline at %d", size, bottom, int(size[1])-model.footerRows())
 		}
-		for _, l := range model.floatingOverlayLayers() {
-			if l.GetZ() == whichKeyLayerZ-1 {
-				t.Fatalf("%v: which-key must not cast a shadow over the modeline", size)
-			}
+		drawn := strings.Split(ansi.Strip(model.View().Content), "\n")
+		// Compare the actual footer to the same model without which-key.
+		delete(model.chrome, generated.OPGuiWhichKey)
+		resting := strings.Split(ansi.Strip(model.View().Content), "\n")
+		if drawn[model.layout.footer.Y] != resting[model.layout.footer.Y] {
+			t.Fatalf("%v: which-key changed the footer: %q vs %q", size, drawn[model.layout.footer.Y], resting[model.layout.footer.Y])
 		}
 	}
 }
