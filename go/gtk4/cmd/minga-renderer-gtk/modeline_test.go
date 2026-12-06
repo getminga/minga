@@ -198,7 +198,9 @@ func TestNativeModelineWidgets(t *testing.T) {
 			f.window.SetDefaultSize(width, 720)
 			f.window.Present()
 		}
-		afterFrame("normal modeline", func() bool { return f.modelineWidth >= 1000 && f.chromeView.modeline != nil && f.chromeView.modeline.Mapped() }, func() {
+		afterFrame("normal modeline", func() bool {
+			return f.modelineWidth >= 1000 && f.chromeView.modeline != nil && f.chromeView.modeline.Mapped()
+		}, func() {
 			text, buttons := modelineChildren(f.chromeView.modeline)
 			t.Logf("normal %d px: %q", f.modelineWidth, text)
 			if f.width != f.modelineWidth {

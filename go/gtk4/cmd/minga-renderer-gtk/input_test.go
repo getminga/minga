@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/getminga/minga/go/internal/frame"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
@@ -32,6 +33,51 @@ func TestCUASelectionAdmitsIMEWithoutGivingVimVisualItsPendingText(t *testing.T)
 	f.commitInputText(binding, "旧")
 	if len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodePaste("日本")) {
 		t.Fatalf("composition crossed input owners: %x", packets)
+	}
+}
+
+func TestNativeCUAInputMethodAcquiresCommittedDocumentBeforeFocusCallback(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	const windowID = 1
+	var packets [][]byte
+	view := gtk.NewDrawingArea()
+	f := frontend{
+		scene: scene{
+			Snapshot: frame.Snapshot{Windows: map[uint16]protocol.WindowContent{
+				windowID: {ID: windowID, AccessibilityGeneration: 9},
+			}},
+			chrome: map[byte]protocol.ChromePayload{
+				generated.OPGuiFocusOwner: {FocusOwner: generated.GuiFocusOwnerFields{WindowID: windowID}},
+				generated.OPGuiStatusBar:  {Status: protocol.StatusBar{Mode: 2, Flags: cuaDocumentInputFlag}},
+			},
+		},
+		panes: map[uint16]*pane{windowID: {view: view}},
+		send:  func(packet []byte) bool { packets = append(packets, packet); return true },
+	}
+	f.input.transition(f.scene.inputTarget())
+	// Deliver text before the deferred native focus callback. The committed
+	// source pane already owns the key and must have a live IM binding.
+	im := f.textInputMethod()
+	if im == nil || f.input.widget != view {
+		t.Fatal("committed source could not acquire its IM")
+	}
+	im.Emit("preedit-start")
+	im.Emit("commit", "猫")
+	if len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodePaste("猫")) {
+		t.Fatalf("source composition did not commit once: %x", packets)
+	}
+	// A subsequent focus callback must reuse, not reset, that composition.
+	f.bindInputMethod(view)
+	if f.input.im != im || !f.input.composing {
+		t.Fatal("native focus callback reset the acquired composition")
+	}
+	f.scene.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: fileTreeSurface}}
+	f.input.transition(f.scene.inputTarget())
+	im.Emit("commit", "旧")
+	if f.textInputMethod() != nil || len(packets) != 1 {
+		t.Fatal("retired source binding was reused for File Tree")
 	}
 }
 
