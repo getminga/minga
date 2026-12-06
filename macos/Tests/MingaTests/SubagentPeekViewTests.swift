@@ -1,3 +1,4 @@
+import AppKit
 import MingaProtocol
 @testable import MingaUI
 import SwiftUI
@@ -34,5 +35,19 @@ struct SubagentPeekViewTests {
             .subagentPeek(.compose, windowID: 8, displayed: "second", target: "", row: 0, column: 5),
             .subagentPeek(.close, windowID: 8, displayed: "second", target: "", row: 0, column: 0)
         ])
+    }
+
+    @Test("Draft viewport leaves room for a complete padded line with either native scrollbar style")
+    @MainActor func draftViewportFitsLine() {
+        let font = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+        let measuredLine = NSAttributedString(string: "Saved draft", attributes: [.font: font]).size().height
+        let paddedLine = ceil(measuredLine) + Spacing.sm * 2
+        let legacyScroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        let overlayHeight = SubagentPeekView.draftViewportMinimumHeight(scrollerStyle: .overlay)
+        let legacyHeight = SubagentPeekView.draftViewportMinimumHeight(scrollerStyle: .legacy)
+
+        #expect(overlayHeight >= paddedLine)
+        #expect(legacyHeight - legacyScroller >= paddedLine)
+        #expect(legacyHeight - overlayHeight == legacyScroller)
     }
 }

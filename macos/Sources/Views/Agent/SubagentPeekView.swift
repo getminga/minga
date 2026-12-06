@@ -60,6 +60,17 @@ struct SubagentPeekView: View {
     let transcript: AgentChatState
     let sendAction: ViewActionHandler<AgentChatView.Action>?
     @Environment(\.themeColors) private var theme
+    @State private var draftScrollerStyle = NSScroller.preferredScrollerStyle
+
+    private static let draftFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+    private static let draftLineHeight = ceil(NSLayoutManager().defaultLineHeight(for: draftFont))
+
+    static func draftViewportMinimumHeight(scrollerStyle: NSScroller.Style) -> CGFloat {
+        // Legacy horizontal scrollbars occupy space inside the scroll view.
+        // Keep a complete padded text line above that scroller.
+        let scrollerHeight = scrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: scrollerStyle) : 0
+        return draftLineHeight + Spacing.sm * 2 + scrollerHeight
+    }
 
     private var inspecting: Bool { pane.focused && !pane.editing }
 
@@ -214,7 +225,13 @@ struct SubagentPeekView: View {
                         }
                         .padding(Spacing.sm)
                     }
-                    .frame(minHeight: 20, maxHeight: 80)
+                    .frame(minHeight: Self.draftViewportMinimumHeight(scrollerStyle: draftScrollerStyle), maxHeight: 80)
+                    .task { @MainActor in
+                        draftScrollerStyle = NSScroller.preferredScrollerStyle
+                        for await _ in NotificationCenter.default.notifications(named: NSScroller.preferredScrollerStyleDidChangeNotification) {
+                            draftScrollerStyle = NSScroller.preferredScrollerStyle
+                        }
+                    }
                     .onChange(of: pane.cursorRow, initial: true) { _, row in
                         if pane.editing { scroll.scrollTo(Int(row)) }
                     }
@@ -239,7 +256,7 @@ struct SubagentPeekView: View {
 
     private func draftLine(_ value: Substring, row: Int) -> some View {
         let text = String(value)
-        let font = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+        let font = Self.draftFont
         let attributed = NSAttributedString(string: text, attributes: [.font: font])
         let layout = CTLineCreateWithAttributedString(attributed)
         let cursor = pane.editing && row == Int(pane.cursorRow)
