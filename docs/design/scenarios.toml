@@ -1236,6 +1236,7 @@ exits = [
   { key = "=", click = "Show diff", to = "minga.approval.diff" },
   { key = "↩ on a task with a conversation in this window", click = "row title", to = "minga.conversation" },
   { key = "j on a task with a child below", click = "child row title", to = "minga.tasks.child_selected" },
+  { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
   { key = "o", click = "Output", to = "minga.task.output" },
   { key = "↩ on a done row", click = "Review", to = "minga.review.buffer" },
   { key = "q", click = "drawer close", to = "edit.plain" },
@@ -1393,6 +1394,7 @@ exits = [
   { key = "j on a task with a child below", click = "child row title", to = "minga.tasks.child_selected" },
   { key = "r", click = "Retry now", to = "minga.tasks.working", note = "the retried task works again, still selected" },
   { key = "o", click = "Output", to = "minga.task.output" },
+  { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
   { key = "q", click = "drawer close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
 ]
@@ -1449,6 +1451,54 @@ exits = [
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
 ]
 notes = "Voice: \"No one's at the table yet\". Offers c New task (n is Deny on a needs-you row)."
+
+[[scenario]]
+id = "minga.tasks.filter_prompt"
+journey = "minga"
+title = "Filter tasks by goal, file or state"
+surfaces = ["drawer:tasks", "minibuffer"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html", prompt = "Batch1_minga_task_new.dc.html" }
+transient = true
+exits = [
+  { key = "↩ after a task query", click = "Submit", to = "minga.tasks.filter_child" },
+  { key = "↩ after a query with no matches", click = "Submit", to = "minga.tasks.filter_empty" },
+  { key = "esc", click = "Cancel", to = "minga.tasks.needs_you" },
+]
+
+[[scenario]]
+id = "minga.tasks.filter_child"
+journey = "minga"
+title = "Filtered task tree with a matching child"
+surfaces = ["drawer:tasks"]
+states = ["working"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html" }
+transient = true
+exits = [
+  { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
+  { key = "esc", click = "Clear filter", to = "minga.tasks.list" },
+  { key = "q", click = "drawer close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.tasks.filter_empty"
+journey = "minga"
+title = "No matching tasks; clear the query without closing"
+surfaces = ["drawer:tasks"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html", empty = "Batch1_minga_tasks_empty.dc.html" }
+transient = true
+exits = [
+  { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
+  { key = "esc", click = "Clear filter", to = "minga.tasks.needs_you" },
+  { key = "q", click = "drawer close", to = "edit.plain" },
+]
 
 [[scenario]]
 id = "minga.task.new"

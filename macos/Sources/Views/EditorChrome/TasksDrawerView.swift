@@ -202,7 +202,7 @@ public struct TasksDrawerView: View {
             if !drawer.note.isEmpty {
                 Text(drawer.note)
                     .font(Typography.font(.small))
-                    .foregroundStyle(theme.popupSecondaryFg)
+                    .foregroundStyle(theme.popupFg)
                     .lineLimit(1)
             }
             countGroups(drawer, spacing: compact ? Spacing.sm : Spacing.xl)
@@ -241,22 +241,28 @@ public struct TasksDrawerView: View {
     }
 
     @ViewBuilder private func hintView(_ hint: Wire.TasksDrawer.Hint, compact: Bool) -> some View {
+        let filterAction = hint.key == "/" || (hint.key == "esc" && hint.label == "Clear filter")
+        let showLabel = !compact || filterAction
         let label = HStack(spacing: Spacing.xs) {
             Text(hint.key)
                 .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-                .foregroundStyle(theme.accent)
-            if !compact {
+                .foregroundStyle(filterAction ? theme.popupFg : theme.accent)
+            if showLabel {
                 Text(hint.label)
                     .font(Typography.font(.small))
-                    .foregroundStyle(theme.popupSecondaryFg)
+                    .foregroundStyle(filterAction ? theme.popupFg : theme.popupSecondaryFg)
             }
         }
-        .anatomyPart("drawer.hint", text: compact ? hint.key : "\(hint.key) \(hint.label)", font: .small)
+        .anatomyPart("drawer.hint", text: showLabel ? "\(hint.key) \(hint.label)" : hint.key, font: .small)
         .accessibilityLabel("\(hint.key) \(hint.label)")
         if hint.key == "q" {
             Button { sendAction?(.rowAction(rowID: "", action: "q")) } label: { label }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close the tasks drawer")
+        } else if filterAction {
+            Button { sendAction?(.rowAction(rowID: "", action: hint.key)) } label: { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel(hint.label)
         } else {
             label
         }

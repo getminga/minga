@@ -498,6 +498,11 @@ defmodule MingaEditor.Shell.Traditional.State do
   def select_task_row(%__MODULE__{} = state, row_id),
     do: %{state | drawers: Drawers.select(state.drawers, row_id)}
 
+  @doc "Applies the Tasks list query and its resolved selection."
+  @spec filter_tasks(t(), String.t(), String.t() | nil) :: t()
+  def filter_tasks(%__MODULE__{} = state, query, row),
+    do: %{state | drawers: Drawers.filter_tasks(state.drawers, query, row)}
+
   @doc "Selects one of the empty tasks drawer's next steps by its index."
   @spec select_drawer_empty_action(t(), non_neg_integer()) :: t()
   def select_drawer_empty_action(%__MODULE__{} = state, index),

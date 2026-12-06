@@ -479,6 +479,7 @@ You are here after `SPC a a`, or after clicking the modeline's needs-you segment
 | Keys | Action |
 |------|--------|
 | `j` / `k` or the arrows | Move between tasks |
+| `/` or click Filter | Filter by goal, file or state; Enter applies the query |
 | `y` | Approve the selected task's request once |
 | `a` | Trust that tool for the rest of the session |
 | `t` | Trust that tool for the rest of the turn |
@@ -490,10 +491,13 @@ You are here after `SPC a a`, or after clicking the modeline's needs-you segment
 | `i` | Inspect the task: open its conversation |
 | `x` | Stop the task's turn, after asking; `y` stops it, `n` keeps it running |
 | `↩` | Open the task's conversation, or its pending reviews when it is done |
-| `q` or `esc` | Step back from a diff or output view, then close the drawer |
+| `esc` | Step back from a diff or output, clear the filter, then close the drawer |
+| `q` | Step back from a diff or output, then close the drawer |
 | `⌃G` | Give the keyboard back to the window and keep the drawer on screen |
 
 Click a row to select it and give the drawer the keyboard, or click an action on a row to run it on that task. A click on the drawer's empty space gives it the keyboard without moving the selection. An answer in the drawer and an answer in the conversation are the same answer: whichever comes second says "Already answered in Minga".
+
+The filter keeps matching subagents beneath their parent task. Press `esc` or click Clear filter to restore the full tree, or open Filter again to edit the query. While the prompt is open, letters type into it, not into the drawer's actions.
 
 One drawer shows at a time. Opening Tasks while Messages is open covers Messages. Press `q` in Tasks to return to Messages.
 

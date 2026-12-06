@@ -199,7 +199,7 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | Keys | Action | Rows |
 |---|---|---|
 | `j` / `k` | Move | all |
-| `/` | Filter | all |
+| `/` | Filter by goal, file or state (Enter applies; esc clears the applied filter) | list |
 | `↩` | Open: the conversation, or the review for done rows | all |
 | `c` | New task (create, as in magit) | all |
 | `y` `a` `t` `n` | Approve once, always for this session, this turn, deny | needs-you |
