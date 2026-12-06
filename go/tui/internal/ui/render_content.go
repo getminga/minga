@@ -351,7 +351,7 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 			if gutterHits != nil {
 				if twist.ink != 0 {
 					*gutterHits = append(*gutterHits, gutterActHit{
-						x: x + gutterWidth - 1, y: y + rowIndex, glyph: gutterTwistVariant(twist.ink).Token().Glyph,
+						x: x + gutterTwistCell(gutter), y: y + rowIndex, glyph: gutterTwistVariant(twist.ink).Token().Glyph,
 						window: window.ID, revision: gutter.Authorship.Revision, head: twist.head, authored: true,
 					})
 				}
@@ -1408,11 +1408,18 @@ func gutterTwistInk(region protocol.AuthoredGutterRegion, line uint32, head, sha
 }
 
 func gutterRenderWidth(gutter protocol.Gutter) int {
-	width := int(gutter.SignColWidth) + max(int(gutter.LineNumberWidth)-1, 0) + 1
-	if width <= 1 {
+	// The BEAM includes the separator in LineNumberWidth. When numbers
+	// are hidden, there is no separator to reserve.
+	return int(gutter.LineNumberWidth) + int(gutter.SignColWidth)
+}
+
+func gutterTwistCell(gutter protocol.Gutter) int {
+	if gutter.LineNumberWidth == 0 {
+		// Use the leading sign cell when there is no number padding;
+		// the fold control must keep its own cell.
 		return 0
 	}
-	return width
+	return gutterRenderWidth(gutter) - 1
 }
 
 // gutterCursor is the cursor as the gutter draws it.
@@ -1441,7 +1448,7 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 		style = style.Background(clBG)
 		bg = clBG
 	}
-	mark := ""
+	leadingMark, mark := "", ""
 	if twist != 0 {
 		variant := gutterTwistVariant(twist)
 		token := variant.Token()
@@ -1462,6 +1469,9 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 			markStyle = markStyle.Background(palette.Role(token.Shade))
 		}
 		mark = markStyle.Render(token.Glyph)
+		if gutter.LineNumberWidth == 0 {
+			leadingMark, mark = mark, ""
+		}
 		width--
 		style = style.Width(width)
 	}
@@ -1472,12 +1482,12 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 		if numberWidth > 0 && gutter.LineNumberStyle != 3 {
 			ink := style.Width(0).Foreground(m.palette().GitDeleted())
 			number := ink.Render(fmt.Sprintf("%*s", numberWidth, "−"))
-			return style.Render(fitStyled(number, width)) + mark
+			return leadingMark + style.Render(fitStyled(number, width)) + mark
 		}
-		return style.Render(strings.Repeat(" ", width)) + mark
+		return leadingMark + style.Render(strings.Repeat(" ", width)) + mark
 	}
 	if !hasEntry {
-		return style.Render(strings.Repeat(" ", width)) + mark
+		return leadingMark + style.Render(strings.Repeat(" ", width)) + mark
 	}
 	if entry.BufferLine == cursor.row && gutter.LineNumberStyle != 2 {
 		style = style.Foreground(m.palette().GutterCurrentText()).Bold(true)
@@ -1493,6 +1503,9 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 	hasFoldCell := signWidth > gutterSignCells
 	if hasFoldCell {
 		signWidth--
+	}
+	if leadingMark != "" {
+		signWidth = max(signWidth-1, 0)
 	}
 	if signWidth > 0 {
 		signStyle := cellStyle
@@ -1516,7 +1529,7 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 			content += cellStyle.Foreground(m.palette().GutterFold()).Render(fold)
 		}
 	}
-	return style.Render(fitStyled(content, width)) + mark
+	return leadingMark + style.Render(fitStyled(content, width)) + mark
 }
 
 // gutterSignColor returns the sign's Git or annotation color. Diagnostics never take the sign column.
@@ -1544,9 +1557,8 @@ func gutterNumberCells(gutter protocol.Gutter) int {
 	return max(int(gutter.LineNumberWidth)-1, 0)
 }
 
-// gutterFoldCell is the gutter cell, counted from the gutter's left edge, that holds the fold mark and its click
-// target: the last of the sign-and-fold cells, after the line number and the sign. The cell after it is the padding
-// before the text, where the authorship twist draws.
+// gutterFoldCell is the last sign-and-fold cell, after the line number and the sign.
+// When numbers are shown, the number padding follows it and holds the authorship twist.
 func gutterFoldCell(gutter protocol.Gutter) int {
 	return gutterNumberCells(gutter) + max(int(gutter.SignColWidth)-1, 0)
 }

@@ -289,6 +289,17 @@ func TestGitGutterSignsSitBetweenTheNumberAndTheFoldMark(t *testing.T) {
 	}
 }
 
+func TestHiddenNumbersKeepFoldAndAuthorshipInsideReservation(t *testing.T) {
+	model := New(9, 15, nil)
+	gutter := protocol.Gutter{SignColWidth: 3, LineNumberStyle: 3}
+	entry := protocol.GutterEntry{DisplayType: 1, SignType: 1}
+	twist := uint8(generated.TwistHead) + 1
+	line := model.renderGutterEntry(gutter, wireGutterCursor(gutter), entry, true, twist, 0, false, 0)
+	if got := stripRenderedLines([]string{line})[0]; got != "▚│▸" {
+		t.Fatalf("hidden-number gutter = %q, want sign, fold and authorship within three cells", got)
+	}
+}
+
 func TestFoldClickKeepsTheFlushedColumnBesideASign(t *testing.T) {
 	const windowID, epoch = 7, 10
 	window := residentWindowCommand(windowID, epoch, 3, protocol.CommandWindowContent)
@@ -667,13 +678,13 @@ func TestResidentGutterTracksLocalPresentationScroll(t *testing.T) {
 	})
 
 	initial := strings.Join(stripRenderedLines(model.renderWindowRows(model.frames.Windows[7])), "|")
-	if !strings.Contains(initial, "zero") || !strings.Contains(initial, "A  one") {
+	if !strings.Contains(initial, "zero") || !strings.Contains(initial, "A one") {
 		t.Fatalf("initial resident gutter rows are misaligned: %q", initial)
 	}
 
 	model.previewVerticalScroll(model.frames.Windows[7], 1)
 	scrolled := strings.Join(stripRenderedLines(model.renderWindowRows(model.frames.Windows[7])), "|")
-	if !strings.Contains(scrolled, "A  one") || !strings.Contains(scrolled, "B  two") || strings.Contains(scrolled, "zero") {
+	if !strings.Contains(scrolled, "A one") || !strings.Contains(scrolled, "B two") || strings.Contains(scrolled, "zero") {
 		t.Fatalf("locally scrolled resident gutter rows are misaligned: %q", scrolled)
 	}
 }
