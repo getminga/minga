@@ -13,6 +13,7 @@ import Testing
 import Foundation
 import AppKit
 import MingaProtocol
+import CoreText
 
 @MainActor
 private final class FocusStealingView: NSView {
@@ -1191,6 +1192,69 @@ struct MouseInputTests {
         view.mouseMoved(with: e2)
 
         #expect(spy.mouseEventCalls.count == 1) // deduplicated
+    }
+
+    @Test("motion deduplication is scoped to consecutive raw or presented text hits")
+    @MainActor func mouseMoveAcrossTextAndGutter() throws {
+        let spy = SpyEncoder()
+        let view = try #require(makeView(spy: spy, factories: offscreenNativeTestFactories()))
+        let gutter = Wire.WindowGutter(
+            windowId: 7, contentRow: 0, contentCol: 0, contentHeight: 24,
+            isActive: true, contentWidth: 80, cursorLine: 0,
+            lineNumberStyle: .absolute, lineNumberWidth: 4, signColWidth: 3,
+            entries: []
+        )
+        let text = "hoversymbol"
+        let visual = GUIVisualRow(kind: .normal, rowId: 88, bufLine: 0, contentHash: 1, text: text, spans: [])
+        let content = try windowContent(for: gutter, rows: [visual])
+        let dispatcher = view.dispatcher
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: committedThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: content))
+        dispatcher.dispatch(.guiGutter(data: gutter))
+        dispatcher.dispatch(.guiTextPresentation(windowID: 7, presentationID: 44))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let snapshot = try #require(dispatcher.committedEditorSnapshot)
+
+        let textStart = CoreTextMetalRenderer.gutterPixelPaddingPt + 7 * view.cellWidth
+        let rect = CGRect(x: textStart, y: 0, width: view.bounds.width - textStart, height: view.cellHeight)
+        let attributed = NSAttributedString(string: text, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)])
+        let row = PresentedTextLayout.Row(
+            rowIndex: 0, rowID: 88, presentationRow: 0, composedUTF16Start: 0,
+            composedUTF16End: text.utf16.count, line: CTLineCreateWithAttributedString(attributed),
+            origin: rect.origin, rect: rect
+        )
+        let layout = PresentedTextLayout(panes: [
+            .init(windowID: 7, presentationID: 44, rect: rect, scrollOffset: .zero, rows: [row])
+        ])
+        dispatcher.promoteVisibleEditorPresentation(snapshot: snapshot, localTransform: nil,
+                                                     textLayout: layout, connectionID: dispatcher.connectionID)
+
+        let gutterPoint = NSPoint(x: CoreTextMetalRenderer.gutterLeftMarginPt + view.cellWidth * 1.5, y: rect.midY)
+        let textPoint = NSPoint(x: row.x(at: 3) + 0.01, y: rect.midY)
+        let gutterMove = try #require(mouseEvent(type: .mouseMoved, location: view.convert(gutterPoint, to: nil)))
+        let textMove = try #require(mouseEvent(type: .mouseMoved, location: view.convert(textPoint, to: nil)))
+
+        // Both routes deduplicate an uninterrupted repeat, but neither can suppress a return from the other.
+        for event in [gutterMove, gutterMove, textMove, textMove, gutterMove, gutterMove, textMove, textMove] {
+            view.mouseMoved(with: event)
+        }
+
+        let motions = spy.actions.filter { action in
+            switch action {
+            case .mouse, .editorText: true
+            default: false
+            }
+        }
+        try #require(motions.count == 4)
+        #expect(motions[0] == .mouse(row: 0, column: 1, button: MOUSE_BUTTON_NONE, modifiers: 0, eventType: MOUSE_MOTION, clickCount: 1))
+        #expect(motions[2] == motions[0])
+        guard case .editorText(let target, MOUSE_BUTTON_NONE, 0, MOUSE_MOTION, 1, 0, 0, _, _) = motions[1] else {
+            Issue.record("Expected presented text motion, got \(motions[1])")
+            return
+        }
+        #expect(target == EditorTextTarget(windowID: 7, presentationID: 44, rowIndex: 0, rowID: 88, utf16Offset: 3))
+        #expect(motions[3] == motions[1])
     }
 
     @Test("mouseMoved sends when cell position changes")

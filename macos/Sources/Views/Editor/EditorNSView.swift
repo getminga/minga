@@ -2066,11 +2066,17 @@ final class EditorNSView: MTKView {
         }
     }
 
+    /// A native surface interrupted editor motion; returning to either route is a new observation.
+    private func clearMotionHistory() {
+        lastTextHover = nil
+        lastMoveRow = -1
+        lastMoveCol = -1
+    }
+
     private func clearCommandHoverOnLeave() {
         guard sentCommandHover || linkCursorActive else { return }
         sentCommandHover = false
-        lastTextHover = nil
-        lastMoveRow = -1
+        clearMotionHistory()
         // Pop the hand before another native surface takes ownership of the cursor.
         setLinkCursorActive(false)
         encoder.send(.mouse(row: -1, column: -1, button: MOUSE_BUTTON_NONE, modifiers: 0, eventType: MOUSE_MOTION, clickCount: 1))
@@ -2128,7 +2134,10 @@ final class EditorNSView: MTKView {
         let hit = layout?.hit(at: point, capturedWindowID: capturedWindow, snapToRow: !commandHover)
         if eventType == MOUSE_RELEASE { textGestureWindows.removeValue(forKey: button) }
         guard let hit else {
-            if eventType == MOUSE_MOTION, layout != nil { clearCommandHoverOnLeave() }
+            if eventType == MOUSE_MOTION {
+                lastTextHover = nil
+                if layout != nil { clearCommandHoverOnLeave() }
+            }
             guard let capturedWindow else {
                 return layout?.promptTransform?.clip.contains(point) ?? false
             }
@@ -2408,7 +2417,7 @@ final class EditorNSView: MTKView {
         if dispatcher.guiState.hoverPopupState.capturesPointer(at: event.locationInWindow, window: window) {
             // An AppKit tracking area still receives motion under a SwiftUI overlay.
             clearCommandHoverOnLeave()
-            lastTextHover = nil
+            clearMotionHistory()
             lastPointerPoint = nil
             return
         }
@@ -2433,10 +2442,17 @@ final class EditorNSView: MTKView {
         setDividerCursorState(divider)
         if capsule != nil { setFoldCapsuleHover(capsule) }
         updateGutterHover(at: point)
-        if pointerOnChrome { return }
+        if pointerOnChrome {
+            clearMotionHistory()
+            return
+        }
         let (row, col) = cellPosition(from: event)
-        if sendPresentedText(event: event, button: MOUSE_BUTTON_NONE, eventType: MOUSE_MOTION, clickCount: 1) { return }
-        lastTextHover = nil
+        if sendPresentedText(event: event, button: MOUSE_BUTTON_NONE, eventType: MOUSE_MOTION, clickCount: 1) {
+            // A raw cell is a duplicate only within an uninterrupted raw motion route.
+            lastMoveRow = -1
+            lastMoveCol = -1
+            return
+        }
         var modifiers = KeyPressIdentity.modifierBits(from: event.modifierFlags)
         if dispatcher.visibleEditorPresentation?.textLayout != nil {
             // The native text hit test missed. A fallback event can still hover chrome, but must not preview a symbol behind it.
@@ -2452,6 +2468,7 @@ final class EditorNSView: MTKView {
 
     override func mouseExited(with event: NSEvent) {
         clearCommandHoverOnLeave()
+        clearMotionHistory()
         lastPointerPoint = nil
         if dividerDragState == .none {
             setDividerCursorState(.none)
@@ -4461,9 +4478,7 @@ final class EditorNSView: MTKView {
     }
 
     private func clearFileLabelPointerState() {
-        lastTextHover = nil
-        lastMoveRow = -1
-        lastMoveCol = -1
+        clearMotionHistory()
         setFoldCapsuleHover(nil)
         if dividerDragState == .none { setDividerCursorState(.none) }
         clearGutterHover()
