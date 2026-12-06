@@ -330,6 +330,8 @@ defmodule Minga.Buffer.ProvenanceTest do
       assert Document.content(restored) == "aXYZb"
       assert Provenance.strand_spans(history, 0, 5) == [{:kept, 1, 2}, {:kept, 3, 4}]
       assert [{2, 3, @task, nil}] = Provenance.spans(history, 2, 3)
+      assert Provenance.attribution_at(history, 2) == {@task, nil, nil, :recorded}
+      assert Provenance.attribution_at(history, 1) == {@task, nil, nil, :kept}
 
       assert {history, [{1, 2}]} = Provenance.retire_kept(history, [{:insert, id, 0, 1}])
       assert Provenance.strand_spans(history, 0, 5) == [{:kept, 3, 4}]

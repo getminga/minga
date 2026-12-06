@@ -293,19 +293,78 @@ defmodule MingaEditor.Input.ActMenuTest do
 
     hovered = send_keys_sync(ctx, "KK")
 
-    assert %MingaEditor.HoverPopup{focused: true, code_source: %{anchor: anchor}} =
-             MingaEditor.Shell.Runtime.state(hovered.shell_runtime).hover_popup
+    assert %MingaEditor.HoverPopup{
+             focused: true,
+             code_source: %{anchor: anchor, review_offer: target}
+           } = MingaEditor.Shell.Runtime.state(hovered.shell_runtime).hover_popup
 
     state = send_keys_sync(ctx, "g.")
 
-    assert %{title: "○ Minga’s change · 1 line · unreviewed", anchor: ^anchor} =
-             state |> ActMenuWorkflow.current() |> ActMenu.model()
+    menu = ActMenuWorkflow.current(state)
+
+    assert %{
+             title: "○ Minga’s change · 1 line · unreviewed",
+             anchor: ^anchor,
+             lead: [keep, reject]
+           } =
+             ActMenu.model(menu)
+
+    assert {:review, {_, ^buffer, _, {2, 0}}, ^target, 1, :notice} = ActMenu.source(menu)
+    assert keep.detail == "Accept replacement on 1 line"
+    assert reject.detail == "Remove Minga text; restore 5 bytes"
 
     send_keys_sync(ctx, "y")
     assert Buffer.prepare_review(buffer, {:task, {:minga, "hovered"}}) == :empty
     assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "other"}})
     assert buffer_cursor(ctx) == {2, 0}
     assert editor_mode(ctx) == :normal
+  end
+
+  test "hover separates the live writer from a same-task deletion offer at its first byte" do
+    ctx = start_editor("old rest\n")
+    buffer = active_buffer(ctx)
+    writer = EditSource.minga("task", "insert")
+    deletion = EditSource.minga("task", "delete")
+    replace_with_source(buffer, {0, 4}, 0, "NEW", writer)
+
+    assert {{:minga, "task"}, ^writer, at, :unreviewed} =
+             Buffer.attribution_at(buffer, {0, 4}, Buffer.version(buffer))
+
+    assert is_integer(at)
+    replace_with_source(buffer, {0, 0}, 4, "", deletion)
+    version = Buffer.version(buffer)
+    assert {:ok, target, {:minga, "task"}, 1} = Buffer.prepare_review(buffer, {:step, deletion})
+
+    assert {{{:minga, "task"}, ^writer, ^at, :unreviewed},
+            {^target, {:minga, "task"}, {:removed_bytes, 4}, {[2], 2}, :gap}} =
+             Buffer.hover_attribution_at(buffer, {0, 0}, version)
+
+    assert :ok = Buffer.move_to(buffer, {0, 1})
+    text = send_keys_sync(ctx, "K")
+    popup = MingaEditor.Shell.Runtime.state(text.shell_runtime).hover_popup
+    assert popup.open_action == {:open_session, "task", "insert"}
+
+    assert MingaEditor.HoverPopup.copy_text(popup) ==
+             "Minga · Task task\nUnreviewed · just now\nChange 1 of 2 in file · 1 line written"
+
+    boundary = send_keys_sync(ctx, "<Esc>0K")
+    popup = MingaEditor.Shell.Runtime.state(boundary.shell_runtime).hover_popup
+    assert popup.open_action == {:open_session, "task", "insert"}
+    assert popup.code_source.review_offer == target
+
+    assert MingaEditor.HoverPopup.copy_text(popup) ==
+             "Minga · Task task\nUnreviewed · just now\nDeletion offer · Task task\nUnreviewed · Edit time unknown\nChange 2 of 2 in file · 4 bytes removed"
+
+    state = send_keys_sync(ctx, "g.")
+    menu = ActMenuWorkflow.current(state)
+    assert {:review, {_, ^buffer, ^version, {0, 0}}, ^target, 1, :notice} = ActMenu.source(menu)
+    assert %{lead: [keep, reject]} = ActMenu.model(menu)
+    assert keep.detail == "Leave 4 bytes removed"
+    assert reject.detail == "Restore 4 bytes"
+    send_keys_sync(ctx, "n")
+    assert buffer_content(ctx) == "old NEWrest\n"
+    assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:step, writer})
+    assert :empty = Buffer.prepare_review(buffer, {:step, deletion})
   end
 
   test "g. does not retarget a hover after its source revision changes" do
@@ -326,6 +385,26 @@ defmodule MingaEditor.Input.ActMenuTest do
            |> ActMenuWorkflow.current() == nil
 
     assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "hovered"}})
+  end
+
+  test "g. cannot turn a displayed pending offer into another action after Keep" do
+    ctx = start_editor("one\ngap\nthree\n")
+    buffer = active_buffer(ctx)
+    change(buffer, 2, "THREE", "hovered")
+    :ok = Buffer.move_to(buffer, {2, 0})
+    hovered = send_keys_sync(ctx, "K")
+
+    assert %{code_source: %{review_offer: target}} =
+             MingaEditor.Shell.Runtime.state(hovered.shell_runtime).hover_popup
+
+    version = Buffer.version(buffer)
+    assert :ok = Buffer.decide_review(buffer, target, :keep)
+    assert Buffer.version(buffer) == version
+
+    assert hovered
+           |> MingaEditor.Input.Router.dispatch(?g, 0)
+           |> MingaEditor.Input.Router.dispatch(?., 0)
+           |> ActMenuWorkflow.current() == nil
   end
 
   test "g. refuses a hover that scrolls away between its two keys" do

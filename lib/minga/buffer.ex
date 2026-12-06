@@ -1197,6 +1197,11 @@ defmodule Minga.Buffer do
           Minga.Buffer.Provenance.attribution() | nil
   defdelegate attribution_at(server, position, version), to: BufferProcess
 
+  @doc "The source writer and exact pending review offer, read together at the captured version."
+  @spec hover_attribution_at(t(), Document.position(), non_neg_integer()) ::
+          BufferProcess.hover_attribution() | nil
+  defdelegate hover_attribution_at(server, position, version), to: BufferProcess
+
   @doc "The distinct authors of each line from `first_line`, at most `count` lines."
   @spec line_authors(t(), non_neg_integer(), non_neg_integer()) :: [
           [Minga.Buffer.Provenance.author()]

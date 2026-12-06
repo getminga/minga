@@ -2342,6 +2342,22 @@ defmodule Minga.Buffer.UndoHistory do
     end)
   end
 
+  @doc "Lists the offered unit ordinals among that task's pending units in this buffer, oldest first."
+  @spec review_offer_ordinals(t(), review_target()) :: {[pos_integer()], pos_integer()} | nil
+  def review_offer_ordinals(history, {_revision, [{task, _} | _] = offered}) do
+    if Enum.all?(offered, fn {owner, _} -> owner == task end) do
+      selected = MapSet.new(offered, &elem(&1, 1))
+      units = history |> review_units(task) |> Enum.reverse()
+
+      ordinals =
+        for {unit, ordinal} <- Enum.with_index(units, 1),
+            MapSet.member?(selected, unit),
+            do: ordinal
+
+      if length(ordinals) == MapSet.size(selected), do: {ordinals, length(units)}
+    end
+  end
+
   @doc "Reissues only the identical pending units from the same live history after a save transform."
   @spec reissue_review(t(), pos_integer(), review_target()) ::
           {:ok, review_target()} | {:error, :stale_review}

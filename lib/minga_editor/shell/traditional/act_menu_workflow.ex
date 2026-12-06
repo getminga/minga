@@ -265,7 +265,18 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
          ^point <- CursorContext.position(cursor) do
       focused = WindowFocus.prepared_buffer_focus_state(prepared)
       file = {window, buffer, version, point}
-      next = present_file(focused, anchor, file, cursor, {{:cursor, 1}, :notice, {:file, file}})
+      selection = {{:cursor, 1}, :notice, {:file, file}}
+
+      next =
+        present_file(
+          focused,
+          anchor,
+          file,
+          cursor,
+          selection,
+          Map.get(source, :review_offer, :unobserved)
+        )
+
       WindowFocus.commit_prepared_buffer_focus(prepared, next)
     else
       _stale -> stale(state)
@@ -305,24 +316,34 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
           Model.anchor() | nil,
           ActMenu.file_source(),
           CursorContext.t(),
-          {BufferProcess.review_selection(), PendingKeep.continuation(), ActMenu.source()}
+          {BufferProcess.review_selection(), PendingKeep.continuation(), ActMenu.source()},
+          BufferProcess.review_target() | nil | :unobserved
         ) :: State.t()
   defp present_file(
          state,
          anchor,
          {_, buffer, _, _} = source,
          cursor,
-         {selection, continuation, ordinary_source}
+         {selection, continuation, ordinary_source},
+         expected \\ :unobserved
        ) do
     case Buffer.prepare_review_with_extent(buffer, selection) do
-      {:ok, _, _, _, _} = offer ->
+      {:ok, target, _, _, _} = offer when expected == :unobserved or expected == target ->
         open_review(state, anchor, source, offer, continuation)
+
+      {:ok, _, _, _, _} ->
+        stale(state)
 
       {:error, :stale_selection} ->
         stale(state)
 
-      empty_or_invalid when empty_or_invalid in [:empty, {:error, :invalid_range}] ->
+      empty_or_invalid
+      when empty_or_invalid in [:empty, {:error, :invalid_range}] and
+             expected in [:unobserved, nil] ->
         show_file(state, anchor, ordinary_source, buffer, cursor)
+
+      _changed ->
+        stale(state)
     end
   end
 

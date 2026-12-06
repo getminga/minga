@@ -2538,7 +2538,7 @@ exits = [
 [[scenario]]
 id = "minga.hover.attribution"
 journey = "minga"
-title = "Hover on a line Minga wrote: originating task, review state and edit age"
+title = "Hover on a Minga change: originating task, exact pending change position and extent, review state and edit age"
 surfaces = ["hover_popup"]
 states = ["unreviewed"]
 frontends = ["macos", "tui"]

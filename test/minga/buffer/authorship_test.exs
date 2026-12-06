@@ -139,6 +139,59 @@ defmodule Minga.Buffer.AuthorshipTest do
              {@task, {:minga, "task-1", "call-1"}, at, :unreviewed}
   end
 
+  test "hover extent and ordinal describe whole offered units, not the hovered fragment or another task" do
+    buffer = start("old\nlocal\nother\nmore\ntail")
+    replace_at(buffer, {0, 0}, 3, "NEW", @minga)
+    replace_at(buffer, {3, 0}, 4, "MORE", @minga)
+    second = step("task-1", "call-2")
+    replace_at(buffer, {4, 0}, 4, "", second)
+    replace_at(buffer, {2, 0}, 5, "OTHER", step("task-2", "call-1"))
+    version = BufferProcess.version(buffer)
+
+    assert {{@task, @minga, _, :unreviewed}, {first, @task, {:lines, 2}, {[1], 2}, :text}} =
+             BufferProcess.hover_attribution_at(buffer, {0, 0}, version)
+
+    assert {{@task, @minga, _, :unreviewed}, {^first, @task, {:lines, 2}, {[1], 2}, :text}} =
+             BufferProcess.hover_attribution_at(buffer, {3, 0}, version)
+
+    assert {nil, {deletion, @task, {:removed_bytes, 4}, {[2], 2}, :gap}} =
+             BufferProcess.hover_attribution_at(buffer, {4, 0}, version)
+
+    assert :ok = BufferProcess.move_to(buffer, {4, 0})
+    assert {:ok, ^deletion, @task, 1} = Minga.Buffer.prepare_review(buffer, {:cursor, 1})
+
+    assert {{other, _, _, :unreviewed}, {_, other, {:lines, 1}, {[1], 1}, :text}} =
+             BufferProcess.hover_attribution_at(buffer, {2, 0}, version)
+
+    assert other == {:minga, "task-2"}
+    assert {nil, nil} = BufferProcess.hover_attribution_at(buffer, {1, 0}, version)
+    assert nil == BufferProcess.hover_attribution_at(buffer, {1, 6}, version)
+    assert nil == BufferProcess.hover_attribution_at(buffer, {0, 0}, version - 1)
+
+    assert :ok = Minga.Buffer.decide_review(buffer, first, :keep)
+
+    assert {{@task, @minga, _, :kept}, nil} =
+             BufferProcess.hover_attribution_at(buffer, {0, 0}, version)
+
+    assert :stale == Minga.Buffer.review_offer_current(buffer, version, first)
+
+    assert {nil, {_, @task, {:removed_bytes, 4}, {[1], 1}, :gap}} =
+             BufferProcess.hover_attribution_at(buffer, {4, 0}, version)
+  end
+
+  test "adjacent same-task changes report the exact combined offer" do
+    buffer = start("first\nsecond\n")
+    replace_at(buffer, {0, 0}, 5, "FIRST", @minga)
+    replace_at(buffer, {1, 0}, 6, "SECOND", step("task-1", "call-2"))
+    version = BufferProcess.version(buffer)
+
+    assert {{@task, @minga, _, :unreviewed}, {target, @task, {:lines, 2}, {[1, 2], 2}, :text}} =
+             BufferProcess.hover_attribution_at(buffer, {0, 0}, version)
+
+    assert :ok = BufferProcess.move_to(buffer, {0, 0})
+    assert {:ok, ^target, @task, 2} = Minga.Buffer.prepare_review(buffer, {:cursor, 1})
+  end
+
   test "Minga edits line 10 and you edit line 12: undo and reject each touch only their own text" do
     buffer = start(Enum.map_join(1..14, fn n -> "line #{n}\n" end))
     minga_replace(buffer, String.replace(BufferProcess.content(buffer), "line 10\n", "LINE 10\n"))

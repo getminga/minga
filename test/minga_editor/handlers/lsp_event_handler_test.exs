@@ -1429,6 +1429,12 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       popup = Runtime.state(state.shell_runtime).hover_popup
       assert {:open_session, "writer", "tool-42"} = popup.open_action
       assert HoverPopup.copy_text(popup) =~ "Minga · Task writer\nUnreviewed · "
+      assert HoverPopup.copy_text(popup) =~ "Change 1 of 1 in file · 1 line written"
+
+      assert {:ok, target, {:minga, "writer"}, 1} =
+               Minga.Buffer.prepare_review(buffer, {:cursor, 1})
+
+      assert popup.code_source.review_offer == target
       assert focus_hover_offer(state, popup.offer_id) == state
 
       register_lsp_client(buffer, start_fake_lsp_client())
@@ -1441,8 +1447,19 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       popup = Runtime.state(state.shell_runtime).hover_popup
       assert {:open_session, "writer", "tool-42"} = popup.open_action
       assert HoverPopup.copy_text(popup) =~ "Docs first.\n\nMinga · Task writer\nUnreviewed · "
+      assert HoverPopup.copy_text(popup) =~ "Change 1 of 1 in file · 1 line written"
       assert focus_hover_offer(state, popup.offer_id) == state
       assert Minga.Buffer.cursor(buffer) == {0, 0}
+
+      assert :ok = Minga.Buffer.decide_review(buffer, target, :keep)
+      refute CodeHoverWorkflow.source_live?(state, popup.code_source)
+
+      state = CodeHoverWorkflow.open_cursor(state)
+      kept = Runtime.state(state.shell_runtime).hover_popup
+      assert HoverPopup.copy_text(kept) =~ "Kept · "
+      assert HoverPopup.copy_text(kept) =~ "Change extent and position unknown"
+      refute HoverPopup.copy_text(kept) =~ "Change 1 of 1"
+      assert kept.open_action == {:open_session, "writer", "tool-42"}
     end
 
     defp focus_hover_offer(state, offer) do

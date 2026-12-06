@@ -738,12 +738,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: &attribution_hover?/1,
         checks: [
           Check.new(
-            "hover names the writer, exact task, review state and recorded age",
+            "hover names the writer, exact offered units and written extent, review state and age",
             fn model ->
               assert %{actions?: true, open_label: "Open conversation", open_key: "↩"} =
                        model.ui.hover_popup
 
-              assert ["Minga · Clarify the plan limit message", status] = hover_text(model)
+              assert ["Minga · Clarify the plan limit message", status, facts] = hover_text(model)
+              assert facts == "Changes 1, 2 of 2 in file · 2 lines written"
               assert status =~ "Unreviewed · just now"
               model
             end
@@ -876,7 +877,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec attribution_hover?(Model.t()) :: boolean()
   defp attribution_hover?(model) do
-    match?(["Minga · " <> _, "Unreviewed · " <> _], hover_text(model))
+    match?(["Minga · " <> _, "Unreviewed · " <> _, "Change" <> _], hover_text(model))
   end
 
   @spec hover_text(Model.t()) :: [String.t()]
