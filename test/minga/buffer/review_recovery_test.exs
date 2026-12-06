@@ -87,6 +87,46 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     refute Buffer.dirty?(reopened)
   end
 
+  for {decision, expected} <- [{:keep, "GAMMA"}, {:reject, "gamma"}] do
+    test "#{decision} of a saved co-edited line decides only the task's bytes", ctx do
+      original = "alpha\nbeta\ngamma; original\n"
+      edited = "alpha\nbeta\nGAMMA; original\n"
+      File.write!(ctx.path, original)
+      buffer = start_buffer(ctx, keep_observer: fn _, _ -> :unproven end)
+      replace(buffer, {2, 0}, 5, "GAMMA", @first)
+      assert :ok = Buffer.save(buffer)
+      assert File.read!(ctx.path) == edited
+
+      assert :ok = Buffer.apply_edit(buffer, 2, 7, 2, 14, "user")
+      assert Buffer.content(buffer) == "alpha\nbeta\nGAMMA; user\n"
+      assert Buffer.author_at(buffer, {2, 0}) == @task
+      assert Buffer.author_at(buffer, {2, 7}) == :you
+      assert :ok = Buffer.undo(buffer)
+      assert Buffer.content(buffer) == edited
+      assert :ok = Buffer.redo(buffer)
+      assert :ok = Buffer.save(buffer)
+      assert File.read!(ctx.path) == "alpha\nbeta\nGAMMA; user\n"
+
+      assert {[{unit, target, _, _}], _, {0, 0, _}} = Buffer.task_review_entries(buffer, "task")
+
+      assert {:ok, "alpha\nbeta\ngamma; user\n", "alpha\nbeta\nGAMMA; user\n"} =
+               Buffer.preview_review(buffer, target)
+
+      assert {:ok, {2, 0}} = Buffer.move_to_local_review_unit(buffer, unit, ctx.path)
+      assert Buffer.cursor(buffer) == {2, 0}
+
+      case unquote(decision) do
+        :keep -> assert :ok = Buffer.decide_review(buffer, target, :keep)
+        :reject -> assert {:ok, [_]} = Buffer.decide_review(buffer, target, :reject)
+      end
+
+      assert File.read!(ctx.path) == "alpha\nbeta\n#{unquote(expected)}; user\n"
+      assert Buffer.author_at(buffer, {2, 7}) == :you
+      assert {[], nil, _} = Buffer.task_review_entries(buffer, "task")
+      assert Buffer.cursor(buffer) == {2, 0}
+    end
+  end
+
   describe "review text in the record" do
     test "the record keeps the saved text while Minga's change is unreviewed, and only the digest after Keep",
          ctx do
