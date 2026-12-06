@@ -16,6 +16,7 @@ const (
 	TaskReviewKeep            byte   = 1
 	TaskReviewReject          byte   = 2
 	TaskReviewKeepAll         byte   = 3
+	TaskReviewDiff            byte   = 5
 	TaskReviewExpandable      byte   = 1
 	TaskReviewNoSelection     uint32 = 0xffffffff
 )

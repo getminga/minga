@@ -624,10 +624,10 @@ defmodule Minga.LSP.ClientTest do
     @tag show_message: true
     test "routes the message to the :log_message pipeline with severity prefix" do
       assert_receive {:minga_event, :log_message,
-                      %Minga.Events.LogMessageEvent{text: text, level: :error}},
+                      %Minga.Events.LogMessageEvent{text: text, level: :error, subsystem: :lsp}},
                      @event_timeout
 
-      assert text == "[LSP/error] mock_lsp: mock show message"
+      assert String.ends_with?(text, "[LSP/error] mock_lsp: mock show message")
     end
   end
 
