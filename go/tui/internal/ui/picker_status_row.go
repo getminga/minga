@@ -194,10 +194,10 @@ func (m Model) renderPickerStatusRow(item protocol.PickerItem, selected bool, ac
 	return renderPadded(rowStyle, text.String(), width)
 }
 
-// pickerHasActiveItem reports whether any visible row is the current value, so siblings pad to align.
-func pickerHasActiveItem(items []protocol.PickerItem) bool {
+// pickerUsesActiveSlot keeps a current-value column for status lists even when the current row is outside the BEAM's offered window.
+func pickerUsesActiveSlot(items []protocol.PickerItem) bool {
 	for _, item := range items {
-		if item.Active {
+		if item.HasStatus() || item.Active {
 			return true
 		}
 	}

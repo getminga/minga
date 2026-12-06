@@ -723,31 +723,48 @@ func (m Model) renderPicker(picker protocol.Picker, preview protocol.PickerPrevi
 
 	lines := m.renderPickerList(title, picker, layout.listHeight, m.width)
 	if layout.hasPreview {
-		lines = append(lines, m.renderPickerPreview(preview, max(layout.height-len(lines)-1, 1), m.width)...)
+		lines = append(lines, m.renderPickerPreview(preview, max(layout.height-len(lines)-layout.remedy.height()-1, 1), m.width)...)
 	}
-	lines = append(lines, m.renderPickerHelp(picker, m.width))
+	lines = m.appendPickerHelp(lines, picker, layout.remedy)
 	return takeLines(m.fillPopupLines(lines, layout.height, m.width), layout.height)
 }
 
 // pickerLayout is the one row arithmetic of the picker popup. Drawing and the row fit reported to the BEAM both read it, so a page never moves by a row count the popup does not draw.
 type pickerLayout struct {
-	// height is every row of the popup content, the help row included.
+	// height is every row of the popup content, including its help lines.
 	height int
 	// listHeight is the rows of the result list: its title, its separator, and the rows for items and section headers.
 	listHeight  int
 	hasPreview  bool
 	sidePreview bool
+	remedy      pickerRemedyPage
 }
 
 // pickerLayout sizes the popup for a model whose width is the popup's content width.
 func (m Model) pickerLayout(picker protocol.Picker, preview protocol.PickerPreview) pickerLayout {
 	layout := pickerLayout{height: m.pickerHeight(picker), hasPreview: preview.Visible && len(preview.Lines) > 0}
-	if layout.hasPreview && m.width >= 100 {
-		layout.sidePreview = true
-		layout.listHeight = max(layout.height-1, 1)
+	layout.sidePreview = layout.hasPreview && m.width >= 100
+	// Leave room for the title, separator, selected item and its route headers.
+	index := m.effectivePickerIndex(picker)
+	if remedy := selectedPickerRemedy(picker, index); remedy != "" {
+		minBodyRows := 3 + pickerHeaderRows(picker.Items, index, index)
+		if layout.hasPreview && !layout.sidePreview {
+			// The narrow preview shares the body height with the list.
+			minBodyRows = (minBodyRows-1)*2 + 1
+		}
+		maxRemedyRows := max(m.popoverFrame().contentHeight(m.layout.grid.Height)-minBodyRows-1, 0)
+		layout.remedy = m.pickerRemedyPage(picker, index, remedy, maxRemedyRows)
+		if height := layout.remedy.height(); height > 0 {
+			layout.height = max(layout.height, minBodyRows+height+1)
+		}
+	}
+	helpHeight := layout.remedy.height() + 1
+	bodyHeight := layout.height - helpHeight
+	if layout.sidePreview {
+		layout.listHeight = max(bodyHeight, 1)
 		return layout
 	}
-	itemBudget := max(layout.height-2, 1)
+	itemBudget := max(bodyHeight-1, 1)
 	if layout.hasPreview {
 		itemBudget = max(itemBudget/2, 1)
 	}
@@ -834,7 +851,7 @@ func (m Model) appendPickerRows(lines []string, title string, picker protocol.Pi
 	panelStyle := m.popupLineStyle(width)
 	selected := m.effectivePickerIndex(picker)
 	start, end, headers := pickerItemWindow(picker.Items, selected, rowBudget)
-	activeSlot := pickerHasActiveItem(picker.Items[start:end])
+	activeSlot := pickerUsesActiveSlot(picker.Items)
 	sectionInset := spaceXL.cols()
 	if picker.Presentation == protocol.PickerSwitcher {
 		sectionInset = drawerBodyInset.cols()
@@ -951,8 +968,7 @@ func (m Model) renderPickerWithSidePreview(title string, picker protocol.Picker,
 	for i := 0; i < bodyHeight; i++ {
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, leftStyle.Render(left[i]), divider, right[i]))
 	}
-	lines = append(lines, m.renderPickerHelp(picker, m.width))
-	return lines
+	return m.appendPickerHelp(lines, picker, layout.remedy)
 }
 
 // pickerEmptyColors are the colour roles an empty picker's header is drawn in: the popup's.
@@ -990,30 +1006,29 @@ func (m Model) renderPickerHelp(picker protocol.Picker, width int) string {
 	p := m.palette()
 	selected := 0
 	if len(picker.Items) > 0 {
-		selected = min(max(int(picker.Selected)+1, 1), len(picker.Items))
+		selected = m.effectivePickerIndex(picker) + 1
 	}
 	left := fmt.Sprintf(" %d/%d", selected, len(picker.Items))
 	right := strings.Join([]string{"↑↓ move", "Enter choose", "Esc close"}, gap(spaceXL))
 	textStyle := lipgloss.NewStyle().Foreground(p.PopupMutedText()).Background(p.PopupChrome()).ColorWhitespace(true)
 	leftText := textStyle.Render(left)
 	rightText := textStyle.Render(right)
-	if remedy := m.selectedPickerRemedy(picker); remedy != "" {
-		// An unusable row's description says why and what to do; the key hints give way to it.
-		room := max(width-lipgloss.Width(leftText)-pickerStatusGap-1, 1)
-		rightText = lipgloss.NewStyle().Foreground(p.PopupText()).Background(p.PopupChrome()).ColorWhitespace(true).Render(ansi.TruncateWc(remedy, room, "…") + " ")
-		leftText += textStyle.Render(strings.Repeat(" ", pickerStatusGap))
-		rowStyle := lipgloss.NewStyle().Background(p.PopupChrome()).Width(width).ColorWhitespace(true)
-		return renderPadded(rowStyle, leftText+rightText, width)
-	}
 	spacer := textStyle.Render(strings.Repeat(" ", max(width-lipgloss.Width(leftText)-lipgloss.Width(rightText), 0)))
 	rowStyle := lipgloss.NewStyle().Background(p.PopupChrome()).Width(width).ColorWhitespace(true)
 	return renderPadded(rowStyle, leftText+spacer+rightText, width)
 }
 
+func (m Model) appendPickerHelp(lines []string, picker protocol.Picker, remedy pickerRemedyPage) []string {
+	lines = append(lines, m.renderPickerRemedy(remedy)...)
+	if remedy.compact {
+		return lines
+	}
+	return append(lines, m.renderPickerHelp(picker, m.width))
+}
+
 // selectedPickerRemedy returns the selected row's description when its status chip is an error, such as
 // an unavailable model route whose description carries the remedy. Otherwise it returns "".
-func (m Model) selectedPickerRemedy(picker protocol.Picker) string {
-	index := m.effectivePickerIndex(picker)
+func selectedPickerRemedy(picker protocol.Picker, index int) string {
 	if index < 0 || index >= len(picker.Items) {
 		return ""
 	}

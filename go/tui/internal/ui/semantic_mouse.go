@@ -523,6 +523,7 @@ func (m Model) completionMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 type presentedMouseClick struct {
 	packet          []byte
 	output          outputDrawerPress
+	pickerRemedy    pickerRemedyPress
 	claimed         bool
 	maskedGit       bool
 	openSidebarHit  bool // The published sidebar was not covered by a modal.
@@ -563,6 +564,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 		}, 0
 	}
 	actTarget, targetStamp := m.presentedActMenuTargetHandler(layers, gutter)
+	pickerRemedy, pickerRemedyStamp := m.presentedPickerRemedyHandler(layers)
 	git := m.presentedGitStatusHandler(layers)
 	sidebar, sidebarStamp := m.presentedSidebarHandler(layers)
 	var agent func(tea.MouseClickMsg)
@@ -590,12 +592,19 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	popupWheel, wheelSurface := m.presentedPopupWheel(layers)
 	taskReview, taskReviewStamp := m.presentedTaskReviewHandler(layers)
 	windowLabel, labelStamp := m.presentedWindowLabelHandler(layers)
-	if sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && review == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
+	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && review == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
 		return nil, 0
 	}
 	sidebarBox := m.layout.leftPane
 	uncoveredSidebar := sidebarBox.Width > 0 && !m.pickerVisible() && !m.whichKeyVisible()
 	return func(msg tea.MouseMsg) tea.Cmd {
+		if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && pickerRemedy != nil {
+			if action, hit := pickerRemedy(click); hit {
+				claim.claimed = true
+				claim.pickerRemedy = action
+				return nil
+			}
+		}
 		if promptReview != nil {
 			if packet, exact := promptReview(msg); exact {
 				claim.claimed = true
@@ -682,7 +691,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			}
 		}
 		return nil
-	}, targetStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ output.stamp()
+	}, targetStamp ^ pickerRemedyStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ output.stamp()
 }
 
 func (m Model) presentedPopupWheel(layers []*lipgloss.Layer) (func(tea.MouseMsg) []byte, uint16) {

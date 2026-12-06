@@ -1,9 +1,12 @@
 package ui
 
 import (
+	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/getminga/minga/go/internal/generated"
@@ -145,23 +148,85 @@ func TestPickerStatusRowGivesWayInPriorityOrder(t *testing.T) {
 	}
 }
 
-func TestPickerFooterShowsTheSelectedUnavailableRowsRemedy(t *testing.T) {
-	model := New(120, 24, nil)
-
-	footer := ansi.Strip(model.renderPickerHelp(modelPickerFixture(2), 108))
-	if !strings.Contains(footer, unavailableRemedy) || strings.Contains(footer, "Enter choose") {
-		t.Fatalf("an unavailable selection should put its remedy in the footer: %q", footer)
+func TestPickerShowsTheWholeSelectedRemedyAndKeepsItsRowReachable(t *testing.T) {
+	// Include the route label and trailing model metadata: neither can obscure the actual next step.
+	const detail = "Credentials have expired. Open the provider's sign-in tool, renew your login and then reopen /model to check readiness. · 200k ctx · thinking fixed · tools, images, streaming"
+	for _, width := range []uint16{60, 80} {
+		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
+			model := New(width, 24, nil)
+			picker := modelPickerFixture(2)
+			picker.Generation = 51
+			picker.Items[2].Description = detail
+			picker.Items[2].Group = "Long subscription route"
+			model.chrome[generated.OPGuiPicker] = protocol.ChromePayload{Picker: picker}
+			lines := strings.Split(ansi.Strip(model.View().Content), "\n")
+			var footer []string
+			var clicked bool
+			drawn := 0
+			for y, line := range lines {
+				for _, item := range picker.Items {
+					if x := strings.Index(line, item.Label); x >= 0 {
+						drawn++
+						if item.ActivationID == 3 {
+							click := tea.MouseClickMsg(tea.Mouse{X: ansi.StringWidth(line[:x]), Y: y, Button: tea.MouseLeft})
+							packet, handled := model.pickerPointerPacket(click)
+							clicked = handled && bytes.Equal(packet, pickerActivationPacket(51, 3))
+						}
+					}
+				}
+				if left, right := strings.Index(line, "│"), strings.LastIndex(line, "│"); left >= 0 && right > left {
+					footer = append(footer, strings.TrimSpace(line[left+len("│"):right]))
+				}
+			}
+			text := strings.Join(footer, " ")
+			if !strings.Contains(text, detail) || !strings.Contains(text, "Long subscription route") || !strings.Contains(text, "Enter choose") || !strings.Contains(text, "Esc close") {
+				t.Fatalf("the full selected detail, route identity and action hints must fit:\n%s", strings.Join(lines, "\n"))
+			}
+			if fit, ok := model.pickerFit(); !ok || int(fit.Rows) != drawn || !clicked {
+				t.Fatalf("the detail must leave its selected row clickable and report only drawn items: fit=%+v, drawn=%d, clicked=%v\n%s", fit, drawn, clicked, strings.Join(lines, "\n"))
+			}
+			picker.Selected = 0
+			if ready := ansi.Strip(model.renderFloatingPicker(picker, protocol.PickerPreview{})); strings.Contains(ready, detail) {
+				t.Fatalf("the ready selection must not show the unavailable item's detail:\n%s", ready)
+			}
+		})
 	}
+}
 
-	// A narrow footer keeps the start of the description and shortens its end.
-	footer = ansi.Strip(model.renderPickerHelp(modelPickerFixture(2), 68))
-	if !strings.Contains(footer, "Run claude login") || !strings.HasSuffix(strings.TrimSpace(footer), "…") {
-		t.Fatalf("a narrow footer should shorten the remedy's end: %q", footer)
-	}
-
-	footer = ansi.Strip(model.renderPickerHelp(modelPickerFixture(0), 68))
-	if !strings.Contains(footer, "Enter choose") || strings.Contains(footer, "Claude Max") {
-		t.Fatalf("a ready selection keeps the key hints: %q", footer)
+func TestPickerCurrentMarkerColumnStaysAlignedWhenTheCurrentRowScrollsAway(t *testing.T) {
+	for _, width := range []uint16{60, 80} {
+		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
+			model := New(width, 24, nil)
+			picker := modelPickerFixture(0)
+			// One route with enough ready models to scroll a row out while its sibling remains.
+			picker.Items = picker.Items[:2]
+			for i := 2; i < 8; i++ {
+				item := picker.Items[1]
+				item.Label = fmt.Sprintf("Model %d", i)
+				item.ActivationID = uint32(i + 1)
+				picker.Items = append(picker.Items, item)
+			}
+			initial := strings.Split(ansi.Strip(model.renderFloatingPicker(picker, protocol.PickerPreview{})), "\n")
+			before := pickerRow(t, initial, "Claude Sonnet 4")
+			picker.Selected = 4
+			scrolled := strings.Split(ansi.Strip(model.renderFloatingPicker(picker, protocol.PickerPreview{})), "\n")
+			if strings.Contains(strings.Join(scrolled, "\n"), "Claude Opus 4") {
+				t.Fatalf("the current model must scroll out of the fixture's visible window:\n%s", strings.Join(scrolled, "\n"))
+			}
+			after := pickerRow(t, scrolled, "Claude Sonnet 4")
+			labelColumn := func(row string) int { return ansi.StringWidth(row[:strings.Index(row, "Claude Sonnet 4")]) }
+			if labelColumn(before) != labelColumn(after) || before != after {
+				t.Fatalf("a remaining sibling shifted when the current model scrolled off:\n%q\n%q", before, after)
+			}
+			// The BEAM also sends a new bounded offer when the selection leaves its existing window.
+			// A status list still reserves the column even when no offered item is active.
+			picker.Items = picker.Items[1:]
+			picker.Selected = 0
+			renewed := strings.Split(ansi.Strip(model.renderFloatingPicker(picker, protocol.PickerPreview{})), "\n")
+			if got := pickerRow(t, renewed, "Claude Sonnet 4"); labelColumn(got) != labelColumn(before) {
+				t.Fatalf("renewing the offered window shifted the sibling:\n%q\n%q", before, got)
+			}
+		})
 	}
 }
 

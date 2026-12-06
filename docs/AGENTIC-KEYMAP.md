@@ -538,6 +538,8 @@ The file switcher (`SPC ,` or **Switch file** in the mode pill) opens just above
 | `⌃Q` | Send file or location matches to the `*quickfix*` drawer |
 | `esc` | Close the picker |
 
+In the terminal model picker, if an unavailable model's explanation is too tall to fit, `⇧↑` and `⇧↓` page through its details without moving the selected model. You can also click the previous and next controls.
+
 Find file and file-location pickers put bulk actions in the same menu. Use `A` to open every match or `E` to export the results. File results open in `*file-list*`; locations open in `*quickfix*`. To send the matches to the quickfix list instead, press `⌃Q` or choose **Send matches to Quickfix**.
 
 In the exported buffer, `↩` opens the current row and `q` or `esc` closes the list. Select rows with `V` and a motion, then use `g.` or right-click inside the selection to act on those rows only. `Q` sends the selected rows to quickfix.
