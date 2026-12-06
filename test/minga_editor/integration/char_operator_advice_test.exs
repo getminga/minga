@@ -100,8 +100,8 @@ defmodule MingaEditor.Integration.CharOperatorAdviceTest do
       ] do
     test "#{command} resolves the retargeted line after around advice" do
       ctx = start_editor("abc\n  c,d")
-      {:ok, 2} = Buffer.set_option(ctx.buffer, :tab_width, 2)
-      {:ok, :spaces} = Buffer.set_option(ctx.buffer, :indent_with, :spaces)
+      assert {:ok, 2} = Buffer.set_option(ctx.buffer, :tab_width, 2)
+      assert {:ok, :spaces} = Buffer.set_option(ctx.buffer, :indent_with, :spaces)
 
       :ok =
         Advice.register(:around, unquote(command), fn execute, state ->
@@ -156,6 +156,7 @@ defmodule MingaEditor.Integration.CharOperatorAdviceTest do
     ctx = start_editor("unchanged", file_path: original, project_root: root)
     send_keys_sync(ctx, ":e #{other}<CR>")
     other_buffer = active_buffer(ctx)
+    assert {:ok, 2} = Buffer.set_option(other_buffer, :tab_width, 2)
     send_keys_sync(ctx, ":e #{original}<CR>")
     original_buffer = active_buffer(ctx)
 

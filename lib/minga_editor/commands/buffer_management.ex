@@ -15,6 +15,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias Minga.Buffer.Document
   alias Minga.Buffer.Lines
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Project.FileRef, as: ProjectFileRef
   alias Minga.Config
 
@@ -67,7 +68,11 @@ defmodule MingaEditor.Commands.BufferManagement do
   @type save_quit_origin :: {Tab.id() | nil, MingaEditor.Window.id() | nil}
   @type save_continuation :: {:save_after_format, pid(), non_neg_integer(), save_action()}
   @type format_terminal ::
-          {:committed, non_neg_integer()} | :unchanged | {:failed, term()} | :stale | :canceled
+          {:committed, TextSnapshot.identity()}
+          | :unchanged
+          | {:failed, term()}
+          | :stale
+          | :canceled
   @typep kill_intent :: :ordinary | :force
 
   @application_quit_retry_ms 10
@@ -2521,7 +2526,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec saved_version(format_terminal(), non_neg_integer()) ::
           {:ok, non_neg_integer()} | {:not_saved, term()}
   defp saved_version(:unchanged, requested), do: {:ok, requested}
-  defp saved_version({:committed, version}, _requested), do: {:ok, version}
+  defp saved_version({:committed, {_, version, _}}, _requested), do: {:ok, version}
   defp saved_version({:failed, :not_alive}, _requested), do: {:not_saved, :buffer_closed}
 
   defp saved_version({:failed, %Minga.Editing.Formatter.Failure{}}, _requested),
@@ -2587,6 +2592,12 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec continue_after_format(state(), save_continuation(), format_terminal(), keyword()) ::
           state()
   def continue_after_format(state, continuation, terminal, opts \\ []) do
+    opts =
+      case terminal do
+        {:committed, identity} -> Keyword.put(opts, :expected_snapshot, identity)
+        _ -> opts
+      end
+
     elem(finish_save_continuation(state, continuation, terminal, opts), 1)
   end
 
@@ -2649,7 +2660,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:failed, _reason} ->
         save_continued(state, buf, requested_version, action, opts)
 
-      {:committed, committed_version} ->
+      {:committed, {_, committed_version, _}} ->
         save_continued(state, buf, committed_version, action, opts)
     end
   catch
@@ -2697,7 +2708,7 @@ defmodule MingaEditor.Commands.BufferManagement do
          origin,
          rest,
          name,
-         {:committed, committed_version},
+         {:committed, {_, committed_version, _}},
          opts
        ),
        do:

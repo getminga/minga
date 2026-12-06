@@ -62,6 +62,17 @@ defmodule Minga.Config.LoaderTest do
     Process.get(:minga_config_options, Options.default_server())
   end
 
+  @spec start_supervised_loader(keyword()) :: pid()
+  defp start_supervised_loader(opts) do
+    opts =
+      Keyword.merge(
+        [options_server: test_options_server(), keymap_server: Process.get(:minga_config_keymap)],
+        opts
+      )
+
+    start_supervised!({Loader, opts})
+  end
+
   describe "loading valid config" do
     test "applies set options from config file" do
       {_dir, config_home, cleanup} =
@@ -86,7 +97,7 @@ defmodule Minga.Config.LoaderTest do
       {directory, config_home, cleanup} = make_config_dir("use Minga.Config\n\n)\n")
       on_exit(cleanup)
       config = Path.join(directory, "config.exs")
-      loader = start_supervised!({Loader, name: nil, config_home: config_home})
+      loader = start_supervised_loader(name: nil, config_home: config_home)
 
       assert %Minga.Config.LoadFailure{path: ^config, line: 3, message: message} =
                Loader.config_eval_failure(loader)
@@ -124,7 +135,7 @@ defmodule Minga.Config.LoaderTest do
       source = Path.join(directory, "extra.exs")
       File.write!(source, "\n)\n")
 
-      loader = start_supervised!({Loader, name: nil, config_home: config_home})
+      loader = start_supervised_loader(name: nil, config_home: config_home)
       assert %{path: ^source, line: 2} = Loader.config_eval_failure(loader)
     end
 
@@ -142,7 +153,7 @@ defmodule Minga.Config.LoaderTest do
       Minga.Config.LoaderTest.ImportedFailure.fail()
       """)
 
-      loader = start_supervised!({Loader, name: nil, config_home: config_home})
+      loader = start_supervised_loader(name: nil, config_home: config_home)
 
       assert %{path: ^source, line: 2, detail: "nested config failure"} =
                Loader.config_eval_failure(loader)
@@ -164,7 +175,7 @@ defmodule Minga.Config.LoaderTest do
       end
       """)
 
-      loader = start_supervised!({Loader, name: nil, config_home: config_home})
+      loader = start_supervised_loader(name: nil, config_home: config_home)
 
       assert %{path: ^source, line: 2, detail: "config helper failure"} =
                Loader.config_eval_failure(loader)
@@ -186,7 +197,7 @@ defmodule Minga.Config.LoaderTest do
         """)
 
       on_exit(cleanup)
-      pid = start_supervised!({Loader, name: nil, config_home: config_home})
+      pid = start_supervised_loader(name: nil, config_home: config_home)
 
       assert Loader.load_error(pid) =~ "later config error"
       assert Loader.config_eval_error(pid) =~ "later config error"
@@ -312,7 +323,7 @@ defmodule Minga.Config.LoaderTest do
       on_exit(cleanup)
       Minga.Events.subscribe(:extension_deferred_batch_complete)
 
-      pid = start_supervised!({Loader, name: nil, config_home: config_home})
+      pid = start_supervised_loader(name: nil, config_home: config_home)
 
       assert Loader.load_error(pid) == nil
       assert ExtRegistry.get(:minga_git_extended) == :error
@@ -2120,8 +2131,9 @@ defmodule Minga.Config.LoaderTest do
       on_exit(cleanup)
 
       name = :"loader_dynamic_declaration_#{System.unique_integer([:positive])}"
-      loader = start_supervised!({Loader, name: name, config_home: config_home})
+      loader = start_supervised_loader(name: name, config_home: config_home)
       assert Loader.load_error(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 4
 
       File.write!(Path.join(minga_dir, "config.exs"), source <> "# changed suffix\n")
 

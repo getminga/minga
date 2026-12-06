@@ -2,14 +2,15 @@ package ui
 
 import (
 	"bytes"
-	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"encoding/binary"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/getminga/minga/go/tui/internal/generated"
-	"github.com/getminga/minga/go/tui/internal/protocol"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/getminga/minga/go/internal/generated"
+	"github.com/getminga/minga/go/internal/protocol"
 )
 
 const rightLabelGeneration = 0x0102030405060708
@@ -65,8 +66,8 @@ func verticalFileLabels(t *testing.T, out chan []byte) Model {
 			Splits: protocol.SplitSeparators{Verticals: []protocol.VerticalSeparator{{Col: 39, StartRow: 0, EndRow: 21}}},
 		}},
 		commitFrame(1))
-	if model.lastCommittedSeq != 1 {
-		t.Fatalf("split fixture failed to commit: protocol error %q, rejection %+v", model.protocolError, model.lastTerminalRejection)
+	if model.frames.Sequence() != 1 {
+		t.Fatalf("split fixture failed to commit: protocol error %q, frame outcome %v", model.protocolError, model.lastFrameOutcome)
 	}
 	return model
 }
@@ -257,13 +258,13 @@ func TestWindowFileLabelClickUsesDisplayedGenerationAndLeavesTextRow(t *testing.
 func TestDividerDragKeepsScreenCoordinatesAfterHorizontalWheelPan(t *testing.T) {
 	out := make(chan []byte, 16)
 	model := verticalFileLabels(t, out)
-	right := model.windows[2]
+	right := model.frames.Windows[2]
 	right.ScrollSet = true
 	right.Scroll = protocol.ScrollPresentation{
 		WindowID: 2, ContentEpoch: 1, LayoutGeneration: 1,
 		CanPanHorizontally: true, HorizontalPanLimit: 8,
 	}
-	model.windows[2] = right
+	model.frames.Windows[2] = right
 	shown := model.View()
 	drainOutboundPackets(out)
 
@@ -339,13 +340,13 @@ func TestCapturedDividerReleaseSurvivesCommittedMenu(t *testing.T) {
 
 func TestOrdinaryRawDragStillUsesPresentationCoordinates(t *testing.T) {
 	model := verticalFileLabels(t, nil)
-	right := model.windows[2]
+	right := model.frames.Windows[2]
 	right.ScrollSet = true
 	right.Scroll = protocol.ScrollPresentation{
 		WindowID: 2, ContentEpoch: 1, LayoutGeneration: 1,
 		CanPanHorizontally: true, HorizontalPanLimit: 8,
 	}
-	model.windows[2] = right
+	model.frames.Windows[2] = right
 	scroll := capturePresentationScroll(right, 0)
 	scroll.colOffset = 1
 	model.localPresentation.scrolls[2] = scroll
@@ -362,10 +363,10 @@ func TestOrdinaryRawDragStillUsesPresentationCoordinates(t *testing.T) {
 
 func TestWindowFileIdentityRetainsOnDeltaOmissionAndClearsOnReplacement(t *testing.T) {
 	model := verticalFileLabels(t, nil)
-	initial := model.windows[2].FileIdentity
+	initial := model.frames.Windows[2].FileIdentity
 	check := func(want generated.PaneFileIdentity, labelVisible bool) {
 		t.Helper()
-		if got := model.windows[2].FileIdentity; got != want {
+		if got := model.frames.Windows[2].FileIdentity; got != want {
 			t.Fatalf("committed file identity = %+v, want %+v", got, want)
 		}
 		if visible := strings.Contains(renderedBody(model), "config.exs  web/config"); visible != labelVisible {

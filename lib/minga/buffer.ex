@@ -585,6 +585,10 @@ defmodule Minga.Buffer do
   @spec move(t(), direction()) :: :ok
   defdelegate move(server, direction), to: BufferProcess
 
+  @doc "Move after the current character while staying on the same row."
+  @spec move_after_character(t()) :: :ok
+  defdelegate move_after_character(server), to: BufferProcess
+
   @doc "Move cursor if possible, returning the result position and whether a boundary was hit."
   @spec move_if_possible(t(), :left | :right) ::
           {:ok, position()} | {:at_boundary, position()}
@@ -927,13 +931,13 @@ defmodule Minga.Buffer do
   defdelegate replace_content_if_version(server, expected_version, new_content, source \\ :user),
     to: BufferProcess
 
-  @doc "Atomically replaces content only while this exact file and snapshot revision are current."
+  @doc "Atomically replaces content at the exact snapshot and returns the committed identity."
   @spec replace_content_if_snapshot(
           t(),
           TextSnapshot.identity(),
           String.t(),
           Minga.Buffer.State.edit_source()
-        ) :: {:ok, non_neg_integer()} | {:error, :read_only | :stale}
+        ) :: {:ok, TextSnapshot.identity()} | {:error, :read_only | :stale}
   defdelegate replace_content_if_snapshot(server, identity, new_content, source),
     to: BufferProcess
 
@@ -1219,7 +1223,7 @@ defmodule Minga.Buffer do
   @spec save(t()) :: :ok | {:error, term()}
   defdelegate save(server), to: BufferProcess
 
-  @doc "Saves only at the requested version and, with `:expected_path`, the requested file path."
+  @doc "Saves at the requested version and optionally the exact file path or snapshot identity."
   @spec save_if_version(t(), non_neg_integer()) :: :ok | {:error, term()}
   @spec save_if_version(t(), non_neg_integer(), keyword()) :: :ok | {:error, term()}
   defdelegate save_if_version(server, expected_version, opts \\ []), to: BufferProcess

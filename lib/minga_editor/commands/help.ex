@@ -392,6 +392,7 @@ defmodule MingaEditor.Commands.Help do
               :move_down,
               :move_up,
               :move_right,
+              :move_after_character,
               :move_to_line_start,
               :move_to_line_end,
               :move_to_first_non_blank,

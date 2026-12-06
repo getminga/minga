@@ -9,8 +9,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/getminga/minga/go/tui/internal/generated"
-	"github.com/getminga/minga/go/tui/internal/protocol"
+	"github.com/getminga/minga/go/internal/generated"
+	"github.com/getminga/minga/go/internal/protocol"
+	"github.com/getminga/minga/go/internal/tasks"
 )
 
 func switcherFixture() protocol.Picker {
@@ -181,7 +182,7 @@ func TestSwitcherKeyboardNavigationAndPinUseExistingOffers(t *testing.T) {
 func TestSwitcherCoversDrawerWithoutResettingItsDiff(t *testing.T) {
 	model := tasksDrawerModel(t, 1)
 	drawer := model.chrome[generated.OPGuiTasksDrawer]
-	drawer.TasksDrawer.View = tasksDrawerViewDiff
+	drawer.TasksDrawer.View = tasks.DiffView
 	drawer.TasksDrawer.ViewTitle = "Task diff"
 	drawer.TasksDrawer.ViewOffset = 1
 	drawer.TasksDrawer.ViewLines = []generated.TasksDrawerLine{{Text: "first omitted line"}, {Text: "retained diff line"}}

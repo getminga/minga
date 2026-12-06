@@ -66,6 +66,41 @@ defmodule MingaEditor.Agent.SessionStartTest do
       assert typed.workspace.agent_ui.chat_lifecycle == :starting
       assert Minga.Buffer.content(file) == "ine one\nline two\nline three"
     end
+
+    test "a model query typed while starting requests suggestions when the session attaches" do
+      alias MingaEditor.Agent.SlashModelCompletion
+      alias MingaEditor.Effect.Outcome
+      alias MingaEditor.EffectScheduler
+
+      _catalog = LLMDB.providers()
+      tasks = start_supervised!({Task.Supervisor, []})
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      before = %{state(MingaAgent.SessionManager) | effect_scheduler: scheduler}
+      opened = AgentCommands.toggle_agent_split(before)
+
+      typed =
+        Enum.reduce(~c"/model gpt", opened, fn key, state ->
+          MingaEditor.Input.Router.route_key(state, key, 0)
+        end)
+
+      assert PromptBuffer.prompt_text(typed.workspace.agent_ui) == "/model gpt"
+      refute Conversations.session(typed)
+
+      bound = AgentSessionStart.settle(typed)
+      session = Conversations.session(bound)
+      on_exit(fn -> MingaAgent.SessionManager.stop_session_by_pid(session) end)
+
+      assert %{model_lookup: {:pending, ^session, request}, prefix: "model gpt"} =
+               bound.workspace.agent_ui.panel.mention_completion
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{
+                        request: %{id: ^request, effect: %SlashModelCompletion{session: ^session}}
+                      }},
+                     2_000
+    end
   end
 
   test "a failed start reports in its own conversation, leaving the next split focused" do
