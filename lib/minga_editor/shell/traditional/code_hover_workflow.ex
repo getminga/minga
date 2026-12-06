@@ -191,13 +191,21 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
       cursor = Buffer.cursor_context(source.buffer)
 
       cursor.version == source.version and cursor.file_path == source.path and
-        cursor_matches?(state, source, CursorContext.position(cursor))
+        cursor_matches?(state, source, CursorContext.position(cursor)) and
+        review_offer_current?(source)
     else
       false
     end
   catch
     :exit, _gone -> false
   end
+
+  @spec review_offer_current?(HoverPopup.code_source()) :: boolean()
+  defp review_offer_current?(%{buffer: buffer, version: version, review_offer: target})
+       when target != nil,
+       do: Buffer.review_offer_current(buffer, version, target) == :ok
+
+  defp review_offer_current?(_source), do: true
 
   @spec cursor_origin_current?(State.t(), HoverPopup.code_source()) :: boolean()
   defp cursor_origin_current?(_state, %{trigger: :pointer}), do: true
@@ -245,7 +253,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   defp open_at(state, source, line_text) do
     uri = source.path && SyncServer.path_to_uri(source.path)
     diagnostics = diagnostic_lines(uri, source, line_text, state.appearance.theme)
-    {attribution, action} = attribution(state, source)
+    {attribution, action, source} = attribution(state, source)
     sections = {diagnostics, attribution}
     local_lines = Builder.local_code(sections)
     range = source_character(source.position, line_text)
@@ -356,25 +364,98 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   end
 
   @spec attribution(State.t(), HoverPopup.code_source()) ::
-          {[MingaAgent.Markdown.parsed_line()], HoverPopup.open_action() | nil}
+          {[MingaAgent.Markdown.parsed_line()], HoverPopup.open_action() | nil,
+           HoverPopup.code_source()}
   defp attribution(state, source) do
-    case Buffer.attribution_at(source.buffer, source.position, source.version) do
-      {{:minga, :untasked}, nil, at, review} when is_integer(at) ->
-        {attribution_lines("Minga · no task", review, at), nil}
+    case Buffer.hover_attribution_at(source.buffer, source.position, source.version) do
+      {nil, nil} ->
+        {[], nil, Map.put(source, :review_offer, nil)}
 
-      {{:minga, _review_owner}, nil, nil, review} ->
-        {attribution_lines("Minga · writing task unknown", review, nil), nil}
+      {writer, nil} ->
+        {[author, status], action} = writer_lines(state, writer)
+        unknown = {[{"Change extent and position unknown", :plain}], :text}
+        {[author, status, unknown], action, Map.put(source, :review_offer, nil)}
 
-      {{:minga, task_id}, key, at, review} ->
-        name = Tasks.title_for(state.agent_connection.tasks, task_id) || "Task #{task_id}"
-        step = if key, do: Minga.Buffer.Author.step(key)
-
-        {attribution_lines("Minga · #{name}", review, at), {:open_session, task_id, step}}
+      {writer, {target, scope, extent, ordinals, kind}} ->
+        {lines, action} = writer_lines(state, writer)
+        lines = lines ++ offer_lines(state, writer, scope, extent, ordinals, kind)
+        {lines, action, Map.put(source, :review_offer, target)}
 
       nil ->
-        {[], nil}
+        {[], nil, source}
     end
   end
+
+  @spec writer_lines(State.t(), Minga.Buffer.Provenance.attribution() | nil) ::
+          {[MingaAgent.Markdown.parsed_line()], HoverPopup.open_action() | nil}
+  defp writer_lines(_state, {{:minga, :untasked}, nil, at, review}) when is_integer(at),
+    do: {attribution_lines("Minga · no task", review, at), nil}
+
+  defp writer_lines(_state, {{:minga, _review_owner}, nil, nil, review}),
+    do: {attribution_lines("Minga · writing task unknown", review, nil), nil}
+
+  defp writer_lines(state, {{:minga, task_id}, key, at, review}) do
+    name = task_name(state, {:minga, task_id})
+    step = if key, do: Minga.Buffer.Author.step(key)
+    {attribution_lines("Minga · #{name}", review, at), {:open_session, task_id, step}}
+  end
+
+  defp writer_lines(_state, nil), do: {[], nil}
+
+  @spec task_name(State.t(), Minga.Buffer.UndoHistory.review_scope()) :: String.t()
+  defp task_name(_state, {:minga, :untasked}), do: "no task"
+  defp task_name(_state, :multiple_tasks), do: "multiple tasks"
+
+  defp task_name(state, {:minga, id}),
+    do: Tasks.title_for(state.agent_connection.tasks, id) || "Task #{id}"
+
+  @spec offer_lines(
+          State.t(),
+          Minga.Buffer.Provenance.attribution() | nil,
+          Minga.Buffer.UndoHistory.review_scope(),
+          Minga.Buffer.ReviewRibbon.extent(),
+          {[pos_integer()], pos_integer()} | nil,
+          :text | :gap
+        ) :: [MingaAgent.Markdown.parsed_line()]
+  defp offer_lines(state, writer, scope, extent, ordinals, kind) do
+    facts = Enum.reject([ordinal_label(ordinals), extent_label(extent)], &is_nil/1)
+    detail = {[{Enum.join(facts, " · "), :plain}], :text}
+
+    case {writer, kind} do
+      {{^scope, _, at, :unreviewed}, :text} when is_integer(at) ->
+        [detail]
+
+      {nil, _kind} ->
+        [author, status] =
+          attribution_lines("Minga · Review task: #{task_name(state, scope)}", :unreviewed, nil)
+
+        [author, status, detail]
+
+      {_writer, :gap} ->
+        [heading, status] =
+          attribution_lines("Deletion offer · #{task_name(state, scope)}", :unreviewed, nil)
+
+        [heading, status, detail]
+
+      _ ->
+        [{[{"Unreviewed offer · #{task_name(state, scope)}", :plain}], :text}, detail]
+    end
+  end
+
+  @spec ordinal_label({[pos_integer()], pos_integer()} | nil) :: String.t() | nil
+  defp ordinal_label({[ordinal], total}), do: "Change #{ordinal} of #{total} in file"
+
+  defp ordinal_label({ordinals, total}),
+    do: "Changes #{Enum.join(ordinals, ", ")} of #{total} in file"
+
+  defp ordinal_label(nil), do: nil
+
+  @spec extent_label(Minga.Buffer.ReviewRibbon.extent()) :: String.t()
+  defp extent_label({:lines, 1}), do: "1 line written"
+  defp extent_label({:lines, lines}), do: "#{lines} lines written"
+  defp extent_label({:removed_bytes, 1}), do: "1 byte removed"
+  defp extent_label({:removed_bytes, bytes}), do: "#{bytes} bytes removed"
+  defp extent_label(:none), do: "Extent unknown"
 
   @spec attribution_lines(String.t(), :unreviewed | :kept | :recorded, integer() | nil) ::
           [MingaAgent.Markdown.parsed_line()]

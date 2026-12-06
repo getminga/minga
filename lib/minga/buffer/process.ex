@@ -175,6 +175,11 @@ defmodule Minga.Buffer.Process do
   @type review_extent ::
           {ReviewRibbon.extent(), selected_lines :: pos_integer() | nil,
            Provenance.reversal_extent() | :blocked}
+  @type hover_attribution ::
+          {Provenance.attribution() | nil,
+           {review_target(), UndoHistory.review_scope(), ReviewRibbon.extent(),
+            {[pos_integer()], pos_integer()} | nil, :text | :gap}
+           | nil}
   @type listing_info :: %{
           name: String.t() | nil,
           file_path: String.t() | nil,
@@ -1965,6 +1970,10 @@ defmodule Minga.Buffer.Process do
     for {:minga, id} when is_binary(id) <- UndoHistory.review_target_tasks(target), do: id
   end
 
+  @doc "Whether two captured review targets name the identical buffer, history revision and whole units."
+  @spec same_review_target?(review_target(), review_target()) :: boolean()
+  def same_review_target?(left, right), do: left === right
+
   @doc "Names the selected scope and exact unit count, and returns one single-buffer decision target."
   @spec prepare_review(GenServer.server(), review_selection()) ::
           {:ok, review_target(), UndoHistory.review_scope(), pos_integer()}
@@ -2111,6 +2120,12 @@ defmodule Minga.Buffer.Process do
   def attribution_at(server, {line, column} = position, version) when line >= 0 and column >= 0 do
     GenServer.call(server, {:attribution_at, position, version})
   end
+
+  @doc "Reads the exact writer and the cursor's whole review offer in one versioned observation."
+  @spec hover_attribution_at(GenServer.server(), Document.position(), non_neg_integer()) ::
+          hover_attribution() | nil
+  def hover_attribution_at(server, position, version),
+    do: GenServer.call(server, {:hover_attribution_at, position, version})
 
   @doc """
   Returns the authors of each line from `first_line`, at most `count` lines, in line order.
@@ -4317,6 +4332,25 @@ defmodule Minga.Buffer.Process do
       end
 
     {:reply, attribution, state}
+  end
+
+  def handle_call({:hover_attribution_at, {line, column} = position, version}, _from, state) do
+    document = state.document
+    history = state.undo_history
+
+    facts =
+      with ^version <- BufState.version(state),
+           text when is_binary(text) and column <= byte_size(text) <-
+             Document.line_at(document, line) do
+        point = Position.point_for(document, position)
+        writer = Provenance.attribution_at(UndoHistory.provenance(history), point)
+
+        {writer, hover_review_offer(state, point)}
+      else
+        _stale_or_outside -> nil
+      end
+
+    {:reply, facts, state}
   end
 
   def handle_call({:line_authors, first_line, count}, _from, state) do
@@ -9922,8 +9956,7 @@ defmodule Minga.Buffer.Process do
         do: ReviewRibbon.decision_count(state.undo_history, state.document, target, bounds),
         else: unit_count
 
-    {:ok, sources} = UndoHistory.keep_sources(state.undo_history, target)
-    extent = ReviewRibbon.extent(state.document, sources)
+    extent = review_source_extent(state, target)
     selected_lines = review_selected_lines(state.document, bounds)
     reversal = UndoHistory.review_reversal_extent(state.undo_history, target)
     {:ok, {self(), target}, scope, count, {extent, selected_lines, reversal}}
@@ -9935,6 +9968,31 @@ defmodule Minga.Buffer.Process do
   end
 
   defp review_offer(_state, result, _detail, _bounds), do: result
+
+  @spec hover_review_offer(state(), non_neg_integer()) ::
+          {review_target(), UndoHistory.review_scope(), ReviewRibbon.extent(),
+           {[pos_integer()], pos_integer()} | nil, :text | :gap}
+          | nil
+  defp hover_review_offer(state, point) do
+    history = state.undo_history
+
+    case ReviewRibbon.prepare_at(history, state.document, point) do
+      {:ok, target, kind} ->
+        {scope, _count} = UndoHistory.review_summary(target)
+
+        {{self(), target}, scope, review_source_extent(state, target),
+         UndoHistory.review_offer_ordinals(history, target), kind}
+
+      :empty ->
+        nil
+    end
+  end
+
+  @spec review_source_extent(state(), UndoHistory.review_target()) :: ReviewRibbon.extent()
+  defp review_source_extent(state, target) do
+    {:ok, sources} = UndoHistory.keep_sources(state.undo_history, target)
+    ReviewRibbon.extent(state.document, sources)
+  end
 
   @spec review_selected_lines(
           Document.t(),

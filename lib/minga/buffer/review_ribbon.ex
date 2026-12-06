@@ -203,6 +203,20 @@ defmodule Minga.Buffer.ReviewRibbon do
     end
   end
 
+  @doc "Prepares the exact current ribbon and identifies whether it is live text or a deletion anchor."
+  @spec prepare_at(UndoHistory.t(), Document.t(), non_neg_integer()) ::
+          {:ok, UndoHistory.review_target(), :text | :gap} | :empty
+  def prepare_at(history, document, point) do
+    with {_, first, stop} = ribbon <- at(history, document, point),
+         {:ok, target} <- collect_units(history, document, ribbon, point, 1, MapSet.new(), []) do
+      kind = if first == stop, do: :gap, else: :text
+      {:ok, target, kind}
+    else
+      nil -> :empty
+      :empty -> :empty
+    end
+  end
+
   @doc "Prepares the whole units of the exact displayed text or deletion head."
   @spec prepare_presented(UndoHistory.t(), Document.t(), head()) ::
           {:ok, UndoHistory.review_target()} | :empty
