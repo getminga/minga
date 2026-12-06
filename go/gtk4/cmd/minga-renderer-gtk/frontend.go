@@ -49,6 +49,7 @@ type frontend struct {
 	modalLayer                                           *gtk.Fixed
 	modelineLayer                                        *gtk.Fixed
 	sidebar                                              *fileTreeView
+	gitSidebar                                           *gitStatusView
 	sidebarPreferred, sidebarPresented, sidebarAvailable int
 	sizingSidebar                                        bool
 	modelineWidth                                        int
@@ -160,6 +161,10 @@ func (f *frontend) resize(width, height int) {
 	}
 	f.width, f.height = width, height
 	if ui := f.sidebar; ui != nil {
+		ui.reveal = true
+		ui.list.QueueDraw()
+	}
+	if ui := f.gitSidebar; ui != nil {
 		ui.reveal = true
 		ui.list.QueueDraw()
 	}
@@ -305,7 +310,7 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 				generated.OPGuiMinibuffer, generated.OPGuiWhichKey, generated.OPGuiPicker,
 				generated.OPGuiPickerPreview, generated.OPGuiEmptyState, generated.OPGuiHoverPopup, generated.OPGuiHoverAction,
 				generated.OPGuiCompletion,
-				generated.OPGuiFileTree, generated.OPGuiSidebars,
+				generated.OPGuiFileTree, generated.OPGuiGitStatus, generated.OPGuiSidebars,
 				generated.OPGuiSurfaceLayout, generated.OPGuiSplitSeparators, generated.OPGuiActMenu:
 				next.chrome[chrome.Opcode] = chrome
 			case generated.OPGuiAgentChat, generated.OPGuiTasksDrawer:
@@ -365,7 +370,7 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 }
 
 func (f *frontend) publishScene(candidate *frame.Candidate) {
-	f.publishSidebar()
+	f.publishSidebar(candidate.Keyframe)
 	for _, command := range candidate.Commands {
 		if command.Kind == protocol.CommandTextPresentation {
 			p := command.TextPresentation
@@ -466,6 +471,8 @@ func (f *frontend) applyFocus() {
 	} else if f.sidebar != nil && (owner.Surface == fileTreeSurface || f.sidebar.editCurrent(f, f.sidebar.entry)) {
 		f.focusFileTree()
 		return
+	} else if f.gitSidebar != nil && owner.Surface == gitStatusSurface {
+		root, target = f.gitSidebar.panel, f.gitSidebar.panel
 	} else if tasks := f.chromeView.tasks; owner.Surface == 14 && tasks != nil {
 		root, target = tasks.panel, tasks.title
 	} else if output := f.chromeView.output; owner.Surface == 18 && output != nil {

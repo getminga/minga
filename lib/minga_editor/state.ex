@@ -360,8 +360,15 @@ defmodule MingaEditor.State do
         %__MODULE__{} = base,
         %__MODULE__{} = candidate
       ) do
+    # The invoking key is recorded after its handler schedules the callback.
+    # Preserve that diagnostic history just like render progress, without
+    # accepting another interaction (whose generation has advanced).
+    history = current.interaction.keystroke_history
+    base = %{base | interaction: Interaction.accept_keystroke_history(base.interaction, history)}
+
     if current == %{base | render: current.render} do
-      {:ok, %{candidate | render: current.render}}
+      interaction = Interaction.accept_keystroke_history(candidate.interaction, history)
+      {:ok, %{candidate | render: current.render, interaction: interaction}}
     else
       :stale
     end

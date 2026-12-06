@@ -24,6 +24,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.UI.Prompt.GitDiscardConfirm
 
   @type state :: EditorState.t()
   @type commit_target :: {:ok, String.t(), String.t() | nil} | :not_git | :repo_unavailable
@@ -133,7 +134,10 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   @spec replace_git_status(state(), GitStatusPanel.t() | nil) :: state()
   def replace_git_status(%EditorState{} = state, nil) do
     sync_git_status_sidebar(state, nil, false)
-    update(state, &TraditionalState.replace_git_status_panel(&1, nil))
+
+    state
+    |> GitDiscardConfirm.retire(nil)
+    |> update(&TraditionalState.replace_git_status_panel(&1, nil))
   end
 
   def replace_git_status(%EditorState{} = state, %GitStatusPanel{} = panel) do
@@ -176,15 +180,23 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   def close_git_status(%EditorState{} = state) do
     sync_git_status_sidebar(state, nil, false)
 
-    state =
-      if state.workspace.keymap_scope == :git_status,
-        do: EditorState.focus_keymap_scope(state, :editor),
-        else: state
+    state = state |> GitDiscardConfirm.retire(nil) |> leave_git_status_focus()
 
     state
     |> update(&TraditionalState.close_git_status_panel/1)
     |> Layout.invalidate()
   end
+
+  @doc "Returns keyboard input to the active window without closing Git Status."
+  @spec leave_git_status_focus(state()) :: state()
+  def leave_git_status_focus(%EditorState{workspace: %{keymap_scope: :git_status}} = state) do
+    EditorState.focus_keymap_scope(
+      state,
+      MingaEditor.Session.State.scope_for_active_window(state.workspace)
+    )
+  end
+
+  def leave_git_status_focus(state), do: state
 
   @doc "Returns whether the Traditional Observatory is visible."
   @spec observatory_visible?(state()) :: boolean()
@@ -347,6 +359,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
           {:ok, state()} | {:error, term()}
   defp install_git_status(state, panel, install_fixture?) do
     with :ok <- sync_git_status_sidebar(state, panel, install_fixture?) do
+      state = GitDiscardConfirm.retire(state, panel.id)
       {:ok, update(state, &TraditionalState.replace_git_status_panel(&1, panel))}
     end
   end

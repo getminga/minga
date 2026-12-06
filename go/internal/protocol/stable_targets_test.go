@@ -42,6 +42,9 @@ func TestGUISendersUseOnlyRemainingActions(t *testing.T) {
 		"GUIActionSemanticItemActivate":       false,
 		"GUIActionHoverOpenAction":            false,
 		"GUIActionGitOpenDiff":                false,
+		"GUIActionGitOpenFile":                false,
+		"GUIActionGitStageFile":               false,
+		"GUIActionGitUnstageFile":             false,
 		"GUIActionGitPullAndRetry":            false,
 		"GUIActionNotificationDismiss":        false,
 		"GUIActionNotificationAction":         false,
@@ -79,6 +82,31 @@ func TestGUISendersUseOnlyRemainingActions(t *testing.T) {
 	for name, seen := range remaining {
 		if !seen {
 			t.Errorf("remaining GUI action inventory is stale: %s has no sender", name)
+		}
+	}
+}
+
+func TestGitEntryActionsCarryExactPanelPathAndSection(t *testing.T) {
+	const panelID = uint64(0x1_0000_002a)
+	const path = "lib/λ:shared.ex"
+	for _, tc := range []struct {
+		op     byte
+		encode func(uint64, string, byte) []byte
+	}{
+		{generated.GUIActionGitOpenFile, EncodeGUIGitOpenFile},
+		{generated.GUIActionGitOpenDiff, EncodeGUIGitOpenDiff},
+		{generated.GUIActionGitStageFile, EncodeGUIGitStageFile},
+		{generated.GUIActionGitUnstageFile, EncodeGUIGitUnstageFile},
+	} {
+		for _, section := range []byte{0, 1, 2, 3} {
+			want := []byte{generated.OPGuiAction, tc.op, 0, 0, 0, 1, 0, 0, 0, 0x2a, 0, byte(len(path))}
+			want = append(append(want, []byte(path)...), section)
+			if got := tc.encode(panelID, path, section); !bytes.Equal(got, want) {
+				t.Fatalf("exact Git action %x section %d = %x, want %x", tc.op, section, got, want)
+			}
+		}
+		if tc.encode(0, path, 1) != nil || tc.encode(panelID, path, 4) != nil || tc.encode(panelID, "", 1) != nil {
+			t.Fatalf("invalid Git target accepted by %x", tc.op)
 		}
 	}
 }

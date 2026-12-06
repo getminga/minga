@@ -3,8 +3,7 @@ defmodule MingaEditor.GitStatus.TUIState do
   TUI-only value owner for the Traditional Git-status sidebar.
 
   The shared git status panel data stays frontend-neutral. This struct tracks
-  terminal presentation concerns such as cursor position, collapsed sections,
-  and pending TUI confirmations.
+  terminal presentation concerns such as cursor position and collapsed sections.
   """
 
   alias Minga.Git.StatusEntry
@@ -15,21 +14,17 @@ defmodule MingaEditor.GitStatus.TUIState do
   defstruct [
     :cursor_index,
     :collapsed,
-    pending_prefix: nil,
-    discard_confirmation: nil
+    pending_prefix: nil
   ]
 
   @type flat_entry ::
           {:section_header, atom(), non_neg_integer()}
           | {:file, atom(), StatusEntry.t()}
 
-  @type discard_confirmation :: {Panel.id(), String.t(), 0..3} | nil
-
   @type t :: %__MODULE__{
           cursor_index: non_neg_integer(),
           collapsed: %{atom() => true},
-          pending_prefix: Bindings.node_t() | nil,
-          discard_confirmation: discard_confirmation()
+          pending_prefix: Bindings.node_t() | nil
         }
 
   @sections [:conflicts, :staged, :changes, :untracked]
@@ -82,22 +77,28 @@ defmodule MingaEditor.GitStatus.TUIState do
   def toggle_current_section(%__MODULE__{} = tui, entries) when is_list(entries) do
     case current_entry(tui, entries) do
       {:section_header, section, _count} ->
-        %{tui | collapsed: toggle_collapsed(tui.collapsed, section)}
+        toggle_header(tui, section, tui.cursor_index)
 
       _ ->
         tui
     end
   end
 
-  @doc "Stores the pending destructive discard confirmation."
-  @spec request_discard(t(), Panel.id(), StatusEntry.t()) :: t()
-  def request_discard(%__MODULE__{} = tui, panel_id, %StatusEntry{} = entry) do
-    %{tui | discard_confirmation: {panel_id, entry.path, Panel.section(entry)}}
+  @doc "Selects and toggles the exact offered section header in wire section order."
+  @spec toggle_section(t(), [StatusEntry.t()], 0..3) :: t()
+  def toggle_section(%__MODULE__{} = tui, entries, section_id)
+      when is_list(entries) and section_id in 0..3 do
+    section = Enum.find(@sections, &(wire_section(&1) == section_id))
+
+    case Enum.find_index(flat_entries(tui, entries), &match?({:section_header, ^section, _}, &1)) do
+      nil -> tui
+      rank -> toggle_header(tui, section, rank)
+    end
   end
 
-  @doc "Clears pending discard confirmation state."
-  @spec clear_discard_confirmation(t()) :: t()
-  def clear_discard_confirmation(%__MODULE__{} = tui), do: %{tui | discard_confirmation: nil}
+  @spec toggle_header(t(), atom(), non_neg_integer()) :: t()
+  defp toggle_header(tui, section, rank),
+    do: %{tui | cursor_index: rank, collapsed: toggle_collapsed(tui.collapsed, section)}
 
   @doc "Stores the next trie node while a Git status key sequence is pending."
   @spec set_prefix(t(), Bindings.node_t() | nil) :: t()
@@ -131,11 +132,7 @@ defmodule MingaEditor.GitStatus.TUIState do
 
   @doc "Clamps cursor position after the shared git entry list changes."
   @spec refresh(t(), [StatusEntry.t()]) :: t()
-  def refresh(%__MODULE__{} = tui, entries) when is_list(entries) do
-    tui
-    |> clear_discard_confirmation()
-    |> clamp_cursor(entries)
-  end
+  def refresh(%__MODULE__{} = tui, entries) when is_list(entries), do: clamp_cursor(tui, entries)
 
   @doc "Returns the flattened rows rendered by the TUI sidebar."
   @spec flat_entries(t(), [StatusEntry.t()]) :: [flat_entry()]

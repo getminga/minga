@@ -34,6 +34,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Effects.GitMutationAdmission
   alias MingaEditor.GitRepositoryResolver
   alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
+  alias MingaEditor.GitStatus.CleanTree
+  alias MingaEditor.GitStatus.TUIState
+  alias MingaEditor.UI.Prompt.GitDiscardConfirm
   alias MingaEditor.GuiSearchWorkflow
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Commands
@@ -81,6 +84,37 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   """
   @spec dispatch(state(), Protocol.GUI.gui_action(), keyword()) :: state()
   def dispatch(state, action, opts \\ [])
+
+  def dispatch(
+        %{
+          shell_runtime: %{
+            state: %{modal: {:prompt, %{prompt_ui: %{handler: GitDiscardConfirm}}}}
+          }
+        } = state,
+        action,
+        _opts
+      )
+      when is_tuple(action) and
+             elem(action, 0) in [
+               :git_stage_file,
+               :git_unstage_file,
+               :git_discard_file,
+               :git_stage_all,
+               :git_unstage_all,
+               :git_open_file,
+               :git_open_diff,
+               :git_commit,
+               :git_push,
+               :git_pull,
+               :git_fetch,
+               :git_pull_and_retry,
+               :execute_command,
+               :focus_window,
+               :fold_toggle_at_line,
+               :scroll_to_line,
+               :scroll_to_visual_rank
+             ],
+      do: state
 
   def dispatch(state, {:git_stage_all, panel_id}, opts) do
     git_panel_mutation(
@@ -587,6 +621,58 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:execute_command, "git_status_close:" <> target}) do
+    with {panel_id, ""} when panel_id > 0 <- Integer.parse(target),
+         %GitStatusPanel{id: ^panel_id} <- SidebarWorkflow.git_status_panel(state),
+         "git_status" <- SidebarWorkflow.active_id(state) do
+      SidebarWorkflow.close_git_status(state)
+    else
+      _stale -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "git_status_toggle_section:" <> target}) do
+    with %{shell_runtime: %{state: %{modal: :none}}} <- state,
+         [panel_text, section_text] <- String.split(target, ":", parts: 2),
+         {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
+         {section, ""} when section in 0..3 <- Integer.parse(section_text),
+         "git_status" <- SidebarWorkflow.active_id(state),
+         %GitStatusPanel{entries: entries} <- git_panel_target(state, panel_id) do
+      tui = SidebarWorkflow.git_status_tui_state(state) || TUIState.new()
+      next = TUIState.toggle_section(tui, entries, section)
+
+      if next == tui, do: state, else: SidebarWorkflow.replace_git_status_tui(state, next)
+    else
+      _stale -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "git_status_discard_request:" <> target}) do
+    with [panel_text, section_text, path] <- String.split(target, ":", parts: 3),
+         {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
+         {section, ""} when section in 0..3 <- Integer.parse(section_text) do
+      GitDiscardConfirm.open(state, panel_id, path, section)
+    else
+      _stale -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "git_status_clean_action:" <> target}) do
+    with [panel_text, action] <- String.split(target, ":", parts: 2),
+         {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
+         "git_status" <- SidebarWorkflow.active_id(state),
+         %GitStatusPanel{entries: []} = panel <- git_panel_target(state, panel_id),
+         command when is_atom(command) and not is_nil(command) <-
+           Enum.find(
+             CleanTree.commands(Map.take(panel, [:branch, :ahead, :behind])),
+             &(Atom.to_string(&1) == action)
+           ) do
+      normalize_command_result(Commands.execute(state, command))
+    else
+      _stale -> state
+    end
+  end
+
   defp dispatch_action(state, {:execute_command, "notice_action:" <> _ = target}) do
     case NoticeWorkflow.presented_action(state, target) do
       nil -> state
@@ -739,14 +825,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:focus_window, window_id, generation}) do
     with_target(state, {:window, window_id, generation}, fn {:window, window} ->
       case state |> Commands.FileTree.leave_focus() |> WindowFocus.focus_result(window.id) do
-        {:ok, %{workspace: %{keymap_scope: :git_status}} = focused} ->
-          EditorState.focus_keymap_scope(
-            focused,
-            State.scope_for_content(window.content, :editor)
-          )
-
         {:ok, focused} ->
-          focused
+          SidebarWorkflow.leave_git_status_focus(focused)
 
         {:error, _reason} ->
           reject_target(state, {:window, window_id, generation}, :target_mismatch)
@@ -770,6 +850,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       state
       |> close_terminal_git_status()
       |> BufferRegistry.open_file_by_path(abs_path)
+      |> SidebarWorkflow.leave_git_status_focus()
     else
       _ -> NoticeWorkflow.publish(state, "No git status entry for #{path}")
     end
@@ -939,6 +1020,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
         state
         |> close_terminal_git_status()
+        |> SidebarWorkflow.leave_git_status_focus()
         |> ExtensionEventWorkflow.dispatch({:editor_action, :open_git_diff_for_path, arguments})
 
       :error ->
