@@ -248,11 +248,16 @@ func (m Model) peekStepLine(message protocol.AgentChatMessage, width int) (strin
 	glyph, colour := m.agentToolStepMark(message)
 	p := m.palette()
 	lead := " " + glyph + " "
+	available := max(width-displayWidth(lead), 0)
+	label := sanitizeTerminalText(step.Label)
 	report := ""
-	if step.Report != "" && width > displayWidth(lead)+displayWidth(step.Report)+8 {
-		report = " · " + step.Report
+	if step.Report != "" {
+		candidate := " · " + sanitizeTerminalText(step.Report)
+		if displayWidth(label)+displayWidth(candidate) <= available {
+			report = candidate
+		}
 	}
-	label := fit(step.Label, max(width-displayWidth(lead)-displayWidth(report), 1))
+	label = clipWithEllipsis(label, available-displayWidth(report))
 	base := lipgloss.NewStyle().Background(p.AgentPanel())
 	link := base.Foreground(p.AgentText()).Underline(true)
 	if step.Token == m.peekSelected {
@@ -284,7 +289,7 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	p := m.palette()
 	base := lipgloss.NewStyle().Background(p.AgentPanel())
 	text := base.Foreground(p.AgentText())
-	line := func(content string) string { return base.Width(width).Render(fitStyled(content, width)) }
+	line := func(content string) string { return fitAgentTranscriptRow(content, width, base) }
 	control := func(action protocol.SubagentPeekAction, token, label string) string {
 		if m.zones == nil {
 			return label
@@ -308,7 +313,7 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	if ok {
 		token := state.Token()
 		mark := base.Foreground(p.Role(token.Role)).Render(token.Glyph)
-		lines = append(lines, line(mark+text.Render(" "+token.Word+" · "+pane.Elapsed)))
+		lines = append(lines, line(mark+text.Render(clipWithEllipsis(" "+token.Word+" · "+pane.Elapsed, width-displayWidth(mark)))))
 	}
 	var siblings strings.Builder
 	used := 0
@@ -324,7 +329,7 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		}
 		token := state.Token()
 		columns := displayWidth(token.Glyph)
-		if used != 0 && used+columns > width {
+		if used != 0 && used+columns+1 > width {
 			flushSiblings()
 		}
 		glyph := base.Foreground(p.Role(token.Role)).Reverse(pane.Token == sibling.Token).Render(token.Glyph)
@@ -350,10 +355,10 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	footer := make([]string, 0, 8)
 	if pane.Flags&peekHasResult != 0 {
 		footer = append(footer, line(text.Bold(true).Render("Result")))
-		footer = append(footer, m.peekDetail(pane.Result, peekResultScrollZone, width, max(height/4, 1), m.peekResultOffset, text, line)...)
+		footer = append(footer, m.peekDetail(pane.Result, peekResultScrollZone, width, peekResultRows(height), m.peekResultOffset, text, line)...)
 	}
 	if pane.Notice != "" {
-		footer = append(footer, line(text.Render(pane.Notice)))
+		footer = append(footer, line(text.Render(clipWithEllipsis(pane.Notice, width))))
 	}
 	draft := strings.Split(pane.Prompt, "\n")
 	first := max(min(int(pane.CursorRow)-2, len(draft)-1), 0)
@@ -362,7 +367,11 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		var content string
 		switch {
 		case pane.Prompt == "" && pane.Flags&peekEditing == 0:
-			content = text.Render("Message this subagent")
+			label := "Message this subagent"
+			if displayWidth(label) > width {
+				label = "Message subagent"
+			}
+			content = text.Render(clipWithEllipsis(label, width))
 		case pane.Flags&peekEditing != 0 && first+index == int(pane.CursorRow):
 			cursor := min(int(pane.CursorColumn), len(row))
 			before, after := row[:cursor], row[cursor:]
@@ -390,7 +399,12 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	if pane.Flags&peekSending != 0 {
 		footer = append(footer, line(text.Render("Sending…")))
 	} else if pane.Flags&peekEditing != 0 {
-		footer = append(footer, line(control(protocol.SubagentPeekSubmit, "", text.Render("[Send]"))+gap(spaceXL)+text.Render("Esc · inspect")))
+		send := control(protocol.SubagentPeekSubmit, "", text.Render("[Send]"))
+		hint := gap(spaceXL) + "Esc · inspect"
+		if displayWidth("[Send]")+displayWidth(hint) <= width {
+			send += text.Render(hint)
+		}
+		footer = append(footer, line(send))
 	}
 	if len(lines)+len(footer) > height {
 		lines = takeLines(lines, max(height-len(footer), 0))
@@ -408,16 +422,22 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	return takeLines(append(lines, footer...), height)
 }
 
+// Leave most of the pane for the transcript and composer, but give a wrapped
+// result enough rows to read a short report without scrolling.
+func peekResultRows(height int) int {
+	return max(height/3, 1)
+}
+
 func (m Model) peekDetail(body, zone string, width, count, offset int, style lipgloss.Style, line func(string) string) []string {
-	rows := wrapText(body, width)
+	rows := agentWrappedText(body, width)
 	from := min(offset, max(len(rows)-count, 0))
 	lines := make([]string, 0, min(len(rows), count))
 	for _, row := range rows[from:min(from+count, len(rows))] {
-		rendered := line(style.Render(row))
-		if m.zones != nil && len(rows) > count {
-			rendered = m.zones.Mark(zone, rendered)
-		}
-		lines = append(lines, rendered)
+		lines = append(lines, line(style.Render(row)))
+	}
+	if m.zones != nil && len(rows) > count {
+		// Mark the whole visible rectangle, not only the last row with this zone ID.
+		lines = strings.Split(m.zones.Mark(zone, strings.Join(lines, "\n")), "\n")
 	}
 	return lines
 }
@@ -441,11 +461,11 @@ func (m *Model) scrollSubagentPeek(msg tea.MouseMsg, rows int) bool {
 		rows       int
 	}{
 		{peekBriefScrollZone, panes[0].Brief, &m.peekBriefOffset, max(box.Height/3-4, 1)},
-		{peekResultScrollZone, panes[0].Result, &m.peekResultOffset, max(box.Height/4, 1)},
+		{peekResultScrollZone, panes[0].Result, &m.peekResultOffset, peekResultRows(box.Height)},
 	} {
 		if m.zones != nil && m.zones.Get(detail.zone).InBounds(msg) {
-			last := max(len(wrapText(detail.body, box.Width))-detail.rows, 0)
-			*detail.offset = min(max(*detail.offset+rows, 0), last)
+			last := max(len(agentWrappedText(detail.body, box.Width))-detail.rows, 0)
+			*detail.offset = min(max(min(*detail.offset, last)+rows, 0), last)
 			return true
 		}
 	}

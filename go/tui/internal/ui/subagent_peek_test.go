@@ -181,3 +181,92 @@ func TestSubagentPeekNarrowHeaderAndSiblingStripKeepChildIdentity(t *testing.T) 
 		t.Fatalf("the last visible glyph did not select its child: %x", hit.packet)
 	}
 }
+
+func TestSubagentPeekCompactResultAndMessageAction(t *testing.T) {
+	m := residentModel(t, 0)
+	peek := peekChromeForTest(1, peekFocused|peekHasResult)
+	pane := &peek.Chrome.SubagentPeek.Panes[0]
+	pane.Prompt = ""
+	pane.Result = "First result sentence with several words. Another result sentence with more detail. An extra paragraph that makes scrolling necessary at both widths. The final evidence remains reachable."
+	pane.ParentRect = generated.Rect{Width: 24, Height: 20}
+	pane.PeekRect = generated.Rect{Col: 25, Width: 20, Height: 20}
+	peek.Chrome.SubagentPeek.Steps[0].Label = "Started Editorial and Jargon Roaster"
+	parent := protocol.AgentChatMessage{ID: 3, Kind: agentKindTool, Collapsed: true}
+	child := protocol.AgentChatMessage{ID: 1, Kind: agentKindUser, Text: "Review the whole site and keep every word of this child goal."}
+	updated, _ := m.Update(port.PacketMsg{Commands: []protocol.Command{
+		beginFrame(1, 0), testThemeCommand(), peek,
+		conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 24, Height: 20}),
+		transcriptCommand(replaceFrame(1, parent)), peekTranscriptForTest(replaceFrame(1, child)), commitFrame(1),
+	}})
+	m = updated.(Model)
+	shown := m.View()
+	screen := ansi.Strip(shown.Content)
+	for _, label := range []string{"Started Editorial …", "Message subagent", "child goal."} {
+		if !strings.Contains(screen, label) {
+			t.Fatalf("compact split lost %q:\n%s", label, screen)
+		}
+	}
+	link := m.zones.Get(peekZone(protocol.SubagentPeekStarted, 16, "", "child-a"))
+	if link == nil {
+		t.Fatal("shortened Started link has no target")
+	}
+	shown.OnMouse(tea.MouseClickMsg{X: link.StartX, Y: link.StartY, Button: tea.MouseLeft})
+	want := protocol.EncodeGUISubagentPeekAction(protocol.SubagentPeekStarted, 16, "", "child-a", 0, 0)
+	if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+		t.Fatalf("shortened link lost exact child identity: %x", hit.packet)
+	}
+	result := m.zones.Get(peekResultScrollZone)
+	if result == nil || result.StartY == result.EndY {
+		t.Fatal("result does not expose a scrollable rectangle")
+	}
+	wheel := tea.MouseWheelMsg{X: result.StartX + 1, Y: result.StartY, Button: tea.MouseWheelDown}
+	for range 8 {
+		updated, _ = m.Update(wheel)
+		m = updated.(Model)
+		shown = m.View()
+	}
+	screen = ansi.Strip(shown.Content)
+	if !strings.Contains(screen, "reachable.") || !strings.Contains(screen, "Message subagent") {
+		t.Fatalf("scrolling the result lost its end or message action:\n%s", screen)
+	}
+	compose := m.zones.Get(peekZone(protocol.SubagentPeekCompose, 17, "child-a", "0/0"))
+	if compose == nil {
+		t.Fatal("compact message action has no click target")
+	}
+	shown.OnMouse(tea.MouseClickMsg{X: compose.StartX, Y: compose.StartY, Button: tea.MouseLeft})
+	want = protocol.EncodeGUISubagentPeekAction(protocol.SubagentPeekCompose, 17, "child-a", "", 0, 0)
+	if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+		t.Fatalf("compact message action lost exact child identity: %x", hit.packet)
+	}
+
+	// A wider committed pane has fewer result rows. Scrolling up must start
+	// from the displayed (clamped) offset, not the old narrow layout's end.
+	resized := peek
+	resized.Chrome.SubagentPeek.Panes = []generated.SubagentPeekPane{*pane}
+	resized.Chrome.SubagentPeek.Panes[0].PeekRect.Width = 24
+	updated, _ = m.Update(tea.WindowSizeMsg{Width: 84, Height: 30})
+	m = updated.(Model)
+	updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{beginFrame(2, 1), resized, commitFrame(2)}})
+	m = updated.(Model)
+	shown = m.View()
+	if !strings.Contains(ansi.Strip(shown.Content), "Message this subagent") {
+		t.Fatal("resize did not restore the full message action")
+	}
+	result = m.zones.Get(peekResultScrollZone)
+	if result == nil {
+		t.Fatal("resized result lost its scroll region")
+	}
+	before := ansi.Strip(shown.Content)
+	wheel = tea.MouseWheelMsg{X: result.StartX + 1, Y: result.StartY, Button: tea.MouseWheelUp}
+	for i := range 8 {
+		updated, _ = m.Update(wheel)
+		m = updated.(Model)
+		shown = m.View()
+		if i == 0 && ansi.Strip(shown.Content) == before {
+			t.Fatal("first scroll after widening did not move from the displayed end")
+		}
+	}
+	if screen := ansi.Strip(shown.Content); !strings.Contains(screen, "First result sentence") {
+		t.Fatalf("scrolling after resize did not reveal the start of the result:\n%s", screen)
+	}
+}

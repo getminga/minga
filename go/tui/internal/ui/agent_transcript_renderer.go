@@ -429,24 +429,29 @@ func agentMessageAnimated(message protocol.AgentChatMessage) bool {
 
 func measureAgentMessage(message protocol.AgentChatMessage, width int) (int, agentProseLayout) {
 	if message.Kind == agentKindSystem {
-		return len(agentSystemBodyLines(message, width)), nil
+		rows, separate := agentSystemBodyLines(message, width)
+		return len(rows) + boolInt(separate), agentProseLayout{}
 	}
 	if message.Kind == agentKindApprovalTool {
-		return approvalCardFrameRows + len(approvalPreviewRows(message, approvalPreviewWidth(width))), nil
+		return approvalCardFrameRows + len(approvalPreviewRows(message, approvalPreviewWidth(width))), agentProseLayout{}
+	}
+	if agentMessageHasPlainProse(message) {
+		rows := agentPlainProseRows(message, width)
+		return 1 + len(rows), agentProseLayout{plain: rows}
 	}
 	count := agentMessageRowCount(message)
 	if message.FolderRecovery != nil {
 		count += layoutAgentFolderRecovery(message, width).rows() - 1 // replaces the ordinary one-line step
 	}
 	if !agentMessageHasStyledProse(message) {
-		return count, nil
+		return count, agentProseLayout{}
 	}
 	var layout agentProseLayout
 	bodyWidth := agentProseBodyWidth(width)
 	if len(message.MarkdownBlocks) == 0 {
 		if wrapped := layoutAgentProse(message.StyledLines, bodyWidth); wrapped != nil {
-			layout = agentProseLayout{0: wrapped}
-			count += len(wrapped) - min(len(message.StyledLines), agentAssistantStyledLines)
+			layout.styled = map[int][]agentProseRow{0: wrapped}
+			count += len(wrapped) - len(message.StyledLines)
 		}
 		return count, layout
 	}
@@ -455,11 +460,11 @@ func measureAgentMessage(message protocol.AgentChatMessage, width int) (int, age
 			continue
 		}
 		if wrapped := layoutAgentProse(block.Lines, bodyWidth); wrapped != nil {
-			if layout == nil {
-				layout = make(agentProseLayout)
+			if layout.styled == nil {
+				layout.styled = make(map[int][]agentProseRow)
 			}
-			layout[index] = wrapped
-			count += len(wrapped) - min(len(block.Lines), agentAssistantStyledLines)
+			layout.styled[index] = wrapped
+			count += len(wrapped) - len(block.Lines)
 		}
 	}
 	return count, layout
@@ -474,6 +479,15 @@ func agentMessageHasStyledProse(message protocol.AgentChatMessage) bool {
 	}
 }
 
+func agentMessageHasPlainProse(message protocol.AgentChatMessage) bool {
+	switch message.Kind {
+	case agentKindUsage, agentKindThinking, agentKindTool, agentKindStyledTool, agentKindApprovalTool, agentKindSystem:
+		return false
+	default:
+		return !agentMessageHasStyledProse(message)
+	}
+}
+
 func agentMarkdownBlockIsProse(block protocol.AgentMarkdownBlock) bool {
 	return block.Kind >= 0x01 && block.Kind <= 0x04
 }
@@ -485,11 +499,7 @@ func agentMessageRowCount(message protocol.AgentChatMessage) int {
 	switch message.Kind {
 	case agentKindUsage:
 		return 1
-	case agentKindUser:
-		return 1 + max(compactTextLineCount(message.Text, 2), 1)
-	case agentKindAssistant, agentKindStyled:
-		return agentAssistantMessageRowCount(message)
-	case agentKindAssistantMarkdown:
+	case agentKindAssistant, agentKindStyled, agentKindAssistantMarkdown:
 		return agentAssistantMessageRowCount(message)
 	case agentKindThinking:
 		text := message.Text
@@ -514,7 +524,7 @@ func agentMessageRowCount(message protocol.AgentChatMessage) int {
 		// A command's rows depend on the card's width; measureAgentMessage counts them.
 		return approvalCardFrameRows + min(len(message.PreviewLines), 2)
 	default:
-		return 1 + max(compactTextLineCount(message.Text, 3), 1)
+		return 1
 	}
 }
 
@@ -526,16 +536,13 @@ func agentAssistantMessageRowCount(message protocol.AgentChatMessage) int {
 		}
 		return count
 	}
-	if len(message.StyledLines) > 0 {
-		return count + cappedRows(len(message.StyledLines), agentAssistantStyledLines)
-	}
-	return count + max(compactTextLineCount(message.Text, 3), 1)
+	return count + len(message.StyledLines)
 }
 
 func agentMarkdownBlockRowCount(block protocol.AgentMarkdownBlock) int {
 	switch block.Kind {
 	case 0x01, 0x02, 0x03, 0x04:
-		return cappedRows(len(block.Lines), agentAssistantStyledLines)
+		return len(block.Lines)
 	case 0x05, 0x06:
 		return 1
 	case 0x07:
@@ -581,6 +588,9 @@ func (m Model) renderAgentMessageRows(message protocol.AgentChatMessage, layout 
 	if count <= 0 {
 		return nil
 	}
+	if layout.plain != nil {
+		return m.renderAgentPlainProseRows(message.Kind, layout.plain, width, start, count)
+	}
 	if !agentMessageHasStyledProse(message) {
 		rows := m.renderAgentMessage(message, width)
 		return sliceRows(rows, start, count)
@@ -597,16 +607,16 @@ func (m Model) renderAgentRichAssistantRows(message protocol.AgentChatMessage, l
 	if len(message.MarkdownBlocks) == 0 {
 		bodyStart := max(start-1, 0)
 		if bodyCount := end - 1 - bodyStart; bodyCount > 0 {
-			rows = append(rows, m.renderAgentProseRows(message.StyledLines, layout[0], width, bodyStart, bodyCount)...)
+			rows = append(rows, m.renderAgentProseRows(message.StyledLines, layout.styled[0], width, bodyStart, bodyCount)...)
 		}
 		return rows
 	}
 	offset := 1
 	for index, block := range message.MarkdownBlocks {
-		wrapped := layout[index]
+		wrapped := layout.styled[index]
 		blockHeight := agentMarkdownBlockRowCount(block)
 		if wrapped != nil {
-			blockHeight += len(wrapped) - min(len(block.Lines), agentAssistantStyledLines)
+			blockHeight += len(wrapped) - len(block.Lines)
 		}
 		if blockHeight == 0 || offset+blockHeight <= start {
 			offset += blockHeight

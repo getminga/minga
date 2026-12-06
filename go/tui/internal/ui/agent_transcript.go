@@ -208,7 +208,7 @@ func reviseTranscriptEntry(entry transcriptEntry, message protocol.AgentChatMess
 	entry.height = 0
 	entry.heightWidth = 0
 	entry.heightRevision = 0
-	entry.proseLayout = nil
+	entry.proseLayout = agentProseLayout{}
 	return entry
 }
 
