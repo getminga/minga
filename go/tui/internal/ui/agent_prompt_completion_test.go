@@ -1,0 +1,127 @@
+package ui
+
+import (
+	"encoding/binary"
+	"fmt"
+	"strings"
+	"testing"
+
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/getminga/minga/go/internal/generated"
+	"github.com/getminga/minga/go/internal/protocol"
+)
+
+func decodedPromptCompletion(t *testing.T, kind, selected byte, candidatePrefix string) protocol.AgentPromptCompletion {
+	t.Helper()
+	appendString := func(data []byte, text string) []byte {
+		return append(binary.BigEndian.AppendUint16(data, uint16(len(text))), text...)
+	}
+	section := []byte{1, kind, selected, 0, 0, 0, 0, 15}
+	for i := range 15 {
+		section = appendString(section, fmt.Sprintf("%s-%02d", candidatePrefix, i))
+		description := ""
+		if kind == 1 {
+			description = "OpenAI with a long description\nmore details"
+		}
+		section = appendString(section, description)
+	}
+	packet := binary.BigEndian.AppendUint16([]byte{generated.OPGuiAgentChat, 1, 0x07}, uint16(len(section)))
+	cmd, err := protocol.DecodeCommand(append(packet, section...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmd.Chrome.AgentChat.Completion
+}
+
+func TestAgentPromptCompletionRendersCommittedSelectionAboveComposer(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt, prefix string
+		kind                 byte
+		width, height        uint16
+		queue                bool
+	}{
+		{"model candidates", "/model ", "gpt-5-mini", 1, 80, 24, false},
+		{"narrow model candidates", "/model ", "gpt-5-mini", 1, 30, 10, false},
+		{"file mentions", "@file", "file", 0, 30, 10, false},
+		{"model candidates with queue", "/model ", "gpt-5-mini", 1, 80, 24, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := make(chan []byte, 64)
+			model := New(tc.width, tc.height, out)
+			chat := protocol.AgentChat{Visible: true, Prompt: tc.prompt, PromptVisibleRows: 1, PromptVimMode: 1, InputFocused: true}
+			prompt := decodedPromptCommand(t, promptRows(tc.prompt), 0, uint16(len(tc.prompt)), 0, 0, protocol.Selection{})
+			model = commitPrompt(t, model, chat, prompt, 800)
+			if tc.queue {
+				model = commitQueueTestModel(t, model, queueTestFixture())
+				model = commitPrompt(t, model, chat, prompt, 800)
+			}
+			queueBox := model.queueViewport.box
+			before, _ := model.agentPromptPlacement()
+			beforeView := model.View()
+			beforeFit := model.agent.lastPromptFit
+			drainOutboundPackets(out)
+
+			for _, selected := range []byte{11, 2} {
+				chat.Completion = decodedPromptCompletion(t, tc.kind, selected, tc.prefix)
+				model = commitPrompt(t, model, chat, prompt, 800)
+				placement, _ := model.agentPromptPlacement()
+				view := model.View()
+				if placement != before || model.agent.lastPromptFit != beforeFit || view.Cursor == nil || beforeView.Cursor == nil || *view.Cursor != *beforeView.Cursor {
+					t.Fatalf("completion changed composer fit, geometry or cursor: %+v -> %+v, %v -> %v", before, placement, beforeView.Cursor, view.Cursor)
+				}
+				lines := strings.Split(ansi.Strip(view.Content), "\n")
+				oldLines := strings.Split(ansi.Strip(beforeView.Content), "\n")
+				composerTop := model.layout.body.Y + placement.row - placement.border
+				controls := model.layout.body.Y + placement.controlsRow
+				menuBottom := composerTop - queueBox.Height
+				if model.queueViewport.box != queueBox {
+					t.Fatalf("completion changed queue geometry: %+v -> %+v", queueBox, model.queueViewport.box)
+				}
+				for row := menuBottom; row <= controls+placement.border; row++ {
+					if lines[row] != oldLines[row] {
+						t.Fatalf("completion changed composer row %d: %q -> %q", row, oldLines[row], lines[row])
+					}
+				}
+				count := 0
+				selectedRow := -1
+				selectedName := fmt.Sprintf("%s-%02d", tc.prefix, selected)
+				for row, line := range lines {
+					if !strings.Contains(line, tc.prefix+"-") {
+						continue
+					}
+					count++
+					if row >= menuBottom || ansi.StringWidth(line) > int(tc.width) {
+						t.Fatalf("candidate escaped its viewport: row %d %q", row, line)
+					}
+					if strings.Contains(line, selectedName) {
+						selectedRow = row
+						if !strings.Contains(line, "▌") || (tc.kind == 1 && !strings.Contains(line, "OpenAI")) {
+							t.Fatalf("selected candidate label, mark or description missing: %q", line)
+						}
+						if tc.kind == 1 && tc.width == 30 && !strings.Contains(line, "…") {
+							t.Fatalf("narrow description was not shortened: %q", line)
+						}
+					} else if strings.Contains(line, "▌") {
+						t.Fatalf("unselected candidate has selection mark: %q", line)
+					}
+				}
+				wantRows := min(8, menuBottom-model.layout.body.Y-agentPanelHeaderRows(model.bodyHeight()))
+				if count != wantRows || selectedRow < menuBottom-count || selectedRow >= menuBottom || !strings.Contains(lines[menuBottom-1], tc.prefix+"-") {
+					t.Fatalf("menu not bounded above composer and queue: count=%d want=%d selected=%d bottom=%d", count, wantRows, selectedRow, menuBottom)
+				}
+				canvas := lipgloss.NewCanvas(model.width, model.height)
+				canvas.Compose(lipgloss.NewLayer(view.Content))
+				marker := canvas.CellAt(model.layout.body.X+1, selectedRow)
+				if marker == nil || marker.Content != "▌" || !sameColor(marker.Style.Bg, model.palette().PopupSelection()) {
+					t.Fatalf("selected row lacks selection background: %+v", marker)
+				}
+			}
+			chat.Completion = protocol.AgentPromptCompletion{}
+			model = commitPrompt(t, model, chat, prompt, 800)
+			if strings.Contains(ansi.Strip(model.View().Content), tc.prefix+"-") {
+				t.Fatal("dismissed completion left candidate text on screen")
+			}
+		})
+	}
+}

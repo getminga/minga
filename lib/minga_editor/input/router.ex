@@ -16,6 +16,7 @@ defmodule MingaEditor.Input.Router do
   alias Minga.Editing
   alias Minga.Extension.InvocationContext
   alias MingaEditor
+  alias MingaEditor.FocusOwner
   alias MingaEditor.FocusTree
   alias MingaEditor.FocusTree.Node, as: FocusNode
   alias MingaEditor.KeystrokeHistory
@@ -86,7 +87,12 @@ defmodule MingaEditor.Input.Router do
     %{overlay: handlers} =
       MingaEditor.Shell.Runtime.module(state.shell_runtime).input_handlers(state)
 
-    case find_claiming_handler(handlers, state, codepoint, modifiers) do
+    case find_claiming_handler(
+           key_overlay_handlers(state, handlers),
+           state,
+           codepoint,
+           modifiers
+         ) do
       {:claimed, handler} ->
         handler
 
@@ -94,7 +100,12 @@ defmodule MingaEditor.Input.Router do
         %{surface: handlers} =
           MingaEditor.Shell.Runtime.module(state.shell_runtime).input_handlers(state)
 
-        case find_claiming_handler(handlers, state, codepoint, modifiers) do
+        case find_claiming_handler(
+               key_surface_handlers(state, handlers),
+               state,
+               codepoint,
+               modifiers
+             ) do
           {:claimed, handler} -> handler
           {:passthrough, _state} -> nil
         end
@@ -254,35 +265,42 @@ defmodule MingaEditor.Input.Router do
         ) ::
           EditorState.t()
   defp dispatch_split(%EditorState{} = state, codepoint, modifiers, tasks_offer) do
-    dispatch_to_handlers(state, fn
-      MingaEditor.Input.TasksDrawer, state ->
-        MingaEditor.Input.TasksDrawer.handle_key(state, codepoint, modifiers, tasks_offer)
-
-      {MingaEditor.Input.TasksDrawer, source}, state ->
-        InvocationContext.with_source(source, fn ->
+    dispatch_to_handlers(
+      state,
+      fn
+        MingaEditor.Input.TasksDrawer, state ->
           MingaEditor.Input.TasksDrawer.handle_key(state, codepoint, modifiers, tasks_offer)
-        end)
 
-      handler, state ->
-        invoke_key_handler(handler, state, codepoint, modifiers)
-    end)
+        {MingaEditor.Input.TasksDrawer, source}, state ->
+          InvocationContext.with_source(source, fn ->
+            MingaEditor.Input.TasksDrawer.handle_key(state, codepoint, modifiers, tasks_offer)
+          end)
+
+        handler, state ->
+          invoke_key_handler(handler, state, codepoint, modifiers)
+      end,
+      :key
+    )
   end
 
   @spec dispatch_paste_split(EditorState.t(), String.t()) :: EditorState.t()
   defp dispatch_paste_split(%EditorState{} = state, text) do
-    dispatch_to_handlers(state, &invoke_paste_handler(&1, &2, text))
+    dispatch_to_handlers(state, &invoke_paste_handler(&1, &2, text), :paste)
   end
 
   @typep handler_invocation ::
            (MingaEditor.Input.dispatch_handler(), EditorState.t() ->
               MingaEditor.Input.Handler.result())
 
-  @spec dispatch_to_handlers(EditorState.t(), handler_invocation()) :: EditorState.t()
-  defp dispatch_to_handlers(state, invoke) do
+  @spec dispatch_to_handlers(EditorState.t(), handler_invocation(), :key | :paste) ::
+          EditorState.t()
+  defp dispatch_to_handlers(state, invoke, kind) do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
 
     %{overlay: overlays} =
       MingaEditor.Shell.Runtime.module(state.shell_runtime).input_handlers(state)
+
+    overlays = if kind == :key, do: key_overlay_handlers(state, overlays), else: overlays
 
     case walk_handlers(overlays, state, invoke) do
       {:handled, next} ->
@@ -292,10 +310,46 @@ defmodule MingaEditor.Input.Router do
         %{surface: surface} =
           MingaEditor.Shell.Runtime.module(next.shell_runtime).input_handlers(next)
 
+        surface = if kind == :key, do: key_surface_handlers(next, surface), else: surface
         {_result, next} = walk_handlers(surface, next, invoke)
         next
     end
   end
+
+  # After Normal r, the document owns one target key. Passive overlays and
+  # global/surface commands cannot claim it first; foreground modal owners
+  # and the global Ctrl-G interrupt retain their ordinary precedence.
+  @spec key_overlay_handlers(EditorState.t(), [MingaEditor.Input.dispatch_handler()]) ::
+          [MingaEditor.Input.dispatch_handler()]
+  defp key_overlay_handlers(state, handlers) do
+    if document_replace_pending?(state) do
+      Enum.reject(handlers, fn handler ->
+        handler_module(handler) in [
+          MingaEditor.Input.Hover,
+          MingaEditor.Input.SignatureHelp,
+          MingaEditor.Input.OperationCancellation
+        ]
+      end)
+    else
+      handlers
+    end
+  end
+
+  @spec key_surface_handlers(EditorState.t(), [MingaEditor.Input.dispatch_handler()]) ::
+          [MingaEditor.Input.dispatch_handler()]
+  defp key_surface_handlers(state, handlers) do
+    if document_replace_pending?(state),
+      do: [MingaEditor.Input.ModeFSM],
+      else: handlers
+  end
+
+  @spec document_replace_pending?(EditorState.t()) :: boolean()
+  defp document_replace_pending?(
+         %{workspace: %{editing: %{mode: :normal, mode_state: %{pending: :replace}}}} = state
+       ),
+       do: FocusOwner.buffer_edit_target(state) == :document
+
+  defp document_replace_pending?(_state), do: false
 
   @doc """
   Universal post-action housekeeping shared by all input paths (keyboard,
@@ -313,7 +367,7 @@ defmodule MingaEditor.Input.Router do
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.sync_cursor()
     |> CodeHoverWorkflow.reconcile_source()
     |> HoverPopupWorkflow.clear_finished_act_prefix()
-    |> maybe_clear_selection_ranges(snapshot.old_mode)
+    |> LspActions.reconcile_selection()
     |> maybe_schedule_document_highlight(snapshot.old_buffer, snapshot.old_cursor)
     |> LspActions.schedule_inlay_hints_on_scroll()
     |> MingaEditor.do_render()
@@ -330,24 +384,6 @@ defmodule MingaEditor.Input.Router do
        do: MingaEditor.do_maybe_handle_completion(state, was_inserting, codepoint, modifiers)
 
   defp maybe_handle_completion(state, _was_inserting, _codepoint, _modifiers), do: state
-
-  # Clears selection range state when leaving visual mode by any means.
-  # This ensures the stored selection range chain doesn't linger after
-  # the user exits visual mode (Escape, entering normal mode, switching buffers).
-  @spec maybe_clear_selection_ranges(EditorState.t(), atom()) :: EditorState.t()
-  defp maybe_clear_selection_ranges(
-         %EditorState{lsp: %{selection_ranges: ranges}} = state,
-         old_mode
-       )
-       when old_mode == :visual and ranges != nil do
-    if Editing.mode(state) != :visual do
-      %{state | lsp: MingaEditor.State.LSP.clear_selection_ranges(state.lsp)}
-    else
-      state
-    end
-  end
-
-  defp maybe_clear_selection_ranges(state, _old_mode), do: state
 
   # Schedules a debounced document highlight request when the cursor moves
   # in normal mode. Clears highlights on buffer switch or mode change.

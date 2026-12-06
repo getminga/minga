@@ -95,27 +95,12 @@ defmodule MingaEditor.Commands.Editing do
     state
   end
 
-  # Normal-mode x: deletes count character(s) at cursor and yanks them into the register.
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:delete_chars_at, count})
-      when is_integer(count) and count > 0 do
-    deleted = collect_chars_at(buf, count)
-
-    if deleted != "" do
-      Helpers.put_register(state, deleted, :delete)
-    else
-      state
-    end
-  end
-
-  # Normal-mode X: deletes count character(s) before cursor and yanks them into the register.
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:delete_chars_before, count})
-      when is_integer(count) and count > 0 do
-    deleted = collect_chars_before(buf, count)
-
-    if deleted != "" do
-      Helpers.put_register(state, deleted, :delete)
-    else
-      state
+  # Normal x/X (and the deletion in s) registers only bytes the buffer committed.
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {name, count} = command)
+      when name in [:delete_chars_at, :delete_chars_before] and is_integer(count) and count > 0 do
+    case apply_character_delete(state, buf, command, :coalesce, :block) do
+      {:ok, state} -> state
+      {:error, state} -> ChangeTracking.reject_character_delete(state)
     end
   end
 
@@ -198,38 +183,39 @@ defmodule MingaEditor.Commands.Editing do
     end
   end
 
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:replace_char, char}) do
-    {line, col} = position = Buffer.cursor(buf)
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:replace_char, char, count}) do
+    state = MingaEditor.Editing.reset_active_register(state)
 
-    if Buffer.apply_edit(buf, line, col, line, col, char) == :ok,
-      do: Buffer.move_to(buf, position)
+    case Buffer.replace_row_chars(buf, char, count) do
+      :ok ->
+        ChangeTracking.record_replace(state, char, count)
 
-    state
+      {:error, :insufficient_chars} ->
+        ChangeTracking.reject_replace(state, :insufficient_chars)
+
+      {:error, :read_only} ->
+        state
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Buffer is read-only")
+        |> ChangeTracking.reject_replace(:read_only)
+    end
   end
 
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :toggle_case) do
-    {line, col} = Buffer.cursor(buf)
+  def execute(state, :toggle_case), do: execute(state, {:toggle_case, 1})
 
-    case Buffer.lines(buf, line, 1) do
-      [text] when col < byte_size(text) ->
-        # Extract grapheme at byte_col
-        rest = binary_part(text, col, byte_size(text) - col)
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:toggle_case, count}) do
+    case Buffer.toggle_row_case(buf, count) do
+      :ok ->
+        ChangeTracking.record_toggle_case(state, count)
 
-        case String.next_grapheme(rest) do
-          {char, _} ->
-            toggled = Helpers.toggle_char_case(char)
-            Buffer.delete_at(buf)
-            Buffer.insert_char(buf, toggled)
+      :empty ->
+        state |> ChangeTracking.abort_replay() |> MacroReplay.abort()
 
-          nil ->
-            :ok
-        end
-
-      _ ->
-        :ok
+      {:error, :read_only} ->
+        state
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Buffer is read-only")
+        |> ChangeTracking.abort_replay()
+        |> MacroReplay.abort()
     end
-
-    state
   end
 
   # ── Replace mode ──────────────────────────────────────────────────────────
@@ -478,8 +464,12 @@ defmodule MingaEditor.Commands.Editing do
   # ── Comment toggling ────────────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :comment_line) when is_pid(buf) do
-    {line, _col} = Buffer.cursor(buf)
-    toggle_comment_range({state, buf, {line, line}})
+    execute(state, {:comment_line, 1})
+  end
+
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:comment_line, count})
+      when is_pid(buf) do
+    state |> counted_line_target(buf, count) |> toggle_comment_range()
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:comment_motion, motion})
@@ -519,32 +509,19 @@ defmodule MingaEditor.Commands.Editing do
   end
 
   def execute(
-        %{
-          workspace: %{
-            buffers: %{active: buf},
-            editing: %{mode: :visual, mode_state: %VisualState{} = ms}
-          }
-        } = state,
+        %{workspace: %{editing: %{mode: :visual, mode_state: %VisualState{}}}} = state,
         :cmd_cut
       ) do
-    if Buffer.read_only?(buf) do
-      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
-    else
-      cursor = Buffer.cursor(buf)
-      {yanked, reg_type} = cmd_visual_delete_text(buf, ms, cursor)
-      state = Helpers.put_register_and_sync(state, yanked, :delete, reg_type)
-      %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
-    end
+    MingaEditor.Commands.Visual.execute(state, :cmd_cut)
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :cmd_cut) when is_pid(buf) do
-    if Buffer.read_only?(buf) do
-      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
-    else
-      {line, _col} = Buffer.cursor(buf)
-      yanked = Buffer.linewise_register_text(buf, line, line)
-      Buffer.delete_lines(buf, line, line)
-      Helpers.put_register_and_sync(state, yanked, :delete, :linewise)
+    case Buffer.cut_selection(buf, :linewise, :cursor, :delete) do
+      {:ok, text} ->
+        Helpers.put_register_and_sync(state, text, :delete, :linewise)
+
+      {:error, :read_only} ->
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
     end
   end
 
@@ -559,12 +536,7 @@ defmodule MingaEditor.Commands.Editing do
   defp toggle_comment_range({state, buf, {start_line, end_line}}) do
     prefix = comment_prefix_for_line(buf, start_line)
 
-    raw = Buffer.content_on_lines(buf, start_line, end_line)
-    lines = String.split(raw, "\n")
-
-    edits = Minga.Editing.Comment.compute_toggle_edits(lines, prefix, start_line)
-
-    case apply_comment_edits(buf, edits) do
+    case Buffer.toggle_comment_lines(buf, start_line, end_line, prefix) do
       :ok -> state
       {:error, reason} -> edit_failed_notice(state, "Comment toggle", reason)
     end
@@ -578,18 +550,6 @@ defmodule MingaEditor.Commands.Editing do
       Buffer.language_at_line(buf, line),
       &language_comment_token/1
     )
-  end
-
-  # Stops at the first rejected edit; the buffer leaves that edit unapplied.
-  @spec apply_comment_edits(pid(), [Minga.Editing.Comment.edit()]) ::
-          :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
-  defp apply_comment_edits(_buf, []), do: :ok
-
-  defp apply_comment_edits(buf, [edit | rest]) do
-    case apply_comment_edit(buf, edit) do
-      :ok -> apply_comment_edits(buf, rest)
-      {:error, _reason} = error -> error
-    end
   end
 
   @spec edit_failed_notice(state(), String.t(), term()) :: state()
@@ -606,17 +566,6 @@ defmodule MingaEditor.Commands.Editing do
       %{comment_token: token} when is_binary(token) -> token
       _ -> nil
     end
-  end
-
-  @spec apply_comment_edit(pid(), Minga.Editing.Comment.edit()) ::
-          :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
-  defp apply_comment_edit(buf, {:insert, line, col, text}) do
-    Buffer.move_to(buf, {line, col})
-    Buffer.insert_text(buf, text)
-  end
-
-  defp apply_comment_edit(buf, {:delete, line, col, len}) do
-    Buffer.apply_edit(buf, line, col, line, col + len - 1, "")
   end
 
   # ── Private block-pair helpers ────────────────────────────────────────────
@@ -1332,56 +1281,32 @@ defmodule MingaEditor.Commands.Editing do
     :ok
   end
 
-  # Deletes `count` characters at the cursor, returning the concatenated deleted text.
-  @spec collect_chars_at(pid(), pos_integer()) :: String.t()
-  defp collect_chars_at(buf, count) do
-    Enum.reduce(1..count, "", fn _, acc ->
-      case grapheme_at_cursor(buf) do
-        "" ->
-          acc
+  @doc "Commits a same-row character deletion and registers exactly the deleted bytes."
+  @spec apply_character_delete(
+          state(),
+          pid(),
+          {:delete_chars_at | :delete_chars_before, pos_integer()},
+          :coalesce | :separate,
+          Minga.Buffer.Cursor.caret_style()
+        ) :: {:ok, state()} | {:error, state()}
+  def apply_character_delete(state, buf, {command, count}, undo, caret)
+      when command in [:delete_chars_at, :delete_chars_before] do
+    direction = if command == :delete_chars_at, do: :at, else: :before
 
-        grapheme ->
-          Buffer.delete_at(buf)
-          acc <> grapheme
-      end
-    end)
-  end
+    case Buffer.delete_row_chars(buf, direction, count, undo, caret) do
+      {:ok, ""} ->
+        {:ok, MingaEditor.Editing.reset_active_register(state)}
 
-  # Deletes `count` characters before the cursor, returning the concatenated
-  # deleted text in forward (reading) order.
-  @spec collect_chars_before(pid(), pos_integer()) :: String.t()
-  defp collect_chars_before(buf, count) do
-    Enum.reduce(1..count, "", fn _, acc ->
-      case grapheme_before_cursor(buf) do
-        "" ->
-          acc
+      {:ok, deleted} ->
+        {:ok, Helpers.put_register(state, deleted, :delete)}
 
-        grapheme ->
-          Buffer.delete_before(buf)
-          # Prepend because we're deleting right-to-left
-          grapheme <> acc
-      end
-    end)
-  end
-
-  # Returns the single grapheme at the cursor position, or "" if at end of line.
-  @spec grapheme_at_cursor(pid()) :: String.t()
-  defp grapheme_at_cursor(buf) do
-    {line, col} = Buffer.cursor(buf)
-    line_text = Buffer.lines(buf, line, 1) |> List.first() |> then(&(&1 || ""))
-
-    if col >= byte_size(line_text) do
-      ""
-    else
-      line_text
-      |> binary_part(col, byte_size(line_text) - col)
-      |> String.graphemes()
-      |> List.first()
-      |> then(&(&1 || ""))
+      {:error, :read_only} ->
+        {:error,
+         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")}
     end
   end
 
-  # ── Private cmd_copy/cmd_cut helpers ──────────────────────────────────────
+  # ── Private cmd_copy helper ───────────────────────────────────────────────
 
   @spec cmd_visual_yank_text(pid(), VisualState.t(), {non_neg_integer(), non_neg_integer()}) ::
           {String.t(), Registers.reg_type()}
@@ -1396,40 +1321,6 @@ defmodule MingaEditor.Commands.Editing do
         start_line = min(anchor_line, cursor_line)
         end_line = max(anchor_line, cursor_line)
         {Buffer.linewise_register_text(buf, start_line, end_line), :linewise}
-    end
-  end
-
-  @spec cmd_visual_delete_text(pid(), VisualState.t(), {non_neg_integer(), non_neg_integer()}) ::
-          {String.t(), Registers.reg_type()}
-  defp cmd_visual_delete_text(buf, ms, cursor) do
-    case ms.visual_type do
-      :char ->
-        text = Buffer.text_between_inclusive(buf, ms.visual_anchor, cursor)
-        Buffer.delete_range(buf, ms.visual_anchor, cursor)
-        {text, :charwise}
-
-      :line ->
-        {anchor_line, _} = ms.visual_anchor
-        {cursor_line, _} = cursor
-        start_line = min(anchor_line, cursor_line)
-        end_line = max(anchor_line, cursor_line)
-        text = Buffer.linewise_register_text(buf, start_line, end_line)
-        Buffer.delete_lines(buf, start_line, end_line)
-        {text, :linewise}
-    end
-  end
-
-  # Returns the single grapheme before the cursor position, or "" if at col 0.
-  @spec grapheme_before_cursor(pid()) :: String.t()
-  defp grapheme_before_cursor(buf) do
-    {line, col} = Buffer.cursor(buf)
-
-    if col == 0 do
-      ""
-    else
-      line_text = Buffer.lines(buf, line, 1) |> List.first() |> then(&(&1 || ""))
-      before = binary_part(line_text, 0, col)
-      before |> String.graphemes() |> Enum.at(-1) |> then(&(&1 || ""))
     end
   end
 

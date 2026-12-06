@@ -15,6 +15,7 @@ defmodule Minga.Buffer.Operation do
   alias Minga.Buffer.Span
   alias Minga.Buffer.UndoPatch
   alias Minga.Core.Unicode
+  alias Minga.Editing.Comment
   alias Minga.Editing.Motion.Line
   alias Minga.Editing.Motion.VisualLine
 
@@ -64,6 +65,111 @@ defmodule Minga.Buffer.Operation do
     delta = EditDelta.insertion(start_byte, start_position, text, Document.cursor(new_doc))
 
     {:edited, new_doc, delta}
+  end
+
+  @doc "Cuts the selection to the current caret and returns the register text from the same document."
+  @spec cut_selection(
+          Document.t(),
+          Selection.kind(),
+          Document.position() | :cursor,
+          :delete | :change
+        ) ::
+          {String.t(), result()}
+  def cut_selection(doc, kind, :cursor, action),
+    do: cut_selection(doc, kind, Document.cursor(doc), action)
+
+  def cut_selection(doc, :characterwise, anchor, action) do
+    selection =
+      Selection.clamped_characterwise_in(Lines.snapshot(doc), anchor, Document.cursor(doc))
+
+    text = Selection.contents(doc, selection)
+
+    case delete_selection(doc, selection) do
+      {:edited, updated, delta} ->
+        style = if action == :delete, do: :block, else: :insertion
+        {text, {:edited, Cursor.normalize_caret(updated, style), delta}}
+
+      :unchanged ->
+        {text, :unchanged}
+    end
+  end
+
+  def cut_selection(doc, :linewise, {anchor_line, _}, action) do
+    {line, _} = Document.cursor(doc)
+
+    case action do
+      :change ->
+        change_lines(doc, anchor_line, line)
+
+      :delete ->
+        {Selection.linewise_register_text(doc, anchor_line, line),
+         delete_lines(doc, anchor_line, line)}
+    end
+  end
+
+  @doc """
+  Inserts delimiters around selected content, leaving the caret on the opening delimiter.
+
+  The returned deltas are in application order and the patches are in undo order. Existing text is never replaced, so its authorship and anchors are preserved.
+  """
+  @spec wrap_selection(
+          Document.t(),
+          Selection.kind(),
+          Document.position(),
+          String.t(),
+          String.t()
+        ) ::
+          {Document.t(), [EditDelta.t()], [UndoPatch.t()]}
+  def wrap_selection(doc, kind, anchor, open, close) do
+    {first, last} = Selection.wrap_positions(doc, kind, anchor, Document.cursor(doc))
+    {:edited, closed, close_delta} = doc |> Cursor.place(last) |> insert_at_cursor(close)
+    {:edited, wrapped, open_delta} = closed |> Cursor.place(first) |> insert_at_cursor(open)
+
+    patches = [UndoPatch.from_delta(open_delta, closed), UndoPatch.from_delta(close_delta, doc)]
+    {Cursor.place(wrapped, first), [close_delta, open_delta], patches}
+  end
+
+  @doc """
+  Toggles comments on the selected rows, returning precise deltas in application order and patches in undo order.
+  Unchanged text is not replaced, so its authorship and anchors are preserved.
+  """
+  @spec toggle_comment_lines(Document.t(), non_neg_integer(), non_neg_integer(), String.t()) ::
+          :unchanged
+          | {:ok, Document.t(), [EditDelta.t()], [UndoPatch.t()]}
+          | {:error, edit_error()}
+  def toggle_comment_lines(doc, start_line, end_line, prefix) do
+    edits =
+      doc
+      |> Document.content_on_lines(start_line, end_line)
+      |> String.split("\n")
+      |> Comment.compute_toggle_edits(prefix, start_line)
+
+    case edits do
+      [] -> :unchanged
+      _ -> comment_edits(doc, edits, [], [])
+    end
+  end
+
+  @spec comment_edits(Document.t(), [Comment.edit()], [EditDelta.t()], [UndoPatch.t()]) ::
+          {:ok, Document.t(), [EditDelta.t()], [UndoPatch.t()]} | {:error, edit_error()}
+  defp comment_edits(doc, [], deltas, patches), do: {:ok, doc, Enum.reverse(deltas), patches}
+
+  defp comment_edits(doc, [{:insert, line, col, text} | rest], deltas, patches) do
+    doc = Cursor.place(doc, {line, col})
+    {:edited, new_doc, delta} = insert_at_cursor(doc, text)
+    comment_edits(new_doc, rest, [delta | deltas], [UndoPatch.from_delta(delta, doc) | patches])
+  end
+
+  defp comment_edits(doc, [{:delete, line, col, length} | rest], deltas, patches) do
+    case replace_range(doc, {line, col}, {line, col + length - 1}, "") do
+      {:edited, new_doc, delta} ->
+        comment_edits(new_doc, rest, [delta | deltas], [
+          UndoPatch.from_delta(delta, doc) | patches
+        ])
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   @doc "Inserts all physical file lines below the caret, using the destination's separator and EOF convention."
@@ -142,6 +248,124 @@ defmodule Minga.Buffer.Operation do
 
     {{start_byte, start, byte_size(text), original}, {:edited, new_doc, delta}}
   end
+
+  @doc "Replaces exactly `count` graphemes on the current row, or refuses the entire edit."
+  @spec replace_row_chars(Document.t(), String.t(), pos_integer(), pos_integer() | nil) ::
+          result() | {:error, :insufficient_chars}
+  def replace_row_chars(%Document{} = doc, char, count, expand_tab_width \\ nil) when count > 0 do
+    {line, col} = start = Document.cursor(doc)
+    remaining = Lines.content_length(doc, line) - col
+
+    if count > remaining do
+      {:error, :insufficient_chars}
+    else
+      case exact_character_bytes(doc.after, count, 0, remaining) do
+        {:ok, size} -> replace_row_span(doc, start, size, char, count, expand_tab_width)
+        :error -> {:error, :insufficient_chars}
+      end
+    end
+  end
+
+  @doc "Toggles up to `count` original graphemes without crossing the physical row ending."
+  @spec toggle_row_case(Document.t(), pos_integer()) ::
+          result() | {:move, Document.position()}
+  def toggle_row_case(%Document{} = doc, count) when count > 0 do
+    {line, col} = start = Document.cursor(doc)
+    remaining = Lines.content_length(doc, line) - col
+    row = binary_part(doc.after, 0, remaining)
+    {span, rest} = String.split_at(row, min(count, remaining))
+
+    if span == "" do
+      :unchanged
+    else
+      replacement = span |> String.graphemes() |> Enum.map_join(&toggle_char_case/1)
+
+      offset =
+        if rest == "",
+          do: Unicode.last_grapheme_byte_offset(replacement),
+          else: byte_size(replacement)
+
+      caret = {line, col + offset}
+
+      if replacement == span,
+        do: {:move, caret},
+        else: replace_current_row_span(doc, start, byte_size(span), replacement, caret)
+    end
+  end
+
+  @spec toggle_char_case(String.t()) :: String.t()
+  defp toggle_char_case(char) do
+    up = String.upcase(char)
+    if char == up, do: String.downcase(char), else: up
+  end
+
+  @spec exact_character_bytes(binary(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, non_neg_integer()} | :error
+  defp exact_character_bytes(_text, 0, size, _remaining), do: {:ok, size}
+  defp exact_character_bytes(_text, _count, size, size), do: :error
+
+  defp exact_character_bytes(text, count, size, remaining) do
+    {bytes, rest} = String.next_grapheme_size(text)
+    exact_character_bytes(rest, count - 1, size + bytes, remaining)
+  end
+
+  @spec replace_row_span(
+          Document.t(),
+          Document.position(),
+          pos_integer(),
+          String.t(),
+          pos_integer(),
+          pos_integer() | nil
+        ) :: result()
+  defp replace_row_span(doc, start, size, char, count, tab_width) do
+    {replacement, caret} = replacement_target(doc, start, char, count, tab_width)
+    replace_current_row_span(doc, start, size, replacement, caret)
+  end
+
+  @spec replace_current_row_span(
+          Document.t(),
+          Document.position(),
+          pos_integer(),
+          String.t(),
+          Document.position()
+        ) :: result()
+  defp replace_current_row_span(doc, {line, col} = start, size, replacement, caret) do
+    start_byte = Document.cursor_offset(doc)
+    new_doc = doc |> Document.delete_row_bytes(:at, size) |> Document.insert_text(replacement)
+
+    delta =
+      EditDelta.replacement(
+        start_byte,
+        start_byte + size,
+        start,
+        {line, col + size},
+        replacement,
+        Document.cursor(new_doc)
+      )
+
+    {:edited, Cursor.place(new_doc, caret), delta}
+  end
+
+  @spec replacement_target(
+          Document.t(),
+          Document.position(),
+          String.t(),
+          pos_integer(),
+          pos_integer() | nil
+        ) :: {String.t(), Document.position()}
+  defp replacement_target(doc, {line, _col}, "\n", _count, _tab_width),
+    do: {Lines.separator_for_insert(doc, line), {line + 1, 0}}
+
+  defp replacement_target(doc, {line, col}, "\t", count, tab_width)
+       when is_integer(tab_width) do
+    prefix = binary_part(doc.before, byte_size(doc.before) - col, col)
+    display_col = VisualLine.display_col_at_byte(prefix, col, tab_width: tab_width)
+    spaces = count * tab_width - rem(display_col, tab_width)
+    {String.duplicate(" ", spaces), {line, col + spaces - 1}}
+  end
+
+  defp replacement_target(_doc, {line, col}, char, count, _tab_width),
+    do: {String.duplicate(char, count), {line, col + byte_size(char) * (count - 1)}}
 
   @doc "Restores only the bytes inserted by an overwrite and puts the caret back at its exact original position."
   @spec restore_overwrite(Document.t(), overwrite_receipt()) :: byte_range_result()
@@ -736,6 +960,45 @@ defmodule Minga.Buffer.Operation do
 
       {:edited, new_doc, delta}
     end
+  end
+
+  @doc "Deletes up to `count` graphemes on the current row in one edit, returning the removed text."
+  @spec delete_row_chars(Document.t(), :at | :before, pos_integer(), Cursor.caret_style()) ::
+          {String.t(), result()}
+  def delete_row_chars(%Document{} = doc, direction, count, caret) when count > 0 do
+    cursor = Document.cursor(doc)
+    point = Document.cursor_offset(doc)
+    removed = row_chars(doc, direction, count, cursor, point)
+    size = byte_size(removed)
+
+    if size == 0 do
+      {"", :unchanged}
+    else
+      new_doc = Document.delete_row_bytes(doc, direction, size)
+      {line, col} = start = Document.cursor(new_doc)
+      start_byte = Document.cursor_offset(new_doc)
+      delta = EditDelta.deletion(start_byte, start_byte + size, start, {line, col + size})
+      {removed, {:edited, Cursor.normalize_caret(new_doc, caret), delta}}
+    end
+  end
+
+  @spec row_chars(
+          Document.t(),
+          :at | :before,
+          pos_integer(),
+          Document.position(),
+          non_neg_integer()
+        ) ::
+          String.t()
+  defp row_chars(doc, :at, count, {line, col}, point) do
+    remaining = max(Lines.content_length(doc, line) - col, 0)
+    {removed, _} = doc |> Document.slice_byte_range(point, remaining) |> String.split_at(count)
+    removed
+  end
+
+  defp row_chars(doc, :before, count, {_line, col}, point) do
+    {_, removed} = doc |> Document.slice_byte_range(point - col, col) |> String.split_at(-count)
+    removed
   end
 
   @doc "Deletes a characterwise range and returns a deletion delta."

@@ -141,7 +141,7 @@ defmodule MingaEditor.Input.Interrupt do
     fresh_state = Mode.initial_state()
 
     if mode_state_dirty?(vim.mode_state, fresh_state) do
-      new_vim = VimState.set_mode_state(vim, fresh_state)
+      new_vim = vim |> VimState.cancel_normal_input() |> VimState.set_mode_state(fresh_state)
 
       {%{state | workspace: MingaEditor.Session.State.set_editing(state.workspace, new_vim)},
        ["mode state reset (pending sequence cleared)" | resets]}

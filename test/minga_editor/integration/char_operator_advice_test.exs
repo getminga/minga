@@ -172,6 +172,22 @@ defmodule MingaEditor.Integration.CharOperatorAdviceTest do
     assert editor_mode(ctx) == :normal
   end
 
+  test "counted and uncounted gcc retain comment-line advice and resolve the advised cursor" do
+    ctx = start_editor("outside\none\ntwo")
+
+    :ok =
+      Advice.register(:before, :comment_line, fn state ->
+        :ok = Buffer.move_to(ctx.buffer, {1, 0})
+        state
+      end)
+
+    send_keys_sync(ctx, "gcc")
+    assert buffer_content(ctx) == "outside\n# one\ntwo"
+
+    send_keys_sync(ctx, "gcc2gcc")
+    assert buffer_content(ctx) == "outside\n# one\n# two"
+  end
+
   test "character comment toggles the resolved line in one addition or removal" do
     ctx = start_editor("  a,b\nother")
     send_keys_sync(ctx, "gcf,")

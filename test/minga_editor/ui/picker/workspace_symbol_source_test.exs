@@ -143,26 +143,14 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
     {:ok, buffer} = BufferProcess.start_link(file_path: path)
     stale_label = "stale-label.ex"
 
-    state =
-      buffer
-      |> active_file_state(stale_label)
-      |> then(fn state ->
-        %{
-          state
-          | workspace:
-              SessionState.set_editing(state.workspace, %{
-                state.workspace.editing
-                | last_jump_pos: nil
-              })
-        }
-      end)
+    state = active_file_state(buffer, stale_label)
 
     item = %Item{id: {path, 1, 2}, label: "ActiveSymbol", meta: %{lsp_encoding: :utf8}}
     new_state = WorkspaceSymbolSource.on_select(item, state)
 
     assert new_state.workspace.buffers.active == buffer
     assert Buffer.cursor(buffer) == {1, 2}
-    assert new_state.workspace.editing.last_jump_pos == {0, 0}
+    assert MingaEditor.Editing.last_jump_pos(new_state) == {0, 0}
     assert TabBar.active(new_state.shell_runtime.state.tab_bar).label == "active-symbol.ex"
     refute TabBar.active(new_state.shell_runtime.state.tab_bar).label == stale_label
   end

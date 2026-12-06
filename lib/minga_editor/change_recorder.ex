@@ -19,6 +19,7 @@ defmodule MingaEditor.ChangeRecorder do
           [key()]
           | {:review, :keep | :reject, pos_integer()}
           | {:visual_shift, shift_direction(), pos_integer()}
+          | {:toggle_case, pos_integer()}
 
   @type post_phase :: :idle | {:recording, [key()]}
   @type phase :: :idle | {:recording, [key()]} | {:replaying, pos_integer(), post_phase()}
@@ -100,6 +101,26 @@ defmodule MingaEditor.ChangeRecorder do
     put_change(cancel_recording(rec), keys)
   end
 
+  @doc "Records the exact replacement target and count, independent of unfinished input prefixes."
+  @spec record_replace(t(), String.t(), pos_integer()) :: t()
+  def record_replace(%__MODULE__{phase: {:replaying, _, _}} = rec, _char, _count), do: rec
+
+  def record_replace(%__MODULE__{} = rec, char, count) do
+    codepoint = if char == "\n", do: 13, else: hd(String.to_charlist(char))
+    keys = replace_count([{?r, 0}, {codepoint, 0}], count)
+    put_change(cancel_recording(rec), keys)
+  end
+
+  @doc "Remembers the requested case-toggle count, including a successful explicit dot count."
+  @spec record_toggle_case(t(), pos_integer()) :: t()
+  def record_toggle_case(%__MODULE__{} = rec, count) do
+    put_change(cancel_recording(rec), {:toggle_case, count})
+  end
+
+  @doc "A replacement whose count cannot fit invalidates Vim's previous dot change."
+  @spec forget_last_change(t()) :: t()
+  def forget_last_change(%__MODULE__{} = rec), do: put_change(cancel_recording(rec), nil)
+
   @spec record_review(t(), :keep | :reject, pos_integer()) :: t()
   def record_review(%__MODULE__{} = rec, decision, count) do
     settled = cancel_recording(rec)
@@ -114,7 +135,7 @@ defmodule MingaEditor.ChangeRecorder do
     |> put_change({:visual_shift, direction, line_count})
   end
 
-  @spec put_change(t(), change()) :: t()
+  @spec put_change(t(), change() | nil) :: t()
   defp put_change(rec, change),
     do: %{rec | last_change: change, revision: rec.revision + 1}
 

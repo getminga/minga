@@ -17,8 +17,8 @@ defmodule MingaEditor.Commands.Marks do
   alias MingaEditor.Commands.Helpers
   alias MingaEditor.Editing
   alias MingaEditor.JumpList
-  alias MingaEditor.PickerUI
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.UI.Picker.JumpListSource
   alias Minga.Mode
 
   @type state :: EditorState.t()
@@ -46,47 +46,44 @@ defmodule MingaEditor.Commands.Marks do
       when is_binary(char) and is_pid(buf),
       do: jump_to_local_mark(state, buf, char, :exact)
 
-  def execute(
-        %{workspace: %{buffers: %{active: buf}, editing: %{last_jump_pos: last_pos}}} = state,
-        :jump_to_last_pos_line
-      )
-      when is_pid(buf) and not is_nil(last_pos) do
-    current_pos = Buffer.cursor(buf)
-    {last_line, _} = last_pos
-    {content, _} = Buffer.content_and_cursor(buf)
-    tmp_buf = Document.new(content)
-    target = Minga.Editing.first_non_blank(tmp_buf, {last_line, 0})
-    Buffer.move_to(buf, target)
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, command)
+      when is_pid(buf) and command in [:jump_to_last_pos_line, :jump_to_last_pos_exact] do
+    case Editing.last_jump_pos(state) do
+      nil ->
+        state
 
-    workspace = MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)
-    editing = MingaEditor.VimState.set_last_jump_pos(workspace.editing, current_pos)
-    %{state | workspace: MingaEditor.Session.State.set_editing(workspace, editing)}
+      last_pos ->
+        current_pos = Buffer.cursor(buf)
+        Buffer.move_to(buf, last_pos_target(buf, last_pos, command))
+
+        workspace = MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)
+        Editing.set_last_jump_pos(%{state | workspace: workspace}, current_pos)
+    end
   end
 
-  def execute(state, :jump_to_last_pos_line), do: state
-
-  def execute(
-        %{workspace: %{buffers: %{active: buf}, editing: %{last_jump_pos: last_pos}}} = state,
-        :jump_to_last_pos_exact
-      )
-      when is_pid(buf) and not is_nil(last_pos) do
-    current_pos = Buffer.cursor(buf)
-    Buffer.move_to(buf, last_pos)
-
-    workspace = MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)
-    editing = MingaEditor.VimState.set_last_jump_pos(workspace.editing, current_pos)
-    %{state | workspace: MingaEditor.Session.State.set_editing(workspace, editing)}
-  end
-
-  def execute(state, :jump_to_last_pos_exact), do: state
+  def execute(state, command) when command in [:jump_to_last_pos_line, :jump_to_last_pos_exact],
+    do: state
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :jump_back) when is_pid(buf) do
     position = Buffer.cursor(buf)
-    walk(state, JumpList.back(state.workspace.editing.jump_list, buf, position), :back)
+    walk(state, JumpList.back(Editing.jump_list(state), buf, position), :back)
   end
 
   def execute(state, :jump_forward),
-    do: walk(state, JumpList.forward(state.workspace.editing.jump_list), :forward)
+    do: walk(state, JumpList.forward(Editing.jump_list(state)), :forward)
+
+  @spec last_pos_target(
+          pid(),
+          Buffer.position(),
+          :jump_to_last_pos_line | :jump_to_last_pos_exact
+        ) ::
+          Buffer.position()
+  defp last_pos_target(buf, {last_line, _}, :jump_to_last_pos_line) do
+    {content, _} = Buffer.content_and_cursor(buf)
+    Minga.Editing.first_non_blank(Document.new(content), {last_line, 0})
+  end
+
+  defp last_pos_target(_buf, pos, :jump_to_last_pos_exact), do: pos
 
   @spec jump_to_local_mark(state(), pid(), String.t(), :line | :exact) :: state()
   defp jump_to_local_mark(state, buf, name, kind) do
@@ -108,13 +105,18 @@ defmodule MingaEditor.Commands.Marks do
 
   command(:jump_list, "Jump list",
     requires_buffer: false,
-    execute: &PickerUI.open(&1, MingaEditor.UI.Picker.JumpListSource)
+    execute: &JumpListSource.open/1
   )
 
-  @doc "Jumps to one jump list entry by its index, as picking a row in `SPC s j` does."
-  @spec jump_to_index(state(), non_neg_integer()) :: state()
-  def jump_to_index(state, index) when is_integer(index),
-    do: walk(state, JumpList.go_to(state.workspace.editing.jump_list, index), :pick)
+  @doc "Follows a captured jump picker entry only while that exact entry is still live."
+  @spec jump_to_entry(state(), JumpList.entry()) :: state()
+  def jump_to_entry(state, {buffer, _position} = entry) do
+    if buffer in state.workspace.buffers.list and Process.alive?(buffer) do
+      walk(state, JumpList.go_to_entry(Editing.jump_list(state), entry), :pick)
+    else
+      state
+    end
+  end
 
   @typep step :: {:ok, JumpList.entry(), JumpList.t()} | :none
   @typep direction :: :back | :forward | :pick

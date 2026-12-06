@@ -163,20 +163,6 @@ defmodule Minga.Mode.Normal do
 
   # ── Leader key handling ───────────────────────────────────────────────────
 
-  # SPC pressed while not in leader mode → start leader sequence.
-  def handle_key({@space, 0}, %ModeState{leader_node: nil} = state) do
-    new_state = %{
-      state
-      | leader_node: state.leader_trie,
-        leader_keys: ["SPC"],
-        leader_stack: [],
-        prefix_node: nil,
-        prefix_keys: []
-    }
-
-    {:execute, {:leader_start, state.leader_trie}, new_state, :preserve_count}
-  end
-
   # SPC pressed while already in leader mode: if the current node has a
   # space binding, execute it (enables SPC SPC); otherwise cancel and restart.
   # Close which-key before the selected command opens its own surface.
@@ -248,6 +234,38 @@ defmodule Minga.Mode.Normal do
         new_state = %{state | leader_node: nil, leader_keys: [], leader_stack: []}
         execute_discarding_count([:leader_cancel, command], new_state)
     end
+  end
+
+  # A replacement target is literal, even when it names a leader, count,
+  # movement, or another mode. A non-text key consumes and cancels the wait.
+  def handle_key({13, 0}, %ModeState{pending: :replace} = state),
+    do: complete_replace("\n", state)
+
+  def handle_key({@tab, 0}, %ModeState{pending: :replace} = state),
+    do: complete_replace("\t", state)
+
+  def handle_key({codepoint, 0}, %ModeState{pending: :replace} = state)
+      when codepoint >= 32 and codepoint <= 0x10FFFF and codepoint not in 127..159 and
+             codepoint not in 0xD800..0xDFFF and codepoint not in 57_344..57_454 and
+             codepoint not in 0xF700..0xF747 do
+    complete_replace(<<codepoint::utf8>>, state)
+  end
+
+  def handle_key(_key, %ModeState{pending: :replace} = state),
+    do: {:continue, %{state | pending: nil, count: nil}}
+
+  # SPC pressed while not in leader mode → start leader sequence.
+  def handle_key({@space, 0}, %ModeState{leader_node: nil} = state) do
+    new_state = %{
+      state
+      | leader_node: state.leader_trie,
+        leader_keys: ["SPC"],
+        leader_stack: [],
+        prefix_node: nil,
+        prefix_keys: []
+    }
+
+    {:execute, {:leader_start, state.leader_trie}, new_state, :preserve_count}
   end
 
   # ── Pending completions ────────────────────────────────────────────────────
@@ -687,15 +705,6 @@ defmodule Minga.Mode.Normal do
     {:continue, %{state | pending: :replace}}
   end
 
-  # Complete replace with the target character.
-  # MUST come before x/X/J/etc. so those codepoints are correctly captured
-  # as the replacement target when pending replace is active.
-  def handle_key({codepoint, 0}, %ModeState{pending: :replace} = state)
-      when codepoint >= 32 do
-    char = <<codepoint::utf8>>
-    {:execute, {:replace_char, char}, %{state | pending: nil}}
-  end
-
   # x — delete char(s) at cursor (yanks into register)
   # Count is consumed here so the register gets all deleted chars in one entry.
   def handle_key({?x, 0}, %{count: count} = state) do
@@ -718,8 +727,8 @@ defmodule Minga.Mode.Normal do
   end
 
   # ~ — toggle case
-  def handle_key({?~, 0}, state) do
-    {:execute, :toggle_case, state}
+  def handle_key({?~, 0}, %{count: count} = state) do
+    {:execute, {:toggle_case, count || 1}, %{state | count: nil}}
   end
 
   # s — delete char(s) at cursor, enter Insert mode (substitute char)
@@ -857,13 +866,7 @@ defmodule Minga.Mode.Normal do
   end
 
   # ── Escape: already in Normal, clear count and cancel pending state ──
-  # Note: escape during a leader sequence is handled by the catch-all leader
-  # handler above (line ~204), which clears count and pending :replace in its
-  # :not_found branch. No separate clause is needed here.
-
-  def handle_key({@escape, _mods}, %ModeState{pending: :replace} = state) do
-    {:continue, %{state | pending: nil, count: nil}}
-  end
+  # Escape during a leader sequence is handled by its catch-all above.
 
   # Escape also cancels a chosen register (`"a`), as in Vim, so its echo clears (#4097).
   def handle_key({@escape, _mods}, %ModeState{} = state) do
@@ -916,6 +919,11 @@ defmodule Minga.Mode.Normal do
   end
 
   # ── Private helpers ──────────────────────────────────────────────────────
+
+  @spec complete_replace(String.t(), ModeState.t()) :: Mode.result()
+  defp complete_replace(char, state) do
+    {:execute, {:replace_char, char, state.count || 1}, %{state | pending: nil, count: nil}}
+  end
 
   # Dispatches a command from the prefix trie. Most commands are simple
   # :execute results. A few need special handling (mode transitions).

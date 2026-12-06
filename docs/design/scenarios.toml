@@ -1322,7 +1322,7 @@ exits = [
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
-notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder."
+notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height."
 
 [[scenario]]
 id = "minga.conversation.source_link"
@@ -1356,6 +1356,7 @@ exits = [
   { key = "↩", click = "edit", to = "minga.conversation" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
+notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline."
 
 [[scenario]]
 id = "minga.subagent.peek"
@@ -1373,7 +1374,7 @@ exits = [
   { key = "↩ in the child composer", click = "Send", to = "minga.subagent.peek" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "]] / [[ step through sibling subagents here, as they mean next block in read-only buffers; ]t keeps next class/module."
+notes = "]] / [[ step through sibling subagents here, as they mean next block in read-only buffers; ]t keeps next class/module. Each conversation uses its own committed split bounds without covering the other pane."
 
 [[scenario]]
 id = "minga.tasks.list"

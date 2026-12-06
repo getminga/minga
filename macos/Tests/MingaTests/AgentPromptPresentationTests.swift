@@ -417,6 +417,187 @@ struct AgentPromptPresentationTests {
         #expect(projection.accessibilityIdentifier() == identifier)
     }
 
+    @Test("Mounted conversation follows committed spacing, grid and divider changes without a new cell rect")
+    func mountedConversationGeometryChanges() async throws {
+        _ = NSApplication.shared
+        let gui = GUIState()
+        weak var editorReference: EditorNSView?
+        let dispatcher = CommandDispatcher(
+            cols: 102, rows: 27, guiState: gui,
+            applicationEffectSink: { effect in
+                switch effect {
+                case .agentChatVisibilityChanged(let visible): editorReference?.setAgentChatVisible(visible)
+                case .lineSpacingChanged(let spacing): editorReference?.lineSpacingChanged(spacing)
+                case .fontChanged(let family, let size, let ligatures, let weight):
+                    guard let editor = editorReference else { return }
+                    let manager = editor.fontManager
+                    let update = manager.setPrimaryFont(.init(family: family, size: CGFloat(size), scale: manager.scale,
+                                                              ligatures: ligatures, weight: weight))
+                    editor.coreTextRenderer.setupRenderers(fontManager: manager)
+                    editor.fontConfigurationChanged(metricsChanged: update.metricsChanged)
+                default: break
+                }
+            }
+        )
+        let font = FontManager(name: "Menlo", size: 13, scale: 1)
+        dispatcher.fontManager = font
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: font))
+        let spy = SpyEncoder()
+        let editor = EditorNSView(encoder: spy, dispatcher: dispatcher, coreTextRenderer: renderer, fontManager: font)
+        editorReference = editor
+        editor.editorInput = gui.editorInput
+        editor.statusBarState = gui.statusBarState
+        editor.onScaleFactorChanged = { [weak editor] scale in
+            guard let editor else { return }
+            let manager = editor.fontManager
+            let update = manager.setPrimaryFont(manager.configuration.withScale(scale))
+            editor.coreTextRenderer.setupRenderers(fontManager: manager)
+            editor.fontConfigurationChanged(metricsChanged: update.metricsChanged)
+        }
+
+        // This pane has both a top and left divider, and ends short of the old grid bottom.
+        // The later row-fit report makes the unchanged pane the bottom-most one.
+        let rect = GUICellRect(row: 7, col: 31, width: 71, height: 15)
+        _ = try commit(content(["canonical ", "continuation"]), dispatcher: dispatcher,
+                       alongside: content(["source"], sourceRow: 0, windowID: 1), conversationRect: rect)
+        let vertical = Wire.VerticalSeparator(col: rect.col - 1, startRow: rect.row, endRow: rect.row + rect.height - 1)
+        let horizontal = Wire.HorizontalSeparator(row: rect.row - 1, col: 0, width: 102)
+        func separators(verticals: [Wire.VerticalSeparator]) -> RenderCommand {
+            .guiSplitSeparators(borderColor: 0x808080, verticals: verticals, horizontals: [horizontal])
+        }
+        func publish(_ frame: UInt32, _ command: RenderCommand) throws -> CommittedEditorSnapshot {
+            dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
+            dispatcher.dispatch(command)
+            dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
+            let snapshot = try #require(dispatcher.committedEditorSnapshot)
+            try #require(snapshot.frameSeq == frame)
+            dispatcher.promoteVisibleEditorSnapshot(snapshot)
+            #expect(gui.agentChatState.conversationRect == rect)
+            return snapshot
+        }
+        _ = try publish(2, separators(verticals: [vertical]))
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+        let root = ContentView(
+            gui: gui, encoder: { editor.encoder },
+            editorGeometry: { EditorGeometry(editorNSView: editor) },
+            chrome: .preview, onAgentChatVisibleChange: { editor.setAgentChatVisible($0) }
+        ) {
+            EditorView(editorNSView: editor)
+                .background { Color.clear.anatomyPart("test.editor").accessibilityHidden(true).allowsHitTesting(false) }
+        }
+        .environment(\.editorFocusPolicy, editor.focusPolicy)
+        .environment(\.agentPromptSurface, AgentPromptSurface(editor: editor))
+        .environment(\.displayScale, 2)
+        let host = NSHostingView(rootView: AnyView(root))
+        host.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            host.rootView = AnyView(EmptyView())
+        }
+
+        func part(_ name: String) -> CGRect? {
+            recorder.frames.first { $0.name == name }?.frame
+        }
+        func check(pitch: CGFloat, reachesBottom: Bool, hasLeftDivider: Bool) async throws {
+            let left = hasLeftDivider ? CGFloat(vertical.col) * editor.cellWidth + 0.5 : CGFloat(rect.col) * editor.cellWidth
+            let top = CGFloat(rect.row) * pitch
+            let bottom = reachesBottom ? editor.bounds.height : CGFloat(rect.row + rect.height) * pitch
+            // Wait for the observed SwiftUI geometry and native aperture to reach the accepted frame.
+            for _ in 0..<100 {
+                host.layoutSubtreeIfNeeded()
+                if let viewport = part("test.editor"), let pane = part("conversation.pane"),
+                   let aperture = editor.agentPromptPlacement?.rect,
+                   abs(pane.minX - viewport.minX - left) < 1,
+                   abs(pane.minY - viewport.minY - top) < 1,
+                   abs(pane.maxY - viewport.minY - bottom) < 1,
+                   abs(aperture.height - pitch * 2) < 0.001,
+                   abs(aperture.minX - left - 2 * Spacing.lg) < 1 {
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let viewport = try #require(part("test.editor"))
+            let pane = try #require(part("conversation.pane"))
+            let composer = try #require(part("conversation.composer"))
+            let capsule = try #require(part("conversation.capsule"))
+            let aperture = try #require(editor.agentPromptPlacement?.rect)
+            let divider = try #require(editor.dividerFramesForDriver.first { !$0.vertical })
+            #expect(abs(pane.minX - viewport.minX - left) < 1)
+            #expect(abs(pane.minY - viewport.minY - top) < 1)
+            #expect(abs(pane.minY - viewport.minY - divider.frame.midY - pitch / 2) < 1)
+            if hasLeftDivider {
+                let verticalDivider = try #require(editor.dividerFramesForDriver.first { $0.vertical })
+                #expect(abs(pane.minX - viewport.minX - verticalDivider.frame.midX - 0.5) < 1)
+            }
+            #expect(abs(pane.maxY - viewport.minY - bottom) < 1)
+            #expect(abs(pane.maxX - viewport.maxX) < 1)
+            #expect(abs(composer.maxY - pane.maxY) < 1)
+            #expect(abs(aperture.minX - left - 2 * Spacing.lg) < 1)
+            #expect(abs(aperture.maxX + viewport.minX - (capsule.maxX - Spacing.lg)) < 1)
+            #expect(abs(aperture.maxY + viewport.minY - (capsule.maxY - Spacing.sm)) < 1)
+            #expect(abs(aperture.height - pitch * 2) < 0.001)
+        }
+
+        let firstPitch = CGFloat(font.cellHeight) * 1.25
+        try await check(pitch: firstPitch, reachesBottom: false, hasLeftDivider: true)
+        let spaced = try publish(3, .guiLineSpacing(spacing: 1.5))
+        let newPitch = CGFloat(font.cellHeight) * 1.5
+        #expect(spaced.frameState.rows == 27, "The spacing frame precedes the row-fit echo")
+        try await check(pitch: newPitch, reachesBottom: false, hasLeftDivider: true)
+
+        // The native resize was reported by the spacing effect; the following accepted
+        // frame changes the grid extent, not the conversation's semantic rectangle.
+        try #require(dispatcher.frameState.rows == rect.row + rect.height)
+        let fitted = try publish(4, separators(verticals: [vertical]))
+        #expect(fitted.frameState.rows == rect.row + rect.height)
+        try await check(pitch: newPitch, reachesBottom: true, hasLeftDivider: true)
+
+        // Only the divider metadata changes; its former paint strip is no longer ours.
+        _ = try publish(5, separators(verticals: []))
+        try await check(pitch: newPitch, reachesBottom: true, hasLeftDivider: false)
+        _ = try publish(6, separators(verticals: [vertical]))
+        try await check(pitch: newPitch, reachesBottom: true, hasLeftDivider: true)
+
+        // A native metric change can leave the fitted grid unchanged, so no BEAM
+        // resize or new semantic frame follows. Both the pane and the aperture
+        // must still move with the renderer's new font width.
+        let grid = editor.reportedGrid
+        let resizeCount = spy.resizeCalls.count
+        let narrowFont = font.setPrimaryFont(.init(family: "Menlo", size: 12.92, scale: font.scale,
+                                                  ligatures: true, weight: 2))
+        try #require(narrowFont.metricsChanged)
+        editor.coreTextRenderer.setupRenderers(fontManager: font)
+        editor.fontConfigurationChanged(metricsChanged: narrowFont.metricsChanged)
+        #expect(gui.agentChatState.conversationPaneGeometry?.cellWidth == font.cellWidth)
+        try #require(editor.reportedGrid == grid)
+        #expect(spy.resizeCalls.count == resizeCount)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 6)
+        try await check(pitch: CGFloat(font.cellHeight) * 1.5, reachesBottom: true, hasLeftDivider: true)
+
+        // The staged set_font effect applies after the editor snapshot freezes.
+        // Returning to the previous font still fits the same grid.
+        _ = try publish(7, .setFont(family: "Menlo", size: 13, ligatures: true, weight: 2))
+        try #require(editor.reportedGrid == grid)
+        #expect(spy.resizeCalls.count == resizeCount)
+        #expect(gui.agentChatState.conversationPaneGeometry?.cellWidth == font.cellWidth)
+        try await check(pitch: newPitch, reachesBottom: true, hasLeftDivider: true)
+
+        // A display-scale transition shares the native font metric owner but
+        // has no corresponding accepted semantic frame.
+        let newScale: CGFloat = font.scale == 2 ? 1 : 2
+        editor.displayConfigurationChanged(newScale: newScale)
+        #expect(font.scale == newScale)
+        #expect(editor.reportedGrid == grid)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 7)
+        try await check(pitch: newPitch, reachesBottom: true, hasLeftDivider: true)
+    }
+
     /// Mounted preference/placement evidence only, not final-window pixel evidence.
     @Test("production ContentView mounts one canonical prompt aperture and updates its preference on resize", .timeLimit(.minutes(1)))
     func mountedComposerPlacement() async throws {
@@ -424,7 +605,7 @@ struct AgentPromptPresentationTests {
         let gui = GUIState()
         weak var editorReference: EditorNSView?
         let dispatcher = CommandDispatcher(
-            cols: 60, rows: 30, guiState: gui,
+            cols: 102, rows: 27, guiState: gui,
             applicationEffectSink: { effect in
                 if case .agentChatVisibilityChanged(let visible) = effect {
                     editorReference?.setAgentChatVisible(visible)
@@ -439,7 +620,7 @@ struct AgentPromptPresentationTests {
         editorReference = editor
         editor.editorInput = gui.editorInput
         editor.statusBarState = gui.statusBarState
-        _ = try commit(content(["canonical ", "continuation"], cursorRow: 1), dispatcher: dispatcher, conversationRect: .init(row: 0, col: 30, width: 44, height: 26))
+        _ = try commit(content(["canonical ", "continuation"], cursorRow: 1), dispatcher: dispatcher, conversationRect: .init(row: 0, col: 30, width: 72, height: 27))
         gui.agentChatState.promptMode = .insert
 
         let apertureValues = AsyncStream.makeStream(of: CGRect.self, bufferingPolicy: .bufferingNewest(32))
@@ -518,13 +699,17 @@ struct AgentPromptPresentationTests {
 
 
         window.setContentSize(CGSize(width: 640, height: 480))
+        // The real BEAM learns the resized grid from the native editor before committing the new pane.
+        hostingView.layoutSubtreeIfNeeded()
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiConversationRect(.init(row: 0, col: 25, width: 34, height: 21)))
+        let resizedGrid = dispatcher.frameState
+        dispatcher.dispatch(.guiConversationRect(.init(row: 0, col: 25, width: resizedGrid.cols - 25, height: resizedGrid.rows)))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         hostingView.layoutSubtreeIfNeeded()
+        let expectedWidth = editor.bounds.width - 25 * editor.cellWidth - 4 * Spacing.lg
         var resizedPreference: CGRect?
         while let value = await preferences.next() {
-            if !value.isEmpty, value.width < reported.width {
+            if !value.isEmpty, abs(value.width - expectedWidth) < 1 {
                 resizedPreference = value
                 break
             }

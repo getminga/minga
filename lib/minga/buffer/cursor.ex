@@ -8,6 +8,7 @@ defmodule Minga.Buffer.Cursor do
 
   @type direction :: :left | :right | :up | :down
   @type checkpoint :: {Document.position(), ChangeLog.sequence()}
+  @type caret_style :: :block | :insertion
 
   # Where placement reads and splits content: the gap halves, or one joined copy of them.
   @typep split_source :: :halves | {:joined, String.t()}
@@ -84,6 +85,26 @@ defmodule Minga.Buffer.Cursor do
     {before, after_, column} = relocate(source, doc, caret_read, line_length, target_column)
 
     %{doc | before: before, after: after_, cursor_line: line, cursor_col: column}
+  end
+
+  @doc "Normalizes an edit's gap to a valid grapheme boundary, keeping a block caret off a nonempty row's end."
+  @spec normalize_caret(Document.t(), caret_style()) :: Document.t()
+  def normalize_caret(%Document{cursor_col: 0} = doc, _style), do: doc
+
+  def normalize_caret(%Document{cursor_line: line, cursor_col: col} = doc, style) do
+    line_start = Lines.start_of(doc, line)
+    line_length = Lines.content_length(doc, line)
+    target = if style == :block and line_length > 0, do: min(col, line_length - 1), else: col
+    read_size = caret_read_size(line_length, target)
+    read = Document.slice_byte_range(doc, line_start, read_size)
+    normalized = caret_in(read, line_length, target)
+
+    if normalized == col do
+      doc
+    else
+      {before, after_} = split_exact(doc, line_start + normalized)
+      %{doc | before: before, after: after_, cursor_col: normalized}
+    end
   end
 
   @doc "Returns whether a byte column is an exact editor caret boundary in a line."

@@ -2,9 +2,7 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   @moduledoc """
   Picker source for listing buffer diagnostics.
 
-  Invoked via `SPC c x`: shows all diagnostics for the current buffer
-  with severity, location, and message. Selecting a diagnostic jumps
-  the cursor to that position.
+  Shows diagnostics for the current buffer with their severity, location and message. Each location belongs to the buffer that supplied it.
   """
 
   @behaviour MingaEditor.UI.Picker.Source
@@ -17,6 +15,8 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
   alias Minga.LSP.SyncServer
+
+  @unavailable "Diagnostic location is no longer available"
 
   @impl true
   @spec title() :: String.t()
@@ -92,11 +92,11 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
     lines =
       if MapSet.size(needed) == 0, do: %{}, else: Buffer.lines_at(buf, MapSet.to_list(needed))
 
-    Enum.map(diagnostics, &format_candidate(&1, lines))
+    Enum.map(diagnostics, &format_candidate(&1, lines, buf))
   end
 
-  @spec format_candidate(Diagnostic.t(), %{non_neg_integer() => String.t()}) :: Item.t()
-  defp format_candidate(diag, lines) do
+  @spec format_candidate(Diagnostic.t(), %{non_neg_integer() => String.t()}, pid()) :: Item.t()
+  defp format_candidate(diag, lines, buf) do
     {line, byte_col} = Diagnostic.start_position(diag, Map.get(lines, diag.range.start_line, ""))
     icon = severity_icon(diag.severity)
     display_line = line + 1
@@ -104,23 +104,35 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
     source_tag = if diag.source, do: " (#{diag.source})", else: ""
     label = "#{icon} #{display_line}:#{display_col}  #{diag.message}#{source_tag}"
 
-    %Item{id: {line, byte_col}, label: label}
+    %Item{id: {buf, line, byte_col}, label: label}
   end
+
+  @impl true
+  @spec selection_disposition(Item.t(), term()) ::
+          MingaEditor.UI.Picker.Source.selection_disposition()
+  def selection_disposition(%Item{id: {buffer, _line, _col}}, _context) do
+    if Process.alive?(buffer), do: :accept, else: {:reject, @unavailable}
+  end
+
+  def selection_disposition(%Item{id: {:next_step, _}}, _context), do: :accept
 
   @impl true
   @spec on_select(Item.t(), term()) :: term()
   def on_select(%Item{id: {:next_step, _step}} = item, state), do: Empty.run_command(item, state)
 
-  def on_select(%Item{id: {line, col}}, state) do
-    case state.workspace.buffers.active do
-      nil ->
-        state
-
-      buf ->
-        :ok = Buffer.move_to(buf, {line, col})
-        %{state | workspace: MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)}
-    end
+  def on_select(%Item{id: {buf, line, col}}, %{workspace: %{buffers: %{active: buf}}} = state) do
+    :ok = Buffer.move_to(buf, {line, col})
+    %{state | workspace: MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)}
+  catch
+    :exit, {reason, {GenServer, :call, [^buf | _]}} when reason in [:normal, :noproc] ->
+      unavailable(state)
   end
+
+  def on_select(%Item{id: {_buf, _line, _col}}, state), do: unavailable(state)
+
+  @spec unavailable(MingaEditor.State.t()) :: MingaEditor.State.t()
+  defp unavailable(state),
+    do: MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, @unavailable)
 
   @spec severity_icon(Diagnostics.Diagnostic.severity()) :: String.t()
   defp severity_icon(:error), do: "E"

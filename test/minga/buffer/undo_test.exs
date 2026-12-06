@@ -7,6 +7,7 @@ defmodule Minga.Buffer.UndoTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  alias Minga.Buffer
   alias Minga.Buffer.Document
   alias Minga.Buffer.Process, as: BufferProcess
 
@@ -116,6 +117,39 @@ defmodule Minga.Buffer.UndoTest do
       BufferProcess.undo(pid)
       assert BufferProcess.content(pid) == "aaa\nbbb\nccc"
     end
+  end
+
+  test "read-only undo and redo preserve both stacks until the buffer is writable" do
+    buffer = start_buffer("aaa\nbbb\nccc")
+    :ok = Buffer.delete_lines(buffer, 0, 0)
+    :ok = Buffer.break_undo_coalescing(buffer)
+    :ok = Buffer.delete_lines(buffer, 0, 0)
+    :ok = Buffer.undo(buffer)
+    :ok = Buffer.move_to(buffer, {1, 2})
+    snapshot = Buffer.render_snapshot(buffer, 0, 2)
+    assert :ok = Buffer.set_read_only(buffer, true)
+
+    for move <- [
+          &Buffer.undo/1,
+          &Buffer.redo/1,
+          &Buffer.move_history(&1, :undo),
+          &Buffer.move_history(&1, :redo)
+        ] do
+      assert {:error, :read_only} = move.(buffer)
+      assert Buffer.content(buffer) == "bbb\nccc"
+      current = Buffer.render_snapshot(buffer, 0, 2)
+      assert current.cursor == snapshot.cursor
+      assert current.change_sequence == snapshot.change_sequence
+      assert current.version == snapshot.version
+    end
+
+    assert :ok = Buffer.set_read_only(buffer, false)
+    assert :ok = Buffer.undo(buffer)
+    assert Buffer.content(buffer) == "aaa\nbbb\nccc"
+    assert :ok = Buffer.redo(buffer)
+    assert Buffer.content(buffer) == "bbb\nccc"
+    assert :ok = Buffer.redo(buffer)
+    assert Buffer.content(buffer) == "ccc"
   end
 
   describe "cursor restoration" do

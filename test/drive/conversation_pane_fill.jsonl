@@ -1,0 +1,38 @@
+# A conversation beside source and File Tree fills the native split at both viewport sizes.
+# The stand-in supplies a completed conversation without a provider or credentials.
+{"action":"launch","copy":{"mix.exs":"test/drive/fixtures/mix.exs.fixture"},"files":{"notes.md":"# Notes\n\nA source file beside the conversation.\n"},"open":"notes.md","config":["set :lsp_auto_start, false"],"agent":[{"reply":"The notes are ready for review. The conversation should line up with the surrounding editor."},{"reply":"The draft arrived."}],"width":1200,"height":800}
+{"action":"key","keys":"<Space>op"}
+{"action":"waitFrame","quietMs":500}
+{"action":"click","target":"filetree/row:notes.md"}
+{"action":"waitFrame","quietMs":400}
+{"action":"key","keys":"<Space>av"}
+{"action":"waitFrame","quietMs":12000,"timeoutMs":60000}
+{"action":"text","text":"Review the notes"}
+{"action":"key","keys":"<Esc><CR>"}
+{"action":"waitFrame","quietMs":1500}
+{"action":"capture","name":"normal"}
+{"action":"resize","width":880,"height":580}
+{"action":"waitFrame","quietMs":1000}
+{"action":"capture","name":"compact"}
+# This point lies in the compact composer's native text aperture, not the old undersized pane.
+{"action":"click","x":650,"y":480}
+{"action":"key","keys":"i"}
+{"action":"text","text":"Confirm compact input"}
+{"action":"waitFrame","quietMs":500}
+{"action":"capture","name":"draft"}
+{"action":"click","target":"window/button:Send"}
+{"action":"waitFrame","quietMs":1500}
+{"action":"capture","name":"sent"}
+{"action":"key","keys":"<Esc><Esc><Space>aqq"}
+{"action":"waitFrame","quietMs":500}
+{"action":"capture","name":"queue"}
+{"action":"key","keys":"q"}
+{"action":"waitFrame","quietMs":500}
+{"action":"click","target":"filetree/row:notes.md"}
+{"action":"waitFrame","quietMs":500}
+{"action":"capture","name":"source"}
+{"action":"assert","capture":"source","that":"buffer","value":"notes.md"}
+{"action":"drag","from":{"target":"editor/divider:vertical"},"by":{"dx":-50}}
+{"action":"waitFrame","quietMs":500}
+{"action":"capture","name":"dragged"}
+{"action":"assert","capture":"dragged","that":"viewport.cols","op":"<","value":"$source.viewport.cols"}

@@ -78,6 +78,27 @@ defmodule Minga.Buffer.Selection do
     }
   end
 
+  @doc "Returns the insertion positions that enclose selected content, not the adjacent line separator."
+  @spec wrap_positions(Document.t(), kind(), Document.position(), Document.position()) ::
+          {Document.position(), Document.position()}
+  def wrap_positions(doc, :characterwise, {anchor_line, anchor_col}, cursor) do
+    anchor_line = min(anchor_line, Document.line_count(doc) - 1)
+    anchor = {anchor_line, min(anchor_col, Lines.content_length(doc, anchor_line))}
+    first = min(anchor, cursor)
+    {line, col} = max(anchor, cursor)
+
+    line_text =
+      Document.slice_byte_range(doc, Lines.start_of(doc, line), Lines.content_length(doc, line))
+
+    last = {line, Position.after_character_at(line_text, col)}
+    {first, last}
+  end
+
+  def wrap_positions(doc, :linewise, {anchor_line, _}, {cursor_line, _}) do
+    {first, last} = ordered_lines(min(anchor_line, Document.line_count(doc) - 1), cursor_line)
+    {{first, 0}, {last, Lines.content_length(doc, last)}}
+  end
+
   @doc "Returns the selected text."
   @spec contents(Document.t(), t()) :: String.t()
   def contents(%Document{} = doc, %__MODULE__{span: %Span{start: start_point, stop: stop_point}}) do

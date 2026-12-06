@@ -10,7 +10,7 @@ defmodule MingaEditor.UI.Picker.Context do
   ## Fields
 
   - `buffers` — buffer list and active buffer (`MingaEditor.State.Buffers.t()`)
-  - `editing` — vim state (marks, registers, jump positions, mode)
+  - `editing` — vim state (marks, registers, mode)
   - `file_tree` — file tree state (if available)
   - `search` — search state (buffer search, project search results)
   - `viewport` — viewport dimensions

@@ -76,6 +76,23 @@ defmodule MingaEditor.JumpListTest do
       assert {:ok, {^b, {2, 0}}, _list} = JumpList.forward(list)
       assert :none = JumpList.go_to(list, 5)
     end
+
+    test "a captured entry still names the same position after earlier history is forgotten", %{
+      a: a,
+      b: b
+    } do
+      list =
+        JumpList.new()
+        |> JumpList.record(b, {1, 0})
+        |> JumpList.record(a, {2, 3})
+        |> JumpList.record(a, {4, 0})
+        |> JumpList.forget_buffer(b)
+
+      assert {:ok, {^a, {2, 3}}, list} = JumpList.go_to_entry(list, {a, {2, 3}})
+      assert {:ok, {^a, {4, 0}}, _list} = JumpList.forward(list)
+      assert :none = JumpList.go_to_entry(list, {b, {1, 0}})
+      assert :none = JumpList.go_to_entry(list, {a, {2, 0}})
+    end
   end
 
   describe "forget_buffer/2" do

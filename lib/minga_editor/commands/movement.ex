@@ -888,15 +888,19 @@ defmodule MingaEditor.Commands.Movement do
   @spec apply_split(state(), Windows.t(), WindowTree.t(), Window.id(), Window.id()) :: state()
   defp apply_split(state, ws, new_tree, active_id, new_id) do
     case Windows.fetch(ws, active_id) do
-      {:ok, %Window{content: {:buffer, buffer}}} ->
+      {:ok, %Window{content: {:buffer, buffer}} = source_window} ->
         checkpoint = Buffer.cursor_checkpoint(buffer)
-        new_window = Window.new(new_id, buffer, 24, 80) |> Window.remember_cursor(checkpoint)
+
+        new_window =
+          Window.new(new_id, buffer, 24, 80)
+          |> Window.remember_cursor(checkpoint)
+          |> Window.inherit_navigation(source_window)
 
         new_windows =
           ws
           |> Windows.replace_window(
             active_id,
-            Window.remember_cursor(Map.fetch!(ws.map, active_id), checkpoint)
+            Window.remember_cursor(source_window, checkpoint)
           )
           |> Windows.set_tree(new_tree)
           |> Windows.add_window(new_window)

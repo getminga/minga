@@ -490,6 +490,20 @@ type AgentLifecycleNotice struct {
 	Note     string
 }
 
+// AgentPromptCompletion is the BEAM's slash or mention suggestion list.
+type AgentPromptCompletion struct {
+	Type       byte
+	Selected   byte
+	AnchorLine uint16
+	AnchorCol  uint16
+	Candidates []AgentPromptCandidate
+}
+
+type AgentPromptCandidate struct {
+	Name        string
+	Description string
+}
+
 type AgentChat struct {
 	Visible           bool
 	Title             string
@@ -519,7 +533,7 @@ type AgentChat struct {
 	StopTarget           AgentStopTarget
 	ContinueTarget       AgentStopTarget
 	Pending              string
-	Completion           []string
+	Completion           AgentPromptCompletion
 	// ComposerHints are the focused composer's key hints, authored by the BEAM
 	// (0x78 section 0x10). Absent while the composer does not have focus.
 	ComposerHints []generated.ComposerHint

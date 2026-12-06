@@ -20,9 +20,11 @@ defmodule Minga.Editing.Search.IndexTest do
       end
     end
 
-    test "preserves suffix anchors, zero-width hits, and original byte columns" do
+    test "preserves line anchors, zero-width hits, and original byte columns" do
       cases = [
-        {["aaa", ""], "^a", [regex: true], [{0, 0, 1}, {0, 1, 1}, {0, 2, 1}]},
+        {["aaa", ""], "^a", [regex: true], [{0, 0, 1}]},
+        {["é猫😀"], ".", [regex: true], [{0, 0, 2}, {0, 2, 3}, {0, 5, 4}]},
+        {["xxx"], "(?<=x)x", [regex: true], [{0, 1, 1}, {0, 2, 1}]},
         {["ab", ""], "$", [regex: true], [{0, 2, 0}]},
         {["İ FOO"], "foo", [case_sensitive: false], [{0, 3, 3}]},
         {["ab"], "", [regex: true, case_sensitive: false], []}

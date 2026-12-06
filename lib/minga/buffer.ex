@@ -610,6 +610,15 @@ defmodule Minga.Buffer do
           | {:error, :read_only}
   defdelegate overwrite_at_cursor(server, text), to: BufferProcess
 
+  @doc "Atomically replaces exactly `count` graphemes on the current physical row."
+  @spec replace_row_chars(t(), String.t(), pos_integer()) ::
+          :ok | {:error, :read_only | :insufficient_chars}
+  defdelegate replace_row_chars(server, char, count), to: BufferProcess
+
+  @doc "Atomically toggles up to `count` graphemes on the current physical row."
+  @spec toggle_row_case(t(), pos_integer()) :: :ok | :empty | {:error, :read_only}
+  defdelegate toggle_row_case(server, count), to: BufferProcess
+
   @doc "Restores one overwrite only at its committed revision and cursor."
   @spec restore_overwrite(
           t(),
@@ -675,6 +684,32 @@ defmodule Minga.Buffer do
               ),
               to: BufferProcess
 
+  @doc "Cuts the selection and returns the register text only when the buffer accepts the edit."
+  @spec cut_selection(
+          t(),
+          Minga.Buffer.Selection.kind(),
+          Document.position() | :cursor,
+          :delete | :change
+        ) ::
+          {:ok, String.t()} | {:error, :read_only}
+  defdelegate cut_selection(server, kind, anchor, action), to: BufferProcess
+
+  @doc "Wraps the selection from the anchor to the current caret in one undo step."
+  @spec wrap_selection(
+          t(),
+          Minga.Buffer.Selection.kind(),
+          Document.position(),
+          String.t(),
+          String.t()
+        ) ::
+          :ok | {:error, :read_only}
+  defdelegate wrap_selection(server, kind, anchor, open, close), to: BufferProcess
+
+  @doc "Toggles comments on an inclusive line range as one undo step."
+  @spec toggle_comment_lines(t(), non_neg_integer(), non_neg_integer(), String.t()) ::
+          :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
+  defdelegate toggle_comment_lines(server, start_line, end_line, prefix), to: BufferProcess
+
   @doc "Apply a batch of edits atomically (for LSP workspace edits)."
   @spec apply_edits(t(), [text_edit()], Minga.Buffer.EditSource.t()) ::
           :ok | {:error, :read_only | Minga.Buffer.Operation.batch_error()}
@@ -705,6 +740,16 @@ defmodule Minga.Buffer do
   @doc "Delete the character at the cursor."
   @spec delete_at(t()) :: :ok
   defdelegate delete_at(server), to: BufferProcess
+
+  @doc "Deletes up to `count` graphemes on the current row with the requested caret style and returns committed bytes; `:separate` starts a new undo group on admission."
+  @spec delete_row_chars(
+          t(),
+          :at | :before,
+          pos_integer(),
+          :coalesce | :separate,
+          Minga.Buffer.Cursor.caret_style()
+        ) :: {:ok, String.t()} | {:error, :read_only}
+  defdelegate delete_row_chars(server, direction, count, undo, caret), to: BufferProcess
 
   @doc "Delete text between two positions."
   @spec delete_range(t(), position(), position()) :: :ok
@@ -988,19 +1033,21 @@ defmodule Minga.Buffer do
   @spec undo(t()) ::
           :ok
           | Minga.Buffer.UndoHistory.blocked()
-          | {:error, BufferProcess.history_error()}
+          | {:error, BufferProcess.history_error() | :read_only}
   defdelegate undo(server), to: BufferProcess
 
   @doc "Redo your last undone edit group."
   @spec redo(t()) ::
           :ok
           | Minga.Buffer.UndoHistory.blocked()
-          | {:error, BufferProcess.history_error()}
+          | {:error, BufferProcess.history_error() | :read_only}
   defdelegate redo(server), to: BufferProcess
 
-  @doc "Undo or redo your edit, with an exact review offer when a Minga change blocks it."
+  @doc "Undo or redo your edit, with an exact review offer when a Minga change blocks it. Refuses read-only buffers."
   @spec move_history(t(), :undo | :redo) ::
-          :ok | BufferProcess.blocked_review() | {:error, BufferProcess.history_error()}
+          :ok
+          | BufferProcess.blocked_review()
+          | {:error, BufferProcess.history_error() | :read_only}
   defdelegate move_history(server, operation), to: BufferProcess
 
   @doc "Revert every remaining step of the Minga task that edited this buffer most recently, or of the newer task that blocks it, keeping your edits."

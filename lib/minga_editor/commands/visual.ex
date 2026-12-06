@@ -39,60 +39,32 @@ defmodule MingaEditor.Commands.Visual do
   end
 
   def execute(
-        %{
-          workspace: %{
-            buffers: %{active: buf},
-            editing: %{mode_state: %VisualState{visual_type: :line} = ms}
-          }
-        } = state,
-        :change_visual_selection
-      ) do
-    if Buffer.read_only?(buf) do
-      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
-    else
-      {anchor_line, _} = ms.visual_anchor
-      {cursor_line, _} = Buffer.cursor(buf)
-      first_line = min(anchor_line, cursor_line)
-      last_line = max(anchor_line, cursor_line)
-      {:ok, text} = Buffer.change_lines(buf, first_line, last_line)
-      put_register(state, text, :delete, :linewise)
-    end
-  end
-
-  def execute(
-        %{workspace: %{editing: %{mode_state: %VisualState{visual_type: :char}}}} = state,
-        :change_visual_selection
-      ) do
-    execute(state, :delete_visual_selection)
-  end
-
-  def execute(
         %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{} = ms}}} =
           state,
-        :delete_visual_selection
-      ) do
-    anchor = ms.visual_anchor
-    visual_type = ms.visual_type
-    cursor = Buffer.cursor(buf)
-
-    {yanked, reg_type} =
-      case visual_type do
-        :char ->
-          text = Buffer.text_between_inclusive(buf, anchor, cursor)
-          Buffer.delete_range(buf, anchor, cursor)
-          {text, :charwise}
-
-        :line ->
-          {anchor_line, _} = anchor
-          {cursor_line, _} = cursor
-          start_line = min(anchor_line, cursor_line)
-          end_line = max(anchor_line, cursor_line)
-          text = Buffer.linewise_register_text(buf, start_line, end_line)
-          Buffer.delete_lines(buf, start_line, end_line)
-          {text, :linewise}
+        command
+      )
+      when command in [:delete_visual_selection, :change_visual_selection, :cmd_cut] do
+    {kind, register_type} =
+      case ms.visual_type do
+        :char -> {:characterwise, :charwise}
+        :line -> {:linewise, :linewise}
       end
 
-    put_register(state, yanked, :delete, reg_type)
+    action = if command == :change_visual_selection, do: :change, else: :delete
+
+    case Buffer.cut_selection(buf, kind, ms.visual_anchor, action) do
+      {:ok, text} when command == :cmd_cut ->
+        state = Helpers.put_register_and_sync(state, text, :delete, register_type)
+        %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
+
+      {:ok, text} ->
+        put_register(state, text, :delete, register_type)
+
+      {:error, :read_only} ->
+        state
+        |> MingaEditor.Editing.reset_active_register()
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Buffer is read-only")
+    end
   end
 
   def execute(
@@ -138,18 +110,15 @@ defmodule MingaEditor.Commands.Visual do
           state,
         {:wrap_visual_selection, open, close}
       ) do
-    anchor = ms.visual_anchor
-    cursor = Buffer.cursor(buf)
-    {start_pos, end_pos} = Helpers.sort_positions(anchor, cursor)
-    {end_line, end_col} = end_pos
-    {start_line, start_col} = start_pos
+    kind = if ms.visual_type == :line, do: :linewise, else: :characterwise
 
-    Buffer.move_to(buf, {end_line, end_col + 1})
-    Buffer.insert_char(buf, close)
-    Buffer.move_to(buf, {start_line, start_col})
-    Buffer.insert_char(buf, open)
-    Buffer.move_to(buf, {start_line, start_col})
-    state
+    case Buffer.wrap_selection(buf, kind, ms.visual_anchor, open, close) do
+      :ok ->
+        state
+
+      {:error, :read_only} ->
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")
+    end
   end
 
   def execute(

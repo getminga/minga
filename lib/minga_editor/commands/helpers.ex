@@ -1009,13 +1009,6 @@ defmodule MingaEditor.Commands.Helpers do
     end
   end
 
-  @doc "Toggles the case of a single grapheme."
-  @spec toggle_char_case(String.t()) :: String.t()
-  def toggle_char_case(char) do
-    up = String.upcase(char)
-    if char == up, do: String.downcase(char), else: up
-  end
-
   @doc "Returns a human-readable name for the buffer (buffer name, basename, or `[no file]`)."
   @spec buffer_display_name(pid()) :: String.t()
   def buffer_display_name(buf) do

@@ -843,12 +843,14 @@ public final class AgentChatState {
     public private(set) var lifecycle: AgentChatLifecycle = .conversation
     /// The focused composer's key hints, as the BEAM authors them; empty while the composer does not have focus.
     public private(set) var composerHints: [AgentComposerHint] = []
-    /// Production font pitch projected only at accepted editor-frame publication.
-    public private(set) var promptRowPitch: CGFloat = 0
+    /// Native placement metrics, derived only from accepted editor snapshots.
+    public private(set) var conversationPaneGeometry: ConversationPaneGeometry?
 
-    /// Publishes physical font metrics without introducing a prompt font or text layout.
-    public func updatePromptRowPitch(_ pitch: CGFloat) {
-        promptRowPitch = pitch
+    /// The composer and pane share the accepted physical row pitch.
+    public var promptRowPitch: CGFloat { conversationPaneGeometry?.rowPitch ?? 0 }
+
+    public func publishConversationPaneGeometry(_ geometry: ConversationPaneGeometry?) {
+        if conversationPaneGeometry != geometry { conversationPaneGeometry = geometry }
     }
 
     /// Whether the prompt is in insert mode (for SwiftUI styling).

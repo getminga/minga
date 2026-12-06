@@ -246,8 +246,8 @@ defmodule Minga.Mode.OperatorPending do
 
   # gcc — comment current line(s)
   def handle_key({?c, 0}, %OPState{operator: :comment} = state) do
-    cmds = List.duplicate(:comment_line, OPState.total_count(state))
-    {:execute_then_transition, cmds, :normal, OPState.to_base_state(state)}
+    {:execute_then_transition, [{:comment_line, OPState.total_count(state)}], :normal,
+     OPState.to_base_state(state)}
   end
 
   # >> — indent current line(s): the count before > is the number of lines

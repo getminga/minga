@@ -12,6 +12,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
   alias MingaEditor.Agent.SlashCommand
+  alias MingaEditor.Agent.SlashModelCompletion
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
@@ -58,6 +59,31 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   @doc "Handles a key during active mention completion."
   @spec handle_mention_key(state(), non_neg_integer(), non_neg_integer()) :: state()
+  def handle_mention_key(
+        %{
+          workspace: %{
+            agent_ui: %{
+              panel: %{mention_completion: %{model_lookup: _, candidates: [_ | _]} = comp}
+            }
+          }
+        } = state,
+        9,
+        0
+      ),
+      do: accept_model_completion(state, comp, false)
+
+  def handle_mention_key(state, cp, 0) when cp in [57_352, 0xF700, 0x415B1B],
+    do:
+      update_panel(state, fn p ->
+        %{p | mention_completion: FileMention.select_prev(p.mention_completion)}
+      end)
+
+  def handle_mention_key(state, cp, 0) when cp in [57_353, 0xF701, 0x425B1B],
+    do:
+      update_panel(state, fn p ->
+        %{p | mention_completion: FileMention.select_next(p.mention_completion)}
+      end)
+
   def handle_mention_key(state, 9, mods) do
     if band(mods, 0x01) != 0 do
       update_panel(state, fn p ->
@@ -70,6 +96,20 @@ defmodule MingaEditor.Commands.AgentSubStates do
         %{p | mention_completion: comp}
       end)
     end
+  end
+
+  def handle_mention_key(
+        %{
+          workspace: %{
+            agent_ui: %{
+              panel: %{mention_completion: %{model_lookup: _, candidates: [_ | _]} = comp}
+            }
+          }
+        } = state,
+        13,
+        0
+      ) do
+    accept_model_completion(state, comp, true)
   end
 
   def handle_mention_key(state, 13, _mods), do: accept_completion(state)
@@ -90,7 +130,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   # A key held with Control, Alt or Command is a chord, not text for the query: ⌘. must still stop the agent.
   def handle_mention_key(state, cp, mods)
-      when cp >= 32 and band(mods, 0x0E) == 0 do
+      when cp in 32..0x10FFFF and cp not in 0xD800..0xDFFF and band(mods, 0x0E) == 0 do
     comp = state.workspace.agent_ui.panel.mention_completion
 
     if slash_completion?(comp) do
@@ -122,11 +162,59 @@ defmodule MingaEditor.Commands.AgentSubStates do
   def trigger_slash_completion(state) do
     case slash_command_token_at_cursor(state) do
       {prefix, anchor_line, anchor_col} ->
-        slash_completion_state(state, prefix, anchor_line, anchor_col)
-        |> update_slash_completion(state)
+        refresh_slash_completion(state, prefix, anchor_line, anchor_col)
 
       nil ->
         update_slash_completion(nil, state)
+    end
+  end
+
+  @doc "Reopens model argument completion after ordinary composer insertion."
+  @spec refresh_model_argument(state()) :: state()
+  def refresh_model_argument(state) do
+    case slash_command_token_at_cursor(state) do
+      {prefix, line, col} ->
+        if SlashCommand.model_argument_input?(prefix),
+          do: refresh_slash_completion(state, prefix, line, col),
+          else: dismiss_model_argument(state)
+
+      nil ->
+        dismiss_model_argument(state)
+    end
+  end
+
+  @spec dismiss_model_argument(state()) :: state()
+  defp dismiss_model_argument(
+         %{workspace: %{agent_ui: %{panel: %{mention_completion: %{model_lookup: _}}}}} = state
+       ),
+       do: update_slash_completion(nil, state)
+
+  defp dismiss_model_argument(state), do: state
+
+  @doc "Installs a completed lookup only in the exact still-active model argument."
+  @spec finish_model_lookup(state(), pid(), reference(), [map()]) :: {:ok, state()} | :stale
+  def finish_model_lookup(state, session, id, entries) do
+    panel = state.workspace.agent_ui.panel
+
+    with ^session <- MingaEditor.State.Conversations.session(state),
+         %{
+           input_focused: true,
+           mention_completion: %{
+             model_lookup: {:pending, ^session, ^id},
+             prefix: prefix,
+             anchor_line: line,
+             anchor_col: col
+           }
+         } <- panel do
+      case slash_command_token_at_cursor(state) do
+        {^prefix, ^line, ^col} ->
+          {:ok, install_model_candidates(state, prefix, line, col, {:listed, session, entries})}
+
+        _changed ->
+          {:ok, update_slash_completion(nil, state)}
+      end
+    else
+      _changed -> :stale
     end
   end
 
@@ -262,59 +350,89 @@ defmodule MingaEditor.Commands.AgentSubStates do
   end
 
   @spec slash_backspace(state(), map()) :: state()
-  defp slash_backspace(state, %{prefix: ""}) do
-    state = AgentCommands.input_backspace(state)
-    update_panel(state, fn p -> %{p | mention_completion: nil} end)
-  end
-
-  defp slash_backspace(state, comp) do
-    state = AgentCommands.input_backspace(state)
-    new_input = trim_last_grapheme(comp.prefix)
-
-    slash_completion_state(state, new_input, comp.anchor_line, comp.anchor_col)
-    |> update_slash_completion(state)
+  defp slash_backspace(state, _comp) do
+    state |> AgentCommands.input_backspace() |> trigger_slash_completion()
   end
 
   @spec slash_insert_char(state(), map(), String.t()) :: state()
-  defp slash_insert_char(state, comp, char) do
-    state = AgentCommands.input_char(state, char)
-    new_input = comp.prefix <> char
-
-    slash_completion_state(state, new_input, comp.anchor_line, comp.anchor_col)
-    |> update_slash_completion(state)
+  defp slash_insert_char(state, _comp, char) do
+    state |> AgentCommands.input_char(char) |> trigger_slash_completion()
   end
 
-  @spec trim_last_grapheme(String.t()) :: String.t()
-  defp trim_last_grapheme(""), do: ""
-
-  defp trim_last_grapheme(text) do
-    text
-    |> String.graphemes()
-    |> Enum.drop(-1)
-    |> Enum.join()
-  end
-
-  @spec slash_completion_state(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
-          map() | nil
-  defp slash_completion_state(state, input, anchor_line, anchor_col) do
-    candidates = SlashCommand.completion_candidates(state, input)
-
-    if candidates == [] do
-      nil
+  @spec refresh_slash_completion(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
+          state()
+  defp refresh_slash_completion(state, input, line, col) do
+    if SlashCommand.model_argument_input?(input) do
+      refresh_model_completion(state, input, line, col)
     else
-      labels = Enum.map(candidates, & &1.label)
+      case SlashCommand.completion_candidates(state, input) do
+        [] ->
+          update_slash_completion(nil, state)
 
-      %{
-        prefix: input,
-        all_files: [],
-        candidates: labels,
-        selected: 0,
-        anchor_line: anchor_line,
-        anchor_col: anchor_col,
-        slash_candidates: Enum.map(candidates, &{&1.label, &1.description}),
-        slash_insertions: Map.new(candidates, &{&1.label, &1.insert})
-      }
+        candidates ->
+          update_slash_completion(slash_completion_state(candidates, input, line, col), state)
+      end
     end
+  end
+
+  @spec refresh_model_completion(state(), String.t(), non_neg_integer(), non_neg_integer()) ::
+          state()
+  defp refresh_model_completion(state, input, line, col) do
+    session = MingaEditor.State.Conversations.session(state)
+    previous = state.workspace.agent_ui.panel.mention_completion
+
+    case {session, previous} do
+      {session, %{model_lookup: {:listed, session, _} = lookup}} when is_pid(session) ->
+        install_model_candidates(state, input, line, col, lookup)
+
+      {session, %{model_lookup: {:pending, session, _} = lookup}} when is_pid(session) ->
+        install_model_candidates(state, input, line, col, lookup)
+
+      {session, _} when is_pid(session) ->
+        case SlashModelCompletion.request(state, session) do
+          {:ok, id} -> install_model_candidates(state, input, line, col, {:pending, session, id})
+          :error -> update_slash_completion(nil, state)
+        end
+
+      _ ->
+        update_slash_completion(nil, state)
+    end
+  end
+
+  @spec install_model_candidates(
+          state(),
+          String.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          tuple()
+        ) :: state()
+  defp install_model_candidates(state, input, line, col, lookup) do
+    candidates =
+      case lookup do
+        {:listed, _, entries} -> SlashCommand.model_completion_candidates(entries, input)
+        {:pending, _, _} -> []
+      end
+
+    comp = slash_completion_state(candidates, input, line, col)
+    update_slash_completion(Map.put(comp, :model_lookup, lookup), state)
+  end
+
+  @spec slash_completion_state(
+          [SlashCommand.completion_candidate()],
+          String.t(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: map()
+  defp slash_completion_state(candidates, input, anchor_line, anchor_col) do
+    %{
+      prefix: input,
+      all_files: [],
+      candidates: Enum.map(candidates, & &1.insert),
+      selected: 0,
+      anchor_line: anchor_line,
+      anchor_col: anchor_col,
+      slash_candidates: Enum.map(candidates, &{&1.label, &1.description})
+    }
   end
 
   @spec update_slash_completion(map() | nil, state()) :: state()
@@ -331,24 +449,21 @@ defmodule MingaEditor.Commands.AgentSubStates do
   defp slash_command_token_at_cursor(state) do
     panel = state.workspace.agent_ui.panel
 
-    case MingaEditor.Agent.PromptBuffer.input_cursor(panel) do
-      {0, col} ->
-        current_line = Enum.at(MingaEditor.Agent.PromptBuffer.input_lines(panel), 0, "")
-        before_cursor = String.slice(current_line, 0, col)
+    with {0, col} <- MingaEditor.Agent.PromptBuffer.input_cursor(panel),
+         pid when is_pid(pid) <- panel.prompt_buffer,
+         [current_line] <- Buffer.lines(pid, 0, 2) do
+      before_cursor = String.slice(current_line, 0, col)
 
-        if leading_slash_token?(before_cursor) do
-          {String.trim_leading(before_cursor, "/"), 0, 0}
-        else
-          nil
-        end
-
-      {_line, _col} ->
-        nil
+      if leading_slash_token?(before_cursor),
+        do: {String.trim_leading(before_cursor, "/"), 0, 0}
+    else
+      _other -> nil
     end
   end
 
   @spec leading_slash_token?(String.t()) :: boolean()
   defp leading_slash_token?("/"), do: true
+  defp leading_slash_token?("/model " <> _argument), do: true
 
   defp leading_slash_token?("/" <> rest) do
     not String.contains?(rest, [" ", "\t", "\n"])
@@ -356,14 +471,36 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   defp leading_slash_token?(_text), do: false
 
+  @spec accept_model_completion(state(), map(), boolean()) :: state()
+  defp accept_model_completion(
+         state,
+         %{
+           model_lookup: {:listed, session, _},
+           prefix: prefix,
+           anchor_line: line,
+           anchor_col: col
+         } = comp,
+         submit?
+       ) do
+    with ^session <- MingaEditor.State.Conversations.session(state),
+         {^prefix, ^line, ^col} <- slash_command_token_at_cursor(state),
+         insert when is_binary(insert) <- Enum.at(comp.candidates, comp.selected) do
+      text = "/" <> insert <> " "
+      state = sync_mention_to_buffer(state, text, 0, String.length(text))
+      state = update_slash_completion(nil, state)
+      if submit?, do: AgentCommands.submit_slash_command(state, text), else: state
+    else
+      _changed -> update_slash_completion(nil, state)
+    end
+  end
+
   @spec accept_slash_completion(state(), map()) :: state()
   defp accept_slash_completion(state, comp) do
     case Enum.at(comp.candidates, comp.selected) do
       nil ->
         update_panel(state, fn p -> %{p | mention_completion: nil} end)
 
-      label ->
-        insert = Map.get(Map.get(comp, :slash_insertions, %{}), label, label)
+      insert ->
         replace_slash_input(state, comp, insert)
     end
   end
@@ -391,7 +528,8 @@ defmodule MingaEditor.Commands.AgentSubStates do
     new_content = Enum.join(new_lines, "\n")
 
     state = sync_mention_to_buffer(state, new_content, line, new_col)
-    update_panel(state, fn p -> %{p | mention_completion: nil} end)
+    state = update_slash_completion(nil, state)
+    if insert == "model", do: refresh_model_argument(state), else: state
   end
 
   @spec mention_insert_char(state(), String.t()) :: state()

@@ -9,9 +9,11 @@ defmodule MingaEditor.Commands.MarksTest do
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias MingaEditor.Commands.Marks
+  alias MingaEditor.Editing
   alias MingaEditor.JumpList
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.VimState
+  alias MingaEditor.State.Windows
+  alias MingaEditor.Window
   alias MingaEditor.Session.State, as: SessionState
 
   # "hello\n  world\nfoo" — line 1 has leading spaces (first non-blank at col 2)
@@ -30,17 +32,17 @@ defmodule MingaEditor.Commands.MarksTest do
     end
 
     BufferProcess.move_to(buffer, position)
-    last_jump_pos = Keyword.get(opts, :last_jump_pos, nil)
 
-    vim = %VimState{
-      mode: :normal,
-      mode_state: Minga.Mode.initial_state(),
-      last_jump_pos: last_jump_pos
-    }
+    window =
+      Window.new(1, buffer, 24, 80)
+      |> Window.set_last_jump_pos(Keyword.get(opts, :last_jump_pos))
 
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: nil},
-      workspace: %SessionState{buffers: %MingaEditor.State.Buffers{active: buffer}, editing: vim}
+      workspace: %SessionState{
+        buffers: %MingaEditor.State.Buffers{active: buffer, list: [buffer]},
+        windows: Windows.new({:leaf, 1}, 1, 2, %{1 => window})
+      }
     }
   end
 
@@ -130,7 +132,7 @@ defmodule MingaEditor.Commands.MarksTest do
 
       new_state = Marks.execute(state, {:jump_to_mark_line, "a"})
 
-      assert new_state.workspace.editing.last_jump_pos == {0, 0}
+      assert Editing.last_jump_pos(new_state) == {0, 0}
     end
 
     test "same-line jump does not save last_jump_pos" do
@@ -140,7 +142,7 @@ defmodule MingaEditor.Commands.MarksTest do
 
       new_state = Marks.execute(state, {:jump_to_mark_line, "a"})
 
-      assert is_nil(new_state.workspace.editing.last_jump_pos)
+      assert is_nil(Editing.last_jump_pos(new_state))
     end
 
     test "jumping to mark on empty line lands at col 0" do
@@ -184,7 +186,7 @@ defmodule MingaEditor.Commands.MarksTest do
 
       new_state = Marks.execute(state, {:jump_to_mark_exact, "c"})
 
-      assert new_state.workspace.editing.last_jump_pos == {0, 2}
+      assert Editing.last_jump_pos(new_state) == {0, 2}
     end
   end
 
@@ -209,7 +211,7 @@ defmodule MingaEditor.Commands.MarksTest do
 
       new_state = Marks.execute(state, :jump_to_last_pos_line)
 
-      assert new_state.workspace.editing.last_jump_pos == {2, 0}
+      assert Editing.last_jump_pos(new_state) == {2, 0}
     end
 
     test "nil last_jump_pos is a no-op" do
@@ -220,7 +222,7 @@ defmodule MingaEditor.Commands.MarksTest do
       new_state = Marks.execute(state, :jump_to_last_pos_line)
 
       assert BufferProcess.cursor(buf) == {1, 2}
-      assert is_nil(new_state.workspace.editing.last_jump_pos)
+      assert is_nil(Editing.last_jump_pos(new_state))
     end
 
     test "repeated calls toggle between two positions" do
@@ -231,7 +233,7 @@ defmodule MingaEditor.Commands.MarksTest do
       # First call: jump to line 0, save {2, 0}
       state = Marks.execute(state, :jump_to_last_pos_line)
       assert elem(BufferProcess.cursor(buf), 0) == 0
-      assert state.workspace.editing.last_jump_pos == {2, 0}
+      assert Editing.last_jump_pos(state) == {2, 0}
 
       # Second call: jump to line 2, save {0, 0}
       _state = Marks.execute(state, :jump_to_last_pos_line)
@@ -259,7 +261,7 @@ defmodule MingaEditor.Commands.MarksTest do
 
       new_state = Marks.execute(state, :jump_to_last_pos_exact)
 
-      assert new_state.workspace.editing.last_jump_pos == {2, 1}
+      assert Editing.last_jump_pos(new_state) == {2, 1}
     end
 
     test "nil last_jump_pos is a no-op" do
@@ -270,7 +272,7 @@ defmodule MingaEditor.Commands.MarksTest do
       new_state = Marks.execute(state, :jump_to_last_pos_exact)
 
       assert BufferProcess.cursor(buf) == {1, 2}
-      assert is_nil(new_state.workspace.editing.last_jump_pos)
+      assert is_nil(Editing.last_jump_pos(new_state))
     end
 
     test "repeated calls toggle between two exact positions" do
@@ -280,11 +282,11 @@ defmodule MingaEditor.Commands.MarksTest do
 
       state = Marks.execute(state, :jump_to_last_pos_exact)
       assert BufferProcess.cursor(buf) == {2, 1}
-      assert state.workspace.editing.last_jump_pos == {0, 3}
+      assert Editing.last_jump_pos(state) == {0, 3}
 
       state = Marks.execute(state, :jump_to_last_pos_exact)
       assert BufferProcess.cursor(buf) == {0, 3}
-      assert state.workspace.editing.last_jump_pos == {2, 1}
+      assert Editing.last_jump_pos(state) == {2, 1}
     end
   end
 
@@ -303,49 +305,27 @@ defmodule MingaEditor.Commands.MarksTest do
         |> JumpList.record(closed, {2, 0})
         |> JumpList.record(buf, {3, 0})
 
-      state = make_state(buf)
-
-      state = %{
-        state
-        | workspace:
-            SessionState.set_editing(
-              %{state.workspace | buffers: %MingaEditor.State.Buffers{active: buf, list: [buf]}},
-              VimState.walk_jump_list(state.workspace.editing, jump_list)
-            )
-      }
-
-      {state, buf}
+      {Editing.walk_jump_list(make_state(buf), jump_list), buf}
     end
 
     test "⌃I skips every entry of the closed buffer and reaches the next live one" do
       {state, buf} = walk_state()
-      {:ok, _entry, at_first} = JumpList.go_to(state.workspace.editing.jump_list, 0)
-      _state = Marks.execute(put_jump_list(state, at_first), :jump_forward)
+      {:ok, _entry, at_first} = JumpList.go_to(Editing.jump_list(state), 0)
+      _state = Marks.execute(Editing.walk_jump_list(state, at_first), :jump_forward)
 
       assert BufferProcess.cursor(buf) == {3, 0}
     end
 
     test "⌃O skips every entry of the closed buffer and reaches the previous live one" do
       {state, buf} = walk_state()
-      {:ok, _entry, at_last} = JumpList.go_to(state.workspace.editing.jump_list, 3)
+      {:ok, _entry, at_last} = JumpList.go_to(Editing.jump_list(state), 3)
       BufferProcess.move_to(buf, {3, 0})
-      state = Marks.execute(put_jump_list(state, at_last), :jump_back)
+      state = Marks.execute(Editing.walk_jump_list(state, at_last), :jump_back)
 
       assert BufferProcess.cursor(buf) == {0, 0}
 
       assert {[{^buf, {0, 0}}, {^buf, {3, 0}}], 0} =
-               JumpList.entries(state.workspace.editing.jump_list)
-    end
-
-    defp put_jump_list(state, jump_list) do
-      %{
-        state
-        | workspace:
-            SessionState.set_editing(
-              state.workspace,
-              VimState.walk_jump_list(state.workspace.editing, jump_list)
-            )
-      }
+               JumpList.entries(Editing.jump_list(state))
     end
   end
 end

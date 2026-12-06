@@ -278,6 +278,19 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:overwrite_at_cursor, text})
   end
 
+  @doc "Atomically replaces an exact count of characters on the current physical row."
+  @spec replace_row_chars(GenServer.server(), String.t(), pos_integer()) ::
+          :ok | {:error, :read_only | :insufficient_chars}
+  def replace_row_chars(server, char, count) when is_binary(char) and count > 0 do
+    GenServer.call(server, {:replace_row_chars, char, count})
+  end
+
+  @doc "Toggles up to `count` graphemes, reporting an empty span separately from an uncased one."
+  @spec toggle_row_case(GenServer.server(), pos_integer()) :: :ok | :empty | {:error, :read_only}
+  def toggle_row_case(server, count) when count > 0 do
+    GenServer.call(server, {:toggle_row_case, count})
+  end
+
   @doc "Restores an exact overwrite only if the expected revision and cursor are still current."
   @spec restore_overwrite(GenServer.server(), overwrite_marker(), Operation.overwrite_receipt()) ::
           {:ok, overwrite_marker()} | {:error, :stale | :read_only | :invalid_range}
@@ -340,6 +353,38 @@ defmodule Minga.Buffer.Process do
   def replace_lines(server, start_line, end_line, new_text, source \\ EditSource.user())
       when start_line >= 0 and end_line >= 0 and is_binary(new_text) do
     GenServer.call(server, {:replace_lines, start_line, end_line, new_text, source})
+  end
+
+  @doc "Cuts a selection against the live caret in one buffer mailbox turn."
+  @spec cut_selection(
+          GenServer.server(),
+          Selection.kind(),
+          Document.position() | :cursor,
+          :delete | :change
+        ) ::
+          {:ok, String.t()} | {:error, :read_only}
+  def cut_selection(server, kind, anchor, action) do
+    GenServer.call(server, {:cut_selection, kind, anchor, action})
+  end
+
+  @doc "Wraps the selection from the anchor to the current caret in one undo step."
+  @spec wrap_selection(
+          GenServer.server(),
+          Selection.kind(),
+          Document.position(),
+          String.t(),
+          String.t()
+        ) ::
+          :ok | {:error, :read_only}
+  def wrap_selection(server, kind, anchor, open, close) do
+    GenServer.call(server, {:wrap_selection, kind, anchor, open, close})
+  end
+
+  @doc "Toggles comments on an inclusive line range as one undo step."
+  @spec toggle_comment_lines(GenServer.server(), non_neg_integer(), non_neg_integer(), String.t()) ::
+          :ok | {:error, :read_only | Operation.edit_error()}
+  def toggle_comment_lines(server, start_line, end_line, prefix) do
+    GenServer.call(server, {:toggle_comment_lines, start_line, end_line, prefix})
   end
 
   @doc "Atomically replaces a half-open byte range as its own undo entry when the buffer version is current."
@@ -651,6 +696,20 @@ defmodule Minga.Buffer.Process do
   @spec delete_at(GenServer.server()) :: :ok
   def delete_at(server) do
     GenServer.call(server, :delete_at)
+  end
+
+  @doc "Deletes up to `count` graphemes on the current row with the requested caret style; `:separate` starts a new undo group on admission."
+  @spec delete_row_chars(
+          GenServer.server(),
+          :at | :before,
+          pos_integer(),
+          :coalesce | :separate,
+          Cursor.caret_style()
+        ) :: {:ok, String.t()} | {:error, :read_only}
+  def delete_row_chars(server, direction, count, undo, caret)
+      when direction in [:at, :before] and is_integer(count) and count > 0 and
+             undo in [:coalesce, :separate] and caret in [:block, :insertion] do
+    GenServer.call(server, {:delete_row_chars, direction, count, undo, caret})
   end
 
   @doc "Moves the cursor in the given direction."
@@ -1830,23 +1889,24 @@ defmodule Minga.Buffer.Process do
   Undoes your most recent edit group. Minga's edits are never undone this way.
 
   Returns `{:blocked, {:overlaps, minga_group}}`, with content and history unchanged, when a later Minga step rewrote text the group wrote or removed. Returns an error, with content and history unchanged, when the group no longer applies.
+  Returns `{:error, :read_only}` without changing content or history when the buffer is read-only.
   """
   @spec undo(GenServer.server()) ::
-          :ok | UndoHistory.blocked() | {:error, history_error()}
+          :ok | UndoHistory.blocked() | {:error, history_error() | :read_only}
   def undo(server) do
     GenServer.call(server, :undo)
   end
 
   @doc "Redoes your most recently undone edit group. Returns the same outcomes as `undo/1`."
   @spec redo(GenServer.server()) ::
-          :ok | UndoHistory.blocked() | {:error, history_error()}
+          :ok | UndoHistory.blocked() | {:error, history_error() | :read_only}
   def redo(server) do
     GenServer.call(server, :redo)
   end
 
-  @doc "Runs your undo or redo and, if blocked, prepares review of the blocker in the same revision."
+  @doc "Runs your undo or redo and, if blocked, prepares review of the blocker in the same revision. Refuses read-only buffers before preparing a review."
   @spec move_history(GenServer.server(), :undo | :redo) ::
-          :ok | blocked_review() | {:error, history_error()}
+          :ok | blocked_review() | {:error, history_error() | :read_only}
   def move_history(server, operation) when operation in [:undo, :redo] do
     GenServer.call(server, {:move_history, operation})
   end
@@ -2462,6 +2522,39 @@ defmodule Minga.Buffer.Process do
     {:reply, {:ok, before, current_overwrite_marker(new_state), receipt}, new_state}
   end
 
+  def handle_call({:replace_row_chars, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:replace_row_chars, char, count}, _from, state) do
+    expand_tab_width =
+      if char == "\t" and resolve_option(state, :indent_with) == :spaces,
+        do: resolve_option(state, :tab_width)
+
+    case Operation.replace_row_chars(state.document, char, count, expand_tab_width) do
+      {:edited, doc, delta} ->
+        {:reply, :ok, record_atomic_row_edit(state, doc, delta)}
+
+      {:error, :insufficient_chars} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  def handle_call({:toggle_row_case, _count}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:toggle_row_case, count}, _from, state) do
+    case Operation.toggle_row_case(state.document, count) do
+      :unchanged ->
+        {:reply, :empty, state}
+
+      {:move, caret} ->
+        {:reply, :ok, %{state | document: Cursor.place(state.document, caret)}}
+
+      {:edited, doc, delta} ->
+        {:reply, :ok, record_atomic_row_edit(state, doc, delta)}
+    end
+  end
+
   def handle_call({:restore_overwrite, _marker, _receipt}, _from, %{read_only: true} = state),
     do: {:reply, {:error, :read_only}, state}
 
@@ -2491,6 +2584,52 @@ defmodule Minga.Buffer.Process do
   def handle_call({:replace_lines, start_line, end_line, new_text, source}, _from, state) do
     result = Operation.replace_lines(state.document, start_line, end_line, new_text)
     {:reply, :ok, record_operation(state, result, source)}
+  end
+
+  def handle_call({:cut_selection, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:cut_selection, kind, anchor, action}, _from, state) do
+    {text, result} = Operation.cut_selection(state.document, kind, anchor, action)
+    {:reply, {:ok, text}, record_operation(state, result, EditSource.user())}
+  end
+
+  def handle_call({:wrap_selection, _, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:wrap_selection, kind, anchor, open, close}, _from, state) do
+    {doc, deltas, patches} = Operation.wrap_selection(state.document, kind, anchor, open, close)
+    source = EditSource.user()
+
+    new_state =
+      state
+      |> push_undo_batch(doc, EditSource.to_undo_source(source), patches)
+      |> record_delta_batch(state, deltas, source)
+
+    {:reply, :ok, new_state}
+  end
+
+  def handle_call({:toggle_comment_lines, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:toggle_comment_lines, start_line, end_line, prefix}, _from, state) do
+    case Operation.toggle_comment_lines(state.document, start_line, end_line, prefix) do
+      :unchanged ->
+        {:reply, :ok, state}
+
+      {:ok, doc, deltas, patches} ->
+        source = EditSource.user()
+
+        new_state =
+          state
+          |> push_undo_batch(doc, EditSource.to_undo_source(source), patches)
+          |> record_delta_batch(state, deltas, source)
+
+        {:reply, :ok, new_state}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
   end
 
   def handle_call(
@@ -2800,6 +2939,15 @@ defmodule Minga.Buffer.Process do
   def handle_call(:delete_at, _from, state) do
     result = Operation.delete_forward(state.document)
     {:reply, :ok, record_operation(state, result, EditSource.user())}
+  end
+
+  def handle_call({:delete_row_chars, _, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:delete_row_chars, direction, count, undo, caret}, _from, state) do
+    state = if undo == :separate, do: break_operator_coalescing(state), else: state
+    {text, result} = Operation.delete_row_chars(state.document, direction, count, caret)
+    {:reply, {:ok, text}, record_operation(state, result, EditSource.user())}
   end
 
   def handle_call({:move, direction}, _from, state) do
@@ -7575,6 +7723,18 @@ defmodule Minga.Buffer.Process do
     end
   end
 
+  @spec record_atomic_row_edit(state(), Document.t(), EditDelta.t()) :: state()
+  defp record_atomic_row_edit(state, doc, delta) do
+    source = EditSource.user()
+
+    apply_operation(
+      state,
+      {:delta, doc, delta},
+      source,
+      {:force_delta, EditSource.to_undo_source(source), :record_delta}
+    )
+  end
+
   @spec record_operation(state(), Operation.result(), EditSource.t()) :: state()
   defp record_operation(state, :unchanged, _event_source), do: state
 
@@ -7587,14 +7747,11 @@ defmodule Minga.Buffer.Process do
   end
 
   # A line shift is one undo step, but subscribers see one delta per changed line.
-  # Each delta advances the version and the change sequence exactly as a separate edit of that line would.
-  # Subscribers order changes by sequence.
   @spec record_shift(state(), Document.t(), [EditDelta.t()], UndoPatch.t(), EditSource.t()) ::
           state()
   defp record_shift(state, new_doc, deltas, patch, source) do
     version = BufState.version(state)
     undo_source = EditSource.to_undo_source(source)
-    first_sequence = ChangeLog.sequence(state.change_log) + 1
     previous = state
 
     state =
@@ -7610,7 +7767,15 @@ defmodule Minga.Buffer.Process do
           edit_wall_time(undo_source)
         )
       )
-      |> publish_change_log(ChangeLog.record_changes(state.change_log, deltas))
+
+    record_delta_batch(state, previous, deltas, source)
+  end
+
+  # Each delta advances the version and the change sequence exactly as a separate edit would.
+  @spec record_delta_batch(state(), state(), [EditDelta.t()], EditSource.t()) :: state()
+  defp record_delta_batch(state, previous, deltas, source) do
+    first_sequence = ChangeLog.sequence(state.change_log) + 1
+    state = publish_change_log(state, ChangeLog.record_changes(state.change_log, deltas))
 
     deltas
     |> Enum.with_index(first_sequence)
@@ -7932,8 +8097,14 @@ defmodule Minga.Buffer.Process do
   end
 
   @spec move_history(state(), :undo | :redo, :plain | :review) ::
-          {:reply, :ok | UndoHistory.blocked() | blocked_review() | {:error, history_error()},
-           state()}
+          {:reply,
+           :ok
+           | UndoHistory.blocked()
+           | blocked_review()
+           | {:error, history_error() | :read_only}, state()}
+  defp move_history(%{read_only: true} = state, _operation, _response),
+    do: {:reply, {:error, :read_only}, state}
+
   defp move_history(state, operation, response) do
     state = with_history_in_step(state)
     version = BufState.version(state)

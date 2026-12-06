@@ -392,6 +392,9 @@ defmodule Minga.MixProject do
       {:propcheck, "~> 1.5", only: :test},
       {:ex_doc, "~> 0.35", only: :dev, runtime: false},
       {:req_llm, "~> 1.31"},
+      # ReqLLM still constrains the November catalog and Zoi 0.19.
+      {:llm_db, "~> 2026.12.0", override: true},
+      {:zoi, "~> 0.20.0", override: true},
       {:jsv, "~> 0.28.0"},
       {:req, "~> 0.7.5"},
       {:vibe_kit, "~> 0.1.1", only: [:dev, :test], runtime: false},

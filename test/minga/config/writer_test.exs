@@ -93,6 +93,32 @@ defmodule Minga.Config.WriterTest do
       assert content =~ "set :wrap, true"
     end
 
+    test "model defaults accepted during reload remain active after the old overlay is read" do
+      alias Minga.Config.Options
+
+      path = tmp_path("gui_settings_model_reload.exs")
+      options = start_supervised!({Options, name: nil})
+      writer = start_supervised!({Writer, name: nil, path: path})
+
+      assert :ok = Writer.set_reloading(writer, true)
+
+      assert :ok =
+               Writer.persist_options(writer, options, %{
+                 agent_model: "ms2_selected",
+                 agent_thinking_level: "high"
+               })
+
+      # The loader may replace live options after the selection was accepted.
+      assert {:ok, _} = Options.set(options, :agent_model, "openai:old")
+      assert {:ok, _} = Options.set(options, :agent_thinking_level, "low")
+      assert :ok = Writer.set_reloading(writer, false)
+
+      assert Options.get(options, :agent_model) == "ms2_selected"
+      assert Options.get(options, :agent_thinking_level) == "high"
+      assert :ok = Writer.flush(writer)
+      assert File.read!(path) =~ ~s(set :agent_thinking_level, "high")
+    end
+
     test "write errors do not crash the writer" do
       file_parent = tmp_path("not_a_directory")
       File.mkdir_p!(Path.dirname(file_parent))

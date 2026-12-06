@@ -25,6 +25,7 @@ defmodule MingaEditor.LspActions do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.Cursor
   alias Minga.Buffer.CursorContext
   alias Minga.Buffer.TextSnapshot
   alias Minga.Core.Plural
@@ -605,7 +606,9 @@ defmodule MingaEditor.LspActions do
   end
 
   def selection_range(%{workspace: %{buffers: %{active: buf}}} = state) do
-    case lsp_client_for(state, buf) do
+    state = drop_pending_selection(state)
+
+    case selection_range_client(buf) do
       nil -> NoticeWorkflow.publish(state, "No language server")
       client -> request_selection_range(state, buf, client)
     end
@@ -613,23 +616,119 @@ defmodule MingaEditor.LspActions do
 
   @spec request_selection_range(state(), pid(), pid()) :: state()
   defp request_selection_range(state, buf, client) do
-    case Buffer.file_path(buf) do
-      nil ->
+    with %CursorContext{file_path: path} = context when is_binary(path) <-
+           Buffer.cursor_context(buf),
+         {:ok, encoding} <- Client.ready_encoding(client) do
+      cursor = CursorContext.position(context)
+
+      params = %{
+        "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
+        "positions" => [PositionEncoding.to_lsp(cursor, context.line_text, encoding)]
+      }
+
+      case SyncServer.request_document(
+             buf,
+             client,
+             context.version,
+             "textDocument/selectionRange",
+             params
+           ) do
+        {:ok, ref, document} ->
+          origin = %{
+            document: document,
+            source: selection_source(state),
+            mode: Minga.Editing.mode(state),
+            visual: visual_selection(state),
+            cursor: cursor
+          }
+
+          %{state | lsp: LSPState.track_selection_request(state.lsp, ref, origin)}
+
+        {:error, _reason} ->
+          NoticeWorkflow.publish(
+            state,
+            "Selection range request rejected because the document changed"
+          )
+      end
+    else
+      %CursorContext{file_path: nil} ->
         NoticeWorkflow.publish(state, "Buffer has no file path")
 
-      path ->
-        uri = SyncServer.path_to_uri(path)
-        {line, col} = Buffer.cursor(buf)
+      {:error, :client_not_ready} ->
+        NoticeWorkflow.publish(state, "Language server is not ready")
 
-        params = %{
-          "textDocument" => %{"uri" => uri},
-          "positions" => [%{"line" => line, "character" => col}]
-        }
-
-        ref = Client.request(client, "textDocument/selectionRange", params)
-
-        track_response_request(state, ref, :selection_range, client, buf, {line, col})
+      {:error, :client_unavailable} ->
+        NoticeWorkflow.publish(state, "Language server is unavailable")
     end
+  end
+
+  @doc "Reconciles pending and accepted smart selections against their current owner."
+  @spec reconcile_selection(state()) :: state()
+  def reconcile_selection(state) do
+    state
+    |> reconcile_pending_selection()
+    |> reconcile_selection_chain()
+  end
+
+  @spec reconcile_pending_selection(state()) :: state()
+  defp reconcile_pending_selection(state) do
+    case LSPState.selection_request_origin(state.lsp) do
+      nil ->
+        state
+
+      origin ->
+        if selection_origin_current?(state, origin),
+          do: state,
+          else: drop_pending_selection(state)
+    end
+  end
+
+  @spec selection_origin_current?(state(), LSPState.selection_origin()) :: boolean()
+  defp selection_origin_current?(state, %{document: document} = origin) do
+    buffer = document.buffer
+
+    selection_source(state) == origin.source and
+      Minga.Editing.mode(state) == origin.mode and
+      visual_selection(state) == origin.visual and
+      Buffer.cursor(buffer) == origin.cursor and
+      Buffer.sync_revision(buffer) == {document.buffer_revision, document.buffer_sequence}
+  catch
+    :exit, _ -> false
+  end
+
+  @spec selection_source(state()) :: LSPState.selection_source()
+  defp selection_source(state) do
+    {active_tab_id(state), state.workspace.windows.active, state.workspace.buffers.active}
+  end
+
+  @spec reconcile_selection_chain(state()) :: state()
+  defp reconcile_selection_chain(%{lsp: %{selection_chain: nil}} = state), do: state
+
+  defp reconcile_selection_chain(%{lsp: %{selection_chain: chain}} = state) do
+    if selection_chain_current?(state, chain),
+      do: state,
+      else: %{state | lsp: LSPState.clear_selection_ranges(state.lsp)}
+  end
+
+  @spec selection_chain_current?(state(), LSPState.selection_chain()) :: boolean()
+  defp selection_chain_current?(state, %{source: {_, _, buffer} = source, revision: revision}) do
+    selection_source(state) == source and Minga.Editing.mode(state) == :visual and
+      Buffer.sync_revision(buffer) == revision
+  catch
+    :exit, _ -> false
+  end
+
+  @spec visual_selection(state()) :: {Buffer.position(), VisualState.selection_type()} | nil
+  defp visual_selection(state) do
+    case MingaEditor.Editing.mode_state(state) do
+      %VisualState{visual_anchor: anchor, visual_type: type} -> {anchor, type}
+      _other -> nil
+    end
+  end
+
+  @spec drop_pending_selection(state()) :: state()
+  defp drop_pending_selection(state) do
+    %{state | lsp: LSPState.drop_selection_request(state.lsp)}
   end
 
   @doc """
@@ -638,8 +737,11 @@ defmodule MingaEditor.LspActions do
   If the selection is still the step a stored chain left it on, moves to the next wider range. Otherwise it starts a new chain: from the language server's `selectionRange` when one serves the buffer, or from the syntax tree when none does (`MingaEditor.SyntaxSelection`), so `SPC c v` and `⌥h` work in every buffer with a grammar.
   """
   @spec selection_expand(state()) :: state()
-  def selection_expand(%{lsp: %{selection_ranges: ranges, selection_range_index: idx}} = state)
-      when is_list(ranges) do
+  def selection_expand(state),
+    do: state |> drop_pending_selection() |> reconcile_selection_chain() |> expand_selection()
+
+  @spec expand_selection(state()) :: state()
+  defp expand_selection(%{lsp: %{selection_chain: %{ranges: ranges, index: idx}}} = state) do
     next = Enum.at(ranges, idx + 1)
 
     cond do
@@ -655,7 +757,7 @@ defmodule MingaEditor.LspActions do
     end
   end
 
-  def selection_expand(state), do: start_selection_chain(state)
+  defp expand_selection(state), do: start_selection_chain(state)
 
   @doc """
   Shrinks the smart selection to the previous (narrower) range.
@@ -663,17 +765,21 @@ defmodule MingaEditor.LspActions do
   Walks back down the stored selection range chain. If already at the innermost range, exits visual mode. With no chain to walk and no language server, it selects the first named child of the syntax node at the cursor.
   """
   @spec selection_shrink(state()) :: state()
-  def selection_shrink(%{lsp: %{selection_ranges: ranges, selection_range_index: idx}} = state)
-      when is_list(ranges) and idx > 0 do
+  def selection_shrink(state),
+    do: state |> drop_pending_selection() |> reconcile_selection_chain() |> shrink_selection()
+
+  @spec shrink_selection(state()) :: state()
+  defp shrink_selection(%{lsp: %{selection_chain: %{ranges: ranges, index: idx}}} = state)
+       when idx > 0 do
     if on_selection_step?(state, Enum.at(ranges, idx)) do
       state = %{state | lsp: LSPState.shrink_selection(state.lsp)}
       apply_selection_range(state, Enum.at(ranges, idx - 1))
     else
-      selection_shrink(%{state | lsp: LSPState.clear_selection_ranges(state.lsp)})
+      shrink_selection(%{state | lsp: LSPState.clear_selection_ranges(state.lsp)})
     end
   end
 
-  def selection_shrink(%{lsp: %{selection_ranges: [_ | _]}} = state) do
+  defp shrink_selection(%{lsp: %{selection_chain: %{ranges: [_ | _]}}} = state) do
     # At innermost range, exit visual mode
     vim = VimState.transition(state.workspace.editing, :normal)
 
@@ -683,7 +789,7 @@ defmodule MingaEditor.LspActions do
     }
   end
 
-  def selection_shrink(%{workspace: %{buffers: %{active: buf}}} = state) when is_pid(buf) do
+  defp shrink_selection(%{workspace: %{buffers: %{active: buf}}} = state) when is_pid(buf) do
     with nil <- selection_range_client(buf),
          %{} = child <-
            SyntaxSelection.first_child(buf, Buffer.cursor(buf), state.parser.parser_manager) do
@@ -693,7 +799,7 @@ defmodule MingaEditor.LspActions do
     end
   end
 
-  def selection_shrink(state) do
+  defp shrink_selection(state) do
     NoticeWorkflow.publish(state, "No selection ranges to shrink")
   end
 
@@ -716,7 +822,17 @@ defmodule MingaEditor.LspActions do
         NoticeWorkflow.publish(state, "No larger syntax node to select")
 
       [first | _] = ranges ->
-        state = %{state | lsp: LSPState.set_selection_ranges(state.lsp, ranges)}
+        state = %{
+          state
+          | lsp:
+              LSPState.set_selection_ranges(
+                state.lsp,
+                ranges,
+                selection_source(state),
+                Buffer.sync_revision(buf)
+              )
+        }
+
         apply_selection_range(state, first)
     end
   end
@@ -753,11 +869,10 @@ defmodule MingaEditor.LspActions do
 
   defp encloses_selection?(_state, _range), do: true
 
-  # A stored chain only continues while Visual still starts where its step did; leaving Visual starts over.
-  # The cursor end is not compared: the buffer may clamp a server's exclusive end.
+  # A chain's owner is checked separately; its next step must still start at the current anchor.
   @spec on_selection_step?(state(), map() | nil) :: boolean()
   defp on_selection_step?(state, %{} = range),
-    do: MingaEditor.Editing.visual_anchor(state) == {range.start_line, range.start_col}
+    do: visual_selection(state) == {{range.start_line, range.start_col}, :char}
 
   defp on_selection_step?(_state, _range), do: false
 
@@ -1574,39 +1689,72 @@ defmodule MingaEditor.LspActions do
   Stores the selection range tree in state for expand/shrink navigation.
   Immediately expands to the first range.
   """
-  @spec handle_selection_range_response(state(), {:ok, term()} | {:error, term()}) :: state()
-  def handle_selection_range_response(state, {:error, error}) do
+  @spec handle_selection_range_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          LSPState.selection_origin()
+        ) :: state()
+  def handle_selection_range_response(state, response, %{document: document} = origin) do
+    if selection_origin_current?(state, origin) and
+         document.client in SyncServer.clients_for_buffer(document.buffer) and
+         Client.context_current?(document) do
+      apply_selection_range_response(state, response, document, origin.cursor)
+    else
+      state
+    end
+  end
+
+  @spec apply_selection_range_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          DocumentContext.t(),
+          Buffer.position()
+        ) :: state()
+  defp apply_selection_range_response(state, {:error, error}, _document, _cursor) do
     Log.debug(:lsp, "Selection range request failed: #{inspect(error)}")
     NoticeWorkflow.publish(state, "Selection range request failed")
   end
 
-  def handle_selection_range_response(state, {:ok, nil}) do
+  defp apply_selection_range_response(state, {:ok, nil}, _document, _cursor) do
     NoticeWorkflow.publish(state, "No selection ranges available")
   end
 
-  def handle_selection_range_response(state, {:ok, []}) do
+  defp apply_selection_range_response(state, {:ok, []}, _document, _cursor) do
     NoticeWorkflow.publish(state, "No selection ranges available")
   end
 
-  def handle_selection_range_response(state, {:ok, [range | _]}) do
-    # Parse the nested selection range structure and apply the first expansion
-    ranges = flatten_selection_ranges(range)
+  defp apply_selection_range_response(state, {:ok, [range]}, document, cursor)
+       when is_map(range) do
+    decoded = decode_selection_chain(range, document.buffer, document.encoding, {cursor, cursor})
 
-    case ranges do
-      [] ->
+    case decoded do
+      {:ok, []} ->
         NoticeWorkflow.publish(
           state,
           "No selection ranges available"
         )
 
-      [first | _] ->
-        # Store the range chain for subsequent expand/shrink operations
-        state =
-          %{state | lsp: (&LSPState.set_selection_ranges(&1, ranges)).(state.lsp)}
+      {:ok, [first | _] = ranges} ->
+        state = %{
+          state
+          | lsp:
+              LSPState.set_selection_ranges(
+                state.lsp,
+                ranges,
+                selection_source(state),
+                {document.buffer_revision, document.buffer_sequence}
+              )
+        }
 
         apply_selection_range(state, first)
+
+      :error ->
+        NoticeWorkflow.publish(state, "Invalid selection ranges")
     end
   end
+
+  defp apply_selection_range_response(state, {:ok, _invalid_shape}, _document, _cursor),
+    do: NoticeWorkflow.publish(state, "Invalid selection ranges")
 
   # ── Call hierarchy response ───────────────────────────────────────────────
 
@@ -2949,42 +3097,118 @@ defmodule MingaEditor.LspActions do
   defp symbol_kind_name(26), do: "TypeParameter"
   defp symbol_kind_name(_), do: "Symbol"
 
-  @spec flatten_selection_ranges(map()) :: [map()]
-  defp flatten_selection_ranges(%{"range" => range} = sel) do
-    entry = %{
-      start_line: range["start"]["line"],
-      start_col: range["start"]["character"],
-      end_line: range["end"]["line"],
-      end_col: range["end"]["character"]
-    }
+  @spec decode_selection_chain(
+          term(),
+          pid(),
+          PositionEncoding.encoding(),
+          {Buffer.position(), Buffer.position()}
+        ) :: {:ok, [SyntaxSelection.range()]} | :error
+  defp decode_selection_chain(nil, _buffer, _encoding, _required), do: {:ok, []}
 
-    case Map.get(sel, "parent") do
-      nil -> [entry]
-      parent -> [entry | flatten_selection_ranges(parent)]
+  defp decode_selection_chain(
+         %{"range" => %{"start" => from, "end" => to}} = node,
+         buffer,
+         encoding,
+         {required_start, required_end}
+       ) do
+    # A caret on the exclusive end boundary may legitimately select the preceding span.
+    # Each ancestor must enclose its child's entire half-open range, including empty leaves.
+    with {:ok, {start_line, start_byte} = start, start_text} when start <= required_start <-
+           selection_position(buffer, from, encoding),
+         {:ok, ending, end_text} when ending >= required_end <-
+           selection_position(buffer, to, encoding),
+         {:ok, parents} <-
+           decode_selection_chain(Map.get(node, "parent"), buffer, encoding, {start, ending}) do
+      if start == ending do
+        # Visual cannot represent an empty range; only use a validated nonempty ancestor.
+        {:ok, parents}
+      else
+        {end_line, end_col} = inclusive_selection_end(buffer, ending, end_text)
+
+        entry = %{
+          start_line: start_line,
+          start_col: Cursor.caret_column(start_text, start_byte),
+          end_line: end_line,
+          end_col: end_col
+        }
+
+        {:ok, [entry | parents]}
+      end
+    else
+      _invalid_range -> :error
     end
   end
 
-  defp flatten_selection_ranges(_), do: []
+  defp decode_selection_chain(_invalid, _buffer, _encoding, _required), do: :error
+
+  @spec selection_position(pid(), term(), PositionEncoding.encoding()) ::
+          {:ok, Buffer.position(), String.t()} | :error
+  defp selection_position(buffer, %{"line" => line, "character" => col}, encoding)
+       when is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
+    with [raw_text] <- Buffer.lines(buffer, line, 1),
+         text = selection_line_content(buffer, line, raw_text),
+         {:ok, byte_col} <- Minga.Core.PositionEncoding.exact_byte_column(text, col, encoding) do
+      {:ok, {line, byte_col}, text}
+    else
+      _invalid_position -> :error
+    end
+  end
+
+  defp selection_position(_buffer, _position, _encoding), do: :error
+
+  # LSP excludes CRLF from line content; a lone CR at EOF remains ordinary text.
+  @spec selection_line_content(pid(), non_neg_integer(), String.t()) :: String.t()
+  defp selection_line_content(buffer, line, text) do
+    if String.ends_with?(text, "\r") and line + 1 < Buffer.line_count(buffer),
+      do: binary_part(text, 0, byte_size(text) - 1),
+      else: text
+  end
+
+  # LSP range ends are exclusive; Visual includes the caret's character.
+  @spec inclusive_selection_end(pid(), Buffer.position(), String.t()) :: Buffer.position()
+  defp inclusive_selection_end(buffer, {line, 0}, _text) when line > 0 do
+    [previous] = Buffer.lines(buffer, line - 1, 1)
+    # Buffer.lines/3 excludes LF but includes the CR of a CRLF terminator.
+    col =
+      if String.ends_with?(previous, "\r"), do: byte_size(previous) - 1, else: byte_size(previous)
+
+    {line - 1, col}
+  end
+
+  defp inclusive_selection_end(_buffer, {line, col}, text) when col > 0 do
+    {line, Cursor.caret_column(text, col - 1)}
+  end
 
   @spec apply_selection_range(state(), map()) :: state()
-  defp apply_selection_range(state, range) do
-    buf = state.workspace.buffers.active
+  defp apply_selection_range(
+         %{lsp: %{selection_chain: %{revision: {version, _sequence}}}} = state,
+         range
+       ) do
+    buffer = state.workspace.buffers.active
 
-    if buf do
-      # Move cursor to the end of the range
-      Buffer.move_to(buf, {range.end_line, range.end_col})
-
-      # Enter visual mode with the anchor at the start of the range
-      visual_state = %VisualState{
-        visual_anchor: {range.start_line, range.start_col},
-        visual_type: :char
-      }
-
-      vim = VimState.transition(state.workspace.editing, :visual, visual_state)
-      %{state | workspace: MingaEditor.Session.State.set_editing(state.workspace, vim)}
-    else
-      state
+    case Buffer.move_to_if_version(buffer, version, {range.end_line, range.end_col}) do
+      {:ok, _position} -> enter_range_visual(state, range)
+      {:error, _reason} -> %{state | lsp: LSPState.clear_selection_ranges(state.lsp)}
     end
+  end
+
+  defp apply_selection_range(%{workspace: %{buffers: %{active: buffer}}} = state, range)
+       when is_pid(buffer) do
+    Buffer.move_to(buffer, {range.end_line, range.end_col})
+    enter_range_visual(state, range)
+  end
+
+  defp apply_selection_range(state, _range), do: state
+
+  @spec enter_range_visual(state(), SyntaxSelection.range()) :: state()
+  defp enter_range_visual(state, range) do
+    visual_state = %VisualState{
+      visual_anchor: {range.start_line, range.start_col},
+      visual_type: :char
+    }
+
+    vim = VimState.transition(state.workspace.editing, :visual, visual_state)
+    %{state | workspace: MingaEditor.Session.State.set_editing(state.workspace, vim)}
   end
 
   @spec request_incoming_calls(state(), map()) :: state()

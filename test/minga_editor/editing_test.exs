@@ -274,8 +274,15 @@ defmodule MingaEditor.EditingTest do
 
   describe "save_jump_pos/2" do
     test "stores the jump position" do
-      state = Editing.save_jump_pos(build_state(), {10, 5})
-      assert state.workspace.editing.last_jump_pos == {10, 5}
+      window = MingaEditor.Window.new(1, self(), 24, 80)
+      state = build_state()
+      workspace = state.workspace
+      workspace = %{workspace | buffers: %MingaEditor.State.Buffers{active: self()}}
+      windows = MingaEditor.State.Windows.new({:leaf, 1}, 1, 2, %{1 => window})
+      state = %{state | workspace: MingaEditor.Session.State.set_windows(workspace, windows)}
+
+      state = Editing.save_jump_pos(state, {10, 5})
+      assert Editing.last_jump_pos(state) == {10, 5}
     end
   end
 end

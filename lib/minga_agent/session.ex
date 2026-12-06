@@ -179,6 +179,7 @@ defmodule MingaAgent.Session do
           idle_gc_timeout_ms: non_neg_integer(),
           persistence: Persistence.t(),
           model_selection: ModelSelection.t() | nil,
+          model_defaults: {Options.server(), GenServer.server()} | nil,
           unresolved_route: unresolved_route() | nil,
           model_discovery:
             {:atomics.atomics_ref(), CodexModels.result(),
@@ -188,7 +189,7 @@ defmodule MingaAgent.Session do
           apple_selection_probe:
             {reference(), pid(), ConnectionTarget.t(), ModelResolver.intent()} | nil,
           pending_model_change: ModelSelection.t() | String.t() | nil,
-          pending_thinking_level: String.t() | nil,
+          pending_thinking_level: String.t() | {:default, String.t() | nil} | nil,
           background_subagent: boolean(),
           hooks_enabled?: boolean(),
           session_start_hook_enabled?: boolean(),
@@ -1690,6 +1691,15 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec initial_reasoning(module(), String.t(), String.t() | nil, Options.server()) ::
+          String.t() | {:default, String.t() | nil} | nil
+  defp initial_reasoning(MingaAgent.Providers.Native, model, nil, options_server) do
+    if model == AgentConfig.configured_model(options_server),
+      do: {:default, AgentConfig.configured_thinking_level(options_server)}
+  end
+
+  defp initial_reasoning(_module, _model, level, _options_server), do: level
+
   @spec do_init(keyword()) :: {:ok, state()}
   defp do_init(opts) do
     Process.flag(:trap_exit, true)
@@ -1719,7 +1729,17 @@ defmodule MingaAgent.Session do
 
     session_id = Keyword.get(opts, :session_id, generate_session_id())
     raw_model_name = session_model_name(opts, provider_opts)
+    options_server = Keyword.get(opts, :options_server, Options)
     resolved_provider_resolution = resolve_provider(opts)
+
+    initial_reasoning =
+      initial_reasoning(
+        resolved_provider_resolution.module,
+        raw_model_name,
+        initial_thinking_level,
+        options_server
+      )
+
     credential_snapshot = credentials_snapshot_fn.()
 
     {model_selection, resolution_problem} =
@@ -1728,7 +1748,7 @@ defmodule MingaAgent.Session do
         raw_model_name,
         provider_opts,
         credential_snapshot,
-        initial_thinking_level
+        initial_reasoning
       )
 
     credentials_configured? =
@@ -1835,12 +1855,13 @@ defmodule MingaAgent.Session do
       idle_gc_timeout_ms: Keyword.get_lazy(opts, :idle_gc_timeout_ms, &idle_gc_timeout_ms/0),
       persistence: Persistence.new(Keyword.get(opts, :persist?, true)),
       model_selection: model_selection,
+      model_defaults: Keyword.get(opts, :model_defaults),
       unresolved_route: nil,
       model_discovery: nil,
       model_discovery_request: nil,
       apple_selection_probe: nil,
       pending_model_change: nil,
-      pending_thinking_level: if(model_selection, do: nil, else: initial_thinking_level),
+      pending_thinking_level: if(model_selection, do: nil, else: initial_reasoning),
       background_subagent: Keyword.get(opts, :background_subagent, false),
       hooks_enabled?: Keyword.get(opts, :hooks_enabled?, true),
       session_start_hook_enabled?:
@@ -2920,6 +2941,7 @@ defmodule MingaAgent.Session do
       ) do
     with {:ok, selection} <- ModelSelection.with_reasoning(state.model_selection, level),
          {:ok, updated} <- apply_resolved_model_selection(state, selection) do
+      remember_model_defaults(updated)
       {:reply, :ok, updated}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -2953,6 +2975,7 @@ defmodule MingaAgent.Session do
 
     with {:ok, selection} <- ModelSelection.with_reasoning(state.model_selection, level),
          {:ok, updated} <- apply_resolved_model_selection(state, selection) do
+      remember_model_defaults(updated)
       {:reply, {:ok, %{"level" => level}}, updated}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -2989,6 +3012,8 @@ defmodule MingaAgent.Session do
       %ModelCandidate{selection: selection} ->
         case apply_resolved_model_selection(state, selection) do
           {:ok, state} ->
+            remember_model_defaults(state)
+
             reply = %{
               "model" => selection.route.display_name,
               "provider" => selection.route.model_provider,
@@ -8811,8 +8836,12 @@ defmodule MingaAgent.Session do
     case ModelSwitch.validate(state.model_selection, selection, state.continuation) do
       {:ok, _compatibility} ->
         case apply_resolved_model_selection(state, selection) do
-          {:ok, state} -> {:reply, :ok, state}
-          {:error, _reason} = error -> {:reply, error, state}
+          {:ok, state} ->
+            remember_model_defaults(state)
+            {:reply, :ok, state}
+
+          {:error, _reason} = error ->
+            {:reply, error, state}
         end
 
       {:error, :busy} ->
@@ -8832,6 +8861,19 @@ defmodule MingaAgent.Session do
         {:reply, {:error, ModelSwitch.capability_gap_message(gaps)}, state}
     end
   end
+
+  @spec remember_model_defaults(state()) :: :ok
+  defp remember_model_defaults(%{
+         model_defaults: {options, writer},
+         model_selection: %ModelSelection{} = selection
+       }) do
+    Minga.Config.Writer.persist_options(writer, options, %{
+      agent_model: ModelSelection.id(selection),
+      agent_thinking_level: selection.policy.reasoning.effort
+    })
+  end
+
+  defp remember_model_defaults(_state), do: :ok
 
   @spec invalidate_connection(state(), :conversation | :selection) :: state()
   defp invalidate_connection(state, reason) do
@@ -9805,8 +9847,15 @@ defmodule MingaAgent.Session do
 
     result =
       case state.model_selection do
-        %ModelSelection{} = selection -> ModelResolver.restore(selection, opts)
-        nil -> ModelResolver.resolve(state.provider.model_name, opts)
+        %ModelSelection{} = selection ->
+          ModelResolver.restore(selection, opts)
+
+        nil ->
+          resolve_model_with_reasoning(
+            state.provider.model_name,
+            opts,
+            state.pending_thinking_level
+          )
       end
 
     case result do
@@ -9909,7 +9958,7 @@ defmodule MingaAgent.Session do
           String.t(),
           keyword(),
           CredentialSnapshot.t(),
-          String.t() | nil
+          String.t() | {:default, String.t() | nil} | nil
         ) :: {ModelSelection.t() | nil, ModelResolver.resolution_error() | nil}
   defp initial_model_selection(
          %{module: MingaAgent.Providers.Native} = resolution,
@@ -9931,7 +9980,7 @@ defmodule MingaAgent.Session do
           String.t(),
           keyword(),
           CredentialSnapshot.t(),
-          String.t() | nil
+          String.t() | {:default, String.t() | nil} | nil
         ) :: {ModelSelection.t() | nil, ModelResolver.resolution_error() | nil}
   defp resolve_initial_model(resolution, model, provider_opts, snapshot, thinking_level) do
     config = Keyword.get_lazy(provider_opts, :config, &AgentConfig.resolve/0)
@@ -9944,21 +9993,38 @@ defmodule MingaAgent.Session do
       ]
       |> Keyword.merge(Keyword.get(provider_opts, :model_resolver_opts, []))
 
-    case ModelResolver.resolve(model, resolver_opts) do
-      {:ok, selection} ->
-        case maybe_apply_initial_reasoning(selection, thinking_level) do
-          {:ok, selection} -> {selection, nil}
-          {:error, message} -> {nil, {:incompatible_selection, message}}
-        end
-
-      {:error, reason} ->
-        {nil, reason}
+    case resolve_model_with_reasoning(model, resolver_opts, thinking_level) do
+      {:ok, selection} -> {selection, nil}
+      {:error, reason} -> {nil, reason}
     end
   end
 
-  @spec maybe_apply_initial_reasoning(ModelSelection.t(), String.t() | nil) ::
+  @spec resolve_model_with_reasoning(
+          String.t(),
+          keyword(),
+          String.t() | {:default, String.t() | nil} | nil
+        ) :: {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}
+  defp resolve_model_with_reasoning(model, opts, thinking_level) do
+    with {:ok, selection} <- ModelResolver.resolve(model, opts) do
+      case maybe_apply_initial_reasoning(selection, thinking_level) do
+        {:ok, selection} -> {:ok, selection}
+        {:error, message} -> {:error, {:incompatible_selection, message}}
+      end
+    end
+  end
+
+  @spec maybe_apply_initial_reasoning(
+          ModelSelection.t(),
+          String.t() | {:default, String.t() | nil} | nil
+        ) ::
           {:ok, ModelSelection.t()} | {:error, String.t()}
   defp maybe_apply_initial_reasoning(selection, nil), do: {:ok, selection}
+
+  defp maybe_apply_initial_reasoning(selection, {:default, level}) do
+    if level in selection.policy.reasoning.options,
+      do: ModelSelection.with_reasoning(selection, level),
+      else: {:ok, selection}
+  end
 
   defp maybe_apply_initial_reasoning(selection, level),
     do: ModelSelection.with_reasoning(selection, level)
@@ -10192,6 +10258,7 @@ defmodule MingaAgent.Session do
       state
       | provider: lifecycle,
         model_selection: selection,
+        pending_thinking_level: nil,
         unresolved_route: nil,
         credentials_configured: true
     }
@@ -10268,7 +10335,9 @@ defmodule MingaAgent.Session do
         model
 
       _ ->
-        provider_model_name(provider_opts, unconfigured_model) || unconfigured_model
+        provider_model_name(provider_opts, unconfigured_model) ||
+          AgentConfig.configured_model(Keyword.get(opts, :options_server, Options)) ||
+          unconfigured_model
     end
   end
 
@@ -12046,6 +12115,7 @@ defmodule MingaAgent.Session do
         connection: Connection.resolved(state.connection, resolution_problem),
         turn_execution: execution,
         pending_model_change: nil,
+        pending_thinking_level: nil,
         created_at: loaded_at
     }
 

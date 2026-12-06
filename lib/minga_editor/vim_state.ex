@@ -2,7 +2,7 @@ defmodule MingaEditor.VimState do
   @moduledoc """
   Vim-specific editing model state.
 
-  Groups the modal FSM state, registers, jumps, and recording state
+  Groups the modal FSM state, registers, and recording state
   that are specific to vim-style editing. This substruct on EditorState
   creates the swap boundary for alternative editing models (CUA, #306):
   replace `state.workspace.editing` with a different struct to change the editing model.
@@ -12,8 +12,6 @@ defmodule MingaEditor.VimState do
   * `mode` — current vim mode (:normal, :insert, :visual, etc.)
   * `mode_state` — mode-specific state (pending operator, search input, etc.)
   * `reg` — named registers and active register selection
-  * `last_jump_pos` — cursor position before the last jump
-  * `jump_list`: the places jumps started from, across buffers (`⌃O` / `⌃I`)
   * `last_find_char` — last f/F/t/T char for `;` and `,` repeat
   * `change_recorder` — tracks changes for dot repeat
   * `macro_recorder` — tracks macro recording state
@@ -21,7 +19,6 @@ defmodule MingaEditor.VimState do
 
   alias Minga.Buffer
   alias MingaEditor.ChangeRecorder
-  alias MingaEditor.JumpList
   alias MingaEditor.MacroRecorder
   alias MingaEditor.State.Registers
   alias MingaEditor.VimState.PendingKeep
@@ -36,8 +33,6 @@ defmodule MingaEditor.VimState do
           mode: Mode.mode(),
           mode_state: Mode.state(),
           reg: Registers.t(),
-          last_jump_pos: Buffer.position() | nil,
-          jump_list: JumpList.t(),
           last_find_char: last_find_char(),
           desired_col: non_neg_integer() | nil,
           change_recorder: ChangeRecorder.t(),
@@ -49,8 +44,6 @@ defmodule MingaEditor.VimState do
   defstruct mode: :normal,
             mode_state: nil,
             reg: %Registers{},
-            last_jump_pos: nil,
-            jump_list: %JumpList{},
             last_find_char: nil,
             desired_col: nil,
             change_recorder: ChangeRecorder.new(),
@@ -193,28 +186,6 @@ defmodule MingaEditor.VimState do
   @spec set_mode_state(t(), Mode.state()) :: t()
   def set_mode_state(%__MODULE__{} = vim, mode_state) do
     %{vim | mode_state: mode_state}
-  end
-
-  @doc "Records the cursor position before a jump."
-  @spec set_last_jump_pos(t(), Buffer.position() | nil) :: t()
-  def set_last_jump_pos(%__MODULE__{} = vim, pos) do
-    %{vim | last_jump_pos: pos}
-  end
-
-  @doc """
-  Records a jump that started at `pos` in `buffer`.
-
-  Sets the `''` position and adds the place to the jump list that `⌃O` walks back through.
-  """
-  @spec record_jump(t(), pid(), Buffer.position()) :: t()
-  def record_jump(%__MODULE__{jump_list: jump_list} = vim, buffer, pos) when is_pid(buffer) do
-    %{vim | last_jump_pos: pos, jump_list: JumpList.record(jump_list, buffer, pos)}
-  end
-
-  @doc "Installs the jump list after a walk through it (`⌃O`, `⌃I`, or a pick from `SPC s j`)."
-  @spec walk_jump_list(t(), JumpList.t()) :: t()
-  def walk_jump_list(%__MODULE__{} = vim, %JumpList{} = jump_list) do
-    %{vim | jump_list: jump_list}
   end
 
   @doc "Records the last f/F/t/T char for ; and , repeat."
