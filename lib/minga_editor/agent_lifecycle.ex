@@ -12,6 +12,7 @@ defmodule MingaEditor.AgentLifecycle do
   alias MingaAgent.Checklist
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.EditTimeline
+  alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.MarkdownHighlight
   alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.Agent.Transcript
@@ -99,6 +100,7 @@ defmodule MingaEditor.AgentLifecycle do
     state
     |> MingaEditor.Shell.Traditional.Workflow.install_agent_state(agent)
     |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(project_checklist(ui, snapshot))
+    |> TaskWorkflow.hydrate(session_pid, snapshot)
     |> QueueWorkflow.refresh(session_pid)
   end
 

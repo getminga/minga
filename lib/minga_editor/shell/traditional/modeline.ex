@@ -74,6 +74,11 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:unreviewed_count) => non_neg_integer(),
           optional(:review) =>
             {Tokens.state_id() | nil, non_neg_integer(), :review | :source} | nil,
+          optional(:minga_id) => String.t() | nil,
+          optional(:minga_state) => Tokens.state_id() | nil,
+          optional(:minga_title) => String.t() | nil,
+          optional(:minga_detail) => String.t() | nil,
+          optional(:conversation_focus?) => boolean(),
           optional(:minga_progress) => {non_neg_integer(), pos_integer()} | nil,
           optional(:minga_file) => String.t() | nil,
           optional(:minga_here?) => boolean(),
@@ -214,13 +219,16 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   @spec place_queue_name({[atom()], [atom()]}, modeline_data()) :: {[atom()], [atom()]}
   defp place_queue_name({left, right}, %{queue_focused?: true}) do
+    names =
+      if :needs_you in left or :needs_you in right, do: [:needs_you, :filename], else: [:filename]
+
     left =
-      case Enum.reject(left, &(&1 == :filename)) do
-        [:mode | rest] -> [:mode, :filename | rest]
-        rest -> [:filename | rest]
+      case Enum.reject(left, &(&1 in names)) do
+        [:mode | rest] -> [:mode | names ++ rest]
+        rest -> names ++ rest
       end
 
-    {left, Enum.reject(right, &(&1 == :filename))}
+    {left, Enum.reject(right, &(&1 in names))}
   end
 
   defp place_queue_name(names, _data), do: names
@@ -601,8 +609,9 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec minga_segment(context()) :: [Segment.t()]
   defp minga_segment(ctx) do
     state =
-      case Map.get(ctx.data, :review) do
-        {state, _count, _focus} when state != nil -> state
+      case ctx.data do
+        %{minga_state: state} -> state
+        %{review: {state, _, _}} when state != nil -> state
         _other -> Tokens.agent_status_state(Map.get(ctx.data, :agent_status))
       end
 
@@ -641,10 +650,24 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       drop: @drop_minga,
       compact: step || "",
       state: state,
-      label: minga_label(state, where_label, progress)
+      label: minga_label(state, where_label, progress, ctx.data)
     }
 
-    [with_leader_key(segment, ctx, @minga_keys)]
+    segment = with_leader_key(segment, ctx, @minga_keys)
+
+    segment =
+      case {segment.target, ctx.data} do
+        {:toggle_agent_split, %{minga_id: id}} when is_binary(id) ->
+          %{segment | target: {:toggle_agent_conversation, id}}
+
+        {:toggle_agent_split, %{minga_id: nil}} ->
+          %{segment | target: nil, key: ""}
+
+        _other ->
+          segment
+      end
+
+    [segment]
   end
 
   # Where Minga is working, when it is working in a file: here, or the file it is editing.
@@ -653,7 +676,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   defp minga_where(:working, %{minga_file: path}) when is_binary(path) do
     name = Path.basename(path)
-    {"editing #{name}", "editing #{name}"}
+    {"editing #{name}", "editing #{path}"}
   end
 
   defp minga_where(:done, %{review: {:done, count, _focus}}) when count > 0 do
@@ -663,7 +686,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   defp minga_where(:done, %{review: {:done, 0, _focus}}), do: {"done", nil}
 
   defp minga_where(:done, %{unreviewed_count: count}) when count > 0 do
-    {"done #{count} to review", "#{count} #{plural(count, "file", "files")} to review"}
+    {"done #{count} to review",
+     "#{count} #{plural(count, "file", "files")} to review in this project"}
   end
 
   # Needs-you is spoken once, by its own segment: Minga's shows only its mark, in the needs-you role, and "Minga".
@@ -687,10 +711,14 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec minga_label(
           Tokens.state_id(),
           String.t() | nil,
-          {non_neg_integer(), pos_integer()} | nil
+          {non_neg_integer(), pos_integer()} | nil,
+          modeline_data()
         ) :: String.t()
-  defp minga_label(state, where, progress) do
-    [minga_state_label(state), where, step_label(progress)]
+  defp minga_label(state, where, progress, data) do
+    title = Map.get(data, :minga_title)
+    task = if title, do: "Task: #{title}"
+
+    [minga_state_label(state), task, Map.get(data, :minga_detail), where, step_label(progress)]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(", ")
   end
@@ -812,6 +840,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   @spec filetype_segment(context()) :: [Segment.t()]
+  defp filetype_segment(%{data: %{conversation_focus?: true}}), do: []
+
   defp filetype_segment(%{data: %{review: {_, _, :review}, file_name: name}})
        when name in ["", "*minga-review*"],
        do: []
@@ -834,6 +864,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   # Always line:col, in Visual mode too (docs/design/surfaces.md).
   @spec position_segment(context()) :: [Segment.t()]
+  defp position_segment(%{data: %{conversation_focus?: true}}), do: []
+
   defp position_segment(ctx) do
     line = ctx.data.cursor_line + 1
     col = ctx.data.cursor_col + 1

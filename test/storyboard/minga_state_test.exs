@@ -169,6 +169,231 @@ defmodule Minga.Storyboard.MingaStateTest do
     end
   end
 
+  test "the Review source names and opens its task even after another conversation is selected" do
+    session = Registry.drive("minga.review.buffer") |> Session.press("↩")
+
+    try do
+      alias MingaAgent.Session.ConnectionSnapshot
+      alias MingaAgent.Session.ConnectionTarget
+      alias MingaEditor.Agent.UIState
+      alias MingaEditor.Agent.TaskWorkflow
+      alias MingaEditor.Agent.FileEventWorkflow
+      alias MingaEditor.Shell.Traditional.Workflow
+      alias MingaEditor.State.{Conversation, Conversations}
+
+      ctx = session.ctx
+      first = Enum.find(Model.modeline_segments(Session.model(session)), &(&1.id == :minga))
+      assert {:toggle_agent_conversation, reviewed_id} = first.target
+
+      assert {:ok, %{session: reviewed_session}} =
+               Conversations.fetch(EditorCase.editor_state(ctx), reviewed_id)
+
+      reviewed_conversation = make_ref()
+      old_file = "/tmp/modeline-old-file.ex"
+      new_file = "/tmp/modeline-background-file.ex"
+      other_file = "/tmp/modeline-other-file.ex"
+
+      other_id = "other-modeline-goal"
+      other = start_supervised!({Minga.Test.StubServer, []}, id: :other_modeline_goal)
+
+      :sys.replace_state(ctx.editor, fn state ->
+        {:ok, reviewed_entry} = Conversations.fetch(state, reviewed_id)
+        reviewed_target = ConnectionTarget.new(reviewed_session, reviewed_id, nil, make_ref())
+
+        connection =
+          %{state.workspace.agent_ui.connection | target: reviewed_target}
+          |> ConnectionSnapshot.project_conversation(reviewed_conversation)
+
+        reviewed_ui =
+          reviewed_entry.ui
+          |> UIState.project_connection(connection)
+          |> FileEventWorkflow.project_file_activity(reviewed_id, old_file)
+
+        target = ConnectionTarget.new(other, other_id, nil, make_ref())
+
+        other_connection =
+          %{connection | target: target} |> ConnectionSnapshot.project_conversation(make_ref())
+
+        ui =
+          UIState.project_connection(UIState.new(), other_connection)
+          |> FileEventWorkflow.project_file_activity(other_id, other_file)
+
+        state
+        |> Conversations.put_ui(reviewed_id, reviewed_ui)
+        |> Conversations.open(Conversation.new(other_id, ui) |> Conversation.attach(other))
+        |> TaskWorkflow.follow(other, session_id: other_id, title: "A different goal")
+        |> Conversations.remember(other_id)
+        |> Workflow.install_agent_ui(ui)
+      end)
+
+      minga = Enum.find(Model.modeline_segments(Session.model(session)), &(&1.id == :minga))
+      assert minga.target == first.target
+      assert minga.state == :done
+      assert minga.text == first.text
+      refute minga.label =~ "A different goal"
+
+      # The other conversation remains selected while the reviewed task edits another file.
+      send(ctx.editor, {:agent_event, reviewed_session, {:status_changed, :thinking}})
+
+      send(
+        ctx.editor,
+        {:agent_event, reviewed_session,
+         {:file_changed, reviewed_conversation, new_file, "before", "after", "edit-2", "edit"}}
+      )
+
+      send(
+        ctx.editor,
+        {:agent_event, reviewed_session,
+         {:file_changed, make_ref(), "/tmp/stale-file.ex", "before", "after", "stale", "edit"}}
+      )
+
+      send(ctx.editor, {:agent_event, reviewed_session, {:display_status_changed, :thinking}})
+      state = EditorCase.editor_state(ctx)
+      assert state.last_conversation == other_id
+      assert {:ok, reviewed_entry} = Conversations.fetch(state, reviewed_id)
+
+      assert MingaEditor.Agent.Activity.current_file(
+               reviewed_entry.ui.activity,
+               MingaEditor.Agent.Activity.task_author(reviewed_id)
+             ) == {Minga.Buffer.file_identity(new_file), new_file}
+
+      assert MingaEditor.Agent.Activity.current_file(
+               state.workspace.agent_ui.activity,
+               MingaEditor.Agent.Activity.task_author(other_id)
+             ) == {Minga.Buffer.file_identity(other_file), other_file}
+
+      working = Enum.find(Model.modeline_segments(Session.model(session)), &(&1.id == :minga))
+      assert working.target == first.target
+      assert working.state == :working
+      assert working.text =~ "editing modeline-background-file.ex"
+      assert working.label =~ new_file
+
+      session =
+        Session.click(
+          session,
+          {:gui_action, {:execute_command, "toggle_agent_conversation:" <> other_id}}
+        )
+
+      refute Conversations.focused_id(EditorCase.editor_state(ctx))
+
+      # More must retain the exact task action, not reduce it to the generic split command.
+      alias MingaEditor.HoverPopup
+
+      session = Session.click(session, {:gui_action, {:execute_command, "inspect_modeline"}})
+      popup = EditorCase.editor_state(ctx).shell_runtime.state.hover_popup
+      assert popup.focused
+
+      task_link =
+        Enum.find(2..(tuple_size(popup.links) + 1), fn id ->
+          match?(
+            {:modeline, %{segment: %{target: {:toggle_agent_conversation, ^reviewed_id}}}},
+            HoverPopup.link_at(popup, id)
+          )
+        end)
+
+      assert is_integer(task_link)
+
+      # The captured occurrence becomes stale when this background task changes its working path.
+      latest_file = "/tmp/modeline-latest-background-file.ex"
+
+      send(
+        ctx.editor,
+        {:agent_event, reviewed_session,
+         {:file_changed, reviewed_conversation, latest_file, "before", "after", "edit-3", "edit"}}
+      )
+
+      _ = EditorCase.editor_state(ctx)
+
+      session =
+        Session.click(
+          session,
+          {:gui_action, {:hover_open_action, popup.offer_id, {:link, task_link}}}
+        )
+
+      assert EditorCase.editor_state(ctx).shell_runtime.state.hover_popup.offer_id ==
+               popup.offer_id
+
+      refute Conversations.focused_id(EditorCase.editor_state(ctx))
+
+      session = Session.press(session, "q")
+
+      # Combined More carries the same exact task and an independent notice recovery.
+      alias MingaEditor.RenderModel.UI.EmptyStateBuilder
+      alias MingaEditor.Shell.Traditional.NoticeWorkflow
+
+      :sys.replace_state(ctx.editor, fn state ->
+        NoticeWorkflow.publish(
+          state,
+          "Independent recovery",
+          EmptyStateBuilder.next_steps([{:inline_ask, "ask Minga"}])
+        )
+      end)
+
+      [action] = Session.model(session).ui.status_bar.data.message_actions
+
+      session =
+        Session.click(
+          session,
+          {:gui_action, {:execute_command, "inspect_modeline_notice:" <> action.id}}
+        )
+
+      fresh = EditorCase.editor_state(ctx).shell_runtime.state.hover_popup
+
+      fresh_link =
+        Enum.find(2..(tuple_size(fresh.links) + 1), fn id ->
+          match?(
+            {:modeline, %{segment: %{target: {:toggle_agent_conversation, ^reviewed_id}}}},
+            HoverPopup.link_at(fresh, id)
+          )
+        end)
+
+      assert is_integer(fresh_link)
+      assert HoverPopup.copy_text(fresh) =~ latest_file
+      assert HoverPopup.copy_text(fresh) =~ "Notice and next steps: Independent recovery"
+      assert {:modeline, {:notice, _}} = HoverPopup.link_at(fresh, 2)
+
+      :sys.replace_state(ctx.editor, &NoticeWorkflow.publish(&1, "Replacement recovery"))
+
+      session =
+        Session.click(session, {:gui_action, {:hover_open_action, fresh.offer_id, {:link, 2}}})
+
+      refute Session.model(session).ui.picker.visible?
+
+      assert EditorCase.editor_state(ctx).shell_runtime.state.hover_popup.offer_id ==
+               fresh.offer_id
+
+      refute Conversations.focused_id(EditorCase.editor_state(ctx))
+
+      session =
+        Session.click(
+          session,
+          {:gui_action, {:hover_open_action, fresh.offer_id, {:link, fresh_link}}}
+        )
+
+      assert Conversations.focused_id(EditorCase.editor_state(ctx)) == reviewed_id
+
+      session =
+        Session.click(
+          session,
+          {:gui_action, {:execute_command, "toggle_agent_conversation:" <> reviewed_id}}
+        )
+
+      refute Conversations.focused_id(EditorCase.editor_state(ctx))
+
+      Session.click(
+        session,
+        {:gui_action, {:execute_command, "toggle_agent_conversation:" <> reviewed_id}}
+      )
+
+      assert Conversations.focused_id(EditorCase.editor_state(ctx)) == reviewed_id
+      returned = Enum.find(Model.modeline_segments(Session.model(session)), &(&1.id == :minga))
+      assert returned.target == first.target
+      assert returned.text =~ "editing modeline-latest-background-file.ex"
+    after
+      Session.stop(session)
+    end
+  end
+
   test "attribution and both act-menu paths open the exact conversation beside their source" do
     for {scenario, key} <- [
           {"minga.hover.attribution", "↩"},

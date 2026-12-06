@@ -154,6 +154,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     end
   end
 
+  defp owner(_tasks, %{item: %Starting{}}), do: nil
+
   @doc "Resolves an Inspect action without dropping a foreground child's invocation."
   @spec inspect_target(Tasks.t(), String.t() | nil) ::
           Entry.t() | {pid(), MingaAgent.SessionManager.foreground_identity()} | nil
@@ -205,6 +207,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @doc "The identity of a tree node, as rows and clicks carry it."
   @spec row_id(Tasks.node_t()) :: String.t()
   def row_id(%{item: %Entry{seq: seq}}), do: "t#{seq}"
+  def row_id(%{item: %Starting{id: id}}) when is_binary(id), do: "failed-conversation:" <> id
   def row_id(%{item: %Starting{seq: seq}}), do: "t#{seq}"
 
   def row_id(%{item: %Subagent{invocation_key: key}, parent_seq: seq, parent_task_id: task})
@@ -323,7 +326,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       state: Starting.state(start),
       title: fit(start.title),
       words: fit(Starting.words(start)),
-      age: age(now - start.started_at),
+      age: if(start.started_at, do: age(now - start.started_at), else: ""),
+      actions: if(is_binary(start.id), do: [{"↩", "Open conversation"}], else: []),
       selected?: selected?
     }
   end

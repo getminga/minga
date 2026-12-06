@@ -383,7 +383,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
       model =
         TasksDrawerBuilder.build(
-          state.agent_connection.tasks,
+          MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state),
           drawer,
           now(),
           false,
@@ -701,7 +701,13 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @spec apply_filter(EditorState.t(), String.t()) :: EditorState.t()
   def apply_filter(%EditorState{} = state, query) do
     query = String.trim(query)
-    nodes = TasksDrawerBuilder.visible_nodes(state.agent_connection.tasks, query)
+
+    nodes =
+      TasksDrawerBuilder.visible_nodes(
+        MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state),
+        query
+      )
+
     row = TasksDrawerBuilder.selected_id(nodes, selected(state) || drawers(state).selected)
     update(state, &TraditionalState.filter_tasks(&1, query, row))
   end
@@ -792,6 +798,19 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     do: NoticeWorkflow.publish(state, "That task is no longer running")
 
   @spec open_row(EditorState.t(), String.t() | nil) :: EditorState.t()
+  defp open_row(state, "failed-conversation:" <> id = row) do
+    if row in TasksDrawerBuilder.row_ids(
+         MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
+       ) do
+      state
+      |> close()
+      |> update(&TraditionalState.blur_drawer/1)
+      |> MingaEditor.Commands.Agent.open_session(id)
+    else
+      state
+    end
+  end
+
   defp open_row(state, row) do
     case TasksDrawerBuilder.owner_for(state.agent_connection.tasks, row) do
       %Entry{} = entry ->
@@ -949,7 +968,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
             row
 
           ids != [] and drawer.task_filter != "" and
-              row in TasksDrawerBuilder.row_ids(state.agent_connection.tasks) ->
+              row in TasksDrawerBuilder.row_ids(
+                MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
+              ) ->
             List.first(ids)
 
           true ->
@@ -998,18 +1019,18 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   @spec row_ids(EditorState.t()) :: [String.t()]
   defp row_ids(state) do
-    state.agent_connection.tasks
+    MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
     |> TasksDrawerBuilder.visible_nodes(drawers(state).task_filter)
     |> Enum.map(&TasksDrawerBuilder.row_id/1)
   end
 
   @spec first_needs_you(EditorState.t()) :: String.t() | nil
   defp first_needs_you(state) do
-    Enum.find(TasksDrawerBuilder.row_ids(state.agent_connection.tasks), fn row ->
-      case entry(state, row) do
-        %Entry{} = entry -> Entry.state(entry) == :needs_you
-        nil -> false
-      end
+    MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
+    |> Tasks.tree()
+    |> Enum.find_value(fn node ->
+      if MingaEditor.Agent.WorkspaceStatus.attention_node?(state, node),
+        do: TasksDrawerBuilder.row_id(node)
     end)
   end
 
@@ -1027,7 +1048,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @spec selected(EditorState.t()) :: String.t() | nil
   defp selected(state) do
     TasksDrawerBuilder.selected_id(
-      TasksDrawerBuilder.visible_nodes(state.agent_connection.tasks, drawers(state).task_filter),
+      TasksDrawerBuilder.visible_nodes(
+        MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state),
+        drawers(state).task_filter
+      ),
       drawers(state).selected
     )
   end

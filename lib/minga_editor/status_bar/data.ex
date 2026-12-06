@@ -32,6 +32,8 @@ defmodule MingaEditor.StatusBar.Data do
   alias MingaEditor.Agent.TaskReview
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.WorkspaceStatus
+  alias MingaEditor.Agent.Tasks.Entry
+  alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Editing
   alias MingaEditor.RenderPipeline.WorkspaceIntent
@@ -42,6 +44,7 @@ defmodule MingaEditor.StatusBar.Data do
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.RouteUsage
@@ -205,7 +208,15 @@ defmodule MingaEditor.StatusBar.Data do
 
   @spec with_review_context(t(), TaskReview.t(), :review | :source) :: t()
   defp with_review_context(%__MODULE__{common: common} = data, review, focus) do
-    %{data | common: %{common | review: {review_status(review), length(review.pending), focus}}}
+    %{
+      data
+      | common: %{
+          common
+          | review: {review_status(review), length(review.pending), focus},
+            minga_state: common.minga_state || review_status(review),
+            minga_title: common.minga_title || review.title
+        }
+    }
   end
 
   @spec native_review_data(
@@ -270,7 +281,8 @@ defmodule MingaEditor.StatusBar.Data do
     {git_branch, git_diff_summary} = git_modeline_data(buf)
     git_degraded? = git_degraded?(file_path)
     diagnostic_counts = diagnostic_modeline_data_from_path(file_path)
-    {minga_path, minga_here?} = minga_file(state, buf)
+    {id, entry, ui, agent_status} = conversation_facts(state)
+    {minga_path, minga_here?} = minga_file(ui, id, buf)
 
     mode = Minga.Editing.mode(state)
     mode_state = Editing.mode_state(state)
@@ -278,7 +290,7 @@ defmodule MingaEditor.StatusBar.Data do
     selection_info = selection_info(mode, mode_state, buf, {line, col})
 
     agent = agent_state(state)
-    agent_status = agent_session_status(state)
+    minga_state = minga_state(entry, ui, agent_status)
     background = background_subagent_summary(state)
 
     %Common{
@@ -305,7 +317,7 @@ defmodule MingaEditor.StatusBar.Data do
           agent_status: agent_status,
           background_count: background.count,
           background_label: background.label,
-          active_tool_name: agent.runtime.active_tool_name
+          active_tool_name: if(id == remembered_id(state), do: agent.runtime.active_tool_name)
         },
         pending_keys: pending_keys(state, mode, mode_state)
       },
@@ -316,7 +328,8 @@ defmodule MingaEditor.StatusBar.Data do
       notice: notice_message(state),
       notice_actions: notice_actions(state),
       selected_operation: OperationFeedback.selected(state.feedback.operation_feedback),
-      agent_status_command: agent_status_command_content(state, agent),
+      agent_status_command:
+        if(id == remembered_id(state), do: agent_status_command_content(state, agent)),
       # Colors follow the status the modeline shows, which comes from the active
       # workspace, not only from the live cache.
       agent_theme_colors: if(agent_status, do: Theme.agent_theme(theme(state)), else: nil),
@@ -325,7 +338,11 @@ defmodule MingaEditor.StatusBar.Data do
       plan_limit: plan_limit(state),
       needs_you_count: needs_you_count(state, agent_status),
       unreviewed_count: unreviewed_count(state),
-      minga_progress: minga_progress(state),
+      minga_id: id,
+      minga_state: minga_state,
+      minga_title: task_title(entry, ui),
+      minga_detail: task_detail(state, entry, ui, minga_state),
+      minga_progress: minga_progress(entry, ui),
       minga_file: minga_path,
       minga_here?: minga_here?,
       change_position: change_position,
@@ -358,29 +375,84 @@ defmodule MingaEditor.StatusBar.Data do
     end
   end
 
-  # The plan of the active workspace's Minga, read from the Editor's own projection.
-  @spec minga_progress(EditorState.t() | map()) :: {non_neg_integer(), pos_integer()} | nil
-  defp minga_progress(%{
-         workspace: %{agent_ui: %UIState{activity: %Activity{} = activity}}
-       }),
-       do: Activity.progress(activity)
+  @spec conversation_facts(EditorState.t() | map()) ::
+          {String.t() | nil, Entry.t() | nil, UIState.t() | nil, WorkspaceStatus.t()}
+  defp conversation_facts(%EditorState{} = state) do
+    id = WorkspaceStatus.modeline_id(state)
 
-  defp minga_progress(_state), do: nil
+    ui =
+      case Conversations.fetch(state, id) do
+        {:ok, %Conversation{ui: ui}} -> ui
+        :error -> nil
+      end
 
-  # The file the connected task edited last, from the same projection, and whether the active buffer visits it.
+    {id, WorkspaceStatus.entry(state, id), ui, WorkspaceStatus.for_conversation(state, id)}
+  end
+
+  defp conversation_facts(state) do
+    ui = state.workspace.agent_ui
+    {UIState.task_id(ui), nil, ui, WorkspaceStatus.live_status(agent_state(state), ui)}
+  end
+
+  @spec remembered_id(EditorState.t() | map()) :: String.t() | nil
+  defp remembered_id(%EditorState{last_conversation: id}), do: id
+  defp remembered_id(_state), do: nil
+
+  @spec minga_state(Entry.t() | nil, UIState.t() | nil, WorkspaceStatus.t()) ::
+          Minga.Design.Tokens.state_id() | nil
+  defp minga_state(_entry, %UIState{chat_lifecycle: {:failed, _}}, _status), do: :needs_you
+
+  defp minga_state(%Entry{} = entry, _ui, status),
+    do: Entry.state(entry) || Minga.Design.Tokens.agent_status_state(status)
+
+  defp minga_state(nil, _ui, status), do: Minga.Design.Tokens.agent_status_state(status)
+
+  @spec task_title(Entry.t() | nil, UIState.t() | nil) :: String.t() | nil
+  defp task_title(%Entry{title: title}, _ui), do: title
+
+  defp task_title(nil, %UIState{
+         chat_lifecycle: {:failed, %{remedy: {:retry, %{follow_up: follow_up}}}}
+       }) do
+    case follow_up do
+      {:prompt, goal, _} -> goal
+      {:task_prompt, goal, _, _, _} -> goal
+      _ -> nil
+    end
+  end
+
+  defp task_title(nil, _ui), do: nil
+
+  @spec task_detail(
+          EditorState.t() | map(),
+          Entry.t() | nil,
+          UIState.t() | nil,
+          Minga.Design.Tokens.state_id() | nil
+        ) :: String.t() | nil
+  defp task_detail(_state, _entry, %UIState{chat_lifecycle: {:failed, failure}}, _status),
+    do: failure.message
+
+  defp task_detail(state, %Entry{} = entry, _ui, _status),
+    do: Entry.reason(entry, TaskWorkflow.task_time(state))
+
+  defp task_detail(_state, _entry, _ui, _status), do: nil
+
+  @spec minga_progress(Entry.t() | nil, UIState.t() | nil) ::
+          {non_neg_integer(), pos_integer()} | nil
+  defp minga_progress(%Entry{activity: activity}, _ui), do: Activity.progress(activity)
+  defp minga_progress(nil, %UIState{activity: activity}), do: Activity.progress(activity)
+  defp minga_progress(nil, nil), do: nil
+
   # Both sides are file identities, so a symlinked or differently spelled path is still "here".
-  @spec minga_file(EditorState.t() | map(), pid() | nil) :: {String.t() | nil, boolean()}
-  defp minga_file(
-         %{workspace: %{agent_ui: %UIState{activity: %Activity{} = activity} = ui}},
-         buf
-       ) do
-    case Activity.current_file(activity, Activity.task_author(UIState.task_id(ui))) do
+  @spec minga_file(UIState.t() | nil, String.t() | nil, pid() | nil) ::
+          {String.t() | nil, boolean()}
+  defp minga_file(%UIState{activity: activity}, id, buf) do
+    case Activity.current_file(activity, Activity.task_author(id)) do
       {identity, path} -> {path, is_pid(buf) and identity in Minga.Buffer.file_identities(buf)}
       nil -> {nil, false}
     end
   end
 
-  defp minga_file(_state, _buf), do: {nil, false}
+  defp minga_file(nil, _id, _buf), do: {nil, false}
 
   @spec config_problem(EditorState.t() | map()) :: String.t() | nil
   defp config_problem(%{feedback: %{config_problem: {%Minga.Config.LoadFailure{} = failure, _}}}),
@@ -700,18 +772,18 @@ defmodule MingaEditor.StatusBar.Data do
   defp build_agent_data(state) do
     panel = state.workspace.agent_ui.panel
     queue_focused? = state.workspace.keymap_scope == :queue
-    buf = state.workspace.buffers.active
-    filename = if buf, do: buf_display_name(buf), else: ""
+
+    common =
+      state
+      |> build_common_data(nil, "")
+      |> apply_queue_modeline_name(queue_focused?)
+      |> apply_agent_modeline_theme(state)
 
     %__MODULE__{
-      common:
-        state
-        |> build_common_data(buf, filename)
-        |> apply_queue_modeline_name(queue_focused?)
-        |> apply_agent_modeline_theme(state),
+      common: %{common | conversation_focus?: true},
       content: %StatusAgent{
         model_name: if(panel.model_name != "", do: panel.model_name, else: "Agent"),
-        session_status: agent_session_status(state),
+        session_status: common.status.agent.agent_status,
         message_count: UIState.TranscriptProjection.turn_count(panel.transcript),
         queue_focused?: queue_focused?
       }
@@ -725,12 +797,6 @@ defmodule MingaEditor.StatusBar.Data do
   end
 
   defp apply_queue_modeline_name(common, false), do: common
-
-  @spec agent_session_status(EditorState.t() | map()) :: WorkspaceStatus.t()
-  defp agent_session_status(%EditorState{} = state), do: WorkspaceStatus.active(state)
-
-  defp agent_session_status(state),
-    do: WorkspaceStatus.live_status(agent_state(state), state.workspace.agent_ui)
 
   @spec apply_agent_modeline_theme(Common.t(), EditorState.t() | map()) :: Common.t()
   defp apply_agent_modeline_theme(%Common{} = common, state) do
@@ -897,6 +963,11 @@ defmodule MingaEditor.StatusBar.Data do
       plan_limit: common.plan_limit,
       needs_you_count: common.needs_you_count,
       unreviewed_count: common.unreviewed_count,
+      minga_id: common.minga_id,
+      minga_state: common.minga_state,
+      minga_title: common.minga_title,
+      minga_detail: common.minga_detail,
+      conversation_focus?: common.conversation_focus?,
       review: common.review,
       minga_progress: common.minga_progress,
       minga_file: common.minga_file,
@@ -916,15 +987,9 @@ defmodule MingaEditor.StatusBar.Data do
   defp modeline_selection_info(%StatusSelection{mode: :lines, size: count}), do: {:lines, count}
   defp modeline_selection_info(%StatusSelection{}), do: nil
 
-  # The tasks drawer's count, so the modeline and the drawer never disagree. A failed Agent start has no task yet but
-  # still needs you, so the active workspace's status counts when no task does.
   @spec needs_you_count(EditorState.t() | map(), atom() | nil) :: non_neg_integer()
-  defp needs_you_count(%{agent_connection: %{tasks: tasks}}, agent_status) do
-    case MingaEditor.Agent.Tasks.needs_you_count(tasks) do
-      0 -> active_needs_you(agent_status)
-      count -> count
-    end
-  end
+  defp needs_you_count(%EditorState{} = state, _status),
+    do: WorkspaceStatus.needs_you_count(state)
 
   defp needs_you_count(_state, agent_status), do: active_needs_you(agent_status)
 

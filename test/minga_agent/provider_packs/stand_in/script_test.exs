@@ -58,7 +58,7 @@ defmodule MingaAgent.ProviderPacks.StandIn.ScriptTest do
     end
 
     test "refuses unknown fields, paths outside the project, and two edits to one file" do
-      assert {:error, "turn 1: a turn takes reply, edits, done, not prompt"} =
+      assert {:error, "turn 1: a turn takes reply, edits, done, plan, not prompt"} =
                Script.parse(~s([{"prompt": "hi"}]))
 
       assert {:error, "turn 1: edit 1: \"../x\" is not a path inside the project"} =
@@ -104,6 +104,24 @@ defmodule MingaAgent.ProviderPacks.StandIn.ScriptTest do
     test "a prompt past the end of the script says so" do
       assert [{:text, "The stand-in agent has no scripted turn for prompt 1."}, {:finish, :stop}] =
                Script.respond([], [user("hi")])
+    end
+
+    test "a scripted checklist is written before the real file edit" do
+      plan = %{
+        "expected_revision" => 0,
+        "tasks" => [%{"id" => "edit", "description" => "Edit", "status" => "in_progress"}]
+      }
+
+      script =
+        parse!([%{"plan" => plan, "edits" => [%{"create" => "notes.txt", "text" => "new"}]}])
+
+      first = Script.respond(script, [user("go")])
+      assert [%ToolCall{id: id, name: "todo_write", arguments: ^plan}] = calls(first)
+      assert {:finish, :tool_calls} in first
+      after_plan = Script.respond(script, [user("go"), assistant(first), result(id, "written")])
+
+      assert [%ToolCall{name: "write_file", arguments: %{"path" => "notes.txt"}}] =
+               calls(after_plan)
     end
 
     test "creations need no read and are written at once" do

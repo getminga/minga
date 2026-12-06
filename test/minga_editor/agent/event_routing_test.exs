@@ -407,6 +407,7 @@ defmodule MingaEditor.Agent.EventRoutingTest do
 
       state =
         state
+        |> ScopedInputHelpers.mount_conversation(pid, "task-7")
         |> TraditionalWorkflow.install_agent_ui(ui)
         |> Events.dispatch(pid, {:file_changed, "/tmp/agent-a.ex", "a0", "a1", "t1", "edit"})
         |> Events.dispatch(pid, {:file_changed, "/tmp/agent-b.ex", "b0", "b1", "t2", "edit"})
@@ -424,11 +425,13 @@ defmodule MingaEditor.Agent.EventRoutingTest do
         | target: MingaAgent.Session.ConnectionTarget.new(pid, "task-8", nil, make_ref())
       }
 
+      next_ui = UIState.project_connection(state.workspace.agent_ui, next)
+
       state =
-        TraditionalWorkflow.install_agent_ui(
-          state,
-          UIState.project_connection(state.workspace.agent_ui, next)
-        )
+        state
+        |> Conversations.close("task-7")
+        |> ScopedInputHelpers.mount_conversation(pid, "task-8")
+        |> TraditionalWorkflow.install_agent_ui(next_ui)
 
       assert MingaEditor.StatusBar.Data.from_state(state).common.minga_file == nil
     end

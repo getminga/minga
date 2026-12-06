@@ -544,8 +544,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec source_modeline(SessionState.t()) ::
           {TaskReview.t(), :source, source_selection() | nil} | nil
   defp source_modeline(%SessionState{windows: windows} = workspace) do
-    case mounted_source(workspace) do
-      {review, _, {id, buffer}} when id == windows.active ->
+    # The mounted Review owns its bound source even while another conversation is selected.
+    # Source-selection actions still require their current connection; only the modeline's task identity is independent.
+    case mounted_review(workspace) do
+      {review, _pane, _version, _view, {id, buffer}} when id == windows.active ->
         if WindowTree.member?(windows.tree, id) and
              match?({:ok, %Window{content: {:buffer, ^buffer}}}, Windows.fetch(windows, id)),
            do: {review, :source, source_selection(workspace)}

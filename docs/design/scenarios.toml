@@ -1397,7 +1397,7 @@ exits = [
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
-notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep the turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
+notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder or a source filetype and position. The Minga segment names this conversation's state and opens or closes this exact conversation. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep the turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
 
 [[scenario]]
 id = "minga.conversation.source_link"
@@ -1431,7 +1431,7 @@ exits = [
   { key = "↩", click = "edit", to = "minga.conversation" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline."
+notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret."
 
 [[scenario]]
 id = "minga.subagent.peek"
@@ -1449,7 +1449,7 @@ exits = [
   { key = "↩ in the child composer", click = "Send", to = "minga.subagent.peek" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The inspection shows ]] Next, [[ Prev, za Brief, i Message this subagent and q Close, including compact splits. Return sends only inside the child composer. Each conversation uses its own committed split bounds without covering the other pane."
+notes = "The inspection shows ]] Next, [[ Prev, za Brief, i Message this subagent and q Close, including compact splits. Return sends only inside the child composer. Each conversation uses its own committed split bounds without covering the other pane. The modeline describes the parent conversation, not a source caret."
 
 [[scenario]]
 id = "minga.tasks.list"

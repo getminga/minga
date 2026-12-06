@@ -241,17 +241,25 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
   @spec record_file_activity(EditorState.t(), String.t()) :: EditorState.t()
   defp record_file_activity(state, path) do
     ui = state.workspace.agent_ui
-    identity = Minga.Buffer.file_identity(path)
 
+    TraditionalWorkflow.install_agent_ui(
+      state,
+      project_file_activity(ui, UIState.task_id(ui), path)
+    )
+  end
+
+  @doc "Records an attributed file in the given conversation's activity without changing presentation or focus."
+  @spec project_file_activity(UIState.t(), String.t() | nil, String.t()) :: UIState.t()
+  def project_file_activity(%UIState{} = ui, task_id, path) do
     activity =
       Activity.record_file(
         ui.activity,
-        Activity.task_author(UIState.task_id(ui)),
+        Activity.task_author(task_id),
         path,
-        identity
+        Buffer.file_identity(path)
       )
 
-    TraditionalWorkflow.install_agent_ui(state, UIState.replace_activity(ui, activity))
+    UIState.replace_activity(ui, activity)
   end
 
   @spec track_active_shell_agent_file(EditorState.t(), String.t()) :: EditorState.t()

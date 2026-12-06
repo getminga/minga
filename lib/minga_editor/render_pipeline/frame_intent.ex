@@ -188,7 +188,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
          focused?
        ) do
     MingaEditor.RenderModel.UI.TasksDrawerBuilder.build(
-      state.agent_connection.tasks,
+      MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state),
       ShellState.drawers(shell),
       TaskWorkflow.task_time(state),
       focused?,

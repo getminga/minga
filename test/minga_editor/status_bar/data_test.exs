@@ -423,6 +423,8 @@ defmodule MingaEditor.StatusBar.DataTest do
     ids = Enum.map(left ++ right, & &1.id)
     assert :mode in ids
     refute :filename in ids
+    refute :filetype in ids
+    refute :position in ids
   end
 
   test "threads active_tool_name from state into modeline data and clears it on status changes" do
@@ -574,7 +576,10 @@ defmodule MingaEditor.StatusBar.DataTest do
 
       connection =
         state.agent_connection
-        |> AgentConnection.follow_task(session, 0, title: "inspect source")
+        |> AgentConnection.follow_task(session, 0,
+          title: "inspect source",
+          session_id: @conversation_id
+        )
         |> AgentConnection.observe_task_event(session, {:approval_pending, approval}, 1)
         |> AgentConnection.follow_task(background, 0, title: "update notes")
         |> AgentConnection.observe_task_event(background, {:status_changed, :tool_executing}, 1)
@@ -605,7 +610,15 @@ defmodule MingaEditor.StatusBar.DataTest do
 
       ids = Enum.map(segments.left, & &1.id)
       assert :needs_you in ids
-      assert Enum.find(segments.left, &(&1.id == :minga)).state == :needs_you
+
+      assert %{
+               state: :needs_you,
+               target: {:toggle_agent_conversation, @conversation_id},
+               label: label
+             } = Enum.find(segments.left, &(&1.id == :minga))
+
+      assert label =~ "Task: inspect source"
+      assert label =~ "wants to run a command"
 
       connection = AgentConnection.resolve_task_approval(connection, session, target)
 
@@ -616,6 +629,194 @@ defmodule MingaEditor.StatusBar.DataTest do
 
       assert cleared.common.needs_you_count == 1
       assert cleared.common.status.agent.agent_status == :tool_executing
+    end
+
+    test "the remembered conversation has exact task facts and stale actions refuse" do
+      {state, _buf} = state_with_buffer("source", nil, :text)
+      other = start_supervised!({SilentSession, self()})
+      other_id = "other-goal"
+
+      todos = [
+        %MingaAgent.TodoItem{id: "read", description: "Read", status: :done},
+        %MingaAgent.TodoItem{id: "edit", description: "Edit", status: :in_progress},
+        %MingaAgent.TodoItem{id: "test", description: "Test", status: :pending}
+      ]
+
+      connection =
+        state.agent_connection
+        |> AgentConnection.follow_task(self(), 0,
+          session_id: @conversation_id,
+          title: "Edit source"
+        )
+        |> AgentConnection.observe_task_event(self(), {:status_changed, :thinking}, 1)
+        |> AgentConnection.observe_task_event(self(), {:todo_plan_updated, todos}, 2)
+        |> AgentConnection.follow_task(other, 0, session_id: other_id, title: "Write notes")
+        |> AgentConnection.observe_task_event(other, {:status_changed, :thinking}, 1)
+        |> AgentConnection.observe_task_event(
+          other,
+          {:retry_scheduled, 40_000, "rate limited"},
+          System.os_time(:millisecond)
+        )
+
+      state =
+        %{state | agent_connection: connection}
+        |> with_conversation(self(), :thinking)
+        |> Conversations.open(
+          Conversation.new(other_id, UIState.new())
+          |> Conversation.attach(other)
+        )
+
+      table = :"exact_conversation_#{System.unique_integer([:positive])}"
+      start_supervised!({ModelineSegments, name: table})
+
+      minga = fn state ->
+        data =
+          Data.from_state(state) |> Data.with_modeline_segments(state.appearance.theme, table)
+
+        Enum.find(data.common.status.modeline_segments.left, &(&1.id == :minga))
+      end
+
+      assert %{
+               state: :working,
+               compact: "2/3",
+               label: label,
+               target: {:toggle_agent_conversation, @conversation_id}
+             } = minga.(state)
+
+      assert label =~ "Edit source"
+      assert label =~ "step 2 of 3"
+
+      other_state = Conversations.remember(state, other_id)
+
+      assert %{
+               state: :waiting,
+               compact: "",
+               label: label,
+               target: {:toggle_agent_conversation, ^other_id}
+             } = minga.(other_state)
+
+      assert label =~ "Write notes"
+      assert label =~ "retry in"
+      refute label =~ "Edit source"
+
+      assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+               other_state,
+               {:execute_command, "toggle_agent_conversation:" <> @conversation_id}
+             ) == other_state
+
+      failed_id = make_ref()
+      {connection, _} = AgentConnection.start_task(connection, failed_id, "Third goal", 3)
+      connection = AgentConnection.fail_task_start(connection, failed_id, "Could not start")
+
+      failure =
+        MingaEditor.Agent.StartFailure.timed_out(
+          MingaEditor.Agent.StartRequest.new(true, true, {:prompt, "Third goal", failed_id})
+        )
+
+      failed_ui = UIState.fail_start(UIState.new(), failure)
+
+      state =
+        %{state | agent_connection: connection}
+        |> Conversations.open(Conversation.new("failed-goal", failed_ui))
+
+      assert Data.from_state(state).common.needs_you_count == 1
+
+      connection =
+        AgentConnection.observe_task_event(
+          connection,
+          self(),
+          {:question_requested, :request, "Question"},
+          4
+        )
+
+      assert Data.from_state(%{state | agent_connection: connection}).common.needs_you_count == 2
+
+      connection =
+        AgentConnection.observe_task_event(connection, self(), {:question_answered, :request}, 5)
+
+      assert Data.from_state(%{state | agent_connection: connection}).common.needs_you_count == 1
+
+      approval_session = start_supervised!({SilentSession, self()}, id: :approval)
+      save_session = start_supervised!({SilentSession, self()}, id: :save_wait)
+      approval_target = Target.new("approval-goal", "request", "tool")
+
+      approval =
+        Public.new(approval_target, "shell", %{}, Preview.new(:command, "Review", ["pwd"]))
+
+      connection =
+        connection
+        |> AgentConnection.observe_task_event(
+          self(),
+          {:question_requested, :request, "Question"},
+          6
+        )
+        |> AgentConnection.follow_task(approval_session, 6,
+          title: "Approval goal",
+          session_id: "approval-goal"
+        )
+        |> AgentConnection.observe_task_event(approval_session, {:approval_pending, approval}, 6)
+        |> AgentConnection.follow_task(save_session, 6,
+          title: "Save goal",
+          session_id: "save-goal"
+        )
+        |> AgentConnection.observe_task_event(save_session, {:status_changed, :tool_executing}, 6)
+        |> AgentConnection.observe_task_event(
+          save_session,
+          {:tool_waiting_for_save, "edit", "notes.txt"},
+          6
+        )
+
+      assert Data.from_state(%{state | agent_connection: connection}).common.needs_you_count == 4
+
+      bare_failure =
+        UIState.fail_start(UIState.new(), MingaEditor.Agent.StartFailure.missing_credentials())
+
+      state =
+        %{state | agent_connection: connection}
+        |> Conversations.open(Conversation.new("unbound", bare_failure))
+
+      assert Data.from_state(state).common.needs_you_count == 5
+
+      connection =
+        connection
+        |> AgentConnection.observe_task_event(self(), {:question_answered, :request}, 7)
+        |> AgentConnection.resolve_task_approval(approval_session, approval_target)
+        |> AgentConnection.observe_task_event(save_session, {:tool_interrupted, "edit"}, 7)
+
+      {connection, _} = AgentConnection.start_task(connection, make_ref(), "Next goal", 8)
+      state = %{state | agent_connection: connection}
+
+      # Starting another task retires the failed Tasks row even while the old conversation record remains.
+      assert Data.from_state(state).common.needs_you_count == 1
+
+      alias MingaEditor.Agent.WorkspaceStatus
+      alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
+      alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
+      alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+
+      opened = TasksDrawerWorkflow.open(state)
+      drawer = TraditionalState.drawers(opened.shell_runtime.state)
+
+      model =
+        TasksDrawerBuilder.build(WorkspaceStatus.tasks_for_drawer(opened), drawer, 9, true, nil)
+
+      assert %{
+               id: "failed-conversation:unbound",
+               selected?: true,
+               state: :failed,
+               words: words,
+               age: ""
+             } = Enum.find(model.rows, & &1.selected?)
+
+      assert words =~ "No Agent provider is set up yet"
+      assert Data.from_state(opened).common.needs_you_count == 1
+
+      clicked = TasksDrawerWorkflow.click(opened, "failed-conversation:unbound", "↩")
+      assert Conversations.focused_id(clicked) == "unbound"
+
+      cleared = Conversations.close(opened, "unbound")
+      assert Data.from_state(cleared).common.needs_you_count == 0
+      assert TasksDrawerWorkflow.click(cleared, "failed-conversation:unbound", "↩") == cleared
     end
 
     @tag :tmp_dir
@@ -701,6 +902,11 @@ defmodule MingaEditor.StatusBar.DataTest do
         shell_runtime:
           Runtime.new(Registry.get(:traditional), %MingaEditor.Shell.Traditional.State{})
       }
+
+      state =
+        state
+        |> Conversations.open(Conversation.new("task-1", ui))
+        |> Conversations.remember("task-1")
 
       common = Data.from_state(state).common
       assert {common.minga_file, common.minga_here?} == {tool_path, true}
