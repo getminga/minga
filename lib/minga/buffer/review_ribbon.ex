@@ -276,23 +276,7 @@ defmodule Minga.Buffer.ReviewRibbon do
       |> UndoHistory.offered_review_regions(target, bounds)
       |> Enum.reduce({%{}, nil}, fn {unit, _, _} = piece, {links, previous} ->
         links = Map.put_new(links, unit, [])
-
-        links =
-          case previous do
-            {other, _, _} when unit != other ->
-              if connected?(history, document, previous, piece) do
-                links
-                |> Map.update!(unit, &[other | &1])
-                |> Map.update!(other, &[unit | &1])
-              else
-                links
-              end
-
-            _ ->
-              links
-          end
-
-        {links, piece}
+        {link_adjacent_units(links, history, document, previous, piece), piece}
       end)
 
     {_seen, count} =
@@ -304,6 +288,32 @@ defmodule Minga.Buffer.ReviewRibbon do
 
     count
   end
+
+  @spec link_adjacent_units(
+          %{Provenance.group_id() => [Provenance.group_id()]},
+          UndoHistory.t(),
+          Document.t(),
+          piece() | nil,
+          piece()
+        ) :: %{Provenance.group_id() => [Provenance.group_id()]}
+  defp link_adjacent_units(
+         links,
+         history,
+         document,
+         {other, _, _} = previous,
+         {unit, _, _} = piece
+       )
+       when unit != other do
+    if connected?(history, document, previous, piece) do
+      links
+      |> Map.update!(unit, &[other | &1])
+      |> Map.update!(other, &[unit | &1])
+    else
+      links
+    end
+  end
+
+  defp link_adjacent_units(links, _history, _document, _previous, _piece), do: links
 
   @spec visit_units(
           [Provenance.group_id()],
