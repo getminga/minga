@@ -1323,7 +1323,7 @@ exits = [
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
-notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height."
+notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep the turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
 
 [[scenario]]
 id = "minga.conversation.source_link"
@@ -1636,7 +1636,7 @@ exits = [
   { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
 ]
-notes = "Says what was interrupted and what was already changed. The modeline reads \"Minga stopped\"; the queue is kept; Continue resumes the same task."
+notes = "Says what was interrupted and what was already changed. The modeline reads \"Minga stopped\"; the queue is kept; Continue resumes the same task. The compact terminal composer names Continue and shows its applicable key when it fits."
 
 [[scenario]]
 id = "minga.conversation.folder_recovery"

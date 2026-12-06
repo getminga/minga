@@ -376,7 +376,7 @@ func (m Model) renderAgentHeader(chat protocol.AgentChat, width int) string {
 		right = muted.Render("◌ " + chat.ThinkingLevel)
 	}
 	helpLabel := "[Help]"
-	if width < 24 {
+	if width < 10 {
 		helpLabel = "?"
 	}
 	help := m.zones.Mark(zoneIDAgentHeaderHelp, muted.Render(helpLabel))

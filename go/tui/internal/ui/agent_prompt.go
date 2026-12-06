@@ -14,6 +14,8 @@ type agentComposerPlacement struct {
 	row, col, width, rows                       int
 	maxRows, height, border, prefix, innerWidth int
 	controlsRow                                 int
+	controls                                    agentComposerControlLayout
+	compactHintRow                              bool
 }
 
 func agentPanelHeaderRows(limit int) int {
@@ -34,11 +36,40 @@ func agentComposerAllocation(chat protocol.AgentChat, width, budget int) agentCo
 	if budget <= 0 {
 		return p
 	}
-	p.border = 0
 	if budget >= 4 && width >= 4 {
 		p.border = 1
 	}
 	p.innerWidth = max(width-2*p.border, 1)
+	p.controls = layoutAgentComposerControls(chat, p.innerWidth, 1)
+	// When labels need more room, spend the frame's border rows rather than
+	// permanently taking another row from the transcript.
+	if p.controls.compact {
+		p.border = 0
+		p.innerWidth = max(width, 1)
+		// With only three rows, keep a draft and both action rows. Otherwise
+		// leave at least one row for the transcript.
+		maxControls := max(min(budget-2, 3), 1)
+		if budget == 3 {
+			maxControls = 2
+		}
+		p.controls = layoutAgentComposerControls(chat, p.innerWidth, maxControls)
+		// A second controls row can use one border row; use the other
+		// for remaining whole hints at the same total height.
+		if budget >= 4 && p.controls.rows < 3 {
+			hints := agentComposerKeyHints(chat)
+			for row := range p.controls.rows {
+				used := 0
+				for _, part := range p.controls.parts {
+					if part.label != "" && part.row == row {
+						used = max(used, part.col+lipgloss.Width(part.label))
+					}
+				}
+				_, hints = fitAgentComposerHints(strings.Repeat(" ", used), hints, p.innerWidth)
+			}
+			line, _ := fitAgentComposerHints("", hints, p.innerWidth)
+			p.compactHintRow = line != ""
+		}
+	}
 	if p.innerWidth >= 24 {
 		p.prefix = lipgloss.Width(" ❯ " + agentPromptModeName(chat.PromptVimMode) + gap(spaceXL))
 	} else if p.innerWidth >= 4 {
@@ -49,9 +80,15 @@ func agentComposerAllocation(chat protocol.AgentChat, width, budget int) agentCo
 		padding = 1
 	}
 	p.width = max(p.innerWidth-p.prefix-padding, 1)
-	p.maxRows = max(budget-2*p.border-1, 0)
+	p.maxRows = max(budget-2*p.border-p.controls.rows, 0)
+	if p.compactHintRow {
+		p.maxRows = max(p.maxRows-1, 0)
+	}
 	p.rows = min(max(int(chat.PromptVisibleRows), 1), p.maxRows)
-	p.height = p.rows + 2*p.border + 1
+	p.height = p.rows + 2*p.border + p.controls.rows
+	if p.compactHintRow {
+		p.height++
+	}
 	p.row, p.col = p.border, p.border+p.prefix
 	p.controlsRow = p.border + p.rows
 	return p
@@ -117,7 +154,7 @@ func (m Model) renderAgentComposerWithLimit(chat protocol.AgentChat, width, budg
 			if row, ok := painted.row(index); ok {
 				text = m.renderRowAt(window, row, painted.index(index), index, placement.width, false, 0, nil, "")
 				if index == 0 && row.Text == "" && chat.Prompt == "" {
-					text = lipgloss.NewStyle().Foreground(p.AgentInputPlaceholder()).Background(bg).Italic(true).Render(fit("Ask Minga to edit, explain, search, or run tools", placement.width))
+					text = lipgloss.NewStyle().Foreground(p.AgentInputPlaceholder()).Background(bg).Italic(true).Render(agentComposerPlaceholder(placement.width))
 				}
 			}
 		}
@@ -127,38 +164,41 @@ func (m Model) renderAgentComposerWithLimit(chat protocol.AgentChat, width, budg
 		}
 		lines = append(lines, base.Render(fitStyled(inner, width)))
 	}
-	controlsWidth := agentControlsWidth(chat, placement.innerWidth)
-	_, question, attachments := agentComposerControls(chat, controlsWidth)
-	controls := agentTurnControls(chat, controlsWidth)
-	var labels [4]string
-	for i, control := range controls {
-		labels[i] = control.label
-		if !control.enabled {
-			labels[i] = lipgloss.NewStyle().Foreground(p.Muted()).Background(bg).Render(control.label)
-		}
-	}
-	label := strings.Join(labels[:], agentTurnControlSeparator(controlsWidth))
-	for _, part := range []string{question, attachments} {
-		if part != "" {
-			label += " · " + part
-		}
-	}
-	if placement.innerWidth >= 48 {
-		// Hints are whole or absent, and they are lost from the end: the BEAM sends the most important first.
-		for _, hint := range agentComposerKeyHints(chat) {
-			if lipgloss.Width(label)+lipgloss.Width(hint) > placement.innerWidth {
-				break
+	hints := agentComposerKeyHints(chat)
+	for index := range placement.controls.rows {
+		var label string
+		for _, part := range placement.controls.parts {
+			if part.label == "" || part.row != index {
+				continue
 			}
-			label += hint
+			gapWidth := part.col - lipgloss.Width(label)
+			if gapWidth == lipgloss.Width(" · ") {
+				label += " · "
+			} else {
+				label += strings.Repeat(" ", gapWidth)
+			}
+			text := part.label
+			if !part.enabled {
+				text = lipgloss.NewStyle().Foreground(p.Muted()).Background(bg).Render(text)
+			}
+			label += text
 		}
+		label, hints = fitAgentComposerHints(label, hints, placement.innerWidth)
+		inner := lipgloss.NewStyle().Foreground(p.Accent()).Background(bg).Width(placement.innerWidth).Render(label)
+		if placement.border != 0 {
+			inner = border.Render("│") + inner + border.Render("│")
+		}
+		lines = append(lines, base.Render(inner))
 	}
-	inner := lipgloss.NewStyle().Foreground(p.Accent()).Background(bg).Width(placement.innerWidth).Render(fitStyled(label, placement.innerWidth))
-	if placement.border != 0 {
-		inner = border.Render("│") + inner + border.Render("│")
+	if placement.compactHintRow {
+		hintLine, _ := fitAgentComposerHints("", hints, placement.innerWidth)
+		lines = append(lines, base.Render(lipgloss.NewStyle().Foreground(p.Accent()).Background(bg).Render(hintLine)))
 	}
-	lines = append(lines, base.Render(fitStyled(inner, width)))
 	if placement.border != 0 {
-		lines = append(lines, base.Render(border.Render("╰"+strings.Repeat("─", max(width-2, 0))+"╯")))
+		// The bottom edge is already reserved. Use it for complete remaining
+		// hints, not an extra hint row; Help in the header teaches the rest.
+		hintLine, _ := fitAgentComposerHints("", hints, placement.innerWidth)
+		lines = append(lines, base.Render(border.Render("╰"+hintLine+strings.Repeat("─", max(placement.innerWidth-lipgloss.Width(hintLine), 0))+"╯")))
 	}
 	return lines
 }
@@ -177,43 +217,165 @@ func agentComposerKeyHints(chat protocol.AgentChat) []string {
 	return hints
 }
 
-// agentControlsWidth is the width the composer's controls lay themselves out in.
-// The first key hint is the one the BEAM ranks highest (the stop key while Minga works), so the controls leave
-// room for it: in a narrow composer their words shorten, as they do in a narrower one, before that hint is lost.
-// The drawn row and the mouse zones both use this width, so a click lands on the control it shows.
-func agentControlsWidth(chat protocol.AgentChat, width int) int {
-	hints := agentComposerKeyHints(chat)
-	if width < agentFullTurnLabelsWidth || len(hints) == 0 {
-		return width
+func agentComposerPlaceholder(width int) string {
+	for _, text := range []string{"Ask Minga to edit, explain, search, or run tools", "Ask Minga", "Ask"} {
+		if lipgloss.Width(text) <= width {
+			return text
+		}
 	}
-	return max(width-lipgloss.Width(hints[0]), 1)
+	return ""
 }
 
-func agentComposerControls(chat protocol.AgentChat, width int) (control, question, attachments string) {
-	controls := agentTurnControls(chat, width)
-	control = strings.Join([]string{controls[0].label, controls[1].label, controls[2].label, controls[3].label}, agentTurnControlSeparator(width))
-	used := lipgloss.Width(control)
+func fitAgentComposerHints(label string, hints []string, width int) (string, []string) {
+	for len(hints) > 0 {
+		hint := hints[0]
+		if label == "" {
+			hint = strings.TrimPrefix(hint, " · ")
+		}
+		if lipgloss.Width(label)+lipgloss.Width(hint) > width {
+			break
+		}
+		label += hint
+		hints = hints[1:]
+	}
+	return label, hints
+}
+
+type agentComposerControlKind int
+
+const (
+	agentControlSend agentComposerControlKind = iota
+	agentControlSteer
+	agentControlQueue
+	agentControlStop
+	agentControlQuestion
+	agentControlAttachments
+)
+
+type agentComposerControlPart struct {
+	agentTurnControl
+	kind     agentComposerControlKind
+	row, col int
+}
+
+type agentComposerControlLayout struct {
+	parts   [6]agentComposerControlPart
+	rows    int
+	compact bool
+}
+
+// Try complete labels first, including in split panes. Only shorten Queue
+// Next or use the original glyphs when even wrapping cannot fit the budget.
+// Each label is an indivisible hit target.
+func layoutAgentComposerControls(chat protocol.AgentChat, width, maxRows int) agentComposerControlLayout {
+	controls := agentTurnControls(chat)
+	separator := " · "
+	if width < agentSpacedTurnLabelsWidth {
+		separator = gap(spaceXS)
+	}
+	pack := func(controls [4]agentTurnControl, separator string) (agentComposerControlLayout, int, bool) {
+		layout := agentComposerControlLayout{rows: 1}
+		col := 0
+		for i, control := range controls {
+			size := lipgloss.Width(control.label)
+			if size == 0 {
+				continue
+			}
+			if size > width {
+				return layout, col, false
+			}
+			start := col
+			if col != 0 {
+				start += lipgloss.Width(separator)
+			}
+			if start+size > width {
+				layout.rows++
+				start = 0
+			}
+			if layout.rows > maxRows {
+				return layout, col, false
+			}
+			layout.parts[i] = agentComposerControlPart{control, agentComposerControlKind(i), layout.rows - 1, start}
+			col = start + size
+		}
+		return layout, col, true
+	}
+	layout, used, ok := pack(controls, separator)
+	if !ok {
+		controls[2].label = "Queue"
+		layout, used, ok = pack(controls, gap(spaceXS))
+		layout.compact = true
+	}
+	if !ok {
+		controls[0].label = "↑"
+		if agentTurnControls(chat)[0].label == "Continue" {
+			controls[0].label = "▶"
+		}
+		controls[1].label, controls[2].label, controls[3].label = "↪", "+", "■"
+		if width < 4 {
+			controls[1].label, controls[2].label = "", ""
+			if width == 1 {
+				if agentHasActiveTurn(chat.Status) {
+					controls[0].label = ""
+				} else {
+					controls[3].label = ""
+				}
+			}
+		}
+		separator = ""
+		if width >= 7 {
+			separator = gap(spaceXS)
+		}
+		layout, used, _ = pack(controls, separator)
+		layout.compact = true
+	}
+	// Do not crowd out a question or a nonempty attachment offer to fit
+	// turn labels. The border can make room for a second controls row.
+	auxWidth := 0
+	if chat.QuestionOffer != 0 {
+		auxWidth += lipgloss.Width(" · Answer question")
+	}
+	if chat.QuestionOffer != 0 || chat.DraftAttachmentCount != 0 {
+		auxWidth += lipgloss.Width(" · " + shortAgentAttachmentLabel(chat.DraftAttachmentCount))
+	}
+	if width-used < auxWidth {
+		if layout.rows < maxRows {
+			layout.rows++
+			used = 0
+		} else {
+			layout.compact = true
+		}
+	}
+	appendPart := func(kind agentComposerControlKind, label string) {
+		if label != "" {
+			start := used
+			if used != 0 {
+				start += lipgloss.Width(" · ")
+			}
+			layout.parts[kind] = agentComposerControlPart{agentTurnControl{label, true}, kind, layout.rows - 1, start}
+			used = start + lipgloss.Width(label)
+		}
+	}
 	if chat.QuestionOffer != 0 {
 		remaining := width - used
-		// Reserve the smallest visible attachment action whenever both can fit.
+		if used == 0 {
+			remaining += lipgloss.Width(" · ")
+		}
 		attachmentWidth := 3 + len(shortAgentAttachmentLabel(chat.DraftAttachmentCount))
 		if remaining >= attachmentWidth+4 {
 			remaining -= attachmentWidth
 		}
 		switch {
 		case remaining >= 3+len("Answer question"):
-			question = "Answer question"
+			appendPart(agentControlQuestion, "Answer question")
 		case remaining >= 3+len("Question"):
-			question = "Question"
+			appendPart(agentControlQuestion, "Question")
 		case remaining >= 4:
-			question = "?"
-		}
-		if question != "" {
-			used += lipgloss.Width(" · ") + len(question)
+			appendPart(agentControlQuestion, "?")
 		}
 	}
-	attachments = agentComposerAttachmentLabel(width, used, chat.DraftAttachmentCount)
-	return control, question, attachments
+	appendPart(agentControlAttachments, agentComposerAttachmentLabel(width, used, chat.DraftAttachmentCount))
+	return layout
 }
 
 func agentComposerAttachmentLabel(width, actionWidth int, count byte) string {
@@ -221,7 +383,10 @@ func agentComposerAttachmentLabel(width, actionWidth int, count byte) string {
 	if count > 0 {
 		full += " (" + strconv.Itoa(int(count)) + ")"
 	}
-	available := width - actionWidth - 3
+	available := width - actionWidth
+	if actionWidth != 0 {
+		available -= lipgloss.Width(" · ")
+	}
 	if available >= len(full) {
 		return full
 	}
@@ -239,42 +404,19 @@ func shortAgentAttachmentLabel(count byte) string {
 	return "+" + strconv.Itoa(int(count))
 }
 
-const agentFullTurnLabelsWidth = 48
+const agentSpacedTurnLabelsWidth = 48
 
 type agentTurnControl struct {
 	label   string
 	enabled bool
 }
 
-func agentTurnControlSeparator(width int) string {
-	if width >= agentFullTurnLabelsWidth {
-		return " · "
-	}
-	if width >= 7 {
-		return " "
-	}
-	return ""
-}
-
-func agentTurnControls(chat protocol.AgentChat, width int) [4]agentTurnControl {
+func agentTurnControls(chat protocol.AgentChat) [4]agentTurnControl {
 	active := agentHasActiveTurn(chat.Status)
 	labels := [4]string{"Send", "Steer", "Queue Next", "Stop"}
-	switch {
-	case width == 1 && active:
-		labels = [4]string{"", "", "", "■"}
-	case width == 1:
-		labels = [4]string{"↑", "", "", ""}
-	case width < 4:
-		labels = [4]string{"↑", "", "", "■"}
-	case width < agentFullTurnLabelsWidth:
-		labels = [4]string{"↑", "↪", "+", "■"}
-	}
 	continuable := !active && chat.ContinueTarget.SessionID != "" && chat.Lifecycle == protocol.AgentChatConversation
 	if continuable {
-		labels[0] = "▶"
-		if width >= agentFullTurnLabelsWidth {
-			labels[0] = "Continue"
-		}
+		labels[0] = "Continue"
 	}
 	draft := chat.PromptPresentation != 0 && chat.Prompt != ""
 	queue := active && draft && chat.QueueTarget.Sequence != 0
@@ -350,55 +492,66 @@ func (m Model) presentedComposerHandler() func(tea.MouseClickMsg) {
 		return nil
 	}
 	start, y := m.layout.body.X+p.col-p.prefix, m.layout.body.Y+p.controlsRow
-	controlsWidth := agentControlsWidth(chat, p.innerWidth)
-	controls := agentTurnControls(chat, controlsWidth)
-	var startCells, endCells [4]int
-	separator := lipgloss.Width(agentTurnControlSeparator(controlsWidth))
-	width := 0
-	for i, control := range controls {
-		startCells[i] = width
-		endCells[i] = width + lipgloss.Width(control.label)
-		width = endCells[i] + separator
+	// Capture the actual cells and semantic offers from this View. A later
+	// resize or replacement turn must never reinterpret these coordinates.
+	type hit struct {
+		box    uiRect
+		packet []byte
 	}
-	width = min(endCells[3], p.innerWidth)
-	var cells uint64
-	for cell := range width {
-		x := start + cell
-		if m.layout.body.Contains(x, y) && !m.editorTextOccluded(x, y) {
-			cells |= 1 << cell
+	var hits []hit
+	for _, part := range p.controls.parts {
+		if !part.enabled {
+			continue
+		}
+		var packet []byte
+		switch part.kind {
+		case agentControlSend:
+			if chat.ContinueTarget.SessionID != "" {
+				packet = protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)
+			} else {
+				packet = protocol.EncodeGUIAgentComposerSubmit(chat.PromptPresentation, chat.DraftAttachmentOffer)
+			}
+		case agentControlSteer, agentControlQueue:
+			packet = protocol.EncodeGUIAgentComposerQueue(chat.PromptPresentation, chat.DraftAttachmentOffer, part.kind == agentControlQueue, chat.QueueTarget)
+		case agentControlStop:
+			packet = protocol.EncodeGUIAgentStopTurn(chat.StopTarget)
+		case agentControlQuestion:
+			packet = protocol.EncodeGUIAgentOpenQuestion(chat.QuestionOffer)
+		case agentControlAttachments:
+			packet = protocol.EncodeGUIExecuteCommand("agent_draft_attachments")
+		}
+		hits = append(hits, hit{uiRect{X: start + part.col, Y: y + part.row, Width: lipgloss.Width(part.label), Height: 1}, packet})
+	}
+	var visible []uiRect
+	for row := range p.height - p.border - p.rows {
+		ry := y + row
+		first := -1
+		for cell := 0; cell <= p.innerWidth; cell++ {
+			x := start + cell
+			if cell < p.innerWidth && m.layout.body.Contains(x, ry) && !m.editorTextOccluded(x, ry) {
+				if first < 0 {
+					first = x
+				}
+			} else if first >= 0 {
+				visible = append(visible, uiRect{X: first, Y: ry, Width: x - first, Height: 1})
+				first = -1
+			}
 		}
 	}
-	if cells == 0 {
-		return nil
-	}
-	generation, offer := chat.PromptPresentation, chat.DraftAttachmentOffer
-	stopTarget, queueTarget := chat.StopTarget, chat.QueueTarget
-	continueTarget := chat.ContinueTarget
 	claim := m.presentedClick
 	return func(click tea.MouseClickMsg) {
-		if click.Y == y {
-			cell := click.X - start
-			if cell >= 0 && cell < width && cells&(1<<cell) != 0 {
-				claim.claimed = true
-				for i, control := range controls {
-					if !control.enabled || cell < startCells[i] || cell >= endCells[i] {
-						continue
-					}
-					switch i {
-					case 0:
-						if continueTarget.SessionID != "" {
-							claim.packet = protocol.EncodeGUIAgentContinueTurn(continueTarget)
-						} else {
-							claim.packet = protocol.EncodeGUIAgentComposerSubmit(generation, offer)
-						}
-					case 1, 2:
-						claim.packet = protocol.EncodeGUIAgentComposerQueue(generation, offer, i == 2, queueTarget)
-					case 3:
-						claim.packet = protocol.EncodeGUIAgentStopTurn(stopTarget)
-					}
+		for _, cell := range visible {
+			if !cell.Contains(click.X, click.Y) {
+				continue
+			}
+			claim.claimed = true
+			for _, hit := range hits {
+				if hit.box.Contains(click.X, click.Y) {
+					claim.packet = hit.packet
 					break
 				}
 			}
+			return
 		}
 	}
 }
@@ -407,30 +560,9 @@ func (m Model) agentComposerControlPacket(msg tea.MouseMsg) ([]byte, bool) {
 	p, ok := m.agentPromptPlacement()
 	mouse := msg.Mouse()
 	x, y := m.layout.body.Translate(mouse.X, mouse.Y)
-	if !ok {
-		return nil, false
-	}
-	chat, _ := m.agentChat()
-	control, question, attachments := agentComposerControls(chat, agentControlsWidth(chat, p.innerWidth))
-	controlWidth := lipgloss.Width(control)
 	start := p.col - p.prefix
-	if y != p.controlsRow || x < start {
-		return nil, false
-	}
-	attachmentStart := start + controlWidth + lipgloss.Width(" · ")
-	if question != "" {
-		if x >= attachmentStart && x < attachmentStart+len(question) {
-			return protocol.EncodeGUIAgentOpenQuestion(chat.QuestionOffer), true
-		}
-		attachmentStart += len(question) + lipgloss.Width(" · ")
-	}
-	if attachments != "" && x >= attachmentStart && x < attachmentStart+len(attachments) {
-		return protocol.EncodeGUIExecuteCommand("agent_draft_attachments"), true
-	}
-	if x >= start+controlWidth {
-		return nil, false
-	}
-	return nil, true // Turn controls use the last flushed View, never the newer model.
+	// Only the last flushed View can activate composer controls.
+	return nil, ok && y >= p.controlsRow && y < p.controlsRow+p.height-p.border-p.rows && x >= start && x < start+p.innerWidth
 }
 
 func (m Model) agentPromptTextTargetAt(screenX, screenY int, captured bool) (editorTextTarget, bool) {
