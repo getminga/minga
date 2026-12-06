@@ -24,6 +24,7 @@ defmodule MingaEditor.Integration.SearchOriginTest do
     for {query, finish, expected_cursor} <- [
           {"/matchingZ", "<CR>", {0, 2}},
           {"/matchingZ", "<Esc>", {0, 2}},
+          {"/matching", "<C-g>", {0, 2}},
           {"/matching", "<CR>", {1, 0}}
         ] do
       send_keys_sync(ctx, "gg0l" <> query)

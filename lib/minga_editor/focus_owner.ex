@@ -52,9 +52,8 @@ defmodule MingaEditor.FocusOwner do
   def buffer_edit_target(%EditorState{} = state) do
     # Help covers the keyboard without changing the underlying wire focus
     # surface, just as a local minibuffer can retain the editor's responder.
-    if AgentHelp.active?(state) or Minga.Editing.minibuffer_mode?(state) or
-         Minga.Editing.in_leader?(state) or
-         state.workspace.editing.mode in [:substitute_confirm, :tool_confirm, :extension_confirm] do
+    if AgentHelp.active?(state) or Minga.Editing.prompt_mode?(state) or
+         Minga.Editing.in_leader?(state) do
       :none
     else
       buffer_owner(derive(state).surface, state)

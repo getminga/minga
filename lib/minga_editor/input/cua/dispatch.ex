@@ -7,6 +7,8 @@ defmodule MingaEditor.Input.CUA.Dispatch do
   `EditingModel.CUA.process_key/2` and dispatches the resulting
   commands through `MingaEditor.Commands.execute/2`.
 
+  Editing-model-independent prompts still use the shared mode FSM.
+
   Unlike the vim `ModeFSM` path, CUA dispatch doesn't need:
   - Mode transitions (CUA has no modes)
   - Change recording for dot-repeat (CUA doesn't have dot-repeat)
@@ -32,6 +34,16 @@ defmodule MingaEditor.Input.CUA.Dispatch do
   @spec handle_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
   def handle_key(state, codepoint, modifiers) do
+    if Minga.Editing.prompt_mode?(state) do
+      MingaEditor.Input.ModeFSM.handle_key(state, codepoint, modifiers)
+    else
+      dispatch_document_key(state, codepoint, modifiers)
+    end
+  end
+
+  @spec dispatch_document_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
+          MingaEditor.Input.Handler.result()
+  defp dispatch_document_key(state, codepoint, modifiers) do
     key = {codepoint, modifiers}
     editing = state.workspace.editing
     cua_state = Minga.Editing.Model.CUA.from_editor(editing.mode, editing.mode_state)

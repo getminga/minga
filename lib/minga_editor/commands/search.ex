@@ -732,7 +732,8 @@ defmodule MingaEditor.Commands.Search do
         state
         | workspace:
             MingaEditor.Session.State.transition_mode(state.workspace, :search, %SearchState{
-              direction: :forward
+              direction: :forward,
+              original_cursor: Buffer.cursor(state.workspace.buffers.active)
             })
       }
     end

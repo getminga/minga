@@ -40,6 +40,7 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
     surface = FocusOwner.derive(state).surface
 
     cond do
+      Minga.Editing.prompt_mode?(state) -> :overlay
       surface not in @surfaces -> :overlay
       # The focused list drawers take keys ahead of other surfaces and do not take text.
       surface in [:tasks, :diagnostics, :quickfix, :output] -> :no_text
