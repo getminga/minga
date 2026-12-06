@@ -39,7 +39,7 @@ func (m Model) renderWindowLabel(identity generated.PaneFileIdentity, width int)
 		nameStyle = base.Bold(true).Foreground(palette.slotOr(byte(generated.ColorRoleText), themeEditorFG))
 	}
 
-	separation := gap(spaceXL)
+	separation := gap(windowLabelGap)
 	marker, markerWidth := "", 0
 	if identity.Flags&protocol.FileIdentityModified != 0 {
 		marker = gap(spaceSM) + "●"
@@ -87,7 +87,7 @@ func (m Model) renderReviewWindowLabel(identity generated.PaneFileIdentity, sour
 	nameStyle := base.Bold(true).Foreground(palette.slotOr(byte(generated.ColorRoleText), themeEditorFG))
 	directoryStyle := base.Foreground(palette.slotOr(byte(generated.ColorRoleTextMuted), themeTabInactiveFG))
 	positionStyle := base.Foreground(palette.slotOr(byte(generated.ColorRoleMinga), themeEditorFG))
-	separation := gap(spaceXL)
+	separation := gap(windowLabelGap)
 	name := sanitizeTerminalText(identity.Basename)
 	if identity.Flags&protocol.FileIdentityModified != 0 {
 		name = "●" + gap(spaceSM) + name

@@ -122,15 +122,48 @@ func TestWhichKeySectionsFormColumnsFilledTopToBottom(t *testing.T) {
 }
 
 func TestWhichKeyNarrowTerminalTruncatesLabelsWithEllipsisAndKeepsRowsInside(t *testing.T) {
-	model := whichKeyModel(60, 24)
-	popup := ansi.Strip(model.renderFloatingWhichKey(whichKeyFixture()))
-	for _, line := range strings.Split(popup, "\n") {
-		if got := lipgloss.Width(line); got != 60 {
-			t.Fatalf("every row should be exactly the terminal width, got %d: %q", got, line)
+	for _, width := range []uint16{60, 18} {
+		model := whichKeyModel(width, 24)
+		layer := model.floatingWhichKeyLayer()
+		popup := ansi.Strip(layer.GetContent())
+		lines := strings.Split(popup, "\n")
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got != int(width) {
+				t.Fatalf("every row should be exactly %d columns, got %d: %q", width, got, line)
+			}
+			left, right := "│", "│"
+			if i == 0 {
+				left, right = "╭", "╮"
+			} else if i == len(lines)-1 {
+				left, right = "╰", "╯"
+			}
+			if !strings.HasPrefix(line, left) || !strings.HasSuffix(line, right) {
+				t.Fatalf("border must stay at the panel edges: %q", line)
+			}
 		}
-	}
-	if !strings.Contains(popup, "…") {
-		t.Fatalf("a label that does not fit should end in an ellipsis:\n%s", popup)
+		if !strings.Contains(popup, "…") {
+			t.Fatalf("a label that does not fit should end in an ellipsis:\n%s", popup)
+		}
+		if !strings.Contains(lines[0], "SPC ›") || strings.Contains(lines[len(lines)-1], "esc close") != (width == 60) {
+			t.Fatalf("breadcrumb and hints did not fit as expected:\n%s", popup)
+		}
+		click := func(x, y int) ([]byte, bool) {
+			return model.whichKeyMousePacket(tea.MouseClickMsg(tea.Mouse{X: x, Y: layer.GetY() + y, Button: tea.MouseLeft}))
+		}
+		if !strings.HasPrefix(lines[2], "│ a ") {
+			t.Fatalf("first entry should start under its section heading: %q", lines[2])
+		}
+		if packet, ok := click(2, 2); !ok || string(packet) != string(protocol.EncodeGUIWhichKeyPress("SPC a", 'a', 0)) {
+			t.Fatalf("narrow first entry click = %v %q", ok, packet)
+		}
+		if packet, ok := click(2, 0); !ok || string(packet) != string(protocol.EncodeGUIWhichKeyBack("SPC")) {
+			t.Fatalf("narrow breadcrumb click = %v %q", ok, packet)
+		}
+		for _, x := range []int{0, int(width) - 1} {
+			if packet, ok := click(x, 2); !ok || packet != nil {
+				t.Fatalf("narrow border click should be swallowed, got %v %q", ok, packet)
+			}
+		}
 	}
 }
 
@@ -179,21 +212,22 @@ func TestWhichKeyCountsDrawInTheRoleTheirToneNames(t *testing.T) {
 			t.Fatalf("tone %d should draw the count in %s: %q", c.tone, c.rgb, cell)
 		}
 	}
-	if border := model.whichKeyTopBorder(whichKeyFixture(), 120); !strings.Contains(border, "38;2;239;159;118m· 1 needs you") {
+	if border, _, _ := strings.Cut(model.renderFloatingWhichKey(whichKeyFixture()), "\n"); !strings.Contains(border, "38;2;239;159;118m· 1 needs you") {
 		t.Fatalf("the breadcrumb count should draw in its tone's role: %q", border)
 	}
 }
 
 func TestWhichKeyBreadcrumbTitleIsBold(t *testing.T) {
 	model := whichKeyModel(120, 24)
-	border := model.whichKeyTopBorder(whichKeyFixture(), 120)
+	border, _, _ := strings.Cut(model.renderFloatingWhichKey(whichKeyFixture()), "\n")
 	title := lipgloss.NewStyle().Bold(true).Foreground(model.palette().PopupText()).Background(model.palette().PopupSurface()).Render("Minga")
 	if !strings.Contains(border, strings.TrimSuffix(title, "\x1b[m")) {
 		t.Fatalf("the open group's name should be bold: %q", border)
 	}
-	root := protocol.WhichKey{Breadcrumb: []generated.WhichKeyCrumb{{Key: "SPC", Label: "Leader", Path: "SPC"}}}
+	root := whichKeyFixture()
+	root.Breadcrumb = []generated.WhichKeyCrumb{{Key: "SPC", Label: "Leader", Path: "SPC"}}
 	leader := lipgloss.NewStyle().Bold(true).Foreground(model.palette().PopupText()).Background(model.palette().PopupSurface()).Render("Leader")
-	if border := model.whichKeyTopBorder(root, 120); !strings.Contains(border, strings.TrimSuffix(leader, "\x1b[m")) {
+	if border, _, _ := strings.Cut(model.renderFloatingWhichKey(root), "\n"); !strings.Contains(border, strings.TrimSuffix(leader, "\x1b[m")) {
 		t.Fatalf("the root title should be bold: %q", border)
 	}
 }

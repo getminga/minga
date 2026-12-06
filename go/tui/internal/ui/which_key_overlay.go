@@ -357,13 +357,19 @@ func (m Model) renderFloatingWhichKey(which protocol.WhichKey) string {
 	}
 
 	border := lipgloss.NewStyle().Foreground(p.PopupBorder()).Background(p.PopupSurface())
+	shape, ok := whichKeyCorner.border()
+	if !ok {
+		// Keep the breadcrumb and hint rows even when the corner treatment draws no rule.
+		shape = lipgloss.HiddenBorder()
+	}
+	left, right := border.Render(shape.Left), border.Render(shape.Right)
 	pad := surface.Render(strings.Repeat(" ", inset))
 	lines := make([]string, 0, len(body)+2)
-	lines = append(lines, m.whichKeyTopBorder(which, outer))
+	lines = append(lines, m.whichKeyTopBorder(which, outer, shape))
 	for _, line := range body {
-		lines = append(lines, border.Render("│")+pad+line+pad+border.Render("│"))
+		lines = append(lines, left+pad+line+pad+right)
 	}
-	lines = append(lines, m.whichKeyBottomBorder(which, outer))
+	lines = append(lines, m.whichKeyBottomBorder(which, outer, shape))
 	return strings.Join(lines, "\n")
 }
 
@@ -418,7 +424,7 @@ func (m Model) renderWhichKeyEntry(entry generated.WhichKeyEntry, column whichKe
 
 // whichKeyTopBorder draws the breadcrumb in the panel's top border: `╭ SPC › a Minga · 1 needs you ─────╮`. The
 // breadcrumb starts in column 2, the panel's leading edge, where section names and keys start (anatomy rule 1).
-func (m Model) whichKeyTopBorder(which protocol.WhichKey, width int) string {
+func (m Model) whichKeyTopBorder(which protocol.WhichKey, width int, shape lipgloss.Border) string {
 	p := m.palette()
 	border := lipgloss.NewStyle().Foreground(p.PopupBorder()).Background(p.PopupSurface())
 	keyStyle := textSmall.style(p).Foreground(p.slotOr(byte(generated.ColorRoleFocus), themeAccent)).Background(p.PopupSurface())
@@ -451,11 +457,11 @@ func (m Model) whichKeyTopBorder(which protocol.WhichKey, width int) string {
 		title = ansi.Truncate(title, room, "…")
 	}
 	fill := max(width-2-lipgloss.Width(title), 0)
-	return border.Render("╭") + title + border.Render(strings.Repeat("─", fill)+"╮")
+	return border.Render(shape.TopLeft) + title + border.Render(strings.Repeat(shape.Top, fill)+shape.TopRight)
 }
 
 // whichKeyBottomBorder draws the panel's own keys right-aligned in the bottom border: `╰──── ⌫ back  esc close ─╯`.
-func (m Model) whichKeyBottomBorder(which protocol.WhichKey, width int) string {
+func (m Model) whichKeyBottomBorder(which protocol.WhichKey, width int, shape lipgloss.Border) string {
 	p := m.palette()
 	border := lipgloss.NewStyle().Foreground(p.PopupBorder()).Background(p.PopupSurface())
 	keyStyle := textSmall.style(p).Foreground(p.slotOr(byte(generated.ColorRoleFocus), themeAccent)).Background(p.PopupSurface())
@@ -474,7 +480,7 @@ func (m Model) whichKeyBottomBorder(which protocol.WhichKey, width int) string {
 		text = ""
 	}
 	fill := max(width-3-lipgloss.Width(text), 0)
-	return border.Render("╰"+strings.Repeat("─", fill)) + text + border.Render("─╯")
+	return border.Render(shape.BottomLeft+strings.Repeat(shape.Bottom, fill)) + text + border.Render(shape.Bottom+shape.BottomRight)
 }
 
 // whichKeyCountColor is the colour role a count's tone names: the needs-you and failure state roles, as the modeline
