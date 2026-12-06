@@ -1401,6 +1401,33 @@ defmodule MingaEditor.MouseTest do
       assert BufferProcess.content(buffer) == "a😀b\nsecond"
     end
 
+    test "clicking the already active source returns keyboard ownership while Git Status remains mounted" do
+      {state, buffer} = start_mouse_state("a😀b\nsecond")
+      alias MingaEditor.Shell.Traditional.SidebarWorkflow
+      alias MingaEditor.GitStatus.Panel
+
+      state =
+        state
+        |> SidebarWorkflow.replace_git_status(Panel.new(%{entries: []}))
+        |> SidebarWorkflow.select("git_status")
+        |> MingaEditor.State.focus_keymap_scope(:git_status)
+
+      panel = SidebarWorkflow.git_status_panel(state)
+      assert %{surface: :git_status} = MingaEditor.FocusOwner.derive(state)
+      window = state.workspace.windows.active
+      event = text_event(state, :press)
+      target = text_target(state, buffer, BufferProcess.version(buffer), {0, 5})
+
+      state = Mouse.handle_text_event(state, event, target)
+
+      assert %{surface: :editor} = MingaEditor.FocusOwner.derive(state)
+      assert SidebarWorkflow.active_id(state) == "git_status"
+      assert SidebarWorkflow.git_status_panel(state) == panel
+      assert state.workspace.windows.active == window
+      assert BufferProcess.cursor(buffer) == {0, 5}
+      assert BufferProcess.content(buffer) == "a😀b\nsecond"
+    end
+
     test "a source-version change rejects the resolved position before moving" do
       {state, buffer} = start_mouse_state("alpha\nbeta")
       stale_version = BufferProcess.version(buffer)

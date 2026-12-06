@@ -59,17 +59,22 @@ func applyFileTreeSelection(chrome map[byte]protocol.ChromePayload, selection pr
 
 // The selected sidebar metadata, not the presence of retained tree rows,
 // decides what the native leading slot contains.
-func activeFileTree(s scene) (protocol.Sidebar, protocol.FileTree, bool) {
+func activeSidebar(s scene) (protocol.Sidebar, bool) {
 	sidebars := s.chrome[generated.OPGuiSidebars].Sidebars
-	tree := s.chrome[generated.OPGuiFileTree].Tree
-	if sidebars.Visible && sidebars.ActiveID != "" && tree.Visible {
+	if sidebars.Visible && sidebars.ActiveID != "" {
 		for _, item := range sidebars.Items {
-			if item.ID == sidebars.ActiveID && item.Visible && item.SemanticKind == "file_tree" {
-				return item, tree, true
+			if item.ID == sidebars.ActiveID && item.Visible {
+				return item, true
 			}
 		}
 	}
-	return protocol.Sidebar{}, protocol.FileTree{}, false
+	return protocol.Sidebar{}, false
+}
+
+func activeFileTree(s scene) (protocol.Sidebar, protocol.FileTree, bool) {
+	item, visible := activeSidebar(s)
+	tree := s.chrome[generated.OPGuiFileTree].Tree
+	return item, tree, visible && item.SemanticKind == "file_tree" && tree.Visible
 }
 
 type fileTreeEditIdentity struct {
@@ -126,23 +131,45 @@ type fileTreeView struct {
 	paint            glib.SignalHandle
 }
 
-func (f *frontend) publishSidebar() {
-	item, tree, visible := activeFileTree(f.scene)
-	if f.sidebar != nil && (!visible || f.sidebar.id != item.ID) {
+func (f *frontend) publishSidebar(keyframe bool) {
+	treeItem, tree, treeVisible := activeFileTree(f.scene)
+	gitItem, git, gitVisible := activeGitStatus(f.scene)
+	hadSidebar := f.sidebar != nil || f.gitSidebar != nil
+	if f.sidebar != nil && (!treeVisible || f.sidebar.id != treeItem.ID) {
 		f.sidebar = nil // retire callbacks before unmounting native widgets
 		f.split.SetStartChild(nil)
 	}
-	if !visible {
-		return
+	if f.gitSidebar != nil && (!gitVisible || f.gitSidebar.id != gitItem.ID || keyframe) {
+		f.gitSidebar = nil
+		f.split.SetStartChild(nil)
 	}
-	if f.sidebar == nil {
-		ui := f.newFileTree(item.ID)
-		f.split.SetStartChild(ui.panel)
-		f.sidebar = ui
-		f.sidebarPreferred = clamp(max(240, int(item.PreferredWidth)*max(1, f.cellWidth)), 180, 560)
-		f.resizeSidebar()
+	switch {
+	case treeVisible:
+		if f.sidebar == nil {
+			ui := f.newFileTree(treeItem.ID)
+			f.split.SetStartChild(ui.panel)
+			f.sidebar = ui
+			f.mountSidebar(treeItem, hadSidebar)
+		}
+		f.sidebar.update(f, tree)
+	case gitVisible:
+		if f.gitSidebar == nil {
+			ui := f.newGitStatus(gitItem.ID)
+			f.split.SetStartChild(ui.panel)
+			f.gitSidebar = ui
+			f.mountSidebar(gitItem, hadSidebar)
+		}
+		f.gitSidebar.update(f, git)
 	}
-	f.sidebar.update(f, tree)
+}
+
+func (f *frontend) mountSidebar(item protocol.Sidebar, replacing bool) {
+	preferred := max(240, int(item.PreferredWidth)*max(1, f.cellWidth))
+	if replacing {
+		preferred = max(preferred, f.sidebarPreferred)
+	}
+	f.sidebarPreferred = clamp(preferred, 180, 560)
+	f.resizeSidebar()
 }
 
 // available excludes the native divider. Keep a readable editor wherever
@@ -165,7 +192,7 @@ func (f *frontend) sidebarSpace() int {
 }
 
 func (f *frontend) resizeSidebar() {
-	if f.sidebar == nil || f.sizingSidebar {
+	if (f.sidebar == nil && f.gitSidebar == nil) || f.sizingSidebar {
 		return
 	}
 	f.sidebarAvailable = f.sidebarSpace()
@@ -178,7 +205,7 @@ func (f *frontend) resizeSidebar() {
 }
 
 func (f *frontend) sidebarPositionChanged() {
-	if f.sidebar == nil || f.sizingSidebar {
+	if (f.sidebar == nil && f.gitSidebar == nil) || f.sizingSidebar {
 		return
 	}
 	if available := f.sidebarSpace(); available == f.sidebarAvailable {

@@ -3,8 +3,7 @@ defmodule MingaEditor.GitStatus.TUIState do
   TUI-only value owner for the Traditional Git-status sidebar.
 
   The shared git status panel data stays frontend-neutral. This struct tracks
-  terminal presentation concerns such as cursor position, collapsed sections,
-  and pending TUI confirmations.
+  terminal presentation concerns such as cursor position and collapsed sections.
   """
 
   alias Minga.Git.StatusEntry
@@ -15,21 +14,17 @@ defmodule MingaEditor.GitStatus.TUIState do
   defstruct [
     :cursor_index,
     :collapsed,
-    pending_prefix: nil,
-    discard_confirmation: nil
+    pending_prefix: nil
   ]
 
   @type flat_entry ::
           {:section_header, atom(), non_neg_integer()}
           | {:file, atom(), StatusEntry.t()}
 
-  @type discard_confirmation :: {Panel.id(), String.t(), 0..3} | nil
-
   @type t :: %__MODULE__{
           cursor_index: non_neg_integer(),
           collapsed: %{atom() => true},
-          pending_prefix: Bindings.node_t() | nil,
-          discard_confirmation: discard_confirmation()
+          pending_prefix: Bindings.node_t() | nil
         }
 
   @sections [:conflicts, :staged, :changes, :untracked]
@@ -89,16 +84,6 @@ defmodule MingaEditor.GitStatus.TUIState do
     end
   end
 
-  @doc "Stores the pending destructive discard confirmation."
-  @spec request_discard(t(), Panel.id(), StatusEntry.t()) :: t()
-  def request_discard(%__MODULE__{} = tui, panel_id, %StatusEntry{} = entry) do
-    %{tui | discard_confirmation: {panel_id, entry.path, Panel.section(entry)}}
-  end
-
-  @doc "Clears pending discard confirmation state."
-  @spec clear_discard_confirmation(t()) :: t()
-  def clear_discard_confirmation(%__MODULE__{} = tui), do: %{tui | discard_confirmation: nil}
-
   @doc "Stores the next trie node while a Git status key sequence is pending."
   @spec set_prefix(t(), Bindings.node_t() | nil) :: t()
   def set_prefix(%__MODULE__{} = tui, node), do: %{tui | pending_prefix: node}
@@ -131,11 +116,7 @@ defmodule MingaEditor.GitStatus.TUIState do
 
   @doc "Clamps cursor position after the shared git entry list changes."
   @spec refresh(t(), [StatusEntry.t()]) :: t()
-  def refresh(%__MODULE__{} = tui, entries) when is_list(entries) do
-    tui
-    |> clear_discard_confirmation()
-    |> clamp_cursor(entries)
-  end
+  def refresh(%__MODULE__{} = tui, entries) when is_list(entries), do: clamp_cursor(tui, entries)
 
   @doc "Returns the flattened rows rendered by the TUI sidebar."
   @spec flat_entries(t(), [StatusEntry.t()]) :: [flat_entry()]

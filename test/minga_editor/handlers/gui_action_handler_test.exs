@@ -362,6 +362,31 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     end
   end
 
+  @tag :tmp_dir
+  test "a native Git close targets the exact panel even from source focus", %{
+    sidebar_registry: table,
+    tmp_dir: root
+  } do
+    state =
+      table
+      |> base_state()
+      |> SidebarWorkflow.replace_git_status(GitStatusPanel.new(%{git_root: root, entries: []}))
+      |> SidebarWorkflow.select("git_status")
+
+    panel = SidebarWorkflow.git_status_panel(state)
+    assert %{surface: :editor} = FocusOwner.derive(state)
+
+    stale =
+      GuiActionHandler.dispatch(state, {:execute_command, "git_status_close:#{panel.id + 1}"})
+
+    assert SidebarWorkflow.git_status_panel(stale) == panel
+    closed = GuiActionHandler.dispatch(state, {:execute_command, "git_status_close:#{panel.id}"})
+    assert SidebarWorkflow.git_status_panel(closed) == nil
+    assert SidebarWorkflow.active_id(closed) == nil
+    assert %{surface: :editor} = FocusOwner.derive(closed)
+    assert closed.workspace.buffers.active == state.workspace.buffers.active
+  end
+
   test "queued accessibility focus cannot target replacement content", %{sidebar_registry: table} do
     state = OutputDrawerWorkflow.open(base_state(table), :messages)
     active_id = state.workspace.windows.active

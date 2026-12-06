@@ -771,8 +771,14 @@ defmodule MingaEditor.Mouse do
 
   defp focus_target(state, target) do
     case WindowFocus.focus_buffer_result(state, target_window_id(target), target_buffer(target)) do
-      {:ok, focused} -> {:ok, MingaEditor.Commands.FileTree.leave_focus(focused)}
-      error -> error
+      {:ok, focused} ->
+        {:ok,
+         focused
+         |> MingaEditor.Commands.FileTree.leave_focus()
+         |> MingaEditor.Shell.Traditional.SidebarWorkflow.leave_git_status_focus()}
+
+      error ->
+        error
     end
   end
 
