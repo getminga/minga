@@ -84,6 +84,7 @@ func TestTaskReviewActionsUseExactWireIdentity(t *testing.T) {
 	for _, test := range []struct{ got, want []byte }{
 		{EncodeTaskReviewField(7, generation, offer, 0xfffffff1, 321), append(bytes.Clone(prefix), 0, 255, 255, 255, 241, 1, 65)},
 		{EncodeTaskReviewDecision(7, generation, offer, TaskReviewReject), append(bytes.Clone(prefix), 2)},
+		{EncodeTaskReviewDecision(7, generation, offer, TaskReviewDiff), append(bytes.Clone(prefix), 5)},
 		{EncodeTaskReviewFit(7, generation, 39, 20), []byte{generated.OPGuiAction, 0x80, 0, 7, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 39, 0, 20}},
 	} {
 		if !bytes.Equal(test.got, test.want) {

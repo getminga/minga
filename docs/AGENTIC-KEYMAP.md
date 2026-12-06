@@ -320,6 +320,8 @@ The cumulative file comparison in the agent view is read-only. Use the task revi
 
 With mouse reporting enabled, click a change to select it or click a shortcut's key or label to run its action. Keep all still asks for confirmation. The file split keeps its normal Vim bindings.
 
+In a terminal, press `?` or click **More** when the bottom border shows a compact set of hints. The temporary list shows every offered action with its complete key and label. When the list needs more than one page, press `>` or click **Next** (or `>`) to cycle through the pages. Press `Esc` or `?` to return to the same selected change, or use `q` to close the review.
+
 If you opened the review from a conversation, `↩` on a pending local change takes you to the ordinary editor. It focuses the file's existing split if one is open. Press `SPC a v` to return to the conversation and its draft. If you opened the review from a file, `↩` jumps to the change beside the review instead.
 
 A jump from a conversation opens any folds covering the change. Window folds open only in the destination pane. Buffer decoration folds open in every pane showing that buffer.

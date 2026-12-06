@@ -30,13 +30,17 @@ defmodule MingaEditor.Input.Interrupt do
   alias MingaEditor.VimState
   alias Minga.Mode
 
-  # Ctrl-G sends codepoint 7 (BEL / ASCII control code for ^G).
-  @ctrl_g 7
+  @ctrl MingaEditor.Input.mod_ctrl()
+
+  @doc "Matches the physical Control-G chord and legacy BEL input, with no extra modifiers."
+  defguard is_interrupt_key(codepoint, modifiers)
+           when (codepoint == ?g and modifiers == @ctrl) or
+                  (codepoint == 7 and modifiers == 0)
 
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  def handle_key(state, @ctrl_g, 0) do
+  def handle_key(state, codepoint, modifiers) when is_interrupt_key(codepoint, modifiers) do
     {:handled, interrupt(state)}
   end
 

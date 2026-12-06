@@ -8,11 +8,46 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.Entry
   alias MingaAgent.Test.FixtureInferenceRoute
+  alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.UsageLimit
 
   setup do
     name = :"inference_route_registry_#{System.unique_integer([:positive])}"
     start_supervised!({InferenceRouteRegistry, name: name})
     %{registry: name}
+  end
+
+  test "missing selections and removed contributed routes do not change catalog usage limits",
+       %{registry: registry} do
+    selection =
+      ModelSelectionFixture.selection(request_provider: :openai_codex)
+
+    limit = UsageLimit.unknown("ChatGPT")
+    :ok = InferenceRouteRegistry.usage_limit_observed(registry, selection, limit)
+    limits = InferenceRouteRegistry.usage_limits(registry)
+
+    {:ok, _reporter} = InferenceRouteRegistry.register(registry, spec({:extension, :one}))
+
+    contributed =
+      ModelSelectionFixture.selection(
+        request_provider: :contributed,
+        origin: {:contributed, "fixture", "fixture-model"},
+        route_id: "fixture/fixture-model",
+        model_id: "fixture-model",
+        model_provider: "fixture"
+      )
+
+    :ok = InferenceRouteRegistry.unregister_source(registry, {:extension, :one})
+    revision = InferenceRouteRegistry.discovery_revision(registry)
+    before = InferenceRouteRegistry.revision_value(revision)
+
+    for selection <- [nil, contributed] do
+      assert :ok = InferenceRouteRegistry.usage_limit_observed(registry, selection, limit)
+      assert :ok = InferenceRouteRegistry.usage_limit_lifted(registry, selection)
+    end
+
+    assert InferenceRouteRegistry.revision_value(revision) == before
+    assert InferenceRouteRegistry.usage_limits(registry) == limits
   end
 
   defp spec(source, id \\ "fixture"),
@@ -310,6 +345,43 @@ defmodule MingaAgent.InferenceRouteRegistryTest do
 
       assert {:error, :unknown_route} =
                InferenceRouteRegistry.report_usage(registry, reporter, [window([])])
+    end
+
+    test "source cleanup publishes unavailable status without usage for each removed route",
+         %{registry: registry} do
+      source = {:extension, :one}
+
+      for {id, owner} <- [{"first", source}, {"second", source}, {"other", {:extension, :two}}] do
+        {:ok, reporter} = InferenceRouteRegistry.register(registry, spec(owner, id))
+        :ok = InferenceRouteRegistry.report_usage(registry, reporter, [window([])])
+
+        assert_receive {:minga_event, :inference_route_status_changed,
+                        %StatusChangedEvent{route_id: ^id}}
+      end
+
+      callbacks = %{inference_routes: &InferenceRouteRegistry.unregister_source(registry, &1)}
+
+      assert :ok =
+               ContributionCleanup.finalize_source(source, :inference_routes,
+                 callbacks: callbacks
+               )
+
+      for id <- ["first", "second"] do
+        assert_receive {:minga_event, :inference_route_status_changed,
+                        %StatusChangedEvent{
+                          route_id: ^id,
+                          status: %Status{availability: {:unavailable, :unregistered, _}} = status
+                        }}
+
+        assert Status.plan_windows(status) == nil
+        assert {:error, :not_found} = InferenceRouteRegistry.lookup(registry, id)
+      end
+
+      assert [%Entry{spec: %{id: "other"}, status: %Status{plan_usage: [_]}}] =
+               InferenceRouteRegistry.list(registry)
+
+      assert :ok = InferenceRouteRegistry.unregister_source(registry, source)
+      refute_receive {:minga_event, :inference_route_status_changed, _event}, 50
     end
 
     test "refreshing a route lists its models again in the check worker", %{registry: registry} do

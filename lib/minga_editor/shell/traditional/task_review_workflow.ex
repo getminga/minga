@@ -815,7 +815,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec decide_presented(State.t(), Window.id(), pos_integer(), pos_integer(), atom()) ::
           State.t()
   def decide_presented(state, window, generation, offer, command)
-      when command in [:task_review_keep, :task_review_reject, :task_review_keep_all] do
+      when command in [
+             :task_review_keep,
+             :task_review_reject,
+             :task_review_keep_all,
+             :task_review_diff
+           ] do
     case {focused_current(state), mounted(state.workspace)} do
       {{review, {_, ^window, _, _, _}},
        {_, _, _, %{generation: ^generation, offer: ^offer} = view, _}}
@@ -842,6 +847,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp activate_decision(state, :task_review_keep), do: decide(state, :keep)
   defp activate_decision(state, :task_review_reject), do: decide(state, :reject)
   defp activate_decision(state, :task_review_keep_all), do: confirm_keep_all(state)
+  defp activate_decision(state, :task_review_diff), do: toggle_diff(state)
 
   @spec action_offered?(ReviewPresentation.t(), ReviewPresentation.action(), non_neg_integer()) ::
           boolean()

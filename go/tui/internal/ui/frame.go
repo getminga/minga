@@ -23,6 +23,9 @@ func (m Model) composeFrameWithLayers(content string, menu *lipgloss.Layer) (str
 // one full-width line per row, so it paints every cell of the frame.
 func (m Model) composeFrameCovering(content string, menu *lipgloss.Layer, covers bool, output *lipgloss.Layer) (string, []*lipgloss.Layer, []gutterActHit) {
 	var overlays []*lipgloss.Layer
+	if p := m.taskReviewPaint; p != nil && p.moreLayer != nil {
+		overlays = append(overlays, p.moreLayer)
+	}
 	if timeline := m.timelineLayer(); timeline != nil {
 		overlays = append(overlays, timeline)
 	}
@@ -38,7 +41,8 @@ func (m Model) composeFrameCovering(content string, menu *lipgloss.Layer, covers
 	if output != nil {
 		overlays = append(overlays, output)
 	}
-	overlays = append(overlays, m.floatingOverlayLayers()...)
+	floating := m.floatingOverlayLayers()
+	overlays = append(overlays, floating...)
 	indexed := m.colorProfile == colorprofile.ANSI256 || m.colorProfile == colorprofile.ANSI
 	if covers && len(overlays) == 0 && menu == nil && frameFastPath {
 		// Full-width content hides the background layer. Only indexed color needs to inspect those cells before output.
@@ -55,7 +59,7 @@ func (m Model) composeFrameCovering(content string, menu *lipgloss.Layer, covers
 	}, overlays...)
 	compositor := lipgloss.NewCompositor(layers...)
 	dimSource := m.switcherVisible() || m.tasksDrawerFocusDimming()
-	if menu == nil && len(m.gutterHits) == 0 && !indexed && !dimSource {
+	if menu == nil && len(m.gutterHits) == 0 && !indexed && !dimSource && len(floating) == 0 {
 		return compositor.Render(), layers[2:], nil
 	}
 	size := compositor.Bounds().Size()
@@ -63,15 +67,17 @@ func (m Model) composeFrameCovering(content string, menu *lipgloss.Layer, covers
 		size = image.Pt(m.width, m.height)
 	}
 	canvas := lipgloss.NewCanvas(size.X, size.Y)
+	// Compose the lower layers first so floating shadows can use the actual
+	// adjacent cell backgrounds without replacing text or becoming hit regions.
+	lower := layers[:len(layers)-len(floating)]
 	if dimSource {
-		// Fade source cells before painting chrome/overlays, preserving the
-		// underlying content, cursor, and presented hit coordinates.
-		canvas.Compose(lipgloss.NewCompositor(layers[:2]...))
+		canvas.Compose(lipgloss.NewCompositor(lower[:2]...))
 		m.dimEditorSource(canvas)
-		canvas.Compose(lipgloss.NewCompositor(overlays...))
+		canvas.Compose(lipgloss.NewCompositor(lower[2:]...))
 	} else {
-		canvas.Compose(compositor)
+		canvas.Compose(lipgloss.NewCompositor(lower...))
 	}
+	m.paintFloatingOverlays(canvas, floating)
 	if menu != nil {
 		dimActMenuBackdrop(canvas, m.palette().Text(), m.palette().Role(generated.ColorRoleTextMuted), m.editorBackground())
 		x, y := menu.GetX(), menu.GetY()

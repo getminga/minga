@@ -153,9 +153,13 @@ defmodule MingaEditor.Input.InterruptTest do
   end
 
   describe "Ctrl-G basics" do
-    test "handles Ctrl-G and returns :handled" do
+    test "handles both physical Ctrl-G and legacy BEL" do
       state = base_state()
-      assert {:handled, _new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
+
+      for {codepoint, modifiers} <- [{?g, Input.mod_ctrl()}, {@ctrl_g, 0}] do
+        assert {:handled, new_state} = Interrupt.handle_key(state, codepoint, modifiers)
+        assert new_state == Interrupt.interrupt(state)
+      end
     end
 
     test "passes through for any other key" do
@@ -163,9 +167,16 @@ defmodule MingaEditor.Input.InterruptTest do
       assert {:passthrough, ^state} = Interrupt.handle_key(state, ?j, 0)
     end
 
-    test "passes through for Ctrl-G with modifiers" do
+    test "passes through other modifier combinations" do
       state = base_state()
-      assert {:passthrough, ^state} = Interrupt.handle_key(state, @ctrl_g, 1)
+
+      for modifiers <- 0..15, modifiers != Input.mod_ctrl() do
+        assert {:passthrough, ^state} = Interrupt.handle_key(state, ?g, modifiers)
+      end
+
+      for modifiers <- 1..15 do
+        assert {:passthrough, ^state} = Interrupt.handle_key(state, @ctrl_g, modifiers)
+      end
     end
 
     test "in clean state, Ctrl-G is a no-op that still returns :handled" do

@@ -103,6 +103,13 @@ defmodule Minga.Log do
     maybe_log(:error, subsystem, message_or_fun)
   end
 
+  @doc "Publishes a user-visible lifecycle message independently of Logger and subsystem filters."
+  @spec message(level(), subsystem(), String.t()) :: :ok
+  def message(level, subsystem, message) when is_binary(message) do
+    Minga.LoggerHandler.publish(message_event(level, subsystem, message, nil))
+    write_logger(level, subsystem, message, nil, minga_message_published: true)
+  end
+
   @doc """
   Returns the effective log level for a subsystem.
 
@@ -134,24 +141,31 @@ defmodule Minga.Log do
           msg when is_binary(msg) -> msg
         end
 
-      # Route to *Messages* directly when the OTP primary level filter
-      # would suppress this message (e.g., :info suppressed by level: :warning).
-      # For levels that pass the OTP filter, Minga.LoggerHandler already
-      # routes to *Messages* so we stay out of the way to avoid duplicates.
-      maybe_route_to_messages(level, subsystem, message, stored_by)
-      metadata = [minga_subsystem: subsystem]
-      metadata = if subsystem == :gui, do: [{:minga_gui, true} | metadata], else: metadata
-      metadata = if stored_by, do: [{:minga_stored_by, stored_by} | metadata], else: metadata
-
-      case level do
-        :debug -> Logger.debug(message, metadata)
-        :info -> Logger.info(message, metadata)
-        :warning -> Logger.warning(message, metadata)
-        :error -> Logger.error(message, metadata)
-      end
+      emit(level, subsystem, message, stored_by)
     end
 
     :ok
+  end
+
+  @spec emit(level(), subsystem(), String.t(), pid() | nil) :: :ok
+  defp emit(level, subsystem, message, stored_by) do
+    # Ordinary diagnostic logs retain the existing OTP fallback and file filtering.
+    maybe_route_to_messages(level, subsystem, message, stored_by)
+    write_logger(level, subsystem, message, stored_by, [])
+  end
+
+  @spec write_logger(level(), subsystem(), String.t(), pid() | nil, keyword()) :: :ok
+  defp write_logger(level, subsystem, message, stored_by, metadata) do
+    metadata = [{:minga_subsystem, subsystem} | metadata]
+    metadata = if subsystem == :gui, do: [{:minga_gui, true} | metadata], else: metadata
+    metadata = if stored_by, do: [{:minga_stored_by, stored_by} | metadata], else: metadata
+
+    case level do
+      :debug -> Logger.debug(message, metadata)
+      :info -> Logger.info(message, metadata)
+      :warning -> Logger.warning(message, metadata)
+      :error -> Logger.error(message, metadata)
+    end
   end
 
   @spec maybe_route_to_messages(level(), subsystem(), String.t(), pid() | nil) :: :ok
@@ -161,17 +175,23 @@ defmodule Minga.Log do
     msg_priority = Map.fetch!(@level_priority, level)
 
     if otp_priority > msg_priority do
-      prefix = if subsystem == :gui, do: "GUI", else: subsystem
-
-      Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{
-        text: "[#{prefix}/#{level}] " <> message,
-        level: level,
-        subsystem: subsystem,
-        stored_by: stored_by
-      })
+      Minga.Events.broadcast(:log_message, message_event(level, subsystem, message, stored_by))
     end
 
     :ok
+  end
+
+  @spec message_event(level(), subsystem(), String.t(), pid() | nil) ::
+          Minga.Events.LogMessageEvent.t()
+  defp message_event(level, subsystem, message, stored_by) do
+    prefix = if subsystem == :gui, do: "GUI", else: subsystem
+
+    %Minga.Events.LogMessageEvent{
+      text: "[#{prefix}/#{level}] " <> message,
+      level: level,
+      subsystem: subsystem,
+      stored_by: stored_by
+    }
   end
 
   @spec safe_get_option(Minga.Config.option_name()) :: atom()

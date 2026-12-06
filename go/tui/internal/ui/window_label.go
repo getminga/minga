@@ -152,7 +152,15 @@ func (m Model) addReviewFrame(window protocol.WindowContent, box uiRect, add fun
 	shape := lipgloss.RoundedBorder()
 	inner := box.Width - 2
 	inset := gap(spaceSM)
-	room := max(0, inner-2*len(inset))
+	review, hasReview := m.taskReviews[window.ID]
+	available := inner
+	if hasReview {
+		available = min(inner, m.layout.body.Width-box.X-2)
+		if available <= 2*len(inset) {
+			inset = ""
+		}
+	}
+	room := max(0, available-2*len(inset))
 	rule := func(left, fill, right, label string) string {
 		if label == "" {
 			return edge.Render(left + strings.Repeat(fill, inner) + right)
@@ -163,7 +171,7 @@ func (m Model) addReviewFrame(window protocol.WindowContent, box uiRect, add fun
 	}
 
 	var title, footer string
-	if review, ok := m.taskReviews[window.ID]; ok {
+	if hasReview {
 		title, footer = m.taskReviewBorderLabels(review, box, room, len(inset)+1)
 	} else if room > 0 && window.FileIdentity.Basename != "" {
 		title = strings.TrimRight(m.paneLabel(window, room), " ")

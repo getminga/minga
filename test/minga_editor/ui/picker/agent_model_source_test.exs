@@ -2,11 +2,13 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
   use ExUnit.Case, async: true
 
   alias MingaAgent.Credentials.Snapshot
+  alias MingaAgent.CodexModels
   alias MingaAgent.InferenceRoute.Status
   alias MingaAgent.InferenceRoute.StatusChangedEvent
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.ModelResolver
   alias MingaAgent.ModelCandidate
+  alias MingaAgent.ModelDiscovery
   alias MingaAgent.ModelSelection
   alias MingaAgent.ModelSelection.Credential.ApiKey
   alias MingaAgent.ModelSelection.Credential.OAuth
@@ -17,6 +19,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
   alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.RuntimeState
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+  alias MingaAgent.UsageLimit
   alias MingaEditor.Agent.ConnectionAction
   alias MingaEditor.Agent.ConnectionSetup
   alias MingaEditor.Effect.Outcome
@@ -263,6 +266,88 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       [row | _connections] = AgentModelSource.candidates(context(connection(session), 1))
       assert row.status == ItemStatus.new(:error, "Limit reached")
       assert row.description =~ ~r/\Aplan limit ·/
+    end
+
+    @tag :tmp_dir
+    test "fresh cached reads and picker publications use committed limits while rebuilding is held",
+         %{tmp_dir: dir} do
+      registry = private_routes()
+      session = self()
+      oauth = OAuth.new("picker-account", Path.join(dir, "oauth.json"))
+
+      opts = [
+        config: %MingaAgent.Config{},
+        events_registry: discovery_events(),
+        snapshot_fn: fn -> Snapshot.new(%{"openai" => :env}, oauth) end,
+        resolver_opts:
+          Keyword.merge(ModelSelectionFixture.resolver_opts(),
+            inference_routes: registry,
+            apple_availability_fn: fn -> {:error, :unsupported} end,
+            codex_fetch_fn: fn credential, _opts ->
+              CodexModels.from_response(credential, %{
+                "models" => [%{"slug" => "test-model", "visibility" => "list"}]
+              })
+            end
+          )
+      ]
+
+      assert {:ok, [_, _] = rows, nil, _} = ModelDiscovery.await(session, nil, opts)
+      api = Enum.find(rows, &(&1.selection.route.request_provider == :openai))
+      codex = Enum.find(rows, &(&1.selection.route.request_provider == :openai_codex))
+      ModelDiscovery.selection_changed(session, codex.selection)
+
+      unrelated = UsageLimit.unknown("OpenAI")
+      :ok = InferenceRouteRegistry.usage_limit_observed(registry, api.selection, unrelated)
+      limit = UsageLimit.unknown("ChatGPT")
+      ctx = context(connection(session), 1)
+      api_id = ModelSelection.id(api.selection)
+      codex_id = ModelSelection.id(codex.selection)
+
+      for {mutate, expected, status} <- [
+            {fn ->
+               InferenceRouteRegistry.usage_limit_observed(registry, codex.selection, limit)
+             end, limit, ItemStatus.new(:error, "Limit reached")},
+            {fn -> InferenceRouteRegistry.usage_limit_lifted(registry, codex.selection) end, nil,
+             ItemStatus.new(:ready, "Ready")}
+          ] do
+        assert {:ok, before, nil, old_token} = ModelDiscovery.await(session, nil, opts)
+        assert ModelDiscovery.current?(session, old_token)
+        assert {:ok, ^before, nil, _publication} = ModelDiscovery.remote_cached(session)
+
+        with_held_discovery_rebuild(registry, mutate, fn ->
+          refute ModelDiscovery.current?(session, old_token)
+          assert {:ok, fresh, nil, token} = Session.cached_available_models(session)
+          assert ModelDiscovery.current?(session, token)
+          assert {:ok, ^fresh, nil, _publication} = ModelDiscovery.remote_cached(session)
+
+          # The old resident inventory is still published, but its exact rows now carry the owner's facts.
+          assert fresh ==
+                   Enum.map(before, fn
+                     %{selection: selection} = candidate when selection == codex.selection ->
+                       %{candidate | usage_limit: expected}
+
+                     candidate ->
+                       candidate
+                   end)
+
+          assert {:ok, items, %{model_discovery: {^session, ^token}} = meta} =
+                   AgentModelSource.async_fetch(ctx)
+
+          formatted = {:ok, items, Candidate.from_items(items), meta}
+          assert AgentModelSource.for_publication(formatted, session) == formatted
+
+          model_rows = Map.new(Enum.filter(items, &model_choice?/1), &{&1.id, &1})
+          assert map_size(model_rows) == 2
+          assert model_rows[api_id].status == ItemStatus.new(:error, "Limit reached")
+          assert model_rows[codex_id].status == status
+          assert model_rows[codex_id].active
+          assert model_rows[codex_id].meta.intent == {:model, codex.selection}
+        end)
+
+        assert {:ok, settled, nil, token} = ModelDiscovery.await(session, nil, opts)
+        assert ModelDiscovery.current?(session, token)
+        assert Enum.find(settled, &(&1.selection == codex.selection)).usage_limit == expected
+      end
     end
 
     test "with a usable model, /model lists the models and one row for connection actions" do
@@ -1255,6 +1340,31 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     assert {:ok, remote} = land_fetch(remote, remote_scheduler)
     refute Enum.any?(picker_ui(remote).picker.items, &model_choice?/1)
   end
+
+  # Hold only this test's registry at the rebuild worker's first read, after the mutation reply.
+  defp with_held_discovery_rebuild(registry, mutate, assert_gap) do
+    gate = make_ref()
+    :ok = :sys.install(registry, {gate, &hold_discovery_guards/3, {self(), gate}})
+
+    try do
+      assert :ok = mutate.()
+      assert_receive {:rebuild_held, ^gate}, 2_000
+      assert_gap.()
+    after
+      send(Process.whereis(registry), {:release_rebuild, gate})
+      :ok = :sys.remove(registry, gate)
+    end
+  end
+
+  defp hold_discovery_guards({parent, gate}, {:in, {:"$gen_call", _, :discovery_guards}}, _) do
+    send(parent, {:rebuild_held, gate})
+
+    receive do
+      {:release_rebuild, ^gate} -> :done
+    end
+  end
+
+  defp hold_discovery_guards(state, _event, _registry), do: state
 
   defp private_routes do
     registry = :"picker_empty_routes_#{System.unique_integer([:positive])}"

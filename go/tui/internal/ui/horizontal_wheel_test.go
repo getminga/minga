@@ -17,7 +17,7 @@ import (
 func TestHorizontalWheelPacketsMatchPaintedSteps(t *testing.T) {
 	out := make(chan []byte, 16)
 	model := New(16, 7, out)
-	model.frames.Gutters[7] = protocol.Gutter{SignColWidth: 2}
+	model.frames.Gutters[7] = protocol.Gutter{SignColWidth: 3, LineNumberStyle: 3}
 	model.putWindow(protocol.WindowContent{
 		ID: 7, ContentEpoch: 9, GeometrySet: true, ScrollSet: true,
 		CursorVisible: true, CursorCol: 2,

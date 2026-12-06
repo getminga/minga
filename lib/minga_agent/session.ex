@@ -5747,9 +5747,13 @@ defmodule MingaAgent.Session do
   end
 
   # A request that succeeds on a route lifts its usage limit for every session on that route.
+  # Losing the registry must not turn a successful provider request into a session crash.
   @spec lift_usage_limit(state()) :: :ok
-  defp lift_usage_limit(state),
-    do: InferenceRouteRegistry.usage_limit_lifted(route_registry(state), state.model_selection)
+  defp lift_usage_limit(state) do
+    InferenceRouteRegistry.usage_limit_lifted(route_registry(state), state.model_selection)
+  catch
+    :exit, _reason -> :ok
+  end
 
   @spec report_turn_error(state(), String.t()) :: state()
   defp report_turn_error(state, message) do
@@ -7288,6 +7292,7 @@ defmodule MingaAgent.Session do
 
   # `/model` in every session shows the route as limit-reached until the reset passes or a later
   # request on it succeeds.
+  # Losing the registry must not prevent the original provider error from being reported.
   @spec observe_usage_limit(state(), Event.Error.t()) :: :ok
   defp observe_usage_limit(state, %Event.Error{kind: :usage_limit_reached, usage_limit: limit}) do
     InferenceRouteRegistry.usage_limit_observed(
@@ -7295,6 +7300,8 @@ defmodule MingaAgent.Session do
       state.model_selection,
       limit
     )
+  catch
+    :exit, _reason -> :ok
   end
 
   defp observe_usage_limit(_state, %Event.Error{}), do: :ok

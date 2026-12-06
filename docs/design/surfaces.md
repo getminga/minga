@@ -83,7 +83,7 @@ One surface answers "what is this?" for everything: code, diagnostics, Minga's l
 - **Two levels:** the first `K` shows a compact peek. `K` again focuses the hover. Use `j` / `k` and `⌃D` / `⌃U` to scroll, `Tab` / `Shift-Tab` to select a documentation link, `↩` to open it, `y` to copy, and `q` or `esc` to return. This is the Neovim `K K` model.
 - **Pointer focus:** when a compact hover has more documentation, click **Focus** on macOS or click the documentation body in the terminal. On macOS the document itself stays selectable and links remain clickable.
 - **Terminal wrapping:** long documentation wraps to the width of the card. Focus the hover to scroll through every continuation, including a paragraph taller than the card. `y` copies the original text without adding the on-screen line breaks. The hover closes if a resize invalidates its source view.
-- **Order:** the most urgent first: the diagnostic, then the signature, then the docs, then attribution ("Minga · 4 min ago · task · change 1 of 2 · unreviewed").
+- **Order:** the most urgent first: the diagnostic, then the signature, then the docs, then attribution ("Minga · 4 min ago · task · change 1 of 2 · unreviewed"). The diagnostic starts with its severity word in the matching role and the checker name in secondary text when provided, above its message.
 - **Calm:** fixed position with no jitter, never covers the cursor line, a maximum size and then scrolling, no animation under Reduce Motion.
 - **It teaches keys:** hovering a modeline segment or a glyph shows its meaning and its key ("1 task needs you · SPC a a"). In the terminal the text goes to the echo area instead of a floating tooltip, and only when the terminal reports pointer motion.
 - **One source of actions:** the footer offers "Actions `g.`", which opens the act menu, plus at most one direct Open action such as "Open conversation `↩`", rather than repeating the act menu's actions. Each item is a clickable verb with its key beside it ([anatomy](anatomy.md#hover-popover)). Content arrives as BEAM-styled spans, so markdown renders identically in both frontends.
@@ -150,6 +150,7 @@ Two ways to review, for two situations.
 - The task with its state and summary ("Done 3 min ago · 3 files · +40 −12").
 - "Unreviewed" and "Kept" sections as a tree of files and changes, each change described in words ("@@ 231 replaced 1 line with 3").
 - Keys in the header: `y` keep, `n` reject, `=` diff, `Y` keep all, `]h` next, `↩` go to, `q` close.
+- In the terminal, the Review keys live in the bottom border. When all offered key and label pairs cannot fit there, `? More` (or `?…` in a compact split) opens a temporary list of clickable hints inside the Review pane. When the list needs more than one page, press `>` or click **Next** (shown as `>` at very narrow widths) to cycle through the pages. Press `esc` or `?` to dismiss the list without moving the selected change.
 - `:Minga review` also fills the quickfix list with unreviewed changes, so `]q` and `:cdo` work.
 - On macOS, the pane header names `*minga-review*`, the title says `chrome_state.ex review · lib/minga_editor/session`, and the modeline names the selected source file and change position. The source facts disappear when no change is selected.
 
