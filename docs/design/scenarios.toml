@@ -1463,8 +1463,8 @@ status = "designed"
 boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html", prompt = "Batch1_minga_task_new.dc.html" }
 transient = true
 exits = [
-  { key = "↩ after a task query", click = "Submit", to = "minga.tasks.filter_child" },
-  { key = "↩ after a query with no matches", click = "Submit", to = "minga.tasks.filter_empty" },
+  { key = "⌃u Fact-check ↩ j", click = "replace query with Fact-check, Submit, child row title", to = "minga.tasks.filter_child" },
+  { key = "⌃u yatn ↩", click = "replace query with yatn, Submit", to = "minga.tasks.filter_empty" },
   { key = "esc", click = "Cancel", to = "minga.tasks.needs_you" },
 ]
 
@@ -1480,7 +1480,7 @@ boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html" }
 transient = true
 exits = [
   { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
-  { key = "esc", click = "Clear filter", to = "minga.tasks.list" },
+  { key = "esc", click = "Clear filter", to = "minga.tasks.working", note = "The full tree returns with the working child still selected." },
   { key = "q", click = "drawer close", to = "edit.plain" },
 ]
 
