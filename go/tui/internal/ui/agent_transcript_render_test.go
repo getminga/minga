@@ -1300,34 +1300,31 @@ func TestComposerHintsKeepTheStopKeyAtEightyColumns(t *testing.T) {
 		"insert": {hint("⌃C", "stop"), hint("esc ↩", "send"), hint("⌥↩", "queue"), hint("esc", "normal")},
 		"normal": {hint("SPC a s", "stop"), hint("↩", "send"), hint("i", "insert")},
 	} {
-		for _, width := range []int{60, 80, 120} {
+		for _, width := range []int{36, 60, 80, 120} {
 			chat := protocol.AgentChat{Visible: true, Status: 1, PromptVisibleRows: 1, InputFocused: true, ComposerHints: hints}
 			rows := model.renderAgentComposerWithLimit(chat, width, 6)
-			var row string
-			for _, candidate := range rows {
-				// The controls draw as words, or as glyphs in a narrow composer.
-				if plain := ansi.Strip(candidate); strings.Contains(plain, "Stop") || strings.Contains(plain, "■") {
-					row = plain
-				}
-			}
+			plain := ansi.Strip(strings.Join(rows, "\n"))
 			stop := hints[0].Keys + " " + hints[0].Action
-			if !strings.Contains(row, " · "+stop) {
-				t.Errorf("%s at %d columns: the row has no stop hint: %q", mode, width, row)
+			if !strings.Contains(plain, stop) {
+				t.Errorf("%s at %d columns: no stop hint: %q", mode, width, plain)
 			}
-			// Every hint is drawn whole or not at all, in the BEAM's order.
-			rest := row
+			// Every hint is drawn whole or not at all, in the BEAM's order,
+			// even when the bottom border carries the remaining hints.
+			rest := plain
 			for _, each := range hints {
-				text := " · " + each.Keys + " " + each.Action
+				text := each.Keys + " " + each.Action
 				if index := strings.Index(rest, text); index >= 0 {
 					rest = rest[index+len(text):]
 					continue
 				}
-				if strings.Contains(rest, " · "+each.Keys) {
-					t.Errorf("%s at %d columns: the hint %q is cut: %q", mode, width, text, row)
+				if strings.Contains(rest, " · "+each.Keys) || strings.Contains(rest, "╰"+each.Keys) {
+					t.Errorf("%s at %d columns: hint %q is cut: %q", mode, width, text, plain)
 				}
 			}
-			if strings.TrimRight(strings.Trim(rest, "│"), " ") != "" && !strings.HasSuffix(strings.TrimRight(rest, " "), "│") {
-				t.Errorf("%s at %d columns: text after the last whole hint: %q", mode, width, rest)
+			for _, label := range []string{"Send", "Steer", "Queue Next", "Stop"} {
+				if !strings.Contains(plain, label) {
+					t.Errorf("%s at %d columns: missing %s: %q", mode, width, label, plain)
+				}
 			}
 		}
 	}

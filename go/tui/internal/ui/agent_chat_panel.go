@@ -376,7 +376,10 @@ func (m Model) renderAgentHeader(chat protocol.AgentChat, width int) string {
 		right = muted.Render("◌ " + chat.ThinkingLevel)
 	}
 	helpLabel := "[Help]"
-	if width < 24 {
+	if width < 10 {
+		helpLabel = "Help"
+	}
+	if width < len(helpLabel) {
 		helpLabel = "?"
 	}
 	help := m.zones.Mark(zoneIDAgentHeaderHelp, muted.Render(helpLabel))
@@ -396,6 +399,9 @@ func (m Model) renderAgentHeader(chat protocol.AgentChat, width int) string {
 		help += " " + queue
 	}
 	closeControl := m.zones.Mark(zoneIDConversationClose, muted.Render("×"))
+	if lipgloss.Width(help+" "+closeControl) > width {
+		return base.Render(help)
+	}
 	help = help + " " + closeControl
 	helpWidth := lipgloss.Width(help)
 	if width <= helpWidth {

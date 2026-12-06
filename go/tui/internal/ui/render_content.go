@@ -353,14 +353,14 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 			// During a fold reveal each target names the row painted here, so a press acts on the row the user saw.
 			if gutterHits != nil {
 				if twist.ink != 0 {
-					if cell := gutterTwistCell(gutter, entry, hasEntry, reviewMark); cell >= 0 {
+					if cell := gutterTwistCell(gutter, entry, hasEntry, reviewMark); cell >= 0 && cell < width {
 						*gutterHits = append(*gutterHits, gutterActHit{
 							x: x + cell, y: y + rowIndex, glyph: gutterTwistVariant(twist.ink).Token().Glyph,
 							window: window.ID, revision: gutter.Authorship.Revision, head: twist.head, authored: true,
 						})
 					}
 				}
-				if trackFolds && hasEntry && gutter.SignColWidth > gutterSignCells && gutterFoldGlyph(entry) != "" {
+				if trackFolds && hasEntry && gutter.SignColWidth > gutterSignCells && gutterFoldCell(gutter) < width && gutterFoldGlyph(entry) != "" {
 					// An open fold off the cursor row keeps its click target on the blank cell its mark leaves.
 					glyph := gutterFoldMark(entry, cursor)
 					if glyph == "" {
@@ -427,6 +427,12 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 			content = m.renderTildeRow(contentWidth, cursorline, cursorlineBG)
 		}
 		line := lipgloss.JoinHorizontal(lipgloss.Top, gutterText, content)
+		// Even when the gutter consumes the entire squeezed pane, the
+		// minimum one-cell text row cannot push the next pane's actionable
+		// cells away from their committed coordinates.
+		if gutterWidth >= width {
+			line = fitStyled(line, width)
+		}
 		if cacheable {
 			m.lineCache.misses++
 			m.renderWork.rowsComposed++

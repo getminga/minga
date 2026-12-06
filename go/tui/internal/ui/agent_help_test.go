@@ -184,6 +184,27 @@ func TestAgentHelpCloseStaysReachableAtNarrowWidthsAndAfterScrolling(t *testing.
 	}
 }
 
+func TestSingleRowAgentHelpKeepsContentScrollable(t *testing.T) {
+	model := helpModel(t, 20, 1)
+	seen := false
+	for range 100 {
+		view := model.View()
+		line := strings.Split(ansi.Strip(view.Content), "\n")[3]
+		if strings.Contains(line, "Binding 00") {
+			seen = true
+			break
+		}
+		model.scrollAgentHelp(1)
+	}
+	if !seen {
+		t.Fatal("the only Help row is reserved for its title")
+	}
+	zone := waitForZone(t, model, zoneIDAgentHelpClose)
+	if zone.StartY != 3 || zone.StartX >= 24 {
+		t.Fatalf("single-row Help close escaped its aperture: %+v", zone)
+	}
+}
+
 func TestAgentHelpRespectsHigherModalPrecedenceAndCommittedOwner(t *testing.T) {
 	model := helpModel(t, 30, 7)
 	// Completion participates in the same authored placement ordering.
