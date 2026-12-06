@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
@@ -14,6 +15,9 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#elif defined(__APPLE__)
+#include <libproc.h>
+#include <sys/proc_info.h>
 #endif
 
 int minga_pty_open(int *slave) {
@@ -72,6 +76,35 @@ int minga_pty_observe(pid_t child, int *detail) {
     case CLD_STOPPED: case CLD_TRAPPED: return 3;
     default: return -1;
     }
+}
+
+#ifdef __APPLE__
+// Darwin POSIX kill(-pgid, sig) can report EPERM for a group containing only
+// zombies. Prove the direct, unreaped leader is dead and is the sole member of
+// its still-pinned group. proc_listpids takes a group-filtered PID snapshot under
+// the kernel's process-list lock, including zombies and in-progress forks.
+// A second slot detects any other member (even a truncated list). Do not infer
+// its state from a later per-PID query: that identity could have changed.
+int minga_pty_group_dead(pid_t child) {
+    if (child <= 1) return 0;
+    int detail;
+    int event = minga_pty_observe(child, &detail);
+    if (event != 1 && event != 2) return 0;
+    pid_t members[2];
+    int bytes = proc_listpids(PROC_PGRP_ONLY, (uint32_t)child, members, sizeof(members));
+    return bytes == (int)sizeof(members[0]) && members[0] == child;
+}
+#endif
+
+// Called while the command leader still pins the owned group identity. Keep
+// Linux's existing success/ESRCH contract; Darwin EPERM needs positive proof.
+int minga_pty_signal_group(pid_t child, int sig) {
+    if (child <= 1) return -1;
+    if (kill(-child, sig) == 0 || errno == ESRCH) return 0;
+#ifdef __APPLE__
+    if (errno == EPERM && minga_pty_group_dead(child)) return 0;
+#endif
+    return -1;
 }
 
 int minga_pty_close_extra(void) {

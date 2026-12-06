@@ -9,6 +9,7 @@ extern "c" fn minga_pty_session(slave: c_int) c_int;
 extern "c" fn minga_pty_observe(child: c.pid_t, detail: *c_int) c_int;
 extern "c" fn minga_pty_close_extra() c_int;
 extern "c" fn minga_pty_kill_adopted() c_int;
+extern "c" fn minga_pty_signal_group(child: c.pid_t, sig: c_int) c_int;
 
 /// Terminal outcome, separate from helper exit status and ordinary shell exit codes.
 pub const Result = enum(u8) { exited = 0, signalled = 1, input_required = 2, stopped = 3, setup_failed = 4, other_stop = 5, cleanup_failed = 6 };
@@ -256,12 +257,12 @@ fn cleanup(child: c.pid_t, result: Result) bool {
     if (result != .input_required and result != .other_stop) {
         const grace: i32 = if (result == .stopped) 200 else 50;
         for ([_]posix.SIG{ .INT, .TERM }) |sig| {
-            if (c.kill(-child, sig) < 0 and posix.errno(-1) != .SRCH) return false;
+            if (minga_pty_signal_group(child, @intCast(@backingInt(sig))) < 0) return false;
             _ = c.kill(-child, .CONT);
             _ = posix.poll(&.{}, grace) catch return false;
         }
     }
-    if (c.kill(-child, .KILL) < 0 and posix.errno(-1) != .SRCH) return false;
+    if (minga_pty_signal_group(child, @intCast(@backingInt(posix.SIG.KILL))) < 0) return false;
     if (!reap(child)) return false;
     if (linux) {
         // As subreaper, Linux owns orphaned descendants even if they left the group. Kill only our direct unreaped children, then let the next generation reparent.
