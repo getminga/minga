@@ -44,6 +44,12 @@ type scene struct {
 
 type frontend struct {
 	window               *gtk.ApplicationWindow
+	root                 *gtk.Overlay
+	split                *gtk.Paned
+	modalLayer           *gtk.Fixed
+	modelineLayer        *gtk.Fixed
+	sidebar              *fileTreeView
+	modelineWidth        int
 	fixed                *gtk.Fixed
 	overlays             *gtk.Fixed
 	backdrop             *gtk.DrawingArea
@@ -76,14 +82,46 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 	header.SetShowTitleButtons(true)
 	f.window.SetTitlebar(header)
 	f.window.SetDefaultSize(1120, 720)
-	root := gtk.NewOverlay()
-	root.SetChild(f.backdrop)
-	// Keep the pane layer and controls in one pickable overlay. A full-sized, non-targetable overlay also hides its controls from pointer picking.
+	f.root = gtk.NewOverlay()
+	shell := gtk.NewBox(gtk.OrientationVertical, 0)
+	f.split = gtk.NewPaned(gtk.OrientationHorizontal)
+	f.split.SetVExpand(true)
+	f.split.SetResizeStartChild(false)
+	f.split.SetResizeEndChild(true)
+	f.split.SetShrinkStartChild(true)
+	f.split.SetShrinkEndChild(false)
+	editor := gtk.NewOverlay()
+	editor.SetChild(f.backdrop)
+	// The trailing column stays mounted when its optional leading sibling changes.
 	f.overlays.Put(f.fixed, 0, 0)
-	root.AddOverlay(f.overlays)
-	root.SetMeasureOverlay(f.overlays, false)
-	root.SetClipOverlay(f.overlays, true)
-	f.window.SetChild(root)
+	editor.AddOverlay(f.overlays)
+	editor.SetMeasureOverlay(f.overlays, false)
+	editor.SetClipOverlay(f.overlays, true)
+	f.split.SetEndChild(editor)
+	shell.Append(f.split)
+	footer := gtk.NewOverlay()
+	footerAllocation := gtk.NewDrawingArea()
+	footerAllocation.SetContentHeight(modelineHeight)
+	footer.SetChild(footerAllocation)
+	f.modelineLayer = gtk.NewFixed()
+	footer.AddOverlay(f.modelineLayer)
+	footer.SetMeasureOverlay(f.modelineLayer, false)
+	footer.SetClipOverlay(f.modelineLayer, true)
+	shell.Append(footer)
+	f.root.SetChild(shell)
+	f.modalLayer = gtk.NewFixed()
+	f.modalLayer.SetVisible(false)
+	f.root.AddOverlay(f.modalLayer)
+	f.root.SetMeasureOverlay(f.modalLayer, false)
+	f.root.SetClipOverlay(f.modalLayer, true)
+	f.window.SetChild(f.root)
+	footerAllocation.ConnectResize(func(width, _ int) {
+		f.modelineWidth = width
+		if f.cellWidth != 0 {
+			f.publishChrome()
+			f.applyFocus()
+		}
+	})
 	f.backdrop.SetFocusable(true)
 	f.backdrop.SetDrawFunc(func(_ *gtk.DrawingArea, cr *cairo.Context, _, _ int) { f.drawBackdrop(cr) })
 	f.backdrop.ConnectResize(f.resize)
@@ -117,6 +155,10 @@ func (f *frontend) resize(width, height int) {
 		return
 	}
 	f.width, f.height = width, height
+	if ui := f.sidebar; ui != nil {
+		ui.reveal = true
+		ui.list.QueueDraw()
+	}
 	f.invalidateReviewPaint()
 	if f.cellWidth == 0 {
 		layout := f.backdrop.CreatePangoLayout("M")
@@ -124,6 +166,8 @@ func (f *frontend) resize(width, height int) {
 		f.cellWidth, f.rowHeight = layout.PixelSize()
 		f.cellWidth = max(1, f.cellWidth)
 		f.rowHeight = max(1, f.rowHeight)
+		f.backdrop.SetContentWidth(f.cellWidth)
+		f.backdrop.SetContentHeight(f.rowHeight)
 	}
 	f.publishChrome()
 	f.applyFocus()
@@ -257,6 +301,7 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 				generated.OPGuiMinibuffer, generated.OPGuiWhichKey, generated.OPGuiPicker,
 				generated.OPGuiPickerPreview, generated.OPGuiEmptyState, generated.OPGuiHoverPopup, generated.OPGuiHoverAction,
 				generated.OPGuiCompletion,
+				generated.OPGuiFileTree, generated.OPGuiSidebars,
 				generated.OPGuiSurfaceLayout, generated.OPGuiSplitSeparators, generated.OPGuiActMenu:
 				next.chrome[chrome.Opcode] = chrome
 			case generated.OPGuiAgentChat, generated.OPGuiTasksDrawer:
@@ -275,6 +320,8 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 				applyPickerSelection(next.chrome, chrome.PickerSelection)
 			case generated.OPGuiCompletionSelection:
 				applyCompletionSelection(next.chrome, chrome.CompletionSelection)
+			case generated.OPGuiFileTreeSelection:
+				applyFileTreeSelection(next.chrome, chrome.FileTreeSelection)
 			case generated.OPGuiDiagnosticsDrawer, generated.OPGuiQuickfixDrawer:
 				if err := retainLocationRows(next.chrome, chrome); err != nil {
 					return scene{}, &frame.Rejection{Reason: protocol.RejectDecodeFailure, Description: err.Error()}
@@ -314,6 +361,7 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 }
 
 func (f *frontend) publishScene(candidate *frame.Candidate) {
+	f.publishSidebar()
 	for _, command := range candidate.Commands {
 		if command.Kind == protocol.CommandTextPresentation {
 			p := command.TextPresentation
@@ -411,6 +459,9 @@ func (f *frontend) applyFocus() {
 			return
 		}
 		root, target = f.chromeView.pickerPanel, f.chromeView.pickerQuery
+	} else if f.sidebar != nil && (owner.Surface == fileTreeSurface || f.sidebar.editCurrent(f, f.sidebar.entry)) {
+		f.focusFileTree()
+		return
 	} else if tasks := f.chromeView.tasks; owner.Surface == 14 && tasks != nil {
 		root, target = tasks.panel, tasks.title
 	} else if output := f.chromeView.output; owner.Surface == 18 && output != nil {

@@ -30,7 +30,20 @@ type inputTarget struct {
 func (s scene) inputTarget() inputTarget {
 	owner := s.chrome[generated.OPGuiFocusOwner].FocusOwner
 	target := inputTarget{owner: owner, desktopInput: s.desktopDocumentInput(owner)}
+	if owner.Surface == fileTreeEditSurface && owner.Generation != 0 {
+		if _, tree, visible := activeFileTree(s); visible {
+			if edit := currentTreeEdit(tree); ownsTreeEdit(s, edit) {
+				target.offer = uint64(edit.token)
+				return target
+			}
+		}
+	}
 	switch owner.Surface {
+	case fileTreeSurface:
+		tree := s.chrome[generated.OPGuiFileTree].Tree
+		target.generation = uint64(tree.Generation)
+		// Browse generation fences held navigation keys. Inline ownership
+		// instead follows its admitted operation token above.
 	case actMenuSurface:
 		target.offer = s.chrome[generated.OPGuiActMenu].ActMenu.OfferID
 	case pickerFocusSurface:
@@ -243,6 +256,18 @@ func (f *frontend) installInput() {
 			return false
 		}
 		repeated, crossedOwner := i.acquireKey(hardwareCode)
+		if ui := f.sidebar; ui != nil && ui.editCurrent(f, ui.entry) {
+			// GtkEntry/GtkText owns editing, selection, clipboard and IM.
+			// A held key cannot cross to a replacement inline operation.
+			if crossedOwner {
+				return true
+			}
+			if !f.nativeTreeEntry() {
+				f.focusFileTree()
+				return true
+			}
+			return false
+		}
 		// A destroyed modal can consume its final key release. Keep the
 		// decision latch conservative, but never prevent Escape from cancelling.
 		if crossedOwner && keyval != gdk.KEY_Escape {
@@ -335,6 +360,9 @@ func (s scene) minibufferInput() bool {
 
 func (f *frontend) acceptsText() bool {
 	owner := f.owner()
+	if owner.Surface == fileTreeSurface {
+		return false
+	}
 	if owner.Surface == 16 {
 		return f.actMenuAcceptsText()
 	}

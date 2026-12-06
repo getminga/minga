@@ -139,22 +139,28 @@ func decodeFileTreeRows(body []byte, offset int, count int) []FileTreeRow {
 	for i := 0; i < count && len(body) >= offset+17; i++ {
 		flags := u16(body, offset+4)
 		row := FileTreeRow{
-			PathHash:  u32(body, offset),
-			Flags:     flags,
-			Depth:     body[offset+6],
-			Directory: flags&0x01 != 0,
-			Expanded:  flags&0x02 != 0,
-			Selected:  flags&0x04 != 0,
-			Focused:   flags&0x08 != 0,
-			Active:    flags&0x10 != 0,
-			Dirty:     flags&0x20 != 0,
-			Editing:   flags&0x40 != 0,
+			PathHash:    u32(body, offset),
+			Flags:       flags,
+			Depth:       body[offset+6],
+			GitStatus:   body[offset+7],
+			Diagnostics: [4]uint16{u16(body, offset+8), u16(body, offset+10), u16(body, offset+12), u16(body, offset+14)},
+			Directory:   flags&0x01 != 0,
+			Expanded:    flags&0x02 != 0,
+			Selected:    flags&0x04 != 0,
+			Focused:     flags&0x08 != 0,
+			Active:      flags&0x10 != 0,
+			Dirty:       flags&0x20 != 0,
+			Editing:     flags&0x40 != 0,
 		}
 		offset += 17
 		if len(body) < offset {
 			break
 		}
 		guideCount := int(body[offset-1])
+		if len(body) < offset+guideCount {
+			break
+		}
+		row.Guides = append([]byte(nil), body[offset:offset+guideCount]...)
 		offset += guideCount
 		var ok bool
 		row.ID, offset, ok = readString16(body, offset)
@@ -177,8 +183,9 @@ func decodeFileTreeRows(body []byte, offset int, count int) []FileTreeRow {
 		if !ok || len(body) < offset+5 {
 			break
 		}
-		offset++    // editing_type
-		offset += 4 // editing_token
+		row.EditingType = body[offset]
+		row.EditingToken = u32(body, offset+1)
+		offset += 5
 		row.EditingText, offset, ok = readString16(body, offset)
 		if !ok || len(body) < offset+4 {
 			break

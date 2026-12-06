@@ -109,7 +109,7 @@ func (f *frontend) outputHeight() int {
 	if f.scene.output.Offer == 0 || f.switcherVisible() {
 		return 0
 	}
-	available := f.height - modelineHeight - max(minibufferHeight, f.minibufferAreaHeight())
+	available := f.height - max(minibufferHeight, f.minibufferAreaHeight())
 	minimum := outputHeaderHeight + listingRowHeight
 	height := min(max(available*int(f.scene.output.HeightPercent)/100, minimum), available*60/100)
 	if height < minimum {

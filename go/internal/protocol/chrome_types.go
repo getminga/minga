@@ -167,6 +167,9 @@ type FileTreeRow struct {
 	IconColor      uint32
 	Depth          byte
 	Flags          uint16
+	GitStatus      byte
+	Diagnostics    [4]uint16
+	Guides         []byte
 	Directory      bool
 	Expanded       bool
 	Selected       bool
@@ -174,6 +177,8 @@ type FileTreeRow struct {
 	Active         bool
 	Dirty          bool
 	Editing        bool
+	EditingType    byte
+	EditingToken   uint32
 	EditingText    string
 	MatchPositions []uint16
 }

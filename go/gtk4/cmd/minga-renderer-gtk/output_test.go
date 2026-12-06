@@ -274,12 +274,12 @@ func TestOutputHeightReservesOnlyRenderableDrawerAndHonorsPreference(t *testing.
 		{600, 30, 180, 4},
 		{600, 60, 360, 10},
 	} {
-		f := frontend{height: tc.available + modelineHeight + minibufferHeight}
+		f := frontend{height: tc.available + minibufferHeight}
 		f.scene.output = outputState{GuiOutputDrawerFields: generated.GuiOutputDrawerFields{Offer: 1, HeightPercent: tc.percent}}
 		if height, fit := f.outputHeight(), f.outputFit(); height != tc.height || fit != tc.fit {
 			t.Fatalf("available %d at %d%%: height %d, fit %d; want %d, %d", tc.available, tc.percent, height, fit, tc.height, tc.fit)
 		}
-		if tc.fit == 0 && f.nativeFooterHeight() != modelineHeight {
+		if tc.fit == 0 && f.nativeFooterHeight() != 0 {
 			t.Fatalf("hidden drawer still reserved footer height %d", f.nativeFooterHeight())
 		}
 	}

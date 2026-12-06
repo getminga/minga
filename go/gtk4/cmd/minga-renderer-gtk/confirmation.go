@@ -52,11 +52,11 @@ func (f *frontend) showReviewConfirmation(mini protocol.Minibuffer) {
 	panel.Append(choices)
 	_, questionHeight, _, _ := question.Measure(gtk.OrientationVertical, max(1, f.width-2*chromeInset))
 	_, choiceHeight, _, _ := choices.Measure(gtk.OrientationVertical, max(1, f.width-2*chromeInset))
-	height := min(max(0, f.height-modelineHeight), questionHeight+choiceHeight+chromeGap)
+	height := min(max(0, f.height), questionHeight+choiceHeight+chromeGap)
 	view := &reviewConfirmationView{generation: mini.Generation, panel: panel, question: question, buttons: buttons, width: f.width, height: height}
 	f.chromeView.confirmation = view
 	if height > 0 {
-		f.place(panel, 0, max(0, f.height-modelineHeight-height), f.width, height)
+		f.place(panel, 0, max(0, f.height-height), f.width, height)
 	}
 	if yes := buttons["Yes"]; yes != nil && questionHeight+choiceHeight+chromeGap > height {
 		yes.SetSensitive(false)

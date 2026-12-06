@@ -858,12 +858,12 @@ func TestDecodeFileTreeChromeRows(t *testing.T) {
 		row := append(u32Bytes(pathHash), byte(flags>>8), byte(flags))
 		row = append(row,
 			depth,
-			0,
-			0, 0,
-			0, 0,
-			0, 0,
-			0, 0,
-			0,
+			3,
+			0, 7,
+			0, 2,
+			0, 1,
+			0, 4,
+			2, 1, 0,
 		)
 		row = append(row, string16(id)...)
 		row = append(row, string16(path)...)
@@ -882,7 +882,7 @@ func TestDecodeFileTreeChromeRows(t *testing.T) {
 		row = append(row, 0xFF)
 		return row
 	}
-	firstRow := encodeRow(1, 0x05, 1, "/repo/lib", "/repo/lib", "lib", "d", 0x01020304, "", 0x6D8086)
+	firstRow := encodeRow(1, 0x05, 1, "/repo/lib", "/repo/lib", "lib", "d", 0, "", 0x6D8086)
 	secondRow := encodeRow(2, 0x40, 2, "/repo/lib/minga.ex", "/repo/lib/minga.ex", "minga.ex", "f", 0x05060708, "renamed.ex", 0xAABBCC)
 	body := []byte{4, fileTreeVisibleFlag | fileTreeFocusedFlag | fileTreeLocalNavigationFlag, fileTreeReadyStatus}
 	body = append(body, 0, 0, 0, 7)
@@ -902,10 +902,10 @@ func TestDecodeFileTreeChromeRows(t *testing.T) {
 	if !tree.Visible || !tree.Focused || tree.Generation != 7 || tree.Flags&fileTreeLocalNavigationFlag == 0 || tree.Status != fileTreeReadyStatus || tree.Root != "/repo" || len(tree.Rows) != 2 {
 		t.Fatalf("file tree decoded incorrectly: %+v", tree)
 	}
-	if got := tree.Rows[0]; !got.Directory || !got.Selected || got.ID != "/repo/lib" || got.Name != "lib" || got.Depth != 1 || got.IconColor != 0x6D8086 {
+	if got := tree.Rows[0]; !got.Directory || !got.Selected || got.ID != "/repo/lib" || got.Name != "lib" || got.Depth != 1 || got.IconColor != 0x6D8086 || got.EditingType != 0xFF || got.EditingToken != 0 || got.GitStatus != 3 || got.Diagnostics != [4]uint16{7, 2, 1, 4} || !bytes.Equal(got.Guides, []byte{1, 0}) {
 		t.Fatalf("file tree row decoded incorrectly: %+v", got)
 	}
-	if got := tree.Rows[1]; got.Directory || got.Selected || got.ID != "/repo/lib/minga.ex" || got.Name != "minga.ex" || got.Depth != 2 || got.IconColor != 0xAABBCC || !got.Editing || got.EditingText != "renamed.ex" {
+	if got := tree.Rows[1]; got.Directory || got.Selected || got.ID != "/repo/lib/minga.ex" || got.Name != "minga.ex" || got.Depth != 2 || got.IconColor != 0xAABBCC || !got.Editing || got.EditingType != 2 || got.EditingToken != 0x05060708 || got.EditingText != "renamed.ex" {
 		t.Fatalf("second file tree row decoded incorrectly: %+v", got)
 	}
 }

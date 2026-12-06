@@ -301,6 +301,21 @@ func EncodeGUIExecuteCommand(command string) []byte {
 	return append(out, payload...)
 }
 
+// EncodeGUIFileTreeEditConfirm confirms text only for the admitted edit token.
+func EncodeGUIFileTreeEditConfirm(token uint32, text string) []byte {
+	if token == 0 || len(text) > 65535 {
+		return nil
+	}
+	out := binary.BigEndian.AppendUint32([]byte{generated.OPGuiAction, generated.GUIActionFileTreeEditConfirm}, token)
+	return appendString16(out, text)
+}
+
+// EncodeGUIFileTreeEditCancel is untokened on the wire. Callers must fence it
+// against the currently displayed edit before sending.
+func EncodeGUIFileTreeEditCancel() []byte {
+	return []byte{generated.OPGuiAction, generated.GUIActionFileTreeEditCancel}
+}
+
 // EncodeGUIWhichKeyPress presses a which-key row's key while the panel on path is still open (docs/GUI_PROTOCOL.md).
 func EncodeGUIWhichKeyPress(path string, codepoint uint32, modifiers byte) []byte {
 	out := append([]byte{generated.OPGuiAction, generated.GUIActionWhichKeyPress}, encodeString16(path)...)

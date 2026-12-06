@@ -433,7 +433,7 @@ func (f *frontend) showActMenu() {
 	menu := f.scene.chrome[generated.OPGuiActMenu].ActMenu
 	ui := f.chromeView.actMenu
 	if ui != nil && (menu.Visible == 0 || ui.model.OfferID != menu.OfferID || ui.model.BoundKeys != menu.BoundKeys) {
-		f.overlays.Remove(ui.root)
+		f.removeModal(ui.root)
 		f.chromeView.actMenu, ui = nil, nil
 	}
 	if menu.Visible == 0 || f.width <= 0 || f.height <= 0 {
@@ -442,20 +442,21 @@ func (f *frontend) showActMenu() {
 	if ui == nil {
 		ui = f.newActMenu(menu)
 		f.chromeView.actMenu = ui
-		f.overlays.Put(ui.root, 0, 0)
+		f.putModal(ui.root)
 	} else {
 		if !reflect.DeepEqual(ui.model, menu) {
 			ui.update(f, menu)
 		}
 		// Ordinary chrome may have been republished after the previous menu.
 		// Raise the native modal above it, including its outside dismissal hit.
-		if last := f.overlays.LastChild(); last != nil && coreglib.InternObject(last).Native() != coreglib.InternObject(ui.root).Native() {
-			ui.root.InsertAfter(f.overlays, last)
+		if last := f.modalLayer.LastChild(); last != nil && coreglib.InternObject(last).Native() != coreglib.InternObject(ui.root).Native() {
+			ui.root.InsertAfter(f.modalLayer, last)
 		}
 	}
-	ui.root.SetSizeRequest(f.width, f.height)
-	ui.scrim.SetSizeRequest(f.width, f.height)
-	bottom := f.height - modelineHeight - f.minibufferAreaHeight()
+	w, h := f.modalSize()
+	ui.root.SetSizeRequest(w, h)
+	ui.scrim.SetSizeRequest(w, h)
+	bottom := f.height - f.minibufferAreaHeight()
 	width := max(1, min(actMenuWidth, f.width-2*chromeInset))
 	budget := max(1, bottom-2*chromeInset)
 	_, titleHeight, _, _ := ui.title.Measure(gtk.OrientationVertical, max(1, width-2*chromeInset))
@@ -472,5 +473,6 @@ func (f *frontend) showActMenu() {
 	ui.panel.SetSizeRequest(width, height)
 	anchorX, anchorY := f.actMenuAnchor(menu)
 	x, y := actMenuPosition(f.width, max(1, bottom), width, height, anchorX, anchorY, f.rowHeight)
+	x, y = f.editorToWindow(x, y)
 	ui.root.Move(ui.panel, float64(x), float64(y))
 }
