@@ -597,7 +597,7 @@ defmodule Minga.Buffer do
   # ── Editing ────────────────────────────────────────────────────────
 
   @doc "Insert a single character at the cursor."
-  @spec insert_char(t(), String.t(), Minga.Buffer.EditSource.t()) :: :ok
+  @spec insert_char(t(), String.t(), Minga.Buffer.EditSource.t()) :: :ok | {:error, :read_only}
   defdelegate insert_char(server, char, source \\ Minga.Buffer.EditSource.user()),
     to: BufferProcess
 

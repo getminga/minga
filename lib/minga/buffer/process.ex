@@ -251,7 +251,7 @@ defmodule Minga.Buffer.Process do
   end
 
   @doc "Inserts a character at the current cursor position."
-  @spec insert_char(GenServer.server(), String.t(), EditSource.t()) :: :ok
+  @spec insert_char(GenServer.server(), String.t(), EditSource.t()) :: :ok | {:error, :read_only}
   def insert_char(server, char, source \\ EditSource.user()) do
     GenServer.call(server, {:insert_text, char, source})
   end
