@@ -184,11 +184,11 @@ defmodule MingaEditor.Commands.Formatting do
           TextSnapshot.identity(),
           Minga.LSP.PositionEncoding.encoding()
         ) ::
-          {:ok, non_neg_integer()} | {:error, format_commit_error()}
-  def apply_lsp_edits(buf, [], {_path, version, _sequence} = identity, _encoding) do
+          {:ok, TextSnapshot.identity()} | {:error, format_commit_error()}
+  def apply_lsp_edits(buf, [], identity, _encoding) do
     safely_commit(fn ->
       if Buffer.file_sync_revision(buf) == identity,
-        do: {:ok, version},
+        do: {:ok, identity},
         else: {:error, :stale}
     end)
   end
@@ -298,7 +298,8 @@ defmodule MingaEditor.Commands.Formatting do
   defp schedule_external_format(state, buf, spec, operation_id, continuation) do
     # The formatter runs in the open project's root, the same root a config reload passes on.
     directory = state.workspace.file_tree.project_root
-    request = ExternalFormat.request(buf, spec, operation_id, continuation, directory)
+    identity = Buffer.file_sync_revision(buf)
+    request = ExternalFormat.request(buf, identity, spec, operation_id, continuation, directory)
 
     case EffectScheduler.schedule(state.effect_scheduler, request) do
       {:ok, _request_id, disposition} when disposition in [:queued, :running] ->

@@ -117,7 +117,12 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     state = %{state | feedback: Feedback.accept_operation_feedback(state.feedback, old_feedback)}
 
     old_request =
-      ExternalFormat.request(buffer, "tr '[:lower:]' '[:upper:]'", old_operation.id)
+      ExternalFormat.request(
+        buffer,
+        Buffer.file_sync_revision(buffer),
+        "tr '[:lower:]' '[:upper:]'",
+        old_operation.id
+      )
 
     assert {:ok, old_id, :running} = EffectScheduler.schedule(scheduler, old_request)
 
@@ -141,7 +146,14 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
       | feedback: Feedback.accept_operation_feedback(state.feedback, replacement_feedback)
     }
 
-    replacement = ExternalFormat.request(buffer, "cat", replacement_operation.id)
+    replacement =
+      ExternalFormat.request(
+        buffer,
+        Buffer.file_sync_revision(buffer),
+        "cat",
+        replacement_operation.id
+      )
+
     assert {:ok, _replacement_id, :running} = EffectScheduler.schedule(scheduler, replacement)
 
     assert_receive {:effect_terminal,
@@ -228,6 +240,56 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
 
     assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) ==
              "Save skipped: buffer changed during formatting"
+  end
+
+  test "pending format-on-save cannot rewrite a file subsequently saved under a new name" do
+    {state, scheduler, path} = format_on_save_state("original\n", "stdout-first", "success")
+    buffer = state.workspace.buffers.active
+    target = path <> ".txt"
+    on_exit(fn -> File.rm(target) end)
+    assert :ok = Buffer.insert_text(buffer, "local ")
+    state = BufferManagement.execute(state, :save)
+
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome},
+                   @effect_timeout
+
+    assert {:ok, _previous} = Buffer.set_option(buffer, :format_on_save, false)
+    state = BufferManagement.execute(state, {:execute_ex_command, {:save_as, [target]}})
+    assert File.read!(target) == "local original\n"
+    assert Buffer.file_path(buffer) == target
+    refute Buffer.dirty?(buffer)
+
+    {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
+
+    assert Buffer.content(buffer) == "local original\n"
+    assert File.read!(target) == "local original\n"
+    assert File.read!(path) == "original\n"
+    refute Buffer.dirty?(buffer)
+    assert OperationFeedback.selected(state.feedback.operation_feedback).status == :stale
+  end
+
+  test "format-on-save is stale even after undo restores the requested text" do
+    {state, scheduler, path} = format_on_save_state("original\n", "stdout-first", "success")
+    buffer = state.workspace.buffers.active
+    assert :ok = Buffer.insert_text(buffer, "local ")
+    assert :ok = Buffer.break_undo_coalescing(buffer)
+    version = Buffer.version(buffer)
+    state = BufferManagement.execute(state, :save)
+
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, _result}} = outcome},
+                   @effect_timeout
+
+    assert :ok = Buffer.insert_text(buffer, "temporary ")
+    assert :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == version
+    assert Buffer.content(buffer) == "local original\n"
+
+    {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
+
+    assert Buffer.content(buffer) == "local original\n"
+    assert File.read!(path) == "original\n"
+    assert Buffer.dirty?(buffer)
+    assert OperationFeedback.selected(state.feedback.operation_feedback).status == :stale
   end
 
   test "real format-on-save preserves an empty successful stdout" do

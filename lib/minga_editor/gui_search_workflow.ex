@@ -187,7 +187,7 @@ defmodule MingaEditor.GuiSearchWorkflow do
              true,
              Search.gui_options(state.workspace.search)
            ),
-         {:ok, _new_version} <-
+         {:ok, _new_snapshot} <-
            Buffer.replace_content_if_snapshot(
              buffer,
              TextSnapshot.identity(snapshot),
