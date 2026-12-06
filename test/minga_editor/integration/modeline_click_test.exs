@@ -373,7 +373,11 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   end
 
   test "a focused tree teaches Commands only while browsing with an unclaimed SPC" do
-    session = Session.start(directory_workspace: true) |> Session.open_file()
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+    session =
+      Session.start(directory_workspace: true, keymap_server: keymap) |> Session.open_file()
+
     tree = Session.press(session, "SPC o p")
     assert %{surface: :file_tree} = Session.model(tree).focus
     assert %{key: "SPC"} = mode_segment(tree)
@@ -389,9 +393,13 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     browsing = Session.press(filtered, "esc")
     assert %{key: "SPC"} = mode_segment(browsing)
 
+    other = EditorCase.start_editor("body", project_root: tree.root)
+    EditorCase.send_keys_sync(other, "<Space>op")
+    assert %{visible?: true, focused?: true} = EditorCase.file_tree(other)
+
     :ok =
       Minga.Keymap.bind(
-        state.interaction.keymap_server,
+        keymap,
         {:file_tree, :normal},
         "SPC",
         :tree_toggle_help,
@@ -406,6 +414,13 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     assert EditorCase.editor_state(help.ctx).workspace.file_tree.interaction == :help
     refute Session.model(help).which_key
     assert %{key: ""} = mode_segment(help)
+
+    # The other editor still owns the ordinary leader binding, even while this tree uses Space for Help.
+    other_state = EditorCase.send_keys_sync(other, "<Space>op")
+    assert %{visible?: false} = EditorCase.file_tree(other)
+    assert other_state.workspace.keymap_scope == :editor
+    EditorCase.send_keys_sync(other, "i")
+    assert EditorCase.editor_mode(other) == :insert
   end
 
   test "CUA document Space is not a Commands shortcut" do

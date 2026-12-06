@@ -104,6 +104,7 @@ defmodule Minga.Test.EditorCase do
     - `:session_dir` — enable session persistence in this directory (default: off)
     - `:swap_dir`: the editor's swap directory, scanned for unsaved text at startup by a non-headless backend (default: off)
     - `:home` — overrides for the project home's reads (`MingaEditor.State.Launchpad.new/1`), such as `recents:` or `place:`
+    - `:keymap_server` — optional private keymap for tests that change bindings
     - `:name` — optional Editor registration name (defaults to a unique test name)
     - `:child_id` — optional supervisor child id, so a caller can `stop_supervised/1` the editor before the test ends
     - `:record_packets` — keep every packet the editor sends, for `Minga.Test.HeadlessPort.packets/1` (default false)
@@ -240,8 +241,12 @@ defmodule Minga.Test.EditorCase do
       if project_root, do: [{:project_root, project_root} | editor_opts], else: editor_opts
 
     editor_opts =
-      Keyword.take(opts, [:project_server, :agent_session_manager, :file_tree_duplicate_backend]) ++
-        editor_opts
+      Keyword.take(opts, [
+        :project_server,
+        :agent_session_manager,
+        :file_tree_duplicate_backend,
+        :keymap_server
+      ]) ++ editor_opts
 
     child_id = Keyword.get_lazy(opts, :child_id, &make_ref/0)
 
