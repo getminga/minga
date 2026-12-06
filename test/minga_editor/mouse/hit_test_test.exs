@@ -185,6 +185,27 @@ defmodule MingaEditor.Mouse.HitTestTest do
     end
   end
 
+  test "raw text hover excludes the entire gutter without changing press or drag targets" do
+    {state, buffer} = start_mouse_state("target\nother")
+    %{content: {row, col, _width, _height}} = active_window_layout(state)
+    gutter_width = HitTest.buffer_gutter_width(buffer, BufferProcess.line_count(buffer))
+
+    for gutter_col <- col..(col + gutter_width - 1) do
+      assert HitTest.resolve_text(state, row, gutter_col) == :miss
+
+      assert {:buffer, %BufferTarget{line: 0, col: 0}} =
+               HitTest.resolve_buffer(state, row, gutter_col)
+
+      assert {:buffer, %BufferTarget{line: 0, col: 0}} =
+               HitTest.resolve_click(state, row, gutter_col)
+    end
+
+    for offset <- [0, 3] do
+      assert {:buffer, %BufferTarget{line: 0, col: ^offset}} =
+               HitTest.resolve_text(state, row, col + gutter_width + offset)
+    end
+  end
+
   describe "scroll_top/5 (no active window)" do
     test "clamps to EOF so a click near the last line doesn't resolve through an overscrolled top" do
       content = Enum.map_join(1..20, "\n", &"line #{&1}")

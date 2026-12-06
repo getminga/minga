@@ -36,6 +36,10 @@ defmodule MingaEditor.Mouse.HitTest do
   @spec resolve_buffer(state(), integer(), integer()) :: target()
   def resolve_buffer(state, row, col), do: resolve(state, row, col, :buffer)
 
+  @doc "Resolves a raw text hover without projecting gutter cells onto the first text column."
+  @spec resolve_text(state(), integer(), integer()) :: target()
+  def resolve_text(state, row, col), do: resolve(state, row, col, :text)
+
   @doc "Resolves a plain press, including fold indicators in the fold gutter."
   @spec resolve_click(state(), integer(), integer()) :: click_target()
   def resolve_click(state, row, col), do: resolve(state, row, col, :click)
@@ -48,10 +52,11 @@ defmodule MingaEditor.Mouse.HitTest do
          {content_row, content_col, content_width, content_height} = content,
          total_lines = Buffer.line_count(buffer),
          gutter_width = buffer_gutter_width(buffer, total_lines),
+         local_col when mode != :text or local_col >= 0 <- col - content_col - gutter_width,
          {cursor_line, _cursor_col} = window.cursor,
          top = scroll_top(window, content_height, content_width, cursor_line, buffer),
          local_row = row - content_row,
-         local_col = max(col - content_col - gutter_width, 0),
+         local_col = max(local_col, 0),
          fold_gutter? =
            mode == :click and not Capabilities.semantic_ui?(state.frontend.capabilities) and
              col == content_col + Gutter.fold_column_offset(gutter_width),
