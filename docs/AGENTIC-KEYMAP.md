@@ -314,12 +314,14 @@ The cumulative file comparison in the agent view is read-only. Use the task revi
 | `y` / `n` | Keep or reject the selected change |
 | `=` | Show or hide its inline diff |
 | `]h` / `[h` | Move to the next or previous change |
-| `↩` | Jump to the selected change without deciding it, or return to the conversation once all changes are decided |
+| `↩` | Jump to the selected change without deciding it, return to the conversation once all changes are decided, or run the selected recovery action when the review is empty |
 | `Y` | Keep all pending changes after confirmation |
 | `q` | Close the review and return to the file |
 | `Esc` | Dismiss the inline diff if it is open, otherwise close the review |
 
 With mouse reporting enabled, click a change to select it or click a shortcut's key or label to run its action. Keep all still asks for confirmation. The file split keeps its normal Vim bindings.
+
+When there is nothing to review, **Show tasks** is selected first. Use `j` or `↓` and `k` or `↑` to move between it and **New task**, then press `↩` to run the selected action. The direct shortcuts `SPC a a` and `SPC a n` still work.
 
 In a terminal, press `?` or click **More** when the bottom border shows a compact set of hints. The temporary list shows every offered action with its complete key and label. When the list needs more than one page, press `>` or click **Next** (or `>`) to cycle through the pages. Press `Esc` or `?` to return to the same selected change, or use `q` to close the review.
 

@@ -1675,7 +1675,10 @@ boards = { macos = "Batch1_minga_review_empty.dc.html", tui = "Batch1_minga_revi
 exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
-  { key = "SPC a a", click = "Tasks", to = "minga.tasks.list" },
+  { key = "↩", click = "Show tasks", to = "minga.tasks.list" },
+  { key = "j ↩", click = "New task", to = "minga.task.new" },
+  { key = "SPC a a", click = "", to = "minga.tasks.list", keyboard_only = "Show tasks has the click" },
+  { key = "SPC a n", click = "", to = "minga.task.new", keyboard_only = "New task has the click" },
 ]
 notes = "Empty state with the next action. No voice line."
 

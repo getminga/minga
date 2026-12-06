@@ -146,6 +146,24 @@ defmodule Minga.Storyboard.MingaStateTest do
     end
   end
 
+  test "empty Review's two keyboard exits run the offered recovery commands" do
+    for {keys, surface} <- [{"↩", :tasks_drawer}, {"j ↩", :minibuffer}] do
+      session = Registry.drive("minga.review.empty")
+
+      try do
+        model = session |> Session.press(keys) |> Session.model()
+        assert surface in model.surfaces
+
+        case surface do
+          :tasks_drawer -> assert model.ui.tasks_drawer.focused?
+          :minibuffer -> assert model.minibuffer_prompt =~ "New task ›"
+        end
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
   test "Review modeline names the focused review and then its actual source file" do
     session = Registry.drive("minga.review.buffer")
 
