@@ -1697,6 +1697,7 @@ exits = [
   { key = "↩", click = "row", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
+notes = "The TUI wraps the selected unavailable model's full remedy above the key hints at 60 and 80 columns, with Shift+Up/Down and clickable paging controls when the terminal is short. Rows keep their current-value mark column when the current model scrolls out of view."
 
 [[scenario]]
 id = "minga.thinking_picker"

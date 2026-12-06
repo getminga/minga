@@ -110,13 +110,14 @@ defmodule MingaAgent.ModelDiscovery do
         candidates =
           if oauth? or api?, do: reject_credentials(candidates, oauth?, api?), else: candidates
 
-        candidates =
-          if route_version != current_route,
-            do: Enum.reject(candidates, &stale_route?(&1, route_guards)),
-            else: candidates
+        case current_route_rows(candidates, route_guards, routes, route_version, current_route) do
+          {rows, revision} ->
+            {{:ok, rows, if(oauth?, do: nil, else: notice),
+              {validity, current_versions, revision}}, publication}
 
-        {{:ok, candidates, if(oauth?, do: nil, else: notice),
-          {validity, current_versions, current_route}}, publication}
+          :unavailable ->
+            :unavailable
+        end
 
       [] ->
         :unavailable
@@ -126,6 +127,31 @@ defmodule MingaAgent.ModelDiscovery do
   end
 
   defp read_snapshot(_session), do: :unavailable
+
+  # A new token must certify the facts for that revision, even before the async rebuild lands.
+  @spec current_route_rows(
+          [ModelCandidate.t()],
+          map(),
+          InferenceRouteRegistry.discovery_ref() | nil,
+          non_neg_integer() | :unavailable,
+          non_neg_integer() | :unavailable
+        ) :: {[ModelCandidate.t()], non_neg_integer()} | :unavailable
+  defp current_route_rows(_candidates, _guards, _routes, _version, :unavailable),
+    do: :unavailable
+
+  defp current_route_rows(candidates, _guards, _routes, version, version),
+    do: {candidates, version}
+
+  defp current_route_rows(candidates, guards, routes, _version, _current) do
+    case InferenceRouteRegistry.discovery_snapshot(routes) do
+      {revision, usage} ->
+        candidates = Enum.reject(candidates, &stale_route?(&1, guards))
+        {UsageLimits.reconcile(usage, candidates, DateTime.utc_now()), revision}
+
+      :unavailable ->
+        :unavailable
+    end
+  end
 
   @spec stale_route?(ModelCandidate.t(), map()) :: boolean()
   defp stale_route?(%{selection: %{route: %{origin: {:contributed, id, _}}}}, guards) do
@@ -1022,7 +1048,8 @@ defmodule MingaAgent.ModelDiscovery do
     end
   end
 
-  @spec build(context()) :: {[ModelCandidate.t()], String.t() | nil, integer(), map()}
+  @spec build(context()) ::
+          {[ModelCandidate.t()], String.t() | nil, non_neg_integer() | :unavailable, map()}
   defp build(context) do
     route_version = revision_value(context.route_revision)
 
@@ -1299,7 +1326,7 @@ defmodule MingaAgent.ModelDiscovery do
     :exit, _reason -> {:error, :not_found}
   end
 
-  @spec route_revision(keyword()) :: :atomics.atomics_ref() | nil
+  @spec route_revision(keyword()) :: InferenceRouteRegistry.discovery_ref() | nil
   defp route_revision(opts) do
     registry =
       opts
@@ -1311,12 +1338,16 @@ defmodule MingaAgent.ModelDiscovery do
     :exit, _reason -> nil
   end
 
-  @spec revision_current?(:atomics.atomics_ref() | nil, integer()) :: boolean()
+  @spec revision_current?(
+          InferenceRouteRegistry.discovery_ref() | nil,
+          non_neg_integer() | :unavailable
+        ) :: boolean()
   defp revision_current?(revision, version), do: revision_value(revision) == version
 
-  @spec revision_value(:atomics.atomics_ref() | nil) :: integer()
+  @spec revision_value(InferenceRouteRegistry.discovery_ref() | nil) ::
+          non_neg_integer() | :unavailable
   defp revision_value(nil), do: 0
-  defp revision_value(revision), do: :atomics.get(revision, 1)
+  defp revision_value(revision), do: InferenceRouteRegistry.revision_value(revision)
 
   @spec invalidate(:atomics.atomics_ref(), :api_key | :oauth) :: :ok
   defp invalidate(generation, kind) do

@@ -62,6 +62,59 @@ func wrappedTestSemantics(window protocol.WindowContent) protocol.Command {
 	}}
 }
 
+func TestWrappedRowsUseAuthoredGutterForPaintCaretAndClicks(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		width, numbers uint16
+		rows           []string
+	}{
+		{"9 cols numbered", 9, 3, []string{"123", "456", "789"}},
+		{"9 cols hidden", 9, 0, []string{"123456", "789"}},
+		{"12 cols numbered", 12, 3, []string{"abcdef", "ghijkl", "mno"}},
+		{"12 cols hidden", 12, 0, []string{"abcdefghi", "jklmno"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const height, signWidth = 14, 3
+			textStart := tc.numbers + signWidth
+			window := wrappedTestWindow(height, len(tc.rows))
+			window.Geometry.ContentRect.Width = tc.width
+			window.Geometry.GutterRect = protocol.Rect{Width: textStart, Height: height}
+			window.Geometry.TextRect = protocol.Rect{Col: textStart, Width: tc.width - textStart, Height: height}
+			window.Geometry.LineNumberWidth, window.Geometry.SignColWidth = tc.numbers, signWidth
+			for index, text := range tc.rows {
+				window.Rows[index].Text = text
+			}
+			semantic := wrappedTestSemantics(window)
+			semantic.ResidentSemantics.Cursor = protocol.ResidentCursor{Eligible: true, Col: tc.width - textStart - 1}
+			gutter := residentGutterCommand(7, 9, 1, false, map[uint32]protocol.GutterEntry{
+				0: {BufferLine: 0, SignType: 1},
+			})
+			gutter.Chrome.WindowGutter.LineNumberWidth = byte(tc.numbers)
+			gutter.Chrome.WindowGutter.SignColWidth = signWidth
+			if tc.numbers == 0 {
+				gutter.Chrome.WindowGutter.LineNumberStyle = 3
+			}
+			lease := protocol.Command{Kind: protocol.CommandTextPresentation, TextPresentation: protocol.TextPresentation{WindowID: 7, PresentationID: 70}}
+			model := applyTo(t, New(tc.width, height+1, nil), beginFrame(1, 0), testThemeCommand(),
+				protocol.Command{Kind: protocol.CommandWindowContent, Window: window}, semantic, gutter, lease, commitFrame(1))
+			view := model.View()
+			canvas := lipgloss.NewCanvas(int(tc.width), height+1).Compose(lipgloss.NewLayer(view.Content))
+			if view.Cursor == nil || view.Cursor.X != int(tc.width)-1 || view.Cursor.Y != 0 {
+				t.Fatalf("caret on the last character of the first row: %+v", view.Cursor)
+			}
+			for y, text := range tc.rows {
+				for offset, char := range text {
+					x := int(textStart) + offset
+					if cell := canvas.CellAt(x, y); cell == nil || cell.Content != string(char) {
+						t.Fatalf("cell (%d,%d) = %+v, want %q", x, y, cell, char)
+					}
+					assertTextTarget(t, model, x, y, 7, 70, uint32(y), window.Rows[y].ID, uint32(offset))
+				}
+			}
+		})
+	}
+}
+
 func TestWrappedResidentWheelFillsEOFAndRebasesSameLineEcho(t *testing.T) {
 	out := make(chan []byte, 32)
 	model := New(20, 8, out)

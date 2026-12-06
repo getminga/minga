@@ -1,6 +1,6 @@
 defmodule MingaAgent.InferenceRoute.StatusChangedEvent do
   @moduledoc """
-  Payload for `:inference_route_status_changed` events: a route's availability or plan usage changed.
+  Payload for `:inference_route_status_changed` events: a route's availability or plan usage changed, including when its source unregisters it and it becomes unavailable with no usage data.
 
   `short_name` is the route's sentence name (`Spec.short_name/1`), so subscribers can describe the route without asking the registry.
   """
