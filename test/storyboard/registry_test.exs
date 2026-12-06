@@ -96,7 +96,7 @@ defmodule Minga.Storyboard.RegistryTest do
           if entry == "code.diagnostics.hover", do: Session.press(session, "K"), else: session
 
         assert focused |> Session.model() |> Registry.classify() == "code.hover.focused"
-        model = focused |> Session.press("j j j j j j") |> Session.model()
+        model = focused |> Session.press("j j j j j j j j j j j j") |> Session.model()
 
         assert %{visible?: true, focused?: true, actions?: true, content_lines: lines} =
                  model.ui.hover_popup
@@ -108,6 +108,59 @@ defmodule Minga.Storyboard.RegistryTest do
                  )
                end),
                "the final documentation link was not reachable from #{entry}"
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
+  @tag scenario: "code.diagnostics.hover"
+  test "the wrapped diagnostic leads the compact hover and focus and Actions retain its source" do
+    alias Minga.Test.Storyboard.Render
+
+    for {width, height} <- [{80, 24}, {120, 40}], theme <- Render.themes() do
+      session =
+        Registry.drive("code.diagnostics.hover",
+          width: width,
+          height: height,
+          theme: theme,
+          rendering: :enabled,
+          capabilities: Render.capabilities(:tui)
+        )
+
+      try do
+        model = Session.model(session)
+
+        assert %{focused?: false, actions?: true, open_label: nil, content_lines: lines} =
+                 model.ui.hover_popup
+
+        assert [heading, first, continuation | _] = lines
+        assert Enum.map_join(heading.segments, & &1.text) == "▌ Warning · Expert"
+        assert Enum.map_join(first.segments, & &1.text) =~ "Function parse_rg_json_line/1"
+        assert Enum.map_join(continuation.segments, & &1.text) =~ "Ledger.Search.ProjectSearch"
+
+        view = Map.take(model.window, [:cursor, :top, :left])
+        focused = session |> Session.press("K") |> Session.model()
+        assert %{focused?: true, actions?: true} = focused.ui.hover_popup
+        scrolled = session |> Session.press("j j j j j j j j j j j j") |> Session.model()
+
+        assert Enum.any?(scrolled.ui.hover_popup.content_lines, fn line ->
+                 Enum.any?(line.segments, &(&1.text == "ripgrep JSON output reference"))
+               end)
+
+        closed = session |> Session.press("q") |> Session.model()
+        refute closed.ui.hover_popup.visible?
+        assert Map.take(closed.window, [:cursor, :top, :left]) == view
+
+        action = session |> Session.press("K g.") |> Session.model()
+        refute action.ui.hover_popup.visible?
+
+        assert [%{label: "Fix", detail: detail, section: "This diagnostic"}] =
+                 action.ui.act_menu.lead
+
+        assert detail =~ "parse_rg_json_line/1"
+
+        assert Map.take(action.window, [:cursor, :top, :left]) == view
       after
         Session.stop(session)
       end
