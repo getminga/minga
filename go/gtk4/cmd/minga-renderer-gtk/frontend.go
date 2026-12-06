@@ -255,7 +255,7 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 			switch chrome.Opcode {
 			case generated.OPGuiTheme, generated.OPGuiFocusOwner, generated.OPGuiStatusBar,
 				generated.OPGuiMinibuffer, generated.OPGuiWhichKey, generated.OPGuiPicker,
-				generated.OPGuiPickerPreview, generated.OPGuiEmptyState,
+				generated.OPGuiPickerPreview, generated.OPGuiEmptyState, generated.OPGuiHoverPopup, generated.OPGuiHoverAction,
 				generated.OPGuiSurfaceLayout, generated.OPGuiSplitSeparators, generated.OPGuiActMenu:
 				next.chrome[chrome.Opcode] = chrome
 			case generated.OPGuiAgentChat, generated.OPGuiTasksDrawer:

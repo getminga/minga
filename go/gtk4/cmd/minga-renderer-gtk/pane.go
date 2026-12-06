@@ -230,6 +230,7 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		c := p.semantics.Cursor
 		cursor, cursorCol, showCursor = int(c.Row), int(c.Col), c.Eligible
 	}
+	hasAccessibilityCursor := w.AccessibilityCursorSet && w.AccessibilityCursorUTF16 != math.MaxUint32
 	var text strings.Builder
 	caret, selectedStart, selectedEnd, textChars := 0, -1, -1, 0
 	for i, row := range rows {
@@ -271,7 +272,7 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 				selectedEnd = textChars + characterOffset(row.Text, selection.EndUtf16)
 			}
 		}
-		if w.AccessibilityCursorSet && w.AccessibilityCursorUTF16 != math.MaxUint32 && p.anchor+int(w.AccessibilityCursorRow) == p.top+i {
+		if hasAccessibilityCursor && p.anchor+int(w.AccessibilityCursorRow) == p.top+i {
 			caret = textChars + characterOffset(row.Text, w.AccessibilityCursorUTF16)
 		}
 		for _, match := range w.SearchMatches {
@@ -284,7 +285,7 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		if showCursor && cursor == index {
 			cursorX, cursorWidth = textCaret(layout, columns, cursorCol, w.CursorShape, cw)
 			cursorX += x
-			if !w.AccessibilityCursorSet {
+			if !hasAccessibilityCursor {
 				caret = textChars + utf8.RuneCountInString(row.Text[:columns.byteAt(cursorCol)])
 			}
 			if w.CursorShape == 0 {
