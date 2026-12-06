@@ -227,6 +227,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       git_commit: 0x1D,
       git_open_file: 0x1E,
       space_leader_gesture: 0x82,
+      text_commit: 0x83,
       find_pasteboard_search: 0x24,
       file_tree_edit_confirm: 0x2D,
       file_tree_edit_cancel: 0x2E,

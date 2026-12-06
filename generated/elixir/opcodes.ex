@@ -319,6 +319,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_git_open_file, do: 0x1E
   @spec gui_action_space_leader_gesture() :: non_neg_integer()
   def gui_action_space_leader_gesture, do: 0x82
+  @spec gui_action_text_commit() :: non_neg_integer()
+  def gui_action_text_commit, do: 0x83
   @spec gui_action_find_pasteboard_search() :: non_neg_integer()
   def gui_action_find_pasteboard_search, do: 0x24
   @spec gui_action_file_tree_edit_confirm() :: non_neg_integer()

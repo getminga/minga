@@ -188,6 +188,7 @@ struct ProtocolSchemaSwiftTests {
             ("git_unstage_all", GUI_ACTION_GIT_UNSTAGE_ALL), ("git_commit", GUI_ACTION_GIT_COMMIT),
             ("git_open_file", GUI_ACTION_GIT_OPEN_FILE),
             ("space_leader_gesture", GUI_ACTION_SPACE_LEADER_GESTURE),
+            ("text_commit", GUI_ACTION_TEXT_COMMIT),
             ("find_pasteboard_search", GUI_ACTION_FIND_PASTEBOARD_SEARCH),
             ("file_tree_edit_confirm", GUI_ACTION_FILE_TREE_EDIT_CONFIRM), ("file_tree_edit_cancel", GUI_ACTION_FILE_TREE_EDIT_CANCEL),
             ("scroll_to_line", GUI_ACTION_SCROLL_TO_LINE), ("system_will_sleep", GUI_ACTION_SYSTEM_WILL_SLEEP),

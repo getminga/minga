@@ -126,7 +126,7 @@ version = "2.0.0"
 # protocol_version 82 (#4688) adds the pane-scoped semantic Review document, exact presented review actions and selected comparison row marks in gui_gutter.
 # protocol_version 83 (#4923) adds verified source links to plain and styled completed tool rows and their exact activation.
 # protocol_version 84 (#4809) appends picker presentation (0 popup, 1 switcher drawer) and adds the switcher's action hints section.
-# protocol_version 85 replaces speculative native Space insertion/retraction with an ordered physical gesture.
+# protocol_version 85 replaces speculative native Space insertion/retraction with an ordered physical gesture and adds atomic committed text input.
 protocol_version = 85
 description = "Minga port protocol opcode registry"
 
@@ -1345,6 +1345,11 @@ value = 0x1E
 # 4 chord + codepoint(u32) + modifiers(u8), 5 cancel.
 name = "space_leader_gesture"
 value = 0x82
+
+[[gui_actions]]
+# Payload: origin(u8): 0 ordered text, 1 displayed document (window_id(u16) + presentation_id(u64)); followed by text(string16).
+name = "text_commit"
+value = 0x83
 
 [[gui_actions]]
 name = "find_pasteboard_search"

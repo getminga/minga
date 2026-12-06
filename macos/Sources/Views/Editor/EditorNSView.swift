@@ -75,6 +75,8 @@ final class EditorNSView: MTKView {
         let connectionGeneration: UInt64
         let windowID: UInt16?
         let contentEpoch: UInt32?
+        let focusOwner: Wire.FocusOwner?
+        let documentPresentation: UInt64?
         let peekWindowID: UInt16?
         let peekComposerToken: String?
         let parentComposerPresentation: UInt64?
@@ -3741,24 +3743,51 @@ final class EditorNSView: MTKView {
             encoder.send(.subagentPeek(.insertText, windowID: 65_534, displayed: String(presentation), target: text, row: 0, column: 0))
             return
         }
-        for scalar in text.unicodeScalars {
-            sendKeyPress(codepoint: scalar.value, modifiers: 0)
+        // An IME commit is one text action, not a burst of keyboard edits. Only
+        // the BEAM knows whether its current CUA document owns a selection.
+        // Keep specialized native picker/composer/review key routes intact.
+        let documentOwner = target?.focusOwner?.surface == 0
+            && target?.parentComposerPresentation == nil && focusedReviewDecisionWindowID == nil
+        let owner: IMEComposition.CommitOwner = documentOwner
+            ? .document(windowID: target?.windowID, presentationID: target?.documentPresentation)
+            : (target?.focusOwner == nil ? .unknown : .other)
+        switch IMEComposition.commitDisposition(text, wasComposing: wasComposing, owner: owner) {
+        case .document(let windowID, let presentationID):
+            recoveryManager?.onKeySent()
+            encoder.send(.textCommit(text, origin: .document(windowID: windowID, presentationID: presentationID)))
+        case .ordered:
+            recoveryManager?.onKeySent()
+            encoder.send(.textCommit(text, origin: .ordered))
+        case .keys:
+            for scalar in text.unicodeScalars { sendKeyPress(codepoint: scalar.value, modifiers: 0) }
+        case .discard:
+            break
         }
     }
 
     private var currentIMECommitTarget: IMECommitTarget {
         let surface = dispatcher.committedEditorSnapshot?.activeSurface
+        let focusOwner = focusPolicy.focusOwnerState.decodedOwner
         let peek = dispatcher.guiState.subagentPeekState.metadata.pane.flatMap {
             $0.focused && $0.editing ? $0 : nil
         }
         let chat = dispatcher.guiState.agentChatState
         let parentComposerOwnsText = chat.visible && chat.promptFocused && chat.promptPresentation != 0
-        let actMenuOfferID = focusPolicy.focusOwnerState.decodedOwner?.ownsActMenu == true
+        let documentPresentation = surface.flatMap { surface -> UInt64? in
+            guard focusOwner?.surface == 0, !parentComposerOwnsText, peek == nil,
+                  focusOwner?.windowID == UInt32(surface.windowId),
+                  let displayed = editorPresentationSnapshot,
+                  displayed.content(for: surface.windowId)?.contentEpoch == surface.content.contentEpoch else { return nil }
+            return displayed.metadata.textPresentations[surface.windowId]
+        }
+        let actMenuOfferID = focusOwner?.ownsActMenu == true
             ? dispatcher.guiState.actMenuState.menu?.offerID : nil
         return IMECommitTarget(
             connectionGeneration: inputConnectionGeneration,
             windowID: surface?.windowId,
             contentEpoch: surface?.content.contentEpoch,
+            focusOwner: focusOwner,
+            documentPresentation: documentPresentation,
             peekWindowID: peek?.windowID,
             peekComposerToken: peek?.token,
             parentComposerPresentation: parentComposerOwnsText ? chat.promptPresentation : nil,

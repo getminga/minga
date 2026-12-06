@@ -190,6 +190,12 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             return firstOversizedString(in: paths, limit: Int(UInt16.max))
         case .paste(let text):
             return oversizedString(text, limit: Int(UInt16.max))
+        case .textCommit(let text, let origin):
+            if case .document(let windowID, let presentationID) = origin,
+               windowID == 0 || presentationID == 0 {
+                return .invalidPayload("Composition needs its displayed document")
+            }
+            return oversizedString(text, limit: Int(UInt16.max))
         case .log(_, let message):
             return oversizedString(message, limit: Int(UInt16.max))
         case .emptyStateActivate(let id):
@@ -427,6 +433,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             writeU32(&buf, 1, sequence)
             writeFrame(buf)
         case .paste(let text): encodePasteEvent(text: text)
+        case .textCommit(let text, let origin): encodeTextCommit(text: text, origin: origin)
         case .log(let level, let message): encodeLog(level: level, message: message)
         case .emptyStateActivate(let id): encodeEmptyStateActivate(id: id)
         case .taskReviewAction(let windowID, let generation, let offer, let intent):
@@ -973,6 +980,30 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         if textLen > 0 {
             buf.replaceSubrange(3..<(3 + textLen), with: text.utf8)
         }
+        writeFrame(buf)
+    }
+
+    /// A complete IME commit travels in one frame, optionally naming its displayed document.
+    private func encodeTextCommit(text: String, origin: TextCommitOrigin) {
+        let textLen = text.utf8.count
+        let lengthOffset: Int
+        var buf: Data
+        switch origin {
+        case .ordered:
+            lengthOffset = 3
+            buf = Data(count: lengthOffset + 2 + textLen)
+            buf[2] = 0
+        case .document(let windowID, let presentationID):
+            lengthOffset = 13
+            buf = Data(count: lengthOffset + 2 + textLen)
+            buf[2] = 1
+            writeU16(&buf, 3, windowID)
+            writeU64(&buf, 5, presentationID)
+        }
+        buf[0] = OP_GUI_ACTION
+        buf[1] = GUI_ACTION_TEXT_COMMIT
+        writeU16(&buf, lengthOffset, UInt16(textLen))
+        buf.replaceSubrange((lengthOffset + 2)..<buf.count, with: text.utf8)
         writeFrame(buf)
     }
 

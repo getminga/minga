@@ -7,6 +7,36 @@ import Foundation
 
 /// Tracks the state of an active IME composition (marked text).
 struct IMEComposition {
+    /// Native destinations not already handled by an exact composer or menu route.
+    enum CommitOwner {
+        case document(windowID: UInt16?, presentationID: UInt64?)
+        case other
+        case unknown
+    }
+
+    enum CommitDisposition: Equatable {
+        case keys
+        case ordered
+        case document(windowID: UInt16, presentationID: UInt64)
+        case discard
+    }
+
+    /// Multi-scalar document callbacks describe a complete string. Marked
+    /// compositions additionally require authority from the original source.
+    static func commitDisposition(_ text: String, wasComposing: Bool, owner: CommitOwner) -> CommitDisposition {
+        switch owner {
+        case .document(let windowID, let presentationID) where wasComposing:
+            guard let windowID, windowID != 0, let presentationID, presentationID != 0 else { return .discard }
+            return .document(windowID: windowID, presentationID: presentationID)
+        case .unknown where wasComposing:
+            return .discard
+        case .document, .unknown:
+            return text.unicodeScalars.dropFirst().first != nil ? .ordered : .keys
+        case .other:
+            return .keys
+        }
+    }
+
     /// The current composition text, or nil if no composition is active.
     public private(set) var markedText: String?
 

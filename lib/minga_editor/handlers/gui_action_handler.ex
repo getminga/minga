@@ -599,6 +599,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     MingaEditor.Input.CUA.SpaceLeader.handle_gesture(state, gesture)
   end
 
+  defp dispatch_action(state, {:text_commit, origin, text}),
+    do: MingaEditor.Input.TextCommit.handle(state, origin, text)
+
   defp dispatch_action(
          %{workspace: %{buffers: %{active: buf}}} = state,
          {:find_pasteboard_search, text, direction}

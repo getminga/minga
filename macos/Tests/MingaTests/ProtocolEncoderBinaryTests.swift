@@ -460,6 +460,20 @@ struct EncoderPasteEventTests {
         #expect(readU16(payload, 1) == 0) // text_len = 0
         #expect(payload.count == 3) // opcode + len only
     }
+
+    @Test("ordered committed text is one framed string, not several key presses")
+    func committedTextLayout() {
+        let raw = captureWire { $0.send(.textCommit("日本", origin: .ordered)) }
+        let expected = Data([OP_GUI_ACTION, GUI_ACTION_TEXT_COMMIT, 0, 0, 6]) + Data("日本".utf8)
+        #expect(raw == Data([0, 0, 0, UInt8(expected.count)]) + expected)
+    }
+
+    @Test("marked document commit includes the exact source presentation")
+    func markedTextLayout() {
+        let payload = captureFrame { $0.send(.textCommit("日本", origin: .document(windowID: 2, presentationID: 41))) }
+        let expected = Data([OP_GUI_ACTION, GUI_ACTION_TEXT_COMMIT, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 41, 0, 6]) + Data("日本".utf8)
+        #expect(payload == expected)
+    }
 }
 
 // MARK: - Log message

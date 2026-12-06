@@ -151,6 +151,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_git_commit Opcodes.gui_action_git_commit()
   @gui_action_git_open_file Opcodes.gui_action_git_open_file()
   @gui_action_space_leader_gesture Opcodes.gui_action_space_leader_gesture()
+  @gui_action_text_commit Opcodes.gui_action_text_commit()
   @gui_action_which_key_press Opcodes.gui_action_which_key_press()
   @gui_action_which_key_back Opcodes.gui_action_which_key_back()
   @gui_action_find_pasteboard_search Opcodes.gui_action_find_pasteboard_search()
@@ -317,6 +318,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:space_leader_gesture, :begin | :tap | :repeat_initial | :repeat_next | :cancel}
           | {:space_leader_gesture,
              {:chord, codepoint :: non_neg_integer(), modifiers :: non_neg_integer()}}
+          | {:text_commit, :ordered | {:document, pos_integer(), pos_integer()}, String.t()}
           | {:which_key_press, path :: String.t(), codepoint :: non_neg_integer(),
              modifiers :: non_neg_integer()}
           | {:which_key_back, path :: String.t()}
@@ -1073,6 +1075,20 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   def decode_gui_action(@gui_action_space_leader_gesture, <<5>>),
     do: {:ok, {:space_leader_gesture, :cancel}}
+
+  def decode_gui_action(@gui_action_text_commit, <<0, length::16, text::binary-size(length)>>) do
+    if String.valid?(text), do: {:ok, {:text_commit, :ordered, text}}, else: :error
+  end
+
+  def decode_gui_action(
+        @gui_action_text_commit,
+        <<1, window_id::16, presentation_id::64, length::16, text::binary-size(length)>>
+      )
+      when window_id > 0 and presentation_id > 0 do
+    if String.valid?(text),
+      do: {:ok, {:text_commit, {:document, window_id, presentation_id}, text}},
+      else: :error
+  end
 
   def decode_gui_action(
         @gui_action_which_key_press,

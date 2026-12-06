@@ -11,6 +11,12 @@ nonisolated public enum SpaceLeaderGesture: Equatable, Sendable {
     case cancel
 }
 
+/// Unmarked text follows input order; marked document text requires the displayed source.
+nonisolated public enum TextCommitOrigin: Equatable, Sendable {
+    case ordered
+    case document(windowID: UInt16, presentationID: UInt64)
+}
+
 nonisolated public enum SemanticItemSurface: UInt8, Equatable, Sendable {
     case completion = 1
     case picker = 2
@@ -108,6 +114,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     /// Asks for a frame whose commit echoes `sequence` once the BEAM has handled every event sent before it (#4656).
     case inputBarrier(sequence: UInt32)
     case paste(String)
+    /// One committed string. A marked document composition names its displayed source.
+    case textCommit(String, origin: TextCommitOrigin)
     case log(level: UInt8, message: String)
     case emptyStateActivate(id: String)
     /// A pointer interaction with the committed row and its approval offer, if any.

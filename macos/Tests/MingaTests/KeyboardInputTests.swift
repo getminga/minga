@@ -639,6 +639,7 @@ struct KeyboardInputTests {
     @MainActor func compositionConfirmationCommitsOnce() throws {
         let spy = SpyEncoder()
         let view = try #require(makeRequiredView(spy: spy))
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 8, windowID: 1, generation: 1))
         view.setMarkedText(
             "にほん",
             selectedRange: NSRange(location: 3, length: 0),
@@ -657,6 +658,32 @@ struct KeyboardInputTests {
 
         #expect(spy.keyPressCalls.map(\.codepoint) == "日本".unicodeScalars.map(\.value))
         #expect(view.hasMarkedText() == false)
+    }
+
+    @Test("a multi-scalar AppKit text commit emits one complete ordered action")
+    @MainActor func multiScalarTextCommitIsOneAction() throws {
+        let spy = SpyEncoder()
+        let view = try #require(makeRequiredView(spy: spy))
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 0))
+        let before = spy.actions.count
+        view.insertText("日本", replacementRange: NSRange(location: NSNotFound, length: 0))
+
+        #expect(Array(spy.actions.dropFirst(before)) == [.textCommit("日本", origin: .ordered)])
+        #expect(spy.keyPressCalls.isEmpty)
+    }
+
+    @Test("a committed focus change with the same window rejects the previous marked text")
+    @MainActor func sameWindowFocusChangeRejectsComposition() throws {
+        let spy = SpyEncoder()
+        let view = try #require(makeRequiredView(spy: spy))
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 0))
+        let notFound = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 7, windowID: 1, generation: 1))
+        let before = spy.actions.count
+        view.insertText("日本", replacementRange: notFound)
+        #expect(spy.actions.count == before)
+        #expect(!view.hasMarkedText())
     }
 
     @Test("child composition commits one semantic action to its exact peek composer")
@@ -768,6 +795,7 @@ struct KeyboardInputTests {
         )
 
         #expect(spy.keyPressCalls.isEmpty)
+        #expect(!spy.actions.contains { if case .textCommit = $0 { true } else { false } })
         #expect(mounted.view.hasMarkedText() == false)
     }
 

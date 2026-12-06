@@ -1390,6 +1390,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x1E | git_open_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Open the displayed file in the editor |
 | 0x22–0x23 | retired | — | Replaced by `space_leader_gesture`; rejected by protocol v85 |
 | 0x82 | space_leader_gesture | phase(1), plus codepoint(4) + modifiers(1) for phase 4 | Begin (0), tap (1), initial repeat (2), subsequent repeat (3), chord (4), or cancel (5) a physical Space press. Begin binds the original BEAM owner without an edit; resolutions from a changed or interrupted owner are ignored. |
+| 0x83 | text_commit | origin(1), plus window_id(2) + presentation_id(8) for origin 1, then text_len(2) + UTF-8 text | One committed native string. Ordered input (0) is resolved by the current keyboard owner; marked document composition (1) is admitted only against its original displayed source. CUA document text is a single bulk edit, not separate key presses. |
 | 0x24 | find_pasteboard_search | direction(1) + text_len(2) + text(text_len) | Search from the macOS find pasteboard |
 | 0x2D | file_tree_edit_confirm | edit_token(4) + text_len(2) + text(text_len) | Confirm the matching admitted file tree inline edit |
 | 0x2E | file_tree_edit_cancel | (empty) | Cancel file tree inline edit |

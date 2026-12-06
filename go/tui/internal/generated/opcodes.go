@@ -168,6 +168,7 @@ const (
 	GUIActionGitCommit                  byte = 0x1D
 	GUIActionGitOpenFile                byte = 0x1E
 	GUIActionSpaceLeaderGesture         byte = 0x82
+	GUIActionTextCommit                 byte = 0x83
 	GUIActionFindPasteboardSearch       byte = 0x24
 	GUIActionFileTreeEditConfirm        byte = 0x2D
 	GUIActionFileTreeEditCancel         byte = 0x2E
