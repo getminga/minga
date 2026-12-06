@@ -11,10 +11,6 @@ on:
         description: Also measure first frame, input-ready, and populated picker
         type: boolean
         default: false
-      native_macos:
-        description: Also measure native Release app first presentation and Agent opening on macOS
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -123,79 +119,4 @@ jobs:
         with:
           name: shipping-agent-open-timing-linux-x86_64
           path: ${{ runner.temp }}/minga-agent-open-timing
-          if-no-files-found: ignore
-
-  native-agent-open:
-    if: inputs.native_macos
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      MIX_ENV: prod
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@v1
-        with:
-          version-file: .tool-versions
-          version-type: strict
-      - name: Read pinned Go and Zig versions
-        id: versions
-        run: |
-          set -euo pipefail
-          {
-            printf 'go=%s\n' "$(awk '$1 == "golang" {print $2}' .tool-versions)"
-            printf 'zig=%s\n' "$(awk '$1 == "zig" {print $2}' .tool-versions)"
-          } >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ steps.versions.outputs.go }}
-          cache-dependency-path: go/tui/go.sum
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ steps.versions.outputs.zig }}
-      - name: Install pinned XcodeGen
-        run: scripts/install_xcodegen "$RUNNER_TEMP/xcodegen" >> "$GITHUB_PATH"
-      - name: Assemble native Release apps without publishing
-        env:
-          BASELINE_REVISION: ${{ inputs.baseline_revision }}
-        run: |
-          set -euo pipefail
-          mix deps.get --only prod
-          mix app.assemble --output-path-file "$RUNNER_TEMP/candidate-app"
-          if [[ -n "$BASELINE_REVISION" ]]; then
-            [[ "$BASELINE_REVISION" =~ ^[0-9a-f]{40}$ ]]
-            git fetch --no-tags --depth=1 origin "$BASELINE_REVISION"
-            baseline="$RUNNER_TEMP/minga-timing-baseline"
-            git worktree add --detach "$baseline" "$BASELINE_REVISION"
-            cmp .tool-versions "$baseline/.tool-versions"
-            cd "$baseline"
-            mix deps.get --only prod
-            mix app.assemble --output-path-file "$RUNNER_TEMP/baseline-app"
-          fi
-      - name: Measure native first presentation and Agent opening
-        env:
-          BASELINE_REVISION: ${{ inputs.baseline_revision }}
-        run: |
-          set -euo pipefail
-          output="$RUNNER_TEMP/minga-native-agent-open-timing"
-          mkdir -p "$output"
-          if [[ -n "$BASELINE_REVISION" ]]; then
-            python3 scripts/agent_first_open/measure.py --app "$(cat "$RUNNER_TEMP/baseline-app")" --revision "$BASELINE_REVISION" --output "$output/baseline" --scenarios n-immediate --runs 20 --attempts 1
-          fi
-          python3 scripts/agent_first_open/measure.py --app "$(cat "$RUNNER_TEMP/candidate-app")" --revision "$(git rev-parse HEAD)" --output "$output/candidate" --scenarios n-immediate --runs 20 --attempts 1
-      - name: Verify native model picker and conversation switching
-        if: ${{ !cancelled() && inputs.model_picker }}
-        env:
-          MIX_ENV: dev
-        run: |
-          set -euo pipefail
-          mix deps.get
-          scripts/minga-drive run test/drive/model_discovery.jsonl --out "$RUNNER_TEMP/minga-native-agent-open-timing/driver"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shipping-agent-open-timing-macos
-          path: ${{ runner.temp }}/minga-native-agent-open-timing
           if-no-files-found: ignore
