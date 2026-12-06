@@ -156,16 +156,39 @@ func (i *inputState) detach() {
 	im.SetClientWidget(nil)
 }
 
+func (f *frontend) bindInputMethod(target focusable) {
+	i := &f.input
+	if i.widget == target {
+		return
+	}
+	i.detach()
+	i.widget, i.owner = target, f.owner()
+	i.im = f.newInputMethod()
+	i.im.SetClientWidget(target)
+	i.im.FocusIn()
+	f.queueFocusedPane()
+}
+
+// A native key can arrive before the window's activation/focus callback has
+// installed the IM. Acquire it from the committed document before filtering
+// text, without moving native accessibility focus or guessing a new owner.
+func (f *frontend) textInputMethod() *gtk.IMMulticontext {
+	i := &f.input
+	if i.im == nil {
+		target := f.scene.inputTarget()
+		if target == i.target && target.mounted && target.owner.Surface == 0 &&
+			target.owner.Responder == 0 && !f.scene.minibufferInput() {
+			if pane := f.panes[target.window]; pane != nil {
+				f.bindInputMethod(pane.view)
+			}
+		}
+	}
+	return i.im
+}
+
 func (f *frontend) focusInput(root gtk.Widgetter, target focusable, siblings ...gtk.Widgetter) {
 	i := &f.input
-	if i.widget != target {
-		i.detach()
-		i.widget, i.owner = target, f.owner()
-		i.im = f.newInputMethod()
-		i.im.SetClientWidget(target)
-		i.im.FocusIn()
-		f.queueFocusedPane()
-	}
+	f.bindInputMethod(target)
 	sameSurface := i.root == root
 	i.root = root
 	if focused := f.window.Focus(); sameSurface && focused != nil {
@@ -312,12 +335,14 @@ func (f *frontend) installInput() {
 		unicodeChord := mods == protocol.ModCtrl|protocol.ModShift && (keyval == gdk.KEY_u || keyval == gdk.KEY_U)
 		// Committed modal keys are not text. A running preedit can still consume Return to finish composition.
 		textKey := plain && keyval != gdk.KEY_Escape && keyval != gdk.KEY_Return && keyval != gdk.KEY_KP_Enter
-		if i.im != nil && (i.composing || f.acceptsText() && (textKey || unicodeChord)) {
-			i.imKeyActive, i.imKeyRepeated = true, repeated
-			filtered := filterInputMethod(i.im, keys)
-			i.imKeyActive = false
-			if filtered {
-				return true
+		if i.composing || f.acceptsText() && (textKey || unicodeChord) {
+			if im := f.textInputMethod(); im != nil {
+				i.imKeyActive, i.imKeyRepeated = true, repeated
+				filtered := filterInputMethod(im, keys)
+				i.imKeyActive = false
+				if filtered {
+					return true
+				}
 			}
 		}
 		r, mods := keyCode(keyval, mods)
