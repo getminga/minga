@@ -64,8 +64,8 @@ func (m Model) paintFloatingOverlays(canvas *lipgloss.Canvas, layers []*lipgloss
 }
 
 // popupShadow paints half of the adjacent cells, not an offset copy of the panel.
-// Only blank editor cells receive the decoration, so visible text, gutter marks,
-// and wide characters retain their glyphs and hit targets.
+// Only visually blank editor cells receive the decoration, so text, underlines,
+// strike marks, gutter marks, and wide characters retain their ink and hit targets.
 func (m Model) popupShadow(canvas *lipgloss.Canvas, popup *lipgloss.Layer) {
 	x, y := popup.GetX(), popup.GetY()
 	right, bottom := x+popup.Width(), y+popup.Height()
@@ -80,7 +80,8 @@ func (m Model) popupShadow(canvas *lipgloss.Canvas, popup *lipgloss.Layer) {
 		for row := rect.Min.Y; row < rect.Max.Y; row++ {
 			for col := rect.Min.X; col < rect.Max.X; col++ {
 				cell := canvas.CellAt(col, row)
-				if cell == nil || cell.Width != 1 || cell.Content != " " || cell.Style.Attrs&uv.AttrReverse != 0 || cell.Link.URL != "" {
+				if cell == nil || cell.Width != 1 || cell.Content != " " || cell.Link.URL != "" ||
+					cell.Style.Underline != uv.UnderlineNone || cell.Style.Attrs&(uv.AttrReverse|uv.AttrStrikethrough) != 0 {
 					continue
 				}
 				bg := cell.Style.Bg

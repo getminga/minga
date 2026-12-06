@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/port"
 	"github.com/getminga/minga/go/internal/protocol"
@@ -52,6 +53,8 @@ func TestPickerShadowUsesAdjacentCellsWithoutTakingPointerTargets(t *testing.T) 
 	model := New(80, 24, nil)
 	updated, _ := model.Update(tea.ColorProfileMsg{Profile: colorprofile.TrueColor})
 	model = updated.(Model)
+	model.capabilities.Resolve(generated.TerminalFeatureStyledUnderlines, true)
+	model.capabilities.Resolve(generated.TerminalFeatureUnderlineColor, true)
 	model.chrome[generated.OPGuiPicker] = protocol.ChromePayload{Picker: protocol.Picker{
 		Visible: true, Title: "Files", Generation: 43, Items: []protocol.PickerItem{{Label: "main.ex", ActivationID: 5}},
 	}}
@@ -63,19 +66,39 @@ func TestPickerShadowUsesAdjacentCellsWithoutTakingPointerTargets(t *testing.T) 
 	for i := range rows {
 		rows[i] = blank
 	}
-	// A visible fold mark and a wide character in the shadow's path must not disappear.
+	// Text and visible decorations in the shadow's path must not disappear.
 	rows[y+1] = blank[:right] + "▸" + blank[right+1:]
-	rows[bottom] = blank[:x] + "界" + blank[x+2:]
+	style := lipgloss.NewStyle().Foreground(model.palette().Text()).Background(model.editorBackground())
+	curly := renderCell(model.diagnosticStyle(style, 0), " ")
+	strike := style.Strikethrough(true).Render(" ")
+	plain := style.Underline(true).Render(" ")
+	rows[y+2] = blank[:right] + curly + blank[right+1:]
+	rows[bottom] = blank[:x] + "界" + " " + strike + plain + blank[x+5:]
 	rows[model.layout.footer.Y] = "MODEL" + blank[len("MODEL"):]
 	hit := gutterActHit{x: right, y: y + 1, glyph: "▸"}
 	model.gutterHits = []gutterActHit{hit}
-	frame, layers, hits := model.composeFrameWithLayers(strings.Join(rows, "\n"), nil)
+	content := strings.Join(rows, "\n")
+	backdrop := lipgloss.NewCanvas(model.width, model.height).Compose(lipgloss.NewLayer(content))
+	frame, layers, hits := model.composeFrameWithLayers(content, nil)
 	screen := lipgloss.NewCanvas(model.width, model.height).Compose(lipgloss.NewLayer(frame))
 	if len(layers) != 1 || layers[0].GetZ() != pickerLayerZ {
 		t.Fatalf("shadow became an interactive layer: %v", layers)
 	}
 	if len(hits) != 1 || hits[0] != hit || screen.CellAt(right, y+1).Content != "▸" || screen.CellAt(x, bottom).Content != "界" {
 		t.Fatal("shadow erased text or a visible gutter target")
+	}
+	for _, mark := range []struct {
+		x, y      int
+		underline uv.Underline
+		attrs     uint8
+	}{{right, y + 2, uv.UnderlineCurly, 0}, {x + 3, bottom, uv.UnderlineNone, uv.AttrStrikethrough}, {x + 4, bottom, uv.UnderlineSingle, 0}} {
+		want := backdrop.CellAt(mark.x, mark.y)
+		if want.Style.Underline != mark.underline || want.Style.Attrs&mark.attrs != mark.attrs {
+			t.Fatalf("fixture did not draw the whitespace decoration: %+v", want)
+		}
+		if got := screen.CellAt(mark.x, mark.y); !want.Equal(got) {
+			t.Fatalf("shadow changed decorated whitespace at %d,%d: got %+v, want %+v", mark.x, mark.y, got, want)
+		}
 	}
 	for _, edge := range []struct {
 		x, y  int
