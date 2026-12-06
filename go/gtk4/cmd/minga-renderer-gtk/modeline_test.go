@@ -171,7 +171,7 @@ func TestNativeModelineWidgets(t *testing.T) {
 			queued := false
 			var signal glib.SignalHandle
 			deadline := glib.TimeoutSecondsAdd(10, func() {
-				t.Errorf("timed out waiting for %s presentation (width %d)", stage, f.width)
+				t.Errorf("timed out waiting for %s presentation (modeline %d px, editor %d px, root %d px)", stage, f.modelineWidth, f.width, f.root.Width())
 				app.Quit()
 			})
 			signal = clock.ConnectAfterPaint(func() {
@@ -198,9 +198,14 @@ func TestNativeModelineWidgets(t *testing.T) {
 			f.window.SetDefaultSize(width, 720)
 			f.window.Present()
 		}
-		afterFrame("normal modeline", func() bool { return f.width >= 1000 && f.chromeView.modeline != nil && f.chromeView.modeline.Mapped() }, func() {
+		afterFrame("normal modeline", func() bool {
+			return f.modelineWidth >= 1000 && f.chromeView.modeline != nil && f.chromeView.modeline.Mapped()
+		}, func() {
 			text, buttons := modelineChildren(f.chromeView.modeline)
-			t.Logf("normal %d px: %q", f.width, text)
+			t.Logf("normal %d px: %q", f.modelineWidth, text)
+			if f.width != f.modelineWidth {
+				t.Errorf("without a sidebar, editor width %d must match full modeline width %d", f.width, f.modelineWidth)
+			}
 			for _, want := range []string{"NORMAL", "◉ Needs you 2", "project/lib/retry.ex ●", "change 1/2", "main +11", "◐ Minga here 2/3", "⊗ 2", "⚠ 1", "config: defaults", "SPC a", "Elixir", "261:43"} {
 				if !slices.Contains(text, want) {
 					t.Errorf("normal missing %q", want)
@@ -260,10 +265,10 @@ func TestNativeModelineWidgets(t *testing.T) {
 				t.Errorf("mode chip advertised an unavailable shortcut: %q", hint)
 			}
 			presentAt(490)
-			afterFrame("compact modeline", func() bool { return f.width <= 490 }, func() {
+			afterFrame("compact modeline", func() bool { return f.modelineWidth <= 490 }, func() {
 				text, buttons = modelineChildren(f.chromeView.modeline)
-				t.Logf("compact %d px: %q", f.width, text)
-				if f.width >= 600 || slices.Contains(text, "main +11") || slices.Contains(text, "Elixir") || !slices.Contains(text, "More ›") {
+				t.Logf("compact %d px: %q", f.modelineWidth, text)
+				if f.modelineWidth >= 600 || slices.Contains(text, "main +11") || slices.Contains(text, "Elixir") || !slices.Contains(text, "More ›") {
 					t.Error("compact fit did not drop optional chips and expose More")
 				}
 				before := len(sent)
@@ -271,8 +276,8 @@ func TestNativeModelineWidgets(t *testing.T) {
 				if len(sent) != before {
 					t.Error("retired widget activated a command")
 				}
-				if f.chromeView.modeline.Width() > f.width {
-					t.Errorf("compact bar allocated %d > %d", f.chromeView.modeline.Width(), f.width)
+				if f.chromeView.modeline.Width() > f.modelineWidth {
+					t.Errorf("compact bar allocated %d > %d", f.chromeView.modeline.Width(), f.modelineWidth)
 				}
 				if more := buttons["More ›"]; more != nil {
 					if more.TooltipText() != "Inspect modeline · SPC h m" {
@@ -360,9 +365,9 @@ func TestNativeModelineWidgets(t *testing.T) {
 					f.publishChrome()
 					presentAt(220)
 					// The native header can impose a minimum a few pixels wider than the default size.
-					afterFrame("extreme modeline", func() bool { return f.width <= 230 }, func() {
+					afterFrame("extreme modeline", func() bool { return f.modelineWidth <= 230 }, func() {
 						texts, controls := modelineChildren(f.chromeView.modeline)
-						t.Logf("extreme notice %d px: %q", f.width, texts)
+						t.Logf("extreme notice %d px: %q", f.modelineWidth, texts)
 						if !slices.Contains(texts, "NORMAL") || !slices.Contains(texts, "◉ 2") {
 							t.Errorf("combined More displaced mode or attention: %q", texts)
 						}

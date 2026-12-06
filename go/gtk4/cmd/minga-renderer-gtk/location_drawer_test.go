@@ -95,7 +95,7 @@ func TestLocationDrawerHeightAndFocusRetireOnSwitch(t *testing.T) {
 	f.scene.chrome[generated.OPGuiDiagnosticsDrawer] = protocol.ChromePayload{DiagnosticsDrawer: generated.GuiDiagnosticsDrawerFields{Offer: 41, Focused: 1}}
 	f.scene.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: diagnosticsFocusSurface}}
 	first := f.scene.inputTarget()
-	want := locationDrawerHeight(f.height - modelineHeight - max(minibufferHeight, f.minibufferAreaHeight()))
+	want := locationDrawerHeight(f.height - max(minibufferHeight, f.minibufferAreaHeight()))
 	if first.offer != 41 || f.nativeFooterHeight() != base+want || want <= 2*listingRowHeight {
 		t.Fatalf("diagnostics footer=%d, focus=%+v", f.nativeFooterHeight(), first)
 	}

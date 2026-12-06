@@ -600,7 +600,15 @@ defmodule MingaEditor.State.FileTree do
         text
       )
       when is_integer(token) and token >= 0 and is_binary(text) do
-    {:accepted, %{ft | interaction: {:editing, %{editing | text: text}}}}
+    # Even identical text is a new accepted attempt. Publish its result with
+    # the existing presentation generation, retaining the admitted edit token
+    # when the operation fails so a native client can retry or cancel.
+    {:accepted,
+     %{
+       ft
+       | interaction: {:editing, %{editing | text: text}},
+         presentation_generation: next_presentation_generation(ft.presentation_generation)
+     }}
   end
 
   def accept_edit_confirmation(%__MODULE__{} = ft, token, text)

@@ -1008,6 +1008,11 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
         :rename ->
           assert FileTreeState.editing(result.workspace.file_tree).source_path == target.path
 
+          assert %{surface: :inline_edit, responder: :inline_edit, generation: token} =
+                   FocusOwner.derive(result)
+
+          assert token == FileTreeState.editing(result.workspace.file_tree).token
+
         :delete ->
           assert result.workspace.editing.mode == :delete_confirm
           assert result.workspace.editing.mode_state.path == target.path
@@ -1020,6 +1025,11 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
           editing = FileTreeState.editing(result.workspace.file_tree)
           assert editing.parent_path == target.path
           assert editing.type == creation
+
+          assert %{surface: :inline_edit, responder: :inline_edit, generation: token} =
+                   FocusOwner.derive(result)
+
+          assert token == editing.token
       end
     end
   end
@@ -1033,7 +1043,13 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     tree = FileTreeState.tree(state.workspace.file_tree)
     {:ok, tree} = ProjectFileTree.select_path(tree, target.path)
     file_tree = FileTreeState.set_tree(state.workspace.file_tree, tree)
-    state = %{state | workspace: SessionState.set_file_tree(state.workspace, file_tree)}
+
+    state = %{
+      state
+      | workspace: SessionState.set_file_tree(state.workspace, FileTreeState.unfocus(file_tree))
+    }
+
+    assert %{surface: :editor} = FocusOwner.derive(state)
     generation = FileTreeState.presentation_generation(file_tree)
 
     for intent <- [:new_file, :new_folder] do
@@ -1051,6 +1067,12 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       editing = FileTreeState.editing(result.workspace.file_tree)
       assert editing.parent_path == root
 
+      assert %{surface: :inline_edit, responder: :inline_edit, generation: token} =
+               FocusOwner.derive(result)
+
+      assert token == editing.token
+      assert result.workspace.buffers.active == state.workspace.buffers.active
+
       assert ProjectFileTree.selected_entry(FileTreeState.tree(result.workspace.file_tree)).path ==
                target.path
 
@@ -1060,11 +1082,61 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
         assert File.dir?(Path.join(root, "at-root"))
         refute File.exists?(Path.join(target.path, "at-root"))
+        assert %{surface: :file_tree} = FocusOwner.derive(confirmed)
+        refute FileTreeState.editing(confirmed.workspace.file_tree)
 
         assert ProjectFileTree.selected_entry(FileTreeState.tree(confirmed.workspace.file_tree)).path ==
                  target.path
+      else
+        cancelled = GuiActionHandler.dispatch(result, :file_tree_edit_cancel)
+        assert %{surface: :file_tree} = FocusOwner.derive(cancelled)
+        refute FileTreeState.editing(cancelled.workspace.file_tree)
+        assert cancelled.workspace.buffers.active == state.workspace.buffers.active
       end
     end
+  end
+
+  @tag :tmp_dir
+  test "identical failed native creates publish a new result under the same edit token", %{
+    sidebar_registry: table,
+    tmp_dir: root
+  } do
+    {state, _target} = targeted_tree_state(table, root)
+    generation = FileTreeState.presentation_generation(state.workspace.file_tree)
+
+    state =
+      GuiActionHandler.dispatch(state, %MingaEditor.Target{
+        surface: :file_tree,
+        intent: :new_file,
+        generation: generation,
+        item_id: ""
+      })
+
+    token = FileTreeState.editing(state.workspace.file_tree).token
+    text = "active.txt/child.txt"
+    attempt = {:file_tree_edit_confirm, token, text}
+
+    state = GuiActionHandler.dispatch(state, attempt)
+    first_generation = FileTreeState.presentation_generation(state.workspace.file_tree)
+    assert first_generation != generation
+    assert %{token: ^token, text: ^text} = FileTreeState.editing(state.workspace.file_tree)
+
+    state = GuiActionHandler.dispatch(state, attempt)
+    second_generation = FileTreeState.presentation_generation(state.workspace.file_tree)
+    assert second_generation != first_generation
+    assert %{token: ^token, text: ^text} = FileTreeState.editing(state.workspace.file_tree)
+    assert %{surface: :inline_edit, generation: ^token} = FocusOwner.derive(state)
+    assert File.read!(Path.join(root, "active.txt")) == "active"
+    refute File.exists?(Path.join(root, text))
+
+    stale = GuiActionHandler.dispatch(state, {:file_tree_edit_confirm, token + 1, "wrong.txt"})
+    assert FileTreeState.presentation_generation(stale.workspace.file_tree) == second_generation
+    assert %{token: ^token, text: ^text} = FileTreeState.editing(stale.workspace.file_tree)
+    refute File.exists?(Path.join(root, "wrong.txt"))
+
+    cancelled = GuiActionHandler.dispatch(state, :file_tree_edit_cancel)
+    assert %{surface: :file_tree} = FocusOwner.derive(cancelled)
+    refute FileTreeState.editing(cancelled.workspace.file_tree)
   end
 
   test "completion acceptance uses the named candidate instead of the highlighted candidate", %{

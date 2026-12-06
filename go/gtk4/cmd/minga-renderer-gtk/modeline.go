@@ -297,7 +297,10 @@ func (f *frontend) showModeline(status protocol.StatusBar) {
 	row.SetHExpand(true)
 	inset(row)
 	bar.Append(row)
-	f.place(bar, 0, max(0, f.height-modelineHeight), f.width, modelineHeight)
+	bar.SetSizeRequest(max(1, f.modelineWidth), modelineHeight)
+	bar.SetOverflow(gtk.OverflowHidden)
+	f.modelineLayer.Put(bar, 0, 0)
+	nativeAccessibleName(bar, "Modeline")
 	f.chromeView.modeline = bar
 	owner := f.scene.inputTarget()
 	// An old widget is never allowed to use a replacement bar's command,
@@ -320,7 +323,7 @@ func (f *frontend) showModeline(status protocol.StatusBar) {
 	}
 	// One expandable middle lane introduces at most two gaps in addition to
 	// the gaps between chips. Reserve its boundary instead of clipping chips.
-	budget := max(0, f.width-2*chromeInset-2*chromeGap)
+	budget := max(0, f.modelineWidth-2*chromeInset-2*chromeGap)
 	pending := modelineVariant{}
 	pendingShort := false
 	if status.PendingKeys != "" {

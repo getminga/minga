@@ -455,6 +455,8 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
   end
 
   test "100 and 10,000 entry work and retention stay indexed, with no intermediate payload journal" do
+    # Measure indexed operations independently of garbage collection over the constructed fixture.
+    Process.flag(:min_heap_size, 1_000_000)
     small = measure_source(100)
     large = measure_source(10_000)
     assert large.unchanged_work <= small.unchanged_work * 2 + 2_000
@@ -471,6 +473,7 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
       [{:tool_call, tool} | List.duplicate({:user, "retained"}, count - 2)] ++ [{:assistant, ""}]
 
     source = new(messages)
+    :erlang.garbage_collect()
     cursor = Transcript.cursor(source)
     {unchanged_work, _} = work(fn -> for _ <- 1..100, do: Transcript.since(source, cursor) end)
 

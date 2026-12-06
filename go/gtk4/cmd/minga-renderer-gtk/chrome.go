@@ -19,7 +19,6 @@ const (
 	minibufferHeight     = 34
 	listingRowHeight     = 28
 	maxPickerRows        = 14
-	pickerBackdropID     = 13
 	pickerSurfaceID      = 14
 	pickerFocusSurface   = 8
 	pickerQueryResponder = 1
@@ -38,6 +37,7 @@ type chromeView struct {
 	pickerPanel, pickerRows            *gtk.Box
 	pickerHeading, pickerQuery         *gtk.Label
 	pickerDetail                       *gtk.Label
+	pickerGeneration                   uint32
 	output                             *outputView
 	tasks                              *tasksView
 	locations                          *locationDrawerView
@@ -53,13 +53,15 @@ type chromeView struct {
 	fit                                protocol.PickerFit
 	previous                           map[byte]protocol.ChromePayload
 	lastWidth, lastHeight              int
+	modelineWidth                      int
 	css                                *gtk.CSSProvider
 	locationColors                     [3]uint32
+	treeColors                         [13]uint32
 	modelBG, modelFG, popupBG, popupFG uint32
 }
 
 func (f *frontend) nativeFooterHeight() int {
-	return modelineHeight + f.minibufferAreaHeight() + f.outputHeight() + f.tasksHeight() + f.locationDrawerHeight() + f.switcherHeight()
+	return f.minibufferAreaHeight() + f.outputHeight() + f.tasksHeight() + f.locationDrawerHeight() + f.switcherHeight()
 }
 
 func (f *frontend) switcherVisible() bool {
@@ -71,12 +73,12 @@ func (f *frontend) switcherHeight() int {
 	if !f.switcherVisible() {
 		return 0
 	}
-	return max(0, (f.height-modelineHeight-max(minibufferHeight, f.minibufferAreaHeight()))/2)
+	return max(0, (f.height-max(minibufferHeight, f.minibufferAreaHeight()))/2)
 }
 func (f *frontend) publishChrome() {
 	ui := &f.chromeView
 	f.showConversation()
-	if ui.lastWidth == f.width && ui.lastHeight == f.height && ui.modelineOwner == f.scene.inputTarget() && reflect.DeepEqual(ui.previous, f.scene.chrome) {
+	if ui.lastWidth == f.width && ui.lastHeight == f.height && ui.modelineWidth == f.modelineWidth && ui.modelineOwner == f.scene.inputTarget() && reflect.DeepEqual(ui.previous, f.scene.chrome) {
 		f.showOutput()
 		f.showTasks()
 		f.showLocationDrawer()
@@ -91,11 +93,12 @@ func (f *frontend) publishChrome() {
 	keepHover := ui.hover != nil && ui.lastWidth == f.width && ui.lastHeight == f.height &&
 		reflect.DeepEqual(ui.previous[generated.OPGuiHoverPopup].Hover, f.scene.chrome[generated.OPGuiHoverPopup].Hover) &&
 		ui.previous[generated.OPGuiHoverAction].HoverAction == f.scene.chrome[generated.OPGuiHoverAction].HoverAction
-	keepModeline := ui.modeline != nil && ui.lastWidth == f.width && ui.lastHeight == f.height &&
+	keepModeline := ui.modeline != nil && ui.modelineWidth == f.modelineWidth &&
 		ui.modelineOwner == f.scene.inputTarget() &&
 		reflect.DeepEqual(ui.previous[generated.OPGuiStatusBar].Status, f.scene.chrome[generated.OPGuiStatusBar].Status) &&
 		reflect.DeepEqual(ui.previous[generated.OPGuiTheme].Theme, f.scene.chrome[generated.OPGuiTheme].Theme)
 	ui.lastWidth, ui.lastHeight = f.width, f.height
+	ui.modelineWidth = f.modelineWidth
 	ui.previous = f.scene.chrome
 	kept := ui.widgets[:0]
 	for _, widget := range ui.widgets {
@@ -107,15 +110,14 @@ func (f *frontend) publishChrome() {
 			kept = append(kept, widget)
 			continue
 		}
-		if keepModeline && widget == ui.modeline {
-			kept = append(kept, widget)
-			continue
-		}
 		f.overlays.Remove(widget)
 	}
 	ui.widgets = kept
 	ui.preedit = nil
 	if !keepModeline {
+		if ui.modeline != nil {
+			f.modelineLayer.Remove(ui.modeline)
+		}
 		ui.modeline = nil
 	}
 	ui.modelineOwner = f.scene.inputTarget()
@@ -145,7 +147,7 @@ func (f *frontend) publishChrome() {
 		f.showPicker(picker)
 	} else {
 		if ui.pickerRoot != nil {
-			f.overlays.Remove(ui.pickerRoot)
+			f.removeModal(ui.pickerRoot)
 			ui.pickerRoot, ui.pickerBackdrop = nil, nil
 			ui.pickerPanel, ui.pickerBody, ui.pickerRows, ui.pickerPreview = nil, nil, nil, nil
 			ui.pickerHeading, ui.pickerQuery, ui.pickerDetail = nil, nil, nil
@@ -164,14 +166,23 @@ func (f *frontend) applyChromeTheme() {
 	bg, fg := f.fixtureColor(themeModelineBG, 0x242424), f.fixtureColor(themeModelineFG, 0xe5e5e5)
 	popBG, popFG := f.fixtureColor(themePopupBG, bg), f.fixtureColor(themePopupFG, fg)
 	locations := [3]uint32{f.fixtureColor(byte(generated.ColorRoleFocus), fg), f.fixtureColor(byte(generated.ColorRoleFailure), fg), f.fixtureColor(byte(generated.ColorRoleWarning), fg)}
+	var treeColors [13]uint32
+	for i := range treeColors {
+		fallback := popFG
+		if i == 0 || i == 2 || i == 5 {
+			fallback = popBG
+		}
+		treeColors[i] = f.fixtureColor(byte(i+3), fallback)
+	}
 	if ui.css == nil {
 		ui.css = gtk.NewCSSProvider()
 		gtk.StyleContextAddProviderForDisplay(f.window.Widget.Display(), ui.css, 600)
-	} else if ui.modelBG == bg && ui.modelFG == fg && ui.popupBG == popBG && ui.popupFG == popFG && ui.locationColors == locations {
+	} else if ui.modelBG == bg && ui.modelFG == fg && ui.popupBG == popBG && ui.popupFG == popFG && ui.locationColors == locations && ui.treeColors == treeColors {
 		return
 	}
 	ui.modelBG, ui.modelFG, ui.popupBG, ui.popupFG = bg, fg, popBG, popFG
 	ui.locationColors = locations
+	ui.treeColors = treeColors
 	ui.css.LoadFromData(fmt.Sprintf(`.minga-modeline { background-color: #%06x; color: #%06x; box-shadow: inset 0 1px alpha(currentColor, 0.15); }
 .minga-popover { background-color: #%06x; color: #%06x; }
 .minga-card { border-radius: 8px; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.18); }
@@ -202,8 +213,24 @@ func (f *frontend) applyChromeTheme() {
 .minga-location-list row.warning .location-mark { color: #%06x; }
 .minga-location-list .location-path, .minga-location-list row.quickfix .location-mark { color: #%06x; }
 .minga-location-list row:hover { background-color: alpha(currentColor, 0.10); }
-.minga-location-list button.location-row-action { padding: 0; }`, bg, fg, popBG, popFG,
-		locations[0], locations[0], locations[1], locations[2], locations[1], locations[2], locations[0]))
+.minga-location-list button.location-row-action { padding: 0; }
+.minga-file-tree { background: #%06x; color: #%06x; }
+.minga-file-tree-list { background: transparent; color: inherit; }
+.minga-file-tree-list row { padding: 0; color: inherit; }
+.minga-file-tree-list row:selected { background: #%06x; color: #%06x; }
+.minga-file-tree-list .directory { color: #%06x; }
+.minga-file-tree-list .active-file { color: #%06x; font-weight: bold; }
+.minga-file-tree-list row:selected button, .minga-file-tree-list row:selected .directory { color: inherit; }
+.minga-file-tree-header { background: #%06x; color: #%06x; border-bottom: 1px solid #%06x; }
+.minga-file-tree-list .tree-modified { color: #%06x; }
+.minga-file-tree-list .tree-staged { color: #%06x; }
+.minga-file-tree-list .tree-untracked { color: #%06x; }
+.minga-file-tree-list .tree-guides { color: #%06x; font-family: monospace; }
+.minga-file-tree-list button { padding: 2px 4px; border-radius: 4px; }
+.minga-file-tree-list entry { min-height: 0; padding: 2px 4px; }`, bg, fg, popBG, popFG,
+		locations[0], locations[0], locations[1], locations[2], locations[1], locations[2], locations[0],
+		treeColors[0], treeColors[1], treeColors[2], treeColors[11], treeColors[3], treeColors[4],
+		treeColors[5], treeColors[6], treeColors[7], treeColors[8], treeColors[9], treeColors[10], treeColors[12]))
 }
 
 type sizedWidget interface {
@@ -279,7 +306,7 @@ func (f *frontend) showMinibuffer(mini protocol.Minibuffer) {
 	if mini.Context != "" {
 		bar.Append(label(mini.Context))
 	}
-	y := max(0, f.height-modelineHeight-minibufferHeight)
+	y := max(0, f.height-minibufferHeight)
 	f.place(bar, 0, y, f.width, minibufferHeight)
 	if len(mini.Items) == 0 {
 		return
@@ -396,9 +423,12 @@ func (f *frontend) mountPicker() {
 	// This transparent layer is still a pointer target, including over the
 	// native footer. Only the panel above it can activate a result.
 	outside := gtk.NewGestureClick()
-	outside.SetButton(0)
-	outside.ConnectPressed(func(count int, _, _ float64) {
-		f.pressPickerBackdrop(byte(outside.CurrentButton()-1), wireModifiers(outside.CurrentEventState()), byte(min(count, 255)))
+	root := ui.pickerRoot
+	outside.SetButton(1)
+	outside.ConnectPressed(func(_ int, _, _ float64) {
+		if ui.pickerRoot == root {
+			f.pressPickerBackdrop(ui.pickerGeneration)
+		}
 	})
 	ui.pickerBackdrop.AddController(outside)
 	ui.pickerRoot.Put(ui.pickerBackdrop, 0, 0)
@@ -430,13 +460,13 @@ func (f *frontend) mountPicker() {
 	})
 	ui.pickerRoot.AddController(wheel)
 	ui.pickerRoot.Put(ui.pickerPanel, 0, 0)
-	f.overlays.Put(ui.pickerRoot, 0, 0)
+	f.putModal(ui.pickerRoot)
 }
 
 func (f *frontend) raisePicker() {
 	if root := f.chromeView.pickerRoot; root != nil {
-		if last := f.overlays.LastChild(); last != nil && glib.InternObject(last).Native() != glib.InternObject(root).Native() {
-			root.InsertAfter(f.overlays, last)
+		if last := f.modalLayer.LastChild(); last != nil && glib.InternObject(last).Native() != glib.InternObject(root).Native() {
+			root.InsertAfter(f.modalLayer, last)
 		}
 	}
 }
@@ -447,9 +477,8 @@ func (f *frontend) pickerOwnsPointer() bool {
 	return picker.Visible && owner.Surface == pickerFocusSurface && owner.Generation == picker.Generation
 }
 
-// GTK's card may cover different cells than the wire picker rectangle (native
-// fonts, group headings, preview, or the reserved switcher drawer). An outside
-// hit must address the committed backdrop, never a result inside that rect.
+// Completion's native card may not cover exactly the same cells as its wire
+// rectangle. An outside hit must address the committed backdrop, never a row.
 func pickerBackdropPoint(backdrop, picker protocol.Rect) (row, col int16, ok bool) {
 	if backdrop.Width == 0 || backdrop.Height == 0 {
 		return 0, 0, false
@@ -470,17 +499,11 @@ func pickerBackdropPoint(backdrop, picker protocol.Rect) (row, col int16, ok boo
 	return 0, 0, false
 }
 
-func (f *frontend) pressPickerBackdrop(button, mods, count byte) {
-	if !f.pickerOwnsPointer() {
-		return
-	}
-	backdrop, hasBackdrop := f.placement(pickerBackdropID)
-	picker, hasPicker := f.placement(pickerSurfaceID)
-	if !hasBackdrop || !hasPicker {
-		return
-	}
-	if row, col, ok := pickerBackdropPoint(backdrop, picker); ok {
-		f.send(protocol.EncodeMouseEvent(row, col, button, mods, protocol.MousePress, count))
+func (f *frontend) pressPickerBackdrop(generation uint32) {
+	if generation != 0 && f.pickerOwnsPointer() && generation == f.scene.chrome[generated.OPGuiPicker].Picker.Generation {
+		// A docked switcher need not have a wire backdrop rectangle. The
+		// visible window scrim already proves this was an outside press.
+		f.send(protocol.EncodeGUISemanticItemActivate(2, 3, generation, nil))
 	}
 }
 
@@ -517,11 +540,13 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	if ui.pickerPanel == nil {
 		f.mountPicker()
 	}
+	ui.pickerGeneration = picker.Generation
 	// Keep the query and its IM context mounted while raising the entire
 	// modal (not just its card) above newly published underlying controls.
 	f.raisePicker()
-	ui.pickerRoot.SetSizeRequest(f.width, f.height)
-	ui.pickerBackdrop.SetSizeRequest(f.width, f.height)
+	w, h := f.modalSize()
+	ui.pickerRoot.SetSizeRequest(w, h)
+	ui.pickerBackdrop.SetSizeRequest(w, h)
 	// The switcher is a docked drawer, not a floating card.
 	if picker.Presentation == protocol.PickerSwitcher {
 		ui.pickerPanel.RemoveCSSClass("minga-card")
@@ -544,7 +569,7 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	rowHeight := max(listingRowHeight, headingHeight, queryHeight, detailHeight)
 	topHeight := headingHeight + queryHeight + detailHeight
 	bottom := max(0, f.height-f.nativeFooterHeight())
-	available := bottom
+	available := h
 	if picker.Presentation == protocol.PickerSwitcher {
 		available = f.switcherHeight()
 	}
@@ -557,7 +582,7 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 			topHeight -= headingHeight
 		}
 	}
-	width := min(680, f.width)
+	width := min(680, w)
 	if picker.Presentation == protocol.PickerSwitcher {
 		width = f.width
 	}
@@ -595,18 +620,13 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 		bodyRows = max(rows, previewRows)
 	}
 	height := topHeight + bodyRows*rowHeight
-	y := bottom - height
-	if placed, ok := f.placement(pickerSurfaceID); ok {
-		y = int(placed.Row) * f.rowHeight
-	}
+	x, y := centeredModalPosition(w, h, width, height)
 	if picker.Presentation == protocol.PickerSwitcher {
 		width, height = f.width, available
-		y = bottom
-	} else {
-		y = pickerTop(y, bottom, height)
+		x, y = f.editorToWindow(0, bottom)
 	}
 	ui.pickerPanel.SetSizeRequest(max(width, 1), max(height, 1))
-	ui.pickerRoot.Move(ui.pickerPanel, float64((f.width-width)/2), float64(y))
+	ui.pickerRoot.Move(ui.pickerPanel, float64(x), float64(y))
 	fit := protocol.PickerFit{Generation: generation, Rows: uint16(end - start)}
 	if fit.Rows != 0 && fit.Generation != 0 && fit != ui.fit && f.send(protocol.EncodeGUIPickerFit(fit)) {
 		ui.fit = fit
@@ -732,11 +752,6 @@ func pickerPreviewMarkup(line protocol.PreviewLine) string {
 	}
 	text.WriteString("</span>")
 	return text.String()
-}
-
-// The wire's top is a grid-cell anchor, not an allocation for native GTK rows.
-func pickerTop(anchor, bottom, height int) int {
-	return min(max(anchor, 0), max(0, bottom-height))
 }
 
 func appendPickerHeader(parent *gtk.Box, text, class string, height, inset int) {

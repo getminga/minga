@@ -84,11 +84,11 @@ func TestTasksDrawerReservesNativeGridExceptWhileCovered(t *testing.T) {
 		}},
 	}
 	height := f.tasksHeight()
-	if height != (720-modelineHeight-minibufferHeight)*40/100 || f.nativeFooterHeight() != modelineHeight+height {
+	if height != (720-minibufferHeight)*40/100 || f.nativeFooterHeight() != height {
 		t.Fatalf("Tasks must reserve its native height once; drawer %d, footer %d", height, f.nativeFooterHeight())
 	}
 	f.scene.chrome[generated.OPGuiPicker] = protocol.ChromePayload{Picker: protocol.Picker{Visible: true, Presentation: protocol.PickerSwitcher}}
-	if f.tasksHeight() != 0 || f.nativeFooterHeight() != modelineHeight+f.switcherHeight() {
+	if f.tasksHeight() != 0 || f.nativeFooterHeight() != f.switcherHeight() {
 		t.Fatal("a covering switcher must replace, not stack, the Tasks reservation")
 	}
 	delete(f.scene.chrome, generated.OPGuiPicker)

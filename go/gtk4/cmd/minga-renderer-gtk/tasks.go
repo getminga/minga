@@ -32,7 +32,7 @@ func (f *frontend) tasksHeight() int {
 	if f.switcherVisible() || f.scene.chrome[generated.OPGuiTasksDrawer].TasksDrawer.Visible == 0 {
 		return 0
 	}
-	return tasksDrawerHeight(f.height - modelineHeight - max(minibufferHeight, f.minibufferAreaHeight()))
+	return tasksDrawerHeight(f.height - max(minibufferHeight, f.minibufferAreaHeight()))
 }
 
 func (f *frontend) tasksKey(r rune, mods byte, repeated bool) bool {

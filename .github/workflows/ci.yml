@@ -721,7 +721,7 @@ jobs:
       - name: Install GTK and X11 smoke tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libgirepository1.0-dev xvfb xauth xdotool fonts-dejavu-core
+          sudo apt-get install -y libgtk-4-dev libgirepository1.0-dev xvfb xauth xdotool fonts-dejavu-core at-spi2-core python3-pyatspi dbus-daemon
       - *linux-deps-platform
       - name: Restore compiled Linux dev dependencies
         id: linux-dev-deps

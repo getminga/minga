@@ -220,7 +220,9 @@ defmodule MingaEditor.Commands.FileTree do
     else
       pending = FileTree.expand_path(tree, path)
 
-      FileTreeFreshness.apply_topology(state, pending,
+      state
+      |> focus_tree()
+      |> FileTreeFreshness.apply_topology(pending,
         selection_path: FileTree.selected_entry(tree).path,
         creation: {type, path}
       )
@@ -245,7 +247,7 @@ defmodule MingaEditor.Commands.FileTree do
         FileTreeFreshness.next_edit_token()
       )
 
-    set_file_tree(state, file_tree)
+    state |> set_file_tree(file_tree) |> focus_tree()
   end
 
   @doc "Prompts to delete the admitted entry, not the selected row."
@@ -458,7 +460,10 @@ defmodule MingaEditor.Commands.FileTree do
           state()
   defp admit_new_entry(state, index, path, type) do
     token = FileTreeFreshness.next_edit_token()
-    update_file_tree(state, &FileTreeState.start_editing(&1, index, type, path, token))
+
+    state
+    |> update_file_tree(&FileTreeState.start_editing(&1, index, type, path, token))
+    |> focus_tree()
   end
 
   @doc """
@@ -478,17 +483,7 @@ defmodule MingaEditor.Commands.FileTree do
             state
 
           entry ->
-            token = FileTreeFreshness.next_edit_token()
-
-            ft =
-              FileTreeState.start_rename(
-                file_tree_state(state),
-                tree.cursor,
-                entry,
-                token
-              )
-
-            set_file_tree(state, ft)
+            rename_entry(state, tree, entry)
         end
     end
   end

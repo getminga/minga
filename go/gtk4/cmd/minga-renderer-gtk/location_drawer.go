@@ -151,7 +151,7 @@ func (f *frontend) locationDrawerHeight() int {
 	if f.switcherVisible() || f.scene.locationDrawer().offer == 0 {
 		return 0
 	}
-	return locationDrawerHeight(f.height - modelineHeight - max(minibufferHeight, f.minibufferAreaHeight()))
+	return locationDrawerHeight(f.height - max(minibufferHeight, f.minibufferAreaHeight()))
 }
 
 type locationDrawerView struct {
