@@ -22,10 +22,12 @@ import (
 // from the BEAM; the TUI only lays it out and turns clicks into tasks_drawer_action with the row's identity.
 
 const (
-	tasksDrawerCloseZone   = "tasks-drawer-close"
-	tasksDrawerWitnessZone = "tasks-drawer-visible-request"
-	tasksStopWitnessZone   = "tasks-drawer-visible-stop"
-	tasksDrawerLayerZ      = 2
+	tasksDrawerCloseZone       = "tasks-drawer-close"
+	tasksDrawerFilterZone      = "tasks-drawer-filter"
+	tasksDrawerClearFilterZone = "tasks-drawer-clear-filter"
+	tasksDrawerWitnessZone     = "tasks-drawer-visible-request"
+	tasksStopWitnessZone       = "tasks-drawer-visible-stop"
+	tasksDrawerLayerZ          = 2
 )
 
 func zoneIDTasksDrawerRow(id string) string { return "tasks-drawer-row:" + id }
@@ -455,7 +457,7 @@ func (m Model) tasksDrawerTopBorder(drawer generated.GuiTasksDrawerFields, width
 	title := drawerTitleText.style(p).Foreground(p.PopupText()).Background(p.PopupSurface())
 	left := muted.Render(" "+sanitizeTerminalText(drawer.Name)) + muted.Render(gap(drawerTitleToCounts)) + title.Render(sanitizeTerminalText(drawer.Title)+" ")
 	if drawer.Note != "" {
-		left += muted.Render(gap(drawerTitleToCounts) + sanitizeTerminalText(drawer.Note) + " ")
+		left += title.Render(gap(drawerTitleToCounts) + sanitizeTerminalText(drawer.Note) + " ")
 	}
 	counts := make([]string, 0, len(drawer.Counts))
 	for _, count := range drawer.Counts {
@@ -485,9 +487,20 @@ func (m Model) tasksDrawerBottomBorder(drawer generated.GuiTasksDrawerFields, wi
 	label := drawerHintText.style(p).Foreground(p.PopupText()).Background(p.PopupSurface())
 	parts := make([]string, 0, len(drawer.Hints))
 	for _, hint := range drawer.Hints {
-		part := key.Render(sanitizeTerminalText(hint.Key)) + label.Render(gap(drawerKeyToHint)+sanitizeTerminalText(hint.Label))
-		if hint.Key == "q" {
+		hintKey := key
+		if tasks.FilterHint(hint) {
+			hintKey = key.Foreground(p.PopupText())
+		}
+		part := hintKey.Render(sanitizeTerminalText(hint.Key)) + label.Render(gap(drawerKeyToHint)+sanitizeTerminalText(hint.Label))
+		switch hint.Key {
+		case "q":
 			part = m.zones.Mark(tasksDrawerCloseZone, part)
+		case "/":
+			part = m.zones.Mark(tasksDrawerFilterZone, part)
+		case "esc":
+			if tasks.FilterHint(hint) {
+				part = m.zones.Mark(tasksDrawerClearFilterZone, part)
+			}
 		}
 		parts = append(parts, part)
 	}
@@ -558,6 +571,8 @@ func (m Model) presentedTasksHandler(layers []*lipgloss.Layer) (func(tea.MouseCl
 		}
 	}
 	add(tasksDrawerCloseZone, target{key: "q"})
+	add(tasksDrawerFilterZone, target{key: "/"})
+	add(tasksDrawerClearFilterZone, target{key: "esc"})
 	if drawer.View == tasks.ListView {
 		presentation := m.tasksPresentation(drawer)
 		for _, row := range drawer.Rows {

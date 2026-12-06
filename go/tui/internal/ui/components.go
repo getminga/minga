@@ -1,16 +1,18 @@
 package ui
 
 import (
+	"image/color"
+
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
 )
 
-func (m Model) charmInput(prompt string, value string, cursor uint16) string {
+func (m Model) charmInput(prompt string, value string, cursor uint16, labelInk color.Color) string {
 	theme := m.palette()
 	input := textinput.New()
 	input.Prompt = prompt
 	styles := input.Styles()
-	styles.Focused.Prompt = lipgloss.NewStyle().Foreground(theme.Accent()).Bold(true)
+	styles.Focused.Prompt = lipgloss.NewStyle().Foreground(labelInk).Bold(true)
 	styles.Focused.Text = lipgloss.NewStyle().Foreground(theme.PopupText()).Background(theme.PopupSurface())
 	styles.Cursor.Color = theme.Accent()
 	input.SetStyles(styles)

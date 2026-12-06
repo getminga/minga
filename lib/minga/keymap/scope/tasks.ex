@@ -40,6 +40,7 @@ defmodule Minga.Keymap.Scope.Tasks do
       {"Tasks",
        [
          {"j / k", "Move"},
+         {"/", "Filter tasks"},
          {"y", "Approve once"},
          {"a", "Always for this session"},
          {"t", "This turn"},
@@ -66,6 +67,7 @@ defmodule Minga.Keymap.Scope.Tasks do
     |> Bindings.bind([{@arrow_down_mac, 0}], :tasks_next, "Next task")
     |> Bindings.bind([{@arrow_up, 0}], :tasks_prev, "Previous task")
     |> Bindings.bind([{@arrow_up_mac, 0}], :tasks_prev, "Previous task")
+    |> Bindings.bind(~k(/), :tasks_filter, "Filter tasks")
     |> Bindings.bind(~k(y), :tasks_approve, "Approve once")
     |> Bindings.bind(~k(a), :tasks_approve_session, "Always for this session")
     |> Bindings.bind(~k(t), :tasks_approve_turn, "This turn")
@@ -81,6 +83,6 @@ defmodule Minga.Keymap.Scope.Tasks do
     |> Bindings.bind(~k(] h), :tasks_next_change, "Next change")
     |> Bindings.bind(~k([ h), :tasks_prev_change, "Previous change")
     |> Bindings.bind(~k(q), :tasks_back, "Back or close")
-    |> Bindings.bind(~k(ESC), :tasks_back, "Back or close")
+    |> Bindings.bind(~k(ESC), :tasks_clear_filter, "Clear filter or go back")
   end
 end

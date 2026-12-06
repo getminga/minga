@@ -316,8 +316,19 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 // a row click names the selected row from this frame, while a diff decision
 // must use the key route and the visibility of this exact painted offer.
 func tasksHintAction(drawer generated.GuiTasksDrawerFields, key string) func(tasks.Presentation) []byte {
+	for _, hint := range drawer.Hints {
+		if hint.Key != key || !tasks.FilterHint(hint) {
+			continue
+		}
+		if drawer.View != tasks.ListView || drawer.Prompt != "" {
+			return nil
+		}
+		return func(tasks.Presentation) []byte {
+			return protocol.EncodeGUITasksDrawerAction("", key, 0, false)
+		}
+	}
 	if key == "q" || key == "esc" {
-		// Both keys are the same back/close command.
+		// The remaining q and esc hints are back/close controls.
 		return func(tasks.Presentation) []byte {
 			return protocol.EncodeGUITasksDrawerAction("", "q", 0, false)
 		}

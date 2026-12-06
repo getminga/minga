@@ -20,6 +20,7 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
           focused?: boolean(),
           switcher_return_focus?: boolean(),
           selected: String.t() | nil,
+          task_filter: String.t(),
           empty_selected: non_neg_integer(),
           view: view(),
           offset: non_neg_integer(),
@@ -32,6 +33,7 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
             focused?: false,
             switcher_return_focus?: false,
             selected: nil,
+            task_filter: "",
             empty_selected: 0,
             view: :list,
             offset: 0,
@@ -121,7 +123,15 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
 
   @spec reset_closed_drawer(t(), kind()) :: t()
   defp reset_closed_drawer(drawers, :tasks) do
-    %{drawers | armed_at: nil, view: :list, offset: 0, pending: nil, empty_selected: 0}
+    %{
+      drawers
+      | armed_at: nil,
+        view: :list,
+        offset: 0,
+        pending: nil,
+        empty_selected: 0,
+        task_filter: ""
+    }
   end
 
   defp reset_closed_drawer(drawers, _kind), do: drawers
@@ -144,6 +154,11 @@ defmodule MingaEditor.Shell.Traditional.Drawers do
   @spec select(t(), String.t() | nil) :: t()
   def select(%__MODULE__{} = drawers, row_id) when is_binary(row_id) or is_nil(row_id),
     do: %{drawers | selected: row_id}
+
+  @doc "Applies the task query and remembers the visible selection."
+  @spec filter_tasks(t(), String.t(), String.t() | nil) :: t()
+  def filter_tasks(%__MODULE__{} = drawers, query, row),
+    do: %{drawers | task_filter: query, selected: row || drawers.selected}
 
   @doc "Shows `view` in the tasks drawer, scrolled to the top, with no stop pending."
   @spec show(t(), view()) :: t()

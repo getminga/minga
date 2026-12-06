@@ -11,6 +11,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias Minga.RenderModel.UI.TasksDrawer.Row
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.Tasks
+  alias MingaEditor.Agent.TaskFiles
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.Tasks.Starting
   alias MingaEditor.Agent.Tasks.Subagent
@@ -37,7 +38,14 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     done: [{"↩", "Review"}]
   }
 
-  @list_hints [{"j/k", "move"}, {"↩", "open"}, {"c", "new task"}, {"x", "stop"}, {"q", "close"}]
+  @list_hints [
+    {"/", "Filter"},
+    {"j/k", "move"},
+    {"↩", "open"},
+    {"c", "new task"},
+    {"x", "stop"},
+    {"q", "close"}
+  ]
   @diff_hints [
     {"y", "once"},
     {"a", "always"},
@@ -72,18 +80,18 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   def build(%Tasks{} = tasks, %Drawers{} = drawers, now, focused?, covered_title)
       when is_integer(now) do
     if Drawers.showing?(drawers, :tasks) do
-      nodes = Tasks.tree(tasks)
+      nodes = visible_nodes(tasks, drawers.task_filter)
       selected = selected_id(nodes, drawers.selected)
       view = current_view(tasks, drawers.view)
-      empty = if nodes == [], do: empty_list(drawers.empty_selected)
+      empty = list_empty(nodes, drawers)
 
       %TasksDrawer{
         visible?: true,
         focused?: focused?,
-        note: note(covered_title),
+        note: note(covered_title, drawers.task_filter),
         counts: counts(tasks),
         rows: rows(nodes, selected, now),
-        hints: if(focused?, do: hints(view, empty), else: []),
+        hints: if(focused?, do: hints(view, empty, drawers.task_filter), else: []),
         prompt: prompt(tasks, drawers.pending),
         empty: empty
       }
@@ -212,6 +220,65 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @spec row_ids(Tasks.t()) :: [String.t()]
   def row_ids(%Tasks{} = tasks), do: tasks |> Tasks.tree() |> Enum.map(&row_id/1)
 
+  @doc "The visible tree in display order, retaining a matching child's parent."
+  @spec visible_nodes(Tasks.t(), String.t()) :: [Tasks.node_t()]
+  def visible_nodes(tasks, ""), do: Tasks.tree(tasks)
+
+  def visible_nodes(tasks, query) do
+    query = String.downcase(query)
+
+    tasks
+    |> Tasks.tree()
+    |> Enum.chunk_while(
+      [],
+      fn
+        %{depth: 0} = node, [] -> {:cont, [node]}
+        %{depth: 0} = node, group -> {:cont, Enum.reverse(group), [node]}
+        node, group -> {:cont, [node | group]}
+      end,
+      fn
+        [] -> {:cont, []}
+        group -> {:cont, Enum.reverse(group), []}
+      end
+    )
+    |> Enum.flat_map(fn [parent | children] ->
+      matches = Enum.filter(children, &matches?(&1, query))
+      if matches != [] or matches?(parent, query), do: [parent | matches], else: []
+    end)
+  end
+
+  @spec matches?(Tasks.node_t(), String.t()) :: boolean()
+  defp matches?(%{item: %Entry{} = entry}, query) do
+    text = [
+      Entry.title(entry),
+      Entry.request(entry),
+      entry.activity.active_action,
+      state_text(Entry.state(entry))
+    ]
+
+    files = TaskFiles.paths(entry.activity.task_files)
+    waits = Enum.map(entry.save_waits, &elem(&1, 1))
+    matches_text?(text ++ files ++ waits, query)
+  end
+
+  defp matches?(%{item: %Starting{} = start}, query),
+    do:
+      matches_text?(
+        [start.title, Starting.words(start), state_text(Starting.state(start))],
+        query
+      )
+
+  defp matches?(%{item: %Subagent{} = child}, query),
+    do: matches_text?([child.title, child.brief, state_text(child.state)], query)
+
+  @spec state_text(Entry.state() | nil) :: String.t()
+  defp state_text(nil), do: "Starting"
+  defp state_text(state), do: Tokens.state_word(state)
+
+  @spec matches_text?([String.t() | nil], String.t()) :: boolean()
+  defp matches_text?(texts, query),
+    do: Enum.any?(texts, &(is_binary(&1) and String.contains?(String.downcase(&1), query)))
+
   @doc "The id of the row the drawer selects: the remembered one while it exists, else the first."
   @spec selected_id([Tasks.node_t()], String.t() | nil) :: String.t() | nil
   def selected_id([], _remembered), do: nil
@@ -329,11 +396,27 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     for state <- order, count = Map.get(counts, state), do: {state, count}
   end
 
-  @spec hints(Drawers.view(), EmptyList.t() | nil) :: [TasksDrawer.hint()]
-  defp hints(:list, %EmptyList{}), do: @empty_hints
-  defp hints(:list, nil), do: @list_hints
-  defp hints({:diff, _row, _offer}, _empty), do: @diff_hints
-  defp hints({:output, _row}, _empty), do: @output_hints
+  @filter_hints [{"/", "Filter"}, {"esc", "Clear filter"}]
+
+  @spec hints(Drawers.view(), EmptyList.t() | nil, String.t()) :: [TasksDrawer.hint()]
+  defp hints(:list, %EmptyList{}, query) when query != "",
+    do: @filter_hints ++ [{"c", "new task"}, {"q", "close"}]
+
+  defp hints(:list, _empty, query) when query != "",
+    do: @filter_hints ++ Enum.drop(@list_hints, 1)
+
+  defp hints(:list, %EmptyList{}, ""), do: [{"/", "Filter"} | @empty_hints]
+  defp hints(:list, nil, ""), do: @list_hints
+  defp hints({:diff, _row, _offer}, _empty, _query), do: @diff_hints
+  defp hints({:output, _row}, _empty, _query), do: @output_hints
+
+  @spec list_empty([Tasks.node_t()], Drawers.t()) :: EmptyList.t() | nil
+  defp list_empty([], %Drawers{task_filter: ""} = drawers), do: empty_list(drawers.empty_selected)
+
+  defp list_empty([], %Drawers{}),
+    do: %EmptyList{title: "No matching tasks.", why: "Esc clears the filter."}
+
+  defp list_empty(_nodes, _drawers), do: nil
 
   @doc "The empty state of a drawer with no tasks, with the next step at `selected` preselected."
   @spec empty_list(non_neg_integer()) :: EmptyList.t()
@@ -444,9 +527,11 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp more_lines(0), do: []
   defp more_lines(count), do: ["… #{count} more lines, in the conversation"]
 
-  @spec note(String.t() | nil) :: String.t()
-  defp note(nil), do: ""
-  defp note(title) when is_binary(title), do: "#{title} hidden · q returns"
+  @spec note(String.t() | nil, String.t()) :: String.t()
+  defp note(nil, ""), do: ""
+  defp note(title, "") when is_binary(title), do: "#{title} hidden · q returns"
+  defp note(nil, query), do: "Filter: #{fit(query)}"
+  defp note(title, query), do: "Filter: #{fit(query)} · #{title} hidden · q returns"
 
   @spec last_children([Tasks.node_t()]) :: MapSet.t(String.t())
   defp last_children(nodes) do

@@ -73,6 +73,81 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name == source_name
   end
 
+  test "filter prompt keeps approval letters as text and moves by visible child identity", %{
+    ctx: ctx
+  } do
+    FakeTaskSession.start(ctx.editor, "Approve changes", :needs_you)
+
+    FakeTaskSession.start(
+      ctx.editor,
+      "Parent goal",
+      {:working, subagents: ["Audit files", "Review docs"]}
+    )
+
+    FakeTaskSession.start(ctx.editor, "Other goal", :done)
+    send_keys_sync(ctx, "<Space>aa")
+
+    original = drawer(ctx)
+    approval = TasksDrawer.selected(original)
+    child = Enum.find(original.rows, &(&1.title == "Audit files"))
+    drawer_key(ctx, "/")
+    assert StoryboardSession.model(session(ctx)).minibuffer_prompt =~ "Filter tasks"
+    send_keys_sync(ctx, "yatn<CR>")
+    assert %{rows: [], empty: %{title: "No matching tasks."}} = drawer(ctx)
+    drawer_key(ctx, "\r")
+    assert drawer(ctx).rows == []
+    drawer_click(ctx, approval.id, "y", approval.approval_offer)
+    assert drawer(ctx).rows == []
+    drawer_click(ctx, "", "esc")
+    assert titles(drawer(ctx)) == titles(original)
+    assert TasksDrawer.selected(drawer(ctx)).approval_offer == approval.approval_offer
+
+    drawer_click(ctx, "", "/")
+    send_keys_sync(ctx, "AUDIT<CR>")
+
+    assert [%{title: "Parent goal", depth: 0}, %{id: id, depth: 1, last?: true}] =
+             drawer(ctx).rows
+
+    assert id == child.id
+    drawer_key(ctx, "j")
+    assert TasksDrawer.selected(drawer(ctx)).id == child.id
+    drawer_key(ctx, "/")
+    send_keys_sync(ctx, "<Esc>")
+    assert TasksDrawer.selected(drawer(ctx)).id == child.id
+    drawer_key(ctx, <<27>>)
+    assert titles(drawer(ctx)) == titles(original)
+    assert TasksDrawer.selected(drawer(ctx)).id == child.id
+
+    drawer_key(ctx, "/")
+    send_keys_sync(ctx, "usage_limit_test.exs<CR>")
+    assert [row] = drawer(ctx).rows
+    assert row.id == approval.id and row.approval_offer == approval.approval_offer
+    drawer_key(ctx, "/")
+    send_keys_sync(ctx, "<C-u>done<CR>")
+    assert [%{title: "Other goal"}] = drawer(ctx).rows
+    drawer_key(ctx, "/")
+    send_keys_sync(ctx, "<C-u><CR>")
+    assert titles(drawer(ctx)) == titles(original)
+  end
+
+  test "the filtered selection activates the displayed approval, not the original first row", %{
+    ctx: ctx
+  } do
+    match = FakeTaskSession.start(ctx.editor, "Target approval", :needs_you, observer: self())
+    other = FakeTaskSession.start(ctx.editor, "Unrelated approval", :needs_you, observer: self())
+    send_keys_sync(ctx, "<Space>aa")
+    assert selected_title(drawer(ctx)) == "Unrelated approval"
+
+    drawer_key(ctx, "/")
+    send_keys_sync(ctx, "Target<CR>")
+    assert selected_title(drawer(ctx)) == "Target approval"
+    drawer_key(ctx, "=")
+    assert drawer(ctx).view_title =~ "Target approval"
+    drawer_key(ctx, "y")
+    assert_receive {:fake_task_answered, ^match, _, :approve}
+    refute_receive {:fake_task_answered, ^other, _, _}
+  end
+
   for selection <- [:implicit, :remembered] do
     @tag :tmp_dir
     test "a background task that sorts first preserves the #{selection} row", %{tmp_dir: dir} do

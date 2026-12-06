@@ -15,6 +15,12 @@ const (
 	Selected  = 0x02
 )
 
+// FilterHint distinguishes the BEAM's filter controls from other hints,
+// notably Escape in a diff, which is a back action rather than Clear filter.
+func FilterHint(hint generated.TasksDrawerHint) bool {
+	return hint.Key == "/" || (hint.Key == "esc" && hint.Label == "Clear filter")
+}
+
 func Expanded(row generated.TasksDrawerRow) bool {
 	return row.Flags&Selected != 0 && len(row.Detail) != 0
 }

@@ -596,7 +596,7 @@ func (m Model) renderMinibuffer(mini protocol.Minibuffer) string {
 	if mini.Context != "" {
 		value += gap(spaceXL) + mini.Context
 	}
-	return m.charmInput(prompt, value, mini.CursorPos)
+	return m.charmInput(prompt, value, mini.CursorPos, m.palette().Accent())
 }
 
 // Completion rows carry semantic hit zones. Give items the available rows

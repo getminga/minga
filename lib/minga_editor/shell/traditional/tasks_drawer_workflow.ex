@@ -38,6 +38,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @type command ::
           :tasks_next
           | :tasks_prev
+          | :tasks_filter
           | :tasks_approve
           | :tasks_approve_session
           | :tasks_approve_turn
@@ -53,6 +54,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           | :tasks_act_menu
           | :tasks_prev_change
           | :tasks_back
+          | :tasks_clear_filter
 
   @type child_inspect :: {String.t(), pid(), SessionManager.foreground_identity()}
   @type presented :: {non_neg_integer(), boolean()}
@@ -82,6 +84,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     "x" => :tasks_stop,
     "↩" => :tasks_open,
     "c" => :tasks_new,
+    "/" => :tasks_filter,
+    "esc" => :tasks_clear_filter,
     "q" => :tasks_back
   }
 
@@ -184,6 +188,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
       shell
       |> TraditionalState.open_tasks_drawer()
       |> TraditionalState.select_task_row(row)
+      |> TraditionalState.filter_tasks("", row)
       |> TraditionalState.arm_drawer(now() + @arming_ms)
     end)
   end
@@ -221,6 +226,16 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   def run(%EditorState{} = state, :tasks_act_menu, {offer, _visible?}),
     do: state |> refresh_view() |> open_act_menu(:selected, offer)
+
+  def run(%EditorState{} = state, :tasks_clear_filter, offer) do
+    case drawers(state) do
+      %Drawers{view: :list, pending: nil, task_filter: query} when query != "" ->
+        apply_filter(state, "")
+
+      _other ->
+        run(state, :tasks_back, offer)
+    end
+  end
 
   def run(%EditorState{} = state, command, offer) do
     if command in @letters and arming?(state) do
@@ -270,7 +285,39 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @spec click(EditorState.t(), String.t(), String.t(), presented()) :: EditorState.t()
   def click(state, row, action, presented \\ {0, false})
 
+  def click(
+        %EditorState{
+          shell_runtime: %{
+            state: %{
+              modal: {:prompt, %{prompt_ui: %{handler: MingaEditor.UI.Prompt.TasksFilter}}}
+            }
+          }
+        } = state,
+        _row,
+        _action,
+        _offer
+      ),
+      do: state
+
   def click(%EditorState{} = state, "", "focus", _offer), do: focus(state)
+
+  def click(%EditorState{} = state, "", "/", _offer) do
+    if Drawers.showing?(drawers(state), :tasks) and not MingaEditor.PromptUI.open?(state),
+      do: state |> focus() |> run(:tasks_filter),
+      else: state
+  end
+
+  def click(%EditorState{} = state, "", "esc", _offer) do
+    case drawers(state) do
+      %Drawers{stack: [:tasks | _], view: :list, pending: nil, task_filter: query}
+      when query != "" ->
+        state |> focus() |> apply_filter("")
+
+      _stale ->
+        state
+    end
+  end
+
   def click(%EditorState{} = state, row, "select", _offer), do: select(state, row)
 
   def click(%EditorState{} = state, row, key, offer) when is_map_key(@click_commands, key) do
@@ -287,7 +334,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
     if (visible? or command == :tasks_show_diff) and Drawers.showing?(drawer, :tasks) and
          drawer.view == :list and
-         not stop_on_row?(drawer.pending, row) do
+         row in row_ids(state) and not stop_on_row?(drawer.pending, row) do
       act_on_approval(state, row, command, offer, select?: true)
     else
       state
@@ -425,17 +472,27 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   defp dispatch(state, %Drawers{view: view}, _command, _selected) when view != :list, do: state
 
+  defp dispatch(state, %Drawers{}, :tasks_filter, _selected),
+    do:
+      MingaEditor.PromptUI.open(state, MingaEditor.UI.Prompt.TasksFilter,
+        default: drawers(state).task_filter
+      )
+
   defp dispatch(state, %Drawers{} = drawers, :tasks_open, nil) do
-    if row_ids(state) == [], do: empty_step(state, drawers, :tasks_open), else: state
+    if drawers.task_filter == "" and row_ids(state) == [],
+      do: empty_step(state, drawers, :tasks_open),
+      else: state
   end
 
   defp dispatch(state, %Drawers{}, :tasks_open, row), do: open_row(state, row)
 
   defp dispatch(state, %Drawers{} = drawers, command, _selected)
        when command in [:tasks_next, :tasks_prev] do
-    if row_ids(state) == [],
-      do: empty_step(state, drawers, command),
-      else: move(state, if(command == :tasks_next, do: 1, else: -1))
+    case row_ids(state) do
+      [] when drawers.task_filter == "" -> empty_step(state, drawers, command)
+      [] -> state
+      _ids -> move(state, if(command == :tasks_next, do: 1, else: -1))
+    end
   end
 
   defp dispatch(state, %Drawers{}, :tasks_back, _selected), do: close(state)
@@ -473,7 +530,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @doc "Moves the selection `delta` rows down (positive) or up (negative), stopping at the ends."
   @spec move(EditorState.t(), integer()) :: EditorState.t()
   def move(%EditorState{} = state, delta) when is_integer(delta) do
-    ids = TasksDrawerBuilder.row_ids(state.agent_connection.tasks)
+    ids = row_ids(state)
     current = selected(state)
     index = Enum.find_index(ids, &(&1 == current)) || 0
     target = Enum.at(ids, clamp(index + delta, length(ids)))
@@ -495,11 +552,15 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @doc "Selects a row by its identity and gives the drawer the keyboard, for a click."
   @spec select(EditorState.t(), String.t()) :: EditorState.t()
   def select(%EditorState{} = state, row_id) when is_binary(row_id) do
-    state
-    |> leave_text_entry()
-    |> update(fn shell ->
-      shell |> TraditionalState.focus_drawer() |> TraditionalState.select_task_row(row_id)
-    end)
+    if row_id in row_ids(state) do
+      state
+      |> leave_text_entry()
+      |> update(fn shell ->
+        shell |> TraditionalState.focus_drawer() |> TraditionalState.select_task_row(row_id)
+      end)
+    else
+      state
+    end
   end
 
   @spec act_on_approval(
@@ -634,6 +695,15 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     state
     |> Arrival.cancel_child_inspect()
     |> MingaEditor.PromptUI.open(MingaEditor.UI.Prompt.NewTask)
+  end
+
+  @doc "Commits a query from the shared text prompt, preserving an admitted visible row."
+  @spec apply_filter(EditorState.t(), String.t()) :: EditorState.t()
+  def apply_filter(%EditorState{} = state, query) do
+    query = String.trim(query)
+    nodes = TasksDrawerBuilder.visible_nodes(state.agent_connection.tasks, query)
+    row = TasksDrawerBuilder.selected_id(nodes, selected(state) || drawers(state).selected)
+    update(state, &TraditionalState.filter_tasks(&1, query, row))
   end
 
   # Retry asks the session again: a waiting retry runs now, and a failed or stopped turn continues.
@@ -850,19 +920,41 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @spec changed?(String.t()) :: boolean()
   defp changed?(line), do: String.starts_with?(line, ["+", "-"])
 
-  # An action acts on the row you selected; when that row is gone it does nothing rather than act on another task.
+  # A filter may hide a still-live row, in which case the builder highlights the first match.
+  # If the exact row identity vanished or was rebound, never activate another task implicitly.
   # Movement, closing and starting a task need no row.
   @spec target_row(EditorState.t(), command()) :: String.t() | nil
   defp target_row(state, command)
-       when command in [:tasks_next, :tasks_prev, :tasks_back, :tasks_new],
+       when command in [
+              :tasks_next,
+              :tasks_prev,
+              :tasks_back,
+              :tasks_new,
+              :tasks_filter,
+              :tasks_clear_filter
+            ],
        do: selected(state)
 
   defp target_row(state, _command) do
     ids = row_ids(state)
+    drawer = drawers(state)
 
-    case drawers(state).selected do
-      nil -> List.first(ids)
-      row -> if row in ids, do: row, else: nil
+    case drawer.selected do
+      nil ->
+        List.first(ids)
+
+      row ->
+        cond do
+          row in ids ->
+            row
+
+          ids != [] and drawer.task_filter != "" and
+              row in TasksDrawerBuilder.row_ids(state.agent_connection.tasks) ->
+            List.first(ids)
+
+          true ->
+            nil
+        end
     end
   end
 
@@ -905,11 +997,15 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   defp leave_text_entry(state), do: state
 
   @spec row_ids(EditorState.t()) :: [String.t()]
-  defp row_ids(state), do: TasksDrawerBuilder.row_ids(state.agent_connection.tasks)
+  defp row_ids(state) do
+    state.agent_connection.tasks
+    |> TasksDrawerBuilder.visible_nodes(drawers(state).task_filter)
+    |> Enum.map(&TasksDrawerBuilder.row_id/1)
+  end
 
   @spec first_needs_you(EditorState.t()) :: String.t() | nil
   defp first_needs_you(state) do
-    Enum.find(row_ids(state), fn row ->
+    Enum.find(TasksDrawerBuilder.row_ids(state.agent_connection.tasks), fn row ->
       case entry(state, row) do
         %Entry{} = entry -> Entry.state(entry) == :needs_you
         nil -> false
@@ -931,7 +1027,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @spec selected(EditorState.t()) :: String.t() | nil
   defp selected(state) do
     TasksDrawerBuilder.selected_id(
-      Tasks.tree(state.agent_connection.tasks),
+      TasksDrawerBuilder.visible_nodes(state.agent_connection.tasks, drawers(state).task_filter),
       drawers(state).selected
     )
   end

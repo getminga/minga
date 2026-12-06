@@ -204,7 +204,7 @@ func (m Model) renderPromptChoices(mini protocol.Minibuffer) string {
 		} else {
 			inputModel := m
 			inputModel.width = inputWidth
-			parts = append(parts, inputModel.charmInput(mini.Prompt, mini.Input, mini.CursorPos))
+			parts = append(parts, inputModel.charmInput(mini.Prompt, mini.Input, mini.CursorPos, palette.PopupText()))
 		}
 	}
 	for index, item := range mini.Items {

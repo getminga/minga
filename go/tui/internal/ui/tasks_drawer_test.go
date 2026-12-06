@@ -21,7 +21,7 @@ func tasksDrawerModel(t *testing.T, focused uint8) Model {
 			Visible: 1, Focused: focused, Name: "*minga-tasks*", Title: "Minga Tasks",
 			KeyOffer: 51,
 			Counts:   []generated.TasksDrawerCount{{State: 2, Count: 1}, {State: 1, Count: 2}},
-			Hints:    []generated.TasksDrawerHint{{Key: "j/k", Label: "move"}, {Key: "q", Label: "close"}},
+			Hints:    []generated.TasksDrawerHint{{Key: "/", Label: "Filter"}, {Key: "esc", Label: "Clear filter"}, {Key: "j/k", Label: "move"}, {Key: "q", Label: "close"}},
 			Rows: []generated.TasksDrawerRow{
 				{
 					ID: "t1", Flags: tasks.Selected, State: 2, Title: "Add tests for the classifier",
@@ -72,6 +72,8 @@ func TestTasksDrawerClicksUseTheFlushedRowOffer(t *testing.T) {
 	approve := clickAt(waitForZone(t, model, zoneIDTasksDrawerAction("t1", "y")))
 	row := clickAt(waitForZone(t, model, zoneIDTasksDrawerRow("t2.s1")))
 	close := clickAt(waitForZone(t, model, tasksDrawerCloseZone))
+	filter := clickAt(waitForZone(t, model, tasksDrawerFilterZone))
+	clear := clickAt(waitForZone(t, model, tasksDrawerClearFilterZone))
 	drawer := model.layout.drawer
 	empty := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: drawer.X + 2, Y: drawer.Y + drawer.Height - 2})
 
@@ -90,6 +92,8 @@ func TestTasksDrawerClicksUseTheFlushedRowOffer(t *testing.T) {
 		{next, approve, protocol.EncodeGUITasksDrawerAction("t1", "y", 52, true)},
 		{shown, row, protocol.EncodeGUITasksDrawerAction("t2.s1", "select", 0, false)},
 		{shown, close, protocol.EncodeGUITasksDrawerAction("", "q", 0, false)},
+		{shown, filter, protocol.EncodeGUITasksDrawerAction("", "/", 0, false)},
+		{shown, clear, protocol.EncodeGUITasksDrawerAction("", "esc", 0, false)},
 		{shown, empty, protocol.EncodeGUITasksDrawerAction("", "focus", 0, false)},
 	} {
 		test.view.OnMouse(test.click)

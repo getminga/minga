@@ -329,6 +329,55 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
         ]
       ),
+      Entry.built("minga.tasks.filter_prompt",
+        start: [tasks: @asking_tasks],
+        reach: "1 SPC a a /audit",
+        click_reach: [
+          {:gui_action, {:execute_command, "agent_tasks"}},
+          {:gui_action, {:tasks_drawer_action, {:click, "", "/"}, {0, false}}}
+        ],
+        recognize: &filter_prompt?/1,
+        checks: [
+          Check.new("text belongs to the filter prompt", fn model ->
+            assert model.minibuffer_prompt =~ "Filter tasks"
+            assert model.ui.tasks_drawer.visible?
+            refute model.ui.tasks_drawer.focused?
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.tasks.filter_child",
+        start: [tasks: @asking_tasks],
+        reach: "1 SPC a a /Fact-check ↩ j",
+        recognize: &filtered_tasks?/1,
+        checks: [
+          Check.new("the matching child remains under its parent", fn model ->
+            assert [
+                     %{depth: 0},
+                     %{depth: 1, title: "Fact-check the reset times", selected?: true}
+                   ] =
+                     model.ui.tasks_drawer.rows
+
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.tasks.filter_empty",
+        start: [tasks: @asking_tasks],
+        reach: "1 SPC a a /yatn ↩",
+        recognize: &filter_empty?/1,
+        checks: [
+          Check.new("no matching tasks explains how to clear the query", fn model ->
+            assert %{
+                     rows: [],
+                     empty: %{title: "No matching tasks.", why: "Esc clears the filter."}
+                   } =
+                     model.ui.tasks_drawer
+
+            model
+          end)
+        ]
+      ),
       Entry.built("minga.tasks.waiting_for_save",
         start: [tasks: [{"Record refunds in the ledger", :waiting_for_save}]],
         reach: "1 SPC a a",
@@ -911,7 +960,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         %Model{ui: %{tasks_drawer: %{visible?: true, view: :list} = drawer}} = model,
         state
       ) do
-    not new_task_prompt?(model) and selected_state?(drawer, state)
+    not filter_prompt?(model) and not filtered_tasks?(model) and not new_task_prompt?(model) and
+      selected_state?(drawer, state)
   end
 
   def tasks_selected?(%Model{}, _state), do: false
@@ -940,7 +990,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         } =
           model
       ) do
-    not new_task_prompt?(model) and not Enum.any?(rows, &(&1.state == :needs_you)) and
+    not filter_prompt?(model) and not filtered_tasks?(model) and not new_task_prompt?(model) and
+      not Enum.any?(rows, &(&1.state == :needs_you)) and
       not selected_state?(drawer, :working)
   end
 
@@ -951,7 +1002,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   def tasks_empty?(
         %Model{ui: %{tasks_drawer: %{visible?: true, view: :list, rows: [], empty: %{}}}} = model
       ),
-      do: not new_task_prompt?(model)
+      do: not filter_empty?(model) and not filter_prompt?(model) and not new_task_prompt?(model)
 
   def tasks_empty?(%Model{}), do: false
 
@@ -968,4 +1019,32 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     do: String.contains?(prompt, "New task")
 
   def new_task_prompt?(%Model{}), do: false
+
+  @spec filter_prompt?(Model.t()) :: boolean()
+  defp filter_prompt?(%Model{minibuffer_prompt: prompt}) when is_binary(prompt),
+    do: String.starts_with?(prompt, "Filter tasks")
+
+  defp filter_prompt?(_model), do: false
+
+  @spec filtered_tasks?(Model.t()) :: boolean()
+  defp filtered_tasks?(
+         %Model{
+           ui: %{
+             tasks_drawer: %{visible?: true, view: :list, note: "Filter: " <> _, rows: [_ | _]}
+           }
+         } = model
+       ),
+       do: not filter_prompt?(model) and not new_task_prompt?(model)
+
+  defp filtered_tasks?(_model), do: false
+
+  @spec filter_empty?(Model.t()) :: boolean()
+  defp filter_empty?(
+         %Model{
+           ui: %{tasks_drawer: %{visible?: true, view: :list, note: "Filter: " <> _, rows: []}}
+         } = model
+       ),
+       do: not filter_prompt?(model) and not new_task_prompt?(model)
+
+  defp filter_empty?(_model), do: false
 end

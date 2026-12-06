@@ -135,6 +135,7 @@ Mockups and storyboards draw at the app's real default metrics, so they never pr
 - A task whose edit waits for you to save the file it edits (ADR-0012, decision 4) needs you too, and says why: "Needs you · Waiting for you to save lib/ledger.ex". It asks nothing to answer, so its actions are "`↩` Open conversation  `x` Stop". It continues on its own when the file saves (auto-save or `:w`), and Stop drops the waiting edit at once.
 - Every other row shows its one relevant action: `r` Retry on waiting and failed rows, `r` Continue on stopped rows, `o` Output, `i` Inspect, `↩` Review on done rows. After needs-you, rows follow the state order: working, waiting, stopped, failed, done.
 - A task that fans out shows its subagents beneath it as a tree (`├─`, `└─`), each with its state.
+- Filter: `/` or the Filter control opens the same minibuffer prompt. Enter applies the query to goals, files and state words, keeping a matching subagent beneath its parent. The header counts still describe all tasks. Escape or Clear filter restores the full tree; an empty result explains this action.
 - Empty state: "No one's at the table yet." with one primary next action, preselected: `c` New task; a second step where the board shows one, `SPC a S h` Resume an earlier session. `q` or `esc` returns focus to the window you came from.
 - New task: `c` in the drawer (or `SPC a n`) opens a "New task ›" minibuffer prompt (`n` is Deny on a needs-you row). The goal you type becomes the task's title; the selection is attached as context, `@` adds more, `↩` starts it, `esc` cancels.
 

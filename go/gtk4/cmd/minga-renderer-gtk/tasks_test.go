@@ -161,6 +161,38 @@ func TestTasksHeaderTargetsDisplayedSelection(t *testing.T) {
 	}
 }
 
+func TestTasksFilterHintsUseDrawerActionsNotApprovalOrClose(t *testing.T) {
+	drawer := generated.GuiTasksDrawerFields{
+		Visible: 1, Focused: 1, KeyOffer: 81,
+		Rows: []generated.TasksDrawerRow{{ID: "task", Flags: tasks.Selected, ApprovalOffer: 81}},
+		Hints: []generated.TasksDrawerHint{
+			{Key: "/", Label: "Filter"},
+			{Key: "esc", Label: "Clear filter"},
+			{Key: "q", Label: "close"},
+		},
+	}
+	painted := tasks.Present(drawer, true)
+	for _, key := range []string{"/", "esc", "q"} {
+		action := tasksHintAction(drawer, key)
+		if action == nil || !bytes.Equal(action(painted), protocol.EncodeGUITasksDrawerAction("", key, 0, false)) {
+			t.Fatalf("%q must send its drawer action without borrowing the approval offer", key)
+		}
+	}
+	drawer.Prompt = "Stop this task?"
+	for _, key := range []string{"/", "esc"} {
+		if tasksHintAction(drawer, key) != nil {
+			t.Fatalf("pending Stop cannot offer filter action %q", key)
+		}
+	}
+	drawer.Prompt = ""
+	drawer.View = tasks.DiffView
+	drawer.Hints = []generated.TasksDrawerHint{{Key: "esc", Label: "back"}}
+	back := tasksHintAction(drawer, "esc")
+	if back == nil || !bytes.Equal(back(painted), protocol.EncodeGUITasksDrawerAction("", "q", 0, false)) {
+		t.Fatal("diff Escape must retain its ordinary back action")
+	}
+}
+
 func TestTasksHeaderEmptyRunCapturesExactCommand(t *testing.T) {
 	drawer := generated.GuiTasksDrawerFields{
 		Visible: 1, Focused: 1, HasEmpty: 1,
