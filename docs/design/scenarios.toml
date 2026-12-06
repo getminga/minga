@@ -2214,7 +2214,7 @@ frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch8_windows_focus_lost.dc.html", tui = "V41TuiTerminalPowers.dc.html" }
 exits = []
-notes = "A state, not a place."
+notes = "A state, not a place. Focus leaves for another window and returns to the same pane, selection, cursor and draft. The terminal's own cursor becomes hollow while its focused borders take their quiet colour; a terminal that never reports focus keeps the foreground appearance. This needs a live frontend focus transition, not a headless editor reach."
 
 [[scenario]]
 id = "removed.workspaces"
