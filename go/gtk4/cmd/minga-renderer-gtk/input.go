@@ -266,7 +266,8 @@ func (f *frontend) installInput() {
 				if f.chromeView.actMenu != nil && f.chromeView.actMenu.blocksActivation(button, keyval != gdk.KEY_space) {
 					return true
 				}
-				if !modal || root != nil && button.IsAncestor(root) {
+				if (!modal || root != nil && button.IsAncestor(root)) &&
+					(f.owner().Surface != completionFocusSurface || f.completionButton(button)) {
 					return false
 				}
 				f.applyFocus()

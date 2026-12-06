@@ -22,6 +22,9 @@ defmodule MingaEditor.Input.ConfirmationPasteLaws do
     # Confirmation must return before even asking which buffer could accept an edit.
     cutoff(&MingaEditor.FocusOwner.buffer_edit_target/1)
     cutoff(MingaEditor.KeyDispatch)
+
+    # Successful document paste retires completion requests; confirmation paste must never reach that effect.
+    cutoff(&MingaEditor.CompletionHandling.dismiss/1)
     cutoff(Minga.Mode.CommandState)
     cutoff(MingaEditor.Shell.Traditional.NoticeWorkflow)
     cutoff(MingaEditor.Session.State)

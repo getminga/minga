@@ -601,6 +601,126 @@ defmodule MingaEditor.CompletionAsyncTest do
     end
   end
 
+  describe "document paste invalidates completion ownership" do
+    for offer <- [:visible, :pending] do
+      @tag offer: offer
+      test "#{offer} completion survives a rejected paste but not a successful edit", %{
+        offer: offer
+      } do
+        ctx = start_editor("")
+        send_keys_sync(ctx, "ial")
+        buffer = ctx.buffer
+        version = Minga.Buffer.version(buffer)
+        session_id = make_ref()
+        pending_ref = make_ref()
+        provider = :pending
+        client = self()
+        role = if offer == :visible, do: :secondary, else: :primary
+        fact = {pending_ref, role, provider, client, buffer, version, session_id, 1, {0, 0}}
+
+        session =
+          CompletionSession.new(session_id, 1, buffer, version, {0, 0})
+          |> CompletionSession.register_requests([{provider, client, pending_ref}])
+
+        {session, completion} =
+          case offer do
+            :visible ->
+              ref = make_ref()
+
+              session =
+                CompletionSession.register_requests(session, [
+                  {:offered, client, ref},
+                  {provider, client, pending_ref}
+                ])
+
+              batch =
+                ProviderBatch.from_response(session_id, 1, :offered, client, ref, [
+                  %{"label" => "alphaFirst"}
+                ])
+
+              assert {:ok, session} = CompletionSession.accept_batch(session, batch)
+              {session, Completion.new(CompletionSession.index(session), {0, 0})}
+
+            :pending ->
+              {session, nil}
+          end
+
+        state =
+          :sys.replace_state(ctx.editor, fn state ->
+            payload =
+              ModalWorkflow.new_completion_payload(state.shell_runtime.state.tab_bar.active_id,
+                completion: completion,
+                trigger: %CompletionTrigger{
+                  phase: {:pending, {0, 0}},
+                  gen: 1,
+                  session: session
+                }
+              )
+
+            state
+            |> ModalWorkflow.open({:completion, payload})
+            |> CompletionHandling.install_completion_tracking([fact])
+          end)
+
+        target =
+          if completion do
+            %MingaEditor.Target{
+              surface: :completion,
+              intent: :accept,
+              generation: ModalWorkflow.completion_generation(state),
+              item_id: Completion.Item.wire_id(Completion.selected_item(completion))
+            }
+          end
+
+        if target, do: assert({:ok, {:completion, _}} = MingaEditor.Target.resolve(state, target))
+        assert {:ok, pending} = LSPState.fetch_pending_request(state.lsp, pending_ref)
+
+        send(ctx.editor, {:minga_input, {:paste_event, ""}})
+        unchanged = editor_state(ctx)
+
+        assert ModalWorkflow.completion_generation(unchanged) ==
+                 ModalWorkflow.completion_generation(state)
+
+        assert {:ok, ^pending} = LSPState.fetch_pending_request(unchanged.lsp, pending_ref)
+
+        Minga.Buffer.set_read_only(buffer, true)
+        send(ctx.editor, {:minga_input, {:paste_event, "λ"}})
+        rejected = editor_state(ctx)
+        assert buffer_content(ctx) == "al"
+        assert buffer_cursor(ctx) == {0, 2}
+        assert Minga.Buffer.version(buffer) == version
+        assert NoticeWorkflow.message(rejected) == "Buffer is read-only"
+        assert ModalWorkflow.completion(rejected) == completion
+        assert {:ok, ^pending} = LSPState.fetch_pending_request(rejected.lsp, pending_ref)
+
+        if target,
+          do: assert({:ok, {:completion, _}} = MingaEditor.Target.resolve(rejected, target))
+
+        Minga.Buffer.set_read_only(buffer, false)
+        send(ctx.editor, {:minga_input, {:paste_event, "λ"}})
+        pasted = editor_state(ctx)
+        assert buffer_content(ctx) == "alλ"
+        assert buffer_cursor(ctx) == {0, 4}
+        assert editor_mode(ctx) == :insert
+        assert ModalWorkflow.completion(pasted) == nil
+        assert ModalWorkflow.completion_generation(pasted) == 0
+        assert LSPState.fetch_pending_request(pasted.lsp, pending_ref) == :error
+        assert_receive {:"$gen_cast", {:cancel_request, ^pending_ref}}
+
+        raw = [%{"label" => "alphaLate"}]
+        batch = ProviderBatch.from_response(session_id, 1, provider, client, pending_ref, raw)
+        send(ctx.editor, {:lsp_response, pending_ref, {:ok, raw}})
+        send(ctx.editor, {:completion_processed, fact, batch})
+        if target, do: send(ctx.editor, {:minga_input, {:gui_action, target}})
+        assert ModalWorkflow.completion(editor_state(ctx)) == nil
+        assert buffer_content(ctx) == "alλ"
+
+        send_key_sync(ctx, 13)
+        assert buffer_content(ctx) == "alλ\n"
+      end
+    end
+  end
+
   describe "(e) end-to-end through the live Editor handle_info" do
     defp inject_pending_completion(ctx, ref, client) do
       :sys.replace_state(ctx.editor, fn state ->

@@ -256,6 +256,7 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 			case generated.OPGuiTheme, generated.OPGuiFocusOwner, generated.OPGuiStatusBar,
 				generated.OPGuiMinibuffer, generated.OPGuiWhichKey, generated.OPGuiPicker,
 				generated.OPGuiPickerPreview, generated.OPGuiEmptyState, generated.OPGuiHoverPopup, generated.OPGuiHoverAction,
+				generated.OPGuiCompletion,
 				generated.OPGuiSurfaceLayout, generated.OPGuiSplitSeparators, generated.OPGuiActMenu:
 				next.chrome[chrome.Opcode] = chrome
 			case generated.OPGuiAgentChat, generated.OPGuiTasksDrawer:
@@ -272,6 +273,8 @@ func (f *frontend) prepareScene(candidate *frame.Candidate) (scene, *frame.Rejec
 				}
 			case generated.OPGuiPickerSelection:
 				applyPickerSelection(next.chrome, chrome.PickerSelection)
+			case generated.OPGuiCompletionSelection:
+				applyCompletionSelection(next.chrome, chrome.CompletionSelection)
 			case generated.OPGuiDiagnosticsDrawer, generated.OPGuiQuickfixDrawer:
 				if err := retainLocationRows(next.chrome, chrome); err != nil {
 					return scene{}, &frame.Rejection{Reason: protocol.RejectDecodeFailure, Description: err.Error()}
