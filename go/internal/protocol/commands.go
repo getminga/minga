@@ -34,7 +34,7 @@ const (
 	// the terminal and exit (renderer_shutdown). It is out of band.
 	CommandRendererShutdown
 	// CommandAgentAlert is the BEAM's "a task needs you" alert, or its withdrawal (agent_desktop_notification). It is
-	// out of band. The BEAM sends it only when the user asked for the terminal bell and Minga is in the background.
+	// out of band. The BEAM authorizes the delivery kind; the terminal never decides when to alert.
 	CommandAgentAlert
 	// CommandStreamError is a synthetic, in-band marker the reader injects when a
 	// command in a batch cannot be sized or decoded (#2219). It carries no wire
@@ -68,9 +68,10 @@ type Command struct {
 	TextPresentation  TextPresentation
 	Chrome            ChromePayload
 	ClipboardText     string
-	// AgentAlertNeedsYou is true for a CommandAgentAlert that rings the bell, and false for a withdrawal.
-	AgentAlertNeedsYou bool
-	ExtensionRuntime   ExtensionRuntimePayload
+	// AgentAlertBell and AgentAlertDesktop are independent terminal delivery intents. Native and withdrawal kinds set neither.
+	AgentAlertBell    bool
+	AgentAlertDesktop bool
+	ExtensionRuntime  ExtensionRuntimePayload
 	// ProtocolError carries the UTF-8 reason from a protocol_error (0x18)
 	// command. The BEAM emits it when a frontend's handshake protocol_version
 	// does not match the BEAM's, so the frontend shows a blocking error instead
@@ -828,17 +829,21 @@ func decodeExtensionRuntime(payload []byte) (Command, error) {
 	return Command{Kind: CommandExtensionRuntime, Size: end, ExtensionRuntime: ExtensionRuntimePayload{ExtensionID: extensionID, Channel: channel, Payload: raw, Bytes: end}}, nil
 }
 
-// decodeAgentAlert reads agent_desktop_notification: kind (1 needs you, 2 withdrawn) and a 16-byte identity the
-// terminal does not use, because a bell cannot be withdrawn.
+// decodeAgentAlert reads the resolved delivery kind and the 16-byte opaque identity.
+// Terminal effects cannot be withdrawn, so only the BEAM and native frontend need the identity.
 func decodeAgentAlert(payload []byte) (Command, error) {
 	if len(payload) < 18 {
 		return Command{}, fmt.Errorf("short agent_desktop_notification")
 	}
 	switch payload[1] {
-	case 1:
-		return Command{Kind: CommandAgentAlert, Size: 18, AgentAlertNeedsYou: true}, nil
-	case 2:
+	case 1, 2:
 		return Command{Kind: CommandAgentAlert, Size: 18}, nil
+	case 3:
+		return Command{Kind: CommandAgentAlert, Size: 18, AgentAlertBell: true}, nil
+	case 4:
+		return Command{Kind: CommandAgentAlert, Size: 18, AgentAlertDesktop: true}, nil
+	case 5:
+		return Command{Kind: CommandAgentAlert, Size: 18, AgentAlertBell: true, AgentAlertDesktop: true}, nil
 	default:
 		return Command{}, fmt.Errorf("unknown agent_desktop_notification kind %d", payload[1])
 	}

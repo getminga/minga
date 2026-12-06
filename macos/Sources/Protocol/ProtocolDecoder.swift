@@ -610,6 +610,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         switch data[rest] {
         case 1: notification = .needsYou(id)
         case 2: notification = .withdrawn(id)
+        case 3, 4, 5: return (nil, 18) // Terminal-only delivery, never a native notification.
         default: throw ProtocolDecodeError.malformed
         }
         return (.agentDesktopNotification(notification), 18)

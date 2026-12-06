@@ -1971,6 +1971,7 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "close", to = "edit.plain" },
 ]
+notes = "The report names OSC 777 for supported desktop attention, or in-app attention and an independently opted-in bell for the fallback."
 
 [[scenario]]
 id = "terminal.drawer.normal"

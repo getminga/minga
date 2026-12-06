@@ -153,6 +153,11 @@ defmodule MingaEditor.Frontend.ProtocolTest do
       id = <<0xAB::128>>
       assert Protocol.encode_agent_desktop_notification(:needs_you, id) == <<0x61, 1, id::binary>>
       assert Protocol.encode_agent_desktop_notification(:withdrawn, id) == <<0x61, 2, id::binary>>
+      assert Protocol.encode_agent_desktop_notification(:bell, id) == <<0x61, 3, id::binary>>
+      assert Protocol.encode_agent_desktop_notification(:desktop, id) == <<0x61, 4, id::binary>>
+
+      assert Protocol.encode_agent_desktop_notification(:bell_and_desktop, id) ==
+               <<0x61, 5, id::binary>>
     end
 
     test "a click on an alert names it by its identity, and nothing else" do

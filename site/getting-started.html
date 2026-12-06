@@ -214,6 +214,7 @@ minga .</code></pre>
           <h3>Choose the model</h3>
           <p>Run <code>/model</code> in the composer (press <kbd>i</kbd> first if the cursor is not in it). It lists the models your key can reach. Choose one, and the conversation uses it from then on.</p>
           <p>The conversation header keeps the model and its controls together. The modeline tells you when Minga is working or needs your answer. Open Tasks to see which task needs you and what it is asking.</p>
+          <p>Terminal alerts are off by default. Set <code>:agent_notify_terminal</code> to <code>:desktop</code> for a generic background notification on a directly connected foot terminal, <code>:bell</code> for the terminal bell, or <code>:bell_and_desktop</code> for both. Run <code>:checkhealth terminal</code> to see if desktop attention is supported. Other terminals keep in-app attention and any bell you enabled; without focus reporting, no background alert is sent.</p>
           <p>To sign in with a ChatGPT subscription instead of an API key, run <code>/login</code>. <a href="/docs/agent-model-selection.html">Choosing a model</a> covers a default model for new conversations and every provider.</p>
         </section>
 

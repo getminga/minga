@@ -330,7 +330,7 @@ defmodule Minga.Config.Options do
     {:agent_notifications, :boolean, true,
      "Whether a task that starts needing you while Minga is in the background alerts you."},
     {:agent_notify_terminal, {:enum, [:off, :bell, :desktop, :bell_and_desktop]}, :off,
-     "How the terminal frontend alerts you when a task starts needing you in the background: off, the terminal bell, a desktop notification, or both."},
+     "How the terminal alerts you when a task starts needing you in the background: off, the bell, a desktop notification on supported terminals, or both. Reload applies to the next new wait."},
     {:agent_system_prompt, :string, "", "Replacement system prompt text for agent sessions."},
     {:agent_append_system_prompt, :string, "",
      "Additional text appended to the default agent system prompt."},

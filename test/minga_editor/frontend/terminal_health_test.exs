@@ -58,6 +58,15 @@ defmodule MingaEditor.Frontend.TerminalHealthTest do
     refute text =~ ~r/Clickable file:line\s+missing/
   end
 
+  test "desktop attention names the actual dialect or safe fallback" do
+    detected = TerminalReport.new([{:desktop_notifications, :detected, :known_terminal}])
+    fallback = TerminalReport.new([{:desktop_notifications, :fallback, :unsettled}])
+    assert Enum.join(TerminalHealth.lines(detected, %{}), "\n") =~ "OSC 777 (foot) when enabled"
+
+    assert Enum.join(TerminalHealth.lines(fallback, %{}), "\n") =~
+             "in-app attention and the bell only if enabled"
+  end
+
   test "every status and source of the report has words on the page" do
     for status <- [:pending, :detected, :missing, :fallback],
         source <- [:unsettled, :answered, :known_terminal, :timeout, :user] do

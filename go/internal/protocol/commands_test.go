@@ -92,9 +92,9 @@ func TestDecodeTextPresentation(t *testing.T) {
 func TestDecodeAgentAlert(t *testing.T) {
 	identity := make([]byte, 16)
 	for _, tc := range []struct {
-		kind     byte
-		needsYou bool
-	}{{1, true}, {2, false}} {
+		kind          byte
+		bell, desktop bool
+	}{{1, false, false}, {2, false, false}, {3, true, false}, {4, false, true}, {5, true, true}} {
 		packet := append([]byte{generated.OPAgentDesktopNotification, tc.kind}, identity...)
 		// A trailing commit_frame proves the alert is bounded and does not swallow the rest of the stream.
 		packet = append(packet, generated.OPCommitFrame, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -102,12 +102,12 @@ func TestDecodeAgentAlert(t *testing.T) {
 		if err != nil {
 			t.Fatalf("kind %d: DecodeCommand returned error: %v", tc.kind, err)
 		}
-		if command.Kind != CommandAgentAlert || command.Size != 18 || command.AgentAlertNeedsYou != tc.needsYou {
+		if command.Kind != CommandAgentAlert || command.Size != 18 || command.AgentAlertBell != tc.bell || command.AgentAlertDesktop != tc.desktop {
 			t.Fatalf("kind %d: decoded %+v", tc.kind, command)
 		}
 	}
 	for _, malformed := range [][]byte{
-		append([]byte{generated.OPAgentDesktopNotification, 3}, identity...),
+		append([]byte{generated.OPAgentDesktopNotification, 6}, identity...),
 		{generated.OPAgentDesktopNotification, 1, 0, 0},
 	} {
 		if _, err := DecodeCommand(malformed); err == nil {

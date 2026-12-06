@@ -710,7 +710,7 @@ defmodule Minga.Events do
   @spec broadcast(:agent_session_restarted, MingaAgent.SessionManager.SessionRestartedEvent.t()) ::
           :ok
   @spec broadcast(:agent_desktop_notification, %{
-          kind: :needs_you | :withdrawn,
+          kind: :needs_you | :withdrawn | :bell | :desktop | :bell_and_desktop,
           id: <<_::128>>,
           owner: pid()
         }) :: :ok

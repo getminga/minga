@@ -1,22 +1,8 @@
 defmodule MingaAgent.NotifierTest do
-  @moduledoc """
-  The notifier turns the editor's "a task needs you" decision into an alert: a native notification, a terminal bell or a desktop notification, from the configuration. Nothing else alerts.
-  """
-
   use ExUnit.Case, async: true
 
   alias Minga.Config.Options
   alias MingaAgent.Notifier
-
-  defmodule Inbox do
-    @behaviour MingaAgent.Notifier.OSAdapter
-
-    @impl true
-    def send_notification(title, message) do
-      send(self(), {:desktop, title, message})
-      :ok
-    end
-  end
 
   @id <<9::128>>
 
@@ -30,17 +16,16 @@ defmodule MingaAgent.NotifierTest do
   end
 
   defp opts(ctx, frontend),
-    do: [frontend: frontend, options: ctx.options, registry: ctx.registry, os_adapter: Inbox]
+    do: [frontend: frontend, options: ctx.options, registry: ctx.registry]
 
-  test "the macOS app gets the alert with its session as owner, and its withdrawal", ctx do
+  test "the native app receives its unchanged alert and withdrawal regardless of terminal mode",
+       ctx do
     session = self()
-
+    {:ok, _} = Options.set(ctx.options, :agent_notify_terminal, :bell_and_desktop)
     assert Notifier.needs_you(session, @id, opts(ctx, :native)) == :posted
 
     assert_received {:minga_event, :agent_desktop_notification,
                      %{kind: :needs_you, id: @id, owner: ^session}}
-
-    refute_received {:desktop, _title, _message}
 
     assert Notifier.withdraw(session, @id, opts(ctx, :native)) == :ok
 
@@ -48,34 +33,31 @@ defmodule MingaAgent.NotifierTest do
                      %{kind: :withdrawn, id: @id, owner: ^session}}
   end
 
-  test "the terminal alerts only as :agent_notify_terminal says, and is off by default", ctx do
+  test "each new terminal wait uses the current mode, defaulting to off", ctx do
+    session = self()
     assert Options.get(ctx.options, :agent_notify_terminal) == :off
+    assert Notifier.needs_you(session, @id, opts(ctx, :terminal)) == :off
+    refute_received {:minga_event, :agent_desktop_notification, _}
 
-    cases = [
-      {:off, :off, false, false},
-      {:bell, :posted, true, false},
-      {:desktop, :posted, false, true},
-      {:bell_and_desktop, :posted, true, true}
-    ]
-
-    for {setting, result, bell?, desktop?} <- cases do
+    for {setting, serial} <- Enum.with_index([:desktop, :bell, :bell_and_desktop], 1) do
+      id = <<serial::128>>
       {:ok, _} = Options.set(ctx.options, :agent_notify_terminal, setting)
+      assert Notifier.needs_you(session, id, opts(ctx, :terminal)) == :posted
 
-      assert Notifier.needs_you(self(), @id, opts(ctx, :terminal)) == result
+      assert_received {:minga_event, :agent_desktop_notification,
+                       %{kind: ^setting, id: ^id, owner: ^session}}
 
-      if bell? do
-        assert_received {:minga_event, :agent_desktop_notification, %{kind: :needs_you}}
-      else
-        refute_received {:minga_event, :agent_desktop_notification, _alert}
-      end
+      refute_received {:minga_event, :agent_desktop_notification, _}
+      # A changed mode must not change the identity of a withdrawal.
+      {:ok, _} = Options.set(ctx.options, :agent_notify_terminal, :off)
+      assert Notifier.withdraw(session, id, opts(ctx, :terminal)) == :ok
 
-      if desktop? do
-        assert_received {:desktop, "Minga needs you", message}
-        refute message =~ "/"
-      else
-        refute_received {:desktop, _title, _message}
-      end
+      assert_received {:minga_event, :agent_desktop_notification,
+                       %{kind: :withdrawn, id: ^id, owner: ^session}}
     end
+
+    assert Notifier.needs_you(session, @id, opts(ctx, :terminal)) == :off
+    refute_received {:minga_event, :agent_desktop_notification, _}
   end
 
   test "the master switch turns every alert off", ctx do
@@ -87,7 +69,6 @@ defmodule MingaAgent.NotifierTest do
     end
 
     refute_received {:minga_event, :agent_desktop_notification, _alert}
-    refute_received {:desktop, _title, _message}
   end
 
   test "completion and failure alerts are gone, with their options", ctx do
@@ -96,15 +77,6 @@ defmodule MingaAgent.NotifierTest do
     for removed <- [:agent_notify_on, :agent_notify_debounce] do
       assert Options.type_for(removed) == nil
       assert {:error, _reason} = Options.set(ctx.options, removed, [:approval])
-    end
-  end
-
-  test "terminal sessions notify through the adapter for the running OS" do
-    assert Notifier.os_adapter_for({:unix, :darwin}) == MingaAgent.Notifier.OSAdapter.MacOS
-    assert Notifier.os_adapter_for({:unix, :linux}) == MingaAgent.Notifier.OSAdapter.Linux
-
-    for other <- [{:unix, :freebsd}, {:win32, :nt}] do
-      assert Notifier.os_adapter_for(other) == MingaAgent.Notifier.OSAdapter.Noop
     end
   end
 end

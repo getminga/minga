@@ -188,12 +188,13 @@ func TestTheTimeoutSettlesWhatTheTerminalNeverAnswered(t *testing.T) {
 	}
 	report := lastReport(packets)
 	want := map[terminal.Feature]terminal.Status{
-		generated.TerminalFeatureTrueColor:          generated.TerminalFeatureStatusDetected,
-		generated.TerminalFeatureStyledUnderlines:   generated.TerminalFeatureStatusFallback,
-		generated.TerminalFeatureUnderlineColor:     generated.TerminalFeatureStatusFallback,
-		generated.TerminalFeatureKittyKeyboard:      generated.TerminalFeatureStatusFallback,
-		generated.TerminalFeatureSynchronizedOutput: generated.TerminalFeatureStatusMissing,
-		generated.TerminalFeatureFocusReporting:     generated.TerminalFeatureStatusMissing,
+		generated.TerminalFeatureTrueColor:            generated.TerminalFeatureStatusDetected,
+		generated.TerminalFeatureStyledUnderlines:     generated.TerminalFeatureStatusFallback,
+		generated.TerminalFeatureUnderlineColor:       generated.TerminalFeatureStatusFallback,
+		generated.TerminalFeatureKittyKeyboard:        generated.TerminalFeatureStatusFallback,
+		generated.TerminalFeatureDesktopNotifications: generated.TerminalFeatureStatusFallback,
+		generated.TerminalFeatureSynchronizedOutput:   generated.TerminalFeatureStatusMissing,
+		generated.TerminalFeatureFocusReporting:       generated.TerminalFeatureStatusMissing,
 	}
 	if len(report) != len(want) {
 		t.Fatalf("report = %v, want %v", report, want)

@@ -1099,11 +1099,11 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       first = FakeTaskSession.start(ctx.editor, "First", :needs_you, observer: self())
 
       assert_receive {:minga_event, :agent_desktop_notification,
-                      %{kind: :needs_you, id: id, owner: ^first}}
+                      %{kind: :bell, id: id, owner: ^first}}
 
       # The newer task sorts first, so landing on "First" is the alert's identity, not the drawer's default.
       FakeTaskSession.start(ctx.editor, "Second", :needs_you, observer: self())
-      assert_receive {:minga_event, :agent_desktop_notification, %{kind: :needs_you}}
+      assert_receive {:minga_event, :agent_desktop_notification, %{kind: :bell}}
       send_keys_sync(ctx, "<Space>aa")
       assert selected_title(drawer(ctx)) == "Second"
       send_keys_sync(ctx, "<Space>aa")
@@ -1126,7 +1126,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       FakeTaskSession.start(ctx.editor, "Other", :needs_you)
 
       assert_receive {:minga_event, :agent_desktop_notification,
-                      %{kind: :needs_you, id: id, owner: ^asking}}
+                      %{kind: :bell, id: id, owner: ^asking}}
 
       approval = FakeTaskSession.approval(asking)
       send(ctx.editor, {:agent_event, asking, {:approval_resolved, approval.target, :approve}})

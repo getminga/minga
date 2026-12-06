@@ -316,17 +316,18 @@ defmodule MingaEditor.Frontend.ManagerTest do
       Protocol.encode_agent_desktop_notification(kind, id)
     end
 
-    first = desktop.(:needs_you, <<1::128>>)
+    first = desktop.(:desktop, <<1::128>>)
     assert_receive {:desktop_output, ^first}
 
     # The same identity again posts nothing more.
-    _ = desktop.(:needs_you, <<1::128>>)
+    duplicate = desktop.(:bell, <<1::128>>)
     # The editor restarted or reattached the session and lost the first identity.
-    second = desktop.(:needs_you, <<2::128>>)
+    second = desktop.(:bell_and_desktop, <<2::128>>)
     withdrawn = Protocol.encode_agent_desktop_notification(:withdrawn, <<1::128>>)
     assert_receive {:desktop_output, ^withdrawn}
     assert_receive {:desktop_output, ^second}
     refute_received {:desktop_output, ^first}
+    refute_received {:desktop_output, ^duplicate}
 
     # Withdrawing the new identity removes it.
     second_withdrawn = desktop.(:withdrawn, <<2::128>>)
