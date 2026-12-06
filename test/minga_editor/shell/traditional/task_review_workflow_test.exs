@@ -1,0 +1,1330 @@
+defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
+  use ExUnit.Case, async: true
+
+  import MingaEditor.RenderPipeline.TestHelpers, only: [base_state: 1, run_scroll_stage: 2]
+
+  alias Minga.Buffer
+  alias Minga.Buffer.FileMutation
+  alias Minga.Diagnostics
+  alias Minga.Diagnostics.Diagnostic
+  alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
+  alias Minga.LSP.SyncServer
+  alias Minga.RenderModel.UI.StatusBar
+  alias Minga.Config.Options
+  alias Minga.Core.Decorations
+  alias Minga.Editing.Fold.Range, as: FoldRange
+  alias Minga.Events
+  alias Minga.Test.ScopedInputHelpers
+  alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+  alias MingaEditor.Agent.{TaskReview, UIState}
+  alias MingaEditor.Effect.Outcome
+  alias MingaEditor.EffectScheduler
+  alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Input.Router
+  alias MingaEditor.Mouse.Target.Text, as: TextTarget
+  alias MingaEditor.Quickfix
+  alias MingaEditor.QuickfixWorkflow
+  alias MingaEditor.RenderPipeline
+  alias MingaEditor.RenderPipeline.Content
+  alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Runtime
+
+  alias MingaEditor.Shell.Traditional.{
+    DiagnosticsDrawer,
+    DiagnosticsDrawerWorkflow,
+    HoverPopupWorkflow,
+    ModelineInspection
+  }
+
+  alias MingaEditor.Shell.Traditional.{
+    NoticeWorkflow,
+    QuickfixDrawerWorkflow,
+    TaskReviewWorkflow,
+    Workflow
+  }
+
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.State.Frontend
+  alias MingaEditor.Viewport
+
+  alias MingaEditor.State.{
+    Appearance,
+    Buffers,
+    Conversation,
+    Conversations,
+    ExtensionSurfaces,
+    Interaction,
+    Tab,
+    TabBar,
+    Windows
+  }
+
+  alias MingaEditor.StatusBar.Data, as: StatusBarData
+  alias MingaEditor.UI.Theme
+
+  alias MingaEditor.{
+    BufferActivation,
+    DisplayMap,
+    FoldMap,
+    Layout,
+    PromptUI,
+    TabWorkflow,
+    Window,
+    WindowFocus,
+    WindowTree
+  }
+
+  @moduletag :tmp_dir
+  @task "review-workflow"
+  @original "first\nsecond\nthird"
+  @first "FIRST\nsecond\nthird"
+  @both "FIRST\nsecond\nTHIRD"
+  @effect_timeout 2_000
+
+  setup %{tmp_dir: dir} do
+    events = :"review_workflow_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Events, name: events})
+    options = start_supervised!({Options, name: nil})
+    tasks = start_supervised!({Task.Supervisor, []})
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+    assert :ok = EffectScheduler.attach(scheduler, self())
+
+    ctx = %{dir: dir, events: events, options: options}
+    buffer = file_buffer(ctx, "review.ex", @original)
+    state = base_state(effect_scheduler: scheduler, events_registry: events)
+
+    windows =
+      Windows.new(state.workspace.windows.tree, 1, 2, %{1 => Window.new(1, buffer, 24, 80)})
+
+    workspace =
+      state.workspace
+      |> SessionState.set_buffers(%Buffers{active: buffer, list: [buffer], active_index: 0})
+      |> SessionState.set_windows(windows)
+
+    shell =
+      TraditionalState.install_tab_bar(
+        state.shell_runtime.state,
+        TabBar.new(Tab.new_file(1, "review.ex"))
+      )
+
+    state = %{
+      state
+      | workspace: workspace,
+        interaction: Interaction.new(options_server: options),
+        extension_surfaces:
+          ExtensionSurfaces.install_events_registry(state.extension_surfaces, events),
+        shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell)
+    }
+
+    Map.merge(ctx, %{state: connect(state), buffer: buffer})
+  end
+
+  for handoff <- [:focus, :focus_round_trip, :close, :connection, :tab_round_trip, :buffer] do
+    test "a deferred manual reopen does not survive a #{handoff} handoff", ctx do
+      %{state: state, buffer: buffer} = ctx
+
+      {state, next} =
+        if unquote(handoff) == :buffer do
+          next = file_buffer(ctx, "next.ex", "another")
+          {add_background(state, next), next}
+        else
+          {state, nil}
+        end
+
+      edit(buffer, @first, "one")
+      {state, review, window, source} = open_review(state)
+      edit(buffer, @both, "two")
+
+      # The completed inventory still owns the review lane until the editor applies it.
+      state = TaskReviewWorkflow.source_changed(state, source_event(buffer))
+      refresh = candidate(state, :refresh)
+      waiting = TaskReviewWorkflow.open(state)
+      refute NoticeWorkflow.message(waiting) == "Task review failed: :queue_full"
+
+      handed_off =
+        case unquote(handoff) do
+          :focus ->
+            waiting
+            |> WindowFocus.focus(source)
+            |> Router.route_key(?i, 0)
+            |> TaskReviewWorkflow.sync_cursor()
+
+          :focus_round_trip ->
+            away = waiting |> WindowFocus.focus(source) |> TaskReviewWorkflow.sync_cursor()
+            assert away.workspace.buffers.active == buffer
+            WindowFocus.focus(away, window)
+
+          :close ->
+            TaskReviewWorkflow.close(waiting)
+
+          :connection ->
+            connect(waiting)
+
+          :tab_round_trip ->
+            tab = Runtime.active_tab(waiting.shell_runtime).id
+            returned = waiting |> TabWorkflow.leave_to_home() |> TabWorkflow.switch(tab)
+            assert Runtime.active_tab(returned.shell_runtime).id == tab
+            returned
+
+          :buffer ->
+            buffers = Buffers.switch_to_pid(waiting.workspace.buffers, next)
+
+            waiting
+            |> BufferActivation.activate(buffers, replace_window_content?: true)
+            |> TaskReviewWorkflow.sync_cursor()
+        end
+
+      expected_focus = handed_off.workspace.windows.active
+      expected_buffer = handed_off.workspace.buffers.active
+
+      if unquote(handoff) == :buffer, do: assert(expected_focus == window)
+
+      assert expected_buffer ==
+               (case unquote(handoff) do
+                  action when action in [:focus, :close] -> buffer
+                  :buffer -> next
+                  _ -> review
+                end)
+
+      settled = handed_off |> apply_candidate(refresh) |> settle()
+      refute TaskReviewWorkflow.pending?(settled)
+      assert settled.workspace.windows.active == expected_focus
+      assert settled.workspace.buffers.active == expected_buffer
+
+      refute_received {:effect_lifecycle,
+                       %Outcome{request: %{effect: %TaskReviewWorkflow{action: :open}}}}
+
+      if unquote(handoff) == :focus do
+        assert Minga.Editing.mode(settled) == :insert
+        settled = Router.route_key(settled, 27, 0)
+        {_state, reopened, _, _} = open_review(settled)
+        assert Buffer.content(reopened) =~ "L3:1 replaced"
+      else
+        if unquote(handoff) in [:close, :buffer], do: refute(TaskReviewWorkflow.focused(settled))
+        {_state, reopened, _, _} = open_review(settled)
+        assert Buffer.content(reopened) =~ "L3:1 replaced"
+      end
+    end
+  end
+
+  for handoff <- [:close, :change_target] do
+    test "a deferred refresh no longer blocks after #{handoff}", %{state: state, buffer: buffer} do
+      change(buffer, @first, "one")
+      change(buffer, @both, "two")
+      {state, review, _, _} = open_review(state)
+      state = TaskReviewWorkflow.navigate(state, :next) |> settle()
+      state = decision(state, :task_review_keep)
+      keep = candidate(state, :decide)
+      state = TaskReviewWorkflow.source_changed(state, source_event(buffer))
+      between = apply_candidate(state, keep)
+      assert TaskReviewWorkflow.pending?(between)
+      refute EffectScheduler.active_activity?(state.effect_scheduler, :task_review)
+
+      canceled =
+        case unquote(handoff) do
+          :close -> TaskReviewWorkflow.close(between)
+          :change_target -> connect(between, "another-task")
+        end
+
+      refute TaskReviewWorkflow.pending?(canceled)
+      assert_receive {:retry_task_review_refresh, 1}
+      settled = canceled |> TaskReviewWorkflow.retry_refresh(1) |> settle()
+      refute TaskReviewWorkflow.pending?(settled)
+
+      assert settled.workspace.buffers.active ==
+               if(unquote(handoff) == :close, do: buffer, else: review)
+
+      assert Buffer.content(buffer) == @both
+      assert {[_], _, {1, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    end
+  end
+
+  test "an explicit reopen deferred behind inventory coalesces, and an obsolete Reject cannot leave Insert or decide the replacement",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "old")
+    {state, review, _, source} = open_review(state)
+    old = semantic_target(state, :task_review_reject)
+    old_text = Buffer.content(review)
+    state = state |> decision(:task_review_reject) |> finish(:decide) |> settle()
+    assert Buffer.content(buffer) == @original
+
+    change(buffer, @first, "replacement")
+    state = TaskReviewWorkflow.source_changed(state, source_event(buffer))
+    refresh = candidate(state, :refresh)
+    state = state |> TaskReviewWorkflow.open() |> TaskReviewWorkflow.open()
+    refute NoticeWorkflow.message(state) == "Task review failed: :queue_full"
+    state = apply_candidate(state, refresh)
+    assert_receive {:retry_task_review_refresh, 1}
+    state = state |> TaskReviewWorkflow.retry_refresh(1) |> finish(:open) |> settle()
+
+    refute_received {:effect_lifecycle,
+                     %Outcome{request: %{effect: %TaskReviewWorkflow{action: :open}}}}
+
+    assert {_, {^review, _, ^source}} = TaskReviewWorkflow.focused(state)
+    assert old_text =~ "L1:1 replaced"
+    assert Buffer.content(review) =~ "L1:1 replaced"
+    refute Buffer.content(review) =~ "Passt."
+
+    keep = semantic_target(state, :task_review_keep)
+    insert = state |> WindowFocus.focus(source) |> Router.route_key(?i, 0)
+    assert Minga.Editing.mode(insert) == :insert
+    refused = press(insert, old)
+    assert Minga.Editing.mode(refused) == :insert
+    assert refused.workspace.buffers.active == buffer
+    assert {[_], _, {0, 1, _}} = Buffer.task_review_entries(buffer, @task)
+    kept = press(refused, keep)
+    assert Minga.Editing.mode(kept) == :normal
+    kept = kept |> finish(:decide) |> settle()
+    assert kept.workspace.buffers.active == review
+    assert Buffer.content(buffer) == @first
+    assert {[], nil, {1, 1, _}} = Buffer.task_review_entries(buffer, @task)
+  end
+
+  test "painted selection and fresh actions decide only the offered unit, ignoring stale or blank fields",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "a")
+    change(buffer, @both, "b")
+    {state, review, window, _} = open_review(state)
+    old_reject = semantic_target(state, :task_review_reject)
+    {model, _} = TaskReviewWorkflow.focused(state)
+    {last, _, {2, 0}, _, _} = List.last(model.pending)
+    {^window, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
+
+    target =
+      TextTarget.new(%{
+        window_id: window,
+        buffer: review,
+        source_version: version,
+        line: Map.fetch!(view.changes, last),
+        byte: 0,
+        painted_source?: true
+      })
+
+    leader = Router.route_key(state, ?\s, 0)
+    assert Minga.Editing.in_leader?(leader)
+    assert {:handled, selected} = TaskReviewWorkflow.press(leader, target, 1)
+    selected = settle(selected)
+    refute Minga.Editing.in_leader?(selected)
+    assert {model, _} = TaskReviewWorkflow.focused(selected)
+    assert {^last, _, {2, 0}, _, _} = TaskReview.selected(model)
+
+    {id, generation, _, _, offer} = old_reject
+    assert press(selected, old_reject) == selected
+
+    assert TaskReviewWorkflow.decide_presented(selected, id, generation, offer, :task_review_keep) ==
+             selected
+
+    assert {[_first, _third], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    {id, generation, line, field, offer} = semantic_target(selected, :task_review_keep_all)
+    blank = press(selected, {id, generation, line, field - 1, offer})
+    refute PromptUI.open?(blank)
+    prompted = press(blank, {id, generation, line, field + 1, offer})
+    assert PromptUI.open?(prompted)
+    %{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: prompt}}}}} = prompted
+
+    target = %MingaEditor.Target{
+      surface: :command_completion,
+      intent: :accept,
+      generation: prompt.generation,
+      item_id: "No"
+    }
+
+    canceled = GuiActionHandler.dispatch(prompted, target)
+    refute PromptUI.open?(canceled)
+    assert {[_first, _third], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    rejected =
+      canceled
+      |> press(semantic_target(canceled, :task_review_reject))
+      |> finish(:decide)
+      |> settle()
+
+    assert Buffer.content(buffer) == @first
+    assert {[_first], _, {0, 1, _}} = Buffer.task_review_entries(buffer, @task)
+    assert rejected.workspace.buffers.active == review
+    jumped = press(rejected, semantic_target(rejected, :task_review_jump))
+    assert jumped.workspace.buffers.active == buffer
+    assert Buffer.cursor(buffer) == {0, 0}
+  end
+
+  test "a delayed reopen preserves newer painted selection, but a new connection resets it", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "a")
+    edit(buffer, @both, "b")
+    {state, review, id, _} = open_review(state)
+    {initial, _} = TaskReviewWorkflow.focused(state)
+    assert {first, _, {0, 0}, _, _} = TaskReview.selected(initial)
+    {^id, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
+    {last, _, {2, 0}, _, _} = List.last(initial.pending)
+    line = Map.fetch!(view.changes, last)
+
+    target =
+      TextTarget.new(%{
+        window_id: id,
+        buffer: review,
+        source_version: version,
+        line: line,
+        byte: 0,
+        painted_source?: true
+      })
+
+    state = TaskReviewWorkflow.open(state)
+    inventory = candidate(state, :open)
+    assert {:handled, selected} = TaskReviewWorkflow.press(state, target, 1)
+    {model, _} = TaskReviewWorkflow.focused(selected)
+    assert {^last, _, {2, 0}, _, _} = TaskReview.selected(model)
+    refreshed = selected |> apply_candidate(inventory) |> settle()
+    assert {model, {^review, _, _}} = TaskReviewWorkflow.focused(refreshed)
+    assert {^last, _, {2, 0}, _, _} = TaskReview.selected(model)
+    {reconnected, ^review, _, _} = open_review(connect(refreshed))
+    {model, _} = TaskReviewWorkflow.focused(reconnected)
+    assert {^first, _, {0, 0}, _, _} = TaskReview.selected(model)
+  end
+
+  test "closing invalidates an admitted reopen even when focus returns to the same file", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "a")
+    {state, review, window, source} = open_review(state)
+    state = TaskReviewWorkflow.jump(state) |> settle()
+    assert state.workspace.buffers.active == buffer
+    state = TaskReviewWorkflow.open(state)
+    inventory = candidate(state, :open)
+    closed = state |> WindowFocus.focus(window) |> TaskReviewWorkflow.close()
+    tree = closed.workspace.windows.tree
+    settled = closed |> apply_candidate(inventory) |> settle()
+    assert settled.workspace.windows.tree == tree
+    assert settled.workspace.windows.active == source
+    assert settled.workspace.buffers.active == buffer
+    {_state, reopened, _, _} = open_review(settled)
+    refute reopened == review
+    assert Buffer.content(reopened) =~ "L1:1"
+  end
+
+  test "changed-file comparison opens and rejects only that file's signed change",
+       %{state: state, buffer: buffer} = ctx do
+    second = file_buffer(ctx, "second.ex", "background")
+    state = add_background(state, second)
+    change(buffer, @first, "first")
+    change(second, "SECOND", "second")
+    path = Buffer.file_path(second)
+    state = state |> TaskReviewWorkflow.open_file(path) |> finish(:open_file) |> settle()
+    assert {model, {review, _, _}} = TaskReviewWorkflow.focused(state)
+    track_review(review)
+    assert {{^second, _}, ^path, _, _, _} = TaskReview.selected(model)
+    assert Buffer.content(review) =~ "- background"
+    assert Buffer.content(review) =~ "+ SECOND"
+    state |> decision(:task_review_reject) |> finish(:decide) |> settle()
+    assert Buffer.content(second) == "background"
+    assert Buffer.content(buffer) == @first
+  end
+
+  test "Review fit applies only to the measured pane and current document", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "fit")
+    {state, review, id, parent} = open_review(state)
+    {^id, ^review, _, view, _, selected} = TaskReviewWorkflow.document(state.workspace)
+    source_viewport = state.workspace.windows.map[parent].viewport
+    assert TaskReviewWorkflow.fit(state, id, view.generation + 1, 35, 8) == state
+    assert TaskReviewWorkflow.fit(state, parent, view.generation, 35, 8) == state
+    fitted = TaskReviewWorkflow.fit(state, id, view.generation, 35, 8)
+    assert %{rows: 8, cols: 35, reserved: 0} = fitted.workspace.windows.map[id].viewport
+    assert fitted.workspace.windows.map[parent].viewport == source_viewport
+    assert {^id, ^review, _, ^view, _, ^selected} = TaskReviewWorkflow.document(fitted.workspace)
+  end
+
+  test "fresh presented Diff keys toggle without entering the pointer click series", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "a")
+    {state, review, _, _} = open_review(state)
+    old = key_action(state, :task_review_diff)
+    mouse = state.workspace.mouse
+    opened = state |> GuiActionHandler.dispatch(old) |> finish(:diff) |> settle()
+    assert Buffer.content(review) =~ "+ FIRST"
+    assert opened.workspace.mouse == mouse
+    assert GuiActionHandler.dispatch(opened, old) == opened
+    assert Buffer.content(review) =~ "+ FIRST"
+    closed = decision(opened, :task_review_diff)
+    refute Buffer.content(review) =~ "+ FIRST"
+    assert closed.workspace.mouse == mouse
+  end
+
+  test "restyling an open diff changes its colors, not its text version or cursor", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "a")
+    {state, review, _, _} = open_review(state)
+    state = state |> decision(:task_review_diff) |> finish(:diff) |> settle()
+    {text, version} = Buffer.content_with_version(review)
+    cursor = Buffer.cursor(review)
+    assert text =~ "+ FIRST"
+    added = elem(cursor, 0) + 3
+    state = restyle(state, :astrodark)
+    dark = Buffer.decorations(review)
+    state = restyle(state, :catppuccin_latte)
+    light = Buffer.decorations(review)
+
+    assert Decorations.generated_row_background(dark, elem(cursor, 0)) !=
+             Decorations.generated_row_background(light, elem(cursor, 0))
+
+    [dark_sign | _] = Enum.sort_by(Decorations.highlights_for_line(dark, added), & &1.start)
+    [light_sign | _] = Enum.sort_by(Decorations.highlights_for_line(light, added), & &1.start)
+    refute dark_sign.style.fg == light_sign.style.fg
+    assert Buffer.content_with_version(review) == {text, version}
+    assert Buffer.cursor(review) == cursor
+    assert state.workspace.buffers.active == review
+  end
+
+  test "acknowledging a Keep outside Review updates its mounted tree", %{
+    state: state,
+    buffer: buffer
+  } do
+    change(buffer, @first, "a")
+    {state, review, _, _} = open_review(state)
+    refute Buffer.content(review) =~ "Passt."
+    keep_buffer(buffer)
+
+    state
+    |> TaskReviewWorkflow.source_changed(source_event(buffer))
+    |> finish(:refresh)
+    |> settle()
+
+    text = Buffer.content(review)
+    assert text =~ "Kept 1 · Rejected 0"
+    assert text =~ "✓ #{Buffer.file_path(buffer)}  kept"
+    assert [_] = :binary.matches(text, "Passt.")
+  end
+
+  test "a late Keep retires the closed quickfix entry without moving the source cursor", %{
+    state: state,
+    buffer: buffer
+  } do
+    change(buffer, @first, "a")
+
+    state =
+      state
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    assert [_] = Quickfix.entries(state.interaction.quickfix)
+    assert :ok = Buffer.move_to(buffer, {2, 0})
+    keep_buffer(buffer)
+
+    state =
+      state
+      |> TaskReviewWorkflow.source_changed(source_event(buffer))
+      |> finish(:refresh)
+      |> settle()
+
+    assert Quickfix.entries(state.interaction.quickfix) == []
+    stepped = QuickfixWorkflow.step(state, :next)
+    assert NoticeWorkflow.message(stepped) == "The quickfix list is empty"
+    assert Buffer.cursor(buffer) == {2, 0}
+    assert stepped.workspace.buffers.active == buffer
+  end
+
+  test "quickfix Reject retires exact listed units, preserving another task's same-line change",
+       %{state: state, buffer: buffer} do
+    change(buffer, "First\nsecond\nthird", "a")
+    change(buffer, "FirsT\nsecond\nthird", "other", "independent")
+    change(buffer, "FirsT\nsecond\nTHIRD", "b")
+
+    state =
+      state
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    state |> QuickfixWorkflow.each("Minga reject") |> finish(:decide) |> settle()
+    assert Buffer.content(buffer) == "firsT\nsecond\nthird"
+    assert {[], nil, {0, 2, _}} = Buffer.task_review_entries(buffer, @task)
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, "independent")
+  end
+
+  test "quickfix moves display and command ownership together across files",
+       %{state: state, buffer: buffer} = ctx do
+    clipboard = Minga.Test.ClipboardFixture.start!()
+    Mox.stub(Minga.Clipboard.Mock, :write, fn _ -> :ok end)
+
+    state = %{
+      state
+      | interaction: Interaction.new(options_server: ctx.options, clipboard_server: clipboard)
+    }
+
+    other = file_buffer(ctx, "second.ex", "different")
+    state = add_background(state, other)
+    change(buffer, @first, "first-file")
+    change(other, "DIFFERENT", "second-file")
+
+    state =
+      state
+      |> TaskReviewWorkflow.open_quickfix()
+      |> finish(:open_with_quickfix)
+      |> QuickfixDrawerWorkflow.close()
+
+    moved = QuickfixWorkflow.each(state, "normal x")
+    assert moved.workspace.buffers.active == other
+    assert %Window{content: {:buffer, ^other}} = Windows.active_struct(moved.workspace.windows)
+    assert Buffer.content(buffer) == "IRST\nsecond\nthird"
+    assert Buffer.content(other) == "IFFERENT"
+  end
+
+  test "force-kill closes Review instead of discarding its dirty source file", %{
+    state: state,
+    buffer: buffer
+  } do
+    change(buffer, @first, "a")
+    assert :ok = Buffer.move_to(buffer, {2, 5})
+    assert :ok = Buffer.insert_text(buffer, "!")
+    {state, _, _, _} = open_review(state)
+    closed = MingaEditor.Commands.execute(state, :force_kill_buffer)
+    assert closed.workspace.buffers.active == buffer
+    assert Buffer.content(buffer) == "FIRST\nsecond\nthird!"
+    assert Buffer.dirty?(buffer)
+  end
+
+  test "compact Review keeps a full logical change in one navigable render row", %{
+    state: state,
+    buffer: buffer
+  } do
+    state = %{state | frontend: Frontend.resize_terminal(state.frontend, Viewport.new(30, 47))}
+    edit(buffer, "first\nsecond\nTHIRD", "compact")
+    {state, review, window, _} = open_review(state)
+    {^window, ^review, _, view, _, _} = TaskReviewWorkflow.document(state.workspace)
+    model = Enum.find(review_models(state), &(&1.window_id == window))
+    assert Buffer.get_option(review, :wrap) == false
+
+    assert Enum.at(String.split(Buffer.content(review), "\n"), view.cursor_row) =~
+             "replaced 1 line with 1"
+
+    assert [_] = Enum.filter(model.rows, &(&1.buf_line == view.cursor_row))
+  end
+
+  for frontend <- [:native_gui, :tui] do
+    test "#{frontend} Review projects source identity, title and layout without taking source focus",
+         %{state: state, buffer: buffer} do
+      state = with_frontend(state, unquote(frontend))
+      edit(buffer, @first, "a")
+      edit(buffer, @both, "b")
+      {state, review, window, _} = open_review(state)
+      assert state.workspace.buffers.active == review
+
+      assert %{file_identity: nil, rect: {_, _, width, _}} =
+               Enum.find(review_models(state), &(&1.window_id == window))
+
+      status = StatusBarData.from_state(state).common
+
+      if unquote(frontend) == :native_gui do
+        assert width == 60
+        assert MingaEditor.Title.format_gui(state) == "review.ex review"
+
+        assert state
+               |> MingaEditor.RenderPipeline.Input.from_editor_state()
+               |> MingaEditor.Title.format_gui() == "review.ex review"
+
+        assert status.status.file.name == "review.ex"
+        assert status.status.file.filetype == :elixir
+        assert status.change_position == {1, 2}
+        assert {:task_review_selection, :task_review_next, _} = status.change_target
+      else
+        assert width == 50
+        assert status.status.file.name == "*minga-review*"
+        assert status.change_position == nil
+      end
+
+      disconnected = connect(state)
+      status = StatusBarData.from_state(disconnected).common
+
+      if unquote(frontend) == :native_gui do
+        assert MingaEditor.Title.format_gui(disconnected) == "Minga"
+        assert status.status.file.name == ""
+        assert status.change_position == nil
+      else
+        assert status.status.file.name == "*minga-review*"
+      end
+
+      assert disconnected.workspace.buffers.active == review
+    end
+  end
+
+  test "native Review inspection retains exact selection and rejects a replaced source revision",
+       %{state: state, buffer: buffer} do
+    state = with_frontend(state, :native_gui)
+    edit(buffer, @first, "a")
+    edit(buffer, @both, "b")
+    {state, review, _, source} = open_review(state)
+    inspected = ModelineInspection.open(state)
+    popup = inspected.shell_runtime.state.hover_popup
+    assert %{target: target} = modeline_segment(state, :change)
+    assert {:task_review_selection, :task_review_next, _} = target
+
+    id =
+      Enum.find(2..(tuple_size(popup.links) + 1), fn id ->
+        match?(
+          {:modeline, %{segment: %{target: ^target}}},
+          MingaEditor.HoverPopup.link_at(popup, id)
+        )
+      end)
+
+    assert is_integer(id)
+    assert popup.focused
+    next = HoverPopupWorkflow.activate_offer(inspected, popup.offer_id, {:link, id})
+    assert next.shell_runtime.state.hover_popup == nil
+    assert StatusBarData.from_state(next).common.change_position == {2, 2}
+    assert next.workspace.buffers.active == review
+    assert HoverPopupWorkflow.activate_offer(next, popup.offer_id, {:link, id}) == next
+
+    replaced = replace_source(inspected, source, buffer)
+    assert HoverPopupWorkflow.activate_offer(replaced, popup.offer_id, {:link, id}) == replaced
+    Buffer.insert_text(buffer, "human edit")
+    assert HoverPopupWorkflow.activate_offer(inspected, popup.offer_id, {:link, id}) == inspected
+    settle(next)
+  end
+
+  test "native Review rejects obsolete modeline source revisions, replacement panes and connections",
+       %{state: state, buffer: buffer} do
+    state = with_frontend(state, :native_gui)
+    edit(buffer, @first, "a")
+    edit(buffer, @both, "b")
+    {state, review, _, source} = open_review(state)
+    target = encoded_modeline_action(state, :task_review_next)
+
+    replaced = replace_source(state, source, buffer)
+    assert GuiActionHandler.dispatch(replaced, {:execute_command, target}) == replaced
+    Buffer.insert_text(buffer, "human edit")
+    assert GuiActionHandler.dispatch(state, {:execute_command, target}) == state
+
+    disconnected = connect(state, "replacement-task")
+    assert GuiActionHandler.dispatch(disconnected, {:execute_command, target}) == disconnected
+    assert disconnected.workspace.buffers.active == review
+    assert StatusBarData.from_state(disconnected).common.change_target == nil
+    assert modeline_segment(disconnected, :change) == nil
+  end
+
+  test "native Review completion removes the source and both modeline actions", %{
+    state: state,
+    buffer: buffer
+  } do
+    state = with_frontend(state, :native_gui)
+    change(buffer, @first, "a")
+    uri = SyncServer.path_to_uri(Buffer.file_path(buffer))
+
+    Diagnostics.publish(:review_workflow_modeline, uri, [
+      %Diagnostic{
+        range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 1},
+        severity: :error,
+        message: "An error in the source"
+      }
+    ])
+
+    on_exit(fn -> Diagnostics.clear(:review_workflow_modeline, uri) end)
+    {state, review, _, _} = open_review(state)
+    change = encoded_modeline_action(state, :task_review_next)
+    diagnostics = encoded_modeline_action(state, :diagnostics_list)
+    completed = state |> decision(:task_review_reject) |> finish(:decide) |> settle()
+    assert StatusBarData.from_state(completed).common.status.file.name == ""
+    assert modeline_segment(completed, :change) == nil
+    assert modeline_segment(completed, :errors) == nil
+    assert GuiActionHandler.dispatch(completed, {:execute_command, change}) == completed
+    assert GuiActionHandler.dispatch(completed, {:execute_command, diagnostics}) == completed
+    refute DiagnosticsDrawerWorkflow.focused?(completed)
+    assert completed.workspace.buffers.active == review
+    assert TaskReviewWorkflow.close(completed).workspace.buffers.active == buffer
+  end
+
+  test "Close still dismisses a mounted disconnected Review but Reject cannot", %{
+    state: state,
+    buffer: buffer
+  } do
+    edit(buffer, @first, "a")
+    {state, review, window, source} = open_review(state)
+    reject = semantic_target(state, :task_review_reject)
+    {^window, generation, _, _, _} = reject
+    assert %{^window => _, ^source => _} = TaskReviewWorkflow.frame_labels(state.workspace)
+    disconnected = connect(state)
+    labels = TaskReviewWorkflow.frame_labels(disconnected.workspace)
+    assert %{^window => {"*minga-review*  Review", _, _}} = labels
+    refute Map.has_key?(labels, source)
+
+    assert {^window, ^review, _, %{generation: ^generation, offer: 0}, _, _} =
+             TaskReviewWorkflow.document(disconnected.workspace)
+
+    assert TaskReviewWorkflow.source_selection(disconnected.workspace) == nil
+    assert TaskReviewWorkflow.source_projection(disconnected.workspace) == nil
+
+    assert %{window_id: ^window, generation: ^generation, offer: 0} =
+             MingaEditor.RenderModel.UI.TaskReviewBuilder.build(disconnected.workspace)
+
+    models = review_models(disconnected)
+
+    assert %{review_frame: %{title: "*minga-review*  Review", focused: true}} =
+             Enum.find(models, &(&1.window_id == window))
+
+    assert %{review_frame: nil, review_source: nil} = Enum.find(models, &(&1.window_id == source))
+    assert press(disconnected, reject) == disconnected
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    monitor = Process.monitor(review)
+    closed = press(disconnected, semantic_target(disconnected, :task_review_close))
+    assert closed.workspace.buffers.active == buffer
+    assert_receive {:DOWN, ^monitor, :process, ^review, :shutdown}
+    assert Buffer.content(buffer) == @first
+  end
+
+  test "Review refuses a missing chat launcher instead of borrowing an ordinary sibling", %{
+    state: state,
+    buffer: buffer
+  } do
+    {state, _prompt} = conversation(state, "Review this task")
+    {state, _sibling} = split_source(state, buffer)
+    {:ok, windows} = Windows.remove_window(state.workspace.windows, 1)
+    state = %{state | workspace: SessionState.set_windows(state.workspace, windows)}
+    refused = TaskReviewWorkflow.open(state)
+    refute TaskReviewWorkflow.focused(refused)
+    assert Conversations.focused_id(refused) == @task
+
+    assert NoticeWorkflow.message(refused) ==
+             "Open a file in this task's workspace to review its changes"
+
+    refute TaskReviewWorkflow.pending?(refused)
+  end
+
+  test "a Review source without a pane opens its exact file-backed buffer and preserves its draft",
+       %{state: state, buffer: buffer, dir: dir} do
+    {state, prompt} = conversation(state, "Back to this draft")
+    change(buffer, "first\nsecond\nTHIRD", "source")
+    {state, review, review_window, source} = open_review(state)
+    other = scratch_buffer(state, :ordinary, "already open")
+    {:ok, pane} = Windows.fetch(state.workspace.windows, source)
+
+    state = %{
+      state
+      | workspace:
+          SessionState.replace_window(state.workspace, source, Window.show_buffer(pane, other))
+    }
+
+    path = Buffer.file_path(buffer)
+    backup = Path.join(dir, "backup.ex")
+    File.rename!(path, backup)
+    File.mkdir!(path)
+    assert :ok = Buffer.move_to(buffer, {0, 2})
+    refused = TaskReviewWorkflow.jump(state)
+    assert refused.workspace.windows.active == review_window
+    assert refused.workspace.windows.map[source].content == {:buffer, other}
+    assert refused.workspace.buffers.active == review
+    assert Buffer.cursor(buffer) == {0, 2}
+    assert NoticeWorkflow.message(refused) == "The review location is unavailable"
+
+    File.rmdir!(path)
+    File.rename!(backup, path)
+    opened = TaskReviewWorkflow.jump(refused) |> settle()
+    assert opened.workspace.windows.active == source
+    assert opened.workspace.buffers.active == buffer
+    assert Buffer.cursor(buffer) == {2, 0}
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert opened.last_conversation == @task
+    returned = MingaEditor.Commands.Agent.open_session(opened, opened.last_conversation)
+    assert Conversations.focused_id(returned) == @task
+    assert returned.workspace.agent_ui.panel.prompt_buffer == prompt
+
+    assert {:ok, %Conversation{ui: %{panel: %{prompt_buffer: ^prompt}}}} =
+             Conversations.fetch(returned, @task)
+
+    assert Buffer.content(prompt) == "Back to this draft"
+  end
+
+  test "a stale pending review unit refuses before moving either focus or cursor", %{
+    state: state,
+    buffer: buffer
+  } do
+    {state, _prompt} = conversation(state, "Still a draft")
+    edit(buffer, "first\nsecond\nTHIRD", "source")
+    {opened, review, _, source} = open_review(state)
+    before = opened.workspace.windows
+    path = Buffer.file_path(buffer)
+    selection = TaskReviewWorkflow.source_selection(opened.workspace)
+    snapshot = Buffer.render_snapshot(buffer, 0, 1)
+
+    assert TaskReviewWorkflow.source_header(selection, source, buffer, snapshot) == %{
+             path: path,
+             ordinal: 1,
+             total: 1
+           }
+
+    # Reopen identical bytes without a committed attribution checkpoint. The
+    # old painted unit must not be used even though the text and path match.
+    File.write!(path, Buffer.content(buffer))
+    assert :ok = Buffer.open(buffer, path)
+    assert {[], nil, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+    assert :ok = Buffer.move_to(buffer, {0, 2})
+    snapshot = Buffer.render_snapshot(buffer, 0, 1)
+    assert TaskReviewWorkflow.source_header(selection, source, buffer, snapshot) == nil
+    refused = TaskReviewWorkflow.jump(opened)
+    assert refused.workspace.windows.tree == before.tree
+    assert refused.workspace.windows.active == before.active
+
+    for {id, window} <- before.map do
+      assert %Window{content: content, viewport: viewport, cursor: cursor, fold_map: folds} =
+               refused.workspace.windows.map[id]
+
+      assert {content, viewport, cursor, folds} ==
+               {window.content, window.viewport, window.cursor, window.fold_map}
+    end
+
+    assert refused.workspace.buffers.active == review
+    assert Buffer.cursor(buffer) == {0, 2}
+    assert NoticeWorkflow.message(refused) == "The review location is unavailable"
+
+    refused
+    |> TaskReviewWorkflow.source_changed(source_event(buffer))
+    |> finish(:refresh)
+    |> settle()
+
+    assert Buffer.content(review) =~ "Nothing to review."
+  end
+
+  test "a missing conversation cannot borrow a newer conversation's draft or source", %{
+    state: state,
+    buffer: buffer
+  } do
+    {state, _prompt} = conversation(state, "The original draft")
+    other_prompt = scratch_buffer(state, :other_prompt, "Not this draft")
+    other_ui = UIState.new() |> UIState.attach_prompt_buffer(other_prompt)
+    state = Conversations.open(state, Conversation.new("another task", other_ui))
+    edit(buffer, "first\nsecond\nTHIRD", "source")
+    {state, review, review_window, _source} = open_review(state)
+    closed = Conversations.close(state, @task)
+    assert :ok = Buffer.move_to(buffer, {0, 2})
+    refused = TaskReviewWorkflow.jump(closed)
+    assert refused.workspace.windows.active == review_window
+    assert refused.workspace.buffers.active == review
+    assert Buffer.cursor(buffer) == {0, 2}
+    assert Buffer.content(other_prompt) == "Not this draft"
+    assert NoticeWorkflow.message(refused) == "That task's conversation is no longer available"
+    assert TaskReviewWorkflow.close(refused).workspace.buffers.active == buffer
+    assert Buffer.content(other_prompt) == "Not this draft"
+  end
+
+  test "Go to reveals nested folds in both views while preserving the sibling's own folds and cursor",
+       %{state: state, buffer: buffer} do
+    assert :ok = Buffer.move_to(buffer, {2, 5})
+    assert :ok = Buffer.insert_text(buffer, "\nfourth\nfifth\nsixth")
+    assert :ok = Buffer.save(buffer)
+    {state, _prompt} = conversation(state, "Review the folds")
+    {state, sibling} = split_source(state, buffer)
+
+    workspace =
+      SessionState.replace_window(
+        state.workspace,
+        sibling,
+        Window.set_cursor(state.workspace.windows.map[sibling], {0, 2})
+      )
+
+    state = %{state | workspace: workspace}
+    change(buffer, "first\nsecond\nTHIRD\nfourth\nfifth\nsixth", "folds")
+    {state, review, _, source} = open_review(state)
+    assert Buffer.content(review) =~ "L3:1"
+
+    folded =
+      Enum.reduce([{source, 0, 2}, {sibling, 3, 4}], state.workspace.windows, fn {window, first,
+                                                                                  last},
+                                                                                 windows ->
+        windows
+        |> Windows.set_extension_fold_ranges(window, [FoldRange.new!(first, last)], [])
+        |> Windows.fold_at(window, first, [])
+      end)
+
+    sibling_fold = folded.map[sibling].fold_map
+    assert FoldMap.folded?(sibling_fold, 4)
+
+    assert :ok =
+             Buffer.batch_decorations(buffer, fn decs ->
+               {_, decs} = Decorations.add_fold_region(decs, 0, 3)
+               {_, decs} = Decorations.add_fold_region(decs, 2, 3)
+               {_, decs} = Decorations.add_fold_region(decs, 4, 5)
+               decs
+             end)
+
+    refute {2, :normal} in projected_rows(folded.map[sibling], buffer)
+    state = %{state | workspace: SessionState.set_windows(state.workspace, folded)}
+    jumped = TaskReviewWorkflow.jump(state) |> settle()
+    assert Buffer.cursor(buffer) == {2, 0}
+    assert %{active: ^source, map: windows} = jumped.workspace.windows
+    assert %Window{content: {:buffer, ^buffer}, cursor: {2, 0}} = windows[source]
+
+    assert %Window{content: {:buffer, ^buffer}, cursor: {0, 2}, fold_map: ^sibling_fold} =
+             windows[sibling]
+
+    assert {2, :normal} in projected_rows(windows[source], buffer)
+    assert {2, :normal} in projected_rows(windows[sibling], buffer)
+
+    assert [%{start_line: 4, end_line: 5}] =
+             buffer |> Buffer.decorations() |> Decorations.closed_fold_regions()
+  end
+
+  for origin <- [:open_empty, :clear_while_open] do
+    test "native Review #{origin} offers recovery for its captured source, never a replaced pane",
+         %{state: state, buffer: buffer, dir: dir} do
+      state = with_frontend(state, :native_gui)
+      edit(buffer, @first, "a")
+      uri = SyncServer.path_to_uri(Buffer.file_path(buffer))
+
+      if unquote(origin) == :clear_while_open do
+        Diagnostics.publish(:review_workflow_recovery, uri, [
+          %Diagnostic{
+            range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 1},
+            severity: :error,
+            message: "Source problem"
+          }
+        ])
+      end
+
+      on_exit(fn -> Diagnostics.clear(:review_workflow_recovery, uri) end)
+      {state, review, _, source} = open_review(state)
+
+      lsp =
+        MingaEditor.State.LSP.update_server_status(state.lsp, %Events.LspStatusEvent{
+          name: :review_source_checker,
+          uri: SyncServer.path_to_uri(dir),
+          status: :crashed,
+          failure: {:server_exited, 1}
+        })
+
+      opened = DiagnosticsDrawerWorkflow.open(%{state | lsp: lsp})
+      assert opened.workspace.buffers.active == review
+      drawer = TraditionalState.diagnostics_drawer(opened.shell_runtime.state)
+      assert {{^source, _}, ^buffer, _, ^uri, _} = DiagnosticsDrawer.source(drawer)
+
+      current =
+        if unquote(origin) == :clear_while_open do
+          {old_offer, {{_, _, :error, "Source problem", _}}} =
+            DiagnosticsDrawer.publication(drawer)
+
+          Diagnostics.clear(:review_workflow_recovery, uri)
+          assert {:updated, refreshed} = DiagnosticsDrawerWorkflow.refresh(opened, uri)
+
+          assert {new_offer, {}} =
+                   refreshed.shell_runtime.state
+                   |> TraditionalState.diagnostics_drawer()
+                   |> DiagnosticsDrawer.publication()
+
+          refute new_offer == old_offer
+
+          assert DiagnosticsDrawerWorkflow.click(refreshed, old_offer, {:remedy, :lsp_info}) ==
+                   refreshed
+
+          refreshed
+        else
+          opened
+        end
+
+      drawer = TraditionalState.diagnostics_drawer(current.shell_runtime.state)
+      assert {offer, {}} = DiagnosticsDrawer.publication(drawer)
+      assert {_, [_, {:lsp_info, "Show what ran"}], _} = DiagnosticsDrawer.recovery(drawer)
+      assert DiagnosticsDrawerWorkflow.focused?(current)
+      replaced = replace_source(current, source, buffer)
+      assert DiagnosticsDrawerWorkflow.click(replaced, offer, {:remedy, :lsp_info}) == replaced
+
+      recovered =
+        if unquote(origin) == :open_empty,
+          do: current |> Router.route_key(?j, 0) |> Router.route_key(13, 0),
+          else:
+            GuiActionHandler.dispatch(
+              current,
+              {:diagnostics_drawer_action, offer, {:remedy, :lsp_info}}
+            )
+
+      assert MingaEditor.FocusOwner.derive(recovered).surface == :hover_popup
+      assert recovered.workspace.buffers.active == review
+      refute DiagnosticsDrawerWorkflow.focused?(recovered)
+      closed = Router.route_key(recovered, ?q, 0)
+      assert closed.workspace.buffers.active == review
+      assert MingaEditor.FocusOwner.derive(closed).surface == :editor
+    end
+  end
+
+  defp conversation(state, draft) do
+    prompt = scratch_buffer(state, :prompt, draft)
+    ui = UIState.attach_prompt_buffer(state.workspace.agent_ui, prompt)
+    state = Workflow.install_agent_ui(state, ui)
+    {ScopedInputHelpers.mount_conversation(state, self(), @task), prompt}
+  end
+
+  defp split_source(state, buffer) do
+    {id, windows} = Windows.allocate_id(state.workspace.windows)
+    {:ok, tree} = WindowTree.split(windows.tree, 1, :vertical, id)
+
+    windows =
+      windows |> Windows.set_tree(tree) |> Windows.add_window(Window.new(id, buffer, 24, 80))
+
+    {%{state | workspace: SessionState.set_windows(state.workspace, windows)}, id}
+  end
+
+  defp projected_rows(window, buffer) do
+    window.fold_map
+    |> DisplayMap.compute(Buffer.decorations(buffer), 0, 20, Buffer.line_count(buffer))
+    |> DisplayMap.to_visible_line_map()
+  end
+
+  defp with_frontend(state, frontend) do
+    capabilities = %Capabilities{frontend_type: frontend, semantic_ui: true}
+
+    frontend =
+      state.frontend
+      |> Frontend.accept_capabilities(capabilities)
+      |> Frontend.resize_terminal(Viewport.new(40, 180))
+
+    %{state | frontend: frontend}
+  end
+
+  defp modeline_data(state),
+    do:
+      StatusBarData.with_modeline_segments(
+        StatusBarData.from_state(state),
+        state.appearance.theme
+      )
+
+  defp modeline_segment(state, id) do
+    %{left: left, right: right} = modeline_data(state).common.status.modeline_segments
+    Enum.find(left ++ right, &(&1.id == id))
+  end
+
+  defp encoded_modeline_action(state, command) do
+    packet =
+      StatusBarEncoder.encode_command(%StatusBar{
+        content_kind: :buffer,
+        data: modeline_data(state).common.status
+      })
+
+    [target] = Regex.run(~r/task_review_selection:#{command}:(?:\d+:){5}\d+/, packet)
+    target
+  end
+
+  defp replace_source(state, source, buffer) do
+    workspace =
+      SessionState.replace_window(state.workspace, source, Window.new(source, buffer, 40, 120))
+
+    %{state | workspace: workspace}
+  end
+
+  defp review_models(state) do
+    state = RenderPipeline.compute_layout(state)
+    {scrolls, input} = run_scroll_stage(state, Layout.get(state))
+    {contents, _cursor, _input} = Content.build_content(input, scrolls)
+    for %{models: models} <- contents, model <- models, do: model
+  end
+
+  defp scratch_buffer(state, id, content) do
+    start_supervised!(
+      {Buffer,
+       content: content,
+       options_server: state.interaction.options_server,
+       events_registry: state.extension_surfaces.events_registry},
+      id: id
+    )
+  end
+
+  defp file_buffer(ctx, name, content) do
+    path = Path.join(ctx.dir, name)
+    File.write!(path, content)
+
+    buffer =
+      start_supervised!(
+        {Buffer,
+         file_path: path,
+         events_registry: ctx.events,
+         options_server: ctx.options,
+         swap_dir: Path.join(ctx.dir, "swap"),
+         keep_observer: fn _, _ -> :unproven end},
+        id: path
+      )
+
+    # These workflows choose explicitly when to save; a debounce must not
+    # turn a working-copy scenario into a different on-disk history.
+    assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
+    buffer
+  end
+
+  defp connect(state, task \\ @task) do
+    connection = %ConnectionSnapshot{
+      target: ConnectionTarget.new(self(), task, nil, make_ref()),
+      credential_readiness: :configured,
+      model_selection: nil,
+      provider_phase: :running,
+      operation: :idle,
+      problem: nil
+    }
+
+    Workflow.install_agent_ui(
+      state,
+      UIState.project_connection(state.workspace.agent_ui, connection)
+    )
+  end
+
+  defp add_background(state, buffer) do
+    buffers = Buffers.add_background(state.workspace.buffers, buffer)
+    %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
+  end
+
+  # Inventory and presentation only read the current attributed working copy.
+  # The tests of persisted decisions use change/4 instead.
+  defp edit(buffer, text, step) do
+    assert {:ok, _} =
+             Buffer.replace_content_if_version(
+               buffer,
+               Buffer.version(buffer),
+               text,
+               {:minga, @task, step}
+             )
+  end
+
+  defp change(buffer, text, step, task \\ @task) do
+    path = Buffer.file_path(buffer)
+    {before, version} = Buffer.content_with_version(buffer)
+    revision = FileMutation.revision(before, version, {:buffer, path})
+
+    assert {:ok, _receipt} =
+             Buffer.conditional_mutate(
+               buffer,
+               revision,
+               {:replace, text},
+               {:buffer, path},
+               {:minga, task, step}
+             )
+  end
+
+  defp source_event(buffer),
+    do: %Events.BufferEvent{buffer: buffer, path: Buffer.file_path(buffer)}
+
+  defp keep_buffer(buffer) do
+    assert {:ok, target, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, @task}})
+    assert :ok = Buffer.decide_review(buffer, target, :keep)
+  end
+
+  defp open_review(state) do
+    state = state |> TaskReviewWorkflow.open() |> finish(:open) |> settle()
+    assert {_, {review, window, source}} = TaskReviewWorkflow.focused(state)
+    track_review(review)
+    {state, review, window, source}
+  end
+
+  defp track_review(review) do
+    on_exit({:review_buffer, review}, fn ->
+      DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, review)
+    end)
+  end
+
+  defp semantic_target(state, command) do
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(state.workspace)
+
+    {node, field} =
+      Enum.find_value(view.nodes, fn node ->
+        case Enum.find_index(node.fields, &(&1.action == {:command, command})) do
+          nil -> nil
+          index -> {node, index}
+        end
+      end)
+
+    {id, view.generation, node.line, field, view.offer}
+  end
+
+  defp press(state, {id, generation, line, field, offer}),
+    do: TaskReviewWorkflow.press(state, id, generation, line, field, offer)
+
+  defp key_action(state, command) do
+    {id, _, _, view, _, _} = TaskReviewWorkflow.document(state.workspace)
+    {:task_review_action, id, view.generation, view.offer, {:decision, command}}
+  end
+
+  defp decision(state, command), do: GuiActionHandler.dispatch(state, key_action(state, command))
+
+  defp restyle(state, theme) do
+    appearance = Appearance.select_theme(state.appearance, Theme.get!(theme))
+    TaskReviewWorkflow.restyle(%{state | appearance: appearance})
+  end
+
+  # The test process owns the scheduler, and applies the exact completion before
+  # returning capacity, in the same order as the editor's mailbox handler.
+  defp candidate(state, action) do
+    scheduler = state.effect_scheduler
+
+    assert_receive {:effect_lifecycle,
+                    %Outcome{
+                      request: %{id: id, effect: %TaskReviewWorkflow{action: effect_action}},
+                      value: :running
+                    }}
+                   when effect_action == action or
+                          (is_tuple(effect_action) and elem(effect_action, 0) == action),
+                   @effect_timeout
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{request: %{id: ^id}, value: {:completed, _}} = outcome},
+                   @effect_timeout
+
+    outcome
+  end
+
+  defp finish(state, action), do: apply_candidate(state, candidate(state, action))
+
+  defp apply_candidate(state, outcome) do
+    scheduler = state.effect_scheduler
+    assert :ok = EffectScheduler.claim(scheduler, outcome)
+    finalize_candidate(state, outcome)
+  end
+
+  defp finalize_candidate(state, outcome) do
+    scheduler = state.effect_scheduler
+    {next, terminal} = TaskReviewWorkflow.apply(state, outcome)
+    EffectScheduler.finalize(scheduler, terminal)
+    # A synchronous scheduler call observes the preceding finalize from this owner.
+    _ = EffectScheduler.stats(scheduler)
+    next
+  end
+
+  defp settle(state) do
+    receive do
+      {:retry_task_review_refresh, tab} ->
+        state |> TaskReviewWorkflow.retry_refresh(tab) |> settle()
+    after
+      0 ->
+        cond do
+          EffectScheduler.active_activity?(state.effect_scheduler, :task_review) ->
+            state |> finish(:refresh) |> settle()
+
+          EffectScheduler.active_activity?(state.effect_scheduler, :task_review_source) ->
+            state |> finish_projection() |> settle()
+
+          true ->
+            state
+        end
+    end
+  end
+
+  # Projection is latest-wins. A result already delivered can be superseded
+  # before this owner claims it, just as it can in an editor mailbox.
+  defp finish_projection(state) do
+    scheduler = state.effect_scheduler
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{
+                      request: %{effect: %TaskReviewWorkflow{action: {:source_projection, _, _}}},
+                      value: {:completed, _}
+                    } = outcome},
+                   @effect_timeout
+
+    case EffectScheduler.claim(scheduler, outcome) do
+      :ok -> finalize_candidate(state, outcome)
+      {:error, :not_pending} -> state
+    end
+  end
+end
