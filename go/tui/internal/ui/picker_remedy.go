@@ -127,7 +127,7 @@ func (m *Model) presentPickerRemedyKey(msg tea.KeyPressMsg) bool {
 		return false
 	}
 	picker, ok := m.picker()
-	if !ok || picker.ModePrefix != "" || m.pickerPendingInputSeq != 0 || m.pickerAwaitingPaste {
+	if !ok || picker.ModePrefix != "" || m.pickerPendingInputSeq != 0 || m.pickerAwaitingUnsequencedInput {
 		return false
 	}
 	// A user binding belongs to the BEAM, not to the local reading controls.
@@ -189,7 +189,7 @@ func (m Model) presentedPickerRemedyHandler(layers []*lipgloss.Layer) (func(tea.
 func (m *Model) applyPickerRemedyPress(press pickerRemedyPress) {
 	picker, _ := m.picker()
 	component, _ := m.focusedComponent()
-	if component != "picker" || !picker.Visible || m.pickerPendingInputSeq != 0 || m.pickerAwaitingPaste {
+	if component != "picker" || !picker.Visible || m.pickerPendingInputSeq != 0 || m.pickerAwaitingUnsequencedInput {
 		return
 	}
 	remedy := m.currentPickerRemedy(picker)

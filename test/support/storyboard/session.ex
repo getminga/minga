@@ -92,6 +92,7 @@ defmodule Minga.Test.Storyboard.Session do
           | {:gui_action, term()}
           | {:subagent_started, String.t()}
           | {:tasks_row, String.t(), String.t()}
+          | {:picker_item, String.t()}
 
   @doc """
   Starts a headless editor at the factory's cold start.
@@ -1495,6 +1496,21 @@ defmodule Minga.Test.Storyboard.Session do
     send(editor, {:minga_input, {:gui_action, action}})
     await_action!(ctx)
     record(session, "click #{inspect(action)}")
+  end
+
+  def click(%__MODULE__{} = session, {:picker_item, label}) do
+    await_picker_fetch!(session.ctx)
+
+    %{ui: %{picker: %{visible?: true, activation_generation: generation, items: items}}} =
+      model(session)
+
+    case Enum.find(items, &(&1.label == label)) do
+      %{activation_id: id} ->
+        click(session, {:gui_action, {:picker_item_activate, generation, id}})
+
+      nil ->
+        raise ExUnit.AssertionError, message: "No offered picker row #{inspect(label)}"
+    end
   end
 
   def click(%__MODULE__{} = session, {:tasks_row, title, action}) do
