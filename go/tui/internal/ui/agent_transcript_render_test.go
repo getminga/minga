@@ -189,6 +189,46 @@ func TestAgentTranscriptTinyWidthKeepsEveryProseCharacterReachable(t *testing.T)
 	}
 }
 
+func TestAgentTranscriptWideGraphemesYieldDecorationAtActualPaneWidth(t *testing.T) {
+	model := residentModel(t, 0)
+	for _, family := range []string{"👨‍👩‍👧‍👦", "👨‍👩‍👧‍👦‍👩"} {
+		text := "start 界" + family + "é " + family + " end"
+		for _, message := range []protocol.AgentChatMessage{
+			{ID: 1, Kind: agentKindUser, Text: text},
+			{ID: 1, Kind: agentKindAssistant, Text: text},
+			{ID: 1, Kind: agentKindStyled, StyledLines: []protocol.AgentStyledLine{{{Text: text}}}},
+			{ID: 1, Kind: agentKindAssistantMarkdown, MarkdownBlocks: []protocol.AgentMarkdownBlock{{Kind: 0x01, Lines: []protocol.AgentStyledLine{{{Text: text}}}}}},
+		} {
+			model.transcript.apply(replaceFrame(1, message))
+			for _, width := range []int{20, 10, displayWidth(family), 12} {
+				const budget = 2
+				render := func() []string {
+					return model.transcriptRenderer.render(model, model.transcript, budget, width)
+				}
+				model.transcript.scrollBy(-1000)
+				rows := render()
+				seen := append([]string(nil), rows[1:]...)
+				for steps := 0; !model.transcript.pinned && steps < len(text); steps++ {
+					model.transcript.scrollBy(1)
+					rows = render()
+					seen = append(seen, rows[len(rows)-1])
+				}
+				var got strings.Builder
+				for _, row := range seen {
+					plain := ansi.Strip(row)
+					if displayWidth(plain) > width {
+						t.Fatalf("kind %d width %d: row overflow: %q", message.Kind, width, plain)
+					}
+					got.WriteString(strings.Join(strings.Fields(plain), ""))
+				}
+				if want := strings.Join(strings.Fields(text), ""); got.String() != want {
+					t.Fatalf("kind %d width %d: scrolled text %q, want %q", message.Kind, width, got.String(), want)
+				}
+			}
+		}
+	}
+}
+
 func TestAgentTranscriptWrapsStyledTextAfterATabAtTheRightEdge(t *testing.T) {
 	model := residentModel(t, 0)
 	model.transcript.apply(replaceFrame(1, protocol.AgentChatMessage{

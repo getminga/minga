@@ -436,8 +436,8 @@ func measureAgentMessage(message protocol.AgentChatMessage, width int) (int, age
 		return approvalCardFrameRows + len(approvalPreviewRows(message, approvalPreviewWidth(width))), agentProseLayout{}
 	}
 	if agentMessageHasPlainProse(message) {
-		rows := agentPlainProseRows(message, width)
-		return 1 + len(rows), agentProseLayout{plain: rows}
+		rows, lead := agentPlainProseRows(message, width)
+		return 1 + len(rows), agentProseLayout{plain: rows, lead: lead}
 	}
 	count := agentMessageRowCount(message)
 	if message.FolderRecovery != nil {
@@ -446,8 +446,8 @@ func measureAgentMessage(message protocol.AgentChatMessage, width int) (int, age
 	if !agentMessageHasStyledProse(message) {
 		return count, agentProseLayout{}
 	}
-	var layout agentProseLayout
-	bodyWidth := agentProseBodyWidth(width)
+	layout := agentProseLayout{lead: agentStyledProseLead(message, width)}
+	bodyWidth := max(width-layout.lead, 1)
 	if len(message.MarkdownBlocks) == 0 {
 		if wrapped := layoutAgentProse(message.StyledLines, bodyWidth); wrapped != nil {
 			layout.styled = map[int][]agentProseRow{0: wrapped}
@@ -589,7 +589,7 @@ func (m Model) renderAgentMessageRows(message protocol.AgentChatMessage, layout 
 		return nil
 	}
 	if layout.plain != nil {
-		return m.renderAgentPlainProseRows(message.Kind, layout.plain, width, start, count)
+		return m.renderAgentPlainProseRows(message.Kind, layout.plain, layout.lead, width, start, count)
 	}
 	if !agentMessageHasStyledProse(message) {
 		rows := m.renderAgentMessage(message, width)
@@ -607,7 +607,7 @@ func (m Model) renderAgentRichAssistantRows(message protocol.AgentChatMessage, l
 	if len(message.MarkdownBlocks) == 0 {
 		bodyStart := max(start-1, 0)
 		if bodyCount := end - 1 - bodyStart; bodyCount > 0 {
-			rows = append(rows, m.renderAgentProseRows(message.StyledLines, layout.styled[0], width, bodyStart, bodyCount)...)
+			rows = append(rows, m.renderAgentProseRows(message.StyledLines, layout.styled[0], layout.lead, width, bodyStart, bodyCount)...)
 		}
 		return rows
 	}
@@ -627,18 +627,18 @@ func (m Model) renderAgentRichAssistantRows(message protocol.AgentChatMessage, l
 		}
 		blockStart := max(start-offset, 0)
 		blockCount := min(end-offset, blockHeight) - blockStart
-		rows = append(rows, m.renderAgentMarkdownBlockRows(block, wrapped, width, blockStart, blockCount)...)
+		rows = append(rows, m.renderAgentMarkdownBlockRows(block, wrapped, layout.lead, width, blockStart, blockCount)...)
 		offset += blockHeight
 	}
 	return rows
 }
 
-func (m Model) renderAgentMarkdownBlockRows(block protocol.AgentMarkdownBlock, wrapped []agentProseRow, width int, start int, count int) []string {
+func (m Model) renderAgentMarkdownBlockRows(block protocol.AgentMarkdownBlock, wrapped []agentProseRow, leadWidth, width, start, count int) []string {
 	if count <= 0 {
 		return nil
 	}
 	if agentMarkdownBlockIsProse(block) {
-		return m.renderAgentProseRows(block.Lines, wrapped, width, start, count)
+		return m.renderAgentProseRows(block.Lines, wrapped, leadWidth, width, start, count)
 	}
 	if block.Kind != 0x07 {
 		return sliceRows(m.renderAgentMarkdownBlock(block, width), start, count)

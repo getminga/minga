@@ -257,19 +257,72 @@ func (m Model) peekStepLine(message protocol.AgentChatMessage, width int) (strin
 			report = candidate
 		}
 	}
-	// At compact widths the name matters more than the common action prefix.
-	if name, ok := strings.CutPrefix(label, "Started "); ok && displayWidth(label) > available &&
-		(displayWidth(name) <= available || available <= displayWidth("Started ")+1) {
-		label = name
+	label = m.fitPeekStepLabel(step, available)
+	if displayWidth(label)+displayWidth(report) > available {
+		report = ""
 	}
-	label = clipWithEllipsis(label, available-displayWidth(report))
 	base := lipgloss.NewStyle().Background(p.AgentPanel())
 	link := base.Foreground(p.AgentText()).Underline(true)
 	if step.Token == m.peekSelected {
 		link = link.Reverse(true)
 	}
 	id := peekZone(protocol.SubagentPeekStarted, m.subagentPeek().ParentWindowID, "", step.Token)
-	return base.Width(width).Render(fitStyled(base.Foreground(colour).Render(lead)+m.zones.Mark(id, link.Render(label))+base.Foreground(p.AgentText()).Render(report), width)), true
+	return fitAgentTranscriptRow(base.Foreground(colour).Render(lead)+m.zones.Mark(id, link.Render(label))+base.Foreground(p.AgentText()).Render(report), width, base), true
+}
+
+// Give the name the entire label budget before shortening it. If peers still
+// collide, show the distinguishing end of the name when possible, otherwise
+// distinguish them by the committed step order without changing their tokens.
+func (m Model) fitPeekStepLabel(step generated.SubagentPeekStep, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	fit := func(value string) string {
+		label := sanitizeTerminalText(value)
+		if displayWidth(label) > width {
+			label = strings.TrimPrefix(label, "Started ")
+		}
+		return clipWithEllipsis(label, width)
+	}
+	label := fit(step.Label)
+	steps := m.subagentPeek().Steps
+	ordinal := 0
+	collides := false
+	for index, peer := range steps {
+		if peer.EntryID == step.EntryID {
+			ordinal = index + 1
+		} else if fit(peer.Label) == label {
+			collides = true
+		}
+	}
+	if !collides {
+		return label
+	}
+	tail := func(value string) string {
+		name := strings.TrimPrefix(sanitizeTerminalText(value), "Started ")
+		if displayWidth(name) <= width {
+			return name
+		}
+		clusters := splitGraphemes(name)
+		cells := displayWidth("…")
+		first := len(clusters)
+		for first > 0 && cells+displayWidth(clusters[first-1]) <= width {
+			first--
+			cells += displayWidth(clusters[first])
+		}
+		return "…" + strings.Join(clusters[first:], "")
+	}
+	end := tail(step.Label)
+	for _, peer := range steps {
+		if peer.EntryID != step.EntryID && (fit(peer.Label) == end || tail(peer.Label) == end) {
+			prefix := fmt.Sprintf("[%d] ", ordinal)
+			if displayWidth(prefix) > width {
+				return clipWithEllipsis(strconv.Itoa(ordinal), width)
+			}
+			return prefix + clipWithEllipsis(strings.TrimPrefix(sanitizeTerminalText(step.Label), "Started "), width-displayWidth(prefix))
+		}
+	}
+	return end
 }
 
 func (m Model) parentAgentBody() uiRect {
@@ -353,12 +406,14 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		briefLabel = "▾ Brief" + gap(spaceXL) + "za"
 	}
 	lines = append(lines, line(control(protocol.SubagentPeekBrief, "", text.Bold(true).Render(briefLabel))))
-	// Reserve the draft, its action and a transcript row before allocating
-	// header or detail rows. Keep the cursor's draft row in the fitted slice.
+	// Reserve the cursor row, action, transcript and a result body row before
+	// spending any remaining height on more draft rows or optional chrome.
 	actionRows := boolInt(pane.Flags&(peekEditing|peekSending) != 0)
-	transcriptReserve := boolInt(height > actionRows+1)
+	draftReserve := boolInt(height > actionRows)
+	transcriptReserve := boolInt(height > actionRows+draftReserve)
+	resultReserve := boolInt(pane.Flags&peekHasResult != 0 && height > actionRows+draftReserve+transcriptReserve)
 	draft := strings.Split(pane.Prompt, "\n")
-	draftCount := min(min(len(draft), 3), max(height-actionRows-transcriptReserve, 0))
+	draftCount := min(min(len(draft), 3), max(height-actionRows-transcriptReserve-resultReserve, 0))
 	first := max(min(int(pane.CursorRow)-draftCount+1, len(draft)-draftCount), 0)
 	composer := make([]string, 0, draftCount+actionRows)
 	for index, row := range draft[first : first+draftCount] {
@@ -405,7 +460,9 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		}
 		composer = append(composer, line(send))
 	}
-	chromeBudget := max(height-len(composer)-transcriptReserve, 0)
+	chromeBudget := height - len(composer) - transcriptReserve - resultReserve
+	resultHeading := resultReserve > 0 && chromeBudget > 0
+	chromeBudget -= boolInt(resultHeading)
 	lines = takeLines(lines, chromeBudget)
 	remaining := chromeBudget - len(lines)
 	inspect := remaining > 0
@@ -416,13 +473,8 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	if showNotice {
 		remaining--
 	}
-	showResult := pane.Flags&peekHasResult != 0 && remaining >= 2
-	if showResult {
-		remaining-- // Result heading
-	}
 	if pane.Flags&peekBriefOpen != 0 {
-		// If both details are open, leave a result row before filling the brief.
-		count := min(max(height/3-4, 1), remaining-boolInt(showResult))
+		count := min(max(height/3-4, 1), remaining)
 		if count > 0 {
 			brief := m.peekDetail(pane.Brief, peekBriefScrollZone, width, count, m.peekBriefOffset, text, line)
 			lines = append(lines, brief...)
@@ -433,9 +485,11 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		lines = append(lines, line(control(protocol.SubagentPeekInspect, "", text.Bold(true).Render("So far"))))
 	}
 	footer := make([]string, 0, remaining+len(composer))
-	if showResult {
+	if resultHeading {
 		footer = append(footer, line(text.Bold(true).Render("Result")))
-		footer = append(footer, m.peekDetail(pane.Result, peekResultScrollZone, width, min(peekResultRows(height), remaining), m.peekResultOffset, text, line)...)
+	}
+	if resultReserve > 0 {
+		footer = append(footer, m.peekDetail(pane.Result, peekResultScrollZone, width, min(peekResultRows(height), resultReserve+remaining), m.peekResultOffset, text, line)...)
 	}
 	if showNotice {
 		footer = append(footer, line(text.Render(clipWithEllipsis(pane.Notice, width))))

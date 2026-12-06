@@ -572,8 +572,8 @@ func agentSystemBodyLines(msg protocol.AgentChatMessage, width int) ([]string, b
 }
 
 func (m Model) renderAgentUserMessage(msg protocol.AgentChatMessage, width int) []string {
-	rows := agentPlainProseRows(msg, width)
-	return m.renderAgentPlainProseRows(msg.Kind, rows, width, 0, len(rows)+1)
+	rows, lead := agentPlainProseRows(msg, width)
+	return m.renderAgentPlainProseRows(msg.Kind, rows, lead, width, 0, len(rows)+1)
 }
 
 func (m Model) renderAgentAssistantMessage(msg protocol.AgentChatMessage, width int) []string {
@@ -582,8 +582,8 @@ func (m Model) renderAgentAssistantMessage(msg protocol.AgentChatMessage, width 
 		return m.renderAgentRichAssistantRows(msg, layout, width, 0, height)
 	}
 
-	rows := agentPlainProseRows(msg, width)
-	return m.renderAgentPlainProseRows(msg.Kind, rows, width, 0, len(rows)+1)
+	rows, lead := agentPlainProseRows(msg, width)
+	return m.renderAgentPlainProseRows(msg.Kind, rows, lead, width, 0, len(rows)+1)
 }
 
 func (m Model) renderAgentMarkdownBlock(block protocol.AgentMarkdownBlock, width int) []string {
