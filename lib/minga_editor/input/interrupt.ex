@@ -137,6 +137,9 @@ defmodule MingaEditor.Input.Interrupt do
 
   defp maybe_reset_mode({%{workspace: %{editing: %{mode: mode}}} = state, resets})
        when mode != :normal do
+    state =
+      if mode == :search, do: MingaEditor.dispatch_command(state, :cancel_search), else: state
+
     {%{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)},
      ["mode #{mode} → :normal" | resets]}
   end

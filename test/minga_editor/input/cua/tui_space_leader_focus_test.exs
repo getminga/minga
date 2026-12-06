@@ -95,6 +95,22 @@ defmodule MingaEditor.Input.CUA.TUISpaceLeaderFocusTest do
     end
   end
 
+  test "a buffer search takes spaces literally even with the terminal space leader enabled",
+       %{tmp_dir: dir} do
+    ctx = cua_tui_editor(dir)
+    :sys.replace_state(ctx.editor, &MingaEditor.Commands.execute(&1, :which_key_open))
+    send_keys_async(ctx, "ss")
+    assert editor_mode(ctx) == :search
+
+    send_keys_async(ctx, "focus ff")
+    assert minibuffer(ctx) =~ "/focus ff"
+    assert buffer_content(ctx) == "focus"
+    send_keys_sync(ctx, "<Esc>")
+    assert editor_mode(ctx) == :normal
+    assert buffer_cursor(ctx) == {0, 5}
+    assert buffer_content(ctx) == "focus"
+  end
+
   for surface <- [:agent_chat, :output_drawer] do
     describe "a focused #{surface}" do
       @surface surface

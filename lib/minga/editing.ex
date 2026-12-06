@@ -368,7 +368,8 @@ defmodule Minga.Editing do
 
   @doc "Is the user currently inserting text?"
   @spec inserting?(map()) :: boolean()
-  def inserting?(state), do: active_model(state).inserting?(model_state(state))
+  def inserting?(state),
+    do: not prompt_mode?(state) and active_model(state).inserting?(model_state(state))
 
   @doc "Does the user have an active selection?"
   @spec selecting?(map()) :: boolean()
@@ -386,10 +387,10 @@ defmodule Minga.Editing do
   @doc """
   Does the editing model own the next key?
 
-  True while a key sequence is pending (leader, prefix, operator, describe-key) or a command line, search, or eval prompt is open. Surface handlers that bind single keys pass every key through while this holds, so the sequence or prompt receives the key instead of the surface.
+  True while a key sequence is pending (leader, prefix, operator, describe-key) or a mode prompt is open. Surface handlers that bind single keys pass every key through while this holds, so the sequence or prompt receives the key instead of the surface.
   """
   @spec owns_next_key?(map()) :: boolean()
-  def owns_next_key?(state), do: minibuffer_mode?(state) or key_sequence_pending?(state)
+  def owns_next_key?(state), do: prompt_mode?(state) or key_sequence_pending?(state)
 
   @doc "Short mode label for the status bar (e.g., 'NORMAL', 'INSERT', '')."
   @spec status_segment(map()) :: String.t()
@@ -429,6 +430,13 @@ defmodule Minga.Editing do
   @spec minibuffer_mode?(map()) :: boolean()
   def minibuffer_mode?(%{workspace: %{editing: vim}}),
     do: vim.mode in [:command, :search, :eval, :search_prompt]
+
+  @doc "Whether an editing-model-independent prompt owns input, including confirmations that retain the document cursor."
+  @spec prompt_mode?(map()) :: boolean()
+  def prompt_mode?(%{workspace: %{editing: vim}} = state),
+    do:
+      minibuffer_mode?(state) or
+        vim.mode in [:substitute_confirm, :tool_confirm, :extension_confirm, :delete_confirm]
 
   @doc "Is a macro currently being recorded? Returns {true, register} or false."
   @spec macro_recording_status(map()) :: {true, String.t()} | false
