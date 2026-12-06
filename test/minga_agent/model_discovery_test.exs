@@ -457,9 +457,9 @@ defmodule MingaAgent.ModelDiscoveryTest do
     {parent, opts, path, credential_opts} = ready_route_inventory(context)
 
     write_route_file(path, "hang", parent)
-    # Observe the first write before the second invalidates its generation.
-    send(ModelDiscovery, :credential_freshness)
-    assert_receive {:fixture_availability_worker, "fixture", blocked}, 2_000
+
+    # Let the existing scheduled poll observe the first write before the second invalidates its generation.
+    assert_receive {:fixture_availability_worker, "fixture", blocked}, 10_000
     assert :ok = MingaAgent.Credentials.store("openai", "new-key", credential_opts)
 
     workers = assert_replacement_inventory(parent, opts, blocked)
