@@ -147,6 +147,34 @@ defmodule MingaEditor.Frontend.Manager do
     GenServer.call(server, {:subscribe, self()})
   end
 
+  @doc "Attaches and monitors the exact Editor owner on this surviving connection."
+  @spec attach_editor(GenServer.server()) :: :ok | :unwritable
+  def attach_editor(server), do: GenServer.call(server, :attach_editor)
+
+  @doc "Retires local recovery before the whole application stops, not during an Editor restart."
+  @spec prepare_shutdown(GenServer.server()) :: :ok
+  def prepare_shutdown(server \\ __MODULE__) do
+    GenServer.call(server, :prepare_shutdown)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @doc "Grants the renderer authority for the actual Editor's connection reset."
+  @spec bind_editor(GenServer.server(), pid()) :: {:ok, pos_integer() | nil} | :stale
+  def bind_editor(server, editor), do: GenServer.call(server, {:bind_editor, editor})
+
+  @doc "Completes an interruption only after the renderer committed its matching base-zero ACK lease."
+  @spec replacement_committed(
+          GenServer.server(),
+          pid(),
+          pos_integer(),
+          pos_integer(),
+          pos_integer()
+        ) ::
+          :ok | :stale | :unwritable
+  def replacement_committed(server, editor, token, generation, seq),
+    do: GenServer.call(server, {:replacement_committed, editor, token, generation, seq})
+
   @doc "Returns the terminal size as `{width, height}`, or nil if not yet ready."
   @impl MingaEditor.Frontend.Adapter
   @spec terminal_size(GenServer.server()) :: {pos_integer(), pos_integer()} | nil
@@ -244,6 +272,85 @@ defmodule MingaEditor.Frontend.Manager do
     {:reply, :ok, new_state}
   end
 
+  def handle_call(:prepare_shutdown, _from, state) do
+    pressure =
+      state.output_pressure
+      |> OutputPressure.revoke_frames()
+      |> OutputPressure.revoke_owner_controls()
+      |> OutputPressure.settled()
+
+    {:reply, :ok, %{state | stopping: true, interruption: nil, output_pressure: pressure}}
+  end
+
+  def handle_call(:attach_editor, _from, %{stopping: true} = state),
+    do: {:reply, :unwritable, state}
+
+  def handle_call(:attach_editor, {pid, _}, %{editor_owner: {pid, _}} = state),
+    do: {:reply, :ok, state}
+
+  def handle_call(:attach_editor, {pid, _}, state) do
+    case state.editor_owner do
+      {old, ref} ->
+        Process.demonitor(ref, [:flush])
+        state = %{state | subscribers: List.delete(state.subscribers, old), editor_owner: nil}
+        finish_editor_attach(begin_interruption(state), pid)
+
+      nil ->
+        finish_editor_attach({:continue, :accepted, state}, pid)
+    end
+  end
+
+  def handle_call(
+        {:bind_editor, editor},
+        {renderer, _},
+        %{editor_owner: {editor, _}, stopping: false} = state
+      ) do
+    token = if is_integer(state.interruption), do: state.interruption
+
+    if Process.alive?(editor) do
+      {:reply, {:ok, token}, %{state | render_owner: {renderer, editor}}}
+    else
+      {:reply, :stale, state}
+    end
+  end
+
+  def handle_call({:bind_editor, _editor}, _from, state), do: {:reply, :stale, state}
+
+  def handle_call(
+        {:replacement_committed, editor, token, generation, seq},
+        {renderer, _},
+        %{
+          editor_owner: {editor, _},
+          render_owner: {renderer, editor},
+          interruption: token,
+          ready: true,
+          output_pressure: %{
+            minimum_ack_generation: generation,
+            last_applied_generation: generation,
+            last_applied_frame_seq: seq
+          }
+        } = state
+      )
+      when is_integer(token) do
+    if Process.alive?(editor) do
+      case OutputHandler.write_control(
+             %{state | interruption: {:resuming, token}},
+             Protocol.encode_local_editor_recovery(token, {:resume, generation, seq})
+           ) do
+        {:continue, _admission, state} ->
+          {:reply, :ok, settle_resume(state)}
+
+        {:transport_failure, state} ->
+          terminate_transport_call(state)
+      end
+    else
+      {:reply, :stale, state}
+    end
+  end
+
+  def handle_call({:replacement_committed, _, _, _, _}, _from, state),
+    do: {:reply, :stale, state}
+
   def handle_call(:terminal_size, _from, state) do
     {:reply, state.terminal_size, state}
   end
@@ -260,11 +367,41 @@ defmodule MingaEditor.Frontend.Manager do
     {:reply, OutputPressure.stats(state.output_pressure), state}
   end
 
+  def handle_call(
+        :reserve_recovery_context,
+        {caller, _},
+        %{editor_seen: true, render_owner: renderer, editor_owner: owner} = state
+      )
+      when is_nil(owner) or renderer != {caller, elem(owner, 0)} do
+    pressure = state.output_pressure
+
+    context =
+      {pressure.minimum_ack_generation,
+       max(pressure.last_admitted_frame_seq, pressure.last_applied_frame_seq) + 1}
+
+    {:reply, context, state}
+  end
+
   def handle_call(:reserve_recovery_context, _from, state) do
     {context, output_pressure} =
       OutputPressure.reserve_recovery_context(state.output_pressure)
 
     {:reply, context, %{state | output_pressure: output_pressure}}
+  end
+
+  def handle_call({:send_commands, _commands}, _from, %{stopping: true} = state),
+    do: {:reply, :unwritable, state}
+
+  def handle_call({:send_commands, commands}, {caller, _}, %{editor_seen: true} = state) do
+    # A revoked renderer may finish a pipeline call after DOWN. Its post-frame presentation writes are obsolete too.
+    if command_owner?(state, caller) do
+      state |> OutputHandler.admit_commands(commands) |> consume_output_call()
+    else
+      case commands do
+        [<<0x10, _::binary>> | _] -> {:reply, {:refused, :not_ready}, state}
+        _ -> {:reply, :unwritable, state}
+      end
+    end
   end
 
   def handle_call({:send_commands, commands}, _from, state) do
@@ -273,18 +410,41 @@ defmodule MingaEditor.Frontend.Manager do
     |> consume_output_call()
   end
 
-  def handle_call({:send_lifecycle_command, command}, _from, state) do
-    {admission, state} = OutputHandler.admit_lifecycle_command(state, command)
-    {:reply, admission, state}
+  def handle_call({:send_lifecycle_command, command}, {caller, _}, state) do
+    if command_owner?(state, caller) do
+      {admission, state} = OutputHandler.admit_lifecycle_command(state, command)
+      {:reply, admission, state}
+    else
+      {:reply, :unwritable, state}
+    end
   end
 
+  def handle_call({:send_render_commands, _, _}, _from, %{stopping: true} = state),
+    do: {:reply, {:refused, :not_ready}, state}
+
+  def handle_call(
+        {:send_render_commands, _, _},
+        {caller, _},
+        %{editor_seen: true, render_owner: renderer, editor_owner: owner} = state
+      )
+      when is_nil(owner) or renderer != {caller, elem(owner, 0)},
+      do: {:reply, {:refused, :not_ready}, state}
+
   def handle_call({:send_render_commands, commands, sent_at}, _from, state) do
+    if state.editor_seen and not live_editor?(state) do
+      {:reply, {:refused, :not_ready}, state}
+    else
+      admit_render_commands(state, commands, sent_at)
+    end
+  end
+
+  @spec admit_render_commands(state(), [binary()], integer()) ::
+          {:reply, frame_admission(), state()} | {:stop, term(), admission(), state()}
+  defp admit_render_commands(state, commands, sent_at) do
     Telemetry.hop_latency(:send_commands, sent_at)
     if state.command_observer, do: state.command_observer.(commands)
 
-    state
-    |> OutputHandler.admit_commands(commands)
-    |> consume_output_call()
+    state |> OutputHandler.admit_commands(commands) |> consume_output_call()
   end
 
   @impl true
@@ -323,15 +483,11 @@ defmodule MingaEditor.Frontend.Manager do
         {:noreply, state}
 
       {:ok, event} ->
-        broadcast(state.subscribers, {:minga_input, event})
+        forward_input(state, event)
         {:noreply, state}
 
       {:error, reason} ->
-        Minga.Log.warning(
-          :port,
-          "Failed to decode event: #{inspect(reason)}, data: #{inspect(data)}"
-        )
-
+        report_decode_failure(state, reason, data)
         {:noreply, state}
     end
   end
@@ -346,9 +502,10 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   def handle_info({:retry_frontend_output, token}, state) do
-    state
-    |> OutputHandler.retry(token)
-    |> consume_output_info()
+    case ensure_editor_live(state) do
+      {:continue, _, state} -> state |> OutputHandler.retry(token) |> consume_output_info()
+      {:transport_failure, state} -> terminate_transport_info(state)
+    end
   end
 
   def handle_info({port, {:exit_status, 0}}, %{port: port} = state) do
@@ -379,6 +536,16 @@ defmodule MingaEditor.Frontend.Manager do
   def handle_info({:EXIT, port, reason}, %{port: port} = state),
     do: {:stop, reason, OutputHandler.disconnect(state)}
 
+  def handle_info({:DOWN, ref, :process, pid, _reason}, %{editor_owner: {pid, ref}} = state) do
+    state = MingaEditor.Frontend.Manager.AgentNotifications.owner_down(state, pid, ref)
+    state = %{state | editor_owner: nil, subscribers: List.delete(state.subscribers, pid)}
+
+    case begin_interruption(state) do
+      {:continue, _admission, state} -> {:noreply, state}
+      {:transport_failure, state} -> terminate_transport_info(state)
+    end
+  end
+
   def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
     state = MingaEditor.Frontend.Manager.AgentNotifications.owner_down(state, pid, ref)
     subscribers = Enum.reject(state.subscribers, &(&1 == pid))
@@ -394,6 +561,144 @@ defmodule MingaEditor.Frontend.Manager do
   def terminate(_reason, state), do: stop_renderer(state)
 
   # ── Private ──
+  @spec finish_editor_attach(OutputHandler.output_result(), pid()) ::
+          {:reply, :ok | :unwritable, state()} | {:stop, term(), term(), state()}
+  defp finish_editor_attach({:transport_failure, state}, _pid),
+    do: terminate_transport_call(state)
+
+  defp finish_editor_attach({:continue, _, state}, pid) do
+    state = %{
+      state
+      | editor_owner: {pid, Process.monitor(pid)},
+        editor_seen: true,
+        subscribers: Enum.uniq([pid | state.subscribers])
+    }
+
+    if state.ready do
+      {width, height} = state.terminal_size
+      send(pid, {:minga_input, {:ready, width, height}})
+      replay_connection_reports(pid, state)
+    end
+
+    {:reply, :ok, state}
+  end
+
+  @spec begin_interruption(state()) :: OutputHandler.output_result()
+  defp begin_interruption(%{stopping: true} = state), do: {:continue, :accepted, state}
+
+  defp begin_interruption(state) do
+    {_context, pressure} = OutputPressure.reserve_recovery_context(state.output_pressure)
+    pressure = pressure |> OutputPressure.revoke_owner_controls() |> OutputPressure.settled()
+    state = %{state | output_pressure: pressure}
+
+    # A successful Port write may already be presented even if its ACK is still in flight.
+    # A retained but never admitted frame, in contrast, cannot have reached the frontend.
+    if state.ready and pressure.last_admitted_frame_seq > 0 do
+      token = System.unique_integer([:monotonic, :positive])
+
+      OutputHandler.write_control(
+        %{state | interruption: token},
+        Protocol.encode_local_editor_recovery(token, :waiting)
+      )
+    else
+      {:continue, :accepted, state}
+    end
+  end
+
+  # A retry can arrive before the monitor's DOWN. Do not write the retained
+  # resume for an owner that has already died.
+  @spec ensure_editor_live(state()) :: OutputHandler.output_result()
+  defp ensure_editor_live(%{editor_owner: {editor, ref}} = state) do
+    if Process.alive?(editor) do
+      {:continue, :accepted, state}
+    else
+      Process.demonitor(ref, [:flush])
+      state = %{state | editor_owner: nil, subscribers: List.delete(state.subscribers, editor)}
+      begin_interruption(state)
+    end
+  end
+
+  defp ensure_editor_live(state), do: {:continue, :accepted, state}
+
+  @spec forward_input(state(), Protocol.input_event()) :: :ok
+  defp forward_input(state, event) do
+    if user_input_admitted?(state) or recovery_report?(event) do
+      broadcast(state.subscribers, {:minga_input, event})
+    end
+
+    :ok
+  end
+
+  @spec report_decode_failure(state(), term(), binary()) :: :ok
+  defp report_decode_failure(state, reason, data) do
+    if user_input_admitted?(state) do
+      Minga.Log.warning(
+        :port,
+        "Failed to decode event: #{inspect(reason)}, data: #{inspect(data)}"
+      )
+    end
+
+    :ok
+  end
+
+  @spec user_input_admitted?(state()) :: boolean()
+  defp user_input_admitted?(%{stopping: true}), do: false
+  defp user_input_admitted?(%{interruption: nil, editor_seen: false}), do: true
+  defp user_input_admitted?(%{interruption: nil} = state), do: live_editor?(state)
+  defp user_input_admitted?(_state), do: false
+
+  @spec live_editor?(state()) :: boolean()
+  defp live_editor?(%{editor_owner: {editor, _}}), do: Process.alive?(editor)
+  defp live_editor?(_state), do: false
+
+  @spec command_owner?(state(), pid()) :: boolean()
+  defp command_owner?(%{editor_seen: false}, _caller), do: true
+
+  defp command_owner?(%{editor_owner: {editor, _}} = state, caller) do
+    (caller == editor or state.render_owner == {caller, editor}) and Process.alive?(editor)
+  end
+
+  defp command_owner?(_state, _caller), do: false
+
+  # Allow reports required to commit and lay out the replacement, never an action against the previous target.
+  @spec recovery_report?(Protocol.input_event()) :: boolean()
+  defp recovery_report?({:gui_action, {:picker_fit, _, _}}), do: true
+  defp recovery_report?({:gui_action, {:agent_prompt_fit, _, _, _, _}}), do: true
+  defp recovery_report?({:gui_action, {:task_review_action, _, _, _, {:fit, _, _}}}), do: true
+  defp recovery_report?({:gui_action, {:output_drawer_action, _, _, {:viewport, _, _}}}), do: true
+
+  defp recovery_report?({:gui_action, action})
+       when action in [:system_will_sleep, :system_did_wake, :config_query], do: true
+
+  defp recovery_report?({:gui_action, {:power_thermal_state, _, _}}), do: true
+  defp recovery_report?({:gui_action, {:system_will_unmount, _}}), do: true
+
+  defp recovery_report?(event),
+    do:
+      elem(event, 0) in [
+        :frame_rejected,
+        :window_ref_miss,
+        :request_keyframe,
+        :text_presentation_state,
+        :input_barrier,
+        :native_presentation_observation,
+        :operation_native_result
+      ]
+
+  @spec settle_resume(state()) :: state()
+  defp settle_resume(%{interruption: {:resuming, token}, editor_owner: {editor, _}} = state) do
+    if Map.has_key?(
+         state.output_pressure.controls,
+         Minga.Protocol.Opcodes.local_editor_recovery()
+       ) do
+      state
+    else
+      send(editor, {:local_editor_recovered, token})
+      %{state | interruption: nil}
+    end
+  end
+
+  defp settle_resume(state), do: state
 
   # A spawned renderer must restore the terminal before the VM exits. If the VM
   # exits first, the launcher returns while the renderer is still writing the
@@ -591,14 +896,15 @@ defmodule MingaEditor.Frontend.Manager do
 
   @spec consume_output_call(OutputHandler.output_result()) ::
           {:reply, frame_admission(), state()} | {:stop, term(), admission(), state()}
-  defp consume_output_call({:continue, admission, state}), do: {:reply, admission, state}
+  defp consume_output_call({:continue, admission, state}),
+    do: {:reply, admission, settle_resume(state)}
 
   defp consume_output_call({:transport_failure, state}),
     do: terminate_transport_call(state)
 
   @spec consume_output_info(OutputHandler.retry_result()) ::
           {:noreply, state()} | {:stop, term(), state()}
-  defp consume_output_info({:continue, state}), do: {:noreply, state}
+  defp consume_output_info({:continue, state}), do: {:noreply, settle_resume(state)}
   defp consume_output_info({:transport_failure, state}), do: terminate_transport_info(state)
 
   @spec terminate_transport_call(state()) ::

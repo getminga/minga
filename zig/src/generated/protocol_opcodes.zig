@@ -4,7 +4,7 @@
 
 // Protocol version.
 
-pub const PROTOCOL_VERSION: u16 = 86;
+pub const PROTOCOL_VERSION: u16 = 87;
 
 // Input
 
@@ -45,6 +45,7 @@ pub const OP_RENDERER_SHUTDOWN: u8 = 0x14;
 pub const OP_PRESENTATION_TARGET: u8 = 0x1B;
 pub const OP_PRESENTATION_OPERATION: u8 = 0x1C;
 pub const OP_AGENT_DESKTOP_NOTIFICATION: u8 = 0x61;
+pub const OP_LOCAL_EDITOR_RECOVERY: u8 = 0x63;
 pub const OP_PROTOCOL_ERROR: u8 = 0x18;
 
 // Config

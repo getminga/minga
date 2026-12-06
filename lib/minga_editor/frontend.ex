@@ -55,6 +55,10 @@ defmodule MingaEditor.Frontend do
   def subscribe(server \\ MingaEditor.Frontend.Manager),
     do: MingaEditor.Frontend.Manager.subscribe(server)
 
+  @doc "Attaches the actual local Editor, not an ordinary frontend observer."
+  @spec attach_editor(GenServer.server()) :: :ok | :unwritable
+  def attach_editor(server), do: MingaEditor.Frontend.Manager.attach_editor(server)
+
   @doc "Returns the terminal dimensions {width, height}."
   @spec terminal_size(GenServer.server()) :: {pos_integer(), pos_integer()} | nil
   def terminal_size(server \\ MingaEditor.Frontend.Manager),

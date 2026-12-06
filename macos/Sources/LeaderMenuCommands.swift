@@ -10,26 +10,25 @@ struct LeaderMenuCommands: Commands {
     let appState: AppState
 
     private var state: MenuBarState { appState.gui.menuBarState }
-    private var connected: Bool { appState.encoder != nil }
-
-    private func send(_ command: String) {
-        appState.encoder?.send(.executeCommand(name: command))
-    }
+    private var connected: Bool { appState.encoder != nil && !appState.gui.localEditorRecoveryPaused }
 
     var body: some Commands {
-        CommandGroup(after: .appInfo) { items(.app) }
-        CommandGroup(after: .saveItem) { items(.file) }
-        CommandGroup(after: .toolbar) { items(.view) }
-        CommandGroup(after: .windowArrangement) { items(.window) }
-        CommandGroup(after: .help) { items(.help) }
-        if state.showsMenu(.search) { CommandMenu(state.title(.search, fallback: "Search")) { items(.search) } }
-        if state.showsMenu(.code) { CommandMenu(state.title(.code, fallback: "Code")) { items(.code) } }
-        if state.showsMenu(.git) { CommandMenu(state.title(.git, fallback: "Git")) { items(.git) } }
+        let acquired = appState.menuInput.capture()
+        CommandGroup(after: .appInfo) { items(.app, acquired: acquired) }
+        CommandGroup(after: .saveItem) { items(.file, acquired: acquired) }
+        CommandGroup(after: .toolbar) { items(.view, acquired: acquired) }
+        CommandGroup(after: .windowArrangement) { items(.window, acquired: acquired) }
+        CommandGroup(after: .help) { items(.help, acquired: acquired) }
+        if state.showsMenu(.search) { CommandMenu(state.title(.search, fallback: "Search")) { items(.search, acquired: acquired) } }
+        if state.showsMenu(.code) { CommandMenu(state.title(.code, fallback: "Code")) { items(.code, acquired: acquired) } }
+        if state.showsMenu(.git) { CommandMenu(state.title(.git, fallback: "Git")) { items(.git, acquired: acquired) } }
     }
 
-    private func items(_ host: LeaderMenu.Host) -> LeaderMenuItems {
+    private func items(_ host: LeaderMenu.Host, acquired: NativeMenuInputFence.Action) -> LeaderMenuItems {
         let nodes = state.nodes(host)
         return LeaderMenuItems(nodes: nodes, startsWithDivider: host.joinsSystemMenu && !nodes.isEmpty,
-                               connected: connected, send: send)
+                               connected: connected) { command in
+            appState.sendMenuAction(.executeCommand(name: command), acquired: acquired)
+        }
     }
 }

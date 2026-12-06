@@ -89,9 +89,10 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
     assert rendered.render.render_correlation.latest_intent_revision == revision + 1
 
-    assert_receive {:"$gen_cast", {:render, %MingaEditor.Renderer.Submission{}, _seq, _pushed_at}}
+    assert_receive {:"$gen_cast",
+                    {:render, %MingaEditor.Renderer.Submission{}, _seq, _pushed_at, _owner}}
 
-    refute_receive {:"$gen_cast", {:render, _, _, _}}, 0
+    refute_receive {:"$gen_cast", {:render, _, _, _, _}}, 0
   end
 
   test "config_query refreshes settings and submits a framed keyframe response", %{
@@ -147,9 +148,10 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
     assert rendered.render.render_correlation.latest_intent_revision == revision + 1
 
-    assert_receive {:"$gen_cast", {:render, %MingaEditor.Renderer.Submission{}, _seq, _pushed_at}}
+    assert_receive {:"$gen_cast",
+                    {:render, %MingaEditor.Renderer.Submission{}, _seq, _pushed_at, _owner}}
 
-    refute_receive {:"$gen_cast", {:render, _, _, _}}, 0
+    refute_receive {:"$gen_cast", {:render, _, _, _, _}}, 0
   end
 
   describe "space leader gesture in CUA mode" do
@@ -1512,7 +1514,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
   defp renderer_probe(owner) do
     receive do
-      {:"$gen_cast", {:recover, :keyframe, submission, _seq, _pushed_at}} ->
+      {:"$gen_cast", {:recover, :keyframe, submission, _seq, _pushed_at, _owner}} ->
         {intent, _, _} = MingaEditor.Renderer.Submission.materialize(submission, %{}, %{})
         send(owner, {:renderer_reset, intent})
         renderer_probe(owner)

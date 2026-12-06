@@ -20,6 +20,11 @@ defmodule MingaEditor.Frontend.Manager.State do
   @enforce_keys [:renderer_path, :output_pressure, :port_commander]
   defstruct port: nil,
             subscribers: [],
+            editor_owner: nil,
+            editor_seen: false,
+            render_owner: nil,
+            interruption: nil,
+            stopping: false,
             renderer_path: "",
             port_mode: :spawn,
             ready: false,
@@ -41,6 +46,11 @@ defmodule MingaEditor.Frontend.Manager.State do
   @type t :: %__MODULE__{
           port: port() | nil,
           subscribers: [pid()],
+          editor_owner: {pid(), reference()} | nil,
+          editor_seen: boolean(),
+          render_owner: {pid(), pid()} | nil,
+          interruption: pos_integer() | {:resuming, pos_integer()} | nil,
+          stopping: boolean(),
           renderer_path: String.t(),
           port_mode: port_mode(),
           ready: boolean(),

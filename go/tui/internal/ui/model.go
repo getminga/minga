@@ -72,6 +72,9 @@ type Model struct {
 	gutterHitRevision   uint64
 	gutterHits          []gutterActHit
 	frames              renderframe.State
+	inputScope          *tea.InputScope
+	recoveryInput       *recoveryInputState
+	inputEventTypes     bool
 	windowOrder         []uint16
 	chrome              map[byte]protocol.ChromePayload
 	activePalette       palette
@@ -217,6 +220,7 @@ func newModel(width, height uint16, out chan<- []byte, done <-chan struct{}, get
 		reviewConfirm:                  &reviewConfirmationPresentation{},
 		taskReviewKeys:                 &taskReviewKeyPresentation{},
 		frames:                         renderframe.New(),
+		inputScope:                     &tea.InputScope{},
 		chrome:                         map[byte]protocol.ChromePayload{},
 		activePalette:                  bootstrapPalette(),
 		indentGuides:                   map[uint16]protocol.IndentGuides{},
@@ -363,6 +367,7 @@ func (m *Model) observeTerminal(msg tea.Msg) {
 		m.terminalInBackground = true
 	case tea.KeyboardEnhancementsMsg:
 		m.capabilities.Resolve(generated.TerminalFeatureKittyKeyboard, msg.SupportsKeyDisambiguation())
+		m.inputEventTypes = msg.SupportsEventTypes()
 	case tea.ColorProfileMsg:
 		m.colorProfile = msg.Profile
 		m.capabilities.Resolve(generated.TerminalFeatureTrueColor, msg.Profile == colorprofile.TrueColor)
@@ -399,6 +404,9 @@ func agentAnimationTick() tea.Cmd {
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.frames.WaitingForEditor() && recoveryUserInput(msg) {
+		return m, nil
+	}
 	msg = normalizeTerminalInput(msg)
 	m.pendingClipboard = ""
 	previousProfile := m.colorProfile
@@ -990,6 +998,9 @@ func (m Model) View() tea.View {
 		m.modelineHover = modelineHover{}
 		return m.View()
 	}
+	if m.frames.WaitingForEditor() && m.protocolError == "" {
+		frame = m.waitingEditorFrame(frame)
+	}
 	out := m.cursorStyleSequence() + frame + m.latencyHUDSequence()
 	if m.zones != nil && len(m.zones.approvalMarkers) != 0 {
 		if m.transcriptRenderer != nil {
@@ -1043,7 +1054,13 @@ func (m Model) View() tea.View {
 		view.ForegroundColor = m.palette().Text()
 	}
 	view.OnMouse = onMouse
+	// WithPresentedInput checks this scope at acquisition dispatch and again for delayed mouse results.
+	view.InputScope = m.inputScope
 	view.KeyboardEnhancements.ReportEventTypes = true
+	if m.frames.WaitingForEditor() {
+		view.OnMouse = nil
+		return view
+	}
 	if binding := m.tasksKeyboardForView(paintedMenu); binding != nil {
 		view.InputBinding = binding.binding
 	} else if binding := m.reviewConfirmationInput(); binding != nil {
@@ -1385,6 +1402,9 @@ func (m Model) maxOverlayHeight() int {
 }
 
 func (m Model) send(payload []byte) bool {
+	if m.frames.WaitingForEditor() && !protocol.RecoveryReport(payload) {
+		return false
+	}
 	if m.out == nil {
 		return false
 	}

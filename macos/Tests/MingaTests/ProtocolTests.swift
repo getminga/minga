@@ -412,6 +412,22 @@ struct ProtocolDecoderTests {
         }
     }
 
+    @Test("Local recovery carries an exact interruption and replacement identity")
+    func decodeLocalEditorRecovery() throws {
+        let data = Data([0x63, 2, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 5, 0, 0, 0, 9])
+        let (command, size) = try decodeCommand(data: data, offset: 0)
+        guard case .localEditorRecovery(let token, let waiting, let generation, let seq) = command else {
+            Issue.record("Expected a local recovery control")
+            return
+        }
+        #expect(token == 7 && !waiting && generation == 5 && seq == 9 && size == 18)
+        var malformed = data
+        malformed[1] = 1
+        #expect(throws: ProtocolDecodeError.self) {
+            try decodeCommand(data: malformed, offset: 0)
+        }
+    }
+
     @Test("A notification identifier names its alert, and only Minga's")
     func notificationIdentifierRoundTrip() throws {
         let id = try #require(UUID(uuidString: "01020304-0506-0708-090A-0B0C0D0E0F10"))

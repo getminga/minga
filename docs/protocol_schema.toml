@@ -128,7 +128,8 @@ version = "2.0.0"
 # protocol_version 84 (#4809) appends picker presentation (0 popup, 1 switcher drawer) and adds the switcher's action hints section.
 # protocol_version 85 replaces speculative native Space insertion/retraction with an ordered physical gesture and adds atomic committed text input.
 # protocol_version 86 adds terminal bell, desktop, and combined delivery kinds to the identity-bound agent_desktop_notification; native and withdrawal kinds retain their payload.
-protocol_version = 86
+# protocol_version 87 adds the local Editor interruption and exact replacement resume control.
+protocol_version = 87
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -471,6 +472,15 @@ framing = "fixed:24"
 category = "render"
 name = "agent_desktop_notification"
 value = 0x61
+direction = "beam_to_frontend"
+consumers = ["swift", "go"]
+framing = "fixed:18"
+
+# Local Editor generation recovery on a surviving connection. Waiting carries a nonzero token and zero frame identity; resume carries the same token and the exact acknowledged keyframe identity.
+[[opcodes]]
+category = "render"
+name = "local_editor_recovery"
+value = 0x63
 direction = "beam_to_frontend"
 consumers = ["swift", "go"]
 framing = "fixed:18"

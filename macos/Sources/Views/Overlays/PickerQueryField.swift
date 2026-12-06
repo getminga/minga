@@ -131,6 +131,7 @@ struct PickerQueryField: NSViewRepresentable {
         private weak var deferredField: NSTextField?
         private var isReplaying = false
         private var replayScheduled = false
+        private var replayEpoch: UInt64 = 0
         private var replayedKey: NSEvent?
         private var consumedKeyTimestamp: TimeInterval?
 
@@ -197,6 +198,7 @@ struct PickerQueryField: NSViewRepresentable {
         }
 
         func handleTextChange(field: NSTextField, editor: NSTextView) {
+            guard focusPolicy?.localEditorInputPaused != true else { return }
             guard !applyingAuthoritativeText,
                   field.isEditable,
                   let sendAction,
@@ -208,6 +210,7 @@ struct PickerQueryField: NSViewRepresentable {
         }
 
         func shouldApplyReplacement(_ replacement: String, in affectedCharRange: NSRange, editor textView: NSTextView) -> Bool {
+            guard focusPolicy?.localEditorInputPaused != true else { return false }
             if keyMonitor != nil, !isReplaying {
                 enqueue(.replacement(affectedCharRange, followedSelection: affectedCharRange == textView.selectedRange(), replacement), in: textView)
                 return false
@@ -217,6 +220,7 @@ struct PickerQueryField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard focusPolicy?.localEditorInputPaused != true else { return true }
             guard !textView.hasMarkedText() else { return false }
 
             let event = replayedKey ?? NSApp.currentEvent
@@ -249,6 +253,7 @@ struct PickerQueryField: NSViewRepresentable {
 
         // Cocoa can consume a Control chord without calling doCommandBy, for example Control-Q.
         func forwardBoundControlKey(_ event: NSEvent, in field: NSTextField, editor: NSTextView) -> Bool {
+            guard focusPolicy?.localEditorInputPaused != true else { return true }
             guard !editor.hasMarkedText(), event.modifierFlags.contains(.control),
                   let key = KeyPressIdentity.command(from: event),
                   case .forward = PickerQueryKeyRouting.route(key: key, selector: "", fieldIsEmpty: false, binds: binds)
@@ -267,12 +272,14 @@ struct PickerQueryField: NSViewRepresentable {
         }
 
         private func enqueue(_ input: DeferredInput, in editor: NSTextView) {
+            guard focusPolicy?.localEditorInputPaused != true else { return }
             if deferredInput.isEmpty { deferredSelection = editor.selectedRange() }
             deferredInput.append(input)
         }
 
         // Capture both events and native menu edits for this field until it adopts the completed query.
         private func beginCompletion(in field: NSTextField) {
+            guard focusPolicy?.localEditorInputPaused != true else { return }
             if !completionPending, !deferredInput.isEmpty, let editor = field.currentEditor() as? NSTextView {
                 deferredSelection = editor.selectedRange()
             }
@@ -311,9 +318,10 @@ struct PickerQueryField: NSViewRepresentable {
         private func scheduleReplay(in field: NSTextField) {
             guard keyMonitor != nil, !completionPending, !replayScheduled else { return }
             replayScheduled = true
+            let epoch = replayEpoch
             // Replaying an edit can send a new action. Do not do that inside a SwiftUI view update.
             Task { @MainActor [weak self, weak field] in
-                guard let self else { return }
+                guard let self, self.replayEpoch == epoch else { return }
                 self.replayScheduled = false
                 guard let field, self.deferredField === field else { return }
                 self.replay(in: field)
@@ -321,6 +329,10 @@ struct PickerQueryField: NSViewRepresentable {
         }
 
         private func replay(in field: NSTextField) {
+            guard focusPolicy?.localEditorInputPaused != true else {
+                discardDeferredKeys()
+                return
+            }
             isReplaying = true
             defer { isReplaying = false }
             while !completionPending {
@@ -353,6 +365,9 @@ struct PickerQueryField: NSViewRepresentable {
         }
 
         func discardDeferredKeys() {
+            replayEpoch &+= 1
+            replayScheduled = false
+            completionPending = false
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             if let observedWindow {
                 NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: observedWindow)
@@ -367,7 +382,12 @@ struct PickerQueryField: NSViewRepresentable {
     }
 }
 
-final class PickerNSTextField: NSTextField {
+final class PickerNSTextField: NSTextField, LocalEditorInputInvalidating {
+    func invalidateLocalEditorInput() {
+        guard let coordinator = delegate as? PickerQueryField.Coordinator else { return }
+        coordinator.discardDeferredKeys()
+        coordinator.reconciler = PickerQueryReconciler()
+    }
     override class var cellClass: AnyClass? {
         get { PickerQueryCell.self }
         set { super.cellClass = newValue }

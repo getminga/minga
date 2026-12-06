@@ -32,8 +32,8 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 )
 
-// Capture terminal input against the view that was successfully written, including the start of bracketed paste.
+// Capture terminal input against the written view and revoke its acquisition scope during local Editor recovery.
 replace (
-	charm.land/bubbletea/v2 => github.com/getminga/bubbletea/v2 v2.0.0-20261205000815-b586d4eb96f9
-	github.com/charmbracelet/ultraviolet => github.com/getminga/ultraviolet v0.0.0-20261205000029-56bedd8a5edf
+	charm.land/bubbletea/v2 => github.com/getminga/bubbletea/v2 v2.0.0-20261206153016-341323184152
+	github.com/charmbracelet/ultraviolet => github.com/getminga/ultraviolet v0.0.0-20261206152648-8b21558c9df6
 )

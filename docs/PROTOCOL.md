@@ -72,6 +72,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x1A` | application_quit_response | variable | Return the correlated BEAM quit-policy outcome |
 | `0x27` | measure_text | 7 + text_len | Request display width of text |
 | `0x61` | agent_desktop_notification | 18 | Alert that a task needs you, or withdraw that alert |
+| `0x63` | local_editor_recovery | 18 | Retained local Editor interruption or exact committed replacement resume |
 | `0xAE` | gui_agent_queue | variable | Commit the conversation's resident input queue; see [GUI protocol](GUI_PROTOCOL.md#0xae-gui_agent_queue) |
 | `0xAF` | gui_subagent_peek | variable | Commit the parent tool-step offers and optional child split; see [GUI protocol](GUI_PROTOCOL.md#0xaf-gui_subagent_peek) |
 | `0xB0` | gui_subagent_peek_transcript | variable | Commit the selected child's separate resident transcript; see [GUI protocol](GUI_PROTOCOL.md#0xb0-gui_subagent_peek_transcript) |
@@ -307,6 +308,24 @@ Between frames, the frontend must not mutate committed editor state or present n
 > Status: protocol_version 11 makes every transaction recovery-generation-aware. Frontends stage and validate the complete semantic transaction, publish it atomically on `commit_frame`, and then report whether it was applied, rejected, or missed a window reference. The BEAM grants one in-flight frame credit per frontend connection and uses only an applied frame from the current generation as a later delta base.
 
 A frame transaction makes a frame atomic: the BEAM brackets a frame's semantic commands between `begin_frame` and `commit_frame`, and a frontend paints nothing until it sees the matching `commit_frame`. This replaces the single `batch_end` terminator with an explicit open/close pair so a truncated or out-of-order stream can never paint a partial frame.
+
+### Local Editor recovery (0x63, protocol version 87)
+
+This is an out-of-band lifecycle control on the existing, active connection, never a semantic frame or a new transport handshake.
+
+```
+opcode:     u8 = 0x63
+phase:      u8                1 = waiting; 2 = resume
+token:      u64               nonzero, increasing interruption identity
+generation: u32               zero while waiting; exact replacement generation on resume
+frame_seq:  u32               zero while waiting; exact replacement keyframe sequence on resume
+```
+
+The Manager monitors the attached Editor owner separately from ordinary subscribers. When that owner is lost after any admitted frame, even if the acknowledgement has not arrived, the Manager revokes retained frame and owner-bound control authority, retains the waiting control ahead of any replacement frame, and stops dispatching user input. A first frame retained under pressure but never sent is still a cold start. Geometry, frame statuses and transport reports continue. A replacement Renderer lease is bound to the current owner and token; only its exact committed base-zero frame's `frame_applied` can request resume. A second owner loss supersedes the token, including a retained resume. The Manager records completion once when the matching resume is written, then the replacement Editor publishes the ordinary notice and history entry.
+
+Whole-application shutdown retires this authority in the application's `prep_stop` callback before its supervised Editor stops. It does not emit a waiting or resume control and continues the existing terminal shutdown path.
+
+Frontends retain and dim the last scene without altering semantic state, and invalidate input capture scopes, composition and delayed actions when waiting begins. Commit and report replacement frames while still paused. Accept resume only for the current waiting token and exact committed replacement keyframe, with a newer generation than the retained scene. Old or duplicate controls cannot resume input. Fresh input is acquired only after resume; no raw input is queued or replayed. Outgoing reports and input must share the transport order, so previously admitted input precedes the replacement acknowledgement. This does not restore the agent session, drafts, or a disconnected transport.
 
 ### Wire shapes
 

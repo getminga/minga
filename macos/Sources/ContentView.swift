@@ -556,7 +556,11 @@ public struct ContentView<EditorSurface: View>: View {
     var encoder: OutboundActionEncoding? { encoderProvider() }
     var sendAction: ViewActionHandler<OutboundAction>? {
         guard let encoder else { return nil }
+        let epoch = gui.localEditorInputEpoch
+        let paused = gui.localEditorRecoveryPaused
+        let gui = self.gui
         return { action in
+            guard action.isRecoveryReport || (!paused && !gui.localEditorRecoveryPaused && gui.localEditorInputEpoch == epoch) else { return }
             encoder.send(action)
         }
     }
@@ -704,6 +708,18 @@ public struct ContentView<EditorSurface: View>: View {
                 )
                 .environment(\.themeColors, windowOverlayInput.currentTheme)
                 .frameNativeDrawProbe(domain: .windowOverlay, metrics: metrics)
+            }
+        }
+        .opacity(gui.localEditorRecoveryPaused ? 0.55 : 1)
+        .allowsHitTesting(!gui.localEditorRecoveryPaused)
+        .overlay {
+            if gui.localEditorRecoveryPaused {
+                Text("Reconnecting to the editor · input paused")
+                    .font(Typography.font(.body, weight: .semibold))
+                    .padding(Spacing.md)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.md))
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("minga.editor.reconnecting")
             }
         }
         .navigationTitle(focusedFile?.accessibilityName ?? chrome.title)

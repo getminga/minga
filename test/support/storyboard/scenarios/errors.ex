@@ -11,11 +11,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Errors do
   @spec entries() :: [Entry.t()]
   def entries do
     [
-      Entry.pending(
-        "errors.crash_reconnect",
-        4027,
-        "no surface ticket names the crash notice yet; the epic owns it"
+      Entry.built("errors.crash_reconnect",
+        start: [open: true, editor_restart: true],
+        reach: "",
+        recognize: &(&1.echo == "Editor restarted."),
+        checks: [
+          Check.new("only the local Editor restart is announced", fn model ->
+            assert model.echo == "Editor restarted."
+            model
+          end)
+        ]
       ),
+      Entry.frontend("errors.crash_reconnect.waiting", "edit.working"),
       Entry.built("errors.lsp_failed",
         start: [recovery_problem: :lsp],
         reach: "1",

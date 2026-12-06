@@ -278,6 +278,17 @@ defmodule Minga.Test.Storyboard.Session do
     |> seed_file_picker(project_opts[:project_server], inventory)
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
     |> open_start_file(Keyword.get(opts, :open, false))
+    |> seed_editor_restart(Keyword.get(opts, :editor_restart, false))
+  end
+
+  @spec seed_editor_restart(t(), boolean()) :: t()
+  defp seed_editor_restart(session, false), do: session
+
+  # This fixture presents the real notice workflow; Manager/Renderer tests prove when completion is delivered.
+  defp seed_editor_restart(%__MODULE__{ctx: %{editor: editor}} = session, true) do
+    send(editor, {:local_editor_recovered, 1})
+    _ = :sys.get_state(editor)
+    session
   end
 
   @spec home_window(EditorCase.editor_ctx()) :: MingaEditor.Window.id()

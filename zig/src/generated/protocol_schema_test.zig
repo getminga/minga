@@ -41,6 +41,7 @@ test "generated opcode constants match schema" {
     try std.testing.expectEqual(@as(u8, 0x1B), opcodes.OP_PRESENTATION_TARGET);
     try std.testing.expectEqual(@as(u8, 0x1C), opcodes.OP_PRESENTATION_OPERATION);
     try std.testing.expectEqual(@as(u8, 0x61), opcodes.OP_AGENT_DESKTOP_NOTIFICATION);
+    try std.testing.expectEqual(@as(u8, 0x63), opcodes.OP_LOCAL_EDITOR_RECOVERY);
     try std.testing.expectEqual(@as(u8, 0x18), opcodes.OP_PROTOCOL_ERROR);
     try std.testing.expectEqual(@as(u8, 0x50), opcodes.OP_SET_FONT);
     try std.testing.expectEqual(@as(u8, 0x51), opcodes.OP_SET_FONT_FALLBACK);
@@ -263,6 +264,7 @@ test "protocol re-exports generated opcode constants" {
     try std.testing.expectEqual(opcodes.OP_PRESENTATION_TARGET, protocol.OP_PRESENTATION_TARGET);
     try std.testing.expectEqual(opcodes.OP_PRESENTATION_OPERATION, protocol.OP_PRESENTATION_OPERATION);
     try std.testing.expectEqual(opcodes.OP_AGENT_DESKTOP_NOTIFICATION, protocol.OP_AGENT_DESKTOP_NOTIFICATION);
+    try std.testing.expectEqual(opcodes.OP_LOCAL_EDITOR_RECOVERY, protocol.OP_LOCAL_EDITOR_RECOVERY);
     try std.testing.expectEqual(opcodes.OP_PROTOCOL_ERROR, protocol.OP_PROTOCOL_ERROR);
     try std.testing.expectEqual(opcodes.OP_SET_FONT, protocol.OP_SET_FONT);
     try std.testing.expectEqual(opcodes.OP_SET_FONT_FALLBACK, protocol.OP_SET_FONT_FALLBACK);
@@ -486,6 +488,7 @@ test "protocol exposes generated opcode declarations" {
         if (!@hasDecl(protocol, "OP_PRESENTATION_TARGET")) @compileError("missing OP_PRESENTATION_TARGET");
         if (!@hasDecl(protocol, "OP_PRESENTATION_OPERATION")) @compileError("missing OP_PRESENTATION_OPERATION");
         if (!@hasDecl(protocol, "OP_AGENT_DESKTOP_NOTIFICATION")) @compileError("missing OP_AGENT_DESKTOP_NOTIFICATION");
+        if (!@hasDecl(protocol, "OP_LOCAL_EDITOR_RECOVERY")) @compileError("missing OP_LOCAL_EDITOR_RECOVERY");
         if (!@hasDecl(protocol, "OP_PROTOCOL_ERROR")) @compileError("missing OP_PROTOCOL_ERROR");
         if (!@hasDecl(protocol, "OP_SET_FONT")) @compileError("missing OP_SET_FONT");
         if (!@hasDecl(protocol, "OP_SET_FONT_FALLBACK")) @compileError("missing OP_SET_FONT_FALLBACK");

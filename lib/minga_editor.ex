@@ -1441,6 +1441,13 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  def handle_info({:local_editor_recovered, _token}, state) do
+    state =
+      MingaEditor.Shell.Traditional.NoticeWorkflow.publish_recorded(state, "Editor restarted.")
+
+    {:noreply, Renderer.render_or_async(state)}
+  end
+
   # ── TUI SPC leader timeout ──────────────────────────────────────────────
 
   def handle_info({:space_leader_timeout, generation}, state) do

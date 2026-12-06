@@ -449,49 +449,50 @@ struct MingaMenuCommands: Commands {
     let appState: AppState
 
     private var encoder: OutboundActionEncoding? { appState.encoder }
-    private var connected: Bool { encoder != nil }
+    private var connected: Bool { encoder != nil && !appState.gui.localEditorRecoveryPaused }
     private var latencyHUDState: LatencyHUDState { appState.gui.latencyHUDState }
 
     var body: some Commands {
+        let acquired = appState.menuInput.capture()
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") {
-                routeTextEditingCommand(.undo) { $0.send(.executeCommand(name: "undo")) }
+                routeTextEditingCommand(.undo, acquired: acquired) { $0.send(.executeCommand(name: "undo")) }
             }
             .keyboardShortcut("z", modifiers: .command)
             .disabled(!textEditingCommandIsAvailable(.undo))
             Button("Redo") {
-                routeTextEditingCommand(.redo) { $0.send(.executeCommand(name: "redo")) }
+                routeTextEditingCommand(.redo, acquired: acquired) { $0.send(.executeCommand(name: "redo")) }
             }
             .keyboardShortcut("z", modifiers: [.command, .shift])
             .disabled(!textEditingCommandIsAvailable(.redo))
         }
 
         CommandGroup(replacing: .pasteboard) {
-            Button("Cut") { routeTextEditingCommand(.cut) { $0.send(.commandCut) } }
+            Button("Cut") { routeTextEditingCommand(.cut, acquired: acquired) { $0.send(.commandCut) } }
                 .keyboardShortcut("x", modifiers: .command)
                 .disabled(!textEditingCommandIsAvailable(.cut))
-            Button("Copy") { routeTextEditingCommand(.copy) { $0.send(.commandCopy) } }
+            Button("Copy") { routeTextEditingCommand(.copy, acquired: acquired) { $0.send(.commandCopy) } }
                 .keyboardShortcut("c", modifiers: .command)
                 .disabled(!textEditingCommandIsAvailable(.copy))
-            Button("Paste") { routeTextEditingCommand(.paste) { $0.send(.pasteSystemClipboard) } }
+            Button("Paste") { routeTextEditingCommand(.paste, acquired: acquired) { $0.send(.pasteSystemClipboard) } }
                 .keyboardShortcut("v", modifiers: .command)
                 .disabled(!textEditingCommandIsAvailable(.paste))
         }
 
         CommandGroup(replacing: .textEditing) {
             Button("Select All") {
-                routeTextEditingCommand(.selectAll) { $0.send(.executeCommand(name: "select_all")) }
+                routeTextEditingCommand(.selectAll, acquired: acquired) { $0.send(.executeCommand(name: "select_all")) }
             }
             .keyboardShortcut("a", modifiers: .command)
             .disabled(!textEditingCommandIsAvailable(.selectAll))
         }
 
         CommandGroup(after: .textEditing) {
-            Button("Find…") { encoder?.send(.searchFocus(replaceMode: false)) }
+            Button("Find…") { appState.sendMenuAction(.searchFocus(replaceMode: false), acquired: acquired) }
                 .keyboardShortcut("f", modifiers: .command)
                 .disabled(!connected)
 
-            Button("Find and Replace…") { encoder?.send(.searchFocus(replaceMode: true)) }
+            Button("Find and Replace…") { appState.sendMenuAction(.searchFocus(replaceMode: true), acquired: acquired) }
                 .keyboardShortcut("h", modifiers: .command)
                 .disabled(!connected)
         }
@@ -500,29 +501,29 @@ struct MingaMenuCommands: Commands {
         // SwiftUI provides the default "New Window" item; we replace it with
         // "New Buffer" which opens an empty scratch buffer in the BEAM.
         CommandGroup(replacing: .newItem) {
-            Button("New Buffer") { encoder?.send(.executeCommand(name: "new_buffer")) }
+            Button("New Buffer") { appState.sendMenuAction(.executeCommand(name: "new_buffer"), acquired: acquired) }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!connected)
         }
 
         CommandGroup(after: .newItem) {
-            Button("Open…") { encoder?.send(.executeCommand(name: "open_file_dialog")) }
+            Button("Open…") { appState.sendMenuAction(.executeCommand(name: "open_file_dialog"), acquired: acquired) }
                 .keyboardShortcut("o", modifiers: .command)
                 .disabled(!connected)
 
             Divider()
 
-            Button("Save") { encoder?.send(.executeCommand(name: "save")) }
+            Button("Save") { appState.sendMenuAction(.executeCommand(name: "save"), acquired: acquired) }
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(!connected)
 
-            Button("Save As…") { encoder?.send(.executeCommand(name: "save_as_dialog")) }
+            Button("Save As…") { appState.sendMenuAction(.executeCommand(name: "save_as_dialog"), acquired: acquired) }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(!connected)
 
             Divider()
 
-            Button("Close Tab") { encoder?.send(.executeCommand(name: "quit")) }
+            Button("Close Tab") { appState.sendMenuAction(.executeCommand(name: "quit"), acquired: acquired) }
                 .keyboardShortcut("w", modifiers: .command)
                 .disabled(!connected)
         }
@@ -530,28 +531,28 @@ struct MingaMenuCommands: Commands {
         // View menu: these items join the system View menu (Enter Full Screen and the rest), before its toolbar
         // group, so the menu bar has one View menu. A CommandMenu("View") would add a second one beside it.
         CommandGroup(before: .toolbar) {
-            Button("Toggle File Tree") { encoder?.send(.togglePanel(panel: 0)) }
+            Button("Toggle File Tree") { appState.sendMenuAction(.togglePanel(panel: 0), acquired: acquired) }
                 .keyboardShortcut("b", modifiers: .command)
                 .disabled(!connected)
             // The modeline carries state, not panel toggles; these panels open from here by mouse and from their leader keys.
-            Button("Toggle Git Status") { encoder?.send(.togglePanel(panel: 2)) }
+            Button("Toggle Git Status") { appState.sendMenuAction(.togglePanel(panel: 2), acquired: acquired) }
                 .disabled(!connected)
-            Button("Show Messages") { encoder?.send(.executeCommand(name: "view_messages")) }
+            Button("Show Messages") { appState.sendMenuAction(.executeCommand(name: "view_messages"), acquired: acquired) }
                 .disabled(!connected)
-            Button("Show Warnings") { encoder?.send(.executeCommand(name: "view_warnings")) }
+            Button("Show Warnings") { appState.sendMenuAction(.executeCommand(name: "view_warnings"), acquired: acquired) }
                 .disabled(!connected)
-            Button("Toggle Conversation") { encoder?.send(.togglePanel(panel: 3)) }
+            Button("Toggle Conversation") { appState.sendMenuAction(.togglePanel(panel: 3), acquired: acquired) }
                 .disabled(!connected)
 
             Divider()
 
-            Button("Increase Font Size") { encoder?.send(.fontSizeAdjust(direction: 0x01)) }
+            Button("Increase Font Size") { appState.sendMenuAction(.fontSizeAdjust(direction: 0x01), acquired: acquired) }
                 .keyboardShortcut("+", modifiers: .command)
                 .disabled(!connected)
-            Button("Decrease Font Size") { encoder?.send(.fontSizeAdjust(direction: 0x00)) }
+            Button("Decrease Font Size") { appState.sendMenuAction(.fontSizeAdjust(direction: 0x00), acquired: acquired) }
                 .keyboardShortcut("-", modifiers: .command)
                 .disabled(!connected)
-            Button("Reset Font Size") { encoder?.send(.fontSizeAdjust(direction: 0x02)) }
+            Button("Reset Font Size") { appState.sendMenuAction(.fontSizeAdjust(direction: 0x02), acquired: acquired) }
                 .keyboardShortcut("0", modifiers: .command)
                 .disabled(!connected)
 
@@ -570,22 +571,22 @@ struct MingaMenuCommands: Commands {
         // Go menu: ⌘[ and ⌘] are the macOS aliases of ⌃O and ⌃I, which walk the jump list
         // (docs/design/keys.md). The BEAM owns the list; these items only name the command.
         CommandMenu("Go") {
-            Button("Back") { encoder?.send(.executeCommand(name: "jump_back")) }
+            Button("Back") { appState.sendMenuAction(.executeCommand(name: "jump_back"), acquired: acquired) }
                 .keyboardShortcut("[", modifiers: .command)
                 .disabled(!connected)
-            Button("Forward") { encoder?.send(.executeCommand(name: "jump_forward")) }
+            Button("Forward") { appState.sendMenuAction(.executeCommand(name: "jump_forward"), acquired: acquired) }
                 .keyboardShortcut("]", modifiers: .command)
                 .disabled(!connected)
         }
     }
 
-    private func routeTextEditingCommand(_ command: NativeTextCommandRouter.Command, fallback: (OutboundActionEncoding) -> Void) {
+    private func routeTextEditingCommand(_ command: NativeTextCommandRouter.Command, acquired: NativeMenuInputFence.Action, fallback: (OutboundActionEncoding) -> Void) {
         guard appState.gui.focusOwnerState.decodedOwner?.ownsActMenu != true else { return }
-        NativeMenuTextRouter.perform(command, encoder: encoder, fallback: fallback)
+        NativeMenuTextRouter.perform(command, acquired: acquired, encoder: encoder, fallback: fallback)
     }
 
     private func textEditingCommandIsAvailable(_ command: NativeTextCommandRouter.Command) -> Bool {
-        guard appState.gui.focusOwnerState.decodedOwner?.ownsActMenu != true else { return false }
+        guard !appState.gui.localEditorRecoveryPaused, appState.gui.focusOwnerState.decodedOwner?.ownsActMenu != true else { return false }
         return NativeMenuTextRouter.isAvailable(command, encoder: encoder)
     }
 }
@@ -613,6 +614,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coreApprovedQuit = false
     private var farewellStarted = false
     private var activeFilePanel: NSSavePanel?
+    private var localEditorInputMonitor: Any?
+    private var localEditorInputFloor: TimeInterval?
+    private var localEditorFreshKeys: Set<UInt16> = []
+    private var localEditorFreshButtons: Set<Int> = []
+    private var localEditorFreshScroll = false
 #if DEBUG
     private var drivenPanelDirectory: URL?
 #endif
@@ -643,6 +649,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        appState.menuInput.startObserving()
 #if DEBUG
         if driverSocketPath != nil {
             // A driven instance (#4656) records anatomy parts from the first view it builds, so every capture can export them.
@@ -818,6 +825,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.editorNSView?.focusPolicy.requestPresentationFocus() == true
         }
         self.dispatcher = disp
+        disp.onLocalEditorRecoveryChanged = { [weak self] waiting in
+            self?.localEditorRecoveryChanged(waiting: waiting)
+        }
+        localEditorInputMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+                       .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
+                       .otherMouseDragged, .mouseMoved, .mouseEntered, .mouseExited, .scrollWheel,
+                       .gesture, .magnify, .swipe, .rotate]
+        ) { [weak self] event in
+            guard let self else { return event }
+            return self.admitLocalEditorEvent(event)
+        }
 
         let quitCoordinator = ApplicationQuitCoordinator(
             sendRequest: { [weak self] requestID in
@@ -932,6 +951,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func localEditorRecoveryChanged(waiting: Bool) {
+        localEditorFreshKeys.removeAll()
+        localEditorFreshButtons.removeAll()
+        localEditorFreshScroll = false
+        if waiting {
+            encoder?.setLocalEditorInputPaused(true)
+            desktopAgentNotifications?.setLocalEditorInputPaused(true)
+            editorNSView?.localEditorRecoveryChanged(waiting: true)
+            appState.menuInput.retireTracking(mainMenu: NSApp.mainMenu)
+            applicationQuitCoordinator?.cancelLocalEditorRequest()
+            activeFilePanel?.cancel(nil)
+            dismissInputRejection()
+        } else {
+            let now = ProcessInfo.processInfo.systemUptime
+            localEditorInputFloor = now
+            appState.menuInput.resume(at: now)
+            editorNSView?.localEditorRecoveryChanged(waiting: false)
+            desktopAgentNotifications?.setLocalEditorInputPaused(false)
+            encoder?.setLocalEditorInputPaused(false)
+        }
+    }
+
+    private func admitLocalEditorEvent(_ event: NSEvent) -> NSEvent? {
+        guard !appState.gui.localEditorRecoveryPaused else { return nil }
+        guard let floor = localEditorInputFloor else {
+            appState.menuInput.observeAdmittedEvent(event)
+            return event
+        }
+        guard event.timestamp >= floor else { return nil }
+        if event.type == .keyDown {
+            if event.isARepeat && !localEditorFreshKeys.contains(event.keyCode) { return nil }
+            if !event.isARepeat { localEditorFreshKeys.insert(event.keyCode) }
+        } else if event.type == .keyUp {
+            localEditorFreshKeys.remove(event.keyCode)
+        }
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            localEditorFreshButtons.insert(event.buttonNumber)
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            guard localEditorFreshButtons.remove(event.buttonNumber) != nil else { return nil }
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            guard localEditorFreshButtons.contains(event.buttonNumber) else { return nil }
+        case .scrollWheel:
+            if event.phase == .began || event.phase == .mayBegin { localEditorFreshScroll = true }
+            if !event.phase.isEmpty || !event.momentumPhase.isEmpty {
+                guard localEditorFreshScroll else { return nil }
+            }
+        default:
+            break
+        }
+        appState.menuInput.observeAdmittedEvent(event)
+        return event
+    }
+
 #if DEBUG
     /// Opens the debug control socket when `MINGA_DRIVER_SOCKET` names one (#4656). The window then presents while covered, so `minga-drive` can run many instances side by side without any of them on top.
     private func startDriverSocketIfRequested(editor: EditorNSView) {
@@ -940,7 +1013,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editor.focusPolicy.activatesApplication = false
         // Named targets (#4664) read SwiftUI's accessibility elements, which SwiftUI builds only once accessibility is asked for.
         DriverAccessibility.enable()
-        let controller = DriverController(session: DriverSession(editor: editor, quit: { NSApp.terminate(nil) }, observedPanelDirectory: { [weak self] panel in
+        let controller = DriverController(session: DriverSession(editor: editor, menuInput: appState.menuInput, quit: { NSApp.terminate(nil) }, observedPanelDirectory: { [weak self] panel in
             guard let self, self.activeFilePanel === panel else { return nil }
             return self.drivenPanelDirectory ?? panel.directoryURL
         }))
@@ -1103,9 +1176,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if appState.gui.localEditorRecoveryPaused { return .terminateCancel }
         if coreLifecycle?.startupHasTimedOut == true || coreApprovedQuit { return .terminateNow }
         let coreIsLive = coreConnectionIsLive
             && (beamManager.map { !$0.isShuttingDown && $0.hasLiveProcess } ?? true)
+        if coreIsLive && !appState.menuInput.currentMenuInvocationIsAllowed { return .terminateCancel }
         return ApplicationTerminationPolicy.reply(
             coreIsLive: coreIsLive,
             waitingForFirstFrame: coreLifecycle?.isAwaitingFirstFrame == true,
@@ -1158,11 +1233,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func presentFileDialog(_ request: NativeFileDialogRequest) {
+        guard !appState.gui.localEditorRecoveryPaused else { return }
         guard activeFilePanel == nil else {
             encoder?.send(.fileDialogResult(requestID: request.requestID, outcome: 0, paths: []))
             return
         }
         guard let requestEncoder = encoder else { return }
+        let inputEpoch = appState.gui.localEditorInputEpoch
 
         let panel: NSSavePanel
         switch request.kind {
@@ -1197,12 +1274,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let panel, self.activeFilePanel === panel {
                 self.activeFilePanel = nil
             }
-            self.sendFileDialogResult(
-                request,
-                response: response,
-                panel: panel,
-                encoder: requestEncoder
-            )
+            if self.appState.gui.localEditorInputEpoch == inputEpoch && !self.appState.gui.localEditorRecoveryPaused {
+                self.sendFileDialogResult(
+                    request,
+                    response: response,
+                    panel: panel,
+                    encoder: requestEncoder
+                )
+            }
             self.editorNSView?.focusPolicy.endNativeModalAndRestore()
         }
 
@@ -1279,6 +1358,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let monitor = localEditorInputMonitor { NSEvent.removeMonitor(monitor) }
+        localEditorInputMonitor = nil
+        appState.menuInput.stopObserving()
         if let window = profileEditorWindow {
             appState.editorWindowFrame?.save(window)
         }
@@ -1291,7 +1373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Handles file URLs in the existing SwiftUI scene without replacing its native window.
     func openFileURL(_ url: URL) {
-        guard url.isFileURL else { return }
+        guard url.isFileURL, !appState.gui.localEditorRecoveryPaused else { return }
         // Forward the supplied path unchanged. Foundation standardization can change the spelling that identifies an existing buffer and its swap.
         if acceptsOpenRequests, let encoder {
             encoder.send(.openFile(path: url.path))
@@ -1539,6 +1621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.dismissInputRejection()
                 self.protocolConnection = nil
                 self.outboundConnectionState.install(id: connectionID)
+                self.retireLocalEditorRecoveryInput()
                 self.dispatcher?.replaceConnection(with: connectionID)
                 self.editorNSView?.invalidateConnection()
                 self.appState.encoder = nil
@@ -1651,6 +1734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func retireProtocolConnection() {
+        retireLocalEditorRecoveryInput()
         coreConnectionIsLive = false
         desktopAgentNotifications?.retireConnection()
         outboundConnectionState.retire()
@@ -1661,6 +1745,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appState.encoder = nil
         appState.gui.settingsState.sendAction = nil
         editorNSView?.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
+    }
+
+    private func retireLocalEditorRecoveryInput() {
+        guard appState.gui.localEditorRecoveryPaused || localEditorInputFloor != nil else { return }
+        appState.menuInput.retireTracking(mainMenu: NSApp.mainMenu)
+        let now = ProcessInfo.processInfo.systemUptime
+        appState.menuInput.resume(at: now)
+        appState.gui.setLocalEditorRecoveryPaused(false)
+        desktopAgentNotifications?.setLocalEditorInputPaused(false)
+        editorNSView?.retireLocalEditorRecoveryInput()
+        localEditorInputFloor = now
+        localEditorFreshKeys.removeAll()
+        localEditorFreshButtons.removeAll()
+        localEditorFreshScroll = false
     }
 
     func keepWaitingForStartup() {

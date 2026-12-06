@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 86
+  def protocol_version, do: 87
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -80,6 +80,8 @@ defmodule Minga.Protocol.Opcodes do
   def presentation_operation, do: 0x1C
   @spec agent_desktop_notification() :: non_neg_integer()
   def agent_desktop_notification, do: 0x61
+  @spec local_editor_recovery() :: non_neg_integer()
+  def local_editor_recovery, do: 0x63
   @spec protocol_error() :: non_neg_integer()
   def protocol_error, do: 0x18
 

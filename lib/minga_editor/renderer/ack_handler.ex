@@ -17,7 +17,10 @@ defmodule MingaEditor.Renderer.AckHandler do
       state = State.acknowledge_text_presentations(state, output)
       FrameHandler.send_receipt(state.editor_pid, output, seq, lease.attempt.intent)
 
-      state |> FrameHandler.commit_output(output) |> FrameHandler.advance()
+      state
+      |> FrameHandler.commit_output(output)
+      |> State.complete_local_recovery(lease)
+      |> FrameHandler.advance()
     else
       {:noreply, state}
     end

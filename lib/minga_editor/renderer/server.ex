@@ -44,7 +44,7 @@ defmodule MingaEditor.Renderer.Server do
 
   def cast_snapshot(server, %Submission{} = submission, frame_seq)
       when is_integer(frame_seq) and frame_seq >= 0 do
-    GenServer.cast(server, {:render, submission, frame_seq, monotonic_now()})
+    GenServer.cast(server, {:render, submission, frame_seq, monotonic_now(), self()})
   end
 
   @doc "Runs one frame synchronously; its receipt reports the actual reserved wire sequence."
@@ -125,7 +125,7 @@ defmodule MingaEditor.Renderer.Server do
   @doc "Routes a typed frontend frame status to the renderer."
   @spec frame_status(GenServer.server(), MingaEditor.Frontend.Protocol.input_event()) :: :ok
   def frame_status(server \\ __MODULE__, status) do
-    send(server, {:frame_status, status})
+    send(server, {:frame_status, status, self()})
     :ok
   end
 
@@ -178,7 +178,17 @@ defmodule MingaEditor.Renderer.Server do
           :ok
   def cast_recovery(server, kind, %Submission{} = submission, frame_seq)
       when kind in [:connection, :keyframe] and is_integer(frame_seq) and frame_seq >= 0,
-      do: GenServer.cast(server, {:recover, kind, submission, frame_seq, monotonic_now()})
+      do: GenServer.cast(server, {:recover, kind, submission, frame_seq, monotonic_now(), self()})
+
+  @doc "Resets a live connection with authority correlated to the actual attaching Editor."
+  @spec cast_editor_reset(
+          GenServer.server(),
+          GenServer.server(),
+          Submission.t(),
+          non_neg_integer()
+        ) :: :ok
+  def cast_editor_reset(server, manager, %Submission{} = submission, seq),
+    do: GenServer.cast(server, {:editor_reset, manager, submission, seq, monotonic_now(), self()})
 
   @impl true
   @spec init(keyword()) :: {:ok, t()}
@@ -215,6 +225,14 @@ defmodule MingaEditor.Renderer.Server do
     do: {:reply, State.text_interaction_reader(state), state}
 
   def handle_call(
+        {:text_presentation_state, _, _, _},
+        {caller, _},
+        %State{local_editor: {_, editor, _}} = state
+      )
+      when caller != editor,
+      do: {:reply, {:error, :unknown}, state}
+
+  def handle_call(
         {:text_presentation_state, window_id, presentation_id, lifecycle},
         _from,
         state
@@ -225,8 +243,23 @@ defmodule MingaEditor.Renderer.Server do
     end
   end
 
-  def handle_call({:request_recovery, failed_generation, last_applied_frame_seq}, _from, state),
-    do: RecoveryHandler.request(state, failed_generation, last_applied_frame_seq)
+  def handle_call(
+        {:request_recovery, failed_generation, last_applied_frame_seq},
+        {caller, _},
+        state
+      ) do
+    if State.submission_owner?(state, caller),
+      do: RecoveryHandler.request(state, failed_generation, last_applied_frame_seq),
+      else: {:reply, :stale, state}
+  end
+
+  def handle_call(
+        {:record_adaptation, _, _, _, _, _, _},
+        {caller, _},
+        %State{local_editor: {_, editor, _}} = state
+      )
+      when caller != editor,
+      do: {:reply, :error, state}
 
   def handle_call(
         {:record_adaptation, generation, frame_seq, dimension, rejected_value, adapted_value,
@@ -248,6 +281,14 @@ defmodule MingaEditor.Renderer.Server do
       {:error, unchanged} -> {:reply, :error, unchanged}
     end
   end
+
+  def handle_call({kind, _, _, _}, {caller, _}, %State{local_editor: {_, editor, _}} = state)
+      when caller != editor and kind in [:reset_keyframe, :reset_connection],
+      do: {:reply, :ok, state}
+
+  def handle_call({kind, _, _, _}, {caller, _}, %State{local_editor: {_, editor, _}} = state)
+      when caller != editor and kind in [:reset_keyframe_sync, :reset_sync, :render_sync],
+      do: {:reply, {:error, RuntimeError.exception("stale Editor generation")}, state}
 
   def handle_call({:reset_keyframe, submission, seq, pushed_at}, {caller, _tag}, state) do
     {state, intent, seq} = receive_submission(state, submission, seq, caller)
@@ -275,24 +316,54 @@ defmodule MingaEditor.Renderer.Server do
   end
 
   @impl true
-  def handle_cast({:render, submission, seq, pushed_at}, state) do
-    {state, intent, seq} = receive_submission(state, submission, seq, state.editor_pid)
-    FrameHandler.enqueue(state, intent, seq, pushed_at)
+  def handle_cast({:editor_reset, manager, submission, seq, pushed_at, editor}, state) do
+    case FrontendManager.bind_editor(manager, editor) do
+      {:ok, token} ->
+        state = State.bind_local_editor(state, manager, editor, token)
+        {state, intent, seq} = receive_submission(state, submission, seq, editor)
+        {:reply, :ok, state} = RecoveryHandler.reset(state, intent, seq, pushed_at)
+        {:noreply, state}
+
+      :stale ->
+        {:noreply, state}
+    end
   end
 
-  def handle_cast({:recover, kind, submission, seq, pushed_at}, state) do
-    {state, intent, seq} = receive_submission(state, submission, seq, state.editor_pid)
+  def handle_cast({:render, submission, seq, pushed_at, caller}, state) do
+    if State.submission_owner?(state, caller) do
+      {state, intent, seq} = receive_submission(state, submission, seq, state.editor_pid)
+      FrameHandler.enqueue(state, intent, seq, pushed_at)
+    else
+      {:noreply, state}
+    end
+  end
 
-    {:reply, :ok, state} =
-      case kind do
-        :connection -> RecoveryHandler.reset(state, intent, seq, pushed_at)
-        :keyframe -> RecoveryHandler.keyframe(state, intent, seq, pushed_at)
-      end
+  def handle_cast({:recover, kind, submission, seq, pushed_at, caller}, state) do
+    if State.submission_owner?(state, caller) do
+      {state, intent, seq} = receive_submission(state, submission, seq, state.editor_pid)
 
-    {:noreply, state}
+      {:reply, :ok, state} =
+        case kind do
+          :connection -> RecoveryHandler.reset(state, intent, seq, pushed_at)
+          :keyframe -> RecoveryHandler.keyframe(state, intent, seq, pushed_at)
+        end
+
+      {:noreply, state}
+    else
+      {:noreply, state}
+    end
   end
 
   @impl true
+  def handle_info({:frame_status, status, caller}, state) do
+    if State.submission_owner?(state, caller),
+      do: FrameHandler.dispatch({:frame_status, status}, state),
+      else: {:noreply, state}
+  end
+
+  def handle_info({:frame_status, _}, %State{local_editor: {_, _, _}} = state),
+    do: {:noreply, state}
+
   def handle_info(message, state), do: FrameHandler.dispatch(message, state)
 
   @spec receive_submission(t(), Submission.t(), non_neg_integer(), State.editor_ref()) ::

@@ -30,6 +30,10 @@ defmodule Minga.Runtime.Supervisor do
     Supervisor.start_link(__MODULE__, opts, name: name)
   end
 
+  @doc "Retires frontend recovery before the application stops the runtime tree."
+  @spec prepare_shutdown() :: :ok
+  def prepare_shutdown, do: MingaEditor.Frontend.Manager.prepare_shutdown()
+
   @impl true
   @spec init(keyword()) :: {:ok, {Supervisor.sup_flags(), [Supervisor.child_spec()]}}
   def init(opts) do

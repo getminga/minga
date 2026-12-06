@@ -96,6 +96,7 @@ enum RenderCommand: Sendable {
     case protocolError(message: String)
     case applicationQuitResponse(ApplicationQuitResponse)
     case agentDesktopNotification(AgentDesktopNotification)
+    case localEditorRecovery(token: UInt64, waiting: Bool, generation: UInt32, frameSeq: UInt32)
     case guiRequest(NativeFileDialogRequest)
     case guiFileLocationAction(NativeFileLocationAction)
     case setFont(family: String, size: UInt16, ligatures: Bool, weight: UInt8)
@@ -614,6 +615,17 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         default: throw ProtocolDecodeError.malformed
         }
         return (.agentDesktopNotification(notification), 18)
+
+    case .localEditorRecovery:
+        guard data.endIndex >= rest + 17 else { throw ProtocolDecodeError.malformed }
+        let phase = data[rest]
+        let token = try readU64(data, rest + 1)
+        let generation = try readU32(data, rest + 9)
+        let sequence = try readU32(data, rest + 13)
+        guard token != 0,
+              (phase == 1 && generation == 0 && sequence == 0) ||
+                (phase == 2 && generation != 0 && sequence != 0) else { throw ProtocolDecodeError.malformed }
+        return (.localEditorRecovery(token: token, waiting: phase == 1, generation: generation, frameSeq: sequence), 18)
 
     case .setCursorShape:
         guard data.count >= rest + 1 else { throw ProtocolDecodeError.malformed }

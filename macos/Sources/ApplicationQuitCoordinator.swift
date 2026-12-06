@@ -226,6 +226,13 @@ final class ApplicationQuitCoordinator {
         transportClosed = false
     }
 
+    /// The local editor owner was replaced, but the core and its transport remain alive.
+    func cancelLocalEditorRequest() {
+        guard state != .idle else { return }
+        state = .idle
+        finish(approved: false)
+    }
+
     /// Records ordered reader closure without confusing it with process death in bundle mode.
     @discardableResult
     func transportDidDisconnect() -> CoreExitDisposition? {

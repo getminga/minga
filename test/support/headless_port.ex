@@ -376,6 +376,11 @@ defmodule Minga.Test.HeadlessPort do
     {:reply, :ok, %{state | subscribers: subscribers}}
   end
 
+  def handle_call(:attach_editor, {pid, _}, state),
+    do: handle_call({:subscribe, pid}, nil, state)
+
+  def handle_call({:bind_editor, _editor}, _from, state), do: {:reply, {:ok, nil}, state}
+
   def handle_call(:terminal_size, _from, state) do
     {:reply, {state.width, state.height}, state}
   end

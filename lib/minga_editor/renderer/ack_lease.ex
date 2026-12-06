@@ -4,13 +4,14 @@ defmodule MingaEditor.Renderer.AckLease do
   alias MingaEditor.Renderer.FrameAttempt
 
   @enforce_keys [:attempt, :generation, :timer_ref, :output]
-  defstruct [:attempt, :generation, :timer_ref, :output]
+  defstruct [:attempt, :generation, :timer_ref, :output, :local_recovery]
 
   @type t :: %__MODULE__{
           attempt: FrameAttempt.t(),
           generation: non_neg_integer(),
           timer_ref: reference(),
-          output: Input.t()
+          output: Input.t(),
+          local_recovery: {GenServer.server(), pid(), pos_integer()} | nil
         }
   @spec start(FrameAttempt.t(), Input.t(), pos_integer()) :: t()
   def start(%FrameAttempt{} = attempt, %Input{} = output, timeout_ms)

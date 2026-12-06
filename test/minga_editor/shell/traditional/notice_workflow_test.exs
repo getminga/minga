@@ -129,6 +129,28 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
     assert state.shell_runtime.state.notice.message == "Saved"
   end
 
+  test "local restart notice records one history row and dismissal does not remove it" do
+    state = base_state()
+    assert :ok = Minga.Events.subscribe(:log_message, state.extension_surfaces.events_registry)
+    id = state.render.message_store.next_id
+    state = NoticeWorkflow.publish_recorded(state, "Editor restarted.")
+
+    assert state.shell_runtime.state.notice.message == "Editor restarted."
+
+    assert_receive {:minga_event, :log_message,
+                    %Minga.Events.LogMessageEvent{text: "Editor restarted.", stored_by: owner}}
+
+    assert owner == self()
+    assert state.render.message_store.next_id == id + 1
+
+    assert {:value, %{text: "Editor restarted."}} =
+             MingaEditor.UI.Panel.MessageStore.row(state.render.message_store, id)
+
+    dismissed = NoticeWorkflow.dismiss(state)
+    assert dismissed.shell_runtime.state.notice.message == nil
+    assert dismissed.render.message_store == state.render.message_store
+  end
+
   test "active operation feedback owns the lane and hidden notices are not retained" do
     state = base_state()
     assert :ok = Minga.Events.subscribe(:log_message, state.extension_surfaces.events_registry)
@@ -161,6 +183,23 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
              OperationFeedback.fetch(state.feedback.operation_feedback, operation.id)
 
     assert retained_operation.message == "Formatting"
+
+    id = state.render.message_store.next_id
+    recovered = NoticeWorkflow.publish_recorded(state, "Editor restarted.")
+    assert recovered.feedback.operation_feedback == operation_feedback
+    assert recovered.shell_runtime.state.notice.message == nil
+    assert recovered.render.message_store.next_id == id + 1
+
+    assert {:value, %{text: "Editor restarted."}} =
+             MingaEditor.UI.Panel.MessageStore.row(recovered.render.message_store, id)
+
+    assert_receive {:minga_event, :log_message,
+                    %Minga.Events.LogMessageEvent{text: "Editor restarted.", stored_by: owner}}
+
+    assert owner == self()
+
+    refute_received {:minga_event, :log_message,
+                     %Minga.Events.LogMessageEvent{text: "Editor restarted."}}
   end
 
   # The indirection lets runtime boundary tests pass intentionally invalid typed values.

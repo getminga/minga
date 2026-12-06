@@ -47,6 +47,9 @@ type frontend struct {
 	fixed                *gtk.Fixed
 	overlays             *gtk.Fixed
 	backdrop             *gtk.DrawingArea
+	recoveryLabel        *gtk.Label
+	recoveryShade        *gtk.Box
+	inputFence           localInputFence
 	font                 *pango.FontDescription
 	frames               frame.State
 	scene                scene
@@ -71,6 +74,13 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 		presentations: make(map[uint64]uint16), send: send, stop: stop,
 		overlays: gtk.NewFixed(),
 	}
+	// The same main context publishes frames, admits user input and sends their status in FIFO order.
+	f.send = func(packet []byte) bool {
+		if f.frames.WaitingForEditor() && !protocol.RecoveryReport(packet) {
+			return false
+		}
+		return send(packet)
+	}
 	f.window.SetTitle("Minga")
 	header := gtk.NewHeaderBar()
 	header.SetShowTitleButtons(true)
@@ -83,6 +93,23 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 	root.AddOverlay(f.overlays)
 	root.SetMeasureOverlay(f.overlays, false)
 	root.SetClipOverlay(f.overlays, true)
+	f.recoveryShade = gtk.NewBox(gtk.OrientationVertical, 0)
+	f.recoveryShade.SetHAlign(gtk.AlignFill)
+	f.recoveryShade.SetVAlign(gtk.AlignFill)
+	f.recoveryShade.SetCanTarget(false)
+	f.recoveryShade.AddCSSClass("minga-recovery-shade")
+	f.recoveryShade.SetVisible(false)
+	root.AddOverlay(f.recoveryShade)
+	root.SetMeasureOverlay(f.recoveryShade, false)
+	f.recoveryLabel = gtk.NewLabel(protocol.LocalEditorRecoveryMessage)
+	f.recoveryLabel.SetHAlign(gtk.AlignCenter)
+	f.recoveryLabel.SetVAlign(gtk.AlignCenter)
+	f.recoveryLabel.AddCSSClass("minga-popover")
+	f.recoveryLabel.AddCSSClass("minga-recovery-label")
+	f.recoveryLabel.SetCanTarget(false)
+	f.recoveryLabel.SetVisible(false)
+	root.AddOverlay(f.recoveryLabel)
+	root.SetMeasureOverlay(f.recoveryLabel, false)
 	f.window.SetChild(root)
 	f.backdrop.SetFocusable(true)
 	f.backdrop.SetDrawFunc(func(_ *gtk.DrawingArea, cr *cairo.Context, _, _ int) { f.drawBackdrop(cr) })
@@ -153,6 +180,7 @@ func (f *frontend) accept(commands []protocol.Command) {
 			f.stop()
 			return
 		case protocol.CommandProtocolError:
+			f.recoveryLabel.SetVisible(false)
 			f.failed = true
 			f.input.invalidate()
 			f.window.SetChild(gtk.NewLabel("Minga cannot start: " + command.ProtocolError))
@@ -212,6 +240,8 @@ func (f *frontend) handleResult(result frame.Result) {
 
 func (f *frontend) sideChannel(command protocol.Command) {
 	switch command.Kind {
+	case protocol.CommandLocalEditorRecovery:
+		f.localEditorRecoveryChanged()
 	case protocol.CommandSetTitle:
 		f.scene.title = command.Title
 		f.window.SetTitle(command.Title)
@@ -220,6 +250,40 @@ func (f *frontend) sideChannel(command protocol.Command) {
 		f.backdrop.QueueDraw()
 	case protocol.CommandClipboardWrite:
 		f.window.Clipboard().SetText(command.ClipboardText)
+	}
+}
+
+func (f *frontend) localEditorRecoveryChanged() {
+	waiting := f.frames.WaitingForEditor()
+	f.input.invalidate()
+	f.input.recoveryEpoch = f.input.epoch
+	f.inputFence.setWaiting(waiting)
+	if waiting {
+		// Cancel GTK's own press/gesture state as well as our callbacks. Reset is not a focus change.
+		resetInputControllers(f.overlays)
+		for _, pane := range f.panes {
+			pane.endDrag()
+			pane.wheelX, pane.wheelY = 0, 0
+		}
+		f.collectPresentations()
+		f.queueFocusedPane()
+	} else {
+		f.applyFocus()
+	}
+	f.recoveryShade.SetVisible(waiting)
+	f.recoveryLabel.SetVisible(waiting)
+}
+
+func resetInputControllers(widget gtk.Widgetter) {
+	w := gtk.BaseWidget(widget)
+	controllers := w.ObserveControllers()
+	for n := range controllers.NItems() {
+		if controller, ok := controllers.Item(n).Cast().(gtk.EventControllerer); ok {
+			gtk.BaseEventController(controller).Reset()
+		}
+	}
+	for child := w.FirstChild(); child != nil; child = gtk.BaseWidget(child).NextSibling() {
+		resetInputControllers(child)
 	}
 }
 
@@ -388,7 +452,7 @@ func (f *frontend) owner() generated.GuiFocusOwnerFields {
 }
 
 func (f *frontend) applyFocus() {
-	if f.failed || !f.window.IsActive() {
+	if f.failed || f.frames.WaitingForEditor() || !f.window.IsActive() {
 		return
 	}
 	owner := f.owner()

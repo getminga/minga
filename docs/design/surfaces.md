@@ -259,7 +259,7 @@ Only needs-you escalates, and nothing steals focus.
 - **Every error names its next step.** A notice says what happened and what you can do, for example "elixir-ls failed to start · SPC c l r restart · SPC c l i log".
 - **Notices act through leader keys only.** A notice in the echo area never takes bare keys, because you may be typing in a file and bare letters stay Vim there. Actions are existing bindings (`SPC c l r` restart, `SPC c l i` log, `SPC c l I` manage tools, `SPC f p` open config, `SPC h r` reload, `SPC b m` messages). `esc` dismisses a notice in Normal mode only.
 - **Problems that last stay in the modeline.** A failed language server or a config that did not load shows a persistent segment until it is fixed. It takes precedence during truncation and is always available in Inspect modeline when the row is too small.
-- **Crash notices name what restarted.** After a supervised restart the frontend reconnects with your work still on screen, then says what restarted: "Minga's session restarted after a crash; your files and tasks are intact.", or the editor core. The BEAM reports which supervised part restarted.
+- **A local Editor restart pauses input.** The frontend keeps the last committed scene dimmed with "Reconnecting to the editor · input paused". Actions during the interruption are discarded, never queued or replayed. Only the exact replacement frame acknowledgement and matching resume control restore fresh input. The replacement Editor then says "Editor restarted." in the echo area and Messages. This notice does not promise that files, tasks, sessions or drafts were restored. To continue an earlier agent session, explicitly use `SPC a S h` (Resume a session).
 
 ## Quitting
 

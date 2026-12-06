@@ -62,6 +62,9 @@ final class EditorNSView: MTKView {
     /// BEAM connection from sending its drag or release to another.
     private var inputConnectionGeneration: UInt64 = 0
     private var inputEnabled = true
+    private var localRecoveryInputFloor: TimeInterval?
+    private var localRecoveryFreshKeys: Set<UInt16> = []
+    private var localRecoveryDragEpoch: UInt64?
     private var leftMousePressActive = false
     private var rightMousePressActive = false
     private var middleMousePressActive = false
@@ -674,6 +677,7 @@ final class EditorNSView: MTKView {
 
     /// Discards every local interaction tied to the replaced BEAM and disables input.
     func invalidateConnection() {
+        retireLocalEditorRecoveryInput()
         invalidatePresentationAvailability()
         cancelPendingCapacityRedraw()
         self.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
@@ -718,6 +722,63 @@ final class EditorNSView: MTKView {
         setLinkCursorActive(false)
         hideDropHighlight()
     }
+
+    /// Revokes native interaction authority without retiring the transport or changing committed focus.
+    func localEditorRecoveryChanged(waiting: Bool) {
+        focusPolicy.setLocalEditorInputPaused(waiting)
+        localRecoveryFreshKeys.removeAll()
+        localRecoveryDragEpoch = nil
+        if waiting {
+            inputConnectionGeneration &+= 1
+            textGestureWindows.removeAll()
+            pendingHorizontalPans.removeAll()
+            lastTextHover = nil
+            consumeLeftGestureTail = true
+            consumeRightGestureTail = true
+            consumeMiddleGestureTail = true
+            leftMousePressActive = false
+            rightMousePressActive = false
+            middleMousePressActive = false
+            controlClickIsSecondary = false
+            leftMouseDownPoint = nil
+            leftMouseDragStarted = false
+            thumbDragSession = nil
+            scrollIndicatorTarget = nil
+            isDraggingScrollIndicator = false
+            scrollIndicatorDragOffset = nil
+            dividerDragState = .none
+            cancelIMEComposition()
+            hardResetSmoothScroll()
+            foldTransition = nil
+            _ = spaceLeader.cancel()
+            clearOptimisticTextInputMode()
+            hideDropHighlight()
+            invalidateAccessibilityConnection()
+        } else {
+            localRecoveryInputFloor = ProcessInfo.processInfo.systemUptime
+            invalidateAccessibilityConnection()
+        }
+        needsDisplay = true
+    }
+
+    /// A transport retirement is not a matching local resume and must not reclaim native focus.
+    func retireLocalEditorRecoveryInput() {
+        let wasPaused = focusPolicy.localEditorInputPaused
+        if wasPaused { focusPolicy.setLocalEditorInputPaused(false, restoreFocus: false) }
+        if wasPaused || localRecoveryInputFloor != nil {
+            localRecoveryInputFloor = ProcessInfo.processInfo.systemUptime
+            localRecoveryFreshKeys.removeAll()
+            localRecoveryDragEpoch = nil
+        }
+    }
+
+    private func localEditorInputAllowed(_ event: NSEvent) -> Bool {
+        guard !dispatcher.guiState.localEditorRecoveryPaused else { return false }
+        if let floor = localRecoveryInputFloor, event.timestamp < floor { return false }
+        return true
+    }
+
+    var localEditorInputEpoch: UInt64 { dispatcher.guiState.localEditorInputEpoch }
 
     /// Enables input only after replacement transport construction succeeds.
     func installConnectionEncoder(_ encoder: OutboundActionEncoding) {
@@ -1839,6 +1900,7 @@ final class EditorNSView: MTKView {
     /// Modified variants (Cmd+Shift+M, Cmd+Option+Q, etc.) still route
     /// to the BEAM so user keybindings work.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard localEditorInputAllowed(event) else { return true }
         // When a field editor (NSTextView) is active (e.g., workspace rename
         // TextField, or any SwiftUI text input), yield so the field editor
         // handles Cmd+A, Cmd+C, Cmd+Z, etc. through the normal responder chain.
@@ -1855,6 +1917,11 @@ final class EditorNSView: MTKView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
+        if localRecoveryInputFloor != nil {
+            if event.isARepeat && !localRecoveryFreshKeys.contains(event.keyCode) { return }
+            if !event.isARepeat { localRecoveryFreshKeys.insert(event.keyCode) }
+        }
         // A key acts on the layout the BEAM committed, so a fold in motion shows its final state first, as in the terminal.
         endFoldTransition()
         resetCursorBlink()
@@ -2028,6 +2095,8 @@ final class EditorNSView: MTKView {
     }
 
     override func keyUp(with event: NSEvent) {
+        localRecoveryFreshKeys.remove(event.keyCode)
+        guard localEditorInputAllowed(event) else { return }
         heldReviewKeys.remove(event.keyCode)
         heldTasksKeys.remove(event.keyCode)
         // Key-up uses physical identity, even if modifiers changed while held.
@@ -2037,6 +2106,7 @@ final class EditorNSView: MTKView {
     }
 
     override func flagsChanged(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         // Cmd press/release while the pointer is stationary still needs to update
         // the go-to-definition link preview (#2630): pressing Cmd over a symbol
         // should underline it and show the hand cursor, and releasing Cmd should
@@ -2163,6 +2233,7 @@ final class EditorNSView: MTKView {
     // MARK: - Mouse
 
     override func mouseDown(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         // Drop pointer input while a live resize is in flight (#2655, AC5): the view
         // geometry is changing and the on-screen content is a crop of the last committed
         // frame, so a hit-test would map against stale, in-flux geometry. Events are
@@ -2253,6 +2324,7 @@ final class EditorNSView: MTKView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         if controlClickIsSecondary {
             controlClickIsSecondary = false
             secondaryMouseUp(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags.subtracting(.control)))
@@ -2288,12 +2360,14 @@ final class EditorNSView: MTKView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         // Hit-tested against the frame on screen first, as in mouseDown.
         defer { endFoldTransition() }
         secondaryMouseDown(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags))
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         secondaryMouseUp(with: event, modifiers: KeyPressIdentity.modifierBits(from: event.modifierFlags))
     }
 
@@ -2348,6 +2422,7 @@ final class EditorNSView: MTKView {
     }
 
     override func otherMouseDown(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         if reviewPane(at: convert(event.locationInWindow, from: nil)) != nil {
             consumeMiddleGestureTail = true
             return
@@ -2379,6 +2454,7 @@ final class EditorNSView: MTKView {
     }
 
     override func otherMouseUp(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         if consumeMiddleGestureTail {
             consumeMiddleGestureTail = false
             middleMousePressActive = false
@@ -2392,6 +2468,7 @@ final class EditorNSView: MTKView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         guard !consumeLeftGestureTail, !controlClickIsSecondary else { return }
         guard !inLiveResize else { return }
         if isDraggingScrollIndicator {
@@ -2413,6 +2490,7 @@ final class EditorNSView: MTKView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         guard !inLiveResize else { return }
         if dispatcher.guiState.hoverPopupState.capturesPointer(at: event.locationInWindow, window: window) {
             // An AppKit tracking area still receives motion under a SwiftUI overlay.
@@ -2467,6 +2545,7 @@ final class EditorNSView: MTKView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         clearCommandHoverOnLeave()
         clearMotionHistory()
         lastPointerPoint = nil
@@ -2576,6 +2655,7 @@ final class EditorNSView: MTKView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard localEditorInputAllowed(event) else { return }
         // Dropped during a live resize like the left-mouse family (see mouseDown): a wheel
         // event mid-resize would hit-test in-flux geometry and re-establish the scroll
         // offset the resize discard just cleared.
@@ -4596,6 +4676,7 @@ final class EditorNSView: MTKView {
 extension EditorNSView: @MainActor NSTextInputClient {
     /// Called when the input method commits text (final result of composition).
     func insertText(_ string: Any, replacementRange: NSRange) {
+        guard !dispatcher.guiState.localEditorRecoveryPaused else { return }
         let text: String
         if let attrStr = string as? NSAttributedString {
             text = attrStr.string
@@ -4621,6 +4702,7 @@ extension EditorNSView: @MainActor NSTextInputClient {
 
     /// Called during IME composition to show intermediate text.
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        guard !dispatcher.guiState.localEditorRecoveryPaused else { return }
         let text: String
         if let attrStr = string as? NSAttributedString {
             text = attrStr.string
@@ -4646,6 +4728,7 @@ extension EditorNSView: @MainActor NSTextInputClient {
 
     /// Called to finalize/clear the composition.
     func unmarkText() {
+        guard !dispatcher.guiState.localEditorRecoveryPaused else { return }
         let targetIsCurrent = imeCommitTargetIsCurrent
         if !textInputCallbacksSuppressed, targetIsCurrent,
            let text = imeComposition.unmark()
@@ -4871,6 +4954,7 @@ extension EditorNSView {
     }
 
     func requestAccessibilityFocus(for identity: EditorAccessibilityIdentity) {
+        guard !dispatcher.guiState.localEditorRecoveryPaused else { return }
         guard accessibilityProjection(for: identity) != nil,
               focusPolicy.requestAccessibilityFocus() else { return }
         refreshAccessibilityNativeFocus()
@@ -4890,8 +4974,10 @@ extension EditorNSView {
                 if let existing = accessibilityFileLabelCache[identity] {
                     element = existing
                 } else {
+                    let epoch = localEditorInputEpoch
                     element = EditorFileLabelAccessibilityElement(parent: self, identity: identity) { [weak self] in
-                        guard let self, self.accessibilityFileLabelCache[identity] != nil,
+                        guard let self, self.localEditorInputEpoch == epoch else { return }
+                        guard self.accessibilityFileLabelCache[identity] != nil,
                               let presentation = self.editorPresentation,
                               let pane = presentation.snapshot.surface(for: identity.windowID),
                               self.fileLabelIdentity(for: pane) == identity,
@@ -5065,6 +5151,8 @@ extension EditorNSView {
 
 extension EditorNSView {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !dispatcher.guiState.localEditorRecoveryPaused else { return [] }
+        localRecoveryDragEpoch = localEditorInputEpoch
         guard sender.draggingPasteboard.canReadObject(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
@@ -5076,10 +5164,14 @@ extension EditorNSView {
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
+        localRecoveryDragEpoch = nil
         hideDropHighlight()
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard !dispatcher.guiState.localEditorRecoveryPaused,
+              localRecoveryDragEpoch == localEditorInputEpoch else { return false }
+        localRecoveryDragEpoch = nil
         hideDropHighlight()
 
         guard let urls = sender.draggingPasteboard.readObjects(

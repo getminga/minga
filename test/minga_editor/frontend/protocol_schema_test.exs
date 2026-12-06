@@ -88,7 +88,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       application_quit_response: 0x1A,
       presentation_target: 0x1B,
       presentation_operation: 0x1C,
-      agent_desktop_notification: 0x61
+      agent_desktop_notification: 0x61,
+      local_editor_recovery: 0x63
     )
   end
 

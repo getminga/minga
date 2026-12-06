@@ -20,6 +20,7 @@ defmodule MingaEditor.Frontend.FrameTransaction do
     Opcodes.clipboard_write(),
     Opcodes.presentation_operation(),
     Opcodes.agent_desktop_notification(),
+    Opcodes.local_editor_recovery(),
     Opcodes.gui_request(),
     Opcodes.gui_file_location_action()
   ]

@@ -22,7 +22,13 @@ func NewInputFilter() *InputFilter {
 }
 
 func (f *InputFilter) Filter(model tea.Model, msg tea.Msg) tea.Msg {
+	if m, ok := model.(Model); ok && m.frames.WaitingForEditor() && recoveryUserInput(msg) {
+		return nil
+	}
 	msg = normalizeTerminalInput(resolveKeyBoundary(msg))
+	if m, ok := model.(Model); ok && m.recoveryInput != nil && !m.recoveryInput.admit(msg, m.inputEventTypes) {
+		return nil
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		if m, ok := model.(Model); ok && msg.String() == "enter" {

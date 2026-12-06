@@ -21,11 +21,13 @@ final class EditorPaneAccessibilityElement: NSAccessibilityElement {
     private let ownerReference: OwnerReference
     private let snapshot: Mutex<Snapshot>
     let identity: EditorAccessibilityIdentity
+    private let inputEpoch: UInt64
 
     @MainActor
     init(owner: EditorNSView, projection: EditorAccessibilityProjection) {
         ownerReference = OwnerReference(owner: owner)
         identity = projection.identity
+        inputEpoch = owner.localEditorInputEpoch
         snapshot = Mutex(Snapshot(
             projection: projection,
             paneScreenFrame: owner.accessibilityScreenRect(for: projection.frameInView),
@@ -162,8 +164,10 @@ final class EditorPaneAccessibilityElement: NSAccessibilityElement {
         guard accessibilityFocused else { return }
         let ownerReference = ownerReference
         let identity = identity
+        let inputEpoch = inputEpoch
         Task { @MainActor in
-            ownerReference.owner?.requestAccessibilityFocus(for: identity)
+            guard let owner = ownerReference.owner, owner.localEditorInputEpoch == inputEpoch else { return }
+            owner.requestAccessibilityFocus(for: identity)
         }
     }
 

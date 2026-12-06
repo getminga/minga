@@ -101,10 +101,22 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
     {key, Map.fetch!(controls, key)}
   end
 
-  @doc "Drops one admitted control batch."
-  @spec control_admitted(t(), control_key()) :: t()
-  def control_admitted(%__MODULE__{} = pressure, key),
+  @doc "Drops one retained control batch after admission or explicit revocation."
+  @spec discard_control(t(), control_key()) :: t()
+  def discard_control(%__MODULE__{} = pressure, key),
     do: %{pressure | controls: Map.delete(pressure.controls, key)}
+
+  @doc "Revokes retained effects from the old Editor, preserving only connection-wide terminal controls."
+  @spec revoke_owner_controls(t()) :: t()
+  def revoke_owner_controls(%__MODULE__{} = pressure) do
+    controls =
+      Map.take(pressure.controls, [
+        Minga.Protocol.Opcodes.protocol_error(),
+        Minga.Protocol.Opcodes.renderer_shutdown()
+      ])
+
+    %{pressure | controls: controls}
+  end
 
   @doc "Drops retained frames while preserving controls and the shared unwritable interval."
   @spec revoke_frames(t()) :: t()

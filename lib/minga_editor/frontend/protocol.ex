@@ -54,6 +54,7 @@ defmodule MingaEditor.Frontend.Protocol do
   @op_gui_action Opcodes.gui_action()
   @op_protocol_error Opcodes.protocol_error()
   @op_renderer_shutdown Opcodes.renderer_shutdown()
+  @op_local_editor_recovery Opcodes.local_editor_recovery()
   @op_begin_frame Opcodes.begin_frame()
   @op_commit_frame Opcodes.commit_frame()
   @op_request_keyframe Opcodes.request_keyframe()
@@ -315,6 +316,19 @@ defmodule MingaEditor.Frontend.Protocol do
   """
   @spec encode_renderer_shutdown() :: binary()
   def encode_renderer_shutdown, do: <<@op_renderer_shutdown>>
+
+  @doc "Retained control for one local Editor interruption or its exact committed replacement."
+  @spec encode_local_editor_recovery(
+          pos_integer(),
+          :waiting | {:resume, pos_integer(), pos_integer()}
+        ) ::
+          binary()
+  def encode_local_editor_recovery(token, :waiting) when token > 0,
+    do: <<@op_local_editor_recovery, 1, token::64, 0::32, 0::32>>
+
+  def encode_local_editor_recovery(token, {:resume, generation, seq})
+      when token > 0 and generation > 0 and seq > 0,
+      do: <<@op_local_editor_recovery, 2, token::64, generation::32, seq::32>>
 
   @doc "Encodes a begin-frame command in the initial recovery generation."
   @spec encode_begin_frame(non_neg_integer(), non_neg_integer()) :: binary()

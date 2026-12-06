@@ -19,6 +19,7 @@ public final class FocusOwnerState {
 /// Narrow focus-policy access shared by native fields and SwiftUI chrome leaves.
 public protocol EditorFocusControlling: AnyObject, Sendable {
     var focusOwnerState: FocusOwnerState { get }
+    var localEditorInputPaused: Bool { get }
     func register(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder)
     /// A registered native responder became attached to its actual window.
     func nativeResponderDidAttach(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder)
@@ -30,6 +31,11 @@ public protocol EditorFocusControlling: AnyObject, Sendable {
 /// Native fields may initialize their field editor after policy focus succeeds.
 public protocol EditorFocusReceiving: AnyObject {
     func editorFocusDidApply()
+}
+
+/// Mounted native text fields discard any deferred input at the local Editor boundary.
+@_spi(FocusPolicy) public protocol LocalEditorInputInvalidating: AnyObject {
+    func invalidateLocalEditorInput()
 }
 
 private struct EditorFocusPolicyKey: EnvironmentKey {

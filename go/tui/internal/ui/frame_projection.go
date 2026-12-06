@@ -25,6 +25,8 @@ func (m *Model) applyCommands(commands []protocol.Command) tea.Cmd {
 		case protocol.CommandProtocolError:
 			m.protocolError = command.ProtocolError
 			m.logToMessages(protocol.LogLevelErr, "Go TUI protocol error: %s", command.ProtocolError)
+		case protocol.CommandLocalEditorRecovery:
+			m.localEditorRecoveryChanged()
 		case protocol.CommandAgentAlert:
 			if command.AgentAlertBell {
 				cmds = append(cmds, tea.Raw("\a"))

@@ -134,6 +134,25 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
     assert stats.control_bytes == byte_size(latest_font) + byte_size(title)
   end
 
+  test "owner revocation retains only connection-wide controls, not the old resume" do
+    mismatch = Protocol.encode_protocol_error("incompatible connection")
+    shutdown = Protocol.encode_renderer_shutdown()
+    resume = Protocol.encode_local_editor_recovery(7, {:resume, 2, 3})
+
+    pressure =
+      OutputPressure.new()
+      |> OutputPressure.retain_control(Opcodes.protocol_error(), mismatch)
+      |> OutputPressure.retain_control(Opcodes.renderer_shutdown(), shutdown)
+      |> OutputPressure.retain_control(Opcodes.local_editor_recovery(), resume)
+      |> OutputPressure.retain_control(Opcodes.set_title(), Protocol.encode_set_title("obsolete"))
+      |> OutputPressure.revoke_owner_controls()
+
+    assert pressure.controls == %{
+             Opcodes.protocol_error() => mismatch,
+             Opcodes.renderer_shutdown() => shutdown
+           }
+  end
+
   test "unwritable failure timing starts once and retry tokens are correlated" do
     pending = frame(7, 6, 1)
     {:attempt, pressure} = OutputPressure.enqueue(OutputPressure.new(), pending)
@@ -220,7 +239,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
 
     assert {{^opcode, 2}, <<2>>} =
              pressure
-             |> OutputPressure.control_admitted(Opcodes.set_title())
+             |> OutputPressure.discard_control(Opcodes.set_title())
              |> OutputPressure.next_control()
   end
 

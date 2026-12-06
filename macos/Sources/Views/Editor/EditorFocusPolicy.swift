@@ -29,6 +29,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     let focusOwnerState: FocusOwnerState
     private(set) var decodedOwner: Wire.FocusOwner?
     private(set) var pendingOwnerApply = false
+    private(set) var localEditorInputPaused = false
     private weak var pickerQuery: NSResponder?
     private weak var searchQuery: NSResponder?
     private weak var inlineEdit: NSResponder?
@@ -55,6 +56,22 @@ final class EditorFocusPolicy: EditorFocusControlling {
         focusOwnerState.publish(owner: owner)
         if ownerChanged { (editorView as? EditorNSView)?.keyboardOwnerDidChange() }
         applyDecodedOwner()
+    }
+
+    func setLocalEditorInputPaused(_ paused: Bool, restoreFocus: Bool = true) {
+        localEditorInputPaused = paused
+        if paused {
+            deferredReclaimTask?.cancel()
+            deferredReclaimTask = nil
+            presentationFocusRequested = false
+            (pickerQuery as? any LocalEditorInputInvalidating)?.invalidateLocalEditorInput()
+            (inlineEdit as? any LocalEditorInputInvalidating)?.invalidateLocalEditorInput()
+            if let text = attachedWindow?.firstResponder as? NSTextView, text.hasMarkedText() {
+                text.inputContext?.discardMarkedText()
+            }
+        } else if restoreFocus {
+            applyDecodedOwner()
+        }
     }
 
     /// Registers a field even when SwiftUI has not attached it to its window yet.
@@ -258,7 +275,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Activates the window without overriding the owner named by the BEAM.
     func requestAccessibilityFocus() -> Bool {
-        guard let window = attachedWindow else { return false }
+        guard !localEditorInputPaused, let window = attachedWindow else { return false }
         activateAndOrderFront(window)
         applyDecodedOwner()
         return NSApp.isActive && window.isKeyWindow && decodedResponderHasFocus()
@@ -267,7 +284,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     /// Activates the app and returns whether the requested editor focus postcondition now holds.
     func requestPresentationFocus() -> Bool {
         recordFocusDiagnostic(point: "presentation-focus-request")
-        guard nativeModalDepth == 0 else {
+        guard !localEditorInputPaused, nativeModalDepth == 0 else {
             recordFocusDiagnostic(point: "presentation-focus-result", requestResult: false)
             return false
         }
@@ -398,7 +415,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     private func scheduleDeferredReclaim() {
-        guard nativeModalDepth == 0 else { return }
+        guard !localEditorInputPaused, nativeModalDepth == 0 else { return }
         deferredReclaimTask?.cancel()
         deferredReclaimsScheduled += 1
         deferredReclaimTask = Task { @MainActor [weak self] in
@@ -482,7 +499,7 @@ final class EditorFocusPolicy: EditorFocusControlling {
     /// The only native first-responder writer. Missing fields and text/modal leases
     /// retain the latest owner until registration or a lifecycle retry can apply it.
     private func applyDecodedOwner() {
-        guard !applyingOwner, decodedOwner != nil else { return }
+        guard !localEditorInputPaused, !applyingOwner, decodedOwner != nil else { return }
         pendingOwnerApply = true
         guard let window = attachedWindow else { return }
         guard let kind = resolvedKind(in: window),

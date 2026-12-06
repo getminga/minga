@@ -2542,19 +2542,31 @@ exits = []
 [[scenario]]
 id = "errors.crash_reconnect"
 journey = "errors"
-title = "The core restarted: reconnecting, then a notice"
-surfaces = ["overlay", "notifications"]
+title = "Local editor restarted: input paused, then a notice"
+surfaces = ["overlay", "echo"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch3_errors_crash_reconnect.dc.html", tui = "Batch3_errors_crash_reconnect.dc.html" }
-reached_by = "a supervised part of the core restarts"
+reached_by = "the local Editor generation restarts while its frontend connection survives"
 exits = [
-  { key = "(reconnected)", click = "", to = "edit.plain", keyboard_only = "happens on its own when the frontend reconnects" },
   { key = "SPC b m", click = "mode pill › Buffers › View messages (macOS: also the menu bar)", to = "files.messages" },
-  { key = "esc", click = "dismiss", to = "edit.plain", note = "Normal mode only" },
+  { key = "esc", click = "", to = "edit.plain", keyboard_only = "ordinary notice acknowledgement in Normal mode" },
 ]
-notes = "Your work stays on screen while it reconnects. The notice names what restarted: \"Minga's session restarted after a crash; your files and tasks are intact.\" or the editor core. The BEAM reports which supervised part restarted."
+notes = "The last committed presentation stays visible and dimmed, with Reconnecting to the editor · input paused. No input is queued. After the exact committed replacement and matching resume, the echo and history say Editor restarted. No promise of session or draft recovery."
+
+[[scenario]]
+id = "errors.crash_reconnect.waiting"
+journey = "errors"
+title = "Local editor restart: input paused"
+surfaces = ["overlay"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch3_errors_crash_reconnect.dc.html", tui = "Batch3_errors_crash_reconnect.dc.html" }
+reached_by = "the Manager detects the lost local Editor owner"
+exits = []
+notes = "Frontend-local waiting fixture using the production lifecycle packet over a committed editor scene with an active modeline. No key or click is admitted; only the matching replacement resume returns to the recovered scene."
 
 [[scenario]]
 id = "errors.lsp_failed"

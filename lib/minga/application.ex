@@ -181,8 +181,7 @@ defmodule Minga.Application do
     # rest-for-one restarts quota/registry/store actors together without a
     # storage failure restarting an editor or agent session.
     children =
-      base_children ++
-        Enum.concat(editor_children, artifact_children ++ [Minga.SystemObserver])
+      Enum.concat([base_children, editor_children, artifact_children, [Minga.SystemObserver]])
 
     opts = [strategy: :rest_for_one, name: Minga.Supervisor]
     StartupTimer.mark(:children_built)
@@ -216,6 +215,7 @@ defmodule Minga.Application do
   @impl true
   @spec prep_stop(term()) :: term()
   def prep_stop(state) do
+    :ok = Minga.Runtime.Supervisor.prepare_shutdown()
     Minga.Frontend.WaitRequests.accept_all()
 
     case Minga.Frontend.WaitRequests.await_acknowledgements(2_000) do

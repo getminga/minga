@@ -132,7 +132,7 @@ defmodule MingaEditor.Startup do
     height = Keyword.get(opts, :height, 24)
     buffer = Keyword.get(opts, :buffer)
 
-    subscribe_port(port_manager)
+    subscribe_port(port_manager, backend)
     subscribe_to_parser(parser_manager)
     log_safe_mode_startup()
 
@@ -353,11 +353,13 @@ defmodule MingaEditor.Startup do
 
   defp startup_launchpad(_active_buf, _opts), do: nil
 
-  @spec subscribe_port(GenServer.server() | nil) :: :ok
-  defp subscribe_port(nil), do: :ok
+  @spec subscribe_port(GenServer.server() | nil, atom()) :: :ok | :unwritable
+  defp subscribe_port(nil, _backend), do: :ok
 
-  defp subscribe_port(port_manager) do
-    MingaEditor.Frontend.subscribe(port_manager)
+  defp subscribe_port(port_manager, backend) do
+    if backend == :headless,
+      do: MingaEditor.Frontend.subscribe(port_manager),
+      else: MingaEditor.Frontend.attach_editor(port_manager)
   catch
     :exit, _ -> Minga.Log.warning(:editor, "Could not subscribe to port manager")
   end

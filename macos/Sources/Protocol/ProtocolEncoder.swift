@@ -120,6 +120,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
 
     /// All mutable transport state is confined to `writeQueue`.
     private var connected: Bool = true
+    private var localEditorInputPaused = false
     private var queuedFrames: [QueuedFrame] = []
     private var firstQueuedFrameIndex: Int = 0
     private var bufferSize: Int = 0
@@ -158,27 +159,32 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
     /// Encode and admit one typed outbound action.
     @discardableResult
     func send(_ action: OutboundAction) -> OutboundActionResult {
-        if let rejection = preflight(action) {
-            if case .paste = action,
-               case .payloadTooLarge(let limitBytes, let attemptedBytes) = rejection {
-                let callback = onInputRejection
-                MainRunLoopAction {
-                    callback(.pasteTooLarge(limitBytes: limitBytes, attemptedBytes: attemptedBytes))
-                }.enqueue()
-            }
-            if case .invalidPayload(let message) = rejection {
-                protocolLogger.warning("\(message, privacy: .public)")
-                encodeLog(level: LOG_LEVEL_WARN, message: message)
-            }
-            return .rejected(rejection)
-        }
-
-        return withWriteQueue {
+        withWriteQueue {
             guard connected else { return .rejected(.disconnected) }
+            guard !localEditorInputPaused || action.isRecoveryReport else { return .rejected(.inputPaused) }
+            if let rejection = preflight(action) {
+                if case .paste = action,
+                   case .payloadTooLarge(let limitBytes, let attemptedBytes) = rejection {
+                    let callback = onInputRejection
+                    MainRunLoopAction {
+                        callback(.pasteTooLarge(limitBytes: limitBytes, attemptedBytes: attemptedBytes))
+                    }.enqueue()
+                }
+                if case .invalidPayload(let message) = rejection {
+                    protocolLogger.warning("\(message, privacy: .public)")
+                    encodeLog(level: LOG_LEVEL_WARN, message: message)
+                }
+                return .rejected(rejection)
+            }
             lastAdmissionRejection = nil
             encode(action)
             return lastAdmissionRejection.map(OutboundActionResult.rejected) ?? .accepted
         }
+    }
+
+    /// The same ordered queue admits input and ACK status. Previously admitted bytes drain ahead of the ACK.
+    func setLocalEditorInputPaused(_ paused: Bool) {
+        withWriteQueue { localEditorInputPaused = paused }
     }
 
     private func preflight(_ action: OutboundAction) -> OutboundActionRejection? {

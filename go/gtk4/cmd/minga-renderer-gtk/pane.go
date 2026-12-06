@@ -94,6 +94,9 @@ func (f *frontend) newPane(id uint16) *pane {
 	p.view.AddController(click)
 	motion := gtk.NewEventControllerMotion()
 	motion.ConnectMotion(func(x, y float64) {
+		if f.frames.WaitingForEditor() {
+			return
+		}
 		p.pointerX, p.pointerY = x, y
 		mods := wireModifiers(motion.CurrentEventState())
 		p.setTwistHover(p.twistHoverAt(x, y))
@@ -122,6 +125,9 @@ func (f *frontend) newPane(id uint16) *pane {
 	p.view.AddController(motion)
 	wheel := gtk.NewEventControllerScroll(gtk.EventControllerScrollBothAxes)
 	wheel.ConnectScroll(func(dx, dy float64) bool {
+		if f.frames.WaitingForEditor() {
+			return true
+		}
 		if p.shown.window.ID != id {
 			return false
 		}
@@ -582,7 +588,7 @@ func paneLabel(w protocol.WindowContent) string {
 
 func (p *pane) press(count, button, mods byte, x, y float64) {
 	f, shown := p.frontend, p.shown
-	if shown.token == 0 || y < 0 {
+	if f.frames.WaitingForEditor() || shown.token == 0 || y < 0 {
 		return
 	}
 	if y < float64(shown.textY) && shown.window.FileIdentity.Flags&protocol.FileIdentityLabelVisible != 0 {

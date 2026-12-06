@@ -109,16 +109,12 @@ defmodule MingaEditor.Renderer do
   def reset_connection(%EditorState{render: %{renderer: pid}} = state) when is_pid(pid) do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
 
-    if async_render?(state) do
-      {state, revision} = EditorState.submit_render_intent(state)
-      {_keyframe?, state} = EditorState.take_keyframe_request(state)
-      {state, submission} = prepare_submission(state, revision)
-      seq = System.unique_integer([:positive, :monotonic])
-      RendererServer.cast_recovery(pid, :connection, submission, seq)
-      state
-    else
-      render(state)
-    end
+    {state, revision} = EditorState.submit_render_intent(state)
+    {_keyframe?, state} = EditorState.take_keyframe_request(state)
+    {state, submission} = prepare_submission(state, revision)
+    seq = System.unique_integer([:positive, :monotonic])
+    RendererServer.cast_editor_reset(pid, state.frontend.port_manager, submission, seq)
+    state
   end
 
   def reset_connection(state), do: render(state)

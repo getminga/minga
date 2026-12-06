@@ -214,6 +214,23 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case searchReplaceAll(replacement: String)
     case searchDismiss
 
+    /// Reports remain ordered and admissible while local editor input is paused.
+    public var isRecoveryReport: Bool {
+        switch self {
+        case .ready, .resize, .frontendForeground, .requestKeyframe, .frameApplied, .frameRejected,
+             .windowReferenceMiss, .operationNativeResult, .nativePresentationObservation,
+             .textPresentationState, .agentPromptFit, .pickerFit, .inputBarrier, .log,
+             .systemWillSleep, .systemDidWake, .systemWillUnmount, .powerThermalState, .configQuery:
+            return true
+        case .taskReviewAction(_, _, _, .fit):
+            return true
+        case .outputDrawerAction(_, _, .viewport):
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Ask the editor to paste from its ordered system clipboard owner.
     /// Payload-bearing paste remains for text already acquired by IME or terminal input.
     public static let pasteSystemClipboard = Self.executeCommand(name: "paste_system_clipboard")
@@ -222,6 +239,7 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
 /// A reason an outbound action was not admitted to the ordered transport.
 nonisolated public enum OutboundActionRejection: Equatable, Sendable {
     case disconnected
+    case inputPaused
     case payloadTooLarge(limitBytes: Int, attemptedBytes: Int)
     case collectionTooLarge(limitCount: Int, attemptedCount: Int)
     case capacityExhausted(limitBytes: Int, attemptedBytes: Int)

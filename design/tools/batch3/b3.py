@@ -42,25 +42,25 @@ def tmodeline(mode,name,cwd,state,right="zsh 4182"):
     return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e">{p}{seg(f'<span style="color:#ecebe8;font-weight:600">{name}</span>')}{seg(cwd)}{seg(state) if state else ""}<span style="flex:1"></span>{seg(f'<span style="font-family:ui-monospace,monospace;font-size:11.5px">{right}</span>',"padding-right:14px")}</div>'''
 
 # ===== 1. errors.crash_reconnect
-dimcode=f'<div style="flex:1;min-height:0;opacity:0.55">{editor_area(code(10))}</div>'
-while_ml=modeline(file="chrome_state.ex",minga=seg_state("Waiting",'<span style="color:#a5a39e">Reconnecting to the editor core · your typing is kept</span>',"#a5a39e"),right=None)
-after_echo=echo(f'{B.st("Done",12)}<span style="color:#dcdce2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">Minga\'s session restarted after a crash; your files and tasks are intact.</span><span style="flex:1"></span><span style="white-space:nowrap">{hint("SPC b m","log")}{sp()}{hint("esc","dismiss")}</span>')
-wh=macwin(dimcode+while_ml,w=684)
-af=macwin(editor_area(code(10))+after_echo+modeline(file="chrome_state.ex",minga=seg_state("Working",'<span style="color:#b98cf0">Minga</span> <span style="color:#c9c7c2">editing 2/3</span>',"#b98cf0"),right=None),w=684)
-mac=f'<div style="display:flex;gap:24px"><div><div class="lab"><b>While it reconnects</b>  last frame stays on screen, keys are queued</div>{wh}</div><div><div class="lab"><b>After</b>  one line in the echo area, then it fades</div>{af}</div></div>'
+waiting_text="Reconnecting to the editor · input paused"
+old_working=seg_state("Working",'<span style="color:#b98cf0">Minga here</span>',"#b98cf0")
+old_scene=f'<div style="display:flex;flex-direction:column;flex:1;min-height:0;opacity:0.55">{editor_area(code(10))}{modeline(file="chrome_state.ex",minga=old_working,right=None)}</div>'
+wh=macwin(f'<div style="display:flex;flex:1;min-height:0;position:relative">{old_scene}<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#ecebe8;font-weight:600"><span style="padding:10px 18px;background:#23242a;border-radius:6px">{waiting_text}</span></div></div>',w=684)
+af=macwin(editor_area(code(10))+modeline(file="chrome_state.ex",minga='<span style="color:#dcdce2">Editor restarted.</span>',right=None),w=684)
+mac=f'<div style="display:flex;gap:24px"><div><div class="lab"><b>While it reconnects</b>  last frame stays on screen; input is paused</div>{wh}</div><div><div class="lab"><b>After</b>  one line in the echo area, then it fades</div>{af}</div></div>'
 def half(state):
     g=G.Grid(62,TH); tcode(g,15,dim=(state=="while"),width=62)
     if state=="while":
-        tmline(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ○ Reconnecting · typing kept ",G.SUB,"#25262c")],"")
+        tmline(g,18,"NORMAL",[(" chrome_state.ex ",G.DIM,"#30313a","b"),(" ◐ Minga here ",G.DIM,"#25262c")],"")
+        padded=" "+waiting_text+" "
+        g.segs(TH//2,(62-len(padded))//2,[(padded,G.TXT,"#23242a","b")])
     else:
-        g.fill(17,0,62,"#1b1c21"); g.segs(17,1,[("● ",G.GREEN,"#1b1c21"),("Session restarted after a crash; files and tasks intact.",G.TXT,"#1b1c21")])
-        tmline(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" ◐ Minga 2/3 ",G.PURPLE,"#25262c")],"")
-        g.fill(19,0,62,"#1e1f24"); g.segs(19,1,[("SPC b m",G.TXT),(" log   ",G.DIM),("esc",G.TXT),(" dismiss",G.DIM)])
+        tmline(g,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),("Editor restarted.",G.TXT,"#25262c")]," 240:31 ")
     return g
 tui=f'<div style="display:flex;gap:14px">{tterm(half("while"),"TUI","while")}{tterm(half("after"),"","after")}</div>'
-write("Batch3_errors_crash_reconnect.dc.html",board("Batch 3: the core restarted",("Crash and reconnect","the supervisor restarted part of Minga; nothing you typed or own is lost, and Minga says so plainly"),mac,"",tui,
- [("(reconnected)","edit.plain, with the one-line notice in the echo area"),("SPC b m","files.messages (what restarted, and why)"),("esc","edit.plain (dismiss the notice)")],
- "While reconnecting the frontend keeps the last committed frame and queues keys; nothing steals focus. The notice names what restarted only when it was more than the editor core (for example \"Minga's agent session restarted\")."))
+write("Batch3_errors_crash_reconnect.dc.html",board("Batch 3: the editor restarted",("Local editor restart","the frontend retains the last committed frame and pauses input until the replacement commits"),mac,"",tui,
+ [("(replacement committed)","edit.plain, with the one-line notice in the echo area"),("SPC b m","files.messages (the restart notice)"),("esc","edit.plain (dismiss the notice)")],
+ "The waiting indication dims the last committed presentation without changing focus or modeline contents. Input is discarded, never queued. Only the exact committed replacement acknowledgement and matching resume restore input. The notice makes no promise about session or draft recovery."))
 
 # ===== 2. errors.lsp_failed
 ml=modeline(file="chrome_state.ex",minga=seg_state("Failed",'<span style="color:#e5707a">elixir-ls failed</span>',"#e5707a"),right="Elixir")

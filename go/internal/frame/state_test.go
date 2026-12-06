@@ -63,3 +63,71 @@ func TestPreparedSceneCanBeRejectedBeforeClientPublication(t *testing.T) {
 	assertScene(state.Current(), "recovered", 3, 3)
 	assertScene(baseline.Snapshot, "last good", 1, 1)
 }
+
+func TestLocalEditorRecoveryRequiresMatchingCommittedReplacement(t *testing.T) {
+	var state frame.State
+	theme := protocol.Theme{Colors: map[byte]uint32{}}
+	for slot := range frame.RequiredThemeSlots() {
+		theme.Colors[slot] = uint32(slot)
+	}
+	prepare := func(gen, seq uint32) *frame.Candidate {
+		t.Helper()
+		state.Push(protocol.Command{Kind: protocol.CommandBeginFrame, Generation: gen, FrameSeq: seq})
+		state.Push(protocol.Command{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{Opcode: generated.OPGuiTheme, Theme: theme}})
+		return state.Prepare(state.Push(protocol.Command{Kind: protocol.CommandCommitFrame, FrameSeq: seq}).Candidate).Candidate
+	}
+	control := func(token uint64, waiting bool, gen, seq uint32) {
+		state.Push(protocol.Command{Kind: protocol.CommandLocalEditorRecovery, LocalRecovery: protocol.LocalEditorRecovery{
+			Token: token, Waiting: waiting, Generation: gen, Sequence: seq,
+		}})
+	}
+	state.Commit(prepare(1, 1))
+	control(10, true, 0, 0)
+	if !state.WaitingForEditor() || state.Sequence() != 1 {
+		t.Fatal("waiting changed the committed scene")
+	}
+	candidate := prepare(2, 2)
+	control(10, false, 2, 2)
+	if !state.WaitingForEditor() {
+		t.Fatal("resume before commit")
+	}
+	state.Reject(candidate, frame.Rejection{Reason: protocol.RejectDecodeFailure})
+	control(11, true, 0, 0)
+	state.Commit(prepare(3, 3))
+	control(10, false, 3, 3)
+	control(11, false, 2, 2)
+	if !state.WaitingForEditor() {
+		t.Fatal("stale token or frame resumed")
+	}
+	control(11, false, 3, 3)
+	if state.WaitingForEditor() {
+		t.Fatal("exact replacement resume did not restore input")
+	}
+	control(10, true, 0, 0)
+	if state.WaitingForEditor() {
+		t.Fatal("obsolete waiting control")
+	}
+}
+
+func TestLocalRecoveryCanFenceBeforeAnyFrameCommits(t *testing.T) {
+	var state frame.State
+	wait := protocol.Command{Kind: protocol.CommandLocalEditorRecovery, LocalRecovery: protocol.LocalEditorRecovery{Token: 1, Waiting: true}}
+	if result := state.Push(wait); !result.Immediate || !state.WaitingForEditor() {
+		t.Fatal("waiting must fence even if the offered first frame was rejected")
+	}
+	theme := protocol.Theme{Colors: map[byte]uint32{}}
+	for slot := range frame.RequiredThemeSlots() {
+		theme.Colors[slot] = uint32(slot)
+	}
+	state.Push(protocol.Command{Kind: protocol.CommandBeginFrame, Generation: 2, FrameSeq: 2})
+	state.Push(protocol.Command{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{Opcode: generated.OPGuiTheme, Theme: theme}})
+	candidate := state.Prepare(state.Push(protocol.Command{Kind: protocol.CommandCommitFrame, FrameSeq: 2}).Candidate).Candidate
+	state.Commit(candidate)
+	if !state.WaitingForEditor() {
+		t.Fatal("commit alone opened input")
+	}
+	state.Push(protocol.Command{Kind: protocol.CommandLocalEditorRecovery, LocalRecovery: protocol.LocalEditorRecovery{Token: 1, Generation: 2, Sequence: 2}})
+	if state.WaitingForEditor() {
+		t.Fatal("matching replacement resume did not open input")
+	}
+}

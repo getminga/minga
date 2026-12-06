@@ -20,6 +20,7 @@ final class AppState {
     var hasReceivedFirstFrame: Bool { startup == nil }
     /// All GUI chrome sub-states in a single container.
     let gui: GUIState
+    let menuInput: NativeMenuInputFence
     /// Protocol encoder for sending gui_action events from SwiftUI chrome.
     var encoder: OutboundActionEncoding?
 
@@ -42,7 +43,14 @@ final class AppState {
             nil
         }
         editorWindowFrame = stateDirectory.map(ProfileEditorWindowFrame.init(stateDirectory:))
-        gui = GUIState()
+        let gui = GUIState()
+        self.gui = gui
+        menuInput = NativeMenuInputFence(gui: gui)
+    }
+
+    func sendMenuAction(_ action: OutboundAction, acquired: NativeMenuInputFence.Action) {
+        guard acquired.isCurrent else { return }
+        encoder?.send(action)
     }
 }
 

@@ -154,6 +154,7 @@ public struct InlineEditField: NSViewRepresentable {
 
         public func controlTextDidEndEditing(_ obj: Notification) {
             focusPolicy?.nativeTextEditingDidEnd()
+            guard focusPolicy?.localEditorInputPaused != true else { return }
             guard !committed else { return }
             committed = true
 
@@ -174,6 +175,7 @@ public struct InlineEditField: NSViewRepresentable {
             _ control: NSControl, textView: NSTextView,
             doCommandBy commandSelector: Selector
         ) -> Bool {
+            guard focusPolicy?.localEditorInputPaused != true else { return true }
             guard !committed else { return false }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
                 committed = true
@@ -186,7 +188,8 @@ public struct InlineEditField: NSViewRepresentable {
 }
 
 /// Selection setup follows successful policy focus, before the first text mutation.
-private final class InlineEditTextField: NSTextField, EditorFocusReceiving {
+private final class InlineEditTextField: NSTextField, EditorFocusReceiving, LocalEditorInputInvalidating {
+    func invalidateLocalEditorInput() { focusCoordinator?.retire() }
     weak var focusCoordinator: InlineEditField.Coordinator?
 
     override func viewDidMoveToWindow() {

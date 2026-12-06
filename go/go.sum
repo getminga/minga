@@ -28,10 +28,10 @@ github.com/clipperhouse/uax29/v2 v2.7.0 h1:+gs4oBZ2gPfVrKPthwbMzWZDaAFPGYK72F0NJ
 github.com/clipperhouse/uax29/v2 v2.7.0/go.mod h1:EFJ2TJMRUaplDxHKj1qAEhCtQPW2tJSwu5BF98AuoVM=
 github.com/epilande/go-devicons v0.0.0-20250505162540-0661cab71a28 h1:FIj2HjafVK1pAOKtBscHQA/Fjnb4TsYkFROhMwHiG0g=
 github.com/epilande/go-devicons v0.0.0-20250505162540-0661cab71a28/go.mod h1:myBNrCUxmCh3ktYaRUMfL8epmWMBu6/yj0JFnQHYFSU=
-github.com/getminga/bubbletea/v2 v2.0.0-20261205000815-b586d4eb96f9 h1:pJyy5018vjAlyIM378wdIVJGBnsJQJ2Zj7ZGm0WWnpY=
-github.com/getminga/bubbletea/v2 v2.0.0-20261205000815-b586d4eb96f9/go.mod h1:xWHeyxIX9/wiFU2kgPW04ojOZyTzrWf+8lGjUCaftiU=
-github.com/getminga/ultraviolet v0.0.0-20261205000029-56bedd8a5edf h1:GvYLvTb+g62NP3f0n6LQi243OXPYxDYawWQOEZfWnKc=
-github.com/getminga/ultraviolet v0.0.0-20261205000029-56bedd8a5edf/go.mod h1:aJDVk+WOVM1K04rdc/71PMPoUGfjxjhvXfP3Pjz1Zio=
+github.com/getminga/bubbletea/v2 v2.0.0-20261206153016-341323184152 h1:bBbWDcyyP5m9Qxq9+RWyzVfHT1nJFuqbsHMsIEHmhrQ=
+github.com/getminga/bubbletea/v2 v2.0.0-20261206153016-341323184152/go.mod h1:L0oI8N3NFAul8sRzaxFgA8AUHzHHpCoMP5YirIaeXxc=
+github.com/getminga/ultraviolet v0.0.0-20261206152648-8b21558c9df6 h1:zDWPoNAr/pmgyELeyp+n3NOrNw8u4wfe0nmqdUmMW68=
+github.com/getminga/ultraviolet v0.0.0-20261206152648-8b21558c9df6/go.mod h1:aJDVk+WOVM1K04rdc/71PMPoUGfjxjhvXfP3Pjz1Zio=
 github.com/lucasb-eyer/go-colorful v1.4.1 h1:1EO+WB73+EH8EVbzlrG3KLAfEypQWVHIBqlTf+2hNss=
 github.com/lucasb-eyer/go-colorful v1.4.1/go.mod h1:R4dSotOR9KMtayYi1e77YzuveK+i7ruzyGqttikkLy0=
 github.com/mattn/go-runewidth v0.0.31 h1:1oCV4ReTlosDBc6rYRw5cL8S/4y8iv5oRl4SJ5IBgwo=

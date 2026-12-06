@@ -165,6 +165,8 @@ func (f *frontend) applyChromeTheme() {
 	ui.modelBG, ui.modelFG, ui.popupBG, ui.popupFG = bg, fg, popBG, popFG
 	ui.css.LoadFromData(fmt.Sprintf(`.minga-modeline { background-color: #%06x; color: #%06x; box-shadow: inset 0 1px alpha(currentColor, 0.15); }
 .minga-popover { background-color: #%06x; color: #%06x; }
+.minga-recovery-shade { background-color: rgba(0, 0, 0, 0.40); }
+.minga-recovery-label { padding: 10px 18px; border-radius: 6px; font-weight: bold; }
 .minga-card { border-radius: 8px; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.18); }
 .minga-conversation-bar { box-shadow: inset 0 -1px alpha(currentColor, 0.15); }
 .minga-modeline button, .minga-popover button { background: transparent; border: none; box-shadow: none; color: inherit; min-height: 0; min-width: 0; padding: 0 6px; border-radius: 6px; }

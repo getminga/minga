@@ -40,7 +40,7 @@ func CommandSize(payload []byte) (int, CommandSizeStatus) {
 		return fixedCommandSize(payload, 13)
 	case OPPresentationTarget:
 		return fixedCommandSize(payload, 16)
-	case OPAgentDesktopNotification:
+	case OPAgentDesktopNotification, OPLocalEditorRecovery:
 		return fixedCommandSize(payload, 18)
 	case OPPresentationOperation:
 		return fixedCommandSize(payload, 24)

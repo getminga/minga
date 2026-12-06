@@ -248,6 +248,116 @@ defmodule MingaEditor.Frontend.ManagerTest do
     end
   end
 
+  test "an unsent first frame is a cold start and its retained work is revoked" do
+    name = unique_name()
+    parent = self()
+    writable = :atomics.new(1, [])
+
+    commander = fn _port, batch, [:nosuspend] ->
+      admitted? = :atomics.get(writable, 1) == 1
+      send(parent, {:port_command, admitted?, batch})
+      admitted?
+    end
+
+    {pid, port} =
+      start_connected(name,
+        port_commander: commander,
+        output_retry_ms: 60_000,
+        output_failure_ms: 60_000
+      )
+
+    mark_ready(name, pid, port)
+    :ok = Manager.attach_editor(name)
+    assert {:ok, nil} = Manager.bind_editor(name, self())
+    assert :unwritable = Manager.send_render_commands(name, frame_commands(1, 0, 1))
+    assert_receive {:port_command, false, <<0x10, _::binary>>}
+    clipboard = ProtocolGUI.encode_clipboard_write("obsolete")
+    assert :unwritable = Manager.send_commands(name, [clipboard])
+    retry = :sys.get_state(pid).output_pressure.retry_token
+
+    replacement = start_supervised!({Agent, fn -> nil end}, id: make_ref())
+    assert :ok = Agent.get(replacement, fn _ -> Manager.attach_editor(name) end)
+    assert {:ok, nil} = Agent.get(replacement, fn _ -> Manager.bind_editor(name, self()) end)
+    assert Manager.output_pressure(name).total_retained_bytes == 0
+
+    :atomics.put(writable, 1, 1)
+    send(pid, {:retry_frontend_output, retry})
+    assert Manager.ready?(name)
+    refute_received {:port_command, _, _}
+  end
+
+  test "interruption revokes retained effects and obsolete lifecycle senders under pressure" do
+    name = unique_name()
+    parent = self()
+    writable = :atomics.new(1, [])
+    :atomics.put(writable, 1, 1)
+
+    commander = fn _port, batch, [:nosuspend] ->
+      admitted? = :atomics.get(writable, 1) == 1
+      send(parent, {:port_command, admitted?, batch})
+      admitted?
+    end
+
+    {pid, port} =
+      start_connected(name,
+        port_commander: commander,
+        output_retry_ms: 60_000,
+        output_failure_ms: 60_000
+      )
+
+    mark_ready(name, pid, port)
+    :ok = Manager.attach_editor(name)
+    old_renderer = start_supervised!({Agent, fn -> nil end}, id: make_ref())
+    assert {:ok, nil} = Agent.get(old_renderer, fn _ -> Manager.bind_editor(name, parent) end)
+
+    assert :accepted =
+             Agent.get(old_renderer, fn _ ->
+               Manager.send_render_commands(name, frame_commands(1, 0, 1))
+             end)
+
+    assert_receive {:port_command, true, <<0x10, _::binary>>}
+    :atomics.put(writable, 1, 0)
+    clipboard = ProtocolGUI.encode_clipboard_write("obsolete")
+    file = Protocol.encode_file_location_action(:reveal, "/tmp/obsolete")
+    title = Protocol.encode_set_title("obsolete")
+    assert :unwritable = Manager.send_commands(name, [clipboard])
+    assert_receive {:port_command, false, ^clipboard}
+    assert :unwritable = Manager.send_commands(name, [file])
+    assert :unwritable = Manager.send_commands(name, [title])
+    assert Manager.output_pressure(name).control_batches == 3
+
+    replacement = start_supervised!({Agent, fn -> nil end}, id: make_ref())
+    assert :ok = Agent.get(replacement, fn _ -> Manager.attach_editor(name) end)
+    assert_receive {:port_command, false, <<0x63, 1, token::64, 0::64>> = waiting}
+    assert {:ok, ^token} = Agent.get(replacement, fn _ -> Manager.bind_editor(name, self()) end)
+    assert Manager.output_pressure(name).control_batches == 1
+    retry = :sys.get_state(pid).output_pressure.retry_token
+
+    :atomics.put(writable, 1, 1)
+    send(pid, {:retry_frontend_output, retry})
+    assert Manager.ready?(name)
+    assert_received {:port_command, true, ^waiting}
+    refute_received {:port_command, _, _}
+
+    response = Protocol.encode_application_quit_response(41, :proceeding, 0, "", "")
+    dialog = Protocol.encode_gui_request(42, :open)
+    assert :unwritable = Manager.send_lifecycle_command(name, response)
+    assert :unwritable = Manager.send_commands(name, [clipboard])
+
+    assert :unwritable =
+             Agent.get(old_renderer, fn _ -> Manager.send_lifecycle_command(name, dialog) end)
+
+    assert :unwritable = Agent.get(old_renderer, fn _ -> Manager.send_commands(name, [title]) end)
+    refute_received {:port_command, _, _}
+
+    assert :accepted =
+             Agent.get(replacement, fn _ -> Manager.send_lifecycle_command(name, response) end)
+
+    assert_received {:port_command, true, ^response}
+    :ok = Manager.prepare_shutdown(name)
+    assert Manager.output_pressure(name).total_retained_bytes == 0
+  end
+
   test "alert withdrawals, including owner death, survive pressure without retaining required controls" do
     name = unique_name()
     parent = self()

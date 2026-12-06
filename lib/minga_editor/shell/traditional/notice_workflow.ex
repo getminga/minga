@@ -39,26 +39,52 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
           EditorState.t()
   def publish(state, message, actions \\ [])
 
-  def publish(
-        %EditorState{shell_runtime: %Runtime{state: %ShellState{}}} = state,
-        message,
-        actions
-      )
-      when is_binary(message) and is_list(actions) do
+  def publish(%EditorState{} = state, message, actions)
+      when is_binary(message) and is_list(actions),
+      do: present(state, message, actions, :ordinary)
+
+  @doc "Publishes a lifecycle notice and records exactly one history entry, even when another operation owns the echo."
+  @spec publish_recorded(EditorState.t(), String.t()) :: EditorState.t()
+  def publish_recorded(%EditorState{} = state, message) when is_binary(message) do
+    state = MessageLog.append_to_store(state, message, :info, nil, :editor)
+
+    Events.broadcast(
+      :log_message,
+      %Events.LogMessageEvent{text: message, level: :info, subsystem: :editor, stored_by: self()},
+      state.extension_surfaces.events_registry
+    )
+
+    present(state, message, [], :recorded)
+  end
+
+  @spec present(
+          EditorState.t(),
+          String.t(),
+          [Minga.RenderModel.UI.EmptyList.Action.t()],
+          :ordinary | :recorded
+        ) ::
+          EditorState.t()
+  defp present(
+         %EditorState{shell_runtime: %Runtime{state: %ShellState{}}} = state,
+         message,
+         actions,
+         history
+       ) do
     state = cancel_current_timer(state)
 
     case OperationFeedback.selected(state.feedback.operation_feedback) do
       %Operation{status: status} when status in [:pending, :queued, :running] ->
-        log_hidden(state, message)
+        hide_notice(state, message, history)
 
       _terminal_or_absent ->
         publish_visible(state, message, actions)
     end
   end
 
-  def publish(%EditorState{} = state, message, _actions) when is_binary(message) do
-    MessageLog.append_to_store(state, message, :info)
-  end
+  defp present(state, message, _actions, :ordinary),
+    do: MessageLog.append_to_store(state, message, :info)
+
+  defp present(state, _message, _actions, :recorded), do: state
 
   @doc "Acknowledges a notice before keyboard dispatch."
   @spec acknowledge(EditorState.t()) :: EditorState.t()
@@ -192,8 +218,11 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
     end
   end
 
-  @spec log_hidden(EditorState.t(), String.t()) :: EditorState.t()
-  defp log_hidden(state, message) do
+  @spec hide_notice(EditorState.t(), String.t(), :ordinary | :recorded) :: EditorState.t()
+  defp hide_notice(state, _message, :recorded),
+    do: update_shell_state(state, &ShellState.dismiss_notice/1)
+
+  defp hide_notice(state, message, :ordinary) do
     state = update_shell_state(state, &ShellState.dismiss_notice/1)
 
     Events.broadcast(

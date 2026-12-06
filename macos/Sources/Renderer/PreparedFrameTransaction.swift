@@ -56,7 +56,7 @@ extension GUIFrameImpact {
              .clipboardWrite, .guiConfigState, .guiMenuBar, .guiFocusOwner:
             return []
 
-        case .applicationQuitResponse, .agentDesktopNotification, .guiRequest, .guiFileLocationAction:
+        case .applicationQuitResponse, .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .localEditorRecovery:
             return []
         }
     }
@@ -672,7 +672,7 @@ struct PreparedFrameTransactionBuilder {
             )
 
         case .beginFrame, .commitFrame, .presentationOperation, .applicationQuitResponse,
-             .agentDesktopNotification, .guiRequest, .guiFileLocationAction:
+             .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .localEditorRecovery:
             break
         }
     }
@@ -1221,6 +1221,7 @@ private extension RenderCommand {
         case .guiQuickfixDrawer: 75
         case .guiConversationRect: 76
         case .guiTaskReview: 77
+        case .localEditorRecovery: 78
         }
     }
 }

@@ -81,6 +81,7 @@ func TestSemanticFrontendOpcodesAreAccountedFor(t *testing.T) {
 
 		generated.OPGuiSubagentPeekTranscript: "independent resident child transcript",
 		generated.OPAgentDesktopNotification:  "out-of-band authorized terminal attention; ignores native and withdrawal kinds",
+		generated.OPLocalEditorRecovery:       "out-of-band local editor interruption and exact replacement resume",
 	}
 	payloads := map[byte][]byte{
 		generated.OPBeginFrame:              {generated.OPBeginFrame, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1},
@@ -156,6 +157,7 @@ func TestSemanticFrontendOpcodesAreAccountedFor(t *testing.T) {
 
 		generated.OPGuiSubagentPeekTranscript: {generated.OPGuiSubagentPeekTranscript, 0, 0, 0, 11, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0},
 		generated.OPAgentDesktopNotification:  {generated.OPAgentDesktopNotification, 5, 17: 1},
+		generated.OPLocalEditorRecovery:       {generated.OPLocalEditorRecovery, 1, 9: 1, 17: 0},
 	}
 
 	schemaOpcodes := make(map[byte]struct{}, len(generated.GoRequiredOpcodes)+len(generated.GoSkippedOpcodes))

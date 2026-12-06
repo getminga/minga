@@ -75,6 +75,8 @@ var minimalBodyOverrides = map[byte][]byte{
 	// agent_desktop_notification (fixed:18): the kind byte is 1 through 5. Minimal: opcode +
 	// kind 2 + a zero 16-byte identity = 18 bytes.
 	generated.OPAgentDesktopNotification: append([]byte{generated.OPAgentDesktopNotification, 2}, make([]byte, 16)...),
+	// local_editor_recovery (fixed:18): a waiting control has a nonzero token and zero replacement identity.
+	generated.OPLocalEditorRecovery: {generated.OPLocalEditorRecovery, 1, 9: 1, 17: 0},
 	// clipboard_write (len32): decodeClipboardWrite requires payload_len == 5 + text_len. Minimal:
 	// opcode + payload_len(4)=5 + target(1) + text_len(4)=0 = 10 bytes.
 	generated.OPClipboardWrite: {generated.OPClipboardWrite, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00},

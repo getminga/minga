@@ -22,6 +22,7 @@ type State struct {
 	sequence, generation uint32
 	open                 *Candidate
 	terminalRejection    terminalRejection
+	recovery             localEditorRecovery
 }
 
 func New() State {
@@ -31,9 +32,10 @@ func New() State {
 	}}
 }
 
-func (s State) Current() Snapshot  { return s.Snapshot }
-func (s State) Sequence() uint32   { return s.sequence }
-func (s State) Generation() uint32 { return s.generation }
+func (s State) Current() Snapshot      { return s.Snapshot }
+func (s State) Sequence() uint32       { return s.sequence }
+func (s State) Generation() uint32     { return s.generation }
+func (s State) WaitingForEditor() bool { return s.recovery.waiting }
 
 // Candidate is one transaction awaiting the frontend's own surface validation
 // and publication. Snapshot and Updates are available after successful Prepare.
@@ -120,6 +122,16 @@ func (s *State) Push(command protocol.Command) Result {
 		return Result{} // The reader already logged the out-of-band decode failure.
 	case protocol.CommandProtocolError, protocol.CommandAgentAlert:
 		return Result{Immediate: true}
+	case protocol.CommandLocalEditorRecovery:
+		if s.recovery.apply(command.LocalRecovery, s.generation, s.sequence) {
+			result := Result{Immediate: true}
+			if command.LocalRecovery.Waiting && s.open != nil {
+				result.Discarded = s.open.Commands
+				s.open = nil
+			}
+			return result
+		}
+		return Result{}
 	case protocol.CommandRendererShutdown:
 		s.open = nil
 		return Result{Immediate: true}
@@ -226,6 +238,9 @@ func (s *State) Commit(c *Candidate) []byte {
 	}
 	s.Snapshot = c.Snapshot
 	s.sequence, s.generation = c.Sequence, c.Generation
+	if s.recovery.waiting && c.Keyframe {
+		s.recovery.keyframeGeneration, s.recovery.keyframeSequence = c.Generation, c.Sequence
+	}
 	s.open = nil
 	s.terminalRejection = terminalRejection{}
 	return protocol.EncodeFrameApplied(c.Generation, c.Sequence)

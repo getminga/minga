@@ -109,7 +109,15 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   @spec disconnect(State.t()) :: State.t()
   def disconnect(state) do
     state = MingaEditor.Frontend.Manager.AgentNotifications.disconnect(state)
-    %{state | port: nil, ready: false, output_pressure: OutputPressure.new()}
+
+    %{
+      state
+      | port: nil,
+        ready: false,
+        output_pressure: OutputPressure.new(),
+        interruption: nil,
+        render_owner: nil
+    }
   end
 
   @doc "Attempts and, if needed, retains one out-of-band control write."
@@ -290,7 +298,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   defp attempt_control(state, key, batch) do
     case write_batch(state, batch) do
       :accepted ->
-        output_pressure = OutputPressure.control_admitted(state.output_pressure, key)
+        output_pressure = OutputPressure.discard_control(state.output_pressure, key)
         attempt_output(%{state | output_pressure: output_pressure})
 
       :unwritable ->

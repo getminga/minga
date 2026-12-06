@@ -59,6 +59,7 @@ type inputState struct {
 	binding       uint64
 	target        inputTarget
 	epoch         uint64
+	recoveryEpoch uint64
 	keys          map[uint]uint64
 	imKeyActive   bool
 	imKeyRepeated bool
@@ -209,7 +210,7 @@ func (f *frontend) newInputMethod() *gtk.IMMulticontext {
 }
 
 func (f *frontend) currentInputMethod(binding uint64) bool {
-	return f.input.binding == binding && f.input.target == f.scene.inputTarget()
+	return !f.frames.WaitingForEditor() && f.input.binding == binding && f.input.target == f.scene.inputTarget()
 }
 
 func (f *frontend) commitInputText(binding uint64, text string) {
@@ -235,7 +236,11 @@ func (f *frontend) installInput() {
 		if f.failed || f.cols == 0 {
 			return false
 		}
+		previous, held := i.keys[hardwareCode]
 		repeated, crossedOwner := i.acquireKey(hardwareCode)
+		if f.frames.WaitingForEditor() || held && previous < i.recoveryEpoch {
+			return true
+		}
 		// A destroyed modal can consume its final key release. Keep the
 		// decision latch conservative, but never prevent Escape from cancelling.
 		if crossedOwner && keyval != gdk.KEY_Escape {
@@ -314,6 +319,7 @@ func (f *frontend) installInput() {
 		}
 	})
 	f.window.AddController(keys)
+	f.inputFence = installLocalInputFence(f.window)
 }
 
 func (s scene) desktopDocumentInput(owner generated.GuiFocusOwnerFields) bool {
@@ -357,7 +363,7 @@ func (f *frontend) clipboardPaste() {
 }
 
 func (f *frontend) receiveClipboardText(epoch uint64, target actMenuTarget, text string) {
-	if text == "" || f.input.epoch != epoch {
+	if f.frames.WaitingForEditor() || text == "" || f.input.epoch != epoch {
 		return
 	}
 	if target.bound {

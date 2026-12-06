@@ -132,7 +132,7 @@ struct PickerQueryFieldTests {
         var fallbacks: [NativeTextCommandRouter.Command] = []
 
         for command in NativeTextCommandRouter.Command.allCases {
-            NativeMenuTextRouter.route(command, encoder: encoder, responder: editorResponder) { _, _ in
+            NativeMenuTextRouter.route(command, acquired: NativeMenuInputFence(gui: GUIState()).capture(), encoder: encoder, responder: editorResponder) { _, _ in
                 Issue.record("The editor surface must not use native text actions")
                 return true
             } fallback: { _ in
@@ -147,7 +147,7 @@ struct PickerQueryFieldTests {
     @MainActor func editorSelectAll() {
         let encoder = SpyEncoder()
 
-        NativeMenuTextRouter.route(.selectAll, encoder: encoder, responder: NSView()) { _, _ in
+        NativeMenuTextRouter.route(.selectAll, acquired: NativeMenuInputFence(gui: GUIState()).capture(), encoder: encoder, responder: NSView()) { _, _ in
             Issue.record("The editor surface must not use native text actions")
             return true
         } fallback: { fallbackEncoder in
@@ -161,7 +161,8 @@ struct PickerQueryFieldTests {
     @MainActor func menuPasteOwnership() {
         let encoder = SpyEncoder()
 
-        NativeMenuTextRouter.route(.paste, encoder: encoder, responder: NSView()) { _, _ in
+        let acquired = NativeMenuInputFence(gui: GUIState()).capture()
+        NativeMenuTextRouter.route(.paste, acquired: acquired, encoder: encoder, responder: NSView()) { _, _ in
             Issue.record("The editor surface must not use native text actions")
             return false
         } fallback: {
@@ -170,7 +171,7 @@ struct PickerQueryFieldTests {
         #expect(encoder.actions == [.executeCommand(name: "paste_system_clipboard")])
 
         let field = NSTextView()
-        NativeMenuTextRouter.route(.paste, encoder: encoder, responder: field) { selector, target in
+        NativeMenuTextRouter.route(.paste, acquired: acquired, encoder: encoder, responder: field) { selector, target in
             #expect(NSStringFromSelector(selector) == "paste:")
             #expect(target === field)
             return true
@@ -190,7 +191,7 @@ struct PickerQueryFieldTests {
             var routedSelectors: [String] = []
 
             for command in NativeTextCommandRouter.Command.allCases {
-                NativeMenuTextRouter.route(command, encoder: encoder, responder: fieldEditor) { selector, target in
+                NativeMenuTextRouter.route(command, acquired: NativeMenuInputFence(gui: GUIState()).capture(), encoder: encoder, responder: fieldEditor) { selector, target in
                     #expect(target === fieldEditor)
                     routedSelectors.append(NSStringFromSelector(selector))
                     return false
@@ -209,7 +210,7 @@ struct PickerQueryFieldTests {
     @Test("disconnected editor fallback is harmless")
     @MainActor func disconnectedEditorFallback() {
         for command in NativeTextCommandRouter.Command.allCases {
-            NativeMenuTextRouter.route(command, encoder: nil, responder: nil) { _, _ in
+            NativeMenuTextRouter.route(command, acquired: NativeMenuInputFence(gui: GUIState()).capture(), encoder: nil, responder: nil) { _, _ in
                 Issue.record("No native responder is available")
                 return true
             } fallback: { _ in
@@ -225,7 +226,7 @@ struct PickerQueryFieldTests {
         var routedSelectors: [String] = []
 
         for command in NativeTextCommandRouter.Command.allCases {
-            NativeMenuTextRouter.route(command, encoder: nil, responder: fieldEditor) { selector, target in
+            NativeMenuTextRouter.route(command, acquired: NativeMenuInputFence(gui: GUIState()).capture(), encoder: nil, responder: fieldEditor) { selector, target in
                 #expect(target === fieldEditor)
                 routedSelectors.append(NSStringFromSelector(selector))
                 return true
@@ -260,7 +261,7 @@ struct PickerQueryFieldTests {
         #expect(!isAvailable(.undo))
         #expect(!isAvailable(.redo))
 
-        NativeMenuTextRouter.route(.selectAll, encoder: nil, responder: fieldEditor) { selector, target in
+        NativeMenuTextRouter.route(.selectAll, acquired: NativeMenuInputFence(gui: GUIState()).capture(), encoder: nil, responder: fieldEditor) { selector, target in
             target.tryToPerform(selector, with: nil)
         } fallback: { _ in
             Issue.record("The native field owns Select All")

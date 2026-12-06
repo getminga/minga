@@ -113,6 +113,7 @@ struct SearchQueryField: NSViewRepresentable {
         }
 
         func handleTextChange(field: NSTextField, editor: NSTextView) {
+            guard focusPolicy?.localEditorInputPaused != true else { return }
             guard !applyingAuthoritativeText,
                   field.isEditable,
                   let sendAction,
@@ -124,12 +125,14 @@ struct SearchQueryField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+            guard focusPolicy?.localEditorInputPaused != true else { return false }
             let replacement = replacementString ?? ""
             let candidate = (textView.string as NSString).replacingCharacters(in: affectedCharRange, with: replacement)
             return SearchState.queryFitsWire(candidate)
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard focusPolicy?.localEditorInputPaused != true else { return true }
             switch NSStringFromSelector(commandSelector) {
             case "insertNewline:", "insertNewlineIgnoringFieldEditor:":
                 if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {

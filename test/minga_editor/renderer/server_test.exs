@@ -2370,6 +2370,189 @@ defmodule MingaEditor.Renderer.ServerTest do
     lease.output.caches.adapter_gui_caches.pending_window_delta_ids
   end
 
+  test "Editor loss before the first admitted frame ACK fences input through the replacement ACK" do
+    {manager, manager_pid, port} = start_readiness_manager(fn _, _, _ -> true end)
+    renderer = start_readiness_renderer(manager, [])
+    parent = self()
+    old = spawn(fn -> local_editor_probe(parent, manager, renderer) end)
+    assert_receive {:probe_attached, ^old}
+    send(manager_pid, {port, {:data, ready_packet(80, 24)}})
+    assert_receive {:probe_ready, ^old}
+    assert_receive {:wire_batch, <<0x10, first::32, 0::32, first_gen::32, _::binary>>}
+
+    # The frontend could already have presented this frame, but its ACK is delayed.
+    Process.exit(old, :kill)
+    assert_receive {:wire_batch, <<0x63, 1, token::64, 0::64>>}
+    replacement = spawn(fn -> local_editor_probe(parent, manager, renderer) end)
+    assert_receive {:probe_attached, ^replacement}
+    assert_receive {:wire_batch, <<0x10, seq::32, 0::32, generation::32, _::binary>>}
+    assert generation > first_gen
+    assert seq > first
+    send(manager_pid, {port, {:data, <<0x0A, first_gen::32, first::32>>}})
+    send(manager_pid, {port, {:data, <<1, ?x::32, 0, 1::32>>}})
+    assert Manager.output_pressure(manager).last_applied_frame_seq == 0
+    refute_receive {:probe_input, _, _}, 20
+    refute_received {:probe_recovered, _, _}
+    send(manager_pid, {port, {:data, <<0x0A, generation::32, seq::32>>}})
+    assert_receive {:wire_batch, <<0x63, 2, ^token::64, ^generation::32, ^seq::32>>}
+    assert_receive {:probe_recovered, ^replacement, ^token}
+    send(manager_pid, {port, {:data, <<1, ?y::32, 0, 2::32>>}})
+    assert_receive {:probe_input, ^replacement, {:key_press, ?y, 0, 2}}
+    :ok = Manager.prepare_shutdown(manager)
+    Process.exit(replacement, :kill)
+  end
+
+  test "local Editor recovery waits for the exact replacement ACK and retains resume" do
+    blocked = :atomics.new(1, [])
+
+    {manager, manager_pid, port} =
+      start_readiness_manager(fn _, _, _ -> :atomics.get(blocked, 1) == 0 end)
+
+    renderer = start_readiness_renderer(manager, [])
+    parent = self()
+    old = spawn(fn -> local_editor_probe(parent, manager, renderer) end)
+    assert_receive {:probe_attached, ^old}
+    send(manager_pid, {port, {:data, ready_packet(80, 24)}})
+    assert_receive {:probe_ready, ^old}
+    assert_receive {:wire_batch, <<0x10, first::32, 0::32, first_gen::32, _::binary>>}
+    send(manager_pid, {port, {:data, <<0x0A, first_gen::32, first::32>>}})
+    assert_receive {:probe_ack, ^old, ^first_gen, ^first}
+    assert {^first_gen, ^first} = RendererServer.acknowledgement_state(renderer)
+
+    observer =
+      spawn(fn ->
+        :ok = Manager.subscribe(manager)
+        send(parent, {:observer_subscribed, self()})
+
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    assert_receive {:observer_subscribed, ^observer}
+    monitor = Process.monitor(observer)
+    Process.exit(observer, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^observer, _}
+    refute_receive {:wire_batch, <<0x63, _::binary>>}, 20
+
+    Process.exit(old, :kill)
+    assert_receive {:wire_batch, <<0x63, 1, token::64, 0::64>>}
+    replacement = spawn(fn -> local_editor_probe(parent, manager, renderer) end)
+    assert_receive {:probe_attached, ^replacement}
+    assert_receive {:probe_ready, ^replacement}
+    assert_receive {:wire_batch, <<0x10, seq::32, 0::32, generation::32, _::binary>>}
+    assert generation > first_gen
+    assert seq > first
+
+    send(manager_pid, {port, {:data, <<1, ?x::32, 0, 1::32>>}})
+    refute_receive {:probe_input, _, _}, 20
+
+    send(manager_pid, {port, {:data, <<0x0A, first_gen::32, first::32>>}})
+    send(manager_pid, {port, {:data, <<0x0A, generation::32, seq + 1::32>>}})
+    _ = Manager.ready?(manager)
+    refute_received {:probe_recovered, _, _}
+
+    # Reject one candidate, then let the actual Renderer recovery lease supersede it.
+    send(manager_pid, {port, {:data, <<0x0B, generation::32, seq::32, first::32, 1, 1>>}})
+    assert_receive {:wire_batch, <<0x10, retry_seq::32, 0::32, retry_gen::32, _::binary>>}
+    assert retry_gen > generation
+    send(manager_pid, {port, {:data, <<0x0A, generation::32, seq::32>>}})
+    :atomics.put(blocked, 1, 1)
+    send(manager_pid, {port, {:data, <<0x0A, retry_gen::32, retry_seq::32>>}})
+    assert_receive {:probe_ack, ^replacement, ^retry_gen, ^retry_seq}
+    assert {^retry_gen, ^retry_seq} = RendererServer.acknowledgement_state(renderer)
+    state = :sys.get_state(manager_pid)
+    assert state.interruption == {:resuming, token}
+    refute_received {:probe_recovered, _, _}
+
+    # Attach before the old monitor's DOWN, retiring the old resume and queued submissions.
+    final = spawn(fn -> local_editor_probe(parent, manager, renderer) end)
+    assert_receive {:probe_attached, ^final}
+    assert_receive {:probe_ready, ^final}
+    state = :sys.get_state(manager_pid)
+    next_token = state.interruption
+    assert is_integer(next_token) and next_token > token
+    _ = RendererServer.acknowledgement_state(renderer)
+    send(replacement, :obsolete_submission)
+    assert_receive {:probe_obsolete, ^replacement}
+    Process.exit(replacement, :kill)
+    :atomics.put(blocked, 1, 0)
+    send(manager_pid, {:retry_frontend_output, state.output_pressure.retry_token})
+    assert_receive {:wire_batch, <<0x63, 1, ^next_token::64, 0::64>>}
+    assert_receive {:wire_batch, <<0x10, final_seq::32, 0::32, final_gen::32, _::binary>>}
+    assert final_gen > retry_gen
+    send(manager_pid, {port, {:data, <<0x0A, retry_gen::32, retry_seq::32>>}})
+    send(manager_pid, {port, {:data, <<1, ?y::32, 0, 2::32>>}})
+    refute_receive {:probe_input, _, _}, 20
+    refute_received {:probe_recovered, _, _}
+
+    :atomics.put(blocked, 1, 1)
+    send(manager_pid, {port, {:data, <<0x0A, final_gen::32, final_seq::32>>}})
+    assert_receive {:probe_ack, ^final, ^final_gen, ^final_seq}
+    state = :sys.get_state(manager_pid)
+    assert state.interruption == {:resuming, next_token}
+    send(manager_pid, {port, {:data, <<1, ?z::32, 0, 3::32>>}})
+    refute_receive {:probe_input, _, _}, 20
+    :atomics.put(blocked, 1, 0)
+    send(manager_pid, {:retry_frontend_output, state.output_pressure.retry_token})
+    assert_receive {:wire_batch, <<0x63, 2, ^next_token::64, ^final_gen::32, ^final_seq::32>>}
+    assert_receive {:probe_recovered, ^final, ^next_token}
+    send(manager_pid, {port, {:data, <<0x0A, final_gen::32, final_seq::32>>}})
+    send(manager_pid, {port, {:data, <<1, ?i::32, 0, 4::32>>}})
+    assert_receive {:probe_input, ^final, _}
+    refute_received {:probe_recovered, _, _}
+    refute_receive {:wire_batch, <<0x10, _::binary>>}, 20
+    :ok = Manager.prepare_shutdown(manager)
+    Process.exit(final, :kill)
+    refute_receive {:wire_batch, <<0x63, _::binary>>}, 20
+  end
+
+  defp local_editor_probe(parent, manager, renderer) do
+    :ok = Manager.attach_editor(manager)
+    send(parent, {:probe_attached, self()})
+    local_editor_probe_loop(parent, manager, renderer)
+  end
+
+  defp local_editor_probe_loop(parent, manager, renderer) do
+    receive do
+      {:minga_input, {:ready, _, _}} ->
+        RendererServer.cast_editor_reset(renderer, manager, Submission.full(stub_intent()), 1)
+        send(parent, {:probe_ready, self()})
+
+      {:minga_input, {:frame_applied, gen, seq} = status} ->
+        RendererServer.frame_status(renderer, status)
+        _ = RendererServer.acknowledgement_state(renderer)
+        send(parent, {:probe_ack, self(), gen, seq})
+
+      {:minga_input, {:frame_rejected, _, _, _, _, _} = status} ->
+        RendererServer.frame_status(renderer, status)
+
+      {:minga_input, {:key_press, _, _, _} = event} ->
+        send(parent, {:probe_input, self(), event})
+
+      {:local_editor_recovered, token} ->
+        send(parent, {:probe_recovered, self(), token})
+
+      :obsolete_submission ->
+        RendererServer.cast_snapshot(renderer, Submission.full(revised_intent(99)), 100)
+
+        RendererServer.cast_recovery(
+          renderer,
+          :keyframe,
+          Submission.full(revised_intent(99)),
+          100
+        )
+
+        _ = RendererServer.acknowledgement_state(renderer)
+        send(parent, {:probe_obsolete, self()})
+
+      _ ->
+        :ok
+    end
+
+    local_editor_probe_loop(parent, manager, renderer)
+  end
+
   defp connected_ack_pipeline(manager) do
     fn input ->
       generation = input.caches.recovery_generation

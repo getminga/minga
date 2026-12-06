@@ -23,6 +23,15 @@ public final class GUIState {
 
     public let presentationMetrics = GUIFramePresentationMetrics()
 
+    /// Local lifecycle presentation, separate from committed semantic state.
+    public private(set) var localEditorRecoveryPaused = false
+    public private(set) var localEditorInputEpoch: UInt64 = 0
+
+    public func setLocalEditorRecoveryPaused(_ paused: Bool) {
+        localEditorRecoveryPaused = paused
+        localEditorInputEpoch &+= 1
+    }
+
     /// The focused file named by the most recent accepted editor snapshot.
     public private(set) var focusedFileIdentity: GUIFileIdentity?
 
@@ -133,6 +142,7 @@ public final class GUIState {
         searchState.reset()
         protocolErrorState.resetConnection()
         resyncState.clear()
+        setLocalEditorRecoveryPaused(false)
     }
 
     /// Native settings panel state.

@@ -204,6 +204,15 @@ defmodule MingaEditor.Renderer.FrameHandler do
   defp await_or_commit(%State{require_ack?: true} = state, output, %FrameAttempt{} = attempt) do
     lease = AckLease.start(attempt, output, state.ack_timeout_ms)
 
+    lease =
+      case state.local_editor do
+        {_, _, token} = recovery when is_integer(token) and output.caches.last_frame_keyframe? ->
+          %{lease | local_recovery: recovery}
+
+        _ ->
+          lease
+      end
+
     # The lease owns speculative window caches. Keep the acknowledged bases
     # and consumed edits in state so a rejection can recompose from them.
     state = %{state | font_registry: output.font_registry}

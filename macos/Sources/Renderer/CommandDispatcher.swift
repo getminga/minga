@@ -117,6 +117,7 @@ final class CommandDispatcher {
 
     /// Presents one correlated BEAM-owned native file-dialog request.
     var onFileDialogRequest: ((NativeFileDialogRequest) -> Void)?
+    var onLocalEditorRecoveryChanged: ((Bool) -> Void)?
 
     /// Called once after the first `commit_frame` is received from the BEAM.
     /// Used in bundle mode to flush pending file URLs after the BEAM is ready.
@@ -338,6 +339,10 @@ final class CommandDispatcher {
     /// by `request_keyframe` on invalidation. 0 until the first clean commit.
     private(set) var lastCommittedFrameSeq: UInt32 = 0
     private(set) var lastCommittedGeneration: UInt32 = 0
+    private var localEditorRecoveryToken: UInt64 = 0
+    private var localEditorPreviousGeneration: UInt32 = 0
+    private var localEditorReplacementGeneration: UInt32 = 0
+    private var localEditorReplacementSequence: UInt32 = 0
     /// The input correlation sequence the last cleanly committed frame echoed (0 for none). A frame that echoes an `input_barrier` sequence reflects every event sent before that barrier.
     private(set) var lastCommittedInputSeq: UInt32 = 0
     private var lastTerminalRejection: TerminalRejectionSignature?
@@ -429,6 +434,10 @@ final class CommandDispatcher {
         lastCorrelatedFailure = nil
         hasCommitted = false
         resyncRecoveryState = .clean
+        localEditorRecoveryToken = 0
+        localEditorPreviousGeneration = 0
+        localEditorReplacementGeneration = 0
+        localEditorReplacementSequence = 0
 
         fontManager?.resetProtocolRegistrations()
         guiState.resetProtocolConnection()
@@ -491,6 +500,9 @@ final class CommandDispatcher {
 
         case .commitFrame(let frameSeq, let seq):
             commitTransaction(frameSeq: frameSeq, inputSeq: seq)
+
+        case .localEditorRecovery(let token, let waiting, let generation, let sequence):
+            applyLocalEditorRecovery(token: token, waiting: waiting, generation: generation, sequence: sequence)
 
         // Sanctioned out-of-band commands: the BEAM legitimately emits these
         // outside a begin/commit bracket. If one arrives inside an open
@@ -684,6 +696,10 @@ final class CommandDispatcher {
             // must observe this same transaction.
             lastCommittedFrameSeq = frameSeq
             lastCommittedGeneration = openGeneration
+            if guiState.localEditorRecoveryPaused && openBaseFrameSeq == 0 {
+                localEditorReplacementGeneration = openGeneration
+                localEditorReplacementSequence = frameSeq
+            }
             lastCommittedInputSeq = inputSeq
             hasCommitted = true
             lastTerminalRejection = nil
@@ -709,6 +725,24 @@ final class CommandDispatcher {
         }
         onFramePresented?()
         onFrameReady?()
+    }
+
+    private func applyLocalEditorRecovery(token: UInt64, waiting: Bool, generation: UInt32, sequence: UInt32) {
+        if waiting {
+            // Manager fences any offered frame, including a first frame that was rejected before it could commit.
+            guard token > localEditorRecoveryToken else { return }
+            localEditorRecoveryToken = token
+            localEditorPreviousGeneration = lastCommittedGeneration
+            localEditorReplacementGeneration = 0
+            localEditorReplacementSequence = 0
+        } else {
+            guard guiState.localEditorRecoveryPaused, token == localEditorRecoveryToken,
+                  generation > localEditorPreviousGeneration,
+                  generation == localEditorReplacementGeneration, sequence == localEditorReplacementSequence,
+                  generation == lastCommittedGeneration, sequence == lastCommittedFrameSeq else { return }
+        }
+        guiState.setLocalEditorRecoveryPaused(waiting)
+        onLocalEditorRecoveryChanged?(waiting)
     }
 
     /// The sole committed-GUI publication boundary.
@@ -1144,7 +1178,7 @@ final class CommandDispatcher {
             // back into FrameState (#2999 AC6).
             break
 
-        case .presentationTarget, .presentationOperation:
+        case .presentationTarget, .presentationOperation, .localEditorRecovery:
             // Correlation commands are consumed by staging or the readiness owner.
             break
 

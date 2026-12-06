@@ -36,6 +36,7 @@ const (
 	// CommandAgentAlert is the BEAM's "a task needs you" alert, or its withdrawal (agent_desktop_notification). It is
 	// out of band. The BEAM authorizes the delivery kind; the terminal never decides when to alert.
 	CommandAgentAlert
+	CommandLocalEditorRecovery
 	// CommandStreamError is a synthetic, in-band marker the reader injects when a
 	// command in a batch cannot be sized or decoded (#2219). It carries no wire
 	// payload; the model treats it as a transaction invalidation when a frame
@@ -71,6 +72,7 @@ type Command struct {
 	// AgentAlertBell and AgentAlertDesktop are independent terminal delivery intents. Native and withdrawal kinds set neither.
 	AgentAlertBell    bool
 	AgentAlertDesktop bool
+	LocalRecovery     LocalEditorRecovery
 	ExtensionRuntime  ExtensionRuntimePayload
 	// ProtocolError carries the UTF-8 reason from a protocol_error (0x18)
 	// command. The BEAM emits it when a frontend's handshake protocol_version
@@ -320,6 +322,22 @@ func DecodeCommand(payload []byte) (Command, error) {
 		return Command{Kind: CommandRendererShutdown, Size: 1}, nil
 	case generated.OPAgentDesktopNotification:
 		return decodeAgentAlert(payload)
+	case generated.OPLocalEditorRecovery:
+		if len(payload) < 18 {
+			return Command{}, fmt.Errorf("short local_editor_recovery")
+		}
+		recovery := LocalEditorRecovery{
+			Token:      binary.BigEndian.Uint64(payload[2:10]),
+			Generation: binary.BigEndian.Uint32(payload[10:14]),
+			Sequence:   binary.BigEndian.Uint32(payload[14:18]),
+			Waiting:    payload[1] == 1,
+		}
+		if recovery.Token == 0 || (payload[1] != 1 && payload[1] != 2) ||
+			(recovery.Waiting && (recovery.Generation != 0 || recovery.Sequence != 0)) ||
+			(!recovery.Waiting && (recovery.Generation == 0 || recovery.Sequence == 0)) {
+			return Command{}, fmt.Errorf("invalid local_editor_recovery")
+		}
+		return Command{Kind: CommandLocalEditorRecovery, Size: 18, LocalRecovery: recovery}, nil
 	case generated.OPClipboardWrite:
 		return decodeClipboardWrite(payload)
 	case generated.OPGuiWindowContent, generated.OPGuiWindowViewportDelta, generated.OPGuiWindowRowsDelta:

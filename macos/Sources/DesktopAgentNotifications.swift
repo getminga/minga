@@ -1,6 +1,7 @@
 import AppKit
 import MingaUI
 import UserNotifications
+import Synchronization
 
 /// The app's background escalation for "a task needs you" (docs/design/surfaces.md, "Notifications and background"):
 /// a Dock badge with the needs-you count, one informational bounce, and a notification.
@@ -70,6 +71,14 @@ final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegat
     private let openAlert: @MainActor (UUID) -> Void
     private var alerts: [UUID: Task<Void, Never>] = [:]
     private var attention = AgentAttention()
+    nonisolated private let localInput = Mutex((epoch: UInt64(0), paused: false))
+
+    func setLocalEditorInputPaused(_ paused: Bool) {
+        localInput.withLock {
+            $0.epoch &+= 1
+            $0.paused = paused
+        }
+    }
 
     init(openEditor: @escaping @MainActor () -> Void, openAlert: @escaping @MainActor (UUID) -> Void) {
         self.openEditor = openEditor
@@ -183,15 +192,21 @@ final class DesktopAgentNotifications: NSObject, UNUserNotificationCenterDelegat
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
+        let acquired = localInput.withLock { $0 }
+        guard !acquired.paused else { return }
         let click = Self.click(
             actionIdentifier: response.actionIdentifier,
             requestIdentifier: response.notification.request.identifier
         )
-        await MainActor.run { handle(click) }
+        await MainActor.run {
+            guard localInput.withLock({ !$0.paused && $0.epoch == acquired.epoch }) else { return }
+            handle(click)
+        }
     }
 
     /// Brings the editor forward and, for an alert, tells the BEAM which one was clicked. It never answers anything.
     func handle(_ click: Click) {
+        guard !localInput.withLock({ $0.paused }) else { return }
         switch click {
         case .ignore:
             return

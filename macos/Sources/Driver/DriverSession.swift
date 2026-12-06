@@ -33,6 +33,7 @@ final class DriverSession {
     }
 
     private let editor: EditorNSView
+    private let menuInput: NativeMenuInputFence
     private let quit: @MainActor () -> Void
     private let observedPanelDirectory: (NSSavePanel) -> URL?
     private let clock = ContinuousClock()
@@ -61,8 +62,9 @@ final class DriverSession {
         }
     }
 
-    init(editor: EditorNSView, quit: @escaping @MainActor () -> Void, observedPanelDirectory: @escaping (NSSavePanel) -> URL?) {
+    init(editor: EditorNSView, menuInput: NativeMenuInputFence, quit: @escaping @MainActor () -> Void, observedPanelDirectory: @escaping (NSSavePanel) -> URL?) {
         self.editor = editor
+        self.menuInput = menuInput
         self.quit = quit
         self.observedPanelDirectory = observedPanelDirectory
     }
@@ -318,7 +320,9 @@ final class DriverSession {
         if key.modifiers.contains(.command) { Self.updateMainMenu() }
         for event in events {
             if event.type == .keyDown, event.modifierFlags.contains(.command),
-               window.performKeyEquivalent(with: event) || NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
+               menuInput.withKeyEquivalent(event, perform: {
+                   window.performKeyEquivalent(with: event) || NSApp.mainMenu?.performKeyEquivalent(with: event) == true
+               }) {
                 continue
             }
             window.sendEvent(event)

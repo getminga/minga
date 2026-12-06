@@ -177,9 +177,14 @@ defmodule MingaEditor.Frontend.Emit do
       fn ->
         port_manager = ctx.intent.frame.port_manager
         admission = MingaEditor.Frontend.send_render_commands(port_manager, commands)
-        caches = send_title(render_model, port_manager, caches)
-        caches = send_window_bg(render_model, port_manager, caches)
-        {send_link_cursor(ctx, port_manager, caches), font_registry, admission}
+
+        if admission == {:refused, :not_ready} do
+          {caches, font_registry, admission}
+        else
+          caches = send_title(render_model, port_manager, caches)
+          caches = send_window_bg(render_model, port_manager, caches)
+          {send_link_cursor(ctx, port_manager, caches), font_registry, admission}
+        end
       end
     )
   rescue

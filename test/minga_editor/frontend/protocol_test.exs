@@ -172,6 +172,14 @@ defmodule MingaEditor.Frontend.ProtocolTest do
     end
   end
 
+  test "local Editor recovery is a fixed out-of-band control with exact replacement identity" do
+    waiting = Protocol.encode_local_editor_recovery(7, :waiting)
+    resume = Protocol.encode_local_editor_recovery(7, {:resume, 5, 9})
+    assert waiting == <<0x63, 1, 7::64, 0::64>>
+    assert resume == <<0x63, 2, 7::64, 5::32, 9::32>>
+    assert :ok = MingaEditor.Frontend.FrameTransaction.validate([waiting, resume])
+  end
+
   describe "decode_event/1 — terminal_report" do
     test "decodes the terminal frontend's snapshot of its terminal's features" do
       # Each entry is feature, status, source: true_color (1) detected (2), answered by the terminal (1);

@@ -43,6 +43,7 @@ defmodule MingaEditor.Renderer.State do
 
   @type t :: %__MODULE__{
           editor_pid: editor_ref(),
+          local_editor: {GenServer.server(), pid(), pos_integer() | nil} | nil,
           highlights: Submission.highlights(),
           semantic_tokens: Submission.semantic_tokens(),
           agent_transcript: AgentChatResident.t() | nil,
@@ -63,6 +64,7 @@ defmodule MingaEditor.Renderer.State do
         }
 
   defstruct editor_pid: nil,
+            local_editor: nil,
             highlights: %{},
             semantic_tokens: %{},
             agent_transcript: nil,
@@ -131,6 +133,31 @@ defmodule MingaEditor.Renderer.State do
     {_generation, next_frame_seq} = context = reserver.()
     {%{state | next_frame_seq: max(state.next_frame_seq, next_frame_seq)}, context}
   end
+
+  @doc "Installs the exact owner granted authority by the surviving Manager."
+  @spec bind_local_editor(t(), GenServer.server(), pid(), pos_integer() | nil) :: t()
+  def bind_local_editor(state, manager, editor, token) do
+    %{state | editor_pid: editor, local_editor: {manager, editor, token}}
+  end
+
+  @spec submission_owner?(t(), pid()) :: boolean()
+  def submission_owner?(%__MODULE__{local_editor: nil}, _caller), do: true
+  def submission_owner?(%__MODULE__{local_editor: {_, editor, _}}, caller), do: caller == editor
+
+  @doc "Clears the local interruption authority only after Manager accepts the exact committed lease."
+  @spec complete_local_recovery(t(), AckLease.t()) :: t()
+  def complete_local_recovery(
+        %__MODULE__{local_editor: {manager, editor, token} = recovery} = state,
+        %AckLease{local_recovery: recovery, generation: generation, attempt: %{seq: seq}}
+      )
+      when is_integer(token) do
+    case FrontendManager.replacement_committed(manager, editor, token, generation, seq) do
+      :ok -> %{state | local_editor: {manager, editor, nil}}
+      _ -> state
+    end
+  end
+
+  def complete_local_recovery(state, _lease), do: state
 
   @typedoc """
   Outcome of admitting one transcript update.

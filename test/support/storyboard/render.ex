@@ -32,7 +32,9 @@ defmodule Minga.Test.Storyboard.Render do
     "search.buffer.no_results",
     "code.actions.none",
     "code.references.none",
-    "start.open_dir.restored"
+    "start.open_dir.restored",
+    "errors.crash_reconnect",
+    "errors.crash_reconnect.waiting"
   ]
   @macos_geometry_path "test/storyboard/macos_geometry.json"
   @external_resource @macos_geometry_path
@@ -294,6 +296,14 @@ defmodule Minga.Test.Storyboard.Render do
       |> relay_prompt_fit(target.prompt_fit)
 
     packets = session |> Session.packets() |> Enum.map(&pin_session_start/1)
+
+    packets =
+      if name == "errors.crash_reconnect.waiting" do
+        packets ++ [MingaEditor.Frontend.Protocol.encode_local_editor_recovery(1, :waiting)]
+      else
+        packets
+      end
+
     path = Path.join([transcripts, name, file_name(target)])
     File.mkdir_p!(Path.dirname(path))
     write_json!(path, transcript(name, target, packets))

@@ -49,6 +49,122 @@ struct CommandDispatcherRoutingTests {
         return (dispatcher, gui)
     }
 
+    @Test("A cold start with no waiting control commits normally")
+    @MainActor func coldStartWithoutLocalEditorRecovery() {
+        let (dispatcher, gui) = makeDispatcher()
+        var changes: [Bool] = []
+        var firstFrames = 0
+        dispatcher.onLocalEditorRecoveryChanged = { changes.append($0) }
+        dispatcher.onFirstRender = { firstFrames += 1 }
+
+        // The original candidate never reached the frontend. The replacement can have a newer generation without a wait.
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 2))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+
+        #expect(dispatcher.lastCommittedGeneration == 2)
+        #expect(firstFrames == 1)
+        #expect(changes.isEmpty)
+        #expect(!gui.localEditorRecoveryPaused)
+        #expect(gui.localEditorInputEpoch == 0)
+    }
+
+    @Test("An offered first frame fences recovery before its ACK, whether committed or rejected", arguments: [true, false])
+    @MainActor func localEditorRecoveryRequiresExactCommit(firstFrameCommits: Bool) {
+        let (dispatcher, gui) = makeDispatcher()
+        let menuFence = NativeMenuInputFence(gui: gui, currentEvent: { nil })
+        let beforeWait = menuFence.capture()
+        let encoder = SpyEncoder()
+        let editorResponder = NSView()
+        var changes: [Bool] = []
+        var results: [FrameTransactionResult] = []
+        var firstFrames = 0
+        var presentedFrames = 0
+        dispatcher.onLocalEditorRecoveryChanged = { waiting in
+            changes.append(waiting)
+            if waiting {
+                menuFence.retireTracking()
+            } else {
+                menuFence.resume(at: 20)
+            }
+        }
+        dispatcher.onTransactionResult = { results.append($0) }
+        dispatcher.onFirstRender = { firstFrames += 1 }
+        dispatcher.onFramePresented = { presentedFrames += 1 }
+
+        func frame(_ generation: UInt32, _ seq: UInt32, valid: Bool = true) {
+            dispatcher.dispatch(.beginFrame(frameSeq: seq, baseFrameSeq: 0, generation: generation))
+            if valid { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
+            dispatcher.dispatch(.commitFrame(frameSeq: seq, seq: 0))
+        }
+        func selectAll(_ acquired: NativeMenuInputFence.Action) {
+            NativeMenuTextRouter.route(.selectAll, acquired: acquired, encoder: encoder, responder: editorResponder) { _, _ in
+                Issue.record("Editor menu action must not route to a native field")
+                return false
+            } fallback: { $0.send(.executeCommand(name: "select_all")) }
+        }
+
+        // FIFO delivery of the offered first candidate precedes waiting. Its status is still in flight to the Manager.
+        frame(1, 1, valid: firstFrameCommits)
+        let firstResult: FrameTransactionResult = firstFrameCommits
+            ? .applied(generation: 1, frameSeq: 1)
+            : .rejected(generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0, reason: .missingTheme)
+        let firstPresentationCount = firstFrameCommits ? 1 : 0
+        #expect(results == [firstResult])
+        #expect(firstFrames == firstPresentationCount)
+        #expect(presentedFrames == firstPresentationCount)
+        #expect(!gui.localEditorRecoveryPaused)
+        let priorGeneration = dispatcher.lastCommittedGeneration
+        let priorSequence = dispatcher.lastCommittedFrameSeq
+        let priorPublications = dispatcher.publicationCount
+
+        dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: true, generation: 0, frameSeq: 0))
+        #expect(gui.localEditorRecoveryPaused)
+        #expect(gui.localEditorInputEpoch == 1)
+        #expect(dispatcher.lastCommittedGeneration == priorGeneration)
+        #expect(dispatcher.lastCommittedFrameSeq == priorSequence)
+        #expect(dispatcher.publicationCount == priorPublications)
+        #expect(firstFrames == firstPresentationCount)
+        #expect(presentedFrames == firstPresentationCount)
+        #expect(results == [firstResult])
+        if !firstFrameCommits {
+            #expect(dispatcher.committedEditorSnapshot == nil)
+        }
+        let duringWait = menuFence.capture()
+        selectAll(beforeWait)
+        selectAll(duringWait)
+        #expect(encoder.actions.isEmpty)
+
+        // Neither the old frame's identity nor a resume naming an uncommitted replacement can open input.
+        dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: false, generation: 1, frameSeq: 1))
+        dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: false, generation: 2, frameSeq: 2))
+        #expect(gui.localEditorRecoveryPaused)
+        #expect(gui.localEditorInputEpoch == 1)
+
+        frame(2, 2)
+        #expect(results == [firstResult, .applied(generation: 2, frameSeq: 2)])
+        #expect(firstFrames == 1)
+        #expect(presentedFrames == firstPresentationCount + 1)
+        #expect(gui.localEditorRecoveryPaused)
+        dispatcher.dispatch(.localEditorRecovery(token: 1, waiting: false, generation: 2, frameSeq: 2))
+        dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: false, generation: 2, frameSeq: 1))
+        #expect(gui.localEditorRecoveryPaused)
+        #expect(gui.localEditorInputEpoch == 1)
+        selectAll(menuFence.capture())
+        #expect(encoder.actions.isEmpty)
+
+        dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: false, generation: 2, frameSeq: 2))
+        #expect(!gui.localEditorRecoveryPaused)
+        #expect(gui.localEditorInputEpoch == 2)
+        selectAll(beforeWait)
+        selectAll(duringWait)
+        selectAll(menuFence.capture())
+        #expect(encoder.actions == [.executeCommand(name: "select_all")])
+        dispatcher.dispatch(.localEditorRecovery(token: 2, waiting: true, generation: 0, frameSeq: 0))
+        #expect(changes == [true, false])
+        #expect(gui.localEditorInputEpoch == 2)
+    }
+
     @Test("Quickfix highlight can retain rows installed earlier in the same frame")
     @MainActor func quickfixReplacementThenSelection() {
         let (dispatcher, gui) = makeDispatcher()

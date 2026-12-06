@@ -131,6 +131,23 @@ func renderStoryboardTranscript(t *testing.T, transcript storyboardTranscript) (
 	if transcript.Scenario == "chrome.tooltip" {
 		model = dwellOnStoryboardModeline(t, model)
 	}
+	if transcript.Scenario == "errors.crash_reconnect.waiting" {
+		status, ok := model.statusBar()
+		working := false
+		for _, segment := range status.Left {
+			working = working || segment.Name == "minga" && segment.Text == "Minga here"
+		}
+		if !ok || !working || !model.frames.WaitingForEditor() ||
+			!strings.Contains(ansi.Strip(model.View().Content), protocol.LocalEditorRecoveryMessage) {
+			t.Fatal("waiting recovery must retain the active modeline and display the input pause")
+		}
+	}
+	if transcript.Scenario == "errors.crash_reconnect" {
+		status, ok := model.statusBar()
+		if !ok || model.frames.WaitingForEditor() || status.Message != "Editor restarted." {
+			t.Fatal("the recovered scene must show only the ordinary restart notice")
+		}
+	}
 	return serializeStoryboardFrame(transcript, model)
 }
 

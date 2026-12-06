@@ -65,12 +65,14 @@ enum NativeTextCommandRouter {
 enum NativeMenuTextRouter {
     static func perform(
         _ command: NativeTextCommandRouter.Command,
+        acquired: NativeMenuInputFence.Action,
         encoder: OutboundActionEncoding?,
         application: NSApplication = NSApp,
         fallback: (OutboundActionEncoding) -> Void
     ) {
         route(
             command,
+            acquired: acquired,
             encoder: encoder,
             responder: application.keyWindow?.firstResponder
         ) { selector, target in
@@ -96,11 +98,13 @@ enum NativeMenuTextRouter {
 
     static func route(
         _ command: NativeTextCommandRouter.Command,
+        acquired: NativeMenuInputFence.Action,
         encoder: OutboundActionEncoding?,
         responder: NSResponder?,
         sendNative: (Selector, NSResponder) -> Bool,
         fallback: (OutboundActionEncoding) -> Void
     ) {
+        guard acquired.isCurrent else { return }
         if NativeTextCommandRouter.handles(responder) {
             _ = NativeTextCommandRouter.route(command, to: responder, send: sendNative)
             return
