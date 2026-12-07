@@ -158,7 +158,7 @@ defmodule MingaAgent.Session.PortableHistory do
   @spec foreign_response(Message.t(), renamed()) :: {Message.t() | nil, renamed()}
   defp foreign_response(%Message{} = message, renamed) do
     content =
-      for %ContentPart{type: type} = part <- message.content || [],
+      for %ContentPart{type: type} = part <- message.content,
           type not in [:thinking, :provider_block],
           do: %{part | metadata: %{}}
 
