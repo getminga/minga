@@ -323,6 +323,49 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     refute unfocused.input_focused
   end
 
+  test "the question queue note applies only to the queue projection for the exact pending question" do
+    session = fake_session_pid()
+
+    target = %MingaAgent.Question.Target{
+      session_id: "fixture-agent",
+      request_id: "request",
+      checkpoint_id: "checkpoint",
+      tool_call_id: "question"
+    }
+
+    {:ok, question} = MingaAgent.Question.new("Which output?", ["A", "B"])
+    agent = AgentState.project_question(%AgentState{}, session, {target, question})
+    origin = {"fixture-agent", session, "fixture-agent"}
+
+    row = %MingaAgent.Session.QueuedInputSummary{
+      identity: {1, 1},
+      kind: :follow_up,
+      preview: "Follow-up",
+      attachment_count: 0
+    }
+
+    for {contents, expected} <- [
+          {%{pending: [row], removed: []}, ""},
+          {%{
+             pending: [row],
+             removed: [],
+             queued_during_question: %{target | tool_call_id: "old"}
+           }, ""},
+          {%{pending: [row], removed: [], queued_during_question: target},
+           "Queued until you answer Minga's question"}
+        ] do
+      queue =
+        %MingaEditor.Agent.QueueSurface{}
+        |> MingaEditor.Agent.QueueSurface.bind(origin)
+        |> MingaEditor.Agent.QueueSurface.refresh(origin, contents)
+
+      model =
+        context(session, synced_panel([]), agent: agent, queue: queue) |> AgentChatBuilder.build()
+
+      assert model.pending_question.queue_note == expected
+    end
+  end
+
   describe "the focused composer's Stop hint" do
     test "shows for every runtime status while the conversation has a turn to stop" do
       session = fake_session_pid()
@@ -1101,6 +1144,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
         {:ok, connection} -> UIState.project_connection(agent_ui, connection)
         :error -> agent_ui
       end
+
+    agent_ui = UIState.install_queue(agent_ui, Keyword.get(opts, :queue, agent_ui.queue))
 
     windows = Windows.set_map(state.workspace.windows, %{1 => window})
 

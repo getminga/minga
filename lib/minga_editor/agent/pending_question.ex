@@ -218,7 +218,7 @@ defmodule MingaEditor.Agent.PendingQuestion do
   defp editing_key(pending, cp, 0) when cp in [8, 127],
     do: {:stay, line_edit(pending, :delete_backward)}
 
-  defp editing_key(pending, cp, 0) when cp in [57_348, 0xF728],
+  defp editing_key(pending, cp, 0) when cp in [57_348, 57_376, 0xF728],
     do: {:stay, delete_forward(pending)}
 
   defp editing_key(pending, cp, 0) when cp in [57_360, 0xF729],

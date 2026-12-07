@@ -1150,6 +1150,9 @@ func conversationTurnActions(chat protocol.AgentChat, promptToken uint64) []conv
 	var actions []conversationAction
 	if active {
 		if draft {
+			if chat.Question != nil && chat.QueueTarget.Sequence != 0 {
+				actions = append(actions, conversationAction{"Send", protocol.EncodeGUIAgentComposerQueue(promptToken, chat.DraftAttachmentOffer, false, chat.QueueTarget)})
+			}
 			actions = append(actions, conversationAction{"Steer", protocol.EncodeGUIAgentComposerQueue(promptToken, chat.DraftAttachmentOffer, false, chat.QueueTarget)},
 				conversationAction{"Queue", protocol.EncodeGUIAgentComposerQueue(promptToken, chat.DraftAttachmentOffer, true, chat.QueueTarget)})
 		}

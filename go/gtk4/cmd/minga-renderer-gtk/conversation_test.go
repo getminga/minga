@@ -95,6 +95,15 @@ func TestConversationActionsKeepExactDraftAndTurn(t *testing.T) {
 	if stale := conversationTurnActions(chat, 18); len(stale) != 1 || stale[0].label != "Stop" {
 		t.Fatal("stale draft can queue or prevents stopping the exact active turn")
 	}
+	chat.Question = &protocol.QuestionCard{}
+	actions = conversationTurnActions(chat, 17)
+	if len(actions) != 4 || actions[0].label != "Send" || actions[1].label != "Steer" || !bytes.Equal(actions[0].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) {
+		t.Fatalf("question controls: %#v", actions)
+	}
+	chat.Prompt = ""
+	if actions = conversationTurnActions(chat, 17); len(actions) != 1 || actions[0].label != "Stop" {
+		t.Fatalf("empty draft controls during question: %#v", actions)
+	}
 	chat.Lifecycle = protocol.AgentChatStarting
 	if actions := conversationTurnActions(chat, 17); len(actions) != 0 {
 		t.Fatal("starting conversation exposed live turn controls")

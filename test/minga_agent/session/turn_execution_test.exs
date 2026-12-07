@@ -180,7 +180,8 @@ defmodule MingaAgent.Session.TurnExecutionTest do
       target: target,
       question: question,
       reply_to: {self(), make_ref()},
-      monitor: make_ref()
+      monitor: make_ref(),
+      queue_from: 1
     }
 
     assert {:error, :turn_not_active} =

@@ -64,6 +64,26 @@ func TestQuestionPaintedOptionContinuationAndStepClicksUseDisplayedOffer(t *test
 	assertPacketCount(t, drainOutboundPackets(out), protocol.EncodeGUIAgentQuestionAction(257, 0, questionStep, 1), 1)
 }
 
+func TestQuestionComposerSendAndSteerQueueExactDraft(t *testing.T) {
+	out := make(chan []byte, 64)
+	model := questionModel(t, testQuestion(), 100, 32, out)
+	chat, _ := model.agentChat()
+	chat.StopTarget = composerTestStopTarget()
+	chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 3}
+	model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows(chat.Prompt), 0, 0, 0, 0, protocol.Selection{}), 818)
+	for _, label := range []string{"Send", "Steer"} {
+		x, y := renderedComposerControl(t, model, label)
+		drainOutboundPackets(out)
+		_, _ = updateFromPublishedView(model, model.View(), tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
+		assertPacketCount(t, drainOutboundPackets(out), protocol.EncodeGUIAgentComposerQueue(818, chat.DraftAttachmentOffer, false, chat.QueueTarget), 1)
+	}
+	chat.Prompt = ""
+	controls := agentTurnControls(chat)
+	if controls[0].enabled || controls[1].enabled {
+		t.Fatal("empty draft offered Send or Steer during question")
+	}
+}
+
 func TestQuestionLongCardKeepsHighlightFooterAndDraftWhileTranscriptYields(t *testing.T) {
 	q := testQuestion()
 	q.Options[0].Description = strings.Repeat("Long explanation with many words. ", 35)

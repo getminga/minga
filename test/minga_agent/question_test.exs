@@ -153,6 +153,9 @@ defmodule MingaAgent.QuestionTest do
           %{"questions" => [item(%{"prompt" => "\0"})]},
           %{"questions" => [item(%{"multi_select" => "true"})]},
           %{"questions" => [item(%{"extra" => true})]},
+          %{"questions" => [Map.delete(item(), "options")]},
+          %{"questions" => [item(%{"options" => []})]},
+          %{"questions" => [item(%{"options" => [%{"label" => "Only"}]})]},
           %{"questions" => [item(%{"options" => [%{"label" => "A", "description" => <<255>>}]})]},
           %{"questions" => [item(%{"options" => [%{"label" => "A", "recommended" => "yes"}]})]},
           %{"questions" => [item(%{"options" => [%{"label" => "A\nB"}]})]},
@@ -184,7 +187,18 @@ defmodule MingaAgent.QuestionTest do
     end
   end
 
-  test "the advertised tool accepts both argument shapes but not ambiguous or malformed requests" do
+  test "structured questions accept two through eight options, reserving the last digit for typing" do
+    for count <- 2..8 do
+      options = Enum.map(1..count, &%{"label" => Integer.to_string(&1)})
+      arguments = %{"questions" => [item(%{"options" => options})]}
+      assert {:ok, ^arguments} = Spec.validate_arguments(AskUser.spec(), arguments)
+      assert {:ok, question} = Question.from_arguments(arguments)
+      assert [%{options: displayed}] = Question.items(question)
+      assert length(displayed) == count
+    end
+  end
+
+  test "the advertised tool accepts both argument shapes; the domain rejects ambiguous requests" do
     spec = AskUser.spec()
 
     for arguments <- [
@@ -195,19 +209,33 @@ defmodule MingaAgent.QuestionTest do
             "questions" => [
               item(%{
                 "multi_select" => true,
-                "options" => [%{"label" => "A", "description" => "", "recommended" => true}]
+                "options" => [
+                  %{"label" => "A", "description" => "", "recommended" => true},
+                  %{"label" => "B"}
+                ]
               })
             ]
           }
         ] do
       assert {:ok, ^arguments} = Spec.validate_arguments(spec, arguments)
+      assert {:ok, _question} = Question.from_arguments(arguments)
     end
 
     for arguments <- [
-          %{},
-          %{"questions" => []},
+          %{"choices" => ["A", "B"]},
           %{"questions" => [item()], "prompt" => "Mixed"},
           %{"questions" => [item()], "choices" => []},
+          %{}
+        ] do
+      assert {:ok, ^arguments} = Spec.validate_arguments(spec, arguments)
+      assert {:error, :invalid_question} = Question.from_arguments(arguments)
+    end
+
+    for arguments <- [
+          %{"questions" => []},
+          %{"questions" => [Map.delete(item(), "options")]},
+          %{"questions" => [item(%{"options" => []})]},
+          %{"questions" => [item(%{"options" => [%{"label" => "Only"}]})]},
           %{"questions" => [%{"prompt" => "No header"}]},
           %{"questions" => [item(%{"options" => ["A"]})]}
         ] do
@@ -216,5 +244,13 @@ defmodule MingaAgent.QuestionTest do
   end
 
   defp item(overrides \\ %{}),
-    do: Map.merge(%{"header" => "Output", "prompt" => "Which output?"}, overrides)
+    do:
+      Map.merge(
+        %{
+          "header" => "Output",
+          "prompt" => "Which output?",
+          "options" => [%{"label" => "A"}, %{"label" => "B"}]
+        },
+        overrides
+      )
 end

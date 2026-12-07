@@ -10,23 +10,31 @@ defmodule MingaAgent.Tools.AskUser do
     Spec.new!(
       name: "ask_user",
       description:
-        "Ask the user one or more clarification questions. Prefer questions with short headers, " <>
-          "full prompts, and optional options with descriptions. For single-choice questions mark " <>
-          "at most one option recommended; for multi-select questions mark any recommended options. " <>
-          "The user can also type an answer, leave a step unanswered, or decline. " <>
-          "Use either questions or the legacy prompt and choices, never both.",
+        "Ask the user one or more clarification questions. Use questions with short headers, " <>
+          "full prompts, and two to eight options with optional descriptions (the ninth numbered row " <>
+          "is reserved for a typed answer). For single-choice questions mark at most one option " <>
+          "recommended; for multi-select questions mark any recommended options. " <>
+          "Use either questions or the legacy prompt and optional choices, never both. " <>
+          "The user can also type an answer, leave a step unanswered, or decline.",
       parameter_schema: %{
         "type" => "object",
         "properties" => %{
-          "prompt" => %{"type" => "string", "minLength" => 1, "maxLength" => 4_096},
+          "prompt" => %{
+            "type" => "string",
+            "description" => "Legacy single question; omit when using questions.",
+            "minLength" => 1,
+            "maxLength" => 4_096
+          },
           "choices" => %{
             "type" => "array",
+            "description" => "Optional legacy choice labels; omit when using questions.",
             "maxItems" => 8,
             "uniqueItems" => true,
             "items" => %{"type" => "string", "minLength" => 1, "maxLength" => 256}
           },
           "questions" => %{
             "type" => "array",
+            "description" => "Structured questions; omit prompt and choices when using these.",
             "minItems" => 1,
             "maxItems" => 4,
             "items" => %{
@@ -37,6 +45,7 @@ defmodule MingaAgent.Tools.AskUser do
                 "multi_select" => %{"type" => "boolean"},
                 "options" => %{
                   "type" => "array",
+                  "minItems" => 2,
                   "maxItems" => 8,
                   "items" => %{
                     "type" => "object",
@@ -50,18 +59,11 @@ defmodule MingaAgent.Tools.AskUser do
                   }
                 }
               },
-              "required" => ["header", "prompt"],
+              "required" => ["header", "prompt", "options"],
               "additionalProperties" => false
             }
           }
         },
-        "oneOf" => [
-          %{"required" => ["prompt"], "not" => %{"required" => ["questions"]}},
-          %{
-            "required" => ["questions"],
-            "not" => %{"anyOf" => [%{"required" => ["prompt"]}, %{"required" => ["choices"]}]}
-          }
-        ],
         "additionalProperties" => false
       },
       source: :builtin,

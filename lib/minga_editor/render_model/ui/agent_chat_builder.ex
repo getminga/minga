@@ -483,10 +483,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
           Minga.RenderModel.UI.QuestionCard.t() | nil
   defp pending_question(%PendingQuestion{session: session} = pending, session, focused, queue) do
     card = PendingQuestion.card(pending, focused)
+    target = pending.target
 
     case queue.contents do
-      %{pending: [_ | _]} -> %{card | queue_note: "Queued until you answer Minga's question"}
-      _ -> card
+      %{queued_during_question: ^target} ->
+        %{card | queue_note: "Queued until you answer Minga's question"}
+
+      _ ->
+        card
     end
   end
 

@@ -160,7 +160,7 @@ defmodule MingaAgent.Question do
   defp validate_option(_option), do: :error
 
   @spec valid_option_count?(term()) :: boolean()
-  defp valid_option_count?(options) when is_list(options) and length(options) <= @choice_count,
+  defp valid_option_count?(options) when is_list(options) and length(options) in 2..@choice_count,
     do: true
 
   defp valid_option_count?(_options), do: false

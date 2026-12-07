@@ -90,6 +90,23 @@ struct AgentQuestionCardTests {
         #expect(recorder.actions == [.queue(followUp: false, target: target)])
         #expect(state.prompt == "unfinished draft")
         #expect(state.promptFocused)
+        let steer = try buttons.inspect().find(ViewType.Button.self) { button in
+            (try? button.accessibilityLabel().string()) == "Steer"
+        }
+        #expect(!steer.isDisabled())
+        try steer.tap()
+        #expect(recorder.actions == [.queue(followUp: false, target: target), .queue(followUp: false, target: target)])
+
+        state.update(visible: true, status: .approvalWaiting, model: "model", thinkingLevel: "", prompt: "",
+                     promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0, promptMode: .insert,
+                     promptVisibleRows: 1, promptCompletion: nil, question: card(focused: false),
+                     stopTarget: target.turn, promptPresentation: 42, queueTarget: target, promptFocused: true)
+        for label in ["Send", "Steer"] {
+            let emptyButton = try buttons.inspect().find(ViewType.Button.self) { button in
+                (try? button.accessibilityLabel().string()) == label
+            }
+            #expect(emptyButton.isDisabled())
+        }
     }
 
     @Test("A short conversation allocates its height to the card body without displacing the composer or footer")

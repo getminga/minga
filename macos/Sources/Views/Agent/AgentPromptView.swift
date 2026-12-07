@@ -281,9 +281,7 @@ struct AgentPromptActionButtons: View {
             } else {
                 button("Send", icon: "arrow.up.circle.fill", action: submitAction)
             }
-            if !waitingForQuestion {
-                button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
-            }
+            button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
             button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
             button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
         }

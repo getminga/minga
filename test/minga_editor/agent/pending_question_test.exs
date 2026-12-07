@@ -101,6 +101,22 @@ defmodule MingaEditor.Agent.PendingQuestionTest do
              PendingQuestion.key(pending, 13, 8, 300)
   end
 
+  test "macOS forward Delete removes the next grapheme without moving the typed answer caret" do
+    pending = pending([step("One")])
+    assert {:stay, pending} = PendingQuestion.key(pending, ?i, 0, 300)
+    pending = PendingQuestion.paste(pending, "aéx")
+    assert {:stay, pending} = PendingQuestion.key(pending, 57_350, 0, 300)
+    assert {:stay, pending} = PendingQuestion.key(pending, 57_350, 0, 300)
+    assert {:stay, pending} = PendingQuestion.key(pending, 57_376, 0, 300)
+    assert %{typed: "ax", cursor: 1, editing: true} = PendingQuestion.card(pending, true)
+  end
+
+  test "the ninth digit edits the typed row after eight model options" do
+    pending = pending([step("One", Enum.map(1..8, &option(Integer.to_string(&1))))])
+    assert {:stay, pending} = PendingQuestion.key(pending, ?9, 0, 300)
+    assert %{highlight: 8, editing: true} = PendingQuestion.card(pending, true)
+  end
+
   test "the card does not take composer keys and stale offers or steps cannot mutate the displayed request" do
     {:ok, question} = Question.from_arguments(%{"questions" => [step("One"), step("Two")]})
 

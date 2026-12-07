@@ -113,6 +113,12 @@ defmodule MingaAgent.ToolsTest do
       end
     end
 
+    test "built-in tool schemas have no provider-incompatible top-level combinators" do
+      for spec <- Tools.builtin_specs(), keyword <- ~w(oneOf anyOf allOf not) do
+        refute Map.has_key?(spec.parameter_schema, keyword), "#{spec.name} uses #{keyword}"
+      end
+    end
+
     test "exposes only the revision-checked mutation schemas", %{tmp_dir: dir} do
       specs = Map.new(Tools.all(project_root: dir), &{&1.name, &1})
       refute Map.has_key?(specs, "multi_edit_file")

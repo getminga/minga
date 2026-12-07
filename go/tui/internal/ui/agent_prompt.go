@@ -406,7 +406,7 @@ func agentTurnControls(chat protocol.AgentChat) [4]agentTurnControl {
 	// is kept and the starting notice explains why Send is unavailable.
 	sendable := draft && !active && chat.Lifecycle == protocol.AgentChatConversation
 	return [4]agentTurnControl{
-		{labels[0], continuable || sendable},
+		{labels[0], continuable || sendable || (chat.Question != nil && queue)},
 		{labels[1], queue},
 		{labels[2], queue},
 		{labels[3], active && chat.StopTarget.SessionID != ""},
@@ -494,6 +494,8 @@ func (m Model) presentedComposerHandler() (func(tea.MouseClickMsg), uint64) {
 		case agentControlSend:
 			if chat.ContinueTarget.SessionID != "" {
 				packet = protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)
+			} else if chat.Question != nil {
+				packet = protocol.EncodeGUIAgentComposerQueue(chat.PromptPresentation, chat.DraftAttachmentOffer, false, chat.QueueTarget)
 			} else {
 				packet = protocol.EncodeGUIAgentComposerSubmit(chat.PromptPresentation, chat.DraftAttachmentOffer)
 			}

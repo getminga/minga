@@ -1541,6 +1541,7 @@ defmodule MingaAgent.Session do
 
   @typedoc "A conversation's queue as its user sees it: what waits to be sent, and what they removed and can still put back (newest first)."
   @type queue_contents :: %{
+          optional(:queued_during_question) => QuestionTarget.t(),
           pending: [QueuedInputSummary.t()],
           removed: [QueuedInputSummary.t()]
         }
@@ -3986,11 +3987,14 @@ defmodule MingaAgent.Session do
         tool_call_id: invocation.call_id
       }
 
+      {next_input, _, _, _} = TurnExecution.pending_inputs(state.turn_execution)
+
       install_pending_question(state, %PendingQuestion{
         question: question,
         target: target,
         reply_to: from,
-        monitor: Process.monitor(worker)
+        monitor: Process.monitor(worker),
+        queue_from: next_input
       })
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -6764,7 +6768,18 @@ defmodule MingaAgent.Session do
       |> TurnExecution.withdrawn_inputs()
       |> Enum.map(fn {kind, entry} -> QueuedInputSummary.new(entry, kind) end)
 
-    %{pending: pending_input_summaries(execution), removed: removed}
+    pending = pending_input_summaries(execution)
+    contents = %{pending: pending, removed: removed}
+
+    case TurnExecution.pending_question(execution) do
+      %PendingQuestion{target: target, queue_from: first} ->
+        if Enum.any?(pending, fn %QueuedInputSummary{identity: {id, _}} -> id >= first end),
+          do: Map.put(contents, :queued_during_question, target),
+          else: contents
+
+      nil ->
+        contents
+    end
   end
 
   @spec queued_input_text_result(state(), String.t(), term()) ::

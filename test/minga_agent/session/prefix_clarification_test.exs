@@ -97,7 +97,11 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
               %{"label" => "Keep", "description" => "Preserve the output.", "recommended" => true}
             ]
           },
-          %{"header" => "Format", "prompt" => "Which format?"}
+          %{
+            "header" => "Format",
+            "prompt" => "Which format?",
+            "options" => [%{"label" => "JSON"}, %{"label" => "Text"}]
+          }
         ]
       }
 
@@ -166,6 +170,43 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       await_done(session, "ask_user")
       assert saved_tool_result(context, session, "structured-question").content == result.content
     end
+  end
+
+  test "only pending inputs admitted during this exact question receive the question queue note",
+       context do
+    session =
+      start_session(context,
+        questions?: true,
+        hold_transport: 1,
+        tool_calls: [
+          {"ask_user", %{"prompt" => "Which output?", "choices" => ["A", "B"]}, "question"}
+        ]
+      )
+
+    assert :ok = Session.send_prompt(session, "Clarify")
+    assert_receive {:transport_held, 1, transport}, @timeout
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "Before")
+    record = Session.session_id(session)
+    send(transport, :release_transport)
+    assert_receive {:agent_event, ^session, {:question_requested, target, _}}, @timeout
+
+    assert {:ok, %{pending: [%{preview: "Before"}]} = contents} =
+             Session.queue_contents(session, record)
+
+    refute Map.has_key?(contents, :queued_during_question)
+
+    assert {:queued, :steering} = Session.send_prompt(session, "During")
+
+    assert {:ok,
+            %{
+              queued_during_question: ^target,
+              pending: [%{preview: "During"}, %{preview: "Before"}]
+            }} =
+             Session.queue_contents(session, record)
+
+    assert :ok = Session.respond_to_question_as(session, self(), target, {:choice, 0})
+    assert {:ok, contents} = Session.queue_contents(session, record)
+    refute Map.has_key?(contents, :queued_during_question)
   end
 
   test "a session without a capable driver does not advertise clarification", context do
