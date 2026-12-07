@@ -289,6 +289,45 @@ struct SemanticPopupViewTests {
         #expect(actions == [.activate(offer: 45, action: 0), .focus(offer: 45), .activate(offer: 45, action: 1)])
     }
 
+    @Test("Focused code hovers offer copy and close, and only teach link navigation when links exist")
+    @MainActor func focusedHoverControls() throws {
+        for hasLinks in [false, true] {
+            let state = HoverPopupState()
+            state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
+                Wire.HoverLine(lineType: .text, segments: [
+                    Wire.HoverSegment(style: hasLinks ? .link : .plain, fgColor: nil, flags: 0, text: "Guide", linkID: hasLinks ? 2 : nil),
+                ]),
+            ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: hasLinks, openLabel: ""))
+            var actions: [HoverPopupOverlay.Action] = []
+            let overlay = HoverPopupOverlay(state: state, sendAction: { actions.append($0) })
+                .environment(\.themeColors, ThemeColors())
+            let texts = try overlay.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+            #expect(texts.contains(hasLinks ? "Focused · j/k scroll · Tab/↩ link" : "Focused · j/k scroll"))
+            let buttons = try overlay.inspect().findAll(ViewType.Button.self)
+            #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Copy", "Close", "Actions"])
+            for button in buttons { try button.tap() }
+            #expect(actions == [.activate(offer: 45, action: 65534), .activate(offer: 45, action: 65535), .activate(offer: 45, action: 1)])
+        }
+    }
+
+    @Test("Selecting a documentation link retains the preceding selectable text")
+    @MainActor func focusedHoverKeepsDocumentAboveLink() throws {
+        let state = HoverPopupState()
+        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 1, rawLines: [
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "First paragraph"),
+            ]),
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Guide", linkID: 2),
+            ]),
+        ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: ""))
+        let content = try #require(state.content)
+        let document = HoverSelectableDocument(content: content, theme: ThemeColors(), maximumWidth: 320, sendAction: nil).document(foreground: .labelColor)
+        #expect(document.text.string == "First paragraph\nGuide")
+        #expect(document.anchorRange?.location == "First paragraph\n".utf16.count)
+        #expect(document.selectedLink == URL(string: "minga-hover://45/2"))
+    }
+
     @Test("An inline-only hover renders the same selected action across fragments without a footer")
     @MainActor func inlineHoverAction() throws {
         let state = HoverPopupState()
@@ -402,6 +441,21 @@ struct SemanticPopupViewTests {
 
         #expect((60..<280).contains(size.width))
         #expect((50..<160).contains(size.height))
+    }
+
+    @Test("A short attribution card fits its text and footer rather than the documentation width")
+    @MainActor func shortAttributionFits() {
+        let state = HoverPopupState()
+        state.update(visible: true, anchorRow: 1, anchorCol: 3, focused: false, scrollOffset: 0, rawLines: [
+            "Minga · Clarify the plan limit message", "Unreviewed · just now", "Changes 1, 2 of 2 in file · 2 lines written",
+        ].map { line in
+            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: line)])
+        }, openAction: .init(id: 45, showsActions: true, openLabel: "Open conversation", openKey: "↩"))
+        let hover = HoverPopupOverlay(state: state, maxWidth: 480, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .frame(maxHeight: 300)
+        let size = NSHostingView(rootView: hover).fittingSize
+        #expect((220..<400).contains(size.width))
     }
 
     @Test("Hover lays out trailing rules and wraps long lines at its width cap")

@@ -336,7 +336,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:scroll_to_visual_rank, window_id :: non_neg_integer(),
              presentation_id :: non_neg_integer(), rank :: non_neg_integer()}
           | {:hover_open_action, offer_id :: pos_integer(),
-             :open | :actions | {:link, pos_integer()}}
+             :open | :actions | :focus | :copy | :close | {:link, pos_integer()}}
           | {:hover_focus, offer_id :: pos_integer()}
           | :system_will_sleep
           | :system_did_wake
@@ -736,6 +736,15 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 1::16>>) when offer > 0,
     do: {:ok, {:hover_open_action, offer, :actions}}
+
+  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 65_533::16>>) when offer > 0,
+    do: {:ok, {:hover_open_action, offer, :focus}}
+
+  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 65_534::16>>) when offer > 0,
+    do: {:ok, {:hover_open_action, offer, :copy}}
+
+  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 65_535::16>>) when offer > 0,
+    do: {:ok, {:hover_open_action, offer, :close}}
 
   def decode_gui_action(@gui_action_hover_open_action, <<offer::64, id::16>>) when offer > 0,
     do: {:ok, {:hover_open_action, offer, {:link, id}}}

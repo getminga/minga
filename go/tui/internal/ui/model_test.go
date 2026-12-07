@@ -3827,6 +3827,34 @@ func TestPublishedHoverRoutesEachVisibleActionAndWrappedLink(t *testing.T) {
 	}
 }
 
+func TestPublishedHoverFocusedControls(t *testing.T) {
+	for _, links := range []bool{false, true} {
+		out := make(chan []byte, 16)
+		model := New(80, 24, out)
+		model.chrome = map[byte]protocol.ChromePayload{
+			generated.OPGuiHoverPopup: {Hover: protocol.HoverPopup{Visible: true, Focused: true, Lines: []protocol.RichLine{
+				{Segments: []protocol.RichSegment{{Text: "Documentation"}}},
+			}}},
+			generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 42, Actions: true, CopyDocument: true, CloseDocument: true, DocumentLinks: links}},
+		}
+		model.surfacePlacements = []generated.SurfacePlacement{
+			{SurfaceID: surfaceIDHoverPopup, Rect: generated.Rect{Row: 8, Col: 0, Width: 44, Height: 3}, Z: 290, HitKind: 8},
+		}
+		shown := model.View()
+		rendered := ansi.Strip(shown.Content)
+		if !strings.Contains(rendered, "Focused · j/k scroll") || !strings.Contains(rendered, "Copy y") || !strings.Contains(rendered, "Close q/Esc") || strings.Contains(rendered, "Tab/↩ link") != links {
+			t.Fatalf("focused hover guidance incorrect:\n%s", rendered)
+		}
+		for _, id := range []uint16{protocol.HoverActionCopy, protocol.HoverActionClose} {
+			zone := waitForZone(t, model, zoneIDHoverAction(42, id))
+			_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX, Y: zone.StartY}))
+			if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIHoverOpenAction(42, id)) {
+				t.Fatalf("focused hover action %d sent %x", id, packets)
+			}
+		}
+	}
+}
+
 func TestInlineOnlyHoverPaintsAndRoutesAtTinySize(t *testing.T) {
 	for _, height := range []uint16{1, 2} {
 		out := make(chan []byte, 4)

@@ -613,6 +613,14 @@ struct EncoderGUIActionTests {
         #expect(throws: ProtocolDecodeError.self) {
             _ = try decodeCommand(data: Data(data.dropLast()), offset: 0)
         }
+        var focused = data
+        focused[12] = 0x1d
+        let (focusedCommand, _) = try decodeCommand(data: focused, offset: 0)
+        guard case .guiHoverAction(let focusedOffer) = focusedCommand else {
+            Issue.record("Expected focused hover offer")
+            return
+        }
+        #expect(focusedOffer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: ""))
     }
 
     @Test("hover footer decoder keeps the Open verb and its key apart")

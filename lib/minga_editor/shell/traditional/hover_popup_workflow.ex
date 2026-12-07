@@ -5,6 +5,7 @@ defmodule MingaEditor.Shell.Traditional.HoverPopupWorkflow do
   alias MingaEditor.HoverPopup.Presenter
   alias MingaEditor.HoverPopup.Terminal
   alias MingaEditor.Commands
+  alias MingaEditor.Commands.Helpers
   alias MingaEditor.LspActions
   alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
@@ -124,6 +125,21 @@ defmodule MingaEditor.Shell.Traditional.HoverPopupWorkflow do
 
   def dismiss(state), do: state
 
+  @doc "Copies the focused document through the editor's yank and clipboard owner."
+  @spec copy(EditorState.t()) :: EditorState.t()
+  def copy(%{shell_runtime: %{state: %{hover_popup: %HoverPopup{focused: true} = popup}}} = state) do
+    if CodeHoverWorkflow.source_live?(state, popup.code_source) do
+      case HoverPopup.copy_text(popup) do
+        "" -> state
+        text -> Helpers.put_register(state, text, :yank)
+      end
+    else
+      state
+    end
+  end
+
+  def copy(state), do: state
+
   @doc "Keeps the hover's captured Act source only until the Normal `g` prefix ends."
   @spec clear_finished_act_prefix(EditorState.t()) :: EditorState.t()
   def clear_finished_act_prefix(
@@ -167,7 +183,7 @@ defmodule MingaEditor.Shell.Traditional.HoverPopupWorkflow do
   @spec activate_offer(
           EditorState.t(),
           pos_integer(),
-          :open | :actions | :focus | {:link, pos_integer()}
+          :open | :actions | :focus | :copy | :close | {:link, pos_integer()}
         ) :: EditorState.t()
   def activate_offer(
         %{shell_runtime: %{state: %ShellState{hover_popup: %HoverPopup{offer_id: offer}}}} = state,
@@ -204,6 +220,35 @@ defmodule MingaEditor.Shell.Traditional.HoverPopupWorkflow do
     if HoverPopup.can_focus_document?(popup) and CodeHoverWorkflow.source_live?(state, source),
       do: focus(state),
       else: state
+  end
+
+  def activate_offer(
+        %{
+          shell_runtime: %{
+            state: %ShellState{
+              hover_popup: %HoverPopup{offer_id: offer, focused: true, code_source: source}
+            }
+          }
+        } = state,
+        offer,
+        :copy
+      )
+      when source != nil,
+      do: copy(state)
+
+  def activate_offer(
+        %{
+          shell_runtime: %{
+            state: %ShellState{
+              hover_popup: %HoverPopup{offer_id: offer, focused: true, code_source: source}
+            }
+          }
+        } = state,
+        offer,
+        :close
+      )
+      when source != nil do
+    if CodeHoverWorkflow.source_live?(state, source), do: dismiss(state), else: state
   end
 
   def activate_offer(

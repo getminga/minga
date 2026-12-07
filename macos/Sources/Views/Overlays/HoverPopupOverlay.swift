@@ -32,10 +32,10 @@ public struct HoverPopupOverlay: View {
         case focus(offer: UInt64)
     }
 
-    public init(state: HoverPopupState, maxWidth: CGFloat = 500, sendAction: ViewActionHandler<Action>?) {
+    public init(state: HoverPopupState, maxWidth: CGFloat = 480, sendAction: ViewActionHandler<Action>?) {
         self.state = state
         self.sendAction = sendAction
-        self.maxWidth = min(maxWidth, 500)
+        self.maxWidth = min(maxWidth, 480)
     }
 
     /// Identifies the exact read-only selection responder without changing the behavior of native editors.
@@ -58,6 +58,13 @@ public struct HoverPopupOverlay: View {
     public var body: some View {
         if let content = state.content, !content.lines.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
+                if content.focused, let offer = content.offer, offer.canCloseDocument {
+                    Text(offer.hasDocumentLinks ? "Focused · j/k scroll · Tab/↩ link" : "Focused · j/k scroll")
+                        .font(Typography.font(.caption))
+                        .foregroundStyle(theme.popupMutedFg)
+                        .padding(.horizontal, Spacing.lg)
+                        .padding(.top, Spacing.md)
+                }
                 ViewThatFits(in: .vertical) {
                     let document = popupContent(content)
                     document.fixedSize(horizontal: false, vertical: true)
@@ -74,7 +81,7 @@ public struct HoverPopupOverlay: View {
                     }
                 }
                 .anatomyPart("hover.document", text: "Hover documentation")
-                if let offer = content.offer, offer.showsActions || offer.canFocusDocument || !offer.openLabel.isEmpty {
+                if let offer = content.offer, offer.showsActions || offer.canFocusDocument || offer.canCloseDocument || offer.canCopyDocument || !offer.openLabel.isEmpty {
                     Divider()
                         .overlay(theme.popupBorder)
                         .padding(.horizontal, Spacing.lg)
@@ -82,6 +89,7 @@ public struct HoverPopupOverlay: View {
                 }
             }
                 .frame(maxWidth: maxWidth, alignment: .leading)
+                .fixedSize(horizontal: !content.focused && content.lines.count <= 3, vertical: false)
                 .background(
                     RoundedRectangle(cornerRadius: Radius.lg)
                         .fill(theme.popupBg)
@@ -131,6 +139,18 @@ public struct HoverPopupOverlay: View {
                     sendAction?(.focus(offer: offer.id))
                 }
                 .accessibilityHint("Show the full hover. Shortcut: K")
+            }
+            if offer.canCopyDocument {
+                HoverFooterAction(label: "Copy", shortcut: "y", part: "hover.copyAction", theme: theme) {
+                    sendAction?(.activate(offer: offer.id, action: 65534))
+                }
+                .accessibilityHint("Copy the complete documentation. Shortcut: y")
+            }
+            if offer.canCloseDocument {
+                HoverFooterAction(label: "Close", shortcut: "q/Esc", part: "hover.closeAction", theme: theme) {
+                    sendAction?(.activate(offer: offer.id, action: 65535))
+                }
+                .accessibilityHint("Return to the editor. Shortcut: q or Escape")
             }
             if offer.showsActions {
                 HoverFooterAction(label: "Actions", shortcut: "g.", part: "hover.actions", theme: theme) {
@@ -224,7 +244,7 @@ struct HoverSelectableDocument: NSViewRepresentable {
         view.linkTextAttributes = [.foregroundColor: foreground, .underlineStyle: NSUnderlineStyle.single.rawValue]
         let document = document(foreground: foreground)
         view.fillsAvailableWidth = document.hasRule
-        view.install(document.text, offerID: content.offer?.id, selectedLink: document.selectedLink)
+        view.install(document.text, offerID: content.offer?.id, selectedLink: document.selectedLink, anchorRange: document.anchorRange)
         scrollState?.registerScrollingDocument(view, offerID: content.offer?.id)
     }
 
@@ -247,11 +267,13 @@ struct HoverSelectableDocument: NSViewRepresentable {
         view.focusPolicy?.nativeTextEditingDidEnd()
     }
 
-    func document(foreground: NSColor) -> (text: NSAttributedString, selectedLink: URL?, hasRule: Bool) {
+    func document(foreground: NSColor) -> (text: NSAttributedString, selectedLink: URL?, hasRule: Bool, anchorRange: NSRange?) {
         let value = NSMutableAttributedString(string: "")
         var selectedLink: URL?
         var hasRule = false
-        let lines = content.visibleLines
+        var anchorRange: NSRange?
+        // The native viewport owns scrolling, including back above a selected link. Keep the complete document resident.
+        let lines = content.lines
         for index in lines.indices {
             let line = lines[index]
             let start = value.length
@@ -280,6 +302,9 @@ struct HoverSelectableDocument: NSViewRepresentable {
                 value.append(NSAttributedString(string: "\n", attributes: [.font: font(line.segments.last)]))
             }
             let range = NSRange(location: start, length: value.length - start)
+            if index == content.scrollOffset {
+                anchorRange = NSRange(location: start, length: min(1, range.length))
+            }
             guard range.length > 0 else { continue }
             let paragraph = NSMutableParagraphStyle()
             paragraph.paragraphSpacing = Spacing.hairline
@@ -304,7 +329,7 @@ struct HoverSelectableDocument: NSViewRepresentable {
             }
             value.addAttribute(.paragraphStyle, value: paragraph, range: range)
         }
-        return (value, selectedLink, hasRule)
+        return (value, selectedLink, hasRule, anchorRange)
     }
 
     private func font(_ span: HoverSegment?) -> NSFont {
@@ -340,27 +365,35 @@ private extension NSAttributedString.Key {
 final class HoverDocumentTextView: NSTextView, NSTextViewDelegate {
     private var offerID: UInt64?
     private var selectedLink: URL?
+    private var anchorRange: NSRange?
     weak var focusPolicy: (any EditorFocusControlling)?
     var sendAction: ViewActionHandler<HoverPopupOverlay.Action>?
     var markerColor: NSColor = .secondaryLabelColor
     var fillsAvailableWidth = false
 
-    func install(_ document: NSAttributedString, offerID: UInt64?, selectedLink: URL? = nil) {
+    func install(_ document: NSAttributedString, offerID: UInt64?, selectedLink: URL? = nil, anchorRange: NSRange? = nil) {
         guard let storage = textStorage else { return }
         let sameText = storage.string.utf16.elementsEqual(document.string.utf16)
         let selection = self.offerID == offerID && sameText ? selectedRange() : NSRange(location: 0, length: 0)
         let documentChanged = !sameText || !storage.isEqual(to: document)
+        let anchorChanged = self.offerID != offerID || self.anchorRange != anchorRange || !sameText
         if documentChanged { storage.setAttributedString(document) }
         if selectedRange() != selection { setSelectedRange(selection) }
         self.offerID = offerID
         let linkChanged = self.selectedLink != selectedLink
         self.selectedLink = selectedLink
+        self.anchorRange = anchorRange
         if linkChanged || (documentChanged && selectedLink != nil) { publishLinkSelection() }
+        if selectedLink == nil, anchorChanged, let anchorRange { scrollRangeToVisible(anchorRange) }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if selectedLink != nil { publishLinkSelection() }
+        if selectedLink != nil {
+            publishLinkSelection()
+        } else if let anchorRange {
+            scrollRangeToVisible(anchorRange)
+        }
     }
 
     private func publishLinkSelection() {

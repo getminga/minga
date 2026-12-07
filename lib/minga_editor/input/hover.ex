@@ -18,7 +18,6 @@ defmodule MingaEditor.Input.Hover do
 
   @type state :: MingaEditor.Input.Handler.handler_state()
 
-  alias MingaEditor.Commands.Helpers
   alias MingaEditor.HoverPopup
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
 
@@ -86,12 +85,8 @@ defmodule MingaEditor.Input.Hover do
        when (codepoint == ?k and mods == 0) or (codepoint == ?u and mods == @control),
        do: {:handled, HoverPopupWorkflow.scroll_up(state)}
 
-  defp popup_key(%HoverPopup{focused: true} = popup, ?y, 0, state) do
-    case HoverPopup.copy_text(popup) do
-      "" -> {:handled, state}
-      text -> {:handled, Helpers.put_register(state, text, :yank)}
-    end
-  end
+  defp popup_key(%HoverPopup{focused: true}, ?y, 0, state),
+    do: {:handled, HoverPopupWorkflow.copy(state)}
 
   defp popup_key(%HoverPopup{focused: true, links: links}, @key_tab, mods, state)
        when tuple_size(links) > 0 and mods in [0, @shift] do

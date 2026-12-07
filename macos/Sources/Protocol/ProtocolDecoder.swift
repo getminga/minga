@@ -2683,7 +2683,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         let offer = try readU64(data, payloadStart + 1)
         let flags = data[payloadStart + 9]
         let labelLength = Int(try readU16(data, payloadStart + 10))
-        guard offer != 0, flags <= 0x03, payloadLen >= 14 + labelLength else { throw ProtocolDecodeError.malformed }
+        guard offer != 0, flags <= 0x1f, payloadLen >= 14 + labelLength else { throw ProtocolDecodeError.malformed }
         let labelStart = payloadStart + 12
         let label = try decodeUTF8(data[labelStart..<(labelStart + labelLength)]) ?? ""
         let keyLengthStart = labelStart + labelLength
@@ -2693,6 +2693,8 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         let key = try decodeUTF8(data[keyStart..<(keyStart + keyLength)]) ?? ""
         return (.guiHoverAction(.init(
             id: offer, showsActions: flags & 0x01 != 0, canFocusDocument: flags & 0x02 != 0,
+            canCopyDocument: flags & 0x04 != 0, canCloseDocument: flags & 0x08 != 0,
+            hasDocumentLinks: flags & 0x10 != 0,
             openLabel: label, openKey: key
         )), size)
 

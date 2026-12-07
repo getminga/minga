@@ -1418,7 +1418,7 @@ name = "git_pull_and_retry"
 value = 0x3C
 
 [[gui_actions]]
-# Payload: offer_id(u64) + action_id(u16); 0 = Open, 1 = Act menu, 2+ = documentation link.
+# Payload: offer_id(u64) + action_id(u16); 0 = Open, 1 = Act menu, 2–65532 = documentation link, 65533 = Focus, 65534 = Copy, 65535 = Close.
 name = "hover_open_action"
 value = 0x3F
 

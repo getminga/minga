@@ -299,6 +299,11 @@ defmodule MingaEditor.Frontend.Protocol.GUIProtocolUnitTest do
       assert {:ok, {:hover_open_action, 42, {:link, 5}}} ==
                ProtocolGUI.decode_gui_action(0x3F, <<42::64, 5::16>>)
 
+      for {id, action} <- [{65_533, :focus}, {65_534, :copy}, {65_535, :close}] do
+        assert {:ok, {:hover_open_action, 42, action}} ==
+                 ProtocolGUI.decode_gui_action(0x3F, <<42::64, id::16>>)
+      end
+
       assert :error == ProtocolGUI.decode_gui_action(0x3F, <<>>)
       assert :error == ProtocolGUI.decode_gui_action(0x3F, <<0::64, 0::16>>)
     end

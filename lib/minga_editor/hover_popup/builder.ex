@@ -43,7 +43,16 @@ defmodule MingaEditor.HoverPopup.Builder do
         ]) ::
           [Markdown.parsed_line()]
   defp add_code_sections(diagnostics, docs, attribution),
-    do: join_sections(diagnostics, join_sections(docs, attribution))
+    do: join_sections(diagnostics, join_sections(split_signature(docs), attribution))
+
+  @spec split_signature([Markdown.parsed_line()]) :: [Markdown.parsed_line()]
+  defp split_signature([{_, {:code_header, _}} = header | rest]) do
+    {code, prose} = Enum.split_while(rest, fn {_, type} -> type == :code end)
+    prose = Enum.drop_while(prose, fn {_, type} -> type in [:empty, :rule] end)
+    join_sections([header | code], prose)
+  end
+
+  defp split_signature(docs), do: docs
 
   @spec preview([Markdown.parsed_line()]) :: [Markdown.parsed_line()]
   defp preview([{_segments, {:code_header, _language}} = first | rest]) do
@@ -64,5 +73,5 @@ defmodule MingaEditor.HoverPopup.Builder do
           [Markdown.parsed_line()]
   defp join_sections([], right), do: right
   defp join_sections(left, []), do: left
-  defp join_sections(left, right), do: Enum.concat(left, [{[], :empty} | right])
+  defp join_sections(left, right), do: Enum.concat(left, [{[], :rule} | right])
 end

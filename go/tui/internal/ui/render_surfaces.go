@@ -282,7 +282,10 @@ func (m Model) renderCodeHover(hover protocol.HoverPopup, action protocol.HoverA
 	hint := "K more"
 	if hover.Focused {
 		border = border.Foreground(m.palette().Accent())
-		hint = "j/k scroll · q close"
+		hint = "Focused · j/k scroll"
+		if action.DocumentLinks {
+			hint += " · Tab/↩ link"
+		}
 	}
 	title := xansi.Truncate(hint, width-1, "")
 	lines := make([]string, 0, rect.Height)
@@ -329,6 +332,15 @@ func (m Model) hoverFooter(action protocol.HoverAction, style lipgloss.Style, wi
 	if action.OpenLabel != "" {
 		item(0, action.OpenLabel, action.OpenKey)
 	}
+	if action.FocusDocument {
+		item(protocol.HoverActionFocus, "Focus", "K")
+	}
+	if action.CopyDocument {
+		item(protocol.HoverActionCopy, "Copy", "y")
+	}
+	if action.CloseDocument {
+		item(protocol.HoverActionClose, "Close", "q/Esc")
+	}
 	if action.Actions {
 		item(1, "Actions", "g.")
 	}
@@ -336,6 +348,9 @@ func (m Model) hoverFooter(action protocol.HoverAction, style lipgloss.Style, wi
 }
 
 func (m Model) renderHoverLine(line protocol.RichLine, base lipgloss.Style, width int, offer uint64, row int) string {
+	if line.LineType == 6 {
+		return base.Foreground(m.palette().PopupBorder()).Render(strings.Repeat("─", width))
+	}
 	var rendered strings.Builder
 	for _, segment := range line.Segments {
 		if width <= 0 {

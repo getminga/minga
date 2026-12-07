@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"html"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -44,7 +46,7 @@ func hoverMarkup(line protocol.RichLine, offer uint64) string {
 			text = "<b>" + text + "</b>"
 		}
 		if offer != 0 && segment.LinkID >= 2 {
-			text = fmt.Sprintf(`<a href="%d">%s</a>`, segment.LinkID, text)
+			text = fmt.Sprintf(`<a href="%d" title="%s">%s</a>`, segment.LinkID, html.EscapeString(segment.Text), text)
 		}
 		out.WriteString(text)
 	}
@@ -57,19 +59,39 @@ func (f *frontend) showHover() {
 		return
 	}
 	action := f.scene.chrome[generated.OPGuiHoverAction].HoverAction
+	panel := gtk.NewBox(gtk.OrientationVertical, 4)
+	panel.AddCSSClass("minga-popover")
+	panel.AddCSSClass("minga-card")
+	if hover.Focused {
+		panel.AddCSSClass("minga-hover-focused")
+	}
+	card := gtk.NewBox(gtk.OrientationVertical, 4)
+	card.SetMarginTop(chromeInset)
+	card.SetMarginBottom(chromeInset)
+	inset(card)
+	card.SetVExpand(true)
+	panel.Append(card)
 	view := gtk.NewScrolledWindow()
-	view.AddCSSClass("minga-popover")
-	view.AddCSSClass("minga-card")
 	view.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
+	view.SetOverlayScrolling(false)
+	view.SetVExpand(true)
 	body := gtk.NewBox(gtk.OrientationVertical, 4)
-	body.SetMarginTop(chromeInset)
-	body.SetMarginBottom(chromeInset)
-	inset(body)
 	body.SetFocusable(true)
 	view.SetChild(body)
-	f.chromeView.hover, f.chromeView.hoverFocus = view, body
+	var guidance *gtk.Label
+	if action.CloseDocument {
+		hint := "Focused · j/k scroll"
+		if action.DocumentLinks {
+			hint += " · Tab/↩ link"
+		}
+		guidance = modelineLabel(hint)
+		guidance.AddCSSClass("muted")
+		card.Append(guidance)
+	}
+	card.Append(view)
+	f.chromeView.hover, f.chromeView.hoverFocus, f.chromeView.hoverScroll = panel, body, view
 	live := func() bool {
-		return f.chromeView.hover == view && action.Offer != 0 &&
+		return f.chromeView.hover == panel && action.Offer != 0 &&
 			f.scene.chrome[generated.OPGuiHoverAction].HoverAction == action &&
 			reflect.DeepEqual(f.scene.chrome[generated.OPGuiHoverPopup].Hover, hover)
 	}
@@ -80,6 +102,12 @@ func (f *frontend) showHover() {
 	}
 	var lines []gtk.Widgetter
 	for _, line := range hover.Lines {
+		if line.LineType == 6 {
+			separator := gtk.NewSeparator(gtk.OrientationHorizontal)
+			body.Append(separator)
+			lines = append(lines, separator)
+			continue
+		}
 		var widget gtk.Widgetter
 		var l *gtk.Label
 		// A whole authored link row is an indivisible native action. GtkLabel
@@ -114,28 +142,65 @@ func (f *frontend) showHover() {
 		l.SetWrap(true)
 		l.SetWrapMode(pango.WrapWordChar)
 		lines = append(lines, widget)
+		for _, segment := range line.Segments {
+			if segment.Style == 15 {
+				accessible := gtk.BaseWidget(widget).Accessible
+				value := glib.NewValue(int32(1))
+				accessible.UpdateState([]gtk.AccessibleState{gtk.AccessibleStateSelected}, []glib.Value{*value})
+				description := glib.NewValue("Selected link: " + segment.Text)
+				accessible.UpdateProperty([]gtk.AccessibleProperty{gtk.AccessiblePropertyDescription}, []glib.Value{*description})
+				runtime.KeepAlive(value)
+				runtime.KeepAlive(description)
+				break
+			}
+		}
 		body.Append(widget)
 	}
-	if action.Offer != 0 && action.OpenLabel != "" {
-		body.Append(actionButton(controlText(action.OpenLabel, action.OpenKey), action.OpenKey, func() {
-			if live() {
-				f.send(protocol.EncodeGUIHoverOpenAction(action.Offer, 0))
-			}
-		}))
+	footer := gtk.NewBox(gtk.OrientationHorizontal, 4)
+	footer.SetHAlign(gtk.AlignEnd)
+	addAction := func(id uint16, label, key string) {
+		button := actionButton(controlText(label, key), key, func() { activate(id) })
+		button.AddCSSClass("minga-hover-action")
+		footer.Append(button)
 	}
-	if action.Offer != 0 && action.Actions {
-		body.Append(actionButton("Actions · g.", "Actions · g.", func() {
-			if live() {
-				f.send(protocol.EncodeGUIHoverOpenAction(action.Offer, 1))
-			}
-		}))
+	if action.Offer != 0 {
+		if action.OpenLabel != "" {
+			addAction(0, action.OpenLabel, action.OpenKey)
+		}
+		if action.FocusDocument {
+			addAction(protocol.HoverActionFocus, "Focus", "K")
+		}
+		if action.CopyDocument {
+			addAction(protocol.HoverActionCopy, "Copy", "y")
+		}
+		if action.CloseDocument {
+			addAction(protocol.HoverActionClose, "Close", "q/Esc")
+		}
+		if action.Actions {
+			addAction(1, "Actions", "g.")
+		}
 	}
-	width := min(560, max(1, f.width-2*chromeInset))
-	// Measure wrapped labels at the actual document width. GTK's scrolling
-	// viewport bounds the full document without truncating any fact.
-	inner := max(1, width-4*chromeInset)
+	_, naturalWidth, _, _ := body.Measure(gtk.OrientationHorizontal, -1)
+	_, footerWidth, _, _ := footer.Measure(gtk.OrientationHorizontal, -1)
+	hintWidth := 0
+	if guidance != nil {
+		_, hintWidth, _, _ = guidance.Measure(gtk.OrientationHorizontal, -1)
+	}
+	width := min(480, max(naturalWidth, footerWidth, hintWidth)+2*chromeInset+12, max(1, f.width-2*chromeInset))
+	// The document scrolls independently of its persistent guidance and actions.
+	inner := max(1, width-2*chromeInset-12)
 	_, height, _, _ := body.Measure(gtk.OrientationVertical, inner)
-	height = min(max(1, height), max(1, (f.height-f.nativeFooterHeight())/2))
+	height += 2 * chromeInset
+	if guidance != nil {
+		_, hintHeight, _, _ := guidance.Measure(gtk.OrientationVertical, inner)
+		height += hintHeight + 4
+	}
+	if footer.FirstChild() != nil {
+		card.Append(footer)
+		_, footerHeight, _, _ := footer.Measure(gtk.OrientationVertical, max(inner, footerWidth))
+		height += footerHeight + 4
+	}
+	height = min(max(1, height), 320, max(1, (f.height-f.nativeFooterHeight())/2))
 	x := min(int(hover.AnchorCol)*f.cellWidth, max(0, f.width-width))
 	bottom := max(0, f.height-f.nativeFooterHeight())
 	y := (int(hover.AnchorRow) + 1) * f.rowHeight
@@ -146,7 +211,7 @@ func (f *frontend) showHover() {
 	applied := false
 	restore := func() {
 		glib.IdleAdd(func() {
-			if applied || f.chromeView.hover != view || len(lines) == 0 || adjustment.PageSize() <= 0 {
+			if applied || f.chromeView.hover != panel || len(lines) == 0 || adjustment.PageSize() <= 0 {
 				return
 			}
 			// The BEAM's row offset indexes document lines, not pixels. Wait
@@ -162,5 +227,5 @@ func (f *frontend) showHover() {
 	}
 	view.ConnectMap(restore)
 	adjustment.ConnectChanged(restore)
-	f.place(view, x, y, width, height)
+	f.place(panel, x, y, width, height)
 }

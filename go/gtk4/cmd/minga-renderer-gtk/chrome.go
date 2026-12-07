@@ -49,7 +49,8 @@ type chromeView struct {
 	preedit                            *gtk.Label
 	modeline                           *gtk.Box
 	modelineOwner                      inputTarget
-	hover                              *gtk.ScrolledWindow
+	hover                              *gtk.Box
+	hoverScroll                        *gtk.ScrolledWindow
 	hoverFocus                         *gtk.Box
 	whichKey                           *gtk.Box
 	whichKeyFooter                     int
@@ -134,7 +135,7 @@ func (f *frontend) publishChrome() {
 	}
 	ui.modelineOwner = f.scene.inputTarget()
 	if !keepHover {
-		ui.hover, ui.hoverFocus = nil, nil
+		ui.hover, ui.hoverFocus, ui.hoverScroll = nil, nil, nil
 	}
 	if !keepConfirmation {
 		ui.confirmation = nil
@@ -204,12 +205,14 @@ func (f *frontend) applyChromeTheme() {
 	ui.css.LoadFromData(fmt.Sprintf(`.minga-modeline { background-color: #%06x; color: #%06x; box-shadow: inset 0 1px alpha(currentColor, 0.15); }
 .minga-popover { background-color: #%06x; color: #%06x; }
 .minga-card { border-radius: 8px; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.18); }
+.minga-card.minga-hover-focused { box-shadow: inset 0 0 0 2px #%06x; }
 .minga-conversation-bar { box-shadow: inset 0 -1px alpha(currentColor, 0.15); }
 .minga-modeline button, .minga-popover button { background: transparent; border: none; box-shadow: none; color: inherit; min-height: 0; min-width: 0; padding: 0 6px; border-radius: 6px; }
 .minga-modeline button:hover, .minga-popover button:hover { background-color: alpha(currentColor, 0.10); }
 .minga-modeline button:active, .minga-popover button:active, .minga-popover .selected { background-color: alpha(currentColor, 0.19); }
 .minga-popover button.minga-choice { box-shadow: inset 0 0 0 1px alpha(currentColor, 0.23); padding: 0 10px; }
 .minga-modeline button:focus-visible, .minga-popover button:focus-visible { box-shadow: inset 0 0 0 2px alpha(currentColor, 0.65); }
+.minga-popover button.minga-hover-action { color: #%06x; }
 .minga-popover button:disabled { opacity: 0.45; }
 .minga-modeline .mode-pill { font-weight: bold; background-color: alpha(currentColor, 0.13); }
 .minga-popover .heading { font-weight: bold; }
@@ -253,7 +256,7 @@ func (f *frontend) applyChromeTheme() {
 .minga-file-tree-list .tree-untracked { color: #%06x; }
 .minga-file-tree-list .tree-guides { color: #%06x; font-family: monospace; }
 .minga-file-tree-list button { padding: 2px 4px; border-radius: 4px; }
-.minga-file-tree-list entry { min-height: 0; padding: 2px 4px; }`, bg, fg, popBG, popFG, locations[0], question,
+.minga-file-tree-list entry { min-height: 0; padding: 2px 4px; }`, bg, fg, popBG, popFG, locations[0], locations[0], locations[0], question,
 		locations[0], locations[0], locations[1], locations[2], locations[1], locations[2], locations[0],
 		treeColors[0], treeColors[1], treeColors[2], treeColors[11], treeColors[3], treeColors[4],
 		treeColors[5], treeColors[6], treeColors[7], treeColors[8], treeColors[9], treeColors[10], treeColors[12]))
