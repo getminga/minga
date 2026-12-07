@@ -43,7 +43,11 @@ defmodule MingaAgent.Tools.ProcessBackend.System do
     end
   end
 
-  # With the sandbox on (`:agent_sandbox_enabled`), every model-directed shell command runs under a sandbox policy; with it off the command runs as it did before the sandbox existed. The default policy is the working directory, read-write, with no network. A caller that already holds a policy (a widened one) passes it as `:sandbox`; there is no option that skips confinement.
+  # With the sandbox on (`:agent_sandbox_enabled`), every model-directed shell command runs under a sandbox policy;
+  # with it off the command runs as it did before the sandbox existed.
+  # The default policy is the working directory, read-write, with no network.
+  # A caller that already holds a policy (a widened one) passes it as `:sandbox`;
+  # there is no option that skips confinement.
   @spec confine(String.t(), keyword()) :: {:ok, keyword()} | {:error, String.t()}
   defp confine(cwd, opts) do
     case {Keyword.fetch(opts, :sandbox), SandboxResolver.enabled?()} do

@@ -8,9 +8,9 @@ defmodule MingaAgent.Tools.SandboxTemp do
   alias MingaAgent.Tools.SandboxPolicy
 
   @doc "The temporary directory path for the user whose home directory is `home` (only used to find a user id when none can be read)."
-  @spec path(String.t() | nil) :: String.t()
-  def path(home) do
-    case System.get_env("XDG_RUNTIME_DIR") do
+  @spec path(String.t() | nil, String.t() | nil) :: String.t()
+  def path(home, runtime_dir \\ System.get_env("XDG_RUNTIME_DIR")) do
+    case runtime_dir do
       dir when is_binary(dir) and dir != "" ->
         if Path.type(dir) == :absolute and File.dir?(dir),
           do: Path.join(SandboxPolicy.canonical_path(dir), "minga-agent"),
@@ -71,7 +71,9 @@ defmodule MingaAgent.Tools.SandboxTemp do
     end
   end
 
-  # The effective user id, read once: `id -u` is the portable way to ask. If it cannot be read, the home directory's owner stands in, and the ownership check is skipped when neither is known.
+  # The effective user id, read once: `id -u` is the portable way to ask.
+  # If it cannot be read, the home directory's owner stands in,
+  # and the ownership check is skipped when neither is known.
   @spec uid(String.t() | nil) :: non_neg_integer() | nil
   def uid(home \\ nil) do
     case :persistent_term.get({__MODULE__, :uid}, :unknown) do

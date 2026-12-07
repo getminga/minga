@@ -65,7 +65,11 @@ defmodule MingaAgent.Tools.SandboxDenial do
     end
   end
 
-  # Reads are allowed everywhere by default, so the only paths the sandbox hides are the policy's `deny_read` paths that no `allow_read` entry re-opens. Bubblewrap replaces a hidden file with an empty one and a hidden directory with an empty directory, so the command usually sees "No such file or directory" or an empty listing, exactly like a mistyped path. A path that exists on the host and is covered by `deny_read` was hidden by the sandbox.
+  # Reads are allowed everywhere by default, so the only paths the sandbox hides are the policy's `deny_read` paths
+  # that no `allow_read` entry re-opens.
+  # Bubblewrap replaces a hidden file with an empty one and a hidden directory with an empty directory,
+  # so the command usually sees "No such file or directory" or an empty listing, exactly like a mistyped path.
+  # A path that exists on the host and is covered by `deny_read` was hidden by the sandbox.
   @spec hidden_path(SandboxPolicy.t(), String.t()) :: String.t() | nil
   defp hidden_path(policy, output) do
     output

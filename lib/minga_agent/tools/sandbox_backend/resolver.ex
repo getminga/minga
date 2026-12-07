@@ -152,7 +152,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
     :ok
   end
 
-  # The real backend a probe decides about: the named one, or the platform's. The test backend is trusted without a probe.
+  # The real backend a probe decides about: the named one, or the platform's.
+  # The test backend is trusted without a probe.
   @spec probed_backend([option()]) :: {:probed, module(), String.t()} | :not_probed
   defp probed_backend(opts) do
     case Keyword.fetch(opts, :backend) do
@@ -227,7 +228,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
     end
   end
 
-  # `TMPDIR` points at the per-user temporary directory whether or not a sandbox is around the command, so it must exist and be ours.
+  # `TMPDIR` points at the per-user temporary directory whether or not a sandbox is around the command,
+  # so it must exist and be ours.
   @spec ensure_temp(SandboxPolicy.t()) :: :ok | {:error, {refusal(), String.t()}}
   defp ensure_temp(%SandboxPolicy{scratch_paths: paths, home: home}) do
     case SandboxTemp.ensure_all(paths, home) do

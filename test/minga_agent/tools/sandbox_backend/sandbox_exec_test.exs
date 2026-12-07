@@ -85,7 +85,7 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
       {:ok, argv} = SandboxExec.wrap_argv(policy, ["/bin/true"])
 
       tmpdirs = Enum.filter(argv, &String.starts_with?(&1, "TMPDIR="))
-      assert List.last(tmpdirs) == "TMPDIR=/custom/"
+      assert ["TMPDIR=/custom/" | _earlier] = Enum.reverse(tmpdirs)
     end
   end
 

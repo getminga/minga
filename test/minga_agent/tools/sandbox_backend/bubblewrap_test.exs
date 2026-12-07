@@ -99,12 +99,10 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
     end
 
     test "clears the environment, then sets the policy environment minus excluded names" do
-      System.put_env("MINGA_BWRAP_TEST_API_KEY", "hunter2")
-      on_exit(fn -> System.delete_env("MINGA_BWRAP_TEST_API_KEY") end)
-
       policy = %SandboxPolicy{
         workspace: "/work/project",
         scratch_paths: ["/tmp/minga-agent-1"],
+        host_env: %{"PATH" => "/usr/bin", "MINGA_BWRAP_TEST_API_KEY" => "hunter2"},
         env: [{"EXPLICIT", "1"}]
       }
 

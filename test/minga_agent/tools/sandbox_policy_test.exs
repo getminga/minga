@@ -23,19 +23,20 @@ defmodule MingaAgent.Tools.SandboxPolicyTest do
 
   describe "child_env/1" do
     test "inherits the host environment minus names containing KEY, SECRET or TOKEN, case-insensitively" do
-      System.put_env("MINGA_POLICY_TEST_API_KEY", "a")
-      System.put_env("minga_policy_test_Secret_thing", "b")
-      System.put_env("MINGA_POLICY_TEST_PLAIN", "c")
-      System.put_env("MINGA_POLICY_TEST_DENIED", "d")
+      host_env = %{
+        "PATH" => "/usr/bin",
+        "MINGA_POLICY_TEST_API_KEY" => "a",
+        "minga_policy_test_Secret_thing" => "b",
+        "MINGA_POLICY_TEST_PLAIN" => "c",
+        "MINGA_POLICY_TEST_DENIED" => "d"
+      }
 
-      on_exit(fn ->
-        Enum.each(
-          ~w(MINGA_POLICY_TEST_API_KEY minga_policy_test_Secret_thing MINGA_POLICY_TEST_PLAIN MINGA_POLICY_TEST_DENIED),
-          &System.delete_env/1
-        )
-      end)
+      policy = %SandboxPolicy{
+        workspace: "/tmp/p",
+        host_env: host_env,
+        env_deny: ["MINGA_POLICY_TEST_DENIED"]
+      }
 
-      policy = %SandboxPolicy{workspace: "/tmp/p", env_deny: ["MINGA_POLICY_TEST_DENIED"]}
       env = Map.new(SandboxPolicy.child_env(policy))
 
       assert env["MINGA_POLICY_TEST_PLAIN"] == "c"
@@ -54,7 +55,7 @@ defmodule MingaAgent.Tools.SandboxPolicyTest do
 
       env = SandboxPolicy.child_env(policy)
 
-      assert List.last(env) == {"GH_TOKEN", "explicit"}
+      assert [{"GH_TOKEN", "explicit"} | _earlier] = Enum.reverse(env)
       assert {"TMPDIR", "/tmp/minga-agent-9"} in env
     end
   end

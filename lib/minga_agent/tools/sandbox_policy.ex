@@ -46,7 +46,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           device_paths: [String.t()],
           allow_mach_lookup: [String.t()],
           excluded_commands: [String.t()],
-          home: String.t() | nil
+          home: String.t() | nil,
+          host_env: %{String.t() => String.t()} | nil
         }
 
   @type scope :: %{
@@ -75,14 +76,21 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           credential_env_vars: [String.t()]
         }
 
-  # Codex's default `shell_environment_policy` excludes variables whose names contain these words, case-insensitively. `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` are Git's own configuration channel, not credentials, and dropping one half of a group makes Git fail, so exactly those names are never matched by pattern.
+  # Codex's default `shell_environment_policy` excludes variables whose names contain these words, case-insensitively.
+  # `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` are Git's own configuration channel,
+  # not credentials, and dropping one half of a group makes Git fail,
+  # so exactly those names are never matched by pattern.
   @default_env_excludes ~w(KEY SECRET TOKEN)
   @git_config_env ~r/\AGIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+)\z/
 
-  # Names no pattern catches that still hand a command a way into something else. `RELEASE_COOKIE` is the Erlang distribution cookie of a Minga release, which gives full control of the node.
+  # Names no pattern catches that still hand a command a way into something else.
+  # `RELEASE_COOKIE` is the Erlang distribution cookie of a Minga release, which gives full control of the node.
   @default_env_deny ~w(RELEASE_COOKIE)
 
-  # Claude Code keeps these write-protected inside a writable working directory: shell startup files, `.gitconfig`, `.gitmodules`, editor and tool configuration, and `hooks` and `config` inside `.git`. Minga adds its own configuration, which is code that runs with the user's access.
+  # Claude Code keeps these write-protected inside a writable working directory:
+  # shell startup files, `.gitconfig`, `.gitmodules`, editor and tool configuration,
+  # and `hooks` and `config` inside `.git`.
+  # Minga adds its own configuration, which is code that runs with the user's access.
   @protected_workspace_files ~w(
     .gitconfig .gitmodules .bashrc .bash_profile .zshrc .zprofile .profile .ripgreprc
     .vscode .idea .minga .minga.exs
@@ -105,6 +113,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   defstruct [
     :workspace,
     :home,
+    :host_env,
     workspace_access: :read_write,
     allow_network: false,
     env: [],
@@ -135,6 +144,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     * `:workspace_access` is `:read_write` (default) or `:read_only`.
     * `:env` is extra child environment variables, applied last.
     * `:home` overrides the host `HOME` (for tests).
+    * `:host_env` replaces the host environment that `child_env/1` filters, as a map (for tests).
     * `:platform` is `:linux`, `:macos` or `:other`, and defaults to the running OS. It selects the temporary directory and device nodes; tests use it to build the policy of the other OS.
     * `:settings` replaces the configured settings with a map of the keys in `t:settings/0` (for tests).
   """
@@ -160,6 +170,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
        %__MODULE__{
          workspace: canonical,
          home: home,
+         host_env: Keyword.get(opts, :host_env),
          platform: platform,
          workspace_access: Keyword.get(opts, :workspace_access, :read_write),
          env: Keyword.get(opts, :env, []),
@@ -219,7 +230,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     }
   end
 
-  # Linux enforces this with a seccomp filter on `socket(AF_UNIX, ...)`, which cannot look at a path, so any allowed socket lifts the filter for all of them. macOS names the paths.
+  # Linux enforces this with a seccomp filter on `socket(AF_UNIX, ...)`, which cannot look at a path,
+  # so any allowed socket lifts the filter for all of them. macOS names the paths.
   @spec unix_sockets(t()) :: :blocked | :any | {:paths, [String.t()]}
   defp unix_sockets(%__MODULE__{allow_network: true}), do: :any
   defp unix_sockets(%__MODULE__{allow_unix_sockets: []}), do: :blocked
@@ -234,7 +246,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   @spec child_env(t()) :: [{String.t(), String.t()}]
   def child_env(%__MODULE__{} = policy) do
     inherited =
-      System.get_env()
+      (policy.host_env || System.get_env())
       |> Enum.reject(fn {name, _value} -> excluded_env?(policy, name) end)
       |> Enum.sort()
 
@@ -353,7 +365,9 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     :exit, _reason -> []
   end
 
-  # Claude Code's prefixes: `/` absolute, `~/` the home directory, `./` or none the workspace. A trailing `/**` names the directory. Other wildcards cannot be enforced as written, so the entry is dropped rather than half-applied.
+  # Claude Code's prefixes: `/` absolute, `~/` the home directory, `./` or none the workspace.
+  # A trailing `/**` names the directory.
+  # Other wildcards cannot be enforced as written, so the entry is dropped rather than half-applied.
   @spec resolve_paths([String.t()], String.t() | nil, String.t()) :: [String.t()]
   defp resolve_paths(entries, home, workspace) do
     entries
@@ -404,7 +418,11 @@ defmodule MingaAgent.Tools.SandboxPolicy do
 
   # ── Protected paths ───────────────────────────────────────────────────────
 
-  # Shell startup files, editor and tool settings, and Minga's own configuration run code or change settings the next time the user's own (unconfined) tools touch the workspace, so a confined command may read them but never change them, even when they do not exist yet. Git's hooks and config come from `SandboxGit`.
+  # Shell startup files, editor and tool settings,
+  # and Minga's own configuration run code or change settings the next time the user's own (unconfined)
+  # tools touch the workspace, so a confined command may read them but never change them,
+  # even when they do not exist yet.
+  # Git's hooks and config come from `SandboxGit`.
   @spec root_protected(String.t()) :: [String.t()]
   defp root_protected(workspace),
     do: Enum.map(@protected_workspace_files, &Path.join(workspace, &1))

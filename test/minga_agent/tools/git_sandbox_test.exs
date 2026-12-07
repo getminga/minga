@@ -5,19 +5,13 @@ defmodule MingaAgent.Tools.GitSandboxTest do
   alias Minga.Test.SandboxProbe
   alias MingaAgent.Tools.Git, as: GitTools
 
-  # Runs the agent's git tools against the real Git backend and the platform's real sandbox backend. Skipped where the host cannot run the backend (see `Minga.Test.SandboxProbe`); required in CI.
+  # Runs the agent's git tools against the real Git backend and the platform's real sandbox backend.
+  # Skipped where the host cannot run the backend (see `Minga.Test.SandboxProbe`); required in CI.
   @moduletag :sandbox_os
   @moduletag timeout: 120_000
 
   setup do
-    previous = Application.get_env(:minga, :git_module)
-    Application.put_env(:minga, :git_module, Minga.Git.System)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:minga, :git_module, previous),
-        else: Application.delete_env(:minga, :git_module)
-    end)
+    Minga.Test.RealGit.use!()
 
     # An empty home keeps the host's own Git configuration (and its signing setup) out of these tests.
     home = Minga.Test.TempDir.create!() |> MingaAgent.Tools.SandboxPolicy.canonical_path()

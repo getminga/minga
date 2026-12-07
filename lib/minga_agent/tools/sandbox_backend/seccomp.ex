@@ -93,7 +93,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Seccomp do
   defp socket_nr(:x86_64), do: 41
   defp socket_nr(:aarch64), do: 198
 
-  # Resolves labels to relative jump offsets and encodes each instruction as `struct sock_filter` (little endian on both supported architectures).
+  # Resolves labels to relative jump offsets and encodes each instruction as `struct sock_filter` (little endian on
+  # both supported architectures).
   @spec assemble([term()]) :: binary()
   defp assemble(items) do
     {instructions, labels} =

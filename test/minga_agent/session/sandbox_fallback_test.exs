@@ -3,6 +3,8 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
   use MingaAgent.Test.PrefixSessionCase, async: false
 
   alias Minga.Config.Options
+  alias Minga.Test.PassthroughSandboxBackend
+  alias Minga.Test.RealGit
   alias MingaAgent.Session
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.ToolApproval.Public
@@ -14,7 +16,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
     Minga.Events.subscribe(:log_message)
 
     on_exit(fn ->
-      Application.delete_env(:minga, :sandbox_test_backend_available)
+      PassthroughSandboxBackend.reset()
       Options.set(:agent_sandbox_fail_if_unavailable, false)
     end)
 
@@ -25,8 +27,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
     :ok
   end
 
-  defp sandbox_unavailable!,
-    do: Application.put_env(:minga, :sandbox_test_backend_available, false)
+  defp sandbox_unavailable!, do: PassthroughSandboxBackend.simulate_unavailable()
 
   defp fail_if_unavailable!(context) do
     # The session decides approval from its own options server; the command spawn reads the application's.
@@ -147,7 +148,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
         |> Session.messages()
         |> Enum.filter(&match?({:system, ^warning, _level}, &1))
 
-      assert length(notices) == 1
+      assert [_only_notice] = notices
     end
 
     test "with :agent_sandbox_fail_if_unavailable the command is refused, without a warning",
@@ -279,9 +280,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
   defp register_builtin(context, name) do
     if String.starts_with?(name, "git_") and not File.dir?(Path.join(context.project, ".git")) do
       # Sessions declare the git tools only inside a repository, and the test environment stubs repository lookup.
-      previous = Application.get_env(:minga, :git_module)
-      Application.put_env(:minga, :git_module, Minga.Git.System)
-      on_exit(fn -> Application.put_env(:minga, :git_module, previous) end)
+      RealGit.use!()
 
       {_, 0} =
         System.cmd("git", ["init", "-q"],

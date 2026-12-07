@@ -107,7 +107,11 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
 
   # ── Reading rules ─────────────────────────────────────────────────────────
 
-  # A directory becomes an empty in-memory one and a file becomes `/dev/null`, so the path still exists and fails quietly. A path that does not exist has nothing to hide. Shallow paths go first, so a nested rule lands on top of its parent's. A writable directory inside a region a rule changed is bound again afterwards, with the rules that sit inside it.
+  # A directory becomes an empty in-memory one and a file becomes `/dev/null`,
+  # so the path still exists and fails quietly.
+  # A path that does not exist has nothing to hide.
+  # Shallow paths go first, so a nested rule lands on top of its parent's.
+  # A writable directory inside a region a rule changed is bound again afterwards, with the rules that sit inside it.
   @spec read_mounts(SandboxPolicy.t(), [{String.t(), String.t()}]) :: [String.t()]
   defp read_mounts(policy, writes) do
     rules = read_rules(policy)
@@ -118,7 +122,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
         Enum.any?(regions, &inside?(destination, &1))
       end)
 
-    # The rules that sit strictly inside a rebound directory go back on top of it. A rule on the directory itself does not: the rebind is the point.
+    # The rules that sit strictly inside a rebound directory go back on top of it.
+    # A rule on the directory itself does not: the rebind is the point.
     inside_reapplied =
       Enum.filter(rules, fn {_kind, path} ->
         Enum.any?(reapplied, fn {_source, destination} ->
@@ -136,7 +141,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
         if File.dir?(path), do: {:hide_dir, path}, else: {:hide_file, path}
       end
 
-    # An allow only means something inside a hidden directory; elsewhere it would just make a writable directory read-only.
+    # An allow only means something inside a hidden directory;
+    # elsewhere it would just make a writable directory read-only.
     hidden_dirs = for {:hide_dir, path} <- hides, do: path
 
     allows =
@@ -159,8 +165,10 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
 
   # ── Pinned and protected paths ────────────────────────────────────────────
 
-  # A directory holding a bind mount can still be renamed, taking the mount with it, so each one below a writable directory has to be a mount point itself.
-  # These go before the writable binds, which cover them: there is no mount boundary for a command to run into, yet the kernel's rename and rmdir checks still see the mount.
+  # A directory holding a bind mount can still be renamed, taking the mount with it,
+  # so each one below a writable directory has to be a mount point itself.
+  # These go before the writable binds, which cover them:
+  # there is no mount boundary for a command to run into, yet the kernel's rename and rmdir checks still see the mount.
   # Claude Code's sandbox runtime pins ancestors the same way.
   @spec ancestor_pins(SandboxPolicy.t(), [String.t()]) :: [String.t()]
   defp ancestor_pins(policy, destinations) do
@@ -191,7 +199,9 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   defp strictly_inside_any?(path, roots),
     do: Enum.any?(roots, &(path != &1 and inside?(path, &1)))
 
-  # Binding a directory onto itself makes it a mount point, and a mount point cannot be renamed or removed, so `.git` cannot be moved aside and replaced. Its contents stay as writable as they were.
+  # Binding a directory onto itself makes it a mount point, and a mount point cannot be renamed or removed,
+  # so `.git` cannot be moved aside and replaced.
+  # Its contents stay as writable as they were.
   @spec pin_mounts([String.t()], [String.t()]) :: [String.t()]
   defp pin_mounts(paths, destinations) do
     for path <- by_depth(paths),
@@ -202,7 +212,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   end
 
   # An existing path is bound read-only over itself.
-  # A missing one gets an empty read-only directory at its first missing component, but only where the command could otherwise create it: in an existing directory that is writable.
+  # A missing one gets an empty read-only directory at its first missing component,
+  # but only where the command could otherwise create it: in an existing directory that is writable.
   # These mounts go last so nothing above can undo them.
   @spec protect_mounts(SandboxPolicy.t(), [String.t()]) :: {[String.t()], [String.t()]}
   defp protect_mounts(policy, destinations) do
@@ -250,7 +261,9 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   defp network_flags(true), do: []
   defp network_flags(false), do: ["--unshare-net"]
 
-  # A command that can make its own user namespace can rearrange its mounts. `--disable-userns` (Bubblewrap 0.8.0 and later, not in the setuid build) forbids it; where it is missing the namespace is still unprivileged, so this is best effort.
+  # A command that can make its own user namespace can rearrange its mounts.
+  # `--disable-userns` (Bubblewrap 0.8.0 and later, not in the setuid build) forbids it;
+  # where it is missing the namespace is still unprivileged, so this is best effort.
   @spec userns_flags(String.t() | nil) :: [String.t()]
   defp userns_flags(nil), do: []
 
@@ -310,7 +323,11 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
     if unix_filter?(policy), do: Seccomp.unix_socket_filter(), else: {:ok, nil}
   end
 
-  # The launcher is `sh -c SCRIPT minga-sandbox bwrap ARGS...`. It writes the filter to a private temporary file, opens it as descriptor 3 and deletes the file, and, when empty placeholder directories may be left behind, removes them once the last launcher for the workspace is done. With neither job `bwrap` is started directly.
+  # The launcher is `sh -c SCRIPT minga-sandbox bwrap ARGS...`.
+  # It writes the filter to a private temporary file, opens it as descriptor 3 and deletes the file, and,
+  # when empty placeholder directories may be left behind,
+  # removes them once the last launcher for the workspace is done.
+  # With neither job `bwrap` is started directly.
   @spec launch([String.t(), ...], binary() | nil, [String.t()], SandboxPolicy.t()) ::
           [String.t(), ...]
   defp launch(bwrap_argv, nil, [], _policy), do: bwrap_argv
@@ -367,7 +384,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
     """
   end
 
-  # One lock directory per workspace, beside the temporary directory and outside everything a command can write. Each running launcher leaves a file named for its pid; the placeholders go when none is left alive.
+  # One lock directory per workspace, beside the temporary directory and outside everything a command can write.
+  # Each running launcher leaves a file named for its pid; the placeholders go when none is left alive.
   @spec lock_dir(SandboxPolicy.t()) :: String.t()
   defp lock_dir(%SandboxPolicy{scratch_paths: [scratch | _rest], workspace: workspace}) do
     key =

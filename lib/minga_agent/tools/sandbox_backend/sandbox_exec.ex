@@ -57,7 +57,8 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   defp ensure_scratch(%SandboxPolicy{scratch_paths: paths, home: home}),
     do: SandboxTemp.ensure_all(paths, home)
 
-  # `env -i` drops every inherited variable, then the policy's environment is set, so excluded credentials never reach the command.
+  # `env -i` drops every inherited variable, then the policy's environment is set,
+  # so excluded credentials never reach the command.
   @spec env_assignments(SandboxPolicy.t()) :: [String.t()]
   defp env_assignments(%SandboxPolicy{} = policy) do
     Enum.map(SandboxPolicy.child_env(policy), fn {name, value} -> name <> "=" <> value end)

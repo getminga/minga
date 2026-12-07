@@ -79,7 +79,8 @@ defmodule MingaAgent.Tools do
           image_tool_result_delivery: Context.image_tool_result_delivery()
         ]
 
-  # Tools that start an OS process. The sandbox confines them; when it cannot start they run unconfined, so they need approval even when they only read.
+  # Tools that start an OS process.
+  # The sandbox confines them; when it cannot start they run unconfined, so they need approval even when they only read.
   @command_backed_tools ~w(shell find grep git_status git_diff git_log git_stage git_commit)
 
   @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)

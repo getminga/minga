@@ -53,7 +53,8 @@ defmodule MingaAgent.Tools.OutputLimit do
     end
   end
 
-  # A backend that could not start the command exits nonzero with its own error text. That must not look like an empty search or an ordinary failure.
+  # A backend that could not start the command exits nonzero with its own error text.
+  # That must not look like an empty search or an ordinary failure.
   @spec report_backend_failure(command_result()) :: command_result()
   defp report_backend_failure(%Result{status: status, output: output} = result)
        when is_integer(status) do

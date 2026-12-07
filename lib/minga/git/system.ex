@@ -304,8 +304,8 @@ defmodule Minga.Git.System do
           {:ok, [Minga.Git.log_entry()]} | {:error, String.t()}
   defp read_log(git_root, count, skip, revision, path) do
     format = "%H%x1f%h%x1f%an%x1f%cr%x1f%s"
-    args = ["log", "--format=#{format}", "-n", "#{count}", "--skip=#{skip}", revision, "--"]
-    args = if path, do: args ++ [path], else: args
+    options = ["log", "--format=#{format}", "-n", "#{count}", "--skip=#{skip}", revision]
+    args = Enum.concat(options, ["--" | List.wrap(path)])
 
     case git_cmd(args, cd: git_root, stderr_to_stdout: true) do
       {output, 0} ->
@@ -1007,7 +1007,8 @@ defmodule Minga.Git.System do
     e in [ErlangError, ArgumentError] -> {Exception.message(e), 1}
   end
 
-  # An agent-invoked call (see `Minga.Git.confined/2`) has its argument vector rewritten to run under the sandbox. A refusal runs nothing.
+  # An agent-invoked call (see `Minga.Git.confined/2`) has its argument vector rewritten to run under the sandbox.
+  # A refusal runs nothing.
   @spec run_confined(String.t(), [String.t()], keyword(), pos_integer()) ::
           {String.t(), non_neg_integer()}
   defp run_confined(executable, args, opts, timeout_ms) do

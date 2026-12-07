@@ -5,19 +5,13 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
   alias Minga.Test.SandboxProbe
   alias MingaAgent.Tools.Git, as: GitTools
 
-  # Real Bubblewrap (or sandbox-exec) and the real Git and ssh-keygen. Skipped where the host cannot run the sandbox; required in CI.
+  # Real Bubblewrap (or sandbox-exec) and the real Git and ssh-keygen.
+  # Skipped where the host cannot run the sandbox; required in CI.
   @moduletag :sandbox_os
   @moduletag timeout: 120_000
 
   setup do
-    previous = Application.get_env(:minga, :git_module)
-    Application.put_env(:minga, :git_module, Minga.Git.System)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:minga, :git_module, previous),
-        else: Application.delete_env(:minga, :git_module)
-    end)
+    Minga.Test.RealGit.use!()
 
     home = Minga.Test.TempDir.create!() |> MingaAgent.Tools.SandboxPolicy.canonical_path()
     root = Minga.Test.TempDir.create!()

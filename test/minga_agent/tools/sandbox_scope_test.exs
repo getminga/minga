@@ -144,7 +144,8 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
     }
   end
 
-  # What an SBPL profile allows, hides and protects. File metadata is allowed everywhere by design and is not a path in the scope.
+  # What an SBPL profile allows, hides and protects.
+  # File metadata is allowed everywhere by design and is not a path in the scope.
   defp profile_paths(profile) do
     lines = String.split(profile, "\n")
 
@@ -174,7 +175,8 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
     |> Enum.uniq()
   end
 
-  # The profile resolves symlinks in every path except the device nodes, which it names exactly (on macOS `/dev/fd` is a real directory; a Linux host would resolve it to `/proc`).
+  # The profile resolves symlinks in every path except the device nodes,
+  # which it names exactly (on macOS `/dev/fd` is a real directory; a Linux host would resolve it to `/proc`).
   defp canonical(paths) do
     paths
     |> Enum.map(fn

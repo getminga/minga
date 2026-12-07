@@ -1,5 +1,8 @@
 defmodule MingaAgent.Tools.SandboxHardeningTest do
-  # Unit tests for the pieces that harden the sandbox: the seccomp program, the temporary directory check, the trusted Git layout, the environment filter and the denial notice. Nothing here starts a sandbox, so it runs on every host.
+  # Unit tests for the pieces that harden the sandbox:
+  # the seccomp program, the temporary directory check, the trusted Git layout,
+  # the environment filter and the denial notice.
+  # Nothing here starts a sandbox, so it runs on every host.
   use ExUnit.Case, async: false
 
   alias MingaAgent.Tools.SandboxBackend.Availability
@@ -103,16 +106,7 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
     end
 
     test "prefers XDG_RUNTIME_DIR when it is set", %{dir: dir} do
-      previous = System.get_env("XDG_RUNTIME_DIR")
-      System.put_env("XDG_RUNTIME_DIR", dir)
-
-      on_exit(fn ->
-        if previous,
-          do: System.put_env("XDG_RUNTIME_DIR", previous),
-          else: System.delete_env("XDG_RUNTIME_DIR")
-      end)
-
-      assert SandboxTemp.path(nil) == Path.join(dir, "minga-agent")
+      assert SandboxTemp.path(nil, dir) == Path.join(dir, "minga-agent")
     end
   end
 
@@ -195,20 +189,19 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
 
   describe "SandboxPolicy environment" do
     test "RELEASE_COOKIE is never passed on, and only Git's own GIT_CONFIG names are exempt" do
-      for {name, value} <- [
-            {"RELEASE_COOKIE", "c"},
-            {"GIT_CONFIG_COUNT", "1"},
-            {"GIT_CONFIG_KEY_0", "a.b"},
-            {"GIT_CONFIG_VALUE_0", "v"},
-            {"GIT_CONFIG_SECRET", "s"},
-            {"GIT_CONFIG_KEY_X", "k"}
-          ] do
-        System.put_env(name, value)
-        on_exit(fn -> System.delete_env(name) end)
-      end
+      host_env = %{
+        "RELEASE_COOKIE" => "c",
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "a.b",
+        "GIT_CONFIG_VALUE_0" => "v",
+        "GIT_CONFIG_SECRET" => "s",
+        "GIT_CONFIG_KEY_X" => "k"
+      }
 
       names =
-        %SandboxPolicy{workspace: "/work"} |> SandboxPolicy.child_env() |> Enum.map(&elem(&1, 0))
+        %SandboxPolicy{workspace: "/work", host_env: host_env}
+        |> SandboxPolicy.child_env()
+        |> Enum.map(&elem(&1, 0))
 
       refute "RELEASE_COOKIE" in names
       refute "GIT_CONFIG_SECRET" in names

@@ -299,18 +299,15 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
   describe "environment and descriptors" do
     test "the host environment is inherited, minus names that look like credentials", ctx do
-      System.put_env("MINGA_OS_TEST_PLAIN", "visible")
-      System.put_env("MINGA_OS_TEST_API_KEY", "hunter2")
-      System.put_env("MINGA_OS_TEST_LISTED", "listed")
+      host_env =
+        Map.merge(System.get_env(), %{
+          "MINGA_OS_TEST_PLAIN" => "visible",
+          "MINGA_OS_TEST_API_KEY" => "hunter2",
+          "MINGA_OS_TEST_LISTED" => "listed"
+        })
 
-      on_exit(fn ->
-        Enum.each(
-          ~w(MINGA_OS_TEST_PLAIN MINGA_OS_TEST_API_KEY MINGA_OS_TEST_LISTED),
-          &System.delete_env/1
-        )
-      end)
-
-      policy = policy!(ctx, credential_env_vars: ["MINGA_OS_TEST_LISTED"])
+      policy =
+        policy!(ctx, [credential_env_vars: ["MINGA_OS_TEST_LISTED"]], host_env: host_env)
 
       assert {:ok, output} =
                run(

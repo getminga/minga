@@ -24,7 +24,8 @@ defmodule MingaAgent.Tools.SandboxGit do
   # What `git commit` writes in a repository it does not live in. `hooks` and `config` stay read-only.
   @common_writable ~w(objects refs logs packed-refs)
 
-  # Directories a nested scan does not enter: dependency trees can hold tens of thousands of entries and are not where a person's own repositories live.
+  # Directories a nested scan does not enter: dependency trees can hold tens of thousands of entries
+  # and are not where a person's own repositories live.
   @skipped_dirs ~w(node_modules _build deps target .elixir_ls .venv)
   @scan_depth 3
   @scan_entries 20_000
@@ -118,7 +119,7 @@ defmodule MingaAgent.Tools.SandboxGit do
           Path.join(git_dir, "config.worktree")
         ] ++
           modules.protected,
-      rw_binds: writable ++ [{git_dir, git_dir}]
+      rw_binds: Enum.concat(writable, [{git_dir, git_dir}])
     }
   end
 
@@ -219,7 +220,9 @@ defmodule MingaAgent.Tools.SandboxGit do
     end
   end
 
-  # A linked worktree's directory is `<common>/worktrees/<name>` and holds a `gitdir` file naming this workspace's `.git` file. A forged `.git` file cannot satisfy both without write access to the main repository.
+  # A linked worktree's directory is `<common>/worktrees/<name>`
+  # and holds a `gitdir` file naming this workspace's `.git` file.
+  # A forged `.git` file cannot satisfy both without write access to the main repository.
   @spec linked_back?(String.t(), String.t(), String.t()) :: boolean()
   defp linked_back?(workspace, git_dir, common_dir) do
     expected = Path.join([common_dir, "worktrees", Path.basename(git_dir)])
@@ -251,7 +254,9 @@ defmodule MingaAgent.Tools.SandboxGit do
     }
   end
 
-  # A submodule's Git directory holds `HEAD` and `objects`. A name containing a slash is stored in nested directories, so a directory without them is searched one level further.
+  # A submodule's Git directory holds `HEAD` and `objects`.
+  # A name containing a slash is stored in nested directories,
+  # so a directory without them is searched one level further.
   @spec module_dirs(String.t(), non_neg_integer()) :: [String.t()]
   defp module_dirs(_dir, 0), do: []
 

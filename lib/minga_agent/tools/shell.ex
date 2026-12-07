@@ -137,7 +137,9 @@ defmodule MingaAgent.Tools.Shell do
   defp open_output(command, cwd, env, _capture, deadline, opts) do
     case apply_sandbox(command, env, opts) do
       {:ok, wrapped} ->
-        # With the sandbox on, the policy carries the environment (the backend clears the host's). With it off, the command starts exactly as it always did: the host environment plus the pager and terminal settings.
+        # With the sandbox on, the policy carries the environment (the backend clears the host's).
+        # With it off, the command starts exactly as it always did:
+        # the host environment plus the pager and terminal settings.
         port_env =
           if SandboxResolver.enabled?(resolver_opts(opts)), do: [], else: normalized_env() ++ env
 
@@ -150,7 +152,10 @@ defmodule MingaAgent.Tools.Shell do
     error -> {:error, Exception.message(error)}
   end
 
-  # With the sandbox on, the command never reaches the spawn without a policy and a working backend (or an explicit, approved unconfined fallback). The caller-supplied and normalized environment become part of the policy, because the backend clears the host environment before starting the command.
+  # With the sandbox on, the command never reaches the spawn without a policy and a working backend (or an explicit,
+  # approved unconfined fallback).
+  # The caller-supplied and normalized environment become part of the policy,
+  # because the backend clears the host environment before starting the command.
   @spec apply_sandbox(String.t(), [{String.t(), String.t()}], execute_opts()) ::
           {:ok, String.t()} | {:error, String.t()}
   defp apply_sandbox(command, env, opts) do
@@ -175,7 +180,9 @@ defmodule MingaAgent.Tools.Shell do
     end
   end
 
-  # Denial detection explains what the sandbox blocked. A command that ran unconfined (sandbox off, unavailable, or excluded) was blocked by nothing the sandbox did, so it must not get a sandbox notice.
+  # Denial detection explains what the sandbox blocked.
+  # A command that ran unconfined (sandbox off, unavailable, or excluded) was blocked by nothing the sandbox did,
+  # so it must not get a sandbox notice.
   @spec denial_policy(String.t(), execute_opts()) :: SandboxPolicy.t() | nil
   defp denial_policy(command, opts) do
     case Keyword.get(opts, :sandbox) do
@@ -624,7 +631,8 @@ defmodule MingaAgent.Tools.Shell do
     end
   end
 
-  # Normalization for usability (no pager, dumb terminal). It is not a confinement mechanism: the sandbox backend is what clears the inherited environment.
+  # Normalization for usability (no pager, dumb terminal).
+  # It is not a confinement mechanism: the sandbox backend is what clears the inherited environment.
   @spec normalized_env() :: [{String.t(), String.t()}]
   defp normalized_env, do: [{"PAGER", "cat"}, {"GIT_PAGER", "cat"}, {"TERM", "dumb"}]
 

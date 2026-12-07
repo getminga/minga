@@ -8,7 +8,10 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.Shell
 
-  # The Linux backend's answers to the ways out of a read-write workspace: a rewritten `.git`, protected paths that do not exist yet, a renamed `.git`, Unix sockets and the order of the read rules. Skipped off Linux and where Bubblewrap cannot run.
+  # The Linux backend's answers to the ways out of a read-write workspace:
+  # a rewritten `.git`, protected paths that do not exist yet, a renamed `.git`,
+  # Unix sockets and the order of the read rules.
+  # Skipped off Linux and where Bubblewrap cannot run.
   @moduletag :sandbox_os
   @moduletag timeout: 120_000
   @moduletag skip: if(:os.type() == {:unix, :linux}, do: false, else: "Bubblewrap is Linux only")

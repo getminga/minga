@@ -8,7 +8,8 @@ defmodule MingaAgent.Tools.OutputLimitTest do
   alias MingaAgent.Tools.OutputLimit.Result
   alias MingaAgent.Tools.SandboxPolicy
 
-  # Commands always run confined. These tests are about output limits, so they use the default policy (applied by the suite's passthrough backend).
+  # Commands always run confined.
+  # These tests are about output limits, so they use the default policy (applied by the suite's passthrough backend).
   defp collect(cmd, args, opts) do
     {:ok, policy} = SandboxPolicy.for_workspace(Minga.Test.TempDir.create!())
     OutputLimit.collect_command(cmd, args, Keyword.put_new(opts, :sandbox, policy))

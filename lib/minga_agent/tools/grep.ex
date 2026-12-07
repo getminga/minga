@@ -162,29 +162,35 @@ defmodule MingaAgent.Tools.Grep do
   @spec build_rg_command(String.t(), String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
           {String.t(), [String.t()]}
   defp build_rg_command(rg, pattern, glob, case_sensitive, context_lines) do
-    args = ["--no-heading", "--line-number", "--color", "never"]
-    args = if case_sensitive, do: args, else: args ++ ["--ignore-case"]
-
     args =
-      if context_lines > 0,
-        do: args ++ ["--context", Integer.to_string(context_lines)],
-        else: args
+      Enum.concat([
+        ["--no-heading", "--line-number", "--color", "never"],
+        if(case_sensitive, do: [], else: ["--ignore-case"]),
+        if(context_lines > 0, do: ["--context", Integer.to_string(context_lines)], else: []),
+        if(glob, do: ["--glob", glob], else: []),
+        rg_ignore_args(),
+        ["--", pattern, "."]
+      ])
 
-    args = if glob, do: args ++ ["--glob", glob], else: args
-    args = args ++ rg_ignore_args()
-    {rg, args ++ ["--", pattern, "."]}
+    {rg, args}
   end
 
   @spec build_grep_command(String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
           {String.t(), [String.t()]}
   defp build_grep_command(pattern, glob, case_sensitive, context_lines) do
     grep = System.find_executable("grep") || "grep"
-    args = ["-rn", "-I"]
-    args = if case_sensitive, do: args, else: args ++ ["-i"]
-    args = if context_lines > 0, do: args ++ ["-C", Integer.to_string(context_lines)], else: args
-    args = if glob, do: args ++ ["--include", glob], else: args
-    args = args ++ grep_ignore_args()
-    {grep, args ++ ["--", pattern, "."]}
+
+    args =
+      Enum.concat([
+        ["-rn", "-I"],
+        if(case_sensitive, do: [], else: ["-i"]),
+        if(context_lines > 0, do: ["-C", Integer.to_string(context_lines)], else: []),
+        if(glob, do: ["--include", glob], else: []),
+        grep_ignore_args(),
+        ["--", pattern, "."]
+      ])
+
+    {grep, args}
   end
 
   @spec rg_ignore_args() :: [String.t()]

@@ -23,6 +23,21 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
       do: {:ok, ["/bin/sh", "-c", "echo denied by host >&2; exit 71"]}
   end
 
+  # Tells the caller each time it is probed: `Availability` builds the argv in the calling process.
+  defmodule CountingBackend do
+    @moduledoc false
+    @behaviour MingaAgent.Tools.SandboxBackend
+
+    @impl true
+    def available?, do: true
+
+    @impl true
+    def wrap_argv(_policy, [_ | _]) do
+      send(self(), :probed)
+      {:error, :never_ready}
+    end
+  end
+
   defmodule MissingBackend do
     @moduledoc false
     @behaviour MingaAgent.Tools.SandboxBackend
@@ -36,8 +51,7 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
 
   setup do
     on_exit(fn ->
-      Application.delete_env(:minga, :sandbox_test_backend_available)
-      Application.delete_env(:minga, :sandbox_test_backend_wrap_error)
+      PassthroughSandboxBackend.reset()
       Availability.reset(UnusableBackend)
       Availability.reset(Bubblewrap)
     end)
@@ -47,7 +61,7 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
     %{workspace: workspace, policy: policy}
   end
 
-  defp unavailable!, do: Application.put_env(:minga, :sandbox_test_backend_available, false)
+  defp unavailable!, do: PassthroughSandboxBackend.simulate_unavailable()
 
   describe "Availability" do
     test "a backend whose binary exists but cannot confine a command is unavailable" do
@@ -72,15 +86,16 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
     end
 
     test "the result is cached until reset" do
-      assert {:unavailable, _} = Availability.status(UnusableBackend)
-      key = {Availability, UnusableBackend}
-      assert {:unavailable, _} = :persistent_term.get(key)
+      assert {:unavailable, _} = Availability.status(CountingBackend)
+      assert_received :probed
 
-      :persistent_term.put(key, :ready)
-      assert Availability.status(UnusableBackend) == :ready
+      assert {:unavailable, _} = Availability.status(CountingBackend)
+      refute_received :probed
 
-      Availability.reset(UnusableBackend)
-      assert {:unavailable, _} = Availability.status(UnusableBackend)
+      Availability.reset(CountingBackend)
+      assert {:unavailable, _} = Availability.status(CountingBackend)
+      assert_received :probed
+      Availability.reset(CountingBackend)
     end
   end
 
@@ -101,7 +116,7 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
     test "a backend error on one command is that command not running, not a fallback", %{
       policy: policy
     } do
-      Application.put_env(:minga, :sandbox_test_backend_wrap_error, true)
+      PassthroughSandboxBackend.simulate_wrap_error()
 
       for fail_if? <- [false, true] do
         assert {:error, {:backend_unavailable, message}} =
@@ -164,11 +179,8 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
 
     test "the unconfined environment is the one the sandbox would build, credential-looking names excluded",
          %{policy: policy} do
-      System.put_env("MINGA_TEST_SECRET_TOKEN", "hunter2")
-      on_exit(fn -> System.delete_env("MINGA_TEST_SECRET_TOKEN") end)
-
       {:ok, argv} = Resolver.wrap_argv(policy, ["/usr/bin/env"], fail_if_unavailable: false)
-      refute Enum.any?(argv, &String.contains?(&1, "hunter2"))
+      refute Enum.any?(argv, &String.contains?(&1, "still-visible"))
     end
 
     test "wrap/3 renders the unconfined command as a shell string", %{policy: policy} do
@@ -225,11 +237,8 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
     test "a command runs as it always did: host environment, no sandbox notice", %{
       workspace: workspace
     } do
-      System.put_env("MINGA_OFF_TEST_API_KEY", "still-visible")
-      on_exit(fn -> System.delete_env("MINGA_OFF_TEST_API_KEY") end)
-
       assert {:ok, output} =
-               Shell.execute("echo $MINGA_OFF_TEST_API_KEY; echo x >&2; exit 1", workspace, 5)
+               Shell.execute("echo $MINGA_TEST_HOST_API_KEY; echo x >&2; exit 1", workspace, 5)
 
       assert output =~ "still-visible"
 

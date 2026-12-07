@@ -3894,7 +3894,9 @@ defmodule MingaAgent.Session do
     end
   end
 
-  # Tells the user, once per session, that agent commands are running without the sandbox. It goes to the transcript (the agent surface) and to *Messages*, even when a rule or `:none` approval means no prompt follows.
+  # Tells the user, once per session, that agent commands are running without the sandbox.
+  # It goes to the transcript (the agent surface) and to *Messages*,
+  # even when a rule or `:none` approval means no prompt follows.
   @spec announce_sandbox_fallback(state(), ToolSpec.t(), map(), map()) :: state()
   defp announce_sandbox_fallback(
          %{sandbox_fallback_announced?: true} = state,
@@ -4313,7 +4315,10 @@ defmodule MingaAgent.Session do
        )
        when (is_map(permissions) or is_nil(permissions)) and
               approval in [:none, :all, :destructive] and is_list(destructive) do
-    # A command-backed tool that would run unconfined (sandbox unavailable, or the shell command is excluded) is treated as destructive, so it asks under `:destructive` even when it only reads. `:none` still means no prompts, and an explicit per-tool permission still wins.
+    # A command-backed tool that would run unconfined (sandbox unavailable,
+    # or the shell command is excluded) is treated as destructive,
+    # so it asks under `:destructive` even when it only reads.
+    # `:none` still means no prompts, and an explicit per-tool permission still wins.
     unconfined? = unconfined_run(spec, args, values) != nil
     destructive_call? = unconfined? or MingaAgent.Tools.destructive?(spec.name, args, destructive)
 
@@ -4335,7 +4340,10 @@ defmodule MingaAgent.Session do
 
   defp authorize_invocation(_state, _spec, _args, _invalid), do: {:error, :options_unavailable}
 
-  # How this call would run without the sandbox: `{:unavailable, reason}` when no backend can confine it and the user has not asked for refusal, `:excluded` when it is a shell command the user listed in `:agent_sandbox_excluded_commands`, and `nil` when it is confined, refused, not command-backed, or the sandbox is off.
+  # How this call would run without the sandbox:
+  # `{:unavailable, reason}` when no backend can confine it and the user has not asked for refusal,
+  # `:excluded` when it is a shell command the user listed in `:agent_sandbox_excluded_commands`,
+  # and `nil` when it is confined, refused, not command-backed, or the sandbox is off.
   @spec unconfined_run(ToolSpec.t(), map(), map()) ::
           {:unavailable, String.t()} | :excluded | :checking | nil
   defp unconfined_run(spec, args, values) do
@@ -4353,7 +4361,9 @@ defmodule MingaAgent.Session do
         nil
 
       true ->
-        # Never probe here: this runs inside the Session, and a probe can block for seconds. Until the first probe has finished the call is treated as unconfined, so it asks for approval, but nothing is announced.
+        # Never probe here: this runs inside the Session, and a probe can block for seconds.
+        # Until the first probe has finished the call is treated as unconfined, so it asks for approval,
+        # but nothing is announced.
         case SandboxResolver.cached_unavailable_reason() do
           {:ok, nil} -> nil
           {:ok, reason} -> {:unavailable, reason}
@@ -7741,7 +7751,7 @@ defmodule MingaAgent.Session do
 
           message = %{
             message
-            | content: message.content ++ [part],
+            | content: Enum.concat(message.content, [part]),
               metadata: Map.put(message.metadata, :minga_effect_status, status)
           }
 
