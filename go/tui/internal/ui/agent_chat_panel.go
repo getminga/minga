@@ -1261,7 +1261,7 @@ func agentComposerTitle(chat protocol.AgentChat) string {
 	case 3:
 		return "Error"
 	case 7:
-		return "Stopped"
+		return generated.StateStopped.Token().Word
 	default:
 		return "Prompt"
 	}
