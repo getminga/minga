@@ -2,446 +2,293 @@ defmodule MingaAgent.CompactionTest do
   use ExUnit.Case, async: true
 
   alias MingaAgent.Compaction
-  alias MingaAgent.Compaction.Group
-  alias MingaAgent.Compaction.Plan
+  alias MingaAgent.Compaction.Settings
   alias ReqLLM.Context
 
-  defp mock_llm_client(_model, _messages, _opts) do
-    {:ok, "Summary: discussed file edits, ran tests, fixed bugs."}
+  # About 100 estimated tokens per message.
+  @padding String.duplicate("context ", 45)
+
+  defp settings(keep), do: %{Settings.default() | keep_recent_tokens: keep}
+
+  defp call(id, name, args), do: {name, args, id: id}
+
+  defp tool_round(id, name, args, result) do
+    [
+      Context.assistant("", tool_calls: [call(id, name, args)]),
+      Context.tool_result_message(name, id, result)
+    ]
   end
 
-  defp failing_llm_client(_model, _messages, _opts) do
-    {:error, "API connection failed"}
-  end
-
-  defp build_context(message_count) do
-    system = Context.system("You are a helpful assistant.")
-
-    conversation =
-      for i <- 1..message_count do
-        if rem(i, 2) == 1 do
-          Context.user(
-            "User message #{i} with some content about editing files and running tests. " <>
-              String.duplicate("x", 200)
-          )
-        else
-          Context.assistant(
-            "Assistant response #{i} with detailed code analysis. " <> String.duplicate("y", 200)
-          )
-        end
-      end
-
-    Context.new([system | conversation])
-  end
-
-  defp tool_call(id, name) do
-    ReqLLM.ToolCall.new(id, name, "{}")
-  end
-
-  defp tool_result(call) do
-    %ReqLLM.Message{
-      role: :tool,
-      tool_call_id: call.id,
-      content: [ReqLLM.Message.ContentPart.text("tool output")]
-    }
-  end
-
-  # ── group_messages/1 ─────────────────────────────────────────────────────────
-
-  describe "group_messages/1" do
-    test "consecutive system messages form one group" do
-      messages = [
-        Context.system("system 1"),
-        Context.system("system 2"),
-        Context.user("hello")
-      ]
-
-      groups = Compaction.group_messages(messages)
-      assert [%Group{kind: :system, messages: [_, _]}, %Group{kind: :user}] = groups
-    end
-
-    test "plain assistant message forms its own group" do
-      messages = [
-        Context.user("hello"),
-        Context.assistant("world")
-      ]
-
-      groups = Compaction.group_messages(messages)
-      assert [%Group{kind: :user}, %Group{kind: :assistant}] = groups
-    end
-
-    test "assistant with tool_calls groups with subsequent tool results" do
-      call_a = tool_call("a", "read_file")
-      call_b = tool_call("b", "write_file")
-
-      messages = [
-        Context.user("do something"),
-        %ReqLLM.Message{role: :assistant, tool_calls: [call_a, call_b]},
-        tool_result(call_a),
-        tool_result(call_b),
-        Context.assistant("done")
-      ]
-
-      groups = Compaction.group_messages(messages)
-
-      assert [
-               %Group{kind: :user},
-               %Group{kind: :tool_exchange, messages: exchange},
-               %Group{kind: :assistant}
-             ] = groups
-
-      assert [_, _, _] = exchange
-    end
-
-    test "tool result without preceding tool-call assistant is grouped as tool_exchange" do
-      orphan = %ReqLLM.Message{
-        role: :tool,
-        tool_call_id: "orphan",
-        content: [ReqLLM.Message.ContentPart.text("stray")]
-      }
-
-      groups = Compaction.group_messages([orphan])
-      assert [%Group{kind: :tool_exchange, messages: [^orphan]}] = groups
-    end
-
-    test "mixed conversation groups correctly" do
-      call = tool_call("c1", "search")
-
-      messages = [
-        Context.system("instructions"),
-        Context.user("find foo"),
-        %ReqLLM.Message{role: :assistant, tool_calls: [call]},
-        tool_result(call),
-        Context.assistant("found it"),
-        Context.user("thanks"),
-        Context.assistant("you're welcome")
-      ]
-
-      groups = Compaction.group_messages(messages)
-
-      kinds = Enum.map(groups, & &1.kind)
-      assert kinds == [:system, :user, :tool_exchange, :assistant, :user, :assistant]
-    end
-
-    test "each group has a positive token estimate" do
-      messages = [
-        Context.system("instructions"),
-        Context.user("hello world")
-      ]
-
-      groups = Compaction.group_messages(messages)
-      assert Enum.all?(groups, fn g -> g.token_estimate > 0 end)
-    end
-  end
-
-  # ── plan/2 ───────────────────────────────────────────────────────────────────
-
-  describe "plan/2" do
-    test "system groups are always kept" do
-      messages = [
-        Context.system("system prompt"),
-        Context.user("msg 1"),
-        Context.assistant("reply 1"),
-        Context.user("msg 2"),
-        Context.assistant("reply 2")
-      ]
-
-      plan = Compaction.plan(messages, 2)
-
-      system_in_keep = Enum.filter(plan.to_keep, &(&1.kind == :system))
-      system_in_compact = Enum.filter(plan.to_compact, &(&1.kind == :system))
-
-      assert [_] = system_in_keep
-      assert system_in_compact == []
-    end
-
-    test "keeps the last N non-system groups" do
-      messages = [
-        Context.system("sys"),
-        Context.user("old"),
-        Context.assistant("old reply"),
-        Context.user("recent"),
-        Context.assistant("recent reply")
-      ]
-
-      plan = Compaction.plan(messages, 2)
-      kept_kinds = plan.to_keep |> Enum.reject(&(&1.kind == :system)) |> Enum.map(& &1.kind)
-      assert kept_kinds == [:user, :assistant]
-    end
-
-    test "tool exchanges are never split" do
-      call = tool_call("t1", "read")
-
-      messages = [
-        Context.system("sys"),
-        Context.user("old user"),
-        %ReqLLM.Message{role: :assistant, tool_calls: [call]},
-        tool_result(call),
-        Context.assistant("done"),
-        Context.user("new user"),
-        Context.assistant("new reply")
-      ]
-
-      plan = Compaction.plan(messages, 2)
-
-      # The tool exchange should be in to_compact as a single group
-      assert [exchange] = Enum.filter(plan.to_compact, &(&1.kind == :tool_exchange))
-      assert [_, _] = exchange.messages
-    end
-
-    test "returns empty to_compact when conversation is short" do
-      messages = [
-        Context.system("sys"),
-        Context.user("hello"),
-        Context.assistant("world")
-      ]
-
-      plan = Compaction.plan(messages, 6)
-      refute Plan.actionable?(plan)
-      assert plan.to_compact == []
-    end
-
-    test "plan is not actionable when keep_recent covers all groups" do
-      messages = [
-        Context.system("sys"),
-        Context.user("hello")
-      ]
-
-      plan = Compaction.plan(messages, 10)
-      refute Plan.actionable?(plan)
-    end
-  end
-
-  # ── maybe_compact/2 ─────────────────────────────────────────────────────────
-
-  describe "maybe_compact/2" do
-    test "returns {:ok, context} when under threshold" do
-      context = build_context(4)
-
-      opts = [
-        model: "anthropic:claude-sonnet-4-20250514",
-        llm_client: &mock_llm_client/3,
-        context_limit: 100_000,
-        threshold: 0.80
-      ]
-
-      assert {:ok, ^context} = Compaction.maybe_compact(context, opts)
-    end
-
-    test "triggers compaction when over threshold" do
-      context = build_context(20)
-
-      opts = [
-        model: "anthropic:claude-sonnet-4-20250514",
-        llm_client: &mock_llm_client/3,
-        context_limit: 500,
-        threshold: 0.10
-      ]
-
-      assert {:compacted, new_context, summary_info} = Compaction.maybe_compact(context, opts)
-      assert is_binary(summary_info)
-      assert summary_info =~ "compacted"
-      assert Enum.count(new_context.messages) < Enum.count(context.messages)
-    end
-  end
-
-  # ── compact/2 ────────────────────────────────────────────────────────────────
-
-  describe "compact/2" do
-    test "keeps system messages" do
-      context = build_context(10)
-
-      opts = [
-        model: "anthropic:claude-sonnet-4-20250514",
-        llm_client: &mock_llm_client/3,
-        keep_recent: 4
-      ]
-
-      assert {:compacted, new_context, _info} = Compaction.compact(context, opts)
-
-      [first | _] = new_context.messages
-      assert first.role == :system
-    end
-
-    test "keeps recent groups verbatim" do
-      context = build_context(10)
-      original_messages = context.messages
-
-      opts = [
-        model: "anthropic:claude-sonnet-4-20250514",
-        llm_client: &mock_llm_client/3,
-        keep_recent: 4
-      ]
-
-      assert {:compacted, new_context, _info} = Compaction.compact(context, opts)
-
-      # Last 4 non-system messages should be from the original conversation
-      kept = Enum.take(new_context.messages, -4)
-      original_last = Enum.take(original_messages, -4)
-      assert kept == original_last
-    end
-
-    test "inserts a summary message after system" do
-      context = build_context(10)
-
-      opts = [
-        model: "anthropic:claude-sonnet-4-20250514",
-        llm_client: &mock_llm_client/3,
-        keep_recent: 4
-      ]
-
-      assert {:compacted, new_context, _info} = Compaction.compact(context, opts)
-
-      # system + summary + 4 kept = 6 messages
-      assert Enum.count(new_context.messages) == 6
-
-      summary = Enum.at(new_context.messages, 1)
-      assert summary.role == :user
-      assert extract_content(summary) =~ "Conversation Summary"
-    end
-
-    test "skips compaction when conversation is too short" do
-      context = build_context(4)
-
-      opts = [
-        model: "anthropic:claude-sonnet-4-20250514",
-        llm_client: &mock_llm_client/3,
-        keep_recent: 6
-      ]
-
-      assert {:ok, ^context} = Compaction.compact(context, opts)
-    end
-
-    test "returns error when LLM call fails" do
-      context = build_context(10)
-
-      opts = [
-        model: "anthropic:claude-sonnet-4-20250514",
-        llm_client: &failing_llm_client/3,
-        keep_recent: 4
-      ]
-
-      assert {:error, reason} = Compaction.compact(context, opts)
-      assert reason =~ "Compaction failed"
-    end
-
-    test "summary info includes token reduction" do
-      context = build_context(20)
-
-      opts = [
-        model: "anthropic:claude-sonnet-4-20250514",
-        llm_client: &mock_llm_client/3,
-        keep_recent: 4
-      ]
-
-      assert {:compacted, _new_context, summary_info} = Compaction.compact(context, opts)
-      assert summary_info =~ "->"
-      assert summary_info =~ "tokens"
-    end
-
-    test "tool exchange is kept intact when it falls in the recent window" do
-      calls = Enum.map(["one", "two"], &ReqLLM.ToolCall.new(&1, "read_file", "{}"))
-      assistant = %ReqLLM.Message{role: :assistant, tool_calls: calls}
-
-      results =
-        Enum.map(calls, fn call ->
-          %ReqLLM.Message{
-            role: :tool,
-            tool_call_id: call.id,
-            content: [ReqLLM.Message.ContentPart.text("found")]
-          }
+  defp summarizer(test_pid, replies \\ ["## Goal\nShip"]) do
+    {:ok, agent} = Agent.start_link(fn -> replies end)
+
+    fn messages, opts ->
+      send(test_pid, {:summary_request, messages, opts})
+
+      reply =
+        Agent.get_and_update(agent, fn
+          [only] -> {only, [only]}
+          [next | rest] -> {next, rest}
         end)
 
-      retained = [assistant | results] ++ [Context.assistant("finished")]
-
-      messages =
-        [
-          Context.system("instructions"),
-          Context.user("old"),
-          Context.assistant("old reply"),
-          Context.user("inspect")
-        ] ++ retained
-
-      # The tool exchange (assistant + 2 results) counts as one group,
-      # and "finished" is a separate group. With keep_recent 2-4 the
-      # exchange should always stay intact.
-      for keep_recent <- [2, 3, 4] do
-        assert {:compacted, compacted, _info} =
-                 Compaction.compact(Context.new(messages),
-                   model: "model",
-                   llm_client: &mock_llm_client/3,
-                   keep_recent: keep_recent
-                 )
-
-        assert Enum.take(compacted.messages, -4) == retained
-
-        assert {:ok, _portable, _counts} =
-                 MingaAgent.Session.PortableHistory.convert(compacted.messages)
+      case reply do
+        {:error, _reason} = error -> error
+        text -> {:ok, text, %{"input_tokens" => 7, "output_tokens" => 3}}
       end
-    end
-
-    test "summary prompt includes tool call details" do
-      call = tool_call("tc1", "read_file")
-
-      messages = [
-        Context.system("sys"),
-        Context.user("read it"),
-        %ReqLLM.Message{role: :assistant, tool_calls: [call]},
-        tool_result(call),
-        Context.user("now write it"),
-        Context.assistant("ok")
-      ]
-
-      # With keep_recent: 2, the tool exchange group is compacted.
-      # We capture the summary prompt by checking the LLM client receives tool content.
-      capture_client = fn _model, [_sys, user_msg], _opts ->
-        text = extract_content(user_msg)
-        assert text =~ "tool call"
-        assert text =~ "read_file"
-        {:ok, "Summary with tools."}
-      end
-
-      assert {:compacted, _context, _info} =
-               Compaction.compact(Context.new(messages),
-                 model: "model",
-                 llm_client: capture_client,
-                 keep_recent: 2
-               )
-    end
-
-    test "second compaction on already-compacted context works" do
-      context = build_context(20)
-
-      opts = [
-        model: "model",
-        llm_client: &mock_llm_client/3,
-        keep_recent: 4
-      ]
-
-      assert {:compacted, first_compact, _info} = Compaction.compact(context, opts)
-
-      # Add more messages to exceed keep_recent again
-      new_messages =
-        first_compact.messages ++
-          [
-            Context.user("new question 1"),
-            Context.assistant("new answer 1"),
-            Context.user("new question 2"),
-            Context.assistant("new answer 2"),
-            Context.user("new question 3"),
-            Context.assistant("new answer 3")
-          ]
-
-      second_context = Context.new(new_messages)
-
-      assert {:compacted, second_compact, _info} = Compaction.compact(second_context, opts)
-      assert Enum.count(second_compact.messages) < Enum.count(second_context.messages)
-      # System prompt preserved
-      assert hd(second_compact.messages).role == :system
     end
   end
 
-  defp extract_content(%{content: content}) when is_binary(content), do: content
-  defp extract_content(%{content: [%{text: text} | _]}), do: text
-  defp extract_content(_), do: ""
+  defp prompt([_system, user]), do: text(user)
+
+  defp text(%ReqLLM.Message{content: parts}),
+    do: Enum.map_join(parts, "", fn part -> part.text || "" end)
+
+  defp turns(range),
+    do:
+      Enum.flat_map(range, fn n ->
+        [Context.user("task #{n} #{@padding}"), Context.assistant("done #{n} #{@padding}")]
+      end)
+
+  describe "trigger" do
+    test "compacts when the estimate exceeds the window minus the reserve" do
+      settings = %{Settings.default() | reserve_tokens: 1_000}
+
+      refute Compaction.should_compact?(9_000, 10_000, settings)
+      assert Compaction.should_compact?(9_001, 10_000, settings)
+      refute Compaction.should_compact?(9_001, 10_000, %{settings | enabled: false})
+      refute Compaction.should_compact?(9_001, nil, settings)
+    end
+
+    test "the estimate counts the instructions as well as the messages" do
+      messages = [Context.user("hello")]
+
+      assert Compaction.estimate_context_tokens(messages, [@padding]) >
+               Compaction.estimate_context_tokens(messages)
+    end
+
+    test "provider overflow errors, admission refusals and length stops are overflows" do
+      assert Compaction.overflow?({:request_admission_refused, {:history_exceeded, %{}}})
+      assert Compaction.overflow?({:incomplete_response, :length})
+      assert Compaction.overflow?({:http_streaming_failed, "prompt is too long: 210000 tokens"})
+
+      assert Compaction.overflow?(%{
+               status: 400,
+               response_body: %{
+                 "error" => %{"message" => "This model's maximum context length is 128000 tokens"}
+               }
+             })
+
+      refute Compaction.overflow?(%{status: 429, response_body: "rate limited"})
+      refute Compaction.overflow?(:timeout)
+    end
+  end
+
+  describe "cut point" do
+    test "keeps the newest messages up to the budget and summarizes the rest" do
+      messages = [Context.system("You are helpful.") | turns(1..2)]
+
+      assert {:ok, prep} = Compaction.prepare(messages, settings(150))
+      assert prep.system == [Context.system("You are helpful.")]
+      assert prep.to_summarize == Enum.slice(messages, 1, 2)
+      assert prep.kept == Enum.slice(messages, 3, 2)
+      assert prep.turn_prefix == []
+      assert prep.tokens_before == Compaction.estimate_context_tokens(messages)
+    end
+
+    test "never cuts at a tool result, so a call and its result stay together" do
+      messages =
+        [Context.user("start #{@padding}")] ++
+          tool_round("c1", "read_file", %{"path" => "a.ex"}, @padding) ++
+          tool_round("c2", "read_file", %{"path" => "b.ex"}, @padding) ++
+          [Context.assistant("done")]
+
+      for keep <- [1, 50, 120, 200] do
+        assert {:ok, prep} = Compaction.prepare(messages, settings(keep))
+        assert [%ReqLLM.Message{role: role} | _] = prep.kept
+        assert role in [:user, :assistant]
+
+        kept_calls = for %{tool_calls: [_ | _] = calls} <- prep.kept, c <- calls, do: c.id
+        kept_results = for %{role: :tool, tool_call_id: id} <- prep.kept, do: id
+        assert Enum.sort(kept_calls) == Enum.sort(kept_results)
+      end
+    end
+
+    test "a cut inside one user message's span summarizes that span's start separately" do
+      messages =
+        [Context.user("old #{@padding}"), Context.assistant("old answer #{@padding}")] ++
+          [Context.user("current request #{@padding}")] ++
+          tool_round("c1", "edit_file", %{"path" => "lib/x.ex"}, @padding) ++
+          [Context.assistant("final #{@padding}")]
+
+      assert {:ok, prep} = Compaction.prepare(messages, settings(50))
+      assert prep.to_summarize == Enum.take(messages, 2)
+      assert prep.turn_prefix == Enum.slice(messages, 2, 3)
+      assert prep.kept == [List.last(messages)]
+
+      assert {:ok, summary, usage} = Compaction.summarize(prep, summarizer(self(), ["H", "P"]))
+      assert summary =~ "H\n\n---\n\n**Turn Context (split turn):**\n\nP"
+      assert usage == %{"input_tokens" => 14, "output_tokens" => 6}
+
+      assert_received {:summary_request, history, _opts}
+      assert prompt(history) =~ "[User]: old"
+      refute prompt(history) =~ "current request"
+      assert_received {:summary_request, prefix, _opts}
+      assert prompt(prefix) =~ "[User]: current request"
+      assert prompt(prefix) =~ "## Original Request"
+    end
+
+    test "a history within the budget has nothing to compact" do
+      messages = [Context.user("hi"), Context.assistant("hello")]
+      assert {:error, :nothing_to_compact} = Compaction.prepare(messages, settings(20_000))
+      assert {:error, :nothing_to_compact} = Compaction.prepare([], settings(10))
+    end
+  end
+
+  describe "serialization" do
+    test "labels messages, omits thinking, and truncates tool results" do
+      long_result = String.duplicate("x", 2_500)
+
+      assistant =
+        Context.assistant("", tool_calls: [call("c1", "read_file", %{"path" => "a.ex"})])
+
+      assistant = %{
+        assistant
+        | content: [
+            ReqLLM.Message.ContentPart.thinking("secret reasoning"),
+            ReqLLM.Message.ContentPart.text("I will read it.")
+          ]
+      }
+
+      messages = [
+        Context.user("fix the bug"),
+        assistant,
+        Context.tool_result_message("read_file", "c1", long_result)
+      ]
+
+      serialized = Compaction.serialize(messages)
+
+      assert serialized =~ "[User]: fix the bug"
+      assert serialized =~ "[Assistant]: I will read it."
+      assert serialized =~ ~s{[Assistant tool calls]: read_file(path="a.ex")}
+
+      assert serialized =~
+               "[Tool result]: " <>
+                 String.duplicate("x", 2_000) <> "\n\n[... 500 more characters truncated]"
+
+      refute serialized =~ "secret reasoning"
+    end
+  end
+
+  describe "summary" do
+    test "uses pi's format, adds focus, and lists read and modified files" do
+      messages =
+        [Context.user("change things #{@padding}")] ++
+          tool_round("c1", "read_file", %{"path" => "lib/a.ex"}, "a") ++
+          tool_round("c2", "read_file", %{"path" => "lib/b.ex"}, "b") ++
+          tool_round("c3", "edit_file", %{"path" => "lib/b.ex"}, "ok") ++
+          [Context.assistant("done #{@padding}"), Context.user("next #{@padding}")]
+
+      assert {:ok, prep} = Compaction.prepare(messages, settings(50))
+
+      assert {:ok, summary, _usage} =
+               Compaction.summarize(prep, summarizer(self()), "the migration")
+
+      assert summary ==
+               "## Goal\nShip\n\n<read-files>\nlib/a.ex\n</read-files>\n\n<modified-files>\nlib/b.ex\n</modified-files>"
+
+      assert_received {:summary_request, [system, _user] = request, opts}
+      assert text(system) =~ "Do NOT continue the conversation"
+      assert prompt(request) =~ "<conversation>\n[User]: change things"
+      assert prompt(request) =~ "## Constraints & Preferences"
+      assert prompt(request) =~ "### In Progress"
+      assert prompt(request) =~ "Additional focus: the migration"
+      assert opts[:max_tokens]
+    end
+
+    test "is iterative: a second compaction updates the previous summary from the previous boundary" do
+      messages = [Context.system("sys") | turns(1..3)]
+
+      assert {:ok, prep} = Compaction.prepare(messages, settings(150))
+      assert {:ok, summary, usage} = Compaction.summarize(prep, summarizer(self(), ["FIRST"]))
+      compacted = Compaction.install(prep, summary, usage)
+
+      assert [%{role: :system}, summary_message | kept] = compacted
+
+      assert %{"summary" => "FIRST", "kept_messages" => 2, "usage" => ^usage} =
+               Compaction.entry(summary_message)
+
+      assert text(summary_message) =~ "<summary>\nFIRST\n</summary>"
+      assert kept == Enum.take(messages, -2)
+
+      grown = compacted ++ turns(4..5)
+
+      assert {:ok, next} = Compaction.prepare(grown, settings(150))
+      assert next.previous["summary"] == "FIRST"
+      refute Enum.any?(next.to_summarize, &Compaction.entry/1)
+      assert hd(next.to_summarize) == hd(kept)
+
+      assert {:ok, "SECOND", _usage} = Compaction.summarize(next, summarizer(self(), ["SECOND"]))
+      assert_received {:summary_request, first_request, _opts}
+      refute prompt(first_request) =~ "<previous-summary>"
+      assert_received {:summary_request, second_request, _opts}
+      assert prompt(second_request) =~ "<previous-summary>\nFIRST\n</previous-summary>"
+      assert prompt(second_request) =~ "PRESERVE all existing information"
+      refute prompt(second_request) =~ "task 1"
+    end
+
+    test "file lists accumulate across compactions and a modified file is not listed as read" do
+      first =
+        [Context.user("one #{@padding}")] ++
+          tool_round("c1", "read_file", %{"path" => "a.ex"}, "a") ++
+          [Context.assistant("ok #{@padding}"), Context.user("two #{@padding}")]
+
+      {:ok, prep} = Compaction.prepare(first, settings(50))
+      assert prep.read_files == ["a.ex"]
+      {:ok, summary, usage} = Compaction.summarize(prep, summarizer(self()))
+      compacted = Compaction.install(prep, summary, usage)
+
+      second =
+        compacted ++
+          tool_round("c2", "write_file", %{"path" => "a.ex"}, "ok") ++
+          [Context.assistant("written #{@padding}"), Context.user("three #{@padding}")]
+
+      {:ok, next} = Compaction.prepare(second, settings(50))
+      assert next.read_files == []
+      assert next.modified_files == ["a.ex"]
+    end
+
+    test "a failed or empty summary request is an error" do
+      messages = [
+        Context.user("a #{@padding}"),
+        Context.assistant("b #{@padding}"),
+        Context.user("c #{@padding}")
+      ]
+
+      {:ok, prep} = Compaction.prepare(messages, settings(50))
+
+      assert {:error, :boom} = Compaction.summarize(prep, summarizer(self(), [{:error, :boom}]))
+      assert {:error, :empty_summary} = Compaction.summarize(prep, summarizer(self(), ["  "]))
+    end
+  end
+
+  describe "settings" do
+    test "per-model overrides fall back to the ordinary options one value at a time" do
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      {:ok, _} = Minga.Config.Options.set(options, :agent_compaction_reserve_tokens, 4_000)
+
+      {:ok, _} =
+        Minga.Config.Options.set(options, :agent_compaction_model_overrides, %{
+          "anthropic/claude" => %{"keep_recent_tokens" => 8_000}
+        })
+
+      assert %Settings{enabled: true, reserve_tokens: 4_000, keep_recent_tokens: 8_000} =
+               Settings.resolve(options, "anthropic/claude")
+
+      assert %Settings{reserve_tokens: 4_000, keep_recent_tokens: 20_000} =
+               Settings.resolve(options, "openai/gpt")
+
+      {:ok, false} = Minga.Config.Options.set(options, :agent_compaction, false)
+      assert %Settings{enabled: false} = Settings.resolve(options, nil)
+    end
+  end
 end

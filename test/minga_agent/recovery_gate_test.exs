@@ -15,12 +15,6 @@ defmodule MingaAgent.RecoveryGateTest do
 
   describe "compaction after a multi-tool turn" do
     test "the next request is built from the compacted history" do
-      compacted = [
-        ReqLLM.Context.system("You are a helpful assistant."),
-        ReqLLM.Context.user("[Compacted summary of prior conversation]"),
-        ReqLLM.Context.assistant("Acknowledged summary.")
-      ]
-
       provider_opts =
         CorpusProvider.scripts([
           # Turn 1: text + two tool calls + complete
@@ -40,9 +34,19 @@ defmodule MingaAgent.RecoveryGateTest do
             {:complete, ""}
           ]
         ])
-        |> Keyword.put(:compacted_messages, compacted)
 
-      session = start_subscribed_session(CorpusProvider, provider_opts)
+      # Keep only the newest message verbatim, so the whole first turn is summarized.
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      assert {:ok, 1} = Minga.Config.Options.set(options, :agent_compaction_keep_recent_tokens, 1)
+
+      session =
+        start_test_session(
+          provider: CorpusProvider,
+          provider_opts: provider_opts,
+          options_server: options
+        )
+
+      :ok = Session.subscribe(session)
       assert is_pid(Session.get_provider(session))
 
       # Turn 1: multi-tool turn
@@ -66,8 +70,8 @@ defmodule MingaAgent.RecoveryGateTest do
       assert_receive {:agent_event, _, {:status_changed, :idle}}, @event_timeout
 
       texts = Enum.map(turn_two_messages, &message_text/1)
-      assert "[Compacted summary of prior conversation]" in texts
-      refute Enum.any?(texts, &(&1 =~ "read and write the file"))
+      assert Enum.any?(texts, &(&1 =~ "recovery test compaction summary"))
+      refute "read and write the file" in texts
       assert Enum.any?(texts, &(&1 =~ "what happened?"))
 
       assert Enum.any?(

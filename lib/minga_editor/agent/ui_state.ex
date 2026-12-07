@@ -13,7 +13,6 @@ defmodule MingaEditor.Agent.UIState do
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.QueueSurface
   alias MingaEditor.Agent.ConnectionPrompt
-  alias MingaEditor.Agent.UIState.Compaction
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.EditTimeline
   alias MingaEditor.Agent.StartFailure
@@ -36,7 +35,6 @@ defmodule MingaEditor.Agent.UIState do
           panel: Panel.t(),
           edit_timeline: EditTimeline.t(),
           activity: Activity.t(),
-          compaction: Compaction.t(),
           toast: toast() | nil,
           toast_queue: :queue.queue(toast()) | nil,
           draft_save: MingaEditor.Agent.DraftSave.t() | nil,
@@ -49,7 +47,6 @@ defmodule MingaEditor.Agent.UIState do
   defstruct panel: %Panel{},
             edit_timeline: EditTimeline.new(),
             activity: Activity.new(),
-            compaction: Compaction.new(),
             toast: nil,
             toast_queue: nil,
             draft_save: nil,
@@ -388,18 +385,6 @@ defmodule MingaEditor.Agent.UIState do
   @spec replace_edit_timeline(t(), EditTimeline.t()) :: t()
   def replace_edit_timeline(%__MODULE__{} = state, %EditTimeline{} = timeline) do
     %{state | edit_timeline: timeline}
-  end
-
-  @doc "Installs the compaction lifecycle produced by a Compaction transition."
-  @spec replace_compaction(t(), Compaction.t()) :: t()
-  def replace_compaction(%__MODULE__{} = state, %Compaction{} = compaction) do
-    %{state | compaction: compaction}
-  end
-
-  @doc "Marks compaction as no longer running."
-  @spec finish_compaction(t()) :: t()
-  def finish_compaction(%__MODULE__{compaction: compaction} = state) do
-    %{state | compaction: Compaction.finish(compaction)}
   end
 
   @doc "Advances the spinner animation frame."

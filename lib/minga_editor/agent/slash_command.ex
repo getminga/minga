@@ -79,7 +79,8 @@ defmodule MingaEditor.Agent.SlashCommand do
     },
     %Command{
       name: "compact",
-      description: "Compact conversation context (summarize older turns)"
+      description:
+        "Compact conversation context: summarize older turns, keep recent ones. /compact <instructions> focuses the summary"
     },
     %Command{
       name: "clear-chat",
@@ -444,7 +445,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp dispatch(state, "instructions", _args, _config_dir), do: {:ok, do_instructions(state)}
   defp dispatch(state, "system-prompt", _args, _config_dir), do: {:ok, do_system_prompt(state)}
   defp dispatch(state, "budget", args, _config_dir), do: do_budget(state, args)
-  defp dispatch(state, "compact", _args, _config_dir), do: do_compact(state)
+  defp dispatch(state, "compact", args, _config_dir), do: do_compact(state, args)
 
   defp dispatch(state, "clear-chat", _args, _config_dir),
     do: {:ok, AgentCommands.clear_chat_display(state)}
@@ -1005,7 +1006,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     :exit, _ -> ""
   end
 
-  @spec do_compact(state()) :: {:ok, state()} | {:error, String.t()}
+  @spec do_compact(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   @spec do_continue(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_continue(state) do
     session = MingaEditor.State.Conversations.session(state)
@@ -1197,13 +1198,16 @@ defmodule MingaEditor.Agent.SlashCommand do
     Session.get_provider(session_pid)
   end
 
-  defp do_compact(state) do
+  # The Session shows the running line, then the summary or the failure, in the transcript, so
+  # the editor only starts the compaction and never waits on the model.
+  defp do_compact(state, args) do
     session = MingaEditor.State.Conversations.session(state)
+    focus = if String.trim(args) == "", do: nil, else: String.trim(args)
 
     if is_pid(session) do
-      case Session.compact(session) do
-        {:ok, info} ->
-          {:ok, NoticeWorkflow.publish(state, info)}
+      case Session.compact(session, focus: focus, await: false) do
+        :ok ->
+          {:ok, state}
 
         # The conversation can only be read here. It has said so in its transcript and on its card.
         {:error, {:conversation_read_only, _line}} ->
@@ -1215,6 +1219,8 @@ defmodule MingaEditor.Agent.SlashCommand do
     else
       {:error, "No active agent session"}
     end
+  catch
+    :exit, _reason -> {:error, "The agent session did not answer."}
   end
 
   @spec do_memory(state(), String.t(), String.t() | nil) :: {:ok, state()} | {:error, String.t()}

@@ -1140,40 +1140,6 @@ defmodule MingaAgent.SessionPersistenceTest do
     await_turn_complete()
   end
 
-  test "provider compaction is committed before an immutable request starts" do
-    compacted_prefix = [ReqLLM.Context.system("compacted history")]
-
-    session =
-      start_test_session(
-        provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self(), compacted_messages: compacted_prefix]
-      )
-
-    assert :ok = Session.subscribe(session)
-    assert :ok = Session.send_prompt(session, "continue after compaction")
-    assert_receive {:continuation_request, request}, @event_timeout
-
-    assert request.messages ==
-             Enum.concat(compacted_prefix, [
-               ReqLLM.Context.user("continue after compaction")
-             ])
-
-    outcome =
-      MingaAgent.Session.Outcome.new(
-        request,
-        Enum.concat(request.messages, [ReqLLM.Context.assistant("continued answer")])
-      )
-
-    send_provider_event(session, %MingaAgent.Event.AgentEnd{outcome: outcome})
-
-    await_turn_complete()
-
-    assert :sys.get_state(session).continuation.messages ==
-             Enum.concat(request.messages, [
-               ReqLLM.Context.assistant("continued answer")
-             ])
-  end
-
   test "completed boundaries point to the assistant entry before usage" do
     session =
       start_test_session(

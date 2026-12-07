@@ -72,8 +72,6 @@ defmodule MingaAgent.Config do
     mcp_servers: [],
 
     # Compaction
-    compaction_threshold: 0.80,
-    compaction_keep_recent: 6,
 
     # Timeouts
     approval_timeout_ms: 300_000,
@@ -121,8 +119,6 @@ defmodule MingaAgent.Config do
           system_prompt: String.t(),
           append_system_prompt: String.t(),
           mcp_servers: [MingaAgent.MCP.ServerConfig.t() | map()],
-          compaction_threshold: float() | nil,
-          compaction_keep_recent: pos_integer(),
           approval_timeout_ms: pos_integer(),
           tool_call_timeout_ms: pos_integer(),
           subagent_timeout_ms: pos_integer(),
@@ -171,8 +167,6 @@ defmodule MingaAgent.Config do
       system_prompt: get(:agent_system_prompt, ""),
       append_system_prompt: get(:agent_append_system_prompt, ""),
       mcp_servers: get(:agent_mcp_servers, []),
-      compaction_threshold: get(:agent_compaction_threshold, 0.80),
-      compaction_keep_recent: get(:agent_compaction_keep_recent, 6),
       approval_timeout_ms: get(:agent_approval_timeout, 300_000),
       subagent_timeout_ms: get(:agent_subagent_timeout, 300_000),
       max_file_size: get(:agent_mention_max_file_size, 256 * 1024),

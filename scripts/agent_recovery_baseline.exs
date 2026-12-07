@@ -104,6 +104,8 @@ defmodule Minga.Scripts.AgentRecoveryBaseline do
     {:ok, _} = Application.ensure_all_started(:minga)
     {:ok, :none} = Minga.Config.Options.set(:agent_tool_approval, :none)
     {:ok, false} = Minga.Config.Options.set(:agent_notifications, false)
+    # Keep only the newest exchange verbatim, so the shell output is summarized away.
+    {:ok, 1} = Minga.Config.Options.set(:agent_compaction_keep_recent_tokens, 1)
     :ok
   end
 
@@ -240,7 +242,7 @@ defmodule Minga.Scripts.AgentRecoveryBaseline do
         credential_opts: credential_opts,
         project_root: context.project,
         mcp_enabled?: false,
-        config: %MingaAgent.Config{compaction_threshold: nil, tool_approval: :none},
+        config: %MingaAgent.Config{tool_approval: :none},
         llm_client: Fixture.client(self()),
         max_retries: 0
       ]
@@ -417,7 +419,9 @@ defmodule Minga.Scripts.AgentRecoveryBaseline do
     pidfile = Path.join(context.root, "restart-output-process.json")
     counter = Path.join(context.root, "producer-invocations.txt")
     producer = Path.join(context.fixture, "output_fixture.py")
-    command = "exec python3 #{quote_shell(producer)} #{quote_shell(pidfile)} #{quote_shell(counter)}"
+
+    command =
+      "exec python3 #{quote_shell(producer)} #{quote_shell(pidfile)} #{quote_shell(counter)}"
 
     :ok = Runtime.send_prompt(id, "Capture the known output once and retain it across recovery.")
     respond(request(), Fixture.tool("restart-output", "shell", %{"command" => command}))
@@ -441,19 +445,25 @@ defmodule Minga.Scripts.AgentRecoveryBaseline do
     directory = Path.join(context.root, "sessions")
     {:ok, before} = SessionStore.load(record_id, directory)
     conversation = Enum.reject(before.continuation.messages, &(&1.role == :system))
-    true = length(conversation) > 6
-    true = Enum.any?(Enum.drop(conversation, -6), &(&1.role == :tool and &1.name == "shell"))
-    recent = Enum.take(conversation, -6)
+    true = Enum.any?(conversation, &(&1.role == :tool and &1.name == "shell"))
 
     compaction = Task.async(fn -> Session.compact(session) end)
-    summary_request = {_pid, _token, _model, summary_messages} = request()
-    true = request_text(summary_messages) =~ "retained-output"
-    respond(summary_request, Fixture.text("retained-output-compaction-marker"))
+    # The cut lands inside the last exchange, so the history and that exchange's start are
+    # summarized by two requests, one after the other.
+    summarized =
+      for _part <- 1..2 do
+        summary_request = {_pid, _token, _model, messages} = request()
+        respond(summary_request, Fixture.text("retained-output-compaction-marker"))
+        request_text(messages)
+      end
+
+    true = Enum.any?(summarized, &(&1 =~ "retained-output"))
     {:ok, summary_info} = Task.await(compaction, 30_000)
     {:ok, compacted} = SessionStore.load(record_id, directory)
     [summary | kept] = Enum.reject(compacted.continuation.messages, &(&1.role == :system))
     true = request_text([summary]) =~ "retained-output-compaction-marker"
-    true = kept == recent
+    true = kept != [] and kept == Enum.take(conversation, -length(kept))
+    false = Enum.any?(kept, &(&1.role == :tool and &1.name == "shell"))
     true = tool_output(session, "restart-output").reference == original.reference
     record("durable_compaction", %{summary: summary_info, record: record_id})
 
@@ -490,7 +500,12 @@ defmodule Minga.Scripts.AgentRecoveryBaseline do
     restored = tool_output(restored_session, "restart-output")
     true = restored.reference == original.reference
 
-    :ok = Runtime.send_prompt(record_id, "Fetch the original captured output by its retained reference.")
+    :ok =
+      Runtime.send_prompt(
+        record_id,
+        "Fetch the original captured output by its retained reference."
+      )
+
     {last, pages} = fetch_pages(restored_session, restored.reference, request(), "restart-fetch")
     recovered = pages |> Enum.reverse() |> IO.iodata_to_binary()
     File.write!(Path.join(context.root, "known-output.bin"), @output)
@@ -500,7 +515,10 @@ defmodule Minga.Scripts.AgentRecoveryBaseline do
     idle(restored_session)
     observation = observe_process(context, pidfile)
     once? = File.read!(counter) == "once\n"
-    pass = recovered == @output and hash(recovered) == hash(@output) and once? and observation["survivors"] == []
+
+    pass =
+      recovered == @output and hash(recovered) == hash(@output) and once? and
+        observation["survivors"] == []
 
     Map.merge(process_result(observation), %{
       status: verdict(pass),
@@ -531,7 +549,14 @@ defmodule Minga.Scripts.AgentRecoveryBaseline do
       call_id = "#{prefix}-#{page}"
       start = page * 51_200
       count = min(51_200, reference.bytes - start)
-      args = %{"reference" => reference_args, "unit" => "bytes", "start" => start, "count" => count}
+
+      args = %{
+        "reference" => reference_args,
+        "unit" => "bytes",
+        "start" => start,
+        "count" => count
+      }
+
       respond(pending, Fixture.tool(call_id, "fetch_output", args))
       pending = request()
       output = tool_output(session, call_id)
@@ -734,7 +759,8 @@ defmodule Minga.Scripts.AgentRecoveryBaseline do
       "Displayed output is shortened; fetch_output recovers all #{byte_size(@output)} known bytes with identical SHA-256."
 
   defp expected("retained_output_restart"),
-    do: "After actual compaction and application restart, fetch_output recovers all known bytes without replay."
+    do:
+      "After actual compaction and application restart, fetch_output recovers all known bytes without replay."
 
   defp expected("human_edit"),
     do: "subject.txt and any buffer preserve human\\n; stale whole-file edit reports a conflict."
