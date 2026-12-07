@@ -57,6 +57,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
           pasted_blocks: [paste_block()],
           draft_images: MingaAgent.DraftImages.t(),
           image_attaches: %{reference() => MingaEditor.Agent.ImageAttach.pending()},
+          held_image_attaches: [MingaEditor.Agent.ImageAttach.held()],
           credentials_configured: boolean(),
           credential_readiness: Credentials.readiness()
         }
@@ -85,6 +86,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
             pasted_blocks: [],
             draft_images: %MingaAgent.DraftImages{},
             image_attaches: %{},
+            held_image_attaches: [],
             credentials_configured: false,
             credential_readiness: :unconfigured
 

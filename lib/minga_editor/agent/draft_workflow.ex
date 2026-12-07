@@ -552,6 +552,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
        |> UIState.project_draft_save(pending)
        |> UIState.track_image_attach(ref, ImageAttach.pending(attempt, files))}
     else
+      # Another write of this draft is in flight, such as the save after typing: the
+      # images wait for it rather than being refused, since a drop often follows typing.
+      :pending -> {:unchanged, UIState.hold_image_attach(ui, ImageAttach.held(attempt, images))}
       {:error, :private_input} -> {{:images_not_attached, files, :private}, ui}
       _not_ready -> {{:images_not_attached, files, :not_ready}, ui}
     end
@@ -1670,7 +1673,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       %UIState{draft_save: %DraftSave{target: {_, ^id}, retirement: {^ref, _}} = save} = ui ->
         retired = UIState.project_draft_save(ui, DraftSave.queue_receipt_retired(save, ref))
         # Presses held behind the retiring receipt run now, in order.
-        release_held_press({:unchanged, retired}, state, owner, {session, id})
+        {:unchanged, retired}
+        |> release_held_press(state, owner, {session, id})
+        |> release_held_images()
 
       ui ->
         {:unchanged, ui}
@@ -1690,12 +1695,27 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         acknowledged =
           acknowledge_accepted_queue(updated, state, {session, id}, owner, outcome, result)
 
-        release_held_press({outcome, acknowledged}, state, owner, {session, id})
+        {outcome, acknowledged}
+        |> release_held_press(state, owner, {session, id})
+        |> release_held_images()
 
       ui ->
         {:unchanged, ui}
     end)
   end
+
+  # Held image attaches run again once the draft is ready, in order; one that finds
+  # the draft busy again is held again behind the others.
+  @spec release_held_images({term(), UIState.t()}) :: {term(), UIState.t()}
+  defp release_held_images(
+         {outcome, %UIState{draft_save: %DraftSave{request: {:ready, _, _}}} = ui}
+       ) do
+    {held, ui} = UIState.take_held_image_attaches(ui)
+    for {attempt, results} <- held, do: send(self(), {:composer_images_read, attempt, results})
+    {outcome, ui}
+  end
+
+  defp release_held_images(result), do: result
 
   @spec finish_queue_recall(UIState.t(), reference(), term(), result()) :: {term(), UIState.t()}
   defp finish_queue_recall(ui, ref, outcome, result) do

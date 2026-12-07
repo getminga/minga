@@ -202,6 +202,37 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     end
   end
 
+  test "an image pasted while the draft is still saving waits and then attaches", %{
+    editor_ctx: ctx,
+    session: session,
+    dir: dir
+  } do
+    :sys.suspend(session)
+
+    try do
+      send_keys_sync(ctx, "see ")
+
+      wait_until(
+        ctx,
+        fn state ->
+          match?({:saving, _, _, _, _}, state.workspace.agent_ui.draft_save.request)
+        end, message: "expected the typed text to be saving")
+
+      paste(ctx, write_png(dir, "late.png"))
+
+      wait_until(ctx, fn state -> state.workspace.agent_ui.panel.held_image_attaches != [] end,
+        message: "expected the image to wait for the save"
+      )
+
+      refute minibuffer(ctx) =~ "Not attached"
+    after
+      :sys.resume(session)
+    end
+
+    await_markers(ctx, 1)
+    assert DraftImages.labelled(draft_images(ctx), prompt(ctx)) == "see [Image 1] "
+  end
+
   test "a paste of several images is one undo step", %{editor_ctx: ctx, dir: dir} do
     paste(ctx, "#{write_png(dir, "a.png")} #{write_png(dir, "b.png")}")
     await_markers(ctx, 2)

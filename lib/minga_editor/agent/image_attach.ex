@@ -204,6 +204,13 @@ defmodule MingaEditor.Agent.ImageAttach do
     )
   end
 
+  @typedoc "An attach held until the draft's current write finishes: the paste and its read files."
+  @type held :: {attempt(), read_result()}
+
+  @doc "Builds the held record for images read and checked but not yet stored."
+  @spec held(attempt(), [MingaAgent.ImageInput.image(), ...]) :: held()
+  def held(attempt, images), do: {attempt, for(image <- images, do: {image.path, {:ok, image}})}
+
   @doc "Builds the record kept while the session stores the images."
   @spec pending(attempt(), [file(), ...]) :: pending()
   def pending(attempt, files),
