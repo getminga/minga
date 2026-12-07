@@ -28,6 +28,7 @@ const (
 	tasksDrawerClearFilterZone = "tasks-drawer-clear-filter"
 	tasksDrawerWitnessZone     = "tasks-drawer-visible-request"
 	tasksStopWitnessZone       = "tasks-drawer-visible-stop"
+	tasksDiffBackZone          = "tasks-diff-back"
 	tasksDrawerLayerZ          = 2
 )
 
@@ -36,6 +37,11 @@ func zoneIDTasksDrawerRow(id string) string { return "tasks-drawer-row:" + id }
 func zoneIDTasksDrawerAction(id, key string) string { return "tasks-drawer-action:" + id + ":" + key }
 
 func zoneIDTasksOutputAction(key string) string { return "tasks-output-action:" + key }
+
+func zoneIDTasksDiffAnswer(key string) string { return "tasks-diff-answer:" + key }
+
+// tasksDiffAnswer reports whether a diff hint answers the shown request.
+func tasksDiffAnswer(key string) bool { return key == "y" || key == "a" || key == "t" || key == "n" }
 
 func zoneIDTasksDrawerEmptyAction(index int) string {
 	return "tasks-drawer-empty-action:" + strconv.Itoa(index)
@@ -168,15 +174,23 @@ func (m Model) tasksDrawerBody(drawer generated.GuiTasksDrawerFields, width, hei
 	p := m.palette()
 	surface := lipgloss.NewStyle().Background(p.PopupSurface()).Foreground(p.PopupText())
 	bodyHeight := height
-	prompt := ""
+	var prompt []string
 	if drawer.Prompt != "" && height > 0 {
-		bodyHeight--
-		promptWidth := max(width-listRowGlyphToTitle.cols(), 0)
-		label := sanitizeTerminalText(drawer.Prompt)
-		prompt = padTo(surface.Foreground(p.Role(generated.ColorRoleNeedsYou)).Bold(true).Render(gap(listRowGlyphToTitle)+clipText(label, promptWidth)), width, surface)
-		if displayWidth(label) <= promptWidth {
-			prompt = m.zones.Mark(tasksStopWitnessZone, prompt)
+		// The question wraps, keeping every character of a long path, and leaves the body at least one row. Only a
+		// question shown whole witnesses the decision its keys answer.
+		promptWidth := max(width-listRowGlyphToTitle.cols()-listRowTrailingInset.cols(), 1)
+		label := requestLabelLines(drawer.Prompt, promptWidth)
+		room := max(height-1, 1)
+		whole := len(label) <= room
+		style := surface.Foreground(p.Role(generated.ColorRoleNeedsYou)).Bold(true)
+		for _, part := range takeLines(label, room) {
+			prompt = append(prompt, padTo(style.Render(gap(listRowGlyphToTitle)+clipText(part, promptWidth)), width, surface))
 		}
+		if whole {
+			last := len(prompt) - 1
+			prompt[last] = m.zones.Mark(tasksStopWitnessZone, prompt[last])
+		}
+		bodyHeight -= len(prompt)
 	}
 	var lines []string
 	switch {
@@ -192,10 +206,7 @@ func (m Model) tasksDrawerBody(drawer generated.GuiTasksDrawerFields, width, hei
 	for len(lines) < bodyHeight {
 		lines = append(lines, blank)
 	}
-	if prompt != "" {
-		lines = append(lines, prompt)
-	}
-	return lines
+	return append(lines, prompt...)
 }
 
 // tasksDrawerEmptyLines draws the empty state (docs/design/anatomy.md, "Empty state"): what happened, why, and the next
@@ -251,7 +262,11 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 	budget := max(width-listRowGlyphToTitle.cols()-listRowTrailingInset.cols(), 1)
 	label := []string{sanitizeTerminalText(drawer.ViewTitle)}
 	if drawer.View == tasks.DiffView && drawer.ViewTitle != "" {
-		label = requestLabelLines(drawer.ViewTitle, budget)
+		// The header's lines are the state and task, the operation on its path, and the scope; each wraps on its own.
+		label = nil
+		for _, part := range strings.Split(drawer.ViewTitle, "\n") {
+			label = append(label, requestLabelLines(part, budget)...)
+		}
 	} else if drawer.View != tasks.ListView {
 		summary, reference, _ := strings.Cut(drawer.ViewTitle, "\n")
 		label = []string{sanitizeTerminalText(summary)}
@@ -269,7 +284,7 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 	for index, part := range takeLines(label, height) {
 		complete = complete && displayWidth(part) <= budget
 		titleStyle := base.Bold(true)
-		if drawer.View != tasks.DiffView && index == 0 && len(drawer.Counts) == 1 {
+		if index == 0 && len(drawer.Counts) == 1 {
 			if state, ok := generated.SpineStateFromWire(drawer.Counts[0].State); ok {
 				titleStyle = titleStyle.Foreground(p.Role(state.Token().Role))
 			}
@@ -281,6 +296,14 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 		lines = append(lines, title)
 	}
 	start := min(int(drawer.ViewOffset), len(drawer.ViewLines))
+	// A diff's file line numbers sit in a muted column wide enough for the largest, so its signs and text align.
+	numberWidth := 0
+	for _, line := range drawer.ViewLines {
+		if line.Number != 0 {
+			numberWidth = max(numberWidth, len(strconv.FormatUint(uint64(line.Number), 10)))
+		}
+	}
+	muted := base.Foreground(p.PopupMutedText())
 	for _, line := range drawer.ViewLines[start:] {
 		if len(lines) >= height {
 			break
@@ -297,7 +320,32 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 				style = base.Foreground(p.Muted())
 			}
 		}
-		lines = append(lines, padTo(inset+style.Render(clipText(text, budget)), width, base))
+		if drawer.View != tasks.DiffView {
+			lines = append(lines, padTo(inset+style.Render(clipText(text, budget)), width, base))
+			continue
+		}
+		// A diff line is the decision's evidence, so it wraps onto continuation rows under a blank gutter rather
+		// than being cut where a cut line would look complete.
+		gutter, blank := "", ""
+		if numberWidth > 0 {
+			number := ""
+			if line.Number != 0 {
+				number = strconv.FormatUint(uint64(line.Number), 10)
+			}
+			gutter = muted.Render(strings.Repeat(" ", numberWidth-len(number))+number) + base.Render(" ")
+			blank = base.Render(strings.Repeat(" ", lipgloss.Width(gutter)))
+		}
+		room := max(budget-lipgloss.Width(gutter), 1)
+		for index, part := range strings.Split(ansi.Hardwrap(text, room, true), "\n") {
+			if len(lines) >= height {
+				break
+			}
+			lead := gutter
+			if index > 0 {
+				lead = blank
+			}
+			lines = append(lines, padTo(inset+lead+style.Render(part), width, base))
+		}
 	}
 	return lines
 }
@@ -601,6 +649,16 @@ func (m Model) tasksDrawerBottomBorder(drawer generated.GuiTasksDrawerFields, wi
 			parts = append(parts, part)
 			continue
 		}
+		if drawer.View == tasks.DiffView && drawer.Prompt != "" {
+			switch {
+			case tasksDiffAnswer(hint.Key):
+				part = m.zones.Mark(zoneIDTasksDiffAnswer(hint.Key), part)
+			case hint.Key == "esc" || hint.Key == "q":
+				part = m.zones.Mark(tasksDiffBackZone, part)
+			}
+			parts = append(parts, part)
+			continue
+		}
 		switch hint.Key {
 		case "q":
 			part = m.zones.Mark(tasksDrawerCloseZone, part)
@@ -700,6 +758,15 @@ func (m Model) presentedTasksHandler(layers []*lipgloss.Layer) (func(tea.MouseCl
 		for _, hint := range drawer.Hints {
 			add(zoneIDTasksOutputAction(hint.Key), target{key: hint.Key, offer: drawer.KeyOffer})
 		}
+	} else {
+		// A clicked answer names the diff's offer and whether its question was painted whole, like the key.
+		presentation := m.tasksPresentation(drawer)
+		for _, hint := range drawer.Hints {
+			if tasksDiffAnswer(hint.Key) {
+				add(zoneIDTasksDiffAnswer(hint.Key), target{key: hint.Key, offer: presentation.KeyOffer, targetVisible: presentation.KeyVisible})
+			}
+		}
+		add(tasksDiffBackZone, target{key: "q"})
 	}
 	claim := m.presentedClick
 	return func(click tea.MouseClickMsg) {

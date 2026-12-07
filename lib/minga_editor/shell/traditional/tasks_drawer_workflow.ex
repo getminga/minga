@@ -387,6 +387,20 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     end
   end
 
+  # A decision clicked in a diff answers the request that diff shows, only while the click's offer is still the
+  # diff's and its question was fully on screen: the same gate as the key.
+  defp click_command(state, "", command, {offer, true}) when is_map_key(@decisions, command) do
+    state = state |> forget_vanished_stop() |> refresh_view()
+
+    case drawers(state) do
+      %Drawers{stack: [:tasks | _], view: {:diff, row, ^offer}, pending: nil} ->
+        act_on_approval(state, row, command, offer)
+
+      _changed ->
+        state
+    end
+  end
+
   defp click_command(state, row, command, {offer, visible?}) when request_action?(command) do
     state = state |> forget_vanished_stop() |> refresh_view()
     drawer = drawers(state)

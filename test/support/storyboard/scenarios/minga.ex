@@ -635,13 +635,34 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         reach: "1 SPC a a =",
         recognize: &tasks_view?(&1, :diff),
         checks: [
-          Check.new("the diff names the request and shows its lines", fn model ->
+          Check.new(
+            "it needs you, names the operation on the exact path with its exact size, and asks about that file",
+            fn model ->
+              drawer = model.ui.tasks_drawer
+              path = Minga.Test.FakeTaskSession.path()
+              count = Minga.Test.FakeTaskSession.content() |> String.split("\n") |> length()
+              count = count - 1
+              assert drawer.name == "*minga-approval*"
+              assert model.ui.status_bar.data.file.name == drawer.name
+              assert drawer.counts == [needs_you: 1]
+              assert drawer.view_title =~ "Needs you · Add tests for the usage-limit classifier"
+              assert drawer.view_title =~ "wants to create #{path} +#{count}"
+              assert drawer.view_title =~ "new file · #{count} lines"
+              assert drawer.prompt == "Create #{path}?"
+              model
+            end
+          ),
+          Check.new("every written line is shown, numbered, from the real preview", fn model ->
             drawer = model.ui.tasks_drawer
-            assert drawer.view_title =~ "Create test/minga_agent/usage_limit_test.exs"
-            assert drawer.view_lines != []
+            assert length(drawer.view_lines) > 1
+            assert hd(drawer.view_lines) == "+defmodule MingaAgent.UsageLimitTest do"
+            assert drawer.view_numbers == Enum.to_list(1..length(drawer.view_lines))
             model
           end),
-          Check.new("the answers stay on the keys", &assert_keys_hinted(&1, ["y", "a", "t", "n"]))
+          Check.new(
+            "the answers and the way back stay on the keys",
+            &assert_keys_hinted(&1, ["y", "a", "t", "n", "]h", "esc"])
+          )
         ]
       ),
       Entry.built("minga.task.output",

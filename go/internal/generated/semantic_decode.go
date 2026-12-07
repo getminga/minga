@@ -1433,8 +1433,14 @@ func DecodeTasksDrawerLine(data []byte, offset int, windowEnd int) (TasksDrawerL
 	if err != nil {
 		return TasksDrawerLine{}, offset, err
 	}
+	if err := decodeRequireWindow(windowEnd, pos+4, "number"); err != nil {
+		return TasksDrawerLine{}, offset, err
+	}
+	number := decodeU32(data, pos)
+	pos += 4
 	return TasksDrawerLine{
-		Text: text,
+		Text:   text,
+		Number: number,
 	}, pos, nil
 }
 
@@ -1476,7 +1482,7 @@ func DecodeTasksDrawerRow(data []byte, offset int, windowEnd int) (TasksDrawerRo
 	}
 	detailCount := int(data[pos])
 	pos += 1
-	if detailCount < 0 || detailCount > (windowEnd-pos)/2 {
+	if detailCount < 0 || detailCount > (windowEnd-pos)/6 {
 		return TasksDrawerRow{}, offset, fmt.Errorf("detail count exceeds decode window")
 	}
 	detail := make([]TasksDrawerLine, 0, detailCount)
@@ -4398,7 +4404,7 @@ func DecodeGuiTasksDrawerFields(data []byte, offset int, windowEnd int) (GuiTask
 	}
 	viewLinesCount := int(decodeU16(data, pos))
 	pos += 2
-	if viewLinesCount < 0 || viewLinesCount > (windowEnd-pos)/2 {
+	if viewLinesCount < 0 || viewLinesCount > (windowEnd-pos)/6 {
 		return GuiTasksDrawerFields{}, offset, fmt.Errorf("view_lines count exceeds decode window")
 	}
 	viewLines := make([]TasksDrawerLine, 0, viewLinesCount)

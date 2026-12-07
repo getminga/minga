@@ -1017,6 +1017,30 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert subagent["depth"] == 1 and subagent["last"] and subagent["id"] == "t1.s1"
     end
 
+    test "gui_tasks_drawer request diff round-trips each line with its file line number", %{
+      harness: harness
+    } do
+      model = %Minga.RenderModel.UI.TasksDrawer{
+        visible?: true,
+        focused?: true,
+        view: :diff,
+        view_title:
+          "◉ Needs you · Add tests\nwants to edit lib/a.ex +1 -1\n1 line added, 1 removed",
+        view_lines: ["-old", "+new", "… 3 more changed lines are not shown"],
+        view_numbers: [41, 41, 0],
+        prompt: "Edit lib/a.ex?",
+        key_offer: 0x0102_0304
+      }
+
+      decoded = round_trip(harness, encode_gui_tasks_drawer(model), "gui_tasks_drawer")
+
+      assert decoded["view_title"] == model.view_title
+      assert decoded["view_lines"] == model.view_lines
+      assert decoded["view_line_numbers"] == [41, 41, 0]
+      assert decoded["prompt"] == "Edit lib/a.ex?"
+      assert decoded["key_offer"] == 0x0102_0304
+    end
+
     test "gui_tasks_drawer carries its empty state only when it has no tasks", %{harness: harness} do
       alias Minga.RenderModel.UI.EmptyList
 

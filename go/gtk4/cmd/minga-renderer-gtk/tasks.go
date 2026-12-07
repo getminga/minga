@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/diamondburned/gotk4/pkg/cairo"
@@ -70,13 +71,17 @@ type tasksView struct {
 }
 
 type tasksPalette struct {
-	states         [7]uint32
-	added, deleted uint32
+	states                          [7]uint32
+	needsYou, added, deleted, muted uint32
 }
 
 func (f *frontend) tasksColors() tasksPalette {
 	fg := f.fixtureColor(themePopupFG, 0xe5e5e5)
-	p := tasksPalette{added: f.fixtureColor(themeGitAdded, fg), deleted: f.fixtureColor(themeGitDeleted, fg)}
+	p := tasksPalette{
+		added: f.fixtureColor(themeGitAdded, fg), deleted: f.fixtureColor(themeGitDeleted, fg),
+		muted:    f.fixtureColor(byte(generated.ColorRoleTextMuted), fg),
+		needsYou: f.fixtureColor(byte(generated.StateNeedsYou.Token().Role), fg),
+	}
 	for wire := byte(1); wire <= 6; wire++ {
 		state, _ := generated.SpineStateFromWire(wire)
 		p.states[wire] = f.fixtureColor(byte(state.Token().Role), fg)
@@ -318,6 +323,8 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 	if drawer.Prompt != "" {
 		prompt := tasksWrappedLabel(drawer.Prompt)
 		prompt.AddCSSClass("heading")
+		// The question takes the needs-you colour role, as on the board and the other frontends.
+		prompt.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", palette.needsYou, markup(drawer.Prompt)))
 		prompt.SetMarginStart(chromeInset)
 		prompt.SetMarginEnd(chromeInset)
 		ui.promptViewport.SetChild(prompt)
@@ -374,7 +381,8 @@ func tasksHintAction(drawer generated.GuiTasksDrawerFields, key string) func(tas
 			return protocol.EncodeGUITasksDrawerAction("", "q", 0, false)
 		}
 	}
-	if drawer.Prompt != "" {
+	// A Stop question takes only its own answers; a diff's question is the one its answers answer.
+	if drawer.Prompt != "" && drawer.View != tasks.DiffView {
 		return nil
 	}
 	switch key {
@@ -674,13 +682,30 @@ func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
 		target.SetMarginEnd(chromeInset)
 		ui.body.Append(target)
 	} else {
-		title := tasksWrappedLabel(drawer.ViewTitle)
-		title.AddCSSClass("heading")
-		title.SetMarginStart(chromeInset)
-		title.SetMarginEnd(chromeInset)
-		ui.body.Append(title)
-		if drawer.ViewTitle != "" {
-			ui.witness = tasksWitness{label: title, clip: &ui.viewport.Widget}
+		// The approval header: its first line (the state and task) in the state's colour, then the operation on the
+		// exact path and the change's scope.
+		for index, part := range strings.Split(drawer.ViewTitle, "\n") {
+			title := tasksWrappedLabel(part)
+			if index == 0 {
+				title.AddCSSClass("heading")
+				if len(drawer.Counts) == 1 {
+					title.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", ui.palette.states[drawer.Counts[0].State], markup(part)))
+				}
+			}
+			title.SetSelectable(index > 0)
+			title.SetMarginStart(chromeInset)
+			title.SetMarginEnd(chromeInset)
+			ui.body.Append(title)
+			if drawer.ViewTitle != "" && drawer.Prompt == "" {
+				ui.witness = tasksWitness{label: title, clip: &ui.viewport.Widget}
+			}
+		}
+	}
+	// A diff's file line numbers sit in a muted column wide enough for the largest.
+	numberWidth := 0
+	for _, line := range drawer.ViewLines {
+		if line.Number != 0 {
+			numberWidth = max(numberWidth, len(strconv.FormatUint(uint64(line.Number), 10)))
 		}
 	}
 	for _, line := range drawer.ViewLines[min(int(drawer.ViewOffset), len(drawer.ViewLines)):] {
@@ -688,13 +713,13 @@ func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
 		if text == "" {
 			text = " "
 		}
-		l := label(text)
-		if drawer.View != tasks.DiffView {
-			l = tasksWrappedLabel(text)
+		l := tasksWrappedLabel(text)
+		if drawer.View == tasks.DiffView {
+			// A changed line is code, so it breaks at any character and never hides its tail behind an ellipsis.
+			l.SetWrapMode(pango.WrapChar)
+		} else {
 			l.SetSelectable(true)
 		}
-		l.SetMarginStart(chromeInset)
-		l.SetMarginEnd(chromeInset)
 		color := ""
 		if drawer.View == tasks.DiffView {
 			switch {
@@ -707,7 +732,30 @@ func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
 			}
 		}
 		l.SetMarkup("<span font_family=\"monospace\"" + color + ">" + markup(text) + "</span>")
-		ui.body.Append(l)
+		if line.Number != 0 {
+			nativeAccessibleName(l, fmt.Sprintf("line %d %s", line.Number, text))
+		}
+		if numberWidth == 0 {
+			l.SetMarginStart(chromeInset)
+			l.SetMarginEnd(chromeInset)
+			ui.body.Append(l)
+			continue
+		}
+		// The number sits in its own column, so a wrapped line continues under a blank gutter.
+		number := ""
+		if line.Number != 0 {
+			number = strconv.FormatUint(uint64(line.Number), 10)
+		}
+		gutter := label("")
+		gutter.SetEllipsize(pango.EllipsizeNone)
+		gutter.SetVAlign(gtk.AlignStart)
+		gutter.SetMarkup(fmt.Sprintf("<span font_family=\"monospace\" foreground=\"#%06x\">%s </span>", ui.palette.muted, markup(fmt.Sprintf("%*s", numberWidth, number))))
+		row := gtk.NewBox(gtk.OrientationHorizontal, 0)
+		row.SetMarginStart(chromeInset)
+		row.SetMarginEnd(chromeInset)
+		row.Append(gutter)
+		row.Append(l)
+		ui.body.Append(row)
 	}
 }
 

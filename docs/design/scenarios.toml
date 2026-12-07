@@ -1784,7 +1784,7 @@ exits = [
   { key = "esc", click = "close", to = "minga.tasks.needs_you" },
   { key = "q", click = "close", to = "minga.tasks.needs_you" },
 ]
-notes = "Opened with = on the needs-you row (= is Show diff in the drawer and in review). The approval stays answerable while you read the diff."
+notes = "Opened with = on the needs-you row (= is Show diff in the drawer and in review). *minga-approval* names Needs you, the operation on the exact path with its exact size and scope, and every changed line numbered; the pinned question (Create <path>?) stays answerable by key or pointer while you read, and reading or scrolling answers nothing."
 
 [[scenario]]
 id = "minga.task.output"

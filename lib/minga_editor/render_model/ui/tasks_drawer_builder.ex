@@ -17,6 +17,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias MingaEditor.Agent.Tasks.Starting
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.Drawers
+  alias MingaAgent.ToolApproval.Preview
 
   @approval_actions [
     {"y", "Approve once"},
@@ -189,17 +190,34 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   end
 
   @doc """
-  The lines a request's diff view shows: what it asks, then the preview's lines, within `bound/1`.
+  The lines a request's diff view shows: the preview's lines, within `bound/1`. The header names the file, so a diff's `file: path` line is not repeated.
 
   The drawer's scrolling, change jumps and the view itself all read these lines, so they agree on what is on screen.
   """
   @spec diff_lines(Entry.t()) :: [String.t()]
-  def diff_lines(%Entry{} = entry) do
-    case entry.approval do
-      %PendingApproval{approval: %{preview: preview}} -> bound(preview.lines)
-      nil -> []
-    end
+  def diff_lines(%Entry{} = entry), do: entry |> diff_rows() |> Enum.map(&elem(&1, 1))
+
+  # Each line the diff view shows with its file line number, 0 for a line that is not a file line.
+  @spec diff_rows(Entry.t()) :: [{non_neg_integer(), String.t()}]
+  defp diff_rows(%Entry{approval: %PendingApproval{approval: %{preview: preview}}}) do
+    rows = Enum.zip(Preview.line_numbers(preview), preview.lines)
+
+    rows =
+      case rows do
+        [{0, "file: " <> path} | rest] when preview.kind == :diff and path == preview.summary ->
+          rest
+
+        rows ->
+          rows
+      end
+
+    {numbers, lines} = Enum.unzip(rows)
+    lines = bound(lines)
+    numbers = Enum.take(numbers, @max_view_lines)
+    Enum.zip(numbers ++ List.duplicate(0, length(lines) - length(numbers)), lines)
   end
+
+  defp diff_rows(%Entry{approval: nil}), do: []
 
   @doc "The reading rows of a task's retained output record."
   @spec output_lines(Entry.t()) :: [String.t()]
@@ -433,9 +451,25 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
           TaskOutput.width()
         ) ::
           TasksDrawer.t()
-  defp with_view(drawer, tasks, {:diff, row, offer}, {offset, _}, now, _conversations, _width) do
+  # The approval document (board Batch2_minga_approval_diff): who asks and that it needs you, the operation on the
+  # exact path with its exact size, the numbered lines, and the question the answer keys answer.
+  defp with_view(drawer, tasks, {:diff, row, offer}, {offset, _}, _now, _conversations, _width) do
     entry = entry_for(tasks, row)
-    set_view(%{drawer | key_offer: offer}, :diff, entry, diff_lines(entry), offset, now)
+    {numbers, lines} = entry |> diff_rows() |> Enum.unzip()
+
+    %{
+      drawer
+      | name: TasksDrawer.approval_buffer_name(),
+        title: fit(Entry.title(entry)),
+        counts: [{:needs_you, 1}],
+        view: :diff,
+        view_title: approval_header(entry),
+        view_lines: lines,
+        view_numbers: numbers,
+        view_offset: min(offset, max(length(lines) - 1, 0)),
+        key_offer: offer,
+        prompt: if(drawer.prompt == "", do: approval_question(entry), else: drawer.prompt)
+    }
   end
 
   defp with_view(drawer, tasks, {:output, row}, {offset, reference}, now, conversations, width) do
@@ -486,25 +520,6 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   defp with_view(drawer, _tasks, :list, _position, _now, _conversations, _width), do: drawer
 
-  @spec set_view(
-          TasksDrawer.t(),
-          :diff | :output,
-          Entry.t(),
-          [String.t()],
-          non_neg_integer(),
-          integer()
-        ) ::
-          TasksDrawer.t()
-  defp set_view(drawer, kind, entry, lines, offset, now) do
-    %{
-      drawer
-      | view: kind,
-        view_title: view_title(kind, entry, now),
-        view_lines: lines,
-        view_offset: min(offset, max(length(lines) - 1, 0))
-    }
-  end
-
   @spec with_key_offer(TasksDrawer.t(), Drawers.pending_stop() | nil) :: TasksDrawer.t()
   defp with_key_offer(%TasksDrawer{view: :output} = drawer, _pending), do: drawer
 
@@ -524,12 +539,78 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   defp with_key_offer(drawer, _pending), do: drawer
 
-  @spec view_title(:diff, Entry.t(), integer()) :: String.t()
-  defp view_title(:diff, entry, _now) do
-    request = Entry.request(entry) || Entry.words(entry, 0)
-    title = "#{fit(Entry.title(entry))} · #{request}"
-    if byte_size(title) <= @max_request_bytes, do: title, else: request
+  # Three lines: the state and task, what it wants to do to which path with its exact size, and the change's scope.
+  @spec approval_header(Entry.t()) :: String.t()
+  defp approval_header(%Entry{approval: %PendingApproval{approval: %{preview: preview}}} = entry) do
+    operation = Entry.operation(entry)
+
+    [
+      "#{Tokens.state(:needs_you).tui_glyph} #{Tokens.state_word(:needs_you)} · #{fit(Entry.title(entry))}",
+      Enum.join(Enum.reject([wants(operation, preview), size(preview)], &(&1 == "")), " "),
+      scope(operation, preview)
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n")
+    |> bound_text()
   end
+
+  @spec wants(Entry.operation(), Preview.t()) :: String.t()
+  defp wants(:create, preview), do: "wants to create #{preview.summary}"
+  defp wants(:write, preview), do: "wants to write #{preview.summary}"
+  defp wants(:edit, preview), do: "wants to edit #{preview.summary}"
+  defp wants(:change, preview), do: "wants to change #{preview.summary}"
+  defp wants(:run, _preview), do: "wants to run a command"
+  defp wants({:use, name}, _preview), do: "wants to use #{name}"
+
+  # The exact size of a file change, counted over the whole change rather than the lines shown.
+  @spec size(Preview.t()) :: String.t()
+  defp size(%Preview{kind: :diff, added: 0, removed: 0}), do: ""
+  defp size(%Preview{kind: :diff, added: added, removed: 0}), do: "+#{added}"
+  defp size(%Preview{kind: :diff, added: 0, removed: removed}), do: "-#{removed}"
+  defp size(%Preview{kind: :diff, added: added, removed: removed}), do: "+#{added} -#{removed}"
+  defp size(%Preview{}), do: ""
+
+  @spec scope(Entry.operation(), Preview.t()) :: String.t()
+  defp scope(:create, preview), do: "new file · #{lines(preview.added)}"
+  defp scope(:write, preview), do: "replaces the whole file · #{changed(preview)}"
+  defp scope(operation, preview) when operation in [:edit, :change], do: changed(preview)
+  defp scope(_operation, _preview), do: ""
+
+  @spec changed(Preview.t()) :: String.t()
+  defp changed(%Preview{added: 0, removed: 0}), do: "no textual changes"
+
+  defp changed(%Preview{added: added, removed: removed}),
+    do: "#{lines(added)} added, #{removed} removed"
+
+  @spec lines(non_neg_integer()) :: String.t()
+  defp lines(1), do: "1 line"
+  defp lines(count), do: "#{count} lines"
+
+  # The question the answer keys answer, naming the operation and the exact path, so an answer is to this file.
+  @spec approval_question(Entry.t()) :: String.t()
+  defp approval_question(
+         %Entry{approval: %PendingApproval{approval: %{preview: preview}}} = entry
+       ) do
+    entry
+    |> Entry.operation()
+    |> question(preview)
+    |> bound_text()
+  end
+
+  @spec question(Entry.operation(), Preview.t()) :: String.t()
+  defp question(:create, preview), do: "Create #{preview.summary}?"
+  defp question(:write, preview), do: "Write #{preview.summary}?"
+  defp question(:edit, preview), do: "Edit #{preview.summary}?"
+  defp question(:change, preview), do: "Change #{preview.summary}?"
+  defp question(:run, _preview), do: "Run this command?"
+  defp question({:use, name}, _preview), do: "Allow #{name}?"
+
+  # A header or question is one wire string; a path is not bounded upstream.
+  @spec bound_text(String.t()) :: String.t()
+  defp bound_text(text) when byte_size(text) <= @max_request_bytes, do: text
+
+  defp bound_text(text),
+    do: String.replace_invalid(binary_part(text, 0, @max_request_bytes - 3)) <> "…"
 
   @doc "Text cut to what a row shows: at most #{@max_text} characters, ending in an ellipsis when cut."
   @spec fit(String.t()) :: String.t()

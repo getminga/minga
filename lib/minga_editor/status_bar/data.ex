@@ -17,6 +17,7 @@ defmodule MingaEditor.StatusBar.Data do
   alias Minga.RenderModel.UI.StatusBar.Agent, as: SemanticStatusAgent
   alias Minga.RenderModel.UI.StatusBar.Cursor, as: StatusCursor
   alias Minga.RenderModel.UI.StatusBar.Data, as: SemanticStatusData
+  alias Minga.RenderModel.UI.TasksDrawer
   alias Minga.RenderModel.UI.StatusBar.Diagnostics, as: StatusDiagnostics
   alias Minga.RenderModel.UI.StatusBar.File, as: StatusFile
   alias Minga.RenderModel.UI.StatusBar.Git, as: StatusGit
@@ -205,12 +206,13 @@ defmodule MingaEditor.StatusBar.Data do
            state.agent_connection.tasks,
            view
          ) do
-      {:output, _row} -> Minga.RenderModel.UI.TasksDrawer.output_buffer_name()
-      _list_or_diff -> Minga.RenderModel.UI.TasksDrawer.buffer_name()
+      {:output, _row} -> TasksDrawer.output_buffer_name()
+      {:diff, _row, _offer} -> TasksDrawer.approval_buffer_name()
+      :list -> TasksDrawer.buffer_name()
     end
   end
 
-  defp tasks_focus_name(_state), do: Minga.RenderModel.UI.TasksDrawer.buffer_name()
+  defp tasks_focus_name(_state), do: TasksDrawer.buffer_name()
 
   @doc "Attaches GUI-ready configured modeline segments to status bar data."
   @spec with_modeline_segments(t(), Theme.t()) :: t()

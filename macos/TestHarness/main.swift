@@ -287,6 +287,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         return [
             "type": "gui_tasks_drawer", "visible": drawer.visible, "focused": drawer.focused,
             "view": Int(drawer.view.rawValue), "view_title": drawer.viewTitle, "view_lines": drawer.viewLines,
+            "view_line_numbers": drawer.viewLineNumbers.map { Int($0) },
             "view_offset": drawer.viewOffset, "prompt": drawer.prompt,
             "key_offer": drawer.keyOffer,
             "empty": drawer.empty.map { empty -> [String: Any] in

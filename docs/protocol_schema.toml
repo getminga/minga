@@ -135,7 +135,8 @@ version = "2.0.0"
 # protocol_version 91 (#5226) routes Tasks empty-state actions by their committed command identity through tasks_drawer_action.
 # protocol_version 92 (#5224) carries the resolved source shortcut in gui_hover_action, empty when unbound or the caret is elsewhere.
 # protocol_version 93 (#5235) adds the pane-local Minga edit cursor and its exact conversation activation.
-protocol_version = 93
+# protocol_version 94 (#5227) appends a file line number (u32, 0 for none) to tasks_drawer_line, so the Tasks approval diff shows each added and removed line's number.
+protocol_version = 94
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -2525,6 +2526,8 @@ fields = [
 name = "tasks_drawer_line"
 fields = [
   { name = "text", type = "string16" },
+  # The line's number in the file a request's diff changes, or 0 when the line is not a file line.
+  { name = "number", type = "u32" },
 ]
 
 [[structures]]
@@ -3603,7 +3606,7 @@ fields = [
 # gui_tasks_drawer: state is the design-token state wire byte (docs/design_tokens.toml [[states]].wire), 0 for none.
 # Row flags: bit 0 last subagent of its task (draw `└─`), bit 1 selected. view: 0 the list, 1 the selected request's
 # diff, 2 a task's output; a diff or output shows view_title over view_lines from view_offset. prompt is a question the
-# drawer is asking (stop confirmation), or empty. has_empty = 1 when the drawer has no tasks: empty is then the
+# drawer is asking (stop confirmation, or the shown request's question, such as "Create lib/a.ex?"), or empty. has_empty = 1 when the drawer has no tasks: empty is then the
 # empty-state anatomy with its next steps (an action's id is the command a click sends with execute_command);
 # otherwise empty is all zero. A hidden drawer sends visible = 0 and empty fields.
 [[command_fields]]

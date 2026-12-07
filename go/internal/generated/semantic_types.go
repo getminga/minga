@@ -596,7 +596,8 @@ type OutputDrawerRow struct {
 }
 
 type TasksDrawerLine struct {
-	Text string
+	Text   string
+	Number uint32
 }
 
 type TasksDrawerRow struct {
