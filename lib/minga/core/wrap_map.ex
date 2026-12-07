@@ -17,6 +17,11 @@ defmodule Minga.Core.WrapMap do
     whitespace, keeping indented code visually coherent.
   - **No buffer mutations.** Wrapping is a rendering concern. The buffer
     stores logical lines unchanged.
+  - **Unbreakable ranges.** The `unbreakable:` option lists byte ranges
+    `{start, stop}` of a line that must stay on one row, such as an inline
+    object's label. A range is measured and placed as one unit, so neither a
+    word break nor a hard break falls inside it. It applies when computing one
+    line, since its offsets are that line's.
   """
 
   alias Minga.Core.WidthOracle
@@ -46,11 +51,15 @@ defmodule Minga.Core.WrapMap do
   @typedoc "A wrap map: one entry per logical line in the visible range."
   @type t :: [wrap_entry()]
 
+  @typedoc "A byte range `{start, stop}` of one line that a row break may not fall inside."
+  @type unbreakable_range :: {non_neg_integer(), non_neg_integer()}
+
   @typep wrap_options :: %{
            required(:breakindent) => boolean(),
            required(:linebreak) => boolean(),
            required(:oracle) => WidthOracle.t(),
-           required(:tab_width) => pos_integer()
+           required(:tab_width) => pos_integer(),
+           required(:unbreakable) => %{non_neg_integer() => non_neg_integer()}
          }
 
   @typep wrap_config :: %{
@@ -58,7 +67,9 @@ defmodule Minga.Core.WrapMap do
            required(:indent_width) => non_neg_integer(),
            required(:linebreak) => boolean(),
            required(:oracle) => WidthOracle.t(),
-           required(:tab_width) => pos_integer()
+           required(:tab_width) => pos_integer(),
+           required(:unbreakable) => %{non_neg_integer() => non_neg_integer()},
+           required(:line_size) => non_neg_integer()
          }
 
   @wrap_whitespace [" ", "\t"]
@@ -158,7 +169,11 @@ defmodule Minga.Core.WrapMap do
       breakindent: Keyword.get(opts, :breakindent, true),
       linebreak: Keyword.get(opts, :linebreak, true),
       oracle: Keyword.get(opts, :oracle, %Monospace{}),
-      tab_width: Keyword.get(opts, :tab_width, 2)
+      tab_width: Keyword.get(opts, :tab_width, 2),
+      unbreakable:
+        opts
+        |> Keyword.get(:unbreakable, [])
+        |> Map.new(fn {start, stop} when is_integer(start) and stop > start -> {start, stop} end)
     }
   end
 
@@ -184,7 +199,9 @@ defmodule Minga.Core.WrapMap do
       indent_width: indent_width,
       linebreak: options.linebreak,
       oracle: options.oracle,
-      tab_width: options.tab_width
+      tab_width: options.tab_width,
+      unbreakable: options.unbreakable,
+      line_size: byte_size(text)
     }
   end
 
@@ -269,8 +286,8 @@ defmodule Minga.Core.WrapMap do
   defp rest_after_row("", _col, _max_col, _first?, _last_break, _config), do: ""
 
   defp rest_after_row(text, col, max_col, first?, last_break, config) do
-    {grapheme, rest} = String.next_grapheme(text)
-    next_col = col + grapheme_advance(grapheme, config.oracle, col, config.tab_width)
+    {grapheme, rest, advance} = next_unit(text, col, config)
+    next_col = col + advance
 
     cond do
       next_col <= max_col ->
@@ -288,6 +305,34 @@ defmodule Minga.Core.WrapMap do
       true ->
         last_break || text
     end
+  end
+
+  # The next thing a row can hold: an unbreakable range that starts here, whole, or
+  # one grapheme. Text is always a suffix of the line, which gives its offset.
+  @spec next_unit(String.t(), non_neg_integer(), wrap_config()) ::
+          {String.t(), String.t(), non_neg_integer()}
+  defp next_unit(text, col, %{unbreakable: unbreakable} = config)
+       when map_size(unbreakable) > 0 do
+    offset = config.line_size - byte_size(text)
+
+    case Map.fetch(unbreakable, offset) do
+      {:ok, stop} when stop - offset <= byte_size(text) ->
+        size = stop - offset
+        <<unit::binary-size(^size), rest::binary>> = text
+        {unit, rest, WidthOracle.display_width(config.oracle, unit)}
+
+      _not_a_range ->
+        next_grapheme(text, col, config)
+    end
+  end
+
+  defp next_unit(text, col, config), do: next_grapheme(text, col, config)
+
+  @spec next_grapheme(String.t(), non_neg_integer(), wrap_config()) ::
+          {String.t(), String.t(), non_neg_integer()}
+  defp next_grapheme(text, col, config) do
+    {grapheme, rest} = String.next_grapheme(text)
+    {grapheme, rest, grapheme_advance(grapheme, config.oracle, col, config.tab_width)}
   end
 
   @spec grapheme_advance(String.t(), WidthOracle.t(), non_neg_integer(), pos_integer()) ::
