@@ -7,6 +7,8 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   receives an identity-safe two-second timeout outside headless mode.
   """
 
+  alias Minga.Buffer
+  alias Minga.Buffer.CursorContext
   alias Minga.Events
   alias MingaEditor.MessageLog
   alias MingaEditor.Shell.Runtime
@@ -26,6 +28,7 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
           id: Notice.id(),
           message: String.t(),
           actions: [Minga.RenderModel.UI.EmptyList.Action.t()],
+          action_source: Notice.action_source() | nil,
           project_query: String.t() | nil,
           blocked_review: BlockedReviewWorkflow.inspection() | nil
         }
@@ -35,14 +38,20 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
 
   `actions` are the next steps the notice names, such as `SPC a ? ask Minga` after "No code actions here"; the echo line shows each key and word after the message, and a click runs its command. Build them with `MingaEditor.RenderModel.UI.EmptyStateBuilder.next_steps/1`.
   """
-  @spec publish(EditorState.t(), String.t(), [Minga.RenderModel.UI.EmptyList.Action.t()]) ::
+  @spec publish(
+          EditorState.t(),
+          String.t(),
+          [Minga.RenderModel.UI.EmptyList.Action.t()],
+          Notice.action_source() | nil
+        ) ::
           EditorState.t()
-  def publish(state, message, actions \\ [])
+  def publish(state, message, actions \\ [], action_source \\ nil)
 
   def publish(
         %EditorState{shell_runtime: %Runtime{state: %ShellState{}}} = state,
         message,
-        actions
+        actions,
+        action_source
       )
       when is_binary(message) and is_list(actions) do
     state = cancel_current_timer(state)
@@ -52,11 +61,12 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
         log_hidden(state, message)
 
       _terminal_or_absent ->
-        publish_visible(state, message, actions)
+        publish_visible(state, message, actions, action_source)
     end
   end
 
-  def publish(%EditorState{} = state, message, _actions) when is_binary(message) do
+  def publish(%EditorState{} = state, message, _actions, _action_source)
+      when is_binary(message) do
     MessageLog.append_to_store(state, message, :info)
   end
 
@@ -97,12 +107,49 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
 
   def message(%EditorState{}), do: nil
 
+  @doc "Captures the source of a synchronous recovery offer from one coherent buffer snapshot."
+  @spec current_source(EditorState.t()) :: Notice.action_source() | nil
+  def current_source(%{workspace: %{buffers: %{active: buffer}}} = state) when is_pid(buffer) do
+    context = Buffer.cursor_context(buffer)
+    {buffer, context.version, CursorContext.position(context), active_tab_id(state)}
+  end
+
+  def current_source(%EditorState{}), do: nil
+
+  @doc "Checks the exact source before activating a source-bound offer, including an inspected one."
+  @spec source_current?(EditorState.t() | map(), Notice.action_source() | nil) :: boolean()
+  def source_current?(_state, nil), do: true
+
+  def source_current?(
+        %{workspace: %{buffers: %{active: buffer}}} = state,
+        {buffer, version, cursor, tab_id}
+      ) do
+    if active_tab_id(state) == tab_id do
+      context = Buffer.cursor_context(buffer)
+      context.version == version and CursorContext.position(context) == cursor
+    else
+      false
+    end
+  catch
+    :exit, _gone -> false
+  end
+
+  def source_current?(_state, _source), do: false
+
+  @spec active_tab_id(EditorState.t()) :: MingaEditor.State.Tab.id() | nil
+  defp active_tab_id(state) do
+    case Runtime.active_tab(state.shell_runtime) do
+      %{id: id} -> id
+      nil -> nil
+    end
+  end
+
   @doc "Resolves a pointer action only while its exact notice still owns the echo lane."
   @spec presented_action(EditorState.t(), String.t()) ::
           Minga.RenderModel.UI.EmptyList.Action.t() | nil
   def presented_action(state, target) do
     with %Notice{} = notice <- visible_notice(state) do
-      Notice.resolve_action(notice, target)
+      if source_current?(state, notice.action_source), do: Notice.resolve_action(notice, target)
     end
   end
 
@@ -111,8 +158,10 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   def inspect_presented(state, target, now_ms \\ System.monotonic_time(:millisecond)) do
     case capture_presented(state, target, now_ms) do
       {:ok, captured, state} ->
-        {:ok, opened} = open_inspection(state, captured)
-        opened
+        case open_inspection(state, captured) do
+          {:ok, opened} -> opened
+          :stale -> state
+        end
 
       :stale ->
         state
@@ -136,6 +185,7 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
         captured = %{
           message: notice.message,
           actions: actions,
+          action_source: notice.action_source,
           id: notice.id,
           project_query: query,
           blocked_review: blocked_review
@@ -151,7 +201,9 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
         %{shell_runtime: %{state: %{notice: %{id: id}}}} = state,
         %{id: id} = captured
       ) do
-    {:ok, MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.NoticeSource, captured)}
+    if source_current?(state, captured.action_source),
+      do: {:ok, MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.NoticeSource, captured)},
+      else: :stale
   end
 
   def open_inspection(_state, _captured), do: :stale
@@ -178,10 +230,17 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
 
   defp visible_notice(%EditorState{}), do: nil
 
-  @spec publish_visible(EditorState.t(), String.t(), [Minga.RenderModel.UI.EmptyList.Action.t()]) ::
+  @spec publish_visible(
+          EditorState.t(),
+          String.t(),
+          [Minga.RenderModel.UI.EmptyList.Action.t()],
+          Notice.action_source() | nil
+        ) ::
           EditorState.t()
-  defp publish_visible(state, message, actions) do
-    state = update_shell_state(state, &ShellState.publish_notice(&1, message, actions))
+  defp publish_visible(state, message, actions, action_source) do
+    state =
+      update_shell_state(state, &ShellState.publish_notice(&1, message, actions, action_source))
+
     %Notice{id: id} = state.shell_runtime.state.notice
 
     if match?(%{frontend: %{backend: :headless}}, state) do

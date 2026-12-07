@@ -1002,8 +1002,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert NoticeWorkflow.message(result) == nil
     end
 
-    test "a reference reply from a previous cursor or document revision cannot offer recovery" do
-      for change <- [:cursor, :revision] do
+    test "a reference reply from a previous cursor or document revision cannot navigate or offer recovery" do
+      for change <- [:cursor, :revision], empty? <- [true, false] do
         state = file_buffer_state("hello\nworld\n")
         client = start_fake_lsp_client()
         buffer = state.workspace.buffers.active
@@ -1016,15 +1016,36 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           :revision -> Minga.Buffer.insert_text(buffer, "changed ")
         end
 
-        {result, [:render_now]} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, []}})
+        cursor = Minga.Buffer.cursor(buffer)
+
+        reply =
+          if empty?,
+            do: [],
+            else: [
+              %{
+                "uri" => Minga.LSP.SyncServer.path_to_uri(Minga.Buffer.file_path(buffer)),
+                "range" => %{
+                  "start" => %{"line" => 0, "character" => 0},
+                  "end" => %{"line" => 0, "character" => 5}
+                }
+              }
+            ]
+
+        {result, [:render_now]} =
+          LspEventHandler.handle(state, {:lsp_response, ref, {:ok, reply}})
+
         assert OperationFeedback.selected(result.feedback.operation_feedback).status == :stale
         assert NoticeWorkflow.message(result) == nil
         assert result.shell_runtime.state.modal == :none
+        assert Minga.Buffer.cursor(buffer) == cursor
       end
     end
 
-    test "operation response for a different active tab terminalizes without domain effects" do
-      state = base_state()
+    test "references response for a different active tab terminalizes without domain effects" do
+      state = file_buffer_state("hello\n")
+      buffer = state.workspace.buffers.active
+      client = start_fake_lsp_client()
+      register_lsp_client(buffer, client)
 
       {operation_feedback, operation} =
         OperationFeedback.start(
@@ -1044,7 +1065,17 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       state = %{
         state
-        | lsp: LSPState.track_operation_request(state.lsp, ref, :references, operation.id, 999)
+        | lsp:
+            LSPState.track_response_request(
+              state.lsp,
+              ref,
+              {:references, operation.id, :utf16},
+              client,
+              buffer,
+              Minga.Buffer.version(buffer),
+              999,
+              Minga.Buffer.cursor(buffer)
+            )
       }
 
       {result, effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, []}})
@@ -1054,7 +1085,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert LSPState.fetch_pending_request(result.lsp, ref) == :error
       assert selected.id == operation.id
       assert selected.status == :stale
-      assert selected.message == "References response ignored after tab switch"
+      assert selected.message == "References response ignored after source changed"
+      assert NoticeWorkflow.message(result) == nil
     end
 
     test "tracked current-origin response deletes pending ref and returns render_now" do

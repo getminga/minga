@@ -427,7 +427,16 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert PendingRequests.track_inlay_hint(pending, ref, self(), spawn_process(), 0, nil, 0, 1) ==
              {:error, :duplicate_ref}
 
-    assert PendingRequests.track_operation(pending, ref, :references, 1, nil) ==
+    assert PendingRequests.track_response(
+             pending,
+             ref,
+             {:references, 1, :utf16},
+             self(),
+             spawn_process(),
+             0,
+             nil,
+             {0, 0}
+           ) ==
              {:error, :duplicate_ref}
 
     assert PendingRequests.track_format(pending, operation) == {:error, :duplicate_ref}
@@ -454,7 +463,15 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                {0, 0}
              )
 
-    assert {:ok, pending} = PendingRequests.track_operation(pending, other_ref, :rename, 2, 20)
+    assert {:ok, pending} =
+             PendingRequests.track_workspace_operation(
+               pending,
+               other_ref,
+               :rename,
+               2,
+               20,
+               context
+             )
 
     assert {:ok, pending} =
              PendingRequests.track_response(
@@ -502,7 +519,8 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert {:ok, {:workspace_response, :code_action, _, ^context, 10, {0, 0}}} =
              PendingRequests.fetch(pending, workspace_ref)
 
-    assert PendingRequests.fetch(pending, other_ref) == {:ok, {:operation, :rename, 2, 20}}
+    assert PendingRequests.fetch(pending, other_ref) ==
+             {:ok, {:workspace_operation, :rename, 2, 20, context}}
 
     assert {:ok, {:response, :code_lens, _client, _buffer, 0, nil, nil}} =
              PendingRequests.fetch(pending, response_ref)

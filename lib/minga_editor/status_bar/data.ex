@@ -41,6 +41,7 @@ defmodule MingaEditor.StatusBar.Data do
   alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Shell.Traditional.Modeline
   alias MingaEditor.Shell.Traditional.Notice
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
@@ -560,17 +561,21 @@ defmodule MingaEditor.StatusBar.Data do
   def notice_actions(
         %{shell_runtime: %{state: %{notice: %Notice{actions: [_ | _]} = notice}}} = state
       ) do
-    keymap = keymap_server(state)
-    hints? = key_hints?(state)
+    if NoticeWorkflow.source_current?(state, notice.action_source) do
+      keymap = keymap_server(state)
+      hints? = key_hints?(state)
 
-    Enum.map(notice.actions, fn action ->
-      key =
-        if hints?,
-          do: notice_action_key(action, keymap),
-          else: ""
+      Enum.map(notice.actions, fn action ->
+        key =
+          if hints?,
+            do: notice_action_key(action, keymap),
+            else: ""
 
-      %{action | id: Notice.action_target(notice, action), key: key}
-    end)
+        %{action | id: Notice.action_target(notice, action), key: key}
+      end)
+    else
+      []
+    end
   end
 
   def notice_actions(_state), do: []

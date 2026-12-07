@@ -142,6 +142,19 @@ defmodule MingaEditor.State.TabSwitchTest do
       | feedback: Feedback.accept_operation_feedback(state.feedback, rename_feedback)
     }
 
+    buffer = state.workspace.buffers.active
+    snapshot = Minga.Buffer.text_snapshot(buffer)
+
+    context = %Minga.LSP.DocumentContext{
+      client: self(),
+      buffer: buffer,
+      uri: "file:///one.ex",
+      buffer_revision: snapshot.version,
+      buffer_sequence: snapshot.sequence,
+      lsp_version: 1,
+      encoding: :utf16
+    }
+
     state =
       %{
         state
@@ -156,7 +169,13 @@ defmodule MingaEditor.State.TabSwitchTest do
               tab_id,
               {0, 0}
             )
-            |> LSPState.track_operation_request(make_ref(), :rename, rename.id, tab_id)
+            |> LSPState.track_workspace_operation_request(
+              make_ref(),
+              :rename,
+              rename.id,
+              tab_id,
+              context
+            )
       }
 
     {state, references, rename}
@@ -275,7 +294,17 @@ defmodule MingaEditor.State.TabSwitchTest do
       state = %{
         state
         | feedback: Feedback.accept_operation_feedback(state.feedback, feedback),
-          lsp: LSPState.track_operation_request(state.lsp, ref, :references, operation.id, nil)
+          lsp:
+            LSPState.track_response_request(
+              state.lsp,
+              ref,
+              {:references, operation.id, :utf16},
+              self(),
+              state.workspace.buffers.active,
+              0,
+              nil,
+              {0, 0}
+            )
       }
 
       {tab_bar, tab} = TabBar.insert(TabBar.new_empty(), :file, "first.txt")
@@ -301,7 +330,7 @@ defmodule MingaEditor.State.TabSwitchTest do
       {switched, {:switched, %Tab{id: switched_id}}} = EditorState.switch_tab(state, tab.id)
       assert switched_id == tab.id
 
-      assert {:ok, {:operation, :references, operation_id, nil}} =
+      assert {:ok, {:response, {:references, operation_id, :utf16}, _, _, 0, nil, {0, 0}}} =
                LSPState.fetch_pending_request(switched.lsp, ref)
 
       assert operation_id == operation.id

@@ -104,6 +104,85 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     end
   end
 
+  @tag :tmp_dir
+  test "empty offers cannot run after a GUI-opened file changes the source or an external edit changes its revision",
+       %{tmp_dir: dir} do
+    other = Path.join(dir, "other.txt")
+    File.write!(other, "unrelated source\n")
+
+    for scenario <- ["code.actions.none", "code.references.none"],
+        change <- [:open_file, :external_edit] do
+      session = Registry.drive(scenario, rendering: :enabled)
+
+      try do
+        buffer = active_window_buffer(session.ctx)
+        [action] = Session.model(session).ui.status_bar.data.message_actions
+        notice = editor_state(session.ctx).shell_runtime.state.notice
+        cursor = Buffer.cursor(buffer)
+        version = Buffer.version(buffer)
+
+        assert {^buffer, ^version, ^cursor, _tab} = notice.action_source
+
+        session =
+          case change do
+            :open_file ->
+              opened = Session.click(session, {:gui_action, {:open_file, other}})
+              refute active_window_buffer(opened.ctx) == buffer
+              opened
+
+            :external_edit ->
+              Buffer.insert_text(buffer, "changed ")
+              Buffer.move_to(buffer, cursor)
+              assert Buffer.version(buffer) != version
+              assert Buffer.cursor(buffer) == cursor
+              Session.settle(session)
+          end
+
+        state = editor_state(session.ctx)
+        assert Data.notice_actions(state) == []
+        assert NoticeWorkflow.presented_action(state, action.id) == nil
+
+        active = active_window_buffer(session.ctx)
+        active_cursor = Buffer.cursor(active)
+        session = Session.click(session, {:gui_action, {:execute_command, action.id}})
+        assert Buffer.cursor(active) == active_cursor
+        refute_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition", _}
+
+        assert editor_state(session.ctx).shell_runtime.state.notice.id ==
+                 state.shell_runtime.state.notice.id
+
+        assert editor_state(session.ctx).shell_runtime.state
+               |> MingaEditor.Shell.Traditional.State.inline_asks()
+               |> MingaEditor.State.InlineAsk.active(active) == nil
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
+  test "an inspected reference offer cannot navigate after an external edit" do
+    session = Registry.drive("code.references.none", rendering: :enabled)
+
+    try do
+      buffer = active_window_buffer(session.ctx)
+      cursor = Buffer.cursor(buffer)
+      [action] = Session.model(session).ui.status_bar.data.message_actions
+
+      session =
+        Session.click(session, {:gui_action, {:execute_command, "notice_details:" <> action.id}})
+
+      assert Session.model(session).ui.picker.visible?
+      Buffer.insert_text(buffer, "changed ")
+      Buffer.move_to(buffer, cursor)
+      session = Session.press(session, "↩")
+      refute Session.model(session).ui.picker.visible?
+      assert Buffer.cursor(buffer) == cursor
+      refute_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition", _}
+    after
+      Session.stop(session)
+    end
+  end
+
   test "unavailable reference recovery searches the exact word by key or pointer" do
     for gesture <- [:keyboard, :pointer] do
       session =
