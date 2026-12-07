@@ -16,7 +16,7 @@ defmodule Minga.Bench.AgentSandboxSpawn do
 
   `--nested-repos N` adds N repositories to the workspace.
 
-  Run it in the dev environment (the default sandbox backend is selected there; the test environment substitutes a passthrough). `XDG_DATA_HOME` must be a temporary directory, so the run never writes your real `agent_events.db`; the script refuses otherwise. It prints a p50/p95 table and writes every raw sample as JSON.
+  Run it in the dev or prod environment (the default sandbox backend is selected there; the test environment substitutes a passthrough). Use `MIX_ENV=prod` for numbers you mean to quote. `XDG_DATA_HOME` must be a temporary directory, so the run never writes your real `agent_events.db`; the script refuses otherwise. It prints a p50/p95 table and writes every raw sample as JSON.
   """
 
   alias MingaAgent.Tools.ProcessBackend.System, as: Production
@@ -25,6 +25,8 @@ defmodule Minga.Bench.AgentSandboxSpawn do
 
   @workloads [
     {"noop", "true"},
+    # #3438's compile fixture: one hello-world object file.
+    {"cc_compile", "cc -c hello.c -o hello.o"},
     {"runtime_start", "erl -noshell -eval 'halt().'"},
     {"output_51200", "head -c 51200 /dev/zero | tr '\\\\0' x"}
   ]
@@ -41,6 +43,7 @@ defmodule Minga.Bench.AgentSandboxSpawn do
     warmup = Keyword.get(opts, :warmup, 3)
     workspace = Path.join(System.tmp_dir!(), "minga-sandbox-bench-#{System.unique_integer([:positive])}")
     File.mkdir_p!(workspace)
+    File.write!(Path.join(workspace, "hello.c"), "#include <stdio.h>\nint main(void) { puts(\"hello\"); return 0; }\n")
     make_nested_repos(workspace, Keyword.get(opts, :nested_repos, 0))
 
     {:ok, policy} = SandboxPolicy.for_workspace(workspace)
