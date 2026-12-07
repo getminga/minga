@@ -181,7 +181,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec image_sent?(Model.t()) :: boolean()
   defp image_sent?(model) do
-    Model.open?(model, :agent_chat) and
+    # Sent means both halves have landed: the message in the transcript and an empty composer.
+    Model.open?(model, :agent_chat) and model.ui.agent_chat.prompt == "" and
       Enum.any?(user_messages(model), &match?({:user, _text, [_ | _]}, &1))
   end
 
