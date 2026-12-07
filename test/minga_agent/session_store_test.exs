@@ -8,6 +8,7 @@ defmodule MingaAgent.SessionStoreTest do
   alias MingaAgent.ArtifactSupervisor
   alias MingaAgent.Branch
   alias MingaAgent.DraftAttachment
+  alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.ModelSelection
   alias MingaAgent.Session.Continuation
@@ -580,6 +581,44 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
       assert {:error, :enoent} = SessionStore.load(id, dir, opts)
+    end
+
+    test "image capture stores copies with the draft and reads only images whose markers are in the text",
+         %{tmp_dir: dir} do
+      id = "image-draft"
+      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+      opts = [artifact_runtime: runtime]
+      {:ok, store} = ArtifactStores.ensure_record(id, runtime)
+      draft = draft_snapshot("Here is the bug ")
+      png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "one">>
+      jpeg = <<0xFF, 0xD8, 0xFF, "two">>
+
+      images = [
+        %{object_id: 1, number: 1, name: "/Users/me/a.png", media_type: "image/png", bytes: png},
+        %{object_id: 2, number: 2, name: "/Users/me/b.jpg", media_type: "image/jpeg", bytes: jpeg}
+      ]
+
+      refused = [fault_injector: %{before_session_snapshot_rename: {:error, :refused}}] ++ opts
+      assert {:error, :refused} = SessionStore.attach_images(id, 0, draft, images, dir, refused)
+      assert {:ok, 0, nil} = SessionStore.read_presentation(id, dir, opts)
+      assert {:ok, 2} = ArtifactStore.cleanup_unreferenced(store)
+
+      assert {:ok, 1, {:images, [{1, first}, {2, second}]}} =
+               SessionStore.attach_images(id, 0, draft, images, dir, opts)
+
+      assert %DraftImages.Image{number: 1, name: "/Users/me/a.png", media_type: "image/png"} =
+               first
+
+      assert {:ok, 1, %DraftSnapshot{images: table}} =
+               SessionStore.read_presentation(id, dir, opts)
+
+      assert DraftImages.fetch(table, 2) == {:ok, second}
+      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+
+      text = "see " <> DraftImages.marker(2) <> " and " <> DraftImages.marker(9)
+      assert {:ok, live, bytes} = SessionStore.resolve_draft_images(id, text, dir, opts)
+      assert live.images == %{2 => second}
+      assert bytes == %{2 => jpeg}
     end
 
     test "attached admission consumes the draft only once when directory sync is interrupted", %{

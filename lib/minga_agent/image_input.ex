@@ -104,8 +104,9 @@ defmodule MingaAgent.ImageInput do
 
   @doc "Formats a byte count the way the composer's messages do: `412 KB` or `7.2 MB`."
   @spec format_size(non_neg_integer()) :: String.t()
+  # Megabytes round up, so a file just over the limit never reads as the limit itself.
   def format_size(bytes) when bytes >= 1024 * 1024 do
-    megabytes = bytes / (1024 * 1024)
+    megabytes = Float.ceil(bytes / (1024 * 1024), 1)
 
     if megabytes == Float.round(megabytes),
       do: "#{trunc(megabytes)} MB",

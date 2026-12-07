@@ -9,6 +9,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   alias MingaEditor.Agent.{
     DraftSave,
+    ImageAttach,
     PromptBuffer,
     PromptInput,
     QueueSurface,
@@ -475,6 +476,91 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       do: NoticeWorkflow.publish(state, "Wait for the first task to finish sending."),
       else: update_origin(state, owner, &capture_text(state, &1, owner, target, snapshot))
   end
+
+  @doc """
+  Sends images read for the composer to its session, which stores copies with the saved draft.
+
+  The markers are inserted when the session answers (`MingaEditor.Agent.ImageAttach.settle/4`), so an image that fails to store uses up no number.
+  """
+  @spec attach_images(
+          State.t(),
+          Conversation.id(),
+          [MingaAgent.ImageInput.image(), ...],
+          ImageAttach.attempt()
+        ) ::
+          State.t()
+  def attach_images(state, owner, images, attempt) do
+    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
+      do: report(state, {:images_not_attached, files(images), :not_ready}),
+      else: update_origin(state, owner, &capture_images(state, &1, owner, images, attempt))
+  end
+
+  @spec files([MingaAgent.ImageInput.image()]) :: [%{path: String.t()}]
+  defp files(images), do: Enum.map(images, &%{path: &1.path})
+
+  @spec capture_images(
+          State.t(),
+          UIState.t(),
+          Conversation.id(),
+          [MingaAgent.ImageInput.image(), ...],
+          ImageAttach.attempt()
+        ) :: {term(), UIState.t()}
+  defp capture_images(
+         state,
+         %UIState{
+           draft_save: %DraftSave{target: target, buffer: buffer} = save,
+           panel: %{prompt_buffer: buffer}
+         } = ui,
+         owner,
+         images,
+         %{buffer: buffer} = attempt
+       ) do
+    ref = make_ref()
+    marker = Buffer.inspection_marker(buffer)
+    {object_ids, ui} = UIState.reserve_draft_images(ui, length(images))
+    numbers = MingaAgent.DraftImages.upcoming_numbers(ui.panel.draft_images, length(images))
+
+    entries =
+      [object_ids, numbers, images]
+      |> Enum.zip()
+      |> Enum.map(fn {object_id, number, image} ->
+        {%{
+           object_id: object_id,
+           number: number,
+           name: image.path,
+           media_type: image.media_type,
+           bytes: image.bytes
+         },
+         %{
+           object_id: object_id,
+           number: number,
+           path: image.path,
+           media_type: image.media_type,
+           byte_size: image.byte_size
+         }}
+      end)
+
+    {captures, files} = Enum.unzip(entries)
+
+    with {:ok, revision, pending} <- DraftSave.begin_attachment(save, ref, marker),
+         {:ok, draft} <- PromptBuffer.draft_snapshot(ui, save.attachments),
+         draft =
+           draft || %DraftSnapshot{text: "", cursor: {0, 0}, paste_blocks: [], attachments: []},
+         :ok <- request(state, target, {owner, ref}, {:attach_images, revision, draft, captures}) do
+      {:unchanged,
+       ui
+       |> UIState.project_draft_save(pending)
+       |> UIState.track_image_attach(ref, ImageAttach.pending(attempt, files))}
+    else
+      {:error, :private_input} -> {{:images_not_attached, files, :private}, ui}
+      _not_ready -> {{:images_not_attached, files, :not_ready}, ui}
+    end
+  catch
+    :exit, _reason -> {{:images_not_attached, files(images), :not_ready}, ui}
+  end
+
+  defp capture_images(_state, ui, _owner, images, _attempt),
+    do: {{:images_not_attached, files(images), :not_ready}, ui}
 
   @doc "Removes only the identified captured revision from the still-bound composer."
   @spec remove_attachment(
@@ -1598,6 +1684,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         panel: %{prompt_buffer: buffer}
       } = ui ->
         {outcome, updated} = apply_result(ui, save, owner, ref, result)
+        {outcome, updated} = ImageAttach.settle(updated, ref, outcome, result)
         {outcome, updated} = finish_queue_recall(updated, ref, outcome, result)
 
         acknowledged =
@@ -2038,6 +2125,19 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     {:attachments_reloaded, arm(UIState.project_draft_save(ui, reviewed), owner)}
   end
 
+  defp apply_result(
+         ui,
+         %DraftSave{request: {:attaching, ref, _, _, _}} = save,
+         owner,
+         ref,
+         {:ok, revision, {:images, _added}}
+       ) do
+    case DraftSave.images_attached(save, ref, revision) do
+      {:ok, saved} -> {:images_attached, arm(UIState.project_draft_save(ui, saved), owner)}
+      :stale -> {:unchanged, ui}
+    end
+  end
+
   defp apply_result(ui, save, owner, ref, {:ok, revision, {_kind, _, _, _, _} = attachment}) do
     case DraftSave.attached(save, ref, revision, attachment) do
       {:ok, saved} -> {:attached, arm(UIState.project_draft_save(ui, saved), owner)}
@@ -2354,6 +2454,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     state
   end
 
+  defp report_inactive(state, {:images_attached, _files} = outcome, _label),
+    do: report(state, outcome)
+
+  defp report_inactive(state, {:images_not_attached, _files, _reason} = outcome, _label),
+    do: report(state, outcome)
+
   defp report_inactive(state, :attached, label) do
     state
     |> NoticeWorkflow.publish("Snapshot attached to #{label}.")
@@ -2458,6 +2564,15 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       state
       |> NoticeWorkflow.publish("Snapshot removed from the draft.")
       |> MingaEditor.schedule_render(16)
+
+  defp report(state, {:images_attached, files}),
+    do:
+      state
+      |> NoticeWorkflow.publish(ImageAttach.record_attached(files))
+      |> MingaEditor.schedule_render(16)
+
+  defp report(state, {:images_not_attached, files, reason}),
+    do: NoticeWorkflow.publish(state, ImageAttach.record_not_attached(files, reason))
 
   defp report(state, :attached),
     do:

@@ -1459,10 +1459,13 @@ defmodule MingaEditor.Commands.Agent do
     update_agent_ui(state, &PromptBuffer.insert_char(&1, char))
   end
 
-  @doc "Inserts pasted text into the agent prompt. Collapses multi-line pastes into a compact indicator."
+  @doc "Inserts pasted text into the agent prompt. A paste of image file paths attaches the images as markers; a multi-line paste collapses into a compact indicator."
   @spec input_paste(state(), String.t()) :: state()
   def input_paste(state, text) do
-    update_agent_ui(state, &PromptBuffer.insert_paste(&1, text))
+    case MingaEditor.Agent.ImageAttach.paste(state, text) do
+      {:ok, state} -> state
+      :not_images -> update_agent_ui(state, &PromptBuffer.insert_paste(&1, text))
+    end
   end
 
   @doc "Toggles expand/collapse on the paste block at the cursor."

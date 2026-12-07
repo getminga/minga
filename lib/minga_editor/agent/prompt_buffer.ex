@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
   alias Minga.Buffer
   alias Minga.Buffer.Document
   alias Minga.Editing.LineEdit
+  alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.UIState
@@ -99,12 +100,22 @@ defmodule MingaEditor.Agent.PromptBuffer do
   @spec draft_snapshot(UIState.t(), [DraftSnapshot.attachment()]) ::
           {:ok, DraftSnapshot.t() | nil} | {:error, :composer_unavailable | :private_input}
   def draft_snapshot(
-        %UIState{panel: %Panel{prompt_buffer: pid, pasted_blocks: blocks}},
+        %UIState{panel: %Panel{prompt_buffer: pid, pasted_blocks: blocks, draft_images: images}},
         attachments
       )
       when is_pid(pid) do
     document = Buffer.snapshot(pid)
-    snapshot_draft(Document.content(document), Document.cursor(document), blocks, attachments)
+
+    with {:ok, %DraftSnapshot{} = draft} <-
+           snapshot_draft(
+             Document.content(document),
+             Document.cursor(document),
+             blocks,
+             attachments,
+             images
+           ) do
+      {:ok, %{draft | images: images}}
+    end
   catch
     :exit, _reason -> {:error, :composer_unavailable}
   end
@@ -117,17 +128,28 @@ defmodule MingaEditor.Agent.PromptBuffer do
   def restore_draft(%UIState{panel: %Panel{prompt_buffer: nil}} = state, %DraftSnapshot{} = draft) do
     state = start(state, draft.text)
     Buffer.move_to(state.panel.prompt_buffer, draft.cursor)
-    {:ok, UIState.restore_prompt_pastes(state, draft.paste_blocks)}
+
+    {:ok,
+     state
+     |> UIState.restore_prompt_pastes(draft.paste_blocks)
+     |> UIState.restore_draft_images(draft.images)}
   end
 
   def restore_draft(%UIState{}, %DraftSnapshot{}), do: {:error, :composer_attached}
 
-  @spec snapshot_draft(String.t(), DraftSnapshot.position(), [Panel.paste_block()], [
-          DraftSnapshot.attachment()
-        ]) :: {:ok, DraftSnapshot.t() | nil} | {:error, :private_input}
-  defp snapshot_draft("", _cursor, _blocks, []), do: {:ok, nil}
+  @spec snapshot_draft(
+          String.t(),
+          DraftSnapshot.position(),
+          [Panel.paste_block()],
+          [DraftSnapshot.attachment()],
+          DraftImages.t() | nil
+        ) :: {:ok, DraftSnapshot.t() | nil} | {:error, :private_input}
+  # An empty composer with images still saves them: undo can bring a marker back.
+  defp snapshot_draft("", _cursor, _blocks, [], images) do
+    if DraftImages.empty?(images), do: {:ok, nil}, else: snapshot_draft("", {0, 0}, [], [], nil)
+  end
 
-  defp snapshot_draft(text, cursor, blocks, attachments) do
+  defp snapshot_draft(text, cursor, blocks, attachments, _images) do
     visible = if blocks == [], do: text, else: substitute_placeholders(text, blocks)
 
     if SlashCommand.sensitive_command?(visible) or

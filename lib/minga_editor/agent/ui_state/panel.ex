@@ -55,6 +55,8 @@ defmodule MingaEditor.Agent.UIState.Panel do
           transcript: TranscriptProjection.t(),
           mention_completion: MingaAgent.FileMention.completion() | nil,
           pasted_blocks: [paste_block()],
+          draft_images: MingaAgent.DraftImages.t(),
+          image_attaches: %{reference() => MingaEditor.Agent.ImageAttach.pending()},
           credentials_configured: boolean(),
           credential_readiness: Credentials.readiness()
         }
@@ -81,6 +83,8 @@ defmodule MingaEditor.Agent.UIState.Panel do
             transcript: TranscriptProjection.new(),
             mention_completion: nil,
             pasted_blocks: [],
+            draft_images: %MingaAgent.DraftImages{},
+            image_attaches: %{},
             credentials_configured: false,
             credential_readiness: :unconfigured
 

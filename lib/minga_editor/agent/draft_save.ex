@@ -542,6 +542,17 @@ defmodule MingaEditor.Agent.DraftSave do
 
   def attached(%__MODULE__{}, _ref, _revision, _attachment), do: :stale
 
+  @doc "Confirms the save that stored a composer's images. The images live on the panel, not here."
+  @spec images_attached(t(), reference(), revision()) :: {:ok, t()} | :stale
+  def images_attached(
+        %__MODULE__{request: {:attaching, ref, _, _, marker}} = save,
+        ref,
+        revision
+      ),
+      do: {:ok, %{save | request: {:ready, revision, marker}}}
+
+  def images_attached(%__MODULE__{}, _ref, _revision), do: :stale
+
   @doc "Clears live attachment metadata only once its captured text was accepted for submission."
   @spec sent(t(), revision(), marker() | nil) :: t()
   def sent(%__MODULE__{request: {:ready, _, _}} = save, revision, marker),

@@ -28,6 +28,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.DraftAttachment
+  alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.Event
   alias MingaAgent.EventLog
@@ -671,6 +672,8 @@ defmodule MingaAgent.Session do
           | {:remove_attachment, SessionStore.draft_revision(), DraftSnapshot.t() | nil}
           | {:attach_text, SessionStore.draft_revision(), DraftSnapshot.t(),
              DraftAttachment.text_snapshot()}
+          | {:attach_images, SessionStore.draft_revision(), DraftSnapshot.t(),
+             [SessionStore.image_capture(), ...]}
 
   @type remote_composer_operation ::
           composer_draft_operation()
@@ -7094,9 +7097,90 @@ defmodule MingaAgent.Session do
         refuse_read_only(state)
 
       true ->
-        admit_prompt(content, kind, state, draft_revision, reply_to)
+        case place_draft_images(state, content) do
+          {:ok, content} -> admit_prompt(content, kind, state, draft_revision, reply_to)
+          {:error, _reason} = error -> {:reply, error, state}
+        end
     end
   end
+
+  # A composer image sits in the prompt text as a marker character. Here each marker
+  # becomes its stored image, at its place in the text, and the authored text the
+  # transcript shows gets the marker's label instead. A marker with no stored image
+  # is dropped, as the composer showed it as plain text.
+  @spec place_draft_images(state(), prompt_input()) ::
+          {:ok, prompt_input()} | {:error, term()}
+  defp place_draft_images(state, {content, authored} = input) do
+    text = content |> content_texts() |> Enum.join()
+
+    if DraftImages.markers?(text) do
+      with {:ok, images, bytes} <- stored_draft_images(state, text),
+           :ok <- images_accepted(state, images) do
+        {:ok, {place_images(content, images, bytes), label_images(authored, images)}}
+      end
+    else
+      {:ok, input}
+    end
+  end
+
+  @spec content_texts(TurnExecution.content()) :: [String.t()]
+  defp content_texts(text) when is_binary(text), do: [text]
+
+  defp content_texts(parts) when is_list(parts),
+    do: for(%ReqLLM.Message.ContentPart{type: :text, text: text} <- parts, do: text)
+
+  @spec stored_draft_images(state(), String.t()) ::
+          {:ok, DraftImages.t(), %{DraftImages.object_id() => binary()}} | {:error, term()}
+  defp stored_draft_images(state, text) do
+    if Persistence.enabled?(state.persistence),
+      do:
+        SessionStore.resolve_draft_images(
+          state.session_id,
+          text,
+          state.session_store_dir,
+          artifact_store_opts(state)
+        ),
+      else: {:ok, DraftImages.new(), %{}}
+  end
+
+  @spec images_accepted(state(), DraftImages.t()) ::
+          :ok | {:error, {:images_unsupported, pos_integer()}}
+  defp images_accepted(state, images) do
+    count = map_size(images.images)
+
+    cond do
+      count == 0 ->
+        :ok
+
+      match?(%ModelSelection{}, state.model_selection) and
+          ModelSelection.images?(state.model_selection) ->
+        :ok
+
+      true ->
+        {:error, {:images_unsupported, count}}
+    end
+  end
+
+  @spec place_images(TurnExecution.content(), DraftImages.t(), %{
+          DraftImages.object_id() => binary()
+        }) ::
+          [ReqLLM.Message.ContentPart.t()]
+  defp place_images(text, images, bytes) when is_binary(text),
+    do: DraftImages.parts(images, text, bytes)
+
+  defp place_images(parts, images, bytes) when is_list(parts) do
+    Enum.flat_map(parts, fn
+      %ReqLLM.Message.ContentPart{type: :text, text: text} ->
+        DraftImages.parts(images, text, bytes)
+
+      part ->
+        [part]
+    end)
+  end
+
+  @spec label_images(String.t() | nil, DraftImages.t()) :: String.t() | nil
+  defp label_images(nil, _images), do: nil
+  defp label_images(authored, images), do: DraftImages.labelled(images, authored)
 
   # A restored conversation that does not belong in this session's folder would be refused further down,
   # for its changed instructions, in words about prefixes.
@@ -7248,6 +7332,7 @@ defmodule MingaAgent.Session do
          :ok <- validate_queue_request(state, request_id),
          {:ok, prompt, retained} <-
            resolve_queued_draft(state, revision, shown, {source, content}),
+         {:ok, {prompt, source}} <- place_draft_images(state, {prompt, source}),
          attachments = Enum.map(retained, &elem(&1, 0)),
          {:ok, receipt, execution} <-
            TurnExecution.admit_queued_submission(
@@ -12687,6 +12772,18 @@ defmodule MingaAgent.Session do
       expected,
       draft,
       snapshot,
+      state.session_store_dir,
+      artifact_store_opts(state)
+    )
+  end
+
+  defp composer_draft(state, record_id, {:attach_images, expected, draft, [_ | _] = images})
+       when is_integer(expected) and expected >= 0 and is_struct(draft, DraftSnapshot) do
+    SessionStore.attach_images(
+      record_id,
+      expected,
+      draft,
+      images,
       state.session_store_dir,
       artifact_store_opts(state)
     )
