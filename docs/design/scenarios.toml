@@ -1587,10 +1587,23 @@ boards = { macos = "Batch1_minga_task_new.dc.html", tui = "Batch1_minga_task_new
 transient = true
 exits = [
   { key = "↩", click = "Start", to = "minga.conversation", note = "An accepted goal opens its named conversation beside source." },
-  { key = "esc", click = "Cancel", to = "minga.tasks.list" },
-  { key = "@", click = "Add context", to = "files.switcher", note = "Opens the existing attachment chooser; Escape returns to the unchanged goal." },
+  { key = "esc", click = "Cancel", to = "edit.visual", note = "Returns to the invoking Visual selection (or the tasks drawer when opened there)." },
+  { key = "@", click = "Add context", to = "minga.task.new.context", note = "Opens the attachment chooser; Escape returns to the unchanged goal." },
 ]
 notes = "The goal becomes the task's title. The current selection is captured as an immutable snapshot before opening, including unsaved text. @ adds or inspects context through the attachment chooser. Start admits the displayed goal and snapshots; Cancel discards them."
+
+[[scenario]]
+id = "minga.task.new.context"
+journey = "minga"
+title = "Choose or inspect context for the new task"
+surfaces = ["drawer:tasks", "picker"]
+states = []
+frontends = ["macos", "tui"]
+status = "existing-only"
+transient = true
+exits = [
+  { key = "esc", click = "close", to = "minga.task.new" },
+]
 
 [[scenario]]
 id = "minga.approval.diff"

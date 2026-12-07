@@ -233,6 +233,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     {"Rename the queue buffer", :stopped}
   ]
 
+  @new_task_start [tasks: @settled_tasks, new_task?: true]
+  @new_task_reach "1 v l l SPC a n f i x"
+
   # The settled tasks, one fanned out into subagents, and one asking to create a file.
   @asking_tasks @settled_tasks ++
                   [
@@ -395,6 +398,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
         ]
       ),
+      Entry.built("minga.task.new.context",
+        start: @new_task_start,
+        reach: @new_task_reach <> " @",
+        recognize: &new_task_context?/1,
+        checks: [
+          Check.new("the chooser has the captured selection and context actions", fn model ->
+            assert Enum.map(model.ui.picker.items, & &1.label) == [
+                     "Selection snapshot: project_search.ex",
+                     "Attach project file…",
+                     "Attach current buffer",
+                     "Attach current diagnostics"
+                   ]
+
+            assert_focus(model, :picker)
+          end)
+        ]
+      ),
       Entry.built("minga.tasks.list",
         start: [tasks: @settled_tasks],
         reach: "1 SPC a a",
@@ -433,8 +453,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.task.new",
-        start: [tasks: @settled_tasks, agent_provider_module: Minga.Test.SessionSlowMockProvider],
-        reach: "1 v l l SPC a n f i x",
+        start: @new_task_start,
+        reach: @new_task_reach,
         recognize: &new_task_prompt?/1,
         checks: [
           Check.new("the prompt says New task ›", &assert(&1.minibuffer_prompt =~ "New task ›")),
@@ -1080,6 +1100,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     do: String.contains?(prompt, "New task")
 
   def new_task_prompt?(%Model{}), do: false
+
+  @spec new_task_context?(Model.t()) :: boolean()
+  defp new_task_context?(%Model{
+         picker_title: "Draft attachments",
+         ui: %{tasks_drawer: %{visible?: true}},
+         focus: %{surface: :picker}
+       }),
+       do: true
+
+  defp new_task_context?(%Model{}), do: false
 
   @spec filter_prompt?(Model.t()) :: boolean()
   defp filter_prompt?(%Model{minibuffer_prompt: prompt}) when is_binary(prompt),

@@ -112,6 +112,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:agent_provider_module` chooses a fixture provider without opening a conversation first, for flows that start their own task.
 
+  `:new_task?` sets up an offline Native session with a resolved model and a held first response, so tasks with captured context can admit their durable draft and remain working.
+
   `:review_edits` opens the fixture file and applies attributed edits before the keys or clicks that lead to a review scenario.
   `:save_review_edits?` saves those edits before input for scenarios that need the saved-file review path.
 
@@ -178,7 +180,11 @@ defmodule Minga.Test.Storyboard.Session do
     initial_file? = Keyword.get(opts, :initial_file, false)
 
     {conversation_opts, conversation_children} =
-      conversation_editor_opts(Keyword.get(opts, :conversation), root)
+      if opts[:new_task?] do
+        new_task_editor_opts()
+      else
+        conversation_editor_opts(Keyword.get(opts, :conversation), root)
+      end
 
     editor_opts =
       [
@@ -548,10 +554,35 @@ defmodule Minga.Test.Storyboard.Session do
 
   @spec native_conversation_fixture(Path.t(), module()) :: {keyword(), [term()]}
   defp native_conversation_fixture(root, provider) do
-    # The real Native route waits for the packaged catalog even with a fixture resolver. Complete that prerequisite before timing the conversation's startup.
-    {:ok, :ready} = MingaAgent.ModelCatalog.load()
-
     :ok = provider.prepare_files(root)
+    {opts, children} = native_fixture(provider.opts())
+    {[agent_task_clock: provider.task_clock()] ++ opts, children}
+  end
+
+  @spec new_task_editor_opts() :: {keyword(), [term()]}
+  defp new_task_editor_opts do
+    native_fixture(
+      model_resolver_opts: MingaAgent.Test.ModelSelectionFixture.resolver_opts(),
+      credential_opts: [env: %{"OPENAI_API_KEY" => "fixture-openai-key"}],
+      config: %MingaAgent.Config{compaction_threshold: nil, tool_approval: :none},
+      skip_api_key_env: true,
+      max_retries: 0,
+      llm_client: &hold_task_response/3
+    )
+  end
+
+  # The session owns and cancels the pending transport when the fixture stops.
+  @spec hold_task_response(LLMDB.Model.t(), [ReqLLM.Message.t()], keyword()) :: {:error, term()}
+  defp hold_task_response(_model, _messages, _opts) do
+    receive do
+      :fixture_closed -> {:error, :fixture_closed}
+    end
+  end
+
+  @spec native_fixture(keyword()) :: {keyword(), [term()]}
+  defp native_fixture(provider_opts) do
+    # The real Native route waits for the packaged catalog even with a fixture resolver. Complete that prerequisite before timing startup.
+    {:ok, :ready} = MingaAgent.ModelCatalog.load()
     suffix = System.unique_integer([:positive])
     sessions_id = make_ref()
     manager_id = make_ref()
@@ -592,7 +623,7 @@ defmodule Minga.Test.Storyboard.Session do
            name: :"storyboard_peek_manager_#{suffix}",
            session_supervisor: sessions,
            artifact_runtime: artifact_runtime,
-           foreground_provider_opts: provider.opts()},
+           foreground_provider_opts: provider_opts},
           id: manager_id
         )
       )
@@ -600,10 +631,9 @@ defmodule Minga.Test.Storyboard.Session do
     {
       [
         agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: provider.opts(),
+        agent_provider_opts: provider_opts,
         agent_session_manager: manager,
-        agent_arrival_budget_ms: 4_000,
-        agent_task_clock: provider.task_clock()
+        agent_arrival_budget_ms: 4_000
       ],
       [manager_id, sessions_id, artifacts_id]
     }
@@ -2069,7 +2099,10 @@ defmodule Minga.Test.Storyboard.Session do
         next = EditorCase.submit_new_task(ctx)
 
         if goal != "" and
-             state.agent_connection.agent_provider_module == Minga.Test.SessionSlowMockProvider,
+             state.agent_connection.agent_provider_module in [
+               Minga.Test.SessionSlowMockProvider,
+               MingaAgent.Providers.Native
+             ],
            do: await_drawer_task_turn!(ctx, goal),
            else: next
 
