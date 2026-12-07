@@ -16,6 +16,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.Tasks.Starting
   alias MingaEditor.Agent.Tasks.Subagent
+  alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.Drawers
 
@@ -171,7 +172,28 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     end
   end
 
+  defp owner(tasks, %{item: %JobRecord{}, parent: parent}) do
+    case Tasks.fetch(tasks, parent) do
+      {:ok, entry} -> entry
+      :error -> nil
+    end
+  end
+
   defp owner(_tasks, %{item: %Starting{}}), do: nil
+
+  @doc "The session and shell job a job row names, or nil for any other row or a job that ended."
+  @spec job_for(Tasks.t(), String.t() | nil) :: {pid(), JobRecord.t()} | nil
+  def job_for(%Tasks{} = tasks, row_id) when is_binary(row_id) do
+    Enum.find_value(Tasks.tree(tasks), fn
+      %{item: %JobRecord{} = job, parent: parent} = node ->
+        if row_id(node) == row_id, do: {parent, job}
+
+      _other ->
+        nil
+    end)
+  end
+
+  def job_for(%Tasks{}, nil), do: nil
 
   @doc "Resolves an Inspect action without dropping a foreground child's invocation."
   @spec inspect_target(Tasks.t(), String.t() | nil) ::
@@ -222,6 +244,9 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   end
 
   def row_id(%{item: %Subagent{id: id}, parent_seq: seq}) when is_integer(seq),
+    do: "t#{seq}.#{id}"
+
+  def row_id(%{item: %JobRecord{id: id}, parent_seq: seq}) when is_integer(seq),
     do: "t#{seq}.#{id}"
 
   @doc "The row ids in display order, for moving the selection."
@@ -278,6 +303,9 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   defp matches?(%{item: %Subagent{} = child}, query),
     do: matches_text?([child.title, child.brief, state_text(child.state)], query)
+
+  defp matches?(%{item: %JobRecord{} = job}, query),
+    do: matches_text?([job.name, job.command, job.id, job_words(job)], query)
 
   @spec state_text(Entry.state() | nil) :: String.t()
   defp state_text(nil), do: "Starting"
@@ -356,6 +384,41 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       selected?: selected?
     }
   end
+
+  defp row(%{item: %JobRecord{} = job, depth: depth}, id, selected?, last?, now) do
+    %Row{
+      id: id,
+      depth: depth,
+      last?: last?,
+      state: :working,
+      title: fit(job_title(job)),
+      words: job_words(job),
+      age: age(now - DateTime.to_unix(job.started_at, :millisecond)),
+      actions: [{"x", "Stop"}],
+      selected?: selected?
+    }
+  end
+
+  # A service shows its name; a job shows the first line of its command.
+  @spec job_title(JobRecord.t()) :: String.t()
+  defp job_title(%JobRecord{name: name}) when is_binary(name), do: name
+  defp job_title(%JobRecord{command: command}), do: first_line(command)
+
+  @doc ~S(What a running shell job or service is doing, in words: "Job · job-3", "Service · ready · job-4".)
+  @spec job_words(JobRecord.t()) :: String.t()
+  def job_words(%JobRecord{name: nil, id: id}), do: "Job · #{id}"
+
+  def job_words(%JobRecord{readiness: readiness, id: id}) do
+    case readiness do
+      :none -> "Service · #{id}"
+      :waiting -> "Service · starting · #{id}"
+      :ready -> "Service · ready · #{id}"
+      :timed_out -> "Service · not ready · #{id}"
+    end
+  end
+
+  @spec first_line(String.t()) :: String.t()
+  defp first_line(text), do: text |> String.split("\n", parts: 2) |> hd() |> String.trim()
 
   @spec child_actions(String.t() | nil, MingaAgent.Tool.Invocation.key() | nil) ::
           [TasksDrawer.hint()]

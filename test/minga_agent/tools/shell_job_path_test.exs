@@ -9,6 +9,7 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
   alias MingaAgent.Test.JobSessionStub
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tools
+  alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
 
   defmodule ProbeBackend do
     @moduledoc false
@@ -109,6 +110,72 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
     assert {:error, :unknown_delivery} = ArtifactStore.lookup_delivery(ctx.store, capture_key)
   end
 
+  test "a service call is checked before anything runs", ctx do
+    shell = shell_callback(ctx, JobSessionStub.metadata(ctx.session))
+
+    assert {:error, message} = shell.(%{"command" => "x", "name" => "-bad name"})
+    assert message =~ "Invalid service name"
+
+    assert {:error, message} = shell.(%{"command" => "x", "ready" => %{"port" => 4000}})
+    assert message =~ "pass name as well"
+
+    assert {:error, message} =
+             shell.(%{"command" => "x", "name" => "web", "ready" => %{"pattern" => "("}})
+
+    assert message =~ "not a valid regex"
+
+    assert {:error, message} =
+             shell.(%{"command" => "x", "name" => "web", "ready" => %{"port" => 70_000}})
+
+    assert message =~ "ready.port"
+    assert backend_runs(ctx) == []
+    assert Session.jobs(ctx.session) == []
+  end
+
+  test "a service runs until stopped, reports readiness, and can be read and written while it runs",
+       ctx do
+    metadata = JobSessionStub.metadata(ctx.session)
+    shell = tool_callback(ctx, "shell", metadata, nil, SystemProcessBackend)
+
+    assert {:ok, started} =
+             shell.(%{
+               "command" => "echo ready-now; read line; echo got:$line; sleep 30",
+               "name" => "web",
+               "ready" => %{"pattern" => "ready-\\w+"}
+             })
+
+    assert [%Record{id: id, name: "web", timeout_secs: :infinity}] = Session.jobs(ctx.session)
+    assert started =~ "Service web started as #{id}: running and ready."
+
+    assert {:ok, status} = tool_callback(ctx, "job_status", metadata).(%{"job_id" => id})
+    assert status =~ "Service: web"
+    assert status =~ "Status: running, ready"
+    assert status =~ "Input: open"
+
+    assert {:ok, written} =
+             tool_callback(ctx, "job_input", metadata).(%{"job_id" => id, "input" => "hi\n"})
+
+    assert written =~ "Wrote 3 bytes"
+
+    job_output = tool_callback(ctx, "job_output", metadata)
+
+    assert eventually(fn ->
+             match?({:ok, text} when is_binary(text), job_output.(%{"job_id" => id})) and
+               elem(job_output.(%{"job_id" => id}), 1) =~ "got:hi"
+           end)
+
+    assert {:ok, live} = job_output.(%{"job_id" => id})
+    assert live =~ "still running; output so far"
+
+    assert {:ok, _stopped} = tool_callback(ctx, "job_cancel", metadata).(%{"job_id" => id})
+    assert_receive {:job_settled, _stub, ^id}, 5_000
+
+    assert {:error, message} =
+             tool_callback(ctx, "job_input", metadata).(%{"job_id" => id, "input" => "late"})
+
+    assert message =~ "already finished"
+  end
+
   test "without an owning session the shell refuses instead of running the command", ctx do
     no_session = %{parent_session: self()}
 
@@ -122,6 +189,18 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
     refute_received {:"$gen_call", _from, _request}
   end
 
+  defp eventually(fun, attempts \\ 200)
+  defp eventually(_fun, 0), do: false
+
+  defp eventually(fun, attempts) do
+    if fun.() do
+      true
+    else
+      Process.sleep(20)
+      eventually(fun, attempts - 1)
+    end
+  end
+
   defp backend_runs(ctx) do
     case File.read(Path.join(ctx.root, "backend-runs")) do
       {:ok, runs} -> String.split(runs, "\n", trim: true)
@@ -132,14 +211,14 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
   defp shell_callback(ctx, metadata, capture_key \\ nil),
     do: tool_callback(ctx, "shell", metadata, capture_key)
 
-  defp tool_callback(ctx, name, metadata, capture_key \\ nil) do
+  defp tool_callback(ctx, name, metadata, capture_key \\ nil, backend \\ ProbeBackend) do
     context =
       Context.new(
         project_root: ctx.root,
         artifact_store: ctx.store,
         capture_key:
           capture_key || {:delivery, "checkpoint", "call-#{System.unique_integer([:positive])}"},
-        metadata: Map.put(metadata, :process_backend, ProbeBackend)
+        metadata: Map.put(metadata, :process_backend, backend)
       )
 
     spec = Enum.find(Tools.all(), &(&1.name == name))

@@ -2,7 +2,7 @@ defmodule Minga.Test.FakeTaskSession do
   @moduledoc """
   A stand-in agent session for tests and storyboards that need tasks in the tasks drawer without a provider.
 
-  `start/2` starts one under the test supervisor and replays the events that put it in the requested state. An answer replies `:ok`, resolves the approval and reports `{:fake_task_answered, pid, target, decision}` to `:observer`.
+  `start/2` starts one under the test supervisor and replays the events that put it in the requested state. An answer replies `:ok`, resolves the approval and reports `{:fake_task_answered, pid, target, decision}` to `:observer`. Cancelling a shell job clears the task's jobs and reports `{:fake_job_cancelled, pid, job_id}`.
 
   Seeds, as `{title, state}`: `:needs_you`, `:waiting_for_save` (an edit that waits for you to save `lib/ledger.ex`), `:working`, `:waiting`, `:stopped`, `:failed`, `:done`, `{:working, subagents: [titles]}`, or `:opened`, a conversation that was opened and never prompted, so it has no goal and is not a task (its title is unused).
   """
@@ -202,6 +202,12 @@ defmodule Minga.Test.FakeTaskSession do
     send(state.editor, {:agent_event, self(), {:stop_target_changed, nil}})
     send(state.editor, {:agent_event, self(), {:status_changed, :stopped}})
     if state.observer, do: send(state.observer, {:fake_task_stopped, self(), target})
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:cancel_job, job_id}, _from, state) do
+    send(state.editor, {:agent_event, self(), {:jobs_changed, []}})
+    if state.observer, do: send(state.observer, {:fake_job_cancelled, self(), job_id})
     {:reply, :ok, state}
   end
 

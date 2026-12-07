@@ -447,6 +447,43 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     refute Enum.any?(drawer(ctx).rows, &(&1.state == :needs_you))
   end
 
+  test "a task's running service shows beneath it, and x stops it without stopping the task", %{
+    ctx: ctx
+  } do
+    task = FakeTaskSession.start(ctx.editor, "Run the dev server", :working, observer: self())
+
+    spec = %{
+      command: "mix phx.server",
+      cwd: "/tmp",
+      background?: false,
+      timeout_secs: 30,
+      name: "web",
+      ready: %{pattern: nil, port: 4000}
+    }
+
+    record = MingaAgent.Session.JobLedger.Record.admit("job-1", 1, spec, DateTime.utc_now())
+    send(ctx.editor, {:agent_event, task, {:jobs_changed, [record]}})
+
+    send_keys_sync(ctx, "<Space>aa")
+    send_keys_sync(ctx, "j")
+
+    row = TasksDrawer.selected(drawer(ctx))
+    assert row.title == "web"
+    assert row.depth == 1
+    assert row.words == "Service · starting · job-1"
+    assert {"x", "Stop"} in row.actions
+
+    send_keys_sync(ctx, "x")
+    assert_receive {:fake_job_cancelled, ^task, "job-1"}
+
+    refute Enum.any?(drawer(ctx).rows, &(&1.title == "web"))
+
+    assert Enum.any?(
+             drawer(ctx).rows,
+             &(&1.title == "Run the dev server" and &1.state == :working)
+           )
+  end
+
   for {key, decision} <- [{"a", :approve_session}, {"t", :approve_turn}, {"n", :reject}] do
     test "#{key} answers with #{decision}", %{ctx: ctx} do
       asking = FakeTaskSession.start(ctx.editor, "Add tests", :needs_you, observer: self())

@@ -41,7 +41,7 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
     with {:ok, helper} <- open_helper(path) do
       case ready(helper, deadline) do
         {:ok, fifo} ->
-          open_before_deadline(helper, fifo, command, cwd, env, deadline)
+          open_before_deadline(helper, fifo, command, cwd, env, deadline, opts)
 
         {:error, reason} ->
           close_port(helper)
@@ -50,16 +50,31 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
     end
   end
 
-  @spec open_before_deadline(port(), String.t(), String.t(), String.t(), env(), integer()) ::
-          {:ok, t()} | {:error, term()}
-  defp open_before_deadline(helper, fifo, command, cwd, env, deadline) do
+  @spec open_before_deadline(
+          port(),
+          String.t(),
+          String.t(),
+          String.t(),
+          env(),
+          integer(),
+          keyword()
+        ) :: {:ok, t()} | {:error, term()}
+  defp open_before_deadline(helper, fifo, command, cwd, env, deadline, opts) do
     if remaining(deadline) == 0 do
       close_port(helper)
       {:error, :timeout}
     else
-      open_producer(helper, fifo, command, cwd, env, deadline)
+      open_producer(helper, fifo, command, cwd, env, deadline, Keyword.get(opts, :input?, false))
     end
   end
+
+  @doc """
+  The port that takes the command's standard input through `MingaAgent.Tools.Shell.Operation.send_input/2`.
+
+  Only a reader opened with `input?: true` has a command that reads it; any other command reads `/dev/null`.
+  """
+  @spec input_port(t()) :: port()
+  def input_port(%__MODULE__{producer: producer}), do: producer
 
   @doc "Requests at most one bounded chunk, preserving an outstanding demand across idle waits."
   @spec next(t(), non_neg_integer()) :: next_result()
@@ -122,10 +137,10 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
 
   defp validate_path(_path), do: {:error, :invalid_output_reader_path}
 
-  @spec open_producer(port(), String.t(), String.t(), String.t(), env(), integer()) ::
+  @spec open_producer(port(), String.t(), String.t(), String.t(), env(), integer(), boolean()) ::
           {:ok, t()} | {:error, term()}
-  defp open_producer(helper, fifo, command, cwd, env, deadline) do
-    case producer_port(fifo, command, cwd, env) do
+  defp open_producer(helper, fifo, command, cwd, env, deadline, input?) do
+    case producer_port(fifo, command, cwd, env, input?) do
       {:ok, producer} ->
         reader = %__MODULE__{helper: helper, producer: producer}
 
@@ -144,12 +159,12 @@ defmodule MingaAgent.Tools.Shell.OutputReader do
     end
   end
 
-  @spec producer_port(String.t(), String.t(), String.t(), env()) ::
+  @spec producer_port(String.t(), String.t(), String.t(), env(), boolean()) ::
           {:ok, port()} | {:error, term()}
-  defp producer_port(fifo, command, cwd, env) do
+  defp producer_port(fifo, command, cwd, env, input?) do
     args = [@bootstrap, "minga-shell-output", fifo, "/bin/sh", command]
 
-    case Operation.open(args, cwd, env, [:eof]) do
+    case Operation.open(args, cwd, env, [:eof], input?: input?) do
       {:ok, _port} = result -> result
       {:error, message} -> {:error, {:producer_start_failed, message}}
     end

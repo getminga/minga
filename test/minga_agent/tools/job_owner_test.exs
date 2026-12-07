@@ -156,6 +156,195 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     end
   end
 
+  describe "auto-background" do
+    test "a foreground job still running at the threshold returns its id and keeps running", %{
+      owner: owner
+    } do
+      dir = Minga.Test.TempDir.create!()
+
+      record =
+        record("job-1", "echo started; while [ ! -f release ]; do sleep 0.05; done; echo done",
+          cwd: dir,
+          timeout_secs: 30
+        )
+
+      assert {:backgrounded, "job-1"} =
+               JobOwner.start_foreground(owner, record, auto_background_ms: 300)
+
+      assert_receive {:job_backgrounded, "job-1", @epoch}
+      assert await(fn -> live_output(owner, "job-1", "started") end) =~ "started"
+
+      File.write!(Path.join(dir, "release"), "")
+      assert_receive {:job_settled, "job-1", @epoch, :completed, 0, %{preview: preview}}, 10_000
+      assert preview =~ "done"
+    end
+
+    test "a job that ends before the threshold is never moved", %{owner: owner} do
+      record = record("job-1", "echo quick")
+
+      assert {:settled, {:ok, _output}, {:completed, 0}} =
+               JobOwner.start_foreground(owner, record, auto_background_ms: 5_000)
+
+      refute_received {:job_backgrounded, "job-1", @epoch}
+    end
+  end
+
+  describe "live output and input" do
+    test "a running job's output can be read while it runs", %{owner: owner} do
+      assert :ok =
+               JobOwner.start_background(
+                 owner,
+                 record("job-1", "echo first; sleep 30", background?: true, timeout_secs: 30)
+               )
+
+      assert await(fn -> live_output(owner, "job-1", "first") end) =~ "first"
+      # Reading does not end or consume anything.
+      assert {:ok, _view, %{total_bytes: 6}} = JobOwner.output(owner, "job-1")
+      assert :ok = JobOwner.cancel(owner, "job-1")
+    end
+
+    test "a background job reads the input it is sent, and closing input ends a reader", %{
+      owner: owner
+    } do
+      command = "read first; echo got:$first; cat; echo eof"
+
+      assert :ok =
+               JobOwner.start_background(
+                 owner,
+                 record("job-1", command, background?: true, timeout_secs: 30)
+               )
+
+      assert :ok = send_when_ready(owner, "job-1", "hello\n")
+      assert :ok = JobOwner.send_input(owner, "job-1", "rest\n", true)
+
+      assert_receive {:job_settled, "job-1", @epoch, :completed, 0, %{preview: preview}}, 10_000
+      assert preview =~ "got:hello"
+      assert preview =~ "rest\neof"
+    end
+
+    test "a foreground job reads no input", %{owner: owner} do
+      record = record("job-1", "cat; echo after-eof", timeout_secs: 30)
+
+      assert {:settled, {:ok, output}, {:completed, 0}} = JobOwner.start_foreground(owner, record)
+      assert output =~ "after-eof"
+      assert {:error, :job_not_found} = JobOwner.send_input(owner, "job-1", "late")
+    end
+
+    test "input to a running foreground job is refused", %{owner: owner} do
+      record = record("job-1", "sleep 30", timeout_secs: 30)
+      caller = Task.async(fn -> JobOwner.start_foreground(owner, record) end)
+      assert_receive {:job_started, "job-1", @epoch}, 5_000
+
+      assert {:error, :no_input} = JobOwner.send_input(owner, "job-1", "x")
+      assert :ok = JobOwner.cancel(owner, "job-1")
+      assert {:settled, _result, {:cancelled, nil}} = Task.await(caller)
+    end
+  end
+
+  describe "stop" do
+    test "stopping sends TERM to the whole process group, then KILL one second later", %{
+      owner: owner
+    } do
+      dir = Minga.Test.TempDir.create!()
+
+      # The shell ignores TERM's default action, and its child keeps the group busy, so only KILL ends them.
+      command =
+        "trap 'echo term >> term.log' TERM; (trap 'echo child-term >> term.log' TERM; " <>
+          "echo $$ > child.pid; while :; do sleep 0.05; done) & echo $$ > job.pid; wait; while :; do sleep 0.05; done"
+
+      assert :ok =
+               JobOwner.start_background(
+                 owner,
+                 record("job-1", command, background?: true, cwd: dir, timeout_secs: 30)
+               )
+
+      os_pid = await(fn -> read_pid(Path.join(dir, "job.pid")) end)
+      _child = await(fn -> read_pid(Path.join(dir, "child.pid")) end)
+
+      stopped_at = System.monotonic_time(:millisecond)
+      assert :ok = JobOwner.cancel(owner, "job-1")
+      assert_receive {:job_settled, "job-1", @epoch, :cancelled, nil, _output}
+
+      gone_at = await(fn -> if os_alive?(os_pid), do: :alive, else: {:ok, now_ms()} end)
+
+      term_log = File.read!(Path.join(dir, "term.log"))
+      assert term_log =~ "term"
+      assert term_log =~ "child-term"
+      assert gone_at - stopped_at >= 900
+    end
+  end
+
+  describe "start_service/3" do
+    test "a service without a readiness condition returns at once and runs with no deadline", %{
+      owner: owner
+    } do
+      assert {:running, :none} =
+               JobOwner.start_service(owner, service("job-1", "web", "sleep 30", nil))
+
+      assert {:ok, _view, _summary} = JobOwner.output(owner, "job-1")
+      assert :ok = JobOwner.cancel(owner, "job-1")
+      assert_receive {:job_settled, "job-1", @epoch, :cancelled, nil, _output}
+    end
+
+    test "a service becomes ready when its port accepts connections", %{owner: owner} do
+      {:ok, probe} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(probe)
+      :ok = :gen_tcp.close(probe)
+
+      parent = self()
+
+      waiter =
+        Task.async(fn ->
+          JobOwner.start_service(
+            owner,
+            service("job-1", "api", "sleep 30", %{pattern: nil, port: port})
+          )
+          |> tap(fn _ -> send(parent, :service_returned) end)
+        end)
+
+      assert_receive {:job_started, "job-1", @epoch}, 5_000
+      refute_received :service_returned
+
+      {:ok, listener} =
+        :gen_tcp.listen(port, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+      assert {:running, :ready} = Task.await(waiter, 10_000)
+      assert_received {:job_readiness, "job-1", @epoch, :ready}
+      :gen_tcp.close(listener)
+      assert :ok = JobOwner.cancel(owner, "job-1")
+    end
+
+    test "a service becomes ready when its output matches the pattern", %{owner: owner} do
+      record =
+        service("job-1", "web", "sleep 0.2; echo 'listening on 4000'; sleep 30", %{
+          pattern: "listening on \\d+",
+          port: nil
+        })
+
+      assert {:running, :ready} = JobOwner.start_service(owner, record)
+      assert :ok = JobOwner.cancel(owner, "job-1")
+    end
+
+    test "a readiness timeout is reported and leaves the service running", %{owner: owner} do
+      record = service("job-1", "web", "echo booting; sleep 30", %{pattern: "never", port: nil})
+
+      assert {:running, :timed_out} =
+               JobOwner.start_service(owner, record, readiness_timeout_ms: 300)
+
+      assert_received {:job_readiness, "job-1", @epoch, :timed_out}
+      refute_received {:job_settled, "job-1", @epoch, _outcome, _code, _output}
+      assert await(fn -> live_output(owner, "job-1", "booting") end) =~ "booting"
+      assert :ok = JobOwner.cancel(owner, "job-1")
+    end
+
+    test "a service that exits before it is ready returns its end", %{owner: owner} do
+      record = service("job-1", "web", "echo boom; exit 3", %{pattern: "ready", port: nil})
+
+      assert {:settled, {:ok, output}, {:failed, 3}} = JobOwner.start_service(owner, record)
+      assert output =~ "boom"
+    end
+  end
+
   describe "owner death" do
     test "a killed owner takes its running job's OS process with it", %{owner: owner} do
       dir = Minga.Test.TempDir.create!()
@@ -222,6 +411,44 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
     Record.admit(id, Keyword.get(opts, :epoch, @epoch), spec, DateTime.utc_now())
   end
+
+  defp service(id, name, command, ready) do
+    spec = %{
+      command: command,
+      cwd: "/tmp",
+      background?: false,
+      timeout_secs: 10,
+      name: name,
+      ready: ready
+    }
+
+    Record.admit(id, @epoch, spec, DateTime.utc_now())
+  end
+
+  defp live_output(owner, id, expected) do
+    case JobOwner.output(owner, id) do
+      {:ok, view, _summary} -> if view =~ expected, do: {:ok, view}, else: :waiting
+      other -> other
+    end
+  end
+
+  defp send_when_ready(owner, id, data) do
+    await(fn ->
+      case JobOwner.send_input(owner, id, data) do
+        {:error, :input_not_ready} -> :waiting
+        other -> {:ok, other}
+      end
+    end)
+  end
+
+  defp read_pid(path) do
+    with {:ok, bytes} <- File.read(path),
+         pid when pid != "" <- String.trim(bytes) do
+      {:ok, pid}
+    end
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
 
   # The OS process ends asynchronously after its port closes, so poll its observable state.
   @spec await((-> {:ok, term()} | term()), non_neg_integer()) :: term()

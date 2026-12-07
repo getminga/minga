@@ -6,6 +6,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   `subagents` tracks the foreground children and their handback state through the parent's tool events. A background subagent is a separate entry whose `parent` names the task that started it.
 
+  `jobs` are the shell jobs and services the task's session runs now, as its last `{:jobs_changed, jobs}` event listed them. The drawer shows each beneath its task with a stop control.
+
   `save_waits` are the task's file edits that wait for you to save the file (ADR-0012, decision 4), by tool call, the latest first. While one waits, the task needs you, the way an approval does.
 
   `alert` is the last "needs you" alert the editor posted for the task (`MingaEditor.Agent.TaskWorkflow`): posted while it may still be on screen, withdrawn once the task stopped needing you. A withdrawn alert keeps its identity while the task is followed, so a click that arrives late still finds its task; once the task is forgotten, the click opens the drawer on the first task that needs you.
@@ -55,6 +57,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           failure: String.t() | nil,
           waiting: waiting() | nil,
           save_waits: [save_wait()],
+          jobs: [MingaAgent.Session.JobLedger.Record.t()],
           stop_target: stop_target() | nil,
           turns: non_neg_integer(),
           worked?: boolean(),
@@ -83,6 +86,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     failure: nil,
     waiting: nil,
     save_waits: [],
+    jobs: [],
     stop_target: nil,
     turns: 0,
     worked?: false,
@@ -171,7 +175,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           output_commands: %{},
           outputs: [],
           output_omitted?: false,
-          failure: nil
+          failure: nil,
+          jobs: []
       }
 
   def observe(%__MODULE__{} = entry, event, now) do
@@ -260,6 +265,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         subagents: Subagent.interrupted(entry.subagents, id, now)
     }
   end
+
+  defp apply_event(entry, {:jobs_changed, jobs}, _now) when is_list(jobs),
+    do: %{entry | jobs: jobs}
 
   defp apply_event(entry, {:todo_plan_updated, todos}, _now) when is_list(todos),
     do: %{entry | activity: Activity.set_todos(entry.activity, todos)}
@@ -391,6 +399,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         waiting: nil,
         save_waits: [],
         stop_target: nil,
+        jobs: [],
         activity: Activity.finish_turn(entry.activity),
         output_commands: %{},
         subagents: Subagent.stop_running(entry.subagents, now),
@@ -426,6 +435,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         question: nil,
         waiting: nil,
         save_waits: [],
+        jobs: [],
         output_commands: %{},
         changed_at: now
     }

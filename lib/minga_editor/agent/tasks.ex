@@ -11,10 +11,11 @@ defmodule MingaEditor.Agent.Tasks do
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.Tasks.Starting
   alias MingaEditor.Agent.Tasks.Subagent
+  alias MingaAgent.Session.JobLedger.Record, as: JobRecord
 
-  @typedoc "A row of the task tree: a task, or a foreground subagent beneath one."
+  @typedoc "A row of the task tree: a task, or a subagent, shell job or service beneath one."
   @type node_t :: %{
-          required(:item) => Entry.t() | Subagent.t() | Starting.t(),
+          required(:item) => Entry.t() | Subagent.t() | Starting.t() | JobRecord.t(),
           required(:depth) => non_neg_integer(),
           required(:parent) => pid() | nil,
           required(:parent_seq) => non_neg_integer() | nil,
@@ -295,11 +296,12 @@ defmodule MingaEditor.Agent.Tasks do
   def attention_node?(%{item: %Starting{} = start}), do: Starting.state(start) == :failed
   def attention_node?(node), do: node_state(node) == :needs_you
 
-  @doc "How many tasks and subagents show each state, for the drawer header."
+  @doc "How many tasks and subagents show each state, for the drawer header. Shell jobs are rows, not tasks, so they are not counted."
   @spec counts(t()) :: %{Entry.state() => pos_integer()}
   def counts(%__MODULE__{} = tasks) do
     tasks
     |> tree()
+    |> Enum.reject(&match?(%{item: %JobRecord{}}, &1))
     |> Enum.map(&node_state/1)
     |> Enum.reject(&is_nil/1)
     |> Enum.frequencies()
@@ -308,7 +310,7 @@ defmodule MingaEditor.Agent.Tasks do
   @doc """
   The tasks as a tree, flattened in display order.
 
-  Top-level tasks come needs-you first, then working, waiting, stopped, failed and done, the most recently changed first within a state. Each task is followed by its subagents, foreground subagents before background ones, at depth 1. A session without a goal yet (`Entry.goal?/1`) is not shown.
+  Top-level tasks come needs-you first, then working, waiting, stopped, failed and done, the most recently changed first within a state. Each task is followed by its subagents, foreground subagents before background ones, then the shell jobs and services its session runs, oldest first, all at depth 1. A session without a goal yet (`Entry.goal?/1`) is not shown.
   """
   @spec tree(t()) :: [node_t()]
   def tree(%__MODULE__{starting: starting} = tasks) do
@@ -348,10 +350,13 @@ defmodule MingaEditor.Agent.Tasks do
     do: Map.filter(entries, fn {_pid, entry} -> Entry.goal?(entry) end)
 
   @spec subagent_nodes(Entry.t(), %{(pid() | nil) => [Entry.t()]}) :: [node_t()]
-  defp subagent_nodes(%Entry{pid: pid, seq: seq, task_id: task, subagents: foreground}, children) do
+  defp subagent_nodes(
+         %Entry{pid: pid, seq: seq, task_id: task, subagents: foreground, jobs: jobs},
+         children
+       ) do
     background = children |> Map.get(pid, []) |> Enum.sort_by(& &1.seq)
 
-    Enum.map(foreground ++ background, fn item ->
+    Enum.map(foreground ++ background ++ jobs, fn item ->
       %{item: item, depth: 1, parent: pid, parent_seq: seq, parent_task_id: task}
     end)
   end
@@ -360,6 +365,7 @@ defmodule MingaEditor.Agent.Tasks do
   defp node_state(%{item: %Entry{} = entry}), do: Entry.state(entry)
   defp node_state(%{item: %Starting{} = start}), do: Starting.state(start)
   defp node_state(%{item: %Subagent{state: state}}), do: state
+  defp node_state(%{item: %JobRecord{}}), do: :working
 
   @spec root?(Entry.t(), %{pid() => Entry.t()}) :: boolean()
   defp root?(%Entry{parent: nil}, _entries), do: true

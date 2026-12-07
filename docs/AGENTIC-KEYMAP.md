@@ -493,7 +493,7 @@ If you used a build that kept old edits staged, `*Messages*` names the directory
 
 ## In the tasks drawer
 
-You are here after `SPC a a`, or after clicking the modeline's needs-you segment. The drawer at the bottom of the window lists every task Minga is working on, needs-you first, with subagents beneath the task that started them. A drawer that opens while a task needs you starts on that task, so its keys answer it at once. Nothing in the drawer takes typed text, so single letters act on the selected task, and leader keys still work.
+You are here after `SPC a a`, or after clicking the modeline's needs-you segment. The drawer at the bottom of the window lists every task Minga is working on, needs-you first, with subagents beneath the task that started them, followed by the shell jobs and services that task's session runs. A drawer that opens while a task needs you starts on that task, so its keys answer it at once. Nothing in the drawer takes typed text, so single letters act on the selected task, and leader keys still work.
 
 | Keys | Action |
 |------|--------|
@@ -508,7 +508,7 @@ You are here after `SPC a a`, or after clicking the modeline's needs-you segment
 | `r` | Retry a waiting, failed or stopped task |
 | `o` | Show the task's recent tool results in `*minga-output*` |
 | `i` | Inspect the task: open its conversation |
-| `x` | Stop the task's turn, after asking; `y` stops it, `n` keeps it running |
+| `x` | Stop the task's turn, after asking; `y` stops it, `n` keeps it running. On a shell job or service row, stop that job at once and leave the task working |
 | `↩` | Open the task's conversation, or its pending reviews when it is done |
 | `esc` | Step back from a diff or output, clear the filter, then close the drawer |
 | `q` | Step back from a diff or output, then close the drawer |

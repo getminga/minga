@@ -58,7 +58,12 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
     assert output.reference.sha256 ==
              "eaa4d3845aacc50b2183d297f70a5f917c717ae06961fabff337ace060ac5219"
 
-    assert output.view == binary_part(bytes, 0, 51_200)
+    # The model reads the first 20 KiB and the last 30 KiB, with a marker where the middle was left out.
+    assert output.view ==
+             binary_part(bytes, 0, 20_480) <>
+               "\n\n[... 83968 bytes of output omitted ...]\n\n" <>
+               binary_part(bytes, 135_168 - 30_720, 30_720)
+
     assert output.presentation == {:truncated, 83_968}
     assert output.selection.kind == :full
     assert output.selection.count == 135_168
@@ -130,7 +135,8 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
     assert selection.total == :unknown
     assert output.reference.bytes > 0
     assert output.reference.bytes <= 65_536
-    assert byte_size(output.view) <= 51_200
+    # 50 KiB of output, the omission marker and the status line.
+    assert byte_size(output.view) <= 51_200 + 256
     assert output.view =~ "capture incomplete: :capture_byte_limit"
 
     assert fetch_all(ctx, output.reference, :error) ==

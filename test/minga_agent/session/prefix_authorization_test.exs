@@ -742,7 +742,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
              Options.set(context.options_name, :agent_tool_permissions, %{"shell" => :ask})
 
     {folder, launch, view} = pinned_task_view(context)
-    command = "awk 'BEGIN { for (i = 0; i < 40000; i++) printf \"x\" }'; exit 42"
+    command = "awk 'BEGIN { for (i = 0; i < 4000; i++) print \"xxxxxxxxx\" }'; exit 42"
 
     session =
       start_session(context,

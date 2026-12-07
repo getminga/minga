@@ -95,6 +95,63 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert is_binary(TasksDrawerEncoder.encode_command(diff))
   end
 
+  test "a task's shell jobs show beneath it with their state and a stop control, and are not counted as tasks" do
+    now = DateTime.utc_now()
+
+    job =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-2",
+        1,
+        %{command: "make build\nmake test", cwd: "/tmp", background?: true, timeout_secs: 30},
+        now
+      )
+
+    service =
+      MingaAgent.Session.JobLedger.Record.admit(
+        "job-3",
+        1,
+        %{
+          command: "mix phx.server",
+          cwd: "/tmp",
+          background?: false,
+          timeout_secs: 30,
+          name: "web",
+          ready: %{pattern: "Running", port: nil}
+        },
+        now
+      )
+      |> MingaAgent.Session.JobLedger.Record.readiness(:ready)
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(self(), 0, title: "Build the API")
+      |> Tasks.observe(self(), {:status_changed, :tool_executing}, 1)
+      |> Tasks.observe(self(), {:jobs_changed, [job, service]}, 2)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+
+    model =
+      TasksDrawerBuilder.build(tasks, drawers, DateTime.to_unix(now, :millisecond), true, nil)
+
+    assert [
+             %{title: "Build the API", depth: 0},
+             %{
+               id: job_row,
+               title: "make build",
+               depth: 1,
+               words: "Job · job-2",
+               actions: [{"x", "Stop"}]
+             },
+             %{title: "web", depth: 1, words: "Service · ready · job-3", actions: [{"x", "Stop"}]}
+           ] = model.rows
+
+    assert {pid, %{id: "job-2"}} = TasksDrawerBuilder.job_for(tasks, job_row)
+    assert pid == self()
+    assert TasksDrawerBuilder.job_for(tasks, "t1") == nil
+    assert Tasks.counts(tasks) |> Map.values() |> Enum.sum() == 1
+    assert is_binary(TasksDrawerEncoder.encode_command(model))
+  end
+
   test "a pending clarification offers Answer rather than approval or save-wait actions" do
     {:ok, question} = MingaAgent.Question.new("Which language should I use?", ["Elixir", "Rust"])
 

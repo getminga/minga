@@ -61,6 +61,10 @@ defmodule MingaAgent.Session.JobNotice do
   def validate(_message), do: {:error, :invalid_job_notice}
 
   @spec line(Record.t()) :: String.t()
+  defp line(%Record{name: name} = record) when is_binary(name) do
+    "Service #{name} (#{record.id}, `#{command(record.command)}`) #{outcome(record)}#{output(record)}"
+  end
+
   defp line(%Record{} = record) do
     "Background job #{record.id} (`#{command(record.command)}`) #{outcome(record)}#{output(record)}"
   end

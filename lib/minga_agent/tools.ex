@@ -150,6 +150,7 @@ defmodule MingaAgent.Tools do
       set_worktree(),
       job_status(),
       job_output(),
+      job_input(),
       job_cancel(),
       subagent(),
       git_status(),
@@ -812,15 +813,21 @@ defmodule MingaAgent.Tools do
       name: "shell",
       description: """
       Run a shell command in the session's working root. Returns the combined
-      stdout and stderr with a bounded 51KB preview and a stable fetch_output
-      reference to admitted raw output. Quota exhaustion and interruption are
-      explicit incomplete results. Commands time out after 30 seconds.
-      Use this for running tests, linters, git commands, etc.
+      stdout and stderr: the first 20KB and the last 30KB, with a marker where
+      the middle was left out and lines over 768 bytes cut, plus a stable
+      fetch_output reference to the full retained output (up to 16MB: the first
+      3MB and the last part). Commands time out after 300 seconds by default.
+      A command still running after 60 seconds moves to the background and the
+      call returns its job id; you are told when it ends.
+      Use this for running tests, linters, builds, git commands, etc.
       Use find and grep for broad file discovery and content search.
-      Do not use for interactive commands that require user input.
-      Pass background: true to start the command and return a job handle
-      immediately without waiting for completion. Use job_status and
-      job_output to inspect background jobs.
+      Pass background: true to start the command and return a job id at once.
+      Pass name to start a service (a dev server, a watcher) that runs until
+      it exits or is stopped, with no timeout; add ready with an output
+      pattern, a TCP port, or both, to wait up to 30 seconds for it to be ready.
+      Use job_status and job_output to inspect jobs without waiting,
+      job_input to write to a background job's or service's standard input,
+      and job_cancel to stop one. Foreground commands read no input.
       """,
       parameter_schema: %{
         "type" => "object",
@@ -831,12 +838,30 @@ defmodule MingaAgent.Tools do
           },
           "timeout" => %{
             "type" => "integer",
-            "description" => "Timeout in seconds (default: 30, max: 300)"
+            "description" =>
+              "Timeout in seconds (default: 300, max: 3600). Ignored for a service."
           },
           "background" => %{
             "type" => "boolean",
             "description" =>
-              "When true, start the command in the background and return a stable job handle immediately. Use job_status and job_output to inspect the result. Defaults to false."
+              "When true, start the command in the background and return a stable job id immediately. You are told when it ends. Defaults to false."
+          },
+          "name" => %{
+            "type" => "string",
+            "description" =>
+              "Start the command as a named service that runs until it exits or is stopped (no timeout, no restart). 1 to 48 letters, digits, dots, underscores or hyphens, starting with a letter or digit. Starting a name that is already running replaces it."
+          },
+          "ready" => %{
+            "type" => "object",
+            "description" =>
+              "For a service: what to wait for, up to 30 seconds, before the call returns. Give an output regex, a TCP port on 127.0.0.1, or both (both must pass). A service that is not ready in time keeps running.",
+            "properties" => %{
+              "pattern" => %{"type" => "string", "description" => "Regex matched against output"},
+              "port" => %{
+                "type" => "integer",
+                "description" => "TCP port that accepts a connection"
+              }
+            }
           }
         },
         "required" => ["command"]
@@ -857,16 +882,21 @@ defmodule MingaAgent.Tools do
           timeout_secs = normalize_shell_timeout(args["timeout"])
           background? = args["background"] == true
 
-          with {:ok, cwd} <- ToolRouter.working_dir_result(router_ctx),
+          with {:ok, service} <- shell_service(args),
+               {:ok, cwd} <- ToolRouter.working_dir_result(router_ctx),
                {:ok, env} <- ToolRouter.command_env_result(router_ctx) do
             shell_root = cwd || root
 
-            spec = %{
-              command: args["command"],
-              cwd: shell_root,
-              background?: background?,
-              timeout_secs: timeout_secs
-            }
+            spec =
+              Map.merge(
+                %{
+                  command: args["command"],
+                  cwd: shell_root,
+                  background?: background?,
+                  timeout_secs: timeout_secs
+                },
+                service
+              )
 
             shell_opts = [
               process_backend: process_backend,
@@ -883,12 +913,73 @@ defmodule MingaAgent.Tools do
               context: context
             )
           else
+            {:error, reason} when is_binary(reason) -> {:error, reason}
             {:error, reason} -> {:error, inspect(reason)}
           end
         end
       end
     )
   end
+
+  @service_name ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,47}\z/
+
+  # A name makes the call a service; `ready` only means something for a service. Everything is checked before the
+  # command is admitted, so a bad pattern or port never starts anything.
+  @spec shell_service(map()) :: {:ok, map()} | {:error, String.t()}
+  defp shell_service(%{"name" => name} = args) when is_binary(name) and name != "" do
+    with :ok <- check_service_name(name),
+         {:ok, ready} <- ready_condition(Map.get(args, "ready")) do
+      {:ok, %{name: name, ready: ready}}
+    end
+  end
+
+  defp shell_service(%{"ready" => ready}) when is_map(ready) and map_size(ready) > 0,
+    do: {:error, "ready applies only to a service: pass name as well."}
+
+  defp shell_service(_args), do: {:ok, %{}}
+
+  @spec check_service_name(String.t()) :: :ok | {:error, String.t()}
+  defp check_service_name(name) do
+    if Regex.match?(@service_name, name),
+      do: :ok,
+      else:
+        {:error,
+         "Invalid service name: use 1 to 48 letters, digits, dots, underscores or hyphens, starting with a letter or digit."}
+  end
+
+  @spec ready_condition(term()) :: {:ok, JobRecord.ready_condition() | nil} | {:error, String.t()}
+  defp ready_condition(nil), do: {:ok, nil}
+
+  defp ready_condition(ready) when is_map(ready) do
+    pattern = blank_to_nil(Map.get(ready, "pattern"))
+    port = Map.get(ready, "port")
+
+    cond do
+      pattern == nil and port == nil ->
+        {:ok, nil}
+
+      pattern != nil and not is_binary(pattern) ->
+        {:error, "ready.pattern must be a string."}
+
+      port != nil and not (is_integer(port) and port in 1..65_535) ->
+        {:error, "ready.port must be an integer from 1 to 65535."}
+
+      pattern != nil and match?({:error, _}, Regex.compile(pattern)) ->
+        {:error,
+         "ready.pattern is not a valid regex: #{inspect(elem(Regex.compile(pattern), 1))}"}
+
+      true ->
+        {:ok, %{pattern: pattern, port: port}}
+    end
+  end
+
+  defp ready_condition(_ready), do: {:error, "ready must be an object with pattern and/or port."}
+
+  @spec blank_to_nil(term()) :: term()
+  defp blank_to_nil(text) when is_binary(text),
+    do: if(String.trim(text) == "", do: nil, else: text)
+
+  defp blank_to_nil(other), do: other
 
   @spec set_worktree() :: Spec.t()
   defp set_worktree do
@@ -968,6 +1059,23 @@ defmodule MingaAgent.Tools do
   end
 
   @spec start_job(pid(), JobRecord.t(), keyword()) :: {:ok, term()} | {:error, term()}
+  defp start_job(owner, %JobRecord{name: name} = record, opts) when is_binary(name) do
+    case JobOwner.start_service(owner, record, Keyword.fetch!(opts, :shell_opts)) do
+      {:running, readiness} ->
+        {:ok, service_started_text(record, readiness)}
+
+      {:settled, result, {outcome, exit_code}} ->
+        {:error,
+         "Service #{name} (#{record.id}) exited: #{outcome}#{exit_words(exit_code)}.\n" <>
+           result_view(result)}
+
+      {:error, reason} ->
+        {:error, "Failed to start service #{name}: #{inspect(reason)}"}
+    end
+  catch
+    :exit, reason -> {:error, "Shell job owner is unavailable: #{inspect(reason)}"}
+  end
+
   defp start_job(owner, %JobRecord{background?: true} = record, opts) do
     # A background job outlives this tool call, so it must not stream into the call's output.
     case JobOwner.start_background(owner, record, Keyword.fetch!(opts, :shell_opts)) do
@@ -989,6 +1097,9 @@ defmodule MingaAgent.Tools do
       {:error, reason} ->
         {:error, "Failed to start shell job: #{inspect(reason)}"}
 
+      {:backgrounded, id} ->
+        backgrounded_output(id)
+
       {:settled, result, verdict} ->
         case retained_process_result(result, Keyword.fetch!(opts, :context)) do
           {tag, %Output{} = output} -> {tag, Output.with_job_verdict(output, verdict)}
@@ -998,6 +1109,46 @@ defmodule MingaAgent.Tools do
   catch
     :exit, reason -> {:error, "Shell job owner is unavailable: #{inspect(reason)}"}
   end
+
+  @spec service_started_text(JobRecord.t(), JobRecord.readiness()) :: String.t()
+  defp service_started_text(%JobRecord{name: name, id: id}, readiness) do
+    state =
+      case readiness do
+        :none -> "running (no readiness condition was given)"
+        :ready -> "running and ready"
+        :timed_out -> "running but not ready after 30 seconds; it was left running"
+      end
+
+    "Service #{name} started as #{id}: #{state}.\n" <>
+      "Use job_output(\"#{id}\") to read its output, job_input to write to it, and job_cancel to stop it. You are told when it exits."
+  end
+
+  # The call's own capture key holds the job's output capture, which keeps streaming, so the handle is returned as an
+  # unretained output instead of being stored under the same key.
+  @spec backgrounded_output(JobRecord.id()) :: {:ok, Output.t()} | {:error, String.t()}
+  defp backgrounded_output(id) do
+    text =
+      "The command was still running after 60 seconds, so it moved to the background as job #{id}. " <>
+        "Use job_output(\"#{id}\") to read its output so far and job_cancel to stop it. You are told when it ends."
+
+    {:ok, range} =
+      MingaAgent.Tool.Output.Range.new(:full, :bytes, 0, byte_size(text), byte_size(text))
+
+    case Output.new(text, :complete, range) do
+      {:ok, output} -> {:ok, output}
+      {:error, :invalid_output} -> {:error, text}
+    end
+  end
+
+  @spec exit_words(integer() | nil) :: String.t()
+  defp exit_words(nil), do: ""
+  defp exit_words(code), do: ", exit #{code}"
+
+  @spec result_view(term()) :: String.t()
+  defp result_view({_tag, %Output{view: view}}), do: view
+  defp result_view({_tag, text}) when is_binary(text), do: text
+  defp result_view({:error, {:incomplete, _reason, text}}) when is_binary(text), do: text
+  defp result_view(_result), do: ""
 
   @spec job_admission_message(admission_error()) :: String.t()
   defp job_admission_message({:job_limit, :session, limit}),
@@ -1049,9 +1200,11 @@ defmodule MingaAgent.Tools do
     Spec.new!(
       name: "job_output",
       description: """
-      Retrieve the output of a finished shell job. Returns a bounded preview
-      and, when the output was retained, a reference to pass to fetch_output
-      for exact byte ranges of the full output. The job must have finished.
+      Read a shell job's output. For a running job or service, returns the
+      live view so far (the first 20KB and the last 30KB). For a finished job,
+      returns a bounded preview and, when the output was retained, a reference
+      to pass to fetch_output for the full output. Reading never waits and
+      never consumes the notice you get when a background job ends.
       """,
       parameter_schema: job_id_schema(),
       source: :builtin,
@@ -1065,9 +1218,8 @@ defmodule MingaAgent.Tools do
 
         fn args ->
           case fetch_job(job_session, args["job_id"]) do
-            {:ok, %JobRecord{status: :running}} ->
-              {:error,
-               "Job is still running. Wait for completion or use job_status to check progress."}
+            {:ok, %JobRecord{status: :running} = record} ->
+              live_job_output(job_session, record)
 
             {:ok, record} ->
               {:ok, format_job_output(record)}
@@ -1080,13 +1232,115 @@ defmodule MingaAgent.Tools do
     )
   end
 
+  @spec live_job_output(GenServer.server(), JobRecord.t()) :: {:ok, String.t()}
+  defp live_job_output(session, %JobRecord{id: id} = record) do
+    view =
+      case MingaAgent.Session.job_live_output(session, id) do
+        {:ok, "", _summary} -> "(no output yet)"
+        {:ok, view, _summary} -> view
+        {:error, :job_not_found} -> "(the job just ended; call job_output again for its result)"
+      end
+
+    {:ok,
+     Enum.join(
+       ["Job: #{id}", "Status: #{live_status(record)} (still running; output so far)", view],
+       "\n"
+     )}
+  catch
+    :exit, _reason -> {:ok, "Job: #{id}\nStatus: running\n(the session is not responding)"}
+  end
+
+  @spec live_status(JobRecord.t()) :: String.t()
+  defp live_status(%JobRecord{readiness: :ready}), do: "running, ready"
+  defp live_status(%JobRecord{readiness: :waiting}), do: "running, waiting to be ready"
+  defp live_status(%JobRecord{readiness: :timed_out}), do: "running, not ready in time"
+  defp live_status(%JobRecord{}), do: "running"
+
+  @spec job_input() :: Spec.t()
+  defp job_input do
+    Spec.new!(
+      name: "job_input",
+      description: """
+      Write text to the standard input of a running background job or
+      service. Pass close: true to close its input afterwards (end of file).
+      Foreground commands read no input.
+      """,
+      parameter_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "job_id" => %{"type" => "string", "description" => "The job id returned by shell"},
+          "input" => %{
+            "type" => "string",
+            "description" => "Text to write; include a trailing newline to send a line"
+          },
+          "close" => %{
+            "type" => "boolean",
+            "description" => "Close the job's input after writing. Defaults to false."
+          }
+        },
+        "required" => ["job_id", "input"]
+      },
+      source: :builtin,
+      category: :shell,
+      approval_level: :ask,
+      capabilities: [:run_shell],
+      context_requirements: [:tool_context],
+      build: fn context ->
+        job_session = job_session(context)
+
+        fn args ->
+          send_job_input(job_session, args["job_id"], args["input"], args["close"] == true)
+        end
+      end
+    )
+  end
+
+  @max_job_input_bytes 65_536
+
+  @spec send_job_input(GenServer.server() | nil, term(), term(), boolean()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp send_job_input(nil, _job_id, _input, _close?), do: {:error, @no_job_session}
+
+  defp send_job_input(_session, _job_id, input, _close?)
+       when not is_binary(input) or byte_size(input) > @max_job_input_bytes,
+       do: {:error, "input must be a string of at most #{@max_job_input_bytes} bytes."}
+
+  defp send_job_input(session, job_id, input, close?) when is_binary(job_id) do
+    case MingaAgent.Session.send_job_input(session, job_id, input, close?) do
+      :ok ->
+        closed = if close?, do: " and closed its input", else: ""
+        {:ok, "Wrote #{byte_size(input)} bytes to #{job_id}#{closed}."}
+
+      {:error, :job_not_found} ->
+        {:error, "Job not found: #{job_id}"}
+
+      {:error, :already_terminal} ->
+        {:error, "Job already finished. Use job_output to read its result."}
+
+      {:error, :no_input} ->
+        {:error,
+         "#{job_id} was started in the foreground and reads no input. Start it with background: true or a name to write to it."}
+
+      {:error, :input_not_ready} ->
+        {:error, "#{job_id} is still starting; try again in a moment."}
+
+      {:error, :input_closed} ->
+        {:error, "#{job_id} no longer reads input."}
+    end
+  catch
+    :exit, _reason -> {:error, job_admission_message(:session_unavailable)}
+  end
+
+  defp send_job_input(_session, job_id, _input, _close?),
+    do: {:error, "Job not found: #{inspect(job_id)}"}
+
   @spec job_cancel() :: Spec.t()
   defp job_cancel do
     Spec.new!(
       name: "job_cancel",
       description: """
-      Cancel a running shell job. The job's process tree is terminated and
-      the job transitions to the cancelled terminal state.
+      Stop a running shell job or service. Its process group gets TERM, then
+      KILL one second later, and the job ends as cancelled.
       """,
       parameter_schema: job_id_schema(),
       source: :builtin,
@@ -1160,16 +1414,24 @@ defmodule MingaAgent.Tools do
 
     [
       "Job: #{record.id}",
-      "Status: #{JobRecord.status_name(record)}",
+      if(record.name, do: "Service: #{record.name}"),
+      "Status: #{status_words(record)}",
       "Command: #{record.command}",
       "Started: #{DateTime.to_iso8601(record.started_at)}",
       "Elapsed: #{elapsed_ms}ms",
       if(exit_code != nil, do: "Exit code: #{exit_code}"),
-      "Mode: #{mode}"
+      "Mode: #{mode}",
+      if(JobRecord.running?(record),
+        do: "Input: #{if record.input?, do: "open (job_input writes to it)", else: "none"}"
+      )
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n")
   end
+
+  @spec status_words(JobRecord.t()) :: String.t()
+  defp status_words(%JobRecord{status: :running} = record), do: live_status(record)
+  defp status_words(record), do: Atom.to_string(JobRecord.status_name(record))
 
   # The reference is printed in the exact shape fetch_output accepts.
   @spec format_job_output(JobRecord.t()) :: String.t()
@@ -1888,8 +2150,8 @@ defmodule MingaAgent.Tools do
   # ── Shell execution ───────────────────────────────────────────────────────
 
   @spec normalize_shell_timeout(term()) :: pos_integer()
-  defp normalize_shell_timeout(value) when is_integer(value), do: value |> max(1) |> min(300)
-  defp normalize_shell_timeout(_value), do: 30
+  defp normalize_shell_timeout(value) when is_integer(value), do: value |> max(1) |> min(3_600)
+  defp normalize_shell_timeout(_value), do: 300
 
   # ── Diagnostic feedback ──────────────────────────────────────────────────────
 

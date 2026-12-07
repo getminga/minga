@@ -441,6 +441,58 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       refute File.exists?(target)
     end
 
+    test "a service is confined like a foreground job", ctx do
+      target = Path.join(ctx.outside, "service.txt")
+
+      spec = %{
+        command: "echo escape > #{target}; echo service-up; sleep 30",
+        cwd: ctx.workspace,
+        background?: false,
+        timeout_secs: 20,
+        name: "web",
+        ready: %{pattern: "service-up", port: nil}
+      }
+
+      record = Record.admit("svc", 1, spec, DateTime.utc_now())
+
+      assert {:running, :ready} =
+               JobOwner.start_service(ctx.owner, record, process_backend: RealBackend)
+
+      refute File.exists?(target)
+      assert :ok = JobOwner.cancel(ctx.owner, "svc")
+    end
+
+    test "a foreground job moved to the background stays confined", ctx do
+      target = Path.join(ctx.outside, "auto.txt")
+      release = Path.join(ctx.workspace, "release")
+
+      command =
+        "while [ ! -f release ]; do sleep 0.05; done; echo escape > #{target}; echo ok > inside.txt"
+
+      record = job("auto", command, ctx.workspace, false)
+
+      assert {:backgrounded, "auto"} =
+               JobOwner.start_foreground(ctx.owner, record,
+                 process_backend: RealBackend,
+                 auto_background_ms: 200
+               )
+
+      File.write!(release, "")
+      assert_receive {:job_settled, "auto", 1, _status, _code, _output}, 20_000
+
+      refute File.exists?(target)
+      assert File.exists?(Path.join(ctx.workspace, "inside.txt"))
+    end
+
+    test "a background job reads the input it is sent through the sandbox", ctx do
+      record = job("input", "read line; echo got:$line", ctx.workspace, true)
+      assert :ok = JobOwner.start_background(ctx.owner, record, process_backend: RealBackend)
+
+      assert :ok = send_when_ready(ctx.owner, "input", "hello\n")
+      assert_receive {:job_settled, "input", 1, :completed, 0, %{preview: preview}}, 20_000
+      assert preview =~ "got:hello"
+    end
+
     test "find and grep run read-only: they see the project and cannot reach outside it", ctx do
       File.write!(Path.join(ctx.workspace, "needle.txt"), "needle in a haystack\n")
 
@@ -450,6 +502,18 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
                )
 
       assert found =~ "needle.txt"
+    end
+  end
+
+  # The job hands over its input port once its command starts.
+  defp send_when_ready(owner, id, data, attempts \\ 500) do
+    case JobOwner.send_input(owner, id, data) do
+      {:error, :input_not_ready} when attempts > 0 ->
+        Process.sleep(10)
+        send_when_ready(owner, id, data, attempts - 1)
+
+      other ->
+        other
     end
   end
 end
