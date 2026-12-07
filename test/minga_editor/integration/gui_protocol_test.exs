@@ -1458,7 +1458,7 @@ defmodule Minga.Integration.GUIProtocolTest do
         path: "SPC a",
         breadcrumb: [
           %{key: "SPC", label: "", path: "SPC"},
-          %{key: "a", label: "Minga", path: "SPC a"}
+          %{key: "a", label: "Agent", path: "SPC a"}
         ],
         count: %{text: "· 1 needs you", tone: :needs_you},
         hints: [%{key: "⌫", label: "back"}, %{key: "esc", label: "close"}],
@@ -1497,7 +1497,7 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       assert decoded["breadcrumb"] == [
                %{"key" => "SPC", "label" => "", "path" => "SPC"},
-               %{"key" => "a", "label" => "Minga", "path" => "SPC a"}
+               %{"key" => "a", "label" => "Agent", "path" => "SPC a"}
              ]
 
       assert decoded["hints"] == [

@@ -223,7 +223,7 @@ defmodule Minga.Storyboard.MingaStateTest do
           {"↩", :tasks_drawer},
           {"j ↩", :minibuffer},
           {"SPC a a", :tasks_drawer},
-          {"SPC a n", :minibuffer}
+          {"SPC a t", :minibuffer}
         ] do
       session = Registry.drive("minga.review.empty")
 

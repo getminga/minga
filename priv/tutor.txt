@@ -225,8 +225,8 @@ Minga has a built-in AI agent you can chat with for help:
 
       SPC a v   toggle the agent panel
       SPC a a   open the tasks drawer, every task Minga is working on
-      SPC a n   start a new task: type what Minga should do
-      SPC a S n start a new, empty agent session
+      SPC a n   start a new, empty agent conversation
+      SPC a t   start a new task: type what Minga should do
       SPC a ?   ask about line or selection inline
       SPC a e   rewrite selection inline
       SPC a m   move file to workspace

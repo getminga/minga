@@ -220,7 +220,7 @@ struct GUIWhichKeyDecoderTests {
         appendString16(&data, "SPC a") // path
         data.append(2) // crumb count
         appendString8(&data, "SPC"); appendString16(&data, ""); appendString16(&data, "SPC")
-        appendString8(&data, "a"); appendString16(&data, "Minga"); appendString16(&data, "SPC a")
+        appendString8(&data, "a"); appendString16(&data, "Agent"); appendString16(&data, "SPC a")
         appendString16(&data, "· 1 needs you") // count
         data.append(1) // count tone: needs you
         data.append(1) // hint count
@@ -256,7 +256,7 @@ struct GUIWhichKeyDecoderTests {
 
         #expect(model.visible == true)
         #expect(model.path == "SPC a")
-        #expect(model.breadcrumb == [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")])
+        #expect(model.breadcrumb == [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")])
         #expect(model.count == "· 1 needs you")
         #expect(model.countTone == .needsYou)
         #expect(model.hints == [.init(key: "⌫", label: "back")])

@@ -149,7 +149,7 @@ extension PreviewRegistry {
     static func whichKeyPreview() -> some View {
         let theme = PreviewFixtures.theme()
         let model = whichKeyModel(path: "SPC", crumbs: [.init(key: "SPC", label: "Leader", path: "SPC")], count: "", entries: [
-            .init(kind: 1, key: "a", label: "Minga ›", section: "Groups", count: "· 1 needs you", countTone: .needsYou),
+            .init(kind: 1, key: "a", label: "Agent ›", section: "Groups", count: "· 1 needs you", countTone: .needsYou),
             .init(kind: 1, key: "s", label: "Search ›", section: "Groups"),
             .init(kind: 1, key: "c", label: "Code ›", section: "Groups", count: "· 1 error", countTone: .error),
             .init(kind: 1, key: "f", label: "Files ›", section: "Groups"),
@@ -183,13 +183,14 @@ extension PreviewRegistry {
         let theme = PreviewFixtures.theme()
         let model = whichKeyModel(
             path: "SPC a",
-            crumbs: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+            crumbs: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
             count: "· 1 \(SpineState.needsYou.word.lowercased())",
             entries: [
                 .init(kind: 0, key: "a", label: "Tasks", section: "Tasks", count: "· 1 \(SpineState.needsYou.word.lowercased())", countTone: .needsYou),
-                .init(kind: 0, key: "n", label: "New task", section: "Tasks"),
+                .init(kind: 0, key: "t", label: "New task", section: "Tasks"),
                 .init(kind: 0, key: "i", label: "Inspect subagent", section: "Tasks"),
                 .init(kind: 0, key: "s", label: "Stop", section: "Tasks", platformKey: "⌘."),
+                .init(kind: 0, key: "n", label: "New conversation", section: "Conversation"),
                 .init(kind: 0, key: "v", label: "Conversation split", section: "Conversation"),
                 .init(kind: 0, key: "?", label: "Ask about this", section: "Conversation"),
                 .init(kind: 0, key: "e", label: "Rewrite selection", section: "Conversation"),

@@ -407,7 +407,7 @@ Minga always opens in the editor, at a project, so the place you land depends on
 | `minga foo.ex` | The file, open in its project |
 | `minga` outside any project | The home with your recent projects, numbered |
 
-The agent is a key away from any of these: `SPC a n` starts a task, and the home lists the project's tasks.
+The agent is a key away from any of these: `SPC a n` starts a conversation, `SPC a t` starts a task, and the home lists the project's tasks.
 
 ### Migrating from `:startup_view`
 

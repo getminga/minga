@@ -106,6 +106,12 @@ defmodule MingaEditor.Window do
     }
   end
 
+  @doc "Records the pane a conversation returns to when it closes."
+  @spec set_launched_from(t(), id()) :: t()
+  def set_launched_from(%__MODULE__{} = window, launching_id)
+      when is_integer(launching_id) and launching_id > 0,
+      do: %{window | launched_from: launching_id}
+
   @doc "Creates a peek as a separate semantic window."
   @spec new_subagent_peek(id(), Content.peek_ref(), Viewport.t()) :: t()
   def new_subagent_peek(id, ref, %Viewport{} = viewport) do

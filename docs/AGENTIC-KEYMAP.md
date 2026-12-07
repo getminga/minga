@@ -135,15 +135,15 @@ Help pages open below the current pane. Press `q`, `Esc`, or `SPC b d` in Help t
 
 Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a sidebar name, then press Enter or click its row. Hidden sidebars from enabled extensions appear in the list. Select the active sidebar again to close it.
 
-**Minga (`SPC a`)**
+**Agent (`SPC a`)**
 
 | Keys | Action |
 |------|--------|
 | `SPC a a` | Open the [tasks drawer](#in-the-tasks-drawer), or close it when it has the keyboard |
-| `SPC a v` | Open the conversation beside your file, or close the focused conversation. From a source jump, reopen the same conversation and its unsent draft |
+| `SPC a v` | Open the conversation beside your file, or close the focused conversation. With no file in front, such as on the project home, the conversation fills the window, and closing it returns to the home. From a source jump, reopen the same conversation and its unsent draft |
 | `SPC a i` | Inspect the subagents of the conversation's latest `task` call beside it |
-| `SPC a n` | New task: start beside what you are doing, with any Visual selection captured as context |
-| `SPC a S n` | New, empty agent session in the conversation |
+| `SPC a n` | New conversation: a new, empty agent session with the composer focused. Like `SPC a v`, it fills the window when no file is in front |
+| `SPC a t` | New task: start beside what you are doing, with any Visual selection captured as context |
 | `SPC a S f` | Choose a folder-blocked tool step and open a new conversation with the original request as an unsent draft |
 | `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the conversation shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too |
 | `SPC a ?` | Ask about the current line or the selection, inline |
@@ -323,7 +323,7 @@ The cumulative file comparison in the agent view is read-only. Use the task revi
 
 With mouse reporting enabled, click a change to select it or click a shortcut's key or label to run its action. Keep all still asks for confirmation. The file split keeps its normal Vim bindings.
 
-When there is nothing to review, **Show tasks** is selected first. Use `j` or `↓` and `k` or `↑` to move between it and **New task**, then press `↩` to run the selected action. The direct shortcuts `SPC a a` and `SPC a n` still work.
+When there is nothing to review, **Show tasks** is selected first. Use `j` or `↓` and `k` or `↑` to move between it and **New task**, then press `↩` to run the selected action. The direct shortcuts `SPC a a` and `SPC a t` still work.
 
 In a terminal, press `?` or click **More** when the bottom border shows a compact set of hints. The temporary list shows every offered action with its complete key and label. When the list needs more than one page, press `>` or click **Next** (or `>`) to cycle through the pages. Press `Esc` or `?` to return to the same selected change, or use `q` to close the review.
 

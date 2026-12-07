@@ -16,16 +16,16 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   @spec open(EditorState.t(), Conversation.id(), arrival()) :: EditorState.t()
   def open(%EditorState{} = state, id, arrival \\ :fetch) do
     with {:ok, _conversation} <- Conversations.fetch(state, id),
-         {mounted, {window, _}} <- find_or_split(state, id),
+         {mounted, {window, _}, placement} <- find_or_split(state, id),
          {:ok, focused} <- WindowFocus.focus_result(mounted, window, arrival) do
-      activate(focused, id, arrival)
+      focused |> fill_window(window, placement) |> activate(id, arrival)
     else
       _unavailable -> unavailable(state)
     end
   end
 
   @spec find_or_split(EditorState.t(), Conversation.id()) ::
-          {EditorState.t(), {Window.id(), Window.t()} | nil}
+          {EditorState.t(), {Window.id(), Window.t()} | nil, :mounted | :found}
   defp find_or_split(state, id) do
     case Windows.find_conversation(state.workspace.windows, id) do
       nil ->
@@ -33,12 +33,19 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
         # that pane when another conversation is chosen; never rebuild the source tree.
         state = close_visible(state, :replace)
         state = state |> LayoutPreset.apply(:agent_right, id) |> Layout.fit_windows()
-        {state, Windows.find_conversation(state.workspace.windows, id)}
+        {state, Windows.find_conversation(state.workspace.windows, id), :mounted}
 
       found ->
-        {state, found}
+        {state, found, :found}
     end
   end
+
+  # A conversation launched from a pane with no file takes that pane's place, once focus has left it.
+  @spec fill_window(EditorState.t(), Window.id(), :mounted | :found) :: EditorState.t()
+  defp fill_window(state, window, :mounted),
+    do: state |> LayoutPreset.fill_empty_launcher(window) |> Layout.fit_windows()
+
+  defp fill_window(state, _window, :found), do: state
 
   @doc "Installs the focused conversation's presentation and starts its ordered arrival."
   @spec activate(EditorState.t(), Conversation.id(), arrival()) :: EditorState.t()
@@ -99,38 +106,81 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
 
     case state.workspace.windows.active do
       ^window_id ->
-        state |> Agent.scope_unfocus_input() |> return_and_remove(window_id, launching_id)
+        state |> Agent.scope_unfocus_input() |> return_and_remove(window_id, launching_id, intent)
 
       _source when intent == :replace ->
         # An explicit switch opens the next conversation from the currently focused pane.
-        remove(state, window_id)
+        state |> keep_ordinary_pane(window_id, launching_id) |> remove(window_id)
 
       _source ->
-        return_and_remove(state, window_id, launching_id)
+        return_and_remove(state, window_id, launching_id, intent)
     end
   end
 
-  @spec return_and_remove(EditorState.t(), Window.id(), Window.id() | nil) :: EditorState.t()
-  defp return_and_remove(state, window_id, launching_id) do
+  @spec return_and_remove(EditorState.t(), Window.id(), Window.id() | nil, :close | :replace) ::
+          EditorState.t()
+  defp return_and_remove(state, window_id, launching_id, intent) do
     case return_window(state.workspace.windows, launching_id) do
-      nil ->
-        state = %{state | workspace: SessionState.enter_home(state.workspace, [])}
-        MingaEditor.Agent.ConnectionSetup.retire_prompt(state)
-
-      source ->
-        case WindowFocus.focus_result(state, source) do
-          {:ok, focused} -> remove(focused, window_id)
-          {:error, _reason} -> state
-        end
+      nil -> return_to_empty_pane(state, window_id, intent)
+      source -> focus_and_remove(state, source, window_id)
     end
   end
 
-  @doc "Focuses the conversation's source without closing the conversation or moving its cursor."
+  # A conversation that fills the window gives back the empty pane it replaced, under the same id, which
+  # shows the home the workspace still holds. Focus moves the ordinary way first, so leaving the
+  # conversation runs as it does beside a file.
+  @spec return_to_empty_pane(EditorState.t(), Window.id(), :close | :replace) :: EditorState.t()
+  defp return_to_empty_pane(state, window_id, intent) do
+    case mount_source(state, window_id) do
+      {:ok, mounted, source} ->
+        mounted
+        |> focus_and_remove(source, window_id)
+        |> home_after(intent)
+        |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+
+      :error ->
+        state
+    end
+  end
+
+  # A conversation that fills the window may be the only ordinary pane, for example while a popup has focus.
+  # It gives its empty pane back before it goes, so the next conversation has a pane to open from.
+  @spec keep_ordinary_pane(EditorState.t(), Window.id(), Window.id() | nil) :: EditorState.t()
+  defp keep_ordinary_pane(state, window_id, launching_id) do
+    with nil <- return_window(state.workspace.windows, launching_id),
+         {:ok, mounted, _source} <- mount_source(state, window_id) do
+      mounted
+    else
+      _kept -> state
+    end
+  end
+
+  @spec focus_and_remove(EditorState.t(), Window.id(), Window.id()) :: EditorState.t()
+  defp focus_and_remove(state, source, window_id) do
+    case WindowFocus.focus_result(state, source) do
+      {:ok, focused} -> remove(focused, window_id)
+      {:error, _reason} -> state
+    end
+  end
+
+  # With no home left to show, closing enters a fresh home, as it always has.
+  # A replaced conversation keeps the workspace as it is, because the next conversation takes the pane at once.
+  @spec home_after(EditorState.t(), :close | :replace) :: EditorState.t()
+  defp home_after(%EditorState{workspace: %{launchpad: nil}} = state, :close),
+    do: %{state | workspace: SessionState.enter_home(state.workspace, [])}
+
+  defp home_after(state, _intent), do: state
+
+  @doc """
+  Focuses the conversation's source without closing the conversation or moving its cursor.
+
+  A conversation that fills the window has no pane to return to, so it first gets back the empty pane it replaced, on its left. A file opened from it then shows beside the conversation, as it does when the conversation was opened beside a file.
+  """
   @spec focus_source(EditorState.t()) :: EditorState.t()
   def focus_source(%EditorState{last_conversation: id, workspace: %{windows: windows}} = state)
       when is_binary(id) do
-    with {_id, window} <- Windows.find_conversation(windows, id),
-         source when is_integer(source) <- return_window(windows, window.launched_from) do
+    with {conversation, window} <- Windows.find_conversation(windows, id),
+         {:ok, state, source} <- source_pane(state, conversation, window) do
       state |> Agent.scope_unfocus_input() |> WindowFocus.focus(source)
     else
       _missing -> state
@@ -138,6 +188,24 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   end
 
   def focus_source(%EditorState{} = state), do: state
+
+  @spec source_pane(EditorState.t(), Window.id(), Window.t()) ::
+          {:ok, EditorState.t(), Window.id()} | :error
+  defp source_pane(state, conversation, window) do
+    case return_window(state.workspace.windows, window.launched_from) do
+      nil -> mount_source(state, conversation)
+      source -> {:ok, state, source}
+    end
+  end
+
+  @doc "Mounts an empty pane beside a conversation that fills the window, for a file opened from it."
+  @spec mount_source(EditorState.t(), Window.id()) :: {:ok, EditorState.t(), Window.id()} | :error
+  def mount_source(%EditorState{} = state, conversation) do
+    case LayoutPreset.mount_source(state, conversation) do
+      {:ok, state, source} -> {:ok, Layout.fit_windows(state), source}
+      :error -> :error
+    end
+  end
 
   @doc "Chooses the recorded launcher if it is ordinary, or the first ordinary pane."
   @spec return_window(Windows.t(), Window.id() | nil) :: Window.id() | nil

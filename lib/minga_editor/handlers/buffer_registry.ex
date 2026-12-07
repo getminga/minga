@@ -918,8 +918,21 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       nil ->
         case source_launcher(state.workspace.windows, origin) do
           %Window{} = source -> stage_unmounted_source(state, source, buffer)
-          nil -> {:error, :source_pane_unavailable}
+          nil -> stage_new_source(state, buffer, origin)
         end
+    end
+  end
+
+  # A conversation that fills the window has no pane to return to, so its file opens in a new pane beside it.
+  @spec stage_new_source(state(), pid(), Conversation.id()) ::
+          {:ok, state(), Window.id(), pid() | nil} | {:error, term()}
+  defp stage_new_source(state, buffer, origin) do
+    with {conversation, _window} <- Windows.find_conversation(state.workspace.windows, origin),
+         {:ok, staged, pane} <-
+           MingaEditor.Agent.ConversationWorkflow.mount_source(state, conversation) do
+      stage_unmounted_source(staged, Map.fetch!(staged.workspace.windows.map, pane), buffer)
+    else
+      _unavailable -> {:error, :source_pane_unavailable}
     end
   end
 

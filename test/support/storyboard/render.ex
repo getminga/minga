@@ -407,6 +407,10 @@ defmodule Minga.Test.Storyboard.Render do
     "minibuffer:#{count}#{overflow}"
   end
 
+  # A conversation that fills the window has a composer as wide as the window, so it measures its own fit.
+  defp macos_chrome_key(:agent_chat, %Model{ui: %{split_separators: %{verticals: []}}}),
+    do: "agent_chat:whole"
+
   defp macos_chrome_key(surface, _model), do: Atom.to_string(surface)
 
   # Match Go's leftChromeWidth: the file tree includes its border; other sidebars add a separator.

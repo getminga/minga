@@ -12,7 +12,7 @@ Minga is pre-release, so keys move without deprecation aliases.
 
 Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.md#11-keys-are-chords-and-mnemonics), and every binding follows it, in this order:
 
-1. **Mnemonic leader sequences first.** `SPC`, then the which-key group letter, then the action letter. The groups are `a` Minga, `b` buffers, `c` code, `f` files, `g` git, `h` help, `o` open, `p` project, `q` quit and session, `s` search, `t` toggles, `w` windows.
+1. **Mnemonic leader sequences first.** `SPC`, then the which-key group letter, then the action letter. The groups are `a` agent, `b` buffers, `c` code, `f` files, `g` git, `h` help, `o` open, `p` project, `q` quit and session, `s` search, `t` toggles, `w` windows.
 2. **Vim grammar inside buffers.** Operators, motions, text objects, `]x` / `[x` pairs and the `g` prefix.
 3. **Single mnemonic letters only in special buffers.** `y` yes or keep, `n` no or reject, `r` retry, `o` output, `q` quit, and so on, in buffers where letters are not text.
 4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩`, `⌃↩` and `⌃X ⌃S` in the composer, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
@@ -72,27 +72,28 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 | `SPC b P`, `SPC b <`, `SPC b >` | (tabs are gone) | shipped, retired (69, 70, 71) |
 | `SPC b D`, `SPC b K` | Close other buffers / close all buffers | shipped (63, 64; were described as tabs) |
 
-## Leader `SPC a` (Minga)
+## Leader `SPC a` (Agent)
 
 A dozen everyday keys at the top; the rest live in three groups.
 
 ```
-SPC a  Minga
-  a  Tasks            v  Conversation      r  Review
-  n  New task         i  Inspect           w  Watch
-  s  Stop             y  Keep change       d  Reject change
-  u  Reject all…      ?  Ask about this    e  Rewrite selection
-  W  Why this line    A  Code autobiography
-  q  Queue ›          x  Context ›         S  Session ›
+SPC a  Agent
+  a  Tasks              t  New task           i  Inspect
+  n  New conversation   v  Conversation       r  Review
+  w  Watch              s  Stop               y  Keep change
+  d  Reject change      u  Reject all…        ?  Ask about this
+  e  Rewrite selection  W  Why this line      A  Code autobiography
+  q  Queue ›            x  Context ›          S  Session ›
 ```
 
 | Keys | Action | Status |
 |---|---|---|
 | `SPC a a` | Tasks drawer | shipped (138, was "Toggle agent split") |
-| `SPC a n` | New task (the minibuffer prompt, also from a Visual selection) | shipped (143, was "New local agent session"; that is now `SPC a S n`) |
+| `SPC a n` | New conversation: start a new, empty agent session with the composer focused | shipped (#5293); was New task (143), and before that "New local agent session" |
+| `SPC a t` | New task (the minibuffer prompt, also from a Visual selection) | shipped (#5293); was `SPC a n` (143) |
 | `SPC a s` | Stop; ⌘. on macOS | kept (141) |
 | `SPC a u` | Reject all of a task's changes, after "y/n" | kept key (166), now confirms |
-| `SPC a v` | Conversation split | kept (140) |
+| `SPC a v` | Conversation split; from a window with no file (the project home), the conversation fills the window | kept (140) |
 | `SPC a i` | Inspect a task or subagent in a split | new |
 | `SPC a y` | Keep Minga's change at the cursor or in the selection | new; replaces the proposed `SPC g k` |
 | `SPC a d` | Reject Minga's change at the cursor or in the selection | new; replaces the proposed `SPC g r`; mirrors `y` / `n` in review |
@@ -103,7 +104,6 @@ SPC a  Minga
 | `SPC a W` | Why is this line like this? | shipped; was `SPC g w` (203) |
 | `SPC a A` | Code autobiography | shipped; was `SPC g a` (204) |
 | `SPC a p` / `SPC a P` | (retired; approved edits are live, [ADR-0012](../adr/0012-live-edits.md)) | retired (#4720) |
-| `SPC a t` | (duplicated the split toggle) | shipped, retired (139) |
 | `SPC a Q` | (answer a question; answered from the tasks drawer row) | shipped, retired (164) |
 | `SPC a o` | (moved to `SPC f o`) | shipped, retired (161) |
 
@@ -137,7 +137,6 @@ The modeline answers a stop of the conversation it speaks for: it reads "Minga s
 
 | Keys | Action | Status |
 |---|---|---|
-| `SPC a S n` | Start a new, empty session in the conversation | shipped; was `SPC a n` (143), which is now New task |
 | `SPC a S h` | Resume a session | shipped; was `SPC a h` (149) |
 | `SPC a S R` | Rename the session | shipped; was `SPC a R` (150) |
 | `SPC a S m` | Pick the model | shipped; was `SPC a m` (147) |

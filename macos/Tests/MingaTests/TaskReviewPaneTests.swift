@@ -270,7 +270,7 @@ struct TaskReviewPaneTests {
             ])
         }
         let show = action(3, key: "SPC a a", label: " Show tasks", primary: true)
-        let create = action(4, key: "SPC a n", label: " New task", primary: false)
+        let create = action(4, key: "SPC a t", label: " New task", primary: false)
         let why = "Minga’s changes appear here when a task finishes or asks you to look."
         let nodes = [
             Node(id: "header", parentID: "", kind: .header, line: 0xFFFFFFF0, flags: 0, fields: [
@@ -296,7 +296,7 @@ struct TaskReviewPaneTests {
         // nonzero offer identity despite having no selected change.
         let review = Wire.TaskReview(windowID: 7, generation: 1, offer: 101,
             selectedLine: nil, closedGroups: [], replaceNodes: true, nodes: nodes)
-        let texts = ["  Nothing to review.", "  " + why, "", "SPC a a Show tasks", "SPC a n New task"]
+        let texts = ["  Nothing to review.", "  " + why, "", "SPC a a Show tasks", "SPC a t New task"]
         let content = try windowContent(anchor: 0, resident: true, texts: texts, cursorVisible: false)
         let count = UInt32(texts.count)
         func semantics(row: UInt32, revision: UInt32, eligible: Bool = true) -> GUIResidentSemanticsUpdate {
@@ -355,7 +355,7 @@ struct TaskReviewPaneTests {
         #expect(paneFrame.height == 160)
         #expect(header.height == TaskReviewFit.rowPitch)
         let selected = try #require(parts.first { $0.name == "review.emptySelection" })
-        for (node, key, label) in [(show, "SPC a a", " Show tasks"), (create, "SPC a n", " New task")] {
+        for (node, key, label) in [(show, "SPC a a", " Show tasks"), (create, "SPC a t", " New task")] {
             let keyPart = try #require(parts.first { $0.text == key })
             let labelPart = try #require(parts.first { $0.text == label })
             #expect(keyPart.frame.width > 0 && labelPart.frame.width > 0)

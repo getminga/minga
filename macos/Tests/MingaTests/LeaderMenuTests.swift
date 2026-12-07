@@ -9,7 +9,7 @@ import MingaProtocol
 @MainActor
 struct LeaderMenuTests {
     private let items: [Wire.MenuBarItem] = [
-        .init(path: "a", label: "Minga ›", section: "Groups", kind: 1),
+        .init(path: "a", label: "Agent ›", section: "Groups", kind: 1),
         .init(path: "a a", label: "Agent view", section: "Tasks", kind: 0, command: "toggle_agentic_view"),
         .init(path: "a s", label: "Stop", section: "Tasks", kind: 0, command: "agent_abort", platformKey: "⌘."),
         .init(path: "a q", label: "Queue ›", section: "Conversation", kind: 1),
@@ -85,7 +85,7 @@ struct LeaderMenuTests {
     @Test("a ⌘ key goes to the first item that names it, never to two items")
     func shortcutsAreUnique() {
         let tree = LeaderMenu.tree([
-            .init(path: "a", label: "Minga ›", section: "Groups", kind: 1),
+            .init(path: "a", label: "Agent ›", section: "Groups", kind: 1),
             .init(path: "a s", label: "Stop", kind: 0, command: "agent_abort", platformKey: "⌘."),
             .init(path: "c", label: "Code ›", section: "Groups", kind: 1),
             .init(path: "c s", label: "Also stop", kind: 0, command: "agent_abort", platformKey: "⌘."),

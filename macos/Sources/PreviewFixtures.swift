@@ -173,7 +173,7 @@ public enum PreviewFixtures {
             ]),
             Wire.EmptyStateSection(sectionId: 6, title: "Next", items: [
                 Wire.EmptyStateItem(kind: 2, id: "action-project_find_file", label: "Find a file", detail: "", jumpKey: "", chord: "SPC SPC", icon: "", iconColorRGB: 0),
-                Wire.EmptyStateItem(kind: 2, id: "action-agent_new_session", label: "New task", detail: "", jumpKey: "", chord: "SPC a n", icon: "", iconColorRGB: 0),
+                Wire.EmptyStateItem(kind: 2, id: "action-agent_new_task", label: "New task", detail: "", jumpKey: "", chord: "SPC a t", icon: "", iconColorRGB: 0),
                 Wire.EmptyStateItem(kind: 2, id: "action-toggle_file_tree", label: "File tree", detail: "", jumpKey: "", chord: "SPC o p", icon: "", iconColorRGB: 0),
                 Wire.EmptyStateItem(kind: 2, id: "action-project_switch", label: "Switch project", detail: "", jumpKey: "", chord: "SPC p p", icon: "", iconColorRGB: 0),
             ]),

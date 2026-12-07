@@ -1,9 +1,10 @@
-╭ SPC › a Minga · 1 needs you ─────────────────────────────────────────────────╮
+╭ SPC › a Agent · 1 needs you ─────────────────────────────────────────────────╮
 │ Tasks                   Conversation           Changes                       │
-│ a Tasks · 1 needs you   v Conversation split   r Review task changes · 2     │
-│ n New task              ? Ask about this       y Keep Minga change           │
-│ i Inspect subagent      e Rewrite selection    d Reject Minga change         │
-│ s Stop                  q Queue ›              u Reject all…                 │
+│ a Tasks · 1 needs you   n New conversation     r Review task changes · 2     │
+│ t New task              v Conversation split   y Keep Minga change           │
+│ i Inspect subagent      ? Ask about this       d Reject Minga change         │
+│ s Stop                  e Rewrite selection    u Reject all…                 │
+│                         q Queue ›                                            │
 │                                                                              │
 │ More                                                                         │
 │ x Context ›                                                                  │

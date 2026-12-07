@@ -408,7 +408,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
       row("Minga’s changes appear here when a task finishes or asks you to look.", :meta),
       blank(),
       shortcut_row([{"SPC a a", "Show tasks", :primary_key, :agent_tasks, false}], true),
-      shortcut_row([{"SPC a n", "New task", :key, :agent_new_task, false}])
+      shortcut_row([{"SPC a t", "New task", :key, :agent_new_task, false}])
     ]
   end
 

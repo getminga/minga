@@ -143,10 +143,11 @@ defmodule Minga.Keymap.Defaults do
     {~k(o r), :tree_reveal_active, "Reveal file in tree"},
     {~k(o s), :sidebar_picker, "Sidebars"},
 
-    # ── Minga (SPC a): everyday keys at the top, the rest in three groups ────
+    # ── Agent (SPC a): everyday keys at the top, the rest in three groups ────
     {~k(a a), :agent_tasks, "Tasks"},
     {~k(a i), :agent_inspect_subagent, "Inspect subagent"},
-    {~k(a n), :agent_new_task, "New task"},
+    {~k(a n), :agent_new_session, "New conversation"},
+    {~k(a t), :agent_new_task, "New task"},
     {~k(a s), :agent_abort, "Stop"},
     {~k(a u), :undo_agent_session, "Reject all…"},
     {~k(a d), :reject_minga_change, "Reject Minga change"},
@@ -169,7 +170,6 @@ defmodule Minga.Keymap.Defaults do
     {~k(a x l), :agent_draft_attachments, "List attachments"},
 
     # SPC a S: Session
-    {~k(a S n), :agent_new_session, "New session"},
     {~k(a S f), :agent_folder_recovery, "New conversation in folder…"},
     {~k(a S h), :agent_session_history, "Resume a session"},
     {~k(a S R), :agent_session_rename, "Rename session"},
@@ -210,7 +210,7 @@ defmodule Minga.Keymap.Defaults do
     {~k(h), "Help"},
     {~k(h e), "Extensions"},
     {~k(o), "Open"},
-    {~k(a), "Minga"},
+    {~k(a), "Agent"},
     {~k(a q), "Queue"},
     {~k(a x), "Context"},
     {~k(a S), "Session"},
@@ -229,8 +229,8 @@ defmodule Minga.Keymap.Defaults do
       {"Often", ["SPC", ",", "/", ":"]}
     ],
     "a" => [
-      {"Tasks", ~w(a n i s)},
-      {"Conversation", ~w(v ? e q)},
+      {"Tasks", ~w(a t i s)},
+      {"Conversation", ~w(n v ? e q)},
       {"Changes", ~w(r y d u)},
       {"More", ~w(x S W A)}
     ]

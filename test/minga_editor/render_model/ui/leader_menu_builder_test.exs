@@ -25,7 +25,7 @@ defmodule MingaEditor.RenderModel.UI.LeaderMenuBuilderTest do
   test "items carry the label, the command a click runs, the section and the ⌘ equivalent" do
     items = Map.new(menu(), &{&1.path, &1})
 
-    assert %{label: "Minga", kind: :group, command: ""} = items["a"]
+    assert %{label: "Agent", kind: :group, command: ""} = items["a"]
 
     assert %{label: "Stop", kind: :command, command: "agent_abort", section: "Tasks"} =
              items["a s"]
