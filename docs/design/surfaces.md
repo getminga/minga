@@ -8,6 +8,8 @@ Traffic lights, the small `minga` wordmark, and the centred file name followed b
 
 The title names the focused window, which is what macOS shows in the Window menu, Mission Control and ``⌘` `` switching. There is one modeline, and it follows focus as the title does: its file segment names the focused window's buffer ([ADR-0009](../adr/0009-one-modeline-and-window-labels.md)). While two or more buffer windows are visible, each one shows a one-row label at its top edge with its buffer's name, so a window you are not in is still named; with a single window there is no label. Terminal windows show the buffer and its working directory: `*terminal 2*  ~/code/minga`. The TUI has no title bar; the terminal tab title (OSC 2) carries `retry.ex · minga`.
 
+On Linux the frame belongs to the desktop: a GTK header bar with the same wordmark and title on GNOME, KWin's frame on KDE, and no frame on a tiling window manager ([linux.md](linux.md#the-window-frame)).
+
 When the conversation has focus and no file of its own, leave the title bar's centre and the modeline's file slot empty. The wordmark, mode and task status stay.
 
 When the Review pane has focus on macOS, the title and modeline describe the selected source change instead of repeating the Review buffer name. The TUI still names the focused Review buffer in its modeline, as shown on the terminal review board.
@@ -112,12 +114,12 @@ On macOS the panel puts both decision cards on the same grid. Keys align to the 
 Every screen can be reached and left by mouse, and every click teaches its key. The design was done keyboard first, then each scenario got a mouse path from one of seven patterns. Watch them playing on the design canvas: `Mouse_Video_ModePill`, `Mouse_Video_Modeline_MenuBar`, `Mouse_Video_ActMenu_Chips` and `Mouse_Video_TUI`.
 
 1. **The mode pill is the front door.** Clicking the mode pill opens the top-level which-key; every group, row and breadcrumb in it is clickable, so anything under `SPC` is two or three clicks away. This one pattern covers most leader-only screens.
-2. **The macOS menu bar mirrors the `SPC` groups.** The Minga menu and its siblings list the same groups and actions as which-key, with the key sequence dimmed in each item title (a native menu cannot draw a key sequence as a shortcut). Both come from the same scope tries, so they cannot drift. The terminal has no menu bar; the mode pill is its path.
+2. **The macOS menu bar mirrors the `SPC` groups.** The Minga menu and its siblings list the same groups and actions as which-key, with the key sequence dimmed in each item title (a native menu cannot draw a key sequence as a shortcut). Both come from the same scope tries, so they cannot drift. The terminal and Linux have no menu bar; the mode pill is their path ([linux.md](linux.md#no-menu-bar)).
 3. **Every actionable modeline segment is clickable.** Needs-you opens the tasks drawer, the file name opens the switcher, `change 1/2` jumps to the change, Minga opens the conversation, diagnostics open the list, git opens status. On macOS a hover shows what the segment means and its key ("1 task needs you · SPC a a"); in the terminal the echo line says it instead when it fits. More opens the same focused inspection as `SPC h m`.
 4. **Right-click opens the act menu,** the same menu as `g.` and `⌃.`, on whatever is under the pointer. There is no separate context menu.
 5. **Prompts show clickable chips.** Confirmations and minibuffer prompts draw their answers as chips (`y Reject`, `n Keep it`, `esc Cancel`, `s` / `d` on quit). Prompts are transient, so showing keys there keeps principle 10.
 6. **Drawer header hints are buttons,** and lists get `‹ ›` arrows for next and previous (quickfix, search matches, command blocks). Clicking outside a transient closes it.
-7. **Quitting by mouse:** the window close button, ⌘Q or Minga › Quit on macOS; the `q Quit` row in which-key in the terminal.
+7. **Quitting by mouse:** the window close button, ⌘Q or Minga › Quit on macOS; the `q Quit` row in which-key in the terminal; the window close button or the `q Quit` row on Linux.
 
 **Keyboard only, by design:** composed Vim grammar is not a place you go, so it has no click: operators with motions, counts and `.` repeat, text objects (`ih`, `ah`, `ic`, `ac`), ex ranges and commands (`:'<,'>Minga keep`, `:cdo`) and macros and registers. What they do is still reachable by mouse: select, then right-click and pick the action.
 
@@ -268,6 +270,7 @@ Only needs-you escalates, and nothing steals focus.
 - In the app: the needs-you segment in the modeline.
 - macOS in the background: when a task starts needing you, Minga updates the Dock badge, requests one informational bounce, and posts a notification if macOS permits it. The notification says "Minga needs you" and "A task is waiting for your answer." It includes no project, task, tool, or path details.
 - Clicking the macOS notification brings Minga forward and opens Tasks on the associated task if Minga still tracks it. If Minga no longer knows the alert, it opens Tasks without targeting a task. Approve and Deny are available only inside Minga.
+- Linux in the background: the same notification with no buttons, and the window title leads with "Minga needs you · " in place of the Dock badge. See [linux.md](linux.md#minga-needs-you-in-the-background).
 - Terminal: see [tui.md](tui.md#terminal-capabilities) for notifications from inside the terminal, the tab title and the tab progress bar.
 - When you answer a request, Minga withdraws its desktop notification. Other in-app views show "Already answered in Minga". Task completion does not post a desktop notification.
 
