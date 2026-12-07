@@ -211,9 +211,8 @@ defmodule Minga.Keymap.Scope.Agent do
     end
   end
 
-  @spec insert_hints(boolean(), boolean(), String.t(), [composer_hint_option()]) :: [
-          {String.t(), String.t()}
-        ]
+  @spec insert_hints(boolean(), boolean(), {String.t(), String.t()}, [composer_hint_option()]) ::
+          [{String.t(), String.t()}]
   defp insert_hints(true, _native?, enter, opts),
     do: [enter | steer_hint(opts)] ++ [{"⌥↩", "new line"}, {"esc", "normal"}]
 
