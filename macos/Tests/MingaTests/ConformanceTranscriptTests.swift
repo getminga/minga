@@ -552,6 +552,15 @@ struct ConformanceTranscriptTests {
                     "\(name) step \(index): store_present = \(window != nil), want \(wantPresent)")
         }
 
+        if let want = expect["minga_cursor"] as? [String: Any] {
+            let got = window?.mingaCursor
+            #expect(String(got?.rowID ?? 0) == want["row_id"] as? String)
+            #expect(Int(got?.column ?? 0) == want["column"] as? Int)
+            #expect(Int(got?.labelColumn ?? 0) == want["label_column"] as? Int)
+            #expect((got?.title ?? "") == want["title"] as? String)
+            #expect((got?.target ?? "") == want["target"] as? String)
+        }
+
         if let wantRows = expect["rows"] as? [[String: Any]] {
             assertRows(wantRows, rows: window?.rows ?? [], index: index, name: name)
         }

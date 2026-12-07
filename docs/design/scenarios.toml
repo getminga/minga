@@ -293,7 +293,7 @@ exits = [
   { key = "SPC (pause)", click = "", to = "edit.whichkey.leader" },
   { key = "SPC a (pause)", click = "mode pill › Minga (macOS: also the Minga menu)", to = "minga.whichkey" },
   { key = "SPC a a", click = "modeline needs-you segment", to = "minga.tasks.needs_you" },
-  { key = "SPC a v", click = "modeline Minga segment", to = "minga.conversation" },
+  { key = "SPC a v", click = "modeline Minga segment or Minga cursor chip", to = "minga.conversation" },
   { key = "SPC a r", click = "mode pill › Minga › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
   { key = "]h", click = "twist head", to = "minga.review.in_file" },
   { key = "]h K", click = "rest the pointer on a Minga line", to = "minga.hover.attribution" },
@@ -301,7 +301,7 @@ exits = [
   { key = "SPC c x", click = "mode pill › Code › List diagnostics (macOS: also the menu bar)", to = "code.diagnostics.none" },
   { key = "SPC o t", click = "mode pill › Open › Terminal (macOS: also the menu bar)", to = "terminal.drawer" },
 ]
-notes = "Same resting view as edit.plain with Minga's twist and modeline segments. The change position is shown only inside a real pending source change, and progress only after the exact remembered task reports a plan. The Minga segment opens that conversation, not a manufactured cursor tag; More inspects the full facts at compact widths."
+notes = "Same resting view as edit.plain with Minga's twist, edit cursor chip and modeline segments. The chip is anchored at the most recent real Minga edit and opens that task's conversation. The change position is shown only inside a real pending source change, and progress only after the exact remembered task reports a plan. More inspects the full facts at compact widths."
 
 [[scenario]]
 id = "edit.modeline.essential"

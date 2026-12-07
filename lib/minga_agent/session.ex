@@ -6142,6 +6142,9 @@ defmodule MingaAgent.Session do
     previous = TurnExecution.display_status(state.turn_execution)
     next = TurnExecution.display_status(execution)
 
+    if TurnExecution.active?(state.turn_execution) and not TurnExecution.active?(execution),
+      do: Minga.Buffer.clear_minga_cursors(state.session_id)
+
     projected = %{state | turn_execution: execution}
 
     state
@@ -13214,6 +13217,8 @@ defmodule MingaAgent.Session do
   @impl GenServer
   @spec terminate(term(), state()) :: :ok
   def terminate(reason, state) do
+    Minga.Buffer.clear_minga_cursors(state.session_id)
+
     record_critical_event(state, :session_stopped, %{
       reason: inspect(reason),
       status: TurnExecution.status(state.turn_execution)

@@ -6,6 +6,7 @@ defmodule Minga.Buffer.State do
   """
 
   alias Minga.Buffer.ChangeLog
+  alias Minga.Buffer.Author
   alias Minga.Buffer.ConflictIndex
   alias Minga.Buffer.Document
   alias Minga.Buffer.EditSource
@@ -49,6 +50,7 @@ defmodule Minga.Buffer.State do
             options_server: Minga.Config.Options.default_server(),
             storage: :local,
             local_persistence: %LocalPersistence{},
+            minga_cursor: nil,
             buffer_type: :file,
             save_state: @default_save_state,
             # The process builds the history for its document; an opaque history has no literal default.
@@ -106,6 +108,7 @@ defmodule Minga.Buffer.State do
           options_server: options_server(),
           storage: storage(),
           local_persistence: LocalPersistence.t(),
+          minga_cursor: {Author.id(), Document.position()} | nil,
           buffer_type: buffer_type(),
           save_state: SaveState.t(),
           undo_history: UndoHistory.t(),

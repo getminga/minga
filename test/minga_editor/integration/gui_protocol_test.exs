@@ -1985,6 +1985,13 @@ defmodule Minga.Integration.GUIProtocolTest do
         cursor_row: 1,
         cursor_col: 3,
         cursor_shape: :beam,
+        minga_cursor: %{
+          row_id: Row.stable_id(:normal, 0),
+          column: 10,
+          label_column: 11,
+          title: "Refine lookup",
+          target: "open_minga_cursor:7:<0.1.0>:task"
+        },
         rows: [
           %Row{
             row_id: Row.stable_id(:normal, 0),
@@ -2029,6 +2036,14 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert decoded["cursor_col"] == 3
       assert decoded["cursor_shape"] == 1
       assert Enum.count(decoded["rows"]) == 2
+
+      assert decoded["minga_cursor"] == %{
+               "row_id" => Integer.to_string(Row.stable_id(:normal, 0)),
+               "column" => 10,
+               "label_column" => 11,
+               "title" => "Refine lookup",
+               "target" => "open_minga_cursor:7:<0.1.0>:task"
+             }
 
       [r1, r2] = decoded["rows"]
       assert r1["text"] == "def foo do"

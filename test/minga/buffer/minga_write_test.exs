@@ -29,6 +29,30 @@ defmodule Minga.Buffer.MingaWriteTest do
     %{path: path, swap_dir: Path.join(dir, "swap"), events: registry}
   end
 
+  test "finishing one task retires only that task's live edit cursor", ctx do
+    buffer = start_buffer(ctx)
+    first = "cursor-first-#{System.unique_integer([:positive])}"
+    second = "cursor-second-#{System.unique_integer([:positive])}"
+
+    for {task, old, new} <- [{first, "one", "ONE"}, {second, "two", "TWO"}] do
+      assert {:ok, _} =
+               Buffer.conditional_mutate(
+                 buffer,
+                 revision(buffer, ctx.path),
+                 {:edit, [{old, new}]},
+                 {:buffer, ctx.path},
+                 EditSource.minga(task, "step")
+               )
+    end
+
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {second, {1, 3}}
+    :ok = Buffer.clear_minga_cursors(first)
+    assert Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {second, {1, 3}}
+    :ok = Buffer.clear_minga_cursors(second)
+    refute Buffer.render_snapshot(buffer, 0, 0).minga_cursor
+    assert Buffer.content(buffer) == "ONE\nTWO\nthree\n"
+  end
+
   describe "an edit" do
     test "is on disk when the call returns, as one undo entry attributed to Minga", ctx do
       :ok = Events.subscribe(:buffer_saved, ctx.events)

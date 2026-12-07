@@ -54,6 +54,33 @@ defmodule Minga.Buffer.AuthorshipTest do
              )
   end
 
+  test "Minga's edit cursor follows attributed edits, not human edits, and clears with review" do
+    for decision <- [:keep, :reject] do
+      buffer = start("old\ntext")
+      replace_at(buffer, {0, 0}, 3, "first", @minga)
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {0, 5}}
+      replace_at(buffer, {1, 0}, 4, "second", step("task-1", "call-2"))
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {1, 6}}
+      replace_at(buffer, {0, 5}, 0, "!")
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {1, 6}}
+      assert {:ok, target, @task, _} = Minga.Buffer.prepare_review(buffer, {:task, @task})
+      result = Minga.Buffer.decide_review(buffer, target, decision)
+      assert result == :ok or match?({:ok, [_ | _]}, result)
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == nil
+    end
+  end
+
+  test "large Minga replacements retain the actual changed endpoint even without a text delta" do
+    for {inserted, endpoint} <- [
+          {String.duplicate("x", 262_145), {0, 262_145}},
+          {String.duplicate("x", 262_145) <> "\n", {1, 0}}
+        ] do
+      buffer = start("tail")
+      minga_replace(buffer, inserted <> "tail")
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", endpoint}
+    end
+  end
+
   test "a prepared decision cannot affect another buffer or a newer revision" do
     first = start("before\nlocal\n")
     second = start("before\nlocal\n")

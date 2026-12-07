@@ -455,6 +455,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
       content_kind: content_kind,
       accessibility_label: accessibility_label(snapshot),
       file_identity: file_identity(state, buffer, scroll, win_id),
+      minga_cursor: minga_cursor(state, scroll, resident_build_state, resident_entries),
       review_source:
         TaskReviewWorkflow.source_header(state.workspace.review_source, win_id, buffer, snapshot),
       review_frame:
@@ -792,6 +793,77 @@ defmodule MingaEditor.RenderModel.Window.Builder do
   end
 
   defp resident_cursor(nil, _wrapped?, _position, _display_col), do: nil
+
+  @spec minga_cursor(state(), WindowScroll.t(), ResidentBuild.t() | nil, [visual_row_entry()]) ::
+          RenderWindow.minga_cursor() | nil
+  defp minga_cursor(
+         state,
+         %{snapshot: %{minga_cursor: {id, {line, byte}}, line_count: count}} = scroll,
+         resident,
+         rows
+       )
+       when line < count do
+    with {:ok, title} <- Map.fetch(state.intent.frame.minga_tasks, id),
+         {%VisualRow{row: %Row{row_type: type} = row} = entry, col} <-
+           minga_cursor_row(resident, rows, line, byte, wrapped_coordinates?(scroll)),
+         :ok <- minga_cursor_source(entry, type, line, byte) do
+      {:buffer, buffer} = scroll.window.content
+
+      %{
+        row_id: row.row_id,
+        column: col,
+        label_column: max(entry.row_width, col) + 1,
+        title: title,
+        target: "open_minga_cursor:#{scroll.window.id}:#{:erlang.pid_to_list(buffer)}:#{id}"
+      }
+    else
+      _absent -> nil
+    end
+  end
+
+  defp minga_cursor(_state, _scroll, _resident, _rows), do: nil
+
+  @spec minga_cursor_row(
+          ResidentBuild.t() | nil,
+          [visual_row_entry()],
+          non_neg_integer(),
+          non_neg_integer(),
+          boolean()
+        ) ::
+          {VisualRow.t(), non_neg_integer()} | nil
+  defp minga_cursor_row(%ResidentBuild{store: store, layout: layout}, _rows, line, byte, false) do
+    with ^line <- RowLayout.shown_line(layout, line),
+         {:ok, %VisualRow{source_text: text} = entry} when byte <= byte_size(text) <-
+           ResidentStore.payload_at(store, RowLayout.store_line_index(layout, line)) do
+      {entry, VisualRow.display_col_at_composed(entry, cursor_composed_utf16(entry, byte))}
+    else
+      _hidden -> nil
+    end
+  end
+
+  defp minga_cursor_row(%ResidentBuild{store: store}, _rows, line, byte, true) do
+    with {index, col} <- ResidentStore.source_position(store, line, byte, :start),
+         {:ok, %VisualRow{} = entry} <- ResidentStore.payload_at(store, index) do
+      {entry, col}
+    else
+      _absent -> nil
+    end
+  end
+
+  defp minga_cursor_row(nil, rows, line, byte, _wrapped?) do
+    case wrapped_cursor_entry(rows, line, byte) do
+      {entry, offset} -> {entry, VisualRow.display_col_at_composed(entry, offset)}
+      nil -> nil
+    end
+  end
+
+  @spec minga_cursor_source(VisualRow.t(), atom(), non_neg_integer(), non_neg_integer()) ::
+          :ok | :hidden
+  defp minga_cursor_source(%VisualRow{buf_line: line, source_text: text}, type, line, byte)
+       when type in [:normal, :wrap_continuation, :fold_start] and byte <= byte_size(text),
+       do: :ok
+
+  defp minga_cursor_source(_entry, _type, _line, _byte), do: :hidden
 
   @spec resident_caret_col(
           ResidentStore.t(),

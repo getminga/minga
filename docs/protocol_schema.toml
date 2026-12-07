@@ -2232,6 +2232,16 @@ fields = [
 ]
 
 [[structures]]
+name = "pane_minga_cursor"
+fields = [
+  { name = "row_id", type = "u64" },
+  { name = "column", type = "u32" },
+  { name = "label_column", type = "u32" },
+  { name = "title", type = "string16" },
+  { name = "target", type = "string16" },
+]
+
+[[structures]]
 name = "hit_region"
 fields = [
   { name = "kind", type = "u8" },
@@ -2832,6 +2842,12 @@ id = 0x10
 name = "review_frame"
 fields = [{ name = "frame", type = "struct", element = "pane_review_frame" }]
 
+[[sections]]
+opcode = "gui_window_content"
+id = 0x11
+name = "minga_cursor"
+fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
+
 # gui_status_bar (0x76) sections
 
 [[sections]]
@@ -3170,6 +3186,12 @@ id = 0x10
 name = "review_frame"
 fields = [{ name = "frame", type = "struct", element = "pane_review_frame" }]
 
+[[sections]]
+opcode = "gui_window_viewport_delta"
+id = 0x11
+name = "minga_cursor"
+fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
+
 # gui_window_rows_delta (0xA2) sections
 
 [[sections]]
@@ -3246,6 +3268,12 @@ opcode = "gui_window_rows_delta"
 id = 0x10
 name = "review_frame"
 fields = [{ name = "frame", type = "struct", element = "pane_review_frame" }]
+
+[[sections]]
+opcode = "gui_window_rows_delta"
+id = 0x11
+name = "minga_cursor"
+fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
 
 # gui_surface_layout (0xA4) sections
 

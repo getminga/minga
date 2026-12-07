@@ -1555,6 +1555,9 @@ defmodule Minga.Test.HeadlessPort do
   defp decode_delta_section(0x09, <<row::16, r::8, g::8, b::8>>, result, _row_cache),
     do: Map.put(result, :cursorline, %{row: row, bg_rgb: r <<< 16 ||| g <<< 8 ||| b})
 
+  defp decode_delta_section(0x11, payload, result, _row_cache),
+    do: Map.put(result, :minga_cursor, GUIWindowDecoder.decode_minga_cursor(payload))
+
   defp decode_delta_section(_section_id, _payload, result, _row_cache), do: result
 
   defp decode_row_splices(rest, 0, _window_cache, acc), do: {Enum.reverse(acc), rest}

@@ -51,6 +51,17 @@ defmodule Minga.Storyboard.RegistryTest do
     end
   end
 
+  @tag scenario: "edit.working"
+  test "the visible edit chip opens the exact task without using the current conversation" do
+    Explorer.with_session(fn -> Registry.drive("edit.working") end, fn session ->
+      assert %{minga_cursor: %{target: target}} = Session.model(session).window
+
+      opened = Session.click(session, {:gui_action, {:execute_command, target}})
+      state = Minga.Test.EditorCase.editor_state(opened.ctx)
+      assert MingaEditor.State.Conversations.focused_id(state) == "limits"
+    end)
+  end
+
   @tag scenario: "errors.config_error"
   test "recovery exits are exercised unless they need the real loader or server" do
     config = Registry.fetch!("errors.config_error") |> Explorer.edges()

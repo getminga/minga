@@ -56,6 +56,14 @@ defmodule Minga.Buffer.DocumentChange do
     end
   end
 
+  @doc "The end of the changed span in the new document, even when publishing its text delta would be too expensive."
+  @spec end_position(Document.t(), Document.t()) :: {non_neg_integer(), non_neg_integer()}
+  def end_position(%Document{} = old, %Document{} = new) do
+    {first, old_end, new_end} = UndoPatch.changed_byte_span(old, new)
+    {_, _, end_byte} = span(old, first, old_end - first, new_end - first)
+    Position.from_point(new, end_byte)
+  end
+
   @spec describe_span(
           Document.t(),
           Document.t(),

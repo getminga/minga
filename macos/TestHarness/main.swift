@@ -554,6 +554,9 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             // An absent section and an empty one both mean no hidden rows, so a full snapshot always reports the list.
             "hidden_rows": hiddenRowsJSON(data.hiddenRows)
         ]
+        if let cursor = data.mingaCursor {
+            result["minga_cursor"] = ["row_id": String(cursor.rowID), "column": Int(cursor.column), "label_column": Int(cursor.labelColumn), "title": cursor.title, "target": cursor.target]
+        }
         if let sel = data.selection {
             result["selection"] = ["type": Int(sel.type.rawValue),
                                    "start_row": Int(sel.startRow), "start_col": Int(sel.startCol),

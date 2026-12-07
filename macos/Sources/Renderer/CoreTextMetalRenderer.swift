@@ -795,6 +795,7 @@ final class CoreTextMetalRenderer {
         // A closed fold's capsule draws after the cursor line and the selection, so neither hides it.
         var foldCapsuleQuads: [QuadGPU] = []
         var foldSummaries: [PresentedEditorGeometry.FoldSummary] = []
+        var mingaCursors: [PresentedEditorGeometry.MingaCursor] = []
         var foldCapsuleRects: [CGRect] = []
         var textMarkQuads: [QuadGPU] = []
 
@@ -1037,6 +1038,7 @@ final class CoreTextMetalRenderer {
                 )
                 var visibleRowEnds: [Int: Float] = [:]
                 var textRows: [PresentedTextLayout.Row] = []
+                var mingaMark: (cursor: GUIMingaCursor, row: Int, x: Float, y: Float, labelX: Float)?
                 var hoverIndex = hoverStart
                 for (sourceRowIndex, command) in preparedRows.commands.enumerated() {
                     let displayRow = command.displayRow
@@ -1149,6 +1151,15 @@ final class CoreTextMetalRenderer {
                     )
                     textRows.append(textRow)
                     guard drawn else { continue }
+                    if !renderingPrompt, committedRow != nil,
+                       let chip = content.mingaCursor, chip.rowID == command.row.rowId {
+                        let caretX = rowOriginX + Float(chip.column) * cellW * scale
+                        let labelX = rowOriginX + Float(chip.labelColumn) * cellW * scale
+                        if caretX >= contentColOffset, caretX < contentRightPx,
+                           yPos >= contentTopPx, yPos + rowPitchPx <= rowBottomPx {
+                            mingaMark = (chip, presentationRow, caretX, yPos, labelX)
+                        }
+                    }
                     if let committedRow {
                         while hoverIndex < highlights.endIndex && Int(highlights[hoverIndex].startRow) < committedRow {
                             hoverIndex += 1
@@ -1331,6 +1342,27 @@ final class CoreTextMetalRenderer {
 
                             cursorX += Float(annEntry.pixelWidth) + Float(wcr.annotationSpacing) * scale
                         }
+                        visibleRowEnds[rowIndex] = max(visibleRowEnds[rowIndex] ?? 0, cursorX)
+                    }
+                }
+
+                if let mark = mingaMark {
+                    let end = max(visibleRowEnds[mark.row] ?? mark.x,
+                                  diagnosticEnd?.row == mark.row ? diagnosticEnd?.x ?? 0 : 0)
+                    let labelX = max(mark.labelX, end + Float(Spacing.sm) * scale)
+                    let chipWidth: CGFloat = 44
+                    let chipHeight = min(CGFloat(displayCellH), 16)
+                    if labelX + Float(chipWidth) * scale <= contentRightPx {
+                        let ink = themeColors?.roleColorRGB(.minga) ?? wcr.defaultFgRGB
+                        var quad = QuadGPU()
+                        quad.position = SIMD2<Float>(mark.x, mark.y + scale)
+                        quad.size = SIMD2<Float>(2 * scale, max(rowPitchPx - 2 * scale, 1))
+                        quad.color = colorFromU24(ink, default: SIMD3<Float>(0.7, 0.5, 0.9))
+                        quad.alpha = 1
+                        textMarkQuads.append(quad)
+                        mingaCursors.append(.init(windowID: content.windowId,
+                            label: CGRect(x: CGFloat(labelX / scale), y: CGFloat(mark.y / scale) + (CGFloat(displayCellH) - chipHeight) / 2,
+                                          width: chipWidth, height: chipHeight), cursor: mark.cursor))
                     }
                 }
 
@@ -1772,7 +1804,7 @@ final class CoreTextMetalRenderer {
         }
         let candidateGeometry = PresentedEditorGeometry(
             cellSize: presentedCellSize, caret: presentedCaret, ribbonMarks: ribbonMarks,
-            foldSummaries: foldSummaries, foldCapsules: foldCapsuleRects
+            foldSummaries: foldSummaries, foldCapsules: foldCapsuleRects, mingaCursors: mingaCursors
         )
         let renderCursor = presentedCursor(
             for: resolvedCursor, ridesFoldMotion: foldMotion.map { $0.windowId == resolvedCursor?.windowId } ?? false,

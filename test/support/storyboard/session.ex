@@ -2378,7 +2378,8 @@ defmodule Minga.Test.Storyboard.Session do
         text_cols: presented.text_cols,
         lines: presented.total_lines,
         shown: presented.visible |> Enum.map(& &1.line) |> Enum.dedup(),
-        last_line_shown?: presented.last_row_visible?
+        last_line_shown?: presented.last_row_visible?,
+        minga_cursor: Map.get(window, :minga_cursor)
       }
     else
       _no_committed_buffer_window -> nil

@@ -382,6 +382,7 @@ func (f *frontend) publishScene(candidate *frame.Candidate) {
 		if !mounted || review {
 			p.endDrag()
 			f.fixed.Remove(p.view)
+			f.fixed.Remove(p.chip)
 			delete(f.panes, id)
 		}
 	}
@@ -395,6 +396,7 @@ func (f *frontend) publishScene(candidate *frame.Candidate) {
 			p = f.newPane(id)
 			f.panes[id] = p
 			f.fixed.Put(p.view, 0, 0)
+			f.fixed.Put(p.chip, 0, 0)
 		}
 		p.publish(window, f.scene.Rows[id], f.scene.Semantics[id], f.scene.Gutters[id], f.scene.presentations[id], candidate.Updates[id].ScrollReset || candidate.Keyframe)
 		if label := window.FileIdentity; label.Flags&protocol.FileIdentityFocused != 0 && label.Basename != "" {

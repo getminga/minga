@@ -5512,6 +5512,7 @@ defmodule Minga.Buffer.Process do
            opts
          ) do
       {:ok, next} ->
+        next = %{next | minga_cursor: staged.minga_cursor}
         broadcast_buffer_saved(next, next.file_path)
         publish_review_changed(next)
         done.(next)
@@ -5909,6 +5910,14 @@ defmodule Minga.Buffer.Process do
         end
     end
   end
+
+  def handle_info({:minga_cursor_finished, task_id}, %{minga_cursor: {task_id, _}} = state) do
+    state = %{state | minga_cursor: nil}
+    publish_review_changed(state)
+    {:noreply, state}
+  end
+
+  def handle_info({:minga_cursor_finished, _task_id}, state), do: {:noreply, state}
 
   def handle_info(:retry_minga_waits, state),
     do: state |> retry_minga_waits() |> close_unheld_minga_buffer()
@@ -8296,10 +8305,12 @@ defmodule Minga.Buffer.Process do
   # It takes back its earlier version only when the history returned exactly to that state; otherwise it is new.
   @spec install_restore(state(), Restore.t(), UndoHistory.t()) :: state()
   defp install_restore(state, restore, history) do
-    state
-    |> restore_candidate(restore, history)
+    staged = restore_candidate(state, restore, history)
+
+    staged
     |> restore_swap()
     |> record_installed(state, EditSource.from_undo_source(restore.source))
+    |> Map.put(:minga_cursor, staged.minga_cursor)
   end
 
   # An undo, a redo, a batch, a find and replace or a content replacement installs a whole document. Its consumers
@@ -8312,10 +8323,17 @@ defmodule Minga.Buffer.Process do
   @spec record_installed(state(), state(), EditSource.t()) :: state()
   defp record_installed(state, previous, source) do
     case DocumentChange.describe(previous.document, state.document, @max_described_bytes) do
-      {:ok, deltas} -> record_described(state, deltas, source)
-      {:cursor_only, shift} -> clear_edits(state, source, shift)
-      :unchanged -> record_unchanged(state, previous, source)
-      :too_large -> clear_edits(state, source)
+      {:ok, deltas} ->
+        record_described(state, deltas, source)
+
+      {:cursor_only, shift} ->
+        state |> clear_edits(source, shift) |> record_large_minga_cursor(previous, source)
+
+      :unchanged ->
+        record_unchanged(state, previous, source)
+
+      :too_large ->
+        state |> clear_edits(source) |> record_large_minga_cursor(previous, source)
     end
   end
 
@@ -8364,6 +8382,7 @@ defmodule Minga.Buffer.Process do
     |> Enum.reduce(state, fn {delta, sequence}, acc ->
       acc = adjust_decorations(acc, delta)
       defer_buffer_changed(acc, delta, source, sequence)
+      acc = record_minga_cursor(acc, delta, source)
       acc
     end)
   end
@@ -8371,7 +8390,7 @@ defmodule Minga.Buffer.Process do
   @spec restore_candidate(state(), Restore.t(), UndoHistory.t()) :: state()
   defp restore_candidate(state, restore, history) do
     history = history_in_step(history, state, restore.document, :after)
-    state = %{state | document: restore.document, undo_history: history}
+    state = clear_settled_cursor(%{state | document: restore.document, undo_history: history})
 
     case restore.version do
       :advance -> BufState.mark_dirty(state)
@@ -8441,6 +8460,7 @@ defmodule Minga.Buffer.Process do
           |> bind_kept_without_swap()
           |> then(&record_keep_damage(previous, &1, target))
           |> reconcile_kept()
+          |> clear_settled_cursor()
 
         publish_review_changed(next)
 
@@ -9601,8 +9621,49 @@ defmodule Minga.Buffer.Process do
 
     state = adjust_decorations(state, delta)
     defer_buffer_changed(state, delta, source, sequence)
-    state
+    record_minga_cursor(state, delta, source)
   end
+
+  @spec record_minga_cursor(state(), EditDelta.t(), EditSource.t()) :: state()
+  defp record_minga_cursor(
+         state,
+         %EditDelta{start_byte: point, old_end_byte: point, new_end_byte: point},
+         _source
+       ),
+       do: state
+
+  defp record_minga_cursor(state, delta, {:minga, id, _step}) do
+    if UndoHistory.pending_task?(state.undo_history, id) do
+      %{state | minga_cursor: {id, delta.new_end_position}}
+    else
+      clear_settled_cursor(state)
+    end
+  end
+
+  defp record_minga_cursor(state, _delta, _source), do: state
+
+  @spec record_large_minga_cursor(state(), state(), EditSource.t()) :: state()
+  defp record_large_minga_cursor(state, previous, {:minga, id, _step}) do
+    if UndoHistory.pending_task?(state.undo_history, id) do
+      %{
+        state
+        | minga_cursor: {id, DocumentChange.end_position(previous.document, state.document)}
+      }
+    else
+      clear_settled_cursor(state)
+    end
+  end
+
+  defp record_large_minga_cursor(state, _previous, _source), do: state
+
+  @spec clear_settled_cursor(state()) :: state()
+  defp clear_settled_cursor(%{minga_cursor: {id, _}} = state) do
+    if UndoHistory.pending_task?(state.undo_history, id),
+      do: state,
+      else: %{state | minga_cursor: nil}
+  end
+
+  defp clear_settled_cursor(state), do: state
 
   @spec adjust_local_marks(state(), [LocalMarks.change()]) :: state()
   defp adjust_local_marks(state, []), do: state
@@ -9760,6 +9821,7 @@ defmodule Minga.Buffer.Process do
       first_line_byte_offset: Position.point_for(document, {first_line, 0}),
       version: BufState.version(state),
       review_revision: UndoHistory.review_revision(state.undo_history),
+      minga_cursor: state.minga_cursor,
       options: resolved_buffer_local_options(state),
       decorations: state.decorations,
       change_sequence: ChangeLog.sequence(state.change_log),
