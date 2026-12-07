@@ -8355,7 +8355,7 @@ defmodule Minga.Buffer.Process do
           state |> clear_edits(source) |> carry_large_cursors(previous, span)
       end
 
-    # A diff may have widened its regions to whole lines for incremental consumers. The edit cursor belongs at the actual changed endpoint.
+    # Diffs may widen to whole lines, but the cursor belongs at the actual changed endpoint.
     if generation != nil and description != :unchanged and match?({:minga, _, _}, source) do
       put_minga_cursor(state, source, Position.from_point(state.document, new_end), generation)
     else
@@ -9685,7 +9685,7 @@ defmodule Minga.Buffer.Process do
 
   defp put_minga_cursor(state, _source, _position, _generation), do: state
 
-  # With no bounded description, only the shared prefix and suffix are known to survive. Do not guess the identity of text within the span.
+  # Without a bounded diff, only the shared prefix and suffix retain known text identity.
   @spec carry_large_cursors(state(), state(), DocumentChange.changed_span()) :: state()
   defp carry_large_cursors(%{minga_cursors: []} = state, _previous, _span), do: state
 
@@ -9698,7 +9698,7 @@ defmodule Minga.Buffer.Process do
     )
   end
 
-  # A committed snapshot or Review decision deliberately resets other incremental consumers. The live cursor still follows its text.
+  # Snapshot and Review resets clear incremental consumers, but the cursor still follows its text.
   @spec carry_installed_cursors(state(), state()) :: state()
   defp carry_installed_cursors(%{minga_cursors: []} = state, _previous), do: state
 
