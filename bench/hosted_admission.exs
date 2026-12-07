@@ -15,7 +15,7 @@
 defmodule Minga.Bench.HostedAdmission do
   alias MingaAgent.ModelSelection.Policy.Limits
   alias MingaAgent.Providers.Native.HostedAdmission
-  alias MingaAgent.Providers.Native.HostedAdmission.Refused
+  alias MingaAgent.Providers.Native.HostedAdmission.RefusedError
   alias ReqLLM.Context
   alias ReqLLM.Message.ContentPart
 
@@ -119,7 +119,7 @@ defmodule Minga.Bench.HostedAdmission do
 
     capture = fn %Finch.Request{body: body} ->
       send(me, {:body, IO.iodata_to_binary(body)})
-      raise Refused, reason: :captured
+      raise RefusedError, reason: :captured
     end
 
     opts =

@@ -2,7 +2,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
   @moduledoc """
   Admission gate for hosted-route requests (OpenAI, Anthropic, Codex and other catalog providers via ReqLLM).
 
-  The gate runs inside ReqLLM's per-request `on_finch_request` hook, which receives the `Finch.Request` after the provider has encoded the body and bound authentication, and before anything is sent. So the bytes it measures and digests are the bytes that go out: instructions, tool schemas, options, messages, tool calls and results, attachments and replay content, in the route's own wire format. A refused request raises `MingaAgent.Providers.Native.HostedAdmission.Refused`; ReqLLM turns that into a build failure without opening a connection, and `normalize_error/1` turns it back into `{:request_admission_refused, reason}`.
+  The gate runs inside ReqLLM's per-request `on_finch_request` hook, which receives the `Finch.Request` after the provider has encoded the body and bound authentication, and before anything is sent. So the bytes it measures and digests are the bytes that go out: instructions, tool schemas, options, messages, tool calls and results, attachments and replay content, in the route's own wire format. A refused request raises `MingaAgent.Providers.Native.HostedAdmission.RefusedError`; ReqLLM turns that into a build failure without opening a connection, and `normalize_error/1` turns it back into `{:request_admission_refused, reason}`.
 
   The output cap is read from the same body. A route whose transport deliberately strips the cap (Codex) is assessed as `:unenforced`, so the evidence never claims the policy reserve is enforced.
 
@@ -12,7 +12,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
   alias MingaAgent.ModelSelection.Policy.Limits
   alias MingaAgent.ModelSelection.Policy.RequestCapacity
   alias MingaAgent.ModelSelection.Route
-  alias MingaAgent.Providers.Native.HostedAdmission.Refused
+  alias MingaAgent.Providers.Native.HostedAdmission.RefusedError
 
   # Documented per-image maxima after the provider's own resizing.
   # Anthropic: 4,784 visual tokens on the high-resolution tier (1,568 standard),
@@ -27,21 +27,28 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
   # Wire shapes of an image content part: Anthropic, OpenAI Chat Completions, OpenAI Responses.
   @image_part_types ["image", "image_url", "input_image"]
 
+  # Finch defines no `t/0`, and it is not in the PLT, so the hook's types stay local.
+  @typedoc "The prepared request ReqLLM hands the `on_finch_request` hook."
+  @type finch_request :: %Finch.Request{}
+
+  @typedoc "A prepared request body, as `Finch.Request` carries it."
+  @type body :: iodata() | {:stream, term()} | nil
+
   @typedoc "An authorize callback that receives the body digest and capacity evidence."
   @type authorize_fn :: (digest :: binary(), RequestCapacity.t() -> :ok | {:error, term()})
 
   @doc """
   Returns the `on_finch_request` hook that assesses the exact outbound request.
 
-  The hook returns the request unchanged when `authorize` admits it, and raises `Refused` otherwise, so a refused request is never sent.
+  The hook returns the request unchanged when `authorize` admits it, and raises `RefusedError` otherwise, so a refused request is never sent.
   """
   @spec finch_hook(Limits.t(), Route.request_provider(), authorize_fn()) ::
-          (Finch.Request.t() -> Finch.Request.t())
+          (finch_request() -> finch_request())
   def finch_hook(%Limits{} = limits, provider, authorize) when is_function(authorize, 2) do
     fn %Finch.Request{body: body} = request ->
       case assess(limits, body, provider, authorize) do
         :ok -> request
-        {:error, {:request_admission_refused, reason}} -> raise Refused, reason: reason
+        {:error, {:request_admission_refused, reason}} -> raise RefusedError, reason: reason
       end
     end
   end
@@ -51,7 +58,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
 
   Measures an upper-bound token count from the body, reads the output cap the body carries, and calls `authorize` with the SHA-256 digest of the body and the capacity evidence. Returns `:ok` on admission or `{:error, {:request_admission_refused, reason}}` on refusal.
   """
-  @spec assess(Limits.t(), Finch.Request.body(), Route.request_provider(), authorize_fn()) ::
+  @spec assess(Limits.t(), body(), Route.request_provider(), authorize_fn()) ::
           :ok | {:error, {:request_admission_refused, term()}}
   def assess(%Limits{} = limits, body, provider, authorize) when is_function(authorize, 2) do
     {digest, measurement, cap} = measure(body, provider)
@@ -95,7 +102,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
   @doc "Turns ReqLLM's report of a refused build back into Minga's refusal; other errors pass through."
   @spec normalize_error(term()) :: term()
   def normalize_error(
-        {:http_streaming_failed, {:build_request_failed, %Refused{reason: reason}}}
+        {:http_streaming_failed, {:build_request_failed, %RefusedError{reason: reason}}}
       ),
       do: {:request_admission_refused, reason}
 
@@ -111,7 +118,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
     ceil(byte_size(body) / 2)
   end
 
-  @spec measure(Finch.Request.body(), Route.request_provider()) ::
+  @spec measure(body(), Route.request_provider()) ::
           {binary(), RequestCapacity.input_measurement(), RequestCapacity.output_cap()}
   # A streamed body cannot be read without consuming it, so it is refused as unknown; the digest of
   # no bytes keeps the evidence well-formed so Session records the real reason.

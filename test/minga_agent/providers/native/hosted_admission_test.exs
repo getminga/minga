@@ -5,7 +5,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
   alias MingaAgent.ModelSelection.Policy.Limits
   alias MingaAgent.ModelSelection.Policy.RequestCapacity
   alias MingaAgent.Providers.Native.HostedAdmission
-  alias MingaAgent.Providers.Native.HostedAdmission.Refused
+  alias MingaAgent.Providers.Native.HostedAdmission.RefusedError
   alias ReqLLM.Context
   alias ReqLLM.Message.ContentPart
 
@@ -37,7 +37,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
 
     capture = fn %Finch.Request{} = request ->
       send(test, {:outbound, request})
-      raise Refused, reason: :captured
+      raise RefusedError, reason: :captured
     end
 
     opts =
@@ -47,7 +47,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
       |> Keyword.put(:on_finch_request, capture)
 
     assert {:error,
-            {:http_streaming_failed, {:build_request_failed, %Refused{reason: :captured}}}} =
+            {:http_streaming_failed, {:build_request_failed, %RefusedError{reason: :captured}}}} =
              ReqLLM.stream_text(Map.fetch!(@specs, provider), messages, opts)
 
     assert_received {:outbound, request}

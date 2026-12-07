@@ -1,4 +1,4 @@
-defmodule MingaAgent.Providers.Native.HostedAdmission.Refused do
+defmodule MingaAgent.Providers.Native.HostedAdmission.RefusedError do
   @moduledoc """
   Raised inside ReqLLM's `on_finch_request` hook when admission refuses the prepared request.
 
