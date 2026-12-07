@@ -32,6 +32,8 @@ func TestGUISendersUseOnlyRemainingActions(t *testing.T) {
 		"GUIActionAgentContinueTurn":         false,
 		"GUIActionAgentQueueAction":          false,
 		"GUIActionFocusWindow":               false,
+		// Copy names no target: like a typed key or a paste, it acts on the BEAM's current focus and selection.
+		"GUIActionCmdCopy": false,
 		// Peek activations name the displayed child and exact parent or child window.
 		"GUIActionSubagentPeekAction":         false,
 		"GUIActionAgentStartRemedy":           false,

@@ -837,6 +837,13 @@ func EncodeGUIFloatPopupDismiss() []byte {
 	return []byte{generated.OPGuiAction, generated.GUIActionFloatPopupDismiss}
 }
 
+// EncodeGUICmdCopy encodes a cmd_copy action. Wire format: <gui_action, 0x36>.
+// The BEAM owns the selection, so it runs its mode-aware copy for the focused
+// document or composer and answers with its own clipboard_write.
+func EncodeGUICmdCopy() []byte {
+	return []byte{generated.OPGuiAction, generated.GUIActionCmdCopy}
+}
+
 // EncodeGUIEmptyStateActivate encodes an empty_state_activate action. Wire
 // format: <gui_action, 0x5B, id_len:u8, id> (#2689). The BEAM decodes the item
 // id as a string8 (gui.ex decode_gui_action @gui_action_empty_state_activate:

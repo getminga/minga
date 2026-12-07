@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"slices"
 	"strings"
 
@@ -81,9 +82,7 @@ func newFrontend(app *gtk.Application, send func([]byte) bool, stop func()) *fro
 		overlays: gtk.NewFixed(),
 	}
 	f.window.SetTitle("Minga")
-	header := gtk.NewHeaderBar()
-	header.SetShowTitleButtons(true)
-	f.window.SetTitlebar(header)
+	f.installWindowFrame(os.Getenv("XDG_CURRENT_DESKTOP"))
 	f.window.SetDefaultSize(1120, 720)
 	f.root = gtk.NewOverlay()
 	shell := gtk.NewBox(gtk.OrientationVertical, 0)
