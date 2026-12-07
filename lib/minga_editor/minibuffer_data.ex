@@ -387,8 +387,9 @@ defmodule MingaEditor.MinibufferData do
     summary = PromptState.task_context_summary(context)
 
     choices = [
-      choice("Start", "Start task with the captured context", "Enter"),
-      choice("Cancel", "Discard this new task", "Escape"),
+      # Keys as the board and docs/design/keys.md write them.
+      choice("Start", "Start task with the captured context", "↩"),
+      choice("Cancel", "Discard this new task", "esc"),
       Map.put(choice("@ Add context", "Add, inspect or remove snapshots", ""), :id, "Context")
     ]
 

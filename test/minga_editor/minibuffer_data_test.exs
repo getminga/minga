@@ -140,8 +140,8 @@ defmodule MingaEditor.MinibufferDataTest do
                ~s(@a.ex selection "def a, do: :ok"  @notes.md buffer "#{String.duplicate("n", 32)}"…)
 
       assert Enum.map(result.candidates, &{&1.label, &1.annotation}) == [
-               {"Start", "Enter"},
-               {"Cancel", "Escape"},
+               {"Start", "↩"},
+               {"Cancel", "esc"},
                {"@ Add context", ""}
              ]
 

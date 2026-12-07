@@ -341,8 +341,8 @@ func (m Model) renderNewTaskKeys(mini protocol.Minibuffer, border lipgloss.Borde
 		return out, used
 	}
 	separator := gap(spaceXL)
-	// The bottom border keeps its corners and one leading rule cell around the keys.
-	available := max(0, room-2)
+	// Inside the corners: one leading rule cell, then a space either side of the keys.
+	available := max(0, room-3)
 	labels, used := captions(true)
 	if used+len(separator)*max(0, len(labels)-1) > available {
 		labels, used = captions(false)

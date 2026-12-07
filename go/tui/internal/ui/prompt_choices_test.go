@@ -76,12 +76,13 @@ func TestPromptChoicesUseAuthoredMinibufferRowAtNarrowWidths(t *testing.T) {
 }
 
 func TestNewTaskPromptKeepsContextGoalAndExactStartReachable(t *testing.T) {
-	for _, width := range []uint16{40, 80, 120} {
+	// 39 and 33 columns are exactly filled by the keys with and without key names; 45 and 32 sit beside them.
+	for _, width := range []uint16{32, 33, 39, 40, 45, 80, 120} {
 		model := New(width, 24, nil)
 		model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
 		mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 71, Prompt: "New task › ", Input: "Explain", CursorPos: 7, Context: `@a.ex selection "UNSAVED"`, Items: []protocol.MinibufferCandidate{
-			{ID: "Start", Label: "Start", Annotation: "Enter"},
-			{ID: "Cancel", Label: "Cancel", Annotation: "Escape"},
+			{ID: "Start", Label: "Start", Annotation: "↩"},
+			{ID: "Cancel", Label: "Cancel", Annotation: "esc"},
 			{ID: "Context", Label: "@ Add context"},
 		}}
 		rendered := renderPromptChoiceFixture(&model, mini)
@@ -89,6 +90,14 @@ func TestNewTaskPromptKeepsContextGoalAndExactStartReachable(t *testing.T) {
 			t.Fatalf("%d columns: New task must reserve its bordered goal, chips and keys plus the modeline", width)
 		}
 		lines := strings.Split(rendered, "\n")
+		if len(lines) != 24 {
+			t.Fatalf("%d columns: a line wrapped, %d lines:\n%s", width, len(lines), rendered)
+		}
+		for i, line := range lines {
+			if w := ansi.StringWidth(line); w > int(width) {
+				t.Fatalf("%d columns: line %d is %d cells: %q", width, i, w, line)
+			}
+		}
 		y := model.layout.footer.Y
 		// The question and goal come first, then the attached chips, then the keys in the bottom border.
 		if !strings.Contains(lines[y], "New task") || !strings.Contains(lines[y+1], "› Explain") ||
@@ -96,12 +105,16 @@ func TestNewTaskPromptKeepsContextGoalAndExactStartReachable(t *testing.T) {
 			t.Fatalf("%d columns: goal and chips are out of order:\n%s", width, strings.Join(lines[y:], "\n"))
 		}
 		keys := lines[y+3]
-		for _, text := range []string{"@ Add context", "Start", "Cancel"} {
+		want := []string{"@ Add context", "Start", "Cancel"}
+		if width < 33 {
+			want = []string{"@ Add", "Start", "Cancel"} // The controls share the cells; each stays clickable below.
+		}
+		for _, text := range want {
 			if !strings.Contains(keys, text) {
 				t.Fatalf("%d columns: the key border hid %q: %q", width, text, keys)
 			}
 		}
-		if width >= 80 && !strings.Contains(keys, "@ Add context  Enter Start  Escape Cancel") {
+		if width >= 39 && !strings.Contains(keys, "@ Add context  ↩ Start  esc Cancel") {
 			t.Fatalf("%d columns: keys lost the board's order or key names: %q", width, keys)
 		}
 		if strings.Contains(rendered, "Submit") {
@@ -135,8 +148,8 @@ func TestNewTaskPromptKeepsContextGoalAndExactStartReachable(t *testing.T) {
 func TestNewTaskGoalOwnsTheOnlyCaret(t *testing.T) {
 	model := New(80, 24, nil)
 	mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 72, Prompt: "New task › ", Input: "fix", CursorPos: 3, Context: "No context attached", Items: []protocol.MinibufferCandidate{
-		{ID: "Start", Label: "Start", Annotation: "Enter"},
-		{ID: "Cancel", Label: "Cancel", Annotation: "Escape"},
+		{ID: "Start", Label: "Start", Annotation: "↩"},
+		{ID: "Cancel", Label: "Cancel", Annotation: "esc"},
 		{ID: "Context", Label: "@ Add context"},
 	}}
 	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
@@ -157,8 +170,8 @@ func TestNewTaskShortGridKeepsOneRowPrompt(t *testing.T) {
 	model := New(80, 5, nil)
 	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
 	mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 73, Prompt: "New task › ", Input: "fix", CursorPos: 3, Items: []protocol.MinibufferCandidate{
-		{ID: "Start", Label: "Start", Annotation: "Enter"},
-		{ID: "Cancel", Label: "Cancel", Annotation: "Escape"},
+		{ID: "Start", Label: "Start", Annotation: "↩"},
+		{ID: "Cancel", Label: "Cancel", Annotation: "esc"},
 		{ID: "Context", Label: "@ Add context"},
 	}}
 	rendered := renderPromptChoiceFixture(&model, mini)

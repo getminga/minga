@@ -406,7 +406,8 @@ func (f *frontend) showNewTask(mini protocol.Minibuffer) {
 			if item.ID != id {
 				continue
 			}
-			button := actionButton(controlText(item.Annotation, item.Label), item.Description, func() { f.activateMiniItem(mini.Generation, item.ID) })
+			// Key first, as the board writes it: "↩ Start", "esc Cancel".
+			button := actionButton(strings.TrimSpace(item.Annotation+" "+item.Label), item.Description, func() { f.activateMiniItem(mini.Generation, item.ID) })
 			button.AddCSSClass("minga-choice")
 			controls.Append(button)
 		}

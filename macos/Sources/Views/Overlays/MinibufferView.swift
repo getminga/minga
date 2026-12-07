@@ -120,12 +120,13 @@ public struct MinibufferView: View {
         return Button {
             activate(candidate, offeredGeneration: generation)
         } label: {
+            // Key first, as the board writes it: "↩ Start", "esc Cancel".
             HStack(spacing: Spacing.xs) {
-                Text(candidate.label)
                 if !candidate.annotation.isEmpty {
                     Text(candidate.annotation)
                         .font(Typography.font(.small, design: .monospaced))
                 }
+                Text(candidate.label)
             }
             .foregroundStyle(theme.popupFg)
             .fixedSize(horizontal: true, vertical: false)

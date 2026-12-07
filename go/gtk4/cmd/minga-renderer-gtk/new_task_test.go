@@ -16,8 +16,8 @@ func newTaskFixture(generation uint32) protocol.Minibuffer {
 	return protocol.Minibuffer{Visible: true, Mode: 10, Generation: generation, Prompt: "New task › ", Input: "Explain", CursorPos: 7,
 		Context: `@project_search.ex selection "nor"`,
 		Items: []protocol.MinibufferCandidate{
-			{ID: "Start", Label: "Start", Description: "Start task with the captured context", Annotation: "Enter"},
-			{ID: "Cancel", Label: "Cancel", Description: "Discard this new task", Annotation: "Escape"},
+			{ID: "Start", Label: "Start", Description: "Start task with the captured context", Annotation: "↩"},
+			{ID: "Cancel", Label: "Cancel", Description: "Discard this new task", Annotation: "esc"},
 			{ID: "Context", Label: "@ Add context", Description: "Add, inspect or remove snapshots"},
 		}}
 }
@@ -71,7 +71,7 @@ func TestNativeNewTaskPrompt(t *testing.T) {
 				if !strings.HasPrefix(goal, "New task › Explain") {
 					t.Errorf("%s: the goal is not the first row: %q", stage, goal)
 				}
-				want := []string{`@project_search.ex selection "nor"`, "@ Add context", "Enter · Start", "Escape · Cancel"}
+				want := []string{`@project_search.ex selection "nor"`, "@ Add context", "↩ Start", "esc Cancel"}
 				if !slices.Equal(texts, want) {
 					t.Errorf("%s: context and controls %q, want %q", stage, texts, want)
 				}
@@ -95,7 +95,7 @@ func TestNativeNewTaskPrompt(t *testing.T) {
 						t.Errorf("%s: %q is clipped (%v) in a %d px window", stage, text, ok, f.width)
 					}
 				}
-				for text, id := range map[string]string{"@ Add context": "Context", "Enter · Start": "Start", "Escape · Cancel": "Cancel"} {
+				for text, id := range map[string]string{"@ Add context": "Context", "↩ Start": "Start", "esc Cancel": "Cancel"} {
 					if button := buttons[text]; button != nil {
 						button.Emit("clicked")
 						if !bytes.Equal(sent[len(sent)-1], protocol.EncodeGUISemanticItemActivate(4, 1, 71, []byte(id))) {
