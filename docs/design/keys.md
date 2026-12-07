@@ -205,6 +205,7 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `↩` | Open: the conversation, or the review for done rows | all |
 | `c` | New task (create, as in magit) | all |
 | `y` `a` `t` `n` | Approve once, always for this session, this turn, deny | needs-you |
+| `l` | Trust the shell command's rule for this session, when the card offers one (`a` then saves the rule for the project) | needs-you |
 | `=` | Show the diff of the request | needs-you |
 | `r` | Retry | waiting, failed |
 | `o` | Output and log | all |
@@ -212,7 +213,7 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `x` | Stop the task, after confirming | working |
 | `q` | Close | all |
 
-`n` means deny on a needs-you row, so a new task is `c`. The approval keys are the same in the conversation (`MingaEditor.Input.ToolApproval`): `y` or Enter approve once, `a` session, `t` turn, `n` deny. `esc` at any approval defers: the request stays pending and answerable from the conversation and the drawer.
+`n` means deny on a needs-you row, so a new task is `c`. The approval keys are the same in the conversation (`MingaEditor.Input.ToolApproval`): `y` or Enter approve once, `a` session, `t` turn, `n` deny. A shell rule card offers `y`, `l` Trust like this (the rule for the session), `a` Always for this project and `n`; the card's own action list decides what each key does, so a key the card does not show does nothing. `esc` at any approval defers: the request stays pending and answerable from the conversation and the drawer.
 
 ## Task output (`o` on a task row)
 

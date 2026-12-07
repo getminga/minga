@@ -24,7 +24,7 @@ What keys do is derived from what is on screen and under the cursor, not from a 
 
 ## 6. Yes and no mean the same thing everywhere Minga asks
 
-`y` yes (approve once, keep a change), `n` no (deny, reject), `a` always for this session, `t` for this turn. The same keys work in the tasks drawer, the review buffer, the terminal's approval prompt and the TUI. They match today's approval keys.
+`y` yes (approve once, keep a change), `n` no (deny, reject), `a` always, `t` for this turn. On most cards `a` is always for this session. A shell command that needs more than the sandbox's defaults and has a rule to trust uses `l` for **Trust like this** (the rule, for this session) and keeps `a` for always, which there means always for this project. The card sends its keys and words, so every frontend shows the same ones. The same keys work in the tasks drawer, the review buffer, the terminal's approval prompt and the TUI.
 
 ## 7. Interrupt by need, never by focus
 

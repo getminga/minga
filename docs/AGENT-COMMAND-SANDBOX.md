@@ -12,7 +12,7 @@ The sandbox is off by default, like Claude Code's `sandbox.enabled`. With it off
 set :agent_sandbox_enabled, true
 ```
 
-Everything below describes the sandbox when it is on. There is no setting that turns confinement off for one kind of command while the sandbox is on, except `:agent_sandbox_excluded_commands`, which names specific commands and still asks for approval.
+Everything below describes the sandbox when it is on. There is no setting that turns confinement off for one kind of command while the sandbox is on, except `:agent_sandbox_excluded_commands`, which names specific commands and still asks for approval. A single command can ask to run without it, and that asks too (see [When a command needs more](#when-a-command-needs-more)).
 
 ## What is confined
 
@@ -74,6 +74,7 @@ All of these go in your `config.exs` with `set`. Paths use Claude Code's prefixe
 | `:agent_sandbox_allow_local_binding` | macOS only: let a command listen on `localhost` ports while the network is off (Claude Code's `allowLocalBinding`). Default `false`. Linux ignores it |
 | `:agent_sandbox_excluded_commands` | Commands that run outside the sandbox, through approval |
 | `:agent_sandbox_credential_env_vars` | Environment variable names to remove from commands |
+| `:agent_allow_unsandboxed_commands` | Let a command ask to run without the sandbox (Claude Code's `allowUnsandboxedCommands`). Default `true`; `false` refuses those requests |
 
 Claude Code also has `sandbox.credentials.files`. Its `deny` mode blocks reads of a path, which is `:agent_sandbox_deny_read`, so Minga has no second setting for it. Its `mask` mode, which swaps a credential for a placeholder, is not supported.
 
@@ -149,6 +150,52 @@ The sandbox confines processes Minga starts for the agent. These sit outside it:
 - **Network tools that are not commands.** `fetch_url` makes an HTTP request from Minga, not from a sandboxed process.
 - **Files the agent writes through its file tools.** `write_file` and `edit_file` are governed by approval, not by the command sandbox.
 
-## What isn't built yet
+## What runs without asking
 
-A command can't currently ask for more than the default, such as network access or a path outside the project. When it needs one, it fails inside the sandbox and you run it yourself. Per-command widening with its own approval card is tracked in the agent approval work.
+With the sandbox on, a `shell` command that stays inside the defaults above runs without an approval card, as Claude Code's auto-allow mode and Codex's default sandbox mode do: the sandbox, not a card, is what limits it. That covers commands that read, build and test in the project, and commands that edit project files.
+
+An edit a shell command makes is not a Minga file edit. It has no review marks, Keep or Reject, and does not wait for you to save the buffer; when the file changes on disk, an open buffer takes the new text as an untracked change ([ADR-0012](adr/0012-live-edits.md), decision 10). The agent is told to use `write_file`, `edit_file` and `delete_file` for edits you should review, and to keep shell for running programs.
+
+The other approval settings keep their meaning: `:agent_tool_approval` set to `:all` still asks for every command, a per-tool permission for `shell` (`"ask"` or `"deny"`) still wins, and a command in `:agent_sandbox_excluded_commands` or one that runs while the sandbox is unavailable still asks, because nothing confines it. With the sandbox off, every shell command asks exactly as it did before.
+
+## When a command needs more
+
+A command that needs more than the defaults asks for it in the call, and the card says exactly what it asked for. The agent's `shell` tool has four arguments for this, following Claude Code's `dangerouslyDisableSandbox` and Codex's escalation request:
+
+| Argument | Meaning |
+|---|---|
+| `network` | Allow network access for this command |
+| `write_paths` | Extra paths this command may write, with the same prefixes as the settings above. Wildcards are refused |
+| `unconfined` | Run this command without the sandbox |
+| `reason` | One line saying why, shown on the card |
+
+The card lists what the command needs ("Network access", "Write ~/.cache/foo", or "Runs without the sandbox: it can read, write and reach anything you can") and the reason. Approving runs that one command with that access and nothing more. An extra write path works like an entry in `:agent_sandbox_allow_write` for that one command, so the protected paths and `:agent_sandbox_deny_write` still apply inside it.
+
+A command that fails because the sandbox blocked it gets the notice above, which also tells the agent to call `shell` again with `network: true` or `write_paths` and a reason. That retry is the request: Minga does not rerun anything on its own. The card for the retry starts with a line saying the sandbox blocked the command's last run. This follows Claude Code, where the model retries with the sandbox lifted, rather than Codex, which asks on the failure itself; Minga's approval needs the model to say what access it wants, and only the retry can.
+
+To refuse every request to run without the sandbox, as Claude Code's `allowUnsandboxedCommands: false` does, set:
+
+```elixir
+set :agent_allow_unsandboxed_commands, false
+```
+
+The command is then not run, and the agent is told to work within the sandbox. Requests for network or extra write paths still ask as usual, and `:agent_sandbox_excluded_commands` is unaffected.
+
+## Trusting a kind of command
+
+When Minga can tell what kind of command it is, the card offers a rule as well as **Approve once** (`y`) and **Deny** (`n`):
+
+- **Trust like this** (`l`) runs commands of this kind with this access without asking, for the rest of the session. The button shows the rule, for example "Trust `gh pr` with network for this session".
+- **Always for this project** (`a`) saves the same rule for this project.
+
+A rule is a program and its subcommand (`git push`, `gh pr`, `cargo build`, `npm run test`), never its arguments, as in Codex's prefix rules, plus the access it was granted. It covers a later command only when every part of that command matches a trusted rule and the command asks for no more access than the rule allows. A command chained with `&&`, `||`, `;` or `|` needs a rule for each part, and the card offers the rules that are missing. `bash -c '...'` is looked through to the commands inside.
+
+Minga offers no rule for a command it can't account for: one that uses `$`, backticks, redirection, a subshell, a background `&`, a glob or brace in the program or subcommand, or a runner such as `sudo`, `env`, `xargs` or `timeout`. That command gets the standard card, where **Always for this session** and **This turn** trust only that exact command.
+
+`/trust list` shows what is trusted, numbered, with the project's saved rules marked. `/trust revoke <number>` removes one, and `/trust clear` clears the session's trust but keeps the project's rules.
+
+### Rules saved for a project
+
+**Always for this project** writes the rule to `.minga/permissions.local.toml` in the project, like Claude Code's `.claude/settings.local.json`. The file is meant for you alone: when Minga creates it in a Git repository it adds it to the repository's `.git/info/exclude`, so it is never committed. Like Codex, Minga reads it only for a project whose configuration it trusts, the same check `.minga.exs` passes, and a file anyone else can write is refused. A command can't write the file, because `.minga/` is protected. You can edit or delete rules in it by hand; an entry Minga can't read is skipped, never widened.
+
+The card offers **Always for this project** only when the project's configuration is trusted, because a rule saved anywhere else would never load.
