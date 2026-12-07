@@ -29,13 +29,6 @@ const (
 const questionTypedMaxRows = 6
 const questionMinRows = 8
 
-func questionCompletionBudget(chat protocol.AgentChat, available int) int {
-	if chat.Question != nil {
-		return max(available-questionMinRows, 0)
-	}
-	return available
-}
-
 func (m Model) questionQueueNote(q *protocol.QuestionCard, width, available int) []string {
 	if q == nil || q.QueueNote == "" || available <= 1 {
 		return nil
@@ -510,10 +503,8 @@ func (m Model) questionPlacement() (*protocol.QuestionCard, uiRect, questionLayo
 	available := budget - composer.height - m.queueViewport.box.Height
 	note := m.questionQueueNote(chat.Question, width, available)
 	available -= len(note)
-	completion := agentPromptCompletionRows(chat.Completion, questionCompletionBudget(chat, available))
-	available -= completion
 	layout := m.layoutQuestion(chat.Question, width, available)
-	box := uiRect{X: m.layout.body.X + body.X + boolInt(body.Width > 1), Y: m.layout.body.Y + body.Y + body.Height - composer.height - m.queueViewport.box.Height - completion - len(note) - len(layout.rows), Width: width, Height: len(layout.rows)}
+	box := uiRect{X: m.layout.body.X + body.X + boolInt(body.Width > 1), Y: m.layout.body.Y + body.Y + body.Height - composer.height - m.queueViewport.box.Height - len(note) - len(layout.rows), Width: width, Height: len(layout.rows)}
 	return chat.Question, box, layout, available
 }
 
@@ -540,6 +531,7 @@ func (m Model) presentedQuestionHandler() (func(tea.MouseClickMsg), uint64) {
 	}
 	var hits []hit
 	var visible []uiRect
+	covered := m.agentPromptCompletionBox()
 	for i, row := range layout.rows {
 		y := box.Y + i
 		for _, target := range row.hits {
@@ -556,7 +548,7 @@ func (m Model) presentedQuestionHandler() (func(tea.MouseClickMsg), uint64) {
 		first := -1
 		for col := range box.Width + 1 {
 			x := box.X + col
-			if col < box.Width && m.layout.body.Contains(x, y) && !m.editorTextOccluded(x, y) {
+			if col < box.Width && m.layout.body.Contains(x, y) && !m.editorTextOccluded(x, y) && !covered.Contains(x, y) {
 				if first < 0 {
 					first = x
 				}

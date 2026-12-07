@@ -37,6 +37,8 @@ public struct AgentPromptView: View {
         case abort(AgentStopTarget)
         case resume(AgentStopTarget)
         case attachments
+        /// Accepts the completion row whose BEAM-authored id this is, as Enter does.
+        case acceptCompletion(String)
     }
 
     public init(state: AgentChatState, isInsertMode: Bool, sendAction: ViewActionHandler<Action>?, maximumHeight: CGFloat = 0) {
@@ -68,16 +70,23 @@ public struct AgentPromptView: View {
     private var modeLabel: String { state.promptMode.displayName }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            // Prompt completion popup (floats above the prompt area)
-            if let completion = state.promptCompletion {
-                promptCompletionPopup(completion)
+        promptArea
+            // Measured before the popup is attached, so it is the composer's own height.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
+            // The completion popup floats over the transcript, its bottom anchored just above the composer's top.
+            // An overlay takes no layout space, so opening, narrowing and closing it moves nothing.
+            .overlay(alignment: .top) {
+                if let completion = state.promptCompletion {
+                    AgentPromptCompletionPopup(completion: completion) { id in
+                        sendAction?(.acceptCompletion(id))
+                    }
+                    .padding(.horizontal, Spacing.lg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // A zero-height frame pinned to the composer's top edge; the popup hangs upward from it.
+                    .frame(height: 0, alignment: .bottom)
+                    .offset(y: -Spacing.xs)
+                }
             }
-
-            // Prompt area
-            promptArea
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
     }
 
     // MARK: - Prompt area
@@ -184,56 +193,6 @@ public struct AgentPromptView: View {
                 .strokeBorder(capsuleBorderColor, lineWidth: 1)
         )
         .background { Color.clear.anatomyPart("conversation.capsule").accessibilityHidden(true).allowsHitTesting(false) }
-    }
-
-
-    // MARK: - Prompt completion popup
-
-    @ViewBuilder
-    private func promptCompletionPopup(_ completion: Wire.PromptCompletion) -> some View {
-        let isSlash = completion.type == 1
-
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(completion.candidates.enumerated()), id: \.offset) { index, candidate in
-                HStack(spacing: Spacing.sm) {
-                    Image(systemName: isSlash ? "command" : "doc")
-                        .font(Typography.font(.caption))
-                        .foregroundStyle(theme.agentTextFg.opacity(0.4))
-                        .frame(width: 14)
-
-                    Text(candidate.name)
-                        .font(Typography.font(.body, design: .monospaced))
-                        .foregroundStyle(theme.agentTextFg)
-                        .lineLimit(1)
-
-                    if !candidate.description.isEmpty {
-                        Text(candidate.description)
-                            .font(Typography.font(.small))
-                            .foregroundStyle(theme.agentTextFg.opacity(0.4))
-                            .lineLimit(1)
-                    }
-
-                    Spacer()
-                }
-                .padding(.horizontal, Spacing.md)
-                .padding(.vertical, Spacing.xs)
-                .background(index == Int(completion.selected) ? theme.agentInputBorder.opacity(0.15) : Color.clear)
-            }
-        }
-        .frame(maxWidth: 400)
-        .frame(maxHeight: CGFloat(completion.candidates.count) * 24)
-        .background(
-            RoundedRectangle(cornerRadius: Radius.md)
-                .fill(theme.agentCodeBg)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Radius.md)
-                .strokeBorder(theme.agentCodeBorder.opacity(0.4), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.2), radius: 8, y: -4)
-        .padding(.horizontal, Spacing.xl)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(isSlash ? "Slash command completion" : "File mention completion")
     }
 }
 

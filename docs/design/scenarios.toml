@@ -1524,6 +1524,23 @@ exits = [
 notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder or a source filetype and position. The working fixture retains an Insert-mode draft and a queued follow-up beside its source. The conversation header and modeline name its state; the Minga segment opens or closes this exact conversation. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
 
 [[scenario]]
+id = "minga.conversation.mention"
+journey = "minga"
+title = "Typing @ in the composer offers the files you likely mean"
+surfaces = ["split:conversation", "composer", "popover:mention"]
+states = ["working"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+reached_by = "typing @ at the start of a word in the composer"
+transient = true
+exits = [
+  { key = "↩", click = "a file row", to = "minga.conversation" },
+  { key = "esc", click = "", to = "minga.conversation", keyboard_only = "Escape closes the popup and keeps the draft; a click elsewhere in the composer keeps typing" },
+]
+notes = "A bare @ lists at most 8 files: the open file and other open buffers first, then files this conversation mentioned or edited, then uncommitted changes, each tagged open, edited or M; with none of those it says Type to search files. Typing narrows with the file name weighted (exact name, then name prefix, then fuzzy), the full path only once the query has a /, and a +N more line when the list is cut off. Folders end in / and keep completing after you accept one. The popup floats over the transcript above the composer, so the transcript and composer keep their size and position (compare minga.conversation). The boards are the conversation's: the popup itself has no board yet and follows the popover and list row anatomy, so this scenario renders on both frontends against the conversation it floats over."
+
+[[scenario]]
 id = "minga.conversation.source_link"
 journey = "minga"
 title = "Completed verified edit offers its exact local filename"

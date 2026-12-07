@@ -224,21 +224,26 @@ func decodeAgentCompletion(section []byte) AgentPromptCompletion {
 	count := int(section[7])
 	offset := 8
 	completion := AgentPromptCompletion{
-		Type: section[1], Selected: section[2],
+		Visible: true,
+		Type:    section[1], Selected: section[2],
 		AnchorLine: u16(section, 3), AnchorCol: u16(section, 5),
 		Candidates: make([]AgentPromptCandidate, 0, count),
 	}
 	for range count {
-		name, next, ok := readString16(section, offset)
-		if !ok {
-			break
+		var fields [4]string
+		next := offset
+		for i := range fields {
+			field, after, ok := readString16(section, next)
+			if !ok {
+				return completion
+			}
+			fields[i], next = field, after
 		}
-		desc, next, ok := readString16(section, next)
-		if !ok {
-			break
-		}
-		completion.Candidates = append(completion.Candidates, AgentPromptCandidate{Name: name, Description: desc})
+		completion.Candidates = append(completion.Candidates, AgentPromptCandidate{Name: fields[0], Description: fields[1], ID: fields[2], Tag: fields[3]})
 		offset = next
+	}
+	if note, _, ok := readString16(section, offset); ok {
+		completion.Note = note
 	}
 	return completion
 }

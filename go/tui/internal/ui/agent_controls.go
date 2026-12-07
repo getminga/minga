@@ -173,6 +173,13 @@ func (m Model) agentDisplayedControlPacket(msg tea.MouseMsg) ([]byte, bool) {
 	}
 	// Only scanned (actually displayed) zones are eligible. Looking up a current
 	// resident message here would silently change the subject of an old control.
+	// The completion popup floats over everything else, so its rows go first.
+	for id, zone := range m.zones.zones {
+		if strings.HasPrefix(id, zonePrefixAgentPromptCompletion) && zone.InBounds(msg) {
+			packet := agentPromptCompletionZonePacket(id)
+			return packet, packet != nil
+		}
+	}
 	for id, zone := range m.zones.zones {
 		if strings.HasPrefix(id, zonePrefixAgentApproval) && zone.InBounds(msg) {
 			packet := agentApprovalZonePacket(id)

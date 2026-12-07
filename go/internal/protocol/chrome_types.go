@@ -509,18 +509,28 @@ type AgentLifecycleNotice struct {
 	Note     string
 }
 
-// AgentPromptCompletion is the BEAM's slash or mention suggestion list.
+// AgentPromptCompletion is the BEAM's slash or mention suggestion list: at
+// most 8 rows around the selection, then an optional quiet note ("+N more" or
+// "Type to search files"). A visible completion may have no rows when its note
+// says why.
 type AgentPromptCompletion struct {
+	Visible    bool
 	Type       byte
 	Selected   byte
 	AnchorLine uint16
 	AnchorCol  uint16
 	Candidates []AgentPromptCandidate
+	Note       string
 }
 
+// AgentPromptCandidate is one completion row. Name leads, Description follows
+// in the secondary colour (a file's directory or a command's description), Tag
+// sits on the right ("open", "edited" or "M"), and ID is what a click sends back.
 type AgentPromptCandidate struct {
 	Name        string
 	Description string
+	ID          string
+	Tag         string
 }
 
 type AgentChat struct {

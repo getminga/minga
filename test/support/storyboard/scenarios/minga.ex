@@ -110,6 +110,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp conversation?(%Model{}, _turn), do: false
 
+  @spec mention_open?(Model.t()) :: boolean()
+  defp mention_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :mention}}}}), do: true
+  defp mention_open?(%Model{}), do: false
+
   @spec question_focused?(Model.t()) :: boolean()
   defp question_focused?(%Model{
          focus: %{surface: :agent},
@@ -979,6 +983,32 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert_mode(model, :normal)
             end
           )
+        ]
+      ),
+      # Before minga.conversation: the same conversation with the @ popup open.
+      Entry.built("minga.conversation.mention",
+        start: [conversation: turn_scene(:working), project_inventory: true],
+        reach: "esc A SPC @",
+        recognize: &(mention_open?(&1) and conversation?(&1, :working)),
+        checks: [
+          Check.new(
+            "a bare @ offers the open file and this conversation's files, at most eight, each saying why",
+            fn model ->
+              completion = model.ui.agent_chat.prompt_completion
+              assert completion.type == :mention
+              assert completion.candidates != []
+              assert Enum.count(completion.candidates) <= 8
+              assert hd(completion.candidates).tag == "open"
+              assert Enum.all?(completion.candidates, &(&1.tag in ["open", "edited", "M"]))
+              assert Enum.all?(completion.candidates, &(&1.name == Path.basename(&1.id)))
+              model
+            end
+          ),
+          Check.new("the popup leaves the composer as it was", fn model ->
+            assert model.ui.agent_chat.prompt_visible_rows == 1
+            assert model.ui.agent_chat.input_focused
+            assert_mode(model, :insert)
+          end)
         ]
       ),
       Entry.built("minga.conversation",

@@ -70,7 +70,7 @@ struct AgentConversationListInvalidationTests {
 
         let completion = Wire.PromptCompletion(
             type: 1, selected: 0, anchorLine: 0, anchorCol: 0,
-            candidates: [(name: "help", description: "Show help"), (name: "model", description: "Pick a model")]
+            candidates: [.init(name: "/help", detail: "Show help", id: "help"), .init(name: "/model", detail: "Pick a model", id: "model")]
         )
         for step in 1...50 {
             // Typing, caret motion, the composer growing by a line, and the

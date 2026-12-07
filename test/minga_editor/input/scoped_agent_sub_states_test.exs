@@ -222,14 +222,13 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
     setup do
       state = base_state(keymap_scope: :agent, agentic_active: true, input_focused: true)
 
-      completion = %{
-        prefix: "@",
-        all_files: ["lib/test.ex", "lib/foo.ex"],
-        candidates: ["lib/test.ex", "lib/foo.ex"],
-        selected: 0,
-        anchor_line: 0,
-        anchor_col: 0
-      }
+      completion =
+        MingaEditor.Agent.MentionCompletion.new(
+          ["lib/test.ex", "lib/foo.ex"],
+          %MingaEditor.Agent.MentionRanking.Signals{open: ["lib/test.ex", "lib/foo.ex"]},
+          0,
+          0
+        )
 
       state =
         MingaEditor.Shell.Traditional.Workflow.install_agent_panel(
@@ -250,6 +249,24 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       assert [%{expanded: false}] = updated.workspace.agent_ui.panel.pasted_blocks
     end
 
+    test "clicking a row accepts it as Enter does", %{state: state} do
+      click = %MingaEditor.Target{
+        surface: :agent_prompt_completion,
+        intent: :accept,
+        generation: 0,
+        item_id: "lib/foo.ex"
+      }
+
+      # The prompt buffer is a process, so the rejected click runs first.
+      stale = MingaEditor.Handlers.GuiActionHandler.dispatch(state, %{click | item_id: "gone.ex"})
+      assert stale.workspace.agent_ui.panel.mention_completion != nil
+      assert PromptBuffer.input_text(stale.workspace.agent_ui) == ""
+
+      clicked = MingaEditor.Handlers.GuiActionHandler.dispatch(state, click)
+      assert clicked.workspace.agent_ui.panel.mention_completion == nil
+      assert PromptBuffer.input_text(clicked.workspace.agent_ui) == "@lib/foo.ex "
+    end
+
     test "Enter and Escape clear mention completion", %{state: state} do
       for key <- [13, 27] do
         {:handled, new_state} = walk_surface_handlers(state, key, 0)
@@ -258,13 +275,28 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
     end
 
     test "printable char narrows candidates", %{state: state} do
-      {:handled, new_state} = walk_surface_handlers(state, ?t, 0)
+      {:handled, new_state} = walk_surface_handlers(state, ?f, 0)
       comp = new_state.workspace.agent_ui.panel.mention_completion
+      assert comp.prefix == "f"
+      assert comp.candidates == ["lib/foo.ex"]
+    end
 
-      if comp != nil do
-        assert Enum.count(comp.candidates) <=
-                 Enum.count(state.workspace.agent_ui.panel.mention_completion.candidates)
-      end
+    test "accepting a folder inserts it without a space and keeps completing inside it", %{
+      state: state
+    } do
+      {:handled, state} = walk_surface_handlers(state, ?l, 0)
+      assert hd(state.workspace.agent_ui.panel.mention_completion.candidates) == "lib/"
+
+      {:handled, state} = walk_surface_handlers(state, 13, 0)
+      comp = state.workspace.agent_ui.panel.mention_completion
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "@lib/"
+      assert comp.prefix == "lib/"
+      # The folder itself is not offered again, so plain Enter picks a file inside it.
+      assert comp.candidates == ["lib/test.ex", "lib/foo.ex"]
+
+      {:handled, state} = walk_surface_handlers(state, 13, 0)
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "@lib/test.ex "
+      assert state.workspace.agent_ui.panel.mention_completion == nil
     end
 
     test "mention only intercepts in insert mode", %{state: state} do
