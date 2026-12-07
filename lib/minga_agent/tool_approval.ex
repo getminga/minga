@@ -24,8 +24,9 @@ defmodule MingaAgent.ToolApproval do
   @command_preview_bytes 16_000
 
   # A request's diff is the decision itself, so its approval preview carries every changed line up to this bound, then
-  # says how many more there are; a finished step's card keeps a short sample.
-  @approval_diff_lines 5_000
+  # says how many more there are; a finished step's card keeps a short sample. The bound and its note together fill the
+  # Tasks drawer's 5,000 view lines exactly, so the drawer shows the note rather than cutting it.
+  @approval_diff_lines 4_999
   @sample_diff_lines 20
 
   @typedoc "A pending tool approval."
@@ -302,55 +303,64 @@ defmodule MingaAgent.ToolApproval do
     |> elem(0)
   end
 
-  # Each edit applies to the content the earlier edits left, as edit_file applies them, so each is numbered where it
-  # lands; once an edit's place is unknown, later ones are not numbered either.
+  # The edits apply in order, each to the content the earlier ones left, as edit_file applies them. When every edit
+  # lands on exactly one place in the current file, the preview is the diff of the whole file before and after them,
+  # so a removed line keeps its number in the current file and an added line takes its number in the edited one. When
+  # any edit cannot be placed (no current file, an empty, missing or ambiguous old text), edit_file would reject the
+  # batch, so each edit shows its own lines, unnumbered.
   @spec edit_diff(term(), String.t() | nil) :: [numbered()]
   defp edit_diff(edits, content) when is_list(edits) do
-    edits
-    |> Enum.filter(&is_map/1)
-    |> Enum.map(&stringify_keys/1)
-    |> Enum.flat_map_reduce(content, fn edit, content ->
-      old_text = stringify_value(Map.get(edit, "old_text", ""))
-      new_text = stringify_value(Map.get(edit, "new_text", ""))
-      {first, next} = locate_edit(content, old_text, new_text)
-      {before_lines, after_lines} = diff_lines(old_text, new_text)
-      {numbered_changes(before_lines, after_lines, first), next}
-    end)
-    |> elem(0)
+    edits =
+      edits
+      |> Enum.filter(&is_map/1)
+      |> Enum.map(fn edit ->
+        edit = stringify_keys(edit)
+
+        {stringify_value(Map.get(edit, "old_text", "")),
+         stringify_value(Map.get(edit, "new_text", ""))}
+      end)
+
+    case apply_edits(edits, content) do
+      {:ok, edited} ->
+        file_diff(content, edited)
+
+      :error ->
+        Enum.flat_map(edits, fn {old_text, new_text} ->
+          {before_lines, after_lines} = diff_lines(old_text, new_text)
+          numbered_changes(before_lines, after_lines, 0)
+        end)
+    end
   end
 
   defp edit_diff(_edits, _content), do: []
 
-  # The line an edit starts on in `content`, and the content after it; 0 and nil when it cannot be placed.
-  @spec locate_edit(String.t() | nil, String.t(), String.t()) ::
-          {non_neg_integer(), String.t() | nil}
-  defp locate_edit(nil, _old_text, _new_text), do: {0, nil}
+  @spec apply_edits([{String.t(), String.t()}], String.t() | nil) :: {:ok, String.t()} | :error
+  defp apply_edits(_edits, nil), do: :error
 
-  defp locate_edit(content, "", new_text) do
-    separator = if content == "" or String.ends_with?(content, "\n"), do: "", else: "\n"
-    {line_count(content) + 1, content <> separator <> new_text}
+  defp apply_edits(edits, content) do
+    Enum.reduce_while(edits, {:ok, content}, fn {old_text, new_text}, {:ok, content} ->
+      case apply_edit(content, old_text, new_text) do
+        {:ok, next} -> {:cont, {:ok, next}}
+        :error -> {:halt, :error}
+      end
+    end)
   end
 
-  defp locate_edit(content, old_text, new_text) do
+  # Replaces the one place `old_text` occurs; an empty, missing or ambiguous old text has no place.
+  @spec apply_edit(String.t(), String.t(), String.t()) :: {:ok, String.t()} | :error
+  defp apply_edit(_content, "", _new_text), do: :error
+
+  defp apply_edit(content, old_text, new_text) do
     case :binary.matches(content, old_text) do
       [{at, length}] ->
         prefix = binary_part(content, 0, at)
         suffix = binary_part(content, at + length, byte_size(content) - at - length)
-        {newlines(prefix) + 1, prefix <> new_text <> suffix}
+        {:ok, prefix <> new_text <> suffix}
 
       _missing_or_ambiguous ->
-        {0, nil}
+        :error
     end
   end
-
-  @spec line_count(String.t()) :: non_neg_integer()
-  defp line_count(""), do: 0
-
-  defp line_count(text),
-    do: if(String.ends_with?(text, "\n"), do: newlines(text), else: newlines(text) + 1)
-
-  @spec newlines(String.t()) :: non_neg_integer()
-  defp newlines(text), do: text |> :binary.matches("\n") |> length()
 
   @spec stringify_keys(map()) :: map()
   defp stringify_keys(map) do

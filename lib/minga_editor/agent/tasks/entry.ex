@@ -638,7 +638,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   defp request_verb(:run), do: "wants to run a command"
   defp request_verb({:use, name}), do: "wants to use #{name}"
 
-  @doc "What the task is asking, in the request's own words, or nil when it asks nothing: \"Create test/a_test.exs +86\"."
+  @doc "What the task is asking about, or nil when it asks nothing: an approval's preview summary, such as the path `test/a_test.exs` a write targets, or a question's first prompt."
   @spec request(t()) :: String.t() | nil
   def request(%__MODULE__{
         approval: %PendingApproval{approval: %PublicApproval{preview: preview}}

@@ -4,6 +4,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
   use ExUnit.Case, async: true
 
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
+  alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
@@ -162,6 +163,48 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
       assert diff.view_title =~ "wants to write " <> path <> "\n"
       assert diff.prompt == "Write #{path}?"
     end
+  end
+
+  test "a write too large to show whole keeps its own note of how many changed lines it leaves out" do
+    pid = spawn(fn -> :ok end)
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    path = "big.txt"
+    content = Enum.map_join(1..5_003, &"line #{&1}\n")
+
+    approval =
+      Public.new(
+        Target.new("session-1", "big", "call-1"),
+        "write_file",
+        %{"path" => path, "content" => content},
+        ToolApproval.build_write_preview(path, :absent, content)
+      )
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(pid, 0, title: "Write a big file")
+      |> Tasks.observe(pid, {:approval_pending, approval}, 1)
+
+    [row] = TasksDrawerBuilder.row_ids(tasks)
+    list = TasksDrawerBuilder.build(tasks, Drawers.select(drawers, row), 1, true, nil)
+
+    diff =
+      TasksDrawerBuilder.build(
+        tasks,
+        Drawers.show(Drawers.select(drawers, row), {:diff, row, list.key_offer}),
+        1,
+        true,
+        nil
+      )
+
+    assert Enum.count(diff.view_lines) == 5_000
+
+    assert Enum.take(diff.view_lines, -2) == [
+             "+line 4999",
+             "… 4 more changed lines are not shown"
+           ]
+
+    assert Enum.take(diff.view_numbers, -2) == [4_999, 0]
+    assert diff.view_title =~ "wants to create big.txt +5003\nnew file · 5003 lines"
   end
 
   test "a task that waits for you to save a file needs you, says which file, and offers only Open and Stop" do
