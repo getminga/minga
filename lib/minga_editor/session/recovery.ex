@@ -142,9 +142,21 @@ defmodule MingaEditor.Session.Recovery do
       effect |> recoverable_entries(scope) |> Enum.split_with(& &1.changed_since?)
 
     waiting = waiting_projects(effect, scope)
-    lost_review_marks = lost_review_marks(effect, scope)
+    root = review_root(effect)
+
+    roots =
+      if effect.swap_enabled? and is_binary(root), do: ReviewIndex.project_roots(root), else: []
+
+    siblings = roots -- [root]
+
+    review_scope =
+      if siblings != [],
+        do: {:any, Enum.reject([scope | Enum.map(siblings, &{:project, &1})], &is_nil/1)},
+        else: scope
+
+    lost_review_marks = lost_review_marks(effect, review_scope)
     # After the records whose marks are lost are retired, so the index never lists them.
-    :ok = start_review_index(effect)
+    :ok = start_review_indexes(effect, root, siblings)
 
     resume = %{
       snapshot: snapshot,
@@ -290,15 +302,29 @@ defmodule MingaEditor.Session.Recovery do
 
   # The project's index of files with unreviewed Minga changes, so the review and the modeline list unopened files.
   # An editor started on a file inside a project indexes that project too, through the workspace's root.
-  @spec start_review_index(t()) :: :ok
-  defp start_review_index(%__MODULE__{swap_enabled?: true} = effect) do
-    case review_root(effect) do
-      root when is_binary(root) -> start_review_index(effect, root)
-      nil -> :ok
+  @spec start_review_indexes(t(), String.t() | nil, [String.t()]) :: :ok
+  defp start_review_indexes(%__MODULE__{swap_enabled?: true} = effect, root, siblings)
+       when is_binary(root) do
+    start_review_index(effect, root)
+
+    if siblings != [] do
+      scopes = Enum.map(siblings, &{:project, &1})
+
+      files =
+        Session.Swap.Recovery.unreviewed_files(
+          Keyword.put(effect.swap_opts, :scope, {:any, scopes})
+        )
+
+      for sibling <- siblings,
+          Enum.any?(files, &Session.Swap.Recovery.in_project?(&1, sibling)) do
+        start_review_index(effect, sibling)
+      end
     end
+
+    :ok
   end
 
-  defp start_review_index(%__MODULE__{}), do: :ok
+  defp start_review_indexes(%__MODULE__{}, _root, _siblings), do: :ok
 
   @spec review_root(t()) :: String.t() | nil
   defp review_root(%__MODULE__{swap_scope: {:project, root}}), do: root

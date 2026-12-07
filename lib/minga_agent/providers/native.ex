@@ -91,6 +91,7 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Tools
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
   alias MingaAgent.WorkingFolder
+  alias MingaAgent.WorktreeScope
   alias Minga.Config
   alias ReqLLM.Context
   alias ReqLLM.Message.ContentPart
@@ -132,6 +133,8 @@ defmodule MingaAgent.Providers.Native do
           project_root: String.t(),
           working_folder: WorkingFolder.t(),
           project_view: ProjectView.t() | nil,
+          worktree_views: WorktreeScope.t() | nil,
+          worktree_scope?: boolean(),
           max_retries: non_neg_integer(),
           credential_opts: keyword(),
           authentication: MingaAgent.Credentials.Binding.t() | nil,
@@ -317,7 +320,8 @@ defmodule MingaAgent.Providers.Native do
       shell_output_callback: Keyword.get(opts, :shell_output_callback),
       process_backend: Keyword.get(opts, :process_backend, SystemProcessBackend),
       tool_registry: Keyword.get(opts, :tool_registry, ToolRegistry),
-      session_jobs?: Keyword.get(opts, :session_jobs?, false)
+      session_jobs?: Keyword.get(opts, :session_jobs?, false),
+      session_worktree?: Keyword.get(opts, :session_worktree?, false)
     }
 
     custom_tools = Keyword.get(opts, :tools)
@@ -398,6 +402,10 @@ defmodule MingaAgent.Providers.Native do
       max_cost: max_cost,
       session_cost: 0.0,
       project_view: project_view,
+      worktree_views: nil,
+      worktree_scope?:
+        WorkingFolder.available?(working_folder) and not read_only? and
+          tool_allowlist == :all and Keyword.get(opts, :worktree_scope?, true),
       base_tools: base_tools,
       mcp_tools: mcp_tools,
       custom_tools?: custom_tools?,
@@ -955,7 +963,8 @@ defmodule MingaAgent.Providers.Native do
       state
       | execution: execution,
         session_cost: 0.0,
-        prefix_preview: nil
+        prefix_preview: nil,
+        worktree_views: nil
     }
 
     Log.info(:agent, "[Agent.Native] new session started")
@@ -978,6 +987,32 @@ defmodule MingaAgent.Providers.Native do
   def handle_call(:working_folder, _from, state) do
     {:reply, state.working_folder, state}
   end
+
+  def handle_call({:tool_worktree_scope, selection}, _from, state) do
+    state = load_worktree_scope(state)
+    views = [state.project_view | state.worktree_views || []] |> Enum.reject(&is_nil/1)
+
+    {view, reset} =
+      resolve_tool_worktree(selection, available_worktree_views(state), state.project_view)
+
+    root = if view, do: view.project_root, else: state.project_root
+    {:reply, {root, view, views, reset}, state}
+  end
+
+  def handle_call({:select_tool_worktree, path}, _from, state) do
+    state = load_worktree_scope(state)
+
+    case find_worktree(available_worktree_views(state), path) do
+      nil ->
+        {:reply, {:error, "Not an available registered worktree of this project: #{path}"}, state}
+
+      _view ->
+        {:reply, {:ok, path}, state}
+    end
+  end
+
+  def handle_call(:invalidate_worktree_scope, _from, state),
+    do: {:reply, :ok, %{state | worktree_views: nil}}
 
   def handle_call(:get_state, _from, state) do
     system_prompt =
@@ -1153,7 +1188,36 @@ defmodule MingaAgent.Providers.Native do
 
     task = Task.async(fn -> run_agent_loop(%{loop_context | turn_pid: self()}, :initial) end)
     execution = ExecutionState.start(state.execution, task, request)
-    %{state | execution: execution}
+    %{state | execution: execution, worktree_views: nil}
+  end
+
+  @spec load_worktree_scope(state()) :: state()
+  defp load_worktree_scope(%{worktree_views: nil, worktree_scope?: true} = state),
+    do: %{state | worktree_views: WorktreeScope.discover(state.project_view)}
+
+  defp load_worktree_scope(state), do: state
+
+  @spec available_worktree_views(state()) :: WorktreeScope.t()
+  defp available_worktree_views(state) do
+    if (state.worktree_scope? and state.project_view) && ProjectView.active?(state.project_view),
+      do: [state.project_view | state.worktree_views || []],
+      else: []
+  end
+
+  @spec find_worktree(WorktreeScope.t(), String.t()) :: ProjectView.t() | nil
+  defp find_worktree(views, path),
+    do: Enum.find(views, &(&1.project_root == path and ProjectView.active?(&1)))
+
+  @spec resolve_tool_worktree(WorktreeScope.selection(), WorktreeScope.t(), ProjectView.t() | nil) ::
+          {ProjectView.t() | nil, String.t() | nil}
+  defp resolve_tool_worktree(nil, _views, origin), do: {origin, nil}
+  defp resolve_tool_worktree({:reset, path}, _views, origin), do: {origin, path}
+
+  defp resolve_tool_worktree({:selected, path}, views, origin) do
+    case find_worktree(views, path) do
+      nil -> {origin, path}
+      view -> {view, nil}
+    end
   end
 
   @spec handle_cast(
@@ -2590,6 +2654,50 @@ defmodule MingaAgent.Providers.Native do
     }
   end
 
+  @spec tool_worktree_context(loop_ctx(), String.t(), map()) ::
+          {String.t(), ProjectView.t() | nil, map()}
+  defp tool_worktree_context(lctx, checkpoint_id, tool_call) do
+    managed? = lctx.tool_metadata.session_worktree?
+    selection = if managed?, do: GenServer.call(lctx.session_pid, :tool_worktree)
+
+    {root, view, views, reset} =
+      GenServer.call(lctx.provider_pid, {:tool_worktree_scope, selection})
+
+    if match?({:selected, ^reset}, selection) and is_binary(reset) do
+      case GenServer.call(
+             lctx.session_pid,
+             {:reset_tool_worktree, lctx.request.request_id, reset}
+           ) do
+        :ok -> :ok
+        {:error, reason} -> throw({:effect_admission_failed, reason})
+      end
+    end
+
+    metadata =
+      lctx.tool_metadata
+      |> Map.put(:worktree_views, views)
+      |> Map.put(:worktree_reset, reset)
+
+    metadata =
+      if managed? and tool_call.name == "set_worktree" do
+        invocation = Invocation.new(lctx.request, checkpoint_id, tool_call)
+
+        Map.put(metadata, :select_worktree, fn path ->
+          with {:ok, root} <- GenServer.call(lctx.provider_pid, {:select_tool_worktree, path}),
+               :ok <- GenServer.call(lctx.session_pid, {:select_tool_worktree, invocation, root}) do
+            {:ok, "Working root changed to #{root}."}
+          else
+            {:error, reason} when is_binary(reason) -> {:error, reason}
+            {:error, reason} -> {:error, "Could not save working root: #{inspect(reason)}"}
+          end
+        end)
+      else
+        metadata
+      end
+
+    {root, view, metadata}
+  end
+
   @spec execute_tool_call(
           loop_ctx(),
           String.t(),
@@ -2601,22 +2709,30 @@ defmodule MingaAgent.Providers.Native do
 
     result =
       try do
+        {root, view, metadata} = tool_worktree_context(lctx, checkpoint_id, tool_call)
+
         tool_context =
           native_tool_context(
-            lctx.project_root,
-            lctx.project_view,
-            lctx.tool_metadata,
+            root,
+            view,
+            metadata,
             ModelSelection.image_tool_result_delivery(lctx.selection)
           )
           |> ToolContext.put_working_folder(lctx.working_folder)
 
         execution = execute_with_approval(lctx, tool_call, tool_context, signal_execution)
 
+        if tool_call.name in ["shell", "job_status", "job_cancel", "subagent"] do
+          GenServer.call(lctx.provider_pid, :invalidate_worktree_scope)
+        end
+
         {{result_text, outcome, reason, post_dispatched?, output}, mutation} =
           case execution do
             {formatted, %MingaAgent.Tool.FileMutationResult{} = receipt} -> {formatted, receipt}
             formatted -> {formatted, nil}
           end
+
+        {result_text, output} = worktree_result(tool_call, metadata, result_text, output)
 
         output = output || deterministic_output(result_text)
         is_error = outcome != :complete
@@ -2790,12 +2906,31 @@ defmodule MingaAgent.Providers.Native do
 
   defp tool_result_reason(meta, reason), do: Map.put(meta, :tool_outcome_reason, reason)
 
+  @spec worktree_result(map(), map(), String.t(), Output.t() | nil) ::
+          {String.t(), Output.t() | nil}
+  defp worktree_result(%{name: "set_worktree"}, %{worktree_reset: path}, result, _output)
+       when is_binary(path),
+       do: {"The previous working root #{path} is no longer registered.\n#{result}", nil}
+
+  defp worktree_result(_call, _metadata, result, output), do: {result, output}
+
   @spec execute_with_approval(
           loop_ctx(),
           map(),
           ToolContext.t(),
           execution_signal()
         ) :: approved_tool_result()
+  defp execute_with_approval(
+         _lctx,
+         %{name: name},
+         %ToolContext{metadata: %{worktree_reset: path}, project_root: root},
+         _signal_execution
+       )
+       when is_binary(path) and name != "set_worktree" do
+    {"The selected working root #{path} is no longer registered. No tool ran. Use set_worktree with approval to choose a working root (project root: #{root}).",
+     :denied, nil, false, nil}
+  end
+
   defp execute_with_approval(lctx, tool_call, tool_context, signal_execution) do
     case folder_refusal(lctx, tool_call.name) do
       nil -> execute_admitted(lctx, tool_call, tool_context, signal_execution)
@@ -2846,6 +2981,8 @@ defmodule MingaAgent.Providers.Native do
 
   # Scheduling hints only. Session re-reads authoritative policy after all waits.
   @spec tool_requires_approval?(map(), loop_ctx(), approval_mode()) :: boolean()
+  defp tool_requires_approval?(%{name: "set_worktree"}, _lctx, _mode), do: true
+
   defp tool_requires_approval?(tool_call, lctx, mode) do
     case tool_permission(tool_call.name, lctx.config) do
       :ask -> true
@@ -2943,7 +3080,7 @@ defmodule MingaAgent.Providers.Native do
       name: tool_call.name,
       args: tool_call.arguments,
       reply_to: self(),
-      working_directory: lctx.project_root
+      working_directory: tool_context.project_root
     })
 
     call_id = tool_call.id

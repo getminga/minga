@@ -307,7 +307,8 @@ defmodule Minga.Config.Options do
        "shell",
        "git_stage",
        "git_commit",
-       "rename"
+       "rename",
+       "set_worktree"
      ], "Tool names treated as destructive for approval prompts."},
     {:agent_tool_permissions, :map_or_nil, nil, "Per-tool permission overrides for agent tools."},
     {:terminal_features,

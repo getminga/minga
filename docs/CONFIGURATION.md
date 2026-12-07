@@ -47,7 +47,7 @@ That's it. Save the file and press `SPC h r`. The status bar shows "Config reloa
 | `:agent_thinking_level` | string or `nil` | `nil` | Default thinking level for the configured agent model, when supported by that route |
 | `:agent_model_favorites` | list of strings | `[]` | Stable model-route IDs or named hosted `provider:model` IDs pinned to the top of the picker |
 | `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:destructive` | When to prompt before executing agent tools |
-| `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename"]` | Which tools are classified as destructive |
+| `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree"]` | Which tools are classified as destructive |
 | `:agent_session_retention_days` | positive integer | `30` | Days to keep saved agent sessions before auto-pruning |
 | `:agent_session_idle_timeout_ms` | non-negative integer | `14_400_000` | Milliseconds before an idle detached remote agent session is reclaimed; `0` disables idle reclamation |
 | `:agent_auto_context` | boolean | `true` | Load CLI file as agent preview context on startup |
@@ -312,7 +312,7 @@ Use `/trust list` to inspect trusted tools, `/trust revoke <tool>` to remove one
 
 ### Controlling when approval is required
 
-The `:agent_tool_approval` option controls the gate. Set it to `:destructive` to prompt only for destructive tools, `:all` to prompt for every tool call, or `:none` to auto-approve everything:
+The `:agent_tool_approval` option controls the gate. Set it to `:destructive` to prompt only for destructive tools, `:all` to prompt for every tool call, or `:none` to auto-approve tools. Changing the working root with `set_worktree` always requires approval:
 
 ```elixir
 # Default: prompt only for destructive tools
@@ -321,25 +321,25 @@ set :agent_tool_approval, :destructive
 # Prompt for every tool call (read_file, list_directory, etc.)
 set :agent_tool_approval, :all
 
-# Auto-approve everything, never prompt
+# Auto-approve tools except working-root changes
 set :agent_tool_approval, :none
 ```
 
 ### Customizing the destructive tools list
 
-The `:agent_destructive_tools` option controls which tools are classified as destructive. Only tools in this list trigger the approval prompt when `agent_tool_approval` is `:destructive`.
+The `:agent_destructive_tools` option controls which tools are classified as destructive. In `:destructive` mode, these tools trigger the approval prompt. The `set_worktree` tool requires approval even if you remove it from the list.
 
 ```elixir
 # Default
-set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename"]
+set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree"]
 
-# Trust file edits, only prompt for shell commands
+# Trust file edits, prompt for shell commands and working-root changes
 set :agent_destructive_tools, ["shell"]
 
 # Add a custom tool to the list
-set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "deploy"]
+set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree", "deploy"]
 
-# Empty list with :destructive mode = no prompts for built-in tools
+# Empty list with :destructive mode = still prompt for working-root changes
 set :agent_destructive_tools, []
 ```
 

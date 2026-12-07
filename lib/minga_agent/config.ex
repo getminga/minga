@@ -22,6 +22,7 @@ defmodule MingaAgent.Config do
   alias MingaAgent.Hooks.Registry, as: HookRegistry
 
   @unconfigured_model "unknown"
+  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)
 
   @artifact_limit_defaults %{
     root_bytes: 1024 * 1024 * 1024,
@@ -60,7 +61,7 @@ defmodule MingaAgent.Config do
 
     # Tool approval and hooks
     tool_approval: :destructive,
-    destructive_tools: ~w(write_file edit_file delete_file shell git_stage git_commit rename),
+    destructive_tools: @default_destructive_tools,
     tool_permissions: nil,
     agent_hooks: [],
 
@@ -157,11 +158,7 @@ defmodule MingaAgent.Config do
       max_retries: get(:agent_max_retries, 3),
       max_cost: get(:agent_max_cost, nil),
       tool_approval: get(:agent_tool_approval, :destructive),
-      destructive_tools:
-        get(
-          :agent_destructive_tools,
-          ~w(write_file edit_file delete_file shell git_stage git_commit rename)
-        ),
+      destructive_tools: get(:agent_destructive_tools, @default_destructive_tools),
       tool_permissions: get(:agent_tool_permissions, nil),
       agent_hooks: agent_hooks(),
       system_prompt: get(:agent_system_prompt, ""),

@@ -34,6 +34,24 @@ defmodule Minga.Git.System do
   end
 
   @impl true
+  @spec worktrees(String.t()) :: [String.t()]
+  def worktrees(root) do
+    case git_cmd(["worktree", "list", "--porcelain", "-z"], cd: root, stderr_to_stdout: true) do
+      {output, 0} ->
+        for record <- :binary.split(output, <<0, 0>>, [:global, :trim_all]),
+            ["worktree " <> path | attributes] <- [:binary.split(record, <<0>>, [:global])],
+            not Enum.any?(attributes, &(&1 == "bare" or String.starts_with?(&1, "prunable"))),
+            Path.type(path) == :absolute,
+            do: path
+
+      _ ->
+        []
+    end
+  rescue
+    _ -> []
+  end
+
+  @impl true
   @spec show_head(String.t(), String.t()) :: {:ok, String.t()} | :error
   def show_head(git_root, relative_path) when is_binary(git_root) and is_binary(relative_path) do
     case git_cmd(["show", "HEAD:#{relative_path}", "--"],

@@ -889,6 +889,83 @@ defmodule MingaEditor.StatusBar.DataTest do
     end
 
     @tag :tmp_dir
+    test "a focused sibling worktree uses its own review count and Git branch", %{tmp_dir: dir} do
+      main = Path.join(dir, "main")
+      sibling = Path.join(dir, "feature")
+      File.mkdir_p!(main)
+      File.mkdir_p!(sibling)
+      path = Path.join(sibling, "source.ex")
+      File.write!(path, "original\n")
+      swap_dir = Path.join(dir, "swaps")
+
+      review = %{
+        kind: :clean,
+        dirty: nil,
+        saved: {:crypto.hash(:sha256, "x"), "review"},
+        text: nil,
+        unreviewed: true,
+        pending: nil
+      }
+
+      :ok =
+        Minga.Session.Swap.write(Path.join(main, "other.ex"), "",
+          swap_dir: swap_dir,
+          os_pid: 99_999,
+          incarnation: 1,
+          generation: 1,
+          review: review
+        )
+
+      events = :"status_bar_worktree_#{System.unique_integer([:positive])}"
+      start_supervised!({Minga.Events, name: events})
+
+      for root <- [main, sibling] do
+        {:ok, index} =
+          Minga.Session.ReviewIndex.ensure_started(root,
+            events_registry: events,
+            swap_opts: [swap_dir: swap_dir, pid_alive?: fn _ -> false end]
+          )
+
+        on_exit(fn ->
+          DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)
+        end)
+
+        :sys.get_state(index)
+      end
+
+      assert Minga.Session.ReviewIndex.count(main) == 1
+      assert Minga.Session.ReviewIndex.count(sibling) == 0
+      GitStub.set_branch(sibling, "feature")
+      GitStub.set_root(sibling, sibling)
+      GitStub.set_root(main, main)
+      on_exit(fn -> GitStub.clear(main) end)
+      on_exit(fn -> GitStub.clear(sibling) end)
+
+      buf = start_supervised!({BufferProcess, file_path: path, events_registry: events})
+
+      git_pid =
+        start_supervised!(
+          {GitBuffer, git_root: sibling, file_path: path, initial_content: "original\n"}
+        )
+
+      register_tracked_buffer(buf, git_pid)
+      workspace = workspace_with_buffer(buf)
+      tree = MingaEditor.State.FileTree.set_project_root(workspace.file_tree, main)
+
+      state = %EditorState{
+        frontend: %MingaEditor.State.Frontend{port_manager: self()},
+        workspace: SessionState.set_file_tree(workspace, tree),
+        shell_runtime:
+          Runtime.new(Registry.get(:traditional), %MingaEditor.Shell.Traditional.State{})
+      }
+
+      data = Data.from_state(state) |> Data.to_modeline_data()
+      assert data.git_branch == "feature"
+      assert data.unreviewed_count == 0
+      assert MingaEditor.Extension.EditorAPI.git_root(state) == {:ok, sibling}
+    end
+
+    @tag :tmp_dir
     test "Minga is here when its file is the active buffer's file, however each path is spelled",
          %{tmp_dir: dir} do
       real = Path.join(dir, "real")

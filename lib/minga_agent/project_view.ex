@@ -29,10 +29,11 @@ defmodule MingaAgent.ProjectView do
   @type t :: %__MODULE__{
           project_root: String.t(),
           launch_folder: WorkingFolder.launch_selection() | nil,
+          worktree_metadata: {WorkingFolder.launch_selection(), String.t()} | nil,
           edit_source: EditSource.undo_source()
         }
   @enforce_keys [:project_root]
-  defstruct [:project_root, :launch_folder, edit_source: :agent]
+  defstruct [:project_root, :launch_folder, :worktree_metadata, edit_source: :agent]
 
   @typedoc "Directory listing entry."
   @type directory_entry :: %{name: String.t(), type: :file | :directory}
@@ -73,6 +74,18 @@ defmodule MingaAgent.ProjectView do
          project_root: root,
          launch_folder: launch
        }}
+    end
+  end
+
+  @doc "Pins a registered worktree to its checkout and Git metadata directories."
+  @spec worktree(String.t(), String.t()) :: {:ok, t()} | {:error, term()}
+  def worktree(root, common) do
+    launch = WorkingFolder.pin_launch({:project, root})
+    metadata = {WorkingFolder.pin_launch({:folder, Minga.Git.Metadata.directory(root)}), common}
+
+    with {:ok, view} <- direct(root, launch_folder: launch),
+         :ok <- check_worktree_metadata(metadata, root) do
+      {:ok, %{view | worktree_metadata: metadata}}
     end
   end
 
@@ -126,6 +139,8 @@ defmodule MingaAgent.ProjectView do
          :ok <- validate_planned_stamp(planned, :admit),
          {:ok, buffer} <- acquire_buffer(view, source_id, operation, opts),
          :ok <- validate_planned_owner(buffer, planned) do
+      if view.worktree_metadata, do: Minga.Session.ReviewIndex.ensure_started(view.project_root)
+
       checked =
         {target,
          fn path, phase ->
@@ -182,9 +197,26 @@ defmodule MingaAgent.ProjectView do
   def active?(%__MODULE__{} = view), do: check_root(view) == :ok
 
   @spec check_root(t()) :: :ok | {:error, :launch_folder_changed}
-  defp check_root(%__MODULE__{launch_folder: launch, project_root: root}) do
+  defp check_root(%__MODULE__{
+         launch_folder: launch,
+         project_root: root,
+         worktree_metadata: metadata
+       }) do
     with :ok <- check_launch(launch, root),
+         :ok <- check_worktree_metadata(metadata, root),
          do: if(File.dir?(root), do: :ok, else: {:error, :launch_folder_changed})
+  end
+
+  @spec check_worktree_metadata({WorkingFolder.launch_selection(), String.t()} | nil, String.t()) ::
+          :ok | {:error, :launch_folder_changed}
+  defp check_worktree_metadata(nil, _root), do: :ok
+
+  defp check_worktree_metadata({launch, common}, root) do
+    with :ok <- check_launch(launch, Minga.Git.Metadata.directory(root)) do
+      if Minga.Git.Metadata.worktree_member?(root, common),
+        do: :ok,
+        else: {:error, :launch_folder_changed}
+    end
   end
 
   @spec check_launch(WorkingFolder.launch_selection() | nil, String.t()) ::
