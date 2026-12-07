@@ -520,75 +520,80 @@ defmodule MingaAgent.Providers.NativeTest do
                GenServer.call(registered, {:resolve_local_tool, name})
     end
 
-    test "provider compaction honors configured threshold", %{tmp_dir: dir} do
-      parent = self()
-
-      client = fn _model, messages, _opts ->
-        if Enum.any?(messages, &(text_content(&1) =~ "Summarize this conversation")) do
-          send(parent, :summary_called)
-          build_stream_response([ReqLLM.StreamChunk.text("summary")])
-        else
-          send(parent, :agent_called)
-          build_stream_response([ReqLLM.StreamChunk.text("answer")])
-        end
-      end
-
-      {:ok, pid} =
-        start_provider(
-          tmp_dir: dir,
-          llm_client: client,
-          config: agent_config(compaction_threshold: 0.0, compaction_keep_recent: 1)
-        )
-
-      Process.put(
-        {NativeProviderFixture, pid, :messages},
-        [
-          Context.user(String.duplicate("user ", 200)),
-          Context.assistant(String.duplicate("assistant ", 200))
-        ]
-      )
-
-      messages = Process.get({NativeProviderFixture, pid, :messages})
-      assert {:error, _reason} = Native.compact(pid, messages, [])
-      refute_received :summary_called
-      assert {:ok, _prefix} = admitted_prefix(pid)
-      assert {:ok, compacted, _summary} = Native.compact(pid, messages, [])
-      assert compacted != messages
-      assert_receive :summary_called, 1_000
-    end
-
-    test "native-policy route compaction keeps the system prompt and summarizes through the route client",
+    test "the compaction summarizer sends one request through the route client and reports its usage",
          %{tmp_dir: dir} do
       parent = self()
 
-      client = fn _model, messages, _opts ->
-        send(parent, {:client_called, messages})
-        build_stream_response([ReqLLM.StreamChunk.text("summary")])
+      client = fn _model, messages, opts ->
+        send(parent, {:client_called, messages, opts})
+
+        build_stream_response([ReqLLM.StreamChunk.text("## Goal\nShip it")], %{
+          input_tokens: 120,
+          output_tokens: 30
+        })
       end
 
-      {:ok, pid} =
-        start_provider(
-          tmp_dir: dir,
-          llm_client: client,
-          config: agent_config(compaction_threshold: 0.0, compaction_keep_recent: 1)
-        )
-
-      assert :native = :sys.get_state(pid).selection.policy.compaction
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
       assert {:ok, _prefix} = admitted_prefix(pid)
+      assert {:ok, summarize} = Native.compaction_summarizer(pid)
 
-      messages = [
-        Context.system("You are the project agent."),
-        Context.user(String.duplicate("user ", 200)),
-        Context.assistant(String.duplicate("assistant ", 200)),
-        Context.user("latest request")
-      ]
+      request = [Context.system("Summarize."), Context.user("<conversation>...</conversation>")]
 
-      assert {:ok, [first | _] = compacted, _summary} = Native.compact(pid, messages, [])
-      assert first.role == :system
-      assert text_content(first) == "You are the project agent."
-      assert compacted != messages
-      assert_received {:client_called, summary_messages}
-      assert Enum.any?(summary_messages, &(text_content(&1) =~ "Summarize this conversation"))
+      assert {:ok, "## Goal\nShip it", %{"input_tokens" => 120, "output_tokens" => 30}} =
+               summarize.(request, max_tokens: 512)
+
+      assert_received {:client_called, ^request, opts}
+      assert opts[:max_tokens] == 512
+    end
+
+    test "an early length stop and a provider overflow error each ask Session to compact and retry",
+         %{tmp_dir: dir} do
+      early_stop = fn _model, _messages, _opts ->
+        build_stream_response([ReqLLM.StreamChunk.text("Sure")], %{}, %{finish_reason: :length})
+      end
+
+      overflow = fn _model, _messages, _opts ->
+        {:error,
+         %{
+           status: 400,
+           response_body: %{
+             "error" => %{"message" => "prompt is too long: 212000 tokens > 200000 maximum"}
+           }
+         }}
+      end
+
+      for client <- [early_stop, overflow] do
+        {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+        assert :ok = send_prompt(pid, "go on")
+        events = collect_run_events()
+        assert Enum.any?(events, &match?(%Event.Error{recovery: :compact}, &1))
+      end
+    end
+
+    test "a length stop after a long answer is not an overflow", %{tmp_dir: dir} do
+      client = fn _model, _messages, _opts ->
+        build_stream_response([ReqLLM.StreamChunk.text(String.duplicate("word ", 1_000))], %{}, %{
+          finish_reason: :length
+        })
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+      assert :ok = send_prompt(pid, "write a lot")
+      events = collect_run_events()
+      refute Enum.any?(events, &match?(%Event.Error{recovery: :compact}, &1))
+    end
+
+    test "a summary cut off at its length limit is a failure, not a summary", %{tmp_dir: dir} do
+      client = fn _model, _messages, _opts ->
+        build_stream_response([ReqLLM.StreamChunk.text("## Goal\nShip")], %{}, %{
+          finish_reason: :length
+        })
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+      assert {:ok, _prefix} = admitted_prefix(pid)
+      assert {:ok, summarize} = Native.compaction_summarizer(pid)
+      assert {:error, :summary_truncated} = summarize.([Context.user("x")], max_tokens: 16)
     end
 
     test "thinking level accepts known values, rejects unknown values, and cycles in order", %{

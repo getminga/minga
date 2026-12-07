@@ -183,17 +183,10 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
     :erlang.trace(provider, false, [:receive])
 
-    history =
-      for index <- 1..8 do
-        role = if rem(index, 2) == 1, do: :user, else: :assistant
+    assert {:ok, summarize} = MingaAgent.Providers.Native.compaction_summarizer(provider)
 
-        %ReqLLM.Message{
-          role: role,
-          content: [ReqLLM.Message.ContentPart.text("message #{index}")]
-        }
-      end
-
-    assert {:ok, _compacted, _info} = GenServer.call(provider, {:compact, history}, 10_000)
+    assert {:ok, "Summary of the earlier conversation", _usage} =
+             summarize.([ReqLLM.Context.user("summarize this")], max_tokens: 256)
 
     summary_request = assert_request(ctx.model_id)
     assert %ConversationRef{purpose: :summary} = summary = summary_request.conversation

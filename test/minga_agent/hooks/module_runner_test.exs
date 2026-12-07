@@ -29,6 +29,11 @@ defmodule MingaAgent.Hooks.ModuleRunnerTest do
     def check(_payload), do: raise("boom")
   end
 
+  defmodule SummaryPolicy do
+    @spec check(map()) :: {:summary, String.t()}
+    def check(_payload), do: {:summary, "## Goal\nKept by the hook"}
+  end
+
   defmodule BadReturnPolicy do
     @spec check(map()) :: :bad
     def check(_payload), do: :bad
@@ -46,6 +51,18 @@ defmodule MingaAgent.Hooks.ModuleRunnerTest do
     result = ModuleRunner.run(hook, %{"event" => "PreToolUse", "tool_name" => "shell"})
 
     assert %Result{status: :veto, stderr: "blocked by policy"} = result
+  end
+
+  test "a PreCompact module hook can supply the summary, and no other hook can" do
+    hook = %{module_hook(SummaryPolicy, :check) | event: :pre_compact}
+
+    assert %Result{status: :allow, summary: "## Goal\nKept by the hook"} =
+             ModuleRunner.run(hook, %{"event" => "PreCompact"})
+
+    tool_hook = module_hook(SummaryPolicy, :check)
+
+    assert %Result{status: :veto, reason: {:failed_to_start, :bad_return}} =
+             ModuleRunner.run(tool_hook, %{"event" => "PreToolUse", "tool_name" => "shell"})
   end
 
   test "vetoes on timeout" do

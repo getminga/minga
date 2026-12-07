@@ -32,7 +32,10 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Event
   alias MingaAgent.EventLog
   alias MingaAgent.EventLog.Failure
+  alias MingaAgent.Compaction
+  alias MingaAgent.Hooks.CompactFailedPayload
   alias MingaAgent.Hooks.Dispatcher, as: HookDispatcher
+  alias MingaAgent.Hooks.PreCompactPayload
   alias MingaAgent.Hooks.SessionEndPayload
   alias MingaAgent.Hooks.SessionStartPayload
   alias MingaAgent.Hooks.NotificationPayload
@@ -49,6 +52,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.ModelCandidate
   alias MingaAgent.ModelResolver
   alias MingaAgent.ModelSelection
+  alias MingaAgent.Redaction
   alias MingaAgent.ModelSelection.Policy.RequestCapacity
   alias MingaAgent.ModelSelection.Stored
   alias MingaAgent.ProviderRegistry
@@ -131,6 +135,25 @@ defmodule MingaAgent.Session do
   @type tool_approval_policy ::
           :interactive | {:auto_approve, trust_scope()} | {:reject, String.t()}
 
+  @typedoc "Why a compaction runs: `/compact`, the automatic threshold, or a request that did not fit."
+  @type compaction_trigger :: :manual | :auto | :overflow
+
+  @typedoc """
+  A running compaction. `waiters` are answered when it settles, `deferred` holds calls that would have started a turn, newest first, and `then` is `:retry` when an overflowed request is retried once after success.
+  """
+  @type compaction_run :: %{
+          task: Task.t(),
+          trigger: compaction_trigger(),
+          focus: String.t() | nil,
+          preparation: Compaction.Preparation.t(),
+          session_id: String.t(),
+          base_revision: non_neg_integer(),
+          line_id: pos_integer(),
+          waiters: [GenServer.from()],
+          deferred: [{term(), GenServer.from()}],
+          then: :none | :retry
+        }
+
   @typedoc "Internal session state."
   @type state :: %{
           session_id: String.t(),
@@ -190,6 +213,9 @@ defmodule MingaAgent.Session do
           hooks_enabled?: boolean(),
           session_start_hook_enabled?: boolean(),
           hook_task_supervisor: GenServer.server(),
+          compaction: compaction_run() | nil,
+          compaction_skip_revision: non_neg_integer() | nil,
+          overflow_recovery: nil | :pending | :retried,
           session_store_dir: String.t() | nil,
           session_manager: pid() | nil,
           created_at: DateTime.t(),
@@ -1134,11 +1160,23 @@ defmodule MingaAgent.Session do
           :ok | {:error, :not_driver}
   def broker_detach(session, authority), do: GenServer.call(session, {:broker_detach, authority})
 
-  @doc "Manually triggers context compaction on the provider."
-  @spec compact(GenServer.server()) ::
-          {:ok, String.t()} | {:error, String.t() | {:conversation_read_only, String.t()}}
-  def compact(session) do
-    GenServer.call(session, :compact, 30_000)
+  @doc """
+  Compacts the conversation now and answers when the compacted history is saved.
+
+  Older history is replaced by a structured summary and recent messages are kept as they were (`MingaAgent.Compaction`). `focus` is optional text that steers the summary, as in `/compact <instructions>`. The transcript shows a running line, then the summary in its place. Compaction refuses while a turn is running, and an abort cancels it with the conversation unchanged.
+
+  With `await: false` the call answers `:ok` as soon as the compaction has started, and the transcript shows how it ends; `/compact` uses this so the editor never waits on the model.
+
+  This is the same operation the automatic trigger runs before a new prompt when the context estimate is over the window minus the reserve.
+  """
+  @spec compact(GenServer.server(), keyword()) ::
+          :ok
+          | {:ok, String.t()}
+          | {:error, String.t() | {:conversation_read_only, String.t()}}
+  def compact(session, opts \\ []) when is_list(opts) do
+    if Keyword.get(opts, :await, true),
+      do: GenServer.call(session, {:compact, Keyword.get(opts, :focus)}, :infinity),
+      else: GenServer.call(session, {:compact, Keyword.get(opts, :focus), :start}, 30_000)
   end
 
   @doc "Continues from an interrupted stream response."
@@ -1857,6 +1895,9 @@ defmodule MingaAgent.Session do
       session_start_hook_enabled?:
         Keyword.get(opts, :session_start_hook_enabled?, Keyword.get(opts, :hooks_enabled?, true)),
       hook_task_supervisor: Keyword.get(opts, :hook_task_supervisor, Minga.Eval.TaskSupervisor),
+      compaction: nil,
+      compaction_skip_revision: nil,
+      overflow_recovery: nil,
       session_store_dir: Keyword.get(opts, :session_store_dir),
       session_manager: Keyword.get(opts, :session_manager),
       created_at: now,
@@ -1900,9 +1941,22 @@ defmodule MingaAgent.Session do
     {:ok, maybe_schedule_idle_gc(state)}
   end
 
+  # Every call passes the compaction gate first: a call that would start a turn waits for a
+  # running compaction, or starts the automatic one when the context is over its threshold.
   @impl GenServer
-  @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
-  def handle_call({:seed_messages, messages}, _from, state) do
+  @spec handle_call(term(), GenServer.from(), state()) ::
+          {:reply, term(), state()} | {:noreply, state()} | {:stop, term(), term(), state()}
+  def handle_call(request, from, state) do
+    case compaction_gate(request, state) do
+      {:pass, state} -> session_call(request, from, state)
+      {:defer, state} -> {:noreply, defer_call(state, request, from)}
+      {:refuse, state} -> {:reply, {:error, compaction_running_message()}, state}
+    end
+  end
+
+  @spec session_call(term(), GenServer.from(), state()) ::
+          {:reply, term(), state()} | {:noreply, state()} | {:stop, term(), term(), state()}
+  defp session_call({:seed_messages, messages}, _from, state) do
     case model_seed_messages(messages) do
       {:ok, model_messages} -> reply_to_seed_messages(state, messages, model_messages)
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -1913,12 +1967,12 @@ defmodule MingaAgent.Session do
   # provider's prefix: a send whose prefix is still being counted is admitted when the count
   # ends, and `from` is answered then. A send that went answers `{:sent, queue_target}`, so
   # the caller knows the turn's queue target without waiting for its event.
-  def handle_call(
-        {:composer_send, {:idle, record_id}, content, authored_text},
-        {caller, _tag} = from,
-        state
-      )
-      when node(caller) == node() and (is_binary(content) or is_list(content)) do
+  defp session_call(
+         {:composer_send, {:idle, record_id}, content, authored_text},
+         {caller, _tag} = from,
+         state
+       )
+       when node(caller) == node() and (is_binary(content) or is_list(content)) do
     cond do
       state.session_id != record_id ->
         {:reply, {:error, :stale_target}, state}
@@ -1933,34 +1987,34 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:composer_send, :prompt, content, authored_text}, from, state)
-      when is_binary(content) or is_list(content),
-      do:
-        {content, authored_text}
-        |> handle_prompt(:steering, state, :preserve, from)
-        |> reply_to_composer_send()
+  defp session_call({:composer_send, :prompt, content, authored_text}, from, state)
+       when is_binary(content) or is_list(content),
+       do:
+         {content, authored_text}
+         |> handle_prompt(:steering, state, :preserve, from)
+         |> reply_to_composer_send()
 
-  def handle_call({:composer_send, :follow_up, content, authored_text}, from, state)
-      when is_binary(content) or is_list(content),
-      do:
-        {content, authored_text}
-        |> handle_prompt(:follow_up, state, :preserve, from)
-        |> reply_to_composer_send()
+  defp session_call({:composer_send, :follow_up, content, authored_text}, from, state)
+       when is_binary(content) or is_list(content),
+       do:
+         {content, authored_text}
+         |> handle_prompt(:follow_up, state, :preserve, from)
+         |> reply_to_composer_send()
 
-  def handle_call(
-        {:composer_send, {:attached, record_id, shown}, content, authored_text},
-        {caller, _tag} = from,
-        state
-      )
-      when node(caller) == node(),
-      do: handle_attached_prompt(state, record_id, shown, {content, authored_text}, from)
+  defp session_call(
+         {:composer_send, {:attached, record_id, shown}, content, authored_text},
+         {caller, _tag} = from,
+         state
+       )
+       when node(caller) == node(),
+       do: handle_attached_prompt(state, record_id, shown, {content, authored_text}, from)
 
-  def handle_call(
-        {:composer_send, {:first_task, record_id, revision, shown}, content, authored_text},
-        {caller, _tag} = from,
-        state
-      )
-      when node(caller) == node() do
+  defp session_call(
+         {:composer_send, {:first_task, record_id, revision, shown}, content, authored_text},
+         {caller, _tag} = from,
+         state
+       )
+       when node(caller) == node() do
     with :ok <- validate_composer_record(state, record_id),
          {:ok, ^revision, %DraftSnapshot{}} <-
            SessionStore.read_presentation(
@@ -1975,8 +2029,8 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:start_attached_task, record_id, goal, snapshots}, {caller, _}, state)
-      when node(caller) == node() and is_binary(goal) do
+  defp session_call({:start_attached_task, record_id, goal, snapshots}, {caller, _}, state)
+       when node(caller) == node() and is_binary(goal) do
     result =
       with :ok <- validate_composer_record(state, record_id),
            false <- TurnExecution.active?(state.turn_execution) do
@@ -1995,11 +2049,11 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  def handle_call({:start_attached_task, _, _, _}, _from, state),
+  defp session_call({:start_attached_task, _, _, _}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call({:admit_attached_task, record_id, expected, shown}, {caller, _} = from, state)
-      when node(caller) == node() do
+  defp session_call({:admit_attached_task, record_id, expected, shown}, {caller, _} = from, state)
+       when node(caller) == node() do
     with :ok <- validate_composer_record(state, record_id),
          {:ok, revision, %DraftSnapshot{} = draft} <-
            SessionStore.read_presentation(
@@ -2035,10 +2089,10 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:admit_attached_task, _, _, _}, _from, state),
+  defp session_call({:admit_attached_task, _, _, _}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call({:send_prompt_as, client_pid, content}, _from, state) do
+  defp session_call({:send_prompt_as, client_pid, content}, _from, state) do
     if driver_allowed?(state, client_pid) do
       handle_prompt(prompt_input(content), :steering, state)
     else
@@ -2046,16 +2100,16 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:send_prompt, content}, _from, %{subagent_handback: {_, _, nil}} = state) do
+  defp session_call({:send_prompt, content}, _from, %{subagent_handback: {_, _, nil}} = state) do
     handle_prompt({content, nil}, :steering, state)
   end
 
-  def handle_call({:send_prompt, content}, _from, state) do
+  defp session_call({:send_prompt, content}, _from, state) do
     handle_prompt(prompt_input(content), :steering, state)
   end
 
-  def handle_call({:task_prompt, goal, handle, launch}, {editor, _} = from, state)
-      when node(editor) == node() do
+  defp session_call({:task_prompt, goal, handle, launch}, {editor, _} = from, state)
+       when node(editor) == node() do
     handle_prompt(
       prompt_input(goal),
       :steering,
@@ -2065,13 +2119,13 @@ defmodule MingaAgent.Session do
     )
   end
 
-  def handle_call(
-        {:send_idle_composer, record_id, content},
-        {caller, _tag},
-        %{session_id: record_id} = state
-      )
-      when node(caller) == node() and is_binary(record_id) and
-             (is_binary(content) or is_list(content)) do
+  defp session_call(
+         {:send_idle_composer, record_id, content},
+         {caller, _tag},
+         %{session_id: record_id} = state
+       )
+       when node(caller) == node() and is_binary(record_id) and
+              (is_binary(content) or is_list(content)) do
     if TurnExecution.active?(state.turn_execution) do
       {:reply, {:error, :queue_target_unavailable}, state}
     else
@@ -2079,42 +2133,42 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:send_idle_composer, _record, _content}, _from, state),
+  defp session_call({:send_idle_composer, _record, _content}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call(
-        {:send_prompt_for_id, expected_session_id, _content},
-        _from,
-        %{session_id: current_session_id} = state
-      )
-      when expected_session_id != current_session_id do
+  defp session_call(
+         {:send_prompt_for_id, expected_session_id, _content},
+         _from,
+         %{session_id: current_session_id} = state
+       )
+       when expected_session_id != current_session_id do
     {:reply, {:error, :session_id_changed}, state}
   end
 
-  def handle_call(
-        {:send_prompt_for_id, session_id, content},
-        _from,
-        %{session_id: session_id, foreground_subagent?: true, session_manager: manager} = state
-      ) do
+  defp session_call(
+         {:send_prompt_for_id, session_id, content},
+         _from,
+         %{session_id: session_id, foreground_subagent?: true, session_manager: manager} = state
+       ) do
     case SessionManager.authorize_foreground_prompt(manager, session_id) do
       :ok -> handle_prompt(prompt_input(content), :steering, state)
       {:error, _reason} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call(
-        {:send_prompt_for_id, session_id, content},
-        _from,
-        %{session_id: session_id} = state
-      ) do
+  defp session_call(
+         {:send_prompt_for_id, session_id, content},
+         _from,
+         %{session_id: session_id} = state
+       ) do
     handle_prompt(prompt_input(content), :steering, state)
   end
 
-  def handle_call(
-        {:start_foreground_brief, id, ref, content},
-        _from,
-        %{session_id: id, subagent_handback: {manager, ref, nil, []}} = state
-      ) do
+  defp session_call(
+         {:start_foreground_brief, id, ref, content},
+         _from,
+         %{session_id: id, subagent_handback: {manager, ref, nil, []}} = state
+       ) do
     state = %{state | subagent_handback: {manager, ref, :dispatching, []}}
 
     case handle_prompt({content, nil}, :steering, state) do
@@ -2127,101 +2181,102 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:start_foreground_brief, _id, _ref, _content}, _from, state),
+  defp session_call({:start_foreground_brief, _id, _ref, _content}, _from, state),
     do: {:reply, {:error, :stale_subagent_brief}, state}
 
-  def handle_call({:send_attached_prompt, record_id, shown, content}, {caller, _tag}, state)
-      when node(caller) == node() do
+  defp session_call({:send_attached_prompt, record_id, shown, content}, {caller, _tag}, state)
+       when node(caller) == node() do
     handle_attached_prompt(state, record_id, shown, prompt_input(content))
   end
 
-  def handle_call({:send_attached_prompt, _record_id, _shown, _content}, _from, state),
+  defp session_call({:send_attached_prompt, _record_id, _shown, _content}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call({:submit_queued_draft, target, kind, draft, content}, {caller, _tag}, state)
-      when node(caller) == node() do
+  defp session_call({:submit_queued_draft, target, kind, draft, content}, {caller, _tag}, state)
+       when node(caller) == node() do
     handle_queued_draft(state, target, kind, draft, content)
   end
 
-  def handle_call({:submit_queued_draft, _target, _kind, _draft, _content}, _from, state),
+  defp session_call({:submit_queued_draft, _target, _kind, _draft, _content}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call({:queue_target, record_id}, {caller, _tag}, state) when node(caller) == node(),
-    do: {:reply, queue_target_for_record(state, record_id), state}
+  defp session_call({:queue_target, record_id}, {caller, _tag}, state)
+       when node(caller) == node(),
+       do: {:reply, queue_target_for_record(state, record_id), state}
 
-  def handle_call({:queue_target, _record_id}, _from, state),
+  defp session_call({:queue_target, _record_id}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call({:queued_input_summaries, record_id}, {caller, _tag}, state)
-      when node(caller) == node() and is_binary(record_id) do
+  defp session_call({:queued_input_summaries, record_id}, {caller, _tag}, state)
+       when node(caller) == node() and is_binary(record_id) do
     case validate_composer_record(state, record_id) do
       :ok -> {:reply, {:ok, pending_input_summaries(state.turn_execution)}, state}
       {:error, _reason} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call({:queued_input_summaries, _record_id}, _from, state),
+  defp session_call({:queued_input_summaries, _record_id}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call({:queue_contents, record_id}, {caller, _tag}, state)
-      when node(caller) == node() and is_binary(record_id) do
+  defp session_call({:queue_contents, record_id}, {caller, _tag}, state)
+       when node(caller) == node() and is_binary(record_id) do
     case validate_composer_record(state, record_id) do
       :ok -> {:reply, {:ok, queue_contents_of(state.turn_execution)}, state}
       {:error, _reason} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call({:queue_contents, _record_id}, _from, state),
+  defp session_call({:queue_contents, _record_id}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call({:queued_input_text, record_id, identity}, {caller, _tag}, state)
-      when node(caller) == node() and is_binary(record_id) do
+  defp session_call({:queued_input_text, record_id, identity}, {caller, _tag}, state)
+       when node(caller) == node() and is_binary(record_id) do
     {:reply, queued_input_text_result(state, record_id, identity), state}
   end
 
-  def handle_call({:queued_input_text, _record_id, _identity}, _from, state),
+  defp session_call({:queued_input_text, _record_id, _identity}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call(
-        {:change_queued_input, record_id, {id, revision}, operation},
-        {caller, _tag},
-        state
-      )
-      when node(caller) == node() and is_binary(record_id) and is_integer(id) and id > 0 and
-             is_integer(revision) and revision > 0 do
+  defp session_call(
+         {:change_queued_input, record_id, {id, revision}, operation},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() and is_binary(record_id) and is_integer(id) and id > 0 and
+              is_integer(revision) and revision > 0 do
     change_queued_input_reply(state, record_id, id, revision, operation)
   end
 
-  def handle_call({:change_queued_input, _record_id, _identity, _operation}, _from, state),
+  defp session_call({:change_queued_input, _record_id, _identity, _operation}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call(
-        {:place_queued_input, record_id, {id, revision} = identity, placement},
-        {caller, _tag},
-        state
-      )
-      when node(caller) == node() and is_binary(record_id) and is_integer(id) and id > 0 and
-             is_integer(revision) and revision > 0 do
+  defp session_call(
+         {:place_queued_input, record_id, {id, revision} = identity, placement},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() and is_binary(record_id) and is_integer(id) and id > 0 and
+              is_integer(revision) and revision > 0 do
     place_queued_input_reply(state, record_id, identity, placement)
   end
 
-  def handle_call({:place_queued_input, _record_id, _identity, _placement}, _from, state),
+  defp session_call({:place_queued_input, _record_id, _identity, _placement}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call({:read_draft_attachment, record_id, identity}, {caller, _tag}, state)
-      when node(caller) == node() do
+  defp session_call({:read_draft_attachment, record_id, identity}, {caller, _tag}, state)
+       when node(caller) == node() do
     {:reply, inspect_composer_attachment(state, record_id, identity), state}
   end
 
-  def handle_call({:read_draft_attachment, _record_id, _identity}, _from, state),
+  defp session_call({:read_draft_attachment, _record_id, _identity}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call(
-        {:remote_composer, record_id, {_driver, _receipt} = authority, operation},
-        {caller, _tag},
-        state
-      )
-      when node(caller) == node() do
+  defp session_call(
+         {:remote_composer, record_id, {_driver, _receipt} = authority, operation},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() do
     with true <- SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority),
          :ok <- validate_composer_record(state, record_id) do
       handle_remote_composer(state, record_id, operation)
@@ -2235,83 +2290,83 @@ defmodule MingaAgent.Session do
       {:stop, reason, {:error, {:remote_unavailable, reason}}, state}
   end
 
-  def handle_call({:remote_composer, _record_id, _authority, _operation}, _from, state),
+  defp session_call({:remote_composer, _record_id, _authority, _operation}, _from, state),
     do: {:reply, {:error, :not_driver}, state}
 
-  def handle_call(
-        {:abort_for_id, expected_session_id},
-        _from,
-        %{session_id: current_session_id} = state
-      )
-      when expected_session_id != current_session_id do
+  defp session_call(
+         {:abort_for_id, expected_session_id},
+         _from,
+         %{session_id: current_session_id} = state
+       )
+       when expected_session_id != current_session_id do
     {:reply, {:error, :session_id_changed}, state}
   end
 
-  def handle_call(
-        {:abort_for_id, _expected_session_id},
-        _from,
-        %{provider: provider} = state
-      )
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(
+         {:abort_for_id, _expected_session_id},
+         _from,
+         %{provider: provider} = state
+       )
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, :ok, state}
   end
 
-  def handle_call({:abort_for_id, _expected_session_id}, _from, state) do
+  defp session_call({:abort_for_id, _expected_session_id}, _from, state) do
     {:reply, :ok, abort_turn(state)}
   end
 
-  def handle_call(
-        {:abort_for_id, expected_session_id, _request_id},
-        _from,
-        %{session_id: current_session_id} = state
-      )
-      when expected_session_id != current_session_id do
+  defp session_call(
+         {:abort_for_id, expected_session_id, _request_id},
+         _from,
+         %{session_id: current_session_id} = state
+       )
+       when expected_session_id != current_session_id do
     {:reply, {:error, :session_id_changed}, state}
   end
 
-  def handle_call({:abort_for_id, session_id, request_id}, _from, state) do
+  defp session_call({:abort_for_id, session_id, request_id}, _from, state) do
     case active_turn_target(state) do
       {^session_id, ^request_id} -> {:reply, :ok, abort_turn(state)}
       _other -> {:reply, {:error, :stale_turn}, state}
     end
   end
 
-  def handle_call({:stop_turn, {_, _} = target}, _from, state) do
+  defp session_call({:stop_turn, {_, _} = target}, _from, state) do
     case active_turn_target(state) do
       ^target -> stop_active_turn(state)
       _ -> {:reply, {:error, :stale_turn}, state}
     end
   end
 
-  def handle_call({:stop_turn, _target}, _from, state),
+  defp session_call({:stop_turn, _target}, _from, state),
     do: {:reply, {:error, :stale_turn}, state}
 
-  def handle_call({:continue_stopped, {_, _} = target}, {caller, _tag}, state)
-      when node(caller) == node(),
-      do: resume_stopped_request(state, target)
+  defp session_call({:continue_stopped, {_, _} = target}, {caller, _tag}, state)
+       when node(caller) == node(),
+       do: resume_stopped_request(state, target)
 
-  def handle_call({:continue_stopped, _target}, _from, state),
+  defp session_call({:continue_stopped, _target}, _from, state),
     do: {:reply, {:error, :not_driver}, state}
 
-  def handle_call(
-        {:continue_stopped_as, {_, _} = authority, {_, _} = target},
-        {caller, _tag},
-        state
-      )
-      when node(caller) == node() do
+  defp session_call(
+         {:continue_stopped_as, {_, _} = authority, {_, _} = target},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() do
     if SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority),
       do: resume_stopped_request(state, target),
       else: {:reply, {:error, :not_driver}, state}
   end
 
-  def handle_call({:continue_stopped_as, _authority, _target}, _from, state),
+  defp session_call({:continue_stopped_as, _authority, _target}, _from, state),
     do: {:reply, {:error, :not_driver}, state}
 
-  def handle_call({:send_follow_up, content}, _from, state) do
+  defp session_call({:send_follow_up, content}, _from, state) do
     handle_prompt(prompt_input(content), :follow_up, state)
   end
 
-  def handle_call(:recall_queues, _from, state) do
+  defp session_call(:recall_queues, _from, state) do
     if Persistence.enabled?(state.persistence) do
       {:reply, {:error, :saved_draft_required}, state}
     else
@@ -2320,7 +2375,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(:clear_queues, _from, state) do
+  defp session_call(:clear_queues, _from, state) do
     candidate = %{state | turn_execution: TurnExecution.clear_queues(state.turn_execution)}
 
     case commit_effect_snapshot(state, candidate) do
@@ -2329,41 +2384,41 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(:get_queued_messages, _from, state) do
+  defp session_call(:get_queued_messages, _from, state) do
     {:reply, TurnExecution.queues(state.turn_execution), state}
   end
 
-  def handle_call({:set_boundary, path, start_line, end_line}, _from, state) do
+  defp session_call({:set_boundary, path, start_line, end_line}, _from, state) do
     case TurnExecution.set_boundary(state.turn_execution, path, start_line, end_line) do
       {:ok, execution} -> {:reply, :ok, revise_tool_policy(state, execution)}
       {:error, _message} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call({:clear_boundary, path}, _from, state) do
+  defp session_call({:clear_boundary, path}, _from, state) do
     execution = TurnExecution.clear_boundary(state.turn_execution, path)
     {:reply, :ok, revise_tool_policy(state, execution)}
   end
 
-  def handle_call(:clear_all_boundaries, _from, state) do
+  defp session_call(:clear_all_boundaries, _from, state) do
     execution = TurnExecution.clear_boundaries(state.turn_execution)
     {:reply, :ok, revise_tool_policy(state, execution)}
   end
 
-  def handle_call({:boundary_for, path}, _from, state) do
+  defp session_call({:boundary_for, path}, _from, state) do
     {:reply, TurnExecution.boundary(state.turn_execution, path), state}
   end
 
-  def handle_call(:abort, _from, %{provider: provider} = state)
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(:abort, _from, %{provider: provider} = state)
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, :ok, state}
   end
 
-  def handle_call(:abort, _from, state) do
+  defp session_call(:abort, _from, state) do
     {:reply, :ok, abort_turn(state)}
   end
 
-  def handle_call(:new_session, _from, state) do
+  defp session_call(:new_session, _from, state) do
     session_id = generate_session_id()
 
     case reserve_session_identity(state, session_id) do
@@ -2382,14 +2437,14 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(:session_id, _from, state) do
+  defp session_call(:session_id, _from, state) do
     {:reply, state.session_id, state}
   end
 
-  def handle_call({:admit_job, _spec}, _from, %{job_owner: nil} = state),
+  defp session_call({:admit_job, _spec}, _from, %{job_owner: nil} = state),
     do: {:reply, {:error, :no_job_owner}, state}
 
-  def handle_call({:admit_job, spec}, {caller, _tag}, state) do
+  defp session_call({:admit_job, spec}, {caller, _tag}, state) do
     case JobLedger.admit(state.job_ledger, spec, state.job_epoch, DateTime.utc_now()) do
       {:ok, record, ledger} ->
         # The caller's exit cancels the job until a background job starts or a foreground job ends.
@@ -2403,12 +2458,12 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:job, job_id}, _from, state),
+  defp session_call({:job, job_id}, _from, state),
     do: {:reply, JobLedger.fetch(state.job_ledger, job_id), state}
 
-  def handle_call(:jobs, _from, state), do: {:reply, JobLedger.list(state.job_ledger), state}
+  defp session_call(:jobs, _from, state), do: {:reply, JobLedger.list(state.job_ledger), state}
 
-  def handle_call({:cancel_job, job_id}, _from, state) do
+  defp session_call({:cancel_job, job_id}, _from, state) do
     case JobLedger.fetch(state.job_ledger, job_id) do
       {:ok, %JobRecord{status: :running}} -> {:reply, cancel_owned_job(state, job_id), state}
       {:ok, %JobRecord{}} -> {:reply, {:error, :already_terminal}, state}
@@ -2416,25 +2471,25 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(:enter_plan, _from, state) do
+  defp session_call(:enter_plan, _from, state) do
     {:reply, :ok, enter_plan_mode(state)}
   end
 
-  def handle_call(:enter_exec, _from, state) do
+  defp session_call(:enter_exec, _from, state) do
     case TurnExecution.enter_exec(state.turn_execution) do
       {:changed, execution} -> {:reply, :ok, enter_exec_mode(state, execution)}
       :unchanged -> {:reply, :ok, state}
     end
   end
 
-  def handle_call({:load_session, _id, _origin}, _from, %{foreground_subagent?: true} = state),
+  defp session_call({:load_session, _id, _origin}, _from, %{foreground_subagent?: true} = state),
     do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
 
-  def handle_call({:load_session, _id, origin_id}, _from, state)
-      when is_binary(origin_id) and origin_id != state.session_id,
-      do: {:reply, {:error, :stale_session}, state}
+  defp session_call({:load_session, _id, origin_id}, _from, state)
+       when is_binary(origin_id) and origin_id != state.session_id,
+       do: {:reply, {:error, :stale_session}, state}
 
-  def handle_call({:load_session, session_id, _origin_id}, from, state) do
+  defp session_call({:load_session, session_id, _origin_id}, from, state) do
     case SessionStore.load_recoverable(
            session_id,
            state.session_store_dir,
@@ -2446,30 +2501,30 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        {:import_legacy_session, _id, _origin},
-        _from,
-        %{foreground_subagent?: true} = state
-      ),
-      do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
+  defp session_call(
+         {:import_legacy_session, _id, _origin},
+         _from,
+         %{foreground_subagent?: true} = state
+       ),
+       do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
 
-  def handle_call({:import_legacy_session, _id, origin_id}, _from, state)
-      when is_binary(origin_id) and origin_id != state.session_id,
-      do: {:reply, {:error, :stale_session}, state}
+  defp session_call({:import_legacy_session, _id, origin_id}, _from, state)
+       when is_binary(origin_id) and origin_id != state.session_id,
+       do: {:reply, {:error, :stale_session}, state}
 
-  def handle_call({:import_legacy_session, session_id, _origin_id}, from, state) do
+  defp session_call({:import_legacy_session, session_id, _origin_id}, from, state) do
     case copy_legacy_session(state, session_id) do
       {:ok, data} -> begin_loaded_session_restore(state, data, from)
       {:error, _reason} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call(
-        {:copy_legacy_session, id, origin},
-        {caller, _},
-        %{session_id: origin, foreground_subagent?: false} = state
-      )
-      when node(caller) == node() and is_binary(id) and is_binary(origin) do
+  defp session_call(
+         {:copy_legacy_session, id, origin},
+         {caller, _},
+         %{session_id: origin, foreground_subagent?: false} = state
+       )
+       when node(caller) == node() and is_binary(id) and is_binary(origin) do
     result =
       case copy_legacy_session(state, id) do
         {:ok, data} -> {:ok, data.id}
@@ -2479,35 +2534,35 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  def handle_call({:copy_legacy_session, _id, _origin}, _from, state),
+  defp session_call({:copy_legacy_session, _id, _origin}, _from, state),
     do: {:reply, {:error, :stale_session}, state}
 
-  def handle_call(:status, _from, state) do
+  defp session_call(:status, _from, state) do
     {:reply, TurnExecution.status(state.turn_execution), state}
   end
 
-  def handle_call(:subagent_context, _from, state) do
+  defp session_call(:subagent_context, _from, state) do
     {:reply, build_subagent_context(state), state}
   end
 
-  def handle_call(:messages, _from, state) do
+  defp session_call(:messages, _from, state) do
     {:reply, Transcript.messages(state.transcript), state}
   end
 
-  def handle_call(:messages_with_ids, _from, state) do
+  defp session_call(:messages_with_ids, _from, state) do
     {:reply, Transcript.messages_with_ids(state.transcript), state}
   end
 
-  def handle_call({:transcript_since, cursor}, _from, state) do
+  defp session_call({:transcript_since, cursor}, _from, state) do
     {:reply, Transcript.since(state.transcript, cursor), state}
   end
 
-  def handle_call({:editor_transcript, cursor}, _from, state) do
+  defp session_call({:editor_transcript, cursor}, _from, state) do
     {:reply, editor_arrival_transcript(state.transcript, state.file_changes, cursor), state}
   end
 
-  def handle_call({:editor_arrival, cursor, subscriber, arrival}, _from, state)
-      when is_pid(subscriber) and node(subscriber) == node() and is_reference(arrival) do
+  defp session_call({:editor_arrival, cursor, subscriber, arrival}, _from, state)
+       when is_pid(subscriber) and node(subscriber) == node() and is_reference(arrival) do
     case SubscriberLifecycle.role(state.subscriber_lifecycle, subscriber) do
       nil ->
         {:reply, {:error, :unsubscribed}, state}
@@ -2525,7 +2580,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:retained_output_store, target, id, reference}, _from, state) do
+  defp session_call({:retained_output_store, target, id, reference}, _from, state) do
     result =
       with :ok <- validate_connection_target(state, target),
            {:ok, ^reference} <- Transcript.retained_output(state.transcript, id, reference),
@@ -2534,7 +2589,7 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  def handle_call({:cumulative_file_change, target, path}, _from, state) do
+  defp session_call({:cumulative_file_change, target, path}, _from, state) do
     result =
       with :ok <- validate_connection_target(state, target),
            {:ok, before_side, after_side} <- FileChange.cumulative_sides(state.file_changes, path),
@@ -2545,18 +2600,18 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  def handle_call({:changed_file_counts, target}, _from, state) do
+  defp session_call({:changed_file_counts, target}, _from, state) do
     case validate_connection_target(state, target) do
       :ok -> {:reply, {:ok, FileChange.changed_file_counts(state.file_changes)}, state}
       {:error, :stale_target} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call(
-        {:transcript_history_before, %ConnectionTarget{} = target, anchor, limit},
-        _from,
-        state
-      ) do
+  defp session_call(
+         {:transcript_history_before, %ConnectionTarget{} = target, anchor, limit},
+         _from,
+         state
+       ) do
     case validate_connection_target(state, target) do
       :ok ->
         cursor = Transcript.cursor(state.transcript)
@@ -2567,71 +2622,71 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:transcript_history_before, cursor, anchor, limit}, _from, state) do
+  defp session_call({:transcript_history_before, cursor, anchor, limit}, _from, state) do
     {:reply, Transcript.history_before(state.transcript, cursor, anchor, limit), state}
   end
 
-  def handle_call(:usage, _from, state) do
+  defp session_call(:usage, _from, state) do
     {:reply, Transcript.usage(state.transcript), state}
   end
 
-  def handle_call(:pinned_ids, _from, state) do
+  defp session_call(:pinned_ids, _from, state) do
     {:reply, Transcript.pinned_ids(state.transcript), state}
   end
 
-  def handle_call({:toggle_pin, message_id}, _from, state) do
+  defp session_call({:toggle_pin, message_id}, _from, state) do
     transcript = Transcript.toggle_pin(state.transcript, message_id)
     state = %{state | transcript: transcript}
     broadcast(state, :messages_changed)
     {:reply, :ok, schedule_save(state)}
   end
 
-  def handle_call(:get_provider, _from, state) do
+  defp session_call(:get_provider, _from, state) do
     {:reply, ProviderLifecycle.pid(state.provider), state}
   end
 
-  def handle_call(:persist?, _from, state) do
+  defp session_call(:persist?, _from, state) do
     {:reply, Persistence.enabled?(state.persistence), state}
   end
 
-  def handle_call(:hooks_enabled?, _from, state) do
+  defp session_call(:hooks_enabled?, _from, state) do
     {:reply, state.hooks_enabled?, state}
   end
 
-  def handle_call(:editor_snapshot, _from, state) do
+  defp session_call(:editor_snapshot, _from, state) do
     {:reply, editor_snapshot_from_state(state), state}
   end
 
-  def handle_call({:begin_connection, target, method, owner, notify}, _from, state) do
+  defp session_call({:begin_connection, target, method, owner, notify}, _from, state) do
     begin_connection_workflow(state, target, method, owner, notify)
   end
 
-  def handle_call({:register_connection_worker, target, ref, worker}, {caller, _}, state) do
+  defp session_call({:register_connection_worker, target, ref, worker}, {caller, _}, state) do
     register_connection_worker_workflow(state, target, ref, worker, caller)
   end
 
-  def handle_call({:cancel_connection, target, ref}, {caller, _}, state) do
+  defp session_call({:cancel_connection, target, ref}, {caller, _}, state) do
     cancel_connection_workflow(state, target, ref, caller)
   end
 
-  def handle_call({:commit_api_key, target, ref, provider, secret}, {caller, _}, state) do
+  defp session_call({:commit_api_key, target, ref, provider, secret}, {caller, _}, state) do
     commit_api_key_workflow(state, target, ref, provider, secret, caller)
   end
 
-  def handle_call({:commit_oauth, target, ref, secret}, {caller, _}, state) do
+  defp session_call({:commit_oauth, target, ref, secret}, {caller, _}, state) do
     commit_oauth_workflow(state, target, ref, secret, caller)
   end
 
-  def handle_call({:retry_connection, target}, _from, state) do
+  defp session_call({:retry_connection, target}, _from, state) do
     retry_connection_workflow(state, target)
   end
 
-  def handle_call(:artifact_store, _from, state) do
+  defp session_call(:artifact_store, _from, state) do
     {:reply, ensure_artifact_store(state), state}
   end
 
-  def handle_call({:rename_conversation, target, title}, {caller, _tag}, state)
-      when node(caller) == node() do
+  defp session_call({:rename_conversation, target, title}, {caller, _tag}, state)
+       when node(caller) == node() do
     case rename_saved_conversation(state, target, title) do
       # The tasks drawer shows the new name.
       {:ok, title} ->
@@ -2642,21 +2697,21 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:rename_conversation, _target, _title}, _from, state),
+  defp session_call({:rename_conversation, _target, _title}, _from, state),
     do: {:reply, {:error, :unsupported_session}, state}
 
-  def handle_call({:set_archived, target, archived?}, {caller, _tag}, state)
-      when node(caller) == node() and is_boolean(archived?) do
+  defp session_call({:set_archived, target, archived?}, {caller, _tag}, state)
+       when node(caller) == node() and is_boolean(archived?) do
     case set_saved_archive_status(state, target, archived?) do
       :ok -> {:reply, :ok, %{state | archived?: archived?}}
       {:error, _reason} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call({:set_archived, _target, _archived?}, _from, state),
+  defp session_call({:set_archived, _target, _archived?}, _from, state),
     do: {:reply, {:error, :unsupported_session}, state}
 
-  def handle_call(:metadata, _from, state) do
+  defp session_call(:metadata, _from, state) do
     messages = Transcript.messages(state.transcript)
     first_prompt = first_user_prompt(messages)
 
@@ -2685,12 +2740,12 @@ defmodule MingaAgent.Session do
     {:reply, meta, state}
   end
 
-  def handle_call(:source_project_root, _from, state) do
+  defp session_call(:source_project_root, _from, state) do
     root = if state.working_folder, do: MingaAgent.WorkingFolder.root(state.working_folder)
     {:reply, root, state}
   end
 
-  def handle_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
+  defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
     if driver_allowed?(state, client_pid) do
       handle_approval_response(target, decision, state)
     else
@@ -2698,15 +2753,15 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:respond_to_approval, target, decision}, _from, state) do
+  defp session_call({:respond_to_approval, target, decision}, _from, state) do
     handle_approval_response(target, decision, state)
   end
 
-  def handle_call(:pending_question, _from, state) do
+  defp session_call(:pending_question, _from, state) do
     {:reply, public_question(state.turn_execution), state}
   end
 
-  def handle_call({:respond_to_question_as, authority, target, response}, _from, state) do
+  defp session_call({:respond_to_question_as, authority, target, response}, _from, state) do
     if SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority) do
       respond_to_question(state, target, response)
     else
@@ -2714,30 +2769,30 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:set_tool_trust, name, scope}, _from, state) do
+  defp session_call({:set_tool_trust, name, scope}, _from, state) do
     execution = TurnExecution.put_trust(state.turn_execution, name, scope)
     {:reply, :ok, revise_tool_policy(state, execution)}
   end
 
-  def handle_call(:restart_provider, _from, state) do
+  defp session_call(:restart_provider, _from, state) do
     restart_provider_workflow(state)
   end
 
-  def handle_call({:revoke_tool_trust, :all}, _from, state) do
+  defp session_call({:revoke_tool_trust, :all}, _from, state) do
     execution = TurnExecution.revoke_trust(state.turn_execution, :all)
     {:reply, :ok, revise_tool_policy(state, execution)}
   end
 
-  def handle_call({:revoke_tool_trust, name}, _from, state) do
+  defp session_call({:revoke_tool_trust, name}, _from, state) do
     execution = TurnExecution.revoke_trust(state.turn_execution, name)
     {:reply, :ok, revise_tool_policy(state, execution)}
   end
 
-  def handle_call(:list_tool_trust, _from, state) do
+  defp session_call(:list_tool_trust, _from, state) do
     {:reply, TurnExecution.trust_levels(state.turn_execution), state}
   end
 
-  def handle_call({:subscribe, pid, opts}, _from, state) do
+  defp session_call({:subscribe, pid, opts}, _from, state) do
     role = Keyword.get(opts, :role, SubscriberLifecycle.default_role(state.subscriber_lifecycle))
 
     case reply_to_subscribe(state, pid, role, Keyword.get(opts, :questions?, false) == true) do
@@ -2747,24 +2802,24 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:subscriber_role, pid}, _from, state) do
+  defp session_call({:subscriber_role, pid}, _from, state) do
     {:reply, SubscriberLifecycle.role(state.subscriber_lifecycle, pid), state}
   end
 
-  def handle_call({:claim_driver, pid}, _from, state) do
+  defp session_call({:claim_driver, pid}, _from, state) do
     reply_to_claim_driver(state, pid)
   end
 
-  def handle_call({:unsubscribe, pid}, _from, state) do
+  defp session_call({:unsubscribe, pid}, _from, state) do
     {:reply, :ok, detach_subscriber(state, pid, :detached)}
   end
 
-  def handle_call({:broker_attach, pid, role, questions?}, _from, state) do
+  defp session_call({:broker_attach, pid, role, questions?}, _from, state) do
     mode = if questions?, do: :remote, else: false
     reply_to_subscribe(state, pid, role, mode)
   end
 
-  def handle_call({:broker_reserve_editor, endpoint}, _from, state) do
+  defp session_call({:broker_reserve_editor, endpoint}, _from, state) do
     reservation = make_ref()
     monitor = Process.monitor(endpoint)
 
@@ -2783,11 +2838,11 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:broker_commit_editor, endpoint, reservation}, _from, state) do
+  defp session_call({:broker_commit_editor, endpoint, reservation}, _from, state) do
     commit_editor_attachment(state, endpoint, reservation)
   end
 
-  def handle_call({:broker_retire_editor, endpoint, reservation}, _from, state) do
+  defp session_call({:broker_retire_editor, endpoint, reservation}, _from, state) do
     lifecycle = state.subscriber_lifecycle
 
     if SubscriberLifecycle.role(lifecycle, endpoint) == nil do
@@ -2807,92 +2862,78 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:rollback_broker_attach, pid, ref}, _from, state) do
+  defp session_call({:rollback_broker_attach, pid, ref}, _from, state) do
     Process.demonitor(ref, [:flush])
     {:reply, :ok, handle_subscriber_down(state, pid, ref, :attach_failed)}
   end
 
-  def handle_call({:broker_detach, authority}, _from, state) do
+  defp session_call({:broker_detach, authority}, _from, state) do
     case SubscriberLifecycle.authorize_broker_detach(state.subscriber_lifecycle, authority) do
       {:ok, pid} -> {:reply, :ok, detach_subscriber(state, pid, :detached)}
       {:error, :not_driver} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call(
-        :compact,
-        _from,
-        %{continuation: %Continuation{tool_checkpoint: %{}}} = state
-      ),
-      do: {:reply, {:error, :effect_reconciliation_required}, state}
+  defp session_call({:compact, focus}, from, state), do: request_compaction(state, focus, from)
 
-  def handle_call(:compact, _from, %{provider: provider} = state)
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call({:compact, focus, :start}, _from, state),
+    do: request_compaction(state, focus, nil)
+
+  defp session_call(:continue, _from, %{provider: provider} = state)
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, "No active provider"}, state}
   end
 
-  def handle_call(:compact, _from, state) do
-    # A conversation that can only be read is not rewritten either.
-    if MingaAgent.WorkingFolder.read_only?(state.working_folder),
-      do: decline_read_only(state),
-      else: compact_conversation(state)
-  end
-
-  def handle_call(:continue, _from, %{provider: provider} = state)
-      when ProviderLifecycle.is_detached(provider) do
-    {:reply, {:error, "No active provider"}, state}
-  end
-
-  def handle_call(:continue, _from, %{working_folder: {:unavailable, _reason}} = state) do
+  defp session_call(:continue, _from, %{working_folder: {:unavailable, _reason}} = state) do
     if MingaAgent.WorkingFolder.read_only?(state.working_folder),
       do: decline_read_only(state),
       else: continue_turn(state)
   end
 
-  def handle_call(:continue, _from, state), do: continue_turn(state)
+  defp session_call(:continue, _from, state), do: continue_turn(state)
 
-  def handle_call(
-        {:activate_skill, _name},
-        _from,
-        %{provider: provider} = state
-      )
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(
+         {:activate_skill, _name},
+         _from,
+         %{provider: provider} = state
+       )
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, "No active provider"}, state}
   end
 
-  def handle_call({:activate_skill, name}, _from, state) do
+  defp session_call({:activate_skill, name}, _from, state) do
     case refresh_continuation_prefix(state, {:activate, name}) do
       {:ok, updated, result} -> {:reply, result, updated}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
-  def handle_call(
-        {:deactivate_skill, _name},
-        _from,
-        %{provider: provider} = state
-      )
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(
+         {:deactivate_skill, _name},
+         _from,
+         %{provider: provider} = state
+       )
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, "No active provider"}, state}
   end
 
-  def handle_call({:deactivate_skill, name}, _from, state) do
+  defp session_call({:deactivate_skill, name}, _from, state) do
     case refresh_continuation_prefix(state, {:deactivate, name}) do
       {:ok, updated, result} -> {:reply, result, updated}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
-  def handle_call(
-        :list_skills,
-        _from,
-        %{provider: provider} = state
-      )
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(
+         :list_skills,
+         _from,
+         %{provider: provider} = state
+       )
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, "No active provider"}, state}
   end
 
-  def handle_call(:list_skills, _from, state) do
+  defp session_call(:list_skills, _from, state) do
     result = GenServer.call(ProviderLifecycle.pid(state.provider), :list_skills)
 
     result =
@@ -2904,19 +2945,19 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  def handle_call(:model_selection, _from, state) do
+  defp session_call(:model_selection, _from, state) do
     {:reply, state.model_selection, state}
   end
 
-  def handle_call(:model_discovery_context, _from, %{model_discovery_opts: opts} = state)
-      when is_list(opts) do
+  defp session_call(:model_discovery_context, _from, %{model_discovery_opts: opts} = state)
+       when is_list(opts) do
     {:reply, {:native, self(), state.model_selection, opts}, state}
   end
 
-  def handle_call(:model_discovery_context, _from, state), do: {:reply, :local, state}
+  defp session_call(:model_discovery_context, _from, state), do: {:reply, :local, state}
 
-  def handle_call(:inference_route_context, _from, state)
-      when state.provider.module == MingaAgent.Providers.Native do
+  defp session_call(:inference_route_context, _from, state)
+       when state.provider.module == MingaAgent.Providers.Native do
     resolver_opts = Keyword.get(state.provider.opts, :model_resolver_opts, [])
     credential_opts = Keyword.get(state.provider.opts, :credential_opts, [])
 
@@ -2926,47 +2967,47 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(:inference_route_context, _from, state),
+  defp session_call(:inference_route_context, _from, state),
     do: {:reply, {:error, :unsupported}, state}
 
-  def handle_call(:get_available_models, _from, state)
-      when state.provider.module == MingaAgent.Providers.Native do
+  defp session_call(:get_available_models, _from, state)
+       when state.provider.module == MingaAgent.Providers.Native do
     {:reply, {:ok, discovered_model_candidates(state, :list)}, state}
   end
 
-  def handle_call(
-        :get_available_models,
-        _from,
-        %{provider: provider} = state
-      )
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(
+         :get_available_models,
+         _from,
+         %{provider: provider} = state
+       )
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, :provider_not_ready}, state}
   end
 
-  def handle_call(:get_available_models, _from, state) do
+  defp session_call(:get_available_models, _from, state) do
     result = state.provider.module.get_available_models(ProviderLifecycle.pid(state.provider))
     {:reply, result, state}
   end
 
-  def handle_call(
-        :get_commands,
-        _from,
-        %{provider: provider} = state
-      )
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(
+         :get_commands,
+         _from,
+         %{provider: provider} = state
+       )
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, :provider_not_ready}, state}
   end
 
-  def handle_call(:get_commands, _from, state) do
+  defp session_call(:get_commands, _from, state) do
     result = state.provider.module.get_commands(ProviderLifecycle.pid(state.provider))
     {:reply, result, state}
   end
 
-  def handle_call(
-        {:set_thinking_level, level},
-        _from,
-        %{model_selection: %ModelSelection{}} = state
-      ) do
+  defp session_call(
+         {:set_thinking_level, level},
+         _from,
+         %{model_selection: %ModelSelection{}} = state
+       ) do
     with {:ok, selection} <- ModelSelection.with_reasoning(state.model_selection, level),
          {:ok, updated} <- apply_resolved_model_selection(state, selection) do
       remember_model_defaults(updated)
@@ -2976,16 +3017,16 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        {:set_thinking_level, _level},
-        _from,
-        %{provider: provider} = state
-      )
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(
+         {:set_thinking_level, _level},
+         _from,
+         %{provider: provider} = state
+       )
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, :provider_not_ready}, state}
   end
 
-  def handle_call({:set_thinking_level, level}, _from, state) do
+  defp session_call({:set_thinking_level, level}, _from, state) do
     result =
       dispatch_optional(state.provider.module, :set_thinking_level, [
         ProviderLifecycle.pid(state.provider),
@@ -2995,7 +3036,7 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  def handle_call(:cycle_thinking_level, _from, %{model_selection: %ModelSelection{}} = state) do
+  defp session_call(:cycle_thinking_level, _from, %{model_selection: %ModelSelection{}} = state) do
     options = state.model_selection.policy.reasoning.options
     current_effort = state.model_selection.policy.reasoning.effort
     current = Enum.find_index(options, &(&1 == current_effort)) || 0
@@ -3010,16 +3051,16 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        :cycle_thinking_level,
-        _from,
-        %{provider: provider} = state
-      )
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(
+         :cycle_thinking_level,
+         _from,
+         %{provider: provider} = state
+       )
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, :provider_not_ready}, state}
   end
 
-  def handle_call(:cycle_thinking_level, _from, state) do
+  defp session_call(:cycle_thinking_level, _from, state) do
     result =
       dispatch_optional(state.provider.module, :cycle_thinking_level, [
         ProviderLifecycle.pid(state.provider)
@@ -3028,11 +3069,11 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  def handle_call(
-        :cycle_model,
-        _from,
-        %{provider: %{module: MingaAgent.Providers.Native}} = state
-      ) do
+  defp session_call(
+         :cycle_model,
+         _from,
+         %{provider: %{module: MingaAgent.Providers.Native}} = state
+       ) do
     candidates = discovered_model_candidates(state, :cycle)
 
     case next_model_candidate(candidates) do
@@ -3058,16 +3099,16 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        :cycle_model,
-        _from,
-        %{provider: provider} = state
-      )
-      when ProviderLifecycle.is_detached(provider) do
+  defp session_call(
+         :cycle_model,
+         _from,
+         %{provider: provider} = state
+       )
+       when ProviderLifecycle.is_detached(provider) do
     {:reply, {:error, :provider_not_ready}, state}
   end
 
-  def handle_call(:cycle_model, _from, state) do
+  defp session_call(:cycle_model, _from, state) do
     result =
       dispatch_optional(state.provider.module, :cycle_model, [
         ProviderLifecycle.pid(state.provider)
@@ -3076,22 +3117,22 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  def handle_call({:set_model, intent}, {caller, _tag}, state) do
+  defp session_call({:set_model, intent}, {caller, _tag}, state) do
     set_model_workflow(state, intent, caller)
   end
 
-  def handle_call({:set_model_for_target, target, intent}, {caller, _tag}, state) do
+  defp session_call({:set_model_for_target, target, intent}, {caller, _tag}, state) do
     case validate_connection_target(state, target) do
       :ok -> set_model_workflow(state, intent, caller)
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
-  def handle_call(
-        {:finish_apple_model_selection, ref, readiness},
-        {caller, _tag},
-        %{apple_selection_probe: {ref, caller, target, intent}} = state
-      ) do
+  defp session_call(
+         {:finish_apple_model_selection, ref, readiness},
+         {caller, _tag},
+         %{apple_selection_probe: {ref, caller, target, intent}} = state
+       ) do
     state = %{state | apple_selection_probe: nil}
 
     case validate_connection_target(state, target) do
@@ -3100,10 +3141,10 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:finish_apple_model_selection, _ref, _readiness}, _from, state),
+  defp session_call({:finish_apple_model_selection, _ref, _readiness}, _from, state),
     do: {:reply, {:error, :stale_target}, state}
 
-  def handle_call({:toggle_tool_collapse, message_id}, _from, state) do
+  defp session_call({:toggle_tool_collapse, message_id}, _from, state) do
     transcript = Transcript.toggle_message_collapse(state.transcript, message_id)
 
     if transcript == state.transcript do
@@ -3118,7 +3159,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(:toggle_all_tool_collapses, _from, state) do
+  defp session_call(:toggle_all_tool_collapses, _from, state) do
     # If any tool call is collapsed, expand all; otherwise collapse all.
     any_collapsed =
       Enum.any?(Transcript.messages(state.transcript), fn
@@ -3146,21 +3187,21 @@ defmodule MingaAgent.Session do
     {:reply, :ok, state}
   end
 
-  def handle_call(
-        {:branch_at, _turn_index},
-        _from,
-        %{continuation: %Continuation{active_request: %Request{}}} = state
-      ),
-      do: {:reply, {:error, :request_active}, state}
+  defp session_call(
+         {:branch_at, _turn_index},
+         _from,
+         %{continuation: %Continuation{active_request: %Request{}}} = state
+       ),
+       do: {:reply, {:error, :request_active}, state}
 
-  def handle_call(
-        {:branch_at, _turn_index},
-        _from,
-        %{continuation: %Continuation{tool_checkpoint: %{}}} = state
-      ),
-      do: {:reply, {:error, :effect_reconciliation_required}, state}
+  defp session_call(
+         {:branch_at, _turn_index},
+         _from,
+         %{continuation: %Continuation{tool_checkpoint: %{}}} = state
+       ),
+       do: {:reply, {:error, :effect_reconciliation_required}, state}
 
-  def handle_call({:branch_at, turn_index}, _from, state) do
+  defp session_call({:branch_at, turn_index}, _from, state) do
     case Transcript.branch_at(state.transcript, turn_index, DateTime.utc_now()) do
       {:ok, transcript, branch} ->
         reply_to_branch_at(state, turn_index, transcript, branch)
@@ -3170,25 +3211,25 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(:list_branches, _from, state) do
+  defp session_call(:list_branches, _from, state) do
     {:reply, {:ok, Branch.list(Transcript.branches(state.transcript))}, state}
   end
 
-  def handle_call(
-        {:switch_branch, _branch_index},
-        _from,
-        %{continuation: %Continuation{active_request: %Request{}}} = state
-      ),
-      do: {:reply, {:error, :request_active}, state}
+  defp session_call(
+         {:switch_branch, _branch_index},
+         _from,
+         %{continuation: %Continuation{active_request: %Request{}}} = state
+       ),
+       do: {:reply, {:error, :request_active}, state}
 
-  def handle_call(
-        {:switch_branch, _branch_index},
-        _from,
-        %{continuation: %Continuation{tool_checkpoint: %{}}} = state
-      ),
-      do: {:reply, {:error, :effect_reconciliation_required}, state}
+  defp session_call(
+         {:switch_branch, _branch_index},
+         _from,
+         %{continuation: %Continuation{tool_checkpoint: %{}}} = state
+       ),
+       do: {:reply, {:error, :effect_reconciliation_required}, state}
 
-  def handle_call({:switch_branch, branch_index}, _from, state) do
+  defp session_call({:switch_branch, branch_index}, _from, state) do
     branch = Enum.at(Transcript.branches(state.transcript), branch_index - 1)
 
     case {branch, Transcript.switch_branch(state.transcript, branch_index)} do
@@ -3200,20 +3241,21 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:begin_native_dispatch, request_id, source}, {worker, _}, state) do
+  defp session_call({:begin_native_dispatch, request_id, source}, {worker, _}, state) do
     begin_native_dispatch(state, worker, request_id, source)
   end
 
-  def handle_call(
-        {:assess_native_dispatch, %Dispatch{} = attempt, digest, %RequestCapacity{} = assessment},
-        _from,
-        state
-      ) do
+  defp session_call(
+         {:assess_native_dispatch, %Dispatch{} = attempt, digest,
+          %RequestCapacity{} = assessment},
+         _from,
+         state
+       ) do
     assess_native_dispatch(state, attempt, digest, assessment)
   end
 
-  def handle_call({:checkpoint_tool_group, request_id, messages, calls}, _from, state)
-      when is_binary(request_id) and is_list(messages) and is_list(calls) do
+  defp session_call({:checkpoint_tool_group, request_id, messages, calls}, _from, state)
+       when is_binary(request_id) and is_list(messages) and is_list(calls) do
     with {:ok, checkpoint_id, continuation} <-
            Continuation.checkpoint_tool_group(state.continuation, request_id, messages, calls),
          {:ok, committed} <-
@@ -3225,19 +3267,19 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:prepare_tool_invocation, %Invocation{} = invocation}, {worker, _}, state) do
+  defp session_call({:prepare_tool_invocation, %Invocation{} = invocation}, {worker, _}, state) do
     prepare_tool_invocation(state, invocation, worker)
   end
 
-  def handle_call({:start_tool_invocation, %Invocation{} = invocation}, {worker, _}, state) do
+  defp session_call({:start_tool_invocation, %Invocation{} = invocation}, {worker, _}, state) do
     start_tool_invocation(state, invocation, worker)
   end
 
-  def handle_call(
-        {:plan_workspace_edit, %Invocation{} = invocation, paths},
-        {worker, _tag},
-        state
-      ) do
+  defp session_call(
+         {:plan_workspace_edit, %Invocation{} = invocation, paths},
+         {worker, _tag},
+         state
+       ) do
     case live_admitted_invocation(state, invocation, worker) do
       :ok ->
         id = invocation.call_id
@@ -3249,11 +3291,11 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        {:register_live_effect, %Invocation{} = invocation, owner, effect},
-        {worker, _tag},
-        state
-      ) do
+  defp session_call(
+         {:register_live_effect, %Invocation{} = invocation, owner, effect},
+         {worker, _tag},
+         state
+       ) do
     case live_admitted_invocation(state, invocation, worker) do
       :ok ->
         id = invocation.call_id
@@ -3274,28 +3316,28 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        {:admitted_subagent_context, task_id, %Invocation{name: "subagent"} = invocation},
-        {worker, _tag},
-        %{session_id: task_id, session_manager: manager} = state
-      )
-      when is_pid(manager) do
+  defp session_call(
+         {:admitted_subagent_context, task_id, %Invocation{name: "subagent"} = invocation},
+         {worker, _tag},
+         %{session_id: task_id, session_manager: manager} = state
+       )
+       when is_pid(manager) do
     case live_admitted_invocation(state, invocation, worker) do
       :ok -> {:reply, {:ok, build_subagent_context(state)}, state}
       {:error, _reason} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call({:admitted_subagent_context, _task_id, _invocation}, _from, state),
+  defp session_call({:admitted_subagent_context, _task_id, _invocation}, _from, state),
     do: {:reply, {:error, :subagent_owner_unavailable}, state}
 
-  def handle_call(
-        {:run_admitted_subagent, task_id, %Invocation{name: "subagent"} = invocation, brief,
-         session_opts, opts},
-        {worker, _} = worker_from,
-        %{session_id: task_id, session_manager: manager} = state
-      )
-      when is_pid(manager) do
+  defp session_call(
+         {:run_admitted_subagent, task_id, %Invocation{name: "subagent"} = invocation, brief,
+          session_opts, opts},
+         {worker, _} = worker_from,
+         %{session_id: task_id, session_manager: manager} = state
+       )
+       when is_pid(manager) do
     with :ok <- live_admitted_invocation(state, invocation, worker),
          :ok <-
            SessionManager.admit_foreground_subagent(
@@ -3312,32 +3354,36 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        {:run_admitted_subagent, _task_id, _invocation, _brief, _session_opts, _opts},
-        _from,
-        state
-      ),
-      do: {:reply, {:error, :subagent_owner_unavailable}, state}
+  defp session_call(
+         {:run_admitted_subagent, _task_id, _invocation, _brief, _session_opts, _opts},
+         _from,
+         state
+       ),
+       do: {:reply, {:error, :subagent_owner_unavailable}, state}
 
-  def handle_call({:checklist_invocation, %Invocation{} = invocation}, {worker, _}, state) do
+  defp session_call({:checklist_invocation, %Invocation{} = invocation}, {worker, _}, state) do
     reply_to_checklist_invocation(state, invocation, worker)
   end
 
-  def handle_call({:question_invocation, %Invocation{} = invocation}, from, state) do
+  defp session_call({:question_invocation, %Invocation{} = invocation}, from, state) do
     begin_question(state, invocation, from)
   end
 
-  def handle_call({:tool_storage_failed, %Invocation{} = invocation, reason}, {worker, _}, state) do
+  defp session_call(
+         {:tool_storage_failed, %Invocation{} = invocation, reason},
+         {worker, _},
+         state
+       ) do
     record_tool_storage_failure(state, invocation, worker, reason)
   end
 
-  def handle_call(
-        {:admit_tool_effect, request_id, checkpoint_id, tool_call_id, name, args},
-        _from,
-        state
-      )
-      when is_binary(request_id) and is_binary(checkpoint_id) and is_binary(tool_call_id) and
-             is_binary(name) and is_map(args) do
+  defp session_call(
+         {:admit_tool_effect, request_id, checkpoint_id, tool_call_id, name, args},
+         _from,
+         state
+       )
+       when is_binary(request_id) and is_binary(checkpoint_id) and is_binary(tool_call_id) and
+              is_binary(name) and is_map(args) do
     case Continuation.admit_tool_effect(
            state.continuation,
            request_id,
@@ -3361,12 +3407,12 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, change},
-        {worker, _tag},
-        state
-      )
-      when is_binary(request_id) and is_binary(checkpoint_id) and is_binary(tool_call_id) do
+  defp session_call(
+         {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, change},
+         {worker, _tag},
+         state
+       )
+       when is_binary(request_id) and is_binary(checkpoint_id) and is_binary(tool_call_id) do
     identity = {request_id, checkpoint_id, tool_call_id}
 
     case invocation_storage_outcome(state, identity) do
@@ -4318,32 +4364,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec reply_to_compact(state(), term()) :: {:reply, term(), state()}
-  defp reply_to_compact(state, {:ok, messages, summary}) do
-    case Continuation.replace_messages(state.continuation, messages) do
-      {:ok, continuation} -> persist_compacted_messages(state, continuation, summary)
-      {:error, reason} -> {:reply, {:error, reason}, state}
-    end
-  end
-
-  defp reply_to_compact(state, {:error, _reason} = error), do: {:reply, error, state}
-
-  @spec persist_compacted_messages(state(), Continuation.t(), String.t()) ::
-          {:reply, term(), state()}
-  defp persist_compacted_messages(state, continuation, summary) do
-    candidate = %{state | continuation: continuation}
-    {persisted, save_result} = persist_completed_boundary(candidate)
-
-    case save_result do
-      :ok ->
-        {:reply, {:ok, summary}, persisted}
-
-      {:error, reason} ->
-        {:reply, {:error, {:persistence_failed, reason}},
-         %{persisted | continuation: state.continuation}}
-    end
-  end
-
   @spec reply_to_branch_at(state(), pos_integer(), Transcript.t(), Branch.t()) ::
           {:reply, term(), state()}
   defp reply_to_branch_at(state, turn_index, transcript, branch) do
@@ -4712,6 +4732,18 @@ defmodule MingaAgent.Session do
 
   @impl GenServer
   @spec handle_info(term(), state()) :: {:noreply, state()} | {:stop, term(), state()}
+  def handle_info({ref, result}, %{compaction: %{task: %Task{ref: ref}}} = state)
+      when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+    finish_compaction(state, result)
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{compaction: %{task: %Task{ref: ref}}} = state
+      ),
+      do: finish_compaction(state, {:error, {:crashed, reason}})
+
   def handle_info(:start_provider, state) do
     {state, _result} = maybe_start_provider_result(state)
     {:noreply, state}
@@ -5120,6 +5152,7 @@ defmodule MingaAgent.Session do
 
     state =
       state
+      |> cancel_compaction()
       |> interrupt_live_effects(cause)
       |> settle_active_task_turn(:stopped, "The task was #{cause}.")
       |> fail_subagent_handback("Subagent's initial request was #{cause}.")
@@ -5251,7 +5284,7 @@ defmodule MingaAgent.Session do
           {:accepted, :ok} ->
             lift_usage_limit(state)
 
-            state
+            %{state | overflow_recovery: nil}
             |> settle_task_turn(source_request, :done, nil)
             |> settle_subagent_handback(source_request)
             |> finish_provider_turn(completing)
@@ -5268,6 +5301,7 @@ defmodule MingaAgent.Session do
             state
             |> settle_task_turn(source_request, :failed, message)
             |> settle_reported_failure(completing, message)
+            |> recover_overflow()
 
           {{kind, message}, _boundary_result} when kind in [:interrupted, :rejected] ->
             state
@@ -6477,21 +6511,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec compact_conversation(state()) :: {:reply, term(), state()}
-  defp compact_conversation(state) do
-    if function_exported?(state.provider.module, :compact, 2) do
-      result =
-        state.provider.module.compact(
-          ProviderLifecycle.pid(state.provider),
-          state.continuation.messages
-        )
-
-      reply_to_compact(state, result)
-    else
-      {:reply, {:error, "Provider does not support compaction"}, state}
-    end
-  end
-
   @spec continue_turn(state()) :: {:reply, term(), state()}
   defp continue_turn(state) do
     case TurnExecution.begin_turn(state.turn_execution) do
@@ -6937,7 +6956,6 @@ defmodule MingaAgent.Session do
     with {:ok, candidate, token, result} <- reply,
          {:ok, prepared, _result} <-
            commit_native_prefix_preview(state, :current, candidate, token, result),
-         {:ok, prepared} <- compact_request_continuation(prepared),
          {:ok, started} <- TurnExecution.begin_turn(prepared.turn_execution) do
       admit_new_turn(
         admission.input,
@@ -7370,7 +7388,7 @@ defmodule MingaAgent.Session do
   end
 
   defp handle_provider_event(%Event.Error{} = event, state) do
-    state = retain_connection_error(state, event)
+    state = state |> retain_connection_error(event) |> note_overflow(event)
     observe_usage_limit(state, event)
     message = humanize_error(event, state)
 
@@ -9435,7 +9453,7 @@ defmodule MingaAgent.Session do
           {:ok, state()} | {:pending, reference()} | {:error, term()}
   defp prepare_provider_request(state, wait \\ :wait) do
     with {:ok, prepared, _result} <- refresh_continuation_prefix(state, :current, wait) do
-      compact_request_continuation(prepared)
+      {:ok, prepared}
     end
   end
 
@@ -9555,51 +9573,6 @@ defmodule MingaAgent.Session do
       nil -> {:ok, state.transcript.next_id}
     end
   end
-
-  @spec compact_request_continuation(state()) :: {:ok, state()} | {:error, term()}
-  defp compact_request_continuation(%{continuation: %Continuation{tool_checkpoint: %{}}} = state),
-    do: {:ok, state}
-
-  # Apple checks the complete request against the actual native token budget.
-  # Do not start inference to compact history on the synchronous submission path.
-  defp compact_request_continuation(
-         %{model_selection: %{route: %{request_provider: :apple}}} = state
-       ),
-       do: {:ok, state}
-
-  defp compact_request_continuation(state) do
-    if function_exported?(state.provider.module, :compact, 3) do
-      result =
-        state.provider.module.compact(
-          ProviderLifecycle.pid(state.provider),
-          state.continuation.messages,
-          []
-        )
-
-      apply_request_compaction(state, result)
-    else
-      {:ok, state}
-    end
-  end
-
-  @spec apply_request_compaction(state(), term()) :: {:ok, state()} | {:error, term()}
-  defp apply_request_compaction(state, {:ok, messages, _summary})
-       when messages == state.continuation.messages,
-       do: {:ok, state}
-
-  defp apply_request_compaction(state, {:ok, messages, summary}) do
-    case Continuation.replace_messages(state.continuation, messages) do
-      {:ok, continuation} ->
-        state = %{state | continuation: continuation}
-        {:ok, append_system_message(state, "Context compacted: #{summary}", :info)}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp apply_request_compaction(_state, {:error, reason}),
-    do: {:error, {:compaction_failed, reason}}
 
   @spec cancel_provider_request(state()) :: state()
   defp cancel_provider_request(state) do
@@ -13087,6 +13060,553 @@ defmodule MingaAgent.Session do
     _, reason ->
       Minga.Log.warning(:agent, "Stop hook dispatch failed: #{inspect(reason)}")
       state
+  end
+
+  # ── Compaction ──────────────────────────────────────────────────────────────
+  #
+  # Session owns the one compaction that may run at a time. The summary request runs in a task
+  # under `hook_task_supervisor`, so the Session keeps answering while it runs; the compacted
+  # history is installed and saved before any waiter hears success or a deferred prompt is sent.
+
+  @overflow_retry_prompt "The previous request did not fit the context window, so older history was compacted into the summary above. Continue the work from where it stopped."
+
+  # `/compact`: a waiter is answered when the compacted history is saved; without one the
+  # caller hears `:ok` once the compaction has started.
+  @spec request_compaction(state(), String.t() | nil, GenServer.from() | nil) ::
+          {:reply, term(), state()} | {:noreply, state()}
+  defp request_compaction(%{provider: provider} = state, _focus, _waiter)
+       when ProviderLifecycle.is_detached(provider),
+       do: {:reply, {:error, "No active provider"}, state}
+
+  defp request_compaction(state, focus, waiter) do
+    # A conversation that can only be read is not rewritten either.
+    cond do
+      MingaAgent.WorkingFolder.read_only?(state.working_folder) ->
+        decline_read_only(state)
+
+      blocker = compaction_blocker(state) ->
+        {:reply, {:error, blocker}, state}
+
+      true ->
+        case {start_compaction(state, :manual, focus, waiter), waiter} do
+          {{:ok, started}, nil} -> {:reply, :ok, started}
+          {{:ok, started}, _waiter} -> {:noreply, started}
+          {{:error, message, unchanged}, _waiter} -> {:reply, {:error, message}, unchanged}
+        end
+    end
+  end
+
+  @spec compaction_gate(term(), state()) ::
+          {:pass, state()} | {:defer, state()} | {:refuse, state()}
+  defp compaction_gate(request, %{compaction: %{}} = state) do
+    case turn_start(request) do
+      :deferrable -> {:defer, state}
+      :immediate -> {:refuse, state}
+      :other -> {:pass, state}
+    end
+  end
+
+  defp compaction_gate(request, state) do
+    if turn_start(request) == :deferrable and auto_compaction_due?(state) do
+      case start_compaction(state, :auto, nil, nil) do
+        {:ok, started} ->
+          {:defer, started}
+
+        {:error, reason, unchanged} ->
+          Minga.Log.info(:agent, "[Agent.Session] automatic compaction skipped: #{reason}")
+          {:pass, %{unchanged | compaction_skip_revision: unchanged.continuation.revision}}
+      end
+    else
+      {:pass, state}
+    end
+  end
+
+  # The calls that can begin a model request. A `:deferrable` call comes from a caller that waits
+  # without a deadline (an editor request), so it can wait behind a compaction and starts the
+  # automatic one. An `:immediate` call has a short caller timeout, so while a compaction runs it
+  # is refused at once instead; the overflow recovery still covers its requests.
+  @spec turn_start(term()) :: :deferrable | :immediate | :other
+  defp turn_start({:composer_send, _kind, _content, _authored}), do: :deferrable
+  defp turn_start({:task_prompt, _goal, _handle, _launch}), do: :deferrable
+  defp turn_start({:start_attached_task, _record, _goal, _snapshots}), do: :deferrable
+  defp turn_start({:admit_attached_task, _record, _revision, _shown}), do: :deferrable
+  defp turn_start({:continue_stopped, _target}), do: :deferrable
+  defp turn_start({:send_prompt_as, _client, _content}), do: :immediate
+  defp turn_start({:send_prompt, _content}), do: :immediate
+  defp turn_start({:send_idle_composer, _record, _content}), do: :immediate
+  defp turn_start({:send_prompt_for_id, _id, _content}), do: :immediate
+  defp turn_start({:start_foreground_brief, _id, _ref, _content}), do: :immediate
+  defp turn_start({:send_attached_prompt, _record, _shown, _content}), do: :immediate
+  defp turn_start({:send_follow_up, _content}), do: :immediate
+  defp turn_start({:continue_stopped_as, _authority, _target}), do: :immediate
+  defp turn_start(:continue), do: :immediate
+  defp turn_start(_request), do: :other
+
+  @spec compaction_running_message() :: String.t()
+  defp compaction_running_message,
+    do: "Not sent: the conversation is being compacted. Send again when it finishes."
+
+  @spec defer_call(state(), term(), GenServer.from()) :: state()
+  defp defer_call(%{compaction: run} = state, request, from),
+    do: %{state | compaction: %{run | deferred: [{request, from} | run.deferred]}}
+
+  # The automatic trigger: an idle conversation whose estimate is over the window minus the
+  # reserve, and that this history has not already failed or declined to compact.
+  @spec auto_compaction_due?(state()) :: boolean()
+  defp auto_compaction_due?(%{
+         continuation: %Continuation{revision: revision},
+         compaction_skip_revision: revision
+       }),
+       do: false
+
+  defp auto_compaction_due?(state) do
+    is_nil(compaction_blocker(state)) and is_pid(ProviderLifecycle.pid(state.provider)) and
+      not MingaAgent.WorkingFolder.read_only?(state.working_folder) and
+      Compaction.should_compact?(
+        context_estimate(state),
+        context_window(state),
+        compaction_settings(state)
+      )
+  end
+
+  @spec compaction_blocker(state()) :: String.t() | nil
+  defp compaction_blocker(%{compaction: %{}}), do: "A compaction is already running."
+
+  defp compaction_blocker(%{continuation: %Continuation{tool_checkpoint: %{}}}),
+    do: "Compaction waits until the interrupted tool calls are reconciled."
+
+  defp compaction_blocker(state) do
+    if TurnExecution.active?(state.turn_execution) or not is_nil(state.admission) or
+         not is_nil(state.continuation.active_request),
+       do: "Compaction waits for the current turn. Stop it or let it finish first."
+  end
+
+  # The estimate the trigger compares with the window: retained messages plus the captured
+  # instructions, by the character heuristic.
+  @spec context_estimate(state()) :: non_neg_integer()
+  defp context_estimate(%{continuation: continuation}),
+    do:
+      Compaction.estimate_context_tokens(
+        continuation.messages,
+        Continuation.captured_instructions(continuation)
+      )
+
+  @spec context_window(state()) :: pos_integer() | nil
+  defp context_window(%{model_selection: %ModelSelection{policy: %{limits: %{context: context}}}})
+       when is_integer(context) and context > 0,
+       do: context
+
+  defp context_window(_state), do: nil
+
+  @spec compaction_settings(state()) :: Compaction.Settings.t()
+  defp compaction_settings(state) do
+    model_key =
+      case state.model_selection do
+        %ModelSelection{route: route} -> "#{route.model_provider}/#{route.model_id}"
+        _none -> nil
+      end
+
+    Compaction.Settings.resolve(state.tool_authority.options, model_key)
+  end
+
+  @spec start_compaction(
+          state(),
+          compaction_trigger(),
+          String.t() | nil,
+          GenServer.from() | nil,
+          :none | :retry
+        ) :: {:ok, state()} | {:error, String.t(), state()}
+  defp start_compaction(state, trigger, focus, waiter, then \\ :none) do
+    # The summary request is authorized like a turn, so the route's prefix and credentials are
+    # admitted first, as a /continue does.
+    case refresh_continuation_prefix(state, :current, :wait) do
+      {:ok, admitted, _result} -> begin_compaction(admitted, trigger, focus, waiter, then)
+      {:error, reason} -> {:error, compaction_failure_text(reason), state}
+    end
+  end
+
+  @spec begin_compaction(
+          state(),
+          compaction_trigger(),
+          String.t() | nil,
+          GenServer.from() | nil,
+          :none | :retry
+        ) :: {:ok, state()} | {:error, String.t(), state()}
+  defp begin_compaction(state, trigger, focus, waiter, then) do
+    messages = state.continuation.messages
+
+    with {:ok, preparation} <- prepare_compaction(messages, compaction_settings(state)),
+         {:ok, summarize} <- compaction_summarizer(state) do
+      hooks = if state.hooks_enabled?, do: AgentConfig.agent_hooks(), else: []
+
+      payload =
+        messages
+        |> length()
+        |> PreCompactPayload.new(state.session_id,
+          trigger: Atom.to_string(trigger),
+          messages_to_summarize:
+            length(preparation.to_summarize) + length(preparation.turn_prefix),
+          kept_messages: length(preparation.kept),
+          tokens_before: preparation.tokens_before,
+          instructions: focus
+        )
+        |> PreCompactPayload.to_map()
+
+      task =
+        Task.Supervisor.async_nolink(state.hook_task_supervisor, fn ->
+          run_compaction(hooks, payload, preparation, summarize, focus)
+        end)
+
+      run = %{
+        task: task,
+        trigger: trigger,
+        focus: focus,
+        preparation: preparation,
+        session_id: state.session_id,
+        base_revision: state.continuation.revision,
+        line_id: state.transcript.next_id,
+        waiters: List.wrap(waiter),
+        deferred: [],
+        then: then
+      }
+
+      state =
+        state
+        |> append_system_message("Compacting the conversation...", :info)
+        |> notify_messages_changed()
+
+      {:ok, %{state | compaction: run}}
+    else
+      {:error, message} -> {:error, message, state}
+    end
+  end
+
+  @spec prepare_compaction([ReqLLM.Message.t()], Compaction.Settings.t()) ::
+          {:ok, Compaction.Preparation.t()} | {:error, String.t()}
+  defp prepare_compaction(messages, settings) do
+    case Compaction.prepare(messages, settings) do
+      {:ok, preparation} ->
+        {:ok, preparation}
+
+      {:error, :nothing_to_compact} ->
+        {:error,
+         "Nothing to compact yet: the conversation fits in the recent history that is kept as it is."}
+    end
+  end
+
+  @spec compaction_summarizer(state()) :: {:ok, Compaction.summarize_fn()} | {:error, String.t()}
+  defp compaction_summarizer(%{provider: provider}) do
+    pid = ProviderLifecycle.pid(provider)
+
+    cond do
+      is_nil(pid) ->
+        {:error, "No active provider"}
+
+      function_exported?(provider.module, :compaction_summarizer, 1) ->
+        provider_summarizer(provider.module, pid)
+
+      true ->
+        {:error, "Provider does not support compaction"}
+    end
+  end
+
+  @spec provider_summarizer(module(), pid()) ::
+          {:ok, Compaction.summarize_fn()} | {:error, String.t()}
+  defp provider_summarizer(module, pid) do
+    case module.compaction_summarizer(pid) do
+      {:ok, summarize} when is_function(summarize, 2) -> {:ok, summarize}
+      {:error, reason} -> {:error, compaction_failure_text(reason)}
+    end
+  catch
+    :exit, _reason -> {:error, "No active provider"}
+  end
+
+  # Runs in the compaction task: a PreCompact hook may cancel or supply the summary first.
+  @spec run_compaction(
+          [MingaAgent.Hooks.Hook.t()],
+          map(),
+          Compaction.Preparation.t(),
+          Compaction.summarize_fn(),
+          String.t() | nil
+        ) ::
+          {:ok, String.t(), Compaction.usage(), boolean()}
+          | {:cancelled, String.t()}
+          | {:error, term()}
+  defp run_compaction(hooks, payload, preparation, summarize, focus) do
+    case HookDispatcher.pre_compact(hooks, payload) do
+      {:error, %HookResult{} = result} ->
+        {:cancelled, HookResult.message(result)}
+
+      {:summary, summary} ->
+        if String.trim(summary) == "",
+          do: {:error, :empty_summary},
+          else: {:ok, String.trim(summary), %{}, true}
+
+      :ok ->
+        with {:ok, summary, usage} <- Compaction.summarize(preparation, summarize, focus),
+             do: {:ok, summary, usage, false}
+    end
+  end
+
+  # The task finished. The summary is installed only over the exact history it summarized, and
+  # it is saved before anyone hears success.
+  @spec finish_compaction(state(), term()) :: {:noreply, state()} | {:stop, term(), state()}
+  # Another conversation was loaded or a new one started while this one compacted: the result
+  # and the calls waiting for it belong to a conversation that is no longer here.
+  defp finish_compaction(
+         %{compaction: %{session_id: id} = run, session_id: current} = state,
+         _result
+       )
+       when id != current do
+    changed = "The conversation changed while it was being compacted."
+    Enum.each(run.waiters, &GenServer.reply(&1, {:error, changed}))
+
+    Enum.each(run.deferred, fn {_request, from} ->
+      GenServer.reply(from, {:error, admission_replaced_message()})
+    end)
+
+    {:noreply, %{state | compaction: nil}}
+  end
+
+  defp finish_compaction(%{compaction: run} = state, result) do
+    {state, outcome} = install_compaction(%{state | compaction: nil}, run, result)
+    state = settle_compaction(state, run, outcome)
+
+    state =
+      case {outcome, run.then} do
+        {{:ok, _summary}, :retry} -> retry_after_overflow(state)
+        _no_retry -> state
+      end
+
+    replay_deferred_calls(state, Enum.reverse(run.deferred))
+  end
+
+  @spec install_compaction(state(), compaction_run(), term()) ::
+          {state(), {:ok, String.t()} | {:error, String.t()}}
+  defp install_compaction(state, run, {:ok, summary, usage, from_hook}) do
+    continuation = state.continuation
+
+    if continuation.revision != run.base_revision or not is_nil(compaction_blocker(state)) do
+      {state,
+       {:error,
+        "The conversation changed while it was being compacted, so the summary was set aside."}}
+    else
+      messages = Compaction.install(run.preparation, summary, usage, from_hook: from_hook)
+
+      with {:ok, compacted} <- Continuation.replace_messages(continuation, messages),
+           {persisted, :ok} <- persist_completed_boundary(%{state | continuation: compacted}) do
+        {persisted, {:ok, summary}}
+      else
+        {persisted, {:error, _reason}} ->
+          {%{persisted | continuation: continuation},
+           {:error, "The compacted conversation could not be saved, so it was not installed."}}
+
+        {:error, reason} ->
+          {state, {:error, compaction_failure_text(reason)}}
+      end
+    end
+  end
+
+  defp install_compaction(state, _run, {:cancelled, message}),
+    do: {state, {:error, "A PreCompact hook cancelled compaction: #{message}"}}
+
+  defp install_compaction(state, _run, {:error, reason}),
+    do: {state, {:error, compaction_failure_text(reason)}}
+
+  defp install_compaction(state, _run, other),
+    do: {state, {:error, compaction_failure_text(other)}}
+
+  # Shows the outcome in place of the running line, answers waiters, and reports a failure.
+  @spec settle_compaction(state(), compaction_run(), {:ok, String.t()} | {:error, String.t()}) ::
+          state()
+  defp settle_compaction(state, run, {:ok, summary} = outcome) do
+    tokens = run.preparation.tokens_before
+
+    line =
+      "Context compacted from about #{tokens} tokens. Recent messages are kept as they were; this summary carries the older history:\n\n#{summary}"
+
+    Enum.each(run.waiters, &GenServer.reply(&1, outcome))
+
+    state
+    |> replace_compaction_line(run.line_id, Message.system(line, :info))
+    |> Map.put(:overflow_recovery, if(run.then == :retry, do: :retried, else: nil))
+    |> notify_messages_changed()
+  end
+
+  defp settle_compaction(state, run, {:error, message} = outcome) do
+    Enum.each(run.waiters, &GenServer.reply(&1, outcome))
+    dispatch_compact_failed(state, run.trigger, message)
+
+    state
+    |> replace_compaction_line(
+      run.line_id,
+      Message.system("#{message} The conversation is unchanged.", :error)
+    )
+    |> Map.merge(%{overflow_recovery: nil, compaction_skip_revision: skip_revision(state, run)})
+    |> notify_messages_changed()
+  end
+
+  # A failed automatic or overflow compaction is not tried again on the same history.
+  @spec skip_revision(state(), compaction_run()) :: non_neg_integer() | nil
+  defp skip_revision(state, %{trigger: :manual}), do: state.compaction_skip_revision
+  defp skip_revision(state, _run), do: state.continuation.revision
+
+  @spec replace_compaction_line(state(), pos_integer(), Message.t()) :: state()
+  defp replace_compaction_line(state, line_id, message) do
+    index =
+      state.transcript
+      |> Transcript.messages_with_ids()
+      |> Enum.find_index(fn {id, _message} -> id == line_id end)
+
+    case index do
+      nil ->
+        append_msg(state, message)
+
+      index ->
+        %{state | transcript: Transcript.update_at(state.transcript, index, fn _ -> message end)}
+    end
+  end
+
+  @spec compaction_failure_text(term()) :: String.t()
+  defp compaction_failure_text(reason) when is_binary(reason), do: "Compaction failed: #{reason}"
+
+  defp compaction_failure_text(:summary_truncated),
+    do: "Compaction failed: the summary was cut off at its length limit."
+
+  defp compaction_failure_text(:empty_summary),
+    do: "Compaction failed: the model returned an empty summary."
+
+  defp compaction_failure_text({:request_admission_refused, _reason}),
+    do: "Compaction failed: the summary request does not fit this model."
+
+  defp compaction_failure_text({:crashed, _reason}),
+    do: "Compaction failed: the summary worker stopped unexpectedly."
+
+  defp compaction_failure_text(reason),
+    do: "Compaction failed: #{Redaction.format_error(reason)}"
+
+  # Abort cancels a running compaction: nothing is installed and nothing is retried.
+  @spec cancel_compaction(state()) :: state()
+  defp cancel_compaction(%{compaction: nil} = state), do: state
+
+  defp cancel_compaction(%{compaction: run} = state) do
+    Task.shutdown(run.task, :brutal_kill)
+
+    # A Stop also stops the prompts that were waiting for the compaction.
+    Enum.each(run.deferred, fn {_request, from} ->
+      GenServer.reply(
+        from,
+        {:error, "Stopped before the message was sent. Your draft is preserved."}
+      )
+    end)
+
+    settle_compaction(
+      %{state | compaction: nil},
+      %{run | then: :none},
+      {:error, "Compaction was cancelled."}
+    )
+  end
+
+  # Calls deferred behind a compaction run in arrival order, as if they had just arrived.
+  @spec replay_deferred_calls(state(), [{term(), GenServer.from()}]) ::
+          {:noreply, state()} | {:stop, term(), state()}
+  defp replay_deferred_calls(state, calls) do
+    Enum.reduce_while(calls, {:noreply, state}, fn {request, from}, {:noreply, state} ->
+      case handle_call(request, from, state) do
+        {:reply, reply, next} ->
+          GenServer.reply(from, reply)
+          {:cont, {:noreply, next}}
+
+        {:noreply, next} ->
+          {:cont, {:noreply, next}}
+
+        {:stop, reason, reply, next} ->
+          GenServer.reply(from, reply)
+          {:halt, {:stop, reason, next}}
+      end
+    end)
+  end
+
+  # A provider error that means the request did not fit the window asks for one compaction and
+  # one retry. A retried request that overflows again is reported, not compacted again.
+  @spec note_overflow(state(), Event.Error.t()) :: state()
+  defp note_overflow(%{overflow_recovery: nil} = state, %Event.Error{recovery: :compact}),
+    do: %{state | overflow_recovery: :pending}
+
+  defp note_overflow(state, %Event.Error{}), do: state
+
+  @spec recover_overflow(state()) :: state()
+  defp recover_overflow(%{overflow_recovery: :pending} = state) do
+    state = %{state | overflow_recovery: nil}
+
+    with nil <- compaction_blocker(state),
+         {:ok, started} <- start_compaction(state, :overflow, nil, nil, :retry) do
+      started
+    else
+      {:error, message, unchanged} ->
+        dispatch_compact_failed(unchanged, :overflow, message)
+
+        unchanged
+        |> append_system_message(
+          "#{message} The request was not retried.",
+          :error
+        )
+        |> notify_messages_changed()
+
+      _blocked ->
+        state
+        |> append_system_message(
+          "The conversation could not be compacted to fit this model, so the request was not retried.",
+          :error
+        )
+        |> notify_messages_changed()
+    end
+  end
+
+  defp recover_overflow(%{overflow_recovery: :retried} = state),
+    do: %{state | overflow_recovery: nil}
+
+  defp recover_overflow(state), do: state
+
+  @spec retry_after_overflow(state()) :: state()
+  defp retry_after_overflow(state) do
+    if function_exported?(state.provider.module, :continue, 2),
+      do: dispatch_overflow_retry(state),
+      else: %{state | overflow_recovery: nil}
+  end
+
+  @spec dispatch_overflow_retry(state()) :: state()
+  defp dispatch_overflow_retry(state) do
+    with {:ok, execution} <- TurnExecution.begin_turn(state.turn_execution),
+         {:reply, :ok, next} <-
+           continue_provider_request(state, execution, @overflow_retry_prompt) do
+      next
+    else
+      {:reply, {:error, reason}, next} ->
+        next
+        |> Map.put(:overflow_recovery, nil)
+        |> append_system_message(
+          "The request was not retried after compaction: #{Redaction.format_error(reason)}",
+          :error
+        )
+        |> notify_messages_changed()
+
+      {:error, _turn_active} ->
+        %{state | overflow_recovery: nil}
+    end
+  end
+
+  @spec dispatch_compact_failed(state(), compaction_trigger(), String.t()) :: :ok
+  defp dispatch_compact_failed(%{hooks_enabled?: false}, _trigger, _message), do: :ok
+
+  defp dispatch_compact_failed(state, trigger, message) do
+    payload = CompactFailedPayload.new(state.session_id, Atom.to_string(trigger), message)
+    HookDispatcher.compact_failed(AgentConfig.agent_hooks(), CompactFailedPayload.to_map(payload))
+  rescue
+    e -> Minga.Log.warning(:agent, "CompactFailed hook dispatch failed: #{Exception.message(e)}")
+  catch
+    _, reason ->
+      Minga.Log.warning(:agent, "CompactFailed hook dispatch failed: #{inspect(reason)}")
   end
 
   @spec dispatch_notification(state(), atom(), String.t()) :: :ok

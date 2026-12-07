@@ -239,7 +239,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
           model: model,
           model_resolver_opts: context.resolver_opts,
           config: %MingaAgent.Config{
-            compaction_threshold: nil,
             tool_approval: Options.get(context.options_name, :agent_tool_approval),
             tool_permissions: Options.get(context.options_name, :agent_tool_permissions),
             destructive_tools: Options.get(context.options_name, :agent_destructive_tools)

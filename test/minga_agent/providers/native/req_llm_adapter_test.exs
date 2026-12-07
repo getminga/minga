@@ -141,9 +141,9 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
         {:ok, [auth_mode: :api_key, api_key: "fixture-openai-key"]}
       end)
 
-    assert {:ok, "summary"} = summary.(nil, [], max_tokens: 4_096)
+    assert {:ok, "summary", _usage} = summary.([], max_tokens: 4_096)
     assert_receive {:summary_budget, 80}
-    assert {:ok, "summary"} = summary.(nil, [], max_tokens: 40)
+    assert {:ok, "summary", _usage} = summary.([], max_tokens: 40)
     assert_receive {:summary_budget, 40}
   end
 
@@ -338,7 +338,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
         {:ok, [auth_mode: :api_key, api_key: "fixture-anthropic-key"]}
       end)
 
-    assert {:ok, ^json} = summary.(nil, [], max_tokens: 100)
+    assert {:ok, ^json, _usage} = summary.([], max_tokens: 100)
   end
 
   test "returns only consumed raw text and stops the accumulator when a callback raises" do
@@ -399,8 +399,8 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
         {:ok, [auth_mode: :api_key, api_key: "fixture-openai-key"]}
       end)
 
-    assert {:ok, "compacted"} =
-             summary_client.(selection.request_model, [:message], max_tokens: 500)
+    assert {:ok, "compacted", _usage} =
+             summary_client.([:message], max_tokens: 500)
 
     assert_received {:summary_request, %LLMDB.Model{} = model, [:message], opts}
     assert model == selection.request_model

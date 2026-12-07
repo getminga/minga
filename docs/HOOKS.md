@@ -2,7 +2,7 @@
 
 Agent hooks are for anyone who lets an agent work without watching every step and wants their own rules to apply anyway. A hook is a shell command you declare in your config; Minga runs it at a point in the agent's work and sends it JSON about what is happening. By the end of this guide you will have a hook that blocks a risky shell command before it runs.
 
-Start with `PreToolUse`, the hook that can stop a tool call: Minga runs your command before a matching agent tool executes, sends JSON about the call on stdin, and treats any non-zero exit as a veto. Minga dispatches eight events in all. `UserPromptSubmit` and `PreCompact` can also veto, and the other five only observe. The [event table](#event-taxonomy) lists each one.
+Start with `PreToolUse`, the hook that can stop a tool call: Minga runs your command before a matching agent tool executes, sends JSON about the call on stdin, and treats any non-zero exit as a veto. Minga dispatches nine events in all. `UserPromptSubmit` and `PreCompact` can also veto, and the other six only observe. The [event table](#event-taxonomy) lists each one.
 
 ## Configure a PreToolUse hook
 
@@ -91,7 +91,10 @@ The hook config includes an explicit event name because hooks will cover more ag
 | `UserPromptSubmit` | Yes | Yes | Before a user prompt is sent to the model. | `event`, `session_id`, `prompt` |
 | `Stop` | Yes | No | When the main agent turn stops. | `event`, `session_id`, `reason`, `last_message` |
 | `SubagentStop` | No | No | When a sub-agent finishes. | `event`, `parent_session_id`, `subagent_session_id`, `result`, `is_error` |
-| `PreCompact` | Yes | Yes | Before conversation compaction runs. | `event`, `session_id` (always `null` today), `message_count` |
+| `PreCompact` | Yes | Yes | Before a compaction asks the model for its summary, whether from `/compact`, the automatic threshold, or a request that did not fit. | `event`, `session_id`, `trigger` (`manual`, `auto` or `overflow`), `message_count`, `messages_to_summarize`, `kept_messages`, `tokens_before`, `instructions` |
+| `CompactFailed` | Yes | No | After a compaction fails or is cancelled; the conversation is unchanged. | `event`, `session_id`, `trigger`, `reason` |
 | `Notification` | Yes | No | When the agent sends a user notification. | `event`, `session_id`, `kind`, `message` |
 
 The payload fields for `SubagentStop` are a planned contract, not a runtime guarantee. Only `PreToolUse` has a worked example in this guide.
+
+A `PreCompact` veto cancels the compaction and leaves the conversation as it is. A module hook (an extension's Elixir function rather than a shell command) can also return `{:summary, text}` to supply the summary itself; a shell hook's output is not read, so it can only cancel. When a module hook supplies a non-empty summary, Minga skips the model request and installs that text as the summary. The first hook that supplies a summary wins, and later `PreCompact` hooks do not run.

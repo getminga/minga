@@ -78,7 +78,7 @@ defmodule MingaAgent.Tools.SubagentManagedTest do
     provider_opts = [
       model: @model,
       model_resolver_opts: resolver_opts,
-      config: %MingaAgent.Config{compaction_threshold: nil, tool_approval: :none},
+      config: %MingaAgent.Config{tool_approval: :none},
       credential_opts: credential_opts,
       skip_api_key_env: true,
       tool_registry: tools,
