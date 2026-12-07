@@ -82,6 +82,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
             &assert_groups_read_like_leaves/1
           ),
           Check.new("the Minga group reads Minga ›", &assert_group(&1, "a", "Minga")),
+          Check.new("the optional Git group is absent with the stock keymap", fn model ->
+            refute(Enum.any?(model.which_key.entries, &(&1.key == "g")))
+            model
+          end),
           Check.new(
             "entries read in the designed sections",
             &assert_sections(&1, ["Groups", "Often", "More"])

@@ -229,9 +229,9 @@ defmodule Minga.Keymap.Defaults do
       {"Often", ["SPC", ",", "/", ":"]}
     ],
     "a" => [
-      {"Tasks", ~w(a n i w s)},
+      {"Tasks", ~w(a n i s)},
       {"Conversation", ~w(v ? e q)},
-      {"Changes", ~w(r y d u p)},
+      {"Changes", ~w(r y d u)},
       {"More", ~w(x S W A)}
     ]
   }

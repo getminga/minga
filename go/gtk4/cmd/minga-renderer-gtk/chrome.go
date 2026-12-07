@@ -50,6 +50,8 @@ type chromeView struct {
 	modelineOwner                      inputTarget
 	hover                              *gtk.ScrolledWindow
 	hoverFocus                         *gtk.Box
+	whichKey                           *gtk.Box
+	whichKeyFooter                     int
 	fit                                protocol.PickerFit
 	previous                           map[byte]protocol.ChromePayload
 	lastWidth, lastHeight              int
@@ -93,6 +95,9 @@ func (f *frontend) publishChrome() {
 	keepHover := ui.hover != nil && ui.lastWidth == f.width && ui.lastHeight == f.height &&
 		reflect.DeepEqual(ui.previous[generated.OPGuiHoverPopup].Hover, f.scene.chrome[generated.OPGuiHoverPopup].Hover) &&
 		ui.previous[generated.OPGuiHoverAction].HoverAction == f.scene.chrome[generated.OPGuiHoverAction].HoverAction
+	keepWhichKey := ui.whichKey != nil && ui.lastWidth == f.width && ui.lastHeight == f.height &&
+		ui.whichKeyFooter == f.nativeFooterHeight() &&
+		reflect.DeepEqual(ui.previous[generated.OPGuiWhichKey].Which, f.scene.chrome[generated.OPGuiWhichKey].Which)
 	keepModeline := ui.modeline != nil && ui.modelineWidth == f.modelineWidth &&
 		ui.modelineOwner == f.scene.inputTarget() &&
 		reflect.DeepEqual(ui.previous[generated.OPGuiStatusBar].Status, f.scene.chrome[generated.OPGuiStatusBar].Status) &&
@@ -107,6 +112,10 @@ func (f *frontend) publishChrome() {
 			continue
 		}
 		if keepHover && widget == ui.hover {
+			kept = append(kept, widget)
+			continue
+		}
+		if keepWhichKey && widget == ui.whichKey {
 			kept = append(kept, widget)
 			continue
 		}
@@ -127,6 +136,9 @@ func (f *frontend) publishChrome() {
 	if !keepConfirmation {
 		ui.confirmation = nil
 	}
+	if !keepWhichKey {
+		ui.whichKey = nil
+	}
 	f.applyChromeTheme()
 	if home := f.scene.chrome[generated.OPGuiEmptyState].EmptyState; home.Visible {
 		f.showHome(home)
@@ -140,8 +152,10 @@ func (f *frontend) publishChrome() {
 	f.showOutput()
 	f.showTasks()
 	f.showLocationDrawer()
-	if which := f.scene.chrome[generated.OPGuiWhichKey].Which; which.Visible {
+	if which := f.scene.chrome[generated.OPGuiWhichKey].Which; which.Visible && !keepWhichKey {
 		f.showWhichKey(which)
+	} else if keepWhichKey {
+		ui.whichKey.InsertBefore(f.overlays, nil)
 	}
 	if picker := f.scene.chrome[generated.OPGuiPicker].Picker; picker.Visible {
 		f.showPicker(picker)
@@ -358,14 +372,27 @@ func (f *frontend) activateMiniItem(generation uint32, id string) {
 }
 
 func (f *frontend) showWhichKey(which protocol.WhichKey) {
-	body := gtk.NewBox(gtk.OrientationVertical, 0)
+	body := gtk.NewBox(gtk.OrientationVertical, chromeGap)
+	f.chromeView.whichKey = body
+	f.chromeView.whichKeyFooter = f.nativeFooterHeight()
 	body.AddCSSClass("minga-popover")
 	body.AddCSSClass("minga-card")
+	live := func() bool {
+		return f.chromeView.whichKey == body &&
+			reflect.DeepEqual(f.scene.chrome[generated.OPGuiWhichKey].Which, which)
+	}
 	crumbs := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
-	crumbs.Append(label("Keys"))
-	for _, crumb := range which.Breadcrumb {
-		crumbs.Append(actionButton(controlText(crumb.Key, crumb.Label), "Back to "+crumb.Label, func() {
-			if f.scene.chrome[generated.OPGuiWhichKey].Which.Path == which.Path {
+	for i, crumb := range which.Breadcrumb {
+		if i > 0 {
+			crumbs.Append(label("›"))
+		}
+		text := strings.TrimSpace(crumb.Key + " " + crumb.Label)
+		if crumb.Path == which.Path {
+			crumbs.Append(label(text))
+			continue
+		}
+		crumbs.Append(actionButton(text, "Back to "+text, func() {
+			if live() {
 				f.send(protocol.EncodeGUIWhichKeyBack(crumb.Path))
 			}
 		}))
@@ -374,28 +401,102 @@ func (f *frontend) showWhichKey(which protocol.WhichKey) {
 		crumbs.Append(label(which.Count))
 	}
 	body.Append(crumbs)
-	columns := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
-	body.Append(columns)
-	maxRows := max(1, min((f.height-f.nativeFooterHeight())/(3*listingRowHeight), 8))
-	columnsFitting := max(1, min(f.width/225, 4))
-	var column *gtk.Box
-	for index, entry := range which.Entries[:min(len(which.Entries), maxRows*columnsFitting)] {
-		if index%maxRows == 0 {
-			column = gtk.NewBox(gtk.OrientationVertical, 0)
-			column.SetHExpand(true)
-			columns.Append(column)
+
+	// Keep the breadcrumb and the closing keys fixed above/below a bounded
+	// native scroll area. Every committed entry belongs to a column, even
+	// when the next section needs a further band.
+	scroll := gtk.NewScrolledWindow()
+	scroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
+	scroll.SetOverlayScrolling(false)
+	scroll.SetVExpand(true)
+	content := gtk.NewBox(gtk.OrientationVertical, chromeGap)
+	scroll.SetChild(content)
+	body.Append(scroll)
+	columnsFitting := max(1, min(f.width/250, 4))
+	var band *gtk.Box
+	var buttons []*gtk.Button
+	columnCount, bandRows, totalRows := 0, 0, 0
+	for _, section := range whichKeySections(which.Entries) {
+		keyWidth := 0
+		for _, entry := range section {
+			width, _ := body.CreatePangoLayout(entry.Key).PixelSize()
+			keyWidth = max(keyWidth, width)
 		}
-		button := actionButton(controlText(entry.Key, entry.Label, entry.Count), entry.Section, func() {
-			now := f.scene.chrome[generated.OPGuiWhichKey].Which
-			if now.Visible && now.Path == which.Path {
-				f.send(protocol.EncodeGUIWhichKeyPress(which.Path, entry.Codepoint, entry.Modifiers))
+		tabs := pango.NewTabArray(1, true)
+		tabs.SetTab(0, pango.TabLeft, keyWidth+chromeGap)
+		for start := 0; start < len(section); start += 12 {
+			chunk := section[start:min(start+12, len(section))]
+			if columnCount%columnsFitting == 0 {
+				totalRows += bandRows
+				bandRows = 0
+				band = gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+				band.SetHomogeneous(true)
+				content.Append(band)
 			}
-		})
-		button.SetSizeRequest(-1, listingRowHeight)
-		column.Append(button)
+			columnCount++
+			column := gtk.NewBox(gtk.OrientationVertical, 0)
+			column.SetHExpand(true)
+			band.Append(column)
+			rows := len(chunk)
+			if chunk[0].Section != "" {
+				heading := label(chunk[0].Section)
+				heading.AddCSSClass("heading")
+				column.Append(heading)
+				rows++
+			}
+			bandRows = max(bandRows, rows)
+			for _, entry := range chunk {
+				text := strings.TrimSpace(entry.Key + " " + entry.Label + " " + entry.Count)
+				button := actionButton(text, text, func() {
+					if live() {
+						f.send(protocol.EncodeGUIWhichKeyPress(which.Path, entry.Codepoint, entry.Modifiers))
+					}
+				})
+				// A native labeled button exposes one accessible action. Tab
+				// stops keep its keys in a fixed column without replacing
+				// the label child (which GTK uses for accessibility).
+				words := button.Child().(*gtk.Label)
+				words.SetText(entry.Key + "\t" + strings.TrimSpace(entry.Label+" "+entry.Count))
+				words.SetTabs(tabs)
+				words.SetXAlign(0)
+				words.SetWrap(true)
+				words.SetWrapMode(pango.WrapWordChar)
+				words.SetHExpand(true)
+				button.SetSizeRequest(-1, listingRowHeight)
+				column.Append(button)
+				buttons = append(buttons, button)
+			}
+		}
 	}
-	height := min(len(which.Entries), maxRows)*listingRowHeight + listingRowHeight
+	totalRows += bandRows
+	hints := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+	hints.SetHAlign(gtk.AlignEnd)
+	for _, hint := range which.Hints {
+		hints.Append(label(hint.Key + " " + hint.Label))
+	}
+	body.Append(hints)
+	height := min((totalRows+2)*listingRowHeight+2*chromeGap, max(3*listingRowHeight, (f.height-f.nativeFooterHeight())*2/3))
 	f.place(body, 0, max(0, f.height-f.nativeFooterHeight()-height), f.width, height)
+	// GTK establishes its default accessible names when the children are
+	// rooted. Publish the authored row names on the mounted buttons.
+	for _, button := range buttons {
+		nativeAccessibleName(button.Child(), button.TooltipText())
+		nativeAccessibleName(button, button.TooltipText())
+	}
+}
+
+// Section order comes from the committed offer, not a frontend key table.
+func whichKeySections(entries []generated.WhichKeyEntry) [][]generated.WhichKeyEntry {
+	var sections [][]generated.WhichKeyEntry
+	for start := 0; start < len(entries); {
+		end := start + 1
+		for end < len(entries) && entries[end].Section == entries[start].Section {
+			end++
+		}
+		sections = append(sections, entries[start:end])
+		start = end
+	}
+	return sections
 }
 
 // Fold narrow updates into the current full payload in wire order. A later full

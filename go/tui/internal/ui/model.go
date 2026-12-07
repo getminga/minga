@@ -476,6 +476,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
+		if m.presentWhichKeyPageKey(msg) {
+			break
+		}
 		if component == "picker" && m.presentPickerRemedyKey(msg) {
 			break
 		}

@@ -2,6 +2,8 @@ package ui
 
 import (
 	"image/color"
+	"reflect"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -22,8 +24,8 @@ const whichKeyKindGroup byte = 1
 // whichKeyBandGapRows is the blank row between wrapped bands (xxl: one row in the TUI).
 const whichKeyBandGapRows = 1
 
-// whichKeyMinLabelCols is the narrowest a label shrinks to (with its …) when the columns do not fit the width.
-const whichKeyMinLabelCols = 4
+// whichKeyMinLabelCols is the minimum space reserved for the label.
+const whichKeyMinLabelCols = 1
 
 func (m Model) whichKeyVisible() bool {
 	which, ok := m.whichKey()
@@ -34,9 +36,15 @@ func (m Model) whichKeyVisible() bool {
 // would paint over the modeline it sits on.
 func (m Model) floatingWhichKeyLayer() *lipgloss.Layer {
 	if !m.whichKeyVisible() {
+		if m.zones != nil {
+			m.zones.whichKeyPage = whichKeyPageState{}
+		}
 		return nil
 	}
 	which, _ := m.whichKey()
+	if m.zones != nil && m.zones.whichKeyPage.path != which.Path {
+		m.zones.whichKeyPage = whichKeyPageState{}
+	}
 	popup := m.renderFloatingWhichKey(which)
 	if popup == "" {
 		return nil
@@ -58,8 +66,19 @@ func (m Model) whichKeyPlacement(width, height int) uiRect {
 type whichKeyPointerZones struct {
 	box     uiRect
 	path    string
+	offer   protocol.WhichKey
+	pager   uiRect
+	page    int
+	pages   int
 	entries []whichKeyEntryZone
 	crumbs  []whichKeyCrumbZone
+}
+
+// Paging is local presentation of one committed offer. Command keys still go
+// directly to the BEAM on any page.
+type whichKeyPageState struct {
+	path  string
+	index int
 }
 
 type whichKeyEntryZone struct {
@@ -75,6 +94,7 @@ type whichKeyCrumbZone struct {
 func (z whichKeyPointerZones) offset(x, y int) whichKeyPointerZones {
 	move := func(r uiRect) uiRect { return uiRect{X: r.X + x, Y: r.Y + y, Width: r.Width, Height: r.Height} }
 	z.box = move(z.box)
+	z.pager = move(z.pager)
 	for i := range z.entries {
 		z.entries[i].rect = move(z.entries[i].rect)
 	}
@@ -95,6 +115,20 @@ func (m Model) whichKeyMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 	if !zones.box.Contains(mouse.X, mouse.Y) {
 		return nil, false
 	}
+	current, _ := m.whichKey()
+	if !reflect.DeepEqual(zones.offer, current) {
+		return nil, true
+	}
+	if zones.pages > 1 && zones.pager.Contains(mouse.X, mouse.Y) {
+		page := zones.page
+		if mouse.X < zones.pager.X+zones.pager.Width/2 {
+			page--
+		} else {
+			page++
+		}
+		m.zones.whichKeyPage = whichKeyPageState{path: current.Path, index: min(max(page, 0), zones.pages-1)}
+		return nil, true
+	}
 	for _, zone := range zones.entries {
 		if zone.rect.Contains(mouse.X, mouse.Y) {
 			return protocol.EncodeGUIWhichKeyPress(zones.path, zone.entry.Codepoint, zone.entry.Modifiers), true
@@ -106,6 +140,41 @@ func (m Model) whichKeyMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 		}
 	}
 	return nil, true
+}
+
+// Tab walks presentation pages only for an overflowing leader offer, and
+// never replaces a key that the offer already teaches.
+func whichKeyPageKeyAvailable(which protocol.WhichKey, mods byte) bool {
+	if which.Path != "SPC" && !strings.HasPrefix(which.Path, "SPC ") {
+		return false
+	}
+	for _, entry := range which.Entries {
+		if entry.Codepoint == 9 && entry.Modifiers == mods {
+			return false
+		}
+	}
+	return true
+}
+
+func (m Model) presentWhichKeyPageKey(msg tea.KeyPressMsg) bool {
+	if m.zones == nil || !m.whichKeyVisible() {
+		return false
+	}
+	key := tea.Key(msg)
+	if key.Code != tea.KeyTab || (key.Mod != 0 && key.Mod != tea.ModShift) {
+		return false
+	}
+	which, _ := m.whichKey()
+	zones := m.zones.whichKey
+	if zones.pages < 2 || !reflect.DeepEqual(zones.offer, which) || !whichKeyPageKeyAvailable(which, keyModifiers(key)) {
+		return false
+	}
+	delta := 1
+	if key.Mod == tea.ModShift {
+		delta = -1
+	}
+	m.zones.whichKeyPage = whichKeyPageState{path: which.Path, index: min(max(zones.page+delta, 0), zones.pages-1)}
+	return true
 }
 
 // whichKeyColumn is one drawn column: a section, or part of one when the section is split to fit.
@@ -176,29 +245,28 @@ func whichKeyTotalWidth(columns []whichKeyColumn) int {
 	return total
 }
 
-// whichKeyLayout arranges the sections into bands of side-by-side columns that fit width columns and height rows
-// (each band takes headingRows plus its tallest column).
-//
-// Each section is one column, as tall as the section, so the panel is as tall as its longest group (anatomy.md); a
-// section taller than the window allows continues in a further column. Columns that do not fit side by side wrap
-// onto more bands; only when that does not fit either do the widest labels shrink and truncate with ….
+// whichKeyLayout packs all the semantic columns in bands. Wide columns wrap
+// their labels rather than losing entries or counts.
 func whichKeyLayout(entries []generated.WhichKeyEntry, width, height, headingRows int) [][]whichKeyColumn {
-	sections := whichKeySections(entries)
-	tallest := 1
-	for _, section := range sections {
-		tallest = max(tallest, len(section))
+	rows := max(height-headingRows, 1)
+	var columns []whichKeyColumn
+	for _, column := range whichKeyColumnsFor(whichKeySections(entries), rows) {
+		column.width = min(column.width, max(width-column.keyWidth-whichKeyKeyToLabel.cols(), whichKeyMinLabelCols))
+		start, used := 0, 0
+		for i, entry := range column.entries {
+			h := column.entryHeight(entry)
+			if used > 0 && used+h > rows {
+				chunk := column
+				chunk.entries = column.entries[start:i]
+				columns = append(columns, chunk)
+				start, used = i, 0
+			}
+			used += h
+		}
+		column.entries = column.entries[start:]
+		columns = append(columns, column)
 	}
-	rows := max(min(tallest, height-headingRows), 1)
-
-	if single := whichKeyColumnsFor(sections, rows); whichKeyTotalWidth(single) <= width {
-		return [][]whichKeyColumn{single}
-	}
-
-	columns := whichKeyColumnsFor(sections, rows)
-	if bands := whichKeyBands(columns, width); whichKeyBandsHeight(bands, headingRows) <= height && whichKeyBandsFit(bands, width) {
-		return bands
-	}
-	return [][]whichKeyColumn{whichKeyShrink(columns, width)}
+	return whichKeyBands(columns, width)
 }
 
 // whichKeyBands packs columns left to right, starting a new band when the next column does not fit.
@@ -206,9 +274,12 @@ func whichKeyBands(columns []whichKeyColumn, width int) [][]whichKeyColumn {
 	var bands [][]whichKeyColumn
 	for _, column := range columns {
 		last := len(bands) - 1
-		if last >= 0 && whichKeyTotalWidth(append(append([]whichKeyColumn{}, bands[last]...), column)) <= width {
+		if last >= 0 && whichKeyTotalWidth(bands[last])+whichKeyColumnGap.cols()+column.outerWidth() <= width {
 			bands[last] = append(bands[last], column)
 			continue
+		}
+		if column.title == "" && len(column.entries) > 0 {
+			column.title = column.entries[0].Section
 		}
 		bands = append(bands, []whichKeyColumn{column})
 	}
@@ -226,51 +297,53 @@ func whichKeyBandsHeight(bands [][]whichKeyColumn, headingRows int) int {
 	return height
 }
 
-func whichKeyBandsFit(bands [][]whichKeyColumn, width int) bool {
-	for _, band := range bands {
-		if whichKeyTotalWidth(band) > width {
-			return false
-		}
+func (c whichKeyColumn) entryHeight(entry generated.WhichKeyEntry) int {
+	text := entry.Label
+	if entry.Count != "" {
+		text += gap(whichKeyLabelToCount) + entry.Count
 	}
-	return true
+	if displayWidth(text) <= c.width {
+		return 1
+	}
+	return 1 + strings.Count(ansi.Wrap(text, c.width, ""), "\n")
 }
 
 func whichKeyBandRows(band []whichKeyColumn) int {
 	rows := 0
 	for _, column := range band {
-		rows = max(rows, len(column.entries))
+		height := 0
+		for _, entry := range column.entries {
+			height += column.entryHeight(entry)
+		}
+		rows = max(rows, height)
 	}
 	return rows
 }
 
-// whichKeyShrink narrows the widest labels until the columns fit; a window too small even for that shows the columns
-// that fit.
-func whichKeyShrink(columns []whichKeyColumn, width int) []whichKeyColumn {
-	for whichKeyTotalWidth(columns) > width {
-		widest := -1
-		for i, column := range columns {
-			if column.width > whichKeyMinLabelCols && (widest < 0 || column.width > columns[widest].width) {
-				widest = i
-			}
+// Partition complete bands without dropping any column. The pager shares the
+// bottom border with the normal hints, so it does not consume an editor row.
+func whichKeyPages(bands [][]whichKeyColumn, height, headingRows int) [][][]whichKeyColumn {
+	var pages [][][]whichKeyColumn
+	start, used := 0, 0
+	for i, band := range bands {
+		h := whichKeyBandRows(band) + headingRows
+		if used > 0 && used+whichKeyBandGapRows+h > height {
+			pages = append(pages, bands[start:i])
+			start, used = i, 0
 		}
-		if widest < 0 {
-			break
+		if used > 0 {
+			used += whichKeyBandGapRows
 		}
-		columns[widest].width--
+		used += h
 	}
-	for len(columns) > 1 && whichKeyTotalWidth(columns) > width {
-		columns = columns[:len(columns)-1]
-	}
-	if len(columns) == 1 && whichKeyTotalWidth(columns) > width {
-		columns[0].width = max(width-columns[0].keyWidth-whichKeyKeyToLabel.cols(), 1)
-	}
-	return columns
+	return append(pages, bands[start:])
 }
 
 // whichKeyGeometry is the panel's layout, shared by drawing and hit testing so a click lands on the row it shows.
 type whichKeyGeometry struct {
 	outer, inner, inset, headingRows int
 	bands                            [][]whichKeyColumn
+	page, pages                      int
 }
 
 func (m Model) whichKeyGeometry(which protocol.WhichKey) whichKeyGeometry {
@@ -284,14 +357,19 @@ func (m Model) whichKeyGeometry(which protocol.WhichKey) whichKeyGeometry {
 			break
 		}
 	}
-	bands := whichKeyLayout(which.Entries, inner, max(m.height-m.footerRows()-2, 1), headingRows)
-	return whichKeyGeometry{outer: outer, inner: inner, inset: inset, headingRows: headingRows, bands: bands}
+	height := max(m.height-m.footerRows()-2, 1)
+	pages := whichKeyPages(whichKeyLayout(which.Entries, inner, height, headingRows), height, headingRows)
+	page := 0
+	if m.zones != nil && m.zones.whichKeyPage.path == which.Path {
+		page = min(m.zones.whichKeyPage.index, len(pages)-1)
+	}
+	return whichKeyGeometry{outer: outer, inner: inner, inset: inset, headingRows: headingRows, bands: pages[page], page: page, pages: len(pages)}
 }
 
 // whichKeyHits are the panel's hit targets relative to its top-left corner.
 func (m Model) whichKeyHits(which protocol.WhichKey) whichKeyPointerZones {
 	g := m.whichKeyGeometry(which)
-	zones := whichKeyPointerZones{path: which.Path}
+	zones := whichKeyPointerZones{path: which.Path, offer: which, page: g.page, pages: g.pages}
 	y := 1
 	for band, columns := range g.bands {
 		if band > 0 {
@@ -300,14 +378,20 @@ func (m Model) whichKeyHits(which protocol.WhichKey) whichKeyPointerZones {
 		y += g.headingRows
 		x := 1 + g.inset
 		for _, column := range columns {
-			for row, entry := range column.entries {
-				zones.entries = append(zones.entries, whichKeyEntryZone{rect: uiRect{X: x, Y: y + row, Width: column.outerWidth(), Height: 1}, entry: entry})
+			row := y
+			for _, entry := range column.entries {
+				h := column.entryHeight(entry)
+				zones.entries = append(zones.entries, whichKeyEntryZone{rect: uiRect{X: x, Y: row, Width: column.outerWidth(), Height: h}, entry: entry})
+				row += h
 			}
 			x += column.outerWidth() + whichKeyColumnGap.cols()
 		}
 		y += whichKeyBandRows(columns)
 	}
 	zones.box = uiRect{Width: g.outer, Height: y + 1}
+	if g.pages > 1 {
+		zones.pager = uiRect{X: 2, Y: y, Width: displayWidth(whichKeyPager(g.page, g.pages)), Height: 1}
+	}
 	// The crumbs sit in the top border after "╭ ", at the panel's leading edge, joined by " › ".
 	x := 2
 	for i, crumb := range which.Breadcrumb {
@@ -347,11 +431,17 @@ func (m Model) renderFloatingWhichKey(which protocol.WhichKey) string {
 			}
 			body = append(body, m.whichKeyRow(cells, inner))
 		}
+		lines := make([][]string, len(columns))
+		for i, column := range columns {
+			for _, entry := range column.entries {
+				lines[i] = append(lines[i], strings.Split(m.renderWhichKeyEntry(entry, column), "\n")...)
+			}
+		}
 		for row := range whichKeyBandRows(columns) {
 			cells := make([]string, len(columns))
 			for i, column := range columns {
-				if row < len(column.entries) {
-					cells[i] = m.renderWhichKeyEntry(column.entries[row], column)
+				if row < len(lines[i]) {
+					cells[i] = lines[i][row]
 				} else {
 					cells[i] = surface.Render(strings.Repeat(" ", column.outerWidth()))
 				}
@@ -373,7 +463,7 @@ func (m Model) renderFloatingWhichKey(which protocol.WhichKey) string {
 	for _, line := range body {
 		lines = append(lines, left+pad+line+pad+right)
 	}
-	lines = append(lines, m.whichKeyBottomBorder(which, outer, shape))
+	lines = append(lines, m.whichKeyBottomBorder(which, outer, shape, g.page, g.pages))
 	return strings.Join(lines, "\n")
 }
 
@@ -403,27 +493,22 @@ func (m Model) renderWhichKeyEntry(entry generated.WhichKeyEntry, column whichKe
 	}
 	countStyle := textCaption.style(p).Foreground(whichKeyCountColor(p, entry.CountTone)).Background(p.PopupSurface())
 
-	label, count := entry.Label, entry.Count
-	countWidth := 0
-	if count != "" {
-		countWidth = whichKeyLabelToCount.cols() + displayWidth(count)
+	text := labelStyle.Render(entry.Label)
+	if entry.Count != "" {
+		text += surface.Render(gap(whichKeyLabelToCount)) + countStyle.Render(entry.Count)
 	}
-	labelRoom := column.width - countWidth
-	if labelRoom < whichKeyMinLabelCols && count != "" {
-		// Too narrow for both: the count gives way before the label does.
-		count, labelRoom = "", column.width
+	if displayWidth(text) > column.width {
+		text = ansi.Wrap(text, column.width, "")
 	}
-	if displayWidth(label) > labelRoom {
-		label = ansi.TruncateWc(label, max(labelRoom, 1), "…")
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		prefix := key
+		if i > 0 {
+			prefix = surface.Render(strings.Repeat(" ", column.keyWidth+whichKeyKeyToLabel.cols()))
+		}
+		lines[i] = prefix + line + surface.Render(strings.Repeat(" ", max(column.width-displayWidth(line), 0)))
 	}
-	text := labelStyle.Render(label)
-	if count != "" {
-		text += surface.Render(gap(whichKeyLabelToCount)) + countStyle.Render(count)
-	}
-	if fill := column.width - lipgloss.Width(text); fill > 0 {
-		text += surface.Render(strings.Repeat(" ", fill))
-	}
-	return key + text
+	return strings.Join(lines, "\n")
 }
 
 // whichKeyTopBorder draws the breadcrumb in the panel's top border: `╭ SPC › a Minga · 1 needs you ─────╮`. The
@@ -465,7 +550,7 @@ func (m Model) whichKeyTopBorder(which protocol.WhichKey, width int, shape lipgl
 }
 
 // whichKeyBottomBorder draws the panel's own keys right-aligned in the bottom border: `╰──── ⌫ back  esc close ─╯`.
-func (m Model) whichKeyBottomBorder(which protocol.WhichKey, width int, shape lipgloss.Border) string {
+func (m Model) whichKeyBottomBorder(which protocol.WhichKey, width int, shape lipgloss.Border, page, pages int) string {
 	p := m.palette()
 	border := lipgloss.NewStyle().Foreground(p.PopupBorder()).Background(p.PopupSurface())
 	keyStyle := textSmall.style(p).Foreground(p.slotOr(byte(generated.ColorRoleFocus), themeAccent)).Background(p.PopupSurface())
@@ -480,11 +565,32 @@ func (m Model) whichKeyBottomBorder(which protocol.WhichKey, width int, shape li
 	if len(hints) > 0 {
 		text = surface.Render(" ") + strings.Join(hints, surface.Render(gap(spaceXL))) + surface.Render(" ")
 	}
-	if lipgloss.Width(text) > max(width-4, 0) {
+	leading := ""
+	if pages > 1 {
+		leading = surface.Render(" ") + keyStyle.Render(whichKeyPager(page, pages)) + surface.Render(" ")
+		var keys []string
+		if whichKeyPageKeyAvailable(which, 0) {
+			keys = append(keys, "Tab next")
+		}
+		if whichKeyPageKeyAvailable(which, protocol.ModShift) {
+			keys = append(keys, "S-Tab prev")
+		}
+		if len(keys) > 0 {
+			help := surface.Render(" ") + muted.Render(strings.Join(keys, "  ")) + surface.Render(" ")
+			if lipgloss.Width(leading)+lipgloss.Width(help)+lipgloss.Width(text) <= width-4 {
+				leading += help
+			}
+		}
+	}
+	if lipgloss.Width(text)+lipgloss.Width(leading) > max(width-4, 0) {
 		text = ""
 	}
-	fill := max(width-3-lipgloss.Width(text), 0)
-	return border.Render(shape.BottomLeft+strings.Repeat(shape.Bottom, fill)) + text + border.Render(shape.Bottom+shape.BottomRight)
+	fill := max(width-3-lipgloss.Width(text)-lipgloss.Width(leading), 0)
+	return border.Render(shape.BottomLeft) + leading + border.Render(strings.Repeat(shape.Bottom, fill)) + text + border.Render(shape.Bottom+shape.BottomRight)
+}
+
+func whichKeyPager(page, pages int) string {
+	return "‹ " + strconv.Itoa(page+1) + "/" + strconv.Itoa(pages) + " ›"
 }
 
 // whichKeyCountColor is the colour role a count's tone names: the needs-you and failure state roles, as the modeline
