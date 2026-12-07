@@ -395,11 +395,11 @@ defmodule Minga.Test.Storyboard.Render do
   defp macos_chrome_key(:minibuffer, %Model{ui: %{minibuffer: %{mode: :review_confirm}}}),
     do: "review_confirm"
 
-  # New Task's context and action controls occupy the same two fixed native rows as a text prompt.
+  # New task draws its goal above one row of context chips and controls, so it measures its own grid.
   defp macos_chrome_key(:minibuffer, %Model{
          ui: %{minibuffer: %{candidates: [%{id: "Start"} | _]}}
        }),
-       do: "minibuffer:2"
+       do: "new_task"
 
   defp macos_chrome_key(:minibuffer, %Model{ui: %{minibuffer: minibuffer}}) do
     count = length(minibuffer.candidates)
