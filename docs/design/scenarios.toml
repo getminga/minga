@@ -2778,7 +2778,7 @@ notes = "Keep and Reject explain the exact pending replacement. The same menu op
 [[scenario]]
 id = "minga.act_menu.filtered"
 journey = "minga"
-title = "Act menu after typing: only matching actions, the top one highlighted"
+title = "Act menu after typing: multiple matching actions, captured conversation selected"
 surfaces = ["act_menu"]
 states = []
 frontends = ["macos", "tui"]
@@ -2789,6 +2789,8 @@ exits = [
   { key = "↩", click = "a row", to = "minga.conversation", note = "runs the highlighted action" },
   { key = "esc", click = "click outside", to = "minga.review.in_file" },
 ]
+notes = "Filter by op to retain Open conversation and Copy file:line link. Open conversation acts on the captured task; the remembered-conversation chord toggles a split instead, so it is not advertised."
+
 
 [[scenario]]
 id = "minga.act_menu.selection"
@@ -2802,12 +2804,15 @@ boards = { macos = "Batch7_act_selection.dc.html", tui = "Batch7_act_selection.d
 transient = true
 exits = [
   { key = "y", click = "Keep 2 changes", to = "edit.plain", note = "both pending changes are decided" },
-  { key = "a", click = "Ask Minga about the selection", to = "minga.inline_ask" },
+  { key = "a", click = "Ask Minga about selection", to = "minga.inline_ask" },
   { key = "e", click = "Rewrite selection", to = "minga.inline_edit" },
+  { key = "c", click = "Comment", to = "edit.plain" },
+  { key = "f", click = "Format selection", to = "edit.plain" },
+  { key = "C", click = "Copy selection", to = "edit.plain" },
   { key = "n", click = "Reject 2 changes", to = "edit.prompt", note = "confirms first" },
   { key = "esc", click = "click outside", to = "edit.visual.line", note = "the selection is kept" },
 ]
-notes = "The three selected lines contain two separate pending Minga changes and a human edit. The header gives the selection extent, the decision bar gives the whole Minga contribution, and Reject explains what it restores while preserving the human edit."
+notes = "The three selected lines contain two separate pending Minga changes and a human edit. The header gives both the total selection extent and the number of user-authored lines. Decisions affect only whole changes inside the selection; Reject explains what it restores while preserving the human edit. Comment and Format selection use the existing gc and = visual line commands."
 
 [[scenario]]
 id = "minga.review.diff_inline"
