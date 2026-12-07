@@ -607,6 +607,8 @@ final class CoreTextMetalRenderer {
         // Display cell height includes line spacing. Use for all row Y positioning
         // and quad heights. The original cellH is used for text texture sizing only.
         let displayCellH = cellH * frameState.lineSpacing
+        // Source rows and their line numbers rasterize at the same font height and center that ink in the same row pitch.
+        let textYOffset = (displayCellH - cellH) * scale * 0.5
         let smoothScrollOffsetPx = SIMD2<Float>(scrollOffset.x * scale, scrollOffset.y * scale)
 
         // Gutter spacing is also needed to derive the exact clipped command
@@ -1036,7 +1038,6 @@ final class CoreTextMetalRenderer {
                 var visibleRowEnds: [Int: Float] = [:]
                 var textRows: [PresentedTextLayout.Row] = []
                 var hoverIndex = hoverStart
-                let textYOffset = (displayCellH - cellH) * scale * 0.5
                 for (sourceRowIndex, command) in preparedRows.commands.enumerated() {
                     let displayRow = command.displayRow
                     let presentationRow = command.presentationRow
@@ -1387,6 +1388,7 @@ final class CoreTextMetalRenderer {
             renderGutterEntries(
                 gutter: windowGutter,
                 cellW: cellW, cellH: displayCellH, scale: scale,
+                textYOffset: textYOffset,
                 frameState: frameState,
                 gutterLeftMarginPx: gutterLeftMarginPx,
                 gutterPaddingPx: gutterPaddingPx,
@@ -2443,6 +2445,7 @@ final class CoreTextMetalRenderer {
     private func renderGutterEntries(
         gutter: Wire.WindowGutter,
         cellW: Float, cellH: Float, scale: Float,
+        textYOffset: Float,
         frameState: FrameState,
         gutterLeftMarginPx: Float,
         gutterPaddingPx: Float,
@@ -2551,7 +2554,7 @@ final class CoreTextMetalRenderer {
             ) {
                 renderGutterLineNumber(
                     paint: paint, gutter: gutter,
-                    atlasRow: atlasRow, yPos: yPos, xOffset: xOffset,
+                    atlasRow: atlasRow, yPos: yPos + textYOffset, xOffset: xOffset,
                     cellW: cellW, scale: scale,
                     clipTop: clipTop, clipBottom: clipBottom,
                     atlas: atlas, windowRenderer: windowRenderer, lineInstances: &lineInstances

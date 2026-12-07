@@ -109,7 +109,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
         ]
       ),
       Entry.built("edit.visual",
-        reach: "1 v l l l l",
+        # Open and settle the real parser before closing two nearby clauses. Open folds off the caret intentionally have no chevron.
+        start: [open: true],
+        reach: "300G z c 304G z c 294G 0 21l z z v l l l l",
         recognize:
           &(&1.mode in [:visual, :visual_line, :visual_block] and not Model.transient_open?(&1)),
         checks: [

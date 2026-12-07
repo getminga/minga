@@ -487,7 +487,7 @@ exits = [
   { key = "SPC a e", click = "mode pill › Minga › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
   { key = "SPC a y (with Minga changes selected)", click = "mode pill › Minga › Keep change (macOS: also the menu bar)", to = "edit.plain" },
 ]
-notes = "Start at line 294, column 22; extend with four right motions through column 26, selecting the source bytes `norma`."
+notes = "Close the two nearby clauses at lines 300 and 304, then center line 294 so both closed-fold chevrons stay visible at all terminal sizes. Start the selection at line 294, column 22; extend with four right motions through column 26, selecting the source bytes `norma`."
 
 [[scenario]]
 id = "edit.visual.single"
