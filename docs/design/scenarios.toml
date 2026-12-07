@@ -1530,6 +1530,7 @@ title = "A draft with two attached images, Insert mode"
 surfaces = ["split:conversation", "composer", "modeline"]
 states = ["idle"]
 frontends = ["macos", "tui"]
+reached_by = "pasting image files, or their paths, into the composer"
 status = "designed"
 boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
 exits = [
@@ -1552,7 +1553,7 @@ boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
 exits = [
   { key = "x", click = "", to = "minga.composer.image.renumbered", keyboard_only = "Removing a marker by mouse is the hover × in #5298.", note = "x takes the marker whole, so Image 2 is left and the next image is Image 3." },
   { key = "v", click = "drag across the marker", to = "minga.composer.image.visual" },
-  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc SPC a v", click = "close split", to = "edit.plain", note = "Normal mode: one esc leaves the composer." },
   { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
 ]
 notes = "The marker is one character, so h and l step over it in one move and the cursor sits at the start of its label. The whole-object block cursor on macOS is #5297."
@@ -1585,7 +1586,7 @@ status = "designed"
 boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
 exits = [
   { key = "↩", click = "Send", to = "minga.composer.image.sent" },
-  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc SPC a v", click = "close split", to = "edit.plain", note = "Normal mode: one esc leaves the composer." },
   { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
 ]
 notes = "Numbers are never reused while drafting: after Image 1 is removed the draft keeps Image 2, and the next image is Image 3. Sending or clearing the draft starts again at 1."
@@ -1669,11 +1670,10 @@ frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
 exits = [
-  { key = "i", click = "composer", to = "minga.composer.image.draft", note = "A new draft numbers its images from 1 again." },
-  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
-  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.working", note = "Minga is working on the message." },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
-notes = "The transcript shows the marker labels as text, never paths, and the model received each image right after its label. Drawing the images in the transcript is #5299."
+notes = "A new draft numbers its images from 1 again. The transcript shows the marker labels as text, never paths, and the model received each image right after its label. Drawing the images in the transcript is #5299."
 
 [[scenario]]
 id = "minga.conversation.source_link"

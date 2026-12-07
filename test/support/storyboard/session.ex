@@ -2057,7 +2057,8 @@ defmodule Minga.Test.Storyboard.Session do
           EffectScheduler.active?(scheduler, ActMenuReviewDiff) or
           EffectScheduler.active?(scheduler, RejectWorkflow) or
           EffectScheduler.active?(scheduler, MatchEffect) or
-          EffectScheduler.active?(scheduler, QueueWorkflow)
+          EffectScheduler.active?(scheduler, QueueWorkflow) or
+          composer_busy?(state.workspace.agent_ui)
 
       send(owner, {ref, pending?})
       state
@@ -2066,6 +2067,14 @@ defmodule Minga.Test.Storyboard.Session do
     receive do
       {^ref, pending?} -> pending?
     end
+  end
+
+  # A composer send out to the Session, or an image attach being read or stored, finishes
+  # after the key; the frame the key leads to is the one after it.
+  @spec composer_busy?(MingaEditor.Agent.UIState.t()) :: boolean()
+  defp composer_busy?(%{draft_save: draft_save, panel: panel}) do
+    match?(%{sending: {_, _}}, draft_save) or map_size(panel.image_attaches) > 0 or
+      panel.held_image_attaches != []
   end
 
   @spec await_drawer_task_turn!(EditorCase.editor_ctx(), String.t()) :: map()
