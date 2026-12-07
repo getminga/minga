@@ -9,6 +9,7 @@ defmodule MingaAgent.Tools.Grep do
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.OutputLimit.Result
   alias MingaAgent.Tools.PathIgnore
+  alias MingaAgent.Tools.SandboxDenial
   alias MingaAgent.Tools.SearchRoot
 
   @type exec_opts :: [
@@ -77,11 +78,38 @@ defmodule MingaAgent.Tools.Grep do
     timeout_ms = Keyword.get(exec_opts, :timeout_ms, OutputLimit.default_timeout_ms())
     {cmd, args} = build_command(pattern, glob, case_sensitive, context_lines)
 
+    with {:ok, sandbox} <- SearchRoot.sandbox_policy(path, exec_opts) do
+      run_collect(
+        cmd,
+        args,
+        path,
+        {sandbox, exec_opts[:sandbox_backend]},
+        filter_root,
+        max_bytes,
+        timeout_ms
+      )
+    end
+  rescue
+    error in ErlangError -> {:error, "Search command not found: #{Exception.message(error)}"}
+  end
+
+  @spec run_collect(
+          String.t(),
+          [String.t()],
+          String.t(),
+          {MingaAgent.Tools.SandboxPolicy.t(), module() | nil},
+          String.t(),
+          pos_integer(),
+          pos_integer()
+        ) :: SearchRoot.collect_result()
+  defp run_collect(cmd, args, path, {sandbox, backend}, filter_root, max_bytes, timeout_ms) do
     case OutputLimit.collect_command(cmd, args,
            cd: path,
            stderr_to_stdout: true,
            max_bytes: max_bytes,
-           timeout_ms: timeout_ms
+           timeout_ms: timeout_ms,
+           sandbox: sandbox,
+           sandbox_backend: backend
          ) do
       %Result{output: output, status: status, capture: capture}
       when status in [0, 1, :terminated] ->
@@ -90,8 +118,8 @@ defmodule MingaAgent.Tools.Grep do
       %Result{status: :timeout, output: output, capture: capture} ->
         {:ok, filtered_records(output, filter_root, capture), capture}
 
-      %Result{output: output} ->
-        {:error, "Search failed: #{String.trim(output)}"}
+      %Result{output: output, status: status} ->
+        {:error, failure("Search failed: #{String.trim(output)}", sandbox, backend, status)}
     end
   rescue
     error in ErlangError -> {:error, "Search command not found: #{Exception.message(error)}"}
@@ -108,6 +136,20 @@ defmodule MingaAgent.Tools.Grep do
     if Enum.any?(records, &grep_result_line?/1), do: records, else: []
   end
 
+  # A failed search says when the sandbox probably caused it, so the model does not retry something that can never work.
+  @spec failure(String.t(), MingaAgent.Tools.SandboxPolicy.t(), module() | nil, term()) ::
+          String.t()
+  defp failure(message, sandbox, backend, status) when is_integer(status) do
+    SandboxDenial.annotate(
+      sandbox,
+      status,
+      message,
+      if(backend, do: [backend: backend], else: [])
+    )
+  end
+
+  defp failure(message, _sandbox, _backend, _status), do: message
+
   @spec build_command(String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
           {String.t(), [String.t()]}
   defp build_command(pattern, glob, case_sensitive, context_lines) do
@@ -120,29 +162,35 @@ defmodule MingaAgent.Tools.Grep do
   @spec build_rg_command(String.t(), String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
           {String.t(), [String.t()]}
   defp build_rg_command(rg, pattern, glob, case_sensitive, context_lines) do
-    args = ["--no-heading", "--line-number", "--color", "never"]
-    args = if case_sensitive, do: args, else: args ++ ["--ignore-case"]
-
     args =
-      if context_lines > 0,
-        do: args ++ ["--context", Integer.to_string(context_lines)],
-        else: args
+      Enum.concat([
+        ["--no-heading", "--line-number", "--color", "never"],
+        if(case_sensitive, do: [], else: ["--ignore-case"]),
+        if(context_lines > 0, do: ["--context", Integer.to_string(context_lines)], else: []),
+        if(glob, do: ["--glob", glob], else: []),
+        rg_ignore_args(),
+        ["--", pattern, "."]
+      ])
 
-    args = if glob, do: args ++ ["--glob", glob], else: args
-    args = args ++ rg_ignore_args()
-    {rg, args ++ ["--", pattern, "."]}
+    {rg, args}
   end
 
   @spec build_grep_command(String.t(), String.t() | nil, boolean(), non_neg_integer()) ::
           {String.t(), [String.t()]}
   defp build_grep_command(pattern, glob, case_sensitive, context_lines) do
     grep = System.find_executable("grep") || "grep"
-    args = ["-rn", "-I"]
-    args = if case_sensitive, do: args, else: args ++ ["-i"]
-    args = if context_lines > 0, do: args ++ ["-C", Integer.to_string(context_lines)], else: args
-    args = if glob, do: args ++ ["--include", glob], else: args
-    args = args ++ grep_ignore_args()
-    {grep, args ++ ["--", pattern, "."]}
+
+    args =
+      Enum.concat([
+        ["-rn", "-I"],
+        if(case_sensitive, do: [], else: ["-i"]),
+        if(context_lines > 0, do: ["-C", Integer.to_string(context_lines)], else: []),
+        if(glob, do: ["--include", glob], else: []),
+        grep_ignore_args(),
+        ["--", pattern, "."]
+      ])
+
+    {grep, args}
   end
 
   @spec rg_ignore_args() :: [String.t()]

@@ -3,6 +3,11 @@ defmodule MingaEditor.Agent.QuestionResponse do
 
   alias MingaAgent.{Question, Session}
   alias MingaEditor.Agent.PendingQuestion
+  alias MingaEditor.Commands.Agent, as: Commands
+  alias MingaEditor.FocusOwner
+  alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.State.Conversations
+  alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -10,6 +15,110 @@ defmodule MingaEditor.Agent.QuestionResponse do
   alias MingaEditor.State
 
   @type authority :: pid() | SessionClient.Attachment.t() | nil
+
+  @doc "Whether the active Session's composer is waiting on a question."
+  @spec waiting?(State.t()) :: boolean()
+  def waiting?(state), do: match?(%PendingQuestion{}, pending(state))
+
+  @doc "The current question owns keys only in its focused conversation, never the source file or composer."
+  @spec focused(State.t()) :: PendingQuestion.t() | nil
+  def focused(
+        %State{workspace: %{keymap_scope: :agent, agent_ui: %{panel: %{input_focused: false}}}} =
+          state
+      ) do
+    if match?(%{surface: :agent, responder: :editor_view}, FocusOwner.derive(state)) and
+         not Minga.Editing.owns_next_key?(state) and
+         not MingaEditor.Input.CUA.TUISpaceLeader.pending?(state) do
+      pending(state)
+    end
+  end
+
+  def focused(%State{}), do: nil
+
+  @doc "Focuses the displayed question in its conversation instead of opening another prompt."
+  @spec focus(State.t()) :: State.t()
+  def focus(state) do
+    case pending(state) do
+      %PendingQuestion{} = question -> focus_window(state, question)
+      nil -> NoticeWorkflow.publish(state, "No Agent question is waiting.")
+    end
+  end
+
+  @doc "Applies a click only to the exact offer and step it was shown for."
+  @spec action(
+          State.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: State.t()
+  def action(state, offer, step, code, index) do
+    case pending(state) do
+      %PendingQuestion{offer: ^offer, step: ^step, submitting: false} = question ->
+        state = focus_window(state, question)
+
+        case focused(state) do
+          %PendingQuestion{offer: ^offer, step: ^step} = current ->
+            apply_transition(state, PendingQuestion.action(current, code, index))
+
+          _stale ->
+            state
+        end
+
+      _stale ->
+        state
+    end
+  end
+
+  @doc "Routes a card's pure transition back to its owned editor state."
+  @spec apply_transition(State.t(), PendingQuestion.transition()) :: State.t()
+  def apply_transition(state, {:stay, question}), do: install(state, question)
+
+  def apply_transition(state, {:later, question}),
+    do: state |> install(question) |> Commands.scope_focus_input()
+
+  def apply_transition(state, {:submit, question, response}),
+    do: state |> install(question) |> submit(question, response)
+
+  @spec pending(State.t()) :: PendingQuestion.t() | nil
+  defp pending(%State{shell_runtime: %{state: %TraditionalState{} = shell}} = state) do
+    session = Conversations.session(state)
+
+    case TraditionalState.agent(shell).pending_question do
+      %PendingQuestion{session: ^session} = question -> question
+      _other -> nil
+    end
+  end
+
+  defp pending(_state), do: nil
+
+  @spec focus_window(State.t(), PendingQuestion.t()) :: State.t()
+  defp focus_window(state, %PendingQuestion{session: session}) do
+    id = state.last_conversation
+
+    case Enum.find_value(state.workspace.windows.map, fn
+           {window, %{content: {:agent_chat, ^id}}} when is_binary(id) -> window
+           _other -> nil
+         end) do
+      nil ->
+        state
+
+      window ->
+        if Conversations.session(state) == session do
+          state
+          |> MingaEditor.WindowFocus.focus(window)
+          |> Commands.scope_unfocus_input()
+        else
+          state
+        end
+    end
+  end
+
+  @spec install(State.t(), PendingQuestion.t()) :: State.t()
+  defp install(state, question) do
+    agent = TraditionalState.agent(state.shell_runtime.state)
+    Workflow.install_agent_state(state, AgentState.update_question(agent, question))
+  end
 
   @doc "Schedules a response against the exact question and current driver attachment."
   @spec submit(State.t(), PendingQuestion.t(), Question.response()) :: State.t()
@@ -35,8 +144,13 @@ defmodule MingaEditor.Agent.QuestionResponse do
   @spec failed(State.t(), pos_integer(), term()) :: State.t()
   def failed(state, offer, reason) do
     case TraditionalState.agent(state.shell_runtime.state).pending_question do
-      %PendingQuestion{offer: ^offer} -> NoticeWorkflow.publish(state, message(reason))
-      _changed -> state
+      %PendingQuestion{offer: ^offer} = question ->
+        state
+        |> install(PendingQuestion.retry(question))
+        |> NoticeWorkflow.publish(message(reason))
+
+      _changed ->
+        state
     end
   end
 
@@ -74,8 +188,8 @@ defmodule MingaEditor.Agent.QuestionResponse do
     do: SessionClient.drive(driver, {:question, target, response})
 
   @spec message(term()) :: String.t()
-  defp message(:invalid_answer), do: "Enter an answer or choose Cancel question."
+  defp message(:invalid_answer), do: "Enter an answer or choose Don't answer."
   defp message(:not_driver), do: "Only the session driver can answer this question."
   defp message(:question_not_found), do: "That Agent question is no longer available."
-  defp message(_reason), do: "Could not answer the Agent question. Reopen it to try again."
+  defp message(_reason), do: "Could not answer the Agent question. Try again."
 end

@@ -46,11 +46,23 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
       surface in [:tasks, :diagnostics, :quickfix, :output] -> :no_text
       surface == :queue -> :no_text
       workspace.keymap_scope == :subagent_peek -> :no_text
+      question_owns_space?(state) -> :overlay
       side_panel_composer?(workspace) -> {:composer, workspace.agent_ui.panel.prompt_buffer}
       generic_sidebar_focused?(state) -> :no_text
       surface == :empty_state -> :no_text
       agent_composer?(workspace) -> {:composer, workspace.agent_ui.panel.prompt_buffer}
       true -> file_target(workspace)
+    end
+  end
+
+  @spec question_owns_space?(EditorState.t()) :: boolean()
+  defp question_owns_space?(state) do
+    case MingaEditor.Agent.QuestionResponse.focused(state) do
+      %MingaEditor.Agent.PendingQuestion{} = pending ->
+        MingaEditor.Agent.PendingQuestion.owns_space?(pending)
+
+      nil ->
+        false
     end
   end
 

@@ -962,7 +962,8 @@ defmodule MingaEditor.Commands.Help do
        read_only: true,
        unlisted: true,
        persistent: true,
-       options_server: state.interaction.options_server}
+       options_server: state.interaction.options_server,
+       events_registry: state.extension_surfaces.events_registry}
     )
   end
 

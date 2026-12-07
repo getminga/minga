@@ -1,0 +1,91 @@
+defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
+  @moduledoc "The queue header teaches put back only when the newest removal can go back beside the selection (#5230)."
+  use ExUnit.Case, async: true
+
+  alias Minga.RenderModel.UI.Queue
+  alias MingaAgent.Session.QueuedInputSummary
+  alias MingaEditor.Agent.QueueSurface
+  alias MingaEditor.Frontend.Emit.Context
+  alias MingaEditor.RenderModel.UI.QueueBuilder
+  alias MingaEditor.RenderPipeline.Intent
+  alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.UI.FontRegistry
+
+  @origin {"saved", :c.pid(0, 0, 0), "saved"}
+  @remove {"dd", "remove", :remove}
+  @edit {"↩", "edit", :edit}
+  @close {"q", "close", :close}
+  @put_after {"p", "put back after", :paste_after}
+  @put_before {"P", "put back before", :paste_before}
+
+  test "each selection and removal gets exactly the actions that can run" do
+    steer = row(1, :steering)
+    later = row(2, :follow_up)
+    removed_later = row(3, :follow_up)
+
+    for {pending, removed, summary, hints} <- [
+          {[later], [], "1 queued", [@remove, @edit, @close]},
+          {[later], [removed_later], "1 queued",
+           [@remove, @put_after, @put_before, @edit, @close]},
+          {[steer], [removed_later], "1 queued",
+           [@remove, @put_after, @put_before, @edit, @close]},
+          {[steer, later], [removed_later], "2 queued", [@remove, @edit, @close]},
+          {[], [removed_later], "Nothing queued", [{"p", "put back", :paste_after}, @close]}
+        ] do
+      model = build(pending, removed)
+      assert %Queue{visible?: true, focused?: true, summary: ^summary, hints: ^hints} = model
+
+      assert model.removed_note ==
+               if(removed == [],
+                 do: "",
+                 else: "Removed, not sent. Up to eight, until you close Minga."
+               )
+    end
+  end
+
+  test "an unfocused queue teaches no keys" do
+    queue =
+      %QueueSurface{}
+      |> QueueSurface.bind(@origin)
+      |> QueueSurface.refresh(@origin, %{
+        pending: [row(1, :follow_up)],
+        removed: [row(2, :follow_up)]
+      })
+
+    assert %Queue{visible?: true, focused?: false, hints: []} =
+             QueueBuilder.build(context(queue), true)
+  end
+
+  defp build(pending, removed) do
+    queue =
+      %QueueSurface{}
+      |> QueueSurface.bind(@origin)
+      |> QueueSurface.open(:composer)
+      |> QueueSurface.refresh(@origin, %{pending: pending, removed: removed})
+
+    QueueBuilder.build(context(queue), true)
+  end
+
+  defp context(queue) do
+    state = TestHelpers.base_state()
+    intent = Intent.from_editor_state(state)
+    workspace = %{intent.workspace | agent_ui: %{intent.workspace.agent_ui | queue: queue}}
+
+    %Context{
+      intent: %{intent | frame: %{intent.frame | shell_state: :not_traditional}},
+      workspace: workspace,
+      windows: state.workspace.windows,
+      layout: MingaEditor.Layout.compute(state),
+      font_registry: FontRegistry.new(),
+      title: "Minga"
+    }
+  end
+
+  defp row(id, kind),
+    do: %QueuedInputSummary{
+      identity: {id, 1},
+      kind: kind,
+      preview: "message #{id}",
+      attachment_count: 0
+    }
+end

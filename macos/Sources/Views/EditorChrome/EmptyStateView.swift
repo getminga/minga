@@ -26,7 +26,7 @@ public struct EmptyStateView: View {
     /// Row currently hovered by the mouse (for hover fills).
     @State private var hoverId: String?
 
-    private let nerdFont = "Symbols Nerd Font Mono"
+    private let nerdFont = "SymbolsNerdFontMono-Regular"
 
     /// Width of the key column: wide enough for "SPC SPC" in the monospaced key font.
     private let keyColumnWidth: CGFloat = 64
@@ -63,7 +63,7 @@ public struct EmptyStateView: View {
                 Text(line)
                     .font(Typography.font(.body))
                     .foregroundStyle(theme.chromeMutedFg)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -106,6 +106,7 @@ public struct EmptyStateView: View {
                     .font(Typography.font(.emphasis))
                     .foregroundStyle(theme.editorFg)
                     .lineLimit(1)
+                    .layoutPriority(1)
                 if !item.detail.isEmpty {
                     Text(item.detail)
                         .font(Typography.font(.body))
@@ -162,6 +163,13 @@ public struct EmptyStateView: View {
                 RoundedRectangle(cornerRadius: Radius.md)
                     .fill(rowFill(focused: focused, hovered: hovered))
             )
+            .overlay(alignment: .leading) {
+                if focused {
+                    RoundedRectangle(cornerRadius: Radius.accent)
+                        .fill(theme.accent)
+                        .frame(width: TasksDrawerMetrics.selectionEdgeWidth)
+                }
+            }
             .contentShape(Rectangle())
             .onHover { hovering in
                 if hovering {
@@ -174,8 +182,13 @@ public struct EmptyStateView: View {
             .onTapGesture {
                 sendAction?(.activate(id: item.itemId))
             }
+            .help([item.keyText, item.label, item.detail, item.meta].filter { !$0.isEmpty }.joined(separator: " · "))
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(focused ? .isSelected : [])
+            .accessibilityAction {
+                sendAction?(.activate(id: item.itemId))
+            }
     }
 
     private func rowFill(focused: Bool, hovered: Bool) -> Color {

@@ -376,6 +376,9 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 		key, cacheable := m.lineCacheKeyFor(window, row, sourceRowIndex)
 		key.twist = twist.ink
 		key.review = reviewMark
+		if window.ReviewSource.Ordinal != 0 {
+			key.edgeCursor = m.reviewEdgeCursor(window, sourceRowIndex, contentRowIndex, m.presentationScrollEffectiveLeft(window)+contentWidth-1)
+		}
 		if semantics := m.residentSemanticsFor(window); semantics != nil {
 			key.semantic = residentRowDigest(semantics, uint32(sourceRowIndex))
 		}
@@ -836,7 +839,8 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 	scrollLeft := m.presentationScrollEffectiveLeft(window)
 	scrollRight := scrollLeft + width
 	col := 0
-	for graphemes := uniseg.NewGraphemes(row.Text); col < scrollRight && graphemes.Next(); {
+	graphemes := uniseg.NewGraphemes(row.Text)
+	for col < scrollRight && graphemes.Next() {
 		text := graphemes.Str()
 		spanWidth := displayWidth(text)
 		end := col + spanWidth
@@ -863,6 +867,14 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 			// visible cells blank, rather than shifting the following text.
 			text = strings.Repeat(" ", min(end, scrollRight)-max(col, scrollLeft))
 		}
+		// The overflow cue uses the last visible cell's style, including its
+		// review tint. Never replace the source character under the caret.
+		if window.ReviewSource.Ordinal != 0 && width > 0 && end >= scrollRight &&
+			min(end, scrollRight)-max(col, scrollLeft) == 1 &&
+			!m.reviewEdgeCursor(window, sourceRowIndex, contentRowIndex, scrollRight-1) &&
+			(end > scrollRight || graphemes.Next()) {
+			text = "…"
+		}
 		builder.WriteString(renderCell(style, text))
 		col = end
 	}
@@ -888,6 +900,13 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 		}
 	}
 	return base.Render(fitStyled(builder.String(), width))
+}
+
+func (m Model) reviewEdgeCursor(window protocol.WindowContent, sourceRowIndex, contentRowIndex, edge int) bool {
+	if semantics := m.residentSemanticsFor(window); semantics != nil {
+		return semantics.Cursor.Eligible && int(semantics.Cursor.Row) == sourceRowIndex && int(semantics.Cursor.Col) == edge
+	}
+	return window.CursorVisible && int(window.CursorRow) == contentRowIndex && int(window.CursorCol) == edge
 }
 
 func (m Model) applyWindowOverlays(style lipgloss.Style, window protocol.WindowContent, rowIndex int, col int) lipgloss.Style {
@@ -1282,7 +1301,11 @@ func (m Model) withSelectedSidebar(mainLines []string) ([]string, *gitStatusHits
 		}
 		sep := lipgloss.NewStyle().Foreground(sepColor).Background(theme.TreeSurface()).Render("│")
 		for i := range panel {
-			panel[i] = replaceVisibleCell(panel[i], totalWidth-1, sep) + lineAt(mainLines, i)
+			edge := sep
+			if tree.CloseHint != nil && i == len(panel)-1 {
+				edge = lipgloss.NewStyle().Foreground(sepColor).Background(theme.TreeSurface()).Render("┘")
+			}
+			panel[i] = replaceVisibleCell(panel[i], totalWidth-1, edge) + lineAt(mainLines, i)
 		}
 		return panel, nil
 	}
@@ -1726,7 +1749,7 @@ func (m Model) renderFileTree(tree protocol.FileTree, width int, height int, ski
 
 	contentStyle := lipgloss.NewStyle().Foreground(theme.TreeText()).Background(theme.TreeSurface()).Width(contentWidth)
 	if totalRows == 0 && tree.Empty != nil {
-		return m.renderEmptyFolder(lines, *tree.Empty, width, height)
+		return m.renderEmptyFolder(lines, *tree.Empty, tree.CloseHint, tree.Focused, width, height)
 	}
 	if totalRows == 0 {
 		if status := fileTreeStatusText(tree); status != "" && len(lines) < height {
@@ -1914,7 +1937,7 @@ func fileTreeRowMuted(row protocol.FileTreeRow) bool {
 }
 
 // renderEmptyFolder draws the empty-folder anatomy below the tree header and marks each next step as a click zone.
-func (m Model) renderEmptyFolder(lines []string, empty generated.EmptyList, width int, height int) []string {
+func (m Model) renderEmptyFolder(lines []string, empty generated.EmptyList, closeHint *generated.EmptyListAction, focused bool, width int, height int) []string {
 	theme := m.palette()
 	colors := m.treeEmptyListColors()
 	lines = append(lines, emptyListHeader(empty, width, colors, theme)...)
@@ -1922,10 +1945,33 @@ func (m Model) renderEmptyFolder(lines []string, empty generated.EmptyList, widt
 		lines = append(lines, m.zones.Mark(zoneIDEmptyListAction(index), row))
 	}
 	blank := lipgloss.NewStyle().Background(theme.TreeSurface()).Width(width).Render("")
-	for len(lines) < height {
+	bodyHeight := height
+	if closeHint != nil && height > 0 {
+		bodyHeight--
+	}
+	lines = takeLines(lines, bodyHeight)
+	for len(lines) < bodyHeight {
 		lines = append(lines, blank)
 	}
-	return takeLines(lines, height)
+	if closeHint != nil && height > 0 {
+		borderColor := theme.TreeSeparator()
+		if focused {
+			borderColor = theme.FocusBorder(borderColor)
+		}
+		border := lipgloss.NewStyle().Foreground(borderColor).Background(theme.TreeSurface())
+		lead := border.Render("─" + gap(spaceXS))
+		key := ""
+		if closeHint.Key != "" {
+			key = border.Foreground(theme.TreeText()).Render(closeHint.Key) + border.Render(gap(spaceXS))
+		}
+		room := max(width-lipgloss.Width(lead)-spaceXS.cols()-1, 0)
+		label := border.Foreground(theme.TreeMutedText()).Render(closeHint.Label)
+		hint := xansi.Truncate(key+label, room, "")
+		hint = m.zones.Mark(zoneIDFileTreeClose, hint)
+		trail := border.Render(" " + strings.Repeat("─", max(width-lipgloss.Width(lead)-lipgloss.Width(hint)-1, 0)))
+		lines = append(lines, border.Width(width).Render(lead+hint+trail))
+	}
+	return lines
 }
 
 func fileTreeStatusText(tree protocol.FileTree) string {

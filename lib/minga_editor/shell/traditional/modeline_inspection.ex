@@ -133,7 +133,47 @@ defmodule MingaEditor.Shell.Traditional.ModelineInspection do
       state |> Data.from_state() |> Data.with_modeline_segments(state.appearance.theme)
 
     %{left: left, right: right} = status.modeline_segments
-    {left ++ right, status.pending_keys}
+    segments = left ++ right
+
+    actions =
+      case Enum.find(segments, &(&1.id == :change)) do
+        %Segment{target: {:next_minga_change, window, buffer, version, revision, point} = next} =
+            change
+        when state.workspace.editing.mode == :normal ->
+          for {id, label, command, action} <- [
+                {:review_keep, "Keep", :keep_minga_change, :keep},
+                {:review_reject, "Reject", :reject_minga_change, :reject},
+                {:review_next, "Next", :next_minga_change, :next},
+                {:review_diff, "Show Diff in the Act menu", :act_menu, :act}
+              ] do
+            %Segment{
+              id: id,
+              text: label,
+              label: label,
+              fg: change.fg,
+              bg: change.bg,
+              key: MingaEditor.Shell.Traditional.InFileReview.source_key(state, command),
+              target:
+                if(action == :next,
+                  do: next,
+                  else: {:in_file_review, action, window, buffer, version, revision, point}
+                )
+            }
+          end
+
+        _other ->
+          []
+      end
+
+    {before, after_change} = Enum.split_while(segments, &(&1.id != :change))
+
+    segments =
+      case after_change do
+        [change | rest] -> before ++ [change | actions] ++ rest
+        [] -> segments
+      end
+
+    {segments, status.pending_keys}
   end
 
   @doc "Captures the current source context for an exact inspected action."

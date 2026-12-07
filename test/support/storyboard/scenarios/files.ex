@@ -72,22 +72,41 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
         ]
       ),
       Entry.built("files.switcher.no_match",
-        # The board shows a project-backed no-match, not a standalone file with no active project.
-        start: [file_picker_inventory: []],
+        # A rooted project with several files and an ignored file that matches: the inventory leaves it out, so only the wider rescan finds it.
+        start: [
+          file_picker_inventory: [
+            "lib/ledger/search/chrome_state.ex",
+            "lib/ledger/search/query.ex",
+            "test/ledger/search/query_test.exs"
+          ],
+          project_search_files: [{"generated/chrome_stat_test.ex", "# generated\n"}],
+          project_search_result: %{
+            :default =>
+              {[%{file: "generated/chrome_stat_test.ex", line: 1, col: 0, text: "# generated"}],
+               :with_ignored, 4}
+          }
+        ],
         reach: "1 SPC , chrome_stat_test",
         recognize: &switcher_no_match?/1,
         checks: [
           Check.new(
-            "no match says what was searched and offers create and search rows",
+            "no match names the root, what was covered and a path-specific create, project search and ignored rescan",
             fn model ->
               assert_empty_state(model,
                 title: "Nothing matches “chrome_stat_test”.",
-                description: "Searched 1 file.",
                 actions: [
-                  {"new file", "Create chrome_stat_test"},
-                  {"SPC s p", "Search the project for chrome_stat_test"}
+                  {"new file", "Create lib/ledger/search/chrome_stat_test"},
+                  {"SPC s p", "Search the project for chrome_stat_test"},
+                  {"rescan", "Search ignored files too"}
                 ]
               )
+
+              assert [
+                       "Searched 3 files in this project. Ignored files were skipped.",
+                       "Root: /" <> _root
+                     ] = String.split(model.ui.picker.empty.why, "\n")
+
+              model
             end
           ),
           Check.new(
@@ -113,8 +132,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
             end
           ),
           Check.new(
-            "the tree keeps the keyboard, so j and k move the steps",
-            &assert_focus(&1, :file_tree)
+            "the tree keeps the keyboard and the first creation step is selected",
+            fn model ->
+              assert model.ui.file_tree.empty.selected == 0
+
+              assert model.ui.file_tree.close_hint == %Minga.RenderModel.UI.EmptyList.Action{
+                       id: "tree_close:#{model.ui.file_tree.generation}",
+                       key: "q",
+                       label: "close"
+                     }
+
+              assert_focus(model, :file_tree)
+            end
           )
         ]
       ),
@@ -271,12 +300,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
   @spec section?(String.t()) :: boolean()
   defp section?(group), do: group in @sections
 
-  # The switcher's no-match counts every file it searched; Find file names the project (`in this project`).
+  # The switcher's no-match sits in the bottom drawer; Find file's (`SPC f f`) is a popup with the same title.
   @spec switcher_no_match?(Model.t()) :: boolean()
-  defp switcher_no_match?(%Model{ui: %{picker: %{empty: %{why: why}}}} = model) do
-    Model.empty_picker?(model, ~r/find file/i, ~r/^Nothing matches/) and
-      not String.ends_with?(why, "in this project.")
-  end
+  defp switcher_no_match?(%Model{ui: %{picker: %{presentation: :switcher}}} = model),
+    do: Model.empty_picker?(model, ~r/find file/i, ~r/^Nothing matches/)
 
   defp switcher_no_match?(%Model{}), do: false
 

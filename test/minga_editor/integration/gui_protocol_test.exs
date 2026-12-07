@@ -623,13 +623,34 @@ defmodule Minga.Integration.GUIProtocolTest do
       offer = 90_000_000_001
       question = String.duplicate("é", 2_048)
       plain = encode_gui_agent_chat(draft)
-      pending = encode_gui_agent_chat(Map.put(draft, :pending_question, {offer, question}))
 
-      assert byte_size(pending) - byte_size(plain) == 4_109
+      card = %Minga.RenderModel.UI.QuestionCard{
+        offer: offer,
+        steps: [{"Question", false}],
+        prompt: question,
+        options: [
+          %{
+            label: "Use it",
+            description: "The full explanation",
+            recommended: true,
+            checked: false
+          }
+        ]
+      }
+
+      pending = encode_gui_agent_chat(Map.put(draft, :pending_question, card))
 
       assert %{
                "question_offer" => ^offer,
                "question_prompt" => ^question,
+               "question_options" => [
+                 %{
+                   "label" => "Use it",
+                   "description" => "The full explanation",
+                   "recommended" => true,
+                   "checked" => false
+                 }
+               ],
                "prompt" => "Keep this draft"
              } =
                round_trip(harness, pending, "gui_agent_chat")
@@ -1761,7 +1782,7 @@ defmodule Minga.Integration.GUIProtocolTest do
   end
 
   describe "empty lists in panels" do
-    test "an empty folder round-trips its next steps after its rows", %{harness: harness} do
+    test "an empty folder round-trips its next steps and separate close hint", %{harness: harness} do
       empty = %EmptyList{
         glyph: "",
         title: "notes/ is empty.",
@@ -1781,7 +1802,8 @@ defmodule Minga.Integration.GUIProtocolTest do
           status: :empty,
           focused?: true,
           rows: [],
-          empty: empty
+          empty: empty,
+          close_hint: %EmptyList.Action{id: "tree_close:3", key: "q", label: "close"}
         })
 
       decoded = round_trip(harness, command, "gui_file_tree")
@@ -1798,6 +1820,8 @@ defmodule Minga.Integration.GUIProtocolTest do
                  %{"id" => "tree_new_folder", "key" => "A", "label" => "New folder"}
                ]
              }
+
+      assert decoded["close_hint"] == %{"id" => "tree_close:3", "key" => "q", "label" => "close"}
     end
 
     test "a clean tree round-trips its next steps, and a tree with changes carries none", %{

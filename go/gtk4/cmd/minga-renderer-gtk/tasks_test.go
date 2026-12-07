@@ -237,7 +237,7 @@ func TestTasksHeaderEmptyRunCapturesExactCommand(t *testing.T) {
 	run := tasksHintAction(drawer, "↩")
 	drawer.Empty.Selected = 0
 	next := tasks.Present(drawer, false)
-	if run == nil || !bytes.Equal(run(next), protocol.EncodeGUIExecuteCommand("agent_session_history")) {
+	if run == nil || !bytes.Equal(run(next), protocol.EncodeGUITasksDrawerAction("", "empty:agent_session_history", 0, false)) {
 		t.Fatal("Run must execute the empty-state command the user clicked, not the new selection")
 	}
 	if tasksHintAction(drawer, "x") != nil {

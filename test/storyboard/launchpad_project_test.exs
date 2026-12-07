@@ -28,4 +28,50 @@ defmodule Minga.Storyboard.LaunchpadProjectTest do
     assert Project.root(global) == global_root
     assert Session.file_open?(session)
   end
+
+  test "Home opens exact file and task destinations by key and pointer at both sizes" do
+    entry = Registry.fetch!("start.open_dir.home")
+
+    for {width, height} <- [{120, 40}, {80, 24}] do
+      session = Session.start(entry.start ++ [width: width, height: height])
+
+      try do
+        state = EditorCase.editor_state(session.ctx)
+        project_root = Project.root(state.interaction.project_server)
+        assert is_binary(project_root)
+        assert state.conversations["home-local-task"].project_root == project_root
+
+        session = Session.press(session, "2")
+        buffer = EditorCase.active_window_buffer(session.ctx)
+
+        assert Minga.Buffer.file_path(buffer) ==
+                 Path.join(session.root, "lib/ledger/workspace/root.ex")
+
+        session = Session.press(session, "SPC p h")
+        home = Session.model(session).ui.empty_state
+        assert home.visible?
+        recent = Enum.find(home.sections, &(&1.id == :recent))
+        item = Enum.find(recent.items, &(&1.label == "project_search.ex"))
+        session = Session.click(session, {:gui_action, {:empty_state_activate, item.id}})
+
+        assert Minga.Buffer.file_path(EditorCase.active_window_buffer(session.ctx)) ==
+                 session.file
+
+        session = Session.press(session, "SPC p h")
+        home = Session.model(session).ui.empty_state
+        task = Enum.find(home.sections, &(&1.id == :tasks)).items |> hd()
+        session = Enum.reduce(recent.items, session, fn _, acc -> Session.press(acc, "j") end)
+        assert Session.model(session).ui.empty_state.focused_id == task.id
+        session = Session.press(session, "↩")
+        state = EditorCase.editor_state(session.ctx)
+
+        assert %{content: {:agent_chat, "home-local-task"}} =
+                 MingaEditor.Session.State.active_window_struct(state.workspace)
+
+        assert state.conversations["home-local-task"].project_root == project_root
+      after
+        Session.stop(session)
+      end
+    end
+  end
 end

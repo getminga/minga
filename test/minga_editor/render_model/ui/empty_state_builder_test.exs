@@ -52,13 +52,13 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
   end
 
   test "a project home names the project, its git state and its recent files, numbered" do
-    git = %{branch: "main", changed: 11}
+    git = %{branch: "main", changed: 11, last_commit_at: System.os_time(:second) - 7_500}
     model = EmptyStateBuilder.build(ctx(home(git: git, recents: ["lib/a.ex", "README.md"])))
 
     assert model.visible?
     assert model.title == "minga"
     assert model.path == "/work/minga"
-    assert model.status == "main · 11 changed"
+    assert model.status == "main · 11 changed · last commit 2 h ago"
     assert model.focused_id == "recent-1"
 
     recent = section(model, :recent)
@@ -66,6 +66,25 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     assert Enum.map(recent.items, & &1.label) == ["a.ex", "README.md"]
     assert Enum.map(recent.items, & &1.detail) == ["lib", ""]
     assert Enum.map(recent.items, & &1.jump_key) == ["1", "2"]
+  end
+
+  test "recent metadata comes from actual visit times, not invented for unknown visits" do
+    now = System.os_time(:second)
+
+    model =
+      EmptyStateBuilder.build(
+        ctx(
+          home(
+            recent_visits: [{"lib/a.ex", now - 7_500}, {"test/a.ex", nil}],
+            recents: ["lib/a.ex", "test/a.ex"]
+          )
+        )
+      )
+
+    assert Enum.map(section(model, :recent).items, &{&1.label, &1.detail, &1.meta}) == [
+             {"a.ex", "lib", "2 h ago"},
+             {"a.ex", "test", ""}
+           ]
   end
 
   test "the project's next actions carry their live leader keys" do
@@ -97,11 +116,22 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
   end
 
   test "outside a project the home lists recent projects, numbered" do
-    lp = home(project_root: nil, place: :outside, projects: ["/work/minga", "/work/notes"])
+    now = System.os_time(:second)
+
+    lp =
+      home(
+        project_root: nil,
+        place: :outside,
+        launch_directory: "/work/loose",
+        projects: ["/work/minga", "/work/notes"],
+        project_visits: [{"/work/minga", now}, {"/work/notes", now - 90_000}]
+      )
+
     model = EmptyStateBuilder.build(ctx(lp))
 
     assert model.title == "Minga"
     assert model.status == "No project here."
+    assert model.path == "/work/loose"
     assert section(model, :recent) == nil
 
     projects = section(model, :projects)
@@ -111,11 +141,41 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
              {"2", "notes", :project}
            ]
 
+    assert Enum.map(projects.items, & &1.meta) == ["today", "yesterday"]
+
     assert Enum.map(section(model, :next).items, & &1.label) == [
              "Switch project",
              "Find a file",
              "Add a project"
            ]
+  end
+
+  @tag :tmp_dir
+  test "a symlinked recent project counts its canonical working tasks", %{tmp_dir: dir} do
+    project = Path.join(dir, "project")
+    alias_root = Path.join(dir, "alias")
+    File.mkdir_p!(project)
+    File.ln_s!(project, alias_root)
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(project)
+    now = System.os_time(:second)
+
+    lp =
+      home(
+        project_root: nil,
+        place: :outside,
+        projects: [alias_root],
+        project_visits: [{alias_root, now - 7 * 86_400}]
+      )
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(self(), 1, now)
+      |> MingaEditor.Agent.Tasks.Entry.observe({:status_changed, :thinking}, now)
+
+    context = ctx(lp)
+    context = put_in(context.intent.frame.home_tasks, [{"task", entry, canonical_root}])
+
+    assert [%{label: "alias", meta: "last week · ◐ 1 working"}] =
+             section(EmptyStateBuilder.build(context), :projects).items
   end
 
   test "a recent project with unsaved text waiting says so on its row" do

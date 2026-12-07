@@ -5,11 +5,40 @@ defmodule MingaEditor.Commands.Extensions do
 
   use MingaEditor.Commands.Provider
 
+  alias MingaEditor.Commands.Help
   alias MingaEditor.PickerUI
   alias MingaEditor.State, as: EditorState
 
   @typedoc "Internal editor state."
   @type state :: EditorState.t()
+
+  @configuration Path.expand("../../../docs/CONFIGURATION.md", __DIR__)
+  @external_resource @configuration
+  @discovery_content (
+                       documentation = File.read!(@configuration)
+
+                       [_, optional, _] =
+                         String.split(documentation, [
+                           "### Optional extensions\n",
+                           "### Writing an extension\n"
+                         ])
+
+                       [_, loading, _] =
+                         String.split(documentation, [
+                           "### Loading extensions\n",
+                           "### Local path extensions\n"
+                         ])
+
+                       [loading_intro, _syntax_examples] =
+                         String.split(loading, "\n```elixir\n", parts: 2)
+
+                       "# Optional extensions\n" <>
+                         optional <> "## Loading extensions\n" <> loading_intro
+                     )
+
+  @spec browse_documented(state()) :: state()
+  def browse_documented(state),
+    do: Help.show_in_help_buffer(state, @discovery_content, filetype: :markdown)
 
   @spec list(state()) :: state()
   def list(state), do: PickerUI.open(state, MingaEditor.UI.Picker.ExtensionListSource)
@@ -55,6 +84,11 @@ defmodule MingaEditor.Commands.Extensions do
   end
 
   command(:extension_list, "List extensions", requires_buffer: true, execute: &list/1)
+
+  command(:extension_browse_documented, "Browse documented extensions",
+    requires_buffer: true,
+    execute: &browse_documented/1
+  )
 
   command(:extension_update_all, "Check all extension updates",
     requires_buffer: true,

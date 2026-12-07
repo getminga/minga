@@ -2,7 +2,7 @@ defmodule MingaEditor.UI.Picker.ExtensionListSource do
   @moduledoc """
   Picker source for `SPC h e l`: the installed extensions, with their version, status and where they come from.
 
-  With none installed, it says what extensions are for and offers to open your config, where extensions are declared.
+  With none installed, it offers offline discovery in Help and a route to your config, where extensions are declared.
   """
 
   @behaviour MingaEditor.UI.Picker.Source
@@ -44,9 +44,19 @@ defmodule MingaEditor.UI.Picker.ExtensionListSource do
       typing?: total > 0,
       title: title,
       why: "Extensions add languages, tools and commands.",
-      rows: [Empty.command_row(:open_config, "Open your config")]
+      rows: next_steps(total)
     }
   end
+
+  @spec next_steps(non_neg_integer()) :: [Item.t()]
+  defp next_steps(0) do
+    [
+      Empty.row({:command, :extension_browse_documented}, "Browse documented extensions", "↩"),
+      Empty.command_row(:open_config, "Open your config")
+    ]
+  end
+
+  defp next_steps(_total), do: [Empty.command_row(:open_config, "Open your config")]
 
   @impl true
   @spec on_select(Item.t(), term()) :: term()

@@ -9,6 +9,8 @@ defmodule MingaEditor.Input.FileTreeFocusTest do
   alias MingaEditor.FocusOwner
   alias MingaEditor.Layout
   alias MingaEditor.State.Windows
+  alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.Shell.Traditional.SidebarWorkflow
 
   @moduletag :tmp_dir
 
@@ -77,6 +79,142 @@ defmodule MingaEditor.Input.FileTreeFocusTest do
     assert %{surface: :file_tree} = FocusOwner.derive(editor_state(ctx))
     assert %{input_focused?: false} = agent_chat(ctx)
     assert %{focused?: true} = file_tree(ctx)
+  end
+
+  for origin <- [:home, :source], close <- [:q, :escape, :pointer] do
+    test "#{origin} returns to the same pane and selection after #{close} closes an empty tree",
+         %{tmp_dir: dir} do
+      ctx = start_origin(dir, unquote(origin))
+      before = editor_state(ctx)
+      owner = FocusOwner.derive(before)
+      layout = Layout.get(before).editor_area
+      cursor = if unquote(origin) == :source, do: buffer_cursor(ctx)
+
+      open_empty(ctx, unquote(origin))
+      send_keys_sync(ctx, "j")
+      state = editor_state(ctx)
+      tree = state.workspace.file_tree
+      assert FileTreeState.empty_selected(tree) == 1
+      generation = FileTreeState.presentation_generation(tree)
+
+      case unquote(close) do
+        :q -> send_keys_sync(ctx, "q")
+        :escape -> send_keys_sync(ctx, "<Esc>")
+        :pointer -> send_gui_action(ctx, {:execute_command, "tree_close:#{generation}"})
+      end
+
+      after_close = editor_state(ctx)
+      assert FileTreeState.status(after_close.workspace.file_tree) == :hidden
+      assert SidebarWorkflow.active_id(after_close) == nil
+      assert FocusOwner.derive(after_close) == owner
+      assert Layout.get(after_close).editor_area == layout
+      assert after_close.workspace.windows.active == before.workspace.windows.active
+      assert after_close.workspace.launchpad == before.workspace.launchpad
+      if unquote(origin) == :source, do: assert(buffer_cursor(ctx) == cursor)
+
+      send_gui_action(ctx, {:execute_command, "tree_close:#{generation}"})
+      assert FileTreeState.status(editor_state(ctx).workspace.file_tree) == :hidden
+      focus_tree(ctx, :command_open)
+      reopened = editor_state(ctx).workspace.file_tree
+      assert FileTreeState.status(reopened) == :empty
+      assert FileTreeState.empty_selected(reopened) == 1
+      assert FileTreeState.presentation_generation(reopened) == generation
+    end
+  end
+
+  for creation <- [:file, :folder], gesture <- [:keyboard, :pointer] do
+    test "Home's empty tree creates its first #{creation} by #{gesture}", %{tmp_dir: dir} do
+      ctx = start_origin(dir, :home)
+      open_empty(ctx, :home)
+      tree = editor_state(ctx).workspace.file_tree
+      generation = FileTreeState.presentation_generation(tree)
+      action = if unquote(creation) == :file, do: "tree_new_file", else: "tree_new_folder"
+
+      send_gui_action(ctx, {:execute_command, "tree_empty_action:#{generation + 1}:#{action}"})
+      send_gui_action(ctx, {:execute_command, "tree_empty_action:#{generation}:unknown"})
+      assert FileTreeState.editing(editor_state(ctx).workspace.file_tree) == nil
+
+      case unquote(gesture) do
+        :keyboard ->
+          if unquote(creation) == :folder, do: send_keys_sync(ctx, "j")
+          send_keys_sync(ctx, "<CR>")
+
+        :pointer ->
+          send_gui_action(ctx, {:execute_command, "tree_empty_action:#{generation}:#{action}"})
+      end
+
+      assert %{parent_path: ^dir} = FileTreeState.editing(editor_state(ctx).workspace.file_tree)
+      send_keys_sync(ctx, "first<CR>")
+      path = Path.join(dir, "first")
+
+      if unquote(creation) == :file,
+        do: assert(File.regular?(path)),
+        else: assert(File.dir?(path))
+    end
+  end
+
+  test "switching the leading sidebar preserves a populated tree and ignores its stale close", %{
+    tmp_dir: dir
+  } do
+    ctx = start_origin(dir, :source)
+    focus_tree(ctx, :command_open)
+    wait_until(ctx, fn state -> FileTreeState.status(state.workspace.file_tree) == :ready end)
+    state = send_keys_sync(ctx, "k")
+    tree = state.workspace.file_tree
+    selected = FileTreeState.resident_tree(tree).cursor
+    generation = FileTreeState.presentation_generation(tree)
+
+    source = {:extension, ctx.sidebar_registry}
+    :ok = Minga.Extension.CodeLease.activate_source(source, [__MODULE__])
+
+    on_exit(fn ->
+      {:ok, token} = Minga.Extension.CodeLease.quiesce_source(source)
+      Minga.Extension.CodeLease.complete_unload(token)
+    end)
+
+    :ok = MingaEditor.Extension.Sidebar.register_git_status(ctx.sidebar_registry, source)
+    send_keys_sync(ctx, "<SPC>osGit Status<CR>")
+
+    switched = editor_state(ctx)
+    assert SidebarWorkflow.active_id(switched) == "git_status"
+    assert FileTreeState.status(switched.workspace.file_tree) == :hidden
+    panel = SidebarWorkflow.git_status_panel(switched)
+    send_gui_action(ctx, {:execute_command, "tree_close:#{generation}"})
+    assert SidebarWorkflow.git_status_panel(editor_state(ctx)) == panel
+    assert SidebarWorkflow.active_id(editor_state(ctx)) == "git_status"
+
+    focus_tree(ctx, :command_open)
+    reopened = editor_state(ctx).workspace.file_tree
+    assert FileTreeState.resident_tree(reopened).cursor == selected
+    assert FileTreeState.presentation_generation(reopened) == generation
+    send_gui_action(ctx, {:execute_command, "tree_close:#{generation + 1}"})
+    assert SidebarWorkflow.active_id(editor_state(ctx)) == "file_tree"
+    send_keys_sync(ctx, "q")
+    assert %{surface: :editor} = FocusOwner.derive(editor_state(ctx))
+  end
+
+  defp start_origin(dir, :home),
+    do: start_editor("", empty: true, project_root: dir, shell: :traditional)
+
+  defp start_origin(dir, :source) do
+    path = Path.join(dir, "source.txt")
+    File.write!(path, "first line\nsecond line")
+    File.mkdir!(Path.join(dir, "empty"))
+    ctx = start_editor(File.read!(path), file_path: path, project_root: dir, shell: :traditional)
+    send_keys_sync(ctx, "jw")
+    ctx
+  end
+
+  defp open_empty(ctx, origin) do
+    focus_tree(ctx, :command_open)
+
+    wait_until(ctx, fn state ->
+      FileTreeState.status(state.workspace.file_tree) in [:ready, :empty]
+    end)
+
+    if origin == :source, do: send_keys_sync(ctx, "k.")
+    wait_until(ctx, fn state -> FileTreeState.status(state.workspace.file_tree) == :empty end)
+    assert %{surface: :file_tree} = FocusOwner.derive(editor_state(ctx))
   end
 
   defp open_editor(dir) do

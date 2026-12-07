@@ -41,6 +41,9 @@ func (m Model) composeFrameCovering(content string, menu *lipgloss.Layer, covers
 	if output != nil {
 		overlays = append(overlays, output)
 	}
+	if question := m.reviewQuestionOverflowLayer(); question != nil {
+		overlays = append(overlays, question)
+	}
 	floating := m.floatingOverlayLayers()
 	overlays = append(overlays, floating...)
 	indexed := m.colorProfile == colorprofile.ANSI256 || m.colorProfile == colorprofile.ANSI

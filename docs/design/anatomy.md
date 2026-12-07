@@ -125,6 +125,8 @@ The title uses `body`; state words and age use `small` in the secondary colour. 
 
 In Tasks, keep the selected row readable when the drawer loses focus. The fill changes from the active selection to a muted one, but the state words, age and action key use the same readable text colour as the title. The mark and the selection edge keep the state colour.
 
+Tasks counts label Waiting and Stopped because those marks are intentionally identical. The selected goal and the full approval request take precedence over secondary activity and age. Fit whole state words and retry numbers with their units before ellipsizing secondary text; wrap the selected goal or use a word-safe ellipsis with the full goal available from the row's actions or accessible name.
+
 ## Conversation queue
 
 A bounded list inside the conversation, after the transcript and before the composer. The header title and summary share a line, with the title first. Use the drawer's `md` title-to-summary spacing and `xs` inside each hint. Use list-row treatment for the selected message. The ordinal is muted, the preview is body text, and the removal note uses the secondary text colour. The empty queue uses the [empty state](#empty-state) anatomy.
@@ -294,6 +296,8 @@ The echo lane starts at its leading edge, just after the retained left modeline 
 The footer row lists the hover's actions, for example "Open conversation `↩`" and "Actions `g.`". Each action is a verb label followed by its key, the way menus show their shortcuts on the right. The label is what you click: it uses the accent colour, and on macOS it takes a hover highlight and the pointing-hand cursor. The key is a plain glyph, never a boxed keycap, in `caption` monospace and the secondary colour on macOS, dimmed in the TUI; an action that no key runs shows only its label ("Open location"). A click on the label runs the same action as its key on both frontends. In the TUI an action that does not fit the bottom border is left out whole.
 
 An unfocused hover with more documentation on macOS includes **Focus `K`** before **Actions `g.`**. The control disappears after it reveals the full documentation. It does not change the hit targets inside the documentation.
+
+The focused code hover keeps its scroll and link-navigation guidance visible above the scrolling document. Copy `y` and Close `q/Esc` are clickable footer actions; Tab and Return are only named when the document actually contains links. A short attribution card fits the longer of its document and its footer, bounded by the same maximum width as a documentation card.
 
 The section order is diagnostic, signature, docs, attribution, as in [surfaces.md](surfaces.md#hover). Headings use `body` semibold, prose `body`, code `Typography.monospacedSmall`, attribution `caption` in the secondary colour. Pointer tooltips in the TUI normally go to the echo line.
 

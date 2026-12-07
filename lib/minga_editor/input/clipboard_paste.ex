@@ -106,7 +106,8 @@ defmodule MingaEditor.Input.ClipboardPaste do
 
     {Runtime.identity(state.shell_runtime), tab_bar && tab_bar.active_id, owner,
      window && window.content, buffer, buffer_position, paste_mode(workspace.editing),
-     panel.input_focused, state.last_conversation}
+     panel.input_focused, state.last_conversation,
+     MingaEditor.Agent.QuestionResponse.focused(state)}
   catch
     :exit, _reason -> :unavailable
   end

@@ -1946,6 +1946,19 @@ defmodule MingaAgent.SessionStore do
     |> Enum.sort_by(& &1.last_message_at, :desc)
   end
 
+  @doc "Reads the title of one saved conversation without restoring its transcript or reconciling artifacts."
+  @spec stored_title(String.t(), String.t() | nil) :: String.t() | nil
+  def stored_title(id, config_dir \\ nil) when is_binary(id) do
+    with :ok <- validate_presentation_id(id),
+         {:ok, record} <- read_record(id, config_dir),
+         %{"id" => ^id} = conversation <- record_conversation(record),
+         %{title: title} <- conversation_meta(conversation) do
+      title
+    else
+      _ -> nil
+    end
+  end
+
   @doc """
   Lists conversations and non-empty draft-only records without exposing unsent input.
 

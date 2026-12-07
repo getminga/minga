@@ -8,16 +8,22 @@ defmodule MingaAgent.Tools.Git do
   """
 
   alias Minga.Git
+  alias MingaAgent.Tools.GitSandbox
+  alias MingaAgent.Tools.SandboxPolicy
+
   @type diff_opts :: keyword()
   @type result :: {:ok, String.t()} | {:error, String.t()}
 
   @doc """
   Returns a structured list of changed files with their status.
   """
-  @spec status(String.t()) :: result()
-  def status(project_root) do
-    git_root = resolve_git_root(project_root)
+  @spec status(String.t(), keyword()) :: result()
+  def status(project_root, opts \\ []) do
+    confined(project_root, :read_only, opts, fn git_root -> status_in(git_root) end)
+  end
 
+  @spec status_in(String.t()) :: result()
+  defp status_in(git_root) do
     case Git.status(git_root) do
       {:ok, []} ->
         {:ok, "Working tree clean. No changes."}
@@ -49,13 +55,15 @@ defmodule MingaAgent.Tools.Git do
   """
   @spec diff(String.t(), diff_opts()) :: result()
   def diff(project_root, opts \\ []) do
-    git_root = resolve_git_root(project_root)
+    {sandbox_opts, diff_opts} = Keyword.split(opts, [:sandbox_backend, :home, :xdg_config_home])
 
-    case Git.diff(git_root, opts) do
-      {:ok, ""} -> {:ok, "No differences."}
-      {:ok, output} -> {:ok, output}
-      {:error, reason} -> {:error, reason}
-    end
+    confined(project_root, :read_only, sandbox_opts, fn git_root ->
+      case Git.diff(git_root, diff_opts) do
+        {:ok, ""} -> {:ok, "No differences."}
+        {:ok, output} -> {:ok, output}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
   end
 
   @doc """
@@ -63,8 +71,13 @@ defmodule MingaAgent.Tools.Git do
   """
   @spec log(String.t(), keyword()) :: result()
   def log(project_root, opts \\ []) do
-    git_root = resolve_git_root(project_root)
+    {sandbox_opts, log_opts} = Keyword.split(opts, [:sandbox_backend, :home, :xdg_config_home])
 
+    confined(project_root, :read_only, sandbox_opts, fn git_root -> log_in(git_root, log_opts) end)
+  end
+
+  @spec log_in(String.t(), keyword()) :: result()
+  defp log_in(git_root, opts) do
     case Git.log(git_root, opts) do
       {:ok, []} ->
         {:ok, "No commits found."}
@@ -85,14 +98,14 @@ defmodule MingaAgent.Tools.Git do
   @doc """
   Stages specific files.
   """
-  @spec stage(String.t(), [String.t()]) :: result()
-  def stage(project_root, paths) when is_list(paths) do
-    git_root = resolve_git_root(project_root)
-
-    case Git.stage(git_root, paths) do
-      :ok -> {:ok, "Staged #{Enum.count(paths)} file(s): #{Enum.join(paths, ", ")}"}
-      {:error, reason} -> {:error, reason}
-    end
+  @spec stage(String.t(), [String.t()], keyword()) :: result()
+  def stage(project_root, paths, opts \\ []) when is_list(paths) do
+    confined(project_root, :read_write, opts, fn git_root ->
+      case Git.stage(git_root, paths) do
+        :ok -> {:ok, "Staged #{Enum.count(paths)} file(s): #{Enum.join(paths, ", ")}"}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
   end
 
   @doc """
@@ -102,14 +115,29 @@ defmodule MingaAgent.Tools.Git do
   uses whatever git identity is currently configured. The git-identity skill
   is a human workflow tool and cannot be automated here.
   """
-  @spec commit(String.t(), String.t()) :: result()
-  def commit(project_root, message) do
+  @spec commit(String.t(), String.t(), keyword()) :: result()
+  def commit(project_root, message, opts \\ []) do
+    confined(project_root, :read_write, opts, fn git_root ->
+      case Git.commit(git_root, message) do
+        {:ok, short_hash} -> {:ok, "Committed #{short_hash}: #{message}"}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  # Every Git command an agent tool starts runs under the sandbox, including the repository hooks a commit runs.
+  # See `MingaAgent.Tools.GitSandbox` for the mounts, the Git configuration the commands can read.
+  @spec confined(String.t(), SandboxPolicy.workspace_access(), keyword(), (String.t() -> result())) ::
+          result()
+  defp confined(project_root, access, opts, fun) do
     git_root = resolve_git_root(project_root)
 
-    case Git.commit(git_root, message) do
-      {:ok, short_hash} -> {:ok, "Committed #{short_hash}: #{message}"}
-      {:error, reason} -> {:error, reason}
-    end
+    GitSandbox.run(
+      git_root,
+      access,
+      Keyword.take(opts, [:sandbox_backend, :home, :xdg_config_home]),
+      fn -> fun.(git_root) end
+    )
   end
 
   @spec format_status_entry(Git.status_entry()) :: String.t()

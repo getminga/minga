@@ -23,16 +23,23 @@ defmodule MingaEditor.HoverPopup.Terminal do
   @oracle %TerminalWidth{}
 
   @doc "Builds an index for the current document variant and terminal width."
-  @spec prepare(t() | nil, [HoverPopup.document_line()], pos_integer(), non_neg_integer()) ::
+  @spec prepare(
+          t() | nil,
+          [HoverPopup.document_line()],
+          pos_integer(),
+          non_neg_integer(),
+          pos_integer()
+        ) ::
           t() | nil
-  def prepare(_previous, _lines, cols, _link_count) when cols < 6, do: nil
+  def prepare(previous, lines, cols, link_count, minimum \\ 30)
+  def prepare(_previous, _lines, cols, _link_count, _minimum) when cols < 6, do: nil
 
-  def prepare(previous, lines, cols, link_count) do
+  def prepare(previous, lines, cols, link_count, minimum) do
     columns = min(cols, 72)
 
     case previous do
       %__MODULE__{columns: ^columns} -> previous
-      _ -> index(lines, columns, link_count + 1)
+      _ -> index(lines, columns, link_count + 1, minimum)
     end
   end
 
@@ -58,9 +65,9 @@ defmodule MingaEditor.HoverPopup.Terminal do
     elem(elem(rows, index), 0)
   end
 
-  @spec index([HoverPopup.document_line()], pos_integer(), pos_integer()) :: t()
-  defp index(lines, columns, last_link) do
-    width = measure(lines, max(min(columns, 30) - 4, 2), columns - 4)
+  @spec index([HoverPopup.document_line()], pos_integer(), pos_integer(), pos_integer()) :: t()
+  defp index(lines, columns, last_link, minimum) do
+    width = measure(lines, max(min(columns, minimum) - 4, 2), columns - 4)
 
     {rows, _next_link} =
       Enum.flat_map_reduce(lines, {0, 2}, fn {segments, kind}, {line, next_link} ->

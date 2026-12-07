@@ -3,7 +3,7 @@ defmodule MingaAgent.Tools.OutputLimit.Result do
 
   alias MingaAgent.Tool.Output
 
-  @type status :: non_neg_integer() | :timeout | :terminated
+  @type status :: non_neg_integer() | :timeout | :terminated | :refused
   @type t :: %__MODULE__{
           output: binary(),
           status: status(),

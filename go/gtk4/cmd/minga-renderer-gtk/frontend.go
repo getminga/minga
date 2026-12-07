@@ -482,6 +482,10 @@ func (f *frontend) applyFocus() {
 		root, target = review.view, review.view
 	} else if conversation := f.conversationFocus(); conversation != nil {
 		ui := f.chromeView.conversation
+		if ui.question != nil && conversation == ui.question.clip {
+			f.focusInput(conversation, conversation)
+			return
+		}
 		f.focusInput(conversation, conversation, ui.headerClip, ui.scroll, ui.footerClip)
 		return
 	} else if pane := f.panes[uint16(owner.WindowID)]; pane != nil {

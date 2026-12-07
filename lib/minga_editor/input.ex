@@ -73,6 +73,7 @@ defmodule MingaEditor.Input do
     {TaskReview, 17},
     {ResultList, 18},
     {ToolApproval, 20},
+    {MingaEditor.Input.QuestionCard, 21},
     {Queue, 35},
     {AgentPanel, 40},
     {Sidebar, 45},

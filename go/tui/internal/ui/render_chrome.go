@@ -994,15 +994,23 @@ func (m Model) renderCompletionItemRow(item protocol.CompletionItem, selected bo
 }
 
 func (m Model) renderPicker(picker protocol.Picker, preview protocol.PickerPreview) []string {
-	title := picker.Title
-	if picker.Query != "" {
-		title += gap(promptLabelToQuery) + picker.Query
-	}
+	title := sanitizeTerminalText(picker.Title)
+	suffix := ""
 	if picker.LoadStatus == 1 {
-		title += gap(spaceXL) + m.feedback.spinner() + " loading"
+		suffix = gap(spaceXL) + m.feedback.spinner() + " loading"
 	} else if picker.LoadStatus == 2 && picker.LoadError != "" {
-		title += gap(spaceXL) + picker.LoadError
+		suffix = gap(spaceXL) + sanitizeTerminalText(picker.LoadError)
 	}
+	if query := sanitizeTerminalText(picker.ModePrefix + picker.Query); query != "" {
+		lead := title + gap(promptLabelToQuery)
+		room := max(m.width-displayWidth(" "+lead+suffix), 1)
+		// The prompt edits at the end in the terminal. Keep the typed end visible, even when the pattern is wider than the popup.
+		if overflow := displayWidth(query) - room; overflow > 0 {
+			query = ansi.TruncateLeft(query, overflow+displayWidth("…"), "…")
+		}
+		title = lead + query
+	}
+	title += suffix
 
 	layout := m.pickerLayout(picker, preview)
 	if layout.sidePreview {
@@ -1067,7 +1075,13 @@ func (m Model) pickerHeight(picker protocol.Picker) int {
 		return height
 	}
 	need := 2 + len(emptyListHeader(*picker.Empty, m.width, m.pickerEmptyColors(), m.palette())) + len(picker.Items) + 1
-	return max(height, min(need, max(m.layout.grid.Height-1, 4)))
+	limit := max(m.layout.grid.Height-1, 4)
+	if picker.ListKeys {
+		// A recovery-only list has no results arriving as the user types.
+		// Fit its actual rows rather than reserving a search result viewport.
+		return min(need, limit)
+	}
+	return max(height, min(need, limit))
 }
 
 // pickerListHeaderRows is the title row, plus the separator when the list has room for it.
@@ -1106,7 +1120,7 @@ func (m Model) pickerEmptyHeaderInRows(picker protocol.Picker, rows int, width i
 		titleRoom -= ansi.StringWidth(empty.Glyph) + emptyStateGlyphToTitle.cols()
 	}
 	empty.Title = truncateAtWord(empty.Title, max(titleRoom, 1))
-	empty.Why = truncateAtWord(empty.Why, room)
+	empty.Why = fitLines(empty.Why, room)
 	header = emptyListHeader(empty, width, colors, theme)
 	if len(header) > budget {
 		header = header[emptyStateInset.rows():]

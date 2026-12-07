@@ -6,6 +6,18 @@ defmodule MingaAgent.Tools.OutputLimitTest do
 
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.OutputLimit.Result
+  alias MingaAgent.Tools.SandboxPolicy
+
+  # Commands always run confined.
+  # These tests are about output limits, so they use the default policy (applied by the suite's passthrough backend).
+  defp collect(cmd, args, opts) do
+    {:ok, policy} = SandboxPolicy.for_workspace(Minga.Test.TempDir.create!())
+    OutputLimit.collect_command(cmd, args, Keyword.put_new(opts, :sandbox, policy))
+  end
+
+  setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
 
   test "UTF-8 preview keeps the valid prefix before invalid or split binary bytes" do
     assert OutputLimit.utf8_prefix("a€b", 3) == "a"
@@ -15,13 +27,22 @@ defmodule MingaAgent.Tools.OutputLimitTest do
   end
 
   describe "collect_command/3" do
+    test "refuses to start a command without a sandbox policy" do
+      marker = Path.join(Minga.Test.TempDir.create!(), "ran")
+
+      assert %Result{status: :refused, output: "Command not run" <> _} =
+               OutputLimit.collect_command("/usr/bin/touch", [marker], timeout_ms: 1_000)
+
+      refute File.exists?(marker)
+    end
+
     test "keeps an incomplete UTF-8 prefix valid when the cap splits a codepoint" do
       assert %Result{
                output: output,
                status: :terminated,
                capture: {:incomplete, :capture_byte_limit}
              } =
-               OutputLimit.collect_command(
+               collect(
                  "/bin/sh",
                  ["-c", "printf '\\342'; printf '\\202\\254'"],
                  max_bytes: 1,
@@ -37,7 +58,7 @@ defmodule MingaAgent.Tools.OutputLimitTest do
                status: :terminated,
                capture: {:incomplete, :capture_byte_limit}
              } =
-               OutputLimit.collect_command("/bin/sh", ["-c", "printf 'abcdef'; exit 42"],
+               collect("/bin/sh", ["-c", "printf 'abcdef'; exit 42"],
                  max_bytes: 3,
                  timeout_ms: 1_000
                )
@@ -49,7 +70,7 @@ defmodule MingaAgent.Tools.OutputLimitTest do
                status: :timeout,
                capture: {:incomplete, :timeout}
              } =
-               OutputLimit.collect_command("/bin/sh", ["-c", "exec sleep 60"],
+               collect("/bin/sh", ["-c", "exec sleep 60"],
                  max_bytes: 16,
                  timeout_ms: 20
                )
@@ -68,7 +89,7 @@ defmodule MingaAgent.Tools.OutputLimitTest do
         command = "printf '%s' \"$$\" > \"$1\"; printf abcdef; while :; do :; done"
 
         result =
-          OutputLimit.collect_command(
+          collect(
             "/bin/sh",
             ["-c", command, "bounded-producer", pid_file],
             opts

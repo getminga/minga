@@ -4,6 +4,8 @@ Agent hooks are for anyone who lets an agent work without watching every step an
 
 Start with `PreToolUse`, the hook that can stop a tool call: Minga runs your command before a matching agent tool executes, sends JSON about the call on stdin, and treats any non-zero exit as a veto. Minga dispatches nine events in all. `UserPromptSubmit` and `PreCompact` can also veto, and the other six only observe. The [event table](#event-taxonomy) lists each one.
 
+Hooks are your own code, so they run as you and are not part of the [agent command sandbox](AGENT-COMMAND-SANDBOX.md). A hook can veto a command before it starts, but a hook command that runs a program gives that program your full access.
+
 ## Configure a PreToolUse hook
 
 Add hooks to your Minga config with the `:agent_hooks` option:

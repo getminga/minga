@@ -24,6 +24,10 @@ Each launch retains up to 32 pending and 128 settled receipts. There is a separa
 
 The rest of this page describes the opposite direction: Minga using tools from a server you configure.
 
+## Trust boundary
+
+The [agent command sandbox](AGENT-COMMAND-SANDBOX.md) confines the commands a model asks the agent to run. It does not confine MCP servers. A stdio server is a program you configured, so it runs with your access. A remote server runs on someone else's machine, and nothing local limits what it does with the data you send it. Only configure servers you trust with that.
+
 ## Configure stdio servers
 
 Set `:agent_mcp_servers` in your Minga config. The value is a list of maps. Each map has a stable display name, launch command, optional args, optional environment variables, and an optional `enabled` flag.

@@ -282,6 +282,54 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilderTest do
       assert [%{name: "main.rs"}] = hidden_error_model.rows
     end
 
+    test "empty tree hints reflect Vim and CUA's actual file-tree bindings" do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      tree = ProjectFileTree.new("/project") |> ProjectFileTree.put_entries([])
+      file_tree = FileTreeState.open(%FileTreeState{}, tree, nil)
+
+      for {editing_model, close_key, action_keys} <- [
+            {:vim, "q", ["a", "A"]},
+            {:cua, "esc", ["", ""]}
+          ] do
+        model =
+          build_minimal_context(
+            file_tree: file_tree,
+            editing_model: editing_model,
+            keymap_server: keymap
+          )
+          |> FileTreeBuilder.build()
+
+        assert model.status == :empty
+        assert model.close_hint.key == close_key
+
+        assert Enum.map(model.empty.actions, &{&1.id, &1.key}) ==
+                 Enum.zip(["tree_new_file", "tree_new_folder"], action_keys)
+      end
+    end
+
+    test "empty tree hints follow rebinding and omit keys for unbound commands" do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      tree = ProjectFileTree.new("/project") |> ProjectFileTree.put_entries([])
+      file_tree = FileTreeState.open(%FileTreeState{}, tree, nil)
+      ctx = build_minimal_context(file_tree: file_tree, keymap_server: keymap)
+
+      Minga.Keymap.Active.bind(keymap, {:file_tree, :normal}, "q", :tree_refresh, "Refresh")
+      Minga.Keymap.Active.bind(keymap, {:file_tree, :normal}, "ESC", :tree_refresh, "Refresh")
+      Minga.Keymap.Active.bind(keymap, {:file_tree, :normal}, "a", :tree_refresh, "Refresh")
+      Minga.Keymap.Active.bind(keymap, {:file_tree, :normal}, "A", :tree_refresh, "Refresh")
+      Minga.Keymap.Active.bind(keymap, {:file_tree, :normal}, "x", :tree_close, "Close")
+      Minga.Keymap.Active.bind(keymap, {:file_tree, :normal}, "C-n", :tree_new_file, "New file")
+
+      model = FileTreeBuilder.build(ctx)
+      assert model.close_hint.key == "x"
+
+      assert [%{key: "⌃N", label: "New file"}, %{key: "", label: "New folder"}] =
+               model.empty.actions
+
+      Minga.Keymap.Active.bind(keymap, {:file_tree, :normal}, "x", :tree_refresh, "Refresh")
+      assert %{key: "", label: "close"} = FileTreeBuilder.build(ctx).close_hint
+    end
+
     test "semantic model is consistent for same hidden state" do
       ctx = build_minimal_context()
       model1 = FileTreeBuilder.build(ctx)
@@ -300,7 +348,13 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilderTest do
       |> Context.from_editor_state()
 
     workspace = %{ctx.workspace | file_tree: file_tree || %FileTreeState{}}
-    frame = %{ctx.intent.frame | theme: MingaEditor.UI.Theme.get!(theme)}
+
+    frame = %{
+      ctx.intent.frame
+      | theme: MingaEditor.UI.Theme.get!(theme),
+        editing_model: Keyword.get(opts, :editing_model, :vim),
+        keymap_server: Keyword.get(opts, :keymap_server, ctx.intent.frame.keymap_server)
+    }
 
     %{ctx | workspace: workspace, intent: %{ctx.intent | frame: frame, workspace: workspace}}
   end

@@ -152,9 +152,9 @@ Legacy note: early GUI prototypes used the low 0x70 chrome range and inferred hi
 opcode(1) + payload_len(4) + payload(payload_len)
 
 Payload v4:
-  version(1) + tree_flags(1) + tree_state(1) + generation(4) + selected_id_len(2) + selected_id(selected_id_len) + root_len(2) + root(root_len) + tree_width(2) + row_count(2) + error_reason_len(2) + error_reason(error_reason_len) + rows... + empty_list?
+  version(1) + tree_flags(1) + tree_state(1) + generation(4) + selected_id_len(2) + selected_id(selected_id_len) + root_len(2) + root(root_len) + tree_width(2) + row_count(2) + error_reason_len(2) + error_reason(error_reason_len) + rows... + empty_list? + close_hint?
 
-`empty_list` (see gui_picker) follows the rows only when `tree_state` is 2 (empty) and there are no rows. It says the folder is empty and offers its next steps in the tree's own keys: New file (`a`) and New folder (`A`). While the tree has focus, j/k move `selected` and ↩ runs it; a click sends `execute_command` (0x16) with the action's id.
+`empty_list` (see gui_picker) follows the rows only when `tree_state` is 2 (empty) and there are no rows. It says the folder is empty and offers its next steps in the tree's own keys: New file (`a`) and New folder (`A`). While the tree has focus, j/k move `selected` and ↩ runs it; a click sends `execute_command` (0x16) with the generation and action id as `tree_empty_action:<generation>:<id>`. The empty list can be followed by `close_hint`, an `empty_list_action` (id, key, label). The renderer displays this in the header or border, outside the selectable rows, and echoes the offered command id (including generation) through `execute_command` on click. It does not change the selected creation row.
 
 Payload v3 omitted `generation`. Payload v2 also omitted the per-row `editing_token`. Payload v1 omitted `tree_state` and `error_reason`. Frontends should derive v1 state from `visible` and `empty`, but all new BEAM payloads use v4.
 
@@ -566,7 +566,7 @@ Each section uses `section_id(1) + section_len(2) + payload(section_len)`. Secti
 | 0x08 | Thinking | `level_len(2) + level`, where level is `off`, `low`, `medium`, or `high` |
 | 0x09 | InputFocused | `input_focused(1)` |
 | 0x0A | DraftAttachments | `count(1) + offer(8)`. The offer is opaque and binds the exact composer and attachment set, including an empty set. Absence means no offer and zero attachments. |
-| 0x0B | PendingQuestion | `offer(8) + prompt(string16)`. The offer is nonzero and identifies this exact clarification. Absence clears the control. The UTF-8 prompt is at most 4,096 bytes. |
+| 0x0B | PendingQuestion | Inline question card (see below). Absence clears the card. |
 | 0x0C | StopTarget | `session_id(string16) + request_id(string16)`. Both IDs are nonempty. Absence clears the target and disables the displayed Stop control. |
 | 0x0D | PromptPresentation | `generation(8)`. The nonzero ID names the retained prompt displayed by both frontends and binds its workspace, saved conversation, source buffer and content revision. Absence means no pointer Send target. |
 | 0x0E | QueueTarget | `session_id(string16) + request_id(string16) + sequence(8)`. The target names one insertion position of the active saved-session queue. Absence disables Steer and Queue Next. |
@@ -575,6 +575,18 @@ Each section uses `section_id(1) + section_len(2) + payload(section_len)`. Secti
 | 0x11 | ContinueTarget | `session_id(string16) + request_id(string16)`. Both IDs are nonempty. Presence enables Continue in place of Send, even for an empty composer. Absence clears the target. |
 | 0x12 | ConversationTitle | `title(string16)`. The exact conversation's title. Absent while the conversation has none. |
 | 0x13 | ContextUsage | `label(string16) + detail(string16)`. How full the conversation's context is, authored by the BEAM. `label` is the short form, for example "62k / 200k context · 31%", with a leading "~" when no provider-reported usage is current, or "~900 context · limit unknown" when the model's window is unknown. `detail` separates the provider-reported tokens from the estimated ones. Frontends show `label` in the chat chrome and `detail` as its help or accessibility value, and never compute usage themselves. Absent before the conversation has any context. `/context` shows the full breakdown, including the compaction threshold. |
+
+Question card section `0x0B` (protocol version 88):
+
+```
+offer(u64) + focused(u8) + step(u8) + step_count(u8)
+  repeated step_count: header(string16) + answered(u8)
+prompt(string16) + multi_select(u8) + option_count(u8)
+  repeated option_count: label(string16) + description(string16) + recommended(u8) + checked(u8)
+highlight(u8) + typed(string16) + editing(u8) + cursor(u16) + submit_label(string16) + queue_note(string16)
+```
+
+The nonzero offer identifies the exact request. Steps and rows are zero-based: `step == step_count` names Submit for several questions; `highlight == option_count` names the typed answer. All booleans are 0 or 1. The full current question and options are resident; headers and answered flags describe every step. There are one to four steps and up to eight options; the typed answer is always available. The cursor is a grapheme offset in the typed answer. The BEAM authors the selection, checked flags, focus, editing state, and Submit label; frontends wrap and scroll the presented card. The header, step strip, actions and composer remain visible while the body scrolls. An invalid or duplicate card section must not grant an answer target.
 
 The Prompt section's `vim_mode` uses the status bar's mode values (0=normal, 1=insert, 2=visual, 3=command, 4=operator_pending, 5=search, 6=replace), because both indicators show the same editing mode. Frontends decode both bytes with one mapping.
 
@@ -678,7 +690,7 @@ The envelope is `opcode(1) + payload_length(u32) + payload`. A hidden queue send
 | Pending and removed lists | Each has its own `count(u8)`, then `id(u64) + revision(u64) + kind(u8) + label(string8) + preview(string16) + attachment_count(u16)` per row |
 | Empty state | Shared `empty_list`; a blank title means absent |
 
-Row kind is `0` for steering and `1` for a future turn. A row's label is display text, never an activation target. `agent_queue_action` carries the exact conversation, selected or clicked pending row, and the removed row to put back. Follow the selected pending row when its identity changes. Wheel movement within the block is local and does not scroll the transcript.
+Row kind is `0` for steering and `1` for a future turn. A row's label is display text, never an activation target. `agent_queue_action` carries the exact conversation, selected or clicked pending row, and the removed row to put back. Put back into a queue with nothing waiting carries no pending row. Follow the selected pending row when its identity changes. Wheel movement within the block is local and does not scroll the transcript.
 
 ### 0xAF: gui_subagent_peek
 
@@ -835,10 +847,13 @@ Mode values:
 | 8 | delete_confirm | `"Delete 'file.txt'? (y/n)"` | no | (empty) |
 | 9 | reserved | | | |
 | 10 | text_prompt | `"Add project: "` | yes | (empty) |
+| 11 | review_confirm | `"Reject all 3 changes in 2 files from “Clarify the plan limit message”? Your edits stay."` | no | (empty) |
 
 `cursor_pos` is the 0-indexed character position within `input` for the beam cursor. `0xFFFF` means no cursor (prompt-only modes 5-9). `context` is right-aligned supplementary text. `match_score` is 0-255 fuzzy match quality. `candidate_count == 0` naturally represents "input visible, no completions."
 
 Command candidates use their complete candidate text as `id`. The owning command-completion overlay advances `generation` when input changes and when the overlay reopens. Activate a candidate with `semantic_item_activate` surface 4, intent 1, and the observed generation and ID. Do not derive a target from `selected_index`.
+
+Review confirmations draw `prompt` followed by the read-only `input` value, if any, before Yes and No. The string8 prompt contains the scope and consequences; the existing string16 input can carry the full title when it exceeds the label's byte budget. The value is not editable. Affirmative answers require the complete presented question and its generation.
 
 ### 0x80 — gui_window_content (len32 sectioned format)
 
@@ -1424,17 +1439,17 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x69 | scroll_to_visual_rank | window_id(2) + presentation_id(8) + rank(4) | Scroll the named wrapped resident pane to a visual row without moving its cursor or focus. The BEAM ignores stale presentations. |
 | 0x6A | agent_read_retained_output | message_id(4) + retained_output_offer(16) | Read the capture offered by this tool occurrence. Echo the opaque offer from its committed message. Unrelated transcript updates leave the offer valid. A changed result, workspace, or conversation makes it stale. |
 | 0x6B | agent_composer_submit | prompt_generation(8) + attachment_offer(8) | Send the displayed draft now. Echo the committed prompt generation and attachment offer, or zero when no attachment offer was shown. A changed workspace, conversation, draft, attachment set or active turn refuses the action without clearing the draft or queuing it. |
-| 0x6C | agent_open_question | offer(8) | Open the shared answer picker for the displayed clarification. The BEAM rejects a stale offer without answering a newer question. |
+| 0x6C | agent_question_action | offer(8) + step(1) + action(1) + index(1) | Act on the exact displayed question card and step. Actions: 0 choose row (index, including typed row), 1 visit step (index), 2 submit, 3 decline, 4 later, 5 previous row, 6 next row, 7 type, 8 confirm. Other actions use index 0. The BEAM rejects stale offers and steps. |
 | 0x6D | agent_stop_turn | session_id(string16) + request_id(string16) | Stop only the active request identified by the committed Stop control. A stale or repeated action must not recall prompts from, or stop, a replacement turn. |
 | 0x6E | agent_composer_queue | `prompt_generation(8) + attachment_offer(8) + kind(1) + session_id(string16) + request_id(string16) + sequence(8)` | Queue the displayed draft for the exact active turn. Kind `0` steers; kind `1` queues a follow-up. Echo the committed prompt, attachment, and queue identities from the same frame. A stale action does not send, queue, or clear the draft. |
 | 0x6F | agent_start_remedy | `remedy(1)` | Run the remedy the displayed failed start offers: `1` retry, `2` set up provider. The BEAM runs it only while the active Agent tab still offers that remedy, so a click on a stale notice does nothing. |
 | 0x70 | picker_fit | generation(4) + rows(2) | Report how many result rows the frontend's picker list shows. `generation` is the picker's `activation_generation`; `rows` is positive. The BEAM moves a picker page (PageDown, PageUp) by `rows`. |
-| 0x71 | tasks_drawer_action | `flags(u8) + offer(u64) + payload` | Bit 0 clear: pointer `row_id(string8) + action(string8)`, with the row's `approval_offer`. `select` selects the row; `q` and `focus` use an empty row ID. Bit 0 set: key `codepoint(u32) + modifiers(u8)`, with `key_offer`. Bit 1 says the full request (or Stop prompt) was visible. The BEAM resolves keys. An exact offer permits revealing a request; decisions also require visibility. |
+| 0x71 | tasks_drawer_action | `flags(u8) + offer(u64) + payload` | Bit 0 clear: pointer `row_id(string8) + action(string8)`, with the row's `approval_offer`. `select` selects the row; `q` and `focus` use an empty row ID. An empty-list action uses an empty row ID and `empty:<command_id>` from the presented empty list (version 91). Bit 0 set: key `codepoint(u32) + modifiers(u8)`, with `key_offer`. Bit 1 says the full request (or Stop prompt) was visible. The BEAM resolves keys. An exact offer permits revealing a request; decisions also require visibility. |
 | 0x72 | agent_notification_open | `identity(16)` | A click on a "needs you" notification. `identity` is the `agent_desktop_notification` (`0x61`) identity of the clicked alert. The BEAM opens the tasks drawer with the keyboard on that alert's task, selected by identity, and answers nothing: the row shows the task as it is now, and single-letter keys are ignored for 300 ms. An identity the BEAM no longer knows opens the drawer on the first task that needs you. |
 | 0x73 | which_key_press | `path(string16) + codepoint(4) + modifiers(1)` | Press a which-key row's key, as if typed. `path` is the open panel's path from `gui_which_key`; the BEAM presses the key only while that panel is still open, so a click on a stale panel does nothing. |
 | 0x74 | which_key_back | `path(string16)` | Go back up to a breadcrumb crumb's `path`. The BEAM goes up only while the open panel is below that path. |
 | 0x75 | agent_continue_turn | `session_id(string16) + request_id(string16)` | Continue the interrupted request shown by the stopped conversation. A stale action cannot continue a replacement turn. This action does not send or clear the draft or advance the queue. |
-| 0x76 | agent_queue_action | `action(u8) + workspace_id(u32) + record_id(string16) + row_id(u64) + row_revision(u64) + removed_id(u64) + removed_revision(u64)` | `0` select, `1` remove, `2` put back after, `3` put back before, `4` edit, `5` close, `6` return to the composer from empty. Send the displayed pending pair for select, remove, edit and both placement actions. Placement also names the displayed removed pair. Close and empty use no pairs. An absent pair is two zeroes. A stale conversation or row leaves the queue unchanged. |
+| 0x76 | agent_queue_action | `action(u8) + workspace_id(u32) + record_id(string16) + row_id(u64) + row_revision(u64) + removed_id(u64) + removed_revision(u64)` | `0` select, `1` remove, `2` put back after, `3` put back before, `4` edit, `5` close, `6` return to the composer from empty. Send the displayed pending pair for select, remove, edit and both placement actions. Placement also names the displayed removed pair. When the queue was drawn with nothing waiting, placement sends an absent pending pair and the removed pair; select, remove and edit always require the pending pair. Close and empty use no pairs. An absent pair is two zeroes. A stale conversation or row leaves the queue unchanged. |
 | 0x77 | subagent_peek_action | `kind(u8) + window_id(u16) + displayed(string16) + target(string16) + row(u32) + column(u32)` | `0` pointer Started and `7` keyboard Return: parent window and target token. Return opens the selection only while the parent transcript owns input. If the same conversation's composer took focus, Return goes to that composer with the attachment offer the frontend saw (`displayed`, decimal or empty). `1` sibling: child window, displayed token and target token. `2` Brief, `3` composer cursor, `4` send, `5` close and `6` inspect: child window and displayed token, no target token. Only `3` includes a nonzero cursor coordinate. `8` commits UTF-8 text from `target` to the exact focused composer: child window and displayed child token, or reserved window `65534` and the parent composer presentation in decimal. Stale windows or tokens cannot retarget an action. |
 | 0x78 | act_menu_action | Pointer: `offer_id(u64) + action_id(u16) [ + target_visible(u8) ]`; bound key: `offer_id(u64) + codepoint(u32) + modifiers(u8) + target_visible(u8)`; bound text: `offer_id(u64) + 0xFF(u8) + size(u32) + utf8` | A bound menu sends target visibility (0 or 1) for pointer and key choices. Pointer action `0` dismisses; `0xFFFF` opens the filter. Nonempty bound text filters that menu only. |
 | 0x79 | review_ribbon_act | `window(u16) + gutter_revision(u64) + kind(u8) + unit(u64) + source_line(u32) + byte_column(u32) + screen_row(u16) + screen_column(u16)` | Offer actions for the exact painted ribbon head (`kind`: 0 text, 1 deletion). A frontend uses the head it painted, including a sticky head. The BEAM validates the committed revision and exact review group. |
@@ -1458,7 +1473,7 @@ Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` 
 
 Git Status Copy Path sends `execute_command("copy_git_path:<panel_id>:<section>:<path>")`. The first two fields are decimal integers and the remainder is the exact offered path, which may contain colons. The editor verifies the row against the installed panel before copying through the same general clipboard owner.
 
-`hover_focus` requires a nonzero offer ID and no trailing bytes. The BEAM ignores it if the offer has been replaced or its source is no longer current. `hover_open_action` is unchanged: action `0` opens the target, `1` opens the Act menu, and `2` or higher activates the named documentation link.
+`hover_focus` requires a nonzero offer ID and no trailing bytes. The BEAM ignores it if the offer has been replaced or its source is no longer current. `hover_open_action` action `0` opens the target, `1` opens the Act menu, `2` through `65532` activate the named documentation link, and `65533`, `65534`, `65535` focus, copy, and close the exact document respectively.
 
 `semantic_item_activate` surfaces are `1 = completion`, `2 = picker`, `3 = file_tree`, `4 = command_completion`, `5 = timeline`, and `6 = review`. Completion and command-completion intent `1` accepts the item. Picker intents are `1 = activate item`, `2 = activate action`, and `3 = dismiss`. Dismissal sends the visible picker's activation generation and an empty item ID. A stale dismissal cannot close a replacement picker. File-tree intents are `1 = primary`, `2 = toggle`, `3 = open in split`, `4 = delete`, `5 = rename`, `6 = duplicate`, `7 = new file`, and `8 = new folder`. Creation names the parent entry; an empty ID means the project root, not the cursor entry. Timeline intent `1` navigates to the named entry; intent `2` reviews the exact offered full file path. Review intents are `1 = back to chat` and `2 = review latest`. Review uses the opaque item ID and generation from status section 0x10, bound to the shell registration, workspace/session, tab, pane incarnation and selected source. Refresh is offered only while stale.
 
@@ -1681,14 +1696,14 @@ Fields:
 Optional action metadata for the visible hover. The content stays in `gui_hover_popup` (0x81). This sidecar carries the exact offer identity and tells either frontend what to show in its footer.
 
 ```
-opcode(1) + payload_len(2) + valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16)
+opcode(1) + payload_len(2) + valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16) + actions_key(string16)
 ```
 
-When `valid` is `0`, the payload is only `valid(1)` and the frontend clears the footer. When `valid` is `1`, flag `0x01` offers **Actions** (`g.`, opens the act menu), and flag `0x02` offers macOS **Focus** (`K`, reveals the rest of the documentation). The BEAM omits `0x02` if the hover is already focused or has no fuller document. Go ignores `0x02` and retains its existing document click.
+When `valid` is `0`, the payload is only `valid(1)` and the frontend clears the footer. When `valid` is `1`, flag `0x01` offers **Actions** (opens the act menu), `0x02` offers **Focus** (`K`), `0x04` offers **Copy** (`y`), `0x08` offers **Close** (`q` or Escape), and `0x10` indicates that Tab and Return navigate actual documentation links. Focus is omitted once focused or when there is no fuller document.
 
-`open_label` and `open_key` are the direct Open action's verb and shortcut, sent as empty strings when absent. Frontends display them as sent. Open, Actions, and inline links send the drawn offer ID and action ID: `0` for Open, `1` for Actions, or the link's ID. **Focus** sends only the drawn offer ID through `hover_focus` (0x7E). The BEAM refuses activations for a different offer and resolves IDs to validated documentation URLs or captured typed modeline targets. An inline-only document sends a valid offer with flags zero and empty footer strings. Wrapped fragments of one fact carry the same ID; each fact is one keyboard stop. Neither URL nor command destinations are sent to clients.
+`open_label` and `open_key` are the direct Open action's verb and shortcut, sent as empty strings when absent. `actions_key` names the active source binding for Actions, or is empty when unbound or when the caret is not at the hovered position. Frontends display them as sent. Footer actions and inline links send the drawn offer ID and action ID: `0` for Open, `1` for Actions, or the link's ID. **Focus** may also use `hover_focus` (0x7E). The BEAM refuses activations for a different offer and resolves IDs to validated documentation URLs or captured typed modeline targets. An inline-only document sends a valid offer with flags zero and empty footer strings. Wrapped fragments of one fact carry the same ID; each fact is one keyboard stop. Neither URL nor command destinations are sent to clients.
 
-Hover segment styles `14` (link) and `15` (selected link) insert `link_action_id(2)` before the segment's text. Link IDs start at `2`.
+Hover segment styles `14` (link) and `15` (selected link) insert `link_action_id(2)` before the segment's text. Link IDs range from `2` to `65532`.
 
 ### 0xAA: gui_focus_owner
 

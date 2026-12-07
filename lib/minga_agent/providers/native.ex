@@ -90,6 +90,7 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Tool.Spec, as: ToolSpec
   alias MingaAgent.Tools
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.WorkingFolder
   alias MingaAgent.WorktreeScope
   alias Minga.Config
@@ -2979,10 +2980,34 @@ defmodule MingaAgent.Providers.Native do
 
   defp execute_with_approval(lctx, tool_call, tool_context, signal_execution) do
     case folder_refusal(lctx, tool_call.name) do
-      nil -> execute_admitted(lctx, tool_call, tool_context, signal_execution)
+      nil -> execute_confinable(lctx, tool_call, tool_context, signal_execution)
       line -> {line, :denied, :no_working_folder, false, nil}
     end
   end
+
+  # With `agent_sandbox_fail_if_unavailable` set and no working sandbox, the command would be refused when spawned,
+  # so it is refused here instead of after the user approves it.
+  @spec execute_confinable(loop_ctx(), map(), ToolContext.t(), execution_signal()) ::
+          approved_tool_result()
+  defp execute_confinable(lctx, tool_call, tool_context, signal_execution) do
+    case sandbox_refusal(tool_call) do
+      nil -> execute_admitted(lctx, tool_call, tool_context, signal_execution)
+      line -> {line, :error, nil, false, nil}
+    end
+  end
+
+  @spec sandbox_refusal(map()) :: String.t() | nil
+  defp sandbox_refusal(%{name: name} = tool_call) do
+    if Tools.command_backed?(name),
+      do: SandboxResolver.refusal_before_approval(shell_command(tool_call))
+  end
+
+  @spec shell_command(map()) :: String.t() | nil
+  defp shell_command(%{name: "shell", arguments: %{"command" => command}})
+       when is_binary(command),
+       do: command
+
+  defp shell_command(_tool_call), do: nil
 
   # A session without a folder answers before it asks for approval: there is nothing to approve.
   # The executor refuses the same tools again, so a path that skips this check still fails closed.

@@ -98,7 +98,7 @@ func TestModelineMarksAndInspectionLinks(t *testing.T) {
 		}
 	}
 	line := protocol.RichLine{Segments: []protocol.RichSegment{{Text: "File <a> & b", LinkID: 19, Style: 15}}}
-	if got := hoverMarkup(line, 42); got != `<a href="19"><b>File &lt;a&gt; &amp; b</b></a>` {
+	if got := hoverMarkup(line, 42); got != `<a href="19" title="File &lt;a&gt; &amp; b"><b>File &lt;a&gt; &amp; b</b></a>` {
 		t.Errorf("hover: %s", got)
 	}
 	if got := hoverMarkup(line, 0); got != `<b>File &lt;a&gt; &amp; b</b>` {
@@ -319,10 +319,10 @@ func TestNativeModelineWidgets(t *testing.T) {
 					if f.chromeView.hover == nil || !f.chromeView.hover.Mapped() {
 						return false
 					}
-					adjustment := f.chromeView.hover.VAdjustment()
+					adjustment := f.chromeView.hoverScroll.VAdjustment()
 					return adjustment.PageSize() > 0 && adjustment.Value() > 0
 				}, func() {
-					adjustment := f.chromeView.hover.VAdjustment()
+					adjustment := f.chromeView.hoverScroll.VAdjustment()
 					if adjustment.Upper() <= adjustment.PageSize() {
 						t.Error("inspection document cannot scroll")
 					}

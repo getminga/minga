@@ -255,19 +255,29 @@ struct SemanticPopupViewTests {
                 Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Minga · Task writer"),
             ]),
         ])
-        state.updateOpenAction(.init(id: 45, showsActions: true, openLabel: "Open conversation", openKey: "↩"))
+        state.updateOpenAction(.init(id: 45, showsActions: true, openLabel: "Open conversation", openKey: "↩", actionsKey: "g."))
 
-        let strings = try HoverPopupOverlay(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
-            .findAll(ViewInspectorQuery.text)
-            .compactMap { try? $0.string() }
+        let strings = try footerStrings(state)
 
         #expect(strings.contains("Open conversation"))
         #expect(strings.contains("↩"))
         #expect(strings.contains("Actions"))
         #expect(strings.contains("g."))
         #expect(!strings.contains("Focus"))
+
+        // When the active bindings leave Actions unbound, the BEAM sends no key and the footer teaches none.
+        state.updateOpenAction(.init(id: 46, showsActions: true, openLabel: "Open conversation", openKey: "↩"))
+        let unbound = try footerStrings(state)
+        #expect(unbound.contains("Actions"))
+        #expect(!unbound.contains("g."))
+    }
+
+    @MainActor private func footerStrings(_ state: HoverPopupState) throws -> [String] {
+        try HoverPopupOverlay(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewInspectorQuery.text)
+            .compactMap { try? $0.string() }
     }
 
     @Test("Each hover footer label runs the action its key runs")
@@ -287,6 +297,45 @@ struct SemanticPopupViewTests {
         #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Open conversation", "Focus", "Actions"])
         for button in buttons { try button.tap() }
         #expect(actions == [.activate(offer: 45, action: 0), .focus(offer: 45), .activate(offer: 45, action: 1)])
+    }
+
+    @Test("Focused code hovers offer copy and close, and only teach link navigation when links exist")
+    @MainActor func focusedHoverControls() throws {
+        for hasLinks in [false, true] {
+            let state = HoverPopupState()
+            state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 0, rawLines: [
+                Wire.HoverLine(lineType: .text, segments: [
+                    Wire.HoverSegment(style: hasLinks ? .link : .plain, fgColor: nil, flags: 0, text: "Guide", linkID: hasLinks ? 2 : nil),
+                ]),
+            ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: hasLinks, openLabel: ""))
+            var actions: [HoverPopupOverlay.Action] = []
+            let overlay = HoverPopupOverlay(state: state, sendAction: { actions.append($0) })
+                .environment(\.themeColors, ThemeColors())
+            let texts = try overlay.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+            #expect(texts.contains(hasLinks ? "Focused · j/k scroll · Tab/↩ link" : "Focused · j/k scroll"))
+            let buttons = try overlay.inspect().findAll(ViewType.Button.self)
+            #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Copy", "Close", "Actions"])
+            for button in buttons { try button.tap() }
+            #expect(actions == [.activate(offer: 45, action: 65534), .activate(offer: 45, action: 65535), .activate(offer: 45, action: 1)])
+        }
+    }
+
+    @Test("Selecting a documentation link retains the preceding selectable text")
+    @MainActor func focusedHoverKeepsDocumentAboveLink() throws {
+        let state = HoverPopupState()
+        state.update(visible: true, anchorRow: 2, anchorCol: 3, focused: true, scrollOffset: 1, rawLines: [
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "First paragraph"),
+            ]),
+            Wire.HoverLine(lineType: .text, segments: [
+                Wire.HoverSegment(style: .selectedLink, fgColor: nil, flags: 0, text: "Guide", linkID: 2),
+            ]),
+        ], openAction: .init(id: 45, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: ""))
+        let content = try #require(state.content)
+        let document = HoverSelectableDocument(content: content, theme: ThemeColors(), maximumWidth: 320, sendAction: nil).document(foreground: .labelColor)
+        #expect(document.text.string == "First paragraph\nGuide")
+        #expect(document.anchorRange?.location == "First paragraph\n".utf16.count)
+        #expect(document.selectedLink == URL(string: "minga-hover://45/2"))
     }
 
     @Test("An inline-only hover renders the same selected action across fragments without a footer")

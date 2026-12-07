@@ -183,6 +183,8 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       send(owner, {:transport_request, count, messages, options})
 
       if Keyword.get(opts, :hold_transport) == count do
+        send(owner, {:transport_held, count, self()})
+
         receive do
           :release_transport -> :ok
         after

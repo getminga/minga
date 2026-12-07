@@ -34,7 +34,8 @@ nonisolated public enum FrontendActionComposition {
             .agentQueueAction(request.action, origin: request.origin, row: request.row, removed: request.removed)
         case .subagentPeek(let action, let windowID, let displayed, let target, let row, let column):
             .subagentPeek(action, windowID: windowID, displayed: displayed, target: target, row: row, column: column)
-        case .openQuestion(let offer): .agentOpenQuestion(offer: offer)
+        case .question(let request):
+            .agentQuestionAction(offer: request.offer, step: request.step, action: request.action, index: request.index)
         case .stopTurn(let target): .agentStopTurn(target)
         case .continueTurn(let target): .agentContinueTurn(target)
         case .startRemedy(let kind): .agentStartRemedy(kind)
@@ -100,7 +101,6 @@ nonisolated public enum FrontendActionComposition {
         case .rowAction(let rowID, let action, let offer, let targetVisible):
             .tasksDrawerAction(rowID: rowID, action: action, offer: offer, targetVisible: targetVisible)
         case .openActMenu(let rowID, let offer): .actMenuTarget(.tasksDrawer(rowID: rowID, offer: offer))
-        case .runCommand(let name): .executeCommand(name: name)
         }
     }
 
@@ -194,6 +194,7 @@ nonisolated public enum FrontendActionComposition {
         case .newFolder(let generation, let parentID): .semanticItemActivate(surface: .fileTree, intent: 8, generation: generation, itemID: Data(parentID.utf8))
         case .refresh: .fileTreeRefresh
         case .collapseAll: .fileTreeCollapseAll
+        case .close(let command): .executeCommand(name: command)
         }
     }
 

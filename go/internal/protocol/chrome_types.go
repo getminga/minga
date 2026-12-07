@@ -156,6 +156,8 @@ type FileTree struct {
 	Rows       []FileTreeRow
 	// Empty is the empty-folder anatomy (status 2): what happened and the next steps, which run their command on click.
 	Empty *generated.EmptyList
+	// CloseHint is the empty folder's non-row exit, including its exact offered command.
+	CloseHint *generated.EmptyListAction
 }
 
 type FileTreeRow struct {
@@ -291,11 +293,22 @@ type HoverPopup struct {
 // HoverAction is the footer of the visible hover offer. OpenLabel is the Open action's verb and OpenKey the key
 // that runs it, empty when no key does.
 type HoverAction struct {
-	Offer     uint64
-	Actions   bool
-	OpenLabel string
-	OpenKey   string
+	Offer         uint64
+	Actions       bool
+	FocusDocument bool
+	CopyDocument  bool
+	CloseDocument bool
+	DocumentLinks bool
+	OpenLabel     string
+	OpenKey       string
+	ActionsKey    string
 }
+
+const (
+	HoverActionFocus uint16 = 65533
+	HoverActionCopy  uint16 = 65534
+	HoverActionClose uint16 = 65535
+)
 
 type SignatureHelp struct {
 	Visible         bool
@@ -534,8 +547,7 @@ type AgentChat struct {
 	DraftAttachmentOffer uint64
 	QueueTarget          AgentQueueTarget
 	PromptPresentation   uint64
-	QuestionOffer        uint64
-	QuestionPrompt       string
+	Question             *QuestionCard
 	StopTarget           AgentStopTarget
 	ContinueTarget       AgentStopTarget
 	Pending              string
@@ -548,6 +560,35 @@ type AgentChat struct {
 	// conversation has any context.
 	ContextLabel  string
 	ContextDetail string
+}
+
+// QuestionCard is the committed question card. Step == len(Steps) is Submit.
+type QuestionCard struct {
+	Offer       uint64
+	Focused     bool
+	Step        int
+	Steps       []QuestionStep
+	Prompt      string
+	MultiSelect bool
+	Options     []QuestionOption
+	Highlight   int
+	Typed       string
+	Editing     bool
+	Cursor      int
+	SubmitLabel string
+	QueueNote   string
+}
+
+type QuestionStep struct {
+	Header   string
+	Answered bool
+}
+
+type QuestionOption struct {
+	Label       string
+	Description string
+	Recommended bool
+	Checked     bool
 }
 
 type AgentChatMessage struct {
@@ -843,6 +884,7 @@ type EmptyStateItem struct {
 }
 
 type RichLine struct {
+	LineType byte
 	Segments []RichSegment
 }
 

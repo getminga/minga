@@ -73,6 +73,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:plan_limit) => MingaEditor.StatusBar.PlanLimit.t() | nil,
           optional(:needs_you_count) => non_neg_integer(),
           optional(:unreviewed_count) => non_neg_integer(),
+          optional(:minga_queued_count) => non_neg_integer(),
           optional(:review) =>
             {Tokens.state_id() | nil, non_neg_integer(), :review | :source} | nil,
           optional(:minga_id) => String.t() | nil,
@@ -86,6 +87,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:minga_here?) => boolean(),
           optional(:change_position) => {pos_integer(), pos_integer()} | nil,
           optional(:change_target) => Segment.review_target() | nil,
+          optional(:change_key) => String.t(),
           optional(:failed_language_servers) => [String.t()],
           optional(:config_problem) => String.t() | nil,
           optional(:keymap_server) => Minga.Keymap.server(),
@@ -561,6 +563,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   defp change_segment(ctx) do
     case Map.get(ctx.data, :change_position) do
       {index, total} ->
+        target = Map.get(ctx.data, :change_target)
+
         [
           %Segment{
             id: :change,
@@ -568,9 +572,9 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
             fg: Theme.role_color(ctx.theme, :minga),
             bg: ctx.bar_bg,
             drop: @never,
-            target: Map.get(ctx.data, :change_target),
-            key: "]h",
-            label: change_label(Map.get(ctx.data, :change_target), index, total)
+            target: target,
+            key: Map.get(ctx.data, :change_key, ""),
+            label: change_label(ctx, target, index, total)
           }
         ]
 
@@ -579,11 +583,21 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  @spec change_label(Segment.review_target() | nil, pos_integer(), pos_integer()) :: String.t()
-  defp change_label({:task_review_selection, :task_review_next, _}, index, total),
+  @spec change_label(context(), Segment.review_target() | nil, pos_integer(), pos_integer()) ::
+          String.t()
+  defp change_label(_ctx, {:task_review_selection, :task_review_next, _}, index, total),
     do: "Next change (Minga's change #{index} of #{total})"
 
-  defp change_label(_target, index, total), do: "Minga's change #{index} of #{total}"
+  defp change_label(ctx, {:next_minga_change, _, _, _, _, _}, index, total) do
+    label = "Minga's change #{index} of #{total} · Inspect modeline for actions"
+
+    case Minga.Keymap.leader_keys_for(ctx.keymap_server, :inspect_modeline) do
+      keys when is_list(keys) -> String.trim(label <> " " <> key_hint(ctx, keys))
+      nil -> label
+    end
+  end
+
+  defp change_label(_ctx, _target, index, total), do: "Minga's change #{index} of #{total}"
 
   @spec git_segment(context()) :: [Segment.t()]
   defp git_segment(ctx) do
@@ -658,7 +672,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     progress = Map.get(ctx.data, :minga_progress)
     step = progress_text(progress)
     {where, where_label} = minga_where(state, ctx.data)
-    words = Enum.reject(["Minga", where, step, custom], &is_nil/1)
+    queued = queued_words(state, Map.get(ctx.data, :minga_queued_count, 0))
+    words = Enum.reject(["Minga", where, step, custom, if(queued, do: "· " <> queued)], &is_nil/1)
 
     segment = %Segment{
       id: :minga,
@@ -709,9 +724,25 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
      "#{count} #{plural(count, "file", "files")} to review in this project"}
   end
 
+  defp minga_where(:stopped, %{review: {:stopped, count, _focus}}) when count > 0 do
+    {"stopped · #{count} to review", "#{count} #{plural(count, "change", "changes")} to review"}
+  end
+
+  defp minga_where(:stopped, %{review: {:stopped, 0, _focus}}), do: {"stopped", nil}
+
+  defp minga_where(:stopped, %{unreviewed_count: count}) when count > 0 do
+    files = "#{count} #{plural(count, "file", "files")} to review"
+    {"stopped · #{files} in project", "#{files} in this project"}
+  end
+
   # Needs-you is spoken once, by its own segment: Minga's shows only its mark, in the needs-you role, and "Minga".
   defp minga_where(:needs_you, _data), do: {nil, nil}
   defp minga_where(state, _data), do: {String.downcase(Tokens.state_word(state)), nil}
+
+  @spec queued_words(Tokens.state_id(), non_neg_integer()) :: String.t() | nil
+  defp queued_words(:stopped, count) when count > 0, do: "#{count} queued, kept"
+  defp queued_words(:working, count) when count > 0, do: "#{count} queued"
+  defp queued_words(_state, _count), do: nil
 
   @spec custom_status_text(String.t() | nil) :: String.t() | nil
   defp custom_status_text(text) when is_binary(text) do
@@ -737,7 +768,16 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     title = Map.get(data, :minga_title)
     task = if title, do: "Task: #{title}"
 
-    [minga_state_label(state), task, Map.get(data, :minga_detail), where, step_label(progress)]
+    queued = queued_words(state, Map.get(data, :minga_queued_count, 0))
+
+    [
+      minga_state_label(state),
+      task,
+      Map.get(data, :minga_detail),
+      where,
+      queued,
+      step_label(progress)
+    ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(", ")
   end

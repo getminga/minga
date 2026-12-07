@@ -585,8 +585,14 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   defp reason(:needs_you, %__MODULE__{approval: nil}, _now), do: "has a question"
   defp reason(:needs_you, entry, _now), do: request_words(entry.approval)
 
-  defp reason(:waiting, %__MODULE__{waiting: {:retry, at, reason}}, now),
-    do: "#{retry_reason(reason)}, retry in #{seconds_until(at, now)} s"
+  defp reason(:waiting, %__MODULE__{waiting: {:retry, at, reason}}, now) do
+    countdown = "retry in #{seconds_until(at, now)} s"
+
+    case retry_reason(reason) do
+      "rate limited" -> "rate limited, #{countdown}"
+      other -> "#{countdown} · #{other}"
+    end
+  end
 
   defp reason(:waiting, %__MODULE__{waiting: {:limit, message}}, _now), do: message
   defp reason(:failed, entry, _now), do: entry.failure
@@ -601,12 +607,19 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @spec request_words(PendingApproval.t()) :: String.t()
   defp request_words(%PendingApproval{approval: %PublicApproval{name: name, preview: preview}}),
-    do: request_verb(preview.kind, name)
+    do: request_verb(preview, name)
 
-  @spec request_verb(MingaAgent.ToolApproval.Preview.kind(), String.t()) :: String.t()
-  defp request_verb(:diff, _name), do: "wants to change a file"
-  defp request_verb(:command, _name), do: "wants to run a command"
-  defp request_verb(_kind, name), do: "wants to use #{name}"
+  # A write names whether it creates its file, as the preview found the file when the request was presented.
+  @spec request_verb(MingaAgent.ToolApproval.Preview.t(), String.t()) :: String.t()
+  defp request_verb(%{kind: :diff}, "edit_file"), do: "wants to edit a file"
+
+  defp request_verb(%{kind: :diff, creates_file?: true}, "write_file"),
+    do: "wants to create a file"
+
+  defp request_verb(%{kind: :diff}, "write_file"), do: "wants to write a file"
+  defp request_verb(%{kind: :diff}, _name), do: "wants to change a file"
+  defp request_verb(%{kind: :command}, _name), do: "wants to run a command"
+  defp request_verb(_preview, name), do: "wants to use #{name}"
 
   @doc "What the task is asking, in the request's own words, or nil when it asks nothing: \"Create test/a_test.exs +86\"."
   @spec request(t()) :: String.t() | nil
@@ -614,6 +627,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         approval: %PendingApproval{approval: %PublicApproval{preview: preview}}
       }),
       do: preview.summary
+
+  def request(%__MODULE__{question: {_target, question}}) do
+    [%{prompt: prompt} | _] = MingaAgent.Question.items(question)
+    prompt
+  end
 
   def request(%__MODULE__{}), do: nil
 

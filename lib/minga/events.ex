@@ -267,6 +267,7 @@ defmodule Minga.Events do
       entry_base_path: nil,
       head_oid: nil,
       last_commit_message: "",
+      last_commit_at: nil,
       stash_count: 0,
       degraded?: false,
       degraded_reason: nil
@@ -281,6 +282,7 @@ defmodule Minga.Events do
             entry_base_path: String.t() | nil,
             head_oid: String.t() | nil,
             last_commit_message: String.t(),
+            last_commit_at: integer() | nil,
             stash_count: non_neg_integer(),
             degraded?: boolean(),
             degraded_reason: Minga.Git.Repo.degraded_reason() | nil

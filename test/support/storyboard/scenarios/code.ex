@@ -334,6 +334,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
     assert heading =~ "elixir"
     assert signature =~ @hover_signature
     assert %{actions?: true, open_label: nil} = model.ui.hover_popup
+    assert Enum.count(model.ui.hover_popup.content_lines, &(&1.line_type == :rule)) == 1
     model
   end
 
@@ -366,10 +367,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
     assert signature =~ @hover_signature
     assert docs =~ @hover_summary
     assert %{actions?: true, open_label: nil} = model.ui.hover_popup
+    assert Enum.count(model.ui.hover_popup.content_lines, &(&1.line_type == :rule)) == 2
     model
   end
 
-  # A diagnostic longer than the hover wraps: rejoin its lines up to the blank separator, and return the lines after it.
+  # A diagnostic longer than the hover wraps: rejoin its lines up to the section divider, and return the lines after it.
   @spec leading_diagnostic([String.t()]) :: {String.t(), [String.t()]} | nil
   defp leading_diagnostic([]), do: nil
 
@@ -386,7 +388,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
   @spec focused_hover(Model.t()) :: Model.t()
   defp focused_hover(model) do
     assert focused_hover?(model)
-    assert %{actions?: true, open_label: nil} = model.ui.hover_popup
+
+    assert %{
+             actions?: true,
+             open_label: nil,
+             copy_document?: true,
+             close_document?: true,
+             document_links?: true
+           } =
+             model.ui.hover_popup
+
     model
   end
 

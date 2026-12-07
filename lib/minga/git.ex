@@ -169,6 +169,30 @@ defmodule Minga.Git do
   def blame_line(git_root, relative_path, line_number),
     do: impl().blame_line(git_root, relative_path, line_number)
 
+  @typedoc """
+  Rewrites a Git command's argument vector (executable first) so it runs confined, or refuses it.
+  """
+  @type confinement :: ([String.t(), ...] -> {:ok, [String.t(), ...]} | {:error, String.t()})
+
+  @doc """
+  Runs `fun` so that every Git command the calling process starts through the system backend is passed through `confinement` first.
+
+  Only the calling process is affected, and only while `fun` runs, so the editor's own Git calls for the user are not touched. A command the confinement refuses is not run; the backend reports the refusal as a failed command.
+  """
+  @spec confined(confinement(), (-> result)) :: result when result: var
+  def confined(confinement, fun) when is_function(confinement, 1) and is_function(fun, 0) do
+    previous = Process.get(:minga_git_confinement)
+    Process.put(:minga_git_confinement, confinement)
+
+    try do
+      fun.()
+    after
+      if previous,
+        do: Process.put(:minga_git_confinement, previous),
+        else: Process.delete(:minga_git_confinement)
+    end
+  end
+
   @doc """
   Returns a structured list of changed files with their status.
   """
@@ -225,6 +249,22 @@ defmodule Minga.Git do
   @doc "Returns HEAD's full object ID and full commit message from the same Git observation."
   @spec head_commit(String.t()) :: {:ok, {String.t(), String.t()}} | :error
   def head_commit(git_root), do: impl().head_commit(git_root)
+
+  @doc "Observes HEAD's object ID, message and committer time together, when supported by the backend."
+  @spec head_commit_with_time(String.t()) ::
+          {:ok, {String.t(), String.t(), integer() | nil}} | :error
+  def head_commit_with_time(git_root) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :head_commit_with_time, 1) do
+      backend.head_commit_with_time(git_root)
+    else
+      case backend.head_commit(git_root) do
+        {:ok, {oid, message}} -> {:ok, {oid, message, nil}}
+        :error -> :error
+      end
+    end
+  end
 
   @doc "Observes the exact branch and tip for a file when the backend provides immutable evidence."
   @spec review_baseline(String.t()) :: {:ok, Minga.Git.ReviewIdentity.t()} | :error

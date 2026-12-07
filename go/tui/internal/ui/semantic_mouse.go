@@ -16,6 +16,7 @@ import (
 
 const (
 	zonePrefixFileTreeRow      = "file-tree:row:"
+	zoneIDFileTreeClose        = "file-tree:close"
 	zonePrefixModelineSegment  = "modeline:segment:"
 	zonePrefixNoticeAction     = "notice:action:"
 	zoneIDNoticeDetails        = "notice:details"
@@ -294,6 +295,9 @@ func (m Model) semanticMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 	}
 	if packet, ok := m.agentComposerControlPacket(msg); ok {
 		return packet, true
+	}
+	if _, box, _, _ := m.questionPlacement(); box.Contains(mouse.X, mouse.Y) {
+		return nil, true // Only the displayed View can activate a question control.
 	}
 	// The launchpad takes over the whole editor body, so its clickable rows are
 	// checked before the spatial footer dispatch (#2689).
@@ -583,6 +587,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			agent, composerStamp = m.presentedComposerHandler()
 		}
 	}
+	question, questionStamp := m.presentedQuestionHandler()
 	toolOffer, toolOfferStamp := m.presentedAgentToolOfferHandler(layers)
 	promptReview, promptReviewStamp := m.presentedPromptReviewHandler()
 	queue := m.presentedAgentQueueHandler(layers)
@@ -602,7 +607,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	popupWheel, wheelSurface := m.presentedPopupWheel(layers)
 	taskReview, taskReviewStamp := m.presentedTaskReviewHandler(layers)
 	windowLabel, labelStamp := m.presentedWindowLabelHandler(layers)
-	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && modeline == nil && notice == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
+	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && question == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && modeline == nil && notice == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
 		return nil, 0
 	}
 	sidebarBox := m.layout.leftPane
@@ -697,6 +702,9 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			if !claim.claimed && peek != nil {
 				peek(click)
 			}
+			if !claim.claimed && question != nil {
+				question(click)
+			}
 			if !claim.claimed && toolOffer != nil {
 				toolOffer(click)
 			}
@@ -708,7 +716,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			}
 		}
 		return nil
-	}, targetStamp ^ pickerRemedyStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ noticeStamp ^ output.stamp() ^ composerStamp
+	}, targetStamp ^ pickerRemedyStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ noticeStamp ^ output.stamp() ^ composerStamp ^ questionStamp
 }
 
 func (m Model) presentedPopupWheel(layers []*lipgloss.Layer) (func(tea.MouseMsg) []byte, uint16) {
@@ -917,10 +925,14 @@ func (m Model) presentedSidebarHandler(layers []*lipgloss.Layer) (func(tea.Mouse
 			} else if slot, ok := strings.CutPrefix(id, zonePrefixEmptyListAction); ok && len(tree.Rows) == 0 && tree.Empty != nil {
 				index, err := strconv.Atoi(slot)
 				if err == nil && index >= 0 && index < len(tree.Empty.Actions) {
-					hit := emptyAction{hitBox, tree.Empty.Actions[index].ID}
+					hit := emptyAction{hitBox, fmt.Sprintf("tree_empty_action:%d:%s", tree.Generation, tree.Empty.Actions[index].ID)}
 					actions = append(actions, hit)
 					stamp ^= maphash.Comparable(sidebarHitSeed, hit)
 				}
+			} else if id == zoneIDFileTreeClose && tree.CloseHint != nil {
+				hit := emptyAction{hitBox, tree.CloseHint.ID}
+				actions = append(actions, hit)
+				stamp ^= maphash.Comparable(sidebarHitSeed, hit)
 			}
 		}
 	}
@@ -1102,6 +1114,15 @@ func (m Model) presentedHoverHandler() (func(tea.MouseClickMsg), uint64) {
 	if action.Actions {
 		appendHit(1, m.zones.Get(zoneIDHoverAction(action.Offer, 1)))
 	}
+	if action.FocusDocument {
+		appendHit(protocol.HoverActionFocus, m.zones.Get(zoneIDHoverAction(action.Offer, protocol.HoverActionFocus)))
+	}
+	if action.CopyDocument {
+		appendHit(protocol.HoverActionCopy, m.zones.Get(zoneIDHoverAction(action.Offer, protocol.HoverActionCopy)))
+	}
+	if action.CloseDocument {
+		appendHit(protocol.HoverActionClose, m.zones.Get(zoneIDHoverAction(action.Offer, protocol.HoverActionClose)))
+	}
 	hover, _ := m.hoverPopup()
 	offset := min(int(hover.ScrollOffset), len(hover.Lines))
 	for row, line := range hover.Lines[offset:] {
@@ -1111,12 +1132,16 @@ func (m Model) presentedHoverHandler() (func(tea.MouseClickMsg), uint64) {
 			}
 		}
 	}
-	if len(hits) == 0 {
+	box, _ := m.surfaceScreenRect(surfaceIDHoverPopup)
+	if len(hits) == 0 && !action.FocusDocument {
 		return nil, 0
 	}
 	var stamp maphash.Hash
 	stamp.SetSeed(hoverHitSeed)
 	maphash.WriteComparable(&stamp, action.Offer)
+	if action.FocusDocument {
+		maphash.WriteComparable(&stamp, box)
+	}
 	for _, hit := range hits {
 		maphash.WriteComparable(&stamp, hit)
 	}
@@ -1128,6 +1153,10 @@ func (m Model) presentedHoverHandler() (func(tea.MouseClickMsg), uint64) {
 				claim.packet = protocol.EncodeGUIHoverOpenAction(offer, hit.action)
 				return
 			}
+		}
+		if action.FocusDocument && box.Contains(click.X, click.Y) {
+			claim.claimed = true
+			claim.packet = protocol.EncodeGUIHoverOpenAction(offer, protocol.HoverActionFocus)
 		}
 	}, stamp.Sum64()
 }

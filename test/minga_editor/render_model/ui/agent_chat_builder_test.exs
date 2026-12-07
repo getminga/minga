@@ -61,6 +61,33 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
+  test "a stopped turn with no reported model does not claim model discovery" do
+    session = fake_session_pid()
+    panel = synced_panel([]) |> Panel.set_model_name("unknown")
+
+    agent =
+      %AgentState{}
+      |> AgentState.set_status(:stopped)
+      |> AgentState.project_continue_target(session, {"session-A", "stopped-request"})
+
+    model = context(session, panel, agent: agent) |> AgentChatBuilder.build()
+    assert model.status == :stopped
+    assert model.model_name == "Model unknown"
+    assert model.continue_target == {"session-A", "stopped-request"}
+    assert model.stop_target == nil
+
+    for {panel, expected} <- [
+          {Panel.set_model_name(panel, "gpt-6"), "gpt-6"},
+          {Panel.set_credential_readiness(panel, :unconfigured), "No model configured"},
+          {Panel.project_model_problem(panel, "Resolving model…"), "Resolving model…"}
+        ] do
+      assert context(session, panel, agent: agent)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:model_name) ==
+               expected
+    end
+  end
+
   describe "model identity" do
     test "a contributed route selection names the route's display name as its provider" do
       selection =
@@ -323,6 +350,49 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     refute unfocused.input_focused
   end
 
+  test "the question queue note applies only to the queue projection for the exact pending question" do
+    session = fake_session_pid()
+
+    target = %MingaAgent.Question.Target{
+      session_id: "fixture-agent",
+      request_id: "request",
+      checkpoint_id: "checkpoint",
+      tool_call_id: "question"
+    }
+
+    {:ok, question} = MingaAgent.Question.new("Which output?", ["A", "B"])
+    agent = AgentState.project_question(%AgentState{}, session, {target, question})
+    origin = {"fixture-agent", session, "fixture-agent"}
+
+    row = %MingaAgent.Session.QueuedInputSummary{
+      identity: {1, 1},
+      kind: :follow_up,
+      preview: "Follow-up",
+      attachment_count: 0
+    }
+
+    for {contents, expected} <- [
+          {%{pending: [row], removed: []}, ""},
+          {%{
+             pending: [row],
+             removed: [],
+             queued_during_question: %{target | tool_call_id: "old"}
+           }, ""},
+          {%{pending: [row], removed: [], queued_during_question: target},
+           "Queued until you answer Minga's question"}
+        ] do
+      queue =
+        %MingaEditor.Agent.QueueSurface{}
+        |> MingaEditor.Agent.QueueSurface.bind(origin)
+        |> MingaEditor.Agent.QueueSurface.refresh(origin, contents)
+
+      model =
+        context(session, synced_panel([]), agent: agent, queue: queue) |> AgentChatBuilder.build()
+
+      assert model.pending_question.queue_note == expected
+    end
+  end
+
   describe "the focused composer's Stop hint" do
     test "shows for every runtime status while the conversation has a turn to stop" do
       session = fake_session_pid()
@@ -340,6 +410,24 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
         assert {status, stop_hints(model)} == {status, [{"SPC a s", "stop"}]}
       end
+    end
+
+    test "GTK uses Linux stop keys rather than the Mac alias" do
+      session = fake_session_pid()
+      panel = %{synced_panel([]) | input_focused: true}
+
+      agent =
+        %AgentState{}
+        |> AgentState.set_status(:thinking)
+        |> AgentState.project_stop_target(session, {"session-A", "request-1"})
+
+      capabilities = %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
+
+      model =
+        context(session, panel, agent: agent, backend: :gtk, capabilities: capabilities)
+        |> AgentChatBuilder.build()
+
+      assert stop_hints(model) == [{"SPC a s", "stop"}]
     end
 
     test "shows while the turn waits for an approval" do
@@ -1088,7 +1176,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   defp context(session, panel, opts \\ []) do
     window = Window.new_agent_chat(1, "fixture-agent", MingaEditor.Viewport.new(24, 80), nil)
 
-    state = TestHelpers.base_state(port_manager: nil)
+    state =
+      TestHelpers.base_state([port_manager: nil] ++ Keyword.take(opts, [:backend, :capabilities]))
 
     agent_ui =
       %UIState{panel: panel}
@@ -1101,6 +1190,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
         {:ok, connection} -> UIState.project_connection(agent_ui, connection)
         :error -> agent_ui
       end
+
+    agent_ui = UIState.install_queue(agent_ui, Keyword.get(opts, :queue, agent_ui.queue))
 
     windows = Windows.set_map(state.workspace.windows, %{1 => window})
 

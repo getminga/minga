@@ -157,10 +157,11 @@ public struct MinibufferView: View {
             ReviewChoice(id: .init(generation: offeredGeneration, itemID: $0.itemID), candidate: $0)
         }
         return VStack(alignment: .leading, spacing: Spacing.sm) {
-            Text(state.prompt)
+            Text(state.prompt + state.input)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.popupFg)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: Spacing.md) {
                 Spacer(minLength: 0)
                 ForEach(choices) { choice in
@@ -169,9 +170,9 @@ public struct MinibufferView: View {
                         activate(candidate, offeredGeneration: choice.id.generation)
                     } label: {
                         HStack(spacing: Spacing.xs) {
-                            Text(candidate.label)
                             Text(candidate.annotation)
                                 .font(Typography.font(.small, design: .monospaced))
+                            Text(candidate.label)
                         }
                     }
                     .buttonStyle(.bordered)

@@ -170,6 +170,7 @@ defmodule Minga.Application do
         else
           [
             {Minga.Services.Supervisor, startup_directory: startup_workspace_directory()},
+            MingaAgent.Tools.SandboxPlaceholders,
             MingaAgent.Supervisor,
             {DynamicSupervisor,
              name: MingaAgent.Subagent.RunnerSupervisor, strategy: :one_for_one}
@@ -184,8 +185,7 @@ defmodule Minga.Application do
     # rest-for-one restarts quota/registry/store actors together without a
     # storage failure restarting an editor or agent session.
     children =
-      base_children ++
-        Enum.concat(editor_children, artifact_children ++ [Minga.SystemObserver])
+      Enum.concat([base_children, editor_children, artifact_children, [Minga.SystemObserver]])
 
     opts = [strategy: :rest_for_one, name: Minga.Supervisor]
     StartupTimer.mark(:children_built)
@@ -194,7 +194,7 @@ defmodule Minga.Application do
 
     unless minimal? do
       if match?({:ok, _}, result) do
-        Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, &prune_old_sessions/0)
+        start_boot_tasks()
       end
     end
 
@@ -311,6 +311,16 @@ defmodule Minga.Application do
   @spec start_editor?() :: boolean()
   defp start_editor? do
     Application.get_env(:minga, :start_editor, false)
+  end
+
+  # The first sandbox probe starts a real process and can take seconds,
+  # so it runs here and the Session never waits for it.
+  @spec start_boot_tasks() :: :ok
+  defp start_boot_tasks do
+    Enum.each(
+      [&prune_old_sessions/0, &MingaAgent.Tools.SandboxBackend.Resolver.warm/0],
+      &Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, &1)
+    )
   end
 
   @spec editor_children(boolean()) :: [{module(), keyword()}]

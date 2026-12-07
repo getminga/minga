@@ -275,6 +275,13 @@ defmodule MingaEditor.Agent.UIState.Panel do
   @spec configured_model?(t()) :: boolean()
   def configured_model?(%__MODULE__{model_name: model}), do: model not in ["", "unknown"]
 
+  @doc "Whether the model identity is unresolved without an explicit resolution problem."
+  @spec model_resolving?(t()) :: boolean()
+  def model_resolving?(%__MODULE__{} = panel) do
+    not configured_model?(panel) and panel.credential_readiness != :unconfigured and
+      is_nil(panel.model_problem)
+  end
+
   @doc "Records the session's explanation for an unresolved model, or clears it."
   @spec project_model_problem(t(), String.t() | nil) :: t()
   def project_model_problem(%__MODULE__{} = panel, problem)

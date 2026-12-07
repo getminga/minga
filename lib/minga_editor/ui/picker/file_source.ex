@@ -66,6 +66,30 @@ defmodule MingaEditor.UI.Picker.FileSource do
     end
   end
 
+  @doc """
+  Lists the project's files like `async_fetch/1`, including the ones its ignore rules name.
+
+  This is the switcher's "Search ignored files too": a one-off scan of the same activation through `Minga.Project.list_files_with_ignored/2`, which leaves the cached inventory as it is.
+  """
+  @spec async_fetch_with_ignored(Context.t()) :: {:ok, [Item.t()], map()} | {:error, String.t()}
+  def async_fetch_with_ignored(%Context{project_server: project} = ctx) do
+    with {:ok, workspace} <- active_workspace(project),
+         {:ok, root} <- admit_inventory(workspace, project_request(ctx)),
+         {:ok, paths} <- list_with_ignored(project, workspace.activation_id),
+         {:ok, {items, activation_id}} <-
+           ranked_candidates(%{workspace | files: paths}, root, project, selection_context(ctx)) do
+      {:ok, items, %{project_activation_id: activation_id}}
+    end
+  end
+
+  @spec list_with_ignored(GenServer.server(), WorkspaceSnapshot.activation_id()) ::
+          {:ok, [String.t()]} | {:error, String.t()}
+  defp list_with_ignored(project, activation_id) do
+    Minga.Project.list_files_with_ignored(project, activation_id)
+  catch
+    :exit, _ -> {:error, "Project service is unavailable"}
+  end
+
   @typep fetch_identity ::
            {:project_activation | :conversation_project_activation,
             WorkspaceSnapshot.activation_id()}

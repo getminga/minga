@@ -134,7 +134,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_quickfix_drawer_action Opcodes.gui_action_quickfix_drawer_action()
   @gui_action_task_review_action Opcodes.gui_action_task_review_action()
   @gui_action_agent_notification_open Opcodes.gui_action_agent_notification_open()
-  @gui_action_agent_open_question Opcodes.gui_action_agent_open_question()
+  @gui_action_agent_question_action Opcodes.gui_action_agent_question_action()
   @gui_action_agent_stop_turn Opcodes.gui_action_agent_stop_turn()
   @gui_action_agent_continue_turn Opcodes.gui_action_agent_continue_turn()
   @gui_action_agent_queue_action Opcodes.gui_action_agent_queue_action()
@@ -270,7 +270,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:agent_composer_submit, generation :: pos_integer(), offer :: pos_integer() | nil}
           | {:agent_composer_queue, pos_integer(), pos_integer() | nil, :steering | :follow_up,
              MingaAgent.Session.queue_target()}
-          | {:agent_open_question, pos_integer()}
+          | {:agent_question_action, pos_integer(), byte(), byte(), byte()}
           | {:agent_start_remedy, :retry | :set_up_provider}
           | {:tasks_drawer_action,
              {:click, row_id :: String.t(), action :: String.t()}
@@ -336,7 +336,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:scroll_to_visual_rank, window_id :: non_neg_integer(),
              presentation_id :: non_neg_integer(), rank :: non_neg_integer()}
           | {:hover_open_action, offer_id :: pos_integer(),
-             :open | :actions | {:link, pos_integer()}}
+             :open | :actions | :focus | :copy | :close | {:link, pos_integer()}}
           | {:hover_focus, offer_id :: pos_integer()}
           | :system_will_sleep
           | :system_did_wake
@@ -737,6 +737,15 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 1::16>>) when offer > 0,
     do: {:ok, {:hover_open_action, offer, :actions}}
 
+  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 65_533::16>>) when offer > 0,
+    do: {:ok, {:hover_open_action, offer, :focus}}
+
+  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 65_534::16>>) when offer > 0,
+    do: {:ok, {:hover_open_action, offer, :copy}}
+
+  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 65_535::16>>) when offer > 0,
+    do: {:ok, {:hover_open_action, offer, :close}}
+
   def decode_gui_action(@gui_action_hover_open_action, <<offer::64, id::16>>) when offer > 0,
     do: {:ok, {:hover_open_action, offer, {:link, id}}}
 
@@ -793,8 +802,9 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       if(kind == 0, do: :steering, else: :follow_up), {session_id, request_id, sequence}}}
   end
 
-  def decode_gui_action(@gui_action_agent_open_question, <<offer::64>>) when offer > 0,
-    do: {:ok, {:agent_open_question, offer}}
+  def decode_gui_action(@gui_action_agent_question_action, <<offer::64, step, action, index>>)
+      when offer > 0 and step <= 4 and action <= 8 and index <= 8,
+      do: {:ok, {:agent_question_action, offer, step, action, index}}
 
   def decode_gui_action(
         @gui_action_tasks_drawer_action,
@@ -1397,6 +1407,11 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp decode_queue_intent(action, {id, revision} = row, {removed, removed_revision} = source)
        when action in [2, 3] and id > 0 and revision > 0 and removed > 0 and removed_revision > 0,
        do: {:ok, if(action == 2, do: :paste_after, else: :paste_before), row, source}
+
+  # With nothing waiting there is no row to place beside, so put back names only the removed message.
+  defp decode_queue_intent(action, {0, 0}, {removed, removed_revision} = source)
+       when action in [2, 3] and removed > 0 and removed_revision > 0,
+       do: {:ok, if(action == 2, do: :paste_after, else: :paste_before), nil, source}
 
   defp decode_queue_intent(5, {0, 0}, {0, 0}), do: {:ok, :close, nil, nil}
   defp decode_queue_intent(6, {0, 0}, {0, 0}), do: {:ok, :composer, nil, nil}

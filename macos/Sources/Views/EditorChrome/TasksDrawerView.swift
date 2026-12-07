@@ -12,8 +12,6 @@ public struct TasksDrawerView: View {
         /// `select`, an approval key (`y`, `a`, `t`, `n`), or `q` with an empty row id to close the drawer.
         case rowAction(rowID: String, action: String, offer: UInt64 = 0, targetVisible: Bool = false)
         case openActMenu(rowID: String, offer: UInt64)
-        /// An empty state's next step: the command its action names.
-        case runCommand(name: String)
     }
 
     public init(state: TasksDrawerState, sendAction: ViewActionHandler<Action>?, availableHeight: CGFloat) {
@@ -115,7 +113,7 @@ public struct TasksDrawerView: View {
             empty: empty, textColor: theme.popupFg, accentColor: theme.accent,
             selectionColor: TasksDrawerColors.selection(theme, focused: state.drawer.focused), selectedTextColor: theme.popupFg
         ) { action in
-            sendAction?(.runCommand(name: action.id))
+            sendAction?(.rowAction(rowID: "", action: "empty:\(action.id)"))
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -216,10 +214,16 @@ public struct TasksDrawerView: View {
 
     private func headerLine(_ drawer: Wire.TasksDrawer, compact: Bool) -> some View {
         HStack(spacing: Spacing.md) {
-            Text(drawer.view == .output ? "\(drawer.name) \(drawer.title)" : drawer.title)
+            Text(drawer.name)
+                .font(Typography.font(.small, design: .monospaced))
+                .foregroundStyle(theme.popupSecondaryFg)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Text(drawer.title)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.popupFg)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .anatomyPart("drawer.title", text: drawer.title, font: .emphasis)
             if !drawer.note.isEmpty {
                 Text(drawer.note)
@@ -238,16 +242,19 @@ public struct TasksDrawerView: View {
     private func countGroups(_ drawer: Wire.TasksDrawer, spacing: CGFloat) -> some View {
         HStack(spacing: spacing) {
             ForEach(Array(drawer.counts.enumerated()), id: \.offset) { _, count in
+                // Waiting and Stopped share their mark, so their counts carry the state word.
+                let shown = count.state == .waiting || count.state == .stopped ? "\(count.count) \(count.state.word)" : "\(count.count)"
                 HStack(spacing: Spacing.xs) {
                     StateMark(state: count.state)
                         .frame(width: TasksDrawerMetrics.countMarkSize, height: TasksDrawerMetrics.countMarkSize)
-                    Text("\(count.count)")
+                    Text(shown)
                         .font(Typography.font(.small, weight: .semibold))
                         .foregroundStyle(theme.popupFg)
-                        .anatomyPart("drawer.count", text: "\(count.count)", font: .small)
+                        .anatomyPart("drawer.count", text: shown, font: .small)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(count.count) \(count.state.word)")
+                .help("\(count.count) \(count.state.word)")
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -329,7 +336,7 @@ struct TasksDrawerRowView: View {
             if columns.stacked {
                 titleGroup
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: TasksDrawerMetrics.rowPitch)
+                    .frame(minHeight: TasksDrawerMetrics.rowPitch)
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.xl) {
                     stateWords
                     age
@@ -341,17 +348,19 @@ struct TasksDrawerRowView: View {
                     titleGroup
                         .frame(width: columns.leadingWidth, alignment: .leading)
                     stateWords
-                    if columns.inlineActions && !expanded && !row.actions.isEmpty {
+                    if columns.inlineActions && columns.actionWidth > 0 {
                         HStack(spacing: Spacing.xl) {
-                            ForEach(row.actions, id: \.key) { action in
-                                actionButton(action)
+                            if !expanded {
+                                ForEach(row.actions, id: \.key) { action in
+                                    actionButton(action)
+                                }
                             }
                         }
-                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(width: columns.actionWidth, alignment: .leading)
                     }
                     age
                 }
-                .frame(height: TasksDrawerMetrics.rowPitch)
+                .frame(minHeight: TasksDrawerMetrics.rowPitch)
             }
             if expanded {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
@@ -410,7 +419,7 @@ struct TasksDrawerRowView: View {
         }
         .anatomyPart("listRow")
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(row.title), \(row.words), \(row.age)")
+        .accessibilityLabel(([row.title, row.state?.word ?? "", row.words, row.age] + row.detail).joined(separator: ", "))
         .accessibilityAddTraits(row.isSelected ? .isSelected : [])
     }
 
@@ -420,7 +429,7 @@ struct TasksDrawerRowView: View {
     }
 
     private var titleGroup: some View {
-        HStack(spacing: Spacing.sm) {
+        HStack(alignment: .top, spacing: Spacing.sm) {
             if row.depth > 0 {
                 Text(row.isLastChild ? "└─" : "├─")
                     .font(Typography.font(.small, design: .monospaced))
@@ -431,8 +440,9 @@ struct TasksDrawerRowView: View {
             Text(row.title)
                 .font(Typography.font(.body, weight: .semibold))
                 .foregroundStyle(textColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .lineLimit(row.isSelected ? nil : 1)
+                .fixedSize(horizontal: false, vertical: row.isSelected)
+                .help(row.title)
                 .anatomyPart("listRow.title", text: row.title, font: .body)
         }
     }
@@ -441,8 +451,9 @@ struct TasksDrawerRowView: View {
         Text(row.words)
             .font(Typography.font(.small))
             .foregroundStyle(wordsColor)
-            .lineLimit(1)
-            .truncationMode(.tail)
+            .lineLimit(row.isSelected || row.state == .waiting ? nil : 1)
+            .fixedSize(horizontal: false, vertical: row.isSelected || row.state == .waiting)
+            .help(row.words)
             .frame(maxWidth: .infinity, alignment: .leading)
             .anatomyPart("listRow.meta", text: row.words, font: .small)
     }
@@ -693,6 +704,7 @@ struct TasksDrawerColumns {
     let leadingWidth: CGFloat
     let branchWidth: CGFloat
     let ageWidth: CGFloat
+    let actionWidth: CGFloat
     let inlineActions: Bool
     let stacked: Bool
 
@@ -731,6 +743,7 @@ struct TasksDrawerColumns {
         let canInline = !needsStack && bodyWidth >= idealLeading + stateWidth + trailingWidth + actionSpace
         inlineActions = canInline
         let reserved = stateWidth + trailingWidth + (canInline ? actionSpace : 0)
+        self.actionWidth = canInline ? actionWidth : 0
         leadingWidth = max(minimumLeading, min(idealLeading, bodyWidth - reserved))
     }
 }

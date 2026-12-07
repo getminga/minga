@@ -25,6 +25,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   alias Minga.RenderModel.UI.AgentChat
   alias Minga.RenderModel.UI.AgentChat.PromptCompletion
   alias Minga.RenderModel.UI.AgentChat.StartRemedy
+  alias Minga.RenderModel.UI.QuestionCard
 
   @op_gui_agent_chat Opcodes.gui_agent_chat()
 
@@ -247,17 +248,48 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
     [encode_section(@section_chat_queue_target, payload) | sections]
   end
 
-  @spec add_question_section([binary()], {pos_integer(), String.t()} | nil) :: [binary()]
+  @spec add_question_section([binary()], QuestionCard.t() | nil) :: [binary()]
   defp add_question_section(sections, nil), do: sections
 
-  defp add_question_section(sections, {offer, prompt}) do
+  defp add_question_section(sections, %QuestionCard{} = card) do
     payload =
       Writer.new(@command)
-      |> Writer.uint64(:question_offer, offer)
-      |> Writer.string16(:question_prompt, prompt)
+      |> Writer.uint64(:question_offer, card.offer)
+      |> Writer.uint8(:question_focused, bool_byte(card.focused))
+      |> Writer.uint8(:question_step, card.step)
+      |> Writer.uint8(:question_step_count, length(card.steps))
+      |> Writer.append(Enum.map(card.steps, &encode_question_step/1))
+      |> Writer.string16(:question_prompt, card.prompt)
+      |> Writer.uint8(:question_multi_select, bool_byte(card.multi_select))
+      |> Writer.uint8(:question_option_count, length(card.options))
+      |> Writer.append(Enum.map(card.options, &encode_question_option/1))
+      |> Writer.uint8(:question_highlight, card.highlight)
+      |> Writer.string16(:question_typed, card.typed)
+      |> Writer.uint8(:question_editing, bool_byte(card.editing))
+      |> Writer.uint16(:question_cursor, card.cursor)
+      |> Writer.string16(:question_submit_label, card.submit_label)
+      |> Writer.string16(:question_queue_note, card.queue_note)
       |> Writer.finish()
 
     [encode_section(@section_chat_question, payload) | sections]
+  end
+
+  @spec encode_question_step({String.t(), boolean()}) :: binary()
+  defp encode_question_step({header, answered}) do
+    Writer.new(@command)
+    |> Writer.string16(:question_step_header, header)
+    |> Writer.uint8(:question_step_answered, bool_byte(answered))
+    |> Writer.finish()
+  end
+
+  @spec encode_question_option(QuestionCard.option()) :: binary()
+  defp encode_question_option(option) do
+    Writer.new(@command)
+    |> Writer.string16(:question_option_label, option.label)
+    |> Writer.string16(:question_option_description, option.description)
+    |> Writer.uint8(:question_option_recommended, bool_byte(option.recommended))
+    |> Writer.uint8(:question_option_checked, bool_byte(option.checked))
+    |> Writer.finish()
   end
 
   @spec add_turn_target_section([binary()], non_neg_integer(), {String.t(), String.t()} | nil) ::

@@ -136,7 +136,7 @@ func (m Model) insetAgentLine(line string, width int) string {
 
 func (m Model) renderAgentChatPanelWithLimit(chat protocol.AgentChat, width int, limit int) []string {
 	limit = max(limit, 1)
-	empty := chat.Pending == "" && strings.TrimSpace(chat.Prompt) == "" && m.transcript.len() == 0
+	empty := chat.Question == nil && chat.Pending == "" && strings.TrimSpace(chat.Prompt) == "" && m.transcript.len() == 0
 	if limit <= 2 {
 		return m.renderAgentMainColumn(chat, width, limit, empty)
 	}
@@ -155,7 +155,9 @@ func (m Model) renderAgentMainColumn(chat protocol.AgentChat, width int, budget 
 	// Completion takes rows from the transcript, never from the composer or
 	// queue. Those surfaces retain their reported fit and pointer geometry.
 	available := budget - len(composer) - m.queueViewport.box.Height
-	completion := m.renderAgentPromptCompletion(chat.Completion, width, available)
+	note := m.questionQueueNote(chat.Question, width, available)
+	available -= len(note)
+	completion := m.renderAgentPromptCompletion(chat.Completion, width, questionCompletionBudget(chat, available))
 	if chat.Lifecycle != protocol.AgentChatConversation {
 		transcriptBudget := budget - len(composer) - len(completion)
 		lines := m.renderAgentLifecycleNotice(chat, width, transcriptBudget)
@@ -166,9 +168,10 @@ func (m Model) renderAgentMainColumn(chat protocol.AgentChat, width int, budget 
 		return append(append(lines, completion...), composer...)
 	}
 	lines := make([]string, 0, budget)
-	_, statusHeight, contentBudget, messageBudget := agentMainColumnBudgets(chat, len(composer), budget-m.queueViewport.box.Height-len(completion))
+	card := m.layoutQuestion(chat.Question, width, available-len(completion))
+	_, statusHeight, contentBudget, messageBudget := agentMainColumnBudgets(chat, len(composer), budget-m.queueViewport.box.Height-len(completion)-len(card.rows)-len(note))
 	messageCount := m.transcript.len()
-	sparse := messageCount <= 1 && chat.Pending == "" && strings.TrimSpace(chat.Prompt) == ""
+	sparse := chat.Question == nil && messageCount <= 1 && chat.Pending == "" && strings.TrimSpace(chat.Prompt) == ""
 	if chat.Pending != "" && len(lines) < contentBudget {
 		lines = append(lines, m.renderAgentNotice("◆ approval", chat.Pending, width))
 	}
@@ -192,6 +195,10 @@ func (m Model) renderAgentMainColumn(chat protocol.AgentChat, width int, budget 
 	if statusHeight > 0 {
 		lines = append(lines, m.renderAgentTranscriptSummary(chat, width))
 	}
+	for _, row := range card.rows {
+		lines = append(lines, row.text)
+	}
+	lines = append(lines, note...)
 	lines = append(lines, completion...)
 	lines = m.appendAgentQueue(lines)
 	lines = append(lines, composer...)
@@ -279,13 +286,17 @@ func (m Model) agentTranscriptPageSize() int {
 	mainWidth := max(body.Width-2, 1)
 	mainBudget := max(limit-agentPanelHeaderRows(limit), 0)
 	composerRows := agentComposerAllocation(chat, mainWidth, m.agentComposerBudget(chat, mainBudget)).height
-	completionRows := agentPromptCompletionRows(chat.Completion, mainBudget-composerRows-m.queueViewport.box.Height)
+	available := mainBudget - composerRows - m.queueViewport.box.Height
+	note := m.questionQueueNote(chat.Question, mainWidth, available)
+	available -= len(note)
+	completionRows := agentPromptCompletionRows(chat.Completion, questionCompletionBudget(chat, available))
 	if chat.Lifecycle != protocol.AgentChatConversation {
 		transcriptBudget := mainBudget - composerRows - completionRows
 		notice := m.renderAgentLifecycleNotice(chat, mainWidth, transcriptBudget)
 		return max(transcriptBudget-len(notice), 1)
 	}
-	_, _, _, messageBudget := agentMainColumnBudgets(chat, composerRows, mainBudget-m.queueViewport.box.Height-completionRows)
+	card := m.layoutQuestion(chat.Question, mainWidth, available-completionRows)
+	_, _, _, messageBudget := agentMainColumnBudgets(chat, composerRows, mainBudget-m.queueViewport.box.Height-completionRows-len(card.rows)-len(note))
 	return max(messageBudget, 1)
 }
 
@@ -330,6 +341,17 @@ func (m Model) renderAgentTranscriptSummary(chat protocol.AgentChat, width int) 
 			summary += " · "
 		}
 		summary += chat.ContextLabel
+	}
+	if chat.Title != "" && chat.ModelName != "" {
+		provider, model := splitAgentModelName(chat.ModelName)
+		if provider != "" {
+			model = provider + " / " + model
+		}
+		if summary != "" {
+			summary = model + " · " + summary
+		} else {
+			summary = model
+		}
 	}
 	return lipgloss.NewStyle().Foreground(p.Muted()).Background(p.AgentPanel()).Width(width).Render(fit(" "+summary, width))
 }
@@ -379,6 +401,10 @@ func (m Model) renderAgentHeader(chat protocol.AgentChat, width int) string {
 	muted := lipgloss.NewStyle().Foreground(p.Muted()).Background(headerBG)
 
 	title := icon + label
+	if state, ok := generated.SpineStateForAgentStatus(chat.Status); ok && chat.Title != "" {
+		token := state.Token()
+		title = lipgloss.NewStyle().Foreground(p.Role(token.Role)).Background(headerBG).Render(token.Glyph+" "+token.Word) + label
+	}
 	identity := model
 	if provider != "" && width >= 52 {
 		identity = muted.Render(provider) + muted.Render(" / ") + model
@@ -429,7 +455,7 @@ func (m Model) renderAgentHeader(chat protocol.AgentChat, width int) string {
 	if leftBudget == 0 {
 		prefix = ""
 	} else {
-		prefix = lipgloss.NewStyle().Inline(true).MaxWidth(leftBudget).Render(prefix)
+		prefix = clipWithEllipsis(prefix, leftBudget)
 	}
 	identityBudget := max(leftBudget-lipgloss.Width(prefix), 0)
 	identity = lipgloss.NewStyle().Inline(true).MaxWidth(identityBudget).Render(identity)
@@ -585,7 +611,7 @@ func agentSystemBodyLines(msg protocol.AgentChatMessage, width int) ([]string, b
 	marker, label, _ := agentSystemLabel(msg)
 	lead := gap(agentTranscriptInset) + marker + " " + label + gap(spaceXL)
 	room := width - displayWidth(lead) - agentTranscriptInset.cols()
-	separate := room < 8
+	separate := room < 8 || room < width/2
 	if separate {
 		room = width - agentTranscriptBodyIndent.cols() - agentTranscriptInset.cols()
 	}
@@ -757,9 +783,15 @@ func (m Model) renderAgentToolMessage(msg protocol.AgentChatMessage, width int) 
 	} else if msg.SourceLink != nil {
 		lines = []string{m.renderAgentSourceStep(msg, lead, width)}
 	} else {
-		label := strings.Join(strings.Fields(agentToolStepText(msg)), " ")
-		text := lipgloss.NewStyle().Foreground(p.AgentText()).Background(surface).Render(clipWithEllipsis(label, agentTranscriptTextWidth(width, lead)))
-		lines = []string{lipgloss.NewStyle().Background(surface).Width(width).Render(fitStyled(lead+text, width))}
+		base := lipgloss.NewStyle().Background(surface)
+		body := base.Foreground(p.AgentText())
+		for index, text := range agentToolStepRows(msg, width) {
+			head := lead
+			if index != 0 {
+				head = strings.Repeat(" ", displayWidth(lead))
+			}
+			lines = append(lines, fitAgentTranscriptRow(head+body.Render(text), width, base))
+		}
 	}
 
 	if agentToolOffersRetainedOutput(msg) {
@@ -912,6 +944,14 @@ func agentToolStepText(msg protocol.AgentChatMessage) string {
 		return msg.Step
 	}
 	return nonEmpty(msg.Summary, msg.Name)
+}
+
+// A step is one sentence, not necessarily one screen row. Preserve the
+// interrupted operation's full name when the conversation split is narrow.
+func agentToolStepRows(msg protocol.AgentChatMessage, width int) []string {
+	label := strings.Join(strings.Fields(agentToolStepText(msg)), " ")
+	room := max(width-agentProseRailWidth-agentTranscriptInset.cols(), 1)
+	return agentWrappedText(label, room)
 }
 
 type agentToolPresentation struct {
@@ -1220,6 +1260,8 @@ func agentComposerTitle(chat protocol.AgentChat) string {
 		return "Running..."
 	case 3:
 		return "Error"
+	case 7:
+		return generated.StateStopped.Token().Word
 	default:
 		return "Prompt"
 	}

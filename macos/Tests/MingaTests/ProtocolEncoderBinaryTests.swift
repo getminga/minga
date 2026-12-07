@@ -31,6 +31,29 @@ private func captureFrame(_ action: (ProtocolEncoder) -> Void) -> Data {
     return raw.subdata(in: 4..<(4 + len))
 }
 
+@Suite("Encoder Binary: Agent Question")
+struct EncoderAgentQuestionTests {
+    @Test("A question click carries the displayed offer, displayed step, action and index",
+          arguments: [(AgentQuestionOffer.Action.choose, UInt8(0)), (.step, 1), (.submit, 2),
+                      (.decline, 3), (.later, 4), (.previousRow, 5), (.nextRow, 6), (.type, 7), (.confirm, 8)])
+    func questionAction(action: AgentQuestionOffer.Action, code: UInt8) {
+        let payload = captureFrame {
+            #expect($0.send(.agentQuestionAction(offer: 0x0102_0304_0506_0708, step: 2, action: action, index: 3)).wasAccepted)
+        }
+        #expect(payload == Data([OP_GUI_ACTION, 0x6C, 1, 2, 3, 4, 5, 6, 7, 8, 2, code, 3]))
+    }
+
+    @Test("A question action without an offer is not sent; only its warning log reaches the wire")
+    func rejectMissingOffer() {
+        let wire = captureWire {
+            #expect(!$0.send(.agentQuestionAction(offer: 0, step: 0, action: .decline, index: 0)).wasAccepted)
+        }
+        let payloadSize = wire.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+        #expect(wire.count == 4 + payloadSize)
+        #expect(wire.dropFirst(4).first == OP_LOG_MESSAGE)
+    }
+}
+
 @Suite("Encoder Binary: Review")
 struct EncoderTaskReviewTests {
     @Test("Field presses preserve reserved logical lines and the displayed offer")
@@ -579,17 +602,25 @@ struct EncoderGUIActionTests {
 
     @Test("hover footer decoder preserves the independent Actions and Focus bits")
     func hoverOfferLayout() throws {
-        let data = Data([OP_GUI_HOVER_ACTION, 0, 14, 1, 0xE1, 2, 3, 4, 5, 6, 7, 8, 0x03, 0, 0, 0, 0])
+        let data = Data([OP_GUI_HOVER_ACTION, 0, 18, 1, 0xE1, 2, 3, 4, 5, 6, 7, 8, 0x03, 0, 0, 0, 0, 0, 2, 0x67, 0x2E])
         let (command, used) = try decodeCommand(data: data, offset: 0)
         #expect(used == data.count)
         guard case .guiHoverAction(let offer) = command else {
             Issue.record("Expected hover offer")
             return
         }
-        #expect(offer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canFocusDocument: true, openLabel: ""))
+        #expect(offer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canFocusDocument: true, openLabel: "", actionsKey: "g."))
         #expect(throws: ProtocolDecodeError.self) {
             _ = try decodeCommand(data: Data(data.dropLast()), offset: 0)
         }
+        var focused = data
+        focused[12] = 0x1d
+        let (focusedCommand, _) = try decodeCommand(data: focused, offset: 0)
+        guard case .guiHoverAction(let focusedOffer) = focusedCommand else {
+            Issue.record("Expected focused hover offer")
+            return
+        }
+        #expect(focusedOffer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: "", actionsKey: "g."))
     }
 
     @Test("hover footer decoder keeps the Open verb and its key apart")
@@ -597,6 +628,7 @@ struct EncoderGUIActionTests {
         var data = Data([OP_GUI_HOVER_ACTION, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 0])
         data.append(contentsOf: [0, 4] + Array("Open".utf8))
         data.append(contentsOf: [0, 3] + Array("↩".utf8))
+        data.append(contentsOf: [0, 0])
         data[2] = UInt8(data.count - 3)
         let (command, used) = try decodeCommand(data: data, offset: 0)
         #expect(used == data.count)

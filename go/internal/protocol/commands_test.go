@@ -910,6 +910,37 @@ func TestDecodeFileTreeChromeRows(t *testing.T) {
 	}
 }
 
+func TestDecodeFileTreeEmptyCloseHint(t *testing.T) {
+	body := []byte{4, fileTreeVisibleFlag | fileTreeFocusedFlag, 2}
+	body = append(body, u32Bytes(7)...)
+	body = append(body, string16("")...)
+	body = append(body, string16("/repo")...)
+	body = append(body, 0, 30, 0, 0, 0, 0)
+	body = append(body, 0) // empty glyph
+	body = append(body, string16("Empty folder")...)
+	body = append(body, string16("Make a file")...)
+	body = append(body, 0, 1) // selected, action count
+	action := func(id, key, label string) {
+		body = append(body, byte(len(id)))
+		body = append(body, id...)
+		body = append(body, string16(key)...)
+		body = append(body, string16(label)...)
+	}
+	action("tree_new_file", "a", "New file")
+	action("tree_close:7", "q", "close")
+	packet := append([]byte{generated.OPGuiFileTree}, u32Bytes(uint32(len(body)))...)
+	packet = append(packet, body...)
+	command, err := DecodeCommand(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := command.Chrome.Tree
+	if tree.Empty == nil || len(tree.Empty.Actions) != 1 || tree.Empty.Actions[0].ID != "tree_new_file" ||
+		tree.CloseHint == nil || *tree.CloseHint != (generated.EmptyListAction{ID: "tree_close:7", Key: "q", Label: "close"}) {
+		t.Fatalf("empty tree did not preserve the separate exit: %+v", tree)
+	}
+}
+
 func TestDecodeStatusChrome(t *testing.T) {
 	identity := section(0x01, []byte{0, 2, 0})
 	cursor := section(0x02, []byte{0, 0, 0, 12, 0, 0, 0, 8, 0, 0, 0, 90})
@@ -1729,13 +1760,19 @@ func TestDecodeTransientOverlayChrome(t *testing.T) {
 	// The native Focus bit must not hide the terminal's existing actions.
 	actionPayload := append([]byte{1, 0, 0, 0, 0, 0, 0, 0, 42, 0x03}, string16("Open docs")...)
 	actionPayload = append(actionPayload, string16("↩")...)
+	actionPayload = append(actionPayload, string16("g.")...)
 	action := append([]byte{generated.OPGuiHoverAction, 0, byte(len(actionPayload))}, actionPayload...)
 	command, err = DecodeCommand(action)
 	if err != nil {
 		t.Fatalf("DecodeCommand hover action returned error: %v", err)
 	}
-	if command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, OpenLabel: "Open docs", OpenKey: "↩"}) {
+	if command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, FocusDocument: true, OpenLabel: "Open docs", OpenKey: "↩", ActionsKey: "g."}) {
 		t.Fatalf("hover action decoded incorrectly: %+v", command.Chrome.HoverAction)
+	}
+	action[12] = 0x1d
+	command, err = DecodeCommand(action)
+	if err != nil || command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, CopyDocument: true, CloseDocument: true, DocumentLinks: true, OpenLabel: "Open docs", OpenKey: "↩", ActionsKey: "g."}) {
+		t.Fatalf("focused hover capabilities decoded incorrectly: %+v, %v", command.Chrome.HoverAction, err)
 	}
 
 	param := append(string16("arg"), string16("argument docs")...)

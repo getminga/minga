@@ -21,6 +21,12 @@ public struct AgentChatHeaderView: View {
         VStack(spacing: 0) {
             if !state.title.isEmpty {
                 HStack {
+                    if let status = state.status.spineState {
+                        Text(status.word)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.agentSecondaryFg)
+                            .fixedSize()
+                    }
                     Text(state.title)
                         .font(Typography.font(.emphasis))
                         .foregroundStyle(theme.agentTextFg)

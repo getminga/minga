@@ -693,21 +693,12 @@ defmodule MingaEditor.Commands.Search do
 
   @doc "Opens project search with an explicitly admitted recovery query, without consulting another offer."
   @spec open_project_search(state(), String.t() | nil) :: state()
-  def open_project_search(state, query) do
-    %{
-      state
-      | workspace:
-          MingaEditor.Session.State.transition_mode(
-            state.workspace,
-            :search_prompt,
-            %Minga.Mode.SearchPromptState{input: query || ""}
-          )
-    }
-  end
+  def open_project_search(state, query),
+    do: MingaEditor.UI.Picker.ProjectSearchSource.search(state, query || "")
 
   commands(@command_specs)
 
-  # A query a notice offered (a buffer search that found nothing) starts the prompt.
+  # A query a notice offered (a buffer search that found nothing) seeds the picker.
   command(:search_project, "Search across project files",
     requires_buffer: false,
     execute: fn state ->

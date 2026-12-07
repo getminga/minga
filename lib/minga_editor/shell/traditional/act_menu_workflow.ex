@@ -11,7 +11,6 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias Minga.LSP.SyncServer
   alias Minga.Project.FileTree
   alias Minga.Mode.VisualState
-  alias Minga.Keymap.Active
   alias Minga.RenderModel.UI.ActMenu, as: Model
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
   alias MingaEditor.Agent.DraftSave
@@ -259,6 +258,25 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @spec open_file(State.t(), Model.anchor() | nil) :: State.t()
   def open_file(%State{} = state, anchor) do
     if available?(state), do: open_current_file(state, anchor), else: state
+  end
+
+  @doc "Opens the existing Act menu on an exact presented modeline change."
+  @spec open_presented(State.t(), Window.id(), pid(), BufferProcess.review_selection()) ::
+          State.t()
+  def open_presented(state, window, buffer, {:presented_cursor, version, _, _} = selection) do
+    if available?(state) do
+      with %CursorContext{version: ^version} = cursor <- Buffer.cursor_context(buffer),
+           {:ok, _, _, _, _} = offer <- Buffer.prepare_review_with_extent(buffer, selection) do
+        source = {window, buffer, version, CursorContext.position(cursor)}
+        open_review(state, :caret, source, offer, :notice)
+      else
+        _stale -> stale(state)
+      end
+    else
+      state
+    end
+  catch
+    :exit, _gone -> stale(state)
   end
 
   @doc "Opens the normal file Act menu on the exact position offered by a code hover."
@@ -724,11 +742,12 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     title = review_title(subject, extent, selection_extent, count)
 
     exact_shortcuts? = direct_review_target?(file, target, continuation)
-    keymap = state.interaction.keymap_server
-    keep_hint = if exact_shortcuts?, do: Active.leader_key(:keep_minga_change, keymap), else: ""
+
+    keep_hint =
+      if exact_shortcuts?, do: InFileReview.source_key(state, :keep_minga_change), else: ""
 
     reject_hint =
-      if exact_shortcuts?, do: Active.leader_key(:reject_minga_change, keymap), else: ""
+      if exact_shortcuts?, do: InFileReview.source_key(state, :reject_minga_change), else: ""
 
     lead = [
       {section, "y", "Keep #{changes}", keep_hint, keep_consequence(extent, reversal, selection?),
@@ -878,7 +897,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         path when is_binary(path) ->
           [
             {"This file", "l", "Copy file:line link", "", "", false, {:review, :copy_link}},
-            attach_file_diagnostics()
+            attach_file_diagnostics(state)
           ] ++ if(selection?, do: [], else: blame_rows(state, buffer, "b"))
 
         nil ->
@@ -888,7 +907,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     minga =
       if selection?,
         do: [],
-        else: [{"Anywhere", "a", "Ask Minga about this", "SPC a ?", "", false, {:review, :ask}}]
+        else: [
+          {"Anywhere", "a", "Ask Minga about this", InFileReview.source_key(state, :inline_ask),
+           "", false, {:review, :ask}}
+        ]
 
     rows ++ conversation ++ selection ++ file_rows ++ minga
   end
@@ -944,7 +966,9 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       end
 
     editing =
-      if is_binary(cursor.file_path), do: [attach_file_diagnostics() | editing], else: editing
+      if is_binary(cursor.file_path),
+        do: [attach_file_diagnostics(state) | editing],
+        else: editing
 
     links =
       if language_server? and not selection? do
@@ -1010,11 +1034,9 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         do: [{"This selection", "C", "Copy selection", "y", "", false, {:clipboard, :copy}}],
         else: []
 
-    keymap = state.interaction.keymap_server
-
     ask =
-      {"This selection", "a", "Ask Minga about selection", Active.leader_key(:inline_ask, keymap),
-       "", false, {:command, :inline_ask}}
+      {"This selection", "a", "Ask Minga about selection",
+       InFileReview.source_key(state, :inline_ask), "", false, {:command, :inline_ask}}
 
     attach =
       {"This selection", "A", "Attach selection to Agent draft", "", "", false,
@@ -1025,8 +1047,8 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         []
       else
         [
-          {"This selection", "e", "Rewrite selection", Active.leader_key(:inline_edit, keymap),
-           "", false, {:command, :inline_edit}},
+          {"This selection", "e", "Rewrite selection",
+           InFileReview.source_key(state, :inline_edit), "", false, {:command, :inline_edit}},
           {"This selection", "c", "Comment", "gc", "", false,
            {:command, :comment_visual_selection}},
           {"This selection", "f", "Format selection", "=", "Reindent selected lines", false,
@@ -1050,18 +1072,18 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     if Minga.Git.Tracker.tracked?(buffer) and
          match?({:ok, _}, Minga.Command.lookup(:git_blame_line)) do
       [
-        {"This file", key, "Blame this line",
-         Active.leader_key(:git_blame_line, state.interaction.keymap_server), "", false,
-         {:command, :git_blame_line}}
+        {"This file", key, "Blame this line", InFileReview.source_key(state, :git_blame_line), "",
+         false, {:command, :git_blame_line}}
       ]
     else
       []
     end
   end
 
-  @spec attach_file_diagnostics() :: ActMenu.choice()
-  defp attach_file_diagnostics do
-    {"This file", "d", "Attach file diagnostics to Agent draft", "SPC a x d", "", false,
+  @spec attach_file_diagnostics(State.t()) :: ActMenu.choice()
+  defp attach_file_diagnostics(state) do
+    {"This file", "d", "Attach file diagnostics to Agent draft",
+     InFileReview.source_key(state, :agent_attach_diagnostics), "", false,
      :attach_file_diagnostics}
   end
 
@@ -1118,7 +1140,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         {:review, {_, buffer, _, _}, target, count, continuation} = source
       ) do
     if source_current?(state, source) do
-      InFileReview.decide_offer(state, buffer, target, :reject, count, continuation)
+      MingaEditor.Shell.Traditional.RejectWorkflow.reject_offer(
+        state,
+        buffer,
+        target,
+        count,
+        continuation
+      )
     else
       stale(state)
     end
@@ -1143,10 +1171,23 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp perform(
          state,
          {:review, {_, buffer, _, _}, target, count, continuation},
-         {:review, decision}
-       )
-       when decision in [:keep, :reject],
-       do: InFileReview.decide_offer(state, buffer, target, decision, count, continuation)
+         {:review, :keep}
+       ),
+       do: InFileReview.decide_offer(state, buffer, target, :keep, count, continuation)
+
+  defp perform(
+         state,
+         {:review, {_, buffer, _, _}, target, count, continuation},
+         {:review, :reject}
+       ),
+       do:
+         MingaEditor.Shell.Traditional.RejectWorkflow.reject_offer(
+           state,
+           buffer,
+           target,
+           count,
+           continuation
+         )
 
   defp perform(state, {:review, file, target, _, _}, {:review, :preview}),
     do: ActMenuReviewDiff.open(state, file, target)

@@ -82,6 +82,9 @@ final class EditorNSView: MTKView {
         let peekWindowID: UInt16?
         let peekComposerToken: String?
         let parentComposerPresentation: UInt64?
+        let questionOffer: UInt64?
+        let questionStep: UInt8?
+        let questionEditing: Bool
         let actMenuOfferID: UInt64?
         let tasksKeyOrigin: TasksKeyOrigin?
     }
@@ -3802,6 +3805,7 @@ final class EditorNSView: MTKView {
         }
         let chat = dispatcher.guiState.agentChatState
         let parentComposerOwnsText = chat.visible && chat.promptFocused && chat.promptPresentation != 0
+        let question = chat.visible && chat.question?.focused == true ? chat.question : nil
         let documentPresentation = surface.flatMap { surface -> UInt64? in
             guard focusOwner?.surface == 0, minibufferMode == nil, !parentComposerOwnsText, peek == nil,
                   focusOwner?.windowID == UInt32(surface.windowId),
@@ -3822,6 +3826,9 @@ final class EditorNSView: MTKView {
             peekWindowID: peek?.windowID,
             peekComposerToken: peek?.token,
             parentComposerPresentation: parentComposerOwnsText ? chat.promptPresentation : nil,
+            questionOffer: question?.offer,
+            questionStep: question?.step,
+            questionEditing: question?.editing == true,
             actMenuOfferID: actMenuOfferID,
             tasksKeyOrigin: tasksKeyOrigin
         )
@@ -3877,6 +3884,7 @@ final class EditorNSView: MTKView {
         guard let owner = focusPolicy.focusOwnerState.decodedOwner, owner.ownsAgentConversation,
               owner.windowID == UInt32(peek.metadata.parentWindowID), peek.metadata.parentWindowID != 0,
               gui.agentChatState.visible, !gui.agentChatState.promptFocused,
+              gui.agentChatState.question?.focused != true,
               !gui.whichKeyState.visible else { return false }
         if codepoint == 9 { return peek.selectNextVisibleStep() }
         guard let token = peek.visibleSelectedStep else { return false }
@@ -4018,6 +4026,7 @@ final class EditorNSView: MTKView {
     private func spaceLeaderShouldTreatSpaceLiterally() -> Bool {
         if Self.statusModeUsesLiteralSpace(statusMode: statusBarState?.mode) { return true }
         if dispatcher.guiState.subagentPeekState.metadata.pane?.editing == true { return true }
+        if dispatcher.guiState.agentChatState.question?.focused == true { return true }
         return optimisticTextInputMode
     }
 

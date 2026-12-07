@@ -469,6 +469,37 @@ func TestPickerFitCountsTheNextStepRowsUnderTheEmptyHeader(t *testing.T) {
 	}
 }
 
+func TestPickerFitDocumentedExtensionsUsesOnlyItsRecoveryRows(t *testing.T) {
+	for _, size := range []struct{ width, height uint16 }{{80, 24}, {120, 40}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			model, _ := fitPicker(t, size.width, size.height, 2, 7)
+			payload := model.chrome[generated.OPGuiPicker]
+			picker := &payload.Picker
+			picker.Title = "Extensions"
+			picker.ListKeys = true
+			picker.Empty = &generated.EmptyList{Title: "No extensions installed.", Why: "Extensions add languages, tools and commands."}
+			picker.Items[0].Label, picker.Items[0].Annotation = "Browse documented extensions", "↩"
+			picker.Items[1].Label, picker.Items[1].Annotation = "Open your config", "SPC f p"
+			model.chrome[generated.OPGuiPicker] = payload
+			popup := model.pickerPopupModel()
+			lines := stripLines(popup.renderPicker(*picker, protocol.PickerPreview{}))
+			text := strings.Join(lines, "\n")
+			for _, want := range []string{picker.Empty.Title, picker.Empty.Why, "Browse documented extensions", "↩", "Open your config", "SPC f p"} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("missing %q:\n%s", want, text)
+				}
+			}
+			// The action rows sit immediately above the help row, without a padded result viewport.
+			if !strings.Contains(lines[len(lines)-2], "Open your config") {
+				t.Fatalf("empty movement space between recovery actions and help:\n%s", text)
+			}
+			if fit, ok := model.pickerFit(); !ok || fit.Rows != 2 {
+				t.Fatalf("fit must count both recovery rows: %+v, present=%v", fit, ok)
+			}
+		})
+	}
+}
+
 func TestLongProjectSearchLeavesEveryNextStepVisibleOnAShortTerminal(t *testing.T) {
 	model, _ := fitPicker(t, 80, 24, 3, 3)
 	payload := model.chrome[generated.OPGuiPicker]
@@ -491,5 +522,128 @@ func TestLongProjectSearchLeavesEveryNextStepVisibleOnAShortTerminal(t *testing.
 	}
 	if fit, ok := model.pickerFit(); !ok || fit.Rows != 3 {
 		t.Fatalf("the picker should report its three visible next steps, got %+v, present=%v", fit, ok)
+	}
+}
+
+func TestLongProjectSearchKeepsQueryCountScopeAndFlagsAtBothWidths(t *testing.T) {
+	for _, size := range [][2]uint16{{80, 24}, {120, 40}} {
+		model, _ := fitPicker(t, size[0], size[1], 3, 3)
+		payload := model.chrome[generated.OPGuiPicker]
+		picker := &payload.Picker
+		picker.Title = "Search project"
+		picker.Query = "limit_lable"
+		picker.Empty = &generated.EmptyList{
+			Title: "No results in 9 files for “limit_lable”.",
+			Why:   "Ignored and hidden files were skipped.\nKeep typing to change the query.\nRoot: /project",
+		}
+		labels := []string{"Search ignored files too", "Search hidden files too", "Search all files"}
+		flags := []string{"-- -u", "--hidden", "-- -uu"}
+		for i := range labels {
+			picker.Items[i].Label = labels[i]
+			picker.Items[i].Annotation = flags[i]
+		}
+		model.chrome[generated.OPGuiPicker] = payload
+		text := ansi.Strip(model.View().Content)
+		for _, want := range []string{"Search project limit_lable", "No results in 9 files", "Ignored and hidden files were skipped.", "Keep typing to change the query.", "Root: /project"} {
+			if !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
+				t.Fatalf("%v: missing %q:\n%s", size, want, text)
+			}
+		}
+		for i, label := range labels {
+			found := false
+			for _, line := range strings.Split(text, "\n") {
+				if strings.Contains(line, label) && strings.Contains(line, flags[i]) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("%v: action %q %q not visible on one line:\n%s", size, label, flags[i], text)
+			}
+		}
+		if fit, ok := model.pickerFit(); !ok || fit.Rows != 3 {
+			t.Fatalf("%v: wrong fit %+v", size, fit)
+		}
+	}
+}
+
+// The switcher's no-match keeps its coverage line and its Root line, each on one row, when the drawer is short.
+// A root that fits stays whole; a longer one is cut from the left so the project's own folder stays visible.
+func TestPickerFitSwitcherNoMatchKeepsCoverageAndRoot(t *testing.T) {
+	const coverage = "Searched 1,204 files in this project. Ignored files were skipped."
+	short := "/home/me/code/ledger"
+	long := "/home/me/" + strings.Repeat("nested-folder/", 12) + "ledger"
+	labels := []string{"Create lib/ledger/search/chrome_stat_test", "Search the project for chrome_stat_test", "Search ignored files too"}
+	for _, size := range [][2]uint16{{80, 24}, {120, 40}} {
+		for _, root := range []string{short, long} {
+			for _, compact := range []bool{false, true} {
+				name := fmt.Sprintf("%dx%d root=%d compact=%v", size[0], size[1], len(root), compact)
+				model, _ := fitPicker(t, size[0], size[1], 3, 3)
+				payload := model.chrome[generated.OPGuiPicker]
+				picker := &payload.Picker
+				picker.Presentation = protocol.PickerSwitcher
+				picker.Query = "chrome_stat_test"
+				title := "Nothing matches “chrome_stat_test”."
+				if compact {
+					// A query wider than the terminal leaves the header one row per line.
+					title = "Nothing matches “" + strings.Repeat("chrome_stat_test ", 200) + "”."
+				}
+				picker.Empty = &generated.EmptyList{Title: title, Why: coverage + "\nRoot: " + root}
+				for i, label := range labels {
+					picker.Items[i].Label = label
+				}
+				model.chrome[generated.OPGuiPicker] = payload
+				lines := strings.Split(ansi.Strip(model.View().Content), "\n")
+
+				if !anyLine(lines, func(l string) bool { return strings.Contains(l, coverage) }) {
+					t.Fatalf("%s: the coverage line must be whole on one row:\n%s", name, strings.Join(lines, "\n"))
+				}
+				rootRow := anyLine(lines, func(l string) bool { return strings.Contains(l, "Root: "+root) })
+				cutRow := anyLine(lines, func(l string) bool {
+					return strings.Contains(l, "Root: …") && strings.Contains(l, "nested-folder/ledger")
+				})
+				switch {
+				case root == short && !rootRow:
+					t.Fatalf("%s: a root that fits must stay whole:\n%s", name, strings.Join(lines, "\n"))
+				case root == long && compact && !cutRow:
+					t.Fatalf("%s: a long root must be cut from the left, keeping its end:\n%s", name, strings.Join(lines, "\n"))
+				case root == long && !compact && !rootRow && !cutRow && !strings.Contains(strings.Join(lines, ""), "ledger"):
+					t.Fatalf("%s: the root line is missing:\n%s", name, strings.Join(lines, "\n"))
+				}
+				for _, label := range labels {
+					if !anyLine(lines, func(l string) bool { return strings.Contains(l, label) }) {
+						t.Fatalf("%s: next step %q is hidden:\n%s", name, label, strings.Join(lines, "\n"))
+					}
+				}
+				if fit, ok := model.pickerFit(); !ok || fit.Rows != 3 {
+					t.Fatalf("%s: wrong fit %+v", name, fit)
+				}
+			}
+		}
+	}
+}
+
+func anyLine(lines []string, match func(string) bool) bool {
+	for _, line := range lines {
+		if match(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFitLineCutsALongFinalTokenFromTheLeft(t *testing.T) {
+	cases := []struct {
+		line  string
+		width int
+		want  string
+	}{
+		{"Root: /a/b", 20, "Root: /a/b"},
+		{"Root: /home/me/code/ledger", 20, "Root: …/code/ledger"},
+		{"Searched 3 files in this project.", 20, "Searched 3 files in…"},
+	}
+	for _, c := range cases {
+		if got := fitLine(c.line, c.width); got != c.want || ansi.StringWidth(got) > c.width {
+			t.Errorf("fitLine(%q, %d) = %q, want %q", c.line, c.width, got, c.want)
+		}
 	}
 }

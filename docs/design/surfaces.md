@@ -74,9 +74,11 @@ Lists open in a bottom drawer: the tasks list, the review, diagnostics, the swit
 While a prompt has focus (find file, project search, new task, rename, the command line), typing always edits the query. Actions are reached by moving into the list: `⌃J` / `⌃K` or the arrows to move, `↩` to run, or a click. Prompts never use chords that collide with text editing (`⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` beyond list movement).
 
 - **No results become next steps.** When project search finds nothing, the result list shows rows such as "Search ignored files too  `-- -u`", "Search hidden files too  `--hidden`", "Search all files  `-- -uu`". The first is preselected. Each row shows the ripgrep flag it adds, so the menu teaches the Doom/consult syntax (`query -- -uu`), which also works typed directly.
+- The project search picker keeps its query editable after a scan and reruns it as you type. An empty result names the completed scan's file count, the authorized root and what coverage excluded, then tells you to keep typing. If the search tool cannot report a file count, say so instead of guessing.
 - **Only widen what was skipped.** A search that included ignored files offers to include hidden files, not to repeat the same scan under another name. If both were included, the result offers to edit the search. The `grep` fallback includes both and requires `rg` for queries with options.
 - **Search and Create use the open directory workspace.** A file-only session does not authorize a recursive search. Create accepts paths relative to the workspace and refuses paths that would leave it, including through a symlink.
-- **No match in the switcher** offers "Create the file" and "Search the project for it" as rows.
+- **No match in the switcher** says what it searched (the project's file count and root, and whether ignored files were skipped, or only the open buffers when there is no project) and offers Create with the exact path, "Search the project for it" and, when ignored files were skipped, "Search ignored files too" as rows.
+- **No extensions installed** offers "Browse documented extensions" first, which opens the shipped configuration documentation in read-only Help, and "Open your config" second. Browse is a row action, not the `SPC h e l` installed-list chord.
 
 ## Hover
 
@@ -167,6 +169,8 @@ An underlined filename beside a completed edit opens that exact local project fi
 The composer is a real buffer. It starts in Insert; `↩` or ⌘↩ sends from Insert and Normal, and queues the next message while Minga works; `⌃↩` (or `⌃X ⌃S` from any terminal) sends now, steering a working turn; `⌥↩` is a newline in Insert; ⌘. stops. `:chat_enter_sends false` makes `↩` a newline in Insert, `⌥↩` the queue key and Normal-mode `↩` steer. Its key hints appear only while it has focus.
 
 `*minga-queue*` sits between the transcript and the composer. It appears when there is a message waiting or removed, or when `SPC a q q` focuses it. Each row is a whole message with its attachments. `dd` removes it, `p` or `P` puts it back after or before another row in the same queue, and `↩` moves it into the local composer for editing. In a remote conversation, `↩` opens a separate editor and keeps the message queued. `q` returns focus to the composer or transcript. The list scrolls within its block rather than pushing the composer off screen.
+
+The selected message is marked at the start of its row (`›` in the terminal, a bar on macOS) as well as highlighted across the whole row, and its preview wraps over up to four lines, followed by its attachment count. The header teaches `dd` remove, `↩` edit and `q` close for the selected message, and adds `p` put back after and `P` put back before only when the newest removal can go back beside it. With nothing removed, or when the removal belongs to the other queue, no put-back key is shown. With nothing waiting but a removal kept, the header reads "Nothing queued" and offers `p` put back; the key and a click on it put the newest removal back into its empty queue.
 
 While the queue has focus, both frontends keep its name near the start of the modeline, after the mode and any needs-you segment, even if the normal filename segment is hidden or on the right. If the conversation disconnects, the queue releases keyboard focus and hides. Reconnecting shows pending messages without focusing them.
 

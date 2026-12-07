@@ -95,6 +95,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     {resident_messages, resident_truncated?, transcript_epoch} = resident_transcript(ctx)
     stop_target = bound_turn(shell_agent.stop_target, session)
     continue_target = bound_turn(shell_agent.continue_target, session)
+    status = chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation)
 
     %AgentChat{
       visible?: true,
@@ -103,8 +104,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       lifecycle: presentation,
       lifecycle_headline: lifecycle_headline(lifecycle),
       draft_note: draft_note(lifecycle, visible_rows, ctx.intent.frame.editing_model),
-      status: chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation),
-      model_name: UIState.model_label(agent_ui),
+      status: status,
+      model_name: model_name(agent_ui, status),
       thinking_level: panel.thinking_level,
       prompt: prompt_text,
       prompt_line_count: length(projection.lines),
@@ -115,7 +116,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       prompt_presentation: submission_generation(ctx.prompt),
       draft_attachment_count: attachment_count(agent_ui.draft_save),
       draft_attachment_offer: DraftSave.attachment_offer(agent_ui.draft_save),
-      pending_question: pending_question(shell_agent.pending_question, session),
+      pending_question:
+        pending_question(
+          shell_agent.pending_question,
+          session,
+          question_focused?(ctx, panel),
+          agent_ui.queue
+        ),
       stop_target: stop_target,
       continue_target: continue_target,
       queue_target: queue_target(shell_agent.queue_target, agent_ui.draft_save, session),
@@ -402,11 +409,27 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp chat_status(_shell, _ui, {:failed, _reason, _remedy}, _conversation), do: :needs_you
   defp chat_status(_shell, _ui, _unavailable, _conversation), do: :idle
 
+  # A running or stopped turn may not have reported a model identity. Preserve
+  # known names and explicit resolver problems without claiming discovery.
+  @spec model_name(UIState.t(), atom()) :: String.t()
+  defp model_name(ui, status) when status in [:thinking, :tool_executing, :stopped] do
+    if UIState.model_resolving?(ui), do: "Model unknown", else: UIState.model_label(ui)
+  end
+
+  defp model_name(ui, _status), do: UIState.model_label(ui)
+
   # The composer has the keys only while it is focused and nothing (a picker, an
   # overlay) holds them above it.
   @spec composer_focused?(Context.t(), Panel.t()) :: boolean()
   defp composer_focused?(ctx, panel) do
     ctx.workspace.keymap_scope != :subagent_peek and panel.input_focused and
+      ctx.intent.frame.focus_owner.responder == :editor_view and
+      ctx.intent.frame.focus_owner.surface == :agent
+  end
+
+  @spec question_focused?(Context.t(), Panel.t()) :: boolean()
+  defp question_focused?(ctx, panel) do
+    ctx.workspace.keymap_scope == :agent and not panel.input_focused and
       ctx.intent.frame.focus_owner.responder == :editor_view and
       ctx.intent.frame.focus_owner.surface == :agent
   end
@@ -433,7 +456,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp focused_composer_hints(ctx, stoppable?, continuable?) do
     AgentScope.composer_key_hints(
       composer_focus(ctx.intent.frame.editing_model, ctx.workspace.editing.mode),
-      native_gui: MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
+      native_gui:
+        ctx.intent.frame.backend != :gtk and
+          MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
       busy: busy?(ctx.intent.frame.shell_state),
       enter_sends: ctx.intent.frame.chat_enter_sends,
       ctrl_enter: ctx.intent.frame.ctrl_enter,
@@ -475,15 +500,27 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp pending_approval(_approval, _session), do: nil
 
-  @spec pending_question(PendingQuestion.t() | nil, pid() | nil) ::
-          {pos_integer(), String.t()} | nil
-  defp pending_question(
-         %PendingQuestion{session: session, offer: offer, question: question},
-         session
-       ),
-       do: {offer, question.prompt}
+  @spec pending_question(
+          PendingQuestion.t() | nil,
+          pid() | nil,
+          boolean(),
+          MingaEditor.Agent.QueueSurface.t()
+        ) ::
+          Minga.RenderModel.UI.QuestionCard.t() | nil
+  defp pending_question(%PendingQuestion{session: session} = pending, session, focused, queue) do
+    card = PendingQuestion.card(pending, focused)
+    target = pending.target
 
-  defp pending_question(_question, _session), do: nil
+    case queue.contents do
+      %{queued_during_question: ^target} ->
+        %{card | queue_note: "Queued until you answer Minga's question"}
+
+      _ ->
+        card
+    end
+  end
+
+  defp pending_question(_question, _session, _focused, _queue), do: nil
 
   @spec bound_turn({pid(), {String.t(), String.t()}} | nil, pid() | nil) ::
           {String.t(), String.t()} | nil

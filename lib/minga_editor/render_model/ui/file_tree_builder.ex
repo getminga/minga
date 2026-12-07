@@ -3,10 +3,12 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
 
   alias Minga.Buffer
   alias Minga.Diagnostics, as: DiagnosticStore
+  alias Minga.Keymap.Scope
   alias Minga.Language
   alias Minga.LSP.SyncServer
   alias Minga.Project.FileTree
   alias Minga.RenderModel.UI.FileTree, as: FileTreeModel
+  alias Minga.RenderModel.UI.EmptyList.Action
   alias Minga.RenderModel.UI.FileTree.Editing, as: FileTreeEditingModel
   alias Minga.RenderModel.UI.FileTree.Flags, as: FileTreeFlagsModel
   alias Minga.RenderModel.UI.FileTree.Row, as: FileTreeRowModel
@@ -37,6 +39,9 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
 
       {:ready, %FileTree{entries: nil}} ->
         build_state(file_tree, :loading)
+
+      {:empty, _tree} ->
+        build_empty(file_tree, ctx)
 
       {status, _tree} ->
         build_state(file_tree, status)
@@ -87,18 +92,29 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
     }
   end
 
-  @spec build_state(FileTreeState.t(), FileTreeState.status()) :: FileTreeModel.t()
-  defp build_state(%FileTreeState{} = file_tree, :empty) do
+  @spec build_empty(FileTreeState.t(), Context.t()) :: FileTreeModel.t()
+  defp build_empty(%FileTreeState{} = file_tree, ctx) do
     root = empty_root(file_tree)
+    frame = ctx.intent.frame
+    vim_state = if frame.editing_model == :cua, do: :cua, else: :normal
+
+    bindings =
+      Scope.single_key_bindings(:file_tree, vim_state, keymap_server: frame.keymap_server)
 
     %{
       build_state(file_tree, :loading)
       | status: :empty,
         root_path: root,
-        empty: EmptyFolder.empty_list(root, FileTreeState.empty_selected(file_tree))
+        empty: EmptyFolder.empty_list(root, FileTreeState.empty_selected(file_tree), bindings),
+        close_hint: %Action{
+          id: "tree_close:#{FileTreeState.presentation_generation(file_tree)}",
+          key: EmptyFolder.key_hint(bindings, :tree_close),
+          label: "close"
+        }
     }
   end
 
+  @spec build_state(FileTreeState.t(), FileTreeState.status()) :: FileTreeModel.t()
   defp build_state(%FileTreeState{} = file_tree, status) do
     %FileTreeModel{
       root_path: file_tree.project_root,

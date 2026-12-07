@@ -629,14 +629,18 @@ defmodule Minga.ProjectTest do
       opts = [subscribe: false, command_frecency: %{}]
       {:ok, server} = Minga.Project.start_link(opts)
       [^xdg_project] = Minga.Project.known_projects(server)
+      [{^xdg_project, nil}] = Minga.Project.recent_projects(server)
       Minga.Project.add(server, added)
       Minga.Project.remove(server, xdg_project)
       Minga.Project.record_file_for_root(server, root, "opened.txt")
       [^added] = Minga.Project.known_projects(server)
+      [{^added, visited_at}] = Minga.Project.recent_projects(server)
+      true = is_integer(visited_at)
       GenServer.stop(server)
       {:ok, restarted} = Minga.Project.start_link(opts)
       Minga.Project.record_file_for_root(restarted, root, "reopened.txt")
       [^added] = Minga.Project.known_projects(restarted)
+      [{^added, ^visited_at}] = Minga.Project.recent_projects(restarted)
       """
 
       {output, status} =
