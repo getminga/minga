@@ -1308,6 +1308,7 @@ exits = [
   { key = "t", click = "This turn", to = "minga.tasks.working" },
   { key = "n", click = "Deny", to = "minga.tasks.working" },
   { key = "=", click = "Show diff", to = "minga.approval.diff" },
+  { key = "↩ on a question row", click = "Answer", to = "minga.question", note = "opens the conversation with the question card focused" },
   { key = "↩ on a task with a conversation in this window", click = "row title", to = "minga.conversation" },
   { key = "j on a task with a child below", click = "child row title", to = "minga.tasks.child_selected" },
   { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
@@ -1744,18 +1745,23 @@ exits = [
 [[scenario]]
 id = "minga.question"
 journey = "minga"
-title = "Minga asks you a question (SPC a Q)"
-surfaces = ["composer"]
+title = "Minga asks you a question: an inline card above the composer"
+surfaces = ["split:conversation", "card:question", "composer", "modeline"]
 states = ["needs_you"]
 frontends = ["macos", "tui"]
 status = "existing-only"
+boards = { macos = "Batch9_minga_question.dc.html", tui = "Batch9_minga_question_tui.dc.html", states = "Batch9_minga_question_states.dc.html", narrow = "Batch9_minga_question_narrow.dc.html", tui_compact = "Batch9_minga_question_tui_compact.dc.html" }
 reached_by = "Minga asks a question"
 transient = true
 exits = [
-  { key = "↩", click = "Answer", to = "minga.conversation" },
-  { key = "esc", click = "click outside", to = "minga.conversation" },
+  { key = "1-9 or ↩ on an option (one question)", click = "option row", to = "minga.conversation", note = "choosing sends; Minga continues" },
+  { key = "i then ↩ on the typed answer (one question)", click = "Type an answer field", to = "minga.conversation", note = "the typed answer is sent" },
+  { key = "↩ on Submit, or ⌘↩ (several questions)", click = "Submit", to = "minga.conversation", note = "sends every answer; an unanswered question is sent as not answered" },
+  { key = "TAB or ⇧TAB", click = "a step in the step strip", to = "minga.question", note = "moves between questions; the card stays" },
+  { key = "n", click = "Don't answer", to = "minga.conversation", note = "Minga is told you declined and carries on" },
+  { key = "esc", click = "the composer", to = "minga.conversation", note = "later: focus goes to the composer; the card stays and the task still needs you" },
 ]
-notes = "A needs-you state that is not an approval; must surface in the tasks drawer and the modeline like approvals."
+notes = "Replaces the generic picker that floated over the file. The card sits in the conversation pane between the transcript and the composer, where today's Answer question strip sits, and takes keys whenever the conversation has focus and the composer does not; it never takes focus from the composer. The needs-you modeline segment opens the tasks drawer, and ↩ on the question row opens the conversation with the card focused (SPC a Q stays retired). The boards are proposed for review: when a ticket builds the card, set status to designed and add its Entry.pending registry entry with that ticket. Single-key answers are ignored for 300 ms after the card appears, as in a drawer that opens on its own. The boards assume the ask_user tool grows to one to four questions, each with a short header and two to four options with descriptions and an optional multi-select flag; today it takes one prompt and up to eight plain choices."
 
 [[scenario]]
 id = "minga.model_picker"

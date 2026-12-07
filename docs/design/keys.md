@@ -338,6 +338,24 @@ The composer is a buffer with Vim editing that opens in Insert when `SPC a v` op
 | `⌃D` / `⌃U` while typing | (`⌃U` deletes to line start; scroll from Normal mode) | retired (#4055) |
 | `⌃L` / `⌃S` / `⌃Q` | (clear, save and close live on `SPC a n`, `SPC f s` and `SPC a v` or `q`) | retired (#4055) |
 
+## Question card
+
+When Minga asks a question, the card above the composer takes keys whenever the conversation has focus and the composer does not ([surfaces](surfaces.md#questions)). It is an overlay context, like Diff Review: while it has focus, its keys replace the transcript's (`j` / `k` move between options instead of scrolling, digits choose instead of counting, `Tab` moves between questions instead of opening Review). All are new.
+
+| Keys | Action |
+|---|---|
+| `1` to `9` | Choose that option. With one single-choice question, choosing sends; with several questions, it records the answer and moves to the next unanswered one; in a multi-select question, it ticks |
+| `j` / `k`, `↓` / `↑` | Move the highlight; the typed answer is the last row |
+| `↩` | Choose the highlighted option; in a multi-select question, confirm the ticks (send with one question, move on with several); on Submit, send |
+| `space` | Tick or untick the highlighted option (multi-select) |
+| `i` | Type an answer (the field's number does the same) |
+| `Tab` / `⇧Tab` | Next / previous question, then Submit (several questions only) |
+| `⌘↩` | Send every answer from anywhere in the card, the macOS alias of `↩` on Submit, as in the composer |
+| `n` | Don't answer: Minga is told you declined and carries on |
+| `esc` | Later: focus goes to the composer; the question stays pending in the modeline and the tasks drawer |
+
+In the typed answer, typing edits and the readline keys work as in every prompt; `↩` keeps the answer (and sends it with one question), `esc` returns to the options and keeps the text, and `Tab` / `⇧Tab` still move between questions. `y` is not bound: a question is not a yes or no, so the yes and no keys stay with approvals, except `n`, which declines here as it denies there.
+
 ## Queue (`*minga-queue*`)
 
 `SPC a q q` focuses the queue inside the conversation. Each row is one complete message, not editable text.

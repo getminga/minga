@@ -174,6 +174,18 @@ If a removed message's original queue is empty, `p` and `P` can put it back whil
 
 Minga's replies are markdown, but the frontends never parse it. The BEAM sends styled spans (headings, emphasis, code, links) as part of the semantic model, and each frontend draws them: native text on macOS, Lip Gloss in the TUI. Glamour is not used, because parsing markdown in Go would duplicate meaning on the frontend.
 
+## Questions
+
+When Minga asks you something, the question is a card in the conversation pane, between the transcript and the composer. It never floats over the file. The boards are `Batch9_minga_question*`.
+
+- **Everything is shown.** The whole question wraps, and each option is its own row: its number (`1` to `9`) in a fixed key column, its label in bold, and its full description wrapped under the label. Nothing is cut to one line at any width. When the card is taller than the space, the transcript yields first, then the card scrolls inside itself; the composer stays.
+- **Multi-select** draws a checkbox between the number and the label. The number or `space` ticks, and Send names how many are ticked.
+- **A typed answer is always there.** The last row is a field, numbered after the options, reached with its number, `i`, `j` / `k` or a click. In a single-choice question it replaces the chosen option; in a multi-select question it is sent with the ticks.
+- **Several questions are one card.** A step strip names each question by its short header, `✓` answered and `○` not yet, and the header shows the position ("3 of 4"). `Tab` and `⇧Tab` move between questions, and a click on a step goes there. One Submit sends every answer and counts them ("Submit · 1 of 4 answered"); a question left unanswered is sent as not answered.
+- **Focus.** The card takes keys whenever the conversation has focus and the composer does not, as the approval keys do. It never takes focus from the composer while you type; `esc esc` from Insert lands on it. Single-key answers are ignored for 300 ms after the card appears.
+- **Every action has its key and its click.** The footer shows `1–3` choose, `j k` move, `i` type, `n` Don't answer (Minga is told you declined and carries on) and `esc` later (focus goes to the composer and the question still needs you), and each hint is a click. With one single-choice question, choosing sends. See [keys](keys.md#question-card).
+- **It escalates like an approval.** While the card waits, the modeline shows needs-you, the tasks drawer lists the task first, and `↩` on its row opens the conversation with the card focused.
+
 ## Switcher
 
 `SPC ,` (or `SPC b b`) opens a drawer with a prompt at the top: "Find file ›". You type into the prompt, so actions are rows you move to, or the few established picker keys (see [keys](keys.md#file-switcher)).
