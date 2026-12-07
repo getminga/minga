@@ -2079,6 +2079,7 @@ frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "V41ShellMinga.dc.html", tui = "V41ShellTui.dc.html" }
 transient = true
+reached_by = "Minga asks to run a shell command that needs approval"
 exits = [
   { key = "y", click = "once", to = "terminal.minga_shell" },
   { key = "a", click = "always", to = "terminal.minga_shell" },
@@ -2086,7 +2087,7 @@ exits = [
   { key = "n", click = "deny", to = "terminal.minga_shell" },
   { key = "esc", click = "", to = "terminal.minga_shell", keyboard_only = "esc defers: the request stays pending and needs-you stays lit" },
 ]
-notes = "esc defers: the request stays pending and answerable (settled by #4045)."
+notes = "esc defers: the request stays pending and answerable (settled by #4045). Minga asking is how you arrive here and in *run* until Watch (SPC a w) returns with S5."
 
 [[scenario]]
 id = "terminal.window"
