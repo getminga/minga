@@ -285,12 +285,16 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
     restored = start_session(context, questions?: true, tool_call?: false)
     assert :ok = Session.load_session(restored, record)
+    assert Session.source_project_root(restored) == context.project
     assert Session.pending_question(restored) == nil
 
     assert {:error, :question_not_found} =
              Session.respond_to_question_as(restored, self(), target, {:text, "Too late"})
 
-    result = saved_tool_result(context, restored, "restart-question")
+    assert %ReqLLM.Message{role: :tool} =
+             result =
+             saved_tool_result(context, restored, "restart-question")
+
     assert Enum.map_join(result.content, "", & &1.text) =~ "Clarification interrupted"
     refute_receive {:transport_request, _, _, _}, 0
   end
