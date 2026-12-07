@@ -486,6 +486,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.pending(
+        "minga.question",
+        5238,
+        "the inline question card in the conversation pane"
+      ),
+      Entry.pending(
         "minga.notification",
         4045,
         "the background notification when Minga needs you"
