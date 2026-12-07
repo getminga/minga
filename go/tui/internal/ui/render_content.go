@@ -836,7 +836,8 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 	scrollLeft := m.presentationScrollEffectiveLeft(window)
 	scrollRight := scrollLeft + width
 	col := 0
-	for graphemes := uniseg.NewGraphemes(row.Text); col < scrollRight && graphemes.Next(); {
+	graphemes := uniseg.NewGraphemes(row.Text)
+	for col < scrollRight && graphemes.Next() {
 		text := graphemes.Str()
 		spanWidth := displayWidth(text)
 		end := col + spanWidth
@@ -865,6 +866,12 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 		}
 		builder.WriteString(renderCell(style, text))
 		col = end
+	}
+	// The review source is a fitted preview. Mark its clipped edge without
+	// altering the source row or its committed cursor/pointer coordinates.
+	if window.ReviewSource.Ordinal != 0 && width > 0 && (col > scrollRight || col == scrollRight && graphemes.Next()) {
+		cue := "…"
+		return base.Render(fitStyled(xansi.Truncate(builder.String(), width-displayWidth(cue), ""), width-displayWidth(cue)) + cue)
 	}
 	textEndVisible := col >= scrollLeft
 	// A span's background covers its whole column range, including columns past the row

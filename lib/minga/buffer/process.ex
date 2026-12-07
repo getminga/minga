@@ -168,6 +168,7 @@ defmodule Minga.Buffer.Process do
           UndoHistory.review_selection()
           | {:lines, review_lines(), :current | non_neg_integer()}
           | {:cursor, pos_integer()}
+          | {:presented_cursor, non_neg_integer(), pos_integer(), non_neg_integer()}
           | {:presented_ribbon, Minga.Buffer.RendererConsume.review_lease(), ReviewRibbon.head()}
           | {:visual, :char | :line, Document.position(), Document.position(), non_neg_integer()}
   @type review_selection_error :: :invalid_range | :stale_selection
@@ -9875,6 +9876,16 @@ defmodule Minga.Buffer.Process do
   defp prepare_review_selection(state, {:cursor, count}) do
     document = state.document
     ReviewRibbon.prepare(state.undo_history, document, Document.cursor_offset(document), count)
+  end
+
+  defp prepare_review_selection(state, {:presented_cursor, version, revision, point}) do
+    if BufState.version(state) == version and
+         UndoHistory.review_revision(state.undo_history) == revision and
+         Document.cursor_offset(state.document) == point do
+      prepare_review_selection(state, {:cursor, 1})
+    else
+      {:error, :stale_selection}
+    end
   end
 
   defp prepare_review_selection(state, {:presented_ribbon, lease, head}) do

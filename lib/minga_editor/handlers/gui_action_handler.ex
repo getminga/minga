@@ -164,6 +164,17 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
+  def execute_modeline_target(
+        state,
+        {:in_file_review, action, window, buffer, version, review, point}
+      ) do
+    MingaEditor.Shell.Traditional.InFileReview.activate_presented(
+      state,
+      action,
+      {window, buffer, version, review, point}
+    )
+  end
+
   def execute_modeline_target(state, {:task_review_selection, command, target}) do
     TaskReviewWorkflow.activate_modeline_selection(state, command, target)
   end
@@ -585,6 +596,26 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
            State.active_window_struct(state.workspace),
          :ok <- validate_presented_review_owner(state, buffer, owner) do
       execute_modeline_target(state, {:next_minga_change, window, buffer, version, review, point})
+    else
+      _mismatch -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "in_file_review_at:" <> target}) do
+    with [action_text, window_text, owner, version_text, review_text, point_text] <-
+           String.split(target, ":", parts: 6),
+         action when action != nil <- in_file_review_action(action_text),
+         {window, ""} <- Integer.parse(window_text),
+         {version, ""} when version >= 0 <- Integer.parse(version_text),
+         {review, ""} when review > 0 <- Integer.parse(review_text),
+         {point, ""} when point >= 0 <- Integer.parse(point_text),
+         %Window{id: ^window, content: {:buffer, buffer}} <-
+           State.active_window_struct(state.workspace),
+         :ok <- validate_presented_review_owner(state, buffer, owner) do
+      execute_modeline_target(
+        state,
+        {:in_file_review, action, window, buffer, version, review, point}
+      )
     else
       _mismatch -> state
     end
@@ -1555,6 +1586,12 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp validate_presented_review_owner(_state, _buffer, _owner), do: :stale
+
+  @spec in_file_review_action(String.t()) :: :keep | :reject | :act | nil
+  defp in_file_review_action("keep"), do: :keep
+  defp in_file_review_action("reject"), do: :reject
+  defp in_file_review_action("act"), do: :act
+  defp in_file_review_action(_unknown), do: nil
 
   @spec task_review_modeline_command(String.t()) :: :task_review_next | :diagnostics_list | nil
   defp task_review_modeline_command("task_review_next"), do: :task_review_next

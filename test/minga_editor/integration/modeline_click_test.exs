@@ -232,6 +232,75 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     assert Buffer.cursor(buffer) == {0, 0}
   end
 
+  test "current source actions keep and reject the same exact changes by key or pointer" do
+    for path <- [:keyboard, :pointer] do
+      session =
+        Session.start(
+          content: "abc\nhuman\ndef",
+          review_edits: [
+            {{0, 0}, 3, "ABC", EditSource.minga("task", "first")},
+            {{1, 0}, 5, "HUMAN", EditSource.user()},
+            {{2, 0}, 3, "DEF", EditSource.minga("task", "second")}
+          ],
+          save_review_edits?: true
+        )
+        |> Session.press("gg")
+
+      try do
+        buffer = EditorCase.active_window_buffer(session.ctx)
+        first_reject = source_action(session, "reject")
+        assert %{text: "change 1/2"} = change_segment(session)
+
+        opened = source_gesture(session, path, "g.", source_action(session, "act"))
+        assert Model.open?(Session.model(opened), :act_menu)
+        diff = Session.press(opened, "=")
+        assert Model.open?(Session.model(diff), :hover_popup)
+        assert Buffer.cursor(buffer) == {0, 0}
+        closed = Session.press(diff, "esc")
+        assert Buffer.cursor(buffer) == {0, 0}
+
+        second = source_gesture(closed, path, "] h", encoded_review_target(closed))
+        assert %{text: "change 2/2"} = change_segment(second)
+        assert Buffer.cursor(buffer) == {2, 0}
+
+        # The pointer action from the former cursor must not reject the second change.
+        second = Session.click(second, {:gui_action, {:execute_command, first_reject}})
+        assert Buffer.content(buffer) == "ABC\nHUMAN\nDEF"
+
+        rejected = source_gesture(second, path, "SPC a d", source_action(second, "reject"))
+        assert Buffer.content(buffer) == "ABC\nHUMAN\ndef"
+
+        human = Session.press(rejected, "g g j")
+        refute change_segment(human)
+        refute Enum.any?(Model.modeline_segments(Session.model(human)), &(&1.id == :review_keep))
+
+        first = Session.press(human, "g g")
+        Minga.Events.subscribe(:buffer_review_changed, registry: session.ctx.events_registry)
+        kept = source_gesture(first, path, "SPC a y", source_action(first, "keep"))
+
+        assert_receive {:minga_event, :buffer_review_changed,
+                        %Minga.Events.BufferEvent{buffer: ^buffer}}
+
+        assert Buffer.content(buffer) == "ABC\nHUMAN\ndef"
+        assert Buffer.cursor(buffer) == {0, 0}
+        refute change_segment(kept)
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
+  defp source_gesture(session, :keyboard, keys, _target), do: Session.press(session, keys)
+
+  defp source_gesture(session, :pointer, _keys, target),
+    do: Session.click(session, {:gui_action, {:execute_command, target}})
+
+  defp source_action(session, action) do
+    packet = StatusBarEncoder.encode_command(Session.model(session).ui.status_bar)
+    [target] = Regex.run(~r/in_file_review_at:#{action}:\d+:<\d+\.\d+\.\d+>:\d+:\d+:\d+/, packet)
+    target
+  end
+
   defp keep_and_wait(session, buffer, keys) do
     Minga.Events.subscribe(:buffer_review_changed, registry: session.ctx.events_registry)
     EditorCase.send_keys_sync(session.ctx, keys)

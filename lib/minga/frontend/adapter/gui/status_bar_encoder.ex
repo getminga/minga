@@ -409,6 +409,11 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
     "next_minga_change_at:#{window}:#{owner}:#{text}:#{review}:#{point}"
   end
 
+  defp encode_modeline_target({:in_file_review, action, window, buffer, text, review, point}) do
+    owner = :erlang.pid_to_list(buffer)
+    "in_file_review_at:#{action}:#{window}:#{owner}:#{text}:#{review}:#{point}"
+  end
+
   defp encode_modeline_target({:toggle_agent_conversation, id}),
     do: "toggle_agent_conversation:" <> id
 

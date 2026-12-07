@@ -123,6 +123,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @drop_git 4
   @drop_minga 5
   @drop_warnings 6
+  @drop_source_actions 7
 
   # The designed key of each clickable segment; the click runs whatever that key runs.
   @needs_you_keys ~k(a a)
@@ -150,6 +151,16 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
     left = render_side(left_names, ctx, modeline_segments_table)
     right = render_side(right_names, ctx, modeline_segments_table)
+
+    # Current-change actions follow the durable facts, so a narrow modeline
+    # keeps its source, status and diagnostics before offering More.
+    actions =
+      case Enum.find(left ++ right, &(&1.id == :change)) do
+        %Segment{target: target} -> source_review_actions(ctx, target)
+        nil -> []
+      end
+
+    left = left ++ actions
 
     inspection_key =
       case Minga.Keymap.leader_keys_for(ctx.keymap_server, :inspect_modeline) do
@@ -562,6 +573,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   defp change_segment(ctx) do
     case Map.get(ctx.data, :change_position) do
       {index, total} ->
+        target = Map.get(ctx.data, :change_target)
+
         [
           %Segment{
             id: :change,
@@ -569,9 +582,9 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
             fg: Theme.role_color(ctx.theme, :minga),
             bg: ctx.bar_bg,
             drop: @never,
-            target: Map.get(ctx.data, :change_target),
+            target: target,
             key: "]h",
-            label: change_label(Map.get(ctx.data, :change_target), index, total)
+            label: change_label(ctx, target, index, total)
           }
         ]
 
@@ -580,11 +593,62 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  @spec change_label(Segment.review_target() | nil, pos_integer(), pos_integer()) :: String.t()
-  defp change_label({:task_review_selection, :task_review_next, _}, index, total),
+  @spec source_review_actions(context(), Segment.review_target() | nil) :: [Segment.t()]
+  defp source_review_actions(
+         %{data: %{mode: :normal}, key_hints?: true} = ctx,
+         {:next_minga_change, window, buffer, version, revision, point} = next
+       ) do
+    for {id, label, key, action} <- [
+          {:review_keep, "Keep", review_key(ctx, :keep_minga_change), :keep},
+          {:review_reject, "Reject", review_key(ctx, :reject_minga_change), :reject},
+          {:review_next, "Next", "]h", :next},
+          {:review_diff, "Show Diff…", "g.", :act}
+        ] do
+      target =
+        if action == :next,
+          do: next,
+          else: {:in_file_review, action, window, buffer, version, revision, point}
+
+      %Segment{
+        id: id,
+        text: String.trim("#{key} #{label}"),
+        fg: Theme.role_color(ctx.theme, :minga),
+        bg: ctx.bar_bg,
+        drop: @drop_source_actions,
+        key: key,
+        label: if(action == :act, do: "Show Diff in the Act menu", else: label),
+        target: target
+      }
+    end
+  end
+
+  defp source_review_actions(_ctx, _target), do: []
+
+  @spec review_key(context(), atom()) :: String.t()
+  defp review_key(ctx, command) do
+    case Minga.Keymap.leader_keys_for(ctx.keymap_server, command) do
+      keys when is_list(keys) -> key_hint(ctx, keys)
+      nil -> ""
+    end
+  end
+
+  @spec change_label(context(), Segment.review_target() | nil, pos_integer(), pos_integer()) ::
+          String.t()
+  defp change_label(_ctx, {:task_review_selection, :task_review_next, _}, index, total),
     do: "Next change (Minga's change #{index} of #{total})"
 
-  defp change_label(_target, index, total), do: "Minga's change #{index} of #{total}"
+  defp change_label(
+         %{data: %{mode: :normal}, key_hints?: true} = ctx,
+         {:next_minga_change, _, _, _, _, _},
+         index,
+         total
+       ) do
+    inspection = review_key(ctx, :inspect_modeline)
+    label = "Minga's change #{index} of #{total} · Actions g."
+    if inspection == "", do: label, else: label <> " · Inspect modeline " <> inspection
+  end
+
+  defp change_label(_ctx, _target, index, total), do: "Minga's change #{index} of #{total}"
 
   @spec git_segment(context()) :: [Segment.t()]
   defp git_segment(ctx) do

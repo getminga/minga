@@ -775,6 +775,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
               assert %{nodes: nodes, selected_line: nil} = model.ui.task_review
               assert [show, new] = Enum.filter(nodes, &(&1.kind == :empty_action))
+              assert Enum.any?(show.fields, &(&1.text == "SPC a a"))
+              assert Enum.any?(new.fields, &(&1.text == "SPC a n"))
 
               assert Enum.any?(
                        show.fields,
@@ -809,6 +811,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             assert review_text_has?(model, "\n   + ")
             assert review_text_has?(model, "Unreviewed · 2 changes / 2 files")
             assert review_text_has?(model, "Kept · 1 change")
+            assert %{nodes: nodes} = model.ui.task_review
+            diff = Enum.filter(nodes, &(&1.kind == :diff))
+            assert Enum.any?(diff, fn node -> Enum.any?(node.fields, &(&1.role == :added)) end)
+            assert Enum.any?(diff, fn node -> Enum.any?(node.fields, &(&1.role == :removed)) end)
+
             model
           end)
         ]
@@ -826,6 +833,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             assert Enum.any?(Model.modeline_segments(model), fn segment ->
                      segment.id == :change and segment.text == "change 1/1"
                    end)
+
+            facts = Map.new(Model.modeline_segments(model), &{&1.id, &1})
+            assert %{text: "SPC a y Keep", key: "SPC a y"} = facts.review_keep
+            assert %{text: "SPC a d Reject", key: "SPC a d"} = facts.review_reject
+            assert %{text: "]h Next", key: "]h", target: target} = facts.review_next
+            assert facts.change.target == target
+            assert %{text: "g. Show Diff…", key: "g."} = facts.review_diff
 
             model |> assert_focus(:editor) |> assert_mode(:normal)
           end)

@@ -261,6 +261,25 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     if available?(state), do: open_current_file(state, anchor), else: state
   end
 
+  @doc "Opens the existing Act menu on an exact presented modeline change."
+  @spec open_presented(State.t(), Window.id(), pid(), BufferProcess.review_selection()) ::
+          State.t()
+  def open_presented(state, window, buffer, {:presented_cursor, version, _, _} = selection) do
+    if available?(state) do
+      with %CursorContext{version: ^version} = cursor <- Buffer.cursor_context(buffer),
+           {:ok, _, _, _, _} = offer <- Buffer.prepare_review_with_extent(buffer, selection) do
+        source = {window, buffer, version, CursorContext.position(cursor)}
+        open_review(state, :caret, source, offer, :notice)
+      else
+        _stale -> stale(state)
+      end
+    else
+      state
+    end
+  catch
+    :exit, _gone -> stale(state)
+  end
+
   @doc "Opens the normal file Act menu on the exact position offered by a code hover."
   @spec open_hover(State.t(), HoverPopup.code_source()) :: State.t()
   def open_hover(state, source) do

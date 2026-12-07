@@ -78,10 +78,28 @@ public struct StatusBarView: View {
     func rowFit(width: CGFloat) -> (segments: ModelineFit.Result, echo: CGFloat, moreTarget: String?) {
         let budget = max(0, width - 2 * Spacing.sm - pendingWidth(in: width))
         let essentialBudget = max(0, budget - noticeMinimumWidth)
-        let full = fittedSegments(width: width)
+        var full = fittedSegments(width: width)
         let moreWidth = ModelineMetrics.textWidth("More ›") + Spacing.md
-        let overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > essentialBudget
+        var overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > essentialBudget
             || ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) > width / 3
+        // Source actions may give way to a focused inspection, but the
+        // inspection control must not displace the durable source facts.
+        let reviewActions = state.modelineLeftSegments.filter { $0.kind.hasPrefix("review_") }.count
+        let visibleReviewActions = full.left.filter { $0.segment.kind.hasPrefix("review_") }.count
+        if !overflow && visibleReviewActions < reviewActions {
+            let candidate = ModelineFit.fit(
+                state.modelineLeftSegments + state.modelineRightSegments,
+                leftCount: state.modelineLeftSegments.count,
+                width: max(0, budget - echoWidth(in: width) - moreWidth),
+                essentialWidth: max(0, essentialBudget - moreWidth),
+                gap: Spacing.md,
+                measure: ModelineMetrics.width
+            )
+            if candidate.width(gap: Spacing.md, measure: ModelineMetrics.width) <= essentialBudget - moreWidth {
+                full = candidate
+                overflow = true
+            }
+        }
         let protected = full.left.prefix { $0.segment.kind == "mode" || $0.segment.kind == "needs_you" }
         let protectedWidth = protected.reduce(CGFloat(0)) { $0 + ModelineMetrics.width($1.segment, compact: $1.compact) }
             + CGFloat(max(0, protected.count - 1)) * Spacing.md

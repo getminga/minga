@@ -986,6 +986,35 @@ struct StatusBarViewViewTests {
         #expect(spy.actions == [.executeCommand(name: "inspect_modeline")])
     }
 
+    @Test("Current source Review actions use the painted target and remain inspectable when compact")
+    @MainActor func sourceReviewModelineActions() throws {
+        let spy = SpyEncoder()
+        let target = "in_file_review_at:keep:1:<0.42.0>:2:3:4"
+        let left = boardLeft + [
+            segment(8, "SPC a y Keep", kind: "review_keep", command: target, drop: 7, key: "SPC a y", label: "Keep"),
+            segment(9, "SPC a d Reject", kind: "review_reject", command: "in_file_review_at:reject:1:<0.42.0>:2:3:4", drop: 7, key: "SPC a d", label: "Reject"),
+            segment(10, "]h Next", kind: "review_next", command: "next_minga_change_at:1:<0.42.0>:2:3:4", drop: 7, key: "]h", label: "Next"),
+            segment(11, "g. Show Diff…", kind: "review_diff", command: "in_file_review_at:act:1:<0.42.0>:2:3:4", drop: 7, key: "g.", label: "Show Diff in the Act menu")
+        ]
+        let state = statusBarState(leftSegments: left, rightSegments: boardRight)
+        state.modelineInspectionKey = "SPC h m"
+        let sut = StatusBarView(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+        let wide = try sut.modelineRow(width: 1440).environment(\.themeColors, ThemeColors()).inspect()
+        let keep = try #require(wide.findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Keep"
+        })
+        #expect(try keep.accessibilityHint().string() == "Press SPC a y")
+        try keep.tap()
+        #expect(spy.actions == [.executeCommand(name: target)])
+        let narrow = try sut.modelineRow(width: 480).environment(\.themeColors, ThemeColors()).inspect()
+        let more = try #require(narrow.findAll(ViewType.Button.self).first {
+            (try? $0.accessibilityLabel().string()) == "Inspect modeline"
+        })
+        #expect(try more.accessibilityHint().string() == "Press SPC h m")
+        try more.tap()
+        #expect(spy.actions.last == .executeCommand(name: "inspect_modeline"))
+    }
+
     @Test("An exact notice route survives essential pressure and shares More only at the tiny width")
     @MainActor func modelineNoticeOverflow() throws {
         let spy = SpyEncoder()

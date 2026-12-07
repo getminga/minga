@@ -291,6 +291,7 @@ func (m Model) windowContextFingerprint(window protocol.WindowContent, width int
 	// Per-window scroll and cursorline.
 	writeUint(uint64(window.ScrollLeft))
 	writeUint(uint64(m.presentationScrollEffectiveLeft(window)))
+	writeBool(window.ReviewSource.Ordinal != 0)
 	if residentSemantics != nil {
 		// What a resident row reads from the semantics is in its key (residentRowDigest); only window-wide settings
 		// stay here, so an edit or a cursor move recomposes only the rows it changed.

@@ -142,9 +142,18 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	fitted := fitModeline(segments, len(status.Left), budget-reserved, essentialBudget, hovered, hoverWidth, hoverFallbackWidth, hoverOffset, m.modelineSegmentWidth)
 	more := ""
 	moreZone := ""
-	if fitted.width(m.modelineSegmentWidth) > essentialBudget || m.modelinePendingText(status) != status.PendingKeys {
-		control := m.modelineMoreLabel()
-		controlWidth := lipgloss.Width(control) + modelineSegmentGap.cols()
+	overflow := fitted.width(m.modelineSegmentWidth) > essentialBudget || m.modelinePendingText(status) != status.PendingKeys
+	control := m.modelineMoreLabel()
+	controlWidth := lipgloss.Width(control) + modelineSegmentGap.cols()
+	// A hidden source action merits inspection, but not at the cost of a
+	// durable fact or the explanation of another currently hovered chip.
+	if !overflow && hovered < 0 && fitted.reviewActionsHidden(segments) {
+		candidate := fitModeline(segments, len(status.Left), budget-reserved-controlWidth, essentialBudget-controlWidth, hovered, hoverWidth, hoverFallbackWidth, m.modelineSegmentWidth)
+		if candidate.width(m.modelineSegmentWidth) <= essentialBudget-controlWidth {
+			fitted, overflow = candidate, true
+		}
+	}
+	if overflow {
 		moreZone = zoneIDModelineMore
 		// When two controls would displace mode or attention, a single More
 		// carries the exact notice as well as the complete modeline facts.
@@ -250,6 +259,23 @@ func (f fittedModeline) width(measure func(protocol.StatusSegment, bool) int) in
 		}
 	}
 	return width + max(count-1, 0)*modelineSegmentGap.cols()
+}
+
+func (f fittedModeline) reviewActionsHidden(segments []protocol.StatusSegment) bool {
+	count := 0
+	for _, segment := range segments {
+		if strings.HasPrefix(segment.Name, "review_") {
+			count++
+		}
+	}
+	for _, cluster := range [2][]fittedSegment{f.left, f.right} {
+		for _, kept := range cluster {
+			if strings.HasPrefix(kept.segment.Name, "review_") {
+				count--
+			}
+		}
+	}
+	return count > 0
 }
 
 // Mode and attention lead the BEAM's ordered essentials.

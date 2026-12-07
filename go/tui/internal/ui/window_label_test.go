@@ -133,6 +133,24 @@ func TestReviewSourceLabelKeepsPositionAndLinksTheExactDirectory(t *testing.T) {
 	}
 }
 
+func TestTaskReviewSourceOverflowCueOnlyWhenClipped(t *testing.T) {
+	model := New(80, 24, nil)
+	window := protocol.WindowContent{ReviewSource: generated.PaneReviewSource{Ordinal: 1, Total: 2}}
+	row := protocol.WindowRow{Text: `Your plan limit applies`}
+	render := func(w protocol.WindowContent, width int) string {
+		return ansi.Strip(model.renderRow(w, row, 0, width, false, 0))
+	}
+	if got := render(window, 15); got != "Your plan limi…" {
+		t.Fatalf("clipped review source must show a cue, got %q", got)
+	}
+	if got := render(window, len(row.Text)); got != row.Text {
+		t.Fatalf("exact fit must keep all source text, got %q", got)
+	}
+	if got := render(protocol.WindowContent{}, 15); got != "Your plan limit" {
+		t.Fatalf("ordinary editable source must retain its normal clipping, got %q", got)
+	}
+}
+
 func TestReviewSourceClearsOnlyAtCommittedDelta(t *testing.T) {
 	model := verticalFileLabels(t, nil)
 	source := generated.PaneReviewSource{Ordinal: 2, Total: 7, Path: "/project/web/config/config.exs"}

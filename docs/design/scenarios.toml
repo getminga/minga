@@ -1491,12 +1491,13 @@ status = "designed"
 boards = { macos = "V41Review.dc.html", tui = "V41TuiReview.dc.html" }
 home = true
 exits = [
-  { key = "SPC a y", click = "twist head › Keep", to = "edit.working" },
-  { key = "SPC a d", click = "twist head › Reject", to = "edit.working" },
-  { key = "]h", click = "", to = "minga.review.in_file" },
+  { key = "SPC a y", click = "Keep or twist head › Keep", to = "edit.working" },
+  { key = "SPC a d", click = "Reject or twist head › Reject", to = "edit.working" },
+  { key = "]h", click = "Next or the change position", to = "minga.review.in_file" },
+  { key = "g.", click = "Show Diff… or twist head", to = "minga.act_menu" },
   { key = "any motion out of the change", click = "click elsewhere", to = "edit.working" },
 ]
-notes = "]h has no click path; the twist head of the next change is the click equivalent. ]h replaces ]e (ADR-0006)."
+notes = "The committed current-change controls show the direct source keys. More / SPC h m exposes any controls that cannot fit without moving the caret. Show Diff… opens the Act menu on the same change; = selects Show diff."
 
 [[scenario]]
 id = "minga.conversation"
@@ -2893,12 +2894,12 @@ notes = "The three selected lines contain two separate pending Minga changes and
 [[scenario]]
 id = "minga.review.diff_inline"
 journey = "minga"
-title = "Inline diff of Minga's change in the file (= from the act menu or the review buffer)"
-surfaces = ["editor"]
+title = "Expanded signed diff beneath the selected Review change"
+surfaces = ["drawer:review", "editor", "gutter", "modeline"]
 states = ["unreviewed"]
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "Batch7_act_change.dc.html", tui = "Batch7_act_change.dc.html" }
+boards = { macos = "Batch7_review_diff_inline.dc.html", tui = "Batch7_review_diff_inline.dc.html" }
 exits = [
   { key = "=", click = "Hide diff", to = "minga.review.buffer" },
   { key = "esc", click = "", to = "minga.review.buffer", keyboard_only = "Hide diff is the pointer action for dismissing the inline preview" },

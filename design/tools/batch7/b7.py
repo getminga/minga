@@ -196,6 +196,32 @@ write("Batch7_act_change.dc.html",board("Batch 7: the act menu on a Minga change
  [("y / ↩ on Keep","minga.review.in_file (change kept; cursor to the next change)"),("=","minga.review.diff_inline"),("o","minga.conversation"),("n","minga.review.in_file (change rejected)"),("l","edit.plain (link copied, echo confirms)"),("a","minga.inline_ask"),("typing","minga.act_menu (filtered)"),("esc","edit.plain")],
  "Each row shows its local action key, and teaches a direct key only when it applies to the same captured target. Open conversation opens the change's task, not a different remembered conversation. Blame this line is available when GitExtended supplies it. Destructive actions sit last and are never preselected. The header always names the target, so you know what you are acting on."))
 
+# ===== 3b. the Review buffer after expanding its selected change
+before='raise "Rate limited"'
+after='raise "Your plan limit applies"'
+review_head='<div style="padding:8px 12px;border-bottom:1px solid #3a3c44"><b>Review</b><div style="margin-top:6px">'+''.join(hint(a,b) for a,b in [("y","Keep"),("n","Reject"),("=","Hide diff"),("q","Close")])+'</div></div>'
+def review_line(text,ink="#c9c7c2",bg=""):
+    return f'<div style="padding:3px 12px;color:{ink};background:{bg};font-family:{MONO};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{text}</div>'
+tree=review_line("● Show the plan limit", "#7fbf7a")+review_line("Done · 2 files · +2 −2", "#a5a39e")+review_line("Unreviewed · 2 changes / 2 files")+review_line("├─ usage_limit.ex", "#b98cf0", "#383344")+review_line("│  └─ L2:19 replaced 1 with 1", "#b98cf0")+review_line("   − "+before, "#e5707a", "#3a2328")+review_line("   + "+after, "#7fbf7a", "#1f3326")+review_line("└─ root.ex")+review_line("Kept · 1 change", "#a5a39e")
+source=mrow(1,"defmodule UsageLimit do")+mrow("−","  "+before,bg="#3a2328",numcol="#e5707a")+mrow(2,"  "+after,"head",bg="#1f3326",numcol="#7fbf7a")+mrow(3,"end")
+panes=f'<div style="flex:1;min-height:0;display:flex"><div style="width:330px;background:#23242a;border-right:1px solid #5b9bd5">{review_head}{tree}</div><div style="flex:1;min-width:0"><div style="padding:8px 12px;border-bottom:1px solid #3a3c44">usage_limit.ex · change 1 of 2</div>{area(source)}</div></div>'
+m=macwin(panes+modeline(file="usage_limit.ex",right="Elixir",pos="2:19"),title="usage_limit.ex",path="lib/ledger/workspace",w=684,h=380)
+g=G.Grid(100,24)
+g.box(0,0,22,44,G.FOCUS,SURF,title=[("Review",G.TXT,"b")])
+g.box(0,44,22,56,G.BORDER,G.BG,title=[("usage_limit.ex · change 1 of 2",G.TXT)])
+for y,text in enumerate(["● Show the plan limit","Done · 2 files · +2 −2","Unreviewed · 2 changes / 2 files","├─ usage_limit.ex","│  └─ L2:19 replaced 1 with 1"],2):
+    g.put(y,2,text,G.TXT)
+for y,text,ink,bg in [(7,"   − "+before,G.RED,"#3a2328"),(8,"   + "+after,G.GREEN,"#1f3326")]:
+    g.bgrow(y,1,42,bg); g.put(y,2,text,ink,bg)
+g.put(9,2,"└─ root.ex",G.TXT); g.put(11,2,"Kept · 1 change",G.DIM)
+g.segs(21,2,[("y Keep",G.GREEN),("  n Reject",G.RED),("  = Hide diff  q Close",G.TXT)])
+g.put(2,46,"  1  defmodule UsageLimit do",G.CODE)
+g.bgrow(3,45,54,"#3a2328"); g.put(3,46,"  −    "+before,G.RED,"#3a2328")
+g.bgrow(4,45,54,"#1f3326"); g.put(4,46,"  2 ╳  "+after,G.GREEN,"#1f3326")
+g.put(5,46,"  3  end",G.CODE)
+tmode(g,22,"NORMAL",[(" *minga-review* ",G.TXT,"#30313a","b")],"")
+write("Batch7_review_diff_inline.dc.html",board("Review: expanded inline diff",("= Show diff in Review","Signed before and after rows expand under the selected change, not in a separate menu."),m,"",tterm(g,"TUI","The source stays beside the Review tree; the footer now offers Hide diff."),[("= Hide diff","minga.review.buffer"),("esc","minga.review.buffer")],"The selected change, file and ordinal stay the same; the diff uses the added and removed theme roles. At narrow widths a clipped source line shows an ellipsis and the full Review action list remains available through More."))
+
 # ===== 4. act menu on other targets + right-click
 def miniA(title,html,w=262,h=286):
     return f'<div style="width:{w}px"><div class="lab"><b>{title}</b></div><div style="position:relative;height:{h}px">{html}</div></div>'

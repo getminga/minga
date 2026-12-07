@@ -67,6 +67,9 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
       {:error, :stale_selection} when elem(selection, 0) == :lines ->
         NoticeWorkflow.publish(state, "The selection changed. Select the lines again.")
 
+      {:error, :stale_selection} when elem(selection, 0) == :presented_cursor ->
+        NoticeWorkflow.publish(state, "The change moved. Inspect it again.")
+
       {:error, :stale_selection} ->
         NoticeWorkflow.publish(state, "The selection changed. Select the range again.")
     end
@@ -93,6 +96,42 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
 
       _changed ->
         state
+    end
+  end
+
+  @doc "Activates a source modeline action only for the captured pending cursor change."
+  @spec activate_presented(
+          State.t(),
+          :keep | :reject | :act,
+          {non_neg_integer(), pid(), non_neg_integer(), pos_integer(), non_neg_integer()}
+        ) :: State.t()
+  def activate_presented(state, action, {window, buffer, version, revision, point}) do
+    with %{editing: %{mode: :normal}, buffers: %{active: ^buffer}} <- state.workspace,
+         %MingaEditor.Window{id: ^window, content: {:buffer, ^buffer}} <-
+           SessionState.active_window_struct(state.workspace) do
+      selection = {:presented_cursor, version, revision, point}
+
+      case action do
+        :keep ->
+          decide(state, buffer, selection, :keep, {:normal, nil})
+
+        :reject ->
+          MingaEditor.Shell.Traditional.RejectWorkflow.reject_change(
+            state,
+            buffer,
+            {selection, {:normal, nil}}
+          )
+
+        :act ->
+          MingaEditor.Shell.Traditional.ActMenuWorkflow.open_presented(
+            state,
+            window,
+            buffer,
+            selection
+          )
+      end
+    else
+      _retargeted -> state
     end
   end
 
