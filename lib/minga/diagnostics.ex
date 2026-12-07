@@ -11,7 +11,7 @@ defmodule Minga.Diagnostics do
 
   ## Revisions
 
-  Every publication, including an explicit empty report, carries a fresh VM-unique positive revision from `:erlang.unique_integer/1`. Revision `0` means no source has published for the URI. Clearing the last source deletes its row; no per-URI counter or tombstone survives. Consumers that retain derived state compare revisions with `changed_since/3` instead of copying an unchanged list.
+  Every retained publication, including an explicit empty checker report, carries a fresh VM-unique positive revision from `:erlang.unique_integer/1`. Revision `0` means no retained publication for the URI. Clearing the last source deletes its row; no per-URI counter or tombstone survives. Consumers that retain derived state compare revisions with `changed_since/3` instead of copying an unchanged list.
 
   Modeled on Neovim's `vim.diagnostic` and Emacs's `flymake`.
 
@@ -91,6 +91,7 @@ defmodule Minga.Diagnostics do
   Publishes diagnostics for a `{source, uri}` pair.
 
   Replaces all existing diagnostics for this source+URI combination.
+  An empty list clears a named producer's publication. For a process-owned checker (`{name, pid}`), it records a successful empty report until the document is closed, the source is cleared, or the process exits.
   Broadcasts `:diagnostics_updated` via `Minga.Events`.
   """
   @spec publish(GenServer.server(), source(), uri(), [Diagnostic.t()]) :: :ok
@@ -544,6 +545,11 @@ defmodule Minga.Diagnostics do
   end
 
   @spec store_published_diagnostics(state(), source(), uri(), [Diagnostic.t()]) :: :ok
+  defp store_published_diagnostics(state, source, uri, []) when is_atom(source) do
+    :ets.delete(state.table, {source, uri})
+    update_uri_index(state.uri_index, uri, source, :remove)
+  end
+
   defp store_published_diagnostics(state, source, uri, diagnostics) do
     :ets.insert(state.table, {{source, uri}, diagnostics})
     update_uri_index(state.uri_index, uri, source, :add)

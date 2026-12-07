@@ -586,12 +586,13 @@ defmodule Minga.DiagnosticsTest do
     test "an empty report replaces findings without erasing check evidence or adding counts", %{
       server: s
     } do
+      source = {:server_a, self()}
       assert Diagnostics.report(s, @uri) == {0, [], []}
-      Diagnostics.publish(s, :server_a, @uri, [make_diag(line: 3)])
+      Diagnostics.publish(s, source, @uri, [make_diag(line: 3)])
       previous = Diagnostics.revision(s, @uri)
 
-      Diagnostics.publish(s, :server_a, @uri, [])
-      assert {revision, [], [:server_a]} = Diagnostics.report(s, @uri)
+      Diagnostics.publish(s, source, @uri, [])
+      assert {revision, [], [^source]} = Diagnostics.report(s, @uri)
       assert revision > previous
       assert Diagnostics.snapshot(s, @uri) == {revision, []}
       assert Diagnostics.changed_since(s, @uri, previous) == {:changed, revision, [], %{}}
@@ -603,29 +604,45 @@ defmodule Minga.DiagnosticsTest do
       assert Diagnostics.next(s, @uri, 0) == nil
       assert Diagnostics.prev(s, @uri, 0) == nil
 
-      Diagnostics.publish(s, :server_b, @uri, [])
-      Diagnostics.clear(s, :server_a, @uri)
-      assert {next, [], [:server_b]} = Diagnostics.report(s, @uri)
+      Diagnostics.publish(s, :extension, @uri, [make_diag()])
+      Diagnostics.publish(s, :extension, @uri, [])
+      assert {next, [], [^source]} = Diagnostics.report(s, @uri)
       assert next > revision
-      Diagnostics.clear(s, :server_b, @uri)
+      Diagnostics.clear(s, source, @uri)
       assert Diagnostics.report(s, @uri) == {0, [], []}
+    end
+
+    test "empty named-producer publications remove findings and retain no rows or URI index entries",
+         %{server: s} do
+      uris = for i <- 1..50, do: "file:///tmp/extension_empty_#{i}.ex"
+
+      for uri <- uris do
+        Diagnostics.publish(s, :extension, uri, [])
+        Diagnostics.publish(s, :extension, uri, [make_diag()])
+        Diagnostics.publish(s, :extension, uri, [])
+        assert Diagnostics.report(s, uri) == {0, [], []}
+      end
+
+      %{table: table, uri_index: index, published: published, lines: lines} = :sys.get_state(s)
+      for tab <- [table, index, published, lines], do: assert(:ets.info(tab, :size) == 0)
     end
 
     test "clearing a source also removes its explicit empty reports", %{server: s} do
       uri = @uri
+      source = {:server_a, self()}
       Minga.Events.subscribe(:diagnostics_updated)
 
-      Diagnostics.publish(s, :server_a, uri, [make_diag()])
+      Diagnostics.publish(s, source, uri, [make_diag()])
 
       assert_receive {:minga_event, :diagnostics_updated,
                       %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri, source: :server_a}}
 
-      Diagnostics.publish(s, :server_a, uri, [])
+      Diagnostics.publish(s, source, uri, [])
 
       assert_receive {:minga_event, :diagnostics_updated,
                       %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri, source: :server_a}}
 
-      Diagnostics.clear_source(s, :server_a)
+      Diagnostics.clear_source(s, source)
 
       assert_receive {:minga_event, :diagnostics_updated,
                       %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri, source: :server_a}}

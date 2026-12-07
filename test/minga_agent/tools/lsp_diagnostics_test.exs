@@ -65,8 +65,9 @@ defmodule MingaAgent.Tools.LspDiagnosticsTest do
     test "an explicit empty report is still zero findings to the agent tool", %{tmp_dir: dir} do
       path = Path.join(dir, "clean.ex")
       uri = Minga.LSP.SyncServer.path_to_uri(path)
-      Diagnostics.publish(:agent_empty_report_test, uri, [])
-      on_exit(fn -> Diagnostics.clear(:agent_empty_report_test, uri) end)
+      source = {:agent_empty_report_test, self()}
+      Diagnostics.publish(source, uri, [])
+      on_exit(fn -> Diagnostics.clear(source, uri) end)
       assert {revision, []} = Diagnostics.snapshot(uri)
       assert revision > 0
       assert {:ok, result} = LspDiagnostics.execute(path)
