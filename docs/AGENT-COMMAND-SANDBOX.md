@@ -10,7 +10,7 @@ Everything the native agent starts on your behalf, and every process those comma
 
 - the `shell` tool, in the foreground and as a background job
 - the `find` and `grep` tools
-- the comparison command behind `git_diff`
+- the agent's Git tools (`git_status`, `git_diff`, `git_log`, `git_stage`, `git_commit`), including the repository hooks a commit runs
 - commands run by agents that another agent started
 
 Subagents and background jobs go through the same code path as a foreground command, so they get the same sandbox. Running in a Git worktree does not grant anything extra. A worktree is just a directory, and a command in it gets the same access as a command in the main checkout, plus the one addition described under "Git" below.
@@ -33,6 +33,8 @@ Credentials in your shell's environment (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`
 Language runtimes keep working because the sandbox reads your `PATH` and binds the directories on it read-only. Version managers (asdf, mise, rustup, pyenv, rbenv, nvm, volta) are bound as a whole so their shims can find their installs. The one exception inside those trees is `~/.cargo`: only `~/.cargo/bin` is visible, because `~/.cargo/credentials.toml` holds registry tokens.
 
 ### Git
+
+The agent's Git tools run under the same sandbox, hooks included. A `pre-commit` hook that tries to write outside the project, read your private files or use the network fails the same way a shell command would. Your global Git configuration isn't visible inside the sandbox, so a commit gets your `user.name` and `user.email` from Minga instead, and settings such as commit signing from `~/.gitconfig` don't apply to agent commits.
 
 A command can run `git status`, `git add` and `git commit` in the project. Two parts of `.git` are read-only to it: `hooks/` and `config`. Both run code the next time Git runs outside the sandbox, so a command that could edit them would be planting something that runs with your full access. The cost is that `git config` and `git remote add` fail inside the sandbox. Run those yourself.
 
@@ -72,7 +74,7 @@ The sandbox confines processes Minga starts for the agent. These sit outside it:
 - **Hooks.** Your `PreToolUse` and other hook commands run as you, unconfined, because you wrote them. See [Agent hooks](HOOKS.md).
 - **MCP servers.** A stdio server you configure is a program you chose to run, and it runs with your access. A remote server is a service on someone else's machine, and no local sandbox governs what it does with what you send it. See [MCP servers](MCP.md).
 - **Language servers and extensions.** They start from your configuration, not from a model's command.
-- **Git operations the editor runs itself**, such as `git_commit` from the agent's Git tools. These are fixed Git subcommands, not commands the model writes, but Git still runs the repository's own hooks for a commit.
+- **Git operations the editor runs for you**, such as the status shown in the sidebar. Only the agent's own Git tools are confined.
 - **Network tools that are not commands.** `fetch_url` makes an HTTP request from Minga, not from a sandboxed process.
 - **Files the agent writes through its file tools.** `write_file` and `edit_file` are governed by approval, not by the command sandbox.
 

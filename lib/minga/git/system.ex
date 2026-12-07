@@ -997,10 +997,29 @@ defmodule Minga.Git.System do
 
     case System.find_executable("git") do
       nil -> {"git executable not found", 127}
-      executable -> run_cmd_with_timeout(executable, args, cmd_opts, timeout_ms)
+      executable -> run_confined(executable, args, cmd_opts, timeout_ms)
     end
   rescue
     e in [ErlangError, ArgumentError] -> {Exception.message(e), 1}
+  end
+
+  # An agent-invoked call (see `Minga.Git.confined/2`) has its argument vector rewritten to run under the sandbox. A refusal runs nothing.
+  @spec run_confined(String.t(), [String.t()], keyword(), pos_integer()) ::
+          {String.t(), non_neg_integer()}
+  defp run_confined(executable, args, opts, timeout_ms) do
+    case Process.get(:minga_git_confinement) do
+      nil ->
+        run_cmd_with_timeout(executable, args, opts, timeout_ms)
+
+      confinement ->
+        case confinement.([executable | args]) do
+          {:ok, [confined_executable | confined_args]} ->
+            run_cmd_with_timeout(confined_executable, confined_args, opts, timeout_ms)
+
+          {:error, message} ->
+            {message, 126}
+        end
+    end
   end
 
   @spec run_cmd_with_timeout(String.t(), [String.t()], keyword(), pos_integer()) ::
