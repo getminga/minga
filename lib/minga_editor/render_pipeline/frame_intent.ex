@@ -61,7 +61,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
                 quickfix_drawer: nil,
                 output_drawer: nil,
                 quit_prompt: nil,
-                git_clean_tree: nil
+                git_clean_tree: nil,
+                chat_enter_sends: true,
+                ctrl_enter: false
               ]
 
   @type t :: %__MODULE__{
@@ -98,6 +100,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           gui_config_state: term(),
           presentation_target: MingaEditor.PresentationTarget.t() | nil,
           home_tasks: [MingaEditor.State.Launchpad.task()],
+          chat_enter_sends: boolean(),
+          ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
@@ -154,9 +158,25 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       diagnostics_drawer: diagnostics_drawer(state, focus_owner.surface == :diagnostics),
       quickfix_drawer: quickfix_drawer(state, focus_owner.surface == :quickfix),
       output_drawer: output_drawer(state),
-      quit_prompt: state.session.pending_quit
+      quit_prompt: state.session.pending_quit,
+      chat_enter_sends:
+        Minga.Config.Options.get(state.interaction.options_server, :chat_enter_sends) != false,
+      ctrl_enter: ctrl_enter?(state.frontend)
     }
   end
+
+  # The macOS app always tells ⌃↩ from ↩; a terminal does only with the Kitty keyboard protocol.
+  @spec ctrl_enter?(MingaEditor.State.Frontend.t()) :: boolean()
+  defp ctrl_enter?(frontend) do
+    MingaEditor.Frontend.gui?(frontend.capabilities) or
+      kitty_keyboard?(MingaEditor.State.Frontend.terminal_report(frontend))
+  end
+
+  @spec kitty_keyboard?(MingaEditor.Frontend.TerminalReport.t() | nil) :: boolean()
+  defp kitty_keyboard?(%MingaEditor.Frontend.TerminalReport{} = report),
+    do: MingaEditor.Frontend.TerminalReport.status(report, :kitty_keyboard) == :detected
+
+  defp kitty_keyboard?(nil), do: false
 
   @spec conversation_title(EditorState.t()) :: String.t() | nil
   defp conversation_title(%EditorState{last_conversation: id, agent_connection: connection})

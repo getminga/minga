@@ -762,8 +762,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         checks:
           conversation_checks(:working, [
             {"⌃C", "stop"},
-            {"esc ↩", "send"},
-            {"⌥↩", "queue"},
+            {"↩", "queue"},
+            {"⌃X ⌃S", "steer"},
+            {"⌥↩", "new line"},
             {"esc", "normal"}
           ])
       ),
@@ -773,8 +774,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: &conversation?(&1, :stopped),
         checks:
           conversation_checks(:stopped, [
-            {"esc ↩", "continue"},
-            {"⌥↩", "queue"},
+            {"↩", "continue"},
+            {"⌥↩", "new line"},
             {"esc", "normal"}
           ])
       ),

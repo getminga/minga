@@ -1964,8 +1964,43 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       )
     end
 
-    test "Enter in the composer's Insert adds a newline and does not retry a failed start" do
+    test "Enter in the composer's Insert retries a failed start and keeps the draft" do
+      {state, _window, _conversation} =
+        source_workspace_state()
+        |> with_catalog_scheduler()
+        |> with_agent_ingest()
+        |> with_starting_conversation()
+
+      failure = StartFailure.timed_out(StartRequest.new(false, false, nil))
+      composer = failed_composer(state, failure, "draft to keep")
+      assert Minga.Editing.inserting?(composer)
+
+      retried = press_enter(composer)
+
+      if retried.workspace.agent_ui.chat_lifecycle != :starting do
+        flunk(retry_diagnosis(composer, retried, visible?: true))
+      end
+
+      started = AgentSessionStart.settle(retried)
+
+      if session = Conversations.session(started) do
+        MingaAgent.SessionManager.stop_session_by_pid(session)
+      end
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(started.workspace.agent_ui) ==
+               "draft to keep"
+    end
+
+    test "with :chat_enter_sends off, Enter in the composer's Insert adds a newline and does not retry a failed start" do
       {state, _window, _conversation} = with_starting_conversation(source_workspace_state())
+
+      options =
+        start_supervised!(
+          Supervisor.child_spec({Minga.Config.Options, name: nil}, id: make_ref())
+        )
+
+      Minga.Config.Options.set(options, :chat_enter_sends, false)
+      state = %{state | interaction: %{state.interaction | options_server: options}}
       failure = StartFailure.timed_out(StartRequest.new(false, false, nil))
       composer = failed_composer(state, failure, "draft to keep")
       assert Minga.Editing.inserting?(composer)

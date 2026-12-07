@@ -7,7 +7,9 @@ defmodule Minga.Keymap.Scope.Agent do
   `y`/`Y` copy content, and prefix sequences (`z`, `g`, `]`, `[`) provide
   fold, go-to, and bracket navigation.
 
-  The composer is a buffer with Vim editing. It starts in Insert, where `↩` adds a newline and printable characters type. In the composer's Normal mode, `↩` sends; `⌘↩` sends from either state, and sending while Minga works steers the current turn. `⌥↩` queues the next message and `⌘.` stops Minga. Ctrl+C and ESC return to Normal mode; Ctrl+C also stops a working turn.
+  The composer is a buffer with Vim editing. It starts in Insert, where printable characters type. By default (`:chat_enter_sends` on) the keys follow Claude Code: `↩` (and its macOS alias `⌘↩`) sends from Insert and Normal, and queues the draft for after the turn while Minga works; `⌃↩` (or `⌃X ⌃S` from any terminal) in Insert sends now, steering a working turn; `⌥↩` adds a new line in Insert. With `:chat_enter_sends` off, `↩` in Insert adds a new line, `⌥↩` queues, and Normal-mode `↩` or `⌘↩` sends, steering while Minga works, as #4055 built it. `⌘.` stops Minga. Ctrl+C and ESC return to Normal mode; Ctrl+C also stops a working turn.
+
+  The keymap context carries the setting as `:chat_enter_sends` (see `MingaEditor.Input.AgentPanel.keymap_context/1`); a context without it gets the default.
 
   All bindings are declared as trie data and resolved through the scope
   system. Context-dependent behavior (e.g., `y` copies a code block normally
@@ -26,6 +28,7 @@ defmodule Minga.Keymap.Scope.Agent do
   import Minga.Keymap.Sigil
 
   # Modifier bitmasks
+  @ctrl 0x02
   @alt 0x04
   @cmd 0x08
 
@@ -47,10 +50,14 @@ defmodule Minga.Keymap.Scope.Agent do
     |> merge_trie(start_remedy_keymap(:chat, context))
   end
 
-  def keymap(:insert, _context), do: insert_trie()
+  def keymap(:insert, context), do: insert_trie(enter_sends?(context))
 
   def keymap(:input_normal, context),
-    do: merge_trie(input_normal_trie(), start_remedy_keymap(:composer, context))
+    do:
+      merge_trie(
+        input_normal_trie(enter_sends?(context)),
+        start_remedy_keymap(:composer, context)
+      )
 
   def keymap(:cua, context) do
     cua_trie()
@@ -105,7 +112,7 @@ defmodule Minga.Keymap.Scope.Agent do
         Bindings.bind(
           Bindings.new(),
           Minga.Keymap.KeyParser.parse!(binding),
-          command,
+          remedy_command(focus, command, context),
           start_remedy_description(remedy)
         )
 
@@ -141,14 +148,24 @@ defmodule Minga.Keymap.Scope.Agent do
     end
   end
 
+  @doc """
+  Whether `↩` sends from the Vim composer's Insert mode under the given keymap context: the context's `:chat_enter_sends`, on when the context does not say.
+  """
+  @spec enter_sends?(Minga.Keymap.Scope.context()) :: boolean()
+  def enter_sends?(context) when is_list(context),
+    do: Keyword.get(context, :chat_enter_sends, true) != false
+
   @typedoc "Where the composer's keys go: Vim Insert, Vim Normal, another Vim mode (Visual, operator-pending, Replace), or the CUA composer."
   @type composer_focus :: :insert | :normal | :other_mode | :cua
 
   @typedoc """
-  Facts that change the composer's hints: `:native_gui` (the macOS app can send ⌘), `:working` (this conversation has a turn to stop, including a turn waiting for approval), `:stopped` (the composer can continue the exact stopped turn without sending the draft) and `:remedy` (a failed start binds ↩ in Normal to its remedy, which the chat shows with its own key, so nothing sends).
+  Facts that change the composer's hints: `:native_gui` (the macOS app can send ⌘), `:working` (this conversation has a turn to stop, including a turn waiting for approval), `:stopped` (the composer can continue the exact stopped turn without sending the draft), `:remedy` (a failed start binds ↩ in Normal to its remedy, which the chat shows with its own key, so nothing sends), `:busy` (the turn is thinking or running a tool, so `↩` queues; `MingaAgent.RuntimeState.busy?/1`), `:enter_sends` (the `:chat_enter_sends` setting, on when absent) and `:ctrl_enter` (the frontend can send ⌃↩ apart from ↩: the macOS app always, a terminal only with the Kitty keyboard protocol).
   """
   @type composer_hint_option ::
           {:native_gui, boolean()}
+          | {:busy, boolean()}
+          | {:enter_sends, boolean()}
+          | {:ctrl_enter, boolean()}
           | {:working, boolean()}
           | {:stopped, boolean()}
           | {:remedy, boolean()}
@@ -165,13 +182,14 @@ defmodule Minga.Keymap.Scope.Agent do
 
   def composer_key_hints(focus, opts) when is_list(opts) do
     if Keyword.get(opts, :remedy, false),
-      do: remedy_key_hints(focus),
+      do: remedy_key_hints(focus, Keyword.get(opts, :enter_sends, true)),
       else: send_key_hints(focus, opts)
   end
 
-  @spec remedy_key_hints(composer_focus()) :: [{String.t(), String.t()}]
-  defp remedy_key_hints(:insert), do: [{"↩", "new line"}, {"esc", "normal"}]
-  defp remedy_key_hints(_focus), do: []
+  # With Enter sending, ↩ in Insert runs the remedy as it does in Normal, and the chat shows that key.
+  @spec remedy_key_hints(composer_focus(), boolean()) :: [{String.t(), String.t()}]
+  defp remedy_key_hints(:insert, false), do: [{"↩", "new line"}, {"esc", "normal"}]
+  defp remedy_key_hints(_focus, _enter_sends), do: []
 
   @spec send_key_hints(composer_focus(), [composer_hint_option()]) :: [{String.t(), String.t()}]
   defp send_key_hints(focus, opts) do
@@ -181,12 +199,41 @@ defmodule Minga.Keymap.Scope.Agent do
 
     # Stop comes first while a turn works: it is the key a user needs most then, and a narrow composer
     # drops hints from the end, so the first hint is the last one lost.
+    enter_sends? = Keyword.get(opts, :enter_sends, true)
+    enter = enter_hint(enter_sends?, send, opts)
+
     case focus do
-      :insert -> stop ++ [insert_send_hint(native?, send), {"⌥↩", "queue"}, {"esc", "normal"}]
-      :normal -> stop ++ [{"↩", send}, {"i", "insert"}]
+      :insert -> stop ++ insert_hints(enter_sends?, native?, enter, opts)
+      :normal -> stop ++ [enter, {"i", "insert"}]
       # Visual and the other Vim modes keep every key for the edit under way: nothing sends or stops there.
       :other_mode -> [{"esc", "normal"}]
       :cua -> stop ++ [{"↩", send}, {"⌥↩", "new line"}]
+    end
+  end
+
+  @spec insert_hints(boolean(), boolean(), {String.t(), String.t()}, [composer_hint_option()]) ::
+          [{String.t(), String.t()}]
+  defp insert_hints(true, _native?, enter, opts),
+    do: [enter | steer_hint(opts)] ++ [{"⌥↩", "new line"}, {"esc", "normal"}]
+
+  defp insert_hints(false, native?, {_keys, send}, _opts),
+    do: [insert_send_hint(native?, send), {"⌥↩", "queue"}, {"esc", "normal"}]
+
+  # ↩ queues while the turn is busy when it sends from Insert; otherwise it sends (or continues).
+  @spec enter_hint(boolean(), String.t(), [composer_hint_option()]) :: {String.t(), String.t()}
+  defp enter_hint(true, send, opts),
+    do: if(Keyword.get(opts, :busy, false), do: {"↩", "queue"}, else: {"↩", send})
+
+  defp enter_hint(false, send, _opts), do: {"↩", send}
+
+  # ⌃↩ steers a busy turn. Without the Kitty keyboard protocol a terminal sends ⌃↩ as ↩, which queues, so there
+  # the hint names ⌃X ⌃S, which every terminal sends.
+  @spec steer_hint([composer_hint_option()]) :: [{String.t(), String.t()}]
+  defp steer_hint(opts) do
+    cond do
+      not Keyword.get(opts, :busy, false) -> []
+      Keyword.get(opts, :ctrl_enter, false) -> [{"⌃↩", "steer"}]
+      true -> [{"⌃X ⌃S", "steer"}]
     end
   end
 
@@ -203,6 +250,12 @@ defmodule Minga.Keymap.Scope.Agent do
   defp stop_hint(false, :insert), do: [{"⌃C", "stop"}]
   defp stop_hint(false, :cua), do: []
   defp stop_hint(false, :other_mode), do: []
+
+  # The composer's Normal-mode Enter keeps its own command, so the key has one meaning; with Enter sending from
+  # Insert that command sends while nothing works, which runs the remedy.
+  @spec remedy_command(start_remedy_focus(), atom(), Minga.Keymap.Scope.context()) :: atom()
+  defp remedy_command(:composer, _command, context), do: send_command(enter_sends?(context))
+  defp remedy_command(_focus, command, _context), do: command
 
   @spec start_remedy_description(start_remedy()) :: String.t()
   defp start_remedy_description(:retry), do: "Retry Agent start"
@@ -283,18 +336,16 @@ defmodule Minga.Keymap.Scope.Agent do
 
   # ── Insert mode bindings ───────────────────────────────────────────────────
 
-  @spec insert_trie() :: Bindings.node_t()
-  defp insert_trie do
+  @spec insert_trie(boolean()) :: Bindings.node_t()
+  defp insert_trie(enter_sends?) do
     build_trie(
       groups: @insert_groups,
       then: fn trie ->
         trie
         # ESC switches to input normal mode (vim-style)
         |> Bindings.bind(~k(ESC), :agent_input_to_normal, "Normal mode")
-        # Enter adds a newline while typing; sending is Normal-mode Enter or Cmd+Enter.
-        |> Bindings.bind(~k(RET), :agent_insert_newline, "New line")
-        |> Bindings.bind([{@enter, @alt}], :agent_queue_follow_up, "Queue next message")
-        |> bind_composer_actions()
+        |> bind_insert_enter_keys(enter_sends?)
+        |> bind_composer_actions(enter_sends?)
         # Backspace
         |> Bindings.bind(~k(DEL), :agent_input_backspace, "Delete character")
         # Left/right arrows handled by Vim.handle_key (shared primitive).
@@ -307,6 +358,65 @@ defmodule Minga.Keymap.Scope.Agent do
     )
   end
 
+  @insert_enter_keys [{@enter, 0}, {@enter, @alt}, {@enter, @ctrl}]
+
+  @doc """
+  The command an Enter key runs in the Vim composer's Insert mode, or nil when that key is unbound there.
+
+  With `:chat_enter_sends` on, the keys follow Claude Code: Enter sends, or queues while Minga works; Ctrl+Enter sends now, steering a working turn; Alt+Enter adds a new line. Off, Enter adds a new line and Alt+Enter queues, as #4055 built the composer; sending is then Normal-mode Enter or Cmd+Enter (`send_command/1`). Each key has one meaning under each setting; `test/minga/keymap/scope/agent_insert_enter_laws.exs` proves it.
+  """
+  @spec insert_enter_command(boolean(), Bindings.key()) :: atom() | nil
+  def insert_enter_command(true, {@enter, 0}), do: :agent_send_or_queue
+  def insert_enter_command(true, {@enter, @alt}), do: :agent_insert_newline
+  def insert_enter_command(true, {@enter, @ctrl}), do: :agent_submit_or_newline
+  def insert_enter_command(false, {@enter, 0}), do: :agent_insert_newline
+  def insert_enter_command(false, {@enter, @alt}), do: :agent_queue_follow_up
+  def insert_enter_command(_enter_sends?, _key), do: nil
+
+  @doc """
+  The command of the composer's send key: Normal-mode Enter, and Cmd+Enter (its macOS alias, `docs/design/keys.md` rule 5) in Insert and Normal.
+
+  With `:chat_enter_sends` on it sends, or queues while Minga works, as Enter does in Insert. Off, it sends, steering while Minga works.
+  """
+  @spec send_command(boolean()) :: atom()
+  def send_command(true), do: :agent_send_or_queue
+  def send_command(false), do: :agent_submit_or_newline
+
+  @spec bind_insert_enter_keys(Bindings.node_t(), boolean()) :: Bindings.node_t()
+  defp bind_insert_enter_keys(trie, enter_sends?) do
+    @insert_enter_keys
+    |> Enum.reduce(trie, fn key, acc ->
+      case insert_enter_command(enter_sends?, key) do
+        nil -> acc
+        command -> Bindings.bind(acc, [key], command, insert_enter_description(command))
+      end
+    end)
+    |> bind_send_now_fallback(enter_sends?)
+  end
+
+  # Ctrl+X Ctrl+S sends now from any terminal, as in Claude Code, where Ctrl+Enter arrives as Enter without the
+  # Kitty keyboard protocol. With `:chat_enter_sends` off, Cmd+Enter and Normal-mode Enter already steer.
+  @spec bind_send_now_fallback(Bindings.node_t(), boolean()) :: Bindings.node_t()
+  defp bind_send_now_fallback(trie, true),
+    do:
+      Bindings.bind(
+        trie,
+        ~k(C-x C-s),
+        :agent_submit_or_newline,
+        insert_enter_description(:agent_submit_or_newline)
+      )
+
+  defp bind_send_now_fallback(trie, false), do: trie
+
+  @spec insert_enter_description(atom()) :: String.t()
+  defp insert_enter_description(:agent_send_or_queue), do: "Send (queues while Minga works)"
+
+  defp insert_enter_description(:agent_submit_or_newline),
+    do: "Send now (steers while Minga works)"
+
+  defp insert_enter_description(:agent_insert_newline), do: "New line"
+  defp insert_enter_description(:agent_queue_follow_up), do: "Queue next message"
+
   # ── Input normal mode meta keys ──────────────────────────────────────────
   #
   # Vim editing keys (motions, operators, text objects, counts, visual mode)
@@ -314,34 +424,35 @@ defmodule Minga.Keymap.Scope.Agent do
   # trie first, only in Vim Normal mode with no key sequence pending, so `q`
   # records a macro and `d` still waits for its motion.
 
-  @spec input_normal_trie() :: Bindings.node_t()
-  defp input_normal_trie do
+  @spec input_normal_trie(boolean()) :: Bindings.node_t()
+  defp input_normal_trie(enter_sends?) do
     build_trie(
       groups: @input_normal_groups,
       then: fn trie ->
         trie
         # A second Escape leaves input-normal and returns focus to chat navigation.
         |> Bindings.bind(~k(ESC), :agent_unfocus_input, "Back to chat nav")
-        |> Bindings.bind(~k(RET), :agent_submit_or_newline, "Send (steers while Minga works)")
-        |> bind_composer_actions()
+        |> Bindings.bind(~k(RET), send_command(enter_sends?), send_description(enter_sends?))
+        |> bind_composer_actions(enter_sends?)
       end
     )
   end
 
-  # Composer actions with the same keys in Insert and Normal: Cmd+Enter sends
-  # (steering while Minga works) and Cmd+. stops Minga (the macOS platform alias
-  # of SPC a s). Alt+Enter, which queues, is Insert only: the key grammar allows
-  # it where you type (`docs/design/keys.md` rule 4); Normal queues with SPC a q f.
-  @spec bind_composer_actions(Bindings.node_t()) :: Bindings.node_t()
-  defp bind_composer_actions(trie) do
+  # Composer actions with the same keys in Insert and Normal: Cmd+Enter runs the
+  # send key's command (the macOS alias of Normal-mode Enter) and Cmd+. stops
+  # Minga (the macOS platform alias of SPC a s). Ctrl+Enter and Alt+Enter are
+  # Insert only: the key grammar allows modifiers where you type
+  # (`docs/design/keys.md` rule 4); Normal queues with SPC a q f.
+  @spec bind_composer_actions(Bindings.node_t(), boolean()) :: Bindings.node_t()
+  defp bind_composer_actions(trie, enter_sends?) do
     trie
-    |> Bindings.bind(
-      [{@enter, @cmd}],
-      :agent_submit_or_newline,
-      "Send (steers while Minga works)"
-    )
+    |> Bindings.bind([{@enter, @cmd}], send_command(enter_sends?), send_description(enter_sends?))
     |> Bindings.bind([{?., @cmd}], :agent_abort, "Stop")
   end
+
+  @spec send_description(boolean()) :: String.t()
+  defp send_description(enter_sends?),
+    do: insert_enter_description(send_command(enter_sends?))
 
   # ── Help content ───────────────────────────────────────────────────────────
 
@@ -351,12 +462,13 @@ defmodule Minga.Keymap.Scope.Agent do
       {"Composer",
        [
          {"i / a / Enter", "Focus the composer"},
-         {"Enter (Insert)", "New line; Esc enters Normal mode"},
-         {"Enter (Normal) / Cmd+Enter", "Send a draft when idle"},
-         {"Enter (Normal) / Cmd+Enter", "Steer the running turn with the draft"},
-         {"Alt+Enter (Insert) / SPC a q f (Normal)", "Queue Next while Minga works"},
+         {"Enter / Cmd+Enter", "Send a draft when idle"},
+         {"Enter / Cmd+Enter / SPC a q f (Normal)", "Queue Next while Minga works"},
+         {"Ctrl+Enter / Ctrl+X Ctrl+S (Insert)", "Steer the running turn with the draft"},
+         {"Alt+Enter (Insert)", "New line; Esc enters Normal mode"},
+         {"set :chat_enter_sends, false", "Enter adds a new line in Insert and Alt+Enter queues"},
          {"Ctrl-c (Insert) / SPC a s (Normal) / Cmd+.", "Stop; the queue is kept"},
-         {"Enter (Normal) / Cmd+Enter", "Continue the stopped turn when offered; keep the draft"},
+         {"Enter / Cmd+Enter", "Continue the stopped turn when offered; keep the draft"},
          {"Up / Down", "History / cursor in the composer"}
        ]},
       {"Tool approval (composer unfocused)",
