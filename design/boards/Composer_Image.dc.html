@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Composer image markers: attaching images to an agent message on macOS and in the terminal</title>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+/* Catppuccin Frappé roles, as MingaEditor.UI.Theme.CatppuccinFrappe builds them. */
+.board{
+  --crust:#232634; --mantle:#292C3C; --base:#303446; --surface0:#414559; --surface1:#51576D; --surface2:#626880;
+  --text:#C6D0F5; --subtext0:#A5ADCE; --overlay2:#949CBB; --overlay1:#838BA7; --overlay0:#737994;
+  --mauve:#CA9EE6; --blue:#8CAAEE; --yellow:#E5C890; --green:#A6D189; --red:#E78284; --rosewater:#F2D5CF; --lavender:#BABBF1;
+  /* The inline-object tint: the fold capsule's derivation (Theme.fold_summary_colors/1), text_muted over the editor background at 30%, and at 48% on hover. */
+  --capsule:#4E5369; --capsule-hover:#60667E; --capsule-fg:#C6D0F5; --icon:#949CBB;
+  /* cursor and selection roles */
+  --cursor:#F2D5CF; --cursor-fg:#303446; --sel:#626880;
+  width:1440px; box-sizing:border-box; padding:36px 40px 48px; background:var(--crust); color:var(--text);
+  font-family:-apple-system,'SF Pro Text',system-ui,sans-serif; font-size:13px; line-height:19px; border-radius:12px; overflow:hidden;
+}
+.board h1{margin:0;font-size:15px;font-weight:600}
+.board h2{margin:34px 0 4px;font-size:13px;font-weight:600;color:var(--text)}
+.board h2 .tag{font-weight:500;color:var(--yellow);font-size:11.5px;margin-left:8px;border:1px solid rgba(229,200,144,.45);border-radius:4px;padding:0 5px}
+.board .lede{color:var(--subtext0);max-width:1180px;margin:6px 0 0}
+.board .note{color:var(--overlay1);font-size:12px;margin:2px 0 12px;max-width:1180px}
+.board code{font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:12px;color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(2,671px);gap:22px 18px;align-items:start}
+.grid3{display:grid;grid-template-columns:repeat(3,441px);gap:22px 18px;align-items:start}
+.cell .cap-line{color:var(--overlay1);font-size:12px;line-height:17px;margin-top:7px}
+.cell .cap-line b{color:var(--text);font-weight:600}
+.mono{font-family:Menlo,'SF Mono',ui-monospace,monospace}
+
+/* ── macOS composer at the editor's metrics: Menlo 13 px, 16 px rows, one cell is 1ch. Only the marker is specified here; the field around it is simplified. */
+.comp{background:var(--base);border:1px solid var(--surface0);border-radius:8px;overflow:hidden;position:relative}
+.comp .hd{height:22px;display:flex;align-items:center;padding:0 10px;color:var(--overlay1);font-size:11px;border-bottom:1px solid var(--surface0);gap:8px}
+.comp .hd .mode{color:var(--crust);background:var(--green);border-radius:4px;padding:0 5px;font-weight:600;font-size:10px;line-height:15px}
+.comp .hd .mode.n{background:var(--blue)}
+.comp .hd .mode.v{background:var(--mauve)}
+.comp .body{padding:8px 10px;font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:13px;line-height:16px;color:var(--text);position:relative}
+.ln{height:16px;white-space:pre;position:relative}
+.comp .ft{height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-top:1px solid var(--surface0);color:var(--overlay1);font-size:11px}
+.comp .ft .send{color:var(--crust);background:var(--blue);border-radius:6px;padding:0 8px;line-height:17px;font-weight:600}
+.comp .ft kbd{font-family:inherit;color:var(--text)}
+
+/* The capsule: 11 cells for a one-digit number, 12 for two. 1 padding cell, a 2-cell icon slot, the label, 1 padding cell. 0.875 of a line tall (14 of 16 px), centred, fully round ends. */
+.cp{display:inline-block;position:relative;height:16px;vertical-align:top;width:11ch}
+.cp.w12{width:12ch}
+.cp .pl{position:absolute;left:0;right:0;top:1px;height:14px;border-radius:7px;background:var(--capsule);display:flex;align-items:center;color:var(--capsule-fg);line-height:14px}
+.cp .ic{width:2ch;margin-left:1ch;flex:none;display:flex;align-items:center;justify-content:center;color:var(--icon)}
+.cp .ic svg{width:12px;height:12px;display:block}
+.cp .lb{flex:none}
+.cp.hover .pl{background:var(--capsule-hover);cursor:pointer}
+.still .cp:hover .pl{background:var(--capsule-hover);cursor:pointer}
+.cp.cur .pl{background:var(--cursor);color:var(--cursor-fg)}
+.cp.cur .ic{color:var(--cursor-fg)}
+.cp.sel .pl{background:var(--sel);color:var(--text)}
+.cp.sel .ic{color:var(--text)}
+/* Thumbnail (later ticket #5298): a square image in the icon slot, the capsule height minus 2 × Spacing.pixel, corner Radius.sm. */
+.cp .th{width:12px;height:12px;border-radius:4px;display:block;background-size:cover;background-position:center}
+.cp .ic.tw .th{width:12px;height:12px}
+/* Insert-mode bar: 2 pt, full row, in the gap before or after a capsule, never over its rounded end. */
+.bar{display:inline-block;width:2px;height:16px;background:var(--cursor);vertical-align:top;margin:0 -1px;position:relative;z-index:2}
+.blk{background:var(--cursor);color:var(--cursor-fg)}
+.vsel{background:var(--sel)}
+
+/* Fake screenshot thumbnails, so the board needs no image files. */
+.img1{background:linear-gradient(180deg,#414559 0 22%,#303446 22% 78%,#8CAAEE 78% 100%)}
+.img2{background:linear-gradient(135deg,#A6D189 0 40%,#303446 40% 100%)}
+.img3{background:linear-gradient(180deg,#E78284 0 30%,#292C3C 30% 100%)}
+
+/* ── Terminal: the same rows on the cell grid. The marker is styled text in the capsule tint. */
+.term{background:var(--base);border:1px solid var(--surface0);border-radius:10px;overflow:hidden;box-shadow:0 14px 40px rgba(0,0,0,.45)}
+.term .tbar{height:26px;background:var(--mantle);border-bottom:1px solid var(--surface0);position:relative}
+.term .tbar i{position:absolute;top:8px;width:11px;height:11px;border-radius:6px}
+.term .tbar span{position:absolute;left:0;right:0;top:4px;text-align:center;font-size:12px;color:var(--overlay1)}
+.cells{padding:8px 10px;font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:13px;line-height:16px;color:var(--text)}
+.cells .r{height:16px;white-space:pre;position:relative}
+.cells .bd{color:var(--blue)}
+.tbox{border:1px solid var(--blue);border-radius:6px;padding:6px 1ch 4px;margin:8px 0 4px;position:relative}
+.tbox .tl{position:absolute;top:-9px;left:1ch;background:var(--base);padding:0 1ch;line-height:16px;color:var(--text)}
+.cells .dim{color:var(--overlay0)}
+.cells .ml{background:var(--mantle);color:var(--overlay1)}
+.cells .ml .md{color:var(--crust);background:var(--green);font-weight:700}
+.cells .ml .md.n{background:var(--blue)}
+.cells .ml .md.v{background:var(--mauve)}
+.cells .notice{color:var(--red)}
+/* One marker: 󰋩 (U+F02E9, nf-md-image) plus a space, then [Image 1]. 11 cells. The icon is drawn as an SVG here so the board needs no Nerd Font. */
+.tm{background:var(--capsule);color:var(--capsule-fg)}
+.tm .ti{display:inline-block;width:1ch;height:16px;vertical-align:top;position:relative;color:var(--icon)}
+.tm .ti svg{position:absolute;left:0;top:2px;width:1ch;height:12px}
+.tm.cur{background:var(--cursor);color:var(--cursor-fg)}
+.tm.cur .ti{color:var(--cursor-fg)}
+.tm.sel{background:var(--sel);color:var(--text)}
+.tm.sel .ti{color:var(--text)}
+.tcur{background:var(--cursor);color:var(--cursor-fg)}
+
+/* ── Drag and drop on macOS. */
+.win{background:var(--crust);border:1px solid var(--surface0);border-radius:10px;overflow:hidden;position:relative}
+.win .tb{height:28px;background:var(--mantle);border-bottom:1px solid var(--surface0)}
+.win .split{display:flex;height:318px}
+.win .ed{flex:0 0 250px;background:var(--base);border-right:1px solid var(--surface0);padding:8px 0;font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:13px;line-height:16px;color:var(--subtext0);white-space:pre;overflow:hidden}
+.win .ed .gn{color:var(--overlay0);display:inline-block;width:4ch;text-align:right;padding-right:1ch}
+.win .conv{flex:1;display:flex;flex-direction:column;background:var(--base);position:relative;margin:0}
+.conv .tr{flex:1;padding:10px 12px;font-size:13px;line-height:18px;color:var(--text);overflow:hidden}
+.conv .tr .who{font-weight:600;color:var(--blue)}
+.conv .tr .who.m{color:var(--mauve)}
+.conv .tr p{margin:2px 0 10px}
+.conv .cmp{margin:0 10px 10px;border:1px solid var(--surface1);border-radius:8px;background:var(--base);position:relative}
+.conv .cmp .body{padding:8px 10px;font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:13px;line-height:16px;min-height:48px}
+/* The drop outline: 2 pt in the focus role, inset to the conversation split's border, Radius.lg. Same thickness in every state; the caption carries the reason. */
+.drop{position:absolute;inset:3px;border:2px solid var(--blue);border-radius:8px;pointer-events:none;background:rgba(140,170,238,.06)}
+.drop.err{border-color:var(--red);background:rgba(231,130,132,.06)}
+.caption{position:absolute;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;background:var(--mantle);border:1px solid var(--blue);border-radius:999px;padding:0 10px;height:22px;font-size:12px;color:var(--text);white-space:nowrap;z-index:3}
+.caption.err{border-color:var(--red)}
+.caption svg{width:12px;height:12px;color:var(--icon)}
+.caption .why{color:var(--overlay1)}
+.dcaret{display:inline-block;width:2px;height:16px;background:var(--blue);vertical-align:top;margin:0 -1px}
+.ptr{position:absolute;pointer-events:none;filter:drop-shadow(0 1px 1px rgba(0,0,0,.5));z-index:4}
+.ghost{position:absolute;z-index:3;display:flex;gap:3px;pointer-events:none;opacity:.85}
+.ghost i{display:block;width:34px;height:24px;border-radius:3px;border:1px solid rgba(255,255,255,.35)}
+.badge{position:absolute;z-index:5;min-width:16px;height:16px;border-radius:8px;background:var(--red);color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center;padding:0 4px}
+.badge.ok{background:#34C759}
+.badge.no{background:var(--overlay0)}
+
+/* ── Popover (later ticket #5298): Hover popover anatomy, Radius.lg, lg/md inset, border without shadow. */
+.pop{position:absolute;z-index:5;background:var(--mantle);border:1px solid var(--surface1);border-radius:8px;padding:8px 12px 10px;width:300px}
+.pop .pv{width:300px;height:169px;border-radius:4px;border:1px solid var(--surface0)}
+.pop .nm{font-weight:600;font-size:12px;margin-top:8px;color:var(--text)}
+.pop .mt{font-size:10px;color:var(--overlay1);line-height:14px}
+.pop .ac{display:flex;justify-content:flex-end;gap:12px;font-size:10px;color:var(--text);margin-top:6px}
+.pop .ac kbd{font-family:Menlo,monospace;color:var(--overlay1)}
+
+/* Anatomy diagram */
+.anat{display:flex;gap:40px;align-items:flex-start}
+.ruler{font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:26px;line-height:32px}
+.ruler .cells2{display:flex}
+.ruler .c{width:1ch;height:22px;border-left:1px dashed rgba(148,156,187,.35);box-sizing:border-box;text-align:center;line-height:22px;color:var(--overlay0)}
+.ruler .c i,.parts span i{font-style:normal;font-size:10px;font-family:-apple-system,system-ui,sans-serif}
+.ruler .c:last-child{border-right:1px dashed rgba(148,156,187,.35)}
+.big{position:relative;width:11ch;height:32px}
+.big .pl{position:absolute;left:0;right:0;top:2px;height:28px;border-radius:14px;background:var(--capsule);display:flex;align-items:center;color:var(--capsule-fg)}
+.big .ic{width:2ch;margin-left:1ch;display:flex;justify-content:center;color:var(--icon)}
+.big .ic svg{width:22px;height:22px}
+.parts{display:flex;color:var(--overlay1);margin-top:4px;line-height:14px}
+.parts span{text-align:center;border-top:2px solid var(--surface1);padding-top:3px;box-sizing:border-box;border-left:2px solid var(--crust);white-space:nowrap}
+.tbig{font-size:26px;line-height:32px;height:32px;white-space:pre}
+
+@keyframes land{0%{opacity:1}80%{opacity:1}80.1%{opacity:0}85%{opacity:0;animation-timing-function:cubic-bezier(0,0,0.58,1)}95%{opacity:1}100%{opacity:1}}
+.landing .cp .pl{animation:land 1.6s linear infinite}
+@keyframes flash{0%{opacity:0}10%{opacity:1}20%{opacity:0}100%{opacity:0}}
+.flash{animation:flash 1.6s linear infinite}
+@media (prefers-reduced-motion: reduce){ .landing .cp .pl,.flash{animation:none!important} }
+
+.tune{border-collapse:collapse;width:1360px;font-size:12px;line-height:17px}
+.tune th{text-align:left;color:var(--overlay1);font-weight:600;padding:6px 10px;border-bottom:1px solid var(--surface0)}
+.tune td{padding:6px 10px;border-bottom:1px solid rgba(65,69,89,.6);vertical-align:top;color:var(--subtext0)}
+.tune td:first-child{color:var(--text);width:210px}
+.tune td:nth-child(2){color:var(--text);width:420px}
+.tune code{font-size:11.5px}
+.inl{display:inline-block;width:12px;height:12px;vertical-align:-1px;color:var(--icon)}
+.list{margin:6px 0 0;padding-left:18px;max-width:1180px;color:var(--subtext0)}
+.list li{margin:0 0 7px}
+.list b{color:var(--text);font-weight:600}
+</style>
+</helmet>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="photo" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="5.5" cy="6" r="1.3" fill="currentColor"/><path d="M2.5 12l3.6-3.6 2.4 2.4 2.2-2.2 3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+    <symbol id="arrow" viewBox="0 0 14 20"><path d="M1 1v15.5l3.8-3.6 2.6 5.8 2.6-1.1-2.6-5.7H13z" fill="#000" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+<div class="board">
+  <h1>Composer image markers</h1>
+  <p class="lede">An image attached to an agent message appears in the composer as a numbered marker where you dropped or pasted it, never as a file path. On macOS the marker is a capsule; in the terminal it is <code><svg class="inl"><use href="#photo"/></svg> [Image 1]</code> (the icon is the Nerd Font glyph U+F02E9) in the same tint. Both take the same number of cells, so the composer wraps identically everywhere. When you send, the model receives each image at its marker's position. The work is the epic <code>#5295</code>; the core and terminal paste are <code>#5296</code>, the macOS drop and capsule <code>#5297</code>, thumbnails and the preview <code>#5298</code>. This board is hand-made; edit it directly.</p>
+  <p class="note">Terms. A <b>marker</b> is one image in the prompt text. The <b>capsule</b> is how macOS draws it: the fold capsule's tint and fully round ends, a 2-cell <b>icon slot</b>, and the <b>label</b> "Image N". Colours are Catppuccin Frappé. Text is drawn at the editor's metrics (Menlo 13 px, 16 px rows, one cell is one <code>ch</code>). The composer's frame here is simplified: header, footer and Send stand in for the real composer, and only the marker and the drop states are specified. Sections tagged <b>later</b> show the direction for a later ticket and are not part of #5296 or #5297.</p>
+
+  <h2>Anatomy</h2>
+  <p class="note">The marker is one unbreakable object: it never wraps across two rows, and if it doesn't fit at the end of a row it moves whole to the next. The macOS capsule and the terminal text cover the same cells.</p>
+  <div class="anat">
+    <div>
+      <div class="ruler"><div class="cells2"><span class="c"><i>1</i></span><span class="c"><i>2</i></span><span class="c"><i>3</i></span><span class="c"><i>4</i></span><span class="c"><i>5</i></span><span class="c"><i>6</i></span><span class="c"><i>7</i></span><span class="c"><i>8</i></span><span class="c"><i>9</i></span><span class="c"><i>10</i></span><span class="c"><i>11</i></span></div></div>
+      <div class="ruler"><div class="big"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span>Image 1</span></span></div></div>
+      <div class="parts ruler" style="font-size:26px"><span style="width:1ch"><i>p</i></span><span style="width:2ch"><i>icon</i></span><span style="width:7ch"><i>label</i></span><span style="width:1ch"><i>p</i></span></div>
+      <div class="cap-line" style="color:var(--overlay1);font-size:12px;margin-top:8px;max-width:560px"><b style="color:var(--text)">macOS capsule.</b> 11 cells for one digit, 12 for two, 13 for three: a padding cell (p), the 2-cell icon slot, the label and a padding cell. 14 px tall in a 16 px row (0.875 of the line), centred, corner half its height. Tint: text_muted over the background at 30%, 48% on hover. Icon: SF Symbol <code>photo</code> in text_muted. Label: the editor font, primary text, on the row's baseline. No gap cells around it: the capsule's own padding is the gap.</div>
+    </div>
+    <div>
+      <div class="ruler"><div class="cells2"><span class="c"><i>1</i></span><span class="c"><i>2</i></span><span class="c"><i>3</i></span><span class="c"><i>4</i></span><span class="c"><i>5</i></span><span class="c"><i>6</i></span><span class="c"><i>7</i></span><span class="c"><i>8</i></span><span class="c"><i>9</i></span><span class="c"><i>10</i></span><span class="c"><i>11</i></span></div></div>
+      <div class="ruler"><div class="tbig"><span class="tm" style="display:inline-block"><span class="ti" style="height:32px"><svg style="top:5px;height:22px"><use href="#photo"/></svg></span> [Image 1]</span></div></div>
+      <div class="parts ruler" style="font-size:26px"><span style="width:2ch"><i>icon</i></span><span style="width:1ch"><i>[</i></span><span style="width:7ch"><i>label</i></span><span style="width:1ch"><i>]</i></span></div>
+      <div class="cap-line" style="color:var(--overlay1);font-size:12px;margin-top:8px;max-width:560px"><b style="color:var(--text)">Terminal.</b> The Nerd Font glyph U+F02E9 (<svg class="inl"><use href="#photo"/></svg>) and a space, then <code>[Image 1]</code>, on the same tint as the cell background. The icon in text_muted, the rest in primary text. Without a Nerd Font the icon follows the collapsed-paste marker's fallback, so one rule covers both. It depends on no hue, so 16-colour terminals keep it legible, and a screen reader reads "Image 1".</div>
+    </div>
+  </div>
+
+  <h2>macOS, in the composer</h2>
+  <p class="note">Hover a capsule on this board: it lightens and the pointer becomes a hand, as in the app.</p>
+  <div class="grid still">
+    <div class="cell">
+      <div class="comp"><div class="hd"><span class="mode">INSERT</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline in <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 1</span></span></span> overlaps the tab bar.</div>
+          <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 2</span></span></span> after the fix <span class="bar"></span></div>
+        </div>
+        <div class="ft"><span><kbd>↩</kbd> send  <kbd>⌥↩</kbd> newline</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>Draft with two images, Insert mode.</b> The markers sit in the sentence where they were dropped. The bar is the normal 2 pt Insert cursor. Scenario <code>minga.composer.image.draft</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="comp"><div class="hd"><span class="mode">INSERT</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline in <span class="bar"></span><span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 1</span></span></span> overlaps the tab bar.</div>
+          <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 2</span></span></span> after the fix</div>
+        </div>
+        <div class="ft"><span><kbd>↩</kbd> send  <kbd>⌥↩</kbd> newline</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>Insert mode, at a marker's edge.</b> The cursor is never inside a marker. One <code>←</code> or <code>→</code> crosses it whole, and the bar sits in the gap without covering the round end. Backspace here would remove the word before; Delete would remove Image 1.</div>
+    </div>
+    <div class="cell">
+      <div class="comp"><div class="hd"><span class="mode n">NORMAL</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline in <span class="cp cur"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 1</span></span></span> overlaps the tab bar.</div>
+          <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 2</span></span></span> after the fix</div>
+        </div>
+        <div class="ft"><span><kbd>x</kbd> remove image  <kbd>K</kbd> details</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>Cursor on a marker, Normal mode.</b> The capsule fills with the cursor colour and its icon and label switch to the cursor-text colour, a block cursor over the whole object. <code>l</code> and <code>h</code> step over it in one move; <code>x</code> takes it whole. Scenario <code>minga.composer.image.cursor</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="comp"><div class="hd"><span class="mode v">VISUAL</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline <span class="vsel">in <span class="cp sel"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 1</span></span></span> overlaps</span> the tab bar.</div>
+          <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 2</span></span></span> after the fix</div>
+        </div>
+        <div class="ft"><span><kbd>d</kbd> delete  <kbd>y</kbd> yank</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>A marker in a Visual selection.</b> A selection that touches any part of a marker selects all of it, and the whole capsule takes the selection colour. <code>d</code> here removes the text and Image 1; <code>u</code> brings both back. Scenario <code>minga.composer.image.visual</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="comp"><div class="hd"><span class="mode">INSERT</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline overlaps the tab bar.</div>
+          <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 2</span></span></span> after the fix <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 3</span></span></span> <span class="bar"></span></div>
+        </div>
+        <div class="ft"><span><kbd>↩</kbd> send  <kbd>⌥↩</kbd> newline</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>Image 1 removed, then one more dropped.</b> Numbers are never reused or renumbered while drafting, so "Image 2" stays 2 and the next image is 3. Your own words about "image 2" stay right. Sending or clearing the draft starts again at 1. Scenario <code>minga.composer.image.renumbered</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="comp" style="width:400px"><div class="hd"><span class="mode">INSERT</span>Composer, narrow</div>
+        <div class="body">
+          <div class="ln">Here is the bug in the status bar,</div>
+          <div class="ln">see <span class="cp hover"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 1</span></span></span> and then <span class="bar"></span></div>
+          <svg class="ptr" style="left:92px;top:38px" width="14" height="20"><use href="#arrow"/></svg>
+        </div>
+        <div class="ft"><span><kbd>↩</kbd> send</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>Wrapping and hover.</b> "see Image 1" did not fit after "bar," so the whole marker moved to the next row; it never splits. Hovering lightens the capsule to the 48% tint and shows the pointing hand (the board shows the hand as an arrow). Clicking puts the cursor on the marker.</div>
+    </div>
+    <div class="cell landing">
+      <div class="comp"><div class="hd"><span class="mode">INSERT</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline in <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 1</span></span></span> <span class="bar"></span></div>
+          <div class="ln"> </div>
+        </div>
+        <div class="ft"><span><kbd>↩</kbd> send</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>Landing.</b> A newly dropped capsule fades in over 160 ms on the fold's ease-out curve <code>cubic-bezier(0, 0, 0.58, 1)</code> (looped here, slowed in the loop's pause). A space follows the last marker when the next character isn't whitespace, so you can keep typing. With Reduce Motion it appears at once.</div>
+    </div>
+    <div class="cell">
+      <div class="comp"><div class="hd"><span class="mode n">NORMAL</span>Conversation, sent</div>
+        <div class="body" style="font-family:-apple-system,system-ui,sans-serif;line-height:18px">
+          <div style="color:var(--blue);font-weight:600">You</div>
+          <div class="mono" style="font-size:13px;line-height:16px">The modeline in [Image 1] overlaps the tab bar.</div>
+          <div class="mono" style="font-size:13px;line-height:16px">Compare with [Image 2] after the fix</div>
+        </div></div>
+      <div class="cap-line"><b>The sent message (#5296).</b> In the transcript the message shows the marker labels as text, never paths. Drawing the images there is a later ticket (#5299). Scenario <code>minga.composer.image.sent</code>.</div>
+    </div>
+  </div>
+
+  <h2>Terminal, in the composer</h2>
+  <p class="note">The same states on the cell grid. The terminal has no hover and no drag: a terminal pastes the path of a file dropped on it, and a paste made only of image paths becomes markers.</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="term"><div class="tbar"><i style="left:10px;background:#FF5F57"></i><i style="left:27px;background:#FEBC2E"></i><i style="left:44px;background:#28C840"></i><span>minga</span></div>
+        <div class="cells">
+          <div class="tbox"><span class="tl">Composer</span><div class="r">The modeline in <span class="tm"><span class="ti"><svg><use href="#photo"/></svg></span> [Image 1]</span> overlaps the tab bar.</div><div class="r">Compare with <span class="tm"><span class="ti"><svg><use href="#photo"/></svg></span> [Image 2]</span> after the fix <span class="tcur"> </span></div></div>
+          <div class="r ml"><span class="md"> INSERT </span>  Minga ready                                         </div>
+        </div></div>
+      <div class="cap-line"><b>Draft with two images, Insert mode.</b> Each marker is <code><svg class="inl"><use href="#photo"/></svg> [Image N]</code> on the capsule tint. Scenario <code>minga.composer.image.draft</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="term"><div class="tbar"><i style="left:10px;background:#FF5F57"></i><i style="left:27px;background:#FEBC2E"></i><i style="left:44px;background:#28C840"></i><span>minga</span></div>
+        <div class="cells">
+          <div class="tbox"><span class="tl">Composer</span><div class="r">The modeline in <span class="tm cur"><span class="ti"><svg><use href="#photo"/></svg></span> [Image 1]</span> overlaps the tab bar.</div><div class="r">Compare with <span class="tm"><span class="ti"><svg><use href="#photo"/></svg></span> [Image 2]</span> after the fix</div></div>
+          <div class="r ml"><span class="md n"> NORMAL </span>  Image 1 · shot.png · 1280 × 720 · PNG · 412 KB      </div>
+        </div></div>
+      <div class="cap-line"><b>Cursor on a marker, Normal mode.</b> All 11 cells in the cursor colour, the block cursor stretched over the object, and the terminal's own cursor is hidden for the frame. <code>K</code> (or a second click) puts the details on the echo line (#5298). Scenario <code>minga.composer.image.cursor</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="term"><div class="tbar"><i style="left:10px;background:#FF5F57"></i><i style="left:27px;background:#FEBC2E"></i><i style="left:44px;background:#28C840"></i><span>minga</span></div>
+        <div class="cells">
+          <div class="tbox"><span class="tl">Composer</span><div class="r">The modeline <span class="vsel">in <span class="tm sel"><span class="ti"><svg><use href="#photo"/></svg></span> [Image 1]</span> overlaps</span> the tab bar.</div><div class="r">Compare with <span class="tm"><span class="ti"><svg><use href="#photo"/></svg></span> [Image 2]</span> after the fix</div></div>
+          <div class="r ml"><span class="md v"> VISUAL </span>                                                       </div>
+        </div></div>
+      <div class="cap-line"><b>A marker in a Visual selection.</b> The selection takes the whole marker; <code>editor.selection_bg</code> on all its cells. Scenario <code>minga.composer.image.visual</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="term"><div class="tbar"><i style="left:10px;background:#FF5F57"></i><i style="left:27px;background:#FEBC2E"></i><i style="left:44px;background:#28C840"></i><span>minga</span></div>
+        <div class="cells">
+          <div class="r dim">  pasted: '/home/me/Pictures/Screenshot from 2026-12-07 09-40-44.png'</div>
+          <div class="tbox"><span class="tl">Composer</span><div class="r">Here is the bug <span class="tm"><span class="ti"><svg><use href="#photo"/></svg></span> [Image 1]</span> <span class="tcur"> </span></div></div>
+          <div class="r ml"><span class="md"> INSERT </span>  Attached Screenshot from 2026-12-07 09-40-44.png      </div>
+        </div></div>
+      <div class="cap-line"><b>A pasted path becomes a marker.</b> The first line (dimmed, not part of the screen) is what the terminal pasted after a drop. Plain, quoted, backslash-escaped and <code>file://</code> paths all count, and several at once when every one is an image. A paste with any other path stays text. Scenario <code>minga.composer.image.paste_path</code>, terminal only.</div>
+    </div>
+  </div>
+
+  <h2>Refusals</h2>
+  <p class="note">A file that can't be attached inserts nothing. The modeline notice names the file, the reason and the next step, in both frontends. The model check runs when you send, not when you drop, so you can attach first and switch to a model that takes images.</p>
+  <div class="grid3">
+    <div class="cell">
+      <div class="term"><div class="cells">
+        <div class="tbox" style="margin-top:10px"><div class="r">Here is the bug <span class="tcur"> </span></div></div>
+        <div class="r ml"><span class="md"> INSERT </span> <span class="notice">Not attached: shot.png is 7.2 MB, the</span></div>
+        <div class="r ml"><span class="notice">limit is 5 MB · Resize it and drop again        </span></div>
+      </div></div>
+      <div class="cap-line"><b>Too large.</b> Over 5 MB. Scenario <code>minga.composer.image.rejected.too_large</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="term"><div class="cells">
+        <div class="tbox" style="margin-top:10px"><div class="r">Here is the bug <span class="tcur"> </span></div></div>
+        <div class="r ml"><span class="md"> INSERT </span> <span class="notice">Not attached: diagram.heic isn't a PNG,</span></div>
+        <div class="r ml"><span class="notice">JPEG, GIF or WebP image                         </span></div>
+      </div></div>
+      <div class="cap-line"><b>Unsupported image.</b> A known image type Minga can't send (BMP, HEIC, SVG). A path to a non-image file stays ordinary pasted text with no message. Scenario <code>minga.composer.image.rejected.unsupported</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="term"><div class="cells">
+        <div class="tbox" style="margin-top:10px"><div class="r">Compare with <span class="tm"><span class="ti"><svg><use href="#photo"/></svg></span> [Image 2]</span> <span class="tcur"> </span></div></div>
+        <div class="r ml"><span class="md n"> NORMAL </span> <span class="notice">Not sent: this model doesn't accept   </span></div>
+        <div class="r ml"><span class="notice">images · SPC a m to change model                </span></div>
+      </div></div>
+      <div class="cap-line"><b>Model without image input, at send.</b> The draft stays as it is. The same check refuses more images than the model takes ("this model takes at most N images"). Scenario <code>minga.composer.image.rejected.no_vision</code>.</div>
+    </div>
+  </div>
+
+  <h2>Drag and drop on macOS</h2>
+  <p class="note">The editor core decides what a drop means; the frontend only reports where it landed and draws these states from the last committed frame. Only the conversation split is outlined, never the editor split beside it. The outline has the same thickness in every state, and the caption carries the reason, so colour is never the only signal.</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="win"><div class="tb"></div><div class="split">
+        <div class="ed"><span class="gn">12</span>defp chrome_state(ws) do
+<span class="gn">13</span>  %{status: status(ws),
+<span class="gn">14</span>    limit: usage_limit(ws)}
+<span class="gn">15</span>end</div>
+        <div class="conv">
+          <div class="tr"><div class="who">You</div><p>Why does the modeline overlap the tabs?</p><div class="who m">Minga</div><p>Can you show me what you see?</p></div>
+          <div class="cmp"><div class="body">The modeline in <span class="dcaret"></span><br>&nbsp;</div></div>
+          <div class="drop"></div>
+          <div class="caption" style="bottom:72px"><svg><use href="#photo"/></svg>Drop to attach 2 images</div>
+          <div class="ghost" style="left:210px;top:56px"><i class="img1"></i><i class="img3"></i></div>
+          <svg class="ptr" style="left:236px;top:70px" width="14" height="20"><use href="#arrow"/></svg>
+          <div class="badge ok" style="left:248px;top:84px">+</div>
+        </div></div></div>
+      <div class="cap-line"><b>Over the transcript.</b> The images will land at the composer's cursor, which shows a static caret in the focus role. The pointer carries the system's copy badge. Scenario <code>minga.composer.image.drag.transcript</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="win"><div class="tb"></div><div class="split">
+        <div class="ed"><span class="gn">12</span>defp chrome_state(ws) do
+<span class="gn">13</span>  %{status: status(ws),
+<span class="gn">14</span>    limit: usage_limit(ws)}
+<span class="gn">15</span>end</div>
+        <div class="conv">
+          <div class="tr"><div class="who">You</div><p>Why does the modeline overlap the tabs?</p><div class="who m">Minga</div><p>Can you show me what you see?</p></div>
+          <div class="cmp"><div class="body">Here is <span class="dcaret"></span>the bug, and here is<br>after the fix.</div></div>
+          <div class="drop"></div>
+          <div class="caption" style="bottom:72px"><svg><use href="#photo"/></svg>Drop to attach shot.png</div>
+          <svg class="ptr" style="left:63px;top:249px" width="14" height="20"><use href="#arrow"/></svg>
+          <div class="ghost" style="left:104px;top:270px"><i class="img1"></i></div>
+          <div class="badge ok" style="left:134px;top:286px">+</div>
+        </div></div></div>
+      <div class="cap-line"><b>Over the composer.</b> A caret (2 pt, full row, focus role) follows the pointer and snaps to the nearest character boundary, or to the nearer edge of an existing marker. It is a local preview from the committed rows; the core's landing position is the one that counts. Scenario <code>minga.composer.image.drag.composer</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="win"><div class="tb"></div><div class="split">
+        <div class="ed"><span class="gn">12</span>defp chrome_state(ws) do
+<span class="gn">13</span>  %{status: status(ws),
+<span class="gn">14</span>    limit: usage_limit(ws)}
+<span class="gn">15</span>end</div>
+        <div class="conv">
+          <div class="tr"><div class="who">You</div><p>Why does the modeline overlap the tabs?</p><div class="who m">Minga</div><p>Can you show me what you see?</p></div>
+          <div class="cmp"><div class="body">The modeline in<br>&nbsp;</div></div>
+          <div class="drop err"></div>
+          <div class="caption err" style="bottom:72px">Can't attach notes.txt <span class="why">· PNG, JPEG, GIF or WebP only</span></div>
+          <svg class="ptr" style="left:236px;top:70px" width="14" height="20"><use href="#arrow"/></svg>
+          <div class="badge no" style="left:248px;top:84px">⊘</div>
+        </div></div></div>
+      <div class="cap-line"><b>Files that can't be attached.</b> The outline turns to the error role and the pointer shows no-drop. Releasing does nothing. The frontend judges type from the file names only; it never reads the files, so the size limit is checked by the core after release. Scenario <code>minga.composer.image.drag.refused</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="win"><div class="tb"></div><div class="split">
+        <div class="ed"><span class="gn">12</span>defp chrome_state(ws) do
+<span class="gn">13</span>  %{status: status(ws),
+<span class="gn">14</span>    limit: usage_limit(ws)}
+<span class="gn">15</span>end</div>
+        <div class="conv">
+          <div class="tr"><div class="who">You</div><p>Why does the modeline overlap the tabs?</p><div class="who m">Minga</div><p>Can you show me what you see?</p></div>
+          <div class="cmp"><div class="body">The modeline in <span class="dcaret"></span><br>&nbsp;</div></div>
+          <div class="drop"></div>
+          <div class="caption" style="bottom:72px"><svg><use href="#photo"/></svg>Attach 2 <span class="why">· skip 1</span></div>
+          <div class="ghost" style="left:210px;top:56px"><i class="img1"></i><i class="img3"></i><i style="background:var(--surface1)"></i></div>
+          <svg class="ptr" style="left:236px;top:70px" width="14" height="20"><use href="#arrow"/></svg>
+          <div class="badge ok" style="left:248px;top:84px">2</div>
+        </div></div></div>
+      <div class="cap-line"><b>A mixed drop.</b> The images attach and the notice afterwards names the skipped file ("Skipped notes.txt: not an image"). Drops differ from a terminal paste here because a dropped file has no text meaning to fall back to. Scenario <code>minga.composer.image.drag.mixed</code>.</div>
+    </div>
+    <div class="cell">
+      <div class="win"><div class="tb"></div><div class="split">
+        <div class="ed"><span class="gn">12</span>defp chrome_state(ws) do
+<span class="gn">13</span>  %{status: status(ws),
+<span class="gn">14</span>    limit: usage_limit(ws)}
+<span class="gn">15</span>end</div>
+        <div class="conv">
+          <div class="tr"><div class="who">You</div><p>Why does the modeline overlap the tabs?</p><div class="who m">Minga</div><p>Can you show me what you see?</p></div>
+          <div class="cmp"><div class="body">The modeline in <span class="bar"></span><br>&nbsp;</div></div>
+          <div class="drop err flash"></div>
+        </div></div>
+        <div style="height:22px;background:var(--mantle);border-top:1px solid var(--surface0);font-size:11px;line-height:22px;padding:0 10px;color:var(--red)">Not attached: shot.png is 7.2 MB, the limit is 5 MB · Resize it and drop again</div></div>
+      <div class="cap-line"><b>Refused after release.</b> No marker. The outline flashes once in the error role (160 ms, skipped with Reduce Motion) and the modeline notice gives the reason. VoiceOver announces the same text.</div>
+    </div>
+    <div class="cell">
+      <div class="win"><div class="tb"></div><div class="split">
+        <div class="ed" style="position:relative;outline:2px solid var(--blue);outline-offset:-3px;border-radius:2px"><span class="gn">12</span>defp chrome_state(ws) do
+<span class="gn">13</span>  %{status: status(ws),
+<span class="gn">14</span>    limit: usage_limit(ws)}
+<span class="gn">15</span>end<svg class="ptr" style="left:120px;top:70px" width="14" height="20"><use href="#arrow"/></svg><div class="badge ok" style="left:132px;top:84px">+</div></div>
+        <div class="conv">
+          <div class="tr"><div class="who">You</div><p>Why does the modeline overlap the tabs?</p><div class="who m">Minga</div><p>Can you show me what you see?</p></div>
+          <div class="cmp"><div class="body">The modeline in<br>&nbsp;</div></div>
+        </div></div></div>
+      <div class="cap-line"><b>Over an editor split.</b> Unchanged from today: the file opens as a buffer, and the conversation is not outlined. Today's highlight covers every split; this board does not change that, and a fix to outline only the split under the pointer is out of scope here.</div>
+    </div>
+  </div>
+
+  <h2>Thumbnail and preview <span class="tag">later · #5298</span></h2>
+  <p class="note">Direction, not part of #5296 or #5297. The icon slot holds a square thumbnail of the image; the capsule keeps its width, so nothing reflows when it arrives. Clicking a marker, or resting the pointer on it for 400 ms, shows the popover. <code>K</code> on a marker opens it with focus. Open sends the core's stored copy to the default image app (Preview unless you've changed it).</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="comp"><div class="hd"><span class="mode">INSERT</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline in <span class="cp"><span class="pl"><span class="ic"><span class="th img1"></span></span><span class="lb">Image 1</span></span></span> overlaps the tab bar.</div>
+          <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><span class="th img2"></span></span><span class="lb">Image 2</span></span></span> after the fix <span class="bar"></span></div>
+        </div>
+        <div class="ft"><span><kbd>↩</kbd> send</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>Thumbnails.</b> 12 px square (the capsule height minus 2 × <code>Spacing.pixel</code>), corner <code>Radius.sm</code>, centre-cropped, EXIF orientation applied, a GIF's first frame. Until it decodes the slot shows the icon.</div>
+    </div>
+    <div class="cell">
+      <div class="comp" style="overflow:visible;margin-top:250px"><div class="hd"><span class="mode n">NORMAL</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline in <span class="cp cur"><span class="pl"><span class="ic"><span class="th img1"></span></span><span class="lb">Image 1</span></span></span> overlaps the tab bar.</div>
+          <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><span class="th img2"></span></span><span class="lb">Image 2</span></span></span> after the fix</div>
+          <div class="pop" style="left:60px;bottom:66px">
+            <div class="pv img1"></div>
+            <div class="nm">Screenshot 2026-12-07 at 09.40.44.png</div>
+            <div class="mt">2880 × 1620 · PNG · 412 KB</div>
+            <div class="ac"><span>Open <kbd>↩</kbd></span><span>Remove <kbd>x</kbd></span></div>
+          </div>
+        </div>
+        <div class="ft"><span><kbd>↩</kbd> send</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>Popover.</b> Opens above the row and never covers the cursor line. The preview fits in 320 × 240 pt and is never upscaled. Filename in body semibold, truncated in the middle; details in caption text_muted. It closes when the pointer leaves (150 ms grace), on any key, on scroll, or when the marker is removed. Double-click on a marker opens the image directly.</div>
+    </div>
+  </div>
+
+  <h2>Mouse and keys</h2>
+  <ul class="list">
+    <li><b>Click</b> a marker: the cursor lands on it in Normal mode, or at its nearer edge in Insert mode. From #5298 the click also shows the popover; double-click opens the image in the default image app.</li>
+    <li><b>Right-click</b>: the act menu with Remove image (and Open image from #5298). <code>g.</code> opens the same menu from the keyboard.</li>
+    <li><b>Drag a marker</b> within the composer to move it, keeping its number and image. Dropping it outside the composer cancels. Shift-click and drag-select extend a selection through whole markers only.</li>
+    <li><b>Keys.</b> Motions step over a marker as one character; <code>x</code>, Backspace and any <code>d</code>, <code>c</code> or <code>y</code> touching it take it whole; <code>u</code> restores marker and image together; <code>dd</code> then <code>p</code> moves an image like any line. Putting a marker that is already in the message inserts nothing and says "Image 2 is already in this message". <code>K</code> on a marker shows its details (the popover on macOS, the echo line in the terminal).</li>
+    <li><b>Space</b> is the leader, so it never opens a preview from Normal mode.</li>
+    <li><b>VoiceOver</b> reads a marker as "Image 2, shot.png, PNG, 412 kilobytes", a button with Remove (and Open) actions, and announces drop results.</li>
+  </ul>
+
+  <h2>Tuning</h2>
+  <p class="note">The values on this board and the owner that should hold each one once the tickets are built. Owners marked <i>new</i> do not exist yet.</p>
+  <table class="tune">
+    <tr><th>Value</th><th>On this board</th><th>Owner</th></tr>
+    <tr><td>Marker width</td><td>11 cells (1 digit), 12 (2), 13 (3), both frontends</td><td><code>MingaEditor.Agent.View.PromptProjection</code> conceal replacement (U+F02E9, a space, <code>[Image N]</code>); <code>Minga.RenderModel.Window.InlineObject</code> (<i>new</i>) <code>start_col</code>/<code>end_col</code></td></tr>
+    <tr><td>Never wraps inside a marker</td><td>The marker moves whole to the next row</td><td><code>Minga.Core.WrapMap</code> unbreakable ranges (<i>new option</i>)</td></tr>
+    <tr><td>Capsule tint, hover tint</td><td>text_muted over the background at 30% / 48%</td><td>Shared with the fold capsule: <code>Theme.fold_summary_colors/1</code>, renamed for both (for example <code>inline_object_colors</code>)</td></tr>
+    <tr><td>Capsule height, corner</td><td>0.875 of the line (14 of 16 px), corner half the height</td><td>macOS pane renderer, inline-object pass (<i>new</i>, #5297)</td></tr>
+    <tr><td>Icon</td><td>SF Symbol <code>photo</code> on macOS; U+F02E9 (nf-md-image) in the terminal</td><td>macOS renderer; Go TUI marker style</td></tr>
+    <tr><td>Landing fade</td><td>160 ms, <code>cubic-bezier(0, 0, 0.58, 1)</code>, off with Reduce Motion</td><td>The fold transition's curve (<code>FoldTransition</code>)</td></tr>
+    <tr><td>Drop outline</td><td>2 pt, focus role (error role when refused), <code>Radius.lg</code></td><td><code>AgentChatView</code> drop destination (#5297)</td></tr>
+    <tr><td>Image limits</td><td>PNG, JPEG, GIF, WebP; 5 MB each</td><td><code>MingaAgent.ImageInput</code> (<i>new</i>, moved out of <code>MingaAgent.FileMention</code>)</td></tr>
+    <tr><td>Numbering</td><td>Per draft from 1, never reused until send or clear</td><td><code>MingaAgent.DraftImages</code> (<i>new</i>), held on <code>UIState.Panel</code></td></tr>
+    <tr><td>Thumbnail, popover (later)</td><td>12 px square, <code>Radius.sm</code>; popover preview ≤ 320 × 240 pt, 400 ms rest</td><td>macOS thumbnail cache and popover (#5298)</td></tr>
+  </table>
+</div>
+</x-dc>
+</body>
+</html>

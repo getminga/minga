@@ -14,6 +14,7 @@ Each board is one self-contained HTML file. Open it in any browser; it needs no 
 | `Mouse_*` | The seven mouse patterns as stills. `Mouse_Video_*` are CSS animations of the same patterns playing. |
 | `ActMenu_DirectionA`, `ActMenu_Compare` | The chosen act menu design and the comparison that chose it. |
 | `Fold_Capsule` | A closed fold on macOS and in the terminal: the capsule, the closer, a decoration fold's count, the gutter mark, the open and close motion, and a Tuning table that names the file and symbol owning every value. |
+| `Composer_Image` | Images attached to an agent message: the numbered marker as a macOS capsule and as terminal text, its editing states, refusals, the macOS drag states, and the direction for thumbnails and the preview popover. Planned work, epic #5295. |
 | `Output_Drawer` | The same output list with recent Messages and an empty Warnings preset, on macOS and in the TUI. |
 | `Linux_*` | The four places Linux differs from macOS: the window frame on GNOME, KDE and a tiling window manager, focus lost, the background needs-you notice, and where each ⌘ key goes. Every other surface on Linux follows its macOS board; see [`linux.md`](../../docs/design/linux.md). |
 | `Theme_frappe_*`, `Theme_latte_*` | Four core boards in Catppuccin Frappé (the default) and Latte, to show every colour is a theme role. |
@@ -29,7 +30,7 @@ Do not edit a generated board by hand. Change its generator in [`design/tools/`]
 sh design/tools/rebuild_boards.sh
 ```
 
-The script regenerates generated boards, themes them, and writes the standalone copies here. The hand-made boards (`V41Review`, `V41Open`, `V41Talk`, `V41Terminal`, `V3Diagnostics`, `V3NeedsYou`, `Fold_Capsule`, `Output_Drawer`) have no generator; edit those files directly.
+The script regenerates generated boards, themes them, and writes the standalone copies here. The hand-made boards (`V41Review`, `V41Open`, `V41Talk`, `V41Terminal`, `V3Diagnostics`, `V3NeedsYou`, `Fold_Capsule`, `Output_Drawer`, `Composer_Image`) have no generator; edit those files directly.
 
 When a board changes a rule, change the rule in [`docs/design/`](../../docs/design/README.md) in the same pull request. `python3 design/tools/storyboard/check.py` fails when a scenario names a board that is not in this folder, and when a designed scenario has no board for a frontend it lists.
 
