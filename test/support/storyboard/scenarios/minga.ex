@@ -119,6 +119,83 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp question_focused?(%Model{}), do: false
 
+  @image_draft ["Compare ", {:image, "before.png"}, "with ", {:image, "after.png"}]
+  # Image 1 is removed after the others are pasted: its number is not reused.
+  @renumbered_draft [
+    {:image, "draft.png"},
+    "The bug ",
+    {:image, "bug.png"},
+    "and the fix ",
+    {:image, "fix.png"},
+    "<Esc>0xx"
+  ]
+
+  @spec image_conversation([Minga.Test.Storyboard.Session.draft_piece()]) :: keyword()
+  defp image_conversation(draft) do
+    [
+      messages: [
+        {:user, "The settings screen crashes when I open it."},
+        {:assistant, "Send me a screenshot of the crash and of how it should look."}
+      ],
+      open?: true,
+      turn: :idle,
+      images?: true,
+      draft: draft
+    ]
+  end
+
+  @spec image_labels(Model.t()) :: [pos_integer()]
+  defp image_labels(%Model{ui: %{agent_chat: %{prompt: prompt}}}) when is_binary(prompt) do
+    for [_, number] <- Regex.scan(~r/\[Image (\d+)\]/, prompt), do: String.to_integer(number)
+  end
+
+  defp image_labels(%Model{}), do: []
+
+  # The draft scenarios differ by mode and by what the draft holds: the two-image
+  # sentence, a gap in the numbers, or the one pasted path.
+  @spec image_composer?(
+          Model.t(),
+          :insert | :normal | :visual | :any,
+          :plain | :renumbered | :pasted
+        ) ::
+          boolean()
+  defp image_composer?(model, mode, draft) do
+    labels = image_labels(model)
+
+    # The notice after an attach ("Attached …") is part of these states; a refusal is not.
+    Model.open?(model, :agent_chat) and labels != [] and
+      not String.starts_with?(model.echo || "", "Not ") and
+      (mode == :any or model.mode == mode) and
+      case draft do
+        :renumbered -> hd(labels) != 1
+        :pasted -> labels == [1] and String.starts_with?(model.ui.agent_chat.prompt, "Why")
+        :plain -> hd(labels) == 1 and length(labels) > 1
+      end
+  end
+
+  @spec image_notice?(Model.t(), String.t()) :: boolean()
+  defp image_notice?(%Model{echo: echo} = model, prefix) when is_binary(echo),
+    do: Model.open?(model, :agent_chat) and String.starts_with?(echo, prefix)
+
+  defp image_notice?(%Model{}, _prefix), do: false
+
+  @spec image_sent?(Model.t()) :: boolean()
+  defp image_sent?(model) do
+    Model.open?(model, :agent_chat) and
+      Enum.any?(user_messages(model), &match?({:user, _text, [_ | _]}, &1))
+  end
+
+  @spec user_messages(Model.t()) :: [tuple()]
+  defp user_messages(%Model{ui: %{agent_chat: %{resident_messages: messages}}}) do
+    for message <- messages,
+        body =
+          if(match?({id, _} when is_integer(id), message), do: elem(message, 1), else: message),
+        is_tuple(body) and elem(body, 0) == :user,
+        do: body
+  end
+
+  defp user_messages(%Model{}), do: []
+
   @spec queue_scene([String.t()], [Check.t()], keyword()) :: keyword()
   defp queue_scene(rows, checks, opts \\ []) do
     turn = if rows == [], do: :idle, else: :working
@@ -334,6 +411,150 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @doc "Every `minga` entry."
   @spec entries() :: [Entry.t()]
   def entries do
+    image_entries() ++ other_entries()
+  end
+
+  # Image markers come first: their frames are also open conversations, and a frame
+  # classifies as the first scenario that recognizes it.
+  @spec image_entries() :: [Entry.t()]
+  defp image_entries do
+    [
+      Entry.built("minga.composer.image.draft",
+        start: [conversation: image_conversation(@image_draft)],
+        reach: "",
+        recognize: &image_composer?(&1, :insert, :plain),
+        checks: [
+          Check.new("each image shows as its number where it was pasted", fn model ->
+            assert model.ui.agent_chat.prompt ==
+                     "Compare [Image 1] with [Image 2] "
+
+            assert_mode(model, :insert)
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.cursor",
+        start: [conversation: image_conversation(@image_draft)],
+        reach: "esc 0 w",
+        recognize: &image_composer?(&1, :normal, :plain),
+        checks: [
+          Check.new("the cursor sits at the start of the marker's label", fn model ->
+            # The cursor fields count the source text, where the marker is one character.
+            assert model.ui.agent_chat.prompt_cursor_col == byte_size("Compare ")
+            assert_mode(model, :normal)
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.visual",
+        start: [conversation: image_conversation(@image_draft)],
+        reach: "esc 0 w v",
+        recognize: &image_composer?(&1, :visual, :plain),
+        checks: [
+          Check.new("the selection starts on the marker in Visual mode", fn model ->
+            assert model.ui.agent_chat.prompt_cursor_col == byte_size("Compare ")
+            assert_mode(model, :visual)
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.renumbered",
+        start: [conversation: image_conversation(@renumbered_draft)],
+        reach: "",
+        recognize: &image_composer?(&1, :any, :renumbered),
+        checks: [
+          Check.new("Image 2 keeps its number and the next image is Image 3", fn model ->
+            prompt = model.ui.agent_chat.prompt
+            assert prompt == "The bug [Image 2] and the fix [Image 3] ", inspect(prompt)
+
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.paste_path",
+        start: [
+          conversation: image_conversation(["Why does this crash? ", {:image, "crash.png"}])
+        ],
+        reach: "",
+        recognize: &image_composer?(&1, :insert, :pasted),
+        checks: [
+          Check.new("the pasted path became one marker with a trailing space", fn model ->
+            assert model.ui.agent_chat.prompt == "Why does this crash? [Image 1] "
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.rejected.too_large",
+        start: [
+          conversation:
+            image_conversation(["See ", {:image, "a.png"}, {:image, "shot.png", :too_large}])
+        ],
+        reach: "",
+        recognize: &image_notice?(&1, "Not attached: shot.png is"),
+        checks: [
+          Check.new(
+            "the notice names the file and both sizes, and nothing is inserted",
+            fn model ->
+              assert model.echo == "Not attached: shot.png is 7.2 MB, the limit is 5 MB"
+              assert model.ui.agent_chat.prompt == "See [Image 1] "
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.composer.image.rejected.unsupported",
+        start: [
+          conversation:
+            image_conversation(["See ", {:image, "a.png"}, {:image, "notes.bmp", :unsupported}])
+        ],
+        reach: "",
+        recognize: &image_notice?(&1, "Not attached: notes.bmp"),
+        checks: [
+          Check.new("the notice names the formats Minga can send", fn model ->
+            assert model.echo == "Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image"
+            assert model.ui.agent_chat.prompt == "See [Image 1] "
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.rejected.no_vision",
+        start: [
+          conversation:
+            Keyword.put(image_conversation(["See ", {:image, "a.png"}]), :images?, false)
+        ],
+        reach: "↩",
+        recognize: &image_notice?(&1, "Not sent: this model doesn't accept images"),
+        checks: [
+          Check.new("the send is refused with the fix, and the draft stays", fn model ->
+            assert model.echo ==
+                     "Not sent: this model doesn't accept images (1 attached) · SPC a m to change model"
+
+            assert model.ui.agent_chat.prompt == "See [Image 1] "
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.composer.image.sent",
+        start: [
+          conversation: Keyword.put(image_conversation(@image_draft), :turn_after_reach, :working)
+        ],
+        reach: "↩",
+        recognize: &image_sent?/1,
+        checks: [
+          Check.new(
+            "the transcript shows the labels, never paths, and the composer is empty",
+            fn model ->
+              assert {:user, "Compare [Image 1] with [Image 2] ", [_, _]} =
+                       List.last(user_messages(model))
+
+              assert model.ui.agent_chat.prompt == ""
+              model
+            end
+          )
+        ]
+      )
+    ]
+  end
+
+  @spec other_entries() :: [Entry.t()]
+  defp other_entries do
     [
       Entry.built("minga.whichkey",
         reach: "SPC a (pause)",
