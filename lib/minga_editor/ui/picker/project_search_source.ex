@@ -50,31 +50,39 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   @impl true
   @spec async_fetch(Context.t()) ::
           {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
-  def async_fetch(%Context{picker_ui: %{context: %{project_query: query, project_root: root}}}),
-    do: fetch_query(query, root)
+  def async_fetch(%Context{
+        picker_ui: %{context: %{project_query: query, project_root: root} = context}
+      }),
+      do: fetch_query(query, root, Map.get(context, :search_executable))
 
   def async_fetch(%Context{search: %{project_query: query}} = ctx)
       when is_binary(query) and query != "",
-      do: fetch_query(query, Project.workspace_root(ctx.project_server))
+      do: fetch_query(query, Project.workspace_root(ctx.project_server), nil)
 
   def async_fetch(_ctx), do: {:ok, [], %{}}
 
-  @spec fetch_query(String.t(), Root.t() | nil) ::
+  @spec fetch_query(String.t(), Root.t() | nil, {:rg | :grep, String.t()} | :none | nil) ::
           {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
-  defp fetch_query("", _root), do: {:ok, [], %{}}
-  defp fetch_query(query, root), do: search_project(query, root)
+  defp fetch_query("", _root, _executable), do: {:ok, [], %{}}
+  defp fetch_query(query, root, executable), do: search_project(query, root, executable)
 
   @doc "The query captured for this fetch, not the last search in the workspace."
   @spec fetch_identity(Context.t()) :: String.t() | nil
   def fetch_identity(%Context{picker_ui: %{context: %{project_query: query}}}), do: query
   def fetch_identity(%Context{}), do: nil
 
-  @spec search_project(String.t(), Root.t() | nil) ::
+  @spec search_project(String.t(), Root.t() | nil, {:rg | :grep, String.t()} | :none | nil) ::
           {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
-  defp search_project(_query, nil), do: {:error, "Open a directory workspace to search its files"}
+  defp search_project(_query, nil, _executable),
+    do: {:error, "Open a directory workspace to search its files"}
 
-  defp search_project(query, %Root{path: path} = root) do
-    case search_module().search(query, root) do
+  defp search_project(query, %Root{path: path} = root, executable) do
+    result =
+      if executable,
+        do: ProjectSearch.search(query, root, executable),
+        else: search_module().search(query, root)
+
+    case result do
       {:ok, matches, truncated?, coverage, searched_files} ->
         {:ok, build_items(matches, path), fetch_meta(truncated?, root, coverage, searched_files)}
 
@@ -107,6 +115,14 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
     %Empty{title: "Search project", why: "Type a query to search.\nRoot: #{path}", rows: []}
   end
 
+  def empty(%{context: %{project_query: "", project_root: nil}}) do
+    %Empty{
+      title: "Search project",
+      why: "Open a directory workspace to search its files",
+      rows: []
+    }
+  end
+
   def empty(_request), do: nil
 
   @spec wider_searches(ProjectSearch.coverage()) ::
@@ -130,10 +146,10 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
           Root.t()
         ) ::
           [Item.t()]
-  defp next_steps([], _pattern, _flags, query, _root),
+  defp next_steps([], _pattern, _flags, query, root),
     do: [
       Empty.row(
-        {:edit, query},
+        {:edit, query, root},
         "Change the search",
         Minga.Keymap.Active.leader_key(:search_project)
       )
@@ -151,17 +167,8 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   def on_select(%Item{id: {:next_step, {:search, query, root}}}, state),
     do: search(state, query, root)
 
-  def on_select(%Item{id: {:next_step, {:edit, query}}}, state) do
-    %{
-      state
-      | workspace:
-          MingaEditor.Session.State.transition_mode(
-            state.workspace,
-            :search_prompt,
-            %Minga.Mode.SearchPromptState{input: query}
-          )
-    }
-  end
+  def on_select(%Item{id: {:next_step, {:edit, query, root}}}, state),
+    do: search(state, query, root)
 
   def on_select(%Item{id: %{file: _file} = match}, state) do
     open_match(state, match)

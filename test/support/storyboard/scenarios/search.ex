@@ -32,8 +32,27 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
         ]
       ),
       Entry.built("search.project.no_results",
-        start: [directory_workspace: true, project_search_result: {[], :visible, 9}],
-        reach: "1 SPC s p limit_lable ↩",
+        start: [
+          directory_workspace: true,
+          project_search_files: [
+            {"ignored.txt", "limit_lable\n"},
+            {".hidden.txt", "limit_lable\n"},
+            {".gitignore", "ignored.txt\n"}
+          ],
+          project_search_result: %{
+            :default => {[], :visible, 9},
+            "limit_lable -- -u" =>
+              {[%{file: "ignored.txt", line: 1, col: 0, text: "limit_lable"}], :with_ignored, 10},
+            "limit_lable -- --hidden" =>
+              {[%{file: ".hidden.txt", line: 1, col: 0, text: "limit_lable"}], :with_hidden, 10},
+            "limit_lable -- -uu" =>
+              {[
+                 %{file: "ignored.txt", line: 1, col: 0, text: "limit_lable"},
+                 %{file: ".hidden.txt", line: 1, col: 0, text: "limit_lable"}
+               ], :all, 11}
+          }
+        ],
+        reach: "1 SPC s p limit_lable",
         recognize: &Model.empty_picker?(&1, ~r/search project/i, ~r/^No results/),
         checks: [
           Check.new(
@@ -74,14 +93,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
                  file: "lib/ledger/search/project_search.ex",
                  line: 244,
                  col: 6,
-                 text: "def parse_rg_json_line(line) do"
+                 text: "  def parse_rg_json_line(line) do"
                }
              ], :visible, 9}
         ],
-        reach: "1 SPC s p parse_rg_json_line ↩",
+        reach: "1 SPC s p parse_rg_json_line",
         recognize: fn model ->
           picker = model.ui.picker
-          picker.visible? and picker.title =~ ~r/search project/i and picker.filtered_count > 0
+          picker.visible? and picker.title =~ ~r/search project/i
         end,
         checks: [
           Check.new("ordinary matches keep the editable project search query", fn model ->

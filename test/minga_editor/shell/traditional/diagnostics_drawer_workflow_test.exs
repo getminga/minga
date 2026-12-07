@@ -72,7 +72,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     end
   end
 
-  test "the focused diagnostics drawer yields the project search prompt without moving its highlight or caret",
+  test "the focused diagnostics drawer yields the project search picker without moving its highlight or caret",
        ctx do
     Diagnostics.publish(:diagnostics_drawer_test, ctx.uri, [
       %{
@@ -96,18 +96,20 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     prompt =
       Enum.reduce(~c" sp", selected, fn key, state -> Router.route_key(state, key, 0) end)
 
-    assert prompt.workspace.editing.mode == :search_prompt
-    assert FocusOwner.derive(prompt).surface == :editor
+    assert {:picker, %{picker_ui: %{picker: %{query: ""}}}} = prompt.shell_runtime.state.modal
+    assert FocusOwner.derive(prompt).surface == :picker
     assert {:passthrough, ^prompt} = DrawerInput.handle_paste(prompt, "othermark")
 
     typed =
       Enum.reduce(~c"othermark", prompt, fn key, state -> Router.route_key(state, key, 0) end)
 
-    assert typed.workspace.editing.mode_state.input == "othermark"
+    assert {:picker, %{picker_ui: %{picker: %{query: "othermark"}}}} =
+             typed.shell_runtime.state.modal
+
     assert FrameIntent.from_editor_state(typed).diagnostics_drawer.selected == before.selected
     assert Buffer.cursor(ctx.buffer) == {0, 0}
 
-    picker = Router.route_key(typed, 13, 0)
+    picker = typed
     assert FocusOwner.derive(picker).surface == :picker
     assert picker.workspace.search.project_query == "othermark"
     assert FrameIntent.from_editor_state(picker).diagnostics_drawer.offer == before.offer

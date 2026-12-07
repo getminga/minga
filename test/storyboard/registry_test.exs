@@ -205,6 +205,34 @@ defmodule Minga.Storyboard.RegistryTest do
     )
   end
 
+  @tag scenario: "search.project.no_results"
+  test "each wider project search row runs its own query and offers the newly included matches" do
+    for {keys, query, count} <- [
+          {"↩", "limit_lable -- -u", 1},
+          {"⌃J ↩", "limit_lable -- --hidden", 1},
+          {"⌃J ⌃J ↩", "limit_lable -- -uu", 2}
+        ] do
+      Explorer.with_session(fn -> Registry.drive("search.project.no_results") end, fn session ->
+        model = session |> Session.press(keys) |> Session.model()
+        assert Registry.classify(model) == "search.project"
+        assert model.ui.picker.query == query
+        assert model.ui.picker.filtered_count == count
+      end)
+    end
+  end
+
+  @tag scenario: "search.project"
+  test "the designed project search Control-Q exit exports the captured location" do
+    Explorer.with_session(fn -> Registry.drive("search.project") end, fn session ->
+      model = session |> Session.press("⌃Q") |> Session.model()
+      assert Registry.classify(model) == "search.quickfix"
+      assert model.ui.quickfix_drawer.focused?
+      assert model.ui.quickfix_drawer.title =~ "Quickfix 1"
+      assert [{label, _}] = Tuple.to_list(model.ui.quickfix_drawer.rows)
+      assert label == "lib/ledger/search/project_search.ex:244"
+    end)
+  end
+
   @tag scenario: "files.project_find"
   test "Enter and a row click open the exact project file offered by the finder" do
     entry = Registry.fetch!("files.project_find")

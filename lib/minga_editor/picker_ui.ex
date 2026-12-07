@@ -696,7 +696,9 @@ defmodule MingaEditor.PickerUI do
     end
   end
 
-  # Project search and the language server filter their own results, so every edit starts a new fetch. The local match query stays empty so the picker never hides a row the producer returned. Starting a fetch stops the superseded one, and the query tags the fetch so a late result is stale.
+  # Project search and workspace symbols filter their own results.
+  # Every edit stops the superseded fetch and starts another tagged with the query.
+  # The local match query stays empty so it never hides a row the producer returned.
   @spec requery_server_filtered(state(), PickerState.t(), String.t(), non_neg_integer()) ::
           state()
   defp requery_server_filtered(

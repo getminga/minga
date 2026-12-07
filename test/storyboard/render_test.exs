@@ -313,8 +313,12 @@ defmodule Minga.Storyboard.RenderTest do
   defp press_grid_reach(session, "1 /limit_lable ↩"),
     do: paste_grid_prompt(session, "1 /", "limit_lable")
 
-  defp press_grid_reach(session, "1 SPC s p limit_lable ↩"),
-    do: paste_grid_prompt(session, "1 SPC s p", "limit_lable")
+  defp press_grid_reach(session, "1 SPC s p limit_lable") do
+    session
+    |> Session.press("1 SPC s p")
+    |> Session.paste("limit_lable")
+    |> Session.press([])
+  end
 
   defp press_grid_reach(
          session,

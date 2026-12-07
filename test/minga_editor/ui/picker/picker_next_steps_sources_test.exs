@@ -88,7 +88,7 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
                  "Ignored and hidden files were included.\nKeep typing to change the query.\nRoot: #{root.path}"
 
         assert rows(empty) == [{"SPC s p", "Change the search"}]
-        assert steps(empty) == [{:edit, query}]
+        assert steps(empty) == [{:edit, query, root}]
       end
     end
 
@@ -105,7 +105,7 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
 
       assert empty.title == "No results (file count unavailable) for “limit”."
       assert empty.typing?
-      assert steps(empty) == [{:edit, "limit"}]
+      assert steps(empty) == [{:edit, "limit", root}]
     end
 
     test "says nothing without the search it was opened for" do

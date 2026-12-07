@@ -62,18 +62,19 @@ defmodule Minga.Project.ProjectSearch do
 
   Returns `{:error, message}` if the query is empty, the options are invalid, or no search tool can run the search.
   """
-  @spec search(String.t(), Root.t()) :: result()
-  def search(query, %Root{} = root) do
+  @spec search(String.t(), Root.t(), {:rg | :grep, String.t()} | :none) :: result()
+  def search(query, %Root{} = root, executable \\ select_executable()) do
     case parse_query(query) do
       {"", _flags} -> {:error, "Empty search query"}
-      {pattern, flags} -> search_workspace(pattern, flags, root)
+      {pattern, flags} -> search_workspace(pattern, flags, root, executable)
     end
   end
 
-  @spec search_workspace(String.t(), [String.t()], Root.t()) :: result()
-  defp search_workspace(pattern, flags, root) do
+  @spec search_workspace(String.t(), [String.t()], Root.t(), {:rg | :grep, String.t()} | :none) ::
+          result()
+  defp search_workspace(pattern, flags, root, executable) do
     case Root.inventory_path(root) do
-      {:ok, path} -> search_pattern(pattern, flags, path)
+      {:ok, path} -> search_pattern(pattern, flags, path, executable)
       {:error, reason} -> {:error, "Project search root is not authorized: #{reason}"}
     end
   end
@@ -119,9 +120,10 @@ defmodule Minga.Project.ProjectSearch do
   defp take_flags(["-" <> _ = flag | rest], acc), do: take_flags(rest, [flag | acc])
   defp take_flags([_word | rest], acc), do: take_flags(rest, acc)
 
-  @spec search_pattern(String.t(), [String.t()], String.t()) :: result()
-  defp search_pattern(pattern, flags, root) do
-    case select_executable() do
+  @spec search_pattern(String.t(), [String.t()], String.t(), {:rg | :grep, String.t()} | :none) ::
+          result()
+  defp search_pattern(pattern, flags, root, executable) do
+    case executable do
       {:rg, executable} ->
         with {:ok, coverage} <- rg_coverage(flags, 0, false, false),
              {:ok, matches, truncated?, searched_files} <-
@@ -341,7 +343,8 @@ defmodule Minga.Project.ProjectSearch do
 
   # ── Capped, incremental subprocess collection ──────────────────────────────
 
-  # The effect scheduler brutally kills superseded fetch tasks. The Port owner must survive that task long enough to terminate its OS child.
+  # The effect scheduler brutally kills superseded fetch tasks.
+  # The Port owner must survive that task long enough to terminate its OS child.
   @spec run_capped(String.t(), [String.t()], String.t(), parser(), String.t()) :: tool_result()
   defp run_capped(executable, args, root, parser, label) do
     owner = self()
@@ -452,7 +455,8 @@ defmodule Minga.Project.ProjectSearch do
     end
   end
 
-  # Closing stdin is not cancellation: neither rg nor grep needs to read it during a recursive scan. Signal the direct child while its Port still owns it, and wait for its exit status.
+  # Neither rg nor grep needs to read stdin during a recursive scan.
+  # Signal the direct child while its Port still owns it, and wait for its exit status.
   @spec terminate_port(port()) :: :ok
   defp terminate_port(port) do
     case Port.info(port, :os_pid) do

@@ -99,6 +99,12 @@ defmodule Minga.Test.Storyboard.Keys do
 
       _ ->
         [{:key, codepoint, _}] = token(token)
+        # The board spells control chords with uppercase keycaps, not an implicit Shift modifier.
+        codepoint =
+          if (mods &&& @ctrl) != 0 and (mods &&& @shift) == 0 and codepoint in ?A..?Z,
+            do: codepoint + (?a - ?A),
+            else: codepoint
+
         {:ok, {:key, codepoint, mods}}
     end
   end

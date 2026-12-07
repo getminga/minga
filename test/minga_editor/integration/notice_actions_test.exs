@@ -292,8 +292,8 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
       session = Session.press(session, "↩")
 
-      assert %{visible?: true, mode: :search_prompt, input: "limit_lable"} =
-               Session.model(session).ui.minibuffer
+      assert %{visible?: true, title: "Search project", query: "limit_lable"} =
+               Session.model(session).ui.picker
     after
       Session.stop(session)
     end
@@ -375,7 +375,10 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
                "No matches for “limit_lable” in this buffer"
 
       session = Session.press(session, "↩")
-      assert %{visible?: true, input: "limit_lable"} = Session.model(session).ui.minibuffer
+
+      assert %{visible?: true, title: "Search project", query: "limit_lable"} =
+               Session.model(session).ui.picker
+
       search = editor_state(session.ctx).workspace.search
 
       assert {"different_query", _} =

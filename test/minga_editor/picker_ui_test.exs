@@ -869,14 +869,8 @@ defmodule MingaEditor.PickerUITest do
       """)
 
       File.chmod!(executable, 0o755)
-      previous_path = System.get_env("PATH")
-      System.put_env("PATH", bin)
 
       on_exit(fn ->
-        if previous_path,
-          do: System.put_env("PATH", previous_path),
-          else: System.delete_env("PATH")
-
         # Reap any fixture left behind if an assertion fails.
         for marker <- Path.wildcard(Path.join(dir, "*-scan.pid")) do
           pid = marker |> File.read!() |> String.trim()
@@ -887,7 +881,14 @@ defmodule MingaEditor.PickerUITest do
       source = MingaEditor.UI.Picker.ProjectSearchSource
       {:ok, root} = Root.directory(dir)
       state = state_with_scheduler("scratch")
-      state = PickerUI.open(state, source, %{project_query: "old-scan", project_root: root})
+
+      state =
+        PickerUI.open(state, source, %{
+          project_query: "old-scan",
+          project_root: root,
+          search_executable: {String.to_existing_atom(tool), executable}
+        })
+
       {:picker, %{picker_ui: first}} = state.shell_runtime.state.modal
       old_pid = await_scan_pid(Path.join(dir, "old-scan.pid"))
       assert scan_alive?(old_pid)

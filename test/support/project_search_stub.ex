@@ -34,6 +34,20 @@ defmodule Minga.Test.ProjectSearchStub do
     :ok
   end
 
+  @doc "Answers particular queries differently, using the default response for other queries."
+  @spec set_query_results(
+          String.t(),
+          %{
+            (String.t() | :default) =>
+              {[ProjectSearch.match()], ProjectSearch.coverage(), ProjectSearch.searched_files()}
+          }
+        ) :: :ok
+  def set_query_results(root, results) do
+    {:ok, path} = Root.canonical_path(root)
+    :ets.insert(@table, {path, results})
+    :ok
+  end
+
   @doc "Searches like `Minga.Project.ProjectSearch.search/2`, from memory for a registered root."
   @spec search(String.t(), Root.t()) :: ProjectSearch.result()
   def search(query, %Root{path: path} = root) do
@@ -42,6 +56,12 @@ defmodule Minga.Test.ProjectSearchStub do
         if query == "",
           do: {:error, "Empty search query"},
           else: {:ok, matches, false, coverage, searched_files}
+
+      [{_root, results}] ->
+        {matches, coverage, searched_files} =
+          Map.get(results, query, Map.fetch!(results, :default))
+
+        {:ok, matches, false, coverage, searched_files}
 
       [] ->
         ProjectSearch.search(query, root)
