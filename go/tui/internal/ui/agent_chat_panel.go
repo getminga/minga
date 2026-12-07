@@ -71,15 +71,14 @@ func (a *agentPanel) handleKey(chat protocol.AgentChat, messages *residentTransc
 	}
 }
 
-// A parent retained-output shortcut cannot run while the peek owns keys.
-// The pointer offer still addresses the parent transcript by exact identity.
+// Ctrl+Alt+O is intercepted by Update only for a visible, focused parent conversation
+// when neither Help nor the child peek has taken its keyboard route.
 func (m Model) retainedOutputKeyHint() bool {
-	if peek := m.subagentPeek(); len(peek.Panes) != 0 {
-		component, focused := m.focusedComponent()
-		owner, _ := m.committedFocusOwner()
-		return focused && component == "agent" && owner.WindowID == uint32(peek.ParentWindowID)
-	}
-	return true
+	component, _ := m.focusedComponent()
+	chat, visible := m.agentChat()
+	_, peekFocused := m.focusedSubagentPeek()
+	_, help := m.activeAgentHelpRect()
+	return component == "agent" && visible && chat.Lifecycle == protocol.AgentChatConversation && !peekFocused && !help
 }
 
 func (a *agentPanel) panelHeight(height int) int {

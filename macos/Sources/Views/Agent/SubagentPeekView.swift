@@ -28,6 +28,13 @@ public final class SubagentPeekState {
         if let source { transcript.publishTranscript(source) }
     }
 
+    /// Previews page navigation in the mounted Result while the editor forwards the key to the BEAM.
+    public func previewResultNavigation(_ event: NSEvent, in window: NSWindow?) {
+        guard let pane = metadata.pane, pane.focused, !pane.editing, pane.hasResult,
+              event.keyCode == 116 || event.keyCode == 121 else { return }
+        resultScrollAttachment.previewNavigation(event, in: window)
+    }
+
     func setVisible(_ token: String, _ visible: Bool) {
         if visible {
             visibleSteps.insert(token)

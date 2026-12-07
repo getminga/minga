@@ -46,10 +46,9 @@ defmodule MingaEditor.Agent.RetainedOutputTarget do
          {^id,
           {:tool_call, %ToolCall{output: %Output{reference: %Reference{} = reference}} = tool}} <-
            TranscriptProjection.visible_pair(projection, id),
-         ^offer <- offer({conversation, target.epoch, projection.generation}, id, tool) do
-      state
-      |> focus_parent(parent)
-      |> AgentRetainedOutputSource.open(conversation, target, id, reference)
+         ^offer <- offer({conversation, target.epoch, projection.generation}, id, tool),
+         {:ok, focused} <- focus_parent(state, parent) do
+      AgentRetainedOutputSource.open(focused, conversation, target, id, reference)
     else
       _stale ->
         NoticeWorkflow.publish(
@@ -89,7 +88,7 @@ defmodule MingaEditor.Agent.RetainedOutputTarget do
     end
   end
 
-  @spec focus_parent(State.t(), Window.id() | nil) :: State.t()
-  defp focus_parent(state, nil), do: state
-  defp focus_parent(state, parent), do: WindowFocus.focus(state, parent)
+  @spec focus_parent(State.t(), Window.id() | nil) :: WindowFocus.focus_result()
+  defp focus_parent(state, nil), do: {:ok, state}
+  defp focus_parent(state, parent), do: WindowFocus.focus_result(state, parent)
 end

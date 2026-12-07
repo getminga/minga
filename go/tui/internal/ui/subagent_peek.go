@@ -381,7 +381,8 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	// available header rows for complete identity rather than cutting both names.
 	separator := titleGap + "›" + titleGap
 	titleRoom := width - displayWidth(closeLabel) - displayWidth(titleGap)
-	title := clipWithEllipsis(sanitizeTerminalText(pane.Title), titleRoom)
+	childTitle := clipWithEllipsis(sanitizeTerminalText(pane.Title), titleRoom)
+	title := childTitle
 	if parentRoom := titleRoom - displayWidth(title) - displayWidth(separator); parentRoom > 1 && pane.Parent != "" {
 		title = clipWithEllipsis(sanitizeTerminalText(pane.Parent), parentRoom) + separator + title
 	}
@@ -623,8 +624,8 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 					identity = append(identity, line(base.Foreground(p.Muted()).Render(row)))
 				}
 				// The child-only first line avoids showing the parent twice.
-				if displayWidth(fullTitle) <= titleRoom {
-					lines[0] = line(text.Bold(true).Render(fullTitle) + titleGap + control(protocol.SubagentPeekClose, "", text.Render(closeLabel)))
+				if identityRows == 1 {
+					lines[0] = line(text.Bold(true).Render(childTitle) + titleGap + control(protocol.SubagentPeekClose, "", text.Render(closeLabel)))
 				}
 				lines = append(identity, lines...)
 				identityRows += len(identity)
@@ -764,7 +765,7 @@ func (m *Model) scrollPeekResultKey(pane generated.SubagentPeekPane, msg tea.Key
 	default:
 		return false
 	}
-	m.scrollPeekDetail(pane.Result, int(pane.PeekRect.Width), count, rows, &m.peekResultOffset)
+	m.scrollPeekDetail(pane.Result, m.peekBodyRect(pane.PeekRect).Width, count, rows, &m.peekResultOffset)
 	return true
 }
 

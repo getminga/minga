@@ -536,8 +536,11 @@ func TestSubagentPeekSharedPrefixLinksKeepMeaningfulNamesAndExactTargets(t *test
 }
 
 func TestSubagentPeekFullIdentityAndRetainedOutputAtStoryboardWidths(t *testing.T) {
-	for _, size := range []struct{ screen, height, parent, child int }{{80, 24, 20, 20}, {120, 40, 40, 40}} {
-		t.Run(fmt.Sprintf("%dx%d", size.screen, size.height), func(t *testing.T) {
+	for _, size := range []struct {
+		screen, height, parent, child int
+		clipped                       bool
+	}{{80, 24, 20, 20, false}, {120, 40, 40, 40, false}, {80, 24, 20, 20, true}, {120, 40, 40, 40, true}} {
+		t.Run(fmt.Sprintf("%dx%d/clipped=%v", size.screen, size.height, size.clipped), func(t *testing.T) {
 			m := residentModel(t, 0)
 			updated, _ := m.Update(tea.WindowSizeMsg{Width: size.screen, Height: size.height})
 			m = updated.(Model)
@@ -550,6 +553,11 @@ func TestSubagentPeekFullIdentityAndRetainedOutputAtStoryboardWidths(t *testing.
 			pane.Result = "RESULT_HEAD " + strings.Repeat("Report detail. ", 40) + "RESULT_TAIL"
 			pane.ParentRect = generated.Rect{Width: uint16(size.parent), Height: uint16(size.height - 3)}
 			pane.PeekRect = generated.Rect{Col: uint16(size.parent + 1), Width: uint16(size.child), Height: pane.ParentRect.Height}
+			if size.clipped {
+				// A resize can clip the old committed rectangle before the next frame.
+				pane.PeekRect.Col = uint16(size.screen - size.child)
+				pane.PeekRect.Width += 20
+			}
 			parent := sourceToolMessageForTest()
 			child := protocol.AgentChatMessage{ID: 1, Kind: agentKindUser, Text: "Child activity"}
 			updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{
@@ -626,5 +634,42 @@ func TestSubagentPeekRetainedShortcutFollowsCommittedFocus(t *testing.T) {
 	m = updated.(Model)
 	if !hasHint(m) {
 		t.Fatal("restoring parent focus did not restore the correct shortcut")
+	}
+	// The hint and actual shortcut must both disappear when another surface
+	// owns the keyboard, even without an open peek.
+	noPeek := peekChromeForTest(0, 0)
+	sourceFocus := focusOwnerCommand(0, 0)
+	updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{beginFrame(4, 3), noPeek, sourceFocus, commitFrame(4)}})
+	m = updated.(Model)
+	if hasHint(m) {
+		t.Fatal("source focus advertised an agent shortcut")
+	}
+	out := make(chan []byte, 64)
+	m.out = out
+	key := tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl | tea.ModAlt}
+	want := protocol.EncodeGUIAgentReadRetainedOutput(sourceToolMessageForTest().ID, sourceToolMessageForTest().RetainedOutputOffer)
+	updated, _ = m.Update(key)
+	m = updated.(Model)
+	assertPacketCount(t, drainOutboundPackets(out), want, 0)
+
+	updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{beginFrame(5, 4), parentFocus, commitFrame(5)}})
+	m = updated.(Model)
+	if !hasHint(m) {
+		t.Fatal("parent focus without peek did not teach its shortcut")
+	}
+	drainOutboundPackets(out)
+	_, _ = m.Update(key)
+	assertPacketCount(t, drainOutboundPackets(out), want, 1)
+}
+
+func TestSubagentPeekParentAppearsOnceWhenLongChildCannotFit(t *testing.T) {
+	m := residentModel(t, 0)
+	pane := peekChromeForTest(1, peekFocused).Chrome.SubagentPeek.Panes[0]
+	pane.Parent = "Parent identity"
+	pane.Title = strings.Repeat("Detailed child title ", 40)
+	pane.Prompt = ""
+	screen := ansi.Strip(strings.Join(m.renderSubagentPeek(pane, 20, 14), "\n"))
+	if strings.Count(screen, pane.Parent) != 1 || !strings.Contains(screen, "q Close") {
+		t.Fatalf("narrow identity lost or duplicated its parent or close action:\n%s", screen)
 	}
 }

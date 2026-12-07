@@ -27,7 +27,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State
-  alias MingaEditor.State.{Conversation, Conversations}
+  alias MingaEditor.State.{Buffers, Conversation, Conversations}
   alias MingaEditor.State.Windows
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
@@ -461,6 +461,19 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     rejected = RetainedOutputTarget.open(peek, RetainedOutputTarget.new(<<0::128>>, 1))
     assert rejected.workspace.windows.active == child
     assert rejected.shell_runtime.state.modal == :none
+
+    # A temporary buffer override can make the active peek's cursor source
+    # disagree with its window. An otherwise valid offer must not open a picker.
+    {:ok, %Window{content: {:buffer, source}}} = Windows.fetch(peek.workspace.windows, 1)
+    buffers = Buffers.set_active_override(peek.workspace.buffers, source)
+    mismatched = %{peek | workspace: SessionState.set_buffers(peek.workspace, buffers)}
+    assert {:error, :cursor_source_mismatch} = WindowFocus.focus_result(mismatched, 2)
+    refused = RetainedOutputTarget.open(mismatched, RetainedOutputTarget.new(offer, 1))
+    assert refused.workspace.windows.active == child
+    assert refused.shell_runtime.state.modal == :none
+
+    assert refused.shell_runtime.state.notice.message ==
+             "The displayed tool result changed or is no longer retained."
 
     opened = RetainedOutputTarget.open(peek, RetainedOutputTarget.new(offer, 1))
     assert opened.workspace.windows.active == 2
