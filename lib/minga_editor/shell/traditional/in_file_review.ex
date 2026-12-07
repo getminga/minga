@@ -189,7 +189,7 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
           )
       end
     else
-      _retargeted -> state
+      _retargeted -> NoticeWorkflow.publish(state, "The change moved. Inspect it again.")
     end
   end
 

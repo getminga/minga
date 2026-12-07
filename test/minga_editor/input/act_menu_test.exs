@@ -551,6 +551,31 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert :empty = Buffer.prepare_review(buffer, {:step, deletion})
   end
 
+  test "pointer hover teaches caret shortcuts only at the hovered source position" do
+    ctx = start_editor("one\ngap\nthree\n")
+    buffer = active_buffer(ctx)
+    change(buffer, 2, "THREE", "hovered")
+    :ok = Buffer.move_to(buffer, {2, 0})
+    state = editor_state(ctx)
+    {row, col} = MingaEditor.FocusTree.cursor_screen_pos(state, MingaEditor.Layout.get(state))
+
+    workspace =
+      SessionState.set_mouse(
+        state.workspace,
+        MingaEditor.State.Mouse.set_hover(state.workspace.mouse, row, col)
+      )
+
+    for {cursor, key} <- [{{0, 0}, ""}, {{2, 0}, "g."}] do
+      :ok = Buffer.move_to(buffer, cursor)
+      hovered = CodeHoverWorkflow.open_pointer(%{state | workspace: workspace})
+      popup = MingaEditor.Shell.Runtime.state(hovered.shell_runtime).hover_popup
+      assert %{code_source: %{position: {2, 0}, actions_key: ^key}} = popup
+
+      assert String.contains?(MingaEditor.HoverPopup.copy_text(popup), "SPC a y keep") ==
+               (key != "")
+    end
+  end
+
   test "g. does not retarget a hover after its source revision changes" do
     ctx = start_editor("one\ngap\nthree\n")
     buffer = active_buffer(ctx)

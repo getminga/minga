@@ -253,15 +253,15 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   defp open_at(state, source, line_text) do
     uri = source.path && SyncServer.path_to_uri(source.path)
     diagnostics = diagnostic_lines(uri, source, line_text, state.appearance.theme)
-    {attribution, action, source} = attribution(state, source)
-    actions_key = MingaEditor.Shell.Traditional.InFileReview.source_key(state, :act_menu)
+    at_caret? = caret_at_source?(state, source)
+    {attribution, action, source} = attribution(state, source, at_caret?)
 
-    source =
-      Map.put(
-        source,
-        :actions_key,
-        if(source.trigger == :cursor or actions_key == "g.", do: actions_key, else: "")
-      )
+    actions_key =
+      if at_caret?,
+        do: MingaEditor.Shell.Traditional.InFileReview.source_key(state, :act_menu),
+        else: ""
+
+    source = Map.put(source, :actions_key, actions_key)
 
     sections = {diagnostics, attribution}
     local_lines = Builder.local_code(sections)
@@ -372,10 +372,10 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     if action, do: HoverPopup.with_open_action(popup, action), else: popup
   end
 
-  @spec attribution(State.t(), HoverPopup.code_source()) ::
+  @spec attribution(State.t(), HoverPopup.code_source(), boolean()) ::
           {[MingaAgent.Markdown.parsed_line()], HoverPopup.open_action() | nil,
            HoverPopup.code_source()}
-  defp attribution(state, source) do
+  defp attribution(state, source, at_caret?) do
     case Buffer.hover_attribution_at(source.buffer, source.position, source.version) do
       {nil, nil} ->
         {[], nil, Map.put(source, :review_offer, nil)}
@@ -391,7 +391,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
         lines =
           lines ++
             offer_lines(state, writer, scope, extent, ordinals, kind) ++
-            review_hints(state, source)
+            if(at_caret?, do: review_key_lines(state), else: [])
 
         {lines, action, Map.put(source, :review_offer, target)}
 
@@ -400,16 +400,14 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     end
   end
 
-  @spec review_hints(State.t(), HoverPopup.code_source()) :: [MingaAgent.Markdown.parsed_line()]
-  defp review_hints(state, %{trigger: :cursor}), do: review_key_lines(state)
-
-  defp review_hints(state, %{window: window, buffer: buffer, position: position}) do
+  @spec caret_at_source?(State.t(), HoverPopup.code_source()) :: boolean()
+  defp caret_at_source?(state, %{window: window, buffer: buffer, position: position}) do
     case SessionState.active_window_struct(state.workspace) do
       %Window{id: ^window, content: {:buffer, ^buffer}} ->
-        if Buffer.cursor(buffer) == position, do: review_key_lines(state), else: []
+        Buffer.cursor(buffer) == position
 
       _other ->
-        []
+        false
     end
   end
 

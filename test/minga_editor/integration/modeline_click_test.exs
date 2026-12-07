@@ -317,6 +317,50 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     end
   end
 
+  test "a presented reject reports a stale window or mode without changing the file" do
+    session =
+      Session.start(
+        content: "abc",
+        review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}]
+      )
+      |> Session.press("gg")
+
+    try do
+      {inspected, {:hover_open_action, _, {:link, id}}} = source_action(session, :review_reject)
+
+      {_, _, {:modeline, %{segment: %{target: target}}}} =
+        elem(inspection(inspected).links, id - 2)
+
+      assert {:in_file_review, :reject, window, buffer, _, _, _} = target
+
+      closed = Session.press(inspected, "esc")
+      normal = EditorCase.editor_state(closed.ctx)
+
+      other_window =
+        normal
+        |> MingaEditor.Commands.Movement.execute(:split_vertical)
+        |> MingaEditor.Commands.Movement.execute(:window_right)
+
+      assert other_window.workspace.windows.active != window
+      assert other_window.workspace.buffers.active == buffer
+
+      insert = Session.press(closed, "i")
+      assert Session.model(insert).mode == :insert
+      insert_state = EditorCase.editor_state(insert.ctx)
+
+      for stale <- [other_window, insert_state] do
+        refused = MingaEditor.Handlers.GuiActionHandler.execute_modeline_target(stale, target)
+
+        assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
+                 "The change moved. Inspect it again."
+
+        assert Buffer.content(buffer) == "ABC"
+      end
+    after
+      Session.stop(session)
+    end
+  end
+
   test "source inspection teaches only active CUA and rebound Vim keys" do
     for model <- [:cua, :vim] do
       keymap = start_supervised!({Minga.Keymap.Active, name: nil}, id: model)
