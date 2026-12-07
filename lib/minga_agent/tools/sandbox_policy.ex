@@ -42,6 +42,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           pinned_paths: [String.t()],
           allow_unix_sockets: [String.t()],
           allow_all_unix_sockets: boolean(),
+          allow_local_binding: boolean(),
           platform: platform(),
           scratch_paths: [String.t()],
           device_paths: [String.t()],
@@ -62,6 +63,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           pinned_paths: [String.t()],
           scratch_paths: [String.t()],
           network: boolean(),
+          local_binding: boolean(),
           unix_sockets: :blocked | :any | {:paths, [String.t()]},
           env_names: [String.t()]
         }
@@ -74,6 +76,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           allow_mach_lookup: [String.t()],
           allow_unix_sockets: [String.t()],
           allow_all_unix_sockets: boolean(),
+          allow_local_binding: boolean(),
           excluded_commands: [String.t()],
           credential_env_vars: [String.t()]
         }
@@ -130,6 +133,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     pinned_paths: [],
     allow_unix_sockets: [],
     allow_all_unix_sockets: false,
+    allow_local_binding: false,
     platform: :linux,
     scratch_paths: [],
     device_paths: [],
@@ -187,6 +191,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
          allow_mach_lookup: settings.allow_mach_lookup,
          allow_unix_sockets: resolve.(Map.get(settings, :allow_unix_sockets, [])),
          allow_all_unix_sockets: Map.get(settings, :allow_all_unix_sockets, false),
+         allow_local_binding: Map.get(settings, :allow_local_binding, false),
          excluded_commands: settings.excluded_commands,
          protected_paths: Enum.uniq(root_protected(canonical) ++ git.protected),
          pinned_paths: git.pinned,
@@ -235,10 +240,21 @@ defmodule MingaAgent.Tools.SandboxPolicy do
       pinned_paths: policy.pinned_paths,
       scratch_paths: policy.scratch_paths,
       network: policy.allow_network,
+      local_binding: local_binding?(policy),
       unix_sockets: unix_sockets(policy),
       env_names: policy |> child_env() |> Enum.map(fn {name, _value} -> name end) |> Enum.uniq()
     }
   end
+
+  @doc """
+  True when a command may listen on a localhost port.
+
+  Linux gives each command a private loopback, where listening always works and nothing on the host's loopback is reachable. macOS has no private loopback, so with the network off it refuses listening unless `allow_local_binding` (Claude Code's `allowLocalBinding`) is set.
+  """
+  @spec local_binding?(t()) :: boolean()
+  def local_binding?(%__MODULE__{platform: :linux}), do: true
+  def local_binding?(%__MODULE__{allow_network: true}), do: true
+  def local_binding?(%__MODULE__{allow_local_binding: allowed}), do: allowed
 
   # Linux refuses Unix sockets with a seccomp filter on `socket(AF_UNIX, ...)`, which cannot look at a path,
   # so there it is all of them or none. macOS names the paths.
@@ -385,6 +401,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     @settings_keys
     |> Map.new(fn {key, option} -> {key, configured_list(option)} end)
     |> Map.put(:allow_all_unix_sockets, configured_flag(:agent_sandbox_allow_all_unix_sockets))
+    |> Map.put(:allow_local_binding, configured_flag(:agent_sandbox_allow_local_binding))
   end
 
   @spec configured_flag(atom()) :: boolean()

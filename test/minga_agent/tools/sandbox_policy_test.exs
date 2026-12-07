@@ -153,6 +153,30 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       assert policy.workspace == SandboxPolicy.canonical_path(real)
     end
 
+    test "listening on localhost: always on Linux, on macOS only with allow_local_binding or the network",
+         %{dir: dir} do
+      {:ok, policy} = SandboxPolicy.for_workspace(dir, settings: no_settings())
+
+      {:ok, flagged} =
+        SandboxPolicy.for_workspace(dir,
+          settings: Map.put(no_settings(), :allow_local_binding, true)
+        )
+
+      assert flagged.allow_local_binding
+      refute policy.allow_local_binding
+
+      for {attrs, expected} <- [
+            {%{platform: :linux}, true},
+            {%{platform: :macos}, false},
+            {%{platform: :macos, allow_local_binding: true}, true},
+            {%{platform: :macos, allow_network: true}, true}
+          ] do
+        scoped = struct!(policy, attrs)
+        assert SandboxPolicy.local_binding?(scoped) == expected, inspect(attrs)
+        assert SandboxPolicy.scope(scoped).local_binding == expected, inspect(attrs)
+      end
+    end
+
     test "refuses a workspace that is not a directory", %{dir: dir} do
       missing = Path.join(dir, "missing")
 

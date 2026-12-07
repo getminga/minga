@@ -78,6 +78,7 @@ defmodule Minga.Config.Options do
           | :agent_sandbox_enabled
           | :agent_sandbox_fail_if_unavailable
           | :agent_sandbox_allow_all_unix_sockets
+          | :agent_sandbox_allow_local_binding
           | :agent_sandbox_deny_read
           | :agent_sandbox_allow_read
           | :agent_sandbox_allow_write
@@ -340,6 +341,8 @@ defmodule Minga.Config.Options do
      "Unix socket paths sandboxed commands may connect to, such as the Docker socket (sandbox.network.allowUnixSockets). Commands cannot reach any other Unix socket. macOS only: Linux cannot filter sockets by path, so it ignores this list."},
     {:agent_sandbox_allow_all_unix_sockets, :boolean, false,
      "Let sandboxed commands use every Unix socket (sandbox.network.allowAllUnixSockets). On Linux this is the only way to open any."},
+    {:agent_sandbox_allow_local_binding, :boolean, false,
+     "macOS only: let sandboxed commands listen on localhost ports while network access is off (sandbox.network.allowLocalBinding). They still cannot connect to anything on localhost. Mix's compile lock (Elixir 1.18+) needs it. Linux ignores it: each command gets a private loopback where listening already works."},
     {:agent_sandbox_excluded_commands, :string_list, [],
      "Command patterns that run outside the sandbox through the normal approval flow, such as \"docker *\" (sandbox.excludedCommands)."},
     {:agent_sandbox_credential_env_vars, :string_list, [],

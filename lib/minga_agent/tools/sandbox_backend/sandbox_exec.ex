@@ -13,7 +13,7 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
 
   Two things need no rule of their own, and the macOS tests check both. A hard link to a protected or read-denied file is refused, because `link` needs read and write access to its source. Pushing keystrokes into the terminal Minga was started from (`TIOCSTI`) is refused, because Seatbelt checks that `ioctl` as the `hid-control` operation, which `(deny default)` refuses; the profile repeats the deny last so no later rule can open it.
 
-  Unlike Bubblewrap, `sandbox-exec` cannot replace a denied path with an empty one, so a denied read fails with "Operation not permitted" rather than "No such file or directory". Network access, including DNS through `mDNSResponder`, is refused unless the policy allows it.
+  Unlike Bubblewrap, `sandbox-exec` cannot replace a denied path with an empty one, so a denied read fails with "Operation not permitted" rather than "No such file or directory". Network access, including DNS through `mDNSResponder` and listening on localhost, is refused unless the policy allows it. `allow_local_binding` (Claude Code's `allowLocalBinding`) re-allows listening on localhost alone.
 
   The environment is cleared with `env -i` and rebuilt from `SandboxPolicy.child_env/1`. Paths in the profile are canonical (symlinks resolved), because the kernel checks the resolved path.
   """
@@ -89,6 +89,7 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
       protect_clause(Enum.uniq(policy.protected_paths ++ policy.deny_write)),
       nested_protect_clause(policy),
       network_clause(policy.allow_network),
+      local_binding_clause(policy),
       unix_socket_clause(policy.allow_unix_sockets, policy.allow_all_unix_sockets),
       keep_in_place_clause(policy),
       keep_hidden_in_place_clause(policy),
@@ -170,6 +171,17 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   defp network_clause(true) do
     "(allow network* system-socket)\n" <> services_clause(@network_services)
   end
+
+  # Claude Code's `allowLocalBinding`: with the network off, a command may listen on a localhost port, and nothing
+  # else, so Mix's compile lock (Elixir 1.18+) and local test servers can start. Connecting stays refused, even to
+  # the command's own listener, because Seatbelt cannot tell that apart from a service on the host's loopback.
+  @spec local_binding_clause(SandboxPolicy.t()) :: String.t()
+  defp local_binding_clause(%SandboxPolicy{allow_network: false, allow_local_binding: true}) do
+    ~s|(allow network-bind (local ip "localhost:*"))\n| <>
+      ~s|(allow network-inbound (local ip "localhost:*"))|
+  end
+
+  defp local_binding_clause(%SandboxPolicy{}), do: ""
 
   # A command may connect to or create the Unix sockets the policy names (Claude Code's `allowUnixSockets`), or all of
   # them (`allowAllUnixSockets`), and no others. A listed directory covers the sockets inside it.

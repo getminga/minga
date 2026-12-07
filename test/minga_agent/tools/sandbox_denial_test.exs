@@ -34,6 +34,29 @@ defmodule MingaAgent.Tools.SandboxDenialTest do
       assert SandboxDenial.classify(%{policy | allow_network: true}, 6, output) == nil
     end
 
+    test "a refused localhost listen is a network denial only where listening is refused", %{
+      policy: policy
+    } do
+      mix = "** (Mix) failed to acquire filesystem lock using TCP, reason: :eperm"
+      mac = %{policy | platform: :macos, allow_network: false, allow_local_binding: false}
+
+      assert %SandboxDenial{
+               kind: :network,
+               evidence: "failed to acquire filesystem lock using TCP"
+             } =
+               SandboxDenial.classify(mac, 1, mix)
+
+      assert %SandboxDenial{kind: :network, evidence: "bind: Operation not permitted"} =
+               SandboxDenial.classify(mac, 1, "bind: Operation not permitted")
+
+      # With listening allowed, Linux's private loopback or the setting, `:eperm` is no longer a network clue.
+      assert %SandboxDenial{kind: :filesystem} =
+               SandboxDenial.classify(%{mac | allow_local_binding: true}, 1, mix)
+
+      assert %SandboxDenial{kind: :filesystem} =
+               SandboxDenial.classify(%{mac | platform: :linux}, 1, mix)
+    end
+
     test "a missing path under deny_read that exists on the host was hidden by the sandbox", %{
       policy: policy
     } do
@@ -91,6 +114,20 @@ defmodule MingaAgent.Tools.SandboxDenialTest do
   end
 
   describe "notice/1" do
+    test "a refused localhost listen names agent_sandbox_allow_local_binding; other network failures do not" do
+      bind = %SandboxDenial{
+        kind: :network,
+        evidence: "failed to acquire filesystem lock using TCP",
+        exit_code: 1
+      }
+
+      dns = %SandboxDenial{kind: :network, evidence: "Could not resolve host", exit_code: 6}
+
+      assert SandboxDenial.notice(bind) =~ ":agent_sandbox_allow_local_binding"
+      assert SandboxDenial.notice(bind) =~ "network access is off"
+      refute SandboxDenial.notice(dns) =~ "allow_local_binding"
+    end
+
     test "says nothing was rolled back" do
       denial = %SandboxDenial{kind: :filesystem, evidence: "Read-only file system", exit_code: 1}
 

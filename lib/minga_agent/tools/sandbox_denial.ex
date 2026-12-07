@@ -36,6 +36,15 @@ defmodule MingaAgent.Tools.SandboxDenial do
     ":enetunreach"
   ]
 
+  # A program that could not listen on a localhost port. Mix (Elixir 1.18+) takes its compile lock and runs its
+  # event channel over a loopback TCP socket, so a refused bind stops `mix compile`.
+  @local_binding_markers [
+    "failed to acquire filesystem lock using TCP",
+    "failed to subscribe to Mix events using TCP",
+    "bind: Operation not permitted",
+    "listen EPERM"
+  ]
+
   @filesystem_markers [
     "Read-only file system",
     "Operation not permitted",
@@ -54,7 +63,12 @@ defmodule MingaAgent.Tools.SandboxDenial do
 
   def classify(%SandboxPolicy{} = policy, exit_code, output)
       when is_integer(exit_code) and is_binary(output) do
-    network = if policy.allow_network, do: nil, else: find_marker(output, @network_markers)
+    network =
+      cond do
+        policy.allow_network -> nil
+        SandboxPolicy.local_binding?(policy) -> find_marker(output, @network_markers)
+        true -> find_marker(output, @network_markers ++ @local_binding_markers)
+      end
 
     filesystem = find_marker(output, @filesystem_markers) || hidden_path(policy, output)
 
@@ -129,6 +143,11 @@ defmodule MingaAgent.Tools.SandboxDenial do
 
   @doc "The line appended to command output when a denial is suspected."
   @spec notice(t()) :: String.t()
+  def notice(%__MODULE__{kind: :network, evidence: evidence})
+      when evidence in @local_binding_markers do
+    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It probably tried to listen on a localhost port, which the sandbox refuses while network access is off. Set :agent_sandbox_allow_local_binding to let commands listen on localhost; they still cannot connect to anything there. If it was creating a Unix socket, list its path in :agent_sandbox_allow_unix_sockets instead. Anything the command did before that point was kept; nothing was rolled back.]"
+  end
+
   def notice(%__MODULE__{kind: :network, evidence: evidence}) do
     "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. Network access is off for agent commands, so the sandbox may have blocked it. Anything the command did before that point was kept; nothing was rolled back.]"
   end

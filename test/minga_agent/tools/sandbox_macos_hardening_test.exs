@@ -493,6 +493,44 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
     end
   end
 
+  describe "listening on localhost" do
+    # Mix (Elixir 1.18+) takes its compile lock over a loopback TCP socket, so `mix compile` needs to listen.
+    setup ctx do
+      {_output, 0} = System.cmd("mix", ["new", "demo"], cd: ctx.workspace, stderr_to_stdout: true)
+      %{project: Path.join(ctx.workspace, "demo")}
+    end
+
+    test "with allow_local_binding, mix compile works and the host's loopback is still unreachable",
+         ctx do
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      on_exit(fn -> :gen_tcp.close(listener) end)
+      {:ok, port} = :inet.port(listener)
+      policy = policy!(ctx.project, %{allow_local_binding: true})
+
+      output =
+        run(
+          "mix compile 2>&1; echo compile=$?; " <>
+            "perl -MIO::Socket::INET -e 'IO::Socket::INET->new(PeerAddr=>q(127.0.0.1),PeerPort=>#{port}) " <>
+            "or die qq(connect: $!\\n); print qq(connected\\n)'",
+          ctx.project,
+          policy
+        )
+
+      assert output =~ "compile=0", output
+      assert output =~ "connect: Operation not permitted"
+      refute output =~ "connected"
+      assert {:error, :timeout} = :gen_tcp.accept(listener, 200)
+    end
+
+    test "without it, mix compile fails with the network notice naming the setting", ctx do
+      output = run("mix compile", ctx.project, policy!(ctx.project))
+
+      assert output =~ "failed to acquire filesystem lock using TCP"
+      assert output =~ "network access is off"
+      assert output =~ ":agent_sandbox_allow_local_binding"
+    end
+  end
+
   describe "the terminal Minga was started from" do
     # `script` gives the command a pseudo-terminal of its own, standing in for the terminal that ran `bin/minga`.
     # The shell around the confined command reads a line afterwards: an injected line would arrive there.

@@ -172,6 +172,24 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
       assert allowed =~ ~s|(global-name "com.apple.dnssd.service")|
     end
 
+    test "allow_local_binding allows only listening on localhost, and only while the network is off" do
+      bind = ~s|(allow network-bind (local ip "localhost:*"))|
+      inbound = ~s|(allow network-inbound (local ip "localhost:*"))|
+      on = SandboxExec.build_profile(mac_policy(allow_local_binding: true))
+
+      assert on =~ bind
+      assert on =~ inbound
+      refute on =~ "network-outbound"
+      refute on =~ "network*"
+      refute SandboxExec.build_profile(mac_policy()) =~ "localhost"
+
+      with_network =
+        SandboxExec.build_profile(mac_policy(allow_network: true, allow_local_binding: true))
+
+      refute with_network =~ bind
+      assert with_network =~ "(allow network* system-socket)"
+    end
+
     test "protected and deny_write paths are unwritable and come after every write allow" do
       policy =
         mac_policy(
