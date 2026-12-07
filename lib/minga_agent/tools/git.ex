@@ -125,7 +125,7 @@ defmodule MingaAgent.Tools.Git do
     end)
   end
 
-  # Every Git command an agent tool starts runs under the sandbox, including the repository hooks a commit runs. See `MingaAgent.Tools.GitSandbox` for the mounts, the Git configuration the commands can read, and how signing is brokered.
+  # Every Git command an agent tool starts runs under the sandbox, including the repository hooks a commit runs. See `MingaAgent.Tools.GitSandbox` for the mounts, the Git configuration the commands can read.
   @spec confined(String.t(), SandboxPolicy.workspace_access(), keyword(), (String.t() -> result())) ::
           result()
   defp confined(project_root, access, opts, fun) do
