@@ -112,6 +112,7 @@ defmodule Minga.MixProject do
         {"docs/design/terminal.md", filename: "design-terminal"},
         {"docs/design/runs.md", filename: "design-runs"},
         {"docs/design/tui.md", filename: "design-tui"},
+        {"docs/design/linux.md", filename: "design-linux"},
         {"docs/design/storyboard.md", filename: "design-storyboard"},
         {"docs/design/visual_rubric.md", filename: "design-visual-rubric"},
         # Decisions
@@ -168,6 +169,7 @@ defmodule Minga.MixProject do
           "docs/design/terminal.md",
           "docs/design/runs.md",
           "docs/design/tui.md",
+          "docs/design/linux.md",
           "docs/design/storyboard.md",
           "docs/design/visual_rubric.md"
         ],
