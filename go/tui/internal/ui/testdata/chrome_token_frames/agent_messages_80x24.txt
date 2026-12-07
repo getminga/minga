@@ -21,8 +21,8 @@
 │ ◉ Write lib/minga.ex?                                                        │
 │   + defmodule Minga do                                                       │
 │   + end                                                                      │
-│ [y] Approve  [n] Reject                                                      │
-│ [a] Approve session  [t] Approve turn                                        │
+│ [y] Approve [n] Reject                                                       │
+│ [a] Approve session [t] Approve turn                                         │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   ◌ Usage · in 1.2K · out 300 · $0.0042
   ────────────────────────────────────────────────────────────────────────────

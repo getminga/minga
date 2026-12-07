@@ -48,10 +48,12 @@ defmodule Minga.Git.Backend do
               {:ok, String.t()} | {:error, String.t()}
 
   @callback head_commit(git_root :: String.t()) :: {:ok, {String.t(), String.t()}} | :error
+  @callback head_commit_with_time(String.t()) ::
+              {:ok, {String.t(), String.t(), integer() | nil}} | :error
 
   @callback review_baseline(path :: String.t()) ::
               {:ok, Minga.Git.ReviewIdentity.t()} | :error
-  @optional_callbacks review_baseline: 1
+  @optional_callbacks review_baseline: 1, head_commit_with_time: 1
 
   @callback stage_patch(git_root :: String.t(), patch :: String.t()) ::
               :ok | {:error, String.t()}

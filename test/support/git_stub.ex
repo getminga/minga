@@ -101,10 +101,11 @@ defmodule Minga.Git.Stub do
     :ok
   end
 
-  @doc "Sets the exact HEAD and full commit message for `git_root`."
-  @spec set_head_commit(String.t(), String.t(), String.t()) :: :ok
-  def set_head_commit(git_root, oid, message) when is_binary(oid) and is_binary(message) do
-    :ets.insert(@table, {{:head_commit, Path.expand(git_root)}, {oid, message}})
+  @doc "Sets the exact HEAD, full commit message and optional committer time for `git_root`."
+  @spec set_head_commit(String.t(), String.t(), String.t(), integer() | nil) :: :ok
+  def set_head_commit(git_root, oid, message, at \\ nil)
+      when is_binary(oid) and is_binary(message) do
+    :ets.insert(@table, {{:head_commit, Path.expand(git_root)}, {oid, message, at}})
     :ok
   end
 
@@ -369,9 +370,16 @@ defmodule Minga.Git.Stub do
   @impl true
   @spec head_commit(String.t()) :: {:ok, {String.t(), String.t()}}
   def head_commit(git_root) do
+    {:ok, {oid, message, _at}} = head_commit_with_time(git_root)
+    {:ok, {oid, message}}
+  end
+
+  @impl true
+  @spec head_commit_with_time(String.t()) :: {:ok, {String.t(), String.t(), integer() | nil}}
+  def head_commit_with_time(git_root) do
     case :ets.lookup(@table, {:head_commit, Path.expand(git_root)}) do
       [{_, head}] -> {:ok, head}
-      [] -> {:ok, {String.duplicate("0", 40), "stub commit message"}}
+      [] -> {:ok, {String.duplicate("0", 40), "stub commit message", nil}}
     end
   end
 

@@ -158,7 +158,7 @@ defmodule Minga.Test.Storyboard.Session do
         opts[:root],
         file_name,
         content,
-        opts[:review_created] != nil or verified_source?
+        opts[:review_created] != nil or verified_source? or opts[:home_fixture] == true
       )
 
     root =
@@ -207,7 +207,7 @@ defmodule Minga.Test.Storyboard.Session do
     {command_opts, command_children} = git_command_registry(Keyword.get(opts, :git_status))
 
     {project_opts, project_children} =
-      if verified_source? do
+      if verified_source? or opts[:home_fixture] == true do
         isolated_project(root, Minga.Project.FileFind)
       else
         project_opts(
@@ -215,6 +215,21 @@ defmodule Minga.Test.Storyboard.Session do
           place,
           root
         )
+      end
+
+    editor_opts =
+      if opts[:home_fixture] == true do
+        project = Keyword.fetch!(project_opts, :project_server)
+
+        Enum.each(Enum.reverse([file_name | @recent_files -- [file_name]]), fn path ->
+          Minga.Project.record_file(project, Path.join(root, path))
+        end)
+
+        # A synchronous read follows all the recorded visits.
+        visits = Minga.Project.recent_visits(project)
+        Keyword.put(editor_opts, :home, place: :project, recent_visits: visits, projects: [])
+      else
+        editor_opts
       end
 
     ctx =
@@ -278,6 +293,7 @@ defmodule Minga.Test.Storyboard.Session do
     session = seed_review_keep(session, Keyword.get(opts, :review_keep, []))
     session = %{session | home_window: home_window(ctx)}
     session = seed_review_task(session, Keyword.get(opts, :review_task))
+    session = seed_home_fixture(session, opts[:home_fixture])
     install_minga_status(ctx, file, Keyword.get(opts, :minga))
     session = seed_modeline_context(session, Keyword.get(opts, :modeline_context))
 
@@ -1099,6 +1115,72 @@ defmodule Minga.Test.Storyboard.Session do
     end)
   end
 
+  @spec seed_home_fixture(t(), boolean() | :outside | nil) :: t()
+  defp seed_home_fixture(session, true) do
+    %{root: root, ctx: ctx} = session
+
+    commit_date =
+      DateTime.from_unix!(System.system_time(:second) - 7_500) |> DateTime.to_iso8601()
+
+    # Run against a disposable repository, not the checkout or an invented status row.
+    {_, 0} = System.cmd("git", ["init", "-b", "main"], cd: root)
+    {_, 0} = System.cmd("git", ["add", "."], cd: root)
+
+    {email, code} = System.cmd("git", ["config", "user.email"], cd: root)
+    email = if code == 0, do: String.trim(email), else: "storyboard@example.invalid"
+
+    {_, 0} =
+      System.cmd(
+        "git",
+        ["-c", "user.name=Storyboard", "-c", "user.email=#{email}", "commit", "-m", "Fixture"],
+        cd: root,
+        env: [{"GIT_AUTHOR_DATE", commit_date}, {"GIT_COMMITTER_DATE", commit_date}]
+      )
+
+    relative = hd(@recent_files)
+    File.write!(Path.join(root, relative), "\n# Local change\n", [:append])
+    {:ok, branch} = Minga.Git.System.current_branch(root)
+    {:ok, entries} = Minga.Git.System.status(root)
+    {:ok, {_oid, _message, at}} = Minga.Git.System.head_commit_with_time(root)
+
+    event = %Minga.Events.GitStatusEvent{
+      git_root: root,
+      branch: branch,
+      entries: entries,
+      ahead: 0,
+      behind: 0,
+      last_commit_at: at
+    }
+
+    send(ctx.editor, {:minga_event, :git_status_changed, event})
+    seed_home_task(session)
+  end
+
+  defp seed_home_fixture(session, :outside), do: seed_home_task(session)
+  defp seed_home_fixture(session, _other), do: session
+
+  @spec seed_home_task(t()) :: t()
+  defp seed_home_task(%{root: root, ctx: ctx} = session) do
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    pid = start_fixture_session()
+    id = "home-local-task"
+    connection = fixture_connection(pid, id)
+    :sys.replace_state(pid, &Map.put(&1, :connection, connection))
+
+    :sys.replace_state(ctx.editor, fn state ->
+      ui = UIState.project_connection(state.workspace.agent_ui, connection)
+
+      state
+      |> Conversations.open(Conversation.new(id, ui, canonical_root) |> Conversation.attach(pid))
+      |> TaskWorkflow.follow(pid, session_id: id, title: "Update the project notes")
+      |> TaskWorkflow.observe(pid, {:connection_changed, connection})
+      |> TaskWorkflow.observe(pid, {:status_changed, :thinking})
+      |> MingaEditor.Renderer.render()
+    end)
+
+    session
+  end
+
   @spec seed_review_task(t(), keyword() | nil) :: t()
   defp seed_review_task(session, nil), do: session
 
@@ -1173,8 +1255,22 @@ defmodule Minga.Test.Storyboard.Session do
   defp home_opts(:folder, _root, _file_name),
     do: [place: :folder, recents: [], git: nil, projects: []]
 
-  defp home_opts(:outside, root, _file_name),
-    do: [place: :outside, recents: [], git: nil, projects: [root]]
+  defp home_opts(:outside, root, _file_name) do
+    {:ok, root} = Minga.Project.Root.canonical_path(root)
+    previous = Path.join(Path.dirname(root), Path.basename(root) <> "-previous")
+    older = Path.join(Path.dirname(root), Path.basename(root) <> "-older")
+    File.mkdir_p!(previous)
+    File.mkdir_p!(older)
+    now = System.system_time(:second)
+
+    [
+      place: :outside,
+      recents: [],
+      git: nil,
+      launch_directory: System.user_home!(),
+      project_visits: [{root, now}, {previous, now - 90_000}, {older, now - 7 * 86_400}]
+    ]
+  end
 
   # A saved session for the project: the file in a vertical split, with its cursor where the default start leaves it.
   @spec restored_opts(boolean(), Path.t(), Path.t()) :: keyword()

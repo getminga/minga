@@ -308,6 +308,12 @@ defmodule MingaEditor do
     Process.flag(:fullsweep_after, 20)
     Process.flag(:min_heap_size, 4096)
 
+    # Home can start repository discovery while building its initial snapshot.
+    EventBus.subscribe(
+      :git_status_changed,
+      Keyword.get(opts, :events_registry, EventBus.default_registry())
+    )
+
     state = Startup.build_initial_state(opts)
     :ok = attach_effect_scheduler(state.effect_scheduler)
     :ok = SourceFinalizer.ensure_cleanup_registered()
@@ -378,7 +384,6 @@ defmodule MingaEditor do
     EventBus.subscribe(:file_written, events_registry)
     EventBus.subscribe(:project_rebuilt, events_registry)
     EventBus.subscribe(:project_rebuild_failed, events_registry)
-    EventBus.subscribe(:git_status_changed, events_registry)
     EventBus.subscribe(:command_done, events_registry)
 
     # Tool manager progress: show install/update status in the status line.

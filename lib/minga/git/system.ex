@@ -366,13 +366,25 @@ defmodule Minga.Git.System do
   @impl true
   @spec head_commit(String.t()) :: {:ok, {String.t(), String.t()}} | :error
   def head_commit(git_root) when is_binary(git_root) do
-    case git_cmd(["log", "-1", "--format=%H%x00%B", "HEAD", "--"],
+    case head_commit_with_time(git_root) do
+      {:ok, {oid, message, _at}} -> {:ok, {oid, message}}
+      :error -> :error
+    end
+  end
+
+  @impl true
+  @spec head_commit_with_time(String.t()) :: {:ok, {String.t(), String.t(), integer()}} | :error
+  def head_commit_with_time(git_root) when is_binary(git_root) do
+    case git_cmd(["log", "-1", "--format=%H%x00%ct%x00%B", "HEAD", "--"],
            cd: git_root,
            stderr_to_stdout: true
          ) do
       {output, 0} ->
-        case :binary.split(output, <<0>>) do
-          [oid, message] when byte_size(oid) in [40, 64] -> {:ok, {oid, String.trim(message)}}
+        with [oid, timestamp, message] when byte_size(oid) in [40, 64] <-
+               :binary.split(output, <<0>>, [:global]),
+             {at, ""} <- Integer.parse(timestamp) do
+          {:ok, {oid, String.trim(message), at}}
+        else
           _malformed -> :error
         end
 

@@ -41,6 +41,7 @@ defmodule Minga.Git.Repo do
     behind: 0,
     head_oid: nil,
     last_commit_message: "",
+    last_commit_at: nil,
     stash_count: 0,
     watcher_pid: nil,
     debounce_ref: nil,
@@ -63,6 +64,7 @@ defmodule Minga.Git.Repo do
           behind: non_neg_integer(),
           head_oid: String.t() | nil,
           last_commit_message: String.t(),
+          last_commit_at: integer() | nil,
           stash_count: non_neg_integer(),
           watcher_pid: pid() | nil,
           debounce_ref: reference() | nil,
@@ -427,6 +429,7 @@ defmodule Minga.Git.Repo do
       behind: state.behind,
       head_oid: state.head_oid,
       last_commit_message: state.last_commit_message,
+      last_commit_at: state.last_commit_at,
       stash_count: state.stash_count,
       degraded?: state.degraded?,
       degraded_reason: state.degraded_reason
@@ -447,7 +450,7 @@ defmodule Minga.Git.Repo do
            status: status_result(),
            branch: fetch_result(String.t() | nil),
            ahead_behind: fetch_result({non_neg_integer(), non_neg_integer()}),
-           head_commit: fetch_result({String.t(), String.t()}),
+           head_commit: fetch_result({String.t(), String.t(), integer() | nil}),
            stash_count: fetch_result(non_neg_integer())
          }
 
@@ -499,7 +502,7 @@ defmodule Minga.Git.Repo do
       status: fetch_status(git_root, project_root, profile),
       branch: fetch_branch(git_root),
       ahead_behind: fetch_ahead_behind(git_root),
-      head_commit: Git.head_commit(git_root),
+      head_commit: Git.head_commit_with_time(git_root),
       stash_count: fetch_stash_count(git_root)
     }
   end
@@ -529,6 +532,7 @@ defmodule Minga.Git.Repo do
     old_behind = state.behind
     old_head = state.head_oid
     old_last_commit_message = state.last_commit_message
+    old_last_commit_at = state.last_commit_at
     old_stash_count = state.stash_count
     old_degraded? = state.degraded?
 
@@ -539,8 +543,11 @@ defmodule Minga.Git.Repo do
     branch = fetched_or_current(result.branch, old_branch)
     {ahead, behind} = fetched_or_current(result.ahead_behind, {old_ahead, old_behind})
 
-    {head_oid, last_commit_message} =
-      fetched_or_current(result.head_commit, {old_head, old_last_commit_message})
+    {head_oid, last_commit_message, last_commit_at} =
+      fetched_or_current(
+        result.head_commit,
+        {old_head, old_last_commit_message, old_last_commit_at}
+      )
 
     stash_count = fetched_or_current(result.stash_count, old_stash_count)
 
@@ -552,6 +559,7 @@ defmodule Minga.Git.Repo do
         behind: behind,
         head_oid: head_oid,
         last_commit_message: last_commit_message,
+        last_commit_at: last_commit_at,
         stash_count: stash_count,
         profile: result.profile,
         degraded?: result.status.degraded?,
@@ -562,6 +570,7 @@ defmodule Minga.Git.Repo do
       entries != old_entries or branch != old_branch or
         ahead != old_ahead or behind != old_behind or
         head_oid != old_head or last_commit_message != old_last_commit_message or
+        last_commit_at != old_last_commit_at or
         stash_count != old_stash_count or state.degraded? != old_degraded?
 
     if changed do

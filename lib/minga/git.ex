@@ -226,6 +226,22 @@ defmodule Minga.Git do
   @spec head_commit(String.t()) :: {:ok, {String.t(), String.t()}} | :error
   def head_commit(git_root), do: impl().head_commit(git_root)
 
+  @doc "Observes HEAD's object ID, message and committer time together, when supported by the backend."
+  @spec head_commit_with_time(String.t()) ::
+          {:ok, {String.t(), String.t(), integer() | nil}} | :error
+  def head_commit_with_time(git_root) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :head_commit_with_time, 1) do
+      backend.head_commit_with_time(git_root)
+    else
+      case backend.head_commit(git_root) do
+        {:ok, {oid, message}} -> {:ok, {oid, message, nil}}
+        :error -> :error
+      end
+    end
+  end
+
   @doc "Observes the exact branch and tip for a file when the backend provides immutable evidence."
   @spec review_baseline(String.t()) :: {:ok, Minga.Git.ReviewIdentity.t()} | :error
   def review_baseline(path) do
