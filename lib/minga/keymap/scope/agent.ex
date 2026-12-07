@@ -402,7 +402,7 @@ defmodule Minga.Keymap.Scope.Agent do
     do:
       Bindings.bind(
         trie,
-        [{?x, @ctrl}, {?s, @ctrl}],
+        ~k(C-x C-s),
         :agent_submit_or_newline,
         insert_enter_description(:agent_submit_or_newline)
       )
