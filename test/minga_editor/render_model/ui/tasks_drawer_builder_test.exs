@@ -294,6 +294,30 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert is_binary(TasksDrawerEncoder.encode_command(output))
   end
 
+  test "a background child sits beneath its parent with its state, activity, model and age" do
+    parent = spawn(fn -> :ok end)
+    child = spawn(fn -> :ok end)
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(parent, 0, title: "Fan out")
+      |> Tasks.follow(child, 0,
+        title: "Scout the parser",
+        parent: parent,
+        model: "openai:gpt-6.1-sol"
+      )
+      |> Tasks.observe(child, {:status_changed, :thinking}, 1_000)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    drawer = TasksDrawerBuilder.build(tasks, drawers, 61_000, true, nil)
+
+    assert [%{depth: 0, title: "Fan out"}, %{depth: 1} = row] = drawer.rows
+    assert %{title: "Scout the parser", state: :working, last?: true} = row
+    assert row.words =~ "openai:gpt-6.1-sol"
+    assert row.age != ""
+    assert is_binary(TasksDrawerEncoder.encode_command(drawer))
+  end
+
   test "retained results preserve long text across reading rows and report omitted output" do
     pid = self()
     long = String.duplicate("α  β ", 4000) <> "exact tail"

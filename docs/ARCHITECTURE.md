@@ -445,7 +445,7 @@ graph LR
 
 For the full specification with byte-level field descriptions, sequencing rules, and implementation guidance, see **[docs/PROTOCOL.md](PROTOCOL.md)**. For the Semantic UI opcodes historically named GUI chrome, see **[docs/GUI_PROTOCOL.md](GUI_PROTOCOL.md)**.
 
-The subagent peek keeps the parent transcript and its result intact while the selected child keeps working. `0xAF` carries the pane geometry, sibling identities and composer state; `0xB0` carries the child's independent resident transcript. The frontend sends the displayed window and invocation token back with `subagent_peek_action` (`0x77`). The Editor resolves those against the live split and checks current focus before admitting keyboard activation or a composition commit. `MingaAgent.SessionManager` owns the child's lifetime and any isolated checkout. Closing the peek drops only the reader, not the child conversation or its work.
+The subagent peek keeps the parent transcript and its result intact while the selected child keeps working. `0xAF` carries the pane geometry, sibling identities and composer state; `0xB0` carries the child's independent resident transcript. The peek shows the children a `task` call started: the parent's transcript draws one Started row per call, and the peek names a child by its parent task and the id the parent's `ChildLedger` gave it. The frontend sends the displayed window and child token back with `subagent_peek_action` (`0x77`). The Editor resolves those against the live split and checks current focus before admitting keyboard activation or a composition commit. A message from the peek goes through the parent Session, as the parent's `task_message` tool sends one. The child's `Subagent.Runner` owns its lifetime. Closing the peek drops only the reader, not the child conversation or its work.
 
 Completed single-file edits attach an admitted local source receipt to the exact transcript invocation. The resident `gui_agent_transcript` stream (`0x86`) carries the verified filename and an opaque source offer separately from retained tool output. Both frontends echo the message ID and offer with `agent_open_transcript_source` (`0x81`); the Editor revalidates the conversation, projection and current project before using the ordinary file opener. The frontend never supplies a local pathname.
 
@@ -1114,6 +1114,10 @@ Most editors are trying to retrofit agent support onto architectures that assume
 ### Concurrent background work
 
 LSP communication, file indexing, git operations: these run as separate BEAM processes without blocking the editor. The BEAM's preemptive scheduler ensures no single process can starve another of CPU, even under heavy load. This is qualitatively different from async/await in single-threaded runtimes. However, the Editor GenServer is still a single sequential mailbox; a blocking call inside it stalls input until it returns. The Watchdog's stall sampler detects and reports these cases.
+
+### Child agents
+
+An agent hands work to background child agents with the `task` tool. The parent `MingaAgent.Session` records each child in its `MingaAgent.Session.ChildLedger`, which allows 32 running children and queues the rest. Each child is driven by a `MingaAgent.Subagent.Runner` under `MingaAgent.Subagent.RunnerSupervisor`. The runner starts the child's session through `MingaAgent.SessionManager` as a background subagent, so the tasks drawer lists it beneath its parent, and reports each final answer back to the parent, which also broadcasts it as `{:child_agent_settled, session_id, outcome, text}` for the subagent peek's Result. The parent delivers that answer to its agent the same way it delivers ended shell jobs: as a host notice at the next model call, or in a turn of its own when the agent is idle. A child session never gets the spawn tools and its Session refuses to spawn, so children are one level deep. When the parent exits, every runner stops its child's session.
 
 ---
 

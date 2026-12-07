@@ -363,6 +363,7 @@ defmodule Minga.Extension.JsonLoader do
     "stop" => :stop,
     "user_prompt_submit" => :user_prompt_submit,
     "pre_compact" => :pre_compact,
+    "pre_branch_switch" => :pre_branch_switch,
     "notification" => :notification
   }
 

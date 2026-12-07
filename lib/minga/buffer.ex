@@ -1016,6 +1016,18 @@ defmodule Minga.Buffer do
   @spec drop_minga_waits(t(), Minga.Buffer.Author.id()) :: [Minga.Buffer.Author.step()]
   defdelegate drop_minga_waits(server, task_id), to: BufferProcess
 
+  @doc "Retires the edit cursor of a finished or stopped task in every registered file buffer."
+  @spec clear_minga_cursors(Minga.Buffer.Author.id()) :: :ok
+  def clear_minga_cursors(task_id) when is_binary(task_id) do
+    generation = System.unique_integer([:positive, :monotonic])
+
+    for pid <- Registry.select(Minga.Buffer.Registry, [{{:_, :"$1", :_}, [], [:"$1"]}]) do
+      send(pid, {:minga_cursor_finished, task_id, generation})
+    end
+
+    :ok
+  end
+
   @doc "Append text to the end of the buffer."
   @spec append(t(), String.t()) :: :ok
   defdelegate append(server, text), to: BufferProcess

@@ -241,6 +241,61 @@ func TestPickerExtensionsDiscoveryHintsWrapAndFollowSelection(t *testing.T) {
 	}
 }
 
+// The empty project switcher as start.project_switcher.empty sends it: both first actions stay in the native list at
+// the wide and compact window sizes, the footer teaches esc, and a click activates the clicked row's identity.
+func TestPickerNoProjectsKeepsBothActionsAndTeachesEsc(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	var packets [][]byte
+	f := frontend{
+		root:       gtk.NewOverlay(),
+		modalLayer: gtk.NewFixed(),
+		send:       func(packet []byte) bool { packets = append(packets, packet); return true },
+	}
+	picker := protocol.Picker{
+		Visible: true, Generation: 4, ListRevision: 2, ListKeys: true,
+		Title: "Switch project",
+		Empty: &generated.EmptyList{Title: "No projects yet.", Why: "Minga remembers folders you open."},
+		Hints: []generated.KeyHint{{Keys: "j k", Word: "move"}, {Keys: "↩", Word: "run"}, {Keys: "esc", Word: "close"}},
+		Items: []protocol.PickerItem{
+			{ActivationID: 21, Label: "Add a folder", Annotation: "SPC p a"},
+			{ActivationID: 22, Label: "Open a file", Annotation: "SPC f f"},
+		},
+	}
+	f.scene.chrome = map[byte]protocol.ChromePayload{
+		generated.OPGuiFocusOwner: {FocusOwner: generated.GuiFocusOwnerFields{Surface: pickerFocusSurface, Generation: picker.Generation}},
+	}
+	for _, size := range [][2]int{{1200, 800}, {800, 540}, {480, 540}} {
+		f.width, f.height = size[0], size[1]
+		f.root.Allocate(f.width, f.height, -1, nil)
+		f.scene.chrome[generated.OPGuiPicker] = protocol.ChromePayload{Picker: picker}
+		f.showPicker(picker)
+		ui := &f.chromeView
+		if ui.pickerQuery.Visible() || !ui.pickerHints.Visible() || ui.pickerHints.Text() != "j k move · ↩ run · esc close" {
+			t.Fatalf("%v: the list must teach its keys and esc instead of a query, got %q", size, ui.pickerHints.Text())
+		}
+		if !ui.pickerDetail.Visible() || ui.pickerDetail.Text() != "No projects yet.\nMinga remembers folders you open." {
+			t.Fatalf("%v: the title and why line must stay visible", size)
+		}
+		list, ok := ui.pickerRows.FirstChild().(*gtk.ListBox)
+		if !ok || list.RowAtIndex(2) != nil || list.SelectedRow() == nil || list.SelectedRow().Index() != 0 {
+			t.Fatalf("%v: expected Add a folder selected first of exactly two rows", size)
+		}
+		for index, name := range []string{"Add a folder · SPC p a", "Open a file · SPC f f"} {
+			row := list.RowAtIndex(index)
+			if row == nil || !row.Visible() || !nativeAccessibleLabelMatches(row, name) || !nativeAccessibleLabelMatches(row.Child().(*gtk.Button), name) {
+				t.Fatalf("%v: missing accessible action %q", size, name)
+			}
+		}
+		packets = nil
+		list.RowAtIndex(1).Child().(*gtk.Button).Emit("clicked")
+		if want := protocol.EncodeGUISemanticItemActivate(2, 1, picker.Generation, pickerID(22)); len(packets) != 1 || !bytes.Equal(packets[0], want) {
+			t.Fatalf("%v: a click on Open a file must activate its own identity, got %x", size, packets)
+		}
+	}
+}
+
 func TestModelineInspectorCommitsDocumentAndExactOffer(t *testing.T) {
 	var f frontend
 	commit := func(keyframe bool, payloads ...protocol.ChromePayload) scene {

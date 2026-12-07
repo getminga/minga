@@ -64,8 +64,7 @@ defmodule Minga.Test.Storyboard.Session do
           children: [term()],
           root: Path.t(),
           file: Path.t(),
-          peek_parent:
-            {GenServer.server(), MingaAgent.SessionManager.foreground_identity()} | nil,
+          peek_parent: {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()} | nil,
           home_window: pos_integer(),
           parser: GenServer.server(),
           staged: pid() | nil,
@@ -105,7 +104,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:initial_file` starts with the fixture file already open, as when launching with a file argument. `:log_messages` delivers typed events on the editor's private registry before the first input.
 
-  `:place` says where `minga` was started: `:project` (default, the project home), `:folder` (a directory without project markers) or `:outside` (no project; the home lists the project as a recent project). `:restored` (default false) gives the project a saved session that shows the file in a vertical split, so the start is `minga .` picking up where you left off.
+  `:place` says where `minga` was started: `:project` (default, the project home), `:folder` (a directory without project markers) or `:outside` (no project; the home lists the project as a recent project). `:no_projects` with `place: :outside` is a profile that has never opened a project: the home lists no recent projects and the editor's private project service knows none. `:restored` (default false) gives the project a saved session that shows the file in a vertical split, so the start is `minga .` picking up where you left off.
 
   Every session runs the real tree-sitter parser, and `settle/1` returns only once an open file's highlights are applied, so parser-dependent keys (structural motions, text objects, folds) behave as in the app and every frame is highlighted. The parser is the suite's shared one (`shared_parser/0`) unless `:parser_manager` names another running `Minga.Parser.Pool` or `Minga.Parser.Worker`.
 
@@ -218,7 +217,7 @@ defmodule Minga.Test.Storyboard.Session do
         empty: not initial_file?,
         file_path: if(initial_file?, do: file),
         project_root: if(place == :outside, do: nil, else: root),
-        home: home_opts(place, root, file_name),
+        home: home_opts(place, root, file_name, Keyword.get(opts, :no_projects, false)),
         width: Keyword.get(opts, :width, 120),
         height: Keyword.get(opts, :height, 36),
         rendering: Keyword.get(opts, :rendering, :disabled),
@@ -809,7 +808,7 @@ defmodule Minga.Test.Storyboard.Session do
            name: :"storyboard_peek_manager_#{suffix}",
            session_supervisor: sessions,
            artifact_runtime: artifact_runtime,
-           foreground_provider_opts: provider_opts},
+           background_provider_opts: provider_opts},
           id: manager_id
         )
       )
@@ -833,7 +832,7 @@ defmodule Minga.Test.Storyboard.Session do
           Path.t(),
           conversation() | nil,
           boolean()
-        ) :: {GenServer.server(), MingaAgent.SessionManager.foreground_identity()} | nil
+        ) :: {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()} | nil
   defp start_conversation(_ctx, _parser, _file, nil, _paste_draft?), do: nil
 
   defp start_conversation(ctx, parser, file, conversation, paste_draft?) do
@@ -1289,8 +1288,17 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # The project home's reads are fixed so every machine shows the same home: the start file is recent file 1.
-  @spec home_opts(:project | :folder | :outside, Path.t(), String.t()) :: keyword()
-  defp home_opts(:project, _root, file_name),
+  @spec home_opts(:project | :folder | :outside, Path.t(), String.t(), boolean()) :: keyword()
+  defp home_opts(:outside, _root, _file_name, true),
+    do: [
+      place: :outside,
+      recents: [],
+      git: nil,
+      launch_directory: System.user_home!(),
+      project_visits: []
+    ]
+
+  defp home_opts(:project, _root, file_name, _no_projects?),
     do: [
       place: :project,
       recents: [file_name | @recent_files -- [file_name]],
@@ -1298,10 +1306,10 @@ defmodule Minga.Test.Storyboard.Session do
       projects: []
     ]
 
-  defp home_opts(:folder, _root, _file_name),
+  defp home_opts(:folder, _root, _file_name, _no_projects?),
     do: [place: :folder, recents: [], git: nil, projects: []]
 
-  defp home_opts(:outside, root, _file_name) do
+  defp home_opts(:outside, root, _file_name, false) do
     {:ok, root} = Minga.Project.Root.canonical_path(root)
     previous = Path.join(Path.dirname(root), Path.basename(root) <> "-previous")
     older = Path.join(Path.dirname(root), Path.basename(root) <> "-older")
@@ -1370,32 +1378,70 @@ defmodule Minga.Test.Storyboard.Session do
     )
   end
 
-  # The local inference route leaves the other three children working. Observe the real handback before checking its editor projection, so a slow reader does not spend the UI wait budget on provider work.
+  # The fixture's model leaves the other three children working. Observe the first child's real report before checking its editor projection, so a slow reader does not spend the UI wait budget on provider work.
   @spec run_peek_turn(EditorCase.editor_ctx(), pid(), conversation()) ::
-          {GenServer.server(), MingaAgent.SessionManager.foreground_identity()}
+          {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()}
   defp run_peek_turn(ctx, parent, conversation) do
     :ok = MingaAgent.Session.subscribe(parent)
+    relay_children!(ctx, parent)
 
     try do
       run_turn(ctx, parent, conversation)
-      key = await_peek_report!(parent)
-      await_peek_fanout!(ctx, parent, key)
+      child = await_peek_report!(parent)
+      await_peek_fanout!(ctx, parent, child)
     after
       :ok = MingaAgent.Session.unsubscribe(parent)
     end
   end
 
-  @spec await_peek_report!(pid()) :: MingaAgent.Tool.Invocation.key()
+  # The fixture's SessionManager announces each child on the global event bus, as in the app, but the test editor listens on its own registry. Forward this parent's children to it.
+  @spec relay_children!(EditorCase.editor_ctx(), pid()) :: :ok
+  defp relay_children!(ctx, parent) do
+    owner = self()
+
+    ExUnit.Callbacks.start_supervised!(
+      {Task,
+       fn ->
+         :ok = Minga.Events.subscribe(:background_subagent_started)
+         send(owner, {:storyboard_child_relay, parent})
+         relay_children(ctx.editor, parent)
+       end},
+      id: {:storyboard_child_relay, parent}
+    )
+
+    receive do
+      {:storyboard_child_relay, ^parent} -> :ok
+    after
+      5_000 -> raise ExUnit.AssertionError, message: "the child relay did not subscribe"
+    end
+  end
+
+  @spec relay_children(pid(), pid()) :: no_return()
+  defp relay_children(editor, parent) do
+    receive do
+      {:minga_event, :background_subagent_started, %{parent_pid: ^parent}} = event ->
+        send(editor, event)
+
+      _other ->
+        :ok
+    end
+
+    relay_children(editor, parent)
+  end
+
+  # Returns the id the parent knows the reporting child by, which the peek names it with.
+  @spec await_peek_report!(pid()) :: String.t()
   defp await_peek_report!(parent) do
     receive do
-      {:agent_event, ^parent,
-       {:tool_ended,
-        %MingaAgent.Event.ToolEnd{name: "subagent", outcome: :complete, invocation_key: key}}}
-      when key != nil ->
-        key
+      {:agent_event, ^parent, {:child_agent_settled, session_id, :completed, _answer}} ->
+        Enum.find_value(MingaAgent.Session.children(parent), fn
+          %{session_id: ^session_id, id: id} -> id
+          _other -> nil
+        end)
 
-      {:agent_event, ^parent, {:tool_ended, %MingaAgent.Event.ToolEnd{name: "subagent"} = event}} ->
-        raise ExUnit.AssertionError, message: "Fixture subagent failed: #{inspect(event)}"
+      {:agent_event, ^parent, {:child_agent_settled, _session_id, outcome, answer}} ->
+        raise ExUnit.AssertionError,
+          message: "Fixture subagent #{outcome}: #{inspect(answer)}"
     after
       15_000 ->
         raise ExUnit.AssertionError,
@@ -1403,11 +1449,12 @@ defmodule Minga.Test.Storyboard.Session do
     end
   end
 
-  @spec await_peek_fanout!(EditorCase.editor_ctx(), pid(), MingaAgent.Tool.Invocation.key()) ::
-          {GenServer.server(), MingaAgent.SessionManager.foreground_identity()}
-  defp await_peek_fanout!(ctx, parent, key) do
+  @spec await_peek_fanout!(EditorCase.editor_ctx(), pid(), String.t()) ::
+          {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()}
+  defp await_peek_fanout!(ctx, parent, child) do
     id = MingaAgent.Session.session_id(parent)
-    token = MingaEditor.Agent.Tasks.Subagent.action_token({id, key})
+    first = hd(Enum.sort(Enum.map(MingaAgent.Session.children(parent), & &1.id)))
+    token = MingaEditor.Agent.Tasks.Subagent.action_token({id, first})
     manager = EditorCase.editor_state(ctx).agent_connection.session_manager
 
     ExUnit.Callbacks.on_exit({__MODULE__, id}, fn ->
@@ -1418,7 +1465,7 @@ defmodule Minga.Test.Storyboard.Session do
       ctx,
       fn state ->
         case MingaEditor.RenderModel.UI.SubagentPeekBuilder.capture(state) do
-          {%{steps: [{_entry, ^token, _, "1 of 4 reports in"}, _, _, _]}, nil} ->
+          {%{steps: [{_entry, ^token, "Started 4 subagents", "1 of 4 reports in"}]}, nil} ->
             true
 
           _not_ready ->
@@ -1426,10 +1473,10 @@ defmodule Minga.Test.Storyboard.Session do
         end
       end,
       max_attempts: 500,
-      message: "expected the fixture's four Started rows and the exact committed first report"
+      message: "expected the fixture's Started row and the exact committed first report"
     )
 
-    {manager, {id, key}}
+    {manager, {id, child}}
   rescue
     error in ExUnit.AssertionError ->
       snapshot = MingaAgent.Session.editor_snapshot(parent)
@@ -1965,7 +2012,6 @@ defmodule Minga.Test.Storyboard.Session do
       ctx,
       fn state ->
         case state.agent_connection.peek_session do
-          %{link: {:connecting, _, _}} -> false
           %{read: {_request, _dirty}} -> false
           _settled -> true
         end
@@ -2378,7 +2424,8 @@ defmodule Minga.Test.Storyboard.Session do
         text_cols: presented.text_cols,
         lines: presented.total_lines,
         shown: presented.visible |> Enum.map(& &1.line) |> Enum.dedup(),
-        last_line_shown?: presented.last_row_visible?
+        last_line_shown?: presented.last_row_visible?,
+        minga_cursor: Map.get(window, :minga_cursor)
       }
     else
       _no_committed_buffer_window -> nil
@@ -2442,28 +2489,16 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   @spec stop_peek_fixture(
-          {GenServer.server(), MingaAgent.SessionManager.foreground_identity()}
+          {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()}
           | nil
         ) :: :ok
   defp stop_peek_fixture(nil), do: :ok
 
-  defp stop_peek_fixture({manager, {parent, _key} = identity}) do
-    :ok = Minga.Events.subscribe(:foreground_subagent_disposed)
-
-    try do
-      case MingaAgent.SessionManager.stop_session(manager, parent) do
-        :ok ->
-          receive do
-            {:minga_event, :foreground_subagent_disposed, %{identity: ^identity}} -> :ok
-          after
-            5_000 -> raise "the storyboard fixture's managed child was not disposed"
-          end
-
-        {:error, :not_found} ->
-          :ok
-      end
-    after
-      Minga.Events.unsubscribe(:foreground_subagent_disposed)
+  # Stopping the parent stops its child runners, which stop the child sessions.
+  defp stop_peek_fixture({manager, {parent, _child}}) do
+    case MingaAgent.SessionManager.stop_session(manager, parent) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
     end
   end
 

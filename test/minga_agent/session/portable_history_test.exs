@@ -234,18 +234,68 @@ defmodule MingaAgent.Session.PortableHistoryTest do
              ]
     end
 
-    test "only another model's native compaction payload is unreadable", ctx do
-      compacted =
-        PortableHistory.stamp(
-          %Message{
-            role: :assistant,
-            content: [%ContentPart{type: :provider_block, data: %{"type" => "compaction"}}]
-          },
-          ctx.codex
+    test "a model that reads a provider compaction stands on it; any other reads the history behind it",
+         ctx do
+      summary =
+        Context.user("summary", %{"minga_compaction" => %{"summary" => "earlier work"}})
+
+      ask = Context.user("fix the parser")
+      answer = PortableHistory.stamp(Context.assistant("fixed"), ctx.codex)
+      compacted = provider_compaction(ctx.codex)
+      later = Context.user("now the tests")
+      system = Context.system("instructions")
+      history = [system, summary, ask, answer, compacted, later]
+
+      assert PortableHistory.view(history, ctx.codex) == [system, compacted, later]
+      assert PortableHistory.view(history, ctx.anthropic) == [system, summary, ask, answer, later]
+      assert PortableHistory.view(history, nil) == [system, summary, ask, answer, later]
+
+      # Another model on the same provider and wire protocol replays the payload as stored.
+      sibling =
+        ModelSelectionFixture.selection(request_provider: :openai_codex, model_id: "gpt-6.1-luna")
+
+      assert [^system, ^compacted, ^later] = PortableHistory.for_model(history, sibling)
+
+      assert [^system, ^summary, ^ask, converted, ^later] =
+               PortableHistory.for_model(history, ctx.anthropic)
+
+      assert converted.content == answer.content
+    end
+
+    test "the newest readable compaction wins and later unreadable ones are dropped", ctx do
+      first = provider_compaction(ctx.codex)
+      between = Context.user("between")
+
+      other =
+        provider_compaction(
+          ModelSelectionFixture.selection(request_provider: :openai, model_id: "gpt-6.1-sol")
         )
 
-      refute PortableHistory.unreadable_compaction?([compacted], ctx.codex)
-      assert PortableHistory.unreadable_compaction?([compacted], ctx.anthropic)
+      last = Context.user("last")
+      history = [Context.user("start"), first, between, other, last]
+
+      assert PortableHistory.view(history, ctx.codex) == [first, between, last]
+      assert PortableHistory.view(history, ctx.anthropic) == [hd(history), between, last]
+    end
+
+    test "a route without exact replay converts what it reads and replays a compaction it can read",
+         ctx do
+      ask = Context.user("fix the parser")
+      answer = PortableHistory.stamp(Context.assistant("fixed"), ctx.codex)
+      compacted = provider_compaction(ctx.codex)
+      later = Context.user("now the tests")
+      history = [ask, answer, compacted, later]
+
+      # The same route keeps the payload and its replay items exactly as stored.
+      assert {:ok, [^compacted, ^later]} =
+               PortableHistory.convert_for_reader(history, ctx.codex, :retain)
+
+      # Another provider is not refused: it reads the raw history without the payload.
+      assert {:ok, [^ask, converted, ^later]} =
+               PortableHistory.convert_for_reader(history, ctx.anthropic, :retain)
+
+      assert converted.content == answer.content
+      refute PortableHistory.native_compaction?(converted)
     end
 
     test "a tool loop continued on a new model cannot keep thinking on", ctx do
@@ -277,5 +327,16 @@ defmodule MingaAgent.Session.PortableHistoryTest do
                PortableHistory.for_model(history ++ [Context.user("next")], ctx.anthropic)
              )
     end
+  end
+
+  defp provider_compaction(selection) do
+    PortableHistory.stamp(
+      %Message{
+        role: :assistant,
+        content: [ContentPart.provider_block(:openai_codex, %{"type" => "compaction"})],
+        metadata: %{responses_replay: %{provider: :openai_codex, items: []}}
+      },
+      selection
+    )
   end
 end

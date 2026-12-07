@@ -71,7 +71,7 @@ defmodule Minga.Storyboard.SubagentPeekTest do
     assert Session.model(session).ui.agent_chat.prompt == "parent draft"
     session = Session.press(session, "esc")
 
-    session = Session.click(session, {:subagent_started, "Started Editorial and Jargon Roaster"})
+    session = Session.click(session, {:subagent_started, "Started 4 subagents"})
 
     %{window_id: window, token: first, siblings: [_, {second, _, _} | _]} =
       Session.model(session).ui.subagent_peek.pane

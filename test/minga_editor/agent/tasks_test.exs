@@ -363,12 +363,6 @@ defmodule MingaEditor.Agent.TasksTest do
         |> Tasks.observe(done, {:status_changed, :idle}, 2)
         |> Tasks.follow(working, 0, title: "Plan limit")
         |> Tasks.observe(working, {:status_changed, :thinking}, 3)
-        |> Tasks.observe(
-          working,
-          {:tool_started,
-           %ToolStart{tool_call_id: "s1", name: "subagent", args: %{"task" => "Fact-check"}}},
-          4
-        )
         |> Tasks.follow(asks, 0, title: "Tests")
         |> Tasks.observe(asks, {:approval_pending, approval(1)}, 1)
         |> Tasks.follow(child, 5, title: "Background audit", parent: working)
@@ -378,101 +372,78 @@ defmodule MingaEditor.Agent.TasksTest do
              end) == [
                {"Tests", 0},
                {"Plan limit", 0},
-               {"Fact-check", 1},
                {"Background audit", 1},
                {"Docs", 0}
              ]
 
-      assert Tasks.counts(tasks) == %{needs_you: 1, working: 2, done: 1}
+      assert Tasks.counts(tasks) == %{needs_you: 1, working: 1, done: 1}
       assert Tasks.needs_you_count(tasks) == 1
     end
 
-    test "foreground subagents settle independently when provider call IDs repeat" do
-      pid = session()
-      first = {"request-1", "checkpoint-1", "same"}
-      second = {"request-2", "checkpoint-2", "same"}
+    test "task children group by the call that started them and keep their final answers" do
+      parent = session()
+      [old, left, right] = for _ <- 1..3, do: session()
+      earlier = {"request", "checkpoint", "earlier"}
+      current = {"request", "checkpoint", "current"}
 
-      start = fn key, title ->
+      spawn = fn child_id, call ->
+        [
+          parent: parent,
+          title: child_id,
+          spawn: %{
+            child_id: child_id,
+            call: call,
+            session_id: "session-" <> child_id,
+            brief: "brief " <> child_id,
+            result: nil
+          }
+        ]
+      end
+
+      started = fn call, entry_id ->
         {:tool_started,
          %ToolStart{
-           tool_call_id: "same",
-           name: "subagent",
-           invocation_key: key,
-           args: %{"task" => title}
+           tool_call_id: elem(call, 2),
+           name: "task",
+           invocation_key: call,
+           entry_id: entry_id
          }}
       end
 
-      background = %ToolStart{
-        tool_call_id: "s3",
-        name: "subagent",
-        args: %{"task" => "Bg", "background" => true}
-      }
-
-      completed = %ToolEnd{
-        tool_call_id: "same",
-        name: "subagent",
-        invocation_key: first,
-        outcome: :complete
-      }
-
-      failed = %ToolEnd{
-        tool_call_id: "same",
-        name: "subagent",
-        invocation_key: second,
-        outcome: :error,
-        is_error: true
-      }
-
       tasks =
         Tasks.new()
-        |> Tasks.follow(pid, 0, title: "Review two changes")
-        |> Tasks.observe(pid, start.(first, "One"), 1)
-        |> Tasks.observe(pid, start.(second, "Two"), 1)
-        |> Tasks.observe(pid, {:tool_started, background}, 1)
-        |> Tasks.observe(pid, {:tool_ended, completed}, 2)
-        |> Tasks.observe(pid, {:tool_ended, failed}, 2)
+        |> Tasks.follow(parent, 0, title: "Review", session_id: "parent-record")
+        |> Tasks.observe(parent, started.(earlier, 3), 1)
+        |> Tasks.follow(old, 1, spawn.("child-1", earlier))
+        |> Tasks.observe(parent, started.(current, 7), 2)
+        |> Tasks.follow(left, 2, spawn.("child-2", current))
+        |> Tasks.follow(right, 2, spawn.("child-3", current))
+        |> Tasks.observe(left, {:status_changed, :thinking}, 3)
+        |> Tasks.observe(left, {:status_changed, :idle}, 4)
+        |> Tasks.observe(
+          parent,
+          {:child_agent_settled, "session-child-2", :completed, "left answer"},
+          4
+        )
 
-      assert [
-               %Subagent{title: "One", state: :done, invocation_key: ^first},
-               %Subagent{title: "Two", state: :failed, invocation_key: ^second}
-             ] = entry(tasks, pid).subagents
+      subagents = Tasks.subagents(tasks, entry(tasks, parent))
 
-      [_parent, one, two] = MingaEditor.RenderModel.UI.TasksDrawerBuilder.row_ids(tasks)
-      refute one == two
-    end
+      assert Enum.map(subagents, &{&1.id, &1.entry_id, &1.result}) == [
+               {"child-1", 3, nil},
+               {"child-2", 7, "left answer"},
+               {"child-3", 7, nil}
+             ]
 
-    test "a fan-out records report counts and each child's original Result in handback order" do
-      pid = session()
-      earlier = {"request", "older", "old"}
-      first = {"request", "current", "first"}
-      second = {"request", "current", "second"}
-      tasks = Tasks.follow(Tasks.new(), pid, 0)
+      assert [[%{id: "child-1"}], [%{id: "child-2"}, %{id: "child-3"}] = siblings] =
+               Subagent.calls(subagents)
 
-      tasks =
-        Enum.reduce([earlier, first, second], tasks, fn {_, _, call} = key, acc ->
-          event = %ToolStart{tool_call_id: call, name: "subagent", invocation_key: key}
-          Tasks.observe(acc, pid, {:tool_started, event}, 1)
-        end)
+      assert Subagent.reports(siblings) == {1, 2}
+      assert Enum.map(Subagent.siblings(subagents, "child-3"), & &1.id) == ["child-2", "child-3"]
 
-      tasks =
-        Enum.reduce([earlier, second, first, second], tasks, fn {_, _, call} = key, acc ->
-          event = %ToolEnd{
-            tool_call_id: call,
-            name: "subagent",
-            outcome: :complete,
-            invocation_key: key,
-            result: "original #{call} result"
-          }
-
-          Tasks.observe(acc, pid, {:tool_ended, event}, 2)
-        end)
-
-      assert Enum.map(entry(tasks, pid).subagents, &{&1.invocation_key, &1.reports, &1.result}) ==
-               [
-                 {earlier, {1, 1}, "original old result"},
-                 {first, {2, 2}, "original first result"},
-                 {second, {1, 2}, "original second result"}
-               ]
+      task = entry(tasks, parent).task_id
+      assert %Subagent{pid: ^right} = Tasks.subagent(tasks, {task, "child-3"})
+      assert Tasks.parent_session(tasks, {task, "child-3"}) == parent
+      assert Tasks.parent_session(tasks, {task, "child-9"}) == nil
     end
 
     test "a restarted session keeps its task; a stopped one is forgotten" do
@@ -558,5 +529,4 @@ defmodule MingaEditor.Agent.TasksTest do
   end
 
   defp title(%Entry{} = entry), do: Entry.title(entry)
-  defp title(%Subagent{title: title}), do: title
 end

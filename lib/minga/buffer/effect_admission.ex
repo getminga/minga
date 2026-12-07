@@ -3,16 +3,35 @@ defmodule Minga.Buffer.EffectAdmission do
 
   alias Minga.Buffer.FileMutation.Admission
 
-  @spec new(pid(), String.t(), pid(), Admission.effect()) :: Admission.t()
-  def new(session, call, owner, effect),
+  @spec new(pid(), String.t(), pid(), Admission.effect(), Admission.cursor_turn()) ::
+          Admission.t()
+  def new(session, call, owner, effect, cursor_turn \\ new_cursor_turn()),
     do: %Admission{
       gate: :atomics.new(1, []),
       session: session,
       call: call,
       ref: make_ref(),
       owner: owner,
-      effect: effect
+      effect: effect,
+      cursor_turn: cursor_turn
     }
+
+  @doc "Creates a revocable cursor generation shared by all admitted effects of a turn."
+  @spec new_cursor_turn() :: Admission.cursor_turn()
+  def new_cursor_turn, do: {System.unique_integer([:positive, :monotonic]), :atomics.new(1, [])}
+
+  @doc "Retires the cursor generation without cancelling writes that have already committed."
+  @spec retire_cursor_turn(Admission.cursor_turn() | nil) :: :ok
+  def retire_cursor_turn(nil), do: :ok
+  def retire_cursor_turn({_generation, gate}), do: :atomics.put(gate, 1, 1)
+
+  @doc "Returns the edit's cursor generation only while its owning turn can still show a cursor."
+  @spec cursor_generation(Admission.t() | nil) :: pos_integer() | nil
+  def cursor_generation(nil), do: System.unique_integer([:positive, :monotonic])
+
+  def cursor_generation(%Admission{session: session, cursor_turn: {generation, gate}}) do
+    if Process.alive?(session) and :atomics.get(gate, 1) == 0, do: generation
+  end
 
   @doc "Claims the effect in its owner, immediately before the write or command dispatch."
   @spec claim(Admission.t() | nil) :: :ok | {:error, :stopped}

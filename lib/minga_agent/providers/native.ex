@@ -65,6 +65,7 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Providers.Native.LoopCtx
   alias MingaAgent.Providers.Native.OutputHydration
   alias MingaAgent.Providers.Native.ReqLLMAdapter
+  alias MingaAgent.Providers.Native.ServerCompaction
   alias MingaAgent.Providers.Native.SystemPrompt
   alias MingaAgent.Providers.Native.ToolResultBound
   alias MingaAgent.Providers.Native.UsageLimitSignal
@@ -166,7 +167,7 @@ defmodule MingaAgent.Providers.Native do
           mcp_errors: %{String.t() => String.t()},
           mcp_registry: MCPRegistry.t() | nil,
           read_only?: boolean(),
-          tool_allowlist: :all | [String.t()],
+          tool_allowlist: :all | [String.t()] | {:except, [String.t()]},
           inference_routes: GenServer.server()
         }
 
@@ -230,6 +231,19 @@ defmodule MingaAgent.Providers.Native do
           {:ok, MingaAgent.Compaction.summarize_fn()} | {:error, term()}
   @impl MingaAgent.Provider
   def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
+
+  @doc """
+  Returns the function that compacts the conversation on the provider's server, on routes that support it (`MingaAgent.Providers.Native.ServerCompaction`).
+
+  The function takes the stored history, converts it for this route as a turn does, and binds credentials and admission when it runs, so Session can run it in its own worker. Other routes answer `{:error, :unsupported}`.
+  """
+  @spec server_compactor(GenServer.server()) ::
+          {:ok,
+           ([ReqLLM.Message.t()] ->
+              {:ok, ReqLLM.Message.t(), non_neg_integer(), map()} | {:error, term()})}
+          | {:error, :unsupported}
+  @impl MingaAgent.Provider
+  def server_compactor(pid), do: GenServer.call(pid, :server_compactor)
 
   @impl MingaAgent.Provider
   @spec set_model(GenServer.server(), ModelSelection.t()) :: :ok | {:error, term()}
@@ -671,8 +685,13 @@ defmodule MingaAgent.Providers.Native do
 
   defp filter_base_tools_for_read_only(base_tools, false), do: base_tools
 
-  @spec filter_tool_allowlist([Tool.t()], :all | [String.t()]) :: [Tool.t()]
+  @spec filter_tool_allowlist([Tool.t()], :all | [String.t()] | {:except, [String.t()]}) ::
+          [Tool.t()]
   defp filter_tool_allowlist(tools, :all) when is_list(tools), do: tools
+
+  defp filter_tool_allowlist(tools, {:except, denied}) when is_list(tools) and is_list(denied) do
+    Enum.reject(tools, &(&1.name in denied))
+  end
 
   defp filter_tool_allowlist(tools, allowlist) when is_list(tools) and is_list(allowlist) do
     Enum.filter(tools, &(&1.name in allowlist))
@@ -795,23 +814,22 @@ defmodule MingaAgent.Providers.Native do
   defp validate_file_capability(_selection, messages),
     do: ReqLLM.Provider.Defaults.validate_image_only_attachments(Context.new(messages))
 
-  @spec validate_readable_compaction(ModelSelection.t(), [ReqLLM.Message.t()]) ::
+  # Only the history the new model reads must convert: a provider compaction it cannot read is
+  # left out, and it reads the portable summary and raw history kept beside it instead.
+  @spec validate_retained_history(Prefix.t(), ModelSelection.t(), [ReqLLM.Message.t()]) ::
           :ok | {:error, String.t()}
-  defp validate_readable_compaction(selection, messages) do
-    if PortableHistory.unreadable_compaction?(messages, selection),
-      do: {:error, PortableHistory.message(:unportable_compaction)},
-      else: :ok
-  end
-
-  @spec validate_retained_history(Prefix.t(), [ReqLLM.Message.t()]) :: :ok | {:error, String.t()}
-  defp validate_retained_history(%Prefix{identity: %{native_contract: :unknown}}, messages) do
-    case PortableHistory.convert(messages, :retain) do
-      {:ok, _portable, _counts} -> :ok
+  defp validate_retained_history(
+         %Prefix{identity: %{native_contract: :unknown}},
+         selection,
+         messages
+       ) do
+    case PortableHistory.convert_for_reader(messages, selection, :retain) do
+      {:ok, _portable} -> :ok
       {:error, reason} -> {:error, PortableHistory.message(reason)}
     end
   end
 
-  defp validate_retained_history(_prefix, _messages), do: :ok
+  defp validate_retained_history(_prefix, _selection, _messages), do: :ok
 
   @impl GenServer
   def handle_call({:send_prompt, %Request{} = request}, _from, state) do
@@ -895,9 +913,8 @@ defmodule MingaAgent.Providers.Native do
     result =
       with :ok <- validate_tool_capability(preview.selection, preview.prefix.schemas),
            :ok <- validate_video_capability(preview.selection, messages),
-           :ok <- validate_file_capability(preview.selection, messages),
-           :ok <- validate_readable_compaction(preview.selection, messages) do
-        validate_retained_history(preview.prefix, messages)
+           :ok <- validate_file_capability(preview.selection, messages) do
+        validate_retained_history(preview.prefix, preview.selection, messages)
       end
 
     {:reply, result, state}
@@ -1112,6 +1129,14 @@ defmodule MingaAgent.Providers.Native do
   def handle_call(:compaction_summarizer, _from, state),
     do: {:reply, {:ok, summary_client(state)}, state}
 
+  def handle_call(:server_compactor, _from, %{selection: %ModelSelection{} = selection} = state) do
+    if ServerCompaction.supported?(selection),
+      do: {:reply, {:ok, server_compaction_client(state)}, state},
+      else: {:reply, {:error, :unsupported}, state}
+  end
+
+  def handle_call(:server_compactor, _from, state), do: {:reply, {:error, :unsupported}, state}
+
   def handle_call({:set_model, %ModelSelection{}}, _from, %{prefix_preview: %{}} = state),
     do: {:reply, {:error, :prefix_transition_active}, state}
 
@@ -1186,7 +1211,8 @@ defmodule MingaAgent.Providers.Native do
       provider_pid: self(),
       request: request,
       generation: ExecutionState.next_generation(state.execution),
-      history_projection: portable_request_history(request, state.prefix_candidate),
+      history_projection:
+        portable_request_history(request, state.prefix_candidate, state.selection),
       session_pid: state.subscriber,
       selection: state.selection,
       config: state.config,
@@ -2004,20 +2030,28 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec portable_request_history(Request.t(), Prefix.t() | :unknown) ::
+  # The retained history is replaced by what this route reads of it, converted; a provider
+  # compaction it can read is replayed as stored.
+  @spec portable_request_history(Request.t(), Prefix.t() | :unknown, ModelSelection.t()) ::
           :unchanged | {:ok, non_neg_integer(), [ReqLLM.Message.t()]} | {:error, term()}
-  defp portable_request_history(%Request{messages: messages}, %Prefix{
-         identity: %{native_contract: :unknown}
-       }) do
+  defp portable_request_history(
+         %Request{messages: messages},
+         %Prefix{identity: %{native_contract: :unknown}},
+         selection
+       ) do
     retained_count = length(messages) - length(request_input(messages))
 
-    case PortableHistory.convert(Enum.take(messages, retained_count), :retain) do
-      {:ok, portable, _counts} -> {:ok, retained_count, portable}
+    case PortableHistory.convert_for_reader(
+           Enum.take(messages, retained_count),
+           selection,
+           :retain
+         ) do
+      {:ok, portable} -> {:ok, retained_count, portable}
       {:error, reason} -> {:error, {:portable_history_incompatible, reason}}
     end
   end
 
-  defp portable_request_history(_request, _current_prefix), do: :unchanged
+  defp portable_request_history(_request, _current_prefix, _selection), do: :unchanged
 
   # What the request adds to the retained history: the new prompt, or, for a request that resumes
   # a task from completed tool results, the tool round it continues.
@@ -2771,7 +2805,7 @@ defmodule MingaAgent.Providers.Native do
 
         execution = execute_with_approval(lctx, tool_call, tool_context, signal_execution)
 
-        if tool_call.name in ["shell", "job_status", "job_cancel", "subagent"] do
+        if tool_call.name in ["shell", "job_status", "job_cancel", "task_wait"] do
           GenServer.call(lctx.provider_pid, :invalidate_worktree_scope)
         end
 
@@ -2862,7 +2896,7 @@ defmodule MingaAgent.Providers.Native do
         case persist_tool_execution_result(lctx, completion, 3) do
           :ok ->
             emit_receipt_preview(lctx, tool_call, Map.get(result, :mutation))
-            emit_tool_end(lctx, checkpoint_id, tool_call, result)
+            emit_tool_end(lctx, tool_call, result)
             result
 
           {:error, {:tool_outcome_call_failed, _reason} = reason} ->
@@ -2918,12 +2952,11 @@ defmodule MingaAgent.Providers.Native do
       {:error, {:tool_outcome_call_failed, reason}}
   end
 
-  @spec emit_tool_end(loop_ctx(), String.t(), map(), tool_execution_result()) :: :ok
-  defp emit_tool_end(lctx, checkpoint_id, tool_call, result) do
+  @spec emit_tool_end(loop_ctx(), map(), tool_execution_result()) :: :ok
+  defp emit_tool_end(lctx, tool_call, result) do
     emit(lctx, %Event.ToolEnd{
       tool_call_id: tool_call.id,
       name: tool_call.name,
-      invocation_key: subagent_invocation_key(lctx, checkpoint_id, tool_call),
       result: result.result_text,
       output: result.output,
       outcome: result.outcome,
@@ -2931,12 +2964,6 @@ defmodule MingaAgent.Providers.Native do
       is_error: result.outcome != :complete
     })
   end
-
-  @spec subagent_invocation_key(loop_ctx(), String.t(), map()) :: Invocation.key() | nil
-  defp subagent_invocation_key(lctx, checkpoint_id, %{name: "subagent", id: id}),
-    do: Invocation.key(lctx.request.request_id, checkpoint_id, to_string(id))
-
-  defp subagent_invocation_key(_lctx, _checkpoint_id, _tool_call), do: nil
 
   @spec tool_result_message(tool_execution_result()) :: ReqLLM.Message.t()
   defp tool_result_message(%{
@@ -3391,7 +3418,53 @@ defmodule MingaAgent.Providers.Native do
 
   @spec summary_client(state()) :: Compaction.summarize_fn()
   defp summary_client(state) do
-    authentication = fn ->
+    ReqLLMAdapter.summary_client(
+      state.llm_client,
+      state.selection,
+      state.config,
+      request_authentication(state),
+      summary_request_opts(state)
+    )
+  end
+
+  # The stored history is converted for this route, as a turn converts it, and the route's
+  # tools are advertised so the request shares the turn's prefix.
+  @spec server_compaction_client(state()) :: ReqLLMAdapter.server_compact_fn()
+  defp server_compaction_client(state) do
+    selection = state.selection
+
+    tools =
+      case state.prefix_candidate do
+        %Prefix{} = prefix -> ReqLLMAdapter.advertised_tools(prefix)
+        :unknown -> []
+      end
+
+    compact =
+      ReqLLMAdapter.server_compaction_client(
+        state.llm_client,
+        selection,
+        state.config,
+        request_authentication(state),
+        tools,
+        summary_request_opts(state)
+      )
+
+    fn stored ->
+      messages =
+        stored
+        |> PortableHistory.for_model(selection)
+        |> Enum.map(&ReqLLMAdapter.request_message/1)
+
+      with {:ok, message, tokens, usage} <- compact.(messages) do
+        {:ok, PortableHistory.stamp(message, selection), tokens, usage}
+      end
+    end
+  end
+
+  # Credentials are bound when a side request runs, and refused when they changed since the turn.
+  @spec request_authentication(state()) :: (-> {:ok, keyword()} | {:error, term()})
+  defp request_authentication(state) do
+    fn ->
       with %Credentials.Binding{identity: expected} <- state.authentication,
            {:ok, binding} <-
              Credentials.bind_request(
@@ -3406,14 +3479,6 @@ defmodule MingaAgent.Providers.Native do
           {:error, {:portable_context_transition_required, :authentication_continuity_unknown}}
       end
     end
-
-    ReqLLMAdapter.summary_client(
-      state.llm_client,
-      state.selection,
-      state.config,
-      authentication,
-      summary_request_opts(state)
-    )
   end
 
   # A compaction summary is an isolated query: a contributed route gets a fresh `:summary` identity per request.

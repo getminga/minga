@@ -40,7 +40,9 @@ defmodule MingaAgent.Session.ContextReservationTest do
     assert :ok = Session.send_prompt(session, "write the file")
     assert_receive {:transport_request, 1, _messages, _options}, @timeout
 
-    # The second model request is the summary, not the next turn.
+    # The OpenAI route asks for a server compaction first; when the provider fails it, the next
+    # model request is the portable summary, not the next turn.
+    assert_receive {:server_compaction_request, _messages}, @timeout
     assert_receive {:transport_request, 2, summary_request, _options}, @timeout
     assert [%{role: :system} = system | _] = summary_request
     assert hd(system.content).text =~ "context summarization assistant"

@@ -91,11 +91,10 @@ func (m Model) composeFrameCovering(content string, menu *lipgloss.Layer, covers
 	// can replace a sign after the editor row renderer emitted it.
 	hits := m.gutterHits
 	for i, hit := range m.gutterHits {
-		cell := canvas.CellAt(hit.x, hit.y)
-		if cell == nil || cell.Content != hit.glyph {
+		if !editorHitPainted(canvas, hit) {
 			hits = append([]gutterActHit(nil), m.gutterHits[:i]...)
 			for _, next := range m.gutterHits[i+1:] {
-				if cell := canvas.CellAt(next.x, next.y); cell != nil && cell.Content == next.glyph {
+				if editorHitPainted(canvas, next) {
 					hits = append(hits, next)
 				}
 			}
@@ -103,6 +102,18 @@ func (m Model) composeFrameCovering(content string, menu *lipgloss.Layer, covers
 		}
 	}
 	return m.renderFrameCanvas(canvas, indexed), layers[2:], hits
+}
+
+func editorHitPainted(canvas *lipgloss.Canvas, hit gutterActHit) bool {
+	var glyph strings.Builder
+	for col := hit.x; col < hit.x+displayWidth(hit.glyph); col++ {
+		cell := canvas.CellAt(col, hit.y)
+		if cell == nil {
+			return false
+		}
+		glyph.WriteString(cell.Content)
+	}
+	return glyph.String() == hit.glyph
 }
 
 func (m Model) renderFrameCanvas(canvas *lipgloss.Canvas, indexed bool) string {
@@ -305,5 +316,5 @@ func gutterGlyphAt(lines []string, hit gutterActHit) bool {
 	if hit.y < 0 || hit.y >= len(lines) || hit.x < 0 {
 		return false
 	}
-	return ansi.Strip(ansi.Cut(lines[hit.y], hit.x, hit.x+1)) == hit.glyph
+	return ansi.Strip(ansi.Cut(lines[hit.y], hit.x, hit.x+displayWidth(hit.glyph))) == hit.glyph
 }

@@ -28,8 +28,8 @@ defmodule MingaEditor.UI.Picker.ProjectRemoveSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(_ctx) do
-    Project.known_projects()
+  def candidates(%Context{project_server: server}) do
+    Project.known_projects(server)
     |> Enum.map(&item/1)
   catch
     :exit, _ -> []

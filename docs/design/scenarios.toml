@@ -227,8 +227,9 @@ status = "designed"
 boards = { macos = "Batch4_files_empty.dc.html", tui = "Batch4_files_empty.dc.html" }
 transient = true
 exits = [
-  { key = "SPC p a", click = "mode pill › Project › Switch project (macOS: also the menu bar)", to = "start.project_switcher" },
-  { key = "esc", click = "click outside", to = "start.open_dir.home" },
+  { key = "↩", click = "Add a folder", to = "start.project_switcher", note = "after the folder prompt adds a project; esc in the prompt returns to the home" },
+  { key = "j ↩", click = "Open a file", to = "files.project_find" },
+  { key = "esc", click = "click outside", to = "start.empty" },
 ]
 
 [[scenario]]
@@ -293,7 +294,7 @@ exits = [
   { key = "SPC (pause)", click = "", to = "edit.whichkey.leader" },
   { key = "SPC a (pause)", click = "mode pill › Minga (macOS: also the Minga menu)", to = "minga.whichkey" },
   { key = "SPC a a", click = "modeline needs-you segment", to = "minga.tasks.needs_you" },
-  { key = "SPC a v", click = "modeline Minga segment", to = "minga.conversation" },
+  { key = "SPC a v", click = "modeline Minga segment or Minga cursor chip", to = "minga.conversation" },
   { key = "SPC a r", click = "mode pill › Minga › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
   { key = "]h", click = "twist head", to = "minga.review.in_file" },
   { key = "]h K", click = "rest the pointer on a Minga line", to = "minga.hover.attribution" },
@@ -301,7 +302,7 @@ exits = [
   { key = "SPC c x", click = "mode pill › Code › List diagnostics (macOS: also the menu bar)", to = "code.diagnostics.none" },
   { key = "SPC o t", click = "mode pill › Open › Terminal (macOS: also the menu bar)", to = "terminal.drawer" },
 ]
-notes = "Same resting view as edit.plain with Minga's twist and modeline segments. The change position is shown only inside a real pending source change, and progress only after the exact remembered task reports a plan. The Minga segment opens that conversation, not a manufactured cursor tag; More inspects the full facts at compact widths."
+notes = "Same resting view as edit.plain with Minga's twist, edit cursor chip and modeline segments. The chip is anchored at the most recent real Minga edit and opens that task's conversation. The change position is shown only inside a real pending source change, and progress only after the exact remembered task reports a plan. More inspects the full facts at compact widths."
 
 [[scenario]]
 id = "edit.modeline.essential"
@@ -1588,7 +1589,7 @@ exits = [
   { key = "↩ in the child composer", click = "Send", to = "minga.subagent.peek" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The inspection shows the full selected child name across rows when needed, its state and sibling count, readable Result, ]] Next, [[ Prev, za Brief, a framed i Message this subagent action and q Close, including compact splits. The Brief keeps the exact title recoverable. Page Up and Page Down or the wheel scroll an overflowing Result. Return sends only inside the child composer. The adjacent parent's retained-output action remains clickable without teaching its shortcut while the child owns the keyboard. Each conversation uses its own committed split bounds without covering the other pane. The modeline describes the parent conversation, not a source caret."
+notes = "The parent conversation draws one Started row per task call, with how many of its subagents have reported; the row opens the first subagent that call started, and ]] and [[ step through that call's subagents. The inspection shows the full selected child name across rows when needed, its state and sibling count, readable Result, ]] Next, [[ Prev, za Brief, a framed i Message this subagent action and q Close, including compact splits. The Brief keeps the exact title recoverable. Page Up and Page Down or the wheel scroll an overflowing Result. Return sends only inside the child composer. The adjacent parent's retained-output action remains clickable without teaching its shortcut while the child owns the keyboard. Each conversation uses its own committed split bounds without covering the other pane. The modeline describes the parent conversation, not a source caret."
 
 [[scenario]]
 id = "minga.tasks.list"
@@ -1648,7 +1649,7 @@ exits = [
   { key = "q with the conversation behind the drawer", click = "drawer close", to = "minga.conversation" },
   { key = "q with an editor behind the drawer", click = "drawer close", to = "edit.plain" },
 ]
-notes = "Move to the child with j or click its row. The child's Inspect control opens the same split as a Started row in its parent's conversation."
+notes = "Move to the child with j or click its row. The child's Inspect control (i) opens the same split as the Started row of the task call that started it; ↩ opens the child's own conversation."
 
 [[scenario]]
 id = "minga.tasks.empty"

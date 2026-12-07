@@ -56,8 +56,7 @@ defmodule Minga.Config.Loader do
     {:minga_adversarial, "minga-adversarial",
      [:adversarial_analyze, :adversarial_clear, :adversarial_cycle_skepticism]},
     {:minga_knowledge_graph, "minga-knowledge-graph",
-     [:knowledge_briefing, :knowledge_map, :knowledge_heat_refresh]},
-    {:minga_ghost_cursors, "minga-ghost-cursors", [:ghost_cursor_follow]}
+     [:knowledge_briefing, :knowledge_map, :knowledge_heat_refresh]}
   ]
 
   @type keymap_server :: Keymap.server()

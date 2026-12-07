@@ -21,6 +21,7 @@ defmodule MingaAgent.Hooks.Hook do
           | :stop
           | :user_prompt_submit
           | :pre_compact
+          | :pre_branch_switch
           | :compact_failed
           | :notification
 
@@ -122,6 +123,7 @@ defmodule MingaAgent.Hooks.Hook do
   def event_label(:stop), do: "Stop"
   def event_label(:user_prompt_submit), do: "UserPromptSubmit"
   def event_label(:pre_compact), do: "PreCompact"
+  def event_label(:pre_branch_switch), do: "PreBranchSwitch"
   def event_label(:compact_failed), do: "CompactFailed"
   def event_label(:notification), do: "Notification"
 
@@ -156,6 +158,12 @@ defmodule MingaAgent.Hooks.Hook do
                            "user_prompt_submit"
                          ],
                          pre_compact: [:pre_compact, :PreCompact, "PreCompact", "pre_compact"],
+                         pre_branch_switch: [
+                           :pre_branch_switch,
+                           :PreBranchSwitch,
+                           "PreBranchSwitch",
+                           "pre_branch_switch"
+                         ],
                          compact_failed: [
                            :compact_failed,
                            :CompactFailed,

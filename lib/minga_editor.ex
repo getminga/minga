@@ -406,8 +406,6 @@ defmodule MingaEditor do
     EventBus.subscribe(:agent_session_stopped, events_registry)
     EventBus.subscribe(:agent_session_restarted, events_registry)
     EventBus.subscribe(:background_subagent_started, events_registry)
-    EventBus.subscribe(:foreground_subagent_changed, events_registry)
-    EventBus.subscribe(:foreground_subagent_disposed, events_registry)
     EventBus.subscribe(:node_connected, events_registry)
     EventBus.subscribe(:node_disconnected, events_registry)
     EventBus.subscribe(:load_user_themes, events_registry)
@@ -1656,22 +1654,8 @@ defmodule MingaEditor do
     {:noreply, Arrival.ready(state, session, token, capture)}
   end
 
-  def handle_info({:subagent_peek_ready, token, result}, state) do
-    {:noreply, state |> SubagentPeekSession.ready(token, result) |> schedule_render(16)}
-  end
-
   def handle_info({:subagent_peek_sent, identity, token, result}, state) do
     {:noreply, state |> SubagentPeekComposer.sent(identity, token, result) |> schedule_render(16)}
-  end
-
-  def handle_info({:subagent_peek_event, session, :messages_changed}, state) do
-    {:noreply, SubagentPeekSession.refresh(state, session)}
-  end
-
-  def handle_info({:subagent_peek_event, _session, _event}, state), do: {:noreply, state}
-
-  def handle_info({:subagent_peek_transcript_changed, session}, state) do
-    {:noreply, SubagentPeekSession.refresh(state, session)}
   end
 
   def handle_info({:agent_arrival_deadline, token}, state) do
@@ -1718,7 +1702,10 @@ defmodule MingaEditor do
 
   def handle_info({:agent_event, session_pid, event}, state) when node(session_pid) == node() do
     Log.debug(:agent, "[event] #{inspect(event)}")
-    route_agent_event(state, session_pid, event)
+
+    state
+    |> SubagentPeekSession.observe(session_pid, event)
+    |> route_agent_event(session_pid, event)
   end
 
   def handle_info({:remote_agent_event, endpoint, session, event}, state) do
@@ -1781,7 +1768,9 @@ defmodule MingaEditor do
   # one :sync_agent_transcript, one render) instead of once per delta, so streaming
   # load no longer floods the Editor mailbox ahead of queued keystrokes.
   def handle_info({:agent_stream_batch, session_pid, batch}, state) do
-    route_agent_stream_batch(state, session_pid, batch)
+    state
+    |> SubagentPeekSession.refresh(session_pid)
+    |> route_agent_stream_batch(session_pid, batch)
   end
 
   def handle_info({:inline_ask_prompt_sent, session_pid, result}, state) do

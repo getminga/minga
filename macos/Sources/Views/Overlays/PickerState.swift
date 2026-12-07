@@ -164,7 +164,7 @@ public final class PickerState {
     public var previewLines: [PreviewLine] = []
     /// Set while the picker offers its source's next steps instead of results: the header says what happened and why, and `items` are the next-step rows.
     public var empty: Wire.EmptyList? = nil
-    /// True while the picker has nothing to filter: it takes no text, so the query field steps aside and the editor view's keys (j and k move, q closes) reach the picker.
+    /// True while the picker has nothing to filter: it takes no text, so the query field steps aside and the editor view's keys (j and k move, esc closes, q too) reach the picker.
     public var listKeys: Bool = false
     /// Single-key commands the BEAM resolved in this picker's active scope.
     public private(set) var keys: [Wire.PickerKey] = []

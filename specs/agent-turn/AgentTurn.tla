@@ -9,7 +9,6 @@ ProviderResponse    | session.ex:5267 complete_provider_turn, :5434 apply_provid
 ToolGroup           | session.ex:3257 session_call(:checkpoint_tool_group); session/continuation.ex:957 checkpoint_tool_group
 EffectStart         | session.ex:3380 session_call(:admit_tool_effect); session/continuation.ex:1161 admit_tool_effect; session/turn_execution.ex:399 tool_started
 EffectFinish        | session.ex:3410 session_call(:complete_tool_effect); session/continuation.ex:1186 complete_tool_effect; session/turn_execution.ex:419 tool_completed
-SubagentStartFailure| session.ex:3331 admitted_subagent_context, :3357 run_admitted_subagent, :3410 complete_tool_effect
 QuestionPending     | session.ex:3979 install_pending_question; session/turn_execution.ex:312 request_question
 QuestionAnswer      | session.ex:4004 respond_to_question, :4021 deliver_question_answer; session/turn_execution.ex:327 resolve_question
 Stop                | session.ex:5149 abort_turn, :9578 cancel_provider_request, :4045 interrupt_question; session/continuation.ex:531 interrupt_request; session/turn_execution.ex:1105 stop
@@ -22,7 +21,7 @@ Save, SaveStopped, FailSave | session.ex:4998 save_session, :5711 persist_comple
 Effect admission/storage FailSave | session.ex:3688 record_tool_storage_failure, :3709 admit_tool_effect_capture, :3813 start_tool_invocation; :5484 reconcile_interrupted_checkpoint (entry.failure skips reconciliation), :6538 admit_prompt (rejects Send)
 Quiesce             | idle Session awaiting another user input (finite-world terminal state)
 
-Only counts of canonical model messages are needed for ordering. Display IDs are positions, with gaps abstracted away: one user entry on Send, one further entry for a tool group or final response. A Stop notice is another display entry. Each request adds one model user prompt; the group adds an assistant tool-call message and one result per call. A single group per request can contain one ordinary effect, one question, or a failed subagent and a question in that order. The request and its group are durable before dispatch/effects. The pending question/answer delivery is runtime state; a reload does not deliver an answer or replay a call. No payload, provider identity, concurrent tool groups, queue, prefix epoch or artifact semantics are modeled.
+Only counts of canonical model messages are needed for ordering. Display IDs are positions, with gaps abstracted away: one user entry on Send, one further entry for a tool group or final response. A Stop notice is another display entry. Each request adds one model user prompt; the group adds an assistant tool-call message and one result per call. A single group per request can contain one ordinary effect or one question. The request and its group are durable before dispatch/effects. The pending question/answer delivery is runtime state; a reload does not deliver an answer or replay a call. No payload, provider identity, concurrent tool groups, queue, prefix epoch or artifact semantics are modeled.
 
 A branch stores the original message count and exact boundaries, plus the last user/display positions. The allocator's high-water mark remains monotone across branches. The extra user field on a boundary is ghost data for restoring the last visible user position. These abstractions retain the distinction between display and model history, including equal boundary IDs, empty compaction and reuse of earlier turn IDs.
 
@@ -103,8 +102,8 @@ Continue == /\ CanStart
             /\ requests' = requests + 1
             /\ UNCHANGED <<nextId, maintenance, reloads, failures>>
 
-Calls(c) == IF c.kind = "subagent-question" THEN 2 ELSE 1
-EffectsDone(c) == /\ c.effect \in {"none", "done", "failed"}
+Calls(c) == 1
+EffectsDone(c) == /\ c.effect \in {"none", "done"}
                   /\ c.question \in {"none", "done"}
 OutcomeCount(c) == IF c.cpN = 0 THEN c.n + 2 ELSE c.cpN + Calls(c) + 1
 
@@ -118,7 +117,7 @@ ProviderResponse ==
 
 ToolGroup ==
     /\ phase = "running" /\ live.cpN = 0
-    /\ \E kind \in {"effect", "question", "subagent-question"}:
+    /\ \E kind \in {"effect", "question"}:
            Commit([live EXCEPT !.cpN = live.n + 2, !.kind = kind, !.tail = nextId,
                                !.effect = IF kind = "question" THEN "none" ELSE "pending",
                                !.question = IF kind = "effect" THEN "none" ELSE "pending"], "running")
@@ -129,7 +128,7 @@ EffectStart ==
     /\ phase = "running"
     /\ IF live.effect = "pending"
        THEN Commit([live EXCEPT !.effect = "admitted"], "running")
-       ELSE /\ live.effect \in {"none", "done", "failed"} /\ live.question = "pending"
+       ELSE /\ live.effect \in {"none", "done"} /\ live.question = "pending"
             /\ Commit([live EXCEPT !.question = "admitted"], "running")
     /\ UNCHANGED <<nextId, requests, maintenance, reloads, failures>>
 
@@ -138,11 +137,6 @@ EffectFinish ==
        THEN Commit([live EXCEPT !.effect = "done"], "running")
        ELSE /\ phase = "answered" /\ live.question = "admitted"
             /\ Commit([live EXCEPT !.question = "done"], "running")
-    /\ UNCHANGED <<nextId, requests, maintenance, reloads, failures>>
-
-SubagentStartFailure ==
-    /\ phase = "running" /\ live.kind = "subagent-question" /\ live.effect = "admitted"
-    /\ Commit([live EXCEPT !.effect = "failed"], "running")
     /\ UNCHANGED <<nextId, requests, maintenance, reloads, failures>>
 
 QuestionPending == /\ phase = "running" /\ live.question = "admitted"
@@ -285,7 +279,7 @@ Ready == (phase = "running" /\ live.cpN = 0) \/ (phase = "idle" /\ live.req = 0 
 Quiesce == /\ phase = "idle" /\ UNCHANGED vars
 
 NonStop == Send \/ Continue \/ OverflowRetry \/ ProviderResponse \/ ToolGroup \/ EffectStart \/ EffectFinish
-           \/ SubagentStartFailure \/ QuestionPending \/ QuestionAnswer \/ Reconcile \/ Save \/ FailSave
+           \/ QuestionPending \/ QuestionAnswer \/ Reconcile \/ Save \/ FailSave
            \/ SaveStopped \/ Compact \/ BranchAt \/ SwitchBranch \/ Reload \/ Restore \/ Quiesce
 Next == NonStop \/ Stop
 
@@ -294,7 +288,7 @@ QuestionTraceNext == NonStop \/ ((requests # 2 \/ phase = "question") /\ Stop)
 
 \* Weak fairness of Send or Continue is required after Stop. Provider/tool replies, question answers and successful save retries must also eventually arrive when continuously enabled; after an effect storage failure the user eventually stops or reloads, and an interrupted checkpoint whose save failed requires reload (not another model dispatch). These are explicit environment assumptions, not a claim that an unavailable backend or a user who refuses to answer can make progress.
 Resume == Send \/ Continue
-Advance == ProviderResponse \/ EffectStart \/ EffectFinish \/ SubagentStartFailure \/ QuestionPending \/ QuestionAnswer \/ Reconcile \/ Save \/ SaveStopped \/ Restore \/ (phase = "effectFailed" /\ Stop)
+Advance == ProviderResponse \/ EffectStart \/ EffectFinish \/ QuestionPending \/ QuestionAnswer \/ Reconcile \/ Save \/ SaveStopped \/ Restore \/ (phase = "effectFailed" /\ Stop)
 Recover == /\ phase = "blocked" /\ Reload
 Spec == Init /\ [][Next]_vars /\ WF_vars(Resume) /\ WF_vars(Advance) /\ WF_vars(Recover)
 

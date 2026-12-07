@@ -30,7 +30,12 @@ defmodule Minga.Buffer.RenderSnapshot do
     :revision_handle,
     :ends_with_newline
   ]
-  defstruct [{:extra_ranges, []}, {:cursor_text, nil}, {:review_revision, nil} | @enforce_keys]
+  defstruct [
+    {:extra_ranges, []},
+    {:cursor_text, nil},
+    {:review_revision, nil},
+    {:minga_cursor, nil} | @enforce_keys
+  ]
 
   @typedoc """
   A further changed line range read in the same buffer call: its first line, that line's byte offset,
@@ -59,6 +64,7 @@ defmodule Minga.Buffer.RenderSnapshot do
           first_line_byte_offset: non_neg_integer(),
           version: non_neg_integer(),
           review_revision: pos_integer() | nil,
+          minga_cursor: {Minga.Buffer.Author.id(), Minga.Buffer.Document.position()} | nil,
           options: %{atom() => term()},
           decorations: Minga.Core.Decorations.t(),
           change_sequence: non_neg_integer(),

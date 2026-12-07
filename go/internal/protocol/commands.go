@@ -166,6 +166,8 @@ type WindowContent struct {
 	ReviewSourceSet          bool
 	ReviewFrame              generated.PaneReviewFrame
 	ReviewFrameSet           bool
+	MingaCursor              generated.PaneMingaCursor
+	MingaCursorSet           bool
 	Cursorline               Cursorline
 	Selection                Selection
 	SearchMatches            []SearchMatch
@@ -472,6 +474,15 @@ func decodeWindowContent(payload []byte) (Command, error) {
 			}
 			window.ReviewFrame = frame
 			window.ReviewFrameSet = true
+		case 0x11:
+			cursor, used, err := generated.DecodePaneMingaCursor(section, 0, len(section))
+			clear := cursor == (generated.PaneMingaCursor{})
+			if window.MingaCursorSet || err != nil || used != len(section) ||
+				(!clear && (cursor.RowID == 0 || cursor.LabelColumn <= cursor.Column || cursor.Title == "" || cursor.Target == "")) {
+				return Command{}, fmt.Errorf("malformed semantic window Minga cursor")
+			}
+			window.MingaCursor = cursor
+			window.MingaCursorSet = true
 		}
 	}
 

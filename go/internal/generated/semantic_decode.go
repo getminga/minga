@@ -484,6 +484,40 @@ func DecodePaneReviewFrame(data []byte, offset int, windowEnd int) (PaneReviewFr
 	}, pos, nil
 }
 
+func DecodePaneMingaCursor(data []byte, offset int, windowEnd int) (PaneMingaCursor, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+8, "row_id"); err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	rowID := decodeU64(data, pos)
+	pos += 8
+	if err := decodeRequireWindow(windowEnd, pos+4, "column"); err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	column := decodeU32(data, pos)
+	pos += 4
+	if err := decodeRequireWindow(windowEnd, pos+4, "label_column"); err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	labelColumn := decodeU32(data, pos)
+	pos += 4
+	title, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	target, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
+	return PaneMingaCursor{
+		RowID:       rowID,
+		Column:      column,
+		LabelColumn: labelColumn,
+		Title:       title,
+		Target:      target,
+	}, pos, nil
+}
+
 func DecodeHitRegion(data []byte, offset int, windowEnd int) (HitRegion, int, error) {
 	pos := offset
 	if err := decodeRequireWindow(windowEnd, pos+1, "kind"); err != nil {
@@ -3468,6 +3502,17 @@ func DecodeGuiWindowContentReviewFrame(data []byte, offset int, windowEnd int) (
 	}, pos, nil
 }
 
+func DecodeGuiWindowContentMingaCursor(data []byte, offset int, windowEnd int) (GuiWindowContentMingaCursor, int, error) {
+	pos := offset
+	cursor, pos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+	if err != nil {
+		return GuiWindowContentMingaCursor{}, offset, err
+	}
+	return GuiWindowContentMingaCursor{
+		Cursor: cursor,
+	}, pos, nil
+}
+
 // Section decoders for gui_window_rows_delta
 
 func DecodeGuiWindowRowsDeltaHeader(data []byte, offset int, windowEnd int) (GuiWindowRowsDeltaHeader, int, error) {
@@ -3639,6 +3684,17 @@ func DecodeGuiWindowRowsDeltaReviewFrame(data []byte, offset int, windowEnd int)
 	}, pos, nil
 }
 
+func DecodeGuiWindowRowsDeltaMingaCursor(data []byte, offset int, windowEnd int) (GuiWindowRowsDeltaMingaCursor, int, error) {
+	pos := offset
+	cursor, pos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+	if err != nil {
+		return GuiWindowRowsDeltaMingaCursor{}, offset, err
+	}
+	return GuiWindowRowsDeltaMingaCursor{
+		Cursor: cursor,
+	}, pos, nil
+}
+
 // Section decoders for gui_window_viewport_delta
 
 func DecodeGuiWindowViewportDeltaHeader(data []byte, offset int, windowEnd int) (GuiWindowViewportDeltaHeader, int, error) {
@@ -3807,6 +3863,17 @@ func DecodeGuiWindowViewportDeltaReviewFrame(data []byte, offset int, windowEnd 
 	}
 	return GuiWindowViewportDeltaReviewFrame{
 		Frame: frame,
+	}, pos, nil
+}
+
+func DecodeGuiWindowViewportDeltaMingaCursor(data []byte, offset int, windowEnd int) (GuiWindowViewportDeltaMingaCursor, int, error) {
+	pos := offset
+	cursor, pos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+	if err != nil {
+		return GuiWindowViewportDeltaMingaCursor{}, offset, err
+	}
+	return GuiWindowViewportDeltaMingaCursor{
+		Cursor: cursor,
 	}, pos, nil
 }
 

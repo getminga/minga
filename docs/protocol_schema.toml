@@ -134,7 +134,8 @@ version = "2.0.0"
 # protocol_version 90 (#5218) adds focused hover Copy, Close and link-navigation capability bits and reserves exact offer action IDs 65533–65535 for Focus, Copy and Close.
 # protocol_version 91 (#5226) routes Tasks empty-state actions by their committed command identity through tasks_drawer_action.
 # protocol_version 92 (#5224) carries the resolved source shortcut in gui_hover_action, empty when unbound or the caret is elsewhere.
-protocol_version = 92
+# protocol_version 93 (#5235) adds the pane-local Minga edit cursor and its exact conversation activation.
+protocol_version = 93
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -2231,6 +2232,16 @@ fields = [
 ]
 
 [[structures]]
+name = "pane_minga_cursor"
+fields = [
+  { name = "row_id", type = "u64" },
+  { name = "column", type = "u32" },
+  { name = "label_column", type = "u32" },
+  { name = "title", type = "string16" },
+  { name = "target", type = "string16" },
+]
+
+[[structures]]
 name = "hit_region"
 fields = [
   { name = "kind", type = "u8" },
@@ -2831,6 +2842,12 @@ id = 0x10
 name = "review_frame"
 fields = [{ name = "frame", type = "struct", element = "pane_review_frame" }]
 
+[[sections]]
+opcode = "gui_window_content"
+id = 0x11
+name = "minga_cursor"
+fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
+
 # gui_status_bar (0x76) sections
 
 [[sections]]
@@ -3169,6 +3186,12 @@ id = 0x10
 name = "review_frame"
 fields = [{ name = "frame", type = "struct", element = "pane_review_frame" }]
 
+[[sections]]
+opcode = "gui_window_viewport_delta"
+id = 0x11
+name = "minga_cursor"
+fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
+
 # gui_window_rows_delta (0xA2) sections
 
 [[sections]]
@@ -3245,6 +3268,12 @@ opcode = "gui_window_rows_delta"
 id = 0x10
 name = "review_frame"
 fields = [{ name = "frame", type = "struct", element = "pane_review_frame" }]
+
+[[sections]]
+opcode = "gui_window_rows_delta"
+id = 0x11
+name = "minga_cursor"
+fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
 
 # gui_surface_layout (0xA4) sections
 

@@ -281,22 +281,6 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     handle_node_disconnected(state, event)
   end
 
-  def dispatch(state, :foreground_subagent_changed, %{manager: manager} = child, _msg) do
-    if GenServer.whereis(state.agent_connection.session_manager) == manager do
-      state |> SubagentPeekSession.child_changed(child) |> MingaEditor.schedule_render(16)
-    else
-      state
-    end
-  end
-
-  def dispatch(state, :foreground_subagent_disposed, %{manager: manager} = child, _msg) do
-    if GenServer.whereis(state.agent_connection.session_manager) == manager do
-      state |> SubagentPeekSession.child_disposed(child) |> MingaEditor.schedule_render(16)
-    else
-      state
-    end
-  end
-
   def dispatch(
         state,
         :background_subagent_started,
@@ -358,6 +342,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end
 
     state
+    |> SubagentPeekSession.session_stopped(pid)
     |> MingaEditor.Agent.TaskWorkflow.stopped(pid)
     |> MingaEditor.Agent.Arrival.retire(pid)
     |> end_conversation(id, pid, reason)

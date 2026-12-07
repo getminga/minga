@@ -124,8 +124,8 @@ defmodule MingaEditor.UI.Picker.NextStepsTest do
 
     test "the footer hints follow what the list can do" do
       for {context, hints} <- [
-            {%{labels: [], steps: false}, [{"q", "close"}]},
-            {%{labels: []}, [{"j k", "move"}, {"↩", "run"}, {"q", "close"}]},
+            {%{labels: [], steps: false}, [{"esc", "close"}]},
+            {%{labels: []}, [{"j k", "move"}, {"↩", "run"}, {"esc", "close"}]},
             {%{labels: ["alpha"]}, []}
           ] do
         model =

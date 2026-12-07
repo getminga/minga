@@ -32,7 +32,7 @@ defmodule MingaEditor.UI.Prompt.ProjectRemoveConfirm do
 
     case {answer, path} do
       {answer, path} when answer in ["y", "yes"] and is_binary(path) ->
-        Project.remove(path)
+        Project.remove(state.interaction.project_server, path)
         NoticeWorkflow.publish(state, "Removed project: #{path}")
 
       {answer, _path} when answer in ["y", "yes"] ->

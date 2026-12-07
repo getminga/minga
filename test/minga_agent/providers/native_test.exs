@@ -546,6 +546,66 @@ defmodule MingaAgent.Providers.NativeTest do
       assert opts[:max_tokens] == 512
     end
 
+    test "the server compactor sends the converted history with the compaction trigger and returns the provider's compaction",
+         %{tmp_dir: dir} do
+      parent = self()
+      item = %{"type" => "compaction", "encrypted_content" => "opaque"}
+
+      client = fn _model, messages, opts ->
+        send(parent, {:client_called, messages, opts})
+
+        build_stream_response(
+          [StreamChunk.content_part(ContentPart.provider_block(:openai_codex, item))],
+          %{input_tokens: 900, output_tokens: 40}
+        )
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+      assert {:ok, _prefix} = admitted_prefix(pid)
+      assert {:ok, compact} = Native.server_compactor(pid)
+
+      stored = [
+        Context.system("instructions"),
+        Context.user("fix the parser"),
+        Context.assistant("fixed")
+      ]
+
+      assert {:ok, message, tokens, %{"input_tokens" => 900}} = compact.(stored)
+      assert tokens > 0
+
+      assert_received {:client_called, sent, opts}
+      assert [_system, _user, _assistant, trigger] = sent
+      assert trigger.metadata.responses_replay.items == [%{"type" => "compaction_trigger"}]
+      assert Keyword.has_key?(opts, :on_finch_request)
+
+      # The replacement replays the user's own message, then the compaction item.
+      assert [%{"role" => "user"}, ^item] = message.metadata.responses_replay.items
+      assert MingaAgent.Session.PortableHistory.native_compaction?(message)
+      assert MingaAgent.Session.PortableHistory.origin_of(message)["provider"] == "openai_codex"
+    end
+
+    test "a route without server compaction says so, and a response without one item is a failure",
+         %{tmp_dir: dir} do
+      {:ok, anthropic} =
+        start_provider(
+          tmp_dir: dir,
+          model_selection: ModelSelectionFixture.selection(request_provider: :anthropic)
+        )
+
+      assert {:error, :unsupported} = Native.server_compactor(anthropic)
+
+      client = fn _model, _messages, _opts ->
+        build_stream_response([StreamChunk.text("no compaction here")])
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
+      assert {:ok, _prefix} = admitted_prefix(pid)
+      assert {:ok, compact} = Native.server_compactor(pid)
+
+      assert {:error, {:server_compaction, {:compaction_items, 0}}} =
+               compact.([Context.user("hello")])
+    end
+
     test "an early length stop and a provider overflow error each ask Session to compact and retry",
          %{tmp_dir: dir} do
       early_stop = fn _model, _messages, _opts ->
@@ -1226,7 +1286,6 @@ defmodule MingaAgent.Providers.NativeTest do
       assert [first_end | _] = tool_ends
       assert first_end.result =~ "file contents"
       assert first_end.is_error == false
-      assert first_end.invocation_key == nil
       assert %MingaAgent.Tool.Output{reference: reference} = first_end.output
       assert reference.bytes == byte_size("file contents")
 

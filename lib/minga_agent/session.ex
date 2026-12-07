@@ -33,8 +33,10 @@ defmodule MingaAgent.Session do
   alias MingaAgent.EventLog
   alias MingaAgent.EventLog.Failure
   alias MingaAgent.Compaction
+  alias MingaAgent.Compaction.BranchSummary
   alias MingaAgent.Hooks.CompactFailedPayload
   alias MingaAgent.Hooks.Dispatcher, as: HookDispatcher
+  alias MingaAgent.Hooks.PreBranchSwitchPayload
   alias MingaAgent.Hooks.PreCompactPayload
   alias MingaAgent.Hooks.SessionEndPayload
   alias MingaAgent.Hooks.SessionStartPayload
@@ -75,6 +77,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Session.Outcome
   alias MingaAgent.Session.Prefix
   alias MingaAgent.Session.PrefixStore
+  alias MingaAgent.Session.PortableHistory
   alias MingaAgent.Session.Request
   alias MingaAgent.Session.ProviderLifecycle
   alias MingaAgent.Session.Persistence
@@ -100,6 +103,8 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec, as: ToolSpec
+  alias MingaAgent.Session.ChildLedger.Record, as: ChildRecord
+  alias MingaAgent.Session.Children
   alias MingaAgent.Session.JobLedger
   alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaAgent.Session.JobNotice
@@ -141,13 +146,14 @@ defmodule MingaAgent.Session do
   @type compaction_trigger :: :manual | :auto | :overflow
 
   @typedoc """
-  A running compaction. `waiters` are answered when it settles, `deferred` holds calls that would have started a turn, newest first, and `then` says what runs after it: `:retry` retries an overflowed request once after success, `:resume` continues a turn that stopped between tool rounds so the compaction could run, and `:release_queue` sends the prompts that were queued behind the turn.
+  A running compaction, or a move to another branch that waits for its summary or its `PreBranchSwitch` hook (`kind: {:branch, target}`). `waiters` are answered when it settles, `deferred` holds calls that would have started a turn, newest first, and `then` says what runs after it: `:retry` retries an overflowed request once after success, `:resume` continues a turn that stopped between tool rounds so the compaction could run, and `:release_queue` sends the prompts that were queued behind the turn.
   """
   @type compaction_run :: %{
+          kind: :compaction | {:branch, branch_target()},
           task: Task.t(),
           trigger: compaction_trigger(),
           focus: String.t() | nil,
-          preparation: Compaction.Preparation.t(),
+          preparation: Compaction.Preparation.t() | BranchSummary.Preparation.t() | nil,
           session_id: String.t(),
           base_revision: non_neg_integer(),
           line_id: pos_integer(),
@@ -155,6 +161,11 @@ defmodule MingaAgent.Session do
           deferred: [{term(), GenServer.from()}],
           then: compaction_then()
         }
+
+  @typedoc "Compacts the stored history on the provider's server (`MingaAgent.Provider.server_compactor/1`)."
+  @type server_compact_fn :: ([ReqLLM.Message.t()] ->
+                                {:ok, ReqLLM.Message.t(), non_neg_integer(), map()}
+                                | {:error, term()})
 
   @typedoc "What runs after a compaction settles (see `t:compaction_run/0`)."
   @type compaction_then :: :none | :retry | {:resume, Request.t()} | :release_queue
@@ -203,15 +214,11 @@ defmodule MingaAgent.Session do
           credential_readiness: Credentials.readiness(),
           connection: Connection.t(),
           turn_execution: TurnExecution.t(),
+          cursor_turn: Admission.cursor_turn() | nil,
           request_authored_text: {String.t(), String.t()} | nil,
           stopped_request_id: String.t() | nil,
           admission: admission() | nil,
           task_turn: TaskTurn.t() | nil,
-          subagent_handback:
-            {pid(), reference(), String.t() | nil}
-            | {pid(), reference(), String.t() | :dispatching | nil, [binary()]}
-            | nil,
-          foreground_subagent?: boolean(),
           transcript: Transcript.t(),
           continuation: Continuation.t(),
           checklist: Checklist.t(),
@@ -250,7 +257,8 @@ defmodule MingaAgent.Session do
           job_owner_ref: reference() | nil,
           job_epoch: non_neg_integer(),
           job_ledger: JobLedger.t(),
-          job_admissions: %{reference() => JobRecord.id()}
+          job_admissions: %{reference() => JobRecord.id()},
+          children: Children.t()
         }
 
   @provider_stop_timeout_ms 1_000
@@ -523,13 +531,6 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :subagent_context, 15_000)
   end
 
-  @doc "Returns the provider context of this worker's live admitted subagent call."
-  @spec admitted_subagent_context(GenServer.server(), String.t(), Invocation.t()) ::
-          {:ok, subagent_context()} | {:error, term()}
-  def admitted_subagent_context(session, task_id, %Invocation{} = invocation) do
-    GenServer.call(session, {:admitted_subagent_context, task_id, invocation}, 15_000)
-  end
-
   @doc "Records the ordered file plan before any file is applied."
   @spec plan_workspace_edit(GenServer.server(), Invocation.t(), [String.t()]) ::
           :ok | {:error, :stale_invocation}
@@ -542,24 +543,6 @@ defmodule MingaAgent.Session do
           {:ok, Admission.t()} | {:error, :stale_invocation}
   def register_live_effect(session, %Invocation{} = invocation, owner, effect) do
     GenServer.call(session, {:register_live_effect, invocation, owner, effect}, :infinity)
-  end
-
-  @doc "Runs one foreground child only for the caller's live admitted invocation."
-  @spec run_admitted_subagent(
-          GenServer.server(),
-          String.t(),
-          Invocation.t(),
-          String.t(),
-          keyword(),
-          keyword()
-        ) ::
-          {:ok, String.t(), MingaAgent.Subagent.Worktree.t() | nil} | {:error, term()}
-  def run_admitted_subagent(session, task_id, invocation, brief, session_opts, opts) do
-    GenServer.call(
-      session,
-      {:run_admitted_subagent, task_id, invocation, brief, session_opts, opts},
-      :infinity
-    )
   end
 
   @doc "Returns the conversation messages."
@@ -1029,6 +1012,59 @@ defmodule MingaAgent.Session do
   end
 
   @doc """
+  Starts one background child agent per task and returns their records at once.
+
+  Each task is `%{agent: type, task: text}`, optionally with `call`, the `task` tool call that started it; `context` is shared background given to every child. Children run in this session's working directory with its approvals, at most `MingaAgent.Session.ChildLedger.max_running/0` at a time; the rest wait for a slot. A child session cannot start children of its own. Each child's final answer reaches this session's agent as a host notice when it ends.
+  """
+  @spec spawn_children(GenServer.server(), String.t(), [
+          %{
+            required(:agent) => MingaAgent.Subagent.AgentType.t(),
+            required(:task) => String.t(),
+            optional(:call) => MingaAgent.Tool.Invocation.key() | nil
+          },
+          ...
+        ]) ::
+          {:ok, [ChildRecord.t()]}
+          | {:error, :child_cannot_spawn | MingaAgent.Session.ChildLedger.limit_error()}
+  def spawn_children(session, context, [_ | _] = tasks) when is_binary(context) do
+    GenServer.call(session, {:spawn_children, context, tasks})
+  end
+
+  @doc "Returns every retained child agent of this session, oldest first."
+  @spec children(GenServer.server()) :: [ChildRecord.t()]
+  def children(session), do: GenServer.call(session, :children)
+
+  @doc "Returns one child agent's record without consuming its result."
+  @spec child(GenServer.server(), ChildRecord.id()) ::
+          {:ok, ChildRecord.t()} | {:error, :child_not_found}
+  def child(session, id) when is_binary(id), do: GenServer.call(session, {:child, id})
+
+  @doc """
+  Waits until the named children, or every unfinished child when `ids` is empty, have ended, or until `timeout_ms` passes.
+
+  Returns their records. The results of the children that ended are consumed, so they are not delivered again as a notice.
+  """
+  @spec await_children(GenServer.server(), [ChildRecord.id()], non_neg_integer()) ::
+          {:ok, Children.wait_result()} | {:error, {:child_not_found, ChildRecord.id()}}
+  def await_children(session, ids, timeout_ms)
+      when is_list(ids) and is_integer(timeout_ms) and timeout_ms >= 0 do
+    GenServer.call(session, {:await_children, ids, timeout_ms}, :infinity)
+  end
+
+  @doc "Sends a child agent a message: within its current request while it works, or as a new request once it ended."
+  @spec message_child(GenServer.server(), ChildRecord.id(), String.t()) ::
+          :ok
+          | {:error, :child_not_found | :child_starting | :child_busy | :child_session_gone}
+  def message_child(session, id, text) when is_binary(id) and is_binary(text) do
+    GenServer.call(session, {:message_child, id, text})
+  end
+
+  @doc "Stops a child agent's current request. Its session stays, so it can be sent a follow-up."
+  @spec stop_child(GenServer.server(), ChildRecord.id()) ::
+          :ok | {:error, :child_not_found | :already_ended}
+  def stop_child(session, id) when is_binary(id), do: GenServer.call(session, {:stop_child, id})
+
+  @doc """
   Loads a previously saved session, replacing the current conversation history.
 
   The current session is saved before replacement. The restored conversation history, branches, model, and metadata become the active session state. A saved model route that cannot resolve now still opens its history: the session has no model selection and its connection snapshot reports the resolution problem until the user chooses a route.
@@ -1440,10 +1476,38 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :toggle_all_tool_collapses)
   end
 
-  @doc "Branches the conversation at the given turn index."
-  @spec branch_at(GenServer.server(), non_neg_integer()) :: {:ok, String.t()} | {:error, term()}
-  def branch_at(session, turn_index) when is_integer(turn_index) do
-    GenServer.call(session, {:branch_at, turn_index})
+  @typedoc "A move to another branch: back to a turn (`/branch`) or to a saved branch (`/switch`)."
+  @type branch_target :: {:turn, non_neg_integer()} | {:branch, integer()}
+
+  @typedoc """
+  Options for a move to another branch.
+
+    * `:summarize` - carry the work on the branch being left into the one moved to as a summary (pi's branch summarization).
+    * `:instructions` - extra focus for that summary.
+  """
+  @type branch_option :: {:summarize, boolean()} | {:instructions, String.t() | nil}
+
+  @doc """
+  Branches the conversation at the given turn index.
+
+  The conversation as it was is saved as a branch. With `summarize: true` the work after the turn is summarized first and the summary is appended at the turn (`MingaAgent.Compaction.BranchSummary`). A summary, or a `PreBranchSwitch` hook, runs before the move: the call then answers `{:ok, :started}` and the transcript shows how the move ends. A hook can cancel the move or supply the summary.
+  """
+  @spec branch_at(GenServer.server(), non_neg_integer(), [branch_option()]) ::
+          {:ok, String.t() | :started} | {:error, term()}
+  def branch_at(session, turn_index, opts \\ []) when is_integer(turn_index) and is_list(opts) do
+    GenServer.call(session, {:branch_at, turn_index, opts})
+  end
+
+  @doc """
+  How many messages of the branch being left a summary would cover when moving to `target`.
+
+  0 means there is nothing to summarize, so the move needs no offer.
+  """
+  @spec branch_leaving(GenServer.server(), branch_target()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def branch_leaving(session, {kind, index} = target)
+      when kind in [:turn, :branch] and is_integer(index) do
+    GenServer.call(session, {:branch_leaving, target})
   end
 
   @doc "Lists all conversation branches."
@@ -1452,10 +1516,16 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :list_branches)
   end
 
-  @doc "Switches to a named branch, replacing the current messages."
-  @spec switch_branch(GenServer.server(), non_neg_integer()) :: :ok | {:error, term()}
-  def switch_branch(session, branch_index) when is_integer(branch_index) do
-    GenServer.call(session, {:switch_branch, branch_index})
+  @doc """
+  Switches to a saved branch, replacing the current messages.
+
+  Takes the options of `branch_at/3`: with `summarize: true` the work on the branch being left is summarized and appended to the branch moved to, and the call answers `{:ok, :started}` when a summary or a `PreBranchSwitch` hook runs first.
+  """
+  @spec switch_branch(GenServer.server(), integer(), [branch_option()]) ::
+          :ok | {:ok, :started} | {:error, term()}
+  def switch_branch(session, branch_index, opts \\ [])
+      when is_integer(branch_index) and is_list(opts) do
+    GenServer.call(session, {:switch_branch, branch_index, opts})
   end
 
   @doc "Appends a system message to the conversation and notifies subscribers."
@@ -1900,12 +1970,11 @@ defmodule MingaAgent.Session do
       credential_readiness: credential_readiness,
       connection: Connection.new(resolution_problem),
       turn_execution: TurnExecution.new(),
+      cursor_turn: nil,
       request_authored_text: nil,
       stopped_request_id: nil,
       admission: nil,
       task_turn: nil,
-      subagent_handback: Keyword.get(opts, :subagent_handback),
-      foreground_subagent?: Keyword.get(opts, :foreground_subagent?, false),
       transcript:
         Transcript.new(
           [Message.system(initial_system_message(timestamp, Keyword.get(opts, :startup_notice)))],
@@ -1957,7 +2026,8 @@ defmodule MingaAgent.Session do
       job_owner_ref: nil,
       job_epoch: 0,
       job_ledger: JobLedger.new(),
-      job_admissions: %{}
+      job_admissions: %{},
+      children: new_children(opts)
     }
 
     state = maybe_start_job_owner(state, Keyword.get(opts, :start_job_owner?, true))
@@ -2151,10 +2221,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp session_call({:send_prompt, content}, _from, %{subagent_handback: {_, _, nil}} = state) do
-    handle_prompt({content, nil}, :steering, state)
-  end
-
   defp session_call({:send_prompt, content}, _from, state) do
     handle_prompt(prompt_input(content), :steering, state)
   end
@@ -2199,41 +2265,10 @@ defmodule MingaAgent.Session do
   defp session_call(
          {:send_prompt_for_id, session_id, content},
          _from,
-         %{session_id: session_id, foreground_subagent?: true, session_manager: manager} = state
-       ) do
-    case SessionManager.authorize_foreground_prompt(manager, session_id) do
-      :ok -> handle_prompt(prompt_input(content), :steering, state)
-      {:error, _reason} = error -> {:reply, error, state}
-    end
-  end
-
-  defp session_call(
-         {:send_prompt_for_id, session_id, content},
-         _from,
          %{session_id: session_id} = state
        ) do
     handle_prompt(prompt_input(content), :steering, state)
   end
-
-  defp session_call(
-         {:start_foreground_brief, id, ref, content},
-         _from,
-         %{session_id: id, subagent_handback: {manager, ref, nil, []}} = state
-       ) do
-    state = %{state | subagent_handback: {manager, ref, :dispatching, []}}
-
-    case handle_prompt({content, nil}, :steering, state) do
-      {:reply, {:error, reason}, next}
-      when reason in [:provider_not_ready, :credentials_pending] ->
-        {:reply, {:error, reason}, %{next | subagent_handback: {manager, ref, nil, []}}}
-
-      outcome ->
-        outcome
-    end
-  end
-
-  defp session_call({:start_foreground_brief, _id, _ref, _content}, _from, state),
-    do: {:reply, {:error, :stale_subagent_brief}, state}
 
   defp session_call({:send_attached_prompt, record_id, shown, content}, {caller, _tag}, state)
        when node(caller) == node() do
@@ -2542,6 +2577,43 @@ defmodule MingaAgent.Session do
 
   defp session_call(:jobs, _from, state), do: {:reply, JobLedger.list(state.job_ledger), state}
 
+  defp session_call({:spawn_children, _context, _tasks}, _from, state)
+       when state.background_subagent,
+       do: {:reply, {:error, :child_cannot_spawn}, state}
+
+  defp session_call({:spawn_children, context, tasks}, _from, state) do
+    case Children.spawn(state.children, context, tasks, DateTime.utc_now()) do
+      {:ok, records, children} -> {:reply, {:ok, records}, %{state | children: children}}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp session_call(:children, _from, state), do: {:reply, Children.list(state.children), state}
+
+  defp session_call({:child, id}, _from, state),
+    do: {:reply, Children.fetch(state.children, id), state}
+
+  defp session_call({:await_children, ids, timeout_ms}, from, state) do
+    case Children.await(state.children, from, ids, timeout_ms) do
+      {:reply, reply, children} -> {:reply, reply, %{state | children: children}}
+      {:noreply, children} -> {:noreply, %{state | children: children}}
+    end
+  end
+
+  defp session_call({:message_child, id, text}, _from, state) do
+    case Children.message(state.children, id, text, DateTime.utc_now()) do
+      {:ok, children} -> {:reply, :ok, %{state | children: children}}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp session_call({:stop_child, id}, _from, state) do
+    case Children.stop(state.children, id, DateTime.utc_now()) do
+      {:ok, children} -> {:reply, :ok, wake_for_job_notices(%{state | children: children})}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
   defp session_call({:cancel_job, job_id}, _from, state) do
     case JobLedger.fetch(state.job_ledger, job_id) do
       {:ok, %JobRecord{status: :running}} -> {:reply, cancel_owned_job(state, job_id), state}
@@ -2561,9 +2633,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp session_call({:load_session, _id, _origin}, _from, %{foreground_subagent?: true} = state),
-    do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
-
   defp session_call({:load_session, _id, origin_id}, _from, state)
        when is_binary(origin_id) and origin_id != state.session_id,
        do: {:reply, {:error, :stale_session}, state}
@@ -2580,13 +2649,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp session_call(
-         {:import_legacy_session, _id, _origin},
-         _from,
-         %{foreground_subagent?: true} = state
-       ),
-       do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
-
   defp session_call({:import_legacy_session, _id, origin_id}, _from, state)
        when is_binary(origin_id) and origin_id != state.session_id,
        do: {:reply, {:error, :stale_session}, state}
@@ -2601,7 +2663,7 @@ defmodule MingaAgent.Session do
   defp session_call(
          {:copy_legacy_session, id, origin},
          {caller, _},
-         %{session_id: origin, foreground_subagent?: false} = state
+         %{session_id: origin} = state
        )
        when node(caller) == node() and is_binary(id) and is_binary(origin) do
     result =
@@ -3268,27 +3330,32 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(
-         {:branch_at, _turn_index},
+         {:branch_at, _turn_index, _opts},
          _from,
          %{continuation: %Continuation{active_request: %Request{}}} = state
        ),
        do: {:reply, {:error, :request_active}, state}
 
   defp session_call(
-         {:branch_at, _turn_index},
+         {:branch_at, _turn_index, _opts},
          _from,
          %{continuation: %Continuation{tool_checkpoint: %{}}} = state
        ),
        do: {:reply, {:error, :effect_reconciliation_required}, state}
 
-  defp session_call({:branch_at, turn_index}, _from, state) do
-    case Transcript.branch_at(state.transcript, turn_index, DateTime.utc_now()) do
-      {:ok, transcript, branch} ->
-        reply_to_branch_at(state, turn_index, transcript, branch)
+  defp session_call({:branch_at, turn_index, opts}, _from, state),
+    do: navigate_branch(state, {:turn, turn_index}, opts)
 
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
-    end
+  defp session_call({:branch_leaving, target}, _from, state) do
+    reply =
+      with {:ok, abandoned} <- abandoned_messages(state, target) do
+        case BranchSummary.prepare(abandoned, context_window(state)) do
+          {:ok, preparation} -> {:ok, length(preparation.messages)}
+          {:error, :nothing_to_summarize} -> {:ok, 0}
+        end
+      end
+
+    {:reply, reply, state}
   end
 
   defp session_call(:list_branches, _from, state) do
@@ -3296,30 +3363,21 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(
-         {:switch_branch, _branch_index},
+         {:switch_branch, _branch_index, _opts},
          _from,
          %{continuation: %Continuation{active_request: %Request{}}} = state
        ),
        do: {:reply, {:error, :request_active}, state}
 
   defp session_call(
-         {:switch_branch, _branch_index},
+         {:switch_branch, _branch_index, _opts},
          _from,
          %{continuation: %Continuation{tool_checkpoint: %{}}} = state
        ),
        do: {:reply, {:error, :effect_reconciliation_required}, state}
 
-  defp session_call({:switch_branch, branch_index}, _from, state) do
-    branch = Enum.at(Transcript.branches(state.transcript), branch_index - 1)
-
-    case {branch, Transcript.switch_branch(state.transcript, branch_index)} do
-      {%Branch{name: branch_name}, {:ok, transcript}} ->
-        reply_to_switch_branch(state, transcript, branch_name)
-
-      {_branch, {:error, reason}} ->
-        {:reply, {:error, reason}, state}
-    end
-  end
+  defp session_call({:switch_branch, branch_index, opts}, _from, state),
+    do: navigate_branch(state, {:branch, branch_index}, opts)
 
   defp session_call({:begin_native_dispatch, request_id, source}, {worker, _}, state) do
     begin_native_dispatch(state, worker, request_id, source)
@@ -3412,7 +3470,8 @@ defmodule MingaAgent.Session do
     case live_admitted_invocation(state, invocation, worker) do
       :ok ->
         id = invocation.call_id
-        admission = EffectAdmission.new(self(), id, owner, effect)
+        cursor_turn = state.cursor_turn || EffectAdmission.new_cursor_turn()
+        admission = EffectAdmission.new(self(), id, owner, effect, cursor_turn)
 
         effects =
           Map.get(state.live_effects, id, %LiveEffects{})
@@ -3422,57 +3481,16 @@ defmodule MingaAgent.Session do
         effects = LiveEffects.open(effects, admission)
 
         {:reply, {:ok, admission},
-         %{state | live_effects: Map.put(state.live_effects, id, effects)}}
+         %{
+           state
+           | live_effects: Map.put(state.live_effects, id, effects),
+             cursor_turn: cursor_turn
+         }}
 
       {:error, :stale_invocation} = error ->
         {:reply, error, state}
     end
   end
-
-  defp session_call(
-         {:admitted_subagent_context, task_id, %Invocation{name: "subagent"} = invocation},
-         {worker, _tag},
-         %{session_id: task_id, session_manager: manager} = state
-       )
-       when is_pid(manager) do
-    case live_admitted_invocation(state, invocation, worker) do
-      :ok -> {:reply, {:ok, build_subagent_context(state)}, state}
-      {:error, _reason} = error -> {:reply, error, state}
-    end
-  end
-
-  defp session_call({:admitted_subagent_context, _task_id, _invocation}, _from, state),
-    do: {:reply, {:error, :subagent_owner_unavailable}, state}
-
-  defp session_call(
-         {:run_admitted_subagent, task_id, %Invocation{name: "subagent"} = invocation, brief,
-          session_opts, opts},
-         {worker, _} = worker_from,
-         %{session_id: task_id, session_manager: manager} = state
-       )
-       when is_pid(manager) do
-    with :ok <- live_admitted_invocation(state, invocation, worker),
-         :ok <-
-           SessionManager.admit_foreground_subagent(
-             manager,
-             {task_id, Invocation.key(invocation)},
-             worker_from,
-             brief,
-             session_opts,
-             opts
-           ) do
-      {:noreply, state}
-    else
-      {:error, _reason} = error -> {:reply, error, state}
-    end
-  end
-
-  defp session_call(
-         {:run_admitted_subagent, _task_id, _invocation, _brief, _session_opts, _opts},
-         _from,
-         state
-       ),
-       do: {:reply, {:error, :subagent_owner_unavailable}, state}
 
   defp session_call({:checklist_invocation, %Invocation{} = invocation}, {worker, _}, state) do
     reply_to_checklist_invocation(state, invocation, worker)
@@ -3578,7 +3596,7 @@ defmodule MingaAgent.Session do
          changes,
          {request_id, _, tool_call_id} = identity,
          result_message,
-         worker
+         _worker
        ) do
     source = completed_effect_source(state.continuation, changes, identity, result_message)
 
@@ -3595,8 +3613,6 @@ defmodule MingaAgent.Session do
       {:ok, committed} ->
         committed =
           retire_completed_approval(committed, request_id, tool_call_id, result_message, :saved)
-
-        acknowledge_foreground_report(committed, identity, worker)
 
         entries =
           Map.delete(
@@ -3645,24 +3661,6 @@ defmodule MingaAgent.Session do
   end
 
   defp completed_effect_source(_continuation, _changes, _identity, _result), do: nil
-
-  @spec acknowledge_foreground_report(state(), Invocation.key(), pid()) :: :ok
-  defp acknowledge_foreground_report(%{session_manager: manager} = state, identity, worker)
-       when is_pid(manager) do
-    case Map.get(state.tool_authority.invocations, identity) do
-      %{invocation: %Invocation{name: "subagent"}, worker: ^worker} ->
-        SessionManager.acknowledge_foreground_report(
-          manager,
-          {state.session_id, identity},
-          worker
-        )
-
-      _ ->
-        :ok
-    end
-  end
-
-  defp acknowledge_foreground_report(_state, _identity, _worker), do: :ok
 
   @spec retain_file_change([FileChange.t()], FileChange.identity(), FileChange.t() | nil) ::
           {:ok, [FileChange.t()]} | {:error, :file_change_identity_conflict}
@@ -4599,9 +4597,355 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec reply_to_branch_at(state(), pos_integer(), Transcript.t(), Branch.t()) ::
+  # ── Branch navigation ───────────────────────────────────────────────────────
+  #
+  # A move to another branch runs at once, unless the user asked for a summary of the branch
+  # being left or a PreBranchSwitch hook is configured. Then the hook and the summary request run
+  # in a task in the compaction slot, so turns wait behind it as they wait behind a compaction,
+  # and the move happens only when the task succeeds, over the exact history it summarized.
+
+  @spec navigate_branch(state(), branch_target(), [branch_option()]) :: {:reply, term(), state()}
+  defp navigate_branch(%{compaction: %{}} = state, _target, _opts),
+    do:
+      {:reply, {:error, "A compaction or branch summary is running. Move when it finishes."},
+       state}
+
+  defp navigate_branch(state, target, opts) do
+    hooks = branch_switch_hooks(state)
+
+    case abandoned_messages(state, target) do
+      {:ok, abandoned} ->
+        preparation = branch_preparation(state, abandoned, Keyword.get(opts, :summarize, false))
+
+        if hooks == [] and is_nil(preparation),
+          do: move_to_branch(state, target, &{:ok, &1}),
+          else:
+            start_branch_switch(
+              state,
+              target,
+              preparation,
+              Keyword.get(opts, :instructions),
+              hooks
+            )
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  # What a requested summary covers, or nil when none was asked for or the branch holds nothing to summarize.
+  @spec branch_preparation(state(), [ReqLLM.Message.t()], boolean()) ::
+          BranchSummary.Preparation.t() | nil
+  defp branch_preparation(_state, _abandoned, false), do: nil
+
+  defp branch_preparation(state, abandoned, true) do
+    case BranchSummary.prepare(abandoned, context_window(state)) do
+      {:ok, preparation} -> preparation
+      {:error, :nothing_to_summarize} -> nil
+    end
+  end
+
+  @spec branch_switch_hooks(state()) :: [MingaAgent.Hooks.Hook.t()]
+  defp branch_switch_hooks(%{hooks_enabled?: false}), do: []
+
+  defp branch_switch_hooks(_state),
+    do:
+      Enum.filter(
+        AgentConfig.agent_hooks(),
+        &MingaAgent.Hooks.Hook.matches?(&1, :pre_branch_switch)
+      )
+
+  # The model messages of the branch being left: those after the longest prefix the current
+  # history shares with the target's, without any provider compaction's opaque payload.
+  @spec abandoned_messages(state(), branch_target()) ::
+          {:ok, [ReqLLM.Message.t()]} | {:error, term()}
+  defp abandoned_messages(state, target) do
+    with {:ok, target_messages} <- target_messages(state, target) do
+      current = state.continuation.messages
+      shared = shared_prefix_length(current, target_messages, 0)
+      {:ok, current |> Enum.drop(shared) |> PortableHistory.view(nil)}
+    end
+  end
+
+  @spec target_messages(state(), branch_target()) ::
+          {:ok, [ReqLLM.Message.t()]} | {:error, term()}
+  defp target_messages(state, {:turn, turn_index}) do
+    with {:ok, transcript, branch} <-
+           Transcript.branch_at(state.transcript, turn_index, DateTime.utc_now()),
+         [{selected_id, _message} | _rest] <-
+           transcript |> Transcript.messages_with_ids() |> Enum.reverse(),
+         {:ok, continuation} <-
+           Continuation.branch_at(state.continuation, branch.name, selected_id) do
+      {:ok, continuation.messages}
+    end
+  end
+
+  defp target_messages(state, {:branch, branch_index}) do
+    with %Branch{name: name} <- Enum.at(Transcript.branches(state.transcript), branch_index - 1),
+         {:ok, continuation} <- Continuation.switch_branch(state.continuation, name) do
+      {:ok, continuation.messages}
+    else
+      nil ->
+        {:error, "Branch #{branch_index} not found. Use /branches to list."}
+
+      # A legacy branch is rebuilt from its display text, so it shares no model history.
+      {:error, :branch_not_resumable} when state.continuation.provenance == :legacy_reconstructed ->
+        {:ok, []}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec shared_prefix_length([term()], [term()], non_neg_integer()) :: non_neg_integer()
+  defp shared_prefix_length([same | left], [same | right], count),
+    do: shared_prefix_length(left, right, count + 1)
+
+  defp shared_prefix_length(_left, _right, count), do: count
+
+  @spec start_branch_switch(
+          state(),
+          branch_target(),
+          BranchSummary.Preparation.t() | nil,
+          String.t() | nil,
+          [MingaAgent.Hooks.Hook.t()]
+        ) :: {:reply, term(), state()}
+  defp start_branch_switch(state, target, preparation, instructions, hooks) do
+    summarizer = if preparation, do: compaction_summarizer(state), else: {:ok, nil}
+
+    case summarizer do
+      {:ok, summarize} ->
+        {kind, index} = target
+
+        payload =
+          if(kind == :turn, do: "turn", else: "branch")
+          |> PreBranchSwitchPayload.new(index, state.session_id,
+            summarize: not is_nil(preparation),
+            messages_to_summarize: if(preparation, do: length(preparation.messages), else: 0),
+            instructions: instructions
+          )
+          |> PreBranchSwitchPayload.to_map()
+
+        task =
+          Task.Supervisor.async_nolink(state.hook_task_supervisor, fn ->
+            run_branch_switch(hooks, payload, preparation, summarize, instructions)
+          end)
+
+        run = %{
+          kind: {:branch, target},
+          task: task,
+          trigger: :manual,
+          focus: instructions,
+          preparation: preparation,
+          session_id: state.session_id,
+          base_revision: state.continuation.revision,
+          line_id: state.transcript.next_id,
+          waiters: [],
+          deferred: [],
+          then: :none
+        }
+
+        line =
+          if preparation,
+            do: "Summarizing the branch you are leaving...",
+            else: "Moving to another branch..."
+
+        state = state |> append_system_message(line, :info) |> notify_messages_changed()
+        {:reply, {:ok, :started}, %{state | compaction: run}}
+
+      {:error, message} ->
+        {:reply, {:error, "Branch summary failed: #{message}"}, state}
+    end
+  end
+
+  # Runs in the task: a PreBranchSwitch hook may cancel the move, or supply the summary the user
+  # asked for, before the model is asked for one.
+  @spec run_branch_switch(
+          [MingaAgent.Hooks.Hook.t()],
+          map(),
+          BranchSummary.Preparation.t() | nil,
+          Compaction.summarize_fn() | nil,
+          String.t() | nil
+        ) ::
+          {:ok, nil}
+          | {:ok, String.t(), Compaction.usage(), boolean()}
+          | {:cancelled, String.t()}
+          | {:error, term()}
+  defp run_branch_switch(hooks, payload, preparation, summarize, instructions) do
+    case {HookDispatcher.pre_branch_switch(hooks, payload), preparation} do
+      {{:error, %HookResult{} = result}, _preparation} ->
+        {:cancelled, HookResult.message(result)}
+
+      {_allowed, nil} ->
+        {:ok, nil}
+
+      {{:summary, summary}, _preparation} ->
+        if String.trim(summary) == "",
+          do: {:error, :empty_summary},
+          else: {:ok, String.trim(summary), %{}, true}
+
+      {:ok, preparation} ->
+        with {:ok, summary, usage} <-
+               BranchSummary.summarize(preparation, summarize, instructions),
+             do: {:ok, summary, usage, false}
+    end
+  end
+
+  # The task finished: the move happens only over the exact history the summary covers, and the
+  # summary is saved with it.
+  @spec finish_branch_switch(state(), compaction_run(), branch_target(), term()) :: state()
+  defp finish_branch_switch(state, run, target, result) do
+    case branch_summary_outcome(result, run.preparation) do
+      {:ok, summary} ->
+        if state.continuation.revision != run.base_revision or
+             not is_nil(compaction_blocker(state)) do
+          fail_branch_switch(
+            state,
+            run,
+            "The conversation changed while the branch summary was made, so the move was cancelled."
+          )
+        else
+          state |> remove_transcript_line(run.line_id) |> move_with_summary(target, summary)
+        end
+
+      {:error, message} ->
+        fail_branch_switch(state, run, message)
+    end
+    |> notify_messages_changed()
+  end
+
+  @spec move_with_summary(state(), branch_target(), {String.t(), ReqLLM.Message.t()} | nil) ::
+          state()
+  defp move_with_summary(state, target, summary) do
+    decorate = fn candidate ->
+      candidate
+      |> append_system_message(moved_line(target), :info)
+      |> add_branch_summary(summary)
+    end
+
+    case move_to_branch(state, target, decorate) do
+      {:reply, {:error, reason}, unchanged} ->
+        append_system_message(
+          unchanged,
+          "Could not move: #{sentence(branch_error_text(reason))} You are still on the same branch.",
+          :error
+        )
+
+      {:reply, _moved, moved} ->
+        moved
+    end
+  end
+
+  @spec branch_summary_outcome(term(), BranchSummary.Preparation.t() | nil) ::
+          {:ok, {String.t(), ReqLLM.Message.t()} | nil} | {:error, String.t()}
+  defp branch_summary_outcome({:ok, nil}, _preparation), do: {:ok, nil}
+
+  defp branch_summary_outcome({:ok, summary, usage, from_hook}, preparation),
+    do:
+      {:ok,
+       {summary, BranchSummary.message(summary, preparation, usage: usage, from_hook: from_hook)}}
+
+  defp branch_summary_outcome({:cancelled, message}, _preparation),
+    do: {:error, "The move to another branch was cancelled: #{message}"}
+
+  defp branch_summary_outcome({:error, reason}, _preparation),
+    do: {:error, "Branch summary failed: #{branch_error_text(reason)}"}
+
+  defp branch_summary_outcome(other, _preparation),
+    do: {:error, "Branch summary failed: #{branch_error_text(other)}"}
+
+  @spec branch_error_text(term()) :: String.t()
+  defp branch_error_text(reason) when is_binary(reason), do: reason
+
+  defp branch_error_text(reason) do
+    case compaction_failure_text(reason) do
+      "Compaction failed: " <> text -> text
+      text -> text
+    end
+  end
+
+  @spec fail_branch_switch(state(), compaction_run(), String.t()) :: state()
+  defp fail_branch_switch(state, run, message) do
+    replace_compaction_line(
+      state,
+      run.line_id,
+      Message.system("#{sentence(message)} You are still on the same branch.", :error)
+    )
+  end
+
+  @spec sentence(String.t()) :: String.t()
+  defp sentence(text) do
+    text = String.trim_trailing(text)
+    if String.ends_with?(text, [".", "!", "?"]), do: text, else: text <> "."
+  end
+
+  @spec moved_line(branch_target()) :: String.t()
+  defp moved_line({:turn, turn_index}),
+    do: "Branched at turn #{turn_index}. The conversation as it was is saved as a branch."
+
+  defp moved_line({:branch, branch_index}), do: "Switched to branch #{branch_index}."
+
+  # The running line belongs to the branch being left, so it goes before that branch is saved.
+  @spec remove_transcript_line(state(), pos_integer()) :: state()
+  defp remove_transcript_line(state, line_id) do
+    kept =
+      for {id, _message} <- Transcript.messages_with_ids(state.transcript),
+          id != line_id,
+          do: id
+
+    %{state | transcript: Transcript.compact(state.transcript, kept)}
+  end
+
+  # The branch-summary entry at the navigation point: shown in the transcript and appended to
+  # the model history, bound to the transcript line that shows it.
+  @spec add_branch_summary(state(), {String.t(), ReqLLM.Message.t()} | nil) ::
+          {:ok, state()} | {:error, term()}
+  defp add_branch_summary(candidate, nil), do: {:ok, candidate}
+
+  defp add_branch_summary(candidate, {summary, message}) do
+    line_id = candidate.transcript.next_id
+
+    candidate =
+      append_system_message(candidate, "Summary of the branch you left:\n\n#{summary}", :info)
+
+    with {:ok, continuation} <-
+           Continuation.seed_messages(candidate.continuation, [message], line_id) do
+      {:ok, %{candidate | continuation: continuation}}
+    end
+  end
+
+  @spec move_to_branch(state(), branch_target(), (state() -> {:ok, state()} | {:error, term()})) ::
           {:reply, term(), state()}
-  defp reply_to_branch_at(state, turn_index, transcript, branch) do
+  defp move_to_branch(state, {:turn, turn_index}, decorate) do
+    case Transcript.branch_at(state.transcript, turn_index, DateTime.utc_now()) do
+      {:ok, transcript, branch} ->
+        reply_to_branch_at(state, turn_index, transcript, branch, decorate)
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp move_to_branch(state, {:branch, branch_index}, decorate) do
+    branch = Enum.at(Transcript.branches(state.transcript), branch_index - 1)
+
+    case {branch, Transcript.switch_branch(state.transcript, branch_index)} do
+      {%Branch{name: branch_name}, {:ok, transcript}} ->
+        reply_to_switch_branch(state, transcript, branch_name, decorate)
+
+      {_branch, {:error, reason}} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec reply_to_branch_at(
+          state(),
+          pos_integer(),
+          Transcript.t(),
+          Branch.t(),
+          (state() -> {:ok, state()} | {:error, term()})
+        ) :: {:reply, term(), state()}
+  defp reply_to_branch_at(state, turn_index, transcript, branch, decorate) do
     [{selected_id, _message} | _rest] =
       transcript |> Transcript.messages_with_ids() |> Enum.reverse()
 
@@ -4623,17 +4967,23 @@ defmodule MingaAgent.Session do
             checklist_archive: archive
         }
 
-        commit_branch_at(state, candidate, turn_index, branch.name)
+        commit_branch_at(state, candidate, turn_index, branch.name, decorate)
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
   end
 
-  @spec commit_branch_at(state(), state(), pos_integer(), String.t()) ::
-          {:reply, term(), state()}
-  defp commit_branch_at(state, candidate, turn_index, branch_name) do
+  @spec commit_branch_at(
+          state(),
+          state(),
+          pos_integer(),
+          String.t(),
+          (state() -> {:ok, state()} | {:error, term()})
+        ) :: {:reply, term(), state()}
+  defp commit_branch_at(state, candidate, turn_index, branch_name, decorate) do
     with :ok <- validate_branch_model(candidate),
+         {:ok, candidate} <- decorate.(candidate),
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
       {:reply, {:ok, "Branched at turn #{turn_index}. Branch saved as '#{branch_name}'."},
        publish_checklist(committed)}
@@ -4646,9 +4996,13 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec reply_to_switch_branch(state(), Transcript.t(), String.t()) ::
-          {:reply, term(), state()}
-  defp reply_to_switch_branch(state, transcript, branch_name) do
+  @spec reply_to_switch_branch(
+          state(),
+          Transcript.t(),
+          String.t(),
+          (state() -> {:ok, state()} | {:error, term()})
+        ) :: {:reply, term(), state()}
+  defp reply_to_switch_branch(state, transcript, branch_name, decorate) do
     {checklist, archive} = ChecklistArchive.switch(state.checklist_archive, branch_name)
 
     candidate = %{
@@ -4660,7 +5014,7 @@ defmodule MingaAgent.Session do
 
     case Continuation.switch_branch(state.continuation, branch_name) do
       {:ok, continuation} ->
-        commit_branch_switch(state, %{candidate | continuation: continuation})
+        commit_branch_switch(state, %{candidate | continuation: continuation}, decorate)
 
       {:error, :branch_not_resumable}
       when state.continuation.provenance == :legacy_reconstructed ->
@@ -4673,16 +5027,18 @@ defmodule MingaAgent.Session do
             :info
           )
 
-        commit_branch_switch(state, candidate)
+        commit_branch_switch(state, candidate, decorate)
 
       {:error, :branch_not_resumable} ->
         {:reply, {:error, :branch_not_resumable}, state}
     end
   end
 
-  @spec commit_branch_switch(state(), state()) :: {:reply, term(), state()}
-  defp commit_branch_switch(state, candidate) do
+  @spec commit_branch_switch(state(), state(), (state() -> {:ok, state()} | {:error, term()})) ::
+          {:reply, term(), state()}
+  defp commit_branch_switch(state, candidate, decorate) do
     with :ok <- validate_branch_model(candidate),
+         {:ok, candidate} <- decorate.(candidate),
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
       {:reply, :ok, publish_checklist(committed)}
     else
@@ -5192,6 +5548,22 @@ defmodule MingaAgent.Session do
     {:noreply, state |> settle_unstarted_job(job_id) |> wake_for_job_notices()}
   end
 
+  def handle_info({:child_agent_event, id, runner, event}, state) when is_pid(runner) do
+    children = Children.event(state.children, id, runner, event, DateTime.utc_now())
+    state = announce_child_settled(%{state | children: children}, id, runner, event)
+    {:noreply, wake_for_job_notices(state)}
+  end
+
+  def handle_info({:child_wait_timeout, key}, state) do
+    {:noreply, %{state | children: Children.wait_timed_out(state.children, key)}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state)
+      when is_map_key(state.children.refs, ref) do
+    children = Children.runner_down(state.children, ref, reason, DateTime.utc_now())
+    {:noreply, wake_for_job_notices(%{state | children: children})}
+  end
+
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{job_admissions: admissions} = state)
       when is_map_key(admissions, ref) do
     {job_id, admissions} = Map.pop!(admissions, ref)
@@ -5411,7 +5783,6 @@ defmodule MingaAgent.Session do
       |> cancel_compaction()
       |> interrupt_live_effects(cause)
       |> settle_active_task_turn(:stopped, "The task was #{cause}.")
-      |> fail_subagent_handback("Subagent's initial request was #{cause}.")
       |> remember_stopped_request(cause)
       |> cancel_admission(interrupted_admission(state.admission, cause))
       |> cancel_waiting_tool(source_execution)
@@ -5550,7 +5921,6 @@ defmodule MingaAgent.Session do
             %{state | overflow_recovery: nil}
             |> broadcast_context_usage(state.continuation.messages)
             |> settle_task_turn(source_request, :done, nil)
-            |> settle_subagent_handback(source_request)
             |> apply_queued_model()
             |> finish_provider_turn(completing)
 
@@ -5601,47 +5971,11 @@ defmodule MingaAgent.Session do
 
   defp settle_task_turn(state, _request, _status, _message), do: state
 
-  @spec settle_subagent_handback(state(), Request.t() | nil) :: state()
-  defp settle_subagent_handback(
-         %{subagent_handback: {manager, ref, request_id, deltas}} = state,
-         %Request{request_id: request_id}
-       ) do
-    text = deltas |> Enum.reverse() |> IO.iodata_to_binary()
-    send(manager, {:foreground_subagent_handback, state.session_id, self(), ref, {:ok, text}})
-    %{state | subagent_handback: nil}
-  end
-
-  defp settle_subagent_handback(
-         %{subagent_handback: {recipient, ref, request_id}} = state,
-         %Request{request_id: request_id}
-       ) do
-    send(recipient, {:subagent_handback, self(), ref})
-    %{state | subagent_handback: nil}
-  end
-
-  defp settle_subagent_handback(state, _request), do: state
-
-  @spec fail_subagent_handback(state(), String.t()) :: state()
-  defp fail_subagent_handback(
-         %{subagent_handback: {manager, ref, _request_id, _}} = state,
-         message
-       ) do
-    send(
-      manager,
-      {:foreground_subagent_handback, state.session_id, self(), ref, {:error, message}}
-    )
-
-    %{state | subagent_handback: nil}
-  end
-
-  defp fail_subagent_handback(state, _message), do: state
-
   @spec fail_completed_turn(state(), TurnExecution.t(), String.t()) :: state()
   defp fail_completed_turn(state, completing, message) do
     execution = TurnExecution.fail(completing, message)
 
     state
-    |> fail_subagent_handback(message)
     |> mark_unsaved_active_tools()
     |> notify_hooks(:error, message)
     |> announce_turn_status(execution)
@@ -5658,7 +5992,6 @@ defmodule MingaAgent.Session do
     execution = TurnExecution.fail(completing, message)
 
     state
-    |> fail_subagent_handback(message)
     |> mark_unsaved_active_tools()
     |> announce_turn_status(execution)
     |> notify_messages_changed()
@@ -6148,7 +6481,6 @@ defmodule MingaAgent.Session do
     state =
       state
       |> settle_active_task_turn(:failed, message)
-      |> fail_subagent_handback(message)
       |> interrupt_execution_approval(source_execution)
       |> interrupt_question()
       |> abort_active_tools(source_execution, true)
@@ -6205,12 +6537,26 @@ defmodule MingaAgent.Session do
     previous = TurnExecution.display_status(state.turn_execution)
     next = TurnExecution.display_status(execution)
 
+    state =
+      if TurnExecution.active?(state.turn_execution) and not TurnExecution.active?(execution) do
+        retire_edit_cursors(state)
+      else
+        state
+      end
+
     projected = %{state | turn_execution: execution}
 
     state
     |> announce_display_status_change(previous, next)
     |> broadcast({:stop_target_changed, active_turn_target(projected)})
     |> announce_continue_target(projected)
+  end
+
+  @spec retire_edit_cursors(state()) :: state()
+  defp retire_edit_cursors(state) do
+    EffectAdmission.retire_cursor_turn(state.cursor_turn)
+    Minga.Buffer.clear_minga_cursors(state.session_id)
+    %{state | cursor_turn: nil}
   end
 
   @spec announce_continue_target(state(), state()) :: state()
@@ -6374,8 +6720,9 @@ defmodule MingaAgent.Session do
       |> ToolCall.new(event.name, event.args, event.invocation_key)
       |> ToolCall.set_auto_approved_scope(scope)
 
+    # A `task` call names the transcript row it draws, so the editor can open the children it starts from that row.
     event =
-      if event.name == "subagent" and event.invocation_key,
+      if event.name == "task" and event.invocation_key,
         do: %{event | entry_id: state.transcript.next_id},
         else: event
 
@@ -6706,10 +7053,6 @@ defmodule MingaAgent.Session do
   defp handle_prompt(content, kind, state, draft_revision \\ :preserve, reply_to \\ nil)
 
   @typep prompt_reply :: GenServer.from() | {GenServer.from(), TaskTurn.target()} | nil
-
-  defp handle_prompt(_content, _kind, %{subagent_handback: {_, _, nil, _}} = state, _draft, _to) do
-    {:reply, {:error, :subagent_initial_request_active}, state}
-  end
 
   defp handle_prompt(_content, _kind, %{credential_readiness: :checking} = state, _draft, _to) do
     {:reply, {:error, :credentials_pending}, state}
@@ -7377,7 +7720,6 @@ defmodule MingaAgent.Session do
           |> record_user_message_event(user_message)
           |> announce_first_goal(first_goal)
           |> notify_messages_changed()
-          |> bind_subagent_handback(request)
           |> bind_task_turn(request, target)
 
         dispatch_new_turn_request(admitted, request, execution, target)
@@ -7404,23 +7746,6 @@ defmodule MingaAgent.Session do
        do: {:reply, reply, settle_task_turn(state, request, :failed, format_error(reason))}
 
   defp settle_task_dispatch_failure(reply, _request), do: reply
-
-  @spec bind_subagent_handback(state(), Request.t()) :: state()
-  defp bind_subagent_handback(
-         %{subagent_handback: {manager, ref, :dispatching, deltas}} = state,
-         %Request{request_id: request_id}
-       ) do
-    %{state | subagent_handback: {manager, ref, request_id, deltas}}
-  end
-
-  defp bind_subagent_handback(
-         %{subagent_handback: {recipient, ref, nil}} = state,
-         %Request{request_id: request_id}
-       ) do
-    %{state | subagent_handback: {recipient, ref, request_id}}
-  end
-
-  defp bind_subagent_handback(state, _request), do: state
 
   # The first prompt of an untitled conversation is its goal; the tasks drawer names the task by it.
   @spec first_goal(state(), Message.t()) :: String.t() | nil
@@ -7526,17 +7851,6 @@ defmodule MingaAgent.Session do
 
   # ── Event handling ──────────────────────────────────────────────────────────
 
-  @spec retain_subagent_delta(state(), binary()) :: state()
-  defp retain_subagent_delta(
-         %{subagent_handback: {manager, ref, request_id, deltas}} = state,
-         delta
-       )
-       when is_binary(request_id) do
-    %{state | subagent_handback: {manager, ref, request_id, [delta | deltas]}}
-  end
-
-  defp retain_subagent_delta(state, _delta), do: state
-
   @spec retain_task_delta(state(), binary()) :: state()
   defp retain_task_delta(%{task_turn: %TaskTurn{} = task} = state, delta),
     do: %{state | task_turn: TaskTurn.append(task, delta)}
@@ -7566,7 +7880,6 @@ defmodule MingaAgent.Session do
 
   defp handle_provider_event(%Event.TextDelta{delta: delta}, state) do
     state
-    |> retain_subagent_delta(delta)
     |> retain_task_delta(delta)
     |> Map.update!(:transcript, &Transcript.append_stream_tail(&1, :assistant, [delta]))
     |> broadcast({:text_delta, delta})
@@ -8260,7 +8573,7 @@ defmodule MingaAgent.Session do
   # its next checkpoint dispatch instead.
   @spec wake_for_job_notices(state()) :: state()
   defp wake_for_job_notices(state) do
-    case JobLedger.pending_notices(state.job_ledger) do
+    case pending_notices(state) do
       [] ->
         state
 
@@ -8292,7 +8605,21 @@ defmodule MingaAgent.Session do
 
   defp notice_wake_ready?(_state), do: false
 
-  @spec start_job_notice_turn(state(), [JobRecord.t(), ...]) :: state()
+  # Child runners start their sessions through the manager that owns this session, or the default one.
+  @spec new_children(keyword()) :: Children.t()
+  defp new_children(opts) do
+    Children.new(
+      Keyword.get(opts, :child_runner_supervisor, MingaAgent.Subagent.RunnerSupervisor),
+      Keyword.get(opts, :session_manager) || SessionManager
+    )
+  end
+
+  # Every ended shell job and child agent whose result the agent has not received, jobs first.
+  @spec pending_notices(state()) :: [JobNotice.entry()]
+  defp pending_notices(state),
+    do: JobLedger.pending_notices(state.job_ledger) ++ Children.pending_notices(state.children)
+
+  @spec start_job_notice_turn(state(), [JobNotice.entry(), ...]) :: state()
   defp start_job_notice_turn(state, records) do
     state = apply_queued_model(state)
     {:ok, execution} = TurnExecution.begin_turn(state.turn_execution)
@@ -8328,6 +8655,7 @@ defmodule MingaAgent.Session do
       admitted
       | continuation: Continuation.cancel(admitted.continuation),
         job_ledger: prepared.job_ledger,
+        children: prepared.children,
         transcript: prepared.transcript
     }
 
@@ -8356,15 +8684,21 @@ defmodule MingaAgent.Session do
 
   # Marks the notices delivered and shows them as one system entry, in the state update that
   # freezes them into a dispatch or begins their host request, so they are saved together.
-  @spec deliver_job_notices(state(), [JobRecord.t()]) :: state()
+  @spec deliver_job_notices(state(), [JobNotice.entry()]) :: state()
   defp deliver_job_notices(state, []), do: state
 
   defp deliver_job_notices(state, records) do
-    ledger = JobLedger.mark_notices_delivered(state.job_ledger, Enum.map(records, & &1.id))
-    append_msg(%{state | job_ledger: ledger}, Message.system(JobNotice.display_text(records)))
+    ids = Enum.map(records, & &1.id)
+    ledger = JobLedger.mark_notices_delivered(state.job_ledger, ids)
+    children = Children.mark_delivered(state.children, ids)
+
+    append_msg(
+      %{state | job_ledger: ledger, children: children},
+      Message.system(JobNotice.display_text(records))
+    )
   end
 
-  @spec publish_job_notices(state(), [JobRecord.t()]) :: state()
+  @spec publish_job_notices(state(), [JobNotice.entry()]) :: state()
   defp publish_job_notices(state, []), do: state
 
   defp publish_job_notices(state, records) do
@@ -8376,7 +8710,7 @@ defmodule MingaAgent.Session do
     notify_messages_changed(state)
   end
 
-  @spec job_notice_message([JobRecord.t()]) :: ReqLLM.Message.t() | nil
+  @spec job_notice_message([JobNotice.entry()]) :: ReqLLM.Message.t() | nil
   defp job_notice_message([]), do: nil
   defp job_notice_message(records), do: JobNotice.message(records)
 
@@ -9498,6 +9832,21 @@ defmodule MingaAgent.Session do
   end
 
   defp connection_projection_current?(_state, nil), do: false
+
+  # Tells the editor a child's request ended, with its final answer, once the ledger has taken the report.
+  @spec announce_child_settled(state(), ChildRecord.id(), pid(), term()) :: state()
+  defp announce_child_settled(state, id, runner, {:settled, _outcome, text}) do
+    case Children.fetch(state.children, id) do
+      {:ok, %ChildRecord{runner: ^runner, session_id: session_id, status: {:ended, outcome}}}
+      when is_binary(session_id) ->
+        broadcast(state, {:child_agent_settled, session_id, outcome, text})
+
+      _stale_or_unattached ->
+        state
+    end
+  end
+
+  defp announce_child_settled(state, _id, _runner, _event), do: state
 
   @spec broadcast(state(), term()) :: state()
   defp broadcast(state, event) do
@@ -10936,9 +11285,6 @@ defmodule MingaAgent.Session do
 
   @spec attach_provider_process(state(), pid()) :: state()
   defp attach_provider_process(state, pid) do
-    # Register before unlinking, so a stop during attachment still drains the provider.
-    if state.foreground_subagent?, do: notify_provider_attachment(state, pid)
-
     Process.unlink(pid)
     monitor_ref = Process.monitor(pid)
 
@@ -10959,9 +11305,7 @@ defmodule MingaAgent.Session do
 
   @spec finish_provider_attachment(state()) :: state()
   defp finish_provider_attachment(state) do
-    if not state.foreground_subagent? do
-      notify_provider_attachment(state, ProviderLifecycle.pid(state.provider))
-    end
+    notify_provider_attachment(state, ProviderLifecycle.pid(state.provider))
 
     state = clear_provider_start_error(state)
     state = %{state | connection: Connection.provider_recovered(state.connection)}
@@ -11969,13 +12313,13 @@ defmodule MingaAgent.Session do
   # Queued steering and pending job notices enter only the first dispatch after a checkpoint, which
   # freezes them once. A retry against the frozen checkpoint takes neither, so notices stay pending.
   @spec dispatch_inputs(state(), Dispatch.source()) ::
-          {[TurnExecution.content()], [JobRecord.t()], TurnExecution.t()}
+          {[TurnExecution.content()], [JobNotice.entry()], TurnExecution.t()}
   defp dispatch_inputs(
          %{continuation: %Continuation{tool_checkpoint: %{checkpoint_id: id, version: 1}}} = state,
          {:checkpoint, id}
        ) do
     {steering, execution} = TurnExecution.dequeue_steering(state.turn_execution)
-    {steering, JobLedger.pending_notices(state.job_ledger), execution}
+    {steering, pending_notices(state), execution}
   end
 
   defp dispatch_inputs(state, _source), do: {[], [], state.turn_execution}
@@ -13309,6 +13653,8 @@ defmodule MingaAgent.Session do
   @impl GenServer
   @spec terminate(term(), state()) :: :ok
   def terminate(reason, state) do
+    retire_edit_cursors(state)
+
     record_critical_event(state, :session_stopped, %{
       reason: inspect(reason),
       status: TurnExecution.status(state.turn_execution)
@@ -13534,7 +13880,6 @@ defmodule MingaAgent.Session do
   defp turn_start({:send_prompt, _content}), do: :immediate
   defp turn_start({:send_idle_composer, _record, _content}), do: :immediate
   defp turn_start({:send_prompt_for_id, _id, _content}), do: :immediate
-  defp turn_start({:start_foreground_brief, _id, _ref, _content}), do: :immediate
   defp turn_start({:send_attached_prompt, _record, _shown, _content}), do: :immediate
   defp turn_start({:send_follow_up, _content}), do: :immediate
   defp turn_start({:continue_stopped_as, _authority, _target}), do: :immediate
@@ -13585,10 +13930,14 @@ defmodule MingaAgent.Session do
   @spec context_estimate(state()) :: non_neg_integer()
   defp context_estimate(state), do: context_estimate(state, state.continuation.messages).tokens
 
+  # The estimate measures what the current model reads: a provider compaction it can read stands
+  # in for the history it replaced (`PortableHistory.view/2`).
   @spec context_estimate(state(), [ReqLLM.Message.t()]) :: Compaction.ContextEstimate.t()
-  defp context_estimate(%{continuation: continuation}, messages),
+  defp context_estimate(%{continuation: continuation} = state, messages),
     do:
-      Compaction.estimate_context(messages,
+      messages
+      |> PortableHistory.view(state.model_selection)
+      |> Compaction.estimate_context(
         instructions: Continuation.captured_instructions(continuation),
         epoch: continuation.prefixes.selected
       )
@@ -13681,10 +14030,12 @@ defmodule MingaAgent.Session do
           compaction_then()
         ) :: {:ok, state()} | {:error, String.t(), state()}
   defp begin_compaction(state, trigger, focus, waiter, then) do
-    messages = state.continuation.messages
+    # The portable summary reads the raw history, never a provider compaction's opaque payload.
+    messages = PortableHistory.view(state.continuation.messages, nil)
 
     with {:ok, preparation} <- prepare_compaction(messages, compaction_settings(state)),
          {:ok, summarize} <- compaction_summarizer(state) do
+      server = server_compaction(state, focus)
       hooks = if state.hooks_enabled?, do: AgentConfig.agent_hooks(), else: []
 
       payload =
@@ -13702,10 +14053,11 @@ defmodule MingaAgent.Session do
 
       task =
         Task.Supervisor.async_nolink(state.hook_task_supervisor, fn ->
-          run_compaction(hooks, payload, preparation, summarize, focus)
+          run_compaction(hooks, payload, preparation, summarize, focus, server)
         end)
 
       run = %{
+        kind: :compaction,
         task: task,
         trigger: trigger,
         focus: focus,
@@ -13769,18 +14121,47 @@ defmodule MingaAgent.Session do
     :exit, _reason -> {:error, "No active provider"}
   end
 
-  # Runs in the compaction task: a PreCompact hook may cancel or supply the summary first.
+  # The provider's server compaction, on a route that has one, with the stored history it compacts.
+  # `/compact <instructions>` uses the portable summary: the server compaction takes no instructions.
+  @spec server_compaction(state(), String.t() | nil) ::
+          {server_compact_fn(), [ReqLLM.Message.t()]} | nil
+  defp server_compaction(%{provider: provider} = state, focus) do
+    pid = ProviderLifecycle.pid(provider)
+
+    cond do
+      is_binary(focus) and String.trim(focus) != "" -> nil
+      not is_pid(pid) -> nil
+      not function_exported?(provider.module, :server_compactor, 1) -> nil
+      true -> server_compactor(provider.module, pid, state.continuation.messages)
+    end
+  end
+
+  @spec server_compactor(module(), pid(), [ReqLLM.Message.t()]) ::
+          {server_compact_fn(), [ReqLLM.Message.t()]} | nil
+  defp server_compactor(module, pid, messages) do
+    case module.server_compactor(pid) do
+      {:ok, compact} when is_function(compact, 1) -> {compact, messages}
+      {:error, _unsupported} -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
+  # Runs in the compaction task: a PreCompact hook may cancel or supply the summary first. A route
+  # with server compaction asks the provider first and falls back to the portable summary.
   @spec run_compaction(
           [MingaAgent.Hooks.Hook.t()],
           map(),
           Compaction.Preparation.t(),
           Compaction.summarize_fn(),
-          String.t() | nil
+          String.t() | nil,
+          {server_compact_fn(), [ReqLLM.Message.t()]} | nil
         ) ::
           {:ok, String.t(), Compaction.usage(), boolean()}
+          | {:server, ReqLLM.Message.t(), non_neg_integer(), Compaction.usage()}
           | {:cancelled, String.t()}
           | {:error, term()}
-  defp run_compaction(hooks, payload, preparation, summarize, focus) do
+  defp run_compaction(hooks, payload, preparation, summarize, focus, server) do
     case HookDispatcher.pre_compact(hooks, payload) do
       {:error, %HookResult{} = result} ->
         {:cancelled, HookResult.message(result)}
@@ -13791,8 +14172,28 @@ defmodule MingaAgent.Session do
           else: {:ok, String.trim(summary), %{}, true}
 
       :ok ->
-        with {:ok, summary, usage} <- Compaction.summarize(preparation, summarize, focus),
+        with :fallback <- run_server_compaction(server),
+             {:ok, summary, usage} <- Compaction.summarize(preparation, summarize, focus),
              do: {:ok, summary, usage, false}
+    end
+  end
+
+  @spec run_server_compaction({server_compact_fn(), [ReqLLM.Message.t()]} | nil) ::
+          {:server, ReqLLM.Message.t(), non_neg_integer(), Compaction.usage()} | :fallback
+  defp run_server_compaction(nil), do: :fallback
+
+  defp run_server_compaction({compact, messages}) do
+    case compact.(messages) do
+      {:ok, %ReqLLM.Message{} = message, tokens, usage} ->
+        {:server, message, tokens, usage}
+
+      {:error, reason} ->
+        Minga.Log.info(
+          :agent,
+          "[Agent.Session] server compaction failed, using the summary: #{Redaction.format_error(reason)}"
+        )
+
+        :fallback
     end
   end
 
@@ -13814,6 +14215,13 @@ defmodule MingaAgent.Session do
     end)
 
     {:noreply, stop_held_turn(%{state | compaction: nil}, run.then)}
+  end
+
+  defp finish_compaction(%{compaction: %{kind: {:branch, target}} = run} = state, result) do
+    %{state | compaction: nil}
+    |> finish_branch_switch(run, target, result)
+    |> wake_for_job_notices()
+    |> replay_deferred_calls(Enum.reverse(run.deferred))
   end
 
   defp finish_compaction(%{compaction: run} = state, result) do
@@ -13842,29 +14250,16 @@ defmodule MingaAgent.Session do
   end
 
   @spec install_compaction(state(), compaction_run(), term()) ::
-          {state(), {:ok, String.t()} | {:error, String.t()}}
+          {state(), compaction_outcome()}
+  defp install_compaction(state, run, {:server, message, tokens, usage}) do
+    # The raw history stays before the provider compaction for models that cannot read it.
+    message = Compaction.install_native(run.preparation, message, usage, tokens)
+    install_compacted(state, run, state.continuation.messages ++ [message], {:server, message})
+  end
+
   defp install_compaction(state, run, {:ok, summary, usage, from_hook}) do
-    continuation = state.continuation
-
-    if continuation.revision != run.base_revision or not is_nil(compaction_blocker(state)) do
-      {state,
-       {:error,
-        "The conversation changed while it was being compacted, so the summary was set aside."}}
-    else
-      messages = Compaction.install(run.preparation, summary, usage, from_hook: from_hook)
-
-      with {:ok, compacted} <- Continuation.replace_messages(continuation, messages),
-           {persisted, :ok} <- persist_completed_boundary(%{state | continuation: compacted}) do
-        {broadcast_context_usage(persisted, messages), {:ok, summary}}
-      else
-        {persisted, {:error, _reason}} ->
-          {%{persisted | continuation: continuation},
-           {:error, "The compacted conversation could not be saved, so it was not installed."}}
-
-        {:error, reason} ->
-          {state, {:error, compaction_failure_text(reason)}}
-      end
-    end
+    messages = Compaction.install(run.preparation, summary, usage, from_hook: from_hook)
+    install_compacted(state, run, messages, {:ok, summary})
   end
 
   defp install_compaction(state, _run, {:cancelled, message}),
@@ -13876,21 +14271,55 @@ defmodule MingaAgent.Session do
   defp install_compaction(state, _run, other),
     do: {state, {:error, compaction_failure_text(other)}}
 
+  # A server compaction carries its stored message so the transcript can show its summary.
+  @typep compaction_outcome ::
+           {:ok, String.t()} | {:server, ReqLLM.Message.t()} | {:error, String.t()}
+
+  # The compacted history is installed only over the exact history it summarized, and saved
+  # before anyone hears success.
+  @spec install_compacted(state(), compaction_run(), [ReqLLM.Message.t()], compaction_outcome()) ::
+          {state(), compaction_outcome()}
+  defp install_compacted(state, run, messages, outcome) do
+    continuation = state.continuation
+
+    if continuation.revision != run.base_revision or not is_nil(compaction_blocker(state)) do
+      {state,
+       {:error,
+        "The conversation changed while it was being compacted, so the summary was set aside."}}
+    else
+      with {:ok, compacted} <- Continuation.replace_messages(continuation, messages),
+           {persisted, :ok} <- persist_completed_boundary(%{state | continuation: compacted}) do
+        {broadcast_context_usage(persisted, messages), outcome}
+      else
+        {persisted, {:error, _reason}} ->
+          {%{persisted | continuation: continuation},
+           {:error, "The compacted conversation could not be saved, so it was not installed."}}
+
+        {:error, reason} ->
+          {state, {:error, compaction_failure_text(reason)}}
+      end
+    end
+  end
+
   # Shows the outcome in place of the running line, answers waiters, and reports a failure.
-  @spec settle_compaction(state(), compaction_run(), {:ok, String.t()} | {:error, String.t()}) ::
-          state()
+  @spec settle_compaction(state(), compaction_run(), compaction_outcome()) :: state()
+  defp settle_compaction(state, run, {:server, message}) do
+    tokens = run.preparation.tokens_before
+    summary = Compaction.entry(message)["summary"]
+
+    line =
+      "Context compacted on the provider's server from about #{tokens} tokens. The provider keeps the compacted history for this model; a model on another provider reads the full history since the last summary:\n\n#{summary}"
+
+    settle_compacted(state, run, line, {:ok, summary})
+  end
+
   defp settle_compaction(state, run, {:ok, summary} = outcome) do
     tokens = run.preparation.tokens_before
 
     line =
       "Context compacted from about #{tokens} tokens. Recent messages are kept as they were; this summary carries the older history:\n\n#{summary}"
 
-    Enum.each(run.waiters, &GenServer.reply(&1, outcome))
-
-    state
-    |> replace_compaction_line(run.line_id, Message.system(line, :info))
-    |> Map.put(:overflow_recovery, if(run.then == :retry, do: :retried, else: nil))
-    |> notify_messages_changed()
+    settle_compacted(state, run, line, outcome)
   end
 
   defp settle_compaction(state, run, {:error, message} = outcome) do
@@ -13903,6 +14332,16 @@ defmodule MingaAgent.Session do
       Message.system("#{message} The conversation is unchanged.", :error)
     )
     |> Map.merge(%{overflow_recovery: nil, compaction_skip_revision: skip_revision(state, run)})
+    |> notify_messages_changed()
+  end
+
+  @spec settle_compacted(state(), compaction_run(), String.t(), {:ok, String.t()}) :: state()
+  defp settle_compacted(state, run, line, outcome) do
+    Enum.each(run.waiters, &GenServer.reply(&1, outcome))
+
+    state
+    |> replace_compaction_line(run.line_id, Message.system(line, :info))
+    |> Map.put(:overflow_recovery, if(run.then == :retry, do: :retried, else: nil))
     |> notify_messages_changed()
   end
 
@@ -13949,6 +14388,21 @@ defmodule MingaAgent.Session do
   @spec cancel_compaction(state()) :: state()
   defp cancel_compaction(%{compaction: nil} = state), do: state
 
+  defp cancel_compaction(%{compaction: %{kind: {:branch, _target}} = run} = state) do
+    Task.shutdown(run.task, :brutal_kill)
+
+    Enum.each(run.deferred, fn {_request, from} ->
+      GenServer.reply(
+        from,
+        {:error, "Stopped before the message was sent. Your draft is preserved."}
+      )
+    end)
+
+    %{state | compaction: nil}
+    |> fail_branch_switch(run, "The move to another branch was cancelled.")
+    |> notify_messages_changed()
+  end
+
   defp cancel_compaction(%{compaction: run} = state) do
     Task.shutdown(run.task, :brutal_kill)
 
@@ -13973,7 +14427,6 @@ defmodule MingaAgent.Session do
 
     state
     |> settle_task_turn(request, :stopped, message)
-    |> fail_subagent_handback(message)
   end
 
   defp stop_held_turn(state, _then), do: state
@@ -14195,7 +14648,6 @@ defmodule MingaAgent.Session do
 
         next
         |> settle_task_turn(request, :failed, message)
-        |> fail_subagent_handback(message)
         |> report_turn_error(message)
 
       {:error, reason} ->
@@ -14204,7 +14656,6 @@ defmodule MingaAgent.Session do
 
         state
         |> settle_task_turn(request, :failed, message)
-        |> fail_subagent_handback(message)
     end
   end
 
@@ -14224,14 +14675,7 @@ defmodule MingaAgent.Session do
           other
       end
 
-    handback =
-      case state.subagent_handback do
-        {manager, ref, ^yielded, deltas} -> {manager, ref, resumed, deltas}
-        {recipient, ref, ^yielded} -> {recipient, ref, resumed}
-        other -> other
-      end
-
-    %{state | task_turn: task_turn, subagent_handback: handback}
+    %{state | task_turn: task_turn}
   end
 
   defp follow_resumed_request(state, _request), do: state

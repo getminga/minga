@@ -1704,6 +1704,11 @@ defmodule Minga.Buffer.UndoHistory do
     end
   end
 
+  @doc "Whether this task still has any pending changes in the buffer."
+  @spec pending_task?(t(), Author.id()) :: boolean()
+  def pending_task?(%__MODULE__{groups_by_task: groups}, id) when is_binary(id),
+    do: Map.has_key?(groups, {:minga, id})
+
   @spec task_of_group(t(), Provenance.group_id()) :: task() | nil
   defp task_of_group(history, group) do
     case Provenance.group_key(history.provenance, group) do

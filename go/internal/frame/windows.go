@@ -395,6 +395,10 @@ func MergeWindowDelta(window, delta protocol.WindowContent) protocol.WindowConte
 		window.ReviewFrame = delta.ReviewFrame
 		window.ReviewFrameSet = true
 	}
+	if delta.MingaCursorSet {
+		window.MingaCursor = delta.MingaCursor
+		window.MingaCursorSet = true
+	}
 	rowsChanged := delta.Rows != nil || delta.RowSplicesSet
 	if !rowsChanged {
 		if delta.ScrollSet && delta.Scroll.WindowID == window.ID && delta.Scroll.ContentEpoch == window.ContentEpoch {
