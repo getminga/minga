@@ -756,7 +756,7 @@ defmodule MingaAgent.Providers.NativeTest do
     end
   end
 
-  describe "reported context usage" do
+  describe "reported context usage on the response" do
     for {name, usage, expected} <- [
           {"adds cache reads and writes when input excludes them",
            %{
@@ -783,13 +783,12 @@ defmodule MingaAgent.Providers.NativeTest do
 
         assert :ok = send_prompt(pid, "Hi")
 
-        assert [%Event.ContextUsage{reported_tokens: tokens, estimated_tokens: tokens}] =
-                 Enum.filter(
-                   collect_run_events(),
-                   &match?(%Event.ContextUsage{estimation_method: :reported}, &1)
-                 )
+        assert [%Event.AgentEnd{outcome: %{messages: messages}}] =
+                 Enum.filter(collect_run_events(), &match?(%Event.AgentEnd{}, &1))
 
-        assert tokens == @expected
+        # pi's calculateContextTokens: the full prompt, cache included, plus the output.
+        assert %{metadata: %{"minga_usage" => %{"tokens" => tokens}}} = List.last(messages)
+        assert tokens == @expected + 5
       end
     end
   end
@@ -1227,6 +1226,7 @@ defmodule MingaAgent.Providers.NativeTest do
       assert [first_end | _] = tool_ends
       assert first_end.result =~ "file contents"
       assert first_end.is_error == false
+      assert first_end.invocation_key == nil
       assert %MingaAgent.Tool.Output{reference: reference} = first_end.output
       assert reference.bytes == byte_size("file contents")
 

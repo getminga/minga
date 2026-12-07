@@ -34,6 +34,7 @@ func whichKeyFixture() protocol.WhichKey {
 		Entries: []generated.WhichKeyEntry{
 			needsYou(entry("Tasks", "a", "Tasks", 0, "· 1 needs you")),
 			entry("Tasks", "n", "New task", 0, ""),
+			entry("Tasks", "i", "Inspect subagent", 0, ""),
 			entry("Tasks", "s", "Stop", 0, ""),
 			entry("Conversation", "v", "Conversation split", 0, ""),
 			entry("Conversation", "?", "Ask about this", 0, ""),

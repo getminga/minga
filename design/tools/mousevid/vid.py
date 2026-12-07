@@ -112,7 +112,7 @@ def board_modepill():
         ("Often",[("SPC","Find file in project",None,None),(",","Switch file",None,None),("/","Search project",None,None),(":","Execute command",None,None)]),
         ("More",[("m","Filetype ›",None,None),("p","Project ›",None,None),("1","Pinned 1",None,None),("2","Pinned 2",None,None),("3","Pinned 3",None,None),("4","Pinned 4",None,None),(";","Eval expression",None,None)])])
     ming=wk_panel(WK_Y,f'<span style="font-family:\'SF Mono\',Menlo,monospace;color:{OV1};text-decoration:underline">SPC</span> <span style="color:{OV0}">›</span> <span style="font-family:\'SF Mono\',Menlo,monospace;color:{MAUVE}">a</span> <b style="color:{TXT}">Minga</b> <span style="margin-left:8px;color:{PEACH}">1 needs you</span>',[
-        ("Tasks",[("a","Tasks","1 needs you",PEACH),("n","New task",None,None),("s","Stop  ⌘.",None,None)]),
+        ("Tasks",[("a","Tasks","1 needs you",PEACH),("n","New task",None,None),("i","Inspect subagent",None,None),("s","Stop  ⌘.",None,None)]),
         ("Conversation",[("v","Conversation split",None,None),("?","Ask about this",None,None),("e","Rewrite selection",None,None),("q","Queue ›",None,None)]),
         ("Changes",[("r","Review task changes","2",OV1),("y","Keep Minga change",None,None),("d","Reject Minga change",None,None),("u","Reject all…",None,None)]),
         ("More",[("x","Context ›",None,None),("S","Session ›",None,None),("W","Why this line",None,None),("A","Code autobiography",None,None)])])
@@ -222,7 +222,7 @@ def board_modeline_menubar():
     inner+=mbar
     inner+=tint(tl,[(T_MENU-0.1,T_REVIEW+0.2)],26,MB+1,60,22,color="rgba(255,255,255,.18)",radius=4)
     MX=30; MY=MB+26
-    mitems=[("About Minga",None,None),None,("Tasks","SPC a a",None),("Conversation","SPC a v",None),("New Task…","SPC a n",None),("Review Changes","SPC a r",None),None,("Keep Change","SPC a y",None),("Reject Change","SPC a d",None),("Reject All…","SPC a u",None),None,("Queue","SPC a q","›"),("Context","SPC a x","›"),("Session","SPC a S","›"),None,("Stop","SPC a s","⌘."),None,("Settings…",None,"⌘,"),None,("Quit Minga",None,"⌘Q")]
+    mitems=[("About Minga",None,None),None,("Tasks","SPC a a",None),("Conversation","SPC a v",None),("New Task…","SPC a n",None),("Review Changes","SPC a r",None),("Inspect subagent","SPC a i",None),None,("Keep Change","SPC a y",None),("Reject Change","SPC a d",None),("Reject All…","SPC a u",None),None,("Queue","SPC a q","›"),("Context","SPC a x","›"),("Session","SPC a S","›"),None,("Stop","SPC a s","⌘."),None,("Settings…",None,"⌘,"),None,("Quit Minga",None,"⌘Q")]
     rows=[]; y=MY+6; ypos={}
     for it in mitems:
         if it is None:
@@ -369,7 +369,7 @@ def board_tui():
         for ri,(k,lab) in enumerate(col):
             wk_top+=T(WR+2+ri,3+ci*27,k,MAUVE,MANTLE,True)+T(WR+2+ri,3+ci*27+4,lab,PEACH if "needs" in lab else (RED if "error" in lab else ("#BABBF1" if "›" in lab else TXT)),MANTLE)
     wk_a=box(WR,0,MR-WR,COLS,S2,[(" SPC ",OV1,False),("› ",OV0,False),("a",MAUVE,True),(" Minga ",TXT,True)],[(" ⌫ back · esc close ",OV1,False)])
-    entries=[("Tasks",[("a","Tasks · 1 needs you"),("n","New task"),("s","Stop")]),("Conversation",[("v","Conversation split"),("?","Ask about this"),("e","Rewrite selection"),("q","Queue ›")]),("Changes",[("r","Review task changes · 2"),("y","Keep Minga change"),("d","Reject Minga change"),("u","Reject all…")]),("More",[("x","Context ›"),("S","Session ›"),("W","Why this line"),("A","Code autobiography")])]
+    entries=[("Tasks",[("a","Tasks · 1 needs you"),("n","New task"),("i","Inspect subagent"),("s","Stop")]),("Conversation",[("v","Conversation split"),("?","Ask about this"),("e","Rewrite selection"),("q","Queue ›")]),("Changes",[("r","Review task changes · 2"),("y","Keep Minga change"),("d","Reject Minga change"),("u","Reject all…")]),("More",[("x","Context ›"),("S","Session ›"),("W","Why this line"),("A","Code autobiography")])]
     for ci,(heading,col) in enumerate(entries):
         wk_a+=T(WR+1,3+ci*27,heading,OV1,MANTLE,True)
         for ri,(k,lab) in enumerate(col):

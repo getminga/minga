@@ -1,0 +1,47 @@
+# Linux
+
+This page holds the few rules where the GTK4 frontend on Linux differs from macOS. Everything not named here follows the macOS board and the rule for that surface: the GTK window draws the same semantic UI model, so its structure, order and words match the macOS boards. Where this page and a macOS board disagree, this page wins on Linux.
+
+The Linux boards are `Linux_WindowFrame`, `Linux_FocusLost`, `Linux_NeedsYou` and `Linux_Keys` in [`design/boards/`](https://github.com/getminga/minga/blob/main/design/boards/README.md).
+
+## Keys
+
+Linux uses the terminal's keys. There is no ⌘ on Linux, so a macOS ⌘ alias has no Linux chord of its own; the action uses the binding the alias points at. This follows from [key grammar rule 5](keys.md#the-key-grammar), which makes every ⌘ key an alias of a binding that needs no modifier, and from [ADR-0007](../adr/0007-cua-is-a-key-profile.md), which already gives every CUA and Diff Review ⌘ chord its ⌃ twin. Someone on Linux types the same keys in the GTK window as in the TUI. `Linux_Keys` lists each alias and where it goes.
+
+- **Default profile.** `⌘K` is `:`, `⌘S` is `⌃S` or `SPC f s`, `⌘Z` is `u`, `⌘W` is `SPC w d` or `:q`, `⌘Q` is `SPC q q`, `⌘.` is `SPC a s`, `⌘1` to `⌘4` are `SPC 1` to `SPC 4`, `⌘[` and `⌘]` are `⌃O` and `⌃I`, and `⌘↩` is `↩` (Normal mode in the composer, Submit on a question card). `⌥↩` stays `⌥↩`.
+- **CUA profile and Diff Review.** The ⌃ forms in ADR-0007: `⌃C`, `⌃X`, `⌃V`, `⌃Z`, `⌃Y`, `⌃A`, `⌃P`, `⌃⇧P`, and in the review `⌃↩`, `⌃⌫`, `⌃⇧↩`, `⌃⇧⌫`.
+- **The clipboard, in every profile and mode.** `⌃⇧C` copies and `⌃⇧V` pastes, as in every Linux terminal. The frontend handles them before the keymap, so they are not bindings and they never shadow one. Selecting text sets the primary selection, and middle-click pastes it.
+- **Super.** The desktop owns Super. The GTK frontend still reports it as ⌘, so a macOS alias works where the desktop passes Super through, but no Linux key, board or hint depends on it.
+- **Never on Linux:** a ⌃⇧ chord on punctuation (its keysym changes with the layout: ⌃⇧. arrives as ⌃> on a US keyboard and as ⌃: on a German one), `⌃⇧Z` (redo in every other Linux app, so Minga gives it no meaning), and `⌃⇧U`, `⌃⇧E` and `⌃Space`, which input methods use.
+- **No hold-to-reveal.** macOS shows shortcuts on controls while you hold ⌘ ([principle 10](principles.md#10-the-keyboard-is-how-you-discover)). Linux has no equivalent: Vim users hold Ctrl all the time and the desktop owns Super. Which-key and the transient surfaces already show every key.
+
+**Remappers.** Omarchy, Toshy and Kinto turn Super+C and Super+V into ⌃C and ⌃V, which in Vim Normal mode are not copy and paste. Each of them sends ⌃⇧C and ⌃⇧V to the windows on its terminal list instead, so the install notes give the window class to add there: `dev.mingacode.Minga`.
+
+## The window frame
+
+The desktop decides the frame; Minga adds only the title. `Linux_WindowFrame` shows the three cases.
+
+- **GNOME and other client-side desktops:** a GTK header bar with the `minga` wordmark and the centred title, exactly as the [macOS title bar](surfaces.md#title-bar) describes it, plus the window buttons the desktop is set to show (GNOME shows close only).
+- **KDE Plasma:** no header bar. KWin draws the frame in the user's decoration theme, with the title text and Minga's app icon from the `.desktop` file. The wordmark does not appear: KWin's frame holds no app content, and KDE's default frame wins over it.
+- **Tiling window managers** (Hyprland, Sway, i3 and the like): no frame. The window manager draws the border and the gaps.
+- A setting turns the header bar off on any desktop.
+- The header bar never holds buttons, tabs or a menu of Minga's.
+
+## No menu bar
+
+Linux has no menu bar and no menu button. The mode pill is the mouse path to every command, as in the TUI ([mouse pattern 1](surfaces.md#mouse)): clicking it opens the top-level which-key, and every row in it is clickable. `:` runs a command by name. Right-click opens the act menu, as on every frontend; there is no stock context menu. Quitting by mouse is the window's close button, or the `q Quit` row in which-key.
+
+Because nothing in the frame lists the commands, the mode pill, which-key, the act menu and the modeline segments are accessible widgets with labels and actions, so Orca reaches every command the way VoiceOver reaches the macOS menu bar.
+
+## Focus lost
+
+The same rule as macOS (`Batch8_windows_focus_lost`): the cursor turns hollow and the chrome rests, and nothing moves or closes. The unfocused look of the frame belongs to whoever draws it: GTK's backdrop state for the header bar, KWin on KDE, the window manager when tiled. Minga never draws its own focus border. See `Linux_FocusLost`.
+
+## Minga needs you, in the background
+
+The [macOS rule](surfaces.md#notifications-and-background) holds: only needs-you escalates, nothing steals focus, and the notification says "Minga needs you" and "A task is waiting for your answer." with no project, task, tool or path. `Linux_NeedsYou` shows it.
+
+- The notification goes through the desktop's notification service and has no buttons. Approve and Deny are only inside Minga, so notification daemons that hide buttons (mako, dunst and others) lose nothing.
+- Clicking the notification asks the desktop to raise Minga and opens Tasks, as on macOS. Whether the window comes forward is the desktop's decision.
+- Linux has no Dock badge or bounce, so the window title stands in for them: while a task needs you, the title leads with "Minga needs you · ", and it goes back when nothing does. Window lists, task managers and tiling bars all show the title.
+- Answering withdraws the notification. Task completion posts nothing.

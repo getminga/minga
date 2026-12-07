@@ -13,7 +13,7 @@ defmodule MingaAgent.Subagent.Runner do
   alias MingaAgent.SessionManager
   alias MingaAgent.Subagent.AgentType
   alias MingaAgent.Subagent.Handle
-  alias MingaAgent.Subagent.SessionOptions
+  alias MingaAgent.Tools.Subagent, as: SubagentTool
 
   @max_reminders 3
   @prompt_retry_ms 50
@@ -239,7 +239,7 @@ defmodule MingaAgent.Subagent.Runner do
 
   @spec child_session_opts(state()) :: {:ok, keyword()} | {:error, String.t()}
   defp child_session_opts(state) do
-    case SessionOptions.build(
+    case SubagentTool.child_session_opts(
            parent_session: state.parent,
            provider_opts: [tool_allowlist: AgentType.tool_allowlist(state.agent)]
          ) do

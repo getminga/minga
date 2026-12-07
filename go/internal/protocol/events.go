@@ -622,6 +622,34 @@ func EncodeGUIAgentQueueAction(action generated.AgentQueueAction, workspaceID ui
 	return binary.BigEndian.AppendUint64(packet, removed.Revision)
 }
 
+// SubagentPeekAction names one activation of committed peek metadata.
+type SubagentPeekAction byte
+
+const (
+	SubagentPeekStarted SubagentPeekAction = iota
+	SubagentPeekSibling
+	SubagentPeekBrief
+	SubagentPeekCompose
+	SubagentPeekSubmit
+	SubagentPeekClose
+	SubagentPeekInspect
+	SubagentPeekStartedKey
+)
+
+// EncodeGUISubagentPeekAction addresses the exact parent or displayed child.
+func EncodeGUISubagentPeekAction(action SubagentPeekAction, window uint16, displayed, target string, row, column uint32) []byte {
+	if window == 0 || len(displayed) > 65535 || len(target) > 65535 {
+		return nil
+	}
+	packet := make([]byte, 3, 17+len(displayed)+len(target))
+	packet[0], packet[1], packet[2] = generated.OPGuiAction, generated.GUIActionSubagentPeekAction, byte(action)
+	packet = binary.BigEndian.AppendUint16(packet, window)
+	packet = appendString16(packet, displayed)
+	packet = appendString16(packet, target)
+	packet = binary.BigEndian.AppendUint32(packet, row)
+	return binary.BigEndian.AppendUint32(packet, column)
+}
+
 // EncodeGUIAgentOpenQuestion opens the exact question shown in the committed chat.
 func EncodeGUIAgentOpenQuestion(offer uint64) []byte {
 	packet := [10]byte{generated.OPGuiAction, generated.GUIActionAgentOpenQuestion}
@@ -807,6 +835,13 @@ func EncodeGUIObservatoryInspect(pid string) []byte {
 // the observatory inspection float or closes the :float popup window.
 func EncodeGUIFloatPopupDismiss() []byte {
 	return []byte{generated.OPGuiAction, generated.GUIActionFloatPopupDismiss}
+}
+
+// EncodeGUICmdCopy encodes a cmd_copy action. Wire format: <gui_action, 0x36>.
+// The BEAM owns the selection, so it runs its mode-aware copy for the focused
+// document or composer and answers with its own clipboard_write.
+func EncodeGUICmdCopy() []byte {
+	return []byte{generated.OPGuiAction, generated.GUIActionCmdCopy}
 }
 
 // EncodeGUIEmptyStateActivate encodes an empty_state_activate action. Wire

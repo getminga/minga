@@ -128,7 +128,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_agent_folder_recovery Opcodes.gui_action_agent_folder_recovery()
   @gui_action_agent_composer_submit Opcodes.gui_action_agent_composer_submit()
   @gui_action_agent_composer_queue Opcodes.gui_action_agent_composer_queue()
-  @gui_action_agent_composer_text Opcodes.gui_action_agent_composer_text()
   @gui_action_agent_start_remedy Opcodes.gui_action_agent_start_remedy()
   @gui_action_tasks_drawer_action Opcodes.gui_action_tasks_drawer_action()
   @gui_action_diagnostics_drawer_action Opcodes.gui_action_diagnostics_drawer_action()
@@ -139,6 +138,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_agent_stop_turn Opcodes.gui_action_agent_stop_turn()
   @gui_action_agent_continue_turn Opcodes.gui_action_agent_continue_turn()
   @gui_action_agent_queue_action Opcodes.gui_action_agent_queue_action()
+  @gui_action_subagent_peek_action Opcodes.gui_action_subagent_peek_action()
   @gui_action_act_menu_action Opcodes.gui_action_act_menu_action()
   @gui_action_review_ribbon_act Opcodes.gui_action_review_ribbon_act()
   @gui_action_act_menu_target Opcodes.gui_action_act_menu_target()
@@ -268,7 +268,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:agent_open_transcript_source, MingaEditor.Agent.TranscriptSourceTarget.t()}
           | {:agent_folder_recovery, MingaEditor.Agent.FolderRecovery.t()}
           | {:agent_composer_submit, generation :: pos_integer(), offer :: pos_integer() | nil}
-          | {:agent_composer_text, generation :: pos_integer(), String.t()}
           | {:agent_composer_queue, pos_integer(), pos_integer() | nil, :steering | :follow_up,
              MingaAgent.Session.queue_target()}
           | {:agent_open_question, pos_integer()}
@@ -296,6 +295,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              Minga.RenderModel.UI.Queue.action(),
              MingaAgent.Session.QueuedInputSummary.identity() | nil,
              MingaAgent.Session.QueuedInputSummary.identity() | nil}
+          | {:subagent_peek_action, MingaEditor.Agent.SubagentPeekWorkflow.click(), pos_integer(),
+             binary(), binary(), {non_neg_integer(), non_neg_integer()}}
           | {:act_menu_action, pos_integer(), non_neg_integer()}
           | {:act_menu_action, pos_integer(), non_neg_integer(), boolean()}
           | {:act_menu_key, pos_integer(), non_neg_integer(), non_neg_integer(), boolean()}
@@ -775,14 +776,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_agent_tool_toggle, <<message_id::32>>),
     do: {:ok, {:agent_tool_toggle, message_id}}
 
-  def decode_gui_action(
-        @gui_action_agent_composer_text,
-        <<generation::64, len::16, text::binary-size(len)>>
-      )
-      when generation > 0 and len > 0 do
-    if String.valid?(text), do: {:ok, {:agent_composer_text, generation, text}}, else: :error
-  end
-
   def decode_gui_action(@gui_action_agent_composer_submit, <<generation::64, offer::64>>)
       when generation > 0,
       do: {:ok, {:agent_composer_submit, generation, if(offer == 0, do: nil, else: offer)}}
@@ -904,6 +897,20 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
     with {:ok, name, row, source} <-
            decode_queue_intent(action, {id, revision}, {removed_id, removed_revision}) do
       {:ok, {:agent_queue_action, {workspace, record}, name, row, source}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_subagent_peek_action,
+        <<kind, window::16, item_id_len::16, item_id::binary-size(item_id_len), target_len::16,
+          target::binary-size(target_len), row::32, column::32>>
+      )
+      when window > 0 do
+    position = {row, column}
+
+    case decode_peek_intent(kind, item_id, target, position) do
+      :error -> :error
+      action -> {:ok, {:subagent_peek_action, action, window, item_id, target, position}}
     end
   end
 
@@ -1345,6 +1352,30 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
     do: {:ok, {:viewport, id, generation}}
 
   defp decode_output_action(_), do: :error
+
+  @spec decode_peek_intent(byte(), binary(), binary(), {non_neg_integer(), non_neg_integer()}) ::
+          MingaEditor.Agent.SubagentPeekWorkflow.click() | :error
+  defp decode_peek_intent(0, "", target, {0, 0}) when byte_size(target) > 0, do: :started
+
+  defp decode_peek_intent(1, displayed, target, {0, 0})
+       when byte_size(displayed) > 0 and byte_size(target) > 0,
+       do: :sibling
+
+  defp decode_peek_intent(2, displayed, "", {0, 0}) when byte_size(displayed) > 0, do: :brief
+  defp decode_peek_intent(3, displayed, "", _position) when byte_size(displayed) > 0, do: :compose
+  defp decode_peek_intent(4, displayed, "", {0, 0}) when byte_size(displayed) > 0, do: :submit
+  defp decode_peek_intent(5, displayed, "", {0, 0}) when byte_size(displayed) > 0, do: :close
+  defp decode_peek_intent(6, displayed, "", {0, 0}) when byte_size(displayed) > 0, do: :inspect
+
+  defp decode_peek_intent(7, displayed, target, {0, 0})
+       when byte_size(displayed) <= 20 and byte_size(target) > 0,
+       do: :started_key
+
+  defp decode_peek_intent(8, displayed, text, {0, 0}) when displayed != "" and text != "" do
+    if String.valid?(text), do: :insert_text, else: :error
+  end
+
+  defp decode_peek_intent(_, _, _, _), do: :error
 
   @spec decode_queue_intent(
           byte(),

@@ -214,6 +214,7 @@ defmodule MingaAgent.Event do
       :outcome,
       :reason,
       :output,
+      :invocation_key,
       result: "",
       is_error: false
     ]
@@ -221,6 +222,7 @@ defmodule MingaAgent.Event do
     @type t :: %__MODULE__{
             tool_call_id: String.t(),
             name: String.t(),
+            invocation_key: MingaAgent.Tool.Invocation.key() | nil,
             outcome: MingaAgent.ToolCall.outcome(),
             reason: MingaAgent.ToolCall.terminal_reason(),
             result: String.t(),

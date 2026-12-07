@@ -11,8 +11,8 @@ defmodule MingaAgent.TokenEstimator do
   bill them by dimensions or pages rather than by encoded bytes.
 
   The result is an estimate, not an upper bound: exact counts need a
-  provider tokenizer. Use it for display and soft thresholds such as
-  compaction triggers; a hosted request's admission is decided by
+  provider tokenizer. Use it for display, such as draft attachment sizes.
+  Compaction uses `MingaAgent.Compaction.estimate_context/2`, and a hosted request's admission is decided by
   `MingaAgent.ModelSelection.Policy.RequestCapacity` from a bound.
   """
 

@@ -95,6 +95,15 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @type message :: {pos_integer(), message_body()} | message_body()
 
   @typedoc """
+  How full the conversation's context is, as `{label, detail}`, both authored by the BEAM.
+
+  `label` is the short form the chat shows ("62k / 200k context · 31%"); a leading "~" marks a
+  total with no provider-reported part. `detail` separates the provider-reported tokens from the
+  estimated ones. Nil before the conversation has any context.
+  """
+  @type context_usage :: {String.t(), String.t()}
+
+  @typedoc """
   Availability of the Agent pane, independent of turn execution.
 
   A failed pane carries one plain sentence about the cause and the action that can fix it, or nil when no action applies.
@@ -108,6 +117,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @type t :: %__MODULE__{
           visible?: boolean(),
           title: String.t() | nil,
+          context_usage: context_usage() | nil,
           lifecycle: lifecycle(),
           lifecycle_headline: String.t(),
           draft_note: String.t(),
@@ -141,6 +151,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
 
   defstruct visible?: false,
             title: nil,
+            context_usage: nil,
             lifecycle: :conversation,
             lifecycle_headline: "",
             draft_note: "",

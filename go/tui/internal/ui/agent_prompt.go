@@ -97,7 +97,7 @@ func agentComposerAllocation(chat protocol.AgentChat, width, budget int) agentCo
 
 func (m Model) agentPromptPlacement() (agentComposerPlacement, bool) {
 	chat, ok := m.agentChat()
-	body := m.conversationBody()
+	body := m.parentAgentBody()
 	if !ok || !chat.Visible || body.Height <= 0 || body.Width <= 0 {
 		return agentComposerPlacement{}, false
 	}

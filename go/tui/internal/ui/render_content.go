@@ -64,9 +64,13 @@ func (m Model) composedSemanticLines(gutterHits *[]gutterActHit) ([]string, bool
 		}
 	}
 	if chat, ok := m.agentChat(); ok && chat.Visible {
-		if parent := m.conversationBody(); parent.Width > 0 && parent.Height > 0 {
+		if parent := m.parentAgentBody(); parent.Width > 0 && parent.Height > 0 {
 			hasGeometry = true
 			add(parent, m.renderAgentChatInRect(chat, parent.Width, parent.Height))
+		}
+		if panes := m.subagentPeek().Panes; len(panes) != 0 {
+			child := m.peekBodyRect(panes[0].PeekRect)
+			add(child, m.renderSubagentPeek(panes[0], child.Width, child.Height))
 		}
 	}
 	for _, id := range m.windowOrder {

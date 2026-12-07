@@ -47,6 +47,7 @@ func TestSemanticFrontendOpcodesAreAccountedFor(t *testing.T) {
 		generated.OPGuiTaskReview:           "rendered resident Review pane with exact presented actions",
 		generated.OPGuiOutputDrawer:         "rendered resident output drawer",
 		generated.OPGuiAgentQueue:           "rendered conversation queue with view-scoped mouse actions",
+		generated.OPGuiSubagentPeek:         "rendered child peek and exact parent step targets",
 		generated.OPGuiGutterSep:            "decoded compatibility chrome",
 		generated.OPGuiCursorline:           "rendered fallback cursorline",
 		generated.OPGuiGutter:               "rendered window gutter",
@@ -78,7 +79,8 @@ func TestSemanticFrontendOpcodesAreAccountedFor(t *testing.T) {
 		generated.OPGuiCursorAnimation:      "Terminal controls cursor animation",
 		generated.OPGuiFocusOwner:           "decoded focus ownership; BEAM retains TUI input routing",
 
-		generated.OPAgentDesktopNotification: "out-of-band authorized terminal attention; ignores native and withdrawal kinds",
+		generated.OPGuiSubagentPeekTranscript: "independent resident child transcript",
+		generated.OPAgentDesktopNotification:  "out-of-band authorized terminal attention; ignores native and withdrawal kinds",
 	}
 	payloads := map[byte][]byte{
 		generated.OPBeginFrame:              {generated.OPBeginFrame, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1},
@@ -120,6 +122,7 @@ func TestSemanticFrontendOpcodesAreAccountedFor(t *testing.T) {
 		generated.OPGuiTaskReview:           taskReviewPacket(),
 		generated.OPGuiOutputDrawer:         append([]byte{generated.OPGuiOutputDrawer, 0, 0, 0, 44}, make([]byte, 44)...),
 		generated.OPGuiAgentQueue:           {generated.OPGuiAgentQueue, 0, 0, 0, 1, 0},
+		generated.OPGuiSubagentPeek:         {generated.OPGuiSubagentPeek, 0, 0, 0, 5, 0, 0, 0, 0, 0},
 		generated.OPGuiGutterSep:            {generated.OPGuiGutterSep, 0, 0, 0, 0, 0},
 		generated.OPGuiCursorline:           {generated.OPGuiCursorline, 0xFF, 0xFF, 0, 0, 0},
 		generated.OPGuiGutter:               {generated.OPGuiGutter, 0},
@@ -151,7 +154,8 @@ func TestSemanticFrontendOpcodesAreAccountedFor(t *testing.T) {
 		generated.OPGuiCursorAnimation:      {generated.OPGuiCursorAnimation, 0, 1, 0},
 		generated.OPGuiFocusOwner:           {0xAA, 0, 10, 1, 8, 0, 0, 0, 7, 0, 0, 0, 9},
 
-		generated.OPAgentDesktopNotification: {generated.OPAgentDesktopNotification, 5, 17: 1},
+		generated.OPGuiSubagentPeekTranscript: {generated.OPGuiSubagentPeekTranscript, 0, 0, 0, 11, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0},
+		generated.OPAgentDesktopNotification:  {generated.OPAgentDesktopNotification, 5, 17: 1},
 	}
 
 	schemaOpcodes := make(map[byte]struct{}, len(generated.GoRequiredOpcodes)+len(generated.GoSkippedOpcodes))

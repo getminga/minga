@@ -239,7 +239,7 @@ func (m Model) presentationScrollWindowAtBody(x int, y int) (uint16, bool) {
 	if x < 0 || x >= m.layout.body.Width || y < 0 || y >= m.layout.body.Height {
 		return 0, false
 	}
-	if m.agentChatVisible() && m.conversationBody().Contains(x, y) {
+	if m.agentChatVisible() && m.parentAgentBody().Contains(x, y) {
 		return 0, false
 	}
 	for _, id := range m.windowOrder {
@@ -585,6 +585,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	toolOffer, toolOfferStamp := m.presentedAgentToolOfferHandler(layers)
 	promptReview, promptReviewStamp := m.presentedPromptReviewHandler()
 	queue := m.presentedAgentQueueHandler(layers)
+	peek := m.presentedSubagentPeekHandler(layers)
 	modeline := m.presentedModelineHandler(layers)
 	notice, noticeStamp := m.presentedNoticeHandler(layers)
 	tasks, tasksStamp := m.presentedTasksHandler(layers)
@@ -600,7 +601,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	popupWheel, wheelSurface := m.presentedPopupWheel(layers)
 	taskReview, taskReviewStamp := m.presentedTaskReviewHandler(layers)
 	windowLabel, labelStamp := m.presentedWindowLabelHandler(layers)
-	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && modeline == nil && notice == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
+	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && modeline == nil && notice == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
 		return nil, 0
 	}
 	sidebarBox := m.layout.leftPane
@@ -691,6 +692,9 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 		if ok && click.Button == tea.MouseLeft {
 			if !claim.claimed && queue != nil {
 				queue(click)
+			}
+			if !claim.claimed && peek != nil {
+				peek(click)
 			}
 			if !claim.claimed && toolOffer != nil {
 				toolOffer(click)

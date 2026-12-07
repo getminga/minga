@@ -35,6 +35,8 @@ defmodule MingaEditor.State.AgentConnection do
           arrival_budget_ms: non_neg_integer(),
           arrival: Arrival.t() | nil,
           transcript_sync: TranscriptSync.t() | nil,
+          peek_session: MingaEditor.Agent.SubagentPeekSession.t() | nil,
+          peek_composer: MingaEditor.Agent.SubagentPeekComposer.t(),
           session_manager: GenServer.server(),
           session_starts: %{reference() => SessionStart.t()},
           session_follow_ups: %{reference() => SessionFollowUp.t()},
@@ -51,6 +53,8 @@ defmodule MingaEditor.State.AgentConnection do
             arrival_budget_ms: @default_arrival_budget_ms,
             arrival: nil,
             transcript_sync: nil,
+            peek_session: nil,
+            peek_composer: %MingaEditor.Agent.SubagentPeekComposer{},
             session_manager: MingaAgent.SessionManager,
             session_starts: %{},
             session_follow_ups: %{},
@@ -103,6 +107,16 @@ defmodule MingaEditor.State.AgentConnection do
   @spec install_transcript_sync(t(), TranscriptSync.t() | nil) :: t()
   def install_transcript_sync(%__MODULE__{} = connection, sync),
     do: %{connection | transcript_sync: sync}
+
+  @doc "Installs the reader for the separate child Session."
+  @spec install_peek_session(t(), MingaEditor.Agent.SubagentPeekSession.t() | nil) :: t()
+  def install_peek_session(%__MODULE__{} = connection, peek),
+    do: %{connection | peek_session: peek}
+
+  @doc "Installs child drafts separately from the parent Agent UI."
+  @spec install_peek_composer(t(), MingaEditor.Agent.SubagentPeekComposer.t()) :: t()
+  def install_peek_composer(%__MODULE__{} = connection, composer),
+    do: %{connection | peek_composer: composer}
 
   @doc "Keeps a local Session start request the Editor sent and has not finished."
   @spec track_session_start(t(), SessionStart.t()) :: t()

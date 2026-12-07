@@ -79,7 +79,12 @@ defmodule Minga.Test.Storyboard.Journeys do
           {"SPC a y", "edit.working"}
         ],
         Keyword.put(review_start(), :review_neighbor, review_neighbor())
-      )
+      ),
+      journey("step between subagents and return to their conversation", "minga.subagent.peek", [
+        {"]] / [[", "minga.subagent.peek", press: "]]"},
+        {"]] / [[", "minga.subagent.peek", press: "[["},
+        {"q", "minga.conversation"}
+      ])
     ]
   end
 

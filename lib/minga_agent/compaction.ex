@@ -12,7 +12,6 @@ defmodule MingaAgent.Compaction do
   """
 
   alias MingaAgent.Compaction.Settings
-  alias MingaAgent.TokenEstimator
   alias ReqLLM.Context
   alias ReqLLM.Message
   alias ReqLLM.Message.ContentPart
@@ -137,19 +136,183 @@ defmodule MingaAgent.Compaction do
   @read_tools ["read_file"]
   @modify_tools ["write_file", "edit_file", "delete_file"]
 
-  # ── Trigger ──────────────────────────────────────────────────────────────────
+  # ── Context estimate ────────────────────────────────────────────────────────
+
+  defmodule ContextEstimate do
+    @moduledoc """
+    How many tokens a conversation's context uses, split the way pi's `ContextUsageEstimate` splits it.
+
+    `usage_tokens` is the total the provider reported for the last valid assistant response (input, output and cache tokens), and `trailing_tokens` is the character estimate for every message after it. Without trusted usage, `usage_tokens` is 0, `last_usage_index` is `nil` and the whole context is estimated.
+    """
+
+    @enforce_keys [:tokens, :usage_tokens, :trailing_tokens, :last_usage_index]
+    defstruct @enforce_keys
+
+    @type t :: %__MODULE__{
+            tokens: non_neg_integer(),
+            usage_tokens: non_neg_integer(),
+            trailing_tokens: non_neg_integer(),
+            last_usage_index: non_neg_integer() | nil
+          }
+  end
+
+  @usage_key "minga_usage"
+
+  # pi's ESTIMATED_IMAGE_CHARS: an image counts as 4,800 characters, about 1,200 tokens.
+  @image_chars 4_800
+  @media_part_types [:image, :image_url, :video_url, :file]
 
   @doc """
-  Estimates the context tokens a request built from `messages` and the system `instructions` uses.
+  Records the provider-reported context total on an assistant response.
 
-  This is the estimate the automatic trigger compares with the context window. It is a character heuristic (`MingaAgent.TokenEstimator`), not a bound, so a request it lets through can still overflow; that is recovered by one compaction and retry.
+  `tokens` is pi's `calculateContextTokens`: input, output and cache tokens of the response. `epoch` is the prompt prefix the request ran with, so usage from before a model or instruction change is not trusted later. A total that is not positive is not recorded, as pi skips all-zero usage.
   """
-  @spec estimate_context_tokens([Message.t()], [String.t()]) :: non_neg_integer()
-  def estimate_context_tokens(messages, instructions \\ [])
-      when is_list(messages) and is_list(instructions) do
-    TokenEstimator.estimate(messages) +
-      Enum.reduce(instructions, 0, &(TokenEstimator.estimate_string(&1) + &2))
+  @spec put_usage(Message.t(), non_neg_integer(), String.t() | :unknown) :: Message.t()
+  def put_usage(%Message{role: :assistant, metadata: metadata} = message, tokens, epoch)
+      when is_integer(tokens) and tokens > 0 do
+    usage = %{"tokens" => tokens, "epoch" => epoch_value(epoch)}
+    %{message | metadata: Map.put(metadata || %{}, @usage_key, usage)}
   end
+
+  def put_usage(%Message{} = message, _tokens, _epoch), do: message
+
+  @spec epoch_value(String.t() | :unknown) :: String.t() | nil
+  defp epoch_value(epoch) when is_binary(epoch), do: epoch
+  defp epoch_value(_unknown), do: nil
+
+  @doc """
+  Estimates the context tokens of a conversation, following pi's `estimateContextTokens` and `estimateProjectedContextTokens`.
+
+  The last assistant response with reported usage supplies its total, and every message after it adds `estimate_tokens/1`. Usage is not trusted, and the whole context is estimated instead (messages plus `:instructions`), when it was reported before the latest compaction (it then sits in that compaction's kept history) or under a different prompt prefix than `:epoch`.
+
+  Options:
+
+    * `:instructions` - the system instructions sent with the messages, counted only when the whole context is estimated.
+    * `:epoch` - the prompt prefix now selected; usage recorded under another prefix is not trusted. Omit it to trust any prefix.
+  """
+  @spec estimate_context([Message.t()], keyword()) :: ContextEstimate.t()
+  def estimate_context(messages, opts \\ []) when is_list(messages) and is_list(opts) do
+    case trusted_usage(messages, Keyword.get(opts, :epoch, :any)) do
+      {index, usage_tokens} ->
+        trailing = messages |> Enum.drop(index + 1) |> sum_tokens()
+
+        %ContextEstimate{
+          tokens: usage_tokens + trailing,
+          usage_tokens: usage_tokens,
+          trailing_tokens: trailing,
+          last_usage_index: index
+        }
+
+      nil ->
+        instructions = Keyword.get(opts, :instructions, [])
+
+        tokens =
+          sum_tokens(messages) +
+            Enum.reduce(instructions, 0, &(chars_tokens(String.length(&1)) + &2))
+
+        %ContextEstimate{
+          tokens: tokens,
+          usage_tokens: 0,
+          trailing_tokens: tokens,
+          last_usage_index: nil
+        }
+    end
+  end
+
+  @doc "The estimated context tokens, as `estimate_context/2` computes them."
+  @spec estimate_context_tokens([Message.t()], keyword()) :: non_neg_integer()
+  def estimate_context_tokens(messages, opts \\ []), do: estimate_context(messages, opts).tokens
+
+  # The last assistant response with usage, unless a later compaction or a prefix change makes it stale.
+  @spec trusted_usage([Message.t()], String.t() | :unknown | :any) ::
+          {non_neg_integer(), pos_integer()} | nil
+  defp trusted_usage(messages, epoch) do
+    indexed = Enum.with_index(messages)
+
+    case indexed |> Enum.reverse() |> Enum.find(fn {message, _index} -> usage(message) end) do
+      {%Message{metadata: %{@usage_key => usage}}, index} ->
+        # Usage reported before a later compaction, or under another prefix, is stale.
+        if index > compaction_boundary(indexed) and
+             (epoch == :any or usage["epoch"] == epoch_value(epoch)),
+           do: {index, usage["tokens"]}
+
+      nil ->
+        nil
+    end
+  end
+
+  @spec usage(Message.t()) :: map() | nil
+  defp usage(%Message{role: :assistant, metadata: %{@usage_key => %{"tokens" => tokens} = usage}})
+       when is_integer(tokens) and tokens > 0,
+       do: usage
+
+  defp usage(%Message{}), do: nil
+
+  # The index of the last message whose usage predates the latest compaction: the summary and
+  # the history it kept as it was. -1 when the conversation was never compacted.
+  @spec compaction_boundary([{Message.t(), non_neg_integer()}]) :: integer()
+  defp compaction_boundary(indexed) do
+    Enum.reduce(indexed, -1, fn {message, index}, boundary ->
+      case entry(message) do
+        %{"kept_messages" => kept} when is_integer(kept) -> index + kept
+        %{} -> index
+        nil -> boundary
+      end
+    end)
+  end
+
+  @doc """
+  Estimates one message's tokens as pi's `estimateTokens` does: characters divided by 4, rounded up.
+
+  Text, thinking, tool call names and arguments count their characters, and each image or other media part counts #{@image_chars} characters.
+  """
+  @spec estimate_tokens(Message.t()) :: non_neg_integer()
+  def estimate_tokens(%Message{} = message), do: chars_tokens(message_chars(message))
+
+  @spec sum_tokens([Message.t()]) :: non_neg_integer()
+  defp sum_tokens(messages), do: Enum.reduce(messages, 0, &(estimate_tokens(&1) + &2))
+
+  @spec chars_tokens(non_neg_integer()) :: non_neg_integer()
+  defp chars_tokens(chars), do: div(chars + 3, 4)
+
+  @spec message_chars(Message.t()) :: non_neg_integer()
+  defp message_chars(%Message{content: content, tool_calls: calls}) do
+    content_chars(content) +
+      Enum.reduce(List.wrap(calls), 0, fn call, acc -> acc + call_chars(call) end)
+  end
+
+  @spec content_chars(term()) :: non_neg_integer()
+  defp content_chars(text) when is_binary(text), do: String.length(text)
+
+  defp content_chars(parts) when is_list(parts),
+    do: Enum.reduce(parts, 0, &(part_chars(&1) + &2))
+
+  defp content_chars(_other), do: 0
+
+  @spec part_chars(term()) :: non_neg_integer()
+  defp part_chars(%ContentPart{type: type, text: text})
+       when type in [:text, :thinking] and is_binary(text),
+       do: String.length(text)
+
+  defp part_chars(%ContentPart{type: type}) when type in @media_part_types, do: @image_chars
+  defp part_chars(_other), do: 0
+
+  @spec call_chars(term()) :: non_neg_integer()
+  defp call_chars(call) do
+    function = Map.get(call, :function, %{})
+    name = Map.get(function, :name) || ""
+
+    args =
+      case Map.get(function, :arguments) do
+        json when is_binary(json) -> json
+        nil -> ""
+        args -> JSON.encode!(args)
+      end
+
+    String.length(name) + String.length(args)
+  end
+
+  # ── Trigger ──────────────────────────────────────────────────────────────────
 
   @doc "Whether automatic compaction should run: the estimate exceeds the window minus the reserve."
   @spec should_compact?(non_neg_integer(), pos_integer() | nil, Settings.t()) :: boolean()
@@ -277,7 +440,7 @@ defmodule MingaAgent.Compaction do
     do: default
 
   defp budget_cut(entries, index, total, keep, cut_points, default) do
-    total = total + TokenEstimator.estimate([elem(entries, index)])
+    total = total + estimate_tokens(elem(entries, index))
 
     if total >= keep,
       do: first_cut_at_or_after(cut_points, index),

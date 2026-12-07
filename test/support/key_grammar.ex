@@ -134,6 +134,8 @@ defmodule Minga.Test.KeyGrammar do
     {:queue, :cua} => :special_cua,
     {:result_list, :normal} => :special,
     {:result_list, :cua} => :special_cua,
+    {:subagent_peek, :normal} => :special,
+    {:subagent_peek, :cua} => :special_cua,
     {:task_review, :normal} => :special,
     {:task_review, :cua} => :special_cua,
     {:diagnostics, :normal} => :special,

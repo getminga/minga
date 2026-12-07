@@ -317,6 +317,7 @@ defmodule Minga.Test.Storyboard.Render do
     :output_drawer,
     :minibuffer,
     :agent_chat,
+    :subagent_peek,
     :edit_timeline,
     :task_review
   ]

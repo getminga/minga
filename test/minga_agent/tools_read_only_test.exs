@@ -17,7 +17,7 @@ defmodule MingaAgent.ToolsReadOnlyTest do
     refute "apply_diff" in names
     refute "delete_file" in names
     refute "shell" in names
-    refute "task" in names
+    refute "subagent" in names
     refute "git_commit" in names
     refute "memory_write" in names
   end

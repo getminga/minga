@@ -127,6 +127,14 @@ func TestEncodeGUIFloatPopupDismiss(t *testing.T) {
 	}
 }
 
+func TestEncodeGUICmdCopy(t *testing.T) {
+	got := EncodeGUICmdCopy()
+	want := []byte{generated.OPGuiAction, generated.GUIActionCmdCopy}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("cmd copy packet = %v, want %v", got, want)
+	}
+}
+
 func TestEncodeGUIChatPinTransitions(t *testing.T) {
 	tests := []struct {
 		name string

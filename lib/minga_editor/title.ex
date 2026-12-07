@@ -126,7 +126,9 @@ defmodule MingaEditor.Title do
   defp build_content_context(state), do: buffer_or_home_context(state)
 
   @spec window_content_context(map() | nil, state()) :: map()
-  defp window_content_context(%{content: {:agent_chat, _ref}}, _state), do: %{type: :agent}
+  defp window_content_context(%{content: {kind, _ref}}, _state)
+       when kind in [:agent_chat, :subagent_peek],
+       do: %{type: :agent}
 
   defp window_content_context(_window, state), do: buffer_or_home_context(state)
 

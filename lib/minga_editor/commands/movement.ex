@@ -17,6 +17,7 @@ defmodule MingaEditor.Commands.Movement do
 
   alias Minga.Core.Decorations
 
+  alias MingaEditor.Agent.SubagentPeekWorkflow
   alias MingaEditor.BufferDecorations
   alias MingaEditor.Renderer.MixedLayout
   alias MingaEditor.Renderer.SearchHighlight
@@ -1031,11 +1032,14 @@ defmodule MingaEditor.Commands.Movement do
     windows = state.workspace.windows
 
     case Windows.active_struct(windows) do
+      %Window{content: {:subagent_peek, _identity}} ->
+        SubagentPeekWorkflow.close(state)
+
       %Window{content: {:agent_chat, id}} when is_binary(id) ->
         MingaEditor.Agent.ConversationWorkflow.close_visible(state)
 
-      %Window{content: {:agent_chat, _conversation_id}} ->
-        remove_active_window(state)
+      %Window{id: parent, content: {:agent_chat, _conversation_id}} ->
+        state |> SubagentPeekWorkflow.close_for_parent(parent) |> remove_active_window()
 
       %Window{id: parent} ->
         if TaskReviewWorkflow.focused(state) do

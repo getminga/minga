@@ -106,6 +106,13 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
     projected = UIState.project_connection(previous, connection)
     state = TraditionalWorkflow.install_agent_ui(state, projected)
 
+    state =
+      if UIState.task_id(previous) != UIState.task_id(projected) do
+        MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace(state)
+      else
+        state
+      end
+
     state
     |> AgentLifecycle.restyle_transcript()
     |> ConnectionSetup.retire_prompt()
@@ -133,6 +140,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
         |> TraditionalWorkflow.install_agent_cache_reset()
         |> TraditionalWorkflow.install_agent_ui(UIState.restore_chat(ui, lifecycle))
         |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+        |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
 
       {:ok, %Conversation{ui: ui}} ->
         Conversations.put_ui(state, id, UIState.restore_chat(ui, lifecycle))

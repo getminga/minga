@@ -16,9 +16,10 @@ const (
 )
 
 type transcriptCacheKey struct {
-	slot     uint64
-	revision uint64
-	chunk    int
+	slot         uint64
+	revision     uint64
+	chunk        int
+	retainedHint bool
 }
 
 type transcriptCacheEntry struct {
@@ -306,6 +307,13 @@ func (r *agentTranscriptRenderer) renderForward(m Model, transcript *residentTra
 		height := r.messageHeight(m, entry, width)
 		if position.row < height {
 			count := min(limit-len(lines), height-position.row)
+			if position.row == 0 && r == m.transcriptRenderer {
+				if line, found := m.peekStepLine(entry.message, width); found {
+					lines = append(lines, line)
+					position.row++
+					continue
+				}
+			}
 			lines = append(lines, r.messageRows(m, entry, position.row, count, width)...)
 			position.row += count
 			continue
@@ -336,7 +344,8 @@ func (r *agentTranscriptRenderer) messageRows(m Model, entry *transcriptEntry, s
 	out := make([]string, 0, count)
 	for chunk := start / transcriptChunkRows; chunk <= (end-1)/transcriptChunkRows; chunk++ {
 		chunkStart := chunk * transcriptChunkRows
-		key := transcriptCacheKey{slot: entry.slot, revision: entry.revision, chunk: chunk}
+		key := transcriptCacheKey{slot: entry.slot, revision: entry.revision, chunk: chunk,
+			retainedHint: agentToolOffersRetainedOutput(entry.message) && m.retainedOutputKeyHint()}
 		rows, found := r.cached(key)
 		if !found {
 			chunkCount := min(transcriptChunkRows, entry.height-chunkStart)

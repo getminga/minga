@@ -110,7 +110,18 @@ defmodule Minga.Test.Storyboard.Explorer do
 
     with {:error, by_esc} <- escape(session, "esc", 3, model),
          {:error, by_q} <- with_session(replay, &escape(&1, "q", 3)) do
-      {:stranded, "esc ×3 left #{by_esc}; q ×3 left #{by_q}"}
+      case model do
+        %Model{ui: %{subagent_peek: %{pane: %{editing?: true}}}} ->
+          with_session(replay, fn fresh ->
+            case fresh |> Session.press("esc") |> escape("q", 2) do
+              :ok -> :ok
+              {:error, signature} -> {:stranded, "esc q q left #{signature}"}
+            end
+          end)
+
+        %Model{} ->
+          {:stranded, "esc ×3 left #{by_esc}; q ×3 left #{by_q}"}
+      end
     end
   end
 

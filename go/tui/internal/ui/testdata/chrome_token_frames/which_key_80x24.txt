@@ -2,8 +2,8 @@
 │ Tasks                   Conversation           Changes                       │
 │ a Tasks · 1 needs you   v Conversation split   r Review task changes · 2     │
 │ n New task              ? Ask about this       y Keep Minga change           │
-│ s Stop                  e Rewrite selection    d Reject Minga change         │
-│                         q Queue ›              u Reject all…                 │
+│ i Inspect subagent      e Rewrite selection    d Reject Minga change         │
+│ s Stop                  q Queue ›              u Reject all…                 │
 │                                                                              │
 │ More                                                                         │
 │ x Context ›                                                                  │

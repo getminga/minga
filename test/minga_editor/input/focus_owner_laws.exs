@@ -24,6 +24,7 @@ defmodule MingaEditor.Input.FocusOwnerLaws do
     :editor,
     :file_tree,
     :agent,
+    :subagent_peek,
     :queue,
     :git_status,
     :task_review,

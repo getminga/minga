@@ -73,6 +73,11 @@ func (m *Model) commitFrame(candidate *renderframe.Candidate) {
 		m.reportFrameResult(m.frames.Reject(candidate, renderframe.Rejection{Reason: protocol.RejectTranscriptDesync, Description: fmt.Sprintf("transcript frame rejected: %s", failure)}))
 		return
 	}
+	peek, failure := m.preparePeekTranscript(candidate.Commands, candidate.Keyframe)
+	if failure != transcriptApplied {
+		m.reportFrameResult(m.frames.Reject(candidate, renderframe.Rejection{Reason: protocol.RejectTranscriptDesync, Description: fmt.Sprintf("subagent transcript rejected: %s", failure)}))
+		return
+	}
 	prepared := m.frames.Prepare(candidate)
 	m.renderWork.rowsFetched += prepared.Work.RowsFetched
 	m.renderWork.rowChunksTouched += prepared.Work.RowChunksTouched
@@ -91,8 +96,11 @@ func (m *Model) commitFrame(candidate *renderframe.Candidate) {
 	if transcript != nil {
 		transcript.commit()
 	}
+	m.commitPeekTranscript(peek)
 	if candidate.Keyframe {
+		delete(m.chrome, generated.OPGuiSubagentPeek)
 		delete(m.chrome, generated.OPGuiActMenu)
+		m.reconcilePeekMetadata(generated.GuiSubagentPeekFields{})
 		m.retireMissingWindows(candidate.Snapshot.Windows)
 		m.lineCache.reset()
 		m.renderWork.fullResets++

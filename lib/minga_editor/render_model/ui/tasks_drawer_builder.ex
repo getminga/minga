@@ -14,6 +14,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias MingaEditor.Agent.TaskFiles
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.Tasks.Starting
+  alias MingaEditor.Agent.Tasks.Subagent
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.Drawers
 
@@ -101,12 +102,12 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     end
   end
 
-  @doc "The task entry a row id names, or nil for a starting row or a row that is gone."
+  @doc "The task entry a row id names, or nil for a subagent row or a row that is gone."
   @spec entry_for(Tasks.t(), String.t() | nil) :: Entry.t() | nil
   def entry_for(%Tasks{} = tasks, row_id) when is_binary(row_id) do
     Enum.find_value(Tasks.tree(tasks), fn
       %{item: %Entry{} = entry} = node -> if row_id(node) == row_id, do: entry
-      _starting -> nil
+      _subagent -> nil
     end)
   end
 
@@ -133,7 +134,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   def current_view(_tasks, :list), do: :list
 
-  @doc "The task a row belongs to."
+  @doc "The task a row belongs to: the row's own task, or a foreground subagent's parent task."
   @spec owner_for(Tasks.t(), String.t() | nil) :: Entry.t() | nil
   def owner_for(%Tasks{} = tasks, row_id) when is_binary(row_id) do
     Enum.find_value(Tasks.tree(tasks), fn node ->
@@ -146,7 +147,33 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @spec owner(Tasks.t(), Tasks.node_t()) :: Entry.t() | nil
   defp owner(_tasks, %{item: %Entry{} = entry}), do: entry
 
+  defp owner(tasks, %{item: %Subagent{}, parent: parent}) do
+    case Tasks.fetch(tasks, parent) do
+      {:ok, entry} -> entry
+      :error -> nil
+    end
+  end
+
   defp owner(_tasks, %{item: %Starting{}}), do: nil
+
+  @doc "Resolves an Inspect action without dropping a foreground child's invocation."
+  @spec inspect_target(Tasks.t(), String.t() | nil) ::
+          Entry.t() | {pid(), MingaAgent.SessionManager.foreground_identity()} | nil
+  def inspect_target(%Tasks{}, nil), do: nil
+
+  def inspect_target(%Tasks{} = tasks, row_id) when is_binary(row_id) do
+    case Enum.find(Tasks.tree(tasks), &(row_id(&1) == row_id)) do
+      %{item: %Entry{} = entry} ->
+        entry
+
+      %{item: %Subagent{invocation_key: {_, _, _} = key}, parent: parent, parent_task_id: task}
+      when is_binary(task) ->
+        {parent, {task, key}}
+
+      _missing ->
+        nil
+    end
+  end
 
   @doc """
   The lines a request's diff view shows: what it asks, then the preview's lines, within `bound/1`.
@@ -182,6 +209,15 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   def row_id(%{item: %Entry{seq: seq}}), do: "t#{seq}"
   def row_id(%{item: %Starting{id: id}}) when is_binary(id), do: "failed-conversation:" <> id
   def row_id(%{item: %Starting{seq: seq}}), do: "t#{seq}"
+
+  def row_id(%{item: %Subagent{invocation_key: key}, parent_seq: seq, parent_task_id: task})
+      when is_integer(seq) and not is_nil(key) do
+    digest = :crypto.hash(:sha256, :erlang.term_to_binary({task, key}))
+    "t#{seq}.i.#{Base.url_encode64(digest, padding: false)}"
+  end
+
+  def row_id(%{item: %Subagent{id: id}, parent_seq: seq}) when is_integer(seq),
+    do: "t#{seq}.#{id}"
 
   @doc "The row ids in display order, for moving the selection."
   @spec row_ids(Tasks.t()) :: [String.t()]
@@ -234,6 +270,9 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         [start.title, Starting.words(start), state_text(Starting.state(start))],
         query
       )
+
+  defp matches?(%{item: %Subagent{} = child}, query),
+    do: matches_text?([child.title, child.brief, state_text(child.state)], query)
 
   @spec state_text(Entry.state() | nil) :: String.t()
   defp state_text(nil), do: "Starting"
@@ -299,6 +338,31 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       selected?: selected?
     }
   end
+
+  defp row(
+         %{item: %Subagent{} = subagent, depth: depth, parent_task_id: task},
+         id,
+         selected?,
+         last?,
+         now
+       ) do
+    %Row{
+      id: id,
+      depth: depth,
+      last?: last?,
+      state: subagent.state,
+      title: fit(subagent.title),
+      words: Tokens.state_word(subagent.state),
+      age: age(now - subagent.changed_at),
+      actions: child_actions(task, subagent.invocation_key),
+      selected?: selected?
+    }
+  end
+
+  @spec child_actions(String.t() | nil, MingaAgent.Tool.Invocation.key() | nil) ::
+          [TasksDrawer.hint()]
+  defp child_actions(task, {_, _, _}) when is_binary(task), do: [{"i", "Inspect"}]
+  defp child_actions(_task, _key), do: []
 
   # The needs-you row expands, while selected, to show what it is asking.
   @spec detail(Entry.state() | nil, Entry.t(), boolean()) :: [String.t()]

@@ -166,7 +166,7 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
           if action_state?(entry.id) do
             assert model.which_key != nil or Model.open?(model, :picker) or
                      Model.open?(model, :minibuffer) or composer_ready?(model) or
-                     drawer_offers_action?(model) or
+                     drawer_offers_action?(model) or peek_offers_action?(model) or
                      notification_offers_action?(model) or modeline_offers_action?(model) or
                      review_offers_action?(model) or transcript_offers_action?(model),
                    "#{entry.id} shows a state that needs action without offering one: #{Model.signature(model)}"
@@ -248,6 +248,13 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
        do: Enum.any?(rows, &(&1.actions != []))
 
   defp drawer_offers_action?(%Model{}), do: false
+
+  defp peek_offers_action?(%Model{
+         ui: %{subagent_peek: %{pane: %{focused?: true, sending?: false}}}
+       }),
+       do: true
+
+  defp peek_offers_action?(%Model{}), do: false
 
   @spec notification_offers_action?(Model.t()) :: boolean()
   defp notification_offers_action?(%Model{ui: %{notifications: %{items: items}}}) do

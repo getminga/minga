@@ -60,6 +60,7 @@ defmodule MingaEditor.State.Conversations do
   def focused_id(%EditorState{workspace: %{windows: windows}}) do
     case Windows.active_struct(windows) do
       %Window{content: {:agent_chat, id}} when is_binary(id) -> id
+      %Window{content: {:subagent_peek, {parent, _identity}}} -> window_id(windows, parent)
       _ordinary -> nil
     end
   end

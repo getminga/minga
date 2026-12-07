@@ -167,8 +167,7 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case agentComposerSubmit(generation: UInt64, offer: UInt64)
     case agentComposerQueue(generation: UInt64, offer: UInt64, followUp: Bool, target: AgentQueueTarget)
     case agentQueueAction(Wire.AgentQueue.Action, origin: Wire.AgentQueue.Origin, row: Wire.AgentQueue.RowIdentity?, removed: Wire.AgentQueue.RowIdentity?)
-    /// One committed IME text insertion into the displayed Agent composer presentation.
-    case agentComposerText(generation: UInt64, text: String)
+    case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
     case agentOpenQuestion(offer: UInt64)
     case agentStopTurn(AgentStopTarget)
     case agentContinueTurn(AgentStopTarget)

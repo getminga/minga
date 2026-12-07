@@ -75,7 +75,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
   end
 
   defp tokens(provider, messages, opts \\ []) do
-    {:ok, _digest, %RequestCapacity{input: {:upper_bound, tokens}}, _request} =
+    {:ok, _digest, %RequestCapacity{input: {:upper_bound, tokens, _smallest}}, _request} =
       assessed(provider, messages, opts)
 
     tokens
@@ -103,7 +103,9 @@ defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
       body = IO.iodata_to_binary(request.body)
 
       assert digest == :crypto.hash(:sha256, body)
-      assert evidence.input == {:upper_bound, HostedAdmission.upper_bound_tokens(body)}
+      assert {:upper_bound, total, smallest} = evidence.input
+      assert total == HostedAdmission.upper_bound_tokens(body)
+      assert smallest == HostedAdmission.smallest_request(JSON.decode!(body), :anthropic)
     end
 
     test "includes advertised tool schemas" do
@@ -151,6 +153,56 @@ defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
       Context.assistant("", tool_calls: [call]),
       Context.tool_result("call_1", "read_file", result)
     ]
+  end
+
+  describe "the admission decision" do
+    test "a long conversation is admitted when no single item exceeds the window, so it is compacted instead of refused" do
+      long = for n <- 1..40, do: Context.user("turn #{n} " <> String.duplicate("history ", 400))
+      limits = limits(context: 20_000, input: 20_000, output: 4_096, request_output: 1_024)
+
+      {result, _digest, evidence, _request} =
+        assessed(:anthropic, long, [max_tokens: 1_024], limits)
+
+      assert {:upper_bound, total, smallest} = evidence.input
+      assert total > 20_000
+      assert smallest < 2_000
+      assert result == :ok
+    end
+
+    test "one item that cannot fit even after compaction is refused up front, without compaction recovery" do
+      huge = [Context.user(String.duplicate("payload ", 20_000))]
+      limits = limits(context: 20_000, input: 20_000, output: 4_096, request_output: 1_024)
+
+      assert {{:error, {:request_admission_refused, {:item_exceeded, overflow} = reason}}, _, _,
+              _} =
+               assessed(:anthropic, huge, [max_tokens: 1_024], limits)
+
+      assert overflow.item > 20_000
+      assert overflow.context == 20_000
+      refute MingaAgent.Compaction.overflow?({:request_admission_refused, reason})
+    end
+
+    test "the smallest request keeps the instructions and the largest item, on every wire format" do
+      system = String.duplicate("rules ", 2_000)
+      big = String.duplicate("big ", 4_000)
+
+      chat = %{
+        "messages" => [
+          %{"role" => "system", "content" => system},
+          %{"role" => "user", "content" => "small"},
+          %{"role" => "user", "content" => big}
+        ]
+      }
+
+      responses = %{"instructions" => system, "input" => [%{"role" => "user", "content" => big}]}
+      gemini = %{"systemInstruction" => system, "contents" => [%{"parts" => [%{"text" => big}]}]}
+
+      for body <- [chat, responses, gemini] do
+        smallest = HostedAdmission.smallest_request(body, :openai)
+        assert smallest > div(byte_size(system) + byte_size(big), 4)
+        assert smallest < div(byte_size(system) + byte_size(big), 4) + 100
+      end
+    end
   end
 
   describe "images" do
@@ -264,7 +316,7 @@ defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
       opts = Keyword.put(@base_opts, :on_finch_request, hook)
       assert {:error, reason} = ReqLLM.stream_text(@specs.anthropic, user("Hello"), opts)
 
-      assert {:request_admission_refused, :input_limit_exceeded} =
+      assert {:request_admission_refused, {:item_exceeded, %{context: 10, input: 5}}} =
                HostedAdmission.normalize_error(reason)
     end
 

@@ -1,5 +1,9 @@
 defmodule MingaAgent.Session.TaskTurn do
-  @moduledoc "A bounded observation of one admitted task request, never a later turn."
+  @moduledoc """
+  A bounded observation of one admitted task request, never a later turn.
+
+  A request that stops between tool rounds so the conversation can be compacted is resumed by a continuation request; the observation follows that request (`follow/2`) and still reports under the request it was admitted with.
+  """
 
   alias MingaAgent.WorkingFolder
   alias MingaAgent.Event.ToolEnd
@@ -23,6 +27,7 @@ defmodule MingaAgent.Session.TaskTurn do
           recipient: pid(),
           handle: String.t(),
           request_id: String.t(),
+          following: String.t() | nil,
           bytes: non_neg_integer(),
           chunks: [String.t()],
           tools: [tool_result()],
@@ -31,13 +36,30 @@ defmodule MingaAgent.Session.TaskTurn do
         }
   @enforce_keys [:recipient, :handle, :request_id]
   defstruct @enforce_keys ++
-              [bytes: 0, chunks: [], tools: [], checks: @no_checks, truncated: false]
+              [
+                following: nil,
+                bytes: 0,
+                chunks: [],
+                tools: [],
+                checks: @no_checks,
+                truncated: false
+              ]
 
   @spec accepted(target(), String.t()) :: t()
   def accepted({recipient, handle, _launch}, request_id) do
     send(recipient, {:task_turn_accepted, self(), handle, request_id})
     %__MODULE__{recipient: recipient, handle: handle, request_id: request_id}
   end
+
+  @doc "Follows the continuation request that resumes this task's request after a compaction."
+  @spec follow(t(), String.t()) :: t()
+  def follow(%__MODULE__{} = turn, request_id) when is_binary(request_id),
+    do: %{turn | following: request_id}
+
+  @doc "Whether `request_id` is the admitted request or the continuation it follows."
+  @spec observes?(t(), String.t()) :: boolean()
+  def observes?(%__MODULE__{request_id: id, following: following}, request_id),
+    do: request_id == id or request_id == following
 
   @spec append(t(), binary()) :: t()
   def append(%__MODULE__{truncated: true} = turn, _delta), do: turn

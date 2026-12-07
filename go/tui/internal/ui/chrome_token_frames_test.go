@@ -209,6 +209,8 @@ func chromeFrameScenarios() []chromeFrameScenario {
 			return m.renderAgentLifecycleNotice(failed, m.width, 10)
 		}},
 		{"agent_messages", func(m Model) []string {
+			m.chrome[generated.OPGuiAgentChat] = protocol.ChromePayload{AgentChat: chat}
+			m.chrome[generated.OPGuiFocusOwner] = focusOwnerCommand(0, 2).Chrome
 			var lines []string
 			for _, msg := range []protocol.AgentChatMessage{
 				{Kind: agentKindUser, Text: "Explain the chrome token scale"},

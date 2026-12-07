@@ -10,11 +10,15 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   """
 
   alias MingaAgent.Session
+  alias MingaAgent.SessionManager
+  alias MingaEditor.Agent.Arrival
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.ErrorWords
+  alias MingaEditor.Agent.SubagentPeekWorkflow
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
+  alias MingaEditor.FocusOwner
   alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
@@ -52,6 +56,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           | :tasks_back
           | :tasks_clear_filter
 
+  @type child_inspect :: {String.t(), pid(), SessionManager.foreground_identity()}
   @type presented :: {non_neg_integer(), boolean()}
 
   @arming_ms 300
@@ -688,7 +693,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     context = MingaEditor.UI.Prompt.NewTask.context(state)
     state = if focused?(state), do: state, else: open(state)
 
-    MingaEditor.UI.Prompt.NewTask.open(state, context)
+    state
+    |> Arrival.cancel_child_inspect()
+    |> MingaEditor.UI.Prompt.NewTask.open(context)
   end
 
   @doc "Returns focus and Visual selection to the exact invoking source when New Task is canceled."
@@ -848,11 +855,66 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   @spec inspect_row(EditorState.t(), String.t() | nil) :: EditorState.t()
   defp inspect_row(state, row) do
-    case TasksDrawerBuilder.entry_for(state.agent_connection.tasks, row) do
+    case TasksDrawerBuilder.inspect_target(state.agent_connection.tasks, row) do
       %Entry{} = entry -> open_conversation(state, entry)
+      {session, child} -> inspect_child(state, {row, session, child})
       nil -> state
     end
   end
+
+  @spec inspect_child(EditorState.t(), child_inspect()) :: EditorState.t()
+  defp inspect_child(state, {_row, session, {id, _invocation}} = target) do
+    case Conversations.fetch(state, id) do
+      {:ok, %{session: ^session}} ->
+        next = state |> Conversations.open_in_split(id) |> focus()
+
+        case Arrival.defer_child_inspect(next, target) do
+          {:ok, waiting} -> waiting
+          :not_waiting -> finish_child_inspect(next, target, :ready)
+        end
+
+      _unavailable ->
+        child_parent_unavailable(state)
+    end
+  end
+
+  @doc "Completes the selected row's Inspect only while the same drawer action still owns focus."
+  @spec finish_child_inspect(EditorState.t(), child_inspect(), :ready | :unavailable) ::
+          EditorState.t()
+  def finish_child_inspect(%EditorState{} = state, {row, session, child}, outcome) do
+    with %Drawers{selected: ^row, view: :list, pending: nil} <- drawers(state),
+         {^session, ^child} <-
+           TasksDrawerBuilder.inspect_target(state.agent_connection.tasks, row) do
+      case FocusOwner.derive(state) do
+        %{surface: :tasks} -> open_selected_child(state, child, outcome)
+        _elsewhere -> state
+      end
+    else
+      _stale -> state
+    end
+  end
+
+  @spec open_selected_child(
+          EditorState.t(),
+          SessionManager.foreground_identity(),
+          :ready | :unavailable
+        ) :: EditorState.t()
+  defp open_selected_child(state, child, :ready) do
+    case SubagentPeekWorkflow.inspect_current(state, child) do
+      {:ok, opened} -> opened |> close() |> update(&TraditionalState.blur_drawer/1)
+      {:error, :unavailable} -> child_parent_unavailable(state)
+    end
+  end
+
+  defp open_selected_child(state, _child, :unavailable), do: child_parent_unavailable(state)
+
+  @spec child_parent_unavailable(EditorState.t()) :: EditorState.t()
+  defp child_parent_unavailable(state),
+    do:
+      NoticeWorkflow.publish(
+        state,
+        "Cannot open this subagent's parent conversation in this window"
+      )
 
   @doc "Opens the exact task's conversation workspace and reviews its changes."
   @spec review(EditorState.t(), Entry.t()) :: EditorState.t()
@@ -1044,6 +1106,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
          %EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}} = state,
          fun
        ) do
+    state = Arrival.cancel_child_inspect(state)
+
     %{state | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, fun.(shell))}
     |> MingaEditor.Layout.invalidate()
   end

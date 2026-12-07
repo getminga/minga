@@ -16,6 +16,9 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 	case "GuiAgentChatComposerHints":
 		v, n, err := DecodeGuiAgentChatComposerHints(payload, 0, len(payload))
 		return v, n, err
+	case "GuiAgentChatContextUsage":
+		v, n, err := DecodeGuiAgentChatContextUsage(payload, 0, len(payload))
+		return v, n, err
 	case "GuiAgentChatContinueTarget":
 		v, n, err := DecodeGuiAgentChatContinueTarget(payload, 0, len(payload))
 		return v, n, err
@@ -210,6 +213,9 @@ func GoldenDecode(name string, payload []byte) (any, int, error) {
 		return v, n, err
 	case "GuiStatusBarSelection":
 		v, n, err := DecodeGuiStatusBarSelection(payload, 0, len(payload))
+		return v, n, err
+	case "GuiSubagentPeekFields":
+		v, n, err := DecodeGuiSubagentPeekFields(payload, 0, len(payload))
 		return v, n, err
 	case "GuiSurfaceLayoutPlacements":
 		v, n, err := DecodeGuiSurfaceLayoutPlacements(payload, 0, len(payload))

@@ -57,8 +57,8 @@ struct AgentWorkspaceNarrowLayoutTests {
         #expect(pane == CGRect(x: left, y: 0, width: 427 - left, height: 537))
     }
 
-    @Test("Side-by-side conversation panes stay in their own committed split bounds")
-    func conversationBesideAnotherPane() {
+    @Test("Parent conversation and child peek stay in their own committed split bounds")
+    func conversationBesidePeek() {
         let geometry = ConversationPaneGeometry(cellWidth: 8, rowPitch: 20, columns: 52, rows: 35,
                                                 verticalSeparators: [.init(col: 28, startRow: 15, endRow: 34)])
         let viewport = CGSize(width: 420, height: 711)

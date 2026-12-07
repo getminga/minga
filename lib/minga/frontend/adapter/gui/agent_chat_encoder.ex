@@ -51,6 +51,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_composer_hints 0x10
   @section_chat_continue_target 0x11
   @section_chat_conversation_title 0x12
+  @section_chat_context_usage 0x13
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -131,6 +132,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_lifecycle_section(model)
       |> add_composer_hints_section(model.composer_hints)
       |> add_conversation_title_section(model.title)
+      |> add_context_usage_section(model.context_usage)
 
     sections =
       case model.prompt_presentation do
@@ -163,6 +165,18 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_conversation_title, payload) | sections]
+  end
+
+  @spec add_context_usage_section([binary()], AgentChat.context_usage() | nil) :: [binary()]
+  defp add_context_usage_section(sections, nil), do: sections
+
+  defp add_context_usage_section(sections, {label, detail}) do
+    payload =
+      %{label: label, detail: detail}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_context_usage()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_context_usage, payload) | sections]
   end
 
   @spec add_composer_hints_section([binary()], [AgentChat.composer_hint()]) :: [binary()]

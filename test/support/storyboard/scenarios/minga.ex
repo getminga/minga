@@ -11,7 +11,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   alias Minga.Test.Storyboard.Scenarios.Edit
   alias Minga.Test.Storyboard.Session
 
-  @selected_child "Read the usage-limit fixtures"
+  @peek_conversation [
+    open?: true,
+    peek?: true,
+    turn: :working,
+    prompt: "Review the marketing site for unfair claims and unnecessary jargon."
+  ]
+
+  @selected_child "Fact-Check Auditor"
 
   # The conversation the factory seeds: your message, Minga's answer, and three
   # finished tool steps, before the turn that is working. A stopped conversation
@@ -87,6 +94,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   # Direct captures of the seeded conversation wait for its turn in Registry.drive/2.
   defp conversation?(%Model{conversation: %{status: status}} = model, turn) do
     Model.open?(model, :agent_chat) and not match?(%{surface: :queue}, model.focus) and
+      not Model.open?(model, :subagent_peek) and
       status == :stopped == (turn == :stopped)
   end
 
@@ -260,10 +268,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             &assert_focus(&1, :editor)
           ),
           Check.new("tasks is shown", &assert_keys_shown(&1, ["a"])),
-          Check.new(
-            "conversation and review fit on one panel",
-            &assert_keys_shown(&1, ["v", "r", "W", "A"])
-          ),
+          Check.new("conversation, review and inspect fit on one panel", fn model ->
+            model
+            |> assert_keys_shown(["v", "r", "i", "W", "A"])
+            |> assert_leaf("i", "Inspect subagent")
+          end),
           Check.new("Queue ›, Context › and Session › are groups", fn model ->
             model
             |> assert_group("q", "Queue")
@@ -285,22 +294,22 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.tasks.child_selected",
-        start: [tasks: @asking_tasks],
-        reach: "1 SPC a a j j j",
+        start: [conversation: @peek_conversation],
+        reach: "esc esc SPC a a j j",
         click_reach: [
           {:gui_action, {:execute_command, "agent_tasks"}},
           {:tasks_row, @selected_child, "select"}
         ],
         recognize: &child_selected?/1,
         checks: [
-          Check.new("the second child agent offers its own Inspect action", fn model ->
+          Check.new("the second foreground child offers its own Inspect action", fn model ->
             drawer = model.ui.tasks_drawer
             assert drawer.focused?
 
-            assert %{depth: 1, title: @selected_child, actions: [{"i", "Inspect"} | _]} =
+            assert %{depth: 1, title: @selected_child, actions: [{"i", "Inspect"}]} =
                      Minga.RenderModel.UI.TasksDrawer.selected(drawer)
 
-            assert Enum.any?(drawer.rows, &(&1.title == "Fact-check the reset times"))
+            assert Enum.any?(drawer.rows, &(&1.title == "Editorial and Jargon Roaster"))
             model
           end)
         ]
@@ -772,6 +781,38 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             )
           )
         ])
+      ),
+      Entry.built("minga.subagent.peek",
+        start: [conversation: @peek_conversation],
+        reach: "esc esc SPC a i",
+        click_reach: [{:subagent_started, "Started Editorial and Jargon Roaster"}],
+        recognize: &Model.open?(&1, :subagent_peek),
+        checks: [
+          Check.new("the report stays beside its parent with the brief folded", fn model ->
+            peek = model.ui.subagent_peek
+            assert peek.pane.focused?
+            assert model.focus.window_id == peek.pane.window_id
+            assert peek.pane.index == 1
+            assert length(peek.pane.siblings) == 4
+            assert peek.pane.title == "Editorial and Jargon Roaster"
+            assert peek.pane.state == :done
+
+            assert peek.pane.result ==
+                     "Lead with what the editor does for the reader. Replace unsupported comparisons with measured startup numbers."
+
+            assert Enum.map(peek.pane.siblings, fn {_, title, _} -> title end) == [
+                     "Editorial and Jargon Roaster",
+                     "Fact-Check Auditor",
+                     "Competitive Fairness Critic",
+                     "Technical Change Skeptic"
+                   ]
+
+            refute peek.pane.brief_open?
+            assert Model.open?(model, :agent_chat)
+            assert Enum.any?(peek.steps, &match?({_, _, _, "1 of 4 reports in"}, &1))
+            model
+          end)
+        ]
       ),
       Entry.built("minga.hover.attribution",
         start: review_start(),

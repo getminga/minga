@@ -272,6 +272,10 @@ defmodule Minga.Protocol.Opcodes do
   def gui_tasks_drawer, do: 0xAC
   @spec gui_agent_queue() :: non_neg_integer()
   def gui_agent_queue, do: 0xAE
+  @spec gui_subagent_peek() :: non_neg_integer()
+  def gui_subagent_peek, do: 0xAF
+  @spec gui_subagent_peek_transcript() :: non_neg_integer()
+  def gui_subagent_peek_transcript, do: 0xB0
   @spec gui_act_menu() :: non_neg_integer()
   def gui_act_menu, do: 0xB1
   @spec gui_file_location_action() :: non_neg_integer()
@@ -437,8 +441,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_agent_continue_turn, do: 0x75
   @spec gui_action_agent_queue_action() :: non_neg_integer()
   def gui_action_agent_queue_action, do: 0x76
-  @spec gui_action_agent_composer_text() :: non_neg_integer()
-  def gui_action_agent_composer_text, do: 0x77
+  @spec gui_action_subagent_peek_action() :: non_neg_integer()
+  def gui_action_subagent_peek_action, do: 0x77
   @spec gui_action_act_menu_action() :: non_neg_integer()
   def gui_action_act_menu_action, do: 0x78
   @spec gui_action_review_ribbon_act() :: non_neg_integer()

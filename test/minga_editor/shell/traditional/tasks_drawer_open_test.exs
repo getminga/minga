@@ -5,11 +5,15 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
+  alias Minga.Protocol.Opcodes
+  alias MingaAgent.Event.ToolStart
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
   alias MingaEditor.Agent.ConversationWorkflow
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Frontend.Protocol.GUI
   alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -124,7 +128,76 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     refute Drawers.showing?(drawers(state), :tasks)
   end
 
-  defp connect(state, record, session) do
+  test "Inspect reports a missing parent conversation without leaving the drawer" do
+    state = unplaced_child()
+    row = child_row(state, "Audit the previous draft")
+    next = TasksDrawerWorkflow.click(state, row, "i")
+
+    assert TasksDrawerWorkflow.focused?(next)
+    assert next.workspace.windows == state.workspace.windows
+    assert NoticeWorkflow.message(next) =~ "parent conversation in this window"
+  end
+
+  test "a delayed Inspect click cannot act on a new child after the old row disappears" do
+    state = unplaced_child()
+    vanished = child_row(state, "Audit the previous draft")
+
+    state =
+      state
+      |> connect("new-record")
+      |> observe_child("Audit the previous draft")
+
+    replacement = child_row(state, "Audit the previous draft")
+    assert replacement != vanished
+    state = TasksDrawerWorkflow.select(state, replacement)
+
+    next = TasksDrawerWorkflow.click(state, vanished, "i")
+    assert TasksDrawerWorkflow.focused?(next)
+    assert NoticeWorkflow.message(next) == NoticeWorkflow.message(state)
+    assert drawers(next).selected == replacement
+  end
+
+  test "the drawer and click wire preserve a child whose provider call id is too long for a row id" do
+    call = String.duplicate("x", 512)
+    state = unplaced_child(call)
+
+    model =
+      TasksDrawerBuilder.build(
+        state.agent_connection.tasks,
+        drawers(state),
+        System.os_time(:millisecond),
+        true,
+        TraditionalState.tasks_cover_title(state.shell_runtime.state)
+      )
+
+    [%{depth: 0}, %{depth: 1, id: row, actions: [{"i", "Inspect"}]}] = model.rows
+    size = byte_size(row)
+    assert size <= 255
+
+    assert :binary.match(TasksDrawerEncoder.encode_command(model), <<size, row::binary>>) !=
+             :nomatch
+
+    assert {:ok, {:tasks_drawer_action, {:click, ^row, "i"}, {0, false}}} =
+             GUI.decode_gui_action(
+               Opcodes.gui_action_tasks_drawer_action(),
+               <<0, 0::64, size, row::binary, 1, "i">>
+             )
+
+    assert {pid, {"old-record", {"request", "checkpoint", ^call}}} =
+             TasksDrawerBuilder.inspect_target(state.agent_connection.tasks, row)
+
+    assert pid == self()
+  end
+
+  defp unplaced_child(call \\ "Audit the previous draft") do
+    ScopedInputHelpers.base_state(keymap_scope: :editor, agentic_active: false)
+    |> TaskWorkflow.follow(self(), title: "Review the draft")
+    |> connect("old-record")
+    |> observe_child(call)
+    |> TasksDrawerWorkflow.open()
+  end
+
+  defp connect(state, record, session \\ self()) do
     facts = %ConnectionSnapshot{
       target: ConnectionTarget.new(session, record, nil, make_ref()),
       credential_readiness: :configured,
@@ -135,6 +208,17 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     }
 
     TaskWorkflow.observe(state, session, {:connection_changed, facts})
+  end
+
+  defp observe_child(state, title) do
+    event = %ToolStart{
+      name: "subagent",
+      tool_call_id: title,
+      invocation_key: {"request", "checkpoint", title},
+      args: %{"task" => title}
+    }
+
+    TaskWorkflow.observe(state, self(), {:tool_started, event})
   end
 
   defp child_row(state, title) do

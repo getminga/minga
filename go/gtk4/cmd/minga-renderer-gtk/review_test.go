@@ -198,6 +198,16 @@ func TestReviewDecisionKeyConsumesRepeatAndUndrawnOffer(t *testing.T) {
 	}
 }
 
+func TestReviewEmptyLetsNewTaskLeaderThrough(t *testing.T) {
+	var sent [][]byte
+	f := frontend{send: func(packet []byte) bool { sent = append(sent, packet); return true }}
+	f.scene.reviews = map[uint16]reviewState{7: {Target: reviewTarget{Window: 7, Generation: 9, Offer: 10}, EmptyActions: 2}}
+	f.scene.chrome = map[byte]protocol.ChromePayload{generated.OPGuiFocusOwner: {FocusOwner: generated.GuiFocusOwnerFields{WindowID: 7}}}
+	if f.reviewKey('n', 0, false) || len(sent) != 0 {
+		t.Fatal("empty Review swallowed a global leader continuation")
+	}
+}
+
 func TestReviewFitExcludesStationaryChromeAndFloorsOnlyOnce(t *testing.T) {
 	target := reviewTarget{Window: 7, Generation: 9, Offer: 10}
 	if got := measureReview(target, 266, 121, 8, 24, 2); got != (reviewFit{window: 7, generation: 9, cols: 31, rows: 3}) {

@@ -141,7 +141,7 @@ defmodule MingaAgent.Session do
   @type compaction_trigger :: :manual | :auto | :overflow
 
   @typedoc """
-  A running compaction. `waiters` are answered when it settles, `deferred` holds calls that would have started a turn, newest first, and `then` is `:retry` when an overflowed request is retried once after success.
+  A running compaction. `waiters` are answered when it settles, `deferred` holds calls that would have started a turn, newest first, and `then` says what runs after it: `:retry` retries an overflowed request once after success, `:resume` continues a turn that stopped between tool rounds so the compaction could run, and `:release_queue` sends the prompts that were queued behind the turn.
   """
   @type compaction_run :: %{
           task: Task.t(),
@@ -153,7 +153,28 @@ defmodule MingaAgent.Session do
           line_id: pos_integer(),
           waiters: [GenServer.from()],
           deferred: [{term(), GenServer.from()}],
-          then: :none | :retry
+          then: compaction_then()
+        }
+
+  @typedoc "What runs after a compaction settles (see `t:compaction_run/0`)."
+  @type compaction_then :: :none | :retry | {:resume, Request.t()} | :release_queue
+
+  @typedoc """
+  How full the conversation's context is, as `context_usage/1` reports it.
+
+  `tokens` is `reported_tokens` (the provider's total for the last trusted response) plus `estimated_tokens` (characters / 4 for the `estimated_messages` after it). `context_window` is `nil` when the model's limit is unknown, and then so is `compacts_above`.
+  """
+  @type context_usage :: %{
+          tokens: non_neg_integer(),
+          reported_tokens: non_neg_integer(),
+          estimated_tokens: non_neg_integer(),
+          reported?: boolean(),
+          messages: non_neg_integer(),
+          estimated_messages: non_neg_integer(),
+          context_window: pos_integer() | nil,
+          reserve_tokens: non_neg_integer(),
+          auto_compaction?: boolean(),
+          compacts_above: non_neg_integer() | nil
         }
 
   @typedoc "Internal session state."
@@ -185,6 +206,11 @@ defmodule MingaAgent.Session do
           stopped_request_id: String.t() | nil,
           admission: admission() | nil,
           task_turn: TaskTurn.t() | nil,
+          subagent_handback:
+            {pid(), reference(), String.t() | nil}
+            | {pid(), reference(), String.t() | :dispatching | nil, [binary()]}
+            | nil,
+          foreground_subagent?: boolean(),
           transcript: Transcript.t(),
           continuation: Continuation.t(),
           checklist: Checklist.t(),
@@ -212,7 +238,8 @@ defmodule MingaAgent.Session do
           hook_task_supervisor: GenServer.server(),
           compaction: compaction_run() | nil,
           compaction_skip_revision: non_neg_integer() | nil,
-          overflow_recovery: nil | :pending | :retried,
+          round_compaction_floor: {non_neg_integer(), non_neg_integer()} | nil,
+          overflow_recovery: nil | :pending | :retried | :exhausted,
           session_store_dir: String.t() | nil,
           session_manager: pid() | nil,
           created_at: DateTime.t(),
@@ -495,6 +522,13 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :subagent_context, 15_000)
   end
 
+  @doc "Returns the provider context of this worker's live admitted subagent call."
+  @spec admitted_subagent_context(GenServer.server(), String.t(), Invocation.t()) ::
+          {:ok, subagent_context()} | {:error, term()}
+  def admitted_subagent_context(session, task_id, %Invocation{} = invocation) do
+    GenServer.call(session, {:admitted_subagent_context, task_id, invocation}, 15_000)
+  end
+
   @doc "Records the ordered file plan before any file is applied."
   @spec plan_workspace_edit(GenServer.server(), Invocation.t(), [String.t()]) ::
           :ok | {:error, :stale_invocation}
@@ -507,6 +541,24 @@ defmodule MingaAgent.Session do
           {:ok, Admission.t()} | {:error, :stale_invocation}
   def register_live_effect(session, %Invocation{} = invocation, owner, effect) do
     GenServer.call(session, {:register_live_effect, invocation, owner, effect}, :infinity)
+  end
+
+  @doc "Runs one foreground child only for the caller's live admitted invocation."
+  @spec run_admitted_subagent(
+          GenServer.server(),
+          String.t(),
+          Invocation.t(),
+          String.t(),
+          keyword(),
+          keyword()
+        ) ::
+          {:ok, String.t(), MingaAgent.Subagent.Worktree.t() | nil} | {:error, term()}
+  def run_admitted_subagent(session, task_id, invocation, brief, session_opts, opts) do
+    GenServer.call(
+      session,
+      {:run_admitted_subagent, task_id, invocation, brief, session_opts, opts},
+      :infinity
+    )
   end
 
   @doc "Returns the conversation messages."
@@ -1181,6 +1233,10 @@ defmodule MingaAgent.Session do
   @spec broker_detach(GenServer.server(), pid() | {pid(), binary()}) ::
           :ok | {:error, :not_driver}
   def broker_detach(session, authority), do: GenServer.call(session, {:broker_detach, authority})
+
+  @doc "Reports how full the conversation's context is (see `t:context_usage/0`)."
+  @spec context_usage(GenServer.server()) :: context_usage()
+  def context_usage(session), do: GenServer.call(session, :context_usage)
 
   @doc """
   Compacts the conversation now and answers when the compacted history is saved.
@@ -1877,6 +1933,8 @@ defmodule MingaAgent.Session do
       stopped_request_id: nil,
       admission: nil,
       task_turn: nil,
+      subagent_handback: Keyword.get(opts, :subagent_handback),
+      foreground_subagent?: Keyword.get(opts, :foreground_subagent?, false),
       transcript:
         Transcript.new(
           [Message.system(initial_system_message(timestamp, Keyword.get(opts, :startup_notice)))],
@@ -1917,6 +1975,7 @@ defmodule MingaAgent.Session do
       hook_task_supervisor: Keyword.get(opts, :hook_task_supervisor, Minga.Eval.TaskSupervisor),
       compaction: nil,
       compaction_skip_revision: nil,
+      round_compaction_floor: nil,
       overflow_recovery: nil,
       session_store_dir: Keyword.get(opts, :session_store_dir),
       session_manager: Keyword.get(opts, :session_manager),
@@ -2121,6 +2180,10 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp session_call({:send_prompt, content}, _from, %{subagent_handback: {_, _, nil}} = state) do
+    handle_prompt({content, nil}, :steering, state)
+  end
+
   defp session_call({:send_prompt, content}, _from, state) do
     handle_prompt(prompt_input(content), :steering, state)
   end
@@ -2165,10 +2228,41 @@ defmodule MingaAgent.Session do
   defp session_call(
          {:send_prompt_for_id, session_id, content},
          _from,
+         %{session_id: session_id, foreground_subagent?: true, session_manager: manager} = state
+       ) do
+    case SessionManager.authorize_foreground_prompt(manager, session_id) do
+      :ok -> handle_prompt(prompt_input(content), :steering, state)
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp session_call(
+         {:send_prompt_for_id, session_id, content},
+         _from,
          %{session_id: session_id} = state
        ) do
     handle_prompt(prompt_input(content), :steering, state)
   end
+
+  defp session_call(
+         {:start_foreground_brief, id, ref, content},
+         _from,
+         %{session_id: id, subagent_handback: {manager, ref, nil, []}} = state
+       ) do
+    state = %{state | subagent_handback: {manager, ref, :dispatching, []}}
+
+    case handle_prompt({content, nil}, :steering, state) do
+      {:reply, {:error, reason}, next}
+      when reason in [:provider_not_ready, :credentials_pending] ->
+        {:reply, {:error, reason}, %{next | subagent_handback: {manager, ref, nil, []}}}
+
+      outcome ->
+        outcome
+    end
+  end
+
+  defp session_call({:start_foreground_brief, _id, _ref, _content}, _from, state),
+    do: {:reply, {:error, :stale_subagent_brief}, state}
 
   defp session_call({:send_attached_prompt, record_id, shown, content}, {caller, _tag}, state)
        when node(caller) == node() do
@@ -2450,7 +2544,7 @@ defmodule MingaAgent.Session do
   defp session_call(:jobs, _from, state), do: {:reply, JobLedger.list(state.job_ledger), state}
 
   defp session_call({:spawn_children, _context, _tasks}, _from, state)
-       when state.background_subagent,
+       when state.background_subagent or state.foreground_subagent?,
        do: {:reply, {:error, :child_cannot_spawn}, state}
 
   defp session_call({:spawn_children, context, tasks}, _from, state) do
@@ -2505,6 +2599,9 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp session_call({:load_session, _id, _origin}, _from, %{foreground_subagent?: true} = state),
+    do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
+
   defp session_call({:load_session, _id, origin_id}, _from, state)
        when is_binary(origin_id) and origin_id != state.session_id,
        do: {:reply, {:error, :stale_session}, state}
@@ -2521,6 +2618,13 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp session_call(
+         {:import_legacy_session, _id, _origin},
+         _from,
+         %{foreground_subagent?: true} = state
+       ),
+       do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
+
   defp session_call({:import_legacy_session, _id, origin_id}, _from, state)
        when is_binary(origin_id) and origin_id != state.session_id,
        do: {:reply, {:error, :stale_session}, state}
@@ -2535,7 +2639,7 @@ defmodule MingaAgent.Session do
   defp session_call(
          {:copy_legacy_session, id, origin},
          {caller, _},
-         %{session_id: origin} = state
+         %{session_id: origin, foreground_subagent?: false} = state
        )
        when node(caller) == node() and is_binary(id) and is_binary(origin) do
     result =
@@ -2886,6 +2990,9 @@ defmodule MingaAgent.Session do
       {:error, :not_driver} = error -> {:reply, error, state}
     end
   end
+
+  defp session_call(:context_usage, _from, state),
+    do: {:reply, context_usage_report(state), state}
 
   defp session_call({:compact, focus}, from, state), do: request_compaction(state, focus, from)
 
@@ -3273,7 +3380,7 @@ defmodule MingaAgent.Session do
            Continuation.checkpoint_tool_group(state.continuation, request_id, messages, calls),
          {:ok, committed} <-
            commit_effect_snapshot(state, %{state | continuation: continuation}) do
-      {:reply, {:ok, checkpoint_id}, committed}
+      {:reply, {:ok, checkpoint_id}, broadcast_context_usage(committed, messages)}
     else
       {:error, reason} ->
         {:reply, {:error, {:tool_checkpoint_failed, reason}}, state}
@@ -3328,6 +3435,51 @@ defmodule MingaAgent.Session do
         {:reply, error, state}
     end
   end
+
+  defp session_call(
+         {:admitted_subagent_context, task_id, %Invocation{name: "subagent"} = invocation},
+         {worker, _tag},
+         %{session_id: task_id, session_manager: manager} = state
+       )
+       when is_pid(manager) do
+    case live_admitted_invocation(state, invocation, worker) do
+      :ok -> {:reply, {:ok, build_subagent_context(state)}, state}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp session_call({:admitted_subagent_context, _task_id, _invocation}, _from, state),
+    do: {:reply, {:error, :subagent_owner_unavailable}, state}
+
+  defp session_call(
+         {:run_admitted_subagent, task_id, %Invocation{name: "subagent"} = invocation, brief,
+          session_opts, opts},
+         {worker, _} = worker_from,
+         %{session_id: task_id, session_manager: manager} = state
+       )
+       when is_pid(manager) do
+    with :ok <- live_admitted_invocation(state, invocation, worker),
+         :ok <-
+           SessionManager.admit_foreground_subagent(
+             manager,
+             {task_id, Invocation.key(invocation)},
+             worker_from,
+             brief,
+             session_opts,
+             opts
+           ) do
+      {:noreply, state}
+    else
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp session_call(
+         {:run_admitted_subagent, _task_id, _invocation, _brief, _session_opts, _opts},
+         _from,
+         state
+       ),
+       do: {:reply, {:error, :subagent_owner_unavailable}, state}
 
   defp session_call({:checklist_invocation, %Invocation{} = invocation}, {worker, _}, state) do
     reply_to_checklist_invocation(state, invocation, worker)
@@ -3433,7 +3585,7 @@ defmodule MingaAgent.Session do
          changes,
          {request_id, _, tool_call_id} = identity,
          result_message,
-         _worker
+         worker
        ) do
     source = completed_effect_source(state.continuation, changes, identity, result_message)
 
@@ -3450,6 +3602,8 @@ defmodule MingaAgent.Session do
       {:ok, committed} ->
         committed =
           retire_completed_approval(committed, request_id, tool_call_id, result_message, :saved)
+
+        acknowledge_foreground_report(committed, identity, worker)
 
         entries =
           Map.delete(
@@ -3498,6 +3652,24 @@ defmodule MingaAgent.Session do
   end
 
   defp completed_effect_source(_continuation, _changes, _identity, _result), do: nil
+
+  @spec acknowledge_foreground_report(state(), Invocation.key(), pid()) :: :ok
+  defp acknowledge_foreground_report(%{session_manager: manager} = state, identity, worker)
+       when is_pid(manager) do
+    case Map.get(state.tool_authority.invocations, identity) do
+      %{invocation: %Invocation{name: "subagent"}, worker: ^worker} ->
+        SessionManager.acknowledge_foreground_report(
+          manager,
+          {state.session_id, identity},
+          worker
+        )
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp acknowledge_foreground_report(_state, _identity, _worker), do: :ok
 
   @spec retain_file_change([FileChange.t()], FileChange.identity(), FileChange.t() | nil) ::
           {:ok, [FileChange.t()]} | {:error, :file_change_identity_conflict}
@@ -5118,6 +5290,7 @@ defmodule MingaAgent.Session do
       |> cancel_compaction()
       |> interrupt_live_effects(cause)
       |> settle_active_task_turn(:stopped, "The task was #{cause}.")
+      |> fail_subagent_handback("Subagent's initial request was #{cause}.")
       |> remember_stopped_request(cause)
       |> cancel_admission(interrupted_admission(state.admission, cause))
       |> cancel_waiting_tool(source_execution)
@@ -5243,11 +5416,20 @@ defmodule MingaAgent.Session do
         {state, boundary_result} = persist_completed_boundary(state)
 
         case {outcome_result, boundary_result} do
+          {:accepted, :ok} when outcome.yielded? ->
+            lift_usage_limit(state)
+
+            state
+            |> broadcast_context_usage(state.continuation.messages)
+            |> hold_for_round_compaction(completing, source_request)
+
           {:accepted, :ok} ->
             lift_usage_limit(state)
 
             %{state | overflow_recovery: nil}
+            |> broadcast_context_usage(state.continuation.messages)
             |> settle_task_turn(source_request, :done, nil)
+            |> settle_subagent_handback(source_request)
             |> finish_provider_turn(completing)
 
           {:accepted, {:error, _reason}} ->
@@ -5282,22 +5464,62 @@ defmodule MingaAgent.Session do
   @spec settle_task_turn(state(), Request.t() | nil, :done | :failed | :stopped, String.t() | nil) ::
           state()
   defp settle_task_turn(
-         %{task_turn: %TaskTurn{request_id: id} = task} = state,
+         %{task_turn: %TaskTurn{} = task} = state,
          %Request{request_id: id},
          status,
          message
        ) do
-    TaskTurn.settle(task, status, message)
-    %{state | task_turn: nil}
+    if TaskTurn.observes?(task, id) do
+      TaskTurn.settle(task, status, message)
+      %{state | task_turn: nil}
+    else
+      state
+    end
   end
 
   defp settle_task_turn(state, _request, _status, _message), do: state
+
+  @spec settle_subagent_handback(state(), Request.t() | nil) :: state()
+  defp settle_subagent_handback(
+         %{subagent_handback: {manager, ref, request_id, deltas}} = state,
+         %Request{request_id: request_id}
+       ) do
+    text = deltas |> Enum.reverse() |> IO.iodata_to_binary()
+    send(manager, {:foreground_subagent_handback, state.session_id, self(), ref, {:ok, text}})
+    %{state | subagent_handback: nil}
+  end
+
+  defp settle_subagent_handback(
+         %{subagent_handback: {recipient, ref, request_id}} = state,
+         %Request{request_id: request_id}
+       ) do
+    send(recipient, {:subagent_handback, self(), ref})
+    %{state | subagent_handback: nil}
+  end
+
+  defp settle_subagent_handback(state, _request), do: state
+
+  @spec fail_subagent_handback(state(), String.t()) :: state()
+  defp fail_subagent_handback(
+         %{subagent_handback: {manager, ref, _request_id, _}} = state,
+         message
+       ) do
+    send(
+      manager,
+      {:foreground_subagent_handback, state.session_id, self(), ref, {:error, message}}
+    )
+
+    %{state | subagent_handback: nil}
+  end
+
+  defp fail_subagent_handback(state, _message), do: state
 
   @spec fail_completed_turn(state(), TurnExecution.t(), String.t()) :: state()
   defp fail_completed_turn(state, completing, message) do
     execution = TurnExecution.fail(completing, message)
 
     state
+    |> fail_subagent_handback(message)
     |> mark_unsaved_active_tools()
     |> notify_hooks(:error, message)
     |> announce_turn_status(execution)
@@ -5314,6 +5536,7 @@ defmodule MingaAgent.Session do
     execution = TurnExecution.fail(completing, message)
 
     state
+    |> fail_subagent_handback(message)
     |> mark_unsaved_active_tools()
     |> announce_turn_status(execution)
     |> notify_messages_changed()
@@ -5762,7 +5985,12 @@ defmodule MingaAgent.Session do
       {:send_next, contents, execution} ->
         dispatch_notification(state, :complete, completion_notification(state))
         authored_text = TurnExecution.queued_authored_text(completing, :next_turn)
-        state |> dispatch_stop() |> send_queued_turn(contents, authored_text, execution)
+        state = dispatch_stop(state)
+
+        case compact_before_queue(state, completing) do
+          {:ok, compacting} -> compacting
+          {:send, state} -> send_queued_turn(state, contents, authored_text, execution)
+        end
     end
   end
 
@@ -5798,6 +6026,7 @@ defmodule MingaAgent.Session do
     state =
       state
       |> settle_active_task_turn(:failed, message)
+      |> fail_subagent_handback(message)
       |> interrupt_execution_approval(source_execution)
       |> interrupt_question()
       |> abort_active_tools(source_execution, true)
@@ -6022,6 +6251,11 @@ defmodule MingaAgent.Session do
       event.tool_call_id
       |> ToolCall.new(event.name, event.args, event.invocation_key)
       |> ToolCall.set_auto_approved_scope(scope)
+
+    event =
+      if event.name == "subagent" and event.invocation_key,
+        do: %{event | entry_id: state.transcript.next_id},
+        else: event
 
     state = append_msg(state, {:tool_call, tool_call})
 
@@ -6349,6 +6583,10 @@ defmodule MingaAgent.Session do
   defp handle_prompt(content, kind, state, draft_revision \\ :preserve, reply_to \\ nil)
 
   @typep prompt_reply :: GenServer.from() | {GenServer.from(), TaskTurn.target()} | nil
+
+  defp handle_prompt(_content, _kind, %{subagent_handback: {_, _, nil, _}} = state, _draft, _to) do
+    {:reply, {:error, :subagent_initial_request_active}, state}
+  end
 
   defp handle_prompt(_content, _kind, %{credential_readiness: :checking} = state, _draft, _to) do
     {:reply, {:error, :credentials_pending}, state}
@@ -7005,6 +7243,7 @@ defmodule MingaAgent.Session do
           |> record_user_message_event(user_message)
           |> announce_first_goal(first_goal)
           |> notify_messages_changed()
+          |> bind_subagent_handback(request)
           |> bind_task_turn(request, target)
 
         dispatch_new_turn_request(admitted, request, execution, target)
@@ -7031,6 +7270,23 @@ defmodule MingaAgent.Session do
        do: {:reply, reply, settle_task_turn(state, request, :failed, format_error(reason))}
 
   defp settle_task_dispatch_failure(reply, _request), do: reply
+
+  @spec bind_subagent_handback(state(), Request.t()) :: state()
+  defp bind_subagent_handback(
+         %{subagent_handback: {manager, ref, :dispatching, deltas}} = state,
+         %Request{request_id: request_id}
+       ) do
+    %{state | subagent_handback: {manager, ref, request_id, deltas}}
+  end
+
+  defp bind_subagent_handback(
+         %{subagent_handback: {recipient, ref, nil}} = state,
+         %Request{request_id: request_id}
+       ) do
+    %{state | subagent_handback: {recipient, ref, request_id}}
+  end
+
+  defp bind_subagent_handback(state, _request), do: state
 
   # The first prompt of an untitled conversation is its goal; the tasks drawer names the task by it.
   @spec first_goal(state(), Message.t()) :: String.t() | nil
@@ -7136,6 +7392,17 @@ defmodule MingaAgent.Session do
 
   # ── Event handling ──────────────────────────────────────────────────────────
 
+  @spec retain_subagent_delta(state(), binary()) :: state()
+  defp retain_subagent_delta(
+         %{subagent_handback: {manager, ref, request_id, deltas}} = state,
+         delta
+       )
+       when is_binary(request_id) do
+    %{state | subagent_handback: {manager, ref, request_id, [delta | deltas]}}
+  end
+
+  defp retain_subagent_delta(state, _delta), do: state
+
   @spec retain_task_delta(state(), binary()) :: state()
   defp retain_task_delta(%{task_turn: %TaskTurn{} = task} = state, delta),
     do: %{state | task_turn: TaskTurn.append(task, delta)}
@@ -7165,6 +7432,7 @@ defmodule MingaAgent.Session do
 
   defp handle_provider_event(%Event.TextDelta{delta: delta}, state) do
     state
+    |> retain_subagent_delta(delta)
     |> retain_task_delta(delta)
     |> Map.update!(:transcript, &Transcript.append_stream_tail(&1, :assistant, [delta]))
     |> broadcast({:text_delta, delta})
@@ -7846,6 +8114,10 @@ defmodule MingaAgent.Session do
 
   defp notice_wake_ready?(%{provider: provider}) when ProviderLifecycle.is_detached(provider),
     do: false
+
+  # A held turn waits for its compaction to resume or release it; notices wait with it and are
+  # delivered when the compaction settles.
+  defp notice_wake_ready?(%{compaction: %{}}), do: false
 
   defp notice_wake_ready?(
          %{continuation: %Continuation{active_request: nil, tool_checkpoint: nil}} = state
@@ -10450,6 +10722,9 @@ defmodule MingaAgent.Session do
 
   @spec attach_provider_process(state(), pid()) :: state()
   defp attach_provider_process(state, pid) do
+    # Register before unlinking, so a stop during attachment still drains the provider.
+    if state.foreground_subagent?, do: notify_provider_attachment(state, pid)
+
     Process.unlink(pid)
     monitor_ref = Process.monitor(pid)
 
@@ -10470,7 +10745,9 @@ defmodule MingaAgent.Session do
 
   @spec finish_provider_attachment(state()) :: state()
   defp finish_provider_attachment(state) do
-    notify_provider_attachment(state, ProviderLifecycle.pid(state.provider))
+    if not state.foreground_subagent? do
+      notify_provider_attachment(state, ProviderLifecycle.pid(state.provider))
+    end
 
     state = clear_provider_start_error(state)
     state = %{state | connection: Connection.provider_recovered(state.connection)}
@@ -11406,7 +11683,10 @@ defmodule MingaAgent.Session do
   defp snapshot_write_mode(_previous, _candidate, mode), do: mode
 
   @spec begin_native_dispatch(state(), pid(), String.t(), Dispatch.source()) ::
-          {:reply, {:ok, Dispatch.t(), [ReqLLM.Message.t()]} | {:error, term()}, state()}
+          {:reply,
+           {:ok, Dispatch.t(), [ReqLLM.Message.t()]}
+           | {:compact, [ReqLLM.Message.t()]}
+           | {:error, term()}, state()}
   defp begin_native_dispatch(state, worker, request_id, source) do
     {steering, notices, execution} = dispatch_inputs(state, source)
     {canonical, display} = steering_inputs(steering)
@@ -11431,8 +11711,11 @@ defmodule MingaAgent.Session do
         committed
         |> publish_job_notices(notices)
         |> publish_dispatched_steering(display)
+        |> broadcast_context_usage(messages)
 
-      {:reply, {:ok, dispatch, messages}, committed}
+      if round_compaction_due?(committed, source, messages),
+        do: {:reply, {:compact, messages}, committed},
+        else: {:reply, {:ok, dispatch, messages}, committed}
     else
       {:error, reason} -> {:reply, {:error, {:request_admission_failed, reason}}, state}
     end
@@ -12970,6 +13253,10 @@ defmodule MingaAgent.Session do
 
   @overflow_retry_prompt "The previous request did not fit the context window, so older history was compacted into the summary above. Continue the work from where it stopped."
 
+  @overflow_exhausted_message "The conversation still does not fit this model's context window after one compaction, so Minga stopped instead of retrying again. Completed tool results are kept. Run /compact with instructions to keep less, start a new conversation, or choose a model with a larger context window."
+
+  @round_resume_prompt "Older history was compacted into the summary above to make room in the context window. Continue the work from where it stopped."
+
   # `/compact`: a waiter is answered when the compacted history is saved; without one the
   # caller hears `:ok` once the compaction has started.
   @spec request_compaction(state(), String.t() | nil, GenServer.from() | nil) ::
@@ -13081,15 +13368,64 @@ defmodule MingaAgent.Session do
        do: "Compaction waits for the current turn. Stop it or let it finish first."
   end
 
-  # The estimate the trigger compares with the window: retained messages plus the captured
-  # instructions, by the character heuristic.
+  # The estimate the trigger compares with the window, as pi computes it: the last trusted
+  # provider-reported total plus characters / 4 for every newer message.
   @spec context_estimate(state()) :: non_neg_integer()
-  defp context_estimate(%{continuation: continuation}),
+  defp context_estimate(state), do: context_estimate(state, state.continuation.messages).tokens
+
+  @spec context_estimate(state(), [ReqLLM.Message.t()]) :: Compaction.ContextEstimate.t()
+  defp context_estimate(%{continuation: continuation}, messages),
     do:
-      Compaction.estimate_context_tokens(
-        continuation.messages,
-        Continuation.captured_instructions(continuation)
+      Compaction.estimate_context(messages,
+        instructions: Continuation.captured_instructions(continuation),
+        epoch: continuation.prefixes.selected
       )
+
+  # Tells subscribers how full the context is: the total, the provider-reported part (nil when
+  # nothing reported is trusted), and the window (nil when the model's limit is unknown).
+  @spec broadcast_context_usage(state(), [ReqLLM.Message.t()]) :: state()
+  defp broadcast_context_usage(state, messages) do
+    estimate = context_estimate(state, messages)
+
+    {reported, method} =
+      case estimate.last_usage_index do
+        nil -> {nil, :estimated}
+        _index -> {estimate.usage_tokens, :reported}
+      end
+
+    broadcast(
+      state,
+      {:context_usage, estimate.tokens, context_window(state), reported, method}
+    )
+  end
+
+  # The breakdown `/context` shows.
+  @spec context_usage_report(state()) :: context_usage()
+  defp context_usage_report(state) do
+    estimate = context_estimate(state, state.continuation.messages)
+    settings = compaction_settings(state)
+    window = context_window(state)
+
+    %{
+      tokens: estimate.tokens,
+      reported_tokens: estimate.usage_tokens,
+      estimated_tokens: estimate.trailing_tokens,
+      reported?: not is_nil(estimate.last_usage_index),
+      messages: length(state.continuation.messages),
+      estimated_messages: estimated_message_count(state.continuation.messages, estimate),
+      context_window: window,
+      reserve_tokens: settings.reserve_tokens,
+      auto_compaction?: settings.enabled,
+      compacts_above: if(is_integer(window), do: max(window - settings.reserve_tokens, 0))
+    }
+  end
+
+  @spec estimated_message_count([ReqLLM.Message.t()], Compaction.ContextEstimate.t()) ::
+          non_neg_integer()
+  defp estimated_message_count(messages, %{last_usage_index: nil}), do: length(messages)
+
+  defp estimated_message_count(messages, %{last_usage_index: index}),
+    do: length(messages) - index - 1
 
   @spec context_window(state()) :: pos_integer() | nil
   defp context_window(%{model_selection: %ModelSelection{policy: %{limits: %{context: context}}}})
@@ -13114,7 +13450,7 @@ defmodule MingaAgent.Session do
           compaction_trigger(),
           String.t() | nil,
           GenServer.from() | nil,
-          :none | :retry
+          compaction_then()
         ) :: {:ok, state()} | {:error, String.t(), state()}
   defp start_compaction(state, trigger, focus, waiter, then \\ :none) do
     # The summary request is authorized like a turn, so the route's prefix and credentials are
@@ -13130,7 +13466,7 @@ defmodule MingaAgent.Session do
           compaction_trigger(),
           String.t() | nil,
           GenServer.from() | nil,
-          :none | :retry
+          compaction_then()
         ) :: {:ok, state()} | {:error, String.t(), state()}
   defp begin_compaction(state, trigger, focus, waiter, then) do
     messages = state.continuation.messages
@@ -13265,7 +13601,7 @@ defmodule MingaAgent.Session do
       GenServer.reply(from, {:error, admission_replaced_message()})
     end)
 
-    {:noreply, %{state | compaction: nil}}
+    {:noreply, stop_held_turn(%{state | compaction: nil}, run.then)}
   end
 
   defp finish_compaction(%{compaction: run} = state, result) do
@@ -13274,11 +13610,23 @@ defmodule MingaAgent.Session do
 
     state =
       case {outcome, run.then} do
-        {{:ok, _summary}, :retry} -> retry_after_overflow(state)
-        _no_retry -> state
+        {{:ok, _summary}, :retry} ->
+          retry_after_overflow(state)
+
+        {{:ok, _summary}, {:resume, request}} ->
+          resume_after_round_compaction(state, request)
+
+        {{:error, _message}, {:resume, request}} ->
+          state |> put_round_compaction_floor() |> resume_after_round_compaction(request)
+
+        {_outcome, :release_queue} ->
+          release_held_queue(state)
+
+        _no_retry ->
+          state
       end
 
-    replay_deferred_calls(state, Enum.reverse(run.deferred))
+    state |> wake_for_job_notices() |> replay_deferred_calls(Enum.reverse(run.deferred))
   end
 
   @spec install_compaction(state(), compaction_run(), term()) ::
@@ -13295,7 +13643,7 @@ defmodule MingaAgent.Session do
 
       with {:ok, compacted} <- Continuation.replace_messages(continuation, messages),
            {persisted, :ok} <- persist_completed_boundary(%{state | continuation: compacted}) do
-        {persisted, {:ok, summary}}
+        {broadcast_context_usage(persisted, messages), {:ok, summary}}
       else
         {persisted, {:error, _reason}} ->
           {%{persisted | continuation: continuation},
@@ -13400,12 +13748,23 @@ defmodule MingaAgent.Session do
       )
     end)
 
-    settle_compaction(
-      %{state | compaction: nil},
-      %{run | then: :none},
-      {:error, "Compaction was cancelled."}
-    )
+    %{state | compaction: nil}
+    |> settle_compaction(%{run | then: :none}, {:error, "Compaction was cancelled."})
+    |> stop_held_turn(run.then)
   end
+
+  # A turn that stopped between tool rounds for this compaction does not resume, so whoever
+  # waits for its request hears that it stopped.
+  @spec stop_held_turn(state(), term()) :: state()
+  defp stop_held_turn(state, {:resume, request}) do
+    message = "The task was stopped while its conversation was being compacted."
+
+    state
+    |> settle_task_turn(request, :stopped, message)
+    |> fail_subagent_handback(message)
+  end
+
+  defp stop_held_turn(state, _then), do: state
 
   # Calls deferred behind a compaction run in arrival order, as if they had just arrived.
   @spec replay_deferred_calls(state(), [{term(), GenServer.from()}]) ::
@@ -13432,6 +13791,9 @@ defmodule MingaAgent.Session do
   @spec note_overflow(state(), Event.Error.t()) :: state()
   defp note_overflow(%{overflow_recovery: nil} = state, %Event.Error{recovery: :compact}),
     do: %{state | overflow_recovery: :pending}
+
+  defp note_overflow(%{overflow_recovery: :retried} = state, %Event.Error{recovery: :compact}),
+    do: %{state | overflow_recovery: :exhausted}
 
   defp note_overflow(state, %Event.Error{}), do: state
 
@@ -13466,6 +13828,13 @@ defmodule MingaAgent.Session do
   defp recover_overflow(%{overflow_recovery: :retried} = state),
     do: %{state | overflow_recovery: nil}
 
+  # The retry after a compaction did not fit either: stop rather than compact again.
+  defp recover_overflow(%{overflow_recovery: :exhausted} = state) do
+    %{state | overflow_recovery: nil}
+    |> append_system_message(@overflow_exhausted_message, :error)
+    |> notify_messages_changed()
+  end
+
   defp recover_overflow(state), do: state
 
   @spec retry_after_overflow(state()) :: state()
@@ -13493,6 +13862,167 @@ defmodule MingaAgent.Session do
 
       {:error, _turn_active} ->
         %{state | overflow_recovery: nil}
+    end
+  end
+
+  # pi compacts in `prepareNextTurn`, after a round's tool results are in and before the next
+  # assistant request. Minga's request must extend its own messages, so the request stops at the
+  # completed round instead (a yielded outcome), Session compacts the idle conversation, and a
+  # continuation request resumes the work. At most one automatic compaction is tried per history
+  # revision, so a compaction that fails or has nothing to cut does not stop every later round.
+  @spec round_compaction_due?(state(), Dispatch.source(), [ReqLLM.Message.t()]) :: boolean()
+  defp round_compaction_due?(state, {:checkpoint, _id}, messages) do
+    settings = compaction_settings(state)
+    tokens = context_estimate(state, messages).tokens
+
+    is_nil(state.compaction) and is_pid(ProviderLifecycle.pid(state.provider)) and
+      function_exported?(state.provider.module, :continue, 2) and
+      not MingaAgent.WorkingFolder.read_only?(state.working_folder) and
+      above_round_floor?(state, tokens, settings) and
+      Compaction.should_compact?(tokens, context_window(state), settings)
+  end
+
+  defp round_compaction_due?(_state, _source, _messages), do: false
+
+  # A round compaction that failed or had nothing to cut is tried again on the same history only
+  # once the rounds since have added at least the kept span, so there is new history to summarize.
+  @spec above_round_floor?(state(), non_neg_integer(), Compaction.Settings.t()) :: boolean()
+  defp above_round_floor?(
+         %{
+           continuation: %Continuation{revision: revision},
+           round_compaction_floor: {revision, floor}
+         },
+         tokens,
+         settings
+       ),
+       do: tokens >= floor + settings.keep_recent_tokens
+
+  defp above_round_floor?(_state, _tokens, _settings), do: true
+
+  @spec put_round_compaction_floor(state()) :: state()
+  defp put_round_compaction_floor(state),
+    do: %{
+      state
+      | round_compaction_floor: {state.continuation.revision, context_estimate(state)}
+    }
+
+  # The yielded request is complete and saved. Its turn goes idle without the Stop hook or a
+  # completion notice, keeps its queues and trust, and resumes when the compaction settles.
+  @spec hold_for_round_compaction(state(), TurnExecution.t(), Request.t()) :: state()
+  defp hold_for_round_compaction(state, completing, request) do
+    {:ok, held} = TurnExecution.hold_completion(completing)
+    state = %{state | turn_execution: held}
+
+    case start_compaction(state, :auto, nil, nil, {:resume, request}) do
+      {:ok, started} ->
+        started
+
+      {:error, reason, unchanged} ->
+        Minga.Log.info(
+          :agent,
+          "[Agent.Session] compaction between tool rounds skipped: #{reason}"
+        )
+
+        unchanged
+        |> Map.put(:compaction_skip_revision, unchanged.continuation.revision)
+        |> put_round_compaction_floor()
+        |> resume_after_round_compaction(request)
+    end
+  end
+
+  # The compaction settled, whether or not it succeeded: a failed one leaves the history as it
+  # was, and an overflow from there is recovered once by the overflow path.
+  @spec resume_after_round_compaction(state(), Request.t()) :: state()
+  defp resume_after_round_compaction(state, request) do
+    with {:ok, execution} <- TurnExecution.begin_turn(state.turn_execution),
+         {:reply, :ok, next} <-
+           continue_provider_request(state, execution, @round_resume_prompt) do
+      follow_resumed_request(next, request)
+    else
+      {:reply, {:error, reason}, next} ->
+        message = "The task could not resume after compaction: #{Redaction.format_error(reason)}"
+
+        next
+        |> settle_task_turn(request, :failed, message)
+        |> fail_subagent_handback(message)
+        |> report_turn_error(message)
+
+      {:error, reason} ->
+        message = "The task could not resume after compaction: #{inspect(reason)}"
+        Minga.Log.warning(:agent, "[Agent.Session] #{message}")
+
+        state
+        |> settle_task_turn(request, :failed, message)
+        |> fail_subagent_handback(message)
+    end
+  end
+
+  # The resumed request carries on the yielded one, so a task or subagent waiting for that
+  # request hears when this one ends.
+  @spec follow_resumed_request(state(), Request.t()) :: state()
+  defp follow_resumed_request(
+         %{continuation: %Continuation{active_request: %Request{request_id: resumed}}} = state,
+         %Request{request_id: yielded}
+       ) do
+    task_turn =
+      case state.task_turn do
+        %TaskTurn{} = task ->
+          if TaskTurn.observes?(task, yielded), do: TaskTurn.follow(task, resumed), else: task
+
+        other ->
+          other
+      end
+
+    handback =
+      case state.subagent_handback do
+        {manager, ref, ^yielded, deltas} -> {manager, ref, resumed, deltas}
+        {recipient, ref, ^yielded} -> {recipient, ref, resumed}
+        other -> other
+      end
+
+    %{state | task_turn: task_turn, subagent_handback: handback}
+  end
+
+  defp follow_resumed_request(state, _request), do: state
+
+  # A finished turn with prompts queued behind it compacts first when the next request would
+  # pass the threshold; the queue is sent when the compaction settles.
+  @spec compact_before_queue(state(), TurnExecution.t()) :: {:ok, state()} | {:send, state()}
+  defp compact_before_queue(state, completing) do
+    with {:ok, held} <- TurnExecution.hold_completion(completing),
+         held_state = %{state | turn_execution: held},
+         {:due, true} <- {:due, auto_compaction_due?(held_state)},
+         {:ok, started} <- start_compaction(held_state, :auto, nil, nil, :release_queue) do
+      {:ok, announce_turn_status(started, held)}
+    else
+      # Not tried again on this history, as the prompt-time trigger does.
+      {:error, reason, _unchanged} ->
+        Minga.Log.info(
+          :agent,
+          "[Agent.Session] compaction before a queued prompt skipped: #{reason}"
+        )
+
+        {:send, %{state | compaction_skip_revision: state.continuation.revision}}
+
+      _send_now ->
+        {:send, state}
+    end
+  end
+
+  @spec release_held_queue(state()) :: state()
+  defp release_held_queue(state) do
+    held = state.turn_execution
+
+    case TurnExecution.release_queue(held) do
+      {:send_next, contents, execution} ->
+        authored_text = TurnExecution.queued_authored_text(held, :next_turn)
+        send_queued_turn(state, contents, authored_text, execution)
+
+      {:idle, execution} ->
+        %{state | turn_execution: execution}
+
+      {:error, :invalid_phase} ->
+        state
     end
   end
 

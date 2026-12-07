@@ -63,6 +63,7 @@ defmodule MingaAgent.Tools do
   alias MingaAgent.Tools.OutputCapture
   alias MingaAgent.Tools.ReadFile
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
+  alias MingaAgent.Tools.Subagent
   alias Minga.Config
 
   @typedoc "Options passed to `all/1`."
@@ -154,7 +155,8 @@ defmodule MingaAgent.Tools do
       shell(),
       job_status(),
       job_output(),
-      job_cancel()
+      job_cancel(),
+      subagent()
     ] ++
       MingaAgent.Tools.ChildAgents.specs() ++
       [
@@ -1131,6 +1133,67 @@ defmodule MingaAgent.Tools do
         preview
       ],
       "\n"
+    )
+  end
+
+  @spec subagent() :: Spec.t()
+  defp subagent do
+    Spec.new!(
+      name: "subagent",
+      description: """
+      Spawn a child agent to work on a subtask. By default this is foreground:
+      the parent waits and receives the result of the child's first request.
+      Pass background: true for long-running independent work. Background mode
+      returns immediately with a stable session handle, keeps the child chat
+      available, and reports completion or failure through normal agent notifications.
+      """,
+      parameter_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "task" => %{
+            "type" => "string",
+            "description" => "Description of the task for the subagent to complete"
+          },
+          "model" => %{
+            "type" => "string",
+            "description" =>
+              "Model to use for the subagent (e.g., \"anthropic:claude-sonnet-4-20250514\"). Defaults to the parent's model."
+          },
+          "background" => %{
+            "type" => "boolean",
+            "description" =>
+              "When true, return immediately with a stable child session handle instead of waiting for the final response. Defaults to false."
+          },
+          "isolation" => %{
+            "type" => "string",
+            "enum" => ["worktree"],
+            "description" =>
+              "When set to worktree, use a fresh Git worktree for the child. Clean, unchanged worktrees are removed when the child stops."
+          }
+        },
+        "required" => ["task"]
+      },
+      source: :builtin,
+      category: :agent,
+      approval_level: :auto,
+      capabilities: [:spawn_agent],
+      context_requirements: [:tool_context],
+      build: fn context ->
+        root = context.project_root
+        parent_session = Map.get(context.metadata, :parent_session)
+
+        fn args ->
+          Subagent.execute(args["task"],
+            project_root: root,
+            model: args["model"],
+            background: args["background"] == true,
+            isolation: args["isolation"],
+            parent_session: parent_session,
+            session_invocation: context.session_invocation,
+            parent_task_id: context.session_id
+          )
+        end
+      end
     )
   end
 

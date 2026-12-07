@@ -190,7 +190,7 @@ for y in range(8):
 g.put(17,1,"Minga started “Show the reset time next to the needs-you segment”.",G.DIM)
 tmode(g,18,parts=[(" *minga-tasks* ",G.TXT,"#30313a","b"),("  main +11 ",G.SUB,"#25262c"),(" ◐ Minga working on 2 tasks ",G.PURPLE,"#25262c")],right=" 1:1 ")
 write("Batch1_minga_task_new_started.dc.html",board("Batch 1: new task started",("After ↩","the task joins the drawer at the top, focused, already working"),mac,"",tterm(g,"TUI","same drawer, the new row selected"),
- [("↩","minga.conversation (the new task's conversation)"),("q","edit.plain")],
+ [("↩","minga.conversation (the new task's conversation)"),("i","minga.subagent.peek (inspect the live view)"),("q","edit.plain")],
  "The echo line confirms once and fades. The modeline carries the state from here on."))
 
 # ===== 3. minga.conversation.stopped

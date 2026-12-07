@@ -188,6 +188,7 @@ extension PreviewRegistry {
             entries: [
                 .init(kind: 0, key: "a", label: "Tasks", section: "Tasks", count: "· 1 \(SpineState.needsYou.word.lowercased())", countTone: .needsYou),
                 .init(kind: 0, key: "n", label: "New task", section: "Tasks"),
+                .init(kind: 0, key: "i", label: "Inspect subagent", section: "Tasks"),
                 .init(kind: 0, key: "s", label: "Stop", section: "Tasks", platformKey: "⌘."),
                 .init(kind: 0, key: "v", label: "Conversation split", section: "Conversation"),
                 .init(kind: 0, key: "?", label: "Ask about this", section: "Conversation"),

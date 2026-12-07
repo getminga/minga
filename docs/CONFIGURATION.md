@@ -52,7 +52,7 @@ That's it. Save the file and press `SPC h r`. The status bar shows "Config reloa
 | `:agent_session_idle_timeout_ms` | non-negative integer | `14_400_000` | Milliseconds before an idle detached remote agent session is reclaimed; `0` disables idle reclamation |
 | `:agent_auto_context` | boolean | `true` | Load CLI file as agent preview context on startup |
 | `:agent_mcp_servers` | list of maps | `[]` | MCP servers to launch for native agent sessions (see [MCP servers](MCP.md)) |
-| `:agent_compaction` | boolean | `true` | Compact the conversation automatically before a prompt when its context estimate is over the model's window minus the reserve; `/compact` works either way |
+| `:agent_compaction` | boolean | `true` | Compact the conversation automatically before a model request (a prompt, a queued prompt, or the next tool round) when its context estimate is over the model's window minus the reserve; `/compact` works either way and `/context` shows the estimate |
 | `:agent_compaction_reserve_tokens` | non-negative integer | `16_384` | Tokens kept free below the context window; automatic compaction runs when the estimate crosses into them |
 | `:agent_compaction_keep_recent_tokens` | non-negative integer | `20_000` | About how many tokens of the newest conversation compaction keeps verbatim; older history becomes a structured summary |
 | `:agent_compaction_model_overrides` | map or `nil` | `nil` | Per-model compaction settings keyed by `"provider/model"`, for example `%{"anthropic/claude-sonnet-4-5" => %{reserve_tokens: 32_000, keep_recent_tokens: 40_000}}` |

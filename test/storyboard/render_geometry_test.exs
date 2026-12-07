@@ -127,6 +127,11 @@ defmodule Minga.Storyboard.RenderGeometryTest do
     # PreviewHost checks the actual profile numbers independently.
     profiles = %{
       "agent_chat" => %{"cols" => 181, "rows" => 43, "prompt" => %{"cols" => 83, "rows" => 8}},
+      "agent_chat+subagent_peek" => %{
+        "cols" => 181,
+        "rows" => 41,
+        "prompt" => %{"cols" => 37, "rows" => 7}
+      },
       "tasks_drawer+agent_chat" => %{
         "cols" => 181,
         "rows" => 30,
@@ -138,6 +143,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
 
     for {surfaces, rows, {cols, prompt_rows}} <- [
           {[:agent_chat], 43, {83, 8}},
+          {[:agent_chat, :subagent_peek], 41, {37, 7}},
           {[:agent_chat, :tasks_drawer], 30, {73, 6}}
         ] do
       fitted = Render.fitted_target(mac, %Model{ui: nil, surfaces: surfaces})

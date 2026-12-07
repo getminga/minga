@@ -49,7 +49,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
         end
       end)
 
-    if conversation do
+    peek_open? = match?(%{pane: %{}}, ctx.workspace.subagent_peek)
+
+    if conversation || peek_open? do
       build_visible(ctx, ctx.workspace.agent_ui.chat_lifecycle, conversation)
     else
       %AgentChat{visible?: false}
@@ -97,6 +99,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
+      context_usage: context_usage(panel),
       lifecycle: presentation,
       lifecycle_headline: lifecycle_headline(lifecycle),
       draft_note: draft_note(lifecycle, visible_rows, ctx.intent.frame.editing_model),
@@ -125,6 +128,68 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     }
   end
 
+  # How full the context is: the short label the chat shows and the detail that separates the
+  # provider-reported tokens from the estimated ones. An unknown window stays unknown.
+  @spec context_usage(Panel.t()) :: AgentChat.context_usage() | nil
+  defp context_usage(%{context_estimate: 0}), do: nil
+
+  defp context_usage(%{
+         context_estimate: tokens,
+         context_reported: reported,
+         context_window: window
+       }) do
+    estimated = tokens - (reported || 0)
+    total = if(is_nil(reported), do: "~", else: "") <> compact_tokens(tokens)
+
+    label =
+      case window do
+        nil -> total <> " context · limit unknown"
+        window -> "#{total} / #{compact_tokens(window)} context · #{div(tokens * 100, window)}%"
+      end
+
+    parts =
+      case reported do
+        nil ->
+          "#{delimit(tokens)} estimated tokens"
+
+        reported ->
+          "#{delimit(reported)} reported by the provider + #{delimit(estimated)} estimated tokens"
+      end
+
+    detail =
+      case window do
+        nil -> parts <> "; this model's context limit is unknown"
+        window -> parts <> " of a #{delimit(window)}-token window"
+      end
+
+    {label, detail}
+  end
+
+  @spec compact_tokens(non_neg_integer()) :: String.t()
+  defp compact_tokens(n) when n >= 1_000_000, do: trim_decimal(n / 1_000_000) <> "M"
+  defp compact_tokens(n) when n >= 1_000, do: trim_decimal(n / 1_000) <> "k"
+  defp compact_tokens(n), do: Integer.to_string(n)
+
+  @spec trim_decimal(float()) :: String.t()
+  defp trim_decimal(value) when value >= 10, do: Integer.to_string(trunc(value))
+
+  defp trim_decimal(value) do
+    rounded = Float.floor(value * 10) / 10
+
+    if rounded == trunc(rounded),
+      do: Integer.to_string(trunc(rounded)),
+      else: Float.to_string(rounded)
+  end
+
+  @spec delimit(non_neg_integer()) :: String.t()
+  defp delimit(n) do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
+  end
+
   # The resident root was admitted with this attempt's intent. Enumerating its
   # selected suffix is the still-unmigrated adapter boundary; no body is
   # converted or sized here.
@@ -147,6 +212,24 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   def admit(root, update, %Intent{} = intent) do
     AgentChatResident.admit(root, update, resident_context(update_identity(update), intent))
+  end
+
+  @doc "Admits the child transcript without inheriting the parent's approvals, output offers, or footer."
+  @spec admit_peek(AgentChatResident.t() | nil, TranscriptUpdate.t() | nil) ::
+          {:ok, AgentChatResident.t() | nil} | {:reseed, AgentChatResident.t() | nil}
+  def admit_peek(_root, nil), do: {:ok, nil}
+
+  def admit_peek(root, update) do
+    AgentChatResident.admit(root, update, %{
+      scope: nil,
+      approval: nil,
+      footer: [],
+      max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
+      derive: fn item, _decoration -> item |> maybe_style_message(nil) |> to_core_message(nil) end,
+      measure: &measure_entry/1,
+      tool_id: &item_tool_id/1,
+      decoratable?: &running_tool?/1
+    })
   end
 
   @spec update_identity(TranscriptUpdate.t()) :: TranscriptUpdate.identity()
@@ -317,7 +400,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # overlay) holds them above it.
   @spec composer_focused?(Context.t(), Panel.t()) :: boolean()
   defp composer_focused?(ctx, panel) do
-    panel.input_focused and
+    ctx.workspace.keymap_scope != :subagent_peek and panel.input_focused and
       ctx.intent.frame.focus_owner.responder == :editor_view and
       ctx.intent.frame.focus_owner.surface == :agent
   end
@@ -515,6 +598,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   @typep action_context ::
            {RetainedOutputTarget.scope() | nil, TranscriptSourceTarget.scope() | nil, String.t()}
+           | nil
   @spec to_core_message({pos_integer(), term()}, action_context()) :: {pos_integer(), term()}
   defp to_core_message({id, {:tool_call, %ToolCall{} = tc}}, scope),
     do: {id, {:tool_call, tool_call_view(tc, scope, id)}}
@@ -542,7 +626,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   @spec tool_call_view(ToolCall.t(), action_context(), pos_integer()) :: ToolCallView.t()
   defp tool_call_view(%ToolCall{} = tc, context, id) do
-    {scope, source_scope, hint} = context
+    {scope, source_scope, hint} = context || {nil, nil, ""}
     recovery = MingaEditor.Agent.FolderRecovery.offer(scope, id, tc)
     preview = tc.preview || ToolApproval.build_transcript_preview(tc.name, tc.args)
     status = tool_call_status(tc)

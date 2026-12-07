@@ -281,6 +281,54 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {[], nil, {1, 1, _}} = Buffer.task_review_entries(buffer, @task)
   end
 
+  test "a captured Reject key continues the pending New task leader without deciding the change",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "a")
+    {state, _, _, _} = open_review(state)
+    action = key_action(state, :task_review_reject)
+
+    prompted =
+      state
+      |> Router.route_key(?\s, 0)
+      |> Router.route_key(?a, 0)
+      |> GuiActionHandler.dispatch(action)
+
+    assert PromptUI.open?(prompted)
+    assert {"New task › ", "", 0} = PromptUI.render_data(prompted)
+    assert Buffer.content(buffer) == @first
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+  end
+
+  test "a captured Reject is ordinary input during a terminal CUA space leader",
+       %{state: state, buffer: buffer, options: options} do
+    state = %{
+      state
+      | interaction: Interaction.new(editing_model: :cua, options_server: options),
+        frontend: Frontend.new(backend: :tui, rendering: :disabled)
+    }
+
+    change(buffer, @first, "a")
+    {state, _, _, _} = open_review(state)
+    action = key_action(state, :task_review_reject)
+
+    pending = Router.route_key(state, ?\s, 0)
+    assert MingaEditor.Input.CUA.TUISpaceLeader.pending?(pending)
+    continued = GuiActionHandler.dispatch(pending, action)
+    refute MingaEditor.Input.CUA.TUISpaceLeader.pending?(continued)
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+
+    prompted =
+      continued
+      |> Router.route_key(?\s, 0)
+      |> Router.route_key(?a, 0)
+      |> GuiActionHandler.dispatch(action)
+
+    assert PromptUI.open?(prompted)
+    assert {"New task › ", "", 0} = PromptUI.render_data(prompted)
+    assert Buffer.content(buffer) == @first
+    assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
+  end
+
   test "painted selection and fresh actions decide only the offered unit, ignoring stale or blank fields",
        %{state: state, buffer: buffer} do
     change(buffer, @first, "a")

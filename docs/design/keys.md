@@ -4,7 +4,7 @@ This page is the plan: where keys are going for v0.1.0, including keys that are 
 
 Every key the Spine adds, changes or retires, by context. The status column compares with today's keymap on `main`: **kept** means the binding exists and keeps its meaning, **changed** means the key or its meaning changes, **new** means the key is free today, **retired** means the binding goes away. **shipped** marks a change or retirement that is in today's keymap; the rest of the row says what it replaced. Line references are to `lib/minga/keymap/defaults.ex` unless another file is named.
 
-Notation: modifiers as Mac glyphs (⌃J, ⌥↩, ⌘.), leader sequences as `SPC a a`. Never `C-j`.
+Notation: modifiers as Mac glyphs (⌃J, ⌥↩, ⌘.), leader sequences as `SPC a a`. Never `C-j`. Linux has no ⌘: each ⌘ alias uses the binding it points at, as in the terminal; see [linux.md](linux.md#keys).
 
 Minga is pre-release, so keys move without deprecation aliases.
 
@@ -32,7 +32,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 - **Live prompts move into the list.** While a prompt has focus (find file, project search, new task, rename, the command line), actions are rows you reach with `⌃J` / `⌃K` or the arrows and run with `↩`, or click. Typing edits the query, except that `@` in New task opens the context chooser.
 - **Bulk actions confirm.** Keep all and Reject all ask "y/n" in the minibuffer first.
 - **Notices act through leader keys only.** An error notice in the echo area never takes bare keys; its actions are leader bindings such as `SPC c l r`, and `esc` dismisses it in Normal mode only.
-- **`q` closes special buffers and splits; `esc` closes anything transient.** `q` in special buffers and splits (conversation, queue, checklist, attachments, retained history, the observatory) returns you to the window you came from, the way `quit-window` works in Emacs `special-mode` buffers and Doom popups. `esc` cancels or dismisses any transient surface (prompts, pickers, menus, overlays). In the conversation, `q` applies in Normal mode outside the composer, where it is not text.
+- **`q` closes special buffers and splits; `esc` closes anything transient.** `q` in special buffers and splits (conversation, queue, subagent peek, checklist, attachments, retained history, the observatory) returns you to the window you came from, the way `quit-window` works in Emacs `special-mode` buffers and Doom popups. `esc` cancels or dismisses any transient surface (prompts, pickers, menus, overlays). In the conversation, `q` applies in Normal mode outside the composer, where it is not text.
 - **Groups read like leaves.** In which-key a group is written in Title Case like an action, in the group colour, with a trailing `›` and an optional dim count ("Session › 7"). Group labels never start with `+`. See [surfaces](surfaces.md#which-key).
 
 ## Leader
@@ -93,6 +93,7 @@ SPC a  Minga
 | `SPC a s` | Stop; ⌘. on macOS | kept (141) |
 | `SPC a u` | Reject all of a task's changes, after "y/n" | kept key (166), now confirms |
 | `SPC a v` | Conversation split | kept (140) |
+| `SPC a i` | Inspect a task or subagent in a split | new |
 | `SPC a y` | Keep Minga's change at the cursor or in the selection | new; replaces the proposed `SPC g k` |
 | `SPC a d` | Reject Minga's change at the cursor or in the selection | new; replaces the proposed `SPC g r`; mirrors `y` / `n` in review |
 | `SPC a ?` | Ask about the line or selection | kept (145) |
@@ -225,7 +226,7 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 
 Exact per-reference activation is still the target design. Today's Tasks output drawer uses Enter to open the first matching `file:line`; the planned shared output matcher belongs to Runs S1 (#4389). Local actions stay inside Minga and do not depend on terminal hyperlink support.
 
-`]]` / `[[` mean "next block in a read-only buffer" here, as they do for command blocks in the terminal.
+`]]` / `[[` mean "next block in a read-only buffer" here, as they do for command blocks in the terminal and siblings in the subagent peek.
 
 ## Quit prompt
 
@@ -234,6 +235,15 @@ Exact per-reference activation is still the target design. Today's Tasks output 
 | `s` | Save all and quit |
 | `d` | Discard your unsaved edits and quit (Minga's unreviewed changes are kept) |
 | `esc` | Cancel |
+
+## Subagent peek
+
+| Keys | Action | Status |
+|---|---|---|
+| `]]` / `[[` | Next / previous sibling subagent | changed; replaces the proposed `]t` / `[t`, which keep "next class/module" (`normal_prefixes.ex:54`) |
+| `za` | Fold or unfold the Brief | |
+| `i` | Message this subagent | |
+| `q` | Close | |
 
 ## Live prompts
 

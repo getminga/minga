@@ -21,11 +21,13 @@ export_() { BOARDS_DIR="$DEST" python3 "$TOOLS/export_boards.py" "$@"; }
 
 gen v4gen gen41.py v4
 gen v4gen gen_shell.py v4
-for t in edit powers review talkopen tasks; do gen tuigen "$t.py" tui; done
+for t in edit powers review subagent talkopen tasks; do gen tuigen "$t.py" tui; done
+gen subagentgen mac.py v4
 for b in 1 2 3 4 5 6 7 8 9; do gen "batch$b" "b$b.py" "b$b"; done
 gen mouse mouse.py mouse
 gen mousevid vid.py vid
 gen actbrand ab.py ab
+gen linux lx.py lx
 (cd "$TOOLS/.." && OUT_DIR="$WORK/sb" python3 tools/storyboard/inventory.py >/dev/null && OUT_DIR="$WORK/sb" python3 tools/storyboard/flowmap.py >/dev/null)
 
 export_ "$WORK/v4" 'V41*.dc.html'
@@ -34,6 +36,7 @@ export_ "$WORK/vid"
 for b in 1 2 3 4 5 6 7 8 9; do export_ "$WORK/b$b" --theme frappe 'Batch*.dc.html'; done
 export_ "$WORK/mouse" --theme frappe 'Mouse_*.dc.html'
 export_ "$WORK/ab" --theme frappe ActMenu_DirectionA.dc.html ActMenu_Compare.dc.html
+export_ "$WORK/lx" --theme frappe 'Linux_*.dc.html'
 for th in frappe latte; do
   export_ "$WORK/v4" --theme "$th" --variant V41Edit.dc.html V41Tasks.dc.html
   export_ "$WORK/tui" --theme "$th" --variant V41TuiEdit.dc.html V41TuiTasks.dc.html

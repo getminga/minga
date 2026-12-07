@@ -79,7 +79,6 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Session.PortableHistory
   alias MingaAgent.Credentials
   alias MingaAgent.Skills
-  alias MingaAgent.TokenEstimator
   alias MingaAgent.UsageLimit
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Invocation
@@ -1721,6 +1720,9 @@ defmodule MingaAgent.Providers.Native do
       )
 
     case result do
+      {:ok, {:compact, messages}} ->
+        yield_for_compaction(lctx, messages)
+
       {:ok, {context, stream_response}} ->
         process_and_continue(lctx, context, stream_response)
 
@@ -1743,10 +1745,22 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  # Session answers `{:compact, messages}` when the next request would pass the compaction threshold
+  # between tool rounds: the request then ends at the completed round and Session compacts and resumes.
   @spec dispatch_stream(loop_ctx(), Dispatch.source()) ::
-          {:ok, {Context.t(), ReqLLM.StreamResponse.t()}} | {:error, term()}
+          {:ok, {Context.t(), ReqLLM.StreamResponse.t()} | {:compact, [ReqLLM.Message.t()]}}
+          | {:error, term()}
   defp dispatch_stream(lctx, source) do
-    with {:ok, attempt, canonical_messages} <- begin_native_dispatch(lctx, source),
+    case begin_native_dispatch(lctx, source) do
+      {:compact, messages} -> {:ok, {:compact, messages}}
+      begun -> dispatch_begun_stream(lctx, begun)
+    end
+  end
+
+  @spec dispatch_begun_stream(loop_ctx(), term()) ::
+          {:ok, {Context.t(), ReqLLM.StreamResponse.t()}} | {:error, term()}
+  defp dispatch_begun_stream(lctx, begun) do
+    with {:ok, attempt, canonical_messages} <- begun,
          {:ok, messages} <- prepare_outbound_messages(lctx, canonical_messages),
          {:ok, auth_opts} <-
            GenServer.call(
@@ -1761,7 +1775,6 @@ defmodule MingaAgent.Providers.Native do
              auth_opts
            ),
          context = Context.new(canonical_messages),
-         :ok <- emit_context_usage(lctx, context),
          stream_opts = prepared_stream_opts(lctx, attempt, stream_opts),
          :ok <- admission_transport(lctx.selection.request_model, stream_opts),
          {:ok, stream_response} <-
@@ -1779,7 +1792,9 @@ defmodule MingaAgent.Providers.Native do
   end
 
   @spec begin_native_dispatch(loop_ctx(), Dispatch.source()) ::
-          {:ok, Dispatch.t(), [ReqLLM.Message.t()]} | {:error, term()}
+          {:ok, Dispatch.t(), [ReqLLM.Message.t()]}
+          | {:compact, [ReqLLM.Message.t()]}
+          | {:error, term()}
   defp begin_native_dispatch(lctx, source) do
     GenServer.call(
       lctx.session_pid,
@@ -1958,6 +1973,14 @@ defmodule MingaAgent.Providers.Native do
 
   defp outbound_artifact_store(_lctx, _message, _delivery, store), do: {:ok, store}
 
+  # The request ends after its completed tool round, with no new response, so Session can compact
+  # the conversation and resume it. The outcome is exactly the round's dispatch source.
+  @spec yield_for_compaction(loop_ctx(), [ReqLLM.Message.t()]) :: :ok
+  defp yield_for_compaction(lctx, messages) do
+    emit(lctx, %Event.AgentEnd{usage: nil, outcome: Outcome.yielded(lctx.request, messages)})
+    :ok
+  end
+
   # Processes a stream response and decides whether to continue (tool calls) or finish.
   @spec process_and_continue(loop_ctx(), Context.t(), ReqLLM.StreamResponse.t()) ::
           :ok | {:error, term()}
@@ -2038,10 +2061,9 @@ defmodule MingaAgent.Providers.Native do
            usage: usage
          }
        ) do
-    updated_context = Context.append(context, assistant_message)
+    updated_context = Context.append(context, with_context_usage(lctx, assistant_message, usage))
     normalized = normalize_usage(usage, lctx.selection)
     report_turn_cost(lctx, normalized)
-    emit_reported_context_usage(lctx, usage, normalized)
     outcome = Outcome.new(lctx.request, updated_context.messages)
     emit(lctx, %Event.AgentEnd{usage: normalized, outcome: outcome})
     :ok
@@ -2056,11 +2078,10 @@ defmodule MingaAgent.Providers.Native do
            usage: usage
          }
        ) do
-    updated_context = Context.append(context, assistant_message)
+    updated_context = Context.append(context, with_context_usage(lctx, assistant_message, usage))
     normalized = normalize_usage(usage, lctx.selection)
     turn_cost = turn_cost_from_usage(normalized)
     report_turn_cost(lctx, normalized)
-    emit_reported_context_usage(lctx, usage, normalized)
 
     with {:ok, checkpoint_id} <-
            checkpoint_tool_group(lctx, updated_context.messages, tool_calls),
@@ -2681,7 +2702,7 @@ defmodule MingaAgent.Providers.Native do
         case persist_tool_execution_result(lctx, completion, 3) do
           :ok ->
             emit_receipt_preview(lctx, tool_call, Map.get(result, :mutation))
-            emit_tool_end(lctx, tool_call, result)
+            emit_tool_end(lctx, checkpoint_id, tool_call, result)
             result
 
           {:error, {:tool_outcome_call_failed, _reason} = reason} ->
@@ -2737,11 +2758,12 @@ defmodule MingaAgent.Providers.Native do
       {:error, {:tool_outcome_call_failed, reason}}
   end
 
-  @spec emit_tool_end(loop_ctx(), map(), tool_execution_result()) :: :ok
-  defp emit_tool_end(lctx, tool_call, result) do
+  @spec emit_tool_end(loop_ctx(), String.t(), map(), tool_execution_result()) :: :ok
+  defp emit_tool_end(lctx, checkpoint_id, tool_call, result) do
     emit(lctx, %Event.ToolEnd{
       tool_call_id: tool_call.id,
       name: tool_call.name,
+      invocation_key: subagent_invocation_key(lctx, checkpoint_id, tool_call),
       result: result.result_text,
       output: result.output,
       outcome: result.outcome,
@@ -2749,6 +2771,12 @@ defmodule MingaAgent.Providers.Native do
       is_error: result.outcome != :complete
     })
   end
+
+  @spec subagent_invocation_key(loop_ctx(), String.t(), map()) :: Invocation.key() | nil
+  defp subagent_invocation_key(lctx, checkpoint_id, %{name: "subagent", id: id}),
+    do: Invocation.key(lctx.request.request_id, checkpoint_id, to_string(id))
+
+  defp subagent_invocation_key(_lctx, _checkpoint_id, _tool_call), do: nil
 
   @spec tool_result_message(tool_execution_result()) :: ReqLLM.Message.t()
   defp tool_result_message(%{
@@ -3783,40 +3811,23 @@ defmodule MingaAgent.Providers.Native do
 
   defdelegate detect_project_root, to: Minga.Project, as: :resolve_root
 
-  # Context admission uses only the exact resolved model limit. Unknown remains
-  # nil so the UI does not display an invented capacity.
-  @spec emit_context_usage(loop_ctx(), Context.t()) :: :ok
-  defp emit_context_usage(lctx, context) do
-    estimated = TokenEstimator.estimate(context.messages)
+  # The response carries the provider's context total (pi's `calculateContextTokens`: input with
+  # cache reads and writes, plus output), so Session can estimate the context from it. A route whose
+  # usage is disabled, or that reports nothing, leaves the response unmarked.
+  @spec with_context_usage(loop_ctx(), ReqLLM.Message.t(), map() | nil) :: ReqLLM.Message.t()
+  defp with_context_usage(%{selection: %{policy: %{usage: :none}}}, message, _usage), do: message
 
-    emit(lctx, %Event.ContextUsage{
-      estimated_tokens: estimated,
-      context_limit: lctx.selection.policy.limits.context,
-      reported_tokens: nil,
-      estimation_method: :estimated
-    })
-  end
+  defp with_context_usage(lctx, message, usage) when is_map(usage) do
+    case {reported_prompt_tokens(usage), usage_value(usage, [:output_tokens, :output], 0)} do
+      {input, output} when is_integer(input) and is_integer(output) ->
+        Compaction.put_usage(message, input + output, lctx.request.epoch_id)
 
-  # Emits the provider-reported prompt size for the turn. Routes whose usage is disabled report nothing.
-  @spec emit_reported_context_usage(loop_ctx(), map() | nil, Event.token_usage() | nil) :: :ok
-  defp emit_reported_context_usage(_lctx, _usage, nil), do: :ok
-
-  defp emit_reported_context_usage(lctx, usage, %MingaAgent.TurnUsage{}) when is_map(usage) do
-    case reported_prompt_tokens(usage) do
-      tokens when is_integer(tokens) and tokens > 0 ->
-        emit(lctx, %Event.ContextUsage{
-          estimated_tokens: tokens,
-          context_limit: lctx.selection.policy.limits.context,
-          reported_tokens: tokens,
-          estimation_method: :reported
-        })
-
-      _none ->
-        :ok
+      _incomplete ->
+        message
     end
   end
 
-  defp emit_reported_context_usage(_lctx, _usage, _normalized), do: :ok
+  defp with_context_usage(_lctx, message, _usage), do: message
 
   # Some providers (Anthropic) exclude prompt-cache reads and writes from input tokens;
   # ReqLLM flags that with `input_includes_cached: false`, so add them back for the full prompt.
@@ -4271,6 +4282,20 @@ defmodule MingaAgent.Providers.Native do
        ),
        do:
          "Retained history and input use #{format_tokens(history)} provider-counted tokens on top of #{format_tokens(prefix)} for the fixed instructions and tools. With #{format_tokens(reserve)} reserved for the response, that exceeds this model's #{format_tokens(context)}-token context. Shorten the input or start a new conversation. The saved history was retained."
+
+  defp format_error(
+         {:request_admission_refused,
+          {:item_exceeded, %{item: item, reserve: reserve, limit: limit, input: input}}}
+       ) do
+    # The input limit counts the request alone; the context limit also holds the response.
+    fit =
+      if limit == input,
+        do: "more than this model's #{format_tokens(limit)}-token input limit",
+        else:
+          "with #{format_tokens(reserve)} reserved for the response, more than this model's #{format_tokens(limit)}-token context window"
+
+    "One message or tool result in this request, with the instructions and tools, is about #{format_tokens(item)} tokens, #{fit}. Compaction cannot shrink a single item, so shorten that input or choose a model with a larger context window. The saved history was retained."
+  end
 
   defp format_error({:request_admission_refused, reason})
        when reason in [:input_limit_exceeded, :context_reservation_exceeded],

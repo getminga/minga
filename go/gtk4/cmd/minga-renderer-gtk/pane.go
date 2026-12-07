@@ -627,6 +627,11 @@ func (p *pane) press(count, button, mods byte, x, y float64) {
 		f.send(packet)
 		return
 	}
+	const middleButton = 1 // GTK button 2, normalized to the wire's zero-based buttons.
+	if button == middleButton {
+		f.primaryPaste(shown.window.ID, shown.window.AccessibilityGeneration)
+		return
+	}
 	x = max(x, float64(shown.gutter))
 	if hit, ok := shown.hit(x, y, f.rowHeight); ok {
 		const leftButton = 0

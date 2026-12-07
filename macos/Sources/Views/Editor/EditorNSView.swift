@@ -79,6 +79,8 @@ final class EditorNSView: MTKView {
         let minibufferMode: MinibufferMode?
         let minibufferGeneration: UInt32?
         let documentPresentation: UInt64?
+        let peekWindowID: UInt16?
+        let peekComposerToken: String?
         let parentComposerPresentation: UInt64?
         let actMenuOfferID: UInt64?
         let tasksKeyOrigin: TasksKeyOrigin?
@@ -1990,10 +1992,16 @@ final class EditorNSView: MTKView {
 
         if !ownsActMenu, focusOwner?.ownsOutputDrawer != true {
             dispatcher.previewAgentHelpNavigation(event, in: window)
+            let peek = dispatcher.guiState.subagentPeekState
+            if let pane = peek.metadata.pane, focusOwner?.ownsAgentConversation == true,
+               focusOwner?.windowID == UInt32(pane.windowID) {
+                peek.previewResultNavigation(event, in: window)
+            }
         }
 
         // Special keys outside composition bypass IME.
         if let codepoint = KeyPressIdentity.namedCodepoint(event.keyCode) {
+            if tasksKeyOrigin == nil, !ownsActMenu, handleSubagentPeekActivation(codepoint: codepoint, modifiers: mods) { return }
             sendKeyPress(codepoint: codepoint, modifiers: mods)
             return
         }
@@ -3750,9 +3758,13 @@ final class EditorNSView: MTKView {
             for scalar in text.unicodeScalars { sendKeyPress(codepoint: scalar.value, modifiers: 0) }
             return
         }
+        if let token = target?.peekComposerToken, let window = target?.peekWindowID {
+            encoder.send(.subagentPeek(.insertText, windowID: window, displayed: token, target: text, row: 0, column: 0))
+            return
+        }
         // AppKit also calls insertText for ordinary keys. The BEAM must interpret those in key order, not as edits to the last rendered draft.
         if wasComposing, let presentation = target?.parentComposerPresentation {
-            encoder.send(.agentComposerText(generation: presentation, text: text))
+            encoder.send(.subagentPeek(.insertText, windowID: 65_534, displayed: String(presentation), target: text, row: 0, column: 0))
             return
         }
         // An IME commit is one text action, not a burst of keyboard edits. Only
@@ -3785,10 +3797,13 @@ final class EditorNSView: MTKView {
         // minibuffer owns composed keys, not the document behind the prompt.
         let minibuffer = dispatcher.guiState.minibufferState
         let minibufferMode = minibuffer.visible ? minibuffer.mode : nil
+        let peek = dispatcher.guiState.subagentPeekState.metadata.pane.flatMap {
+            $0.focused && $0.editing ? $0 : nil
+        }
         let chat = dispatcher.guiState.agentChatState
         let parentComposerOwnsText = chat.visible && chat.promptFocused && chat.promptPresentation != 0
         let documentPresentation = surface.flatMap { surface -> UInt64? in
-            guard focusOwner?.surface == 0, minibufferMode == nil, !parentComposerOwnsText,
+            guard focusOwner?.surface == 0, minibufferMode == nil, !parentComposerOwnsText, peek == nil,
                   focusOwner?.windowID == UInt32(surface.windowId),
                   let displayed = editorPresentationSnapshot,
                   displayed.content(for: surface.windowId)?.contentEpoch == surface.content.contentEpoch else { return nil }
@@ -3804,6 +3819,8 @@ final class EditorNSView: MTKView {
             minibufferMode: minibufferMode,
             minibufferGeneration: minibuffer.visible ? minibuffer.generation : nil,
             documentPresentation: documentPresentation,
+            peekWindowID: peek?.windowID,
+            peekComposerToken: peek?.token,
             parentComposerPresentation: parentComposerOwnsText ? chat.promptPresentation : nil,
             actMenuOfferID: actMenuOfferID,
             tasksKeyOrigin: tasksKeyOrigin
@@ -3853,6 +3870,20 @@ final class EditorNSView: MTKView {
         }
     }
 
+    private func handleSubagentPeekActivation(codepoint: UInt32, modifiers: UInt8) -> Bool {
+        guard modifiers == 0, codepoint == 9 || codepoint == 13 else { return false }
+        let gui = dispatcher.guiState
+        let peek = gui.subagentPeekState
+        guard let owner = focusPolicy.focusOwnerState.decodedOwner, owner.ownsAgentConversation,
+              owner.windowID == UInt32(peek.metadata.parentWindowID), peek.metadata.parentWindowID != 0,
+              gui.agentChatState.visible, !gui.agentChatState.promptFocused,
+              !gui.whichKeyState.visible else { return false }
+        if codepoint == 9 { return peek.selectNextVisibleStep() }
+        guard let token = peek.visibleSelectedStep else { return false }
+        let offer = gui.agentChatState.draftAttachmentOffer
+        return encoder.send(.subagentPeek(.startedKey, windowID: peek.metadata.parentWindowID, displayed: offer == 0 ? "" : String(offer), target: token, row: 0, column: 0)).wasAccepted
+    }
+
     /// Sends a key owned by the committed picker through the same sequenced path as editor keys.
     func sendPickerKey(codepoint: UInt32, modifiers: UInt8) {
         guard focusPolicy.focusOwnerState.decodedOwner?.ownsPicker == true else { return }
@@ -3883,11 +3914,14 @@ final class EditorNSView: MTKView {
     }
 
     private var focusedReviewDecisionWindowID: UInt16? {
-        guard dispatcher.guiState.statusBarState.mode == .normal,
+        let gui = dispatcher.guiState
+        guard gui.statusBarState.mode == .normal,
+              gui.statusBarState.pendingKeys.isEmpty, !gui.whichKeyState.visible,
               let owner = focusPolicy.focusOwnerState.decodedOwner,
               owner.responderKind == .editorView, owner.surface == 0,
               let windowID = UInt16(exactly: owner.windowID),
-              dispatcher.guiState.taskReviewPaneState.panes.contains(where: { $0.id == windowID }) else { return nil }
+              let pane = gui.taskReviewPaneState.panes.first(where: { $0.id == windowID }),
+              !pane.document.nodes.values.contains(where: { $0.kind == .emptyAction }) else { return nil }
         return windowID
     }
 
@@ -3920,7 +3954,8 @@ final class EditorNSView: MTKView {
         }
         recoveryManager?.onKeySent()
         let seq = dispatcher.latency.stamp()
-        let composerOffer = localEditorKeys && (codepoint == 13 || codepoint == 102)
+        let peekOwnsKeyboard = dispatcher.guiState.subagentPeekState.metadata.pane?.focused == true
+        let composerOffer = localEditorKeys && !peekOwnsKeyboard && (codepoint == 13 || codepoint == 102)
             ? dispatcher.guiState.agentChatState.draftAttachmentOffer : 0
         let receipt = encoder.send(.keyPress(codepoint: codepoint, modifiers: modifiers, sequence: seq, composerOffer: composerOffer))
         if receipt.wasAccepted, focusOwner?.ownsPicker == true {
@@ -3982,6 +4017,7 @@ final class EditorNSView: MTKView {
     /// BEAM state remains authoritative; this adds a short local prediction so text typed immediately after `i` is not misclassified as a normal-mode leader chord before the status bar message catches up.
     private func spaceLeaderShouldTreatSpaceLiterally() -> Bool {
         if Self.statusModeUsesLiteralSpace(statusMode: statusBarState?.mode) { return true }
+        if dispatcher.guiState.subagentPeekState.metadata.pane?.editing == true { return true }
         return optimisticTextInputMode
     }
 

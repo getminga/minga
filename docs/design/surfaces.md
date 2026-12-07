@@ -8,6 +8,8 @@ Traffic lights, the small `minga` wordmark, and the centred file name followed b
 
 The title names the focused window, which is what macOS shows in the Window menu, Mission Control and ``⌘` `` switching. There is one modeline, and it follows focus as the title does: its file segment names the focused window's buffer ([ADR-0009](../adr/0009-one-modeline-and-window-labels.md)). While two or more buffer windows are visible, each one shows a one-row label at its top edge with its buffer's name, so a window you are not in is still named; with a single window there is no label. Terminal windows show the buffer and its working directory: `*terminal 2*  ~/code/minga`. The TUI has no title bar; the terminal tab title (OSC 2) carries `retry.ex · minga`.
 
+On Linux the frame belongs to the desktop: a GTK header bar with the same wordmark and title on GNOME, KWin's frame on KDE, and no frame on a tiling window manager ([linux.md](linux.md#the-window-frame)).
+
 When the conversation has focus and no file of its own, leave the title bar's centre and the modeline's file slot empty. The wordmark, mode and task status stay.
 
 When the Review pane has focus on macOS, the title and modeline describe the selected source change instead of repeating the Review buffer name. The TUI still names the focused Review buffer in its modeline, as shown on the terminal review board.
@@ -27,7 +29,7 @@ The modeline is the spine. It is the one place state is always visible.
    The state, file, plan and tooltip describe the same conversation: the remembered conversation in ordinary source, the task under Review (including its bound source), or the parent conversation in a peek. The tooltip names the task's goal and explains a wait, failure or retry when the task has reported one. The separate needs-you segment counts all tasks requiring attention, including failed starts. `SPC a v` and the Minga segment open that same conversation; a click from a superseded conversation does nothing.
 7. Diagnostics: error and warning marks with counts, the error count in the failure role. While a checker is broken, a persistent problem segment takes this slot instead ("elixir-ls failed", "config: defaults"), so a clean count is never shown when nothing is checking.
 8. Filetype.
-9. Position as `240:31` when the focused surface has a source caret. Conversation and queue omit source filetype and position; their own composer and transcript already show focus. A board that shows a source position while these surfaces have focus is not a position contract.
+9. Position as `240:31` when the focused surface has a source caret. Conversation, queue and subagent peek omit source filetype and position; their own composer and transcript already show focus. A board that shows a source position while these surfaces have focus is not a position contract.
 
 **Truncation**, dropped first to last when the window narrows: optional segments, filetype, position, git, then Minga's words down to the glyph and plan step, then warnings. Mode, needs-you, the file name, change position, diagnostics with errors, and persistent problems take precedence over all of these. If they still do not fit, use the compact labels the BEAM supplied. The filename keeps the distinguishing directory and unsaved dot; the needs-you mark keeps its count.
 
@@ -53,7 +55,7 @@ Pause after `SPC`, or any prefix, and which-key opens as one panel anchored abov
 
 One rule everywhere, so nothing traps you:
 
-- **`q` closes Minga's special buffers and splits** and returns focus to the window you came from: the conversation (in Normal mode, outside the composer), the queue, the review buffer, the tasks drawer, the checklist, draft attachments, retained history and the observatory. This is the Emacs `special-mode` convention (`q` runs `quit-window` in help, Dired, `*Messages*` and Magit) and what Doom does for popups. In a file, `q` stays Vim's macro key.
+- **`q` closes Minga's special buffers and splits** and returns focus to the window you came from: the conversation (in Normal mode, outside the composer), the queue, the subagent peek, the review buffer, the tasks drawer, the checklist, draft attachments, retained history and the observatory. This is the Emacs `special-mode` convention (`q` runs `quit-window` in help, Dired, `*Messages*` and Magit) and what Doom does for popups. In a file, `q` stays Vim's macro key.
 - **`esc` closes anything transient**: prompts and confirmations cancel, pickers and menus close, overlays such as the protocol error dismiss (its Reload action stays available in the notice it leaves). In a terminal in TERM mode, `esc` goes to the shell; use `⌃\ ⌃N` first.
 
 ## Drawers
@@ -112,12 +114,12 @@ On macOS the panel puts both decision cards on the same grid. Keys align to the 
 Every screen can be reached and left by mouse, and every click teaches its key. The design was done keyboard first, then each scenario got a mouse path from one of seven patterns. Watch them playing on the design canvas: `Mouse_Video_ModePill`, `Mouse_Video_Modeline_MenuBar`, `Mouse_Video_ActMenu_Chips` and `Mouse_Video_TUI`.
 
 1. **The mode pill is the front door.** Clicking the mode pill opens the top-level which-key; every group, row and breadcrumb in it is clickable, so anything under `SPC` is two or three clicks away. This one pattern covers most leader-only screens.
-2. **The macOS menu bar mirrors the `SPC` groups.** The Minga menu and its siblings list the same groups and actions as which-key, with the key sequence dimmed in each item title (a native menu cannot draw a key sequence as a shortcut). Both come from the same scope tries, so they cannot drift. The terminal has no menu bar; the mode pill is its path.
+2. **The macOS menu bar mirrors the `SPC` groups.** The Minga menu and its siblings list the same groups and actions as which-key, with the key sequence dimmed in each item title (a native menu cannot draw a key sequence as a shortcut). Both come from the same scope tries, so they cannot drift. The terminal and Linux have no menu bar; the mode pill is their path ([linux.md](linux.md#no-menu-bar)).
 3. **Every actionable modeline segment is clickable.** Needs-you opens the tasks drawer, the file name opens the switcher, `change 1/2` jumps to the change, Minga opens the conversation, diagnostics open the list, git opens status. On macOS a hover shows what the segment means and its key ("1 task needs you · SPC a a"); in the terminal the echo line says it instead when it fits. More opens the same focused inspection as `SPC h m`.
 4. **Right-click opens the act menu,** the same menu as `g.` and `⌃.`, on whatever is under the pointer. There is no separate context menu.
 5. **Prompts show clickable chips.** Confirmations and minibuffer prompts draw their answers as chips (`y Reject`, `n Keep it`, `esc Cancel`, `s` / `d` on quit). Prompts are transient, so showing keys there keeps principle 10.
 6. **Drawer header hints are buttons,** and lists get `‹ ›` arrows for next and previous (quickfix, search matches, command blocks). Clicking outside a transient closes it.
-7. **Quitting by mouse:** the window close button, ⌘Q or Minga › Quit on macOS; the `q Quit` row in which-key in the terminal.
+7. **Quitting by mouse:** the window close button, ⌘Q or Minga › Quit on macOS; the `q Quit` row in which-key in the terminal; the window close button or the `q Quit` row on Linux.
 
 **Keyboard only, by design:** composed Vim grammar is not a place you go, so it has no click: operators with motions, counts and `.` repeat, text objects (`ih`, `ah`, `ic`, `ac`), ex ranges and commands (`:'<,'>Minga keep`, `:cdo`) and macros and registers. What they do is still reachable by mouse: select, then right-click and pick the action.
 
@@ -249,6 +251,18 @@ See [marks](marks.md#diagnostics) for underlines and signs.
 - **Empty answers stay in the echo area.** When there are no code actions or no references, the echo area says so and names the next step ("No code actions at 3:7 · SPC a ? ask Minga", "No references to parse · SPC c d go to definition"; without a language server, "No references to parse (no server) · SPC s p search the project", which carries the word). When you open Diagnostics explicitly, an empty drawer explains what it knows and offers actions you can select with the keyboard or mouse.
 - If a change Minga is making produces an error, Minga fixes it as part of its work and says so in a tool step.
 
+## Subagent peek
+
+When a task fans out into subagents, each subagent can be inspected without leaving the parent conversation. `SPC a i`, or `↩` on a "Started ◐ Fact-Check Auditor" line, opens the subagent as a split on the right:
+
+- **Header**: breadcrumb (parent task › subagent), its state and time ("Done · worked 3m"), and a sibling strip of glyphs ("◐ ◐ ● ◐  3 of 4"). The visible `]]` Next and `[[` Prev hints explain how to step through siblings in place; each glyph is clickable. `q` Close returns to the parent conversation.
+- **Brief**: what the parent asked, folded by default. Its header teaches `za` and can be clicked to fold or unfold it.
+- **So far**: live activity as sentences with state glyphs.
+- **Result**: what it handed back to the parent.
+- **Composer**: a distinct "Message this subagent" action teaches `i` and opens the exact child's draft. Return sends only from inside the child composer; Escape returns to inspection without losing the draft.
+
+The parent conversation reports progress as tool-step lines ("1 of 4 reports in"). There is no permanent third column of siblings; the full list is the tasks drawer's tree, one key away.
+
 ## Notifications and background
 
 Only needs-you escalates, and nothing steals focus.
@@ -256,6 +270,7 @@ Only needs-you escalates, and nothing steals focus.
 - In the app: the needs-you segment in the modeline.
 - macOS in the background: when a task starts needing you, Minga updates the Dock badge, requests one informational bounce, and posts a notification if macOS permits it. The notification says "Minga needs you" and "A task is waiting for your answer." It includes no project, task, tool, or path details.
 - Clicking the macOS notification brings Minga forward and opens Tasks on the associated task if Minga still tracks it. If Minga no longer knows the alert, it opens Tasks without targeting a task. Approve and Deny are available only inside Minga.
+- Linux in the background: the same notification with no buttons, and the window title leads with "Minga needs you · " in place of the Dock badge. See [linux.md](linux.md#minga-needs-you-in-the-background).
 - Terminal: see [tui.md](tui.md#terminal-capabilities) for notifications from inside the terminal, the tab title and the tab progress bar.
 - When you answer a request, Minga withdraws its desktop notification. Other in-app views show "Already answered in Minga". Task completion does not post a desktop notification.
 

@@ -150,7 +150,8 @@ The main journeys run as scripted flow tests that also emit a strip of frames fo
 - review and keep a change;
 - recover from a rate limit;
 - a test fails, you ask Minga to fix it, then review the fix;
-- open a file across a multi-file change.
+- open a file across a multi-file change;
+- peek into a subagent and step through its siblings.
 
 A broken step fails the local suite. Reviewers can read the strip frame by frame on both frontends. The journeys are scripted in `Minga.Test.Storyboard.Journeys`, each step a designed exit from `scenarios.toml`, and run in `test/storyboard/journeys_test.exs` up to their first pending surface.
 

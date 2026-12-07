@@ -982,7 +982,9 @@ public struct ContentView<EditorSurface: View>: View {
         }
     }
     private func agentConversationSurface(_ input: EditorHostInput, rect: GUICellRect, geometry: ConversationPaneGeometry) -> some View {
-        GeometryReader { viewport in
+        let peek = input.subagentPeekState
+        let pane = peek.metadata.pane
+        return GeometryReader { viewport in
             let frame = geometry.frame(
                 for: rect, viewport: viewport.size, displayScale: displayScale
             )
@@ -990,12 +992,25 @@ public struct ContentView<EditorSurface: View>: View {
                 AgentChatView(
                     state: input.agentChatState,
                     queueState: input.agentQueueState,
+                    peekState: peek,
                     isInsertMode: input.agentChatState.isPromptInsertMode,
                     sendAction: translatedAction(FrontendActionComposition.outbound)
                 )
                 .frame(width: frame.width, height: frame.height)
                 .clipped()
                 .offset(x: frame.minX, y: frame.minY)
+
+                if let pane {
+                    let child = pane.peekRect
+                    let peekFrame = geometry.frame(
+                        for: GUICellRect(row: child.row, col: child.col, width: child.width, height: child.height),
+                        viewport: viewport.size, displayScale: displayScale
+                    )
+                    SubagentPeekView(pane: pane, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound), resultScrollAttachment: peek.resultScrollAttachment)
+                        .frame(width: peekFrame.width, height: peekFrame.height)
+                        .clipped()
+                        .offset(x: peekFrame.minX, y: peekFrame.minY)
+                }
             }
         }
     }

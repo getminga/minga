@@ -146,8 +146,13 @@ defmodule Minga.Storyboard.MingaStateTest do
     end
   end
 
-  test "empty Review's two keyboard exits run the offered recovery commands" do
-    for {keys, surface} <- [{"↩", :tasks_drawer}, {"j ↩", :minibuffer}] do
+  test "empty Review's recovery rows and global leaders run the offered commands" do
+    for {keys, surface} <- [
+          {"↩", :tasks_drawer},
+          {"j ↩", :minibuffer},
+          {"SPC a a", :tasks_drawer},
+          {"SPC a n", :minibuffer}
+        ] do
       session = Registry.drive("minga.review.empty")
 
       try do

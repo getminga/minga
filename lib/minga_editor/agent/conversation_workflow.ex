@@ -1,7 +1,7 @@
 defmodule MingaEditor.Agent.ConversationWorkflow do
   @moduledoc "Opens and closes a named conversation without replacing the editor's source tree."
 
-  alias MingaEditor.Agent.{Arrival, ConversationRestore, PromptBuffer}
+  alias MingaEditor.Agent.{Arrival, ConversationRestore, PromptBuffer, SubagentPeekWorkflow}
   alias MingaEditor.Commands.Agent
   alias MingaEditor.Layout
   alias MingaEditor.LayoutPreset
@@ -95,6 +95,8 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   @spec close_window(EditorState.t(), Window.id(), Window.id() | nil, :close | :replace) ::
           EditorState.t()
   defp close_window(state, window_id, launching_id, intent) do
+    state = SubagentPeekWorkflow.close_for_parent(state, window_id)
+
     case state.workspace.windows.active do
       ^window_id ->
         state |> Agent.scope_unfocus_input() |> return_and_remove(window_id, launching_id)
