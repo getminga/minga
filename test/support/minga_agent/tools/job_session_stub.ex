@@ -48,8 +48,28 @@ defmodule MingaAgent.Test.JobSessionStub do
     {:reply, reply, state}
   end
 
+  def handle_call({:job_live_output, job_id}, _from, state),
+    do: {:reply, JobOwner.output(state.owner, job_id), state}
+
+  def handle_call({:send_job_input, job_id, data, close?}, _from, state) do
+    reply =
+      case JobLedger.fetch(state.ledger, job_id) do
+        {:ok, %{status: :running}} -> JobOwner.send_input(state.owner, job_id, data, close?)
+        {:ok, _ended} -> {:error, :already_terminal}
+        {:error, :job_not_found} = error -> error
+      end
+
+    {:reply, reply, state}
+  end
+
   @impl GenServer
   def handle_info({:job_started, _job_id, _epoch}, state), do: {:noreply, state}
+
+  def handle_info({:job_backgrounded, job_id, epoch}, state),
+    do: {:noreply, %{state | ledger: JobLedger.background(state.ledger, job_id, epoch)}}
+
+  def handle_info({:job_readiness, job_id, epoch, outcome}, state),
+    do: {:noreply, %{state | ledger: JobLedger.readiness(state.ledger, job_id, epoch, outcome)}}
 
   def handle_info({:job_settled, job_id, epoch, outcome, exit_code, output}, state) do
     now = DateTime.utc_now()

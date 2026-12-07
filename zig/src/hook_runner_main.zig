@@ -124,7 +124,11 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     if (args.len >= 3 and std.mem.eql(u8, args[1], "--shell")) {
-        std.process.exit(try runOwnedShell(args[2..]));
+        std.process.exit(try runOwnedShell(alloc, args[2..], false));
+    }
+
+    if (args.len >= 3 and std.mem.eql(u8, args[1], "--shell-input")) {
+        std.process.exit(try runOwnedShell(alloc, args[2..], true));
     }
 
     if (args.len != 4) {
@@ -163,10 +167,30 @@ pub fn main(init: std.process.Init) !void {
 
 extern "c" fn waitid(kind: c_int, id: c_uint, info: *c.siginfo_t, options: c_int) c_int;
 
-fn runOwnedShell(args: []const [:0]const u8) !u8 {
+/// Control bytes the BEAM writes on the shell runner's stdin.
+/// `2` says the output reader drained the command's output; `3` is followed by a 4-byte big-endian length and that many bytes of input for the command (`--shell-input` only); `4` closes the command's input. End of file or any other byte cancels the command.
+const control_output_drained: u8 = 2;
+const control_input: u8 = 3;
+const control_close_input: u8 = 4;
+
+/// How long a cancelled command's process group has between TERM and KILL.
+const shell_kill_grace_ms: i64 = 1_000;
+
+/// Input waiting for the command to read it is bounded; input sent beyond this is dropped.
+const max_pending_input: usize = 1024 * 1024;
+
+const ControlRequest = enum { none, cancel };
+
+/// Runs one shell command in its own process group until it exits or the BEAM cancels it.
+/// With `with_input`, the command reads its standard input from a pipe the BEAM writes through control frames; otherwise it reads /dev/null.
+fn runOwnedShell(alloc: std.mem.Allocator, args: []const [:0]const u8, with_input: bool) !u8 {
     if (args.len > 6) return error.InvalidShellArguments;
     const devnull = try posix.openatZ(posix.AT.FDCWD, "/dev/null", .{}, 0);
     defer closeFd(devnull);
+
+    var input_pipe: [2]posix.fd_t = .{ -1, -1 };
+    if (with_input) input_pipe = try pipeFds();
+    defer closePipe(&input_pipe);
 
     var argv: [9:null]?[*:0]const u8 = @splat(null);
     argv[0] = "/bin/sh";
@@ -176,8 +200,13 @@ fn runOwnedShell(args: []const [:0]const u8) !u8 {
     const pid = try forkPid();
     if (pid == 0) {
         if (c.setpgid(0, 0) != 0) c._exit(127);
-        dup2Fd(devnull, posix.STDIN_FILENO) catch c._exit(127);
+        const stdin_source = if (with_input) input_pipe[0] else devnull;
+        dup2Fd(stdin_source, posix.STDIN_FILENO) catch c._exit(127);
         closeFd(devnull);
+        if (with_input) {
+            closeFd(input_pipe[0]);
+            closeFd(input_pipe[1]);
+        }
         _ = c.execve("/bin/sh", &argv, @ptrCast(c.environ));
         c._exit(127);
     }
@@ -188,21 +217,48 @@ fn runOwnedShell(args: []const [:0]const u8) !u8 {
         _ = c.waitpid(pid, null, 0);
     }
 
-    var control = [_]posix.pollfd{.{ .fd = posix.STDIN_FILENO, .events = posix.POLL.IN, .revents = 0 }};
+    if (with_input) {
+        closeFd(input_pipe[0]);
+        input_pipe[0] = -1;
+        setNonBlockingFd(input_pipe[1]);
+        // Only this runner ignores SIGPIPE (the command keeps its own disposition), so a command that closed its input
+        // turns a write into EPIPE instead of killing the runner that owns its process group.
+        var ignore: posix.Sigaction = .{ .handler = .{ .handler = posix.SIG.IGN }, .mask = posix.sigemptyset(), .flags = 0 };
+        posix.sigaction(posix.SIG.PIPE, &ignore, null);
+    }
+
+    var pending: std.ArrayList(u8) = .empty;
+    defer pending.deinit(alloc);
+    var close_input_when_written = false;
+
     var output_drained = args.len == 1;
     while (true) {
-        _ = try posix.poll(&control, 10);
-        if (control[0].revents != 0) {
-            var request: [1]u8 = undefined;
-            const count = try posix.read(posix.STDIN_FILENO, &request);
-            if (count == 1 and request[0] == 2) {
-                output_drained = true;
-            } else {
-                killProcessGroup(pid, posix.SIG.TERM);
-                try std.Io.sleep(g_io, .fromMilliseconds(kill_grace_ms), .awake);
-                killProcessGroup(pid, posix.SIG.KILL);
-                break;
+        const writing = input_pipe[1] >= 0 and pending.items.len > 0;
+        var pollfds = [_]posix.pollfd{
+            .{ .fd = posix.STDIN_FILENO, .events = posix.POLL.IN, .revents = 0 },
+            .{ .fd = if (writing) input_pipe[1] else -1, .events = posix.POLL.OUT, .revents = 0 },
+        };
+        _ = try posix.poll(&pollfds, 10);
+
+        if (pollfds[0].revents != 0) {
+            switch (try readControl(alloc, &pending, &close_input_when_written, &output_drained, input_pipe[1] >= 0)) {
+                .none => {},
+                .cancel => {
+                    killProcessGroup(pid, posix.SIG.TERM);
+                    try std.Io.sleep(g_io, .fromMilliseconds(shell_kill_grace_ms), .awake);
+                    killProcessGroup(pid, posix.SIG.KILL);
+                    break;
+                },
             }
+        }
+
+        if (input_pipe[1] >= 0 and pending.items.len > 0 and pollfds[1].revents != 0) {
+            writePending(&pending, &input_pipe[1]);
+        }
+
+        if (input_pipe[1] >= 0 and close_input_when_written and pending.items.len == 0) {
+            closeFd(input_pipe[1]);
+            input_pipe[1] = -1;
         }
 
         var info: c.siginfo_t = std.mem.zeroes(c.siginfo_t);
@@ -232,6 +288,63 @@ fn runOwnedShell(args: []const [:0]const u8) !u8 {
     const raw: u32 = @bitCast(status);
     if (posix.W.IFEXITED(raw)) return posix.W.EXITSTATUS(raw);
     return 128 + @as(u8, @intCast(@backingInt(posix.W.TERMSIG(raw))));
+}
+
+/// Reads one control request from stdin. Input frames are queued in `pending`; input that arrives after the input closed, or beyond the pending bound, is dropped.
+fn readControl(
+    alloc: std.mem.Allocator,
+    pending: *std.ArrayList(u8),
+    close_input_when_written: *bool,
+    output_drained: *bool,
+    input_open: bool,
+) !ControlRequest {
+    var request: [1]u8 = undefined;
+    const count = try posix.read(posix.STDIN_FILENO, &request);
+    if (count != 1) return .cancel;
+
+    switch (request[0]) {
+        control_output_drained => {
+            output_drained.* = true;
+            return .none;
+        },
+        control_input => {
+            var header: [4]u8 = undefined;
+            if (!try readExact(posix.STDIN_FILENO, &header)) return .cancel;
+            const len = std.mem.readInt(u32, &header, .big);
+            var remaining: usize = len;
+            var chunk: [4096]u8 = undefined;
+            // A frame is kept whole or dropped whole, so a command never reads part of one input.
+            const accept = input_open and !close_input_when_written.* and pending.items.len + len <= max_pending_input;
+            while (remaining > 0) {
+                const take = @min(remaining, chunk.len);
+                if (!try readExact(posix.STDIN_FILENO, chunk[0..take])) return .cancel;
+                if (accept) try pending.appendSlice(alloc, chunk[0..take]);
+                remaining -= take;
+            }
+            return .none;
+        },
+        control_close_input => {
+            close_input_when_written.* = true;
+            return .none;
+        },
+        else => return .cancel,
+    }
+}
+
+/// Writes as much pending input as the pipe takes now. A command that closed its input drops the rest.
+fn writePending(pending: *std.ArrayList(u8), fd: *posix.fd_t) void {
+    const written = writeFd(fd.*, pending.items) catch |err| switch (err) {
+        error.WouldBlock => return,
+        error.BrokenPipe, error.Unexpected => {
+            pending.clearRetainingCapacity();
+            closeFd(fd.*);
+            fd.* = -1;
+            return;
+        },
+    };
+    const rest = pending.items.len - written;
+    std.mem.copyForwards(u8, pending.items[0..rest], pending.items[written..]);
+    pending.shrinkRetainingCapacity(rest);
 }
 
 fn runHook(alloc: std.mem.Allocator, command: []const u8, payload: []const u8, timeout_ms: u64) !RunResult {

@@ -92,6 +92,37 @@ defmodule MingaAgent.Session.JobLedger do
     end
   end
 
+  @doc "Moves a running foreground job to the background after its JobOwner reported it, so its end becomes a notice."
+  @spec background(t(), Record.id(), Record.epoch()) :: t()
+  def background(%__MODULE__{} = ledger, id, epoch),
+    do: update(ledger, id, epoch, &Record.background/1)
+
+  @doc "Records the outcome of a running service's readiness wait, as its JobOwner reported it."
+  @spec readiness(t(), Record.id(), Record.epoch(), :ready | :timed_out) :: t()
+  def readiness(%__MODULE__{} = ledger, id, epoch, outcome),
+    do: update(ledger, id, epoch, &Record.readiness(&1, outcome))
+
+  @doc "Returns the running service with this name, if any."
+  @spec running_service(t(), String.t()) :: Record.t() | nil
+  def running_service(%__MODULE__{} = ledger, name) when is_binary(name) do
+    Enum.find_value(ledger.records, fn
+      {_id, {_seq, %Record{name: ^name, status: :running} = record}} -> record
+      _other -> nil
+    end)
+  end
+
+  @doc "Returns the running jobs, oldest admission first."
+  @spec running(t()) :: [Record.t()]
+  def running(%__MODULE__{} = ledger), do: ledger |> list() |> Enum.filter(&Record.running?/1)
+
+  @spec update(t(), Record.id(), Record.epoch(), (Record.t() -> Record.t())) :: t()
+  defp update(ledger, id, epoch, fun) do
+    case Map.fetch(ledger.records, id) do
+      {:ok, {seq, %Record{epoch: ^epoch} = record}} -> put(ledger, seq, fun.(record))
+      _unknown_or_stale -> ledger
+    end
+  end
+
   @doc "Marks every running job interrupted, for example when its JobOwner died."
   @spec interrupt_running(t(), Record.interrupt_reason(), DateTime.t()) :: t()
   def interrupt_running(%__MODULE__{} = ledger, reason, now) do

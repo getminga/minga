@@ -963,7 +963,9 @@ defmodule MingaAgent.Session do
   @doc """
   Admits a shell job in this session's job ledger.
 
-  Allocates the job id, records the job as running under the current JobOwner epoch, and returns the record with the JobOwner that must run it. The caller then passes the record to `JobOwner.start_foreground/3` or `JobOwner.start_background/3`. If the caller exits before a background job starts, or before a foreground job ends, the Session cancels the job so it cannot hold a running slot.
+  Allocates the job id, records the job as running under the current JobOwner epoch, and returns the record with the JobOwner that must run it. The caller then passes the record to `JobOwner.start_foreground/3`, `JobOwner.start_background/3` or `JobOwner.start_service/3`. If the caller exits before a background job starts, or before a foreground job ends, the Session cancels the job so it cannot hold a running slot.
+
+  A spec with a `name` is a service. Starting a service under the name of one still running stops the running one first, so a name always means one live process.
   """
   @spec admit_job(GenServer.server(), JobRecord.spec()) ::
           {:ok, JobRecord.t(), pid()} | {:error, job_admission_error()}
@@ -973,9 +975,24 @@ defmodule MingaAgent.Session do
           spec
       )
       when is_binary(command) and is_binary(cwd) and is_boolean(background?) and
-             is_integer(timeout_secs) and timeout_secs > 0 do
+             ((is_integer(timeout_secs) and timeout_secs > 0) or timeout_secs == :infinity) do
     GenServer.call(session, {:admit_job, spec}, 30_000)
   end
+
+  @doc """
+  Returns the bounded live view of a running job's output, read from its JobOwner. Reading it consumes nothing: a pending notice stays pending.
+  """
+  @spec job_live_output(GenServer.server(), JobRecord.id()) ::
+          {:ok, String.t(), MingaAgent.Tools.OutputSink.summary()} | {:error, :job_not_found}
+  def job_live_output(session, job_id) when is_binary(job_id),
+    do: GenServer.call(session, {:job_live_output, job_id})
+
+  @doc "Writes input to a running job that reads standard input; with `close?`, closes its input afterwards."
+  @spec send_job_input(GenServer.server(), JobRecord.id(), binary(), boolean()) ::
+          :ok | {:error, JobOwner.input_error() | :already_terminal}
+  def send_job_input(session, job_id, data, close?)
+      when is_binary(job_id) and is_binary(data) and is_boolean(close?),
+      do: GenServer.call(session, {:send_job_input, job_id, data, close?})
 
   @doc "Returns one job record from this session's ledger."
   @spec job(GenServer.server(), JobRecord.id()) :: {:ok, JobRecord.t()} | {:error, :job_not_found}
@@ -2516,13 +2533,41 @@ defmodule MingaAgent.Session do
   defp session_call({:admit_job, spec}, {caller, _tag}, state) do
     case JobLedger.admit(state.job_ledger, spec, state.job_epoch, DateTime.utc_now()) do
       {:ok, record, ledger} ->
+        # A refused admission leaves a running service of the same name alone; an admitted one replaces it.
+        replace_running_service(state, Map.get(spec, :name))
+
         # The caller's exit cancels the job until a background job starts or a foreground job ends.
         admissions = Map.put(state.job_admissions, Process.monitor(caller), record.id)
 
         {:reply, {:ok, record, state.job_owner},
-         schedule_save(%{state | job_ledger: ledger, job_admissions: admissions})}
+         %{state | job_ledger: ledger, job_admissions: admissions}
+         |> schedule_save()
+         |> publish_jobs()}
 
       {:error, _limit} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp session_call({:job_live_output, job_id}, _from, state) do
+    case {JobLedger.fetch(state.job_ledger, job_id), state.job_owner} do
+      {{:ok, %JobRecord{status: :running}}, owner} when is_pid(owner) ->
+        {:reply, owner_call(fn -> JobOwner.output(owner, job_id) end), state}
+
+      _ended_or_unknown ->
+        {:reply, {:error, :job_not_found}, state}
+    end
+  end
+
+  defp session_call({:send_job_input, job_id, data, close?}, _from, state) do
+    case {JobLedger.fetch(state.job_ledger, job_id), state.job_owner} do
+      {{:ok, %JobRecord{status: :running}}, owner} when is_pid(owner) ->
+        {:reply, owner_call(fn -> JobOwner.send_input(owner, job_id, data, close?) end), state}
+
+      {{:ok, %JobRecord{}}, _owner} ->
+        {:reply, {:error, :already_terminal}, state}
+
+      {{:error, :job_not_found} = error, _owner} ->
         {:reply, error, state}
     end
   end
@@ -5452,6 +5497,23 @@ defmodule MingaAgent.Session do
     end
   end
 
+  def handle_info({:job_backgrounded, job_id, epoch}, state) do
+    # The caller stopped waiting, so its exit no longer cancels the job; the job's end becomes a notice.
+    {:noreply,
+     %{state | job_ledger: JobLedger.background(state.job_ledger, job_id, epoch)}
+     |> release_job_admission(job_id)
+     |> schedule_save()
+     |> publish_jobs()}
+  end
+
+  def handle_info({:job_readiness, job_id, epoch, outcome}, state)
+      when outcome in [:ready, :timed_out] do
+    {:noreply,
+     %{state | job_ledger: JobLedger.readiness(state.job_ledger, job_id, epoch, outcome)}
+     |> schedule_save()
+     |> publish_jobs()}
+  end
+
   def handle_info({:job_settled, job_id, epoch, outcome, exit_code, output}, state) do
     ledger =
       JobLedger.settle(
@@ -5470,6 +5532,7 @@ defmodule MingaAgent.Session do
      |> Map.put(:job_ledger, ledger)
      |> release_job_admission(job_id)
      |> schedule_save()
+     |> publish_jobs()
      |> wake_for_job_notices()}
   end
 
@@ -8366,6 +8429,7 @@ defmodule MingaAgent.Session do
     %{state | job_owner: nil, job_owner_ref: nil, job_ledger: ledger, job_admissions: %{}}
     |> start_job_owner()
     |> schedule_save()
+    |> publish_jobs()
   end
 
   # Installs the job ledger of the conversation that replaces the current one.
@@ -8378,15 +8442,46 @@ defmodule MingaAgent.Session do
     Enum.each(Map.keys(state.job_admissions), &Process.demonitor(&1, [:flush]))
     state = %{state | job_ledger: ledger, job_admissions: %{}}
 
-    case state.job_owner do
-      nil ->
-        state
+    state =
+      case state.job_owner do
+        nil ->
+          state
 
-      owner ->
-        Process.demonitor(state.job_owner_ref, [:flush])
-        reap_job_owner(owner)
-        start_job_owner(%{state | job_owner: nil, job_owner_ref: nil})
+        owner ->
+          Process.demonitor(state.job_owner_ref, [:flush])
+          reap_job_owner(owner)
+          start_job_owner(%{state | job_owner: nil, job_owner_ref: nil})
+      end
+
+    publish_jobs(state)
+  end
+
+  # Tells subscribers which jobs and services run now, so the tasks drawer can list them with a stop control.
+  @spec publish_jobs(state()) :: state()
+  defp publish_jobs(state),
+    do: broadcast(state, {:jobs_changed, JobLedger.running(state.job_ledger)})
+
+  # A service name means one live process: starting it again stops the one that runs.
+  @spec replace_running_service(state(), String.t() | nil) :: :ok
+  defp replace_running_service(_state, nil), do: :ok
+
+  defp replace_running_service(state, name) do
+    case JobLedger.running_service(state.job_ledger, name) do
+      %JobRecord{id: id} ->
+        _stopped_or_ended = cancel_owned_job(state, id)
+        :ok
+
+      nil ->
+        :ok
     end
+  end
+
+  # The owner never calls the Session, so a Session call into it cannot deadlock; a dead owner means the job is gone.
+  @spec owner_call((-> result)) :: result | {:error, :job_not_found} when result: term()
+  defp owner_call(fun) do
+    fun.()
+  catch
+    :exit, _reason -> {:error, :job_not_found}
   end
 
   @spec release_job_admission(state(), JobRecord.id()) :: state()
@@ -8439,7 +8534,7 @@ defmodule MingaAgent.Session do
             DateTime.utc_now()
           )
 
-        schedule_save(%{state | job_ledger: ledger})
+        %{state | job_ledger: ledger} |> schedule_save() |> publish_jobs()
 
       _ended_or_evicted ->
         state

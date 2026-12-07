@@ -25,6 +25,17 @@ defmodule MingaAgent.SessionJobOwnerTest do
       end
     end
 
+    def shell("wait", _cwd, _timeout_secs, opts) do
+      Keyword.fetch!(opts, :on_data).("waiting\n")
+      send(Keyword.fetch!(opts, :observer), {:waiting, self()})
+
+      receive do
+        :release ->
+          Keyword.fetch!(opts, :on_exit_status).(0)
+          {:ok, "released"}
+      end
+    end
+
     def shell(command, _cwd, _timeout_secs, opts) do
       Keyword.fetch!(opts, :on_exit_status).(3)
       {:ok, "ran #{command}"}
@@ -152,6 +163,85 @@ defmodule MingaAgent.SessionJobOwnerTest do
 
       send(session, {:job_settled, id, epoch, :completed, 0, output})
       assert {:ok, %Record{status: {:terminal, :completed, 0}}} = Session.job(session, id)
+    end
+  end
+
+  describe "auto-background" do
+    test "a foreground job moved to the background owes a notice that is delivered when it ends" do
+      session = start_subscribed_session(Minga.Test.SessionMockProvider)
+      {:ok, record, owner} = Session.admit_job(session, spec("wait"))
+
+      assert {:backgrounded, "job-1"} =
+               JobOwner.start_foreground(
+                 owner,
+                 record,
+                 @backend ++ [observer: self(), auto_background_ms: 50]
+               )
+
+      assert_receive {:waiting, task}
+
+      assert eventually(fn ->
+               match?({:ok, %Record{background?: true}}, Session.job(session, "job-1"))
+             end)
+
+      assert {:ok, "waiting\n", _summary} = Session.job_live_output(session, "job-1")
+      send(task, :release)
+
+      assert eventually(fn ->
+               match?(
+                 {:ok, %Record{status: {:terminal, :completed, 0}, notice: :delivered}},
+                 Session.job(session, "job-1")
+               )
+             end)
+    end
+  end
+
+  describe "services" do
+    test "starting a service under a running name stops the running one" do
+      session = start_session()
+      service = Map.merge(spec("block"), %{name: "web", ready: nil})
+
+      {:ok, first, owner} = Session.admit_job(session, service)
+      assert {:running, :none} = JobOwner.start_service(owner, first, @backend)
+
+      {:ok, second, ^owner} = Session.admit_job(session, service)
+      assert {:running, :none} = JobOwner.start_service(owner, second, @backend)
+
+      assert eventually(fn ->
+               match?(
+                 {:ok, %Record{status: {:terminal, :cancelled, nil}}},
+                 Session.job(session, first.id)
+               )
+             end)
+
+      assert {:ok, %Record{status: :running, name: "web", timeout_secs: :infinity}} =
+               Session.job(session, second.id)
+    end
+  end
+
+  describe "services at the running limit" do
+    test "a refused replacement leaves the running service alone" do
+      session = start_session()
+      service = Map.merge(spec("block"), %{name: "web", ready: nil})
+
+      {:ok, first, owner} = Session.admit_job(session, service)
+      assert {:running, :none} = JobOwner.start_service(owner, first, @backend)
+      for _i <- 1..7, do: assert({:ok, _record, _owner} = Session.admit_job(session, spec("x")))
+
+      assert {:error, {:job_limit, :session, 8}} = Session.admit_job(session, service)
+      assert {:ok, %Record{status: :running}} = Session.job(session, first.id)
+    end
+  end
+
+  describe "status for the frontends" do
+    test "subscribers are told which jobs run as they start and end" do
+      session = start_subscribed_session(Minga.Test.SessionMockProvider)
+      {:ok, record, owner} = Session.admit_job(session, spec("block", true))
+
+      assert_receive {:agent_event, ^session, {:jobs_changed, [%Record{id: "job-1"}]}}
+      assert :ok = JobOwner.start_background(owner, record, @backend)
+      assert :ok = Session.cancel_job(session, record.id)
+      assert_receive {:agent_event, ^session, {:jobs_changed, []}}
     end
   end
 

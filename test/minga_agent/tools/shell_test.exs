@@ -454,7 +454,8 @@ defmodule MingaAgent.Tools.ShellTest do
 
       combined = collect_shell_chunks() |> IO.iodata_to_binary()
       assert combined == kept <> "\n\n[stream truncated at 51KB]\n"
-      assert output == kept <> "\n\n[truncated at 51KB]"
+      # The final view caps the one long line at 768 bytes.
+      assert output == binary_part(kept, 0, 768) <> "…"
       assert is_binary(JSON.encode!(%{output: combined}))
       assert is_binary(JSON.encode!(%{output: output}))
     end
@@ -483,22 +484,45 @@ defmodule MingaAgent.Tools.ShellTest do
       assert output =~ "error"
     end
 
-    test "truncates verbose command output before returning it to the model", %{tmp_dir: dir} do
-      File.write!(Path.join(dir, "verbose.txt"), :binary.copy("x", 70_000))
-      assert {:ok, output} = Shell.execute("cat verbose.txt", dir, 5)
+    test "keeps the head and the tail of verbose output, with a marker between them", %{
+      tmp_dir: dir
+    } do
+      line = :binary.copy("x", 99) <> "\n"
+      bytes = :binary.copy(line, 700) <> "last line\n"
+      File.write!(Path.join(dir, "verbose.txt"), bytes)
 
-      marker = "\n\n[truncated at 51KB]"
-      assert String.ends_with?(output, marker)
-      assert byte_size(String.replace_suffix(output, marker, "")) == 51_200
+      assert {:ok, output} =
+               Shell.execute("cat verbose.txt; echo exit-status-is-separate", dir, 5)
+
+      assert String.starts_with?(output, binary_part(bytes, 0, 20_480))
+      assert output =~ ~r/\[\.\.\. \d+ bytes of output omitted \.\.\.\]/
+      assert String.ends_with?(output, "last line\nexit-status-is-separate")
+      assert byte_size(output) <= 51_200 + 64
+    end
+
+    test "keeps a command running past the view budget instead of stopping it", %{tmp_dir: dir} do
+      assert {:ok, output} =
+               Shell.execute("yes line | head -n 20000; echo finished", dir, 5)
+
+      assert String.ends_with?(output, "line\nfinished")
+    end
+
+    test "cuts lines over 768 bytes with an ellipsis and drops the rest of the line", %{
+      tmp_dir: dir
+    } do
+      File.write!(Path.join(dir, "wide.txt"), :binary.copy("w", 2_000) <> "\nnext\n")
+      assert {:ok, output} = Shell.execute("cat wide.txt", dir, 5)
+
+      assert output == :binary.copy("w", 768) <> "…\nnext"
     end
 
     test "preserves valid UTF-8 when truncating multibyte output", %{tmp_dir: dir} do
-      File.write!(Path.join(dir, "utf8.txt"), :binary.copy("€", 30_000))
+      File.write!(Path.join(dir, "utf8.txt"), :binary.copy(:binary.copy("€", 100) <> "\n", 300))
       assert {:ok, output} = Shell.execute("cat utf8.txt", dir, 5)
 
       assert String.valid?(output)
       assert output =~ "€"
-      assert output =~ "[truncated at 51KB]"
+      assert output =~ "bytes of output omitted"
       assert is_binary(JSON.encode!(%{output: output}))
     end
 

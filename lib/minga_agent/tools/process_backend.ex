@@ -14,5 +14,5 @@ defmodule MingaAgent.Tools.ProcessBackend do
 
   @callback find(String.t(), String.t(), map(), search_opts()) :: result()
   @callback grep(String.t(), String.t(), map(), search_opts()) :: result()
-  @callback shell(String.t(), String.t(), pos_integer(), shell_opts()) :: result()
+  @callback shell(String.t(), String.t(), pos_integer() | :infinity, shell_opts()) :: result()
 end

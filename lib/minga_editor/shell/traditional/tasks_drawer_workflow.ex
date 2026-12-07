@@ -942,6 +942,32 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   @spec ask_stop(EditorState.t(), String.t() | nil) :: EditorState.t()
   defp ask_stop(state, row) do
+    case TasksDrawerBuilder.job_for(state.agent_connection.tasks, row) do
+      {session, job} -> stop_job(state, session, job)
+      nil -> ask_stop_task(state, row)
+    end
+  end
+
+  # A shell job or service stops at once: its session sends TERM to its process group, then KILL a second later.
+  # The task itself keeps working.
+  @spec stop_job(EditorState.t(), pid(), MingaAgent.Session.JobLedger.Record.t()) ::
+          EditorState.t()
+  defp stop_job(state, session, job) do
+    label = if job.name, do: "service #{job.name}", else: job.id
+
+    case Session.cancel_job(session, job.id) do
+      :ok ->
+        NoticeWorkflow.publish(state, "Stopped #{label}")
+
+      {:error, _ended} ->
+        NoticeWorkflow.publish(state, "#{String.capitalize(label)} already ended")
+    end
+  catch
+    :exit, _reason -> NoticeWorkflow.publish(state, "That task's session is not running")
+  end
+
+  @spec ask_stop_task(EditorState.t(), String.t() | nil) :: EditorState.t()
+  defp ask_stop_task(state, row) do
     case entry(state, row) do
       %Entry{stop_target: {_session_id, _request_id} = target} ->
         confirm_stop(state, {row, target})

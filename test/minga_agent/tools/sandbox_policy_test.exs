@@ -177,6 +177,21 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       end
     end
 
+    test "Minga reaches a confined listener only through a shared network", %{dir: dir} do
+      {:ok, policy} = SandboxPolicy.for_workspace(dir, settings: no_settings())
+
+      for {attrs, command, expected} <- [
+            {%{platform: :linux}, "mix phx.server", false},
+            {%{platform: :linux, allow_network: true}, "mix phx.server", true},
+            {%{platform: :linux, excluded_commands: ["mix phx.server"]}, "mix phx.server", true},
+            {%{platform: :macos}, "mix phx.server", false},
+            {%{platform: :macos, allow_local_binding: true}, "mix phx.server", true}
+          ] do
+        scoped = struct!(policy, attrs)
+        assert SandboxPolicy.host_reaches_listener?(scoped, command) == expected, inspect(attrs)
+      end
+    end
+
     test "refuses a workspace that is not a directory", %{dir: dir} do
       missing = Path.join(dir, "missing")
 

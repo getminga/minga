@@ -4,6 +4,10 @@ defmodule MingaAgent.Session.JobLedger.Record do
 
   The record holds the job's identity, the JobOwner epoch that ran it, its tagged lifecycle status, a reference to its retained output plus a bounded preview, wall-clock timestamps, and the state of its completion notice. The exit code lives in the terminal status, separate from output text, so a command that prints `PASS` and exits 42 reports failure with exit 42.
 
+  A named job is a service: it runs until it exits or is stopped, with no deadline (`timeout_secs: :infinity`), and it may carry a readiness condition (an output pattern, a TCP port, or both). `readiness` tracks that condition separately from the lifecycle status, so a service can be running but not yet ready, or running after its readiness wait timed out. A job started in the background or as a service reads standard input from a pipe the agent can write (`input?`); a foreground job reads `/dev/null`, so a command that reads input fails fast instead of waiting.
+
+  A foreground job still running after the auto-background threshold is moved to the background (`background/1`): its caller gets the job id instead of the result, and its end is delivered as a notice like any background job.
+
   Transitions dispatch on the status tag. Settling or interrupting a record that has already left `:running` returns it unchanged, so exactly one terminal transition takes effect. `MingaAgent.Session.JobLedger` is the only caller.
   """
 
@@ -37,12 +41,20 @@ defmodule MingaAgent.Session.JobLedger.Record do
   @typedoc "Captured output facts reported when a job ends."
   @type output :: %{reference: Reference.t() | nil, preview: String.t() | nil}
 
-  @typedoc "Facts the caller supplies when admitting a job."
+  @typedoc "What a service waits for before it is ready: an output pattern, a TCP port on 127.0.0.1, or both."
+  @type ready_condition :: %{pattern: String.t() | nil, port: 1..65_535 | nil}
+
+  @typedoc "Where a service is with its readiness condition; `:none` for a job without one."
+  @type readiness :: :none | :waiting | :ready | :timed_out
+
+  @typedoc "Facts the caller supplies when admitting a job. `name` and `ready` are optional and make a service."
   @type spec :: %{
-          command: String.t(),
-          cwd: String.t(),
-          background?: boolean(),
-          timeout_secs: pos_integer()
+          required(:command) => String.t(),
+          required(:cwd) => String.t(),
+          required(:background?) => boolean(),
+          required(:timeout_secs) => pos_integer() | :infinity,
+          optional(:name) => String.t() | nil,
+          optional(:ready) => ready_condition() | nil
         }
 
   @type t :: %__MODULE__{
@@ -51,7 +63,11 @@ defmodule MingaAgent.Session.JobLedger.Record do
           command: String.t(),
           cwd: String.t(),
           background?: boolean(),
-          timeout_secs: pos_integer(),
+          timeout_secs: pos_integer() | :infinity,
+          name: String.t() | nil,
+          ready: ready_condition() | nil,
+          readiness: readiness(),
+          input?: boolean(),
           status: status(),
           output_ref: Reference.t() | nil,
           preview: String.t() | nil,
@@ -72,6 +88,10 @@ defmodule MingaAgent.Session.JobLedger.Record do
     :output_ref,
     :preview,
     :finished_at,
+    name: nil,
+    ready: nil,
+    readiness: :none,
+    input?: false,
     status: :running,
     notice: :none
   ]
@@ -84,16 +104,45 @@ defmodule MingaAgent.Session.JobLedger.Record do
   @spec admit(id(), epoch(), spec(), DateTime.t()) :: t()
   def admit(id, epoch, spec, %DateTime{} = now)
       when is_binary(id) and is_integer(epoch) and epoch > 0 do
+    name = Map.get(spec, :name)
+    ready = Map.get(spec, :ready)
+    background? = Map.fetch!(spec, :background?) or is_binary(name)
+
     %__MODULE__{
       id: id,
       epoch: epoch,
       command: Map.fetch!(spec, :command),
       cwd: Map.fetch!(spec, :cwd),
-      background?: Map.fetch!(spec, :background?),
-      timeout_secs: Map.fetch!(spec, :timeout_secs),
+      background?: background?,
+      timeout_secs: if(is_binary(name), do: :infinity, else: Map.fetch!(spec, :timeout_secs)),
+      name: name,
+      ready: if(is_binary(name), do: ready),
+      readiness: if(is_binary(name) and ready != nil, do: :waiting, else: :none),
+      input?: background?,
       started_at: now
     }
   end
+
+  @doc "True for a named job, which runs as a service."
+  @spec service?(t()) :: boolean()
+  def service?(%__MODULE__{name: name}), do: is_binary(name)
+
+  @doc """
+  Moves a running foreground job to the background: its caller stops waiting and its end becomes a pending notice. Any other record is returned unchanged.
+  """
+  @spec background(t()) :: t()
+  def background(%__MODULE__{status: :running, background?: false} = record),
+    do: %{record | background?: true}
+
+  def background(%__MODULE__{} = record), do: record
+
+  @doc "Records the outcome of a running service's readiness wait. Any other record is returned unchanged."
+  @spec readiness(t(), :ready | :timed_out) :: t()
+  def readiness(%__MODULE__{status: :running, readiness: :waiting} = record, outcome)
+      when outcome in [:ready, :timed_out],
+      do: %{record | readiness: outcome}
+
+  def readiness(%__MODULE__{} = record, _outcome), do: record
 
   @doc """
   Records the observed end of a running job.
@@ -173,7 +222,9 @@ defmodule MingaAgent.Session.JobLedger.Record do
       "command" => record.command,
       "cwd" => record.cwd,
       "background" => record.background?,
-      "timeout_secs" => record.timeout_secs,
+      "timeout_secs" => encode_timeout(record.timeout_secs),
+      "service" => encode_service(record),
+      "input" => record.input?,
       "status" => encode_status(record.status),
       "output_ref" => OutputCodec.encode_reference(record.output_ref),
       "preview" => record.preview,
@@ -183,8 +234,22 @@ defmodule MingaAgent.Session.JobLedger.Record do
     }
   end
 
-  @doc "Decodes a record written by `encode/1`. Rejects any field with an unknown tag or wrong type."
+  @doc """
+  Decodes a record written by `encode/1`. Rejects any field with an unknown tag or wrong type.
+
+  A record saved before services existed has no `"service"` or `"input"` field; it decodes as an unnamed job without input.
+  """
   @spec decode(term()) :: {:ok, t()} | {:error, :invalid_job_record}
+  def decode(%{"service" => service, "input" => input?} = encoded)
+      when map_size(encoded) == 14 and is_boolean(input?) do
+    with {:ok, record} <- encoded |> Map.drop(["service", "input"]) |> decode(),
+         {:ok, {name, ready, readiness}} <- decode_service(service) do
+      {:ok, %{record | name: name, ready: ready, readiness: readiness, input?: input?}}
+    else
+      _invalid -> {:error, :invalid_job_record}
+    end
+  end
+
   def decode(
         %{
           "id" => id,
@@ -217,7 +282,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
          command: command,
          cwd: cwd,
          background?: background?,
-         timeout_secs: timeout_secs,
+         timeout_secs: timeout_secs || :infinity,
          status: status,
          output_ref: output_ref,
          preview: preview,
@@ -233,15 +298,57 @@ defmodule MingaAgent.Session.JobLedger.Record do
   def decode(_invalid), do: {:error, :invalid_job_record}
 
   @spec validate_bounds(term(), term()) :: :ok | :error
-  defp validate_bounds(timeout_secs, nil) when is_integer(timeout_secs) and timeout_secs > 0,
-    do: :ok
-
   defp validate_bounds(timeout_secs, preview)
-       when is_integer(timeout_secs) and timeout_secs > 0 and is_binary(preview) and
-              byte_size(preview) <= @preview_bytes,
+       when ((is_integer(timeout_secs) and timeout_secs > 0) or is_nil(timeout_secs)) and
+              (is_nil(preview) or (is_binary(preview) and byte_size(preview) <= @preview_bytes)),
        do: :ok
 
   defp validate_bounds(_timeout_secs, _preview), do: :error
+
+  @spec encode_timeout(pos_integer() | :infinity) :: pos_integer() | nil
+  defp encode_timeout(:infinity), do: nil
+  defp encode_timeout(secs), do: secs
+
+  @spec encode_service(t()) :: map() | nil
+  defp encode_service(%__MODULE__{name: nil}), do: nil
+
+  defp encode_service(%__MODULE__{name: name, ready: ready, readiness: readiness}) do
+    %{
+      "name" => name,
+      "pattern" => ready && ready.pattern,
+      "port" => ready && ready.port,
+      "readiness" => Atom.to_string(readiness)
+    }
+  end
+
+  @spec decode_service(term()) ::
+          {:ok, {String.t() | nil, ready_condition() | nil, readiness()}} | :error
+  defp decode_service(nil), do: {:ok, {nil, nil, :none}}
+
+  defp decode_service(%{
+         "name" => name,
+         "pattern" => pattern,
+         "port" => port,
+         "readiness" => readiness
+       })
+       when is_binary(name) and name != "" and (is_nil(pattern) or is_binary(pattern)) and
+              (is_nil(port) or port in 1..65_535) do
+    ready = if pattern == nil and port == nil, do: nil, else: %{pattern: pattern, port: port}
+
+    case decode_readiness(readiness) do
+      {:ok, readiness} -> {:ok, {name, ready, readiness}}
+      :error -> :error
+    end
+  end
+
+  defp decode_service(_invalid), do: :error
+
+  @spec decode_readiness(term()) :: {:ok, readiness()} | :error
+  defp decode_readiness("none"), do: {:ok, :none}
+  defp decode_readiness("waiting"), do: {:ok, :waiting}
+  defp decode_readiness("ready"), do: {:ok, :ready}
+  defp decode_readiness("timed_out"), do: {:ok, :timed_out}
+  defp decode_readiness(_invalid), do: :error
 
   @spec encode_status(status()) :: map()
   defp encode_status(:running), do: %{"state" => "running"}
