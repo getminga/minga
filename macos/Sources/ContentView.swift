@@ -1006,7 +1006,7 @@ public struct ContentView<EditorSurface: View>: View {
                         for: GUICellRect(row: child.row, col: child.col, width: child.width, height: child.height),
                         viewport: viewport.size, displayScale: displayScale
                     )
-                    SubagentPeekView(pane: pane, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound))
+                    SubagentPeekView(pane: pane, transcript: peek.transcript, sendAction: translatedAction(FrontendActionComposition.outbound), resultScrollAttachment: peek.resultScrollAttachment)
                         .frame(width: peekFrame.width, height: peekFrame.height)
                         .clipped()
                         .offset(x: peekFrame.minX, y: peekFrame.minY)

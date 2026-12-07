@@ -363,7 +363,11 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	// Budget the essential body rows before fitting any optional sibling chrome.
 	editing := pane.Flags&peekEditing != 0
 	sending := pane.Flags&peekSending != 0
-	actionRows := 1
+	frameRows := 0
+	if height >= 20 && width >= 3 {
+		frameRows = 2
+	}
+	actionRows := 1 + frameRows
 	draftReserve := boolInt((editing || pane.Prompt != "") && height > actionRows)
 	transcriptReserve := boolInt(height > actionRows+draftReserve)
 	resultReserve := boolInt(pane.Flags&peekHasResult != 0 && height > actionRows+draftReserve+transcriptReserve)
@@ -373,6 +377,8 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		closeLabel = "q Close"
 	}
 	titleGap := gap(spaceXS)
+	// Preserve the short breadcrumb when it fits. When it doesn't, use the
+	// available header rows for complete identity rather than cutting both names.
 	separator := titleGap + "›" + titleGap
 	titleRoom := width - displayWidth(closeLabel) - displayWidth(titleGap)
 	title := clipWithEllipsis(sanitizeTerminalText(pane.Title), titleRoom)
@@ -478,27 +484,44 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	if !editing && pane.Prompt == "" {
 		draftCount = 0
 	}
+	composerWidth := width
+	if width > 1 {
+		composerWidth--
+	}
+	if frameRows != 0 {
+		composerWidth--
+	}
+	keyOnBorder := ""
 	first := max(min(int(pane.CursorRow)-draftCount+1, len(draft)-draftCount), 0)
 	composer := make([]string, 0, draftCount+actionRows)
 	composerBase := base.Background(p.AgentCodeSurface())
 	composerText := composerBase.Foreground(p.AgentText())
-	composerLine := func(content string) string { return fitAgentTranscriptRow(content, width, composerBase) }
+	border := composerBase.Foreground(p.AgentCodeBorder())
+	if editing {
+		border = border.Foreground(p.FocusBorder(p.AgentCodeBorder()))
+	}
+	composerLine := func(content string) string {
+		return fitAgentTranscriptRow(content, composerWidth, composerBase)
+	}
 	if !editing && !sending {
 		label := "Message this subagent"
 		key := ""
 		if inspecting {
 			key = "i "
 		}
-		if displayWidth(key+label) > width {
+		if frameRows != 0 && displayWidth(label) <= composerWidth && displayWidth(key+label) > composerWidth {
+			keyOnBorder, key = strings.TrimSpace(key), ""
+		}
+		if displayWidth(key+label) > composerWidth {
 			label = "Message subagent"
 		}
-		if displayWidth(key+label) > width {
+		if displayWidth(key+label) > composerWidth {
 			label = "Message child"
 		}
-		if displayWidth(key+label) > width {
+		if displayWidth(key+label) > composerWidth {
 			label = "Message"
 		}
-		content := composerText.Bold(true).Foreground(p.Accent()).Render(clipWithEllipsis(key+label, width))
+		content := composerText.Bold(true).Foreground(p.Accent()).Render(clipWithEllipsis(key+label, composerWidth))
 		composer = append(composer, control(protocol.SubagentPeekCompose, "focus", composerLine(content)))
 	}
 	for index, row := range draft[first : first+draftCount] {
@@ -509,9 +532,9 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 			cursor := min(int(pane.CursorColumn), len(row))
 			before, after := row[:cursor], row[cursor:]
 			used := displayWidth(before)
-			if used >= width {
+			if used >= composerWidth {
 				for _, grapheme := range splitGraphemes(before) {
-					if used < width {
+					if used < composerWidth {
 						break
 					}
 					start += len(grapheme)
@@ -534,16 +557,84 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	} else if editing {
 		send := control(protocol.SubagentPeekSubmit, "", composerText.Foreground(p.Accent()).Bold(true).Render("[Send]"))
 		hint := gap(spaceXL) + "Esc · inspect"
-		if displayWidth("[Send]")+displayWidth(hint) <= width {
+		if displayWidth("[Send]")+displayWidth(hint) <= composerWidth {
 			send += composerText.Render(hint)
 		}
 		composer = append(composer, composerLine(send))
 	}
+	if width > composerWidth {
+		for i := range composer {
+			// The control zones start inside the border, so pointer columns
+			// still address bytes in the child draft, not decoration cells.
+			composer[i] = border.Render("│") + composer[i]
+			if frameRows != 0 {
+				composer[i] += border.Render("│")
+			}
+		}
+	}
+	if frameRows != 0 {
+		top := strings.Repeat("─", composerWidth)
+		if keyOnBorder != "" {
+			label := " " + keyOnBorder + " "
+			top = label + strings.Repeat("─", composerWidth-displayWidth(label))
+		}
+		composer = append([]string{border.Render("╭" + top + "╮")}, composer...)
+		composer = append(composer, border.Render("╰"+strings.Repeat("─", composerWidth)+"╯"))
+	}
 	chromeBudget := height - len(composer) - transcriptReserve - resultReserve
+	identityRows := 1
+	// Keep existing compact action budgets, but spend surplus rows on the
+	// complete child name first, then the parent breadcrumb. The Brief holds
+	// the exact title even when an extremely long name cannot fit here.
+	if extra := chromeBudget - len(lines) - boolInt(status != "") - resultReserve - 1; extra > 0 && len(lines) > 0 {
+		fullTitle := sanitizeTerminalText(pane.Title)
+		fullParent := sanitizeTerminalText(pane.Parent)
+		if displayWidth(fullTitle)+displayWidth(closeLabel)+displayWidth(titleGap) > width {
+			titleRows := agentWrappedText(fullTitle, width)
+			identity := make([]string, 0, len(titleRows)+1)
+			for _, row := range titleRows {
+				identity = append(identity, text.Bold(true).Render(row))
+			}
+			last := len(identity) - 1
+			close := control(protocol.SubagentPeekClose, "", text.Render(closeLabel))
+			if displayWidth(identity[last])+displayWidth(titleGap)+displayWidth(closeLabel) <= width {
+				identity[last] += titleGap + close
+			} else {
+				identity = append(identity, close)
+			}
+			if len(identity)-1 <= extra {
+				for i := range identity {
+					identity[i] = line(identity[i])
+				}
+				lines = append(identity, lines[1:]...)
+				identityRows = len(identity)
+				extra -= len(identity) - 1
+			}
+		}
+		if fullParent != "" && displayWidth(fullParent+separator+fullTitle)+displayWidth(closeLabel)+displayWidth(titleGap) > width {
+			parentRows := agentWrappedText(fullParent, width)
+			last := len(parentRows) - 1
+			if displayWidth(parentRows[last]+" ›") <= width {
+				parentRows[last] += " ›"
+			}
+			if len(parentRows) <= extra {
+				identity := make([]string, 0, len(parentRows))
+				for _, row := range parentRows {
+					identity = append(identity, line(base.Foreground(p.Muted()).Render(row)))
+				}
+				// The child-only first line avoids showing the parent twice.
+				if displayWidth(fullTitle) <= titleRoom {
+					lines[0] = line(text.Bold(true).Render(fullTitle) + titleGap + control(protocol.SubagentPeekClose, "", text.Render(closeLabel)))
+				}
+				lines = append(identity, lines...)
+				identityRows += len(identity)
+			}
+		}
+	}
 	// The status and Result heading yield before the existing action rows.
 	resultHeading := resultReserve > 0 && chromeBudget > 0 && (!inspecting || chromeBudget > len(lines))
 	if status != "" && chromeBudget-boolInt(resultHeading) > len(lines) {
-		lines = append(lines[:1], append([]string{status}, lines[1:]...)...)
+		lines = append(lines[:identityRows], append([]string{status}, lines[identityRows:]...)...)
 	}
 	chromeBudget -= boolInt(resultHeading)
 	lines = takeLines(lines, chromeBudget)
@@ -559,7 +650,7 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 	if pane.Flags&peekBriefOpen != 0 {
 		count := min(max(height/3-4, 1), remaining)
 		if count > 0 {
-			brief := m.peekDetail(pane.Brief, peekBriefScrollZone, width, count, m.peekBriefOffset, text, line)
+			brief := m.peekDetail(agentWrappedText(pane.Brief, width), peekBriefScrollZone, count, m.peekBriefOffset, text, line)
 			lines = append(lines, brief...)
 			remaining -= len(brief)
 		}
@@ -568,11 +659,20 @@ func (m Model) renderSubagentPeek(pane generated.SubagentPeekPane, width, height
 		lines = append(lines, line(control(protocol.SubagentPeekInspect, "", text.Bold(true).Render("So far"))))
 	}
 	footer := make([]string, 0, remaining+len(composer))
-	if resultHeading {
-		footer = append(footer, line(text.Bold(true).Render("Result")))
-	}
 	if resultReserve > 0 {
-		footer = append(footer, m.peekDetail(pane.Result, peekResultScrollZone, width, min(peekResultRows(height), resultReserve+remaining), m.peekResultOffset, text, line)...)
+		rows := agentWrappedText(pane.Result, width)
+		count := min(peekResultRows(height), resultReserve+remaining)
+		if resultHeading {
+			heading := text.Bold(true).Render("Result")
+			hint := gap(spaceXL) + "PgUp/PgDn"
+			if inspecting && m.peekTranscript != nil && len(rows) > count && displayWidth(heading+hint) <= width {
+				heading += base.Foreground(p.Muted()).Render(hint)
+			}
+			footer = append(footer, line(heading))
+		}
+		resultStyle := text.Background(p.blendSlots(themeAgentPanelBG, byte(generated.ColorRoleDone), .12))
+		resultLine := func(content string) string { return fitAgentTranscriptRow(content, width, resultStyle) }
+		footer = append(footer, m.peekDetail(rows, peekResultScrollZone, count, m.peekResultOffset, resultStyle, resultLine)...)
 	}
 	if showNotice {
 		footer = append(footer, line(text.Render(clipWithEllipsis(pane.Notice, width))))
@@ -632,8 +732,7 @@ func peekResultRows(height int) int {
 	return max(height/3, 1)
 }
 
-func (m Model) peekDetail(body, zone string, width, count, offset int, style lipgloss.Style, line func(string) string) []string {
-	rows := agentWrappedText(body, width)
+func (m Model) peekDetail(rows []string, zone string, count, offset int, style lipgloss.Style, line func(string) string) []string {
 	from := min(offset, max(len(rows)-count, 0))
 	lines := make([]string, 0, min(len(rows), count))
 	for _, row := range rows[from:min(from+count, len(rows))] {
@@ -646,6 +745,33 @@ func (m Model) peekDetail(body, zone string, width, count, offset int, style lip
 	return lines
 }
 
+// Page keys read the result when the painted result has overflow. Ordinary
+// transcript navigation (j/k, C-u/C-d) remains available.
+func (m *Model) scrollPeekResultKey(pane generated.SubagentPeekPane, msg tea.KeyPressMsg) bool {
+	if m.zones == nil || msg.Mod != 0 {
+		return false
+	}
+	zone := m.zones.Get(peekResultScrollZone)
+	if zone == nil {
+		return false
+	}
+	count := zone.EndY - zone.StartY + 1
+	rows := count
+	switch msg.Code {
+	case tea.KeyPgUp:
+		rows = -rows
+	case tea.KeyPgDown:
+	default:
+		return false
+	}
+	m.scrollPeekDetail(pane.Result, int(pane.PeekRect.Width), count, rows, &m.peekResultOffset)
+	return true
+}
+
+func (m *Model) scrollPeekDetail(body string, width, count, rows int, offset *int) {
+	last := max(len(agentWrappedText(body, width))-count, 0)
+	*offset = min(max(min(*offset, last)+rows, 0), last)
+}
 func (m *Model) scrollSubagentPeek(msg tea.MouseMsg, rows int) bool {
 	if m.peekTranscript == nil || m.editorTextOccluded(msg.Mouse().X, msg.Mouse().Y) {
 		return false
@@ -671,8 +797,7 @@ func (m *Model) scrollSubagentPeek(msg tea.MouseMsg, rows int) bool {
 				// The painted rectangle is the actual detail budget, including
 				// any reduction when the draft or header needs more rows.
 				count := zone.EndY - zone.StartY + 1
-				last := max(len(agentWrappedText(detail.body, box.Width))-count, 0)
-				*detail.offset = min(max(min(*detail.offset, last)+rows, 0), last)
+				m.scrollPeekDetail(detail.body, box.Width, count, rows, detail.offset)
 				return true
 			}
 		}

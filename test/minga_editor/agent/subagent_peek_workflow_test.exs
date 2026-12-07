@@ -18,6 +18,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
   alias MingaEditor.Input.Router
   alias MingaEditor.Input.SubagentPeek, as: PeekInput
   alias MingaEditor.Frontend.Emit.Context
+  alias MingaEditor.Agent.RetainedOutputTarget
   alias MingaEditor.Frontend.Protocol.GUI
   alias MingaEditor.Layout
   alias MingaEditor.RenderModel.UI.AgentChatBuilder
@@ -426,6 +427,94 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
 
     assert Peek.click(stepped, :brief, peek, first_token, "", {0, 0}) == stepped
     assert :error = GUI.decode_gui_action(opcode, payload <> <<0>>)
+  end
+
+  test "a retained output click on the adjacent parent admits only its exact offer" do
+    alias MingaAgent.Tool.Output
+    alias MingaAgent.Tool.Output.{Range, Reference}
+    alias MingaAgent.ToolCall
+    alias MingaEditor.Agent.UIState.Panel
+
+    key = {"request", "batch", "selected"}
+    state = with_conversation([key])
+    {:ok, token} = Reference.token("parent", String.duplicate("a", 32))
+
+    {:ok, reference} =
+      Reference.new(
+        token: token,
+        media_type: "text/plain",
+        bytes: 3,
+        sha256: Reference.digest("old")
+      )
+
+    {:ok, range} = Range.new(:full, :bytes, 0, 3, 3)
+    {:ok, output} = Output.new("", :complete, range, reference: reference)
+    call = ToolCall.new("call", "read_file", %{}) |> ToolCall.complete("", output)
+    projection = Minga.Test.TranscriptFixture.projection([{:tool_call, call}])
+    panel = Panel.install_transcript(state.workspace.agent_ui.panel, projection, :keep)
+    state = Workflow.install_agent_panel(state, panel)
+    epoch = state.workspace.agent_ui.connection.target.epoch
+    offer = RetainedOutputTarget.offer({"parent", epoch, projection.generation}, 1, call)
+
+    peek = Peek.open_latest(state, 2)
+    child = peek.workspace.windows.active
+    rejected = RetainedOutputTarget.open(peek, RetainedOutputTarget.new(<<0::128>>, 1))
+    assert rejected.workspace.windows.active == child
+    assert rejected.shell_runtime.state.modal == :none
+
+    opened = RetainedOutputTarget.open(peek, RetainedOutputTarget.new(offer, 1))
+    assert opened.workspace.windows.active == 2
+    assert child in WindowTree.leaves(opened.workspace.windows.tree)
+
+    assert {:picker, %{picker_ui: %{context: %{message_id: 1, reference: ^reference}}}} =
+             opened.shell_runtime.state.modal
+  end
+
+  test "a stale sibling submit cannot address the selected child or parent" do
+    first = {"parent", {"request", "batch", "first"}}
+    second = {"parent", {"request", "batch", "second"}}
+    first_token = Subagent.action_token(first)
+    second_token = Subagent.action_token(second)
+    prompt = start_supervised!({Minga.Buffer, content: "parent draft"})
+    state = with_conversation([elem(first, 1), elem(second, 1)])
+
+    state =
+      Workflow.install_agent_ui(
+        state,
+        UIState.attach_prompt_buffer(state.workspace.agent_ui, prompt)
+      )
+
+    state = %{state | agent_connection: %{state.agent_connection | session_manager: self()}}
+    peek = Peek.open_latest(state, 2)
+    window = peek.workspace.windows.active
+
+    editing =
+      peek
+      |> press(?i)
+      |> then(&Composer.edit(&1, {window, first}, {:insert, "first draft"}))
+      |> press(27)
+      |> press(?])
+      |> press(?])
+      |> Peek.click(:compose, window, second_token, "", {0, 0})
+      |> then(&Composer.edit(&1, {window, second}, {:insert, "second message"}))
+
+    assert Peek.click(editing, :submit, window, first_token, "", {0, 0}) == editing
+    submitted = press(editing, 13)
+    assert_receive {:"$gen_call", manager, {:foreground_subagent, ^second}}
+    GenServer.reply(manager, {:ok, %{pid: self(), session_id: "child-second", writable?: true}})
+    assert_receive {:"$gen_call", child, {:send_prompt_for_id, "child-second", "second message"}}
+    GenServer.reply(child, :ok)
+    assert_receive {:subagent_peek_sent, ^second, receipt, :ok}
+    sent = Composer.sent(submitted, second, receipt, :ok)
+
+    assert {"", _, false, nil} =
+             Composer.presentation(sent.agent_connection.peek_composer, second)
+
+    assert {"first draft", _, false, nil} =
+             Composer.presentation(sent.agent_connection.peek_composer, first)
+
+    assert Minga.Buffer.content(prompt) == "parent draft"
+    refute_received {:"$gen_call", _, {:foreground_subagent, ^first}}
   end
 
   defp with_conversation(keys, parent \\ self(), opts \\ []) do

@@ -534,3 +534,97 @@ func TestSubagentPeekSharedPrefixLinksKeepMeaningfulNamesAndExactTargets(t *test
 		})
 	}
 }
+
+func TestSubagentPeekFullIdentityAndRetainedOutputAtStoryboardWidths(t *testing.T) {
+	for _, size := range []struct{ screen, height, parent, child int }{{80, 24, 20, 20}, {120, 40, 40, 40}} {
+		t.Run(fmt.Sprintf("%dx%d", size.screen, size.height), func(t *testing.T) {
+			m := residentModel(t, 0)
+			updated, _ := m.Update(tea.WindowSizeMsg{Width: size.screen, Height: size.height})
+			m = updated.(Model)
+			peek := peekChromeForTest(1, peekFocused|peekHasResult)
+			pane := &peek.Chrome.SubagentPeek.Panes[0]
+			pane.Parent = "Review the marketing site for unfair claims"
+			pane.Title = "Editorial and Jargon Roaster"
+			pane.Prompt = ""
+			pane.Elapsed = "3m"
+			pane.Result = "RESULT_HEAD " + strings.Repeat("Report detail. ", 40) + "RESULT_TAIL"
+			pane.ParentRect = generated.Rect{Width: uint16(size.parent), Height: uint16(size.height - 3)}
+			pane.PeekRect = generated.Rect{Col: uint16(size.parent + 1), Width: uint16(size.child), Height: pane.ParentRect.Height}
+			parent := sourceToolMessageForTest()
+			child := protocol.AgentChatMessage{ID: 1, Kind: agentKindUser, Text: "Child activity"}
+			updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{
+				beginFrame(1, 0), testThemeCommand(), peek,
+				conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: size.parent, Height: size.height - 3}),
+				transcriptCommand(replaceFrame(1, parent)), peekTranscriptForTest(replaceFrame(1, child)), commitFrame(1),
+			}})
+			m = updated.(Model)
+			shown := m.View()
+			screen := ansi.Strip(shown.Content)
+			for _, label := range append(agentWrappedText(pane.Parent, size.child), agentWrappedText(pane.Title, size.child)...) {
+				if !strings.Contains(screen, label) {
+					t.Fatalf("selected identity lost %q:\n%s", label, screen)
+				}
+			}
+			for _, label := range []string{"Working · 3m", "1 of 2", "Result", "PgUp/PgDn", "RESULT_HEAD", "╭─", "│i Message", "╰─"} {
+				if !strings.Contains(screen, label) {
+					t.Fatalf("peek lost %q:\n%s", label, screen)
+				}
+			}
+			if strings.Contains(screen, "Ctrl+Alt+O") {
+				t.Fatal("unfocused parent advertised a shortcut that the child intercepts")
+			}
+			output := "[Read retained output]"
+			if size.parent == 20 {
+				output = "[Read output]"
+			}
+			shown.OnMouse(folderRecoveryClickForTest(t, screen, output))
+			if hit := m.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUIAgentReadRetainedOutput(parent.ID, parent.RetainedOutputOffer)) {
+				t.Fatalf("parent retained-output control lost its offer: %x", hit.packet)
+			}
+			for range 20 {
+				updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+				m = updated.(Model)
+				shown = m.View()
+			}
+			if !strings.Contains(ansi.Strip(shown.Content), "RESULT_TAIL") {
+				t.Fatalf("PageDown cannot read the end of the result:\n%s", ansi.Strip(shown.Content))
+			}
+		})
+	}
+}
+
+func TestSubagentPeekRetainedShortcutFollowsCommittedFocus(t *testing.T) {
+	m := residentModel(t, 0)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 150, Height: 38})
+	m = updated.(Model)
+	peek := peekChromeForTest(1, 0)
+	pane := &peek.Chrome.SubagentPeek.Panes[0]
+	pane.ParentRect = generated.Rect{Width: 70, Height: 30}
+	pane.PeekRect = generated.Rect{Col: 71, Width: 50, Height: 30}
+	parentFocus := focusOwnerCommand(0, 2)
+	parentFocus.Chrome.FocusOwner.WindowID = 16
+	updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{
+		beginFrame(1, 0), testThemeCommand(), peek, parentFocus,
+		conversationPlacementCommand(m, uiRect{X: m.layout.body.X, Y: m.layout.body.Y, Width: 70, Height: 30}),
+		transcriptCommand(replaceFrame(1, sourceToolMessageForTest())), commitFrame(1),
+	}})
+	m = updated.(Model)
+	hasHint := func(m Model) bool { return strings.Contains(ansi.Strip(m.View().Content), "Ctrl+Alt+O reads latest") }
+	if !hasHint(m) {
+		t.Fatal("focused parent did not teach its retained-output shortcut")
+	}
+	childFocus := focusOwnerCommand(0, 2)
+	childFocus.Chrome.FocusOwner.WindowID = 17
+	pane.Flags = peekFocused
+	updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{beginFrame(2, 1), peek, childFocus, commitFrame(2)}})
+	m = updated.(Model)
+	if hasHint(m) {
+		t.Fatal("cached parent transcript still teaches a key owned by the child")
+	}
+	pane.Flags = 0
+	updated, _ = m.Update(port.PacketMsg{Commands: []protocol.Command{beginFrame(3, 2), peek, parentFocus, commitFrame(3)}})
+	m = updated.(Model)
+	if !hasHint(m) {
+		t.Fatal("restoring parent focus did not restore the correct shortcut")
+	}
+}

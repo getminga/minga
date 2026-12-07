@@ -796,7 +796,17 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             assert length(peek.pane.siblings) == 4
             assert peek.pane.title == "Editorial and Jargon Roaster"
             assert peek.pane.state == :done
-            assert peek.pane.result =~ "unsupported comparisons"
+
+            assert peek.pane.result ==
+                     "Lead with what the editor does for the reader. Replace unsupported comparisons with measured startup numbers."
+
+            assert Enum.map(peek.pane.siblings, fn {_, title, _} -> title end) == [
+                     "Editorial and Jargon Roaster",
+                     "Fact-Check Auditor",
+                     "Competitive Fairness Critic",
+                     "Technical Change Skeptic"
+                   ]
+
             refute peek.pane.brief_open?
             assert Model.open?(model, :agent_chat)
             assert Enum.any?(peek.steps, &match?({_, _, _, "1 of 4 reports in"}, &1))

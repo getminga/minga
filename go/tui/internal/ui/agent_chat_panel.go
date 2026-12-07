@@ -71,6 +71,17 @@ func (a *agentPanel) handleKey(chat protocol.AgentChat, messages *residentTransc
 	}
 }
 
+// A parent retained-output shortcut cannot run while the peek owns keys.
+// The pointer offer still addresses the parent transcript by exact identity.
+func (m Model) retainedOutputKeyHint() bool {
+	if peek := m.subagentPeek(); len(peek.Panes) != 0 {
+		component, focused := m.focusedComponent()
+		owner, _ := m.committedFocusOwner()
+		return focused && component == "agent" && owner.WindowID == uint32(peek.ParentWindowID)
+	}
+	return true
+}
+
 func (a *agentPanel) panelHeight(height int) int {
 	return min(max(height/2, 8), 18)
 }
@@ -750,7 +761,15 @@ func (m Model) renderAgentToolMessage(msg protocol.AgentChatMessage, width int) 
 		labelText := "[Read retained output]"
 		indentWidth := lipgloss.Width(lead)
 		if width-indentWidth < displayWidth(labelText) {
+			labelText = "[Read output]"
+		}
+		if width-indentWidth < displayWidth(labelText) {
 			labelText = "[Output]"
+		}
+		if width-indentWidth < displayWidth(labelText) {
+			// Keep an exact hit target even when the normal transcript inset
+			// leaves too little room for the compact action.
+			indentWidth = 0
 		}
 		reader := lipgloss.NewStyle().Foreground(p.AgentText()).Background(surface)
 		label := reader.Render(labelText)
@@ -760,7 +779,7 @@ func (m Model) renderAgentToolMessage(msg protocol.AgentChatMessage, width int) 
 			label = m.zones.markCachedTranscriptControl(zone, label)
 		}
 		hint := gap(spaceXL) + "Ctrl+Alt+O reads latest"
-		if width-used >= displayWidth(hint) {
+		if m.retainedOutputKeyHint() && width-used >= displayWidth(hint) {
 			label += reader.Render(hint)
 		}
 		indent := strings.Repeat(" ", indentWidth)

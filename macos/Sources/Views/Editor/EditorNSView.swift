@@ -1992,6 +1992,12 @@ final class EditorNSView: MTKView {
 
         if !ownsActMenu, focusOwner?.ownsOutputDrawer != true {
             dispatcher.previewAgentHelpNavigation(event, in: window)
+            let peek = dispatcher.guiState.subagentPeekState
+            if let pane = peek.metadata.pane, pane.focused, !pane.editing, pane.hasResult,
+               focusOwner?.ownsAgentConversation == true, focusOwner?.windowID == UInt32(pane.windowID),
+               event.keyCode == 116 || event.keyCode == 121 {
+                peek.resultScrollAttachment.previewNavigation(event, in: window)
+            }
         }
 
         // Special keys outside composition bypass IME.

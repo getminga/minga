@@ -489,8 +489,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if chat, ok := m.agentChat(); ok && component == "agent" {
 			if pane, focused := m.focusedSubagentPeek(); focused {
 				if pane.Flags&peekEditing == 0 && m.peekTranscript != nil {
-					if rows, scroll := agentTranscriptScrollRows(msg, int(pane.PeekRect.Height)); scroll {
-						m.peekTranscript.scrollBy(rows)
+					if !m.scrollPeekResultKey(pane, msg) {
+						if rows, scroll := agentTranscriptScrollRows(msg, int(pane.PeekRect.Height)); scroll {
+							m.peekTranscript.scrollBy(rows)
+						}
 					}
 				}
 				if packet, sent := keyPacket(msg, m.latency.Stamp()); sent {
