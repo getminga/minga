@@ -81,7 +81,14 @@ defmodule Minga.Storyboard.JourneysTest do
           if @name == "approve a request" do
             for frame <- Enum.take(frames, -2) do
               assert Enum.any?(Model.modeline_segments(frame.model), fn segment ->
-                       segment.id == :minga and segment.text == "Minga here"
+                       match?(
+                         %{
+                           id: :minga,
+                           text: "Minga here 2/3",
+                           target: {:toggle_agent_conversation, "limits"}
+                         },
+                         segment
+                       )
                      end),
                      "#{frame.scenario}: approval must not move Minga's work to another file"
             end

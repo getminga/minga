@@ -347,13 +347,28 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
 
     home?(model) and
       Enum.any?(segments, &match?(%{id: :minga, state: :working}, &1)) and
-      (not Enum.any?(segments, &(&1.id == :change)) or
-         Enum.any?(segments, fn segment ->
-           match?(
-             %{id: :minga, compact: "2/3", target: {:toggle_agent_conversation, "limits"}},
-             segment
-           )
-         end))
+      working_change?(segments)
+  end
+
+  # The authored working fixture rests on the first change; navigating to its next change is the in-file Review scenario.
+  # Other journeys can still rest outside a change without this fixture's task or reported plan.
+  @spec working_change?([map()]) :: boolean()
+  defp working_change?(segments) do
+    case Enum.find(segments, &(&1.id == :change)) do
+      nil ->
+        true
+
+      %{text: "change 1/2"} ->
+        Enum.any?(segments, fn segment ->
+          match?(
+            %{id: :minga, compact: "2/3", target: {:toggle_agent_conversation, "limits"}},
+            segment
+          )
+        end)
+
+      _other ->
+        false
+    end
   end
 
   @doc "True for the resting home view: Normal mode, nothing transient, nothing pending, the editor focused, and no notice naming next steps."
