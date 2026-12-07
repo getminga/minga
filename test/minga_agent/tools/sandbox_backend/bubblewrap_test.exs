@@ -35,7 +35,7 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
     end
 
     test "creates temporary directories before binds so a workspace under /tmp or home stays visible" do
-      policy = %SandboxPolicy{workspace: "/tmp/project", home: "/tmp"}
+      policy = %SandboxPolicy{workspace: "/tmp/project", home: "/tmp", scratch_paths: ["/tmp"]}
       args = args(policy)
 
       tmpfs = index_of(args, "--tmpfs", "/tmp")

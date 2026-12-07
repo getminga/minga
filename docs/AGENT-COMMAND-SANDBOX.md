@@ -57,17 +57,21 @@ Read that last sentence literally. If a command created three files and then hit
 
 The sandbox reports a denial from the command's own error text, because neither Bubblewrap nor sandbox-exec reports denials separately. So the line says "may have". An ordinary failure that happens to print "Operation not permitted" can look the same. The reverse also happens: a denial whose error text the sandbox doesn't recognize gets no notice and shows only its exit code.
 
-If the sandbox itself can't start, the command is not run at all and you see "Command not run: ..." with the reason.
+If the sandbox starts but fails to build for one command, that command is not run and you see "Command not run: ..." with the reason. Minga does not run it unconfined.
 
 ## When the sandbox is unavailable
 
-Minga runs agent commands only inside the sandbox. There is no setting that turns it off and no approval that bypasses it.
+"Unavailable" means Minga cannot confine a command on this machine. Minga finds out by running one real confined command the first time it needs a sandbox, and remembers the answer until you restart. A sandbox binary that exists but cannot start a sandbox (a container without user namespaces, an app that is itself sandboxed) counts as unavailable. A sandbox that works is never skipped.
 
-- On **Linux**, install Bubblewrap (`bwrap`) from your distribution (`sudo dnf install bubblewrap`, `sudo apt install bubblewrap`). Some containers and hardened hosts disable the unprivileged user namespaces Bubblewrap needs. In that case the command is refused with Bubblewrap's own error, and the fix is on the host.
-- On **macOS**, the sandbox uses `/usr/bin/sandbox-exec`, which ships with the system. Xcode builds (`xcodebuild`, `swift build`) need services and caches the sandbox withholds, so run those yourself.
-- On any other operating system, agent commands are refused.
+By default Minga then follows Claude Code: it tells you once per session, in the agent panel and in `*Messages*`, that agent commands are running without the sandbox, and it runs each command unconfined through the normal approval flow. Every command that starts a process asks first, including the read-only ones (`grep`, `find`, `git_status`, `git_log`, `git_diff`) that would not normally ask, because nothing is limiting what they can touch. A per-tool permission rule you wrote (`"allow"`) still covers that tool, and `:agent_tool_approval` set to `:none` still means no prompts. Unconfined commands keep the same cleared environment as sandboxed ones, so credentials in your shell environment are not passed on.
 
-Setting `:agent_tool_approval` to `:none` only stops Minga from asking you. It does not change what the command can access.
+To refuse instead of falling back, set `:agent_sandbox_fail_if_unavailable` to `true`. Commands are then not run and you see "Command not run: ..." with the reason. It has no effect while the sandbox works.
+
+- On **Linux**, install Bubblewrap (`bwrap`) from your distribution (`sudo dnf install bubblewrap`, `sudo apt install bubblewrap`). Some containers and hardened hosts disable the unprivileged user namespaces Bubblewrap needs, and the fix is on the host.
+- On **macOS**, the sandbox uses `/usr/bin/sandbox-exec`, which ships with the system.
+- On any other operating system there is no sandbox, so the fallback applies.
+
+Setting `:agent_tool_approval` to `:none` only stops Minga from asking you. It does not change what a sandboxed command can access.
 
 Plan-mode and read-only restrictions, and `PreToolUse` hook vetoes, still apply before a command starts. The sandbox is a second, independent layer behind them.
 

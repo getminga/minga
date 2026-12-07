@@ -96,13 +96,13 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
 
       assert scope.workspace_access == :read_write
       assert scope.network == false
-      assert scope.write_paths == [policy.workspace]
+      assert scope.write_paths == [policy.workspace | policy.device_paths]
     end
 
     test "a read-only workspace grants no write path", %{dir: dir} do
       {:ok, policy} = SandboxPolicy.for_workspace(dir, workspace_access: :read_only)
 
-      assert SandboxPolicy.scope(policy).write_paths == []
+      assert SandboxPolicy.scope(policy).write_paths == policy.device_paths
     end
 
     test "never exposes the home directory itself, only known toolchain roots", %{dir: dir} do
@@ -174,7 +174,7 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
 
       {:ok, policy} = SandboxPolicy.for_workspace(work, workspace_access: :read_only)
 
-      assert SandboxPolicy.scope(policy).write_paths == []
+      assert SandboxPolicy.scope(policy).write_paths == policy.device_paths
     end
   end
 

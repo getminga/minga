@@ -4,7 +4,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
 
   The command runs in fresh mount, PID, IPC and (unless the policy allows network) network namespaces, in its own session. The filesystem the command sees is built from scratch, so anything not bound below does not exist for it:
 
-    1. a private temporary `/tmp` and an empty in-memory home directory,
+    1. the policy's scratch paths as in-memory directories (a private `/tmp` and an empty home directory),
     2. the read-only toolchain paths from the policy (system directories and version-manager roots),
     3. the workspace, read-write or read-only per the policy,
     4. explicit extra binds, then the policy's protected paths read-only over the top.
@@ -53,22 +53,25 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
       extra_binds("--ro-bind", policy.extra_ro_binds) ++
       extra_binds("--bind", policy.extra_rw_binds) ++
       protected_binds(policy.protected_paths) ++
-      ~w(--proc /proc --dev /dev) ++
+      platform_mounts(policy) ++
       network_flags(policy.allow_network) ++
       ~w(--unshare-pid --unshare-ipc --new-session --die-with-parent) ++
       env_flags(policy)
   end
 
-  # An in-memory home hides everything under it that the policy does not bind back, while giving tools somewhere writable for caches.
+  # In-memory directories hide everything under them that the policy does not bind back, while giving tools somewhere writable for caches. They come first, so the workspace and toolchain binds can sit under them.
   @spec scratch_mounts(SandboxPolicy.t()) :: [String.t()]
-  defp scratch_mounts(%SandboxPolicy{home: home}) do
-    base = ["--tmpfs", "/tmp"]
+  defp scratch_mounts(%SandboxPolicy{scratch_paths: paths}) do
+    Enum.flat_map(paths, &["--tmpfs", &1])
+  end
 
-    if is_binary(home) and home not in ["/", "/tmp"] and File.dir?(home) do
-      base ++ ["--tmpfs", home]
-    else
-      base
-    end
+  # `/proc` and the device nodes need their own mount types; any other platform read root is a plain read-only bind.
+  @spec platform_mounts(SandboxPolicy.t()) :: [String.t()]
+  defp platform_mounts(%SandboxPolicy{platform_read_roots: roots, device_paths: devices}) do
+    Enum.flat_map(roots, fn
+      "/proc" -> ["--proc", "/proc"]
+      root -> existing_bind("--ro-bind", root)
+    end) ++ Enum.flat_map(devices, &["--dev", &1])
   end
 
   @spec toolchain_binds([String.t()]) :: [String.t()]
@@ -113,18 +116,12 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   defp network_flags(false), do: ["--unshare-net"]
 
   @spec env_flags(SandboxPolicy.t()) :: [String.t()]
-  defp env_flags(%SandboxPolicy{env_allowlist: allowlist, env: env}) do
-    inherited =
-      Enum.flat_map(allowlist, fn name ->
-        case System.get_env(name) do
-          nil -> []
-          value -> [{name, value}]
-        end
-      end)
-
+  defp env_flags(%SandboxPolicy{} = policy) do
     [
       "--clearenv"
-      | Enum.flat_map(inherited ++ env, fn {name, value} -> ["--setenv", name, value] end)
+      | Enum.flat_map(SandboxPolicy.child_env(policy), fn {name, value} ->
+          ["--setenv", name, value]
+        end)
     ]
   end
 end

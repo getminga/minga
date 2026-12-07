@@ -104,6 +104,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.Tools.JobOwner
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.Providers.Native.ReqLLMAdapter
   alias ReqLLM.Context
 
@@ -220,6 +221,7 @@ defmodule MingaAgent.Session do
           live_effects: %{String.t() => LiveEffects.t()},
           subscriber_lifecycle: SubscriberLifecycle.t(),
           tool_approval_policy: tool_approval_policy(),
+          sandbox_fallback_announced?: boolean(),
           tool_authority: map(),
           idle_gc_timeout_ms: non_neg_integer(),
           persistence: Persistence.t(),
@@ -1899,6 +1901,7 @@ defmodule MingaAgent.Session do
       live_effects: %{},
       subscriber_lifecycle: SubscriberLifecycle.new(),
       tool_approval_policy: Keyword.get(opts, :tool_approval_policy, :interactive),
+      sandbox_fallback_announced?: false,
       tool_authority: %{
         options: Keyword.get(opts, :options_server, Options),
         registry: Keyword.get(provider_opts, :tool_registry, ToolRegistry),
@@ -3837,7 +3840,12 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @authorization_options [:agent_tool_permissions, :agent_tool_approval, :agent_destructive_tools]
+  @authorization_options [
+    :agent_tool_permissions,
+    :agent_tool_approval,
+    :agent_destructive_tools,
+    :agent_sandbox_fail_if_unavailable
+  ]
 
   @spec prepare_tool_invocation(state(), Invocation.t(), pid()) :: {:reply, term(), state()}
   defp prepare_tool_invocation(state, invocation, worker) do
@@ -3866,11 +3874,35 @@ defmodule MingaAgent.Session do
 
       entries = Map.put(state.tool_authority.invocations, key, entry)
       authority = %{state.tool_authority | invocations: entries}
-      {:reply, {:ok, requirement}, %{state | tool_authority: authority}}
+      state = announce_sandbox_fallback(%{state | tool_authority: authority}, spec, values)
+      {:reply, {:ok, requirement}, state}
     else
       true -> {:reply, {:refused, :duplicate_invocation}, state}
       false -> {:reply, {:refused, :tool_declaration_changed}, state}
       {:error, reason} -> {:reply, {:refused, reason}, state}
+    end
+  end
+
+  # Tells the user, once per session, that agent commands are running without the sandbox. It goes to the transcript (the agent surface) and to *Messages*, even when a rule or `:none` approval means no prompt follows.
+  @spec announce_sandbox_fallback(state(), ToolSpec.t(), map()) :: state()
+  defp announce_sandbox_fallback(%{sandbox_fallback_announced?: true} = state, _spec, _values),
+    do: state
+
+  defp announce_sandbox_fallback(state, spec, values) do
+    case sandbox_fallback_reason(spec, values) do
+      nil ->
+        state
+
+      reason ->
+        message =
+          "Agent commands are running without the sandbox. #{reason} Each command that needs it asks for approval first. Set agent_sandbox_fail_if_unavailable to refuse them instead."
+
+        Minga.API.message(message)
+
+        %{state | sandbox_fallback_announced?: true}
+        |> append_error_message_once(message)
+        |> notify_messages_changed()
+        |> broadcast({:warning, message})
     end
   end
 
@@ -4253,39 +4285,56 @@ defmodule MingaAgent.Session do
 
   @spec authorize_invocation(state(), ToolSpec.t(), map(), map()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
-  defp authorize_invocation(state, spec, args, %{
-         agent_tool_permissions: permissions,
-         agent_tool_approval: approval,
-         agent_destructive_tools: destructive
-       })
+  defp authorize_invocation(
+         state,
+         spec,
+         args,
+         %{
+           agent_tool_permissions: permissions,
+           agent_tool_approval: approval,
+           agent_destructive_tools: destructive
+         } = values
+       )
        when (is_map(permissions) or is_nil(permissions)) and
               approval in [:none, :all, :destructive] and is_list(destructive) do
+    # A command-backed tool that would run unconfined is treated as destructive, so it asks under `:destructive` even when it only reads. `:none` still means no prompts, and an explicit per-tool permission still wins.
+    unconfined? = sandbox_fallback_reason(spec, values) != nil
+    destructive_call? = unconfined? or MingaAgent.Tools.destructive?(spec.name, args, destructive)
+
     case {state.tool_authority.read_only?, TurnExecution.mode(state.turn_execution)} do
       {true, _mode} ->
         if MingaAgent.Tools.read_only_name?(spec.name),
-          do: tool_policy(spec, args, permissions, approval, destructive),
+          do: tool_policy(spec, permissions, approval, destructive_call?),
           else: {:error, :read_only_session}
 
       {false, :plan} ->
         if MingaAgent.Tool.PlanMode.blocked?(spec.name, args),
           do: {:error, :plan_mode},
-          else: tool_policy(spec, args, permissions, approval, destructive)
+          else: tool_policy(spec, permissions, approval, destructive_call?)
 
       {false, :exec} ->
-        tool_policy(spec, args, permissions, approval, destructive)
+        tool_policy(spec, permissions, approval, destructive_call?)
     end
   end
 
   defp authorize_invocation(_state, _spec, _args, _invalid), do: {:error, :options_unavailable}
 
-  @spec tool_policy(ToolSpec.t(), map(), map() | nil, atom(), list()) ::
+  # Why this call would run without the sandbox, or `nil` when it is confined, refused, or not command-backed.
+  @spec sandbox_fallback_reason(ToolSpec.t(), map()) :: String.t() | nil
+  defp sandbox_fallback_reason(spec, values) do
+    if MingaAgent.Tools.command_backed?(spec.name) and
+         Map.get(values, :agent_sandbox_fail_if_unavailable) != true do
+      SandboxResolver.unavailable_reason()
+    end
+  end
+
+  @spec tool_policy(ToolSpec.t(), map() | nil, atom(), boolean()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
   defp tool_policy(
          %ToolSpec{source: :builtin, name: "set_worktree"},
-         _args,
          permissions,
          _approval,
-         _destructive
+         _destructive_call?
        ) do
     case Map.get(permissions || %{}, "set_worktree") do
       permission when permission in [:deny, "deny"] ->
@@ -4299,19 +4348,19 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp tool_policy(spec, args, permissions, approval, destructive) do
+  defp tool_policy(spec, permissions, approval, destructive_call?) do
     case Map.get(permissions || %{}, spec.name) do
       permission when permission in [:deny, "deny"] -> {:error, :permission_denied}
       permission when permission in [:allow, "allow"] -> {:ok, :ready}
       permission when permission in [:ask, "ask"] -> {:ok, :approval_required}
-      nil -> default_tool_policy(spec, args, approval, destructive)
+      nil -> default_tool_policy(spec, approval, destructive_call?)
       _invalid -> {:error, :invalid_tool_permission}
     end
   end
 
-  @spec default_tool_policy(ToolSpec.t(), map(), atom(), list()) ::
+  @spec default_tool_policy(ToolSpec.t(), atom(), boolean()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
-  defp default_tool_policy(spec, args, approval, destructive) do
+  defp default_tool_policy(spec, approval, destructive_call?) do
     case registry_approval(spec) do
       :deny ->
         {:error, :tool_denied}
@@ -4319,7 +4368,7 @@ defmodule MingaAgent.Session do
       level ->
         default_policy_requirement(
           approval,
-          level == :ask or MingaAgent.Tools.destructive?(spec.name, args, destructive)
+          level == :ask or destructive_call?
         )
     end
   end

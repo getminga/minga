@@ -2,16 +2,18 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   @moduledoc """
   macOS sandbox backend using `sandbox-exec` with a Seatbelt (SBPL) profile passed inline with `-p`.
 
+  Every path in the profile comes from the `SandboxPolicy`: the platform read roots, the hidden paths, the scratch directory and the writable devices are the policy's, so `SandboxPolicy.scope/1` states what the profile grants.
+
   The profile starts from `(deny default)`, so the command and every descendant can do only what it lists:
 
     1. run programs, fork, signal processes in the same sandbox, and read system information and the notification shared memory,
     2. look up a short list of system services (user and group lookups, notifications, logging). Every other service is refused, which keeps a command from asking LaunchServices, Apple Events or the keychain to act for it outside the sandbox,
     3. read what the macOS loader and common toolchains need (`/System`, `/usr`, the selected developer tools, the Homebrew and MacPorts prefixes without their `var` data) plus the policy's toolchain paths,
     4. read the workspace, and write it when the policy allows,
-    5. write a private per-workspace scratch directory, which the command sees as `TMPDIR`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`,
+    5. write the policy's scratch directory (one per workspace), which the command sees as `TMPDIR`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`,
     6. explicit extra paths, then the policy's protected paths made unwritable over the top (in SBPL the last matching rule wins).
 
-  File metadata (`stat`) is readable everywhere, because path resolution and `getcwd` need it; file contents and directory listings outside the list are not. Unlike Bubblewrap, `sandbox-exec` cannot swap the home directory for an empty one, so a withheld home file fails with "Operation not permitted" rather than "No such file or directory". `GIT_CONFIG_GLOBAL=/dev/null` stands in for the empty home for Git, which treats an unreadable `~/.gitconfig` as fatal.
+  File metadata (`stat`) is readable everywhere, because path resolution and `getcwd` need it; file contents and directory listings outside the list are not. Unlike Bubblewrap, `sandbox-exec` cannot swap the home directory for an empty one, so a withheld home file fails with "Operation not permitted" rather than "No such file or directory". `SandboxPolicy.child_env/1` sets `GIT_CONFIG_GLOBAL=/dev/null` for an `:isolated` policy as the stand-in for the empty home, because Git treats an unreadable `~/.gitconfig` as fatal. A `:host` policy omits it and binds the user's Git configuration files read-only instead.
 
   Network access, including DNS through `mDNSResponder`, is refused unless the policy allows it.
 
@@ -25,21 +27,6 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
 
   @sandbox_exec_path "/usr/bin/sandbox-exec"
 
-  # What the macOS loader and common toolchains read beyond the policy's toolchain paths. `/private/var/select`
-  # holds the `/bin/sh` and developer-directory selections, and `/private/var/db/dyld` the shared library cache.
-  @platform_read_roots ~w(
-    /System /usr /bin /sbin /private/etc /dev
-    /private/var/select /private/var/db/timezone /private/var/db/dyld
-    /Library/Developer /Library/Preferences /Library/Frameworks /Library/Java /Library/Apple
-    /opt/homebrew /opt/local
-  )
-
-  # Package-manager prefixes keep service data (databases, logs) under `var`; that is user data, not toolchain.
-  @platform_hidden_roots ~w(/opt/homebrew/var /opt/local/var)
-
-  # The developer directory `xcode-select` chose, which `/usr/bin/git` and the other shims run from.
-  @developer_dir_link "/private/var/select/developer_dir"
-
   @services ~w(
     com.apple.system.opendirectoryd.libinfo
     com.apple.system.notification_center
@@ -48,8 +35,6 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   )
 
   @network_services ~w(com.apple.dnssd.service com.apple.trustd com.apple.trustd.agent)
-
-  @device_writes ~w(/dev/null /dev/zero /dev/tty /dev/dtracehelper)
 
   @read_ops "file-read-data file-read-xattr"
 
@@ -65,7 +50,7 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   def wrap_argv(%SandboxPolicy{} = policy, [_ | _] = argv) do
     with {:ok, scratch} <- ensure_scratch(policy) do
       {:ok,
-       [@sandbox_exec_path, "-p", build_profile(policy, scratch), "/usr/bin/env", "-i"] ++
+       [@sandbox_exec_path, "-p", build_profile(policy), "/usr/bin/env", "-i"] ++
          env_assignments(policy, scratch) ++ argv}
     end
   end
@@ -78,21 +63,11 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
     end
   end
 
-  @doc """
-  The private scratch directory for a policy's workspace: one per workspace, under the host temporary directory.
+  # The scratch directory persists between commands in the same workspace, as the workspace itself does, and the system's periodic cleanup of temporary files removes it once it is unused.
+  @spec ensure_scratch(SandboxPolicy.t()) :: {:ok, String.t() | nil} | {:error, term()}
+  defp ensure_scratch(%SandboxPolicy{scratch_paths: []}), do: {:ok, nil}
 
-  It persists between commands in the same workspace, as the workspace itself does, and the system's periodic cleanup of temporary files removes it once it is unused.
-  """
-  @spec scratch_dir(SandboxPolicy.t()) :: String.t()
-  def scratch_dir(%SandboxPolicy{workspace: workspace}) do
-    digest = :crypto.hash(:sha256, workspace) |> Base.encode16(case: :lower) |> binary_part(0, 16)
-    Path.join([SandboxPolicy.canonical_path(System.tmp_dir!()), "minga-agent-sandbox", digest])
-  end
-
-  @spec ensure_scratch(SandboxPolicy.t()) :: {:ok, String.t()} | {:error, term()}
-  defp ensure_scratch(policy) do
-    scratch = scratch_dir(policy)
-
+  defp ensure_scratch(%SandboxPolicy{scratch_paths: [scratch | _rest]}) do
     with :ok <- File.mkdir_p(Path.join(scratch, "tmp")),
          :ok <- File.mkdir_p(Path.join(scratch, "config")),
          :ok <- File.mkdir_p(Path.join(scratch, "cache")),
@@ -105,34 +80,27 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
 
   # `env -i` drops every inherited variable, so credentials in the host environment never reach the command.
   # The scratch variables come first so the allowlist and explicit `env` can override them.
-  @spec env_assignments(SandboxPolicy.t(), String.t()) :: [String.t()]
-  defp env_assignments(%SandboxPolicy{env_allowlist: allowlist, env: env}, scratch) do
-    inherited =
-      Enum.flat_map(allowlist, fn name ->
-        case System.get_env(name) do
-          nil -> []
-          value -> [{name, value}]
-        end
-      end)
-
-    Enum.map(scratch_env(scratch) ++ inherited ++ env, fn {name, value} ->
+  @spec env_assignments(SandboxPolicy.t(), String.t() | nil) :: [String.t()]
+  defp env_assignments(%SandboxPolicy{} = policy, scratch) do
+    Enum.map(scratch_env(scratch) ++ SandboxPolicy.child_env(policy), fn {name, value} ->
       name <> "=" <> value
     end)
   end
 
-  @spec scratch_env(String.t()) :: [{String.t(), String.t()}]
+  @spec scratch_env(String.t() | nil) :: [{String.t(), String.t()}]
+  defp scratch_env(nil), do: []
+
   defp scratch_env(scratch) do
     [
       {"TMPDIR", Path.join(scratch, "tmp") <> "/"},
       {"XDG_CONFIG_HOME", Path.join(scratch, "config")},
-      {"XDG_CACHE_HOME", Path.join(scratch, "cache")},
-      {"GIT_CONFIG_GLOBAL", "/dev/null"}
+      {"XDG_CACHE_HOME", Path.join(scratch, "cache")}
     ]
   end
 
-  @doc "Builds the SBPL profile for a policy, with `scratch` as its private writable directory. Pure; exposed for testing."
-  @spec build_profile(SandboxPolicy.t(), String.t()) :: String.t()
-  def build_profile(%SandboxPolicy{} = policy, scratch) when is_binary(scratch) do
+  @doc "Builds the SBPL profile for a policy. Pure; exposed for testing."
+  @spec build_profile(SandboxPolicy.t()) :: String.t()
+  def build_profile(%SandboxPolicy{} = policy) do
     [
       "(version 1)",
       "(deny default)",
@@ -148,12 +116,12 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
       "(allow file-ioctl)",
       services_clause(@services),
       root_read_clause(),
-      read_clause(platform_read_roots()),
-      hide_clause(@platform_hidden_roots),
+      read_clause(policy.platform_read_roots),
+      hide_clause(policy.hidden_paths),
       read_clause(policy.toolchain_paths),
       workspace_clause(policy.workspace, policy.workspace_access),
-      device_write_clause(),
-      read_write_clause([scratch]),
+      device_write_clause(policy.device_paths),
+      read_write_clause(policy.scratch_paths),
       read_clause(Enum.map(policy.extra_ro_binds, fn {source, _dest} -> source end)),
       read_write_clause(Enum.map(policy.extra_rw_binds, fn {source, _dest} -> source end)),
       protect_clause(policy.protected_paths),
@@ -161,27 +129,6 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n")
-  end
-
-  @spec platform_read_roots() :: [String.t()]
-  defp platform_read_roots, do: @platform_read_roots ++ developer_dir()
-
-  # The selected developer directory is usually inside Xcode.app, whose frameworks its tools also load,
-  # so the whole bundle is readable.
-  @spec developer_dir() :: [String.t()]
-  defp developer_dir do
-    case File.read_link(@developer_dir_link) do
-      {:ok, target} ->
-        path = SandboxPolicy.canonical_path(target)
-
-        case String.split(path, ".app/", parts: 2) do
-          [bundle, _rest] -> [bundle <> ".app"]
-          [_path] -> [path]
-        end
-
-      {:error, _reason} ->
-        []
-    end
   end
 
   # The loader lists `/` itself, so the root directory is readable as a single entry, not as a subtree.
@@ -193,6 +140,7 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   defp read_clause(paths), do: "(allow #{@read_ops}#{filters(paths)})"
 
   @spec hide_clause([String.t()]) :: String.t()
+  defp hide_clause([]), do: ""
   defp hide_clause(paths), do: "(deny #{@read_ops}#{filters(paths)})"
 
   @spec read_write_clause([String.t()]) :: String.t()
@@ -203,10 +151,15 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   defp workspace_clause(workspace, :read_write), do: read_write_clause([workspace])
   defp workspace_clause(workspace, :read_only), do: read_clause([workspace])
 
-  @spec device_write_clause() :: String.t()
-  defp device_write_clause do
-    literals = Enum.map_join(@device_writes, "", &" (literal #{sbpl_quote(&1)})")
-    "(allow file-write-data#{literals} (regex #\"^/dev/fd/\"))"
+  # Devices are listed as paths. `/dev/fd` is a directory of descriptors, so it is matched as a prefix.
+  @spec device_write_clause([String.t()]) :: String.t()
+  defp device_write_clause([]), do: ""
+
+  defp device_write_clause(paths) do
+    {dirs, nodes} = Enum.split_with(paths, &(&1 == "/dev/fd"))
+    literals = Enum.map_join(nodes, "", &" (literal #{sbpl_quote(&1)})")
+    subpaths = Enum.map_join(dirs, "", &" (subpath #{sbpl_quote(&1)})")
+    "(allow file-write-data#{literals}#{subpaths})"
   end
 
   # In SBPL the last matching rule wins, so this deny follows the workspace and extra allows.

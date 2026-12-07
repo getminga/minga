@@ -41,9 +41,9 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
   describe "wrap_argv/2 environment" do
     test "points temporary, config and cache directories at the workspace's private scratch directory" do
       workspace = Minga.Test.TempDir.create!()
-      {:ok, policy} = SandboxPolicy.for_workspace(workspace)
+      {:ok, policy} = SandboxPolicy.for_workspace(workspace, platform: :macos)
       {:ok, argv} = SandboxExec.wrap_argv(policy, ["/bin/true"])
-      scratch = SandboxExec.scratch_dir(policy)
+      [scratch] = policy.scratch_paths
 
       assert "TMPDIR=#{scratch}/tmp/" in argv
       assert "XDG_CONFIG_HOME=#{scratch}/config" in argv
@@ -54,7 +54,10 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
 
     test "explicit env overrides the scratch defaults" do
       workspace = Minga.Test.TempDir.create!()
-      {:ok, policy} = SandboxPolicy.for_workspace(workspace, env: [{"TMPDIR", "/custom/"}])
+
+      {:ok, policy} =
+        SandboxPolicy.for_workspace(workspace, env: [{"TMPDIR", "/custom/"}], platform: :macos)
+
       {:ok, argv} = SandboxExec.wrap_argv(policy, ["/bin/true"])
 
       tmpdirs = Enum.filter(argv, &String.starts_with?(&1, "TMPDIR="))
@@ -62,12 +65,60 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
     end
   end
 
-  describe "build_profile/2" do
+  describe "wrap_argv/2 Git configuration" do
+    test "an isolated policy points global Git config at /dev/null, a host policy does not" do
+      workspace = Minga.Test.TempDir.create!()
+      {:ok, isolated} = SandboxPolicy.for_workspace(workspace, platform: :macos)
+
+      {:ok, host} =
+        SandboxPolicy.for_workspace(workspace,
+          platform: :macos,
+          git_config: :host,
+          env: [{"XDG_CONFIG_HOME", "/Users/dev/.config"}]
+        )
+
+      {:ok, isolated_argv} = SandboxExec.wrap_argv(isolated, ["/usr/bin/git", "status"])
+      {:ok, host_argv} = SandboxExec.wrap_argv(host, ["/usr/bin/git", "status"])
+
+      assert "GIT_CONFIG_GLOBAL=/dev/null" in isolated_argv
+      refute "GIT_CONFIG_GLOBAL=/dev/null" in host_argv
+
+      # The scratch default comes first, so the policy's explicit location is the one that applies.
+      assert List.last(Enum.filter(host_argv, &String.starts_with?(&1, "XDG_CONFIG_HOME="))) ==
+               "XDG_CONFIG_HOME=/Users/dev/.config"
+    end
+
+    test "a host policy can read the Git configuration files it binds" do
+      policy =
+        mac_policy(
+          git_config: :host,
+          extra_ro_binds: [{"/Users/dev/dotfiles/gitconfig", "/Users/dev/.gitconfig"}]
+        )
+
+      profile = SandboxExec.build_profile(policy)
+      assert profile =~ ~s|(subpath "/Users/dev/dotfiles/gitconfig")|
+    end
+  end
+
+  describe "build_profile/1" do
     @scratch "/private/var/folders/xx/T/minga-agent-sandbox/abc"
 
+    # The platform fields are the policy's, so a macOS policy is built with them, not read from the host.
+    defp mac_policy(attrs \\ []) do
+      struct!(
+        %SandboxPolicy{
+          workspace: "/Users/dev/project",
+          platform_read_roots: ["/System", "/usr", "/dev", "/opt/homebrew"],
+          hidden_paths: ["/opt/homebrew/var"],
+          scratch_paths: [@scratch],
+          device_paths: ["/dev/null", "/dev/fd"]
+        },
+        attrs
+      )
+    end
+
     test "denies by default and allows only listed services" do
-      profile =
-        SandboxExec.build_profile(%SandboxPolicy{workspace: "/Users/dev/project"}, @scratch)
+      profile = SandboxExec.build_profile(mac_policy())
 
       assert profile =~ "(version 1)\n(deny default)"
       refute profile =~ "(allow default)"
@@ -77,8 +128,7 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
     end
 
     test "allows workspace and scratch for read and write" do
-      profile =
-        SandboxExec.build_profile(%SandboxPolicy{workspace: "/Users/dev/project"}, @scratch)
+      profile = SandboxExec.build_profile(mac_policy())
 
       assert profile =~
                ~s|(allow file-read-data file-read-xattr file-write* (subpath "/Users/dev/project"))|
@@ -87,17 +137,20 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
                ~s|(allow file-read-data file-read-xattr file-write* (subpath "#{@scratch}"))|
     end
 
-    test "hides package-manager service data inside readable prefixes" do
-      profile =
-        SandboxExec.build_profile(%SandboxPolicy{workspace: "/Users/dev/project"}, @scratch)
+    test "takes the platform read roots, hidden paths and writable devices from the policy" do
+      profile = SandboxExec.build_profile(mac_policy())
 
       assert profile =~ ~s|(subpath "/opt/homebrew")|
       assert profile =~ ~s|(deny file-read-data file-read-xattr (subpath "/opt/homebrew/var")|
+      assert profile =~ ~s|(allow file-write-data (literal "/dev/null") (subpath "/dev/fd"))|
+
+      bare = SandboxExec.build_profile(%SandboxPolicy{workspace: "/Users/dev/project"})
+      refute bare =~ "/opt/homebrew"
+      refute bare =~ "/System"
     end
 
     test "uses canonical paths for workspace" do
-      profile =
-        SandboxExec.build_profile(%SandboxPolicy{workspace: "/tmp/test-project"}, @scratch)
+      profile = SandboxExec.build_profile(mac_policy(workspace: "/tmp/test-project"))
 
       if File.exists?("/private/tmp") do
         assert profile =~ "/private/tmp/test-project"
@@ -105,14 +158,8 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
     end
 
     test "allows network and DNS only when the policy allows network" do
-      denied =
-        SandboxExec.build_profile(%SandboxPolicy{workspace: "/Users/dev/project"}, @scratch)
-
-      allowed =
-        SandboxExec.build_profile(
-          %SandboxPolicy{workspace: "/Users/dev/project", allow_network: true},
-          @scratch
-        )
+      denied = SandboxExec.build_profile(mac_policy())
+      allowed = SandboxExec.build_profile(mac_policy(allow_network: true))
 
       refute denied =~ "network"
       assert allowed =~ "(allow network* system-socket)"
@@ -120,13 +167,13 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
     end
 
     test "includes extra read-only and read-write binds" do
-      policy = %SandboxPolicy{
-        workspace: "/Users/dev/project",
-        extra_ro_binds: [{"/usr/local/go", "/usr/local/go"}],
-        extra_rw_binds: [{"/Users/dev/cache", "/Users/dev/cache"}]
-      }
+      policy =
+        mac_policy(
+          extra_ro_binds: [{"/usr/local/go", "/usr/local/go"}],
+          extra_rw_binds: [{"/Users/dev/cache", "/Users/dev/cache"}]
+        )
 
-      profile = SandboxExec.build_profile(policy, @scratch)
+      profile = SandboxExec.build_profile(policy)
 
       assert profile =~ ~s|(allow file-read-data file-read-xattr (subpath "/usr/local/go"))|
 
@@ -135,13 +182,13 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
     end
 
     test "allows toolchain paths read-only and protects Git hooks after the workspace allow" do
-      policy = %SandboxPolicy{
-        workspace: "/Users/dev/project",
-        toolchain_paths: ["/Users/dev/.asdf"],
-        protected_paths: ["/Users/dev/project/.git/hooks"]
-      }
+      policy =
+        mac_policy(
+          toolchain_paths: ["/Users/dev/.asdf"],
+          protected_paths: ["/Users/dev/project/.git/hooks"]
+        )
 
-      profile = SandboxExec.build_profile(policy, @scratch)
+      profile = SandboxExec.build_profile(policy)
       protect = ~s|(deny file-write* (subpath "/Users/dev/project/.git/hooks"))|
 
       assert profile =~ ~s|(allow file-read-data file-read-xattr (subpath "/Users/dev/.asdf"))|
@@ -151,8 +198,7 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
     end
 
     test "a read-only workspace is not writable" do
-      policy = %SandboxPolicy{workspace: "/Users/dev/project", workspace_access: :read_only}
-      profile = SandboxExec.build_profile(policy, @scratch)
+      profile = SandboxExec.build_profile(mac_policy(workspace_access: :read_only))
 
       assert profile =~ ~s|(allow file-read-data file-read-xattr (subpath "/Users/dev/project"))|
       refute profile =~ ~s|file-write* (subpath "/Users/dev/project")|

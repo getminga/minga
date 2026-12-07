@@ -24,7 +24,7 @@ defmodule MingaAgent.Tools.SandboxEnforcementTest do
     end
 
     test "refuses a module that is not a sandbox backend" do
-      assert {:error, :unsupported_platform, message} = Resolver.select(backend: String)
+      assert {:error, :not_a_backend, message} = Resolver.select(backend: String)
       assert message =~ "not a sandbox backend"
     end
   end

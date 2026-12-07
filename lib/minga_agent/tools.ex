@@ -79,6 +79,9 @@ defmodule MingaAgent.Tools do
           image_tool_result_delivery: Context.image_tool_result_delivery()
         ]
 
+  # Tools that start an OS process. The sandbox confines them; when it cannot start they run unconfined, so they need approval even when they only read.
+  @command_backed_tools ~w(shell find grep git_status git_diff git_log git_stage git_commit)
+
   @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)
   @file_read_tools ~w(read_file list_directory find grep)
   @no_job_session "Jobs are unavailable: this tool call has no owning agent session."
@@ -195,6 +198,10 @@ defmodule MingaAgent.Tools do
   @spec file_read_name?(Spec.t() | %{required(:name) => String.t()} | String.t()) :: boolean()
   def file_read_name?(%{name: name}), do: file_read_name?(name)
   def file_read_name?(name) when is_binary(name), do: name in @file_read_tools
+
+  @doc "Returns true when the named tool starts an OS process under the command sandbox."
+  @spec command_backed?(String.t()) :: boolean()
+  def command_backed?(name) when is_binary(name), do: name in @command_backed_tools
 
   @doc "Returns true when the tool name is allowed in read-only sessions."
   @spec read_only_name?(Spec.t() | %{required(:name) => String.t()} | String.t()) :: boolean()

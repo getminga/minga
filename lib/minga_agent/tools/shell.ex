@@ -110,7 +110,7 @@ defmodule MingaAgent.Tools.Shell do
       on_output: Keyword.get(opts, :on_output),
       on_exit_status: Keyword.get(opts, :on_exit_status),
       on_sandbox_denial: Keyword.get(opts, :on_sandbox_denial),
-      sandbox: Keyword.get(opts, :sandbox),
+      sandbox: denial_policy(opts),
       indicator_ms: Keyword.get(opts, :running_indicator_ms, @running_indicator_ms),
       acc: empty_output_state(),
       pending: empty_output_state(),
@@ -163,6 +163,17 @@ defmodule MingaAgent.Tools.Shell do
       nil ->
         {:error,
          "Command not run: no sandbox policy was supplied, and Minga does not run agent commands without a sandbox."}
+    end
+  end
+
+  # Denial detection explains what the sandbox blocked. A command that ran unconfined was blocked by nothing the sandbox did, so it must not get a sandbox notice.
+  @spec denial_policy(execute_opts()) :: SandboxPolicy.t() | nil
+  defp denial_policy(opts) do
+    resolver_opts = Keyword.take(opts, [:sandbox_backend]) |> rename_backend_opt()
+
+    case SandboxResolver.unavailable_reason(resolver_opts) do
+      nil -> Keyword.get(opts, :sandbox)
+      _reason -> nil
     end
   end
 

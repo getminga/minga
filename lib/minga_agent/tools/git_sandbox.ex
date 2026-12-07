@@ -43,9 +43,14 @@ defmodule MingaAgent.Tools.GitSandbox do
   @spec build_policy(String.t(), SandboxPolicy.workspace_access(), String.t(), String.t() | nil) ::
           {:ok, SandboxPolicy.t()} | {:error, String.t()}
   defp build_policy(git_root, access, home, xdg) do
-    case SandboxPolicy.for_workspace(git_root, workspace_access: access, home: home) do
+    case SandboxPolicy.for_workspace(git_root,
+           workspace_access: access,
+           home: home,
+           git_config: :host
+         ) do
       {:ok, policy} ->
-        env = [{"HOME", home} | if(xdg, do: [{"XDG_CONFIG_HOME", xdg}], else: [])]
+        # Git reads the user's files at these locations, so name them even when the user relies on the default; a backend must not substitute its own.
+        env = [{"HOME", home}, {"XDG_CONFIG_HOME", xdg || Path.join(home, ".config")}]
         {:ok, %{policy | env: policy.env ++ env}}
 
       {:error, {:invalid_workspace, path}} ->

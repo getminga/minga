@@ -1,0 +1,242 @@
+defmodule MingaAgent.Tools.SandboxFallbackTest do
+  # Flips the test backend's availability through application env and starts OS processes, so it must not run async.
+  use ExUnit.Case, async: false
+
+  alias MingaAgent.Tools.SandboxBackend.Availability
+  alias MingaAgent.Tools.SandboxBackend.Bubblewrap
+  alias MingaAgent.Tools.SandboxBackend.Resolver
+  alias MingaAgent.Tools.SandboxPolicy
+  alias MingaAgent.Tools.Shell
+  alias Minga.Test.PassthroughSandboxBackend
+  alias Minga.Test.SandboxProbe
+
+  # A backend whose binary is present but whose confined command fails, like `sandbox-exec` under App Sandbox.
+  defmodule UnusableBackend do
+    @moduledoc false
+    @behaviour MingaAgent.Tools.SandboxBackend
+
+    @impl true
+    def available?, do: true
+
+    @impl true
+    def wrap_argv(_policy, [_ | _]),
+      do: {:ok, ["/bin/sh", "-c", "echo denied by host >&2; exit 71"]}
+
+    @impl true
+    def wrap_command(_policy, _command), do: {:ok, "exit 71"}
+  end
+
+  defmodule MissingBackend do
+    @moduledoc false
+    @behaviour MingaAgent.Tools.SandboxBackend
+
+    @impl true
+    def available?, do: false
+
+    @impl true
+    def wrap_argv(_policy, [_ | _]), do: {:error, :missing}
+
+    @impl true
+    def wrap_command(_policy, _command), do: {:error, :missing}
+  end
+
+  setup do
+    on_exit(fn ->
+      Application.delete_env(:minga, :sandbox_test_backend_available)
+      Application.delete_env(:minga, :sandbox_test_backend_wrap_error)
+      Availability.reset(UnusableBackend)
+      Availability.reset(Bubblewrap)
+    end)
+
+    workspace = Minga.Test.TempDir.create!()
+    {:ok, policy} = SandboxPolicy.for_workspace(workspace, env: [{"FALLBACK_MARK", "yes"}])
+    %{workspace: workspace, policy: policy}
+  end
+
+  defp unavailable!, do: Application.put_env(:minga, :sandbox_test_backend_available, false)
+
+  describe "Availability" do
+    test "a backend whose binary exists but cannot confine a command is unavailable" do
+      assert {:unavailable, detail} = Availability.probe(UnusableBackend)
+      assert detail =~ "exited 71"
+      assert detail =~ "denied by host"
+    end
+
+    test "a missing backend is unavailable without running anything" do
+      assert {:unavailable, detail} = Availability.probe(MissingBackend)
+      assert detail =~ "was not found"
+    end
+
+    test "the real backend is ready exactly when it can run a confined command" do
+      case SandboxProbe.status() do
+        :ready ->
+          assert Availability.probe(SandboxProbe.backend()) == :ready
+
+        {:unavailable, _reason} ->
+          assert {:unavailable, _} = Availability.probe(SandboxProbe.backend())
+      end
+    end
+
+    test "the result is cached until reset" do
+      assert {:unavailable, _} = Availability.status(UnusableBackend)
+      key = {Availability, UnusableBackend}
+      assert {:unavailable, _} = :persistent_term.get(key)
+
+      :persistent_term.put(key, :ready)
+      assert Availability.status(UnusableBackend) == :ready
+
+      Availability.reset(UnusableBackend)
+      assert {:unavailable, _} = Availability.status(UnusableBackend)
+    end
+  end
+
+  describe "Resolver with an available backend" do
+    test "never takes the fallback path, whatever the refusal option says", %{policy: policy} do
+      for fail_if? <- [false, true] do
+        assert Resolver.unavailable_reason(fail_if_unavailable: fail_if?) == nil
+
+        assert {:ok, ["/usr/bin/env", "FALLBACK_MARK=yes" | _]} =
+                 Resolver.wrap_argv(policy, ["/bin/true"], fail_if_unavailable: fail_if?)
+      end
+
+      # The test backend adds no "-i"; the fallback does. This is how the two paths differ.
+      assert {:ok, argv} = Resolver.wrap_argv(policy, ["/bin/true"], fail_if_unavailable: false)
+      refute "-i" in argv
+    end
+
+    test "a backend error on one command is that command not running, not a fallback", %{
+      policy: policy
+    } do
+      Application.put_env(:minga, :sandbox_test_backend_wrap_error, true)
+
+      for fail_if? <- [false, true] do
+        assert {:error, {:backend_unavailable, message}} =
+                 Resolver.wrap_argv(policy, ["/bin/true"], fail_if_unavailable: fail_if?)
+
+        assert message =~ "could not build a sandbox"
+        assert Resolver.refusal_message({:backend_unavailable, message}) =~ "Command not run:"
+      end
+    end
+
+    test "naming a module that is not a backend is an error, not a fallback", %{policy: policy} do
+      assert {:error, {:not_a_backend, _}} =
+               Resolver.wrap_argv(policy, ["/bin/true"], backend: String)
+    end
+  end
+
+  describe "Resolver when the sandbox is unavailable" do
+    setup do
+      unavailable!()
+      :ok
+    end
+
+    test "reports why, and by default wraps the command for unconfined execution", %{
+      policy: policy
+    } do
+      assert reason = Resolver.unavailable_reason()
+      assert reason =~ "cannot confine commands"
+
+      assert {:ok, ["/usr/bin/env", "-i" | rest]} =
+               Resolver.wrap_argv(policy, ["/bin/echo", "hi"], fail_if_unavailable: false)
+
+      assert "FALLBACK_MARK=yes" in rest
+      assert Enum.take(rest, -2) == ["/bin/echo", "hi"]
+      refute Enum.any?(rest, &String.contains?(&1, "bwrap"))
+    end
+
+    test "the unconfined environment is the same one the sandbox would build, credentials excluded",
+         %{policy: policy} do
+      System.put_env("MINGA_TEST_SECRET_TOKEN", "hunter2")
+      on_exit(fn -> System.delete_env("MINGA_TEST_SECRET_TOKEN") end)
+
+      {:ok, argv} = Resolver.wrap_argv(policy, ["/usr/bin/env"], fail_if_unavailable: false)
+      refute Enum.any?(argv, &String.contains?(&1, "hunter2"))
+      assert "GIT_CONFIG_GLOBAL=/dev/null" in argv
+    end
+
+    test "wrap/3 renders the unconfined command as a shell string", %{policy: policy} do
+      assert {:ok, wrapped} = Resolver.wrap(policy, "echo hi", fail_if_unavailable: false)
+      assert wrapped =~ "'/usr/bin/env' '-i'"
+      assert wrapped =~ "'/bin/sh' '-c' 'echo hi'"
+    end
+
+    test "with :fail_if_unavailable the command is refused with the visible message", %{
+      policy: policy
+    } do
+      assert {:error, {:backend_unavailable, message} = refusal} =
+               Resolver.wrap_argv(policy, ["/bin/true"], fail_if_unavailable: true)
+
+      assert message =~ "agent_sandbox_fail_if_unavailable"
+      assert Resolver.refusal_message(refusal) =~ "Command not run: The sandbox"
+
+      assert {:error, {:backend_unavailable, _}} =
+               Resolver.wrap(policy, "true", fail_if_unavailable: true)
+    end
+
+    test "the option is read from configuration when the caller does not pass it", %{
+      policy: policy
+    } do
+      previous = Minga.Config.get(:agent_sandbox_fail_if_unavailable)
+      assert previous == false
+      assert {:ok, _argv} = Resolver.wrap_argv(policy, ["/bin/true"])
+
+      {:ok, true} = Minga.Config.Options.set(:agent_sandbox_fail_if_unavailable, true)
+      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_fail_if_unavailable, false) end)
+
+      assert {:error, {:backend_unavailable, _}} = Resolver.wrap_argv(policy, ["/bin/true"])
+    end
+  end
+
+  describe "Shell without a sandbox" do
+    test "runs the command unconfined and adds no sandbox notice", %{
+      workspace: workspace,
+      policy: policy
+    } do
+      unavailable!()
+
+      assert {:ok, output} =
+               Shell.execute("echo ran-unconfined; echo $FALLBACK_MARK", workspace, 5,
+                 sandbox: policy
+               )
+
+      assert output =~ "ran-unconfined"
+      assert output =~ "yes"
+
+      # A failure that looks like a sandbox denial is an ordinary failure here: nothing was confined.
+      assert {:ok, failed} =
+               Shell.execute("echo 'Operation not permitted' >&2; exit 1", workspace, 5,
+                 sandbox: policy
+               )
+
+      assert failed =~ "[exit code: 1]"
+      refute failed =~ "[sandbox:"
+    end
+
+    test "is refused with the visible message when the option is set", %{
+      workspace: workspace,
+      policy: policy
+    } do
+      unavailable!()
+      {:ok, true} = Minga.Config.Options.set(:agent_sandbox_fail_if_unavailable, true)
+      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_fail_if_unavailable, false) end)
+      marker = Path.join(workspace, "ran")
+
+      assert {:error, message} = Shell.execute("touch #{marker}", workspace, 5, sandbox: policy)
+      assert message =~ "Command not run:"
+      refute File.exists?(marker)
+    end
+
+    test "an available backend still reports sandbox denials", %{
+      workspace: workspace,
+      policy: policy
+    } do
+      assert {:ok, failed} =
+               Shell.execute("echo 'Operation not permitted' >&2; exit 1", workspace, 5,
+                 sandbox: policy
+               )
+
+      assert failed =~ "[sandbox:"
+      assert PassthroughSandboxBackend.available?()
+    end
+  end
+end

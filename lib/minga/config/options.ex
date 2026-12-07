@@ -75,6 +75,7 @@ defmodule Minga.Config.Options do
           | :agent_tool_approval
           | :agent_destructive_tools
           | :agent_tool_permissions
+          | :agent_sandbox_fail_if_unavailable
           | :terminal_features
           | :agent_hooks
           | :agent_session_retention_days
@@ -311,6 +312,8 @@ defmodule Minga.Config.Options do
        "set_worktree"
      ], "Tool names treated as destructive for approval prompts."},
     {:agent_tool_permissions, :map_or_nil, nil, "Per-tool permission overrides for agent tools."},
+    {:agent_sandbox_fail_if_unavailable, :boolean, false,
+     "Refuse to run agent commands when the OS sandbox cannot start, instead of warning once and running them unconfined through the normal approval flow."},
     {:terminal_features,
      {:atom_map, [:true_color, :styled_underlines, :underline_color], [:on, :off]}, %{},
      "Terminal features forced on or off, for a terminal Minga detects wrongly. Applies when Minga starts. See `:checkhealth terminal`."},

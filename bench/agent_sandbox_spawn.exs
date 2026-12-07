@@ -49,6 +49,8 @@ defmodule Minga.Bench.AgentSandboxSpawn do
     policy_us = for _ <- 1..reps, do: timed(fn -> SandboxPolicy.for_workspace(workspace) end)
 
     report(results, policy_us, backend, reps, opts[:output])
+    File.rm_rf(workspace)
+    :ok
   end
 
   defp select_backend! do

@@ -8,16 +8,23 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     * `toolchain_paths` are read-only runtime locations the command needs to run (system directories plus the version-manager roots on `PATH`). Nothing else in the user's home directory is visible.
     * `extra_rw_binds` and `extra_ro_binds` are explicit widenings beyond the default scope.
     * `protected_paths` are read-only even when they sit inside a writable bind. They keep a confined command from planting code (Git hooks, Git config) that later runs unconfined.
+    * `platform_read_roots` are the read-only locations the operating system itself needs to start a program (the macOS loader and developer tools, Linux `/proc`). `hidden_paths` are withheld even where a read root would cover them.
+    * `scratch_paths` are private writable locations: an empty in-memory `/tmp` and home on Linux, one per-workspace directory on macOS. `device_paths` are the device nodes a command may write.
     * `allow_network` is `false` unless a widening turns it on.
+    * `git_config` is `:isolated` (the host's global Git configuration is not read) or `:host` (the caller bound the user's Git configuration files read-only and wants them used).
     * `env` and `env_allowlist` define the entire child environment. Host variables outside the allowlist, including credentials, are not inherited.
 
   Build the default policy with `for_workspace/2`. Backend modules translate the struct into OS-specific confinement; this module owns no process state and spawns nothing.
 
-  `scope/1` returns the access the policy actually grants as plain data, so a denial report or an approval card can show the real scope rather than a description of what was requested.
+  The platform fields belong to the policy, not to a backend, so Linux and macOS enforce the same declared scope and `scope/1` can report all of it. A test per backend compares `scope/1` with what the backend builds.
+
+  `scope/1` returns the access the policy actually grants as plain data, so a denial report or an approval card can show the real scope rather than a description of what was requested. The one thing it does not list is macOS file metadata (`stat`), which the Seatbelt profile allows everywhere because path resolution needs it.
   """
 
   @type workspace_access :: :read_write | :read_only
   @type bind :: {source :: String.t(), destination :: String.t()}
+  @type git_config :: :isolated | :host
+  @type platform :: :linux | :macos | :other
 
   @type t :: %__MODULE__{
           workspace: String.t(),
@@ -29,6 +36,11 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           extra_ro_binds: [bind()],
           extra_rw_binds: [bind()],
           protected_paths: [String.t()],
+          platform_read_roots: [String.t()],
+          hidden_paths: [String.t()],
+          scratch_paths: [String.t()],
+          device_paths: [String.t()],
+          git_config: git_config(),
           home: String.t() | nil
         }
 
@@ -38,6 +50,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           read_paths: [String.t()],
           write_paths: [String.t()],
           read_only_paths: [String.t()],
+          hidden_paths: [String.t()],
+          scratch_paths: [String.t()],
           network: boolean(),
           env_names: [String.t()]
         }
@@ -73,8 +87,29 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     env: [],
     extra_ro_binds: [],
     extra_rw_binds: [],
-    protected_paths: []
+    protected_paths: [],
+    platform_read_roots: [],
+    hidden_paths: [],
+    scratch_paths: [],
+    device_paths: [],
+    git_config: :isolated
   ]
+
+  # What the macOS loader and common toolchains read beyond the toolchain paths. `/private/var/select` holds the `/bin/sh` and developer-directory selections, and `/private/var/db/dyld` the shared library cache.
+  @macos_read_roots ~w(
+    /System /usr /bin /sbin /private/etc /dev
+    /private/var/select /private/var/db/timezone /private/var/db/dyld
+    /Library/Developer /Library/Preferences /Library/Frameworks /Library/Java /Library/Apple
+    /opt/homebrew /opt/local
+  )
+
+  # Package-manager prefixes keep service data (databases, logs) under `var`; that is user data, not toolchain.
+  @macos_hidden_paths ~w(/opt/homebrew/var /opt/local/var)
+
+  @macos_device_paths ~w(/dev/null /dev/zero /dev/tty /dev/dtracehelper /dev/fd)
+
+  # The developer directory `xcode-select` chose, which `/usr/bin/git` and the other shims run from.
+  @developer_dir_link "/private/var/select/developer_dir"
 
   @doc "Returns the default environment variable allowlist."
   @spec default_env_allowlist() :: [String.t()]
@@ -94,6 +129,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     * `:workspace_access` is `:read_write` (default) or `:read_only`.
     * `:env` is extra child environment variables, applied after the allowlist.
     * `:path` and `:home` override the host `PATH` and `HOME` used to find the toolchain (for tests).
+    * `:platform` is `:linux`, `:macos` or `:other`, and defaults to the running OS. It selects the platform read roots and scratch locations; tests use it to build the policy of the other OS.
+    * `:git_config` is `:isolated` (default) or `:host`.
   """
   @spec for_workspace(String.t(), keyword()) ::
           {:ok, t()} | {:error, {:invalid_workspace, String.t()}}
@@ -103,11 +140,17 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     if File.dir?(canonical) do
       home = opts |> Keyword.get_lazy(:home, &host_home/0) |> canonical_or_nil()
       path = Keyword.get_lazy(opts, :path, fn -> System.get_env("PATH") || "" end)
+      platform = Keyword.get_lazy(opts, :platform, &current_platform/0)
 
       {:ok,
        %__MODULE__{
          workspace: canonical,
          home: home,
+         git_config: Keyword.get(opts, :git_config, :isolated),
+         platform_read_roots: platform_read_roots(platform),
+         hidden_paths: platform_hidden_paths(platform),
+         scratch_paths: scratch_paths(platform, canonical, home),
+         device_paths: device_paths(platform),
          workspace_access: Keyword.get(opts, :workspace_access, :read_write),
          toolchain_paths: @system_roots ++ toolchain_roots(path, home, canonical),
          env: Keyword.get(opts, :env, []),
@@ -129,13 +172,41 @@ defmodule MingaAgent.Tools.SandboxPolicy do
       workspace: policy.workspace,
       workspace_access: policy.workspace_access,
       read_paths:
-        Enum.uniq([policy.workspace | policy.toolchain_paths] ++ binds(policy.extra_ro_binds)),
-      write_paths: writable ++ binds(policy.extra_rw_binds),
+        Enum.uniq(
+          [policy.workspace | policy.toolchain_paths] ++
+            policy.platform_read_roots ++
+            policy.device_paths ++ binds(policy.extra_ro_binds) ++ binds(policy.extra_rw_binds)
+        ),
+      write_paths: Enum.uniq(writable ++ binds(policy.extra_rw_binds) ++ policy.device_paths),
       read_only_paths: policy.protected_paths,
+      hidden_paths: policy.hidden_paths,
+      scratch_paths: policy.scratch_paths,
       network: policy.allow_network,
       env_names: env_names(policy)
     }
   end
+
+  @doc """
+  The environment a command starts with, as `{name, value}` pairs in the order they apply (later wins).
+
+  It is the host variables named in `env_allowlist`, then the policy's `env`, then `GIT_CONFIG_GLOBAL=/dev/null` for an `:isolated` policy. Both backends and the unconfined fallback build the child environment from this one function, so a command sees the same variables whichever way it runs. A `:host` policy gets no `GIT_CONFIG_GLOBAL`, so Git reads the user configuration the caller bound.
+  """
+  @spec child_env(t()) :: [{String.t(), String.t()}]
+  def child_env(%__MODULE__{} = policy) do
+    inherited =
+      Enum.flat_map(policy.env_allowlist, fn name ->
+        case System.get_env(name) do
+          nil -> []
+          value -> [{name, value}]
+        end
+      end)
+
+    inherited ++ policy.env ++ git_env(policy.git_config)
+  end
+
+  @spec git_env(git_config()) :: [{String.t(), String.t()}]
+  defp git_env(:isolated), do: [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+  defp git_env(:host), do: []
 
   @doc """
   Resolves every symlink in `path`, including intermediate components, and returns an absolute path.
@@ -163,6 +234,61 @@ defmodule MingaAgent.Tools.SandboxPolicy do
 
       {:error, _reason} ->
         resolve_components(rest, candidate, hops)
+    end
+  end
+
+  @spec current_platform() :: platform()
+  defp current_platform do
+    case :os.type() do
+      {:unix, :darwin} -> :macos
+      {:unix, :linux} -> :linux
+      _other -> :other
+    end
+  end
+
+  @spec platform_read_roots(platform()) :: [String.t()]
+  defp platform_read_roots(:linux), do: ["/proc"]
+  defp platform_read_roots(:macos), do: @macos_read_roots ++ developer_dir()
+  defp platform_read_roots(:other), do: []
+
+  @spec platform_hidden_paths(platform()) :: [String.t()]
+  defp platform_hidden_paths(:macos), do: @macos_hidden_paths
+  defp platform_hidden_paths(_platform), do: []
+
+  @spec device_paths(platform()) :: [String.t()]
+  defp device_paths(:linux), do: ["/dev"]
+  defp device_paths(:macos), do: @macos_device_paths
+  defp device_paths(:other), do: []
+
+  # Linux gives the command a private in-memory `/tmp` and home, so tools have somewhere writable for caches while nothing of the host's home is visible. macOS cannot swap the home directory, so one private directory per workspace stands in, and the backend points the command's temporary, config and cache locations at it.
+  @spec scratch_paths(platform(), String.t(), String.t() | nil) :: [String.t()]
+  defp scratch_paths(:linux, _workspace, home) do
+    if is_binary(home) and home not in ["/", "/tmp"] and File.dir?(home),
+      do: ["/tmp", home],
+      else: ["/tmp"]
+  end
+
+  defp scratch_paths(:macos, workspace, _home) do
+    digest = :crypto.hash(:sha256, workspace) |> Base.encode16(case: :lower) |> binary_part(0, 16)
+    [Path.join([canonical_path(System.tmp_dir!()), "minga-agent-sandbox", digest])]
+  end
+
+  defp scratch_paths(:other, _workspace, _home), do: []
+
+  # The selected developer directory is usually inside Xcode.app, whose frameworks its tools also load, so the whole bundle is readable.
+  @spec developer_dir() :: [String.t()]
+  defp developer_dir do
+    case File.read_link(@developer_dir_link) do
+      {:ok, target} ->
+        path = canonical_path(target)
+
+        case String.split(path, ".app/", parts: 2) do
+          [bundle, _rest] -> [bundle <> ".app"]
+          [_path] -> [path]
+        end
+
+      {:error, _reason} ->
+        []
     end
   end
 
