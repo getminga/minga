@@ -87,22 +87,26 @@ func (m Model) footerLines() []string {
 	return lines
 }
 
+// The echo lane is distinct from the one-cell spacing between persistent chips.
+const modelineEchoGap = spaceXL
+
 // renderStatusSegments draws the modeline: the left cluster from the leading inset, the right cluster at the trailing inset, and the echo text between them.
 // The BEAM sends the segments in order with drop ranks; this frontend measures its own width (ADR-0001) and applies the ranks, lowest first, until everything fits.
 // When the essential labels cannot share a row, More opens the BEAM's focused modeline inspection.
 func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	surface := lipgloss.NewStyle().Background(m.palette().ChromeSurface())
 	message := m.renderStatusNotice(status)
+	echoGap := modelineEchoGap.cols()
 	reserved := 0
 	if width := lipgloss.Width(message); width > 0 {
-		reserved = min(width+2*modelineSegmentGap.cols(), m.width*34/100)
+		reserved = min(width+2*echoGap, m.width*34/100)
 	}
 	// Reserve the indivisible details control before fitting essentials. A
 	// requested full notice is soft; its last recovery route is not.
 	noticeMinimum := 0
 	if m.shortestNotice(status) > 0 {
 		noticeMinimum = ansi.StringWidth(noticeDetailsLabel) + 2*modelineSegmentGap.cols()
-		reserved = max(noticeMinimum, min(lipgloss.Width(message)+2*modelineSegmentGap.cols(), m.width*75/100))
+		reserved = max(noticeMinimum, min(lipgloss.Width(message)+2*echoGap, m.width*75/100))
 	}
 	hovered := -1
 	hoverWidth := 0
@@ -113,9 +117,9 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 			hovered = index
 			message = surface.Foreground(m.palette().ChromeText()).Render(sanitizeTerminalText(cue))
 			hoverCue = true
-			hoverWidth = lipgloss.Width(message) + 2*modelineSegmentGap.cols()
+			hoverWidth = lipgloss.Width(message) + 2*echoGap
 			if status.ModelineInspectionKey != "" {
-				hoverFallbackWidth = ansi.StringWidth(status.ModelineInspectionKey) + 2*modelineSegmentGap.cols()
+				hoverFallbackWidth = ansi.StringWidth(status.ModelineInspectionKey) + 2*echoGap
 			}
 		}
 	}
@@ -131,7 +135,11 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	segments := make([]protocol.StatusSegment, 0, len(status.Left)+len(status.Right))
 	segments = append(append(segments, status.Left...), status.Right...)
 	essentialBudget := max(budget-noticeMinimum, 0)
-	fitted := fitModeline(segments, len(status.Left), budget-reserved, essentialBudget, hovered, hoverWidth, hoverFallbackWidth, m.modelineSegmentWidth)
+	hoverOffset := m.modelineHover.point.X - inset
+	if hovered >= len(status.Left) {
+		hoverOffset = m.width - inset - 1 - m.modelineHover.point.X
+	}
+	fitted := fitModeline(segments, len(status.Left), budget-reserved, essentialBudget, hovered, hoverWidth, hoverFallbackWidth, hoverOffset, m.modelineSegmentWidth)
 	more := ""
 	moreZone := ""
 	if fitted.width(m.modelineSegmentWidth) > essentialBudget || m.modelinePendingText(status) != status.PendingKeys {
@@ -151,10 +159,18 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	left := m.renderModelineCluster(fitted.left)
 	right := pending + m.renderModelineCluster(fitted.right) + more
 	available := max(m.width-2*inset-lipgloss.Width(left)-lipgloss.Width(right), 0)
-	if lipgloss.Width(message) > max(available-2*modelineSegmentGap.cols(), 0) {
+	leadingGap := echoGap
+	room := max(available-2*leadingGap, 0)
+	// Keep the original minimum recovery route even when wider boundaries
+	// cannot coexist with the protected facts and More.
+	if noticeMinimum > 0 && room < ansi.StringWidth(noticeDetailsLabel) {
+		leadingGap = modelineSegmentGap.cols()
+		room = max(available-2*leadingGap, 0)
+	}
+	if lipgloss.Width(message) > room {
 		if hoverCue {
 			message = ""
-			room := max(available-2*modelineSegmentGap.cols(), 0)
+			// Never leave a partial key or explanation beside the chips.
 			cue := "Inspect modeline"
 			if status.ModelineInspectionKey != "" && ansi.StringWidth(status.ModelineInspectionKey) <= room {
 				cue = status.ModelineInspectionKey
@@ -163,11 +179,15 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 				message = surface.Foreground(m.palette().ChromeText()).Render(cue)
 			}
 		} else {
-			message = m.fitStatusNotice(status, max(available-2*modelineSegmentGap.cols(), 0))
+			message = m.fitStatusNotice(status, room)
 		}
 	}
 	messageWidth := lipgloss.Width(message)
-	leftSpacer := strings.Repeat(" ", max((available-messageWidth)/2, 0))
+	// Anchor the echo at the leading edge of its lane; unused width belongs before the right cluster.
+	leftSpacer := ""
+	if messageWidth > 0 {
+		leftSpacer = strings.Repeat(" ", leadingGap)
+	}
 	rightSpacer := strings.Repeat(" ", max(available-messageWidth-len(leftSpacer), 0))
 	// Hover can itself change fitting. Do not teach a fact if the resulting chip
 	// no longer contains the pointer (for example after compacting a neighbour).
@@ -276,11 +296,10 @@ func (f fittedModeline) prefix(width int, measure func(protocol.StatusSegment, b
 
 // fitModeline applies the BEAM's drop ranks in ascending order until the segments, with one segment gap between neighbours in each cluster, fit in width.
 // Every segment at the current rank goes at once; a segment with a compact form collapses instead and stays. Rank 0 never drops.
-func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essentialWidth int, hovered int, hoverWidth, hoverFallbackWidth int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
+func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essentialWidth int, hovered int, hoverWidth, hoverFallbackWidth, hoverOffset int, measure func(protocol.StatusSegment, bool) int) fittedModeline {
 	compact := make([]bool, len(segments))
 	dropped := make([]bool, len(segments))
-	// The left cluster is anchored to its left edge, the right cluster to its right edge.
-	// Keep the hovered segment and all segments between it and its edge unchanged.
+	// Keep the segments between the hovered chip and its anchored edge unchanged.
 	canYield := func(i int) bool {
 		return hovered < leftCount && i > hovered || hovered >= leftCount && i < hovered
 	}
@@ -340,8 +359,35 @@ func fitModeline(segments []protocol.StatusSegment, leftCount int, width, essent
 	}
 	if hovered >= 0 && !dropped[hovered] {
 		limit := width - hoverWidth
-		// If the full explanation cannot fit, an active inspection key is still useful.
-		// Reserve only that key, and only when doing so keeps the hovered chip fixed.
+		// Try authored compact essentials only for the complete explanation, and only
+		// if the resulting hovered chip still contains the pointer. Never hide an
+		// essential just to make room for an explanation.
+		if total(true, true) > limit {
+			resting := append([]bool(nil), compact...)
+			for i, segment := range segments {
+				if total(true, true) <= limit {
+					break
+				}
+				if canYield(i) && segment.Drop == 0 && segment.HasCompact {
+					compact[i] = true
+				}
+			}
+			if total(true, true) > limit && segments[hovered].HasCompact {
+				offset := hoverOffset
+				for i, segment := range segments {
+					if i != hovered && !canYield(i) && !dropped[i] {
+						offset -= measure(segment, compact[i]) + modelineSegmentGap.cols()
+					}
+				}
+				if offset >= 0 && offset < measure(segments[hovered], true) {
+					compact[hovered] = true
+				}
+			}
+			if total(true, true) > limit {
+				compact = resting
+			}
+		}
+		// If the complete explanation still cannot fit, reserve the active inspection key instead.
 		if hoverFallbackWidth > 0 && total(true, true) > limit {
 			limit = width - hoverFallbackWidth
 		}

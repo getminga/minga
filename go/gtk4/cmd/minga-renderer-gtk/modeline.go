@@ -349,10 +349,14 @@ func (f *frontend) showModeline(status protocol.StatusBar) {
 		})
 	}
 	message := modelineMeasure(row, modelineLabel(status.Message))
+	// Match the echo boundary to the native modeline lane: larger than chip spacing.
+	echoPadding := 2 * chromeGap
+	dotWidth := 0
 	var actions, keys []modelineVariant
 	var details modelineVariant
 	var noticeMessage *gtk.Button
 	if status.Message != "" && len(status.MessageActions) > 0 && status.Review == nil {
+		dotWidth = modelineMeasure(row, modelineLabel("·")).width
 		target := modelineNoticeTarget(status, false)
 		details = modelineMeasure(row, commandButton("Actions…", controlText(status.Message, "Inspect notice actions"), target))
 		noticeMessage = commandButton(status.Message, status.Message, target)
@@ -370,15 +374,18 @@ func (f *frontend) showModeline(status protocol.StatusBar) {
 	widthOf := func(variants []modelineVariant) int {
 		width := 0
 		for _, v := range variants {
-			width += v.width + chromeGap
+			width += v.width + dotWidth + 2*chromeGap
 		}
 		return width
 	}
-	reserve := min(message.width, budget*34/100)
+	reserve := min(message.width+echoPadding, budget*34/100)
+	if status.Message == "" {
+		reserve = 0
+	}
 	noticeMinimum := 0
 	if details.widget != nil {
 		noticeMinimum = details.width + chromeGap
-		reserve = max(noticeMinimum, min(message.width+widthOf(actions), budget*75/100))
+		reserve = max(noticeMinimum, min(message.width+widthOf(actions)+echoPadding, budget*75/100))
 	}
 	moreTarget := "inspect_modeline"
 	moreHint := controlText("Inspect modeline", status.ModelineInspectionKey)
@@ -393,6 +400,10 @@ func (f *frontend) showModeline(status protocol.StatusBar) {
 		more = modelineMeasure(row, moreButton)
 	}
 	available, overflow, combined := fitModelineRow(segments, budget, reserve, noticeMinimum, more.width+chromeGap, pendingShort)
+	if details.widget != nil && available < details.width+echoPadding {
+		echoPadding = 0 // The existing smallest recovery route takes precedence over wider spacing.
+	}
+	available = max(0, available-echoPadding)
 	if combined {
 		moreTarget = modelineNoticeTarget(status, true)
 		moreHint = "Inspect modeline and notice"
@@ -405,6 +416,10 @@ func (f *frontend) showModeline(status protocol.StatusBar) {
 	}
 	center := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
 	center.SetHExpand(true)
+	if !combined && status.Message != "" && available > 0 && echoPadding > 0 {
+		center.SetMarginStart(chromeGap)
+		center.SetMarginEnd(chromeGap)
+	}
 	row.Append(center)
 	if combined {
 		actions = nil
@@ -418,12 +433,15 @@ func (f *frontend) showModeline(status protocol.StatusBar) {
 		fitted := fitModelineText(row, noticeMessage, status.Message, available-widthOf(actions), noticeMessage.SetLabel, true)
 		if fitted.widget == nil {
 			actions = []modelineVariant{details}
-			fitted = fitModelineText(row, noticeMessage, status.Message, available-widthOf(actions), noticeMessage.SetLabel, true)
+			fitted = fitModelineText(row, noticeMessage, status.Message, available-details.width-chromeGap, noticeMessage.SetLabel, true)
 		}
 		if fitted.widget != nil {
 			appendModelineVariant(center, fitted, status.Message)
 		}
-		for _, action := range actions {
+		for i, action := range actions {
+			if action.widget != details.widget && (fitted.widget != nil || i > 0) {
+				center.Append(modelineLabel("·"))
+			}
 			appendModelineVariant(center, action, "")
 		}
 	} else if status.Message != "" && available > 0 {

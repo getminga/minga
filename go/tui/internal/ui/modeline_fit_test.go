@@ -285,6 +285,9 @@ func TestNarrowModelineMakesRoomWithoutMovingTheHoveredSegment(t *testing.T) {
 			if start < 0 || ansi.StringWidth(after[:start]) != x || !strings.Contains(after, tc.cue) {
 				t.Fatalf("missing cue or moved target at column %d:\nbefore %q\nafter  %q", x, before, after)
 			}
+			if !strings.Contains(after, "  "+tc.cue+"  ") && !strings.HasSuffix(strings.TrimRight(after, " "), "  "+tc.cue) {
+				t.Fatalf("hover explanation merged into adjacent modeline facts: %q", after)
+			}
 			updated, _ = model.Update(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0}))
 			if cleared := ansi.Strip(updated.(Model).footerLines()[0]); cleared != before {
 				t.Fatalf("leaving the modeline should restore its original layout:\nbefore %q\nafter  %q", before, cleared)

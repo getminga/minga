@@ -32,6 +32,43 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     end
   end
 
+  test "failed search closes its prompt and both offered routes reuse the exact query" do
+    for route <- [:keyboard, :pointer] do
+      session = Registry.drive("search.buffer.no_results", rendering: :enabled)
+
+      try do
+        before = Session.model(session)
+        refute before.ui.minibuffer.visible?
+        assert before.mode == :normal
+        assert before.focus.surface == :editor
+
+        session = Session.press(session, "esc")
+        after_escape = Session.model(session)
+        refute after_escape.ui.minibuffer.visible?
+        assert after_escape.focus.surface == :editor
+        assert after_escape.window.cursor == before.window.cursor
+
+        session = Session.press(session, "j")
+        after_move = Session.model(session)
+        assert elem(after_move.window.cursor, 0) == elem(before.window.cursor, 0) + 1
+
+        session = Session.press(session, "/limit_lable ↩")
+        [action] = Session.model(session).ui.status_bar.data.message_actions
+
+        session =
+          case route do
+            :keyboard -> Session.press(session, "SPC s p")
+            :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
+          end
+
+        assert %{visible?: true, mode: :search_prompt, input: "limit_lable"} =
+                 Session.model(session).ui.minibuffer
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
   test "combined More admits the exact recovery, retains modeline facts and opens the notice by keyboard after resize" do
     session = Registry.drive("edit.modeline.notice", rendering: :enabled, width: 80, height: 24)
 

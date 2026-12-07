@@ -167,12 +167,14 @@ def f3(d):
     d.put(2,2,"Task: Show the plan limit instead of …",G.CODE)
     d.put(3,2,"Change 1 of 2 · unreviewed",G.DIM)
 tpop(g1,2,12,5,46,[("K",G.SUB),("  Minga",G.PURPLE,"b")],None,f3,bottom_right=tfoot(("Open conversation","↩"),("Actions","g.")))
-g1.fill(TH-3,0,62,"#1b1c21"); g1.segs(TH-3,1,[("1 task needs you · ",G.TXT,"#1b1c21"),("SPC a a",G.PURPLE,"#1b1c21","b"),("   (mouse over the segment)",G.DIM,"#1b1c21")])
-tmode(g1,TH-2,"NORMAL",[(" ◉ 1 ",G.AMBER,"#3a3120","b"),(" chrome_state.ex ",G.TXT,"#30313a","b"),(" change 1/2 ",G.PURPLE,"#2e2840"),(" ○ ",G.SUB,"#25262c")]," 233:4 ")
-g1.c[TH-2][1][2]=g1.c[TH-2][1][2]
-write("Batch7_hover_minga_and_chrome.dc.html",board("Batch 7: hover on Minga's lines and the modeline",("Hover beyond code","the same surface explains Minga's work and every piece of chrome"),mac,"",tterm(g1,"TUI","K on a Minga line; modeline hover writes to the echo row"),
- [("Minga line: K or dwell","minga.hover.attribution"),("attribution: g.","minga.act_menu (target: this change)"),("attribution: ↩","minga.conversation"),("modeline Needs you: click","minga.tasks.needs_you"),("modeline change 1/2: click","minga.review.in_file (jumps to the change)"),("modeline Minga: click","minga.conversation"),("any: move away or esc","edit.plain")],
- "Tooltips on chrome are one line: what it means, then the key. In the TUI there is no floating tooltip for chrome: when the terminal reports mouse motion, the text appears in the echo row, so nothing ever covers the code. State glyph tooltips always include the reason and time, never just the state word."))
+tmode(g1,TH-2,"NORMAL",[("◉ Needs you",G.AMBER,"#25262c","b"),("chrome_state.ex",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c")],"233:4")
+g2=G.Grid(80,TH)
+for i,(n,t,m) in enumerate(TM): trow(g2,i,n,t,m,bg=("#25262d" if n==233 else None))
+tmode(g2,TH-2,"NORMAL",[("◉ Needs you",G.AMBER,"#25262c","b"),("project_search.ex ●",G.TXT,"#25262c","b"),("◐",G.PURPLE,"#25262c"),(" 1 task needs you ·",G.TXT,"#25262c"),("SPC a a",G.PURPLE,"#25262c","b")],"")
+tui=f'<div style="display:flex;gap:12px">{tterm(g1,"TUI","K on a Minga line")}{tterm(g2,"TUI 80 columns","modeline hover uses the separated echo lane")}</div>'
+write("Batch7_hover_minga_and_chrome.dc.html",board("Batch 7: hover on Minga's lines and the modeline",("Hover beyond code","the same surface explains Minga's work and every piece of chrome"),mac,"",tui,
+ [("Minga line: K or dwell","minga.hover.attribution"),("attribution: g.","minga.act_menu (target: this change)"),("attribution: ↩","minga.conversation"),("modeline Needs you: click","minga.tasks.needs_you"),("modeline change 1/2: click","minga.review.in_file (jumps to the change)"),("modeline Minga: click","minga.conversation"),("modeline: move away","edit.working")],
+ "Tooltips on chrome are one line: what it means, then the key. In the TUI pointer motion places the hint in the existing modeline echo area, with a wider gap than between chips. When the whole hint cannot fit, Inspect modeline preserves access to the exact fact. Departure restores the resting row; no extra row or floating tooltip covers the source."))
 
 # ===== 3. act menu on a Minga change
 rows="".join(mrow(n,t,m,bg="rgba(164,99,230,0.06)" if m else "") for n,t,m in M_CODE)

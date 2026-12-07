@@ -158,15 +158,13 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 			updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(point))
 			dwell := updated.(Model)
 			footer := strings.TrimSpace(ansi.Strip(dwell.footerLines()[0]))
-			_, echo, found := strings.Cut(footer, " 1 task needs you")
-			body, _, _ := strings.Cut(echo, "  ")
-			if !found || "1 task needs you"+body != hint {
-				// The real working fixture's compact row may have room only for the active inspection key.
-				// At normal widths the full explanation remains required.
-				key := status.ModelineInspectionKey
-				if model.width > 80 || key == "" || strings.Contains(ansi.Strip(resting), key) || !strings.Contains(footer, key) {
-					t.Fatalf("pointer over needs-you did not draw the exact echo %q or its compact inspection key: %q", hint, footer)
-				}
+			if !strings.Contains(footer, "  "+hint+"  ") && !strings.HasSuffix(footer, "  "+hint) {
+				t.Fatalf("pointer over needs-you did not draw a separated explanation %q: %q", hint, footer)
+			}
+			restRows := strings.Split(strings.TrimSuffix(ansi.Strip(resting), "\n"), "\n")
+			dwellRows := strings.Split(strings.TrimSuffix(ansi.Strip(dwell.View().Content), "\n"), "\n")
+			if len(restRows) != len(dwellRows) || strings.Join(restRows[:len(restRows)-1], "\n") != strings.Join(dwellRows[:len(dwellRows)-1], "\n") {
+				t.Fatal("modeline dwell changed or covered the source rows")
 			}
 			point.Button = tea.MouseLeft
 			dwell.View().OnMouse(tea.MouseClickMsg(point))
