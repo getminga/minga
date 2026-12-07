@@ -54,6 +54,11 @@ body{margin:0}
 .cp .lb{flex:none}
 .cp.hover .pl{background:var(--capsule-hover);cursor:pointer}
 .still .cp:hover .pl{background:var(--capsule-hover);cursor:pointer}
+/* Hover shows the remove button: the icon slot (icon or thumbnail) turns into ×, same 2 cells, so nothing moves. Hovering the × itself fills a circle behind it. */
+.still .cp:hover .ic>*,.cp.hover .ic>*{display:none}
+.still .cp:hover .ic::after,.cp.hover .ic::after{content:"";width:12px;height:12px;border-radius:6px;display:block;
+  background:no-repeat center/8px 8px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M1 1l6 6M7 1L1 7' stroke='%23C6D0F5' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")}
+.still .cp .ic:hover::after,.cp.hover.onx .ic::after{background-color:var(--base)}
 .cp.cur .pl{background:var(--cursor);color:var(--cursor-fg)}
 .cp.cur .ic{color:var(--cursor-fg)}
 .cp.sel .pl{background:var(--sel);color:var(--text)}
@@ -247,10 +252,20 @@ body{margin:0}
         <div class="body">
           <div class="ln">Here is the bug in the status bar,</div>
           <div class="ln">see <span class="cp hover"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 1</span></span></span> and then <span class="bar"></span></div>
-          <svg class="ptr" style="left:92px;top:38px" width="14" height="20"><use href="#arrow"/></svg>
+          <svg class="ptr" style="left:100px;top:38px" width="14" height="20"><use href="#arrow"/></svg>
         </div>
         <div class="ft"><span><kbd>↩</kbd> send</span><span class="send">Send</span></div></div>
-      <div class="cap-line"><b>Wrapping and hover.</b> "see Image 1" did not fit after "bar," so the whole marker moved to the next row; it never splits. Hovering lightens the capsule to the 48% tint and shows the pointing hand (the board shows the hand as an arrow). Clicking puts the cursor on the marker.</div>
+      <div class="cap-line"><b>Wrapping and hover.</b> "see Image 1" did not fit after "bar," so the whole marker moved to the next row; it never splits. Hovering lightens the capsule to the 48% tint, shows the pointing hand (drawn here as an arrow), and turns the icon slot into a ×. Clicking the label opens the image in the default image app (Preview unless you've changed it). Hover any capsule on this board to see the ×.</div>
+    </div>
+    <div class="cell">
+      <div class="comp"><div class="hd"><span class="mode">INSERT</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline in <span class="cp hover onx"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 1</span></span></span> overlaps the tab bar.</div>
+          <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><svg><use href="#photo"/></svg></span><span class="lb">Image 2</span></span></span> after the fix <span class="bar"></span></div>
+          <svg class="ptr" style="left:158px;top:13px" width="14" height="20"><use href="#arrow"/></svg>
+        </div>
+        <div class="ft"><span><kbd>↩</kbd> send  <kbd>⌥↩</kbd> newline</span><span class="send">Send</span></div></div>
+      <div class="cap-line"><b>Pointer on the ×.</b> A circle fills behind the × to show it is its own button. Clicking it removes the marker and its image, the same as <code>x</code> with the cursor on it, and <code>u</code> brings both back. The × covers the 2-cell icon slot (about 16 pt wide, the capsule's full height), so the capsule never changes width on hover. With thumbnails (#5298) the × covers the thumbnail only while the pointer is on the capsule.</div>
     </div>
     <div class="cell landing">
       <div class="comp"><div class="hd"><span class="mode">INSERT</span>Composer</div>
@@ -438,7 +453,7 @@ body{margin:0}
   </div>
 
   <h2>Thumbnail and preview <span class="tag">later · #5298</span></h2>
-  <p class="note">Direction, not part of #5296 or #5297. The icon slot holds a square thumbnail of the image; the capsule keeps its width, so nothing reflows when it arrives. Clicking a marker, or resting the pointer on it for 400 ms, shows the popover. <code>K</code> on a marker opens it with focus. Open sends the core's stored copy to the default image app (Preview unless you've changed it).</p>
+  <p class="note">Direction, not part of #5296 or #5297. The icon slot holds a square thumbnail of the image; the capsule keeps its width, so nothing reflows when it arrives. Resting the pointer on a marker for 400 ms shows the popover, and <code>K</code> on a marker opens it with focus. A click still opens the image and the × still removes it, as in #5297.</p>
   <div class="grid">
     <div class="cell">
       <div class="comp"><div class="hd"><span class="mode">INSERT</span>Composer</div>
@@ -462,18 +477,21 @@ body{margin:0}
           </div>
         </div>
         <div class="ft"><span><kbd>↩</kbd> send</span><span class="send">Send</span></div></div>
-      <div class="cap-line"><b>Popover.</b> Opens above the row and never covers the cursor line. The preview fits in 320 × 240 pt and is never upscaled. Filename in body semibold, truncated in the middle; details in caption text_muted. It closes when the pointer leaves (150 ms grace), on any key, on scroll, or when the marker is removed. Double-click on a marker opens the image directly.</div>
+      <div class="cap-line"><b>Popover.</b> Opens above the row and never covers the cursor line. The preview fits in 320 × 240 pt and is never upscaled. Filename in body semibold, truncated in the middle; details in caption text_muted. It closes when the pointer leaves (150 ms grace), on any key, on scroll, or when the marker is removed.</div>
     </div>
   </div>
 
   <h2>Mouse and keys</h2>
   <ul class="list">
-    <li><b>Click</b> a marker: the cursor lands on it in Normal mode, or at its nearer edge in Insert mode. From #5298 the click also shows the popover; double-click opens the image in the default image app.</li>
-    <li><b>Right-click</b>: the act menu with Remove image (and Open image from #5298). <code>g.</code> opens the same menu from the keyboard.</li>
+    <li><b>Hover</b> a capsule: it lightens, the pointer becomes a hand, and the icon slot turns into a ×.</li>
+    <li><b>Click the ×</b>: removes the marker and its image (undo brings both back).</li>
+    <li><b>Click anywhere else</b> on the capsule: opens the image in the default image app (Preview unless you've changed it), from the core's stored copy, so it works after the original file is gone. The cursor doesn't move; the keyboard still reaches the marker.</li>
+    <li><b>Right-click</b>: the act menu with Open image and Remove image. <code>g.</code> opens the same menu from the keyboard.</li>
+    <li><b>Terminal</b>: there is no hover, so no ×. A click on a marker opens the image when the editor core runs on the same machine as the screen; right-click gives the act menu with Remove image.</li>
     <li><b>Drag a marker</b> within the composer to move it, keeping its number and image. Dropping it outside the composer cancels. Shift-click and drag-select extend a selection through whole markers only.</li>
     <li><b>Keys.</b> Motions step over a marker as one character; <code>x</code>, Backspace and any <code>d</code>, <code>c</code> or <code>y</code> touching it take it whole; <code>u</code> restores marker and image together; <code>dd</code> then <code>p</code> moves an image like any line. Putting a marker that is already in the message inserts nothing and says "Image 2 is already in this message". <code>K</code> on a marker shows its details (the popover on macOS, the echo line in the terminal).</li>
     <li><b>Space</b> is the leader, so it never opens a preview from Normal mode.</li>
-    <li><b>VoiceOver</b> reads a marker as "Image 2, shot.png, PNG, 412 kilobytes", a button with Remove (and Open) actions, and announces drop results.</li>
+    <li><b>VoiceOver</b> reads a marker as "Image 2, shot.png, PNG, 412 kilobytes", a button with Open and Remove actions, and announces drop results.</li>
   </ul>
 
   <h2>Tuning</h2>
@@ -487,6 +505,8 @@ body{margin:0}
     <tr><td>Icon</td><td>SF Symbol <code>photo</code> on macOS; U+F02E9 (nf-md-image) in the terminal</td><td>macOS renderer; Go TUI marker style</td></tr>
     <tr><td>Landing fade</td><td>160 ms, <code>cubic-bezier(0, 0, 0.58, 1)</code>, off with Reduce Motion</td><td>The fold transition's curve (<code>FoldTransition</code>)</td></tr>
     <tr><td>Drop outline</td><td>2 pt, focus role (error role when refused), <code>Radius.lg</code></td><td><code>AgentChatView</code> drop destination (#5297)</td></tr>
+    <tr><td>Remove button</td><td>× in the 2-cell icon slot on hover; a circle in the editor background colour behind it when the pointer is on it</td><td>macOS pane renderer, inline-object hit test by <code>object_id</code> and part (#5297)</td></tr>
+    <tr><td>Open image</td><td>Click on the capsule; the system's default image app</td><td><code>Minga.Platform.System</code> <code>open_file/1</code> (<i>new</i>, beside <code>open_url/1</code>, #5297)</td></tr>
     <tr><td>Image limits</td><td>PNG, JPEG, GIF, WebP; 5 MB each</td><td><code>MingaAgent.ImageInput</code> (<i>new</i>, moved out of <code>MingaAgent.FileMention</code>)</td></tr>
     <tr><td>Numbering</td><td>Per draft from 1, never reused until send or clear</td><td><code>MingaAgent.DraftImages</code> (<i>new</i>), held on <code>UIState.Panel</code></td></tr>
     <tr><td>Thumbnail, popover (later)</td><td>12 px square, <code>Radius.sm</code>; popover preview ≤ 320 × 240 pt, 400 ms rest</td><td>macOS thumbnail cache and popover (#5298)</td></tr>
