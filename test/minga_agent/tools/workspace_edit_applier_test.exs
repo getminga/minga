@@ -56,6 +56,20 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     end
   end
 
+  test "a workspace edit including Git metadata refuses the whole change", %{
+    root: root,
+    context: context
+  } do
+    inside = write!(Path.join(root, "lib/inside.ex"))
+    File.mkdir_p!(Path.join(root, ".git"))
+    metadata = write!(Path.join(root, ".git/config"))
+    assert {:error, message} = apply_edit(context, [inside, metadata])
+    assert message =~ "Git metadata cannot be modified"
+    assert message =~ "no files were changed"
+    assert File.read!(inside) == "old_name\n"
+    assert File.read!(metadata) == "old_name\n"
+  end
+
   test "an in-project symlink finds the open buffer and waits for a safe save", %{
     root: root,
     context: context

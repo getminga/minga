@@ -112,6 +112,7 @@ defmodule MingaAgent.Tools do
   def destructive?("list_mcp_tools", _args, _destructive_list), do: true
   def destructive?("call_mcp_tool", _args, _destructive_list), do: true
   def destructive?("mcp_" <> _rest, _args, _destructive_list), do: true
+  def destructive?("set_worktree", _args, _destructive_list), do: true
 
   def destructive?(name, _args, destructive_list) when is_list(destructive_list) do
     name in destructive_list
@@ -478,13 +479,18 @@ defmodule MingaAgent.Tools do
     expected =
       if args["expected_revision"] == "absent", do: :absent, else: args["expected_revision"]
 
-    case ToolRouter.conditional_mutate(
-           context.router_context,
-           requested,
-           expected,
-           operation,
-           Context.file_mutation_options(context, mutation_report_path(context, requested, shown))
-         ) do
+    result =
+      with :ok <- Minga.Project.WriteTarget.require_writable(root, [requested, canonical]) do
+        ToolRouter.conditional_mutate(
+          context.router_context,
+          requested,
+          expected,
+          operation,
+          Context.file_mutation_options(context, mutation_report_path(context, requested, shown))
+        )
+      end
+
+    case result do
       {:ok, %Minga.Buffer.FileMutation.Receipt{} = receipt} ->
         path = receipt.path || fallback_path
 
@@ -551,6 +557,9 @@ defmodule MingaAgent.Tools do
   defp mutation_refusal(_path, shown, _operation, reason)
        when reason in [:changed_while_waiting, :stopped_while_waiting, :buffer_stopped],
        do: wait_refusal(shown, reason)
+
+  defp mutation_refusal(path, _shown, _operation, :git_metadata),
+    do: "Git metadata cannot be modified by file tools: #{path}"
 
   defp mutation_refusal(path, _shown, operation, reason) do
     case reason do

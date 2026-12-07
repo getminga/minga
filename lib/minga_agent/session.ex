@@ -4215,6 +4215,25 @@ defmodule MingaAgent.Session do
 
   @spec tool_policy(ToolSpec.t(), map(), map() | nil, atom(), list()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
+  defp tool_policy(
+         %ToolSpec{source: :builtin, name: "set_worktree"},
+         _args,
+         permissions,
+         _approval,
+         _destructive
+       ) do
+    case Map.get(permissions || %{}, "set_worktree") do
+      permission when permission in [:deny, "deny"] ->
+        {:error, :permission_denied}
+
+      permission when permission in [nil, :allow, "allow", :ask, "ask"] ->
+        {:ok, :approval_required}
+
+      _invalid ->
+        {:error, :invalid_tool_permission}
+    end
+  end
+
   defp tool_policy(spec, args, permissions, approval, destructive) do
     case Map.get(permissions || %{}, spec.name) do
       permission when permission in [:deny, "deny"] -> {:error, :permission_denied}

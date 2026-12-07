@@ -2883,6 +2883,8 @@ defmodule MingaAgent.Providers.Native do
 
   # Scheduling hints only. Session re-reads authoritative policy after all waits.
   @spec tool_requires_approval?(map(), loop_ctx(), approval_mode()) :: boolean()
+  defp tool_requires_approval?(%{name: "set_worktree"}, _lctx, _mode), do: true
+
   defp tool_requires_approval?(tool_call, lctx, mode) do
     case tool_permission(tool_call.name, lctx.config) do
       :ask -> true
@@ -2980,7 +2982,7 @@ defmodule MingaAgent.Providers.Native do
       name: tool_call.name,
       args: tool_call.arguments,
       reply_to: self(),
-      working_directory: lctx.project_root
+      working_directory: tool_context.project_root
     })
 
     call_id = tool_call.id

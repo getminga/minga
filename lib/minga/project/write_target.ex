@@ -15,7 +15,7 @@ defmodule Minga.Project.WriteTarget do
   @type file_system :: {module(), keyword()}
 
   @typedoc "Why a target was refused or could not be resolved."
-  @type error :: :outside_project_root | :invalid_path | :eloop | term()
+  @type error :: :outside_project_root | :git_metadata | :invalid_path | :eloop | term()
 
   @doc """
   Returns the real path that a write to `relative_path` must replace.
@@ -25,7 +25,10 @@ defmodule Minga.Project.WriteTarget do
   @spec write_path(String.t(), String.t(), file_system()) :: {:ok, String.t()} | {:error, error()}
   def write_path(project_root, relative_path, file_system)
       when is_binary(project_root) and is_binary(relative_path) do
-    resolve_inside(project_root, relative_path, file_system)
+    with {:ok, target} <- resolve_inside(project_root, relative_path, file_system),
+         :ok <- require_writable(project_root, [Path.expand(relative_path, project_root), target]) do
+      {:ok, target}
+    end
   end
 
   @doc """
@@ -60,7 +63,8 @@ defmodule Minga.Project.WriteTarget do
     with :ok <- require_absolute(path),
          {:ok, real_root} <- real_root(file_system, project_root, opts),
          {:ok, real_path} <- walk(file_system, Path.split(path), "/", 0, opts),
-         {:ok, target} <- require_inside(real_path, real_root) do
+         {:ok, target} <- require_inside(real_path, real_root),
+         :ok <- require_writable(real_root, [path, target]) do
       {:ok, {Path.relative_to(target, real_root), target}}
     end
   end
@@ -108,9 +112,24 @@ defmodule Minga.Project.WriteTarget do
     with {:ok, real_root} <- real_root(file_system, project_root, opts),
          {:ok, real_parent} <- resolve_relative(file_system, real_root, parent, opts),
          {:ok, target} <- walk(file_system, [name], real_parent, 0, opts),
-         {:ok, _target} <- require_inside(target, real_root) do
-      require_inside(Path.join(real_parent, name), real_root)
+         {:ok, target} <- require_inside(target, real_root),
+         {:ok, entry} <- require_inside(Path.join(real_parent, name), real_root),
+         :ok <-
+           require_writable(real_root, [
+             Path.expand(Path.join(parent, name), project_root),
+             entry,
+             target
+           ]) do
+      {:ok, entry}
     end
+  end
+
+  @doc "Refuses mutations to either a named or resolved Git metadata path."
+  @spec require_writable(String.t(), [String.t()]) :: :ok | {:error, :git_metadata}
+  def require_writable(project_root, paths) do
+    if Minga.Git.Metadata.protected_paths?(project_root, paths),
+      do: {:error, :git_metadata},
+      else: :ok
   end
 
   @spec real_root(module(), String.t(), keyword()) :: {:ok, String.t()} | {:error, error()}

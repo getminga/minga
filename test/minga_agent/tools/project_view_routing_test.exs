@@ -185,6 +185,15 @@ defmodule MingaAgent.Tools.ProjectViewRoutingTest do
 
     {:ok, view} = ProjectView.direct(root)
     views = MingaAgent.WorktreeScope.discover(view, Minga.Git.System)
+
+    # Discovery must independently validate membership even when its backend lists unrelated directories.
+    incomplete = Path.join(dir, "incomplete")
+    File.mkdir_p!(incomplete)
+    File.write!(Path.join(incomplete, ".git"), "")
+    git!(outside, ["init"])
+    GitStub.set_worktrees(root, [root, sibling, outside, incomplete])
+    on_exit(fn -> GitStub.clear(root) end)
+    assert [%{project_root: ^sibling}] = MingaAgent.WorktreeScope.discover(view, GitStub)
     tools = build_tools(project_root: root, project_view: view, worktree_views: views)
     path = "../feature with spaces/code.txt"
     assert {:ok, result} = call_tool(tools, "read_file", %{"path" => path})

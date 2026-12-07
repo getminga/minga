@@ -29,7 +29,7 @@ defmodule MingaAgent.ProjectView do
   @type t :: %__MODULE__{
           project_root: String.t(),
           launch_folder: WorkingFolder.launch_selection() | nil,
-          worktree_metadata: WorkingFolder.launch_selection() | nil,
+          worktree_metadata: {WorkingFolder.launch_selection(), String.t()} | nil,
           edit_source: EditSource.undo_source()
         }
   @enforce_keys [:project_root]
@@ -78,10 +78,10 @@ defmodule MingaAgent.ProjectView do
   end
 
   @doc "Pins a registered worktree to its checkout and Git metadata directories."
-  @spec worktree(String.t()) :: {:ok, t()} | {:error, term()}
-  def worktree(root) do
+  @spec worktree(String.t(), String.t()) :: {:ok, t()} | {:error, term()}
+  def worktree(root, common) do
     launch = WorkingFolder.pin_launch({:project, root})
-    metadata = WorkingFolder.pin_launch({:folder, Minga.Git.Metadata.directory(root)})
+    metadata = {WorkingFolder.pin_launch({:folder, Minga.Git.Metadata.directory(root)}), common}
 
     with {:ok, view} <- direct(root, launch_folder: launch),
          :ok <- check_worktree_metadata(metadata, root) do
@@ -207,12 +207,16 @@ defmodule MingaAgent.ProjectView do
          do: if(File.dir?(root), do: :ok, else: {:error, :launch_folder_changed})
   end
 
-  @spec check_worktree_metadata(WorkingFolder.launch_selection() | nil, String.t()) ::
+  @spec check_worktree_metadata({WorkingFolder.launch_selection(), String.t()} | nil, String.t()) ::
           :ok | {:error, :launch_folder_changed}
   defp check_worktree_metadata(nil, _root), do: :ok
 
-  defp check_worktree_metadata(metadata, root) do
-    check_launch(metadata, Minga.Git.Metadata.directory(root))
+  defp check_worktree_metadata({launch, common}, root) do
+    with :ok <- check_launch(launch, Minga.Git.Metadata.directory(root)) do
+      if Minga.Git.Metadata.worktree_member?(root, common),
+        do: :ok,
+        else: {:error, :launch_folder_changed}
+    end
   end
 
   @spec check_launch(WorkingFolder.launch_selection() | nil, String.t()) ::

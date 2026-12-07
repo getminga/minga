@@ -5,6 +5,7 @@ defmodule MingaAgent.WorktreeScope do
 
   alias MingaAgent.ProjectView
   alias Minga.Project.Root
+  alias Minga.Git.Metadata
 
   @type t :: [ProjectView.t()]
 
@@ -16,12 +17,14 @@ defmodule MingaAgent.WorktreeScope do
   def discover(%ProjectView{project_root: root} = view, backend) do
     with :ok <- if(ProjectView.active?(view), do: :ok, else: :error),
          {:ok, origin} <- Root.canonical_path(root),
+         {:ok, common} <- Metadata.common_directory(origin),
+         :ok <- if(Metadata.worktree_member?(origin, common), do: :ok, else: :error),
          paths <- backend.worktrees(root),
          :ok <- if(origin in paths, do: :ok, else: :error) do
       for path <- paths,
           path != origin,
           {:ok, ^path} <- [Root.canonical_path(path)],
-          {:ok, sibling} <- [ProjectView.worktree(path)],
+          {:ok, sibling} <- [ProjectView.worktree(path, common)],
           do: sibling
     else
       _unavailable -> []
