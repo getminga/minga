@@ -1,0 +1,21 @@
+# Sandboxed shell approvals (#5234): with the sandbox on, a command inside its defaults runs without a card, a command that asks for the network shows a card naming that access,
+# and "Trust like this" lets the next command of the same kind run unasked.
+{"action": "launch", "copy": {"mix.exs": "test/drive/fixtures/mix.exs.fixture"}, "files": {"notes.md": "TODO: fill in the title\n"}, "open": "notes.md", "config": ["set :lsp_auto_start, false", "set :agent_sandbox_enabled, true"], "agent": [{"reply": "Searching.", "edits": [{"shell": "rg TODO notes.md"}], "done": "Searched."}, {"reply": "Reading the PR.", "edits": [{"shell": "gh pr view 1", "network": true, "reason": "Read the PR"}], "done": "Read it."}, {"reply": "Reading the next PR.", "edits": [{"shell": "gh pr view 2", "network": true, "reason": "Read the PR"}], "done": "Read that one too."}], "width": 1100, "height": 760}
+{"action": "key", "keys": "<Space>av"}
+{"action": "waitFrame", "quietMs": 12000, "timeoutMs": 60000}
+{"action": "text", "text": "Search the notes"}
+{"action": "key", "keys": "<Esc><CR>"}
+{"action": "waitFrame", "quietMs": 2000}
+{"action": "capture", "name": "in_sandbox_unasked"}
+{"action": "key", "keys": "i"}
+{"action": "text", "text": "Read PR 1"}
+{"action": "key", "keys": "<Esc><CR>"}
+{"action": "waitFrame", "quietMs": 1500}
+{"action": "capture", "name": "network_card"}
+{"action": "click", "target": "window/button:[l] Trust `gh pr view` with network for this session"}
+{"action": "waitFrame", "quietMs": 2000}
+{"action": "key", "keys": "i"}
+{"action": "text", "text": "Read PR 2"}
+{"action": "key", "keys": "<Esc><CR>"}
+{"action": "waitFrame", "quietMs": 2000}
+{"action": "capture", "name": "trusted_unasked"}

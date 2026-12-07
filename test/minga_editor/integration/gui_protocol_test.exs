@@ -213,7 +213,11 @@ defmodule Minga.Integration.GUIProtocolTest do
       rule_text: "`gh pr view` with network",
       actions: [
         %{key: "y", decision: :approve, label: "Approve once"},
-        %{key: "l", decision: :approve_rule_session, label: "Trust `gh pr view` with network for this session"},
+        %{
+          key: "l",
+          decision: :approve_rule_session,
+          label: "Trust `gh pr view` with network for this session"
+        },
         %{key: "a", decision: :approve_rule_project, label: "Always for this project"},
         %{key: "n", decision: :reject, label: "Deny"}
       ]
@@ -257,7 +261,11 @@ defmodule Minga.Integration.GUIProtocolTest do
                    "decision" => "approve_rule_session",
                    "label" => "Trust `gh pr view` with network for this session"
                  },
-                 %{"key" => "a", "decision" => "approve_rule_project", "label" => "Always for this project"},
+                 %{
+                   "key" => "a",
+                   "decision" => "approve_rule_project",
+                   "label" => "Always for this project"
+                 },
                  %{"key" => "n", "decision" => "reject", "label" => "Deny"}
                ]
              }
