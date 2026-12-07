@@ -347,20 +347,24 @@ defmodule Minga.Git.System do
     args = if Keyword.get(opts, :amend, false), do: Enum.concat(args, ["--amend"]), else: args
 
     case git_cmd(args, cd: git_root, stderr_to_stdout: true) do
-      {output, 0} ->
-        short_hash =
-          case Regex.run(~r"\[[\w/.-]+ ([a-f0-9]+)\]", output) do
-            [_, hash] -> hash
-            _ -> "unknown"
-          end
-
-        {:ok, short_hash}
+      {_output, 0} ->
+        # Ask git for the new HEAD instead of parsing the summary line, whose shape varies:
+        # "[main (root-commit) abc1234]" on a first commit, "[detached HEAD abc1234]" off a branch.
+        {:ok, committed_short_hash(git_root)}
 
       {output, _} ->
         {:error, "git commit failed: #{String.trim(output)}"}
     end
   rescue
     e in [ErlangError, ArgumentError] -> {:error, "git commit error: #{Exception.message(e)}"}
+  end
+
+  @spec committed_short_hash(String.t()) :: String.t()
+  defp committed_short_hash(git_root) do
+    case git_cmd(["rev-parse", "--short", "HEAD"], cd: git_root, stderr_to_stdout: true) do
+      {hash, 0} -> String.trim(hash)
+      {_output, _status} -> "unknown"
+    end
   end
 
   @impl true
