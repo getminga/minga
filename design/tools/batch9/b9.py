@@ -144,11 +144,11 @@ def m_transcript(short=False):
         lines = lines[3:]
     return f'<div style="flex:1;min-height:0;overflow:hidden;padding:12px 18px;display:flex;flex-direction:column;justify-content:flex-end;gap:7px;font-size:13px;line-height:19px">{"".join(lines)}</div>'
 
-def m_pane(card, width=None, short=False, composer_focus=False, border=True):
+def m_pane(card, width=None, short=False, composer_focus=False, border=True, composer=None):
     w = f"width:{width}px;flex:1;" if width else "flex:1;min-width:0;"
     bl = "border-left:1px solid rgba(255,255,255,0.08);" if border else ""
     hdr = f'<div style="height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;white-space:nowrap;overflow:hidden">{B.st("Needs you",12)}<span style="font-weight:600;overflow:hidden;text-overflow:ellipsis">Show the plan limit instead of “rate limited”</span><span style="color:#8f8d88">4 min</span></div>'
-    return f'<div style="{w}display:flex;flex-direction:column;{bl}background:#1e1f24;min-height:0">{hdr}{m_transcript(short)}{card}{m_composer(focus=composer_focus)}</div>'
+    return f'<div style="{w}display:flex;flex-direction:column;{bl}background:#1e1f24;min-height:0">{hdr}{m_transcript(short)}{card}{composer or m_composer(focus=composer_focus)}</div>'
 
 def needs_modeline(file=None, pos="12:1"):
     m = f'<span style="display:flex;align-items:center;gap:6px;color:{AMB}">{B.st("Needs you",12)}Needs you</span>'
@@ -215,15 +215,16 @@ card_multi2 = m_card(1, hl=2, checked=(0, 1, 2), hints=mhints, submit=button("Se
 fa2 = m_pane(card_multi2, width=W4, border=False)
 # b. four questions, one answered, on question 3 (question 2 skipped with Tab)
 card_steps = m_card(2, steps=["done", "todo", "cur", "todo"], hl=0, hints=[("1–2", "choose"), ("Tab ⇧Tab", "question"), ("i", "type"), ("esc", "later")], submit=button("Submit · 1 of 4 answered"))
-fb = m_pane(card_steps, width=W4, border=False)
+queued = f'<div style="flex:none;margin:0 14px 12px;border:1px solid #3a3b43;border-radius:8px;padding:6px 10px;font-size:12px;line-height:17px"><div style="color:#a5a39e">Queued until you answer Minga’s question</div><div style="color:#ecebe8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Then run the session tests.</div></div>'
+fb = m_pane(card_steps, width=W4, border=False, composer=queued)
 # c. typed answer focused, last question, three answered
 card_typed = m_card(3, steps=["done", "done", "done", "cur"], field="Add it now, and also cover a 429 without a body", field_focus=True, hints=[("↩", "keep"), ("esc", "options"), ("⌘↩", "submit")], submit=button("Submit · 3 of 4 answered"))
 fc = m_pane(card_typed, width=W4, border=False)
 def frame(lab, sub, inner, w=440, h=PH):
     return f'<div style="flex:none;width:{w}px"><div class="lab"><b>{lab}</b>  {sub}</div><div style="width:{w}px;height:{h}px;border-radius:10px;overflow:hidden;border:1px solid #2e3038;display:flex;flex-direction:column;background:#1e1f24;color:#ecebe8;font-size:13px">{inner}</div></div>'
-row1 = f'''<div style="display:flex;gap:24px">{frame("Multi-select, opening", "recommended start ticked", fa, w=W4)}{frame("Multi-select, after a change", "Send switches to the count", fa2, w=W4)}{frame("Four questions, one answered", "question 2 skipped, still ○", fb, w=W4)}{frame("Typing an answer", "↩ keeps it, esc goes back", fc, w=W4)}</div>'''
-write("Batch9_minga_question_states.dc.html", page("Batch 9: question card states (macOS)", row1 + f'''<div class="nt" style="display:flex;gap:28px"><div style="width:560px"><h4>Multi-select</h4><p>A checkbox sits between the number and the label. The number or space ticks; ↩ (or Send) sends with one question and moves to the next question with several. Recommended options are listed first and start ticked, and Send reads “Send recommended” until you tick or untick anything; from then on it names the count (“Send 3”). Nothing is sent until you press it. A typed answer is sent with the ticks.</p></div>
-<div style="width:400px"><h4>Several questions</h4><p>One card. The step strip names each question by its short header: ✓ answered, ○ not yet, the current one highlighted; click a step to go there. “3 of 4” is the position, Submit counts the answers. Submit always sends; a question left unanswered is sent as not answered, so Minga can ask again.</p></div>
+row1 = f'''<div style="display:flex;gap:24px">{frame("Multi-select, opening", "recommended start ticked", fa, w=W4)}{frame("Multi-select, after a change", "Send switches to the count", fa2, w=W4)}{frame("Four questions", "one answered; a sent message waits", fb, w=W4)}{frame("Typing an answer", "↩ keeps it, esc goes back", fc, w=W4)}</div>'''
+write("Batch9_minga_question_states.dc.html", page("Batch 9: question card states (macOS)", row1 + f'''<div class="nt" style="display:flex;gap:28px"><div style="width:560px"><h4>Multi-select</h4><p>A checkbox sits between the number and the label. The number or space ticks; ↩ (or Send) sends with one question and moves to the next question with several. Recommended options are listed first and start ticked, and Send reads “Send recommended” whenever the ticks equal the recommended set, even after changing them back; otherwise it names the count (“Send 3”). Nothing is sent until you press it. A typed answer is sent with the ticks.</p></div>
+<div style="width:400px"><h4>Several questions</h4><p>One card. The step strip names each question: ✓ answered, ○ not yet, the current one highlighted; click a step to go there. Submit always sends; an unanswered question is sent as not answered. A message sent meanwhile is queued until you answer or decline.</p></div>
 <div style="flex:1"><h4>The typed answer</h4><p>Always the last row, numbered after the options. In a single-choice question a typed answer replaces the chosen option. The field grows with its text and never scrolls sideways.</p></div></div>''', h=900))
 
 # ================================================================ board 3: macOS narrow pane
