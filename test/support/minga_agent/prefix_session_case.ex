@@ -35,7 +35,8 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   setup do
     dir = Minga.Test.TempDir.create!()
 
-    # The session retains the supplied project spelling, but reload canonicalizes plain folders. Use the real fixture path even when TMPDIR is a symlink (as on macOS).
+    # The session retains the supplied project spelling, but reload canonicalizes plain folders.
+    # Use the real fixture path even when TMPDIR is a symlink (as on macOS).
     {:ok, dir} = Minga.Project.Root.canonical_path(dir)
     suffix = System.unique_integer([:positive])
     events = unique_name("Events", suffix)

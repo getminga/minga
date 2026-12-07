@@ -280,7 +280,8 @@ defmodule MingaAgent.Session.Continuation do
       ),
       do: {:ok, :unchanged, continuation}
 
-  # An empty compaction retains its known prefix. A different model or prefix must still report a transition rather than be treated as the first prefix of a new conversation.
+  # An empty compaction retains its known prefix. A different model or prefix must still report a transition
+  # rather than be treated as the first prefix of a new conversation.
   def change_prefix(
         %__MODULE__{messages: [], boundaries: [], prefixes: %{selected: :unknown}} =
           continuation,
@@ -540,7 +541,8 @@ defmodule MingaAgent.Session.Continuation do
       epoch_id: continuation.active_request.epoch_id
     }
 
-    # Continue has no new user entry, so its request may refer to an entry before an already completed response. Preserve that response's exact branch boundary instead of appending a retroactive one.
+    # Continue has no new user entry, so its request may refer to an entry before an already completed response.
+    # Preserve that response's exact branch boundary instead of appending a retroactive one.
     boundaries =
       case List.last(continuation.boundaries) do
         %{transcript_id: previous} when turn_id <= previous ->
