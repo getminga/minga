@@ -435,7 +435,8 @@ func measureAgentMessage(message protocol.AgentChatMessage, width int) (int, age
 		return len(rows) + boolInt(separate), agentProseLayout{}
 	}
 	if message.Kind == agentKindApprovalTool {
-		return approvalCardFrameRows + len(approvalPreviewRows(message, approvalPreviewWidth(width))), agentProseLayout{}
+		return approvalCardFrameRows + len(approvalPreviewRows(message, approvalPreviewWidth(width))) +
+			len(approvalAccessRows(message, approvalPreviewWidth(width))) + approvalActionRowCount(message, width), agentProseLayout{}
 	}
 	if agentMessageHasPlainProse(message) {
 		rows, lead := agentPlainProseRows(message, width)
@@ -496,8 +497,8 @@ func agentMarkdownBlockIsProse(block protocol.AgentMarkdownBlock) bool {
 	return block.Kind >= 0x01 && block.Kind <= 0x04
 }
 
-// approvalCardFrameRows are an approval card's rows other than its preview: two borders, the question and two rows of actions.
-const approvalCardFrameRows = 5
+// approvalCardFrameRows are an approval card's rows other than its preview, access lines and actions: two borders and the question.
+const approvalCardFrameRows = 3
 
 func agentMessageRowCount(message protocol.AgentChatMessage) int {
 	switch message.Kind {
@@ -526,7 +527,7 @@ func agentMessageRowCount(message protocol.AgentChatMessage) int {
 		return count + cappedRows(len(agentToolTextLines(message.Result)), agentToolExpandedLines)
 	case agentKindApprovalTool:
 		// A command's rows depend on the card's width; measureAgentMessage counts them.
-		return approvalCardFrameRows + min(len(message.PreviewLines), 2)
+		return approvalCardFrameRows + min(len(message.PreviewLines), 2) + len(message.ApprovalAccessLines) + 2
 	default:
 		return 1
 	}

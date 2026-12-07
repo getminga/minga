@@ -213,8 +213,11 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
         )
 
       assert :ok = Session.send_prompt(session, "run it")
-      # A redirection keeps the call sandboxed, and shell asks anyway as a destructive tool.
-      assert_receive {:agent_event, ^session, {:approval_pending, _}}, @timeout
+
+      # A redirection keeps the call sandboxed, and a sandboxed command that asks for nothing beyond the
+      # defaults runs without asking: the sandbox, not an approval, confines it.
+      await_done(session, "shell")
+      refute_received {:agent_event, ^session, {:approval_pending, _}}
     end
 
     test "an excluded read-only-looking tool still asks, because nothing confines it", context do

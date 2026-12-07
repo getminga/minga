@@ -136,7 +136,8 @@ version = "2.0.0"
 # protocol_version 92 (#5224) carries the resolved source shortcut in gui_hover_action, empty when unbound or the caret is elsewhere.
 # protocol_version 93 (#5235) adds the pane-local Minga edit cursor and its exact conversation activation.
 # protocol_version 94 (#5227) appends a file line number (u32, 0 for none) to tasks_drawer_line, so the Tasks approval diff shows each added and removed line's number.
-protocol_version = 94
+# protocol_version 95 (#5234) appends access lines, rule text and the card's actions to approval_tool_call messages, and adds the approve_rule_session and approve_rule_project approval decisions.
+protocol_version = 95
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1903,6 +1904,8 @@ values = [
   { name = "approve_session", value = 2 },
   { name = "approve_turn", value = 3 },
   { name = "reject", value = 4 },
+  { name = "approve_rule_session", value = 5 },
+  { name = "approve_rule_project", value = 6 },
 ]
 
 [[enums]]

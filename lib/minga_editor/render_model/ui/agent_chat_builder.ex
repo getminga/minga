@@ -747,7 +747,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       # The card's headline: the question in the decision's words, from the admitted call.
       summary: ToolStep.question(approval.name, approval.args),
       preview_kind: preview.kind,
-      preview_lines: preview.lines
+      preview_lines: preview.lines,
+      access_lines: approval.offer.access_lines,
+      rule_text: approval.offer.rule_text,
+      actions: approval.offer.actions
     }
   end
 

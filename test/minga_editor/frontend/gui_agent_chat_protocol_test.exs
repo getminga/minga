@@ -261,6 +261,8 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
             {1, :approve},
             {2, :approve_session},
             {3, :approve_turn},
+            {5, :approve_rule_session},
+            {6, :approve_rule_project},
             {4, :reject}
           ] do
         assert {:ok, {:agent_tool_approval, ^target, ^decision}} =
@@ -275,7 +277,7 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
         <<>>,
         prefix,
         <<prefix::binary, 0>>,
-        <<prefix::binary, 5>>,
+        <<prefix::binary, 7>>,
         <<prefix::binary, 255>>,
         <<0::16, 1::16, "r", 1::16, "t", 1>>,
         <<1::16, "s", 0::16, 1::16, "t", 1>>,
@@ -323,8 +325,8 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
         assert <<0x09, 0, 9::16, "edit_file", 9::16, "lib/é.ex", tool_length::16,
                  card_tool::binary-size(tool_length), session_length::16,
                  card_session::binary-size(session_length), request_length::16,
-                 card_request::binary-size(request_length), 1, 2::16, 4::16, "-旧", 4::16, "+新">> =
-                 body
+                 card_request::binary-size(request_length), 1, 2::16, 4::16, "-旧", 4::16, "+新",
+                 0::16, 0::16, 0>> = body
 
         assert card_tool == tool_call_id
         assert card_session == session_id

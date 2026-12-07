@@ -416,7 +416,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
 
     case .guiAgentTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages):
         let approvals = messages.compactMap { message -> [String: Any]? in
-            guard case .approvalToolCall(let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines) = message.content else {
+            guard case .approvalToolCall(let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer) = message.content else {
                 return nil
             }
             return [
@@ -427,7 +427,10 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
                 "session_id": sessionId,
                 "request_id": requestId,
                 "preview_kind": Int(previewKind),
-                "preview_lines": previewLines
+                "preview_lines": previewLines,
+                "access_lines": offer.accessLines,
+                "rule_text": offer.ruleText,
+                "actions": offer.actions.map { ["key": $0.key, "decision": harnessDecisionName($0.decision), "label": $0.label] }
             ]
         }
         let sourceLinks = messages.compactMap { message -> [String: Any]? in
@@ -683,6 +686,18 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
 }
 
 /// An empty list as JSON: what happened, why, and the next steps.
+/// The schema's name for an approval decision, so the round trip names what the BEAM sent.
+func harnessDecisionName(_ decision: AgentApprovalDecision) -> String {
+    switch decision {
+    case .approve: "approve"
+    case .approveSession: "approve_session"
+    case .approveTurn: "approve_turn"
+    case .reject: "reject"
+    case .approveRuleSession: "approve_rule_session"
+    case .approveRuleProject: "approve_rule_project"
+    }
+}
+
 func emptyListJSON(_ empty: Wire.EmptyList) -> [String: Any] {
     let actions: [[String: Any]] = empty.actions.map { ["id": $0.id, "key": $0.key, "label": $0.label] }
     return ["glyph": empty.glyph, "title": empty.title, "why": empty.why, "selected": Int(empty.selected), "actions": actions]

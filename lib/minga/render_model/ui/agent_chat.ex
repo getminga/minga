@@ -345,10 +345,24 @@ defmodule Minga.RenderModel.UI.AgentChat do
     encoder serializes these resolved fields without touching any agent struct.
 
     `summary` is the card's headline: the question it asks, in the decision's own words ("Write notes.txt?", "Run `mix test`?"), from `Minga.RenderModel.UI.AgentChat.ToolStep.question/2`. Frontends draw it as the card's title and never show `name`, the tool's raw name, to the user.
+
+    `access_lines` say what the call needs beyond the sandbox's defaults ("Network access", "Write ~/Downloads", "Runs without the sandbox: ..."), with the model's reason as a "Why: ..." line. `rule_text` is the trust rule a rule decision grants ("`gh pr view` with network"), empty when the card offers none. `actions` are the card's controls in order, each with the key that answers it, its decision and its words. Frontends draw all three exactly as sent and never derive an action, a key, the access or the rule.
     """
 
     @typedoc "Resolved preview kind for an approval card."
     @type preview_kind :: :diff | :command | :target | :args
+
+    @typedoc "An approval decision a card action sends."
+    @type decision ::
+            :approve
+            | :approve_session
+            | :approve_turn
+            | :approve_rule_session
+            | :approve_rule_project
+            | :reject
+
+    @typedoc "One control on the card."
+    @type action :: %{key: String.t(), decision: decision(), label: String.t()}
 
     @type t :: %__MODULE__{
             name: String.t(),
@@ -357,7 +371,10 @@ defmodule Minga.RenderModel.UI.AgentChat do
             request_id: String.t(),
             summary: String.t(),
             preview_kind: preview_kind(),
-            preview_lines: [String.t()]
+            preview_lines: [String.t()],
+            access_lines: [String.t()],
+            rule_text: String.t(),
+            actions: [action()]
           }
 
     @enforce_keys [:tool_call_id, :session_id, :request_id]
@@ -367,7 +384,10 @@ defmodule Minga.RenderModel.UI.AgentChat do
               request_id: nil,
               summary: "",
               preview_kind: :args,
-              preview_lines: []
+              preview_lines: [],
+              access_lines: [],
+              rule_text: "",
+              actions: []
   end
 
   defmodule Usage do

@@ -455,6 +455,18 @@ Use the card's buttons directly, or leave the composer to use the keys. In Inser
 
 Trust applies to the named tool, not to every tool the agent might use. Turn trust ends before your next message. A key held with a modifier, such as `⌃A`, is never an approval decision.
 
+With the [agent command sandbox](AGENT-COMMAND-SANDBOX.md) on, a shell command that stays inside the sandbox runs without a card. A command that needs more, such as network access or a write outside the project, asks with a card that names what it needs and why. When Minga can tell what kind of command it is, the card offers a trust rule instead of the session and turn keys:
+
+| Keys | Action |
+|------|--------|
+| `y` or `↩` | Approve this command once |
+| `l` | **Trust like this**: run commands of this kind with this access, without asking, for the rest of the session. The button shows the exact rule, such as "Trust `gh pr` with network for this session" |
+| `a` | **Always for this project**: save the same rule for this project. Offered only when the project's configuration is trusted |
+| `n` | Deny this command |
+| `esc` | Defer: the request stays pending and answerable |
+
+A rule names a program and its subcommand (`gh pr`, `cargo build`), never its arguments, and the access it was granted. It never covers a command that asks for more access. A command Minga cannot break into programs, such as one that uses `$`, redirects or backticks, keeps the standard card, whose `a` and `t` trust only that exact command. `/trust list` shows session trust and the rules saved for the project, and `/trust revoke <number>` removes one.
+
 Each card belongs to one request in one conversation. A stale or duplicate activation cannot approve a different request; Minga explains the refusal instead. When a request completes or expires, its card retires and can no longer grant trust. Entering plan mode, losing the provider, resetting the conversation or restoring another one also retires the card.
 
 While a tool waits for a decision, the conversation shows **Awaiting approval**, and Stop remains available. Denied, Cancelled and Expired are separate outcomes, not tool errors. Stopping a tool that has already started may leave its outcome unknown: Minga keeps the output it captured and does not claim that Stop undid anything. The Stop button applies only to the turn shown in the workspace.
@@ -500,8 +512,9 @@ You are here after `SPC a a`, or after clicking the modeline's needs-you segment
 | `j` / `k` or the arrows | Move between tasks |
 | `/` or click Filter | Filter by goal, file or state; Enter applies the query |
 | `y` | Approve the selected task's request once |
-| `a` | Trust that tool for the rest of the session |
+| `a` | Trust that tool for the rest of the session, or save a shell command's rule for the project when the card offers one |
 | `t` | Trust that tool for the rest of the turn |
+| `l` | Trust the shell command's rule for the session, when the card offers one |
 | `n` | Deny the request |
 | `=` | Show what the request would change; `]h` and `[h` step between changes |
 | `c` | New task: type its goal, use `@` to add, inspect or remove captured context, then Enter to start or Escape to cancel |

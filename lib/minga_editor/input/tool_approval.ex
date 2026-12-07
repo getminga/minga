@@ -1,10 +1,9 @@
 defmodule MingaEditor.Input.ToolApproval do
   @moduledoc """
-  Input handler for the tool approval sub-state (y/Enter/a/t/n).
+  Input handler for the tool approval sub-state.
 
   Active when `agent.pending_approval` is non-nil, the panel
-  input is not focused, and neither the queue, a command line, search, an eval prompt, nor a pending key sequence owns the key. Handles y or Enter (approve), a (trust this tool for the session),
-  t (trust this tool for the current turn) and n (deny). Esc defers: it continues through normal editor routing and leaves the request pending, so it stays answerable. Unrelated keys continue the same way.
+  input is not focused, and neither the queue, a command line, search, an eval prompt, nor a pending key sequence owns the key. Enter approves once. Every other key answers with the decision the displayed card offers on it, as the Session built the card: a standard card offers y (approve), a (trust this tool for the session), t (trust it for the current turn) and n (deny); a shell command that needs more than the sandbox's defaults offers y (run once), l (**Trust like this** for the session), a (**Always for this project**) and n (deny). A key the card does not offer is not a decision. Esc defers: it continues through normal editor routing and leaves the request pending, so it stays answerable. Unrelated keys continue the same way.
   """
 
   @behaviour MingaEditor.Input.Handler
@@ -12,6 +11,7 @@ defmodule MingaEditor.Input.ToolApproval do
   @type state :: MingaEditor.Input.Handler.handler_state()
 
   alias MingaEditor.Commands
+  alias MingaEditor.Commands.AgentSubStates
   alias MingaEditor.State, as: EditorState
 
   @impl true
@@ -37,15 +37,14 @@ defmodule MingaEditor.Input.ToolApproval do
 
   @spec dispatch_approval(EditorState.t(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  defp dispatch_approval(state, ?y), do: {:handled, Commands.execute(state, :agent_approve_tool)}
   defp dispatch_approval(state, 13), do: {:handled, Commands.execute(state, :agent_approve_tool)}
 
-  defp dispatch_approval(state, ?a),
-    do: {:handled, Commands.execute(state, :agent_trust_tool_session)}
+  defp dispatch_approval(state, cp) when cp in ?a..?z do
+    case AgentSubStates.displayed_decision(state, <<cp::utf8>>) do
+      nil -> {:passthrough, state}
+      decision -> {:handled, AgentSubStates.respond_to_displayed(state, decision)}
+    end
+  end
 
-  defp dispatch_approval(state, ?t),
-    do: {:handled, Commands.execute(state, :agent_trust_tool_turn)}
-
-  defp dispatch_approval(state, ?n), do: {:handled, Commands.execute(state, :agent_deny_tool)}
   defp dispatch_approval(state, _cp), do: {:passthrough, state}
 end

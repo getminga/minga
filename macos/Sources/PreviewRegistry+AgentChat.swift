@@ -79,7 +79,17 @@ extension PreviewRegistry {
                 Wire.ChatMessage(beamId: 1, content: .user(text: "Run the full test suite and fix any failures.")),
                 Wire.ChatMessage(beamId: 2, content: .thinking(text: "I'll run the tests first to identify failures before making changes.", collapsed: true)),
                 Wire.ChatMessage(beamId: 3, content: .toolCall(name: "read", summary: "mix.exs", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 62, result: "Read 48 lines", previewKind: 0, previewLines: [])),
-                Wire.ChatMessage(beamId: 4, content: .approvalToolCall(name: "shell", summary: "Run `mix test --trace`?", toolCallId: "tc-approve-1", sessionId: "session-approval-preview", requestId: "request-approval-preview", previewKind: 2, previewLines: ["$ mix test --trace", "cwd: /Users/me/code/minga"])),
+                // A shell command that needs network: the BEAM offers to trust its kind of command for the session or always in this project.
+                Wire.ChatMessage(beamId: 4, content: .approvalToolCall(name: "shell", summary: "Run `gh pr view 42`?", toolCallId: "tc-approve-1", sessionId: "session-approval-preview", requestId: "request-approval-preview", previewKind: 2, previewLines: ["$ gh pr view 42", "cwd: /Users/me/code/minga"], offer: Wire.ApprovalOffer(
+                    accessLines: ["Network access", "Why: read the pull request's description"],
+                    ruleText: "`gh pr view` with network",
+                    actions: [
+                        Wire.ApprovalAction(key: "y", decision: .approve, label: "Approve once"),
+                        Wire.ApprovalAction(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session"),
+                        Wire.ApprovalAction(key: "a", decision: .approveRuleProject, label: "Always for this project"),
+                        Wire.ApprovalAction(key: "n", decision: .reject, label: "Deny"),
+                    ]
+                ))),
             ]
         )
 

@@ -395,7 +395,7 @@ func TestActMenuRightClickUsesDisplayedPickerFileTreeAndApprovalTargets(t *testi
 	t.Run("agent approval", func(t *testing.T) {
 		model, out := newAgentControlModel(t, true)
 		view := model.View()
-		x, y := actMenuCell(t, view, "[a] Approve session")
+		x, y := actMenuCell(t, view, "[a] Always for this session")
 		click := tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseRight})
 		target := approvalControlTarget("A")
 		want := []byte{0x07, 0x7a, 3}

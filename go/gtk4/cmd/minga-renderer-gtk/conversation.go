@@ -995,6 +995,10 @@ func (f *frontend) conversationRow(msg protocol.AgentChatMessage) *gtk.ListBoxRo
 		// raw tool name is not user-facing copy.
 		speaker(msg.Summary, ui.colors[3])
 		appendText(strings.Join(msg.PreviewLines, "\n"))
+		// What the call needs beyond the sandbox's defaults, and why, exactly as the BEAM wrote it.
+		if len(msg.ApprovalAccessLines) != 0 {
+			appendText(strings.Join(msg.ApprovalAccessLines, "\n"))
+		}
 		if choices := conversationApprovalActions(msg); len(choices) != 0 {
 			// GTK wraps choices to one or two columns based on the allocated
 			// width, rather than forcing two long labels into a narrow split.
@@ -1038,17 +1042,21 @@ type conversationApprovalAction struct {
 	packet      []byte
 }
 
+// conversationApprovalActions are the card's BEAM-authored controls in their order.
+// Each sends its own decision byte with the displayed target; the key is the hint.
 func conversationApprovalActions(msg protocol.AgentChatMessage) []conversationApprovalAction {
 	if msg.Status != 0 || !msg.ApprovalTarget.Valid() {
 		return nil
 	}
-	target := msg.ApprovalTarget
-	return []conversationApprovalAction{
-		{"Approve", "y", protocol.EncodeGUIAgentToolApproval(target, generated.AgentApprovalDecisionApprove)},
-		{"Reject", "n", protocol.EncodeGUIAgentToolApproval(target, generated.AgentApprovalDecisionReject)},
-		{"Approve session", "a", protocol.EncodeGUIAgentToolApproval(target, generated.AgentApprovalDecisionApproveSession)},
-		{"Approve turn", "t", protocol.EncodeGUIAgentToolApproval(target, generated.AgentApprovalDecisionApproveTurn)},
+	actions := make([]conversationApprovalAction, 0, len(msg.ApprovalActions))
+	for _, action := range msg.ApprovalActions {
+		packet := protocol.EncodeGUIAgentToolApproval(msg.ApprovalTarget, action.Decision)
+		if len(packet) == 0 {
+			continue
+		}
+		actions = append(actions, conversationApprovalAction{action.Label, action.Key, packet})
 	}
+	return actions
 }
 
 func (f *frontend) conversationButton(text, hint string, packet []byte) *gtk.Button {

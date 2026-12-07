@@ -1103,6 +1103,8 @@ Total size: 4 + msg_len bytes.
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `PROTOCOL_VERSION` (Zig parser). Bump it whenever the wire contract changes incompatibly.
 
+Version 95 (#5234) appends `access_lines`, `rule_text` and the card's `actions` (key, decision, label) to `approval_tool_call` agent chat messages, and adds approval decisions `5` (trust the card's rule for the session) and `6` (always for this project), so frontends draw the controls the BEAM offers instead of a fixed set (see [agent chat messages](GUI_PROTOCOL.md)).
+
 Version 94 (#5227) appends a file line number (`u32`, `0` for none) to `tasks_drawer_line` in `gui_tasks_drawer` (0xAC), so the Tasks approval diff numbers each added and removed line.
 
 Version 93 carries the Minga edit cursor on semantic window content and window deltas, including the exact conversation target for activation.

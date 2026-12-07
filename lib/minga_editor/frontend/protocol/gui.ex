@@ -1422,6 +1422,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp decode_approval_decision(2), do: {:ok, :approve_session}
   defp decode_approval_decision(3), do: {:ok, :approve_turn}
   defp decode_approval_decision(4), do: {:ok, :reject}
+  defp decode_approval_decision(5), do: {:ok, :approve_rule_session}
+  defp decode_approval_decision(6), do: {:ok, :approve_rule_project}
   defp decode_approval_decision(_unknown), do: :error
 
   @spec decode_semantic_surface(non_neg_integer()) :: {:ok, atom()} | :error

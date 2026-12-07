@@ -143,6 +143,39 @@ defmodule MingaAgent.ProviderPacks.StandIn.ScriptTest do
       assert {:finish, :tool_calls} in events
     end
 
+    test "a shell step is a shell tool call with its access arguments and needs no read" do
+      script =
+        parse!([
+          %{
+            "edits" => [
+              %{"shell" => "gh pr view 1", "network" => true, "reason" => "Read the PR"}
+            ]
+          }
+        ])
+
+      events = Script.respond(script, [user("go")])
+
+      assert [
+               %ToolCall{
+                 name: "shell",
+                 arguments: %{
+                   "command" => "gh pr view 1",
+                   "network" => true,
+                   "reason" => "Read the PR"
+                 }
+               }
+             ] = calls(events)
+
+      assert {:finish, :tool_calls} in events
+    end
+
+    test "a shell step refuses fields the shell tool does not take" do
+      assert {:error, reason} =
+               Script.parse(JSON.encode!([%{"edits" => [%{"shell" => "ls", "cwd" => "/"}]}]))
+
+      assert reason =~ "turn 1: edit 1"
+    end
+
     test "changes to existing files read them first, then edit with the revisions the reads reported" do
       script =
         parse!([

@@ -35,7 +35,7 @@ POLICY_FUNCTIONS = {
     "pendingPasteWaitsAcrossFocus",
 }
 GEOMETRY_WIDTHS = (220, 320, 760)
-GEOMETRY_LABELS = {"Approve (y)", "Trust for session (a)", "Trust for this turn (t)", "Deny (n)"}
+GEOMETRY_LABELS = {"[y] Approve once", "[a] Always for this session", "[t] This turn", "[n] Deny"}
 
 
 def node_text(node):

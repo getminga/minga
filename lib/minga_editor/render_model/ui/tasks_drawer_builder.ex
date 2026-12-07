@@ -20,14 +20,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaAgent.ToolApproval.Preview
 
-  @approval_actions [
-    {"y", "Approve once"},
-    {"a", "Always for this session"},
-    {"t", "This turn"},
-    {"n", "Deny"},
-    {"=", "Show diff"},
-    {"↩", "Open conversation"}
-  ]
+  # A request's decisions come from the card the Session offered; these follow them.
+  @request_actions [{"=", "Show diff"}, {"↩", "Open conversation"}]
 
   @save_wait_actions [{"↩", "Open conversation"}, {"x", "Stop"}]
 
@@ -417,13 +411,20 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         []
 
       request ->
+        # What a shell command needs beyond the sandbox's defaults is part of what is approved here.
         if request_fits?(entry),
-          do: [request],
+          do: [request | access_lines(entry)],
           else: ["Open the task to inspect its request."]
     end
   end
 
   defp detail(_state, _entry, _selected?), do: []
+
+  @spec access_lines(Entry.t()) :: [String.t()]
+  defp access_lines(%Entry{approval: %PendingApproval{approval: approval}}),
+    do: Enum.map(approval.offer.access_lines, &fit/1)
+
+  defp access_lines(_entry), do: []
 
   @spec request_fits?(Entry.t()) :: boolean()
   defp request_fits?(entry) do
@@ -435,8 +436,10 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   # A task that waits for you to save a file asks nothing to answer here: you save the file, or stop the task.
   @spec actions(Entry.state() | nil, Entry.t(), boolean()) :: [TasksDrawer.hint()]
-  defp actions(:needs_you, %Entry{approval: %PendingApproval{}} = entry, true) do
-    if request_fits?(entry), do: @approval_actions, else: [{"↩", "Open conversation"}]
+  defp actions(:needs_you, %Entry{approval: %PendingApproval{approval: approval}} = entry, true) do
+    if request_fits?(entry),
+      do: Enum.map(approval.offer.actions, &{&1.key, &1.label}) ++ @request_actions,
+      else: [{"↩", "Open conversation"}]
   end
 
   defp actions(:needs_you, %Entry{approval: %PendingApproval{}}, false), do: []

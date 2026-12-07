@@ -125,6 +125,13 @@ func transcriptMessageKey(message protocol.AgentChatMessage) string {
 	key = binary.LittleEndian.AppendUint32(key, message.Usage.CostMicros)
 	key = append(key, message.PreviewKind)
 	key = appendTranscriptStrings(key, message.PreviewLines)
+	key = appendTranscriptStrings(key, message.ApprovalAccessLines)
+	key = appendTranscriptString(key, message.ApprovalRuleText)
+	for _, action := range message.ApprovalActions {
+		key = appendTranscriptString(key, action.Key)
+		key = append(key, byte(action.Decision))
+		key = appendTranscriptString(key, action.Label)
+	}
 	key = append(key, boolByte(message.FolderRecovery != nil))
 	if recovery := message.FolderRecovery; recovery != nil {
 		key = append(key, recovery.Offer[:]...)

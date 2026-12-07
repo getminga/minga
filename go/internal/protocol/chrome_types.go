@@ -609,6 +609,12 @@ type AgentChatMessage struct {
 	PreviewKind       byte
 	PreviewLines      []string
 	ApprovalTarget    AgentApprovalTarget
+	// ApprovalAccessLines say what an approval needs beyond the sandbox's defaults,
+	// ApprovalRuleText names the rule a rule decision grants, and ApprovalActions
+	// are the card's controls in display order. All three are drawn as sent.
+	ApprovalAccessLines []string
+	ApprovalRuleText    string
+	ApprovalActions     []AgentApprovalAction
 	// Step is the tool call's one-line sentence and State its shared state
 	// byte (generated.SpineStateFromWire), both authored by the BEAM.
 	Step  string

@@ -29,7 +29,7 @@ def write_fixture(directory, run_id, width, observer_pid, observer, host, host_p
         "title": title, "title_attribute": "AXTitle", "role": "AXButton",
         "frame": {"x": 20, "y": 50 + index * 40, "width": 180, "height": 30},
         "enabled": True, "press_capable": True, "center_hits_exact_button": True, "label_width": 100,
-    } for index, title in enumerate(("Approve (y)", "Trust for session (a)", "Trust for this turn (t)", "Deny (n)"))]
+    } for index, title in enumerate(("[y] Approve once", "[a] Always for this session", "[t] This turn", "[n] Deny"))]
     value = {
         "schema": "minga-approval-geometry-v2", "kind": "observation", "run_id": run_id, "width": width,
         "observer_pid": observer_pid, "observer_executable": str(observer.resolve()), "host": identity,

@@ -8,10 +8,11 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
         "edits": [{"create": "lib/hello.ex", "text": "defmodule Hello do\\nend\\n"},
                   {"edit": "lib/app.ex", "old": "old text", "new": "new text"},
                   {"write": "README.md", "text": "whole new contents\\n"},
-                  {"delete": "lib/unused.ex"}],
+                  {"delete": "lib/unused.ex"},
+                  {"shell": "gh pr view 1", "network": true, "reason": "Read the PR"}],
         "done": "Added it."}]
 
-  The stand-in edits the way a model does, through tool calls that Minga's native loop runs, approves and records: it reads each file it changes with `read_file` to learn its revision, then calls `write_file`, `edit_file` or `delete_file` with that revision. `create` needs no read. This module is pure: `respond/2` decides the next events from the script and the messages of one request, which is how a route tells a new prompt from a tool follow-up.
+  The stand-in edits the way a model does, through tool calls that Minga's native loop runs, approves and records: it reads each file it changes with `read_file` to learn its revision, then calls `write_file`, `edit_file` or `delete_file` with that revision. `create` needs no read. A `shell` step is a `shell` tool call with that command, needs no read either, and may carry the shell tool's `network`, `write_paths`, `unconfined` and `reason` arguments, so a script can exercise sandboxed commands and their approval cards. This module is pure: `respond/2` decides the next events from the script and the messages of one request, which is how a route tells a new prompt from a tool follow-up.
 
   An optional `plan` is the arguments to `todo_write` (`expected_revision` and `tasks`). It runs before the file reads and edits, so the real session publishes its checklist while an edit is waiting.
   """
@@ -24,6 +25,7 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
           | {:write, String.t(), String.t()}
           | {:edit, String.t(), String.t(), String.t()}
           | {:delete, String.t()}
+          | {:shell, String.t(), map()}
 
   @typedoc "What the stand-in does for one prompt."
   @type turn :: %{
@@ -139,10 +141,15 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
          do: {:ok, {:delete, path}}
   end
 
+  defp parse_edit(%{"shell" => command} = edit) when is_binary(command) and command != "" do
+    with :ok <- known_keys(edit, ~w(shell network write_paths unconfined reason), "a shell step"),
+         do: {:ok, {:shell, command, Map.delete(edit, "shell")}}
+  end
+
   defp parse_edit(_edit) do
     {:error,
      ~s(each edit is {"create": path, "text": ...}, {"write": path, "text": ...}, ) <>
-       ~s({"edit": path, "old": ..., "new": ...} or {"delete": path})}
+       ~s({"edit": path, "old": ..., "new": ...}, {"delete": path} or {"shell": command})}
   end
 
   @spec known_keys(map(), [String.t()], String.t()) :: :ok | {:error, String.t()}
@@ -176,7 +183,7 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
   # A second edit to the same file in one turn would carry a revision the first edit made stale.
   @spec one_edit_per_file([edit()]) :: :ok | {:error, String.t()}
   defp one_edit_per_file(edits) do
-    paths = Enum.map(edits, &elem(&1, 1))
+    paths = for edit <- edits, not match?({:shell, _command, _arguments}, edit), do: elem(edit, 1)
 
     case paths -- Enum.uniq(paths) do
       [] -> :ok
@@ -215,7 +222,8 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
   defp first_calls(index, %{edits: edits} = turn) do
     reads =
       for {edit, position} <- Enum.with_index(edits),
-          not match?({:create, _path, _text}, edit) do
+          not match?({:create, _path, _text}, edit),
+          not match?({:shell, _command, _arguments}, edit) do
         tool_call(index, "read", position, "read_file", %{"path" => elem(edit, 1)})
       end
 
@@ -338,6 +346,10 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
 
   defp edit_call({:delete, path}, revision) do
     {"delete_file", %{"path" => path, "expected_revision" => revision}}
+  end
+
+  defp edit_call({:shell, command, arguments}, _revision) do
+    {"shell", Map.put(arguments, "command", command)}
   end
 
   @spec tool_call(non_neg_integer(), String.t(), non_neg_integer(), String.t(), map()) ::

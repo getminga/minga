@@ -373,6 +373,34 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec deny_tool(state()) :: state()
   def deny_tool(state), do: respond_to_displayed_approval(state, :reject)
 
+  @doc "Trusts the displayed shell card's rule for the rest of the session (**Trust like this**)."
+  @spec trust_rule_session(state()) :: state()
+  def trust_rule_session(state), do: respond_to_displayed_approval(state, :approve_rule_session)
+
+  @doc "Trusts the displayed shell card's rule in every later session in this project (**Always for this project**)."
+  @spec trust_rule_project(state()) :: state()
+  def trust_rule_project(state), do: respond_to_displayed_approval(state, :approve_rule_project)
+
+  @doc """
+  The decision the displayed approval card answers `key` with, from the actions the Session offered, or nil when the card offers nothing on that key (or no card is displayed).
+  """
+  @spec displayed_decision(state(), String.t()) :: Session.approval_decision() | nil
+  def displayed_decision(state, key) when is_binary(key) do
+    agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+    case agent.pending_approval do
+      %PendingApproval{approval: %PublicApproval{offer: offer}} ->
+        MingaAgent.ToolApproval.Offer.decision_for_key(offer, key)
+
+      nil ->
+        nil
+    end
+  end
+
+  @doc "Answers the displayed approval card with `decision`."
+  @spec respond_to_displayed(state(), Session.approval_decision()) :: state()
+  def respond_to_displayed(state, decision), do: respond_to_displayed_approval(state, decision)
+
   @doc "Resolves the displayed target through its original Session attachment."
   @spec respond_to_tool_approval(state(), ApprovalTarget.t(), Session.approval_decision()) ::
           state()
@@ -449,6 +477,13 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   defp approval_failure_message(:not_driver),
     do: "Only the attached driver can resolve this tool approval"
+
+  defp approval_failure_message(:decision_not_offered),
+    do: "This approval does not offer that choice; no decision was applied"
+
+  defp approval_failure_message(:policy_changed),
+    do:
+      "The sandbox settings changed while this waited, so it was not run; the agent can ask again"
 
   defp approval_failure_message(reason) do
     Minga.Log.error(:agent, "[Agent] tool approval response failed: #{inspect(reason)}")

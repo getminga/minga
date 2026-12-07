@@ -52,7 +52,11 @@ defmodule MingaEditor.Agent.SlashCommand do
       description: "Set thinking level: /thinking [off|low|medium|high]"
     },
     %Command{name: "model", description: "Set the model: /model <name>"},
-    %Command{name: "trust", description: "Manage tool trust: /trust list|revoke <tool>|clear"},
+    %Command{
+      name: "trust",
+      description:
+        "Manage tool trust and command rules: /trust list|revoke <number or tool>|clear"
+    },
     %Command{name: "mcp", description: "Show configured MCP servers and lazy status"},
     %Command{name: "help", description: "Show available slash commands"},
     %Command{name: "plan", description: "Enter plan mode (destructive tools blocked)"},
@@ -661,39 +665,134 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec do_trust_parts([String.t()], state()) :: {:ok, state()} | {:error, String.t()}
   defp do_trust_parts(["list"], state) do
     with {:ok, session} <- require_session(state) do
-      # minga:allow-blocking — Editor, user-run /trust list; one-shot read
-      trust = Session.list_tool_trust(session)
-      {:ok, emit_system_message(state, trust_list_message(trust))}
+      {:ok, emit_system_message(state, trust_list_message(trust_entries(session)))}
     end
   end
 
   defp do_trust_parts(["revoke", name], state) do
     with {:ok, session} <- require_session(state) do
-      tool_name = String.trim(name)
-      :ok = Session.revoke_tool_trust(session, tool_name)
-      {:ok, emit_system_message(state, "Trust cleared for #{tool_name}")}
+      name = String.trim(name)
+
+      case Integer.parse(name) do
+        {number, ""} -> revoke_numbered(state, session, number)
+        _tool_name -> revoke_tool(state, session, name)
+      end
     end
   end
 
   defp do_trust_parts(["clear"], state) do
     with {:ok, session} <- require_session(state) do
       :ok = Session.revoke_tool_trust(session, :all)
-      {:ok, emit_system_message(state, "All tool trust cleared")}
+
+      {:ok,
+       emit_system_message(
+         state,
+         "All session trust cleared. Rules saved for this project stay; remove them with /trust revoke <number>."
+       )}
     end
   end
 
-  defp do_trust_parts(_parts, _state), do: {:error, "Usage: /trust list|revoke <tool-name>|clear"}
+  defp do_trust_parts(_parts, _state),
+    do: {:error, "Usage: /trust list|revoke <number or tool-name>|clear"}
 
-  @spec trust_list_message(%{String.t() => Session.trust_scope()}) :: String.t()
-  defp trust_list_message(trust) when map_size(trust) == 0, do: "No trusted tools"
+  @typep trust_entry ::
+           {:session, String.t(), Session.trust_scope()}
+           | {:project, String.t(), MingaAgent.ShellRules.Rule.t()}
 
-  defp trust_list_message(trust) do
-    entries =
-      trust
-      |> Enum.sort_by(fn {name, _scope} -> name end)
-      |> Enum.map_join(", ", fn {name, scope} -> "#{name} (#{scope})" end)
+  # Session trust (tools, exact commands and command rules) then the rules saved for this project, in a stable order
+  # so `/trust revoke <number>` names what `/trust list` showed.
+  @spec trust_entries(pid()) :: [trust_entry()]
+  defp trust_entries(session) do
+    # minga:allow-blocking — Editor, user-run /trust; one-shot read
+    session_entries =
+      session
+      |> Session.list_tool_trust()
+      |> Enum.sort_by(fn {key, _scope} -> key end)
+      |> Enum.map(fn {key, scope} -> {:session, key, scope} end)
 
-    "Trusted tools: #{entries}\nTurn trust is cleared when the current response finishes or errors."
+    # minga:allow-blocking — Editor, user-run /trust; one-shot read
+    project_entries =
+      case Session.source_project_root(session) do
+        root when is_binary(root) ->
+          case MingaAgent.ProjectRules.load(root) do
+            {:ok, rules} -> Enum.map(rules, &{:project, root, &1})
+            {:error, _reason} -> []
+          end
+
+        nil ->
+          []
+      end
+
+    session_entries ++ project_entries
+  end
+
+  @spec revoke_numbered(state(), pid(), integer()) :: {:ok, state()} | {:error, String.t()}
+  defp revoke_numbered(state, session, number) do
+    case Enum.at(trust_entries(session), number - 1) do
+      _missing when number < 1 ->
+        {:error, "No trust entry #{number}. /trust list shows the numbers."}
+
+      {:session, key, _scope} ->
+        :ok = Session.revoke_tool_trust(session, key)
+        {:ok, emit_system_message(state, "Trust cleared for #{trust_name(key)}")}
+
+      {:project, root, rule} ->
+        # minga:allow-blocking — Editor, user-run /trust revoke; one-shot write through the rules file's owner
+        case MingaAgent.ProjectRules.remove(root, rule) do
+          {:ok, _left} ->
+            {:ok,
+             emit_system_message(
+               state,
+               "Removed from this project: #{MingaAgent.ShellRules.Rule.describe(rule)}"
+             )}
+
+          {:error, reason} ->
+            {:error, "Could not remove the rule: #{inspect(reason)}"}
+        end
+
+      nil ->
+        {:error, "No trust entry #{number}. /trust list shows the numbers."}
+    end
+  end
+
+  @spec revoke_tool(state(), pid(), String.t()) :: {:ok, state()}
+  defp revoke_tool(state, session, tool_name) do
+    :ok = Session.revoke_tool_trust(session, tool_name)
+    {:ok, emit_system_message(state, "Trust cleared for #{tool_name}")}
+  end
+
+  @spec trust_list_message([trust_entry()]) :: String.t()
+  defp trust_list_message([]), do: "No trusted tools or command rules"
+
+  defp trust_list_message(entries) do
+    lines =
+      entries
+      |> Enum.with_index(1)
+      |> Enum.map_join("\n", fn {entry, number} -> "#{number}. #{trust_entry_line(entry)}" end)
+
+    "Trusted:\n#{lines}\nTurn trust is cleared when the current response finishes or errors. " <>
+      "Remove one with /trust revoke <number>."
+  end
+
+  @spec trust_entry_line(trust_entry()) :: String.t()
+  defp trust_entry_line({:session, key, scope}), do: "#{trust_name(key)} (#{scope})"
+
+  defp trust_entry_line({:project, _root, rule}),
+    do: "#{MingaAgent.ShellRules.Rule.describe(rule)} (always, this project)"
+
+  # A command rule's key is data, so it is listed by what it trusts.
+  @spec trust_name(String.t()) :: String.t()
+  defp trust_name(key) do
+    with :error <- MingaAgent.ShellRules.Rule.from_key(key),
+         :error <- MingaAgent.Session.TurnExecution.shell_access_key(key) do
+      key
+    else
+      {:ok, rule} ->
+        "commands like #{MingaAgent.ShellRules.Rule.describe(rule)}"
+
+      {:ok, command, access} ->
+        "shell:#{command} #{MingaAgent.Tools.SandboxPolicy.Access.describe(access, nil)}"
+    end
   end
 
   @spec do_help(state()) :: state()

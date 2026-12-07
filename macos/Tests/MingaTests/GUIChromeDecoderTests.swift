@@ -3565,7 +3565,16 @@ struct AgentTranscriptDecoderTests {
         return d
     }
 
-    private func approvalBody(toolCallId: String = "tc", sessionId: String = "session-a", requestId: String = "request-a") -> Data {
+    private typealias OfferAction = (key: String, decision: UInt8, label: String)
+
+    private static let standardActions: [OfferAction] = [
+        ("y", 1, "Approve once"), ("a", 2, "Always for this session"), ("t", 3, "This turn"), ("n", 4, "Deny")
+    ]
+
+    private func approvalBody(
+        toolCallId: String = "tc", sessionId: String = "session-a", requestId: String = "request-a",
+        accessLines: [String] = [], ruleText: String = "", actions: [OfferAction] = Self.standardActions
+    ) -> Data {
         var d = Data([0x09, 0])
         appendString16(&d, "edit")
         appendString16(&d, "needs ok")
@@ -3575,6 +3584,16 @@ struct AgentTranscriptDecoderTests {
         d.append(2)
         appendU16(&d, 1)
         appendString16(&d, "mix test")
+        appendU16(&d, UInt16(accessLines.count))
+        for line in accessLines { appendString16(&d, line) }
+        appendString16(&d, ruleText)
+        d.append(UInt8(actions.count))
+        for action in actions {
+            d.append(UInt8(action.key.utf8.count))
+            d.append(contentsOf: Array(action.key.utf8))
+            d.append(action.decision)
+            appendString16(&d, action.label)
+        }
         return d
     }
 
@@ -3611,8 +3630,14 @@ struct AgentTranscriptDecoderTests {
         guard case .styledToolCall("shell", "ran", 2, true, false, 1, 42, let resultLines, 3, let previewLines, _) = messages[4].content else { Issue.record("Expected styled tool"); return }
         #expect(resultLines[0][0].code)
         #expect(previewLines == ["scope"])
-        guard case .approvalToolCall("edit", "needs ok", "tc", "session-a", "request-a", 2, let approvalPreview) = messages[5].content else { Issue.record("Expected approval"); return }
+        guard case .approvalToolCall("edit", "needs ok", "tc", "session-a", "request-a", 2, let approvalPreview, let approvalOffer) = messages[5].content else { Issue.record("Expected approval"); return }
         #expect(approvalPreview == ["mix test"])
+        #expect(approvalOffer == Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: [
+            .init(key: "y", decision: .approve, label: "Approve once"),
+            .init(key: "a", decision: .approveSession, label: "Always for this session"),
+            .init(key: "t", decision: .approveTurn, label: "This turn"),
+            .init(key: "n", decision: .reject, label: "Deny"),
+        ]))
         guard case .assistantMarkdown(let blocks) = messages[6].content else { Issue.record("Expected markdown"); return }
         #expect(blocks[0].isComplete)
     }
@@ -3807,6 +3832,57 @@ struct AgentTranscriptDecoderTests {
         let body = approvalBody()
         for length in 0..<body.count {
             let data = buildFullReplace(epoch: 1, entries: [(id: 1, body: Data(body.prefix(length)))])
+            #expect(throws: ProtocolDecodeError.self) {
+                try decodeCommand(data: data, offset: 0)
+            }
+        }
+    }
+
+    @Test("a shell trust-rule approval decodes its access lines, rule text and actions in the BEAM's order")
+    func ruleApprovalOfferDecodes() throws {
+        let body = approvalBody(
+            accessLines: ["Network access", "Why: read the PR détails"],
+            ruleText: "`gh pr view` with network",
+            actions: [("y", 1, "Approve once"), ("l", 5, "Trust `gh pr view` with network for this session"), ("a", 6, "Always for this project"), ("n", 4, "Deny")]
+        )
+        let data = buildFullReplace(epoch: 1, entries: [(id: 1, body: body)])
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == data.count)
+        guard case .guiAgentTranscript(_, _, _, _, _, let messages) = cmd,
+              case .approvalToolCall(_, _, _, _, _, _, _, let offer) = messages[0].content else {
+            Issue.record("Expected approval"); return
+        }
+        #expect(offer.accessLines == ["Network access", "Why: read the PR détails"])
+        #expect(offer.ruleText == "`gh pr view` with network")
+        #expect(offer.actions == [
+            .init(key: "y", decision: .approve, label: "Approve once"),
+            .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session"),
+            .init(key: "a", decision: .approveRuleProject, label: "Always for this project"),
+            .init(key: "n", decision: .reject, label: "Deny"),
+        ])
+    }
+
+    @Test("an approval action with no key or a decision byte the protocol does not define is malformed",
+          arguments: [("", UInt8(1)), ("y", 0), ("y", 7), ("y", 0xFF)])
+    func invalidApprovalActionThrows(key: String, decision: UInt8) {
+        let body = approvalBody(actions: [(key, decision, "Approve once")])
+        let data = buildFullReplace(epoch: 1, entries: [(id: 1, body: body)])
+        #expect(throws: ProtocolDecodeError.self) {
+            try decodeCommand(data: data, offset: 0)
+        }
+    }
+
+    @Test("an approval body without the offer, or with bytes after it, is malformed")
+    func approvalOfferBoundsAreStrict() {
+        var withoutOffer = Data([0x09, 0])
+        for field in ["edit", "needs ok", "tc", "session-a", "request-a"] { appendString16(&withoutOffer, field) }
+        withoutOffer.append(2)
+        appendU16(&withoutOffer, 1)
+        appendString16(&withoutOffer, "mix test")
+        var trailing = approvalBody()
+        trailing.append(0)
+        for body in [withoutOffer, trailing] {
+            let data = buildFullReplace(epoch: 1, entries: [(id: 1, body: body)])
             #expect(throws: ProtocolDecodeError.self) {
                 try decodeCommand(data: data, offset: 0)
             }

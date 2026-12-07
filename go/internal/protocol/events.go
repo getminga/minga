@@ -727,10 +727,7 @@ func EncodeGUIAgentToolApproval(target AgentApprovalTarget, decision generated.A
 	if !target.Valid() {
 		return nil
 	}
-	switch decision {
-	case generated.AgentApprovalDecisionApprove, generated.AgentApprovalDecisionApproveSession,
-		generated.AgentApprovalDecisionApproveTurn, generated.AgentApprovalDecisionReject:
-	default:
+	if !ValidApprovalDecision(decision) {
 		return nil
 	}
 	out := make([]byte, 2, 9+len(target.SessionID)+len(target.RequestID)+len(target.ToolCallID))

@@ -145,6 +145,45 @@ defmodule MingaAgent.ToolsTest do
     end
   end
 
+  describe "the shell tool's contract with the model" do
+    test "its description sends file changes to Minga's file tools and explains asking for access" do
+      %{description: description, parameter_schema: schema} =
+        Enum.find(Tools.specs(), &(&1.name == "shell"))
+
+      for tool <- ["write_file", "edit_file", "delete_file"], do: assert(description =~ tool)
+      assert description =~ "untracked change"
+      assert description =~ "network: true"
+
+      for argument <- ["network", "write_paths", "unconfined", "reason"],
+          do: assert(Map.has_key?(schema["properties"], argument))
+    end
+
+    test "a shell call asking for more than the defaults is destructive whatever the list says" do
+      for args <- [
+            %{"command" => "gh pr view", "network" => true},
+            %{"command" => "cp a b", "write_paths" => ["~/out"]},
+            %{"command" => "ls", "unconfined" => true}
+          ],
+          sandboxed <- [true, false] do
+        assert Tools.destructive?("shell", args, [], sandboxed: sandboxed), inspect(args)
+      end
+
+      refute Tools.destructive?("shell", %{"command" => "ls"}, [], sandboxed: false)
+    end
+
+    test "a command with the sandbox's default access is not destructive when sandboxed" do
+      refute Tools.destructive?("shell", %{"command" => "rg foo"}, ["shell"], sandboxed: true)
+      assert Tools.destructive?("shell", %{"command" => "rg foo"}, ["shell"], sandboxed: false)
+
+      assert Tools.destructive?(
+               "shell",
+               %{"command" => "gh pr view", "network" => true},
+               ["shell"],
+               sandboxed: true
+             )
+    end
+  end
+
   describe "destructive?/1" do
     test "write_file is destructive by default" do
       assert Tools.destructive?("write_file")
