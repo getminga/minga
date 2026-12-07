@@ -219,12 +219,13 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | Keys | Action |
 |---|---|
 | `]]` / `[[` | Next / previous failure |
+| `j` / `k` | Scroll the retained result |
 | `↩` on a `file:line` | Open the file at that line |
 | `r` | Retry the task |
 | `f` | Ask Minga to fix it, with the output attached |
 | `q` | Close |
 
-Exact per-reference activation is still the target design. Today's Tasks output drawer uses Enter to open the first matching `file:line`; the planned shared output matcher belongs to Runs S1 (#4389). Local actions stay inside Minga and do not depend on terminal hyperlink support.
+The Tasks output record names the exact local reference selected by the current scroll position. Enter and its pointer control open that offer inside Minga, independent of terminal hyperlink support. The complete command-stream matcher belongs to Runs S1 (#4389).
 
 `]]` / `[[` mean "next block in a read-only buffer" here, as they do for command blocks in the terminal and siblings in the subagent peek.
 

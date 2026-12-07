@@ -492,7 +492,7 @@ You are here after `SPC a a`, or after clicking the modeline's needs-you segment
 | `=` | Show what the request would change; `]h` and `[h` step between changes |
 | `c` | New task: type its goal, use `@` to add, inspect or remove captured context, then Enter to start or Escape to cancel |
 | `r` | Retry a waiting, failed or stopped task |
-| `o` | Show the task's recent tool output; `↩` there opens the first `file:line` it names |
+| `o` | Show the task's recent tool results in `*minga-output*` |
 | `i` | Inspect the task: open its conversation |
 | `x` | Stop the task's turn, after asking; `y` stops it, `n` keeps it running |
 | `↩` | Open the task's conversation, or its pending reviews when it is done |
@@ -503,6 +503,8 @@ You are here after `SPC a a`, or after clicking the modeline's needs-you segment
 Click a row to select it and give the drawer the keyboard, or click an action on a row to run it on that task. A click on the drawer's empty space gives it the keyboard without moving the selection. An answer in the drawer and an answer in the conversation are the same answer: whichever comes second says "Already answered in Minga".
 
 The filter keeps matching subagents beneath their parent task. Press `esc` or click Clear filter to restore the full tree, or open Filter again to edit the query. While the prompt is open, letters type into it, not into the drawer's actions.
+
+Read the retained results of a failed task with `o`, then scroll with `j` and `k`. When the record names a local source location, press `↩` or click Open file:line to visit it. Use `]]` and `[[` to move between local failure references. Press `f` to put the exact retained result and failure in that task's unsent draft, `r` to retry, or `q` to return to the task list. Minga retains at most the last five tool results (up to 16 KiB each), rather than the complete command stream; the record tells you when some earlier output was omitted.
 
 One drawer shows at a time. Opening Tasks while Messages is open covers Messages. Press `q` in Tasks to return to Messages.
 

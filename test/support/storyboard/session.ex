@@ -243,7 +243,7 @@ defmodule Minga.Test.Storyboard.Session do
       :sys.get_state(ctx.editor)
     end
 
-    seed_tasks(ctx, Keyword.get(opts, :tasks, []))
+    seed_tasks(ctx, Keyword.get(opts, :tasks, []), root)
     install_git_status(ctx, root, Keyword.get(opts, :git_status))
 
     peek_parent =
@@ -1458,13 +1458,27 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # Fake agent sessions for scenarios that show Minga's tasks (`Minga.Test.FakeTaskSession`), oldest first.
-  @spec seed_tasks(EditorCase.editor_ctx(), [{String.t(), Minga.Test.FakeTaskSession.seed()}]) ::
+  @spec seed_tasks(
+          EditorCase.editor_ctx(),
+          [{String.t(), Minga.Test.FakeTaskSession.seed()}],
+          String.t()
+        ) ::
           :ok
-  defp seed_tasks(_ctx, []), do: :ok
+  defp seed_tasks(_ctx, [], _root), do: :ok
 
-  defp seed_tasks(ctx, tasks) do
-    Enum.each(tasks, fn {title, seed} ->
-      Minga.Test.FakeTaskSession.start(ctx.editor, title, seed)
+  defp seed_tasks(ctx, tasks, root) do
+    Enum.each(tasks, fn
+      {title, :failed_output} ->
+        pid = FakeTaskSession.start(ctx.editor, title, :failed_output)
+
+        :sys.replace_state(ctx.editor, fn state ->
+          id = "storyboard-task-output"
+          conversation = Conversation.new(id, UIState.new(), root) |> Conversation.attach(pid)
+          state |> Conversations.open(conversation) |> TaskWorkflow.follow(pid, session_id: id)
+        end)
+
+      {title, seed} ->
+        FakeTaskSession.start(ctx.editor, title, seed)
     end)
 
     _ = EditorCase.editor_state(ctx)

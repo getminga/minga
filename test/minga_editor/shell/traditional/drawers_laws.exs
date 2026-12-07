@@ -33,9 +33,10 @@ defmodule MingaEditor.Shell.Traditional.DrawersLaws do
   end
 
   defp close_tasks do
-    trie = Minga.Keymap.Scope.Tasks.keymap(:normal, %{})
-    {:prefix, prefix} = Minga.Keymap.Bindings.lookup(trie, {?], 0})
     {tasks, nil} = Drawers.open(%Drawers{}, :tasks)
+    tasks = Drawers.show(tasks, {:diff, "task", 1})
+    trie = Minga.Keymap.Scope.Tasks.keymap(:normal, tasks_view: tasks.view)
+    {:prefix, prefix} = Minga.Keymap.Bindings.lookup(trie, {?], 0})
     pending = Drawers.await_key(tasks, prefix)
     command = Minga.Keymap.Bindings.lookup(pending.prefix, {?h, 0})
     {closed, nil} = Drawers.close(pending, :tasks)

@@ -34,6 +34,8 @@ func zoneIDTasksDrawerRow(id string) string { return "tasks-drawer-row:" + id }
 
 func zoneIDTasksDrawerAction(id, key string) string { return "tasks-drawer-action:" + id + ":" + key }
 
+func zoneIDTasksOutputAction(key string) string { return "tasks-output-action:" + key }
+
 func zoneIDTasksDrawerEmptyAction(index int) string {
 	return "tasks-drawer-empty-action:" + strconv.Itoa(index)
 }
@@ -241,12 +243,29 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 	label := []string{sanitizeTerminalText(drawer.ViewTitle)}
 	if drawer.View == tasks.DiffView && drawer.ViewTitle != "" {
 		label = requestLabelLines(drawer.ViewTitle, budget)
+	} else if drawer.View != tasks.ListView {
+		summary, reference, _ := strings.Cut(drawer.ViewTitle, "\n")
+		label = []string{sanitizeTerminalText(summary)}
+		// Keep at least one reading row at compact heights; a long goal
+		// or reference must never consume the whole document viewport.
+		refLines := requestLabelLines(reference, budget)
+		room := max(height-2, 0)
+		if len(refLines) > room && room > 0 {
+			refLines[room-1] = clipWithEllipsis(refLines[room-1]+"…", budget)
+		}
+		label = append(label, takeLines(refLines, room)...)
 	}
 	lines := make([]string, 0, min(len(label), height))
 	complete := len(label) <= height
 	for index, part := range takeLines(label, height) {
 		complete = complete && displayWidth(part) <= budget
-		title := padTo(inset+base.Bold(true).Render(clipWithEllipsis(part, budget)), width, base)
+		titleStyle := base.Bold(true)
+		if drawer.View != tasks.DiffView && index == 0 && len(drawer.Counts) == 1 {
+			if state, ok := generated.SpineStateFromWire(drawer.Counts[0].State); ok {
+				titleStyle = titleStyle.Foreground(p.Role(state.Token().Role))
+			}
+		}
+		title := padTo(inset+titleStyle.Render(clipWithEllipsis(part, budget)), width, base)
 		if drawer.View == tasks.DiffView && complete && index == len(label)-1 && part != "" {
 			title = m.zones.Mark(tasksDrawerWitnessZone, title)
 		}
@@ -492,6 +511,14 @@ func (m Model) tasksDrawerBottomBorder(drawer generated.GuiTasksDrawerFields, wi
 			hintKey = key.Foreground(p.PopupText())
 		}
 		part := hintKey.Render(sanitizeTerminalText(hint.Key)) + label.Render(gap(drawerKeyToHint)+sanitizeTerminalText(hint.Label))
+		if drawer.View != tasks.ListView && drawer.View != tasks.DiffView {
+			switch hint.Key {
+			case "r", "f", "↩", "q":
+				part = m.zones.Mark(zoneIDTasksOutputAction(hint.Key), part)
+			}
+			parts = append(parts, part)
+			continue
+		}
 		switch hint.Key {
 		case "q":
 			part = m.zones.Mark(tasksDrawerCloseZone, part)
@@ -586,6 +613,10 @@ func (m Model) presentedTasksHandler(layers []*lipgloss.Layer) (func(tea.MouseCl
 			for index, action := range drawer.Empty.Actions {
 				add(zoneIDTasksDrawerEmptyAction(index), target{command: action.ID})
 			}
+		}
+	} else if drawer.View != tasks.DiffView {
+		for _, hint := range drawer.Hints {
+			add(zoneIDTasksOutputAction(hint.Key), target{key: hint.Key, offer: drawer.KeyOffer})
 		}
 	}
 	claim := m.presentedClick

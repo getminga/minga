@@ -173,4 +173,95 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert Enum.all?(output.view_lines, &(byte_size(&1) <= 16_384 + 3))
     assert is_binary(TasksDrawerEncoder.encode_command(output))
   end
+
+  test "retained results preserve long text across reading rows and report omitted output" do
+    pid = self()
+    long = String.duplicate("α  β ", 4000) <> "exact tail"
+    tasks = Tasks.follow(Tasks.new(), pid, 0, title: "Run checks")
+
+    tasks =
+      Enum.reduce(0..5, tasks, fn index, acc ->
+        result = if index == 5, do: long, else: "result #{index}"
+
+        Tasks.observe(
+          acc,
+          pid,
+          {:tool_ended,
+           %MingaAgent.Event.ToolEnd{
+             tool_call_id: Integer.to_string(index),
+             name: "tool#{index}",
+             outcome: :complete,
+             result: result
+           }},
+          index
+        )
+      end)
+
+    {:ok, entry} = Tasks.fetch(tasks, pid)
+    assert entry.output_omitted?
+    assert [_, _, _, _, {"tool5", retained}] = MingaEditor.Agent.Tasks.Entry.outputs(entry)
+    lines = TasksDrawerBuilder.output_lines(entry)
+    refute "result 0" in lines
+    assert Enum.any?(lines, &String.contains?(&1, "omitted"))
+
+    displayed =
+      lines
+      |> Enum.drop_while(&(&1 != "$ tool5"))
+      |> tl()
+      |> Enum.take_while(&(&1 != ""))
+      |> Enum.join()
+
+    assert displayed == retained
+    assert String.ends_with?(displayed, "exact tail")
+    assert MingaEditor.Agent.TaskOutput.text(entry) =~ retained
+  end
+
+  test "native output keeps logical lines and terminal output wraps at its reported width without splitting graphemes" do
+    alias MingaEditor.Agent.TaskOutput
+    alias MingaEditor.Agent.Tasks.Entry
+
+    grapheme = "e\u0301"
+    result = String.duplicate(grapheme, 81)
+    entry = Entry.new(self(), 1, 0)
+    entry = Entry.observe(entry, {:error, result}, 1)
+
+    assert [{"Failure:", []}, {^result, []}] = TaskOutput.rows(entry)
+
+    for width <- [76, 116] do
+      [{"Failure:", []} | rows] = TaskOutput.rows(entry, nil, width)
+      lines = Enum.map(rows, &elem(&1, 0))
+      assert Enum.join(lines) == result
+      assert Enum.all?(lines, &(String.length(&1) <= width))
+      assert Enum.flat_map(lines, &String.graphemes/1) == String.graphemes(result)
+    end
+  end
+
+  test "five newline-heavy retained results still encode with each final text intact" do
+    pid = self()
+    tasks = Tasks.follow(Tasks.new(), pid, 0, title: "Run checks")
+
+    tasks =
+      Enum.reduce(1..5, tasks, fn index, acc ->
+        result = String.duplicate("\n", 16_000) <> "tail #{index}"
+
+        Tasks.observe(
+          acc,
+          pid,
+          {:tool_ended,
+           %MingaAgent.Event.ToolEnd{
+             tool_call_id: Integer.to_string(index),
+             name: "shell",
+             outcome: :complete,
+             result: result
+           }},
+          index
+        )
+      end)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    [row] = TasksDrawerBuilder.row_ids(tasks)
+    output = TasksDrawerBuilder.build(tasks, Drawers.show(drawers, {:output, row}), 6, true, nil)
+    for index <- 1..5, do: assert("tail #{index}" in output.view_lines)
+    assert is_binary(TasksDrawerEncoder.encode_command(output))
+  end
 end

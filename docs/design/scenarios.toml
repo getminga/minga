@@ -1721,12 +1721,13 @@ status = "designed"
 boards = { macos = "Batch2_minga_task_output.dc.html", tui = "Batch2_minga_task_output.dc.html" }
 exits = [
   { key = "r", click = "Retry", to = "minga.tasks.working" },
-  { key = "f (planned)", click = "Ask Minga to fix (planned)", to = "minga.conversation" },
-  { key = "↩", click = "file:line link (planned)", to = "edit.plain", note = "target: exact offered local location, independent of OSC 8; shipped Enter opens the first matching reference" },
-  { key = "]] / [[", click = "", to = "minga.task.output", note = "next or previous failure" },
-  { key = "q", click = "close", to = "minga.tasks.list" },
+  { key = "f", click = "Ask Minga to fix", to = "minga.conversation" },
+  { key = "↩", click = "Open file:line", to = "edit.plain", note = "opens the exact named local reference from the retained record" },
+  { key = "j / k", click = "", to = "minga.task.output", keyboard_only = "scrolls the retained result and advances the offered source location" },
+  { key = "]] / [[", click = "", to = "minga.task.output", keyboard_only = "moves to the next or previous local reference" },
+  { key = "q", click = "Back", to = "minga.tasks.list" },
 ]
-notes = "Opened with o on a failed or waiting row. The target is a read-only buffer with highlighted failures and exact in-editor reference actions, not external hyperlinks. Today's Tasks drawer has a first-match Enter shortcut, not per-reference actions. The shared output matcher is planned in Runs S1 (#4389). Ask Minga to fix with the output attached is planned, not bound in the shipped drawer."
+notes = "Opened with o on a task row. The read-only *minga-output* record names the actual retained tool result, settlement and any omitted earlier output. Enter and its pointer control open the named local file:line; f places the exact retained record in the originating task's unsent draft. Only applicable actions are offered. Complete command-stream retention belongs to Runs S1 (#4389)."
 
 [[scenario]]
 id = "minga.review.keep_all.confirm"

@@ -153,9 +153,12 @@ defmodule Minga.Test.KeyGrammar do
                              do: [agent_start_remedy: remedy]
 
   # Contexts a scope keymap is evaluated under.
-  # The Agent scope adds a remedy binding while a failed start offers one, the picker adds ⌃V for sources whose selection shows in the focused window and ⌃T for sources of files that can be pinned, and a prompt with a list adds list movement; other scopes ignore the context.
+  # The Agent scope adds a remedy binding while a failed start offers one, the picker adds ⌃V for sources whose selection shows in the focused window and ⌃T for sources of files that can be pinned, a prompt with a list adds list movement, and Tasks adds recovery bindings in its output view; other scopes ignore the context.
   @scope_contexts [[] | @start_remedy_contexts] ++
-                    [[picker_split: true, picker_pin: true, prompt_list: true]]
+                    [
+                      [picker_split: true, picker_pin: true, prompt_list: true],
+                      [tasks_view: {:output, "task"}]
+                    ]
 
   # ── Overlays ────────────────────────────────────────────────────────────────
   #

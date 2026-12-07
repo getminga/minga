@@ -2,7 +2,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @moduledoc """
   Builds the tasks drawer's semantic model (`Minga.RenderModel.UI.TasksDrawer`) from the editor's tasks and the drawer's presentation state.
 
-  Pure: the caller supplies the tasks, drawer state, covered title and frame time.
+  The caller supplies the tasks, drawer state, covered title and frame time. TaskOutput shares the active record's captured source evidence with input dispatch.
   """
 
   alias Minga.Design.Tokens
@@ -12,6 +12,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.TaskFiles
+  alias MingaEditor.Agent.TaskOutput
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.Tasks.Starting
   alias MingaEditor.Agent.Tasks.Subagent
@@ -54,7 +55,6 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     {"]h", "next"},
     {"esc", "back"}
   ]
-  @output_hints [{"r", "retry"}, {"j/k", "scroll"}, {"q", "back"}]
 
   # The empty state (docs/design/surfaces.md, "Tasks"; board Batch1_minga_tasks_empty): what happened, why, next steps.
   @empty_title "No one's at the table yet."
@@ -76,8 +76,25 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @max_line_bytes 16_384
 
   @doc "Builds the drawer with the frame's effective keyboard focus and covered title."
-  @spec build(Tasks.t(), Drawers.t(), integer(), boolean(), String.t() | nil) :: TasksDrawer.t()
-  def build(%Tasks{} = tasks, %Drawers{} = drawers, now, focused?, covered_title)
+  @spec build(
+          Tasks.t(),
+          Drawers.t(),
+          integer(),
+          boolean(),
+          String.t() | nil,
+          map(),
+          TaskOutput.width()
+        ) ::
+          TasksDrawer.t()
+  def build(
+        %Tasks{} = tasks,
+        %Drawers{} = drawers,
+        now,
+        focused?,
+        covered_title,
+        conversations \\ %{},
+        width \\ nil
+      )
       when is_integer(now) do
     if Drawers.showing?(drawers, :tasks) do
       nodes = visible_nodes(tasks, drawers.task_filter)
@@ -95,7 +112,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         prompt: prompt(tasks, drawers.pending),
         empty: empty
       }
-      |> with_view(tasks, view, drawers.offset, now)
+      |> with_view(tasks, view, {drawers.offset, drawers.reference}, now, conversations, width)
       |> with_key_offer(drawers.pending)
     else
       TasksDrawer.hidden()
@@ -188,21 +205,9 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     end
   end
 
-  @doc "The lines a task's output view shows: each tool result in order, then the failure, if any, within `bound/1`."
+  @doc "The reading rows of a task's retained output record."
   @spec output_lines(Entry.t()) :: [String.t()]
-  def output_lines(%Entry{} = entry) do
-    results =
-      Enum.flat_map(Entry.outputs(entry), fn {name, result} ->
-        ["$ #{name}" | String.split(result, "\n")] ++ [""]
-      end)
-
-    failure = if entry.failure, do: String.split(entry.failure, "\n"), else: []
-
-    case results ++ failure do
-      [] -> ["Nothing has run yet."]
-      lines -> bound(lines)
-    end
-  end
+  def output_lines(%Entry{} = entry), do: Enum.map(TaskOutput.rows(entry), &elem(&1, 0))
 
   @doc "The identity of a tree node, as rows and clicks carry it."
   @spec row_id(Tasks.node_t()) :: String.t()
@@ -412,7 +417,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp hints(:list, %EmptyList{}, ""), do: [{"/", "Filter"} | @empty_hints]
   defp hints(:list, nil, ""), do: @list_hints
   defp hints({:diff, _row, _offer}, _empty, _query), do: @diff_hints
-  defp hints({:output, _row}, _empty, _query), do: @output_hints
+  defp hints({:output, _row}, _empty, _query), do: []
 
   @spec list_empty([Tasks.node_t()], Drawers.t()) :: EmptyList.t() | nil
   defp list_empty([], %Drawers{task_filter: ""} = drawers), do: empty_list(drawers.empty_selected)
@@ -444,19 +449,68 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     end
   end
 
-  @spec with_view(TasksDrawer.t(), Tasks.t(), Drawers.view(), non_neg_integer(), integer()) ::
+  @spec with_view(
+          TasksDrawer.t(),
+          Tasks.t(),
+          Drawers.view(),
+          TaskOutput.position(),
+          integer(),
+          map(),
+          TaskOutput.width()
+        ) ::
           TasksDrawer.t()
-  defp with_view(drawer, tasks, {:diff, row, offer}, offset, now) do
+  defp with_view(drawer, tasks, {:diff, row, offer}, {offset, _}, now, _conversations, _width) do
     entry = entry_for(tasks, row)
     set_view(%{drawer | key_offer: offer}, :diff, entry, diff_lines(entry), offset, now)
   end
 
-  defp with_view(drawer, tasks, {:output, row}, offset, now) do
+  defp with_view(drawer, tasks, {:output, row}, {offset, reference}, now, conversations, width) do
     entry = entry_for(tasks, row)
-    set_view(drawer, :output, entry, output_lines(entry), offset, now)
+    conversation = Map.get(conversations, entry.task_id)
+    rows = TaskOutput.rows(entry, conversation, width)
+    lines = Enum.map(rows, &elem(&1, 0))
+    offset = min(offset, max(length(lines) - 1, 0))
+    offer = TaskOutput.offer(entry, {offset, reference}, conversation, rows)
+    state = Entry.state(entry)
+
+    location =
+      case offer.location do
+        {path, _, line, _source_line} -> "Open #{path}:#{line}"
+        nil -> "No valid local file:line in the remaining output"
+      end
+
+    summary = if state == :failed, do: "◆ Failed", else: Entry.words(entry, now)
+    summary = "#{summary} · #{fit(Entry.title(entry))}"
+
+    summary =
+      if state == :failed and not offer.ask?, do: "#{summary} · Ask unavailable", else: summary
+
+    actions =
+      for {true, action} <- [
+            {offer.retry?, {"r", "Retry"}},
+            {offer.ask?, {"f", "Ask Minga to fix"}},
+            {not is_nil(offer.location), {"↩", "Open file:line"}}
+          ],
+          do: action
+
+    navigation = if drawer.focused?, do: [{"j/k", "scroll"}, {"q", "Back"}], else: [{"q", "Back"}]
+    hints = actions ++ navigation
+
+    %{
+      drawer
+      | name: TasksDrawer.output_buffer_name(),
+        title: "Read only",
+        counts: if(state, do: [{state, 1}], else: []),
+        hints: hints,
+        view: :output,
+        view_title: summary <> "\n" <> location,
+        view_lines: lines,
+        view_offset: offset,
+        key_offer: offer.identity
+    }
   end
 
-  defp with_view(drawer, _tasks, :list, _offset, _now), do: drawer
+  defp with_view(drawer, _tasks, :list, _position, _now, _conversations, _width), do: drawer
 
   @spec set_view(
           TasksDrawer.t(),
@@ -478,6 +532,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   end
 
   @spec with_key_offer(TasksDrawer.t(), Drawers.pending_stop() | nil) :: TasksDrawer.t()
+  defp with_key_offer(%TasksDrawer{view: :output} = drawer, _pending), do: drawer
+
   defp with_key_offer(%TasksDrawer{focused?: false} = drawer, _pending),
     do: %{drawer | key_offer: 0}
 
@@ -494,15 +550,12 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   defp with_key_offer(drawer, _pending), do: drawer
 
-  @spec view_title(:diff | :output, Entry.t(), integer()) :: String.t()
+  @spec view_title(:diff, Entry.t(), integer()) :: String.t()
   defp view_title(:diff, entry, _now) do
     request = Entry.request(entry) || Entry.words(entry, 0)
     title = "#{fit(Entry.title(entry))} · #{request}"
     if byte_size(title) <= @max_request_bytes, do: title, else: request
   end
-
-  defp view_title(:output, entry, now),
-    do: "#{fit(Entry.title(entry))} · #{fit(Entry.words(entry, now))}"
 
   @doc "Text cut to what a row shows: at most #{@max_text} characters, ending in an ellipsis when cut."
   @spec fit(String.t()) :: String.t()

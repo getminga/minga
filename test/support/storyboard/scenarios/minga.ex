@@ -494,15 +494,29 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.task.output",
-        start: [tasks: @settled_tasks],
-        reach: "1 SPC a a j j o",
+        start: [tasks: [{"Run the session test suite", :failed_output}]],
+        reach: "1 SPC a a o",
         recognize: &tasks_view?(&1, :output),
         checks: [
-          Check.new("the output shows the run and its failure", fn model ->
-            assert "Test run crashed" in model.ui.tasks_drawer.view_lines
-            model
-          end),
-          Check.new("retry is on r", &assert_keys_hinted(&1, ["r"]))
+          Check.new(
+            "the output names the retained command, exact location and failure",
+            fn model ->
+              drawer = model.ui.tasks_drawer
+              assert drawer.name == "*minga-output*"
+              assert model.ui.status_bar.data.file.name == drawer.name
+              assert drawer.view_title =~ "◆ Failed"
+              assert drawer.view_title =~ "test/ledger/search/project_search_test.exs:3"
+
+              assert "$ shell: mix test test/ledger/search/project_search_test.exs" in drawer.view_lines
+
+              assert "Test run crashed" in drawer.view_lines
+              model
+            end
+          ),
+          Check.new(
+            "all applicable recovery actions are taught",
+            &assert_keys_hinted(&1, ["r", "f", "↩", "q"])
+          )
         ]
       ),
       Entry.pending(
