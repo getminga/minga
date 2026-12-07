@@ -43,12 +43,14 @@ struct EncoderAgentQuestionTests {
         #expect(payload == Data([OP_GUI_ACTION, 0x6C, 1, 2, 3, 4, 5, 6, 7, 8, 2, code, 3]))
     }
 
-    @Test("A question action without an offer is not sent")
+    @Test("A question action without an offer is not sent; only its warning log reaches the wire")
     func rejectMissingOffer() {
         let wire = captureWire {
             #expect(!$0.send(.agentQuestionAction(offer: 0, step: 0, action: .decline, index: 0)).wasAccepted)
         }
-        #expect(wire.isEmpty)
+        let payloadSize = wire.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+        #expect(wire.count == 4 + payloadSize)
+        #expect(wire.dropFirst(4).first == OP_LOG_MESSAGE)
     }
 }
 
