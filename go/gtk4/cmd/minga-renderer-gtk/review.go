@@ -202,7 +202,7 @@ func (f *frontend) reviewKey(r rune, mods byte, repeated bool) bool {
 		return false
 	}
 	review, ok := f.scene.reviews[uint16(owner.WindowID)]
-	if !ok || owner.WindowID != uint32(review.Target.Window) {
+	if !ok || owner.WindowID != uint32(review.Target.Window) || review.EmptyActions > 0 {
 		return false
 	}
 	if repeated {
