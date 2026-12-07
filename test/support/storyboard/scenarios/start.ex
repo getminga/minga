@@ -29,7 +29,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           ),
           Check.new("recent projects are numbered from 1", &assert_numbered(&1, :projects)),
           Check.new("project rows name actual visit ages and associated work", fn model ->
-            assert [%{meta: "today · ◐ 1 working"}, %{meta: "yesterday"}, %{meta: "3 d ago"}] =
+            assert [%{meta: "today · ◐ 1 working"}, %{meta: "yesterday"}, %{meta: "last week"}] =
                      section(model, :projects).items
 
             model

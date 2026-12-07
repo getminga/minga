@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image/color"
+	"regexp"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -84,7 +85,7 @@ func (m Model) renderEmptyState(state protocol.EmptyState) []string {
 	if state.Path != "" {
 		header += gap(spaceLG) + lipgloss.NewStyle().Foreground(p.Muted()).Background(m.editorBackground()).Render(state.Path)
 	}
-	for _, line := range strings.Split(ansi.Wrap(header, max(width-homeInset.cols()-spaceLG.cols(), 1), "/"), "\n") {
+	for _, line := range wrapHomeStyles(header, max(width-homeInset.cols()-spaceLG.cols(), 1)) {
 		lines = append(lines, padExactWith(m.emptyBg().Render(gap(homeInset))+line, width, m.emptyBg()))
 	}
 	focusedStart, focusedEnd := 0, 0
@@ -216,7 +217,7 @@ func (m Model) homeRow(item protocol.EmptyStateItem, keyWidth int, width int, fo
 	// Wrap rather than discard a destination's distinguishing path or state.
 	// The entire marked row (including continuations) activates the same ID.
 	labelColumn := lipgloss.Width(prefix)
-	wrapped := strings.Split(ansi.Wrap(row, max(width-labelColumn-spaceLG.cols(), 1), "/"), "\n")
+	wrapped := wrapHomeStyles(row, max(width-labelColumn-spaceLG.cols(), 1))
 	for i, line := range wrapped {
 		if i == 0 {
 			line = prefix + line
@@ -226,6 +227,30 @@ func (m Model) homeRow(item protocol.EmptyStateItem, keyWidth int, width int, fo
 		wrapped[i] = padExactWith(line, width, base)
 	}
 	return m.zones.Mark(zoneIDEmptyStateItem(item.ID), strings.Join(wrapped, "\n"))
+}
+
+var homeSGR = regexp.MustCompile(`\x1b\[[0-9;:]*m`)
+
+// Wrap inserts newlines inside Lip Gloss style runs. Close each line and
+// reopen the active run on the next before adding independent styled padding.
+func wrapHomeStyles(text string, width int) []string {
+	lines := strings.Split(ansi.Wrap(text, width, "/"), "\n")
+	active := ""
+	for i, line := range lines {
+		lines[i] = active + line
+		for _, sgr := range homeSGR.FindAllString(line, -1) {
+			switch sgr {
+			case "\x1b[m", "\x1b[0m":
+				active = ""
+			default:
+				active += sgr
+			}
+		}
+		if active != "" {
+			lines[i] += ansi.ResetStyle
+		}
+	}
+	return lines
 }
 
 // homeText draws one header or section line at the inset.

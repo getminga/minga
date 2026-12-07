@@ -136,7 +136,7 @@ defmodule MingaEditor.Title do
   # The project home (no buffer behind the window) names itself and its project, not a missing file.
   defp buffer_or_home_context(%{
          workspace: %{
-           launchpad: %MingaEditor.State.Launchpad{root: root},
+           launchpad: %MingaEditor.State.Launchpad{root: root, launch_directory: directory},
            buffers: %{active: nil}
          }
        }) do
@@ -144,7 +144,11 @@ defmodule MingaEditor.Title do
       type: :buffer,
       display_name: MingaEditor.RenderModel.UI.EmptyStateBuilder.buffer_name(),
       filepath: "",
-      directory: if(root, do: Path.basename(root), else: "~"),
+      directory:
+        if(root,
+          do: Path.basename(root),
+          else: MingaEditor.RenderModel.UI.EmptyStateBuilder.display_path(directory)
+        ),
       dirty: false
     }
   end

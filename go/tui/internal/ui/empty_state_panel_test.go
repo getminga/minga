@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/port"
@@ -152,6 +154,45 @@ func TestRenderEmptyStateCompactKeepsFullSelectedDestination(t *testing.T) {
 		}
 	}
 	t.Fatal("selected recent file not rendered")
+}
+
+func TestRenderEmptyStateWrappedRowKeepsColors(t *testing.T) {
+	model := modelWithEmptyState(80, 24, returningUserEmptyState())
+	item := returningUserEmptyState().Sections[0].Items[0]
+	item.Detail = strings.Repeat("directory/", 9) + "distinct-parent"
+	for _, focused := range []bool{true, false} {
+		row := model.homeRow(item, 1, 80, focused)
+		lines := strings.Split(row, "\n")
+		canvas := lipgloss.NewCanvas(80, len(lines))
+		uv.NewStyledString(row).Draw(canvas, canvas.Bounds())
+		bg, fg := model.editorBackground(), model.palette().Muted()
+		if focused {
+			bg, fg = model.palette().Selection(), model.palette().SelectionText()
+		}
+		found := false
+		for y, line := range lines {
+			plain := ansi.Strip(line)
+			if pos := strings.Index(plain, "distinct-parent"); pos >= 0 {
+				if y == 0 {
+					t.Fatal("fixture did not wrap")
+				}
+				found = true
+				for x := range 80 {
+					cell := canvas.CellAt(x, y)
+					if cell == nil || hexColor(cell.Style.Bg, "") != hexColor(bg, "") {
+						t.Fatalf("focused=%v continuation column %d lost row background", focused, x)
+					}
+				}
+				cell := canvas.CellAt(ansi.StringWidth(plain[:pos]), y)
+				if hexColor(cell.Style.Fg, "") != hexColor(fg, "") {
+					t.Fatalf("focused=%v continuation lost detail foreground", focused)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("wrapped detail missing")
+		}
+	}
 }
 
 func TestEmptyStateMouseActivatesLateFocusedRowAtCompactHeight(t *testing.T) {

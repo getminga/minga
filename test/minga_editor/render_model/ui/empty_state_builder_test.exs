@@ -150,6 +150,34 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
            ]
   end
 
+  @tag :tmp_dir
+  test "a symlinked recent project counts its canonical working tasks", %{tmp_dir: dir} do
+    project = Path.join(dir, "project")
+    alias_root = Path.join(dir, "alias")
+    File.mkdir_p!(project)
+    File.ln_s!(project, alias_root)
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(project)
+    now = System.os_time(:second)
+
+    lp =
+      home(
+        project_root: nil,
+        place: :outside,
+        projects: [alias_root],
+        project_visits: [{alias_root, now - 7 * 86_400}]
+      )
+
+    entry =
+      MingaEditor.Agent.Tasks.Entry.new(self(), 1, now)
+      |> MingaEditor.Agent.Tasks.Entry.observe({:status_changed, :thinking}, now)
+
+    context = ctx(lp)
+    context = put_in(context.intent.frame.home_tasks, [{"task", entry, canonical_root}])
+
+    assert [%{label: "alias", meta: "last week · ◐ 1 working"}] =
+             section(EmptyStateBuilder.build(context), :projects).items
+  end
+
   test "a recent project with unsaved text waiting says so on its row" do
     lp =
       home(project_root: nil, place: :outside, projects: ["/work/minga", "/work/notes"])

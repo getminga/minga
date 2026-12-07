@@ -185,7 +185,13 @@ defmodule MingaEditor.TitleTest do
           editing: VimState.new(),
           buffers: %Buffers{},
           launchpad:
-            MingaEditor.State.Launchpad.new(place: :outside, recents: [], projects: [], git: nil),
+            MingaEditor.State.Launchpad.new(
+              place: :outside,
+              launch_directory: "/work/loose",
+              recents: [],
+              projects: [],
+              git: nil
+            ),
           windows: %Windows{
             tree: WindowTree.new(1),
             map: %{1 => home_window},
@@ -197,6 +203,7 @@ defmodule MingaEditor.TitleTest do
       }
 
       assert Title.format(state, "{filename} - Minga") == "*home* - Minga"
+      assert Title.format(state, "{directory}") == "/work/loose"
       refute Title.format_gui(state) =~ "no file"
     end
 

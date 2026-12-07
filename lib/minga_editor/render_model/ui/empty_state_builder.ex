@@ -190,7 +190,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           meta:
             join_meta([
               project_age(Map.get(visits, root)),
-              working_meta(Map.get(counts, root, 0)),
+              working_meta(Map.get(counts, Map.fetch!(home.canonical_projects, root), 0)),
               if(Launchpad.waiting?(home, root), do: "unsaved text to recover", else: "")
             ]),
           jump_key: Integer.to_string(i)
@@ -209,6 +209,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     case days do
       0 -> "today"
       1 -> "yesterday"
+      days when days in 7..13 -> "last week"
       _ -> "#{days} d ago"
     end
   end

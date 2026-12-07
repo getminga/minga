@@ -1135,7 +1135,7 @@ defmodule Minga.Test.Storyboard.Session do
       recents: [],
       git: nil,
       launch_directory: System.user_home!(),
-      project_visits: [{root, now}, {previous, now - 90_000}, {older, now - 270_000}]
+      project_visits: [{root, now}, {previous, now - 90_000}, {older, now - 7 * 86_400}]
     ]
   end
 

@@ -33,6 +33,7 @@ defmodule MingaEditor.State.Launchpad do
           recents: [String.t()],
           recent_visits: %{String.t() => non_neg_integer() | nil},
           projects: [String.t()],
+          canonical_projects: %{String.t() => String.t()},
           project_visits: %{String.t() => non_neg_integer() | nil},
           focused_id: String.t() | nil,
           pending_g?: boolean(),
@@ -47,6 +48,7 @@ defmodule MingaEditor.State.Launchpad do
             recents: [],
             recent_visits: %{},
             projects: [],
+            canonical_projects: %{},
             project_visits: %{},
             focused_id: nil,
             pending_g?: false,
@@ -76,6 +78,7 @@ defmodule MingaEditor.State.Launchpad do
       end)
 
     projects = Keyword.get_lazy(opts, :projects, fn -> Enum.map(project_visits, &elem(&1, 0)) end)
+    projects = Enum.take(projects, @max_rows)
 
     home = %__MODULE__{
       place: place,
@@ -93,7 +96,8 @@ defmodule MingaEditor.State.Launchpad do
       recents: Enum.take(recents, @max_rows),
       recent_visits: visits |> Enum.take(@max_rows) |> Map.new(),
       project_visits: project_visits |> Enum.take(@max_rows) |> Map.new(),
-      projects: Enum.take(projects, @max_rows)
+      projects: projects,
+      canonical_projects: Map.new(projects, &{&1, canonical(&1)})
     }
 
     %{home | focused_id: List.first(item_ids(home, []))}
