@@ -7,6 +7,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
 
   alias Minga.Config.Options
   alias MingaAgent.DraftImages
+  alias MingaAgent.Session
   alias Minga.Events.LogMessageEvent
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
@@ -93,6 +94,73 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     )
 
     assert DraftImages.empty?(draft_images(ctx))
+  end
+
+  describe "sending" do
+    test "a model without image input refuses, names the fix, and keeps the draft", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      set_images(ctx, nil, false)
+      paste(ctx, write_png(dir, "shot.png"))
+      await_markers(ctx, 1)
+      draft = prompt(ctx)
+
+      send_key_sync(ctx, 13, 0x08)
+
+      message =
+        "Not sent: this model doesn't accept images (1 attached) · SPC a m to change model"
+
+      assert minibuffer(ctx) =~ "Not sent: this model doesn't accept images (1 attached)"
+      assert_logged(:warning, message)
+      assert prompt(ctx) == draft
+    end
+
+    test "the model receives text and images interleaved, and the transcript shows labels", %{
+      editor_ctx: ctx,
+      session: session,
+      dir: dir
+    } do
+      set_images(ctx, session, true)
+      send_keys_sync(ctx, "Compare ")
+      paste(ctx, write_png(dir, "a.png"))
+      await_markers(ctx, 1)
+      send_keys_sync(ctx, "with ")
+      paste(ctx, write_png(dir, "b.png"))
+      await_markers(ctx, 2)
+
+      send_key_sync(ctx, 13, 0x08)
+
+      wait_until(ctx, fn _state -> prompt(ctx) == "" end,
+        max_attempts: 500,
+        interval_ms: 20,
+        message: "expected the message to be sent"
+      )
+
+      user =
+        Enum.find(Session.messages(session), &match?({:user, _text, _images}, &1)) ||
+          flunk("expected a user message with images: #{inspect(Session.messages(session))}")
+
+      assert {:user, "Compare [Image 1] with [Image 2] ", [_, _]} = user
+      assert DraftImages.empty?(draft_images(ctx))
+    end
+  end
+
+  defp set_images(%{editor: editor}, session, images?) do
+    selection =
+      MingaAgent.Test.ModelSelectionFixture.selection(
+        capabilities: %{tools: true, images: images?, streaming: true}
+      )
+
+    if session, do: :sys.replace_state(session, &%{&1 | model_selection: selection})
+
+    :sys.replace_state(editor, fn state ->
+      ui = state.workspace.agent_ui
+      ui = %{ui | connection: %{ui.connection | model_selection: selection}}
+      Workflow.install_agent_ui(state, ui)
+    end)
+
+    :ok
   end
 
   defp write_png(dir, name) do
