@@ -24,7 +24,7 @@ means = "Your edits, cursor, messages, and your strand in the gutter"
 id = "minga"
 slot = 0x71
 source = "agent.minga_fg"
-means = "Minga, its cursor tag, its changes, the light twist strand, the working orbit"
+means = "Minga, its changes, the light twist strand, the working orbit"
 
 [[color_roles]]
 id = "minga_shade"

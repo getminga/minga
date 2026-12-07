@@ -14,7 +14,7 @@ Each colour is a theme role, and each role means one thing. Themes choose the va
 | Role | Means | catppuccin_frappe (default) |
 |---|---|---|
 | you | Your edits, your cursor, your messages | `#8CAAEE` |
-| minga | Minga, its cursor, its changes, the light twist strand | `#CA9EE6` |
+| minga | Minga, its changes, the light twist strand | `#CA9EE6` |
 | minga_shade | The twist's shade strand (derived: minga mixed over the background) | derived |
 | you_shade | Your opposite strand inside Minga's twist | derived |
 | minga_kept | The dim strand of a kept Minga change | derived |

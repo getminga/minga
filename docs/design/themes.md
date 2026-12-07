@@ -22,7 +22,7 @@ Every role below is a token in `docs/design_tokens.toml`. "Theme field" is the `
 | Role | Means | Theme field |
 |---|---|---|
 | you | Your edits, cursor, messages, your strand in the gutter | `agent.user_label` |
-| minga | Minga, its cursor tag, its changes, the light twist strand, the working orbit | `agent.minga_fg` |
+| minga | Minga, its changes, the light twist strand, the working orbit | `agent.minga_fg` |
 | minga_shade | The opposite strand in a pending twist | derived: minga mixed over surface at 25% |
 | you_shade | Your opposite strand inside a pending twist | derived: you mixed over surface at 23% |
 | minga_kept | The single strand left by a Keep | derived: minga mixed over surface at 75% |
