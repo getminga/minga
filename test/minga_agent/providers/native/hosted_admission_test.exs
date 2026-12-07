@@ -1,193 +1,255 @@
 defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
+  # Each request is built by ReqLLM's own provider encoder and captured from the on_finch_request hook.
   use ExUnit.Case, async: true
 
   alias MingaAgent.ModelSelection.Policy.Limits
   alias MingaAgent.ModelSelection.Policy.RequestCapacity
   alias MingaAgent.Providers.Native.HostedAdmission
+  alias MingaAgent.Providers.Native.HostedAdmission.Refused
+  alias ReqLLM.Context
+  alias ReqLLM.Message.ContentPart
 
-  @sample_messages [%{role: "user", content: "Hello"}]
+  @specs %{
+    anthropic: "anthropic:claude-sonnet-4-5",
+    openai: "openai:gpt-4o",
+    openai_codex: "openai_codex:gpt-5.1-codex"
+  }
 
-  defp permissive_limits do
-    {:ok, limits} =
-      Limits.new(%{context: 1_000_000, input: 500_000, output: 100_000, request_output: 4_096})
+  # Port 9 (discard) is never contacted: every test either stops the build or refuses it.
+  @base_opts [
+    api_key: "sk-test",
+    max_tokens: 4_096,
+    max_retries: 0,
+    base_url: "http://127.0.0.1:9"
+  ]
 
+  defp limits(attrs) do
+    {:ok, limits} = Limits.new(Map.new(attrs))
     limits
   end
 
-  defp restrictive_limits do
-    {:ok, limits} = Limits.new(%{context: 10, input: 5, output: 10, request_output: 4_096})
-    limits
-  end
+  defp permissive_limits,
+    do: limits(context: 1_000_000, input: 500_000, output: 100_000, request_output: 4_096)
 
-  defp encoded_request(messages), do: JSON.encode!(%{messages: messages, tools: []})
+  # Builds the request through ReqLLM, then hands the hook the exact Finch request it would send.
+  defp outbound(provider, messages, opts \\ []) do
+    test = self()
 
-  # Measures a request through assess/6 and returns its upper-bound token count.
-  defp measured(messages, tools, provider) do
-    authorize = fn digest, evidence ->
-      send(self(), {:assessed, digest, evidence})
-      :ok
+    capture = fn %Finch.Request{} = request ->
+      send(test, {:outbound, request})
+      raise Refused, reason: :captured
     end
 
-    :ok = HostedAdmission.assess(permissive_limits(), 4_096, messages, tools, provider, authorize)
-    assert_receive {:assessed, digest, %RequestCapacity{input: {:upper_bound, tokens}}}
-    {tokens, digest}
+    opts =
+      @base_opts
+      |> Keyword.merge(route_opts(provider))
+      |> Keyword.merge(opts)
+      |> Keyword.put(:on_finch_request, capture)
+
+    assert {:error,
+            {:http_streaming_failed, {:build_request_failed, %Refused{reason: :captured}}}} =
+             ReqLLM.stream_text(Map.fetch!(@specs, provider), messages, opts)
+
+    assert_received {:outbound, request}
+    request
   end
 
-  defp screenshot(fill),
-    do: ReqLLM.Message.ContentPart.image(:binary.copy(<<fill>>, 600_000), "image/png")
+  # Codex accepts only OAuth credentials; these are synthetic and never sent.
+  defp route_opts(:openai_codex),
+    do: [provider_options: [access_token: "test-token", chatgpt_account_id: "test-account"]]
 
-  defp with_image(image) do
+  defp route_opts(_provider), do: []
+
+  defp assessed(provider, messages, opts \\ [], limits \\ permissive_limits()) do
+    request = outbound(provider, messages, opts)
+    test = self()
+
+    authorize = fn digest, evidence ->
+      send(test, {:assessed, digest, evidence})
+      if evidence.decision == :ok, do: :ok, else: evidence.decision
+    end
+
+    result = HostedAdmission.assess(limits, request.body, provider, authorize)
+    assert_receive {:assessed, digest, evidence}
+    {result, digest, evidence, request}
+  end
+
+  defp tokens(provider, messages, opts \\ []) do
+    {:ok, _digest, %RequestCapacity{input: {:upper_bound, tokens}}, _request} =
+      assessed(provider, messages, opts)
+
+    tokens
+  end
+
+  defp user(text), do: [Context.user(text)]
+
+  defp screenshot(fill), do: ContentPart.image(:binary.copy(<<fill>>, 600_000), "image/png")
+
+  defp with_image(image),
+    do: [%ReqLLM.Message{role: :user, content: [ContentPart.text("what is this?"), image]}]
+
+  defp tool(description) do
+    ReqLLM.Tool.new!(
+      name: "read_file",
+      description: description,
+      parameter_schema: [path: [type: :string, required: true, doc: "Path to read"]],
+      callback: fn _ -> {:ok, ""} end
+    )
+  end
+
+  describe "the measured request" do
+    test "is the exact body ReqLLM sends: its digest and size match the outbound bytes" do
+      {:ok, digest, evidence, request} = assessed(:anthropic, user("Hello"))
+      body = IO.iodata_to_binary(request.body)
+
+      assert digest == :crypto.hash(:sha256, body)
+      assert evidence.input == {:upper_bound, HostedAdmission.upper_bound_tokens(body)}
+    end
+
+    test "includes advertised tool schemas" do
+      without = tokens(:anthropic, user("Hello"))
+
+      with_tool =
+        tokens(:anthropic, user("Hello"), tools: [tool(String.duplicate("Reads. ", 600))])
+
+      assert with_tool - without > 2_000
+    end
+
+    test "grows with large tool-call arguments and results, escaped JSON and Unicode" do
+      small = tokens(:openai, tool_round(%{"path" => "a"}, "ok"))
+
+      large =
+        tokens(
+          :openai,
+          tool_round(
+            %{"path" => String.duplicate("x", 20_000)},
+            String.duplicate("\"é\\n", 5_000)
+          )
+        )
+
+      assert large - small > 15_000
+    end
+
+    test "includes the system instructions" do
+      plain = tokens(:anthropic, user("Hello"))
+
+      instructed =
+        tokens(
+          :anthropic,
+          [Context.system(String.duplicate("Be careful. ", 1_000))] ++ user("Hello")
+        )
+
+      assert instructed - plain > 5_000
+    end
+  end
+
+  defp tool_round(arguments, result) do
+    call = ReqLLM.ToolCall.new("call_1", "read_file", JSON.encode!(arguments))
+
     [
-      %ReqLLM.Message{
-        role: :user,
-        content: [ReqLLM.Message.ContentPart.text("what is this?"), image]
-      }
+      Context.user("read it"),
+      Context.assistant("", tool_calls: [call]),
+      Context.tool_result("call_1", "read_file", result)
     ]
   end
 
   describe "images" do
     test "count the documented per-image maximum on Anthropic and OpenAI routes, not their bytes" do
-      text_only = [
-        %ReqLLM.Message{role: :user, content: [ReqLLM.Message.ContentPart.text("what is this?")]}
-      ]
+      text_only = [%ReqLLM.Message{role: :user, content: [ContentPart.text("what is this?")]}]
 
       for {provider, bound} <- [anthropic: 4_784, openai: 48_169] do
-        {base, _} = measured(text_only, [], provider)
-        {tokens, _} = measured(with_image(screenshot(1)), [], provider)
-        assert (tokens - base) in bound..(bound + 128)
+        base = tokens(provider, text_only)
+        with_image = tokens(provider, with_image(screenshot(1)))
+        assert (with_image - base) in bound..(bound + 128)
       end
     end
 
     test "keep the byte measure on routes without a documented maximum" do
-      {tokens, _} = measured(with_image(screenshot(1)), [], :openai_codex)
-      assert tokens > 400_000
+      assert tokens(:openai_codex, with_image(screenshot(1))) > 400_000
     end
 
     test "still change the digest when only the image bytes differ" do
-      {_, first} = measured(with_image(screenshot(1)), [], :anthropic)
-      {_, second} = measured(with_image(screenshot(2)), [], :anthropic)
+      {:ok, first, _, _} = assessed(:anthropic, with_image(screenshot(1)))
+      {:ok, second, _, _} = assessed(:anthropic, with_image(screenshot(2)))
       refute first == second
     end
 
     test "a 600 KB screenshot is admitted within a 200k context on Anthropic" do
-      {:ok, limits} =
-        Limits.new(%{context: 200_000, input: 200_000, output: 64_000, request_output: 4_096})
+      limits = limits(context: 200_000, input: 200_000, output: 64_000, request_output: 4_096)
 
-      authorize = fn _digest, %RequestCapacity{decision: decision} ->
-        if decision == :ok, do: :ok, else: decision
-      end
-
-      assert :ok =
-               HostedAdmission.assess(
-                 limits,
-                 4_096,
-                 with_image(screenshot(1)),
-                 [],
-                 :anthropic,
-                 authorize
-               )
+      assert {:ok, _, %{decision: :ok}, _} =
+               assessed(:anthropic, with_image(screenshot(1)), [], limits)
     end
   end
 
-  describe "tool declarations" do
-    test "add their encoded schemas to the measured size" do
-      tool =
-        ReqLLM.Tool.new!(
-          name: "read_file",
-          description: String.duplicate("Reads a file from the project. ", 200),
-          parameter_schema: [path: [type: :string, required: true, doc: "Path to read"]],
-          callback: fn _ -> {:ok, ""} end
+  describe "output cap" do
+    test "is the cap the encoded body carries on Anthropic and OpenAI" do
+      for provider <- [:anthropic, :openai] do
+        {:ok, _, evidence, _} = assessed(provider, user("Hello"), max_tokens: 2_048)
+        assert evidence.output_cap == {:encoded, 2_048}
+      end
+    end
+
+    test "is recorded as unenforced on Codex, whose encoder strips it" do
+      {:ok, _, evidence, request} = assessed(:openai_codex, user("Hello"), max_tokens: 2_048)
+
+      refute IO.iodata_to_binary(request.body) =~ "max_output_tokens"
+      assert evidence.output_cap == :unenforced
+    end
+
+    test "refuses a capless body on a route that should carry one" do
+      body = JSON.encode!(%{messages: [%{role: "user", content: "Hello"}]})
+
+      assert {:error, {:request_admission_refused, :missing_output_cap}} =
+               HostedAdmission.assess(permissive_limits(), body, :anthropic, &decision/2)
+    end
+  end
+
+  describe "unmeasurable bodies" do
+    test "a non-JSON body is a failed acquisition, not a fit" do
+      assert {:error,
+              {:request_admission_refused, {:count_acquisition_failed, :invalid_request_body}}} =
+               HostedAdmission.assess(permissive_limits(), "not json", :openai, &decision/2)
+    end
+
+    test "a streamed body is unknown, not a fit" do
+      assert {:error, {:request_admission_refused, {:unknown_input_size, :streamed_body}}} =
+               HostedAdmission.assess(permissive_limits(), {:stream, []}, :openai, &decision/2)
+    end
+  end
+
+  describe "finch_hook/3 in ReqLLM's build" do
+    test "a refusal stops the build before transport and normalizes to Minga's refusal" do
+      hook =
+        HostedAdmission.finch_hook(
+          limits(context: 10, input: 5, output: 10, request_output: 4_096),
+          :anthropic,
+          &decision/2
         )
 
-      {without, _} = measured(@sample_messages, [], :anthropic)
-      {with_tool, _} = measured(@sample_messages, [tool], :anthropic)
-      assert with_tool - without > 2_000
+      opts = Keyword.put(@base_opts, :on_finch_request, hook)
+      assert {:error, reason} = ReqLLM.stream_text(@specs.anthropic, user("Hello"), opts)
+
+      assert {:request_admission_refused, :input_limit_exceeded} =
+               HostedAdmission.normalize_error(reason)
+    end
+
+    test "an admitted request is returned unchanged" do
+      request = outbound(:anthropic, user("Hello"))
+      hook = HostedAdmission.finch_hook(permissive_limits(), :anthropic, &decision/2)
+      assert hook.(request) === request
     end
   end
 
-  describe "upper_bound_tokens/1" do
-    test "empty body returns 0" do
-      assert HostedAdmission.upper_bound_tokens("") == 0
-    end
+  test "normalize_error/1 leaves other failures alone" do
+    assert HostedAdmission.normalize_error(:timeout) == :timeout
 
-    test "small JSON body returns a proportional upper bound" do
-      body = JSON.encode!(@sample_messages)
-      tokens = HostedAdmission.upper_bound_tokens(body)
-
-      assert tokens == ceil(byte_size(body) / 2)
-      assert tokens > 0
-    end
-
-    test "large body scales linearly" do
-      body = String.duplicate("x", 10_000)
-      assert HostedAdmission.upper_bound_tokens(body) == 5_000
-    end
-
-    test "odd-length body rounds up" do
-      body = "abc"
-      assert HostedAdmission.upper_bound_tokens(body) == 2
-    end
+    assert {:http_streaming_failed, {:build_request_failed, %RuntimeError{}}} =
+             HostedAdmission.normalize_error(
+               {:http_streaming_failed, {:build_request_failed, %RuntimeError{}}}
+             )
   end
 
-  describe "assess/4" do
-    test "messages within budget return :ok" do
-      limits = permissive_limits()
-
-      authorize = fn _digest, %RequestCapacity{decision: :ok} ->
-        :ok
-      end
-
-      assert :ok = HostedAdmission.assess(limits, 4_096, @sample_messages, [], :openai, authorize)
-    end
-
-    test "messages exceeding capacity return an error" do
-      limits = restrictive_limits()
-
-      authorize = fn _digest, %RequestCapacity{decision: {:error, reason}} ->
-        {:error, reason}
-      end
-
-      assert {:error, {:request_admission_refused, _reason}} =
-               HostedAdmission.assess(limits, 4_096, @sample_messages, [], :openai, authorize)
-    end
-
-    test "digest is the SHA-256 of the JSON-encoded request" do
-      limits = permissive_limits()
-      expected_digest = :crypto.hash(:sha256, encoded_request(@sample_messages))
-
-      authorize = fn digest, _evidence ->
-        send(self(), {:digest, digest})
-        :ok
-      end
-
-      HostedAdmission.assess(limits, 4_096, @sample_messages, [], :openai, authorize)
-      assert_receive {:digest, ^expected_digest}
-    end
-
-    test "evidence carries the upper-bound measurement and encoded output cap" do
-      limits = permissive_limits()
-      expected_tokens = ceil(byte_size(encoded_request(@sample_messages)) / 2)
-
-      authorize = fn _digest, evidence ->
-        send(self(), {:evidence, evidence})
-        :ok
-      end
-
-      HostedAdmission.assess(limits, 2_048, @sample_messages, [], :openai, authorize)
-      assert_receive {:evidence, %RequestCapacity{} = evidence}
-      assert evidence.input == {:upper_bound, expected_tokens}
-      assert evidence.output_cap == {:encoded, 2_048}
-    end
-
-    test "authorize rejection reason propagates to the error tuple" do
-      limits = permissive_limits()
-
-      authorize = fn _digest, _evidence ->
-        {:error, :context_reservation_exceeded}
-      end
-
-      assert {:error, {:request_admission_refused, :context_reservation_exceeded}} =
-               HostedAdmission.assess(limits, 4_096, @sample_messages, [], :openai, authorize)
-    end
-  end
+  defp decision(_digest, %RequestCapacity{decision: :ok}), do: :ok
+  defp decision(_digest, %RequestCapacity{decision: refusal}), do: refusal
 end

@@ -1794,8 +1794,7 @@ defmodule MingaAgent.Providers.Native do
            ),
          context = Context.new(canonical_messages),
          :ok <- emit_context_usage(lctx, context),
-         {stream_opts, admission_step} = prepared_stream_opts(lctx, attempt, stream_opts),
-         :ok <- admission_step.(messages),
+         stream_opts = prepared_stream_opts(lctx, attempt, stream_opts),
          {:ok, stream_response} <-
            ReqLLMAdapter.stream(
              lctx.llm_client,
@@ -1805,8 +1804,8 @@ defmodule MingaAgent.Providers.Native do
            ) do
       {:ok, {context, stream_response}}
     else
-      other ->
-        other
+      {:error, reason} -> {:error, HostedAdmission.normalize_error(reason)}
+      other -> other
     end
   end
 
@@ -1832,8 +1831,7 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec prepared_stream_opts(loop_ctx(), Dispatch.t(), keyword()) ::
-          {keyword(), (term() -> :ok | {:error, term()})}
+  @spec prepared_stream_opts(loop_ctx(), Dispatch.t(), keyword()) :: keyword()
   defp prepared_stream_opts(
          %{selection: %{route: %{request_provider: :apple}}} = lctx,
          attempt,
@@ -1848,8 +1846,7 @@ defmodule MingaAgent.Providers.Native do
       authorize_prepared_dispatch(lctx.session_pid, attempt, digest, evidence)
     end
 
-    prepared = opts |> Keyword.delete(:cache) |> Keyword.put(:apple_admission, admission)
-    {prepared, &noop_admission/1}
+    opts |> Keyword.delete(:cache) |> Keyword.put(:apple_admission, admission)
   end
 
   # A contributed route receives its registry and the Session-owned identity of this exact dispatch.
@@ -1869,34 +1866,27 @@ defmodule MingaAgent.Providers.Native do
         purpose: :turn
       )
 
-    prepared =
-      opts
-      |> Keyword.put(:minga_conversation, conversation)
-      |> Keyword.put(:minga_reasoning, lctx.selection.policy.reasoning.effort)
-      |> Keyword.put(:inference_routes, lctx.inference_routes)
-
-    {prepared, &noop_admission/1}
+    opts
+    |> Keyword.put(:minga_conversation, conversation)
+    |> Keyword.put(:minga_reasoning, lctx.selection.policy.reasoning.effort)
+    |> Keyword.put(:inference_routes, lctx.inference_routes)
   end
 
   defp prepared_stream_opts(lctx, attempt, opts) do
-    limits = lctx.selection.policy.limits
-    output_tokens = Keyword.fetch!(opts, :max_tokens)
-
     authorize = fn digest, evidence ->
       authorize_prepared_dispatch(lctx.session_pid, attempt, digest, evidence)
     end
 
-    tools = Keyword.get(opts, :tools, [])
-    provider = lctx.selection.route.request_provider
+    hook =
+      HostedAdmission.finch_hook(
+        lctx.selection.policy.limits,
+        lctx.selection.route.request_provider,
+        authorize
+      )
 
-    admission = fn messages ->
-      HostedAdmission.assess(limits, output_tokens, messages, tools, provider, authorize)
-    end
-
-    {opts, admission}
+    # A cache hit would skip the HTTP hook, so hosted requests never read the response cache.
+    opts |> Keyword.delete(:cache) |> Keyword.put(:on_finch_request, hook)
   end
-
-  defp noop_admission(_messages), do: :ok
 
   @spec session_id(pid()) :: String.t() | nil
   defp session_id(session) when is_pid(session) do
