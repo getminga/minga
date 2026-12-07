@@ -12,9 +12,9 @@ defmodule Minga.Bench.AgentSandboxSpawn do
 
   ## Running
 
-      mix run bench/agent_sandbox_spawn.exs -- --reps 30 --output /tmp/agent_sandbox_spawn.json
+      XDG_DATA_HOME=$(mktemp -d) mix run bench/agent_sandbox_spawn.exs -- --reps 30 --output /tmp/agent_sandbox_spawn.json
 
-  Run it in the dev environment (the default sandbox backend is selected there; the test environment substitutes a passthrough). It prints a p50/p95 table and writes every raw sample as JSON.
+  Run it in the dev environment (the default sandbox backend is selected there; the test environment substitutes a passthrough). `XDG_DATA_HOME` must be a temporary directory, so the run never writes your real `agent_events.db`; the script refuses otherwise. It prints a p50/p95 table and writes every raw sample as JSON.
   """
 
   alias MingaAgent.Tools.ProcessBackend.System, as: Production
@@ -126,6 +126,14 @@ defmodule Minga.Bench.AgentSandboxSpawn do
 
   defp ms(us), do: :erlang.float_to_binary(us / 1000, decimals: 2)
   defp pad(value, width), do: String.pad_trailing(to_string(value), width)
+end
+
+# `mix run` starts the application, which opens `agent_events.db` under the data directory before this script runs, so the script can't redirect it afterwards. It refuses to run unless the caller pointed `XDG_DATA_HOME` at a throwaway directory.
+tmp = System.tmp_dir!() |> Path.expand()
+
+unless String.starts_with?(Minga.UserPaths.data_dir(), tmp <> "/") do
+  IO.puts(:stderr, "refusing to run: the bench would write #{Minga.UserPaths.data_dir()}. Run it as:\n  XDG_DATA_HOME=$(mktemp -d) mix run bench/agent_sandbox_spawn.exs -- --reps 30")
+  System.halt(2)
 end
 
 Minga.Bench.AgentSandboxSpawn.main(System.argv())

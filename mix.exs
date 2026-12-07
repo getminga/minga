@@ -9,7 +9,7 @@ defmodule Minga.MixProject do
   @elixirc_paths ["generated/elixir", "lib", "sdk/lib/declarations"]
   @native_release_artifacts ~w(minga-renderer-go minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run)
   @release_priv_entries @native_release_artifacts ++
-                          ~w(queries tree_sitter tutor.txt minga-apple-inference)
+                          ~w(queries tree_sitter tutor.txt minga-apple-inference minga-sign-shim)
   @tui_release_files ~w(mix/release_erts.ex mix/tasks/release.tui.ex)
 
   def project do

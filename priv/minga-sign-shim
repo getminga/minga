@@ -1,0 +1,61 @@
+#!/bin/sh
+# Minga signing shim. Git runs this in place of its signing program (ssh-keygen, gpg or gpgsm) inside the agent command sandbox.
+#
+# The private key is never readable in the sandbox, so this script does not sign anything. It copies the request into a directory that exists only for one git call ($MINGA_SIGN_CHANNEL), tells Minga over a FIFO, and waits for Minga to run the user's real signing program outside the sandbox. It then prints Minga's output and exits with its status.
+#
+# Verification with `ssh-keygen -Y` needs no secret and runs here directly. Anything else is refused.
+
+channel=${MINGA_SIGN_CHANNEL:-}
+
+if [ "$1" = "-Y" ]; then
+  case "$2" in
+    find-principals | verify | check-novalidate | match-principals)
+      exec "${MINGA_SSH_KEYGEN:-ssh-keygen}" "$@"
+      ;;
+    sign) kind=ssh ;;
+    *)
+      echo "minga-sign-shim: refused ssh-keygen -Y $2" >&2
+      exit 1
+      ;;
+  esac
+else
+  kind=gpg
+fi
+
+if [ -z "$channel" ] || [ ! -p "$channel/req" ] || [ ! -p "$channel/resp" ]; then
+  echo "minga-sign-shim: no signing channel for this command" >&2
+  exit 1
+fi
+
+last=
+key=
+literal=
+prev=
+for arg in "$@"; do
+  [ "$prev" = "-f" ] && key=$arg
+  [ "$arg" = "-U" ] && literal=1
+  prev=$arg
+  last=$arg
+done
+
+printf '%s\0' "$PWD" "$@" > "$channel/args"
+
+if [ "$kind" = ssh ]; then
+  cat "$last" > "$channel/payload" 2> /dev/null || exit 1
+  if [ -n "$literal" ] && [ -n "$key" ]; then
+    cat "$key" > "$channel/keyfile" 2> /dev/null || exit 1
+  fi
+else
+  cat > "$channel/payload"
+fi
+
+echo go > "$channel/req"
+IFS= read -r status < "$channel/resp"
+
+[ -f "$channel/out" ] && cat "$channel/out"
+[ -f "$channel/err" ] && cat "$channel/err" >&2
+if [ "$kind" = ssh ] && [ "$status" = 0 ] && [ -f "$channel/sig" ]; then
+  cat "$channel/sig" > "$last.sig"
+fi
+
+exit "${status:-1}"

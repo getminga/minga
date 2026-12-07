@@ -19,17 +19,30 @@ defmodule MingaAgent.Tools.GitSandboxTest do
         else: Application.delete_env(:minga, :git_module)
     end)
 
+    # An empty home keeps the host's own Git configuration (and its signing setup) out of these tests.
+    home = Minga.Test.TempDir.create!() |> MingaAgent.Tools.SandboxPolicy.canonical_path()
     root = Minga.Test.TempDir.create!()
     outside = Minga.Test.TempDir.create!()
     git!(root, ["init", "-q", "."])
     git!(root, ["config", "user.name", "Agent Tester"])
     git!(root, ["config", "user.email", "agent@example.com"])
     File.write!(Path.join(root, "file.txt"), "one\n")
-    %{root: root, outside: outside, opts: [sandbox_backend: SandboxProbe.backend()]}
+
+    %{
+      root: root,
+      outside: outside,
+      opts: [sandbox_backend: SandboxProbe.backend(), home: home, xdg_config_home: nil]
+    }
   end
 
   defp git!(root, args) do
-    {output, 0} = System.cmd("git", args, cd: root, stderr_to_stdout: true)
+    {output, 0} =
+      System.cmd("git", args,
+        cd: root,
+        stderr_to_stdout: true,
+        env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+      )
+
     output
   end
 
