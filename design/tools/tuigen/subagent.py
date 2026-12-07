@@ -18,13 +18,12 @@ def para(r,who,col,lines):
     for i,l in enumerate(lines): g.put(r+1+i,2,l,TXT if who=="You" else CODE)
 para(2,"You",BLUE,["Read the five site pages as a skeptical senior engineer coming","from Hacker News. Any unfair claims about other editors? Any","jargon that does not land?"])
 para(7,"Minga",PURPLE,["I will split this four ways: facts, fairness, jargon, and how","skeptics react to change. Then I will put the hardest hits in","one list."])
-subs=[("◐",PURPLED,"Fact-Check Auditor"),("◐",PURPLED,"Competitive Fairness Critic"),("●",GREEN,"Editorial and Jargon Roaster"),("◐",PURPLED,"Driving Technical Change Skeptics")]
-for i,(gl,c,n) in enumerate(subs):
-    r=12+i
-    if i==2: g.bgrow(r,1,LW-3,CUR)
-    g.segs(r,2,[("Started  ",DIM),(gl+" ",c),(n,TXT if i==2 else CODE)])
-para(17,"Minga",PURPLE,["1 of 4 reports in, from the Editorial and Jargon Roaster.","Waiting on the other three before I put the findings together."])
-g.segs(21,2,[("◐ ",PURPLED),("3 subagents working",PURPLE)])
+# One task call, one Started row for all the subagents it started.
+g.bgrow(12,1,LW-3,CUR)
+g.segs(12,2,[("Started  ",DIM),("◐ ",PURPLED),("4 subagents",TXT)])
+g.put(12,LW-20,"1 of 4 reports in",SUB,CUR)
+para(14,"Minga",PURPLE,["1 of 4 reports in, from the Editorial and Jargon Roaster.","Waiting on the other three before I put the findings together."])
+g.segs(18,2,[("◐ ",PURPLED),("3 subagents working",PURPLE)])
 g.box(31,1,4,LW-2,BORDER,BG)
 g.put(32,3,"Tell Minga what to change next",FAINT)
 # right: the peek split, focused
@@ -80,7 +79,8 @@ body=term(main,"SPC a i: peeking at a subagent","parent conversation on the left
 body=body[:-6]+f'<div style="margin-top:12px;font-size:12px;color:#e6e4df;font-weight:600">The same task in the tasks drawer <span style="font-weight:400;color:#a5a39e">SPC a a, a lipgloss/tree under the task</span></div><div style="margin-top:6px;border-radius:6px;overflow:hidden;display:inline-block">{inset}</div></div>'
 annot="""<h4>What renders what</h4>
 <div class="it"><span class="k">Peek split</span> a <code>lipgloss.RoundedBorder()</code> panel in the focus colour. Breadcrumb in the top border (parent dim, subagent bold with its state glyph); the sibling glyph strip and "3 of 4" right-aligned in the same border, a <code>▔</code> under the one you are on.</div>
-<div class="it"><span class="k">Siblings</span> <code>]]</code> and <code>[[</code> step through them in place; the full list is one key away in the tasks drawer. No permanent third column.</div>
+<div class="it"><span class="k">Started row</span> one row per <code>task</code> call ("Started 4 subagents", or "Started" and the task for a single child) with how many have reported; <code>↩</code> or a click opens the first subagent that call started.</div>
+<div class="it"><span class="k">Siblings</span> the subagents the same <code>task</code> call started. <code>]]</code> and <code>[[</code> step through them in place, here to the third; the full list is one key away in the tasks drawer. No permanent third column.</div>
 <div class="it"><span class="k">Sections</span> dim headers with <code>▸</code> / <code>▾</code>; Brief is folded by default (<code>za</code>) and shows one faint line. Body is a <code>bubbles/viewport</code>.</div>
 <div class="it"><span class="k">Result</span> the hand-back to the parent on a faint green surface tint, so it reads as the outcome without a rail or a card.</div>
 <div class="it"><span class="k">Composer</span> <code>bubbles/textarea</code> that messages this subagent only; its border turns the focus colour while you type.</div>

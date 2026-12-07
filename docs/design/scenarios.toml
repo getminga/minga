@@ -1568,7 +1568,7 @@ exits = [
   { key = "↩ in the child composer", click = "Send", to = "minga.subagent.peek" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The inspection shows the full selected child name across rows when needed, its state and sibling count, readable Result, ]] Next, [[ Prev, za Brief, a framed i Message this subagent action and q Close, including compact splits. The Brief keeps the exact title recoverable. Page Up and Page Down or the wheel scroll an overflowing Result. Return sends only inside the child composer. The adjacent parent's retained-output action remains clickable without teaching its shortcut while the child owns the keyboard. Each conversation uses its own committed split bounds without covering the other pane. The modeline describes the parent conversation, not a source caret."
+notes = "The parent conversation draws one Started row per task call, with how many of its subagents have reported; the row opens the first subagent that call started, and ]] and [[ step through that call's subagents. The inspection shows the full selected child name across rows when needed, its state and sibling count, readable Result, ]] Next, [[ Prev, za Brief, a framed i Message this subagent action and q Close, including compact splits. The Brief keeps the exact title recoverable. Page Up and Page Down or the wheel scroll an overflowing Result. Return sends only inside the child composer. The adjacent parent's retained-output action remains clickable without teaching its shortcut while the child owns the keyboard. Each conversation uses its own committed split bounds without covering the other pane. The modeline describes the parent conversation, not a source caret."
 
 [[scenario]]
 id = "minga.tasks.list"
@@ -1626,7 +1626,7 @@ exits = [
   { key = "q with the conversation behind the drawer", click = "drawer close", to = "minga.conversation" },
   { key = "q with an editor behind the drawer", click = "drawer close", to = "edit.plain" },
 ]
-notes = "Move to the child with j or click its row. The child's Inspect control opens the same split as a Started row in its parent's conversation."
+notes = "Move to the child with j or click its row. The child's Inspect control (i) opens the same split as the Started row of the task call that started it; ↩ opens the child's own conversation."
 
 [[scenario]]
 id = "minga.tasks.empty"
