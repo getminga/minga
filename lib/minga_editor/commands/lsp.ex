@@ -107,12 +107,45 @@ defmodule MingaEditor.Commands.Lsp do
     end
   end
 
-  @doc "Shows only the language servers attached to the captured file."
+  @doc "Shows language servers attached to the captured file and failures of its configured checkers."
   @spec info_buffer_clients(state(), pid()) :: state()
   def info_buffer_clients(state, buffer) do
-    case Enum.filter(SyncServer.clients_for_buffer(buffer), &Process.alive?/1) do
-      [] -> NoticeWorkflow.publish(state, "No language server checks this file.")
-      clients -> show_info(state, build_lsp_info_markdown(clients))
+    failures =
+      case local_file_path(buffer) do
+        nil ->
+          []
+
+        path ->
+          instances =
+            for {name, root} <-
+                  configured_client_keys(
+                    path,
+                    ServerRegistry.servers_for(Buffer.filetype(buffer))
+                  ),
+                do: {name, SyncServer.path_to_uri(root)}
+
+          Enum.filter(LSPState.failed_servers(state.lsp), fn {instance, _reason} ->
+            instance in instances
+          end)
+      end
+
+    clients = Enum.filter(SyncServer.clients_for_buffer(buffer), &Process.alive?/1)
+
+    case {clients, failures} do
+      {[], []} ->
+        NoticeWorkflow.publish(state, "No language server checks this file.")
+
+      {[], failures} ->
+        show_info(state, build_failure_markdown(failures))
+
+      {clients, []} ->
+        show_info(state, build_lsp_info_markdown(clients))
+
+      {clients, failures} ->
+        show_info(
+          state,
+          build_lsp_info_markdown(clients) <> "\n\n" <> build_failure_markdown(failures)
+        )
     end
   end
 

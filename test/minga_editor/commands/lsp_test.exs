@@ -110,7 +110,11 @@ defmodule MingaEditor.Commands.LspTest do
       opened = DiagnosticsDrawerWorkflow.open(state, source_window)
       drawer = TraditionalState.diagnostics_drawer(opened.shell_runtime.state)
       assert {offer, {}} = DiagnosticsDrawer.publication(drawer)
-      assert {_, [{:lsp_restart, _} | _], _} = DiagnosticsDrawer.recovery(drawer)
+
+      assert {"This file is not checked.", "Waiting for a diagnostic report for this file.",
+              [{:lsp_restart, "Restart language server"} | _], 0} =
+               DiagnosticsDrawer.recovery(drawer)
+
       assert DiagnosticsDrawerWorkflow.focused?(opened)
 
       restarted = DiagnosticsDrawerWorkflow.click(opened, offer, {:remedy, :lsp_restart})

@@ -246,7 +246,9 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
            receive do
              :stop -> :ok
            end
-         end}, id: :checker)
+         end},
+        id: :checker
+      )
 
     other =
       start_supervised!(
@@ -255,7 +257,9 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
            receive do
              :stop -> :ok
            end
-         end}, id: :other_checker)
+         end},
+        id: :other_checker
+      )
 
     SyncServer.put_clients(ctx.buffer, [checker, other])
     on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)

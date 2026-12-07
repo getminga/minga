@@ -976,6 +976,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     test "native Review #{origin} offers recovery for its captured source, never a replaced pane",
          %{state: state, buffer: buffer, dir: dir} do
       state = with_frontend(state, :native_gui)
+      # The test's private directory may itself be inside the Minga checkout.
+      File.write!(Path.join(dir, "mix.exs"), "")
       edit(buffer, @first, "a")
       uri = SyncServer.path_to_uri(Buffer.file_path(buffer))
 
@@ -994,10 +996,18 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
       lsp =
         MingaEditor.State.LSP.update_server_status(state.lsp, %Events.LspStatusEvent{
-          name: :review_source_checker,
+          name: :expert,
           uri: SyncServer.path_to_uri(dir),
           status: :crashed,
           failure: {:server_exited, 1}
+        })
+
+      lsp =
+        MingaEditor.State.LSP.update_server_status(lsp, %Events.LspStatusEvent{
+          name: :expert,
+          uri: SyncServer.path_to_uri(Path.join(dir, "unrelated")),
+          status: :crashed,
+          failure: {:server_exited, 99}
         })
 
       opened = DiagnosticsDrawerWorkflow.open(%{state | lsp: lsp})
@@ -1030,7 +1040,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
       drawer = TraditionalState.diagnostics_drawer(current.shell_runtime.state)
       assert {offer, {}} = DiagnosticsDrawer.publication(drawer)
-      assert {_, [_, {:lsp_info, "Show what ran"}], _} = DiagnosticsDrawer.recovery(drawer)
+      assert {_, _, [_, {:lsp_info, "Show what ran"}], _} = DiagnosticsDrawer.recovery(drawer)
       assert DiagnosticsDrawerWorkflow.focused?(current)
       replaced = replace_source(current, source, buffer)
       assert DiagnosticsDrawerWorkflow.click(replaced, offer, {:remedy, :lsp_info}) == replaced
@@ -1045,6 +1055,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
             )
 
       assert MingaEditor.FocusOwner.derive(recovered).surface == :hover_popup
+
+      text =
+        Enum.map_join(recovered.shell_runtime.state.hover_popup.content_lines, "\n", fn
+          {segments, _type} -> Enum.map_join(segments, &elem(&1, 0))
+        end)
+
+      assert text =~ "{:server_exited, 1}"
+      refute text =~ "{:server_exited, 99}"
       assert recovered.workspace.buffers.active == review
       refute DiagnosticsDrawerWorkflow.focused?(recovered)
       closed = Router.route_key(recovered, ?q, 0)
