@@ -46,10 +46,11 @@ defmodule MingaAgent.ShellRules do
   @keywords ~w(if then else elif fi for while until do done case esac function select in time coproc ! { } [[ ]])
 
   # Programs that run another program named in their arguments, so their prefix says nothing about what runs.
-  @runners ~w(env sudo doas su runuser xargs eval exec command builtin source . nohup timeout nice ionice stdbuf setsid chroot flock watch strace ltrace script parallel unbuffer busybox)
+  @runners ~w(env sudo doas su runuser xargs eval exec command builtin source . nohup timeout nice ionice stdbuf setsid chroot flock watch strace ltrace script parallel unbuffer busybox noglob nocorrect zmodload)
 
   # Builtins that run a string, or change what a later stage runs (its directory, environment, functions or options).
-  @state_builtins ~w(trap hash enable export alias unalias set unset declare typeset readonly local shopt cd pushd popd)
+  # `printf -v`, `read`, `mapfile`, `let` and `getopts` assign variables such as PATH without `=` or `$`.
+  @state_builtins ~w(trap hash enable export alias unalias set unset declare typeset readonly local shopt cd pushd popd printf read mapfile readarray let getopts)
 
   @unclassifiable_programs MapSet.new(@runners ++ @state_builtins)
 

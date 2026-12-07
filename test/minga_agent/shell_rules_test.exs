@@ -132,7 +132,7 @@ defmodule MingaAgent.ShellRulesTest do
 
     test "builtins that run a string or change what a later stage runs are unclassifiable" do
       for builtin <-
-            ~w(trap hash enable export alias unalias set unset declare typeset readonly local shopt cd pushd popd eval exec source .) do
+            ~w(trap hash enable export alias unalias set unset declare typeset readonly local shopt cd pushd popd printf read mapfile readarray let getopts noglob nocorrect zmodload eval exec source .) do
         assert ShellRules.analyze("#{builtin} x && ls") == :unclassifiable, builtin
         assert ShellRules.analyze("ls; #{String.upcase(builtin)} x") == :unclassifiable, builtin
       end
@@ -304,7 +304,7 @@ defmodule MingaAgent.ShellRulesTest do
 
   property "a runner or state builtin is unclassifiable by any directory and in any case" do
     names =
-      ~w(env sudo xargs eval exec source . nohup timeout trap hash enable export alias unalias set unset declare typeset readonly local shopt cd pushd popd)
+      ~w(env sudo xargs eval exec source . nohup timeout trap hash enable export alias unalias set unset declare typeset readonly local shopt cd pushd popd printf read mapfile readarray let getopts noglob nocorrect zmodload)
 
     check all(
             name <- StreamData.member_of(names),

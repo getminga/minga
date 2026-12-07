@@ -97,7 +97,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
           tool_calls: [
             shell("echo one", "call-1", network()),
             shell("echo two", "call-2", network()),
-            shell("printf three", "call-3", network())
+            shell("wc three", "call-3", network())
           ]
         )
 
@@ -110,7 +110,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
 
       third = await_card(session)
       assert third.target.tool_call_id == "call-3"
-      assert third.offer.rule_text == "`printf` with network"
+      assert third.offer.rule_text == "`wc` with network"
       assert :ok = Session.respond_to_approval(session, third.target, :reject)
 
       rule = Rule.new(["echo"], %Access{network: true})
@@ -294,7 +294,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
           tool_calls: [
             shell("echo one", "call-1", network()),
             shell("echo two", "call-2", network()),
-            shell("printf hold", "call-3", network()),
+            shell("wc hold", "call-3", network()),
             shell("echo three", "call-4", network())
           ]
         )
@@ -332,7 +332,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
           tool_calls: [
             shell(command, "call-1", network()),
             shell(command, "call-2", network()),
-            shell("printf hold", "call-3", network()),
+            shell("wc hold", "call-3", network()),
             shell(command, "call-4", network())
           ]
         )
@@ -478,7 +478,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
         start_session(context,
           tool_calls: [
             shell("rg foo lib", "call-1"),
-            shell("printf hold", "call-2", network()),
+            shell("wc hold", "call-2", network()),
             shell("rg foo lib", "call-3")
           ]
         )
