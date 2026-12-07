@@ -15,6 +15,9 @@ struct AgentPromptCompletionPopup: View {
     /// Row pitch for clickable rows (docs/design/anatomy.md, "Row pitch").
     private static let rowPitch: CGFloat = 24
 
+    /// Width of the leading glyph column; the note row aligns its text with the row titles past it.
+    private static let glyphWidth: CGFloat = 14
+
     private var isSlash: Bool { completion.type == 1 }
 
     var body: some View {
@@ -27,7 +30,7 @@ struct AgentPromptCompletionPopup: View {
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.popupMutedFg)
                     .lineLimit(1)
-                    .padding(.leading, Spacing.md + 14 + Spacing.sm)
+                    .padding(.leading, Spacing.md + Self.glyphWidth + Spacing.sm)
                     .padding(.trailing, Spacing.md)
                     .frame(maxWidth: .infinity, minHeight: Self.rowPitch, alignment: .leading)
                     .accessibilityLabel(completion.note)
@@ -39,7 +42,7 @@ struct AgentPromptCompletionPopup: View {
         .background(
             RoundedRectangle(cornerRadius: Radius.lg)
                 .fill(theme.popupBg)
-                .shadow(radius: 10, y: -2)
+                .shadow(radius: Spacing.md, y: -Spacing.hairline)
         )
         .overlay(
             RoundedRectangle(cornerRadius: Radius.lg)
@@ -57,7 +60,7 @@ struct AgentPromptCompletionPopup: View {
                 Image(systemName: glyph(for: candidate))
                     .font(Typography.font(.caption))
                     .foregroundStyle(theme.popupMutedFg)
-                    .frame(width: 14)
+                    .frame(width: Self.glyphWidth)
 
                 Text(candidate.name)
                     .font(Typography.font(.body))
