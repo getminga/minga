@@ -2752,7 +2752,7 @@ boards = { macos = "Batch7_act_selection.dc.html", tui = "Batch7_act_selection.d
 transient = true
 exits = [
   { key = "y", click = "Keep 2 changes", to = "edit.plain", note = "both pending changes are decided" },
-  { key = "a", click = "Ask Minga about the selection", to = "minga.inline_ask" },
+  { key = "a", click = "Ask Minga about selection", to = "minga.inline_ask" },
   { key = "e", click = "Rewrite selection", to = "minga.inline_edit" },
   { key = "c", click = "Comment", to = "edit.plain" },
   { key = "f", click = "Format selection", to = "edit.plain" },

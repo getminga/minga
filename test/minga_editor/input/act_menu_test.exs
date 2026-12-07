@@ -10,11 +10,13 @@ defmodule MingaEditor.Input.ActMenuTest do
   alias MingaEditor.Input.Router
   alias MingaEditor.PromptUI
   alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.Renderer.TextInteractionIndex
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.{ActMenu, ActMenuWorkflow, ModalWorkflow, NoticeWorkflow}
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.ModalOverlay.Completion, as: CompletionPayload
+  alias MingaEditor.State.Render
   alias MingaEditor.State.Windows
   alias MingaEditor.Viewport
   alias MingaEditor.Window
@@ -326,6 +328,28 @@ defmodule MingaEditor.Input.ActMenuTest do
 
     send_keys_sync(ctx, "C")
     assert buffer_content(ctx) == "ONE\nMINE\n"
+  end
+
+  test "clicking a presented ribbon in a read-only buffer leaves the editor unchanged" do
+    state = TestHelpers.base_state(content: "one\nmine\n")
+    buffer = state.workspace.buffers.active
+    window = state.workspace.windows.active
+    change(buffer, 0, "ONE", "task")
+    :ok = Buffer.set_read_only(buffer, true)
+    %{review_lease: lease} = Buffer.renderer_consume(buffer)
+    assert {:ok, [{:text, id, {0, 0}, 0}]} = Buffer.render_review_regions(buffer, lease, [{0, 0}])
+
+    index =
+      TextInteractionIndex.publish_gutters(TextInteractionIndex.new(), %{window => {1, lease}})
+
+    render = Render.connect_renderer(state.render, self(), TextInteractionIndex.reader(index))
+    state = %{state | render: render}
+
+    next = ActMenuWorkflow.open_ribbon(state, window, 1, {:text, id, {0, 0}}, {0, 0})
+
+    assert ActMenuWorkflow.current(next) == nil
+    assert NoticeWorkflow.message(next) == NoticeWorkflow.message(state)
+    assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "task"}})
   end
 
   test "local selection actions match Visual command semantics by key and exact row identity" do

@@ -380,6 +380,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         source = {window, buffer, version, elem(head, 2)}
         open_review(focused, anchor, source, offer, :notice)
       else
+        :empty -> state
         _stale -> stale(state)
       end
     else
