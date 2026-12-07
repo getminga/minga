@@ -10,6 +10,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
   alias MingaAgent.Providers.Apple
   alias MingaAgent.Providers.Native.HostedAdmission
   alias MingaAgent.Providers.Native.InferenceRouteStream
+  alias MingaAgent.Providers.Native.ServerCompaction
   alias MingaAgent.Providers.Native.ReqLLMAdapter.ToolCall
   alias MingaAgent.ModelSelection
   alias MingaAgent.ModelSelection.Credential.OAuth
@@ -499,6 +500,50 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
            {:ok, response} <- StreamResponse.process_stream(stream_response),
            :ok <- complete_summary(response) do
         {:ok, Response.text(response) || "", summary_usage(response)}
+      else
+        {:error, reason} -> {:error, HostedAdmission.normalize_error(reason)}
+      end
+    end
+  end
+
+  @typedoc "Runs one server-side compaction over the messages the model reads (see `server_compaction_client/6`)."
+  @type server_compact_fn :: ([Message.t()] ->
+                                {:ok, Message.t(), non_neg_integer(), map()} | {:error, term()})
+
+  @doc """
+  Builds the server-side compaction callback for an OpenAI or Codex Responses route (`MingaAgent.Providers.Native.ServerCompaction`).
+
+  The request is an ordinary turn request on the route, with the route's tools, reasoning and credentials, plus the `compaction_trigger` item; it goes through the same `summary_opts` admission as a summary request. The callback returns the replacement message, the estimated tokens of the history it replays, and the request's usage.
+  """
+  @spec server_compaction_client(
+          llm_client(),
+          ModelSelection.t(),
+          AgentConfig.t(),
+          (-> {:ok, keyword()} | {:error, term()}),
+          [Tool.t()],
+          (-> keyword())
+        ) :: server_compact_fn()
+  def server_compaction_client(
+        llm_client,
+        %ModelSelection{} = selection,
+        %AgentConfig{} = config,
+        authentication,
+        tools,
+        summary_opts
+      ) do
+    provider = selection.route.request_provider
+
+    fn messages ->
+      with {:ok, auth_opts} <- authentication.(),
+           {:ok, opts} <- stream_opts(selection, tools, config, auth_opts),
+           request_opts = Keyword.merge(opts, summary_opts.()),
+           :ok <- summary_transport(selection.request_model, request_opts),
+           request = ServerCompaction.request_messages(messages, provider),
+           {:ok, stream_response} <-
+             stream(llm_client, selection.request_model, request, request_opts),
+           {:ok, response} <- StreamResponse.process_stream(stream_response),
+           {:ok, message, tokens} <- ServerCompaction.replacement(response, messages, provider) do
+        {:ok, message, tokens, summary_usage(response)}
       else
         {:error, reason} -> {:error, HostedAdmission.normalize_error(reason)}
       end

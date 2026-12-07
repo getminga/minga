@@ -9,6 +9,7 @@ defmodule MingaAgent.Session.PortableHistory do
   `convert/2` is the older whole-history conversion, still used for history whose prefix evidence predates replay identity.
   """
 
+  alias MingaAgent.Compaction
   alias MingaAgent.ModelSelection
   alias ReqLLM.Context
   alias ReqLLM.Message
@@ -49,7 +50,7 @@ defmodule MingaAgent.Session.PortableHistory do
   @doc """
   Converts stored history for one request to `target`, as pi's `transformMessages` does.
 
-  A response stamped with `target`'s origin is sent as stored. Any other response, including one saved before responses were stamped, is converted.
+  The history is first cut to what `target` reads (`view/2`). A response stamped with `target`'s origin is sent as stored, and so is a provider compaction `target` can read. Any other response, including one saved before responses were stamped, is converted.
   """
   @spec for_model([Message.t()], ModelSelection.t()) :: [Message.t()]
   def for_model(messages, %ModelSelection{} = target) when is_list(messages) do
@@ -57,7 +58,9 @@ defmodule MingaAgent.Session.PortableHistory do
     images? = ModelSelection.images?(target)
 
     {converted, _renamed} =
-      Enum.map_reduce(messages, %{}, fn message, renamed ->
+      messages
+      |> view(target)
+      |> Enum.map_reduce(%{}, fn message, renamed ->
         convert_for(message, origin, images?, renamed)
       end)
 
@@ -67,22 +70,60 @@ defmodule MingaAgent.Session.PortableHistory do
   end
 
   @doc """
-  Whether history holds a provider-native compaction payload that `target` cannot read.
+  The stored history `reader` reads, following omp's native replay rule.
 
-  Such a payload is the only record of the history it replaced, so dropping it would lose that history without a trace.
+  A provider compaction (`native_compaction?/1`) is kept in the stored history after the raw messages it replaced, so a model that cannot read it still has them. The reader stands on the newest compaction it can read: a portable summary, which every model reads, or a provider compaction from the same provider and wire protocol. The leading system messages come first, then that compaction and everything after it, without any provider compaction the reader cannot read. With no readable compaction the reader gets the whole history without unreadable ones.
+
+  `nil` reads no provider compaction: that is the portable history a local summary is built from.
   """
-  @spec unreadable_compaction?([Message.t()], ModelSelection.t()) :: boolean()
-  def unreadable_compaction?(messages, %ModelSelection{} = target) do
-    origin = origin(target)
+  @spec view([Message.t()], ModelSelection.t() | nil) :: [Message.t()]
+  def view(messages, reader) when is_list(messages) do
+    if Enum.any?(messages, &native_compaction?/1) do
+      reader_origin = if reader, do: origin(reader)
+      {system, rest} = Enum.split_while(messages, &(&1.role == :system))
 
-    Enum.any?(messages, fn
-      %Message{role: :assistant, content: content} = message when is_list(content) ->
-        origin_of(message) != origin and Enum.any?(content, &compaction_part?/1)
+      {head, tail} =
+        case newest_readable(rest, reader_origin) do
+          nil -> {[], rest}
+          index -> rest |> Enum.drop(index) |> Enum.split(1)
+        end
 
-      _message ->
-        false
+      system ++ head ++ Enum.reject(tail, &native_compaction?/1)
+    else
+      messages
+    end
+  end
+
+  @spec newest_readable([Message.t()], origin() | nil) :: non_neg_integer() | nil
+  defp newest_readable(messages, reader_origin) do
+    messages
+    |> Enum.with_index()
+    |> Enum.reverse()
+    |> Enum.find_value(fn {message, index} ->
+      if readable_compaction?(message, reader_origin), do: index
     end)
   end
+
+  @doc "Whether a message is a provider compaction: an assistant response that carries a provider `compaction` item."
+  @spec native_compaction?(Message.t()) :: boolean()
+  def native_compaction?(%Message{role: :assistant, content: content}) when is_list(content),
+    do: Enum.any?(content, &compaction_part?/1)
+
+  def native_compaction?(%Message{}), do: false
+
+  # A portable summary is readable by every model; a provider compaction only by a model on the
+  # same provider and wire protocol, since the encrypted item is replayed to that API alone.
+  @spec readable_compaction?(Message.t(), origin() | nil) :: boolean()
+  defp readable_compaction?(%Message{role: :user} = message, _origin),
+    do: Compaction.entry(message) != nil
+
+  defp readable_compaction?(%Message{} = message, %{} = reader) do
+    native_compaction?(message) and
+      Map.take(origin_of(message) || %{}, ["provider", "api"]) ==
+        Map.take(reader, ["provider", "api"])
+  end
+
+  defp readable_compaction?(%Message{}, nil), do: false
 
   @doc """
   Whether a converted history can continue with thinking turned on.
@@ -145,8 +186,9 @@ defmodule MingaAgent.Session.PortableHistory do
     {message, renamed}
   end
 
+  # `view/2` already removed every provider compaction this model cannot read.
   defp convert_for(%Message{role: :assistant} = message, origin, _images?, renamed) do
-    if origin_of(message) == origin,
+    if origin_of(message) == origin or native_compaction?(message),
       do: {message, renamed},
       else: foreign_response(message, renamed)
   end
@@ -298,6 +340,27 @@ defmodule MingaAgent.Session.PortableHistory do
   def message(:incomplete_tool_exchange),
     do:
       "This conversation has an incomplete tool exchange. Reconcile the outstanding tool results before changing models."
+
+  @doc """
+  Converts the history `reader` reads (`view/2`) for a route without an exact replay contract.
+
+  A provider compaction `reader` can read is passed through as stored, with the items it replays; every other message is converted as `convert/2` converts it. A provider compaction `reader` cannot read is not in its view, so it never refuses the history: the reader gets the newest portable summary and the raw history after it instead.
+  """
+  @spec convert_for_reader([Message.t()], ModelSelection.t(), file_policy()) ::
+          {:ok, [Message.t()]} | {:error, error()}
+  def convert_for_reader(messages, %ModelSelection{} = reader, file_policy) do
+    viewed = view(messages, reader)
+
+    case Enum.split_while(viewed, &(not native_compaction?(&1))) do
+      {portable, []} ->
+        with {:ok, converted, _counts} <- convert(portable, file_policy), do: {:ok, converted}
+
+      {before, [compaction | rest]} ->
+        with {:ok, before, _counts} <- convert(before, file_policy),
+             {:ok, rest, _counts} <- convert(rest, file_policy),
+             do: {:ok, before ++ [compaction | rest]}
+    end
+  end
 
   @doc "Converts history and maps each old message boundary to its converted message count."
   @spec convert([Message.t()], file_policy()) ::

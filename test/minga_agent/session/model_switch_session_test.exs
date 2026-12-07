@@ -106,6 +106,57 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     await_finished(session)
   end
 
+  test "after a server compaction the OpenAI route replays it, and an Anthropic switch reads the raw history",
+       context do
+    context = with_anthropic(context)
+    owner = self()
+    attempts = :atomics.new(1, [])
+    item = %{"type" => "compaction", "encrypted_content" => "opaque"}
+
+    client = fn model, messages, options ->
+      if server_compaction_request?(messages) do
+        send(owner, {:server_compaction_request, messages})
+        part = ReqLLM.Message.ContentPart.provider_block(:openai, item)
+        stream_response(model, [ReqLLM.StreamChunk.content_part(part)])
+      else
+        count = :atomics.add_get(attempts, 1, 1)
+        send(owner, {:transport_request, count, messages, options})
+        stream_response(model, response_chunks(false, count, []))
+      end
+    end
+
+    assert {:ok, _} = Options.set(context.options_name, :agent_compaction_keep_recent_tokens, 1)
+    session = start_session(context, provider_opts: [llm_client: client])
+
+    for {prompt, count} <- [{"first task", 1}, {"second task", 2}] do
+      assert :ok = Session.send_prompt(session, prompt)
+      await_idle(session)
+      assert_receive {:transport_request, ^count, _messages, _options}, @timeout
+    end
+
+    assert {:ok, _summary} = Session.compact(session)
+    assert_received {:server_compaction_request, _messages}
+    # The saved compaction is a resumable boundary of its own.
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}, @timeout
+
+    # The same route reads the compaction: the item is replayed in place of the history before it.
+    assert :ok = Session.send_prompt(session, "third task")
+    await_idle(session)
+    assert_receive {:transport_request, 3, sent, _options}, @timeout
+    assert [%{role: :system}, compaction, %{role: :user}] = sent
+    assert compaction.metadata.responses_replay.items |> List.last() == item
+    refute Enum.any?(sent, &(text_of(&1) == "first task"))
+
+    # Another provider cannot read it, so the switch is allowed and sends the raw history.
+    assert :ok = Session.set_model(session, "anthropic:target-model")
+    assert :ok = Session.send_prompt(session, "fourth task")
+    await_idle(session)
+    assert_receive {:transport_request, 4, sent, _options}, @timeout
+    refute Enum.any?(sent, &MingaAgent.Session.PortableHistory.native_compaction?/1)
+    assert Enum.any?(sent, &(text_of(&1) == "first task"))
+    assert Enum.any?(sent, &(text_of(&1) == "second task"))
+  end
+
   test "a cross-provider switch sends converted history while the stored history keeps its replay state",
        context do
     install_write_tool(context)
@@ -249,21 +300,27 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     calls = :atomics.new(1, [])
 
     fn model, messages, options ->
-      count = :atomics.add_get(calls, 1, 1)
-      send(owner, {:transport_request, count, model.id, messages})
-      send(owner, {:transport_options, count, options})
-
-      if Keyword.get(opts, :hold) == count do
-        receive do
-          :release_transport -> :ok
-        after
-          @timeout -> raise "test did not release Native transport"
-        end
-      end
-
-      call? = Keyword.get(opts, :tool_call?, true) and count == 1
-      stream_response(model, response_chunks(call?, count, []))
+      if server_compaction_request?(messages),
+        do: server_compaction_reply(owner, messages),
+        else: numbered_reply(owner, calls, opts, model, messages, options)
     end
+  end
+
+  defp numbered_reply(owner, calls, opts, model, messages, options) do
+    count = :atomics.add_get(calls, 1, 1)
+    send(owner, {:transport_request, count, model.id, messages})
+    send(owner, {:transport_options, count, options})
+
+    if Keyword.get(opts, :hold) == count do
+      receive do
+        :release_transport -> :ok
+      after
+        @timeout -> raise "test did not release Native transport"
+      end
+    end
+
+    call? = Keyword.get(opts, :tool_call?, true) and count == 1
+    stream_response(model, response_chunks(call?, count, []))
   end
 
   # Adds "openai:small-model", which has a 50,000-token window.
@@ -277,6 +334,8 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       | resolver_opts: Keyword.update!(context.resolver_opts, :models, &Enum.concat(&1, small))
     }
   end
+
+  defp text_of(message), do: Enum.map_join(message.content, "", &(&1.text || ""))
 
   defp with_anthropic(context) do
     template = hd(context.resolver_opts[:models])

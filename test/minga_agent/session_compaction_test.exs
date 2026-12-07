@@ -228,6 +228,65 @@ defmodule MingaAgent.SessionCompactionTest do
     refute Enum.any?(continuation_messages(session), &Compaction.entry/1)
   end
 
+  test "a route with server compaction keeps the provider's compaction after the raw history",
+       ctx do
+    selection = MingaAgent.Test.ModelSelectionFixture.selection(request_provider: :openai_codex)
+    provider_compaction = provider_compaction(selection)
+    session = start_session(ctx, server_compaction: {:ok, provider_compaction})
+    :sys.replace_state(session, &%{&1 | model_selection: selection})
+    for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
+    before = continuation_messages(session)
+    estimate_before = Session.context_usage(session).tokens
+
+    assert {:ok, summary} = Session.compact(session)
+    assert summary =~ "The provider compacted the conversation history"
+    assert_received {:server_compaction_request, ^before}
+    refute_received {:summary_request, _messages}
+
+    # The raw history stays for models that cannot read the provider's payload.
+    assert [_ | _] = after_compaction = continuation_messages(session)
+    assert Enum.drop(after_compaction, -1) == before
+    installed = List.last(after_compaction)
+    assert installed.content == provider_compaction.content
+
+    assert %{"native" => true, "tokens_after" => 25, "kept_messages" => 0} =
+             Compaction.entry(installed)
+
+    # The current model reads only the compaction, so the estimate drops to what it replays.
+    assert Session.context_usage(session).tokens < estimate_before
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, "Context compacted on the provider's server" <> _, :info} -> true
+             _other -> false
+           end)
+
+    # A restarted session restores the stored history, payload included.
+    record = Session.session_id(session)
+    reopened = start_session(ctx)
+    assert :ok = Session.load_session(reopened, record)
+    assert continuation_messages(reopened) == after_compaction
+  end
+
+  test "a failed server compaction falls back to the portable summary", ctx do
+    session = start_session(ctx, server_compaction: {:error, :not_supported_here})
+    for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
+
+    assert {:ok, "test summary"} = Session.compact(session)
+    assert_received {:server_compaction_request, _messages}
+    assert_received {:summary_request, _messages}
+    assert [summary | _kept] = continuation_messages(session)
+    assert %{"summary" => "test summary"} = Compaction.entry(summary)
+  end
+
+  test "/compact instructions skip the server compaction, which takes none", ctx do
+    selection = MingaAgent.Test.ModelSelectionFixture.selection(request_provider: :openai_codex)
+    session = start_session(ctx, server_compaction: {:ok, provider_compaction(selection)})
+    for n <- 1..3, do: run_turn(session, "task #{n} #{@padding}", "done #{n} #{@padding}")
+
+    assert {:ok, "test summary"} = Session.compact(session, focus: "keep the parser notes")
+    refute_received {:server_compaction_request, _messages}
+  end
+
   # Gives the test session a known context window and a 200-token reserve.
   defp with_context_window(session, window, options) do
     {:ok, 200} = Minga.Config.Options.set(options, :agent_compaction_reserve_tokens, 200)
@@ -282,6 +341,23 @@ defmodule MingaAgent.SessionCompactionTest do
   end
 
   defp continuation_messages(session), do: :sys.get_state(session).continuation.messages
+
+  defp provider_compaction(selection) do
+    part =
+      ReqLLM.Message.ContentPart.provider_block(:openai_codex, %{
+        "type" => "compaction",
+        "encrypted_content" => "opaque"
+      })
+
+    MingaAgent.Session.PortableHistory.stamp(
+      %ReqLLM.Message{
+        role: :assistant,
+        content: [part],
+        metadata: %{responses_replay: %{provider: :openai_codex, items: [part.data]}}
+      },
+      selection
+    )
+  end
 
   defp text(%ReqLLM.Message{content: parts}),
     do: Enum.map_join(parts, "", fn part -> part.text || "" end)

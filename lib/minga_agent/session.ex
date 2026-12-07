@@ -33,8 +33,10 @@ defmodule MingaAgent.Session do
   alias MingaAgent.EventLog
   alias MingaAgent.EventLog.Failure
   alias MingaAgent.Compaction
+  alias MingaAgent.Compaction.BranchSummary
   alias MingaAgent.Hooks.CompactFailedPayload
   alias MingaAgent.Hooks.Dispatcher, as: HookDispatcher
+  alias MingaAgent.Hooks.PreBranchSwitchPayload
   alias MingaAgent.Hooks.PreCompactPayload
   alias MingaAgent.Hooks.SessionEndPayload
   alias MingaAgent.Hooks.SessionStartPayload
@@ -75,6 +77,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Session.Outcome
   alias MingaAgent.Session.Prefix
   alias MingaAgent.Session.PrefixStore
+  alias MingaAgent.Session.PortableHistory
   alias MingaAgent.Session.Request
   alias MingaAgent.Session.ProviderLifecycle
   alias MingaAgent.Session.Persistence
@@ -141,13 +144,14 @@ defmodule MingaAgent.Session do
   @type compaction_trigger :: :manual | :auto | :overflow
 
   @typedoc """
-  A running compaction. `waiters` are answered when it settles, `deferred` holds calls that would have started a turn, newest first, and `then` says what runs after it: `:retry` retries an overflowed request once after success, `:resume` continues a turn that stopped between tool rounds so the compaction could run, and `:release_queue` sends the prompts that were queued behind the turn.
+  A running compaction, or a move to another branch that waits for its summary or its `PreBranchSwitch` hook (`kind: {:branch, target}`). `waiters` are answered when it settles, `deferred` holds calls that would have started a turn, newest first, and `then` says what runs after it: `:retry` retries an overflowed request once after success, `:resume` continues a turn that stopped between tool rounds so the compaction could run, and `:release_queue` sends the prompts that were queued behind the turn.
   """
   @type compaction_run :: %{
+          kind: :compaction | {:branch, branch_target()},
           task: Task.t(),
           trigger: compaction_trigger(),
           focus: String.t() | nil,
-          preparation: Compaction.Preparation.t(),
+          preparation: Compaction.Preparation.t() | BranchSummary.Preparation.t() | nil,
           session_id: String.t(),
           base_revision: non_neg_integer(),
           line_id: pos_integer(),
@@ -155,6 +159,11 @@ defmodule MingaAgent.Session do
           deferred: [{term(), GenServer.from()}],
           then: compaction_then()
         }
+
+  @typedoc "Compacts the stored history on the provider's server (`MingaAgent.Provider.server_compactor/1`)."
+  @type server_compact_fn :: ([ReqLLM.Message.t()] ->
+                                {:ok, ReqLLM.Message.t(), non_neg_integer(), map()}
+                                | {:error, term()})
 
   @typedoc "What runs after a compaction settles (see `t:compaction_run/0`)."
   @type compaction_then :: :none | :retry | {:resume, Request.t()} | :release_queue
@@ -1424,10 +1433,38 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :toggle_all_tool_collapses)
   end
 
-  @doc "Branches the conversation at the given turn index."
-  @spec branch_at(GenServer.server(), non_neg_integer()) :: {:ok, String.t()} | {:error, term()}
-  def branch_at(session, turn_index) when is_integer(turn_index) do
-    GenServer.call(session, {:branch_at, turn_index})
+  @typedoc "A move to another branch: back to a turn (`/branch`) or to a saved branch (`/switch`)."
+  @type branch_target :: {:turn, non_neg_integer()} | {:branch, integer()}
+
+  @typedoc """
+  Options for a move to another branch.
+
+    * `:summarize` - carry the work on the branch being left into the one moved to as a summary (pi's branch summarization).
+    * `:instructions` - extra focus for that summary.
+  """
+  @type branch_option :: {:summarize, boolean()} | {:instructions, String.t() | nil}
+
+  @doc """
+  Branches the conversation at the given turn index.
+
+  The conversation as it was is saved as a branch. With `summarize: true` the work after the turn is summarized first and the summary is appended at the turn (`MingaAgent.Compaction.BranchSummary`). A summary, or a `PreBranchSwitch` hook, runs before the move: the call then answers `{:ok, :started}` and the transcript shows how the move ends. A hook can cancel the move or supply the summary.
+  """
+  @spec branch_at(GenServer.server(), non_neg_integer(), [branch_option()]) ::
+          {:ok, String.t() | :started} | {:error, term()}
+  def branch_at(session, turn_index, opts \\ []) when is_integer(turn_index) and is_list(opts) do
+    GenServer.call(session, {:branch_at, turn_index, opts})
+  end
+
+  @doc """
+  How many messages of the branch being left a summary would cover when moving to `target`.
+
+  0 means there is nothing to summarize, so the move needs no offer.
+  """
+  @spec branch_leaving(GenServer.server(), branch_target()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def branch_leaving(session, {kind, index} = target)
+      when kind in [:turn, :branch] and is_integer(index) do
+    GenServer.call(session, {:branch_leaving, target})
   end
 
   @doc "Lists all conversation branches."
@@ -1436,10 +1473,16 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :list_branches)
   end
 
-  @doc "Switches to a named branch, replacing the current messages."
-  @spec switch_branch(GenServer.server(), non_neg_integer()) :: :ok | {:error, term()}
-  def switch_branch(session, branch_index) when is_integer(branch_index) do
-    GenServer.call(session, {:switch_branch, branch_index})
+  @doc """
+  Switches to a saved branch, replacing the current messages.
+
+  Takes the options of `branch_at/3`: with `summarize: true` the work on the branch being left is summarized and appended to the branch moved to, and the call answers `{:ok, :started}` when a summary or a `PreBranchSwitch` hook runs first.
+  """
+  @spec switch_branch(GenServer.server(), integer(), [branch_option()]) ::
+          :ok | {:ok, :started} | {:error, term()}
+  def switch_branch(session, branch_index, opts \\ [])
+      when is_integer(branch_index) and is_list(opts) do
+    GenServer.call(session, {:switch_branch, branch_index, opts})
   end
 
   @doc "Appends a system message to the conversation and notifies subscribers."
@@ -3225,27 +3268,32 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(
-         {:branch_at, _turn_index},
+         {:branch_at, _turn_index, _opts},
          _from,
          %{continuation: %Continuation{active_request: %Request{}}} = state
        ),
        do: {:reply, {:error, :request_active}, state}
 
   defp session_call(
-         {:branch_at, _turn_index},
+         {:branch_at, _turn_index, _opts},
          _from,
          %{continuation: %Continuation{tool_checkpoint: %{}}} = state
        ),
        do: {:reply, {:error, :effect_reconciliation_required}, state}
 
-  defp session_call({:branch_at, turn_index}, _from, state) do
-    case Transcript.branch_at(state.transcript, turn_index, DateTime.utc_now()) do
-      {:ok, transcript, branch} ->
-        reply_to_branch_at(state, turn_index, transcript, branch)
+  defp session_call({:branch_at, turn_index, opts}, _from, state),
+    do: navigate_branch(state, {:turn, turn_index}, opts)
 
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
-    end
+  defp session_call({:branch_leaving, target}, _from, state) do
+    reply =
+      with {:ok, abandoned} <- abandoned_messages(state, target) do
+        case BranchSummary.prepare(abandoned, context_window(state)) do
+          {:ok, preparation} -> {:ok, length(preparation.messages)}
+          {:error, :nothing_to_summarize} -> {:ok, 0}
+        end
+      end
+
+    {:reply, reply, state}
   end
 
   defp session_call(:list_branches, _from, state) do
@@ -3253,30 +3301,21 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(
-         {:switch_branch, _branch_index},
+         {:switch_branch, _branch_index, _opts},
          _from,
          %{continuation: %Continuation{active_request: %Request{}}} = state
        ),
        do: {:reply, {:error, :request_active}, state}
 
   defp session_call(
-         {:switch_branch, _branch_index},
+         {:switch_branch, _branch_index, _opts},
          _from,
          %{continuation: %Continuation{tool_checkpoint: %{}}} = state
        ),
        do: {:reply, {:error, :effect_reconciliation_required}, state}
 
-  defp session_call({:switch_branch, branch_index}, _from, state) do
-    branch = Enum.at(Transcript.branches(state.transcript), branch_index - 1)
-
-    case {branch, Transcript.switch_branch(state.transcript, branch_index)} do
-      {%Branch{name: branch_name}, {:ok, transcript}} ->
-        reply_to_switch_branch(state, transcript, branch_name)
-
-      {_branch, {:error, reason}} ->
-        {:reply, {:error, reason}, state}
-    end
-  end
+  defp session_call({:switch_branch, branch_index, opts}, _from, state),
+    do: navigate_branch(state, {:branch, branch_index}, opts)
 
   defp session_call({:begin_native_dispatch, request_id, source}, {worker, _}, state) do
     begin_native_dispatch(state, worker, request_id, source)
@@ -4561,9 +4600,355 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec reply_to_branch_at(state(), pos_integer(), Transcript.t(), Branch.t()) ::
+  # ── Branch navigation ───────────────────────────────────────────────────────
+  #
+  # A move to another branch runs at once, unless the user asked for a summary of the branch
+  # being left or a PreBranchSwitch hook is configured. Then the hook and the summary request run
+  # in a task in the compaction slot, so turns wait behind it as they wait behind a compaction,
+  # and the move happens only when the task succeeds, over the exact history it summarized.
+
+  @spec navigate_branch(state(), branch_target(), [branch_option()]) :: {:reply, term(), state()}
+  defp navigate_branch(%{compaction: %{}} = state, _target, _opts),
+    do:
+      {:reply, {:error, "A compaction or branch summary is running. Move when it finishes."},
+       state}
+
+  defp navigate_branch(state, target, opts) do
+    hooks = branch_switch_hooks(state)
+
+    case abandoned_messages(state, target) do
+      {:ok, abandoned} ->
+        preparation = branch_preparation(state, abandoned, Keyword.get(opts, :summarize, false))
+
+        if hooks == [] and is_nil(preparation),
+          do: move_to_branch(state, target, &{:ok, &1}),
+          else:
+            start_branch_switch(
+              state,
+              target,
+              preparation,
+              Keyword.get(opts, :instructions),
+              hooks
+            )
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  # What a requested summary covers, or nil when none was asked for or the branch holds nothing to summarize.
+  @spec branch_preparation(state(), [ReqLLM.Message.t()], boolean()) ::
+          BranchSummary.Preparation.t() | nil
+  defp branch_preparation(_state, _abandoned, false), do: nil
+
+  defp branch_preparation(state, abandoned, true) do
+    case BranchSummary.prepare(abandoned, context_window(state)) do
+      {:ok, preparation} -> preparation
+      {:error, :nothing_to_summarize} -> nil
+    end
+  end
+
+  @spec branch_switch_hooks(state()) :: [MingaAgent.Hooks.Hook.t()]
+  defp branch_switch_hooks(%{hooks_enabled?: false}), do: []
+
+  defp branch_switch_hooks(_state),
+    do:
+      Enum.filter(
+        AgentConfig.agent_hooks(),
+        &MingaAgent.Hooks.Hook.matches?(&1, :pre_branch_switch)
+      )
+
+  # The model messages of the branch being left: those after the longest prefix the current
+  # history shares with the target's, without any provider compaction's opaque payload.
+  @spec abandoned_messages(state(), branch_target()) ::
+          {:ok, [ReqLLM.Message.t()]} | {:error, term()}
+  defp abandoned_messages(state, target) do
+    with {:ok, target_messages} <- target_messages(state, target) do
+      current = state.continuation.messages
+      shared = shared_prefix_length(current, target_messages, 0)
+      {:ok, current |> Enum.drop(shared) |> PortableHistory.view(nil)}
+    end
+  end
+
+  @spec target_messages(state(), branch_target()) ::
+          {:ok, [ReqLLM.Message.t()]} | {:error, term()}
+  defp target_messages(state, {:turn, turn_index}) do
+    with {:ok, transcript, branch} <-
+           Transcript.branch_at(state.transcript, turn_index, DateTime.utc_now()),
+         [{selected_id, _message} | _rest] <-
+           transcript |> Transcript.messages_with_ids() |> Enum.reverse(),
+         {:ok, continuation} <-
+           Continuation.branch_at(state.continuation, branch.name, selected_id) do
+      {:ok, continuation.messages}
+    end
+  end
+
+  defp target_messages(state, {:branch, branch_index}) do
+    with %Branch{name: name} <- Enum.at(Transcript.branches(state.transcript), branch_index - 1),
+         {:ok, continuation} <- Continuation.switch_branch(state.continuation, name) do
+      {:ok, continuation.messages}
+    else
+      nil ->
+        {:error, "Branch #{branch_index} not found. Use /branches to list."}
+
+      # A legacy branch is rebuilt from its display text, so it shares no model history.
+      {:error, :branch_not_resumable} when state.continuation.provenance == :legacy_reconstructed ->
+        {:ok, []}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec shared_prefix_length([term()], [term()], non_neg_integer()) :: non_neg_integer()
+  defp shared_prefix_length([same | left], [same | right], count),
+    do: shared_prefix_length(left, right, count + 1)
+
+  defp shared_prefix_length(_left, _right, count), do: count
+
+  @spec start_branch_switch(
+          state(),
+          branch_target(),
+          BranchSummary.Preparation.t() | nil,
+          String.t() | nil,
+          [MingaAgent.Hooks.Hook.t()]
+        ) :: {:reply, term(), state()}
+  defp start_branch_switch(state, target, preparation, instructions, hooks) do
+    summarizer = if preparation, do: compaction_summarizer(state), else: {:ok, nil}
+
+    case summarizer do
+      {:ok, summarize} ->
+        {kind, index} = target
+
+        payload =
+          if(kind == :turn, do: "turn", else: "branch")
+          |> PreBranchSwitchPayload.new(index, state.session_id,
+            summarize: not is_nil(preparation),
+            messages_to_summarize: if(preparation, do: length(preparation.messages), else: 0),
+            instructions: instructions
+          )
+          |> PreBranchSwitchPayload.to_map()
+
+        task =
+          Task.Supervisor.async_nolink(state.hook_task_supervisor, fn ->
+            run_branch_switch(hooks, payload, preparation, summarize, instructions)
+          end)
+
+        run = %{
+          kind: {:branch, target},
+          task: task,
+          trigger: :manual,
+          focus: instructions,
+          preparation: preparation,
+          session_id: state.session_id,
+          base_revision: state.continuation.revision,
+          line_id: state.transcript.next_id,
+          waiters: [],
+          deferred: [],
+          then: :none
+        }
+
+        line =
+          if preparation,
+            do: "Summarizing the branch you are leaving...",
+            else: "Moving to another branch..."
+
+        state = state |> append_system_message(line, :info) |> notify_messages_changed()
+        {:reply, {:ok, :started}, %{state | compaction: run}}
+
+      {:error, message} ->
+        {:reply, {:error, "Branch summary failed: #{message}"}, state}
+    end
+  end
+
+  # Runs in the task: a PreBranchSwitch hook may cancel the move, or supply the summary the user
+  # asked for, before the model is asked for one.
+  @spec run_branch_switch(
+          [MingaAgent.Hooks.Hook.t()],
+          map(),
+          BranchSummary.Preparation.t() | nil,
+          Compaction.summarize_fn() | nil,
+          String.t() | nil
+        ) ::
+          {:ok, nil}
+          | {:ok, String.t(), Compaction.usage(), boolean()}
+          | {:cancelled, String.t()}
+          | {:error, term()}
+  defp run_branch_switch(hooks, payload, preparation, summarize, instructions) do
+    case {HookDispatcher.pre_branch_switch(hooks, payload), preparation} do
+      {{:error, %HookResult{} = result}, _preparation} ->
+        {:cancelled, HookResult.message(result)}
+
+      {_allowed, nil} ->
+        {:ok, nil}
+
+      {{:summary, summary}, _preparation} ->
+        if String.trim(summary) == "",
+          do: {:error, :empty_summary},
+          else: {:ok, String.trim(summary), %{}, true}
+
+      {:ok, preparation} ->
+        with {:ok, summary, usage} <-
+               BranchSummary.summarize(preparation, summarize, instructions),
+             do: {:ok, summary, usage, false}
+    end
+  end
+
+  # The task finished: the move happens only over the exact history the summary covers, and the
+  # summary is saved with it.
+  @spec finish_branch_switch(state(), compaction_run(), branch_target(), term()) :: state()
+  defp finish_branch_switch(state, run, target, result) do
+    case branch_summary_outcome(result, run.preparation) do
+      {:ok, summary} ->
+        if state.continuation.revision != run.base_revision or
+             not is_nil(compaction_blocker(state)) do
+          fail_branch_switch(
+            state,
+            run,
+            "The conversation changed while the branch summary was made, so the move was cancelled."
+          )
+        else
+          state |> remove_transcript_line(run.line_id) |> move_with_summary(target, summary)
+        end
+
+      {:error, message} ->
+        fail_branch_switch(state, run, message)
+    end
+    |> notify_messages_changed()
+  end
+
+  @spec move_with_summary(state(), branch_target(), {String.t(), ReqLLM.Message.t()} | nil) ::
+          state()
+  defp move_with_summary(state, target, summary) do
+    decorate = fn candidate ->
+      candidate
+      |> append_system_message(moved_line(target), :info)
+      |> add_branch_summary(summary)
+    end
+
+    case move_to_branch(state, target, decorate) do
+      {:reply, {:error, reason}, unchanged} ->
+        append_system_message(
+          unchanged,
+          "Could not move: #{sentence(branch_error_text(reason))} You are still on the same branch.",
+          :error
+        )
+
+      {:reply, _moved, moved} ->
+        moved
+    end
+  end
+
+  @spec branch_summary_outcome(term(), BranchSummary.Preparation.t() | nil) ::
+          {:ok, {String.t(), ReqLLM.Message.t()} | nil} | {:error, String.t()}
+  defp branch_summary_outcome({:ok, nil}, _preparation), do: {:ok, nil}
+
+  defp branch_summary_outcome({:ok, summary, usage, from_hook}, preparation),
+    do:
+      {:ok,
+       {summary, BranchSummary.message(summary, preparation, usage: usage, from_hook: from_hook)}}
+
+  defp branch_summary_outcome({:cancelled, message}, _preparation),
+    do: {:error, "The move to another branch was cancelled: #{message}"}
+
+  defp branch_summary_outcome({:error, reason}, _preparation),
+    do: {:error, "Branch summary failed: #{branch_error_text(reason)}"}
+
+  defp branch_summary_outcome(other, _preparation),
+    do: {:error, "Branch summary failed: #{branch_error_text(other)}"}
+
+  @spec branch_error_text(term()) :: String.t()
+  defp branch_error_text(reason) when is_binary(reason), do: reason
+
+  defp branch_error_text(reason) do
+    case compaction_failure_text(reason) do
+      "Compaction failed: " <> text -> text
+      text -> text
+    end
+  end
+
+  @spec fail_branch_switch(state(), compaction_run(), String.t()) :: state()
+  defp fail_branch_switch(state, run, message) do
+    replace_compaction_line(
+      state,
+      run.line_id,
+      Message.system("#{sentence(message)} You are still on the same branch.", :error)
+    )
+  end
+
+  @spec sentence(String.t()) :: String.t()
+  defp sentence(text) do
+    text = String.trim_trailing(text)
+    if String.ends_with?(text, [".", "!", "?"]), do: text, else: text <> "."
+  end
+
+  @spec moved_line(branch_target()) :: String.t()
+  defp moved_line({:turn, turn_index}),
+    do: "Branched at turn #{turn_index}. The conversation as it was is saved as a branch."
+
+  defp moved_line({:branch, branch_index}), do: "Switched to branch #{branch_index}."
+
+  # The running line belongs to the branch being left, so it goes before that branch is saved.
+  @spec remove_transcript_line(state(), pos_integer()) :: state()
+  defp remove_transcript_line(state, line_id) do
+    kept =
+      for {id, _message} <- Transcript.messages_with_ids(state.transcript),
+          id != line_id,
+          do: id
+
+    %{state | transcript: Transcript.compact(state.transcript, kept)}
+  end
+
+  # The branch-summary entry at the navigation point: shown in the transcript and appended to
+  # the model history, bound to the transcript line that shows it.
+  @spec add_branch_summary(state(), {String.t(), ReqLLM.Message.t()} | nil) ::
+          {:ok, state()} | {:error, term()}
+  defp add_branch_summary(candidate, nil), do: {:ok, candidate}
+
+  defp add_branch_summary(candidate, {summary, message}) do
+    line_id = candidate.transcript.next_id
+
+    candidate =
+      append_system_message(candidate, "Summary of the branch you left:\n\n#{summary}", :info)
+
+    with {:ok, continuation} <-
+           Continuation.seed_messages(candidate.continuation, [message], line_id) do
+      {:ok, %{candidate | continuation: continuation}}
+    end
+  end
+
+  @spec move_to_branch(state(), branch_target(), (state() -> {:ok, state()} | {:error, term()})) ::
           {:reply, term(), state()}
-  defp reply_to_branch_at(state, turn_index, transcript, branch) do
+  defp move_to_branch(state, {:turn, turn_index}, decorate) do
+    case Transcript.branch_at(state.transcript, turn_index, DateTime.utc_now()) do
+      {:ok, transcript, branch} ->
+        reply_to_branch_at(state, turn_index, transcript, branch, decorate)
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp move_to_branch(state, {:branch, branch_index}, decorate) do
+    branch = Enum.at(Transcript.branches(state.transcript), branch_index - 1)
+
+    case {branch, Transcript.switch_branch(state.transcript, branch_index)} do
+      {%Branch{name: branch_name}, {:ok, transcript}} ->
+        reply_to_switch_branch(state, transcript, branch_name, decorate)
+
+      {_branch, {:error, reason}} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec reply_to_branch_at(
+          state(),
+          pos_integer(),
+          Transcript.t(),
+          Branch.t(),
+          (state() -> {:ok, state()} | {:error, term()})
+        ) :: {:reply, term(), state()}
+  defp reply_to_branch_at(state, turn_index, transcript, branch, decorate) do
     [{selected_id, _message} | _rest] =
       transcript |> Transcript.messages_with_ids() |> Enum.reverse()
 
@@ -4585,17 +4970,23 @@ defmodule MingaAgent.Session do
             checklist_archive: archive
         }
 
-        commit_branch_at(state, candidate, turn_index, branch.name)
+        commit_branch_at(state, candidate, turn_index, branch.name, decorate)
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
   end
 
-  @spec commit_branch_at(state(), state(), pos_integer(), String.t()) ::
-          {:reply, term(), state()}
-  defp commit_branch_at(state, candidate, turn_index, branch_name) do
+  @spec commit_branch_at(
+          state(),
+          state(),
+          pos_integer(),
+          String.t(),
+          (state() -> {:ok, state()} | {:error, term()})
+        ) :: {:reply, term(), state()}
+  defp commit_branch_at(state, candidate, turn_index, branch_name, decorate) do
     with :ok <- validate_branch_model(candidate),
+         {:ok, candidate} <- decorate.(candidate),
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
       {:reply, {:ok, "Branched at turn #{turn_index}. Branch saved as '#{branch_name}'."},
        publish_checklist(committed)}
@@ -4608,9 +4999,13 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec reply_to_switch_branch(state(), Transcript.t(), String.t()) ::
-          {:reply, term(), state()}
-  defp reply_to_switch_branch(state, transcript, branch_name) do
+  @spec reply_to_switch_branch(
+          state(),
+          Transcript.t(),
+          String.t(),
+          (state() -> {:ok, state()} | {:error, term()})
+        ) :: {:reply, term(), state()}
+  defp reply_to_switch_branch(state, transcript, branch_name, decorate) do
     {checklist, archive} = ChecklistArchive.switch(state.checklist_archive, branch_name)
 
     candidate = %{
@@ -4622,7 +5017,7 @@ defmodule MingaAgent.Session do
 
     case Continuation.switch_branch(state.continuation, branch_name) do
       {:ok, continuation} ->
-        commit_branch_switch(state, %{candidate | continuation: continuation})
+        commit_branch_switch(state, %{candidate | continuation: continuation}, decorate)
 
       {:error, :branch_not_resumable}
       when state.continuation.provenance == :legacy_reconstructed ->
@@ -4635,16 +5030,18 @@ defmodule MingaAgent.Session do
             :info
           )
 
-        commit_branch_switch(state, candidate)
+        commit_branch_switch(state, candidate, decorate)
 
       {:error, :branch_not_resumable} ->
         {:reply, {:error, :branch_not_resumable}, state}
     end
   end
 
-  @spec commit_branch_switch(state(), state()) :: {:reply, term(), state()}
-  defp commit_branch_switch(state, candidate) do
+  @spec commit_branch_switch(state(), state(), (state() -> {:ok, state()} | {:error, term()})) ::
+          {:reply, term(), state()}
+  defp commit_branch_switch(state, candidate, decorate) do
     with :ok <- validate_branch_model(candidate),
+         {:ok, candidate} <- decorate.(candidate),
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
       {:reply, :ok, publish_checklist(committed)}
     else
@@ -13513,10 +13910,14 @@ defmodule MingaAgent.Session do
   @spec context_estimate(state()) :: non_neg_integer()
   defp context_estimate(state), do: context_estimate(state, state.continuation.messages).tokens
 
+  # The estimate measures what the current model reads: a provider compaction it can read stands
+  # in for the history it replaced (`PortableHistory.view/2`).
   @spec context_estimate(state(), [ReqLLM.Message.t()]) :: Compaction.ContextEstimate.t()
-  defp context_estimate(%{continuation: continuation}, messages),
+  defp context_estimate(%{continuation: continuation} = state, messages),
     do:
-      Compaction.estimate_context(messages,
+      messages
+      |> PortableHistory.view(state.model_selection)
+      |> Compaction.estimate_context(
         instructions: Continuation.captured_instructions(continuation),
         epoch: continuation.prefixes.selected
       )
@@ -13609,10 +14010,12 @@ defmodule MingaAgent.Session do
           compaction_then()
         ) :: {:ok, state()} | {:error, String.t(), state()}
   defp begin_compaction(state, trigger, focus, waiter, then) do
-    messages = state.continuation.messages
+    # The portable summary reads the raw history, never a provider compaction's opaque payload.
+    messages = PortableHistory.view(state.continuation.messages, nil)
 
     with {:ok, preparation} <- prepare_compaction(messages, compaction_settings(state)),
          {:ok, summarize} <- compaction_summarizer(state) do
+      server = server_compaction(state, focus)
       hooks = if state.hooks_enabled?, do: AgentConfig.agent_hooks(), else: []
 
       payload =
@@ -13630,10 +14033,11 @@ defmodule MingaAgent.Session do
 
       task =
         Task.Supervisor.async_nolink(state.hook_task_supervisor, fn ->
-          run_compaction(hooks, payload, preparation, summarize, focus)
+          run_compaction(hooks, payload, preparation, summarize, focus, server)
         end)
 
       run = %{
+        kind: :compaction,
         task: task,
         trigger: trigger,
         focus: focus,
@@ -13697,18 +14101,47 @@ defmodule MingaAgent.Session do
     :exit, _reason -> {:error, "No active provider"}
   end
 
-  # Runs in the compaction task: a PreCompact hook may cancel or supply the summary first.
+  # The provider's server compaction, on a route that has one, with the stored history it compacts.
+  # `/compact <instructions>` uses the portable summary: the server compaction takes no instructions.
+  @spec server_compaction(state(), String.t() | nil) ::
+          {server_compact_fn(), [ReqLLM.Message.t()]} | nil
+  defp server_compaction(%{provider: provider} = state, focus) do
+    pid = ProviderLifecycle.pid(provider)
+
+    cond do
+      is_binary(focus) and String.trim(focus) != "" -> nil
+      not is_pid(pid) -> nil
+      not function_exported?(provider.module, :server_compactor, 1) -> nil
+      true -> server_compactor(provider.module, pid, state.continuation.messages)
+    end
+  end
+
+  @spec server_compactor(module(), pid(), [ReqLLM.Message.t()]) ::
+          {server_compact_fn(), [ReqLLM.Message.t()]} | nil
+  defp server_compactor(module, pid, messages) do
+    case module.server_compactor(pid) do
+      {:ok, compact} when is_function(compact, 1) -> {compact, messages}
+      {:error, _unsupported} -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
+  # Runs in the compaction task: a PreCompact hook may cancel or supply the summary first. A route
+  # with server compaction asks the provider first and falls back to the portable summary.
   @spec run_compaction(
           [MingaAgent.Hooks.Hook.t()],
           map(),
           Compaction.Preparation.t(),
           Compaction.summarize_fn(),
-          String.t() | nil
+          String.t() | nil,
+          {server_compact_fn(), [ReqLLM.Message.t()]} | nil
         ) ::
           {:ok, String.t(), Compaction.usage(), boolean()}
+          | {:server, ReqLLM.Message.t(), non_neg_integer(), Compaction.usage()}
           | {:cancelled, String.t()}
           | {:error, term()}
-  defp run_compaction(hooks, payload, preparation, summarize, focus) do
+  defp run_compaction(hooks, payload, preparation, summarize, focus, server) do
     case HookDispatcher.pre_compact(hooks, payload) do
       {:error, %HookResult{} = result} ->
         {:cancelled, HookResult.message(result)}
@@ -13719,8 +14152,28 @@ defmodule MingaAgent.Session do
           else: {:ok, String.trim(summary), %{}, true}
 
       :ok ->
-        with {:ok, summary, usage} <- Compaction.summarize(preparation, summarize, focus),
+        with :fallback <- run_server_compaction(server),
+             {:ok, summary, usage} <- Compaction.summarize(preparation, summarize, focus),
              do: {:ok, summary, usage, false}
+    end
+  end
+
+  @spec run_server_compaction({server_compact_fn(), [ReqLLM.Message.t()]} | nil) ::
+          {:server, ReqLLM.Message.t(), non_neg_integer(), Compaction.usage()} | :fallback
+  defp run_server_compaction(nil), do: :fallback
+
+  defp run_server_compaction({compact, messages}) do
+    case compact.(messages) do
+      {:ok, %ReqLLM.Message{} = message, tokens, usage} ->
+        {:server, message, tokens, usage}
+
+      {:error, reason} ->
+        Minga.Log.info(
+          :agent,
+          "[Agent.Session] server compaction failed, using the summary: #{Redaction.format_error(reason)}"
+        )
+
+        :fallback
     end
   end
 
@@ -13742,6 +14195,13 @@ defmodule MingaAgent.Session do
     end)
 
     {:noreply, stop_held_turn(%{state | compaction: nil}, run.then)}
+  end
+
+  defp finish_compaction(%{compaction: %{kind: {:branch, target}} = run} = state, result) do
+    %{state | compaction: nil}
+    |> finish_branch_switch(run, target, result)
+    |> wake_for_job_notices()
+    |> replay_deferred_calls(Enum.reverse(run.deferred))
   end
 
   defp finish_compaction(%{compaction: run} = state, result) do
@@ -13770,29 +14230,16 @@ defmodule MingaAgent.Session do
   end
 
   @spec install_compaction(state(), compaction_run(), term()) ::
-          {state(), {:ok, String.t()} | {:error, String.t()}}
+          {state(), compaction_outcome()}
+  defp install_compaction(state, run, {:server, message, tokens, usage}) do
+    # The raw history stays before the provider compaction for models that cannot read it.
+    message = Compaction.install_native(run.preparation, message, usage, tokens)
+    install_compacted(state, run, state.continuation.messages ++ [message], {:server, message})
+  end
+
   defp install_compaction(state, run, {:ok, summary, usage, from_hook}) do
-    continuation = state.continuation
-
-    if continuation.revision != run.base_revision or not is_nil(compaction_blocker(state)) do
-      {state,
-       {:error,
-        "The conversation changed while it was being compacted, so the summary was set aside."}}
-    else
-      messages = Compaction.install(run.preparation, summary, usage, from_hook: from_hook)
-
-      with {:ok, compacted} <- Continuation.replace_messages(continuation, messages),
-           {persisted, :ok} <- persist_completed_boundary(%{state | continuation: compacted}) do
-        {broadcast_context_usage(persisted, messages), {:ok, summary}}
-      else
-        {persisted, {:error, _reason}} ->
-          {%{persisted | continuation: continuation},
-           {:error, "The compacted conversation could not be saved, so it was not installed."}}
-
-        {:error, reason} ->
-          {state, {:error, compaction_failure_text(reason)}}
-      end
-    end
+    messages = Compaction.install(run.preparation, summary, usage, from_hook: from_hook)
+    install_compacted(state, run, messages, {:ok, summary})
   end
 
   defp install_compaction(state, _run, {:cancelled, message}),
@@ -13804,21 +14251,55 @@ defmodule MingaAgent.Session do
   defp install_compaction(state, _run, other),
     do: {state, {:error, compaction_failure_text(other)}}
 
+  # A server compaction carries its stored message so the transcript can show its summary.
+  @typep compaction_outcome ::
+           {:ok, String.t()} | {:server, ReqLLM.Message.t()} | {:error, String.t()}
+
+  # The compacted history is installed only over the exact history it summarized, and saved
+  # before anyone hears success.
+  @spec install_compacted(state(), compaction_run(), [ReqLLM.Message.t()], compaction_outcome()) ::
+          {state(), compaction_outcome()}
+  defp install_compacted(state, run, messages, outcome) do
+    continuation = state.continuation
+
+    if continuation.revision != run.base_revision or not is_nil(compaction_blocker(state)) do
+      {state,
+       {:error,
+        "The conversation changed while it was being compacted, so the summary was set aside."}}
+    else
+      with {:ok, compacted} <- Continuation.replace_messages(continuation, messages),
+           {persisted, :ok} <- persist_completed_boundary(%{state | continuation: compacted}) do
+        {broadcast_context_usage(persisted, messages), outcome}
+      else
+        {persisted, {:error, _reason}} ->
+          {%{persisted | continuation: continuation},
+           {:error, "The compacted conversation could not be saved, so it was not installed."}}
+
+        {:error, reason} ->
+          {state, {:error, compaction_failure_text(reason)}}
+      end
+    end
+  end
+
   # Shows the outcome in place of the running line, answers waiters, and reports a failure.
-  @spec settle_compaction(state(), compaction_run(), {:ok, String.t()} | {:error, String.t()}) ::
-          state()
+  @spec settle_compaction(state(), compaction_run(), compaction_outcome()) :: state()
+  defp settle_compaction(state, run, {:server, message}) do
+    tokens = run.preparation.tokens_before
+    summary = Compaction.entry(message)["summary"]
+
+    line =
+      "Context compacted on the provider's server from about #{tokens} tokens. The provider keeps the compacted history for this model; a model on another provider reads the full history since the last summary:\n\n#{summary}"
+
+    settle_compacted(state, run, line, {:ok, summary})
+  end
+
   defp settle_compaction(state, run, {:ok, summary} = outcome) do
     tokens = run.preparation.tokens_before
 
     line =
       "Context compacted from about #{tokens} tokens. Recent messages are kept as they were; this summary carries the older history:\n\n#{summary}"
 
-    Enum.each(run.waiters, &GenServer.reply(&1, outcome))
-
-    state
-    |> replace_compaction_line(run.line_id, Message.system(line, :info))
-    |> Map.put(:overflow_recovery, if(run.then == :retry, do: :retried, else: nil))
-    |> notify_messages_changed()
+    settle_compacted(state, run, line, outcome)
   end
 
   defp settle_compaction(state, run, {:error, message} = outcome) do
@@ -13831,6 +14312,16 @@ defmodule MingaAgent.Session do
       Message.system("#{message} The conversation is unchanged.", :error)
     )
     |> Map.merge(%{overflow_recovery: nil, compaction_skip_revision: skip_revision(state, run)})
+    |> notify_messages_changed()
+  end
+
+  @spec settle_compacted(state(), compaction_run(), String.t(), {:ok, String.t()}) :: state()
+  defp settle_compacted(state, run, line, outcome) do
+    Enum.each(run.waiters, &GenServer.reply(&1, outcome))
+
+    state
+    |> replace_compaction_line(run.line_id, Message.system(line, :info))
+    |> Map.put(:overflow_recovery, if(run.then == :retry, do: :retried, else: nil))
     |> notify_messages_changed()
   end
 
@@ -13876,6 +14367,21 @@ defmodule MingaAgent.Session do
   # Abort cancels a running compaction: nothing is installed and nothing is retried.
   @spec cancel_compaction(state()) :: state()
   defp cancel_compaction(%{compaction: nil} = state), do: state
+
+  defp cancel_compaction(%{compaction: %{kind: {:branch, _target}} = run} = state) do
+    Task.shutdown(run.task, :brutal_kill)
+
+    Enum.each(run.deferred, fn {_request, from} ->
+      GenServer.reply(
+        from,
+        {:error, "Stopped before the message was sent. Your draft is preserved."}
+      )
+    end)
+
+    %{state | compaction: nil}
+    |> fail_branch_switch(run, "The move to another branch was cancelled.")
+    |> notify_messages_changed()
+  end
 
   defp cancel_compaction(%{compaction: run} = state) do
     Task.shutdown(run.task, :brutal_kill)

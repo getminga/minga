@@ -105,9 +105,17 @@ defmodule MingaEditor.Agent.SlashCommand do
       name: "memory",
       description: "Show or update memory: /memory, /memory add <text>, /memory clear"
     },
-    %Command{name: "branch", description: "Branch at a turn: /branch <turn_number>"},
+    %Command{
+      name: "branch",
+      description:
+        "Branch at a turn, offering a summary of the work after it: /branch <turn_number> [summary focus]"
+    },
     %Command{name: "branches", description: "List all conversation branches"},
-    %Command{name: "switch", description: "Switch to a branch: /switch <branch_number>"},
+    %Command{
+      name: "switch",
+      description:
+        "Switch to a branch, offering a summary of the one you leave: /switch <branch_number> [summary focus]"
+    },
     %Command{
       name: "login",
       description:
@@ -1324,10 +1332,9 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_branch(_state, ""), do: {:error, "Usage: /branch <turn_number>"}
 
   defp do_branch(state, args) do
-    with {:ok, session} <- require_session(state),
-         {:ok, turn_index} <- parse_int(args, "Invalid turn number. Use /branch <number>"),
-         {:ok, message} <- Session.branch_at(session, turn_index) do
-      {:ok, emit_system_message(state, message)}
+    with {:ok, turn_index, focus} <-
+           parse_branch_args(args, "Invalid turn number. Use /branch <number>") do
+      offer_branch_move(state, {:turn, turn_index}, focus)
     end
   end
 
@@ -1348,12 +1355,76 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp do_switch_branch(_state, ""), do: {:error, "Usage: /switch <branch_number>"}
 
   defp do_switch_branch(state, args) do
-    with {:ok, session} <- require_session(state),
-         {:ok, idx} <- parse_int(args, "Invalid branch number. Use /branches to list.") do
-      case Session.switch_branch(session, idx) do
-        :ok -> {:ok, emit_system_message(state, "Switched to branch #{idx}.")}
-        {:error, reason} -> {:error, "Could not switch: #{ErrorWords.describe(reason)}"}
+    with {:ok, idx, focus} <-
+           parse_branch_args(args, "Invalid branch number. Use /branches to list.") do
+      offer_branch_move(state, {:branch, idx}, focus)
+    end
+  end
+
+  # pi's /tree offer: leaving a branch with work on it asks whether to carry that work over as a
+  # summary. Text after the number is the summary's focus and skips the question.
+  @spec offer_branch_move(state(), Session.branch_target(), String.t() | nil) ::
+          {:ok, state()} | {:error, String.t()}
+  defp offer_branch_move(state, target, focus) do
+    with {:ok, session} <- require_session(state) do
+      # minga:allow-blocking — Editor, user-run /branch or /switch; one-shot read
+      case {focus, Session.branch_leaving(session, target)} do
+        {focus, _leaving} when is_binary(focus) ->
+          move_branch(state, target, summarize: true, instructions: focus)
+
+        {nil, {:ok, leaving}} when leaving > 0 ->
+          {:ok, MingaEditor.UI.Picker.BranchSummarySource.open(state, target, leaving)}
+
+        {nil, {:ok, 0}} ->
+          move_branch(state, target, [])
+
+        {nil, {:error, reason}} ->
+          {:error, branch_error(target, reason)}
       end
+    end
+  end
+
+  @doc """
+  Moves the agent conversation to another branch, with or without a summary of the branch being left.
+
+  A move that waits for its summary or a `PreBranchSwitch` hook reports itself in the transcript, so only an immediate move is announced here.
+  """
+  @spec move_branch(state(), Session.branch_target(), [Session.branch_option()]) ::
+          {:ok, state()} | {:error, String.t()}
+  def move_branch(state, target, opts) do
+    with {:ok, session} <- require_session(state) do
+      case {target, branch_move(session, target, opts)} do
+        {_target, {:ok, :started}} -> {:ok, state}
+        {{:turn, _turn}, {:ok, message}} -> {:ok, emit_system_message(state, message)}
+        {{:branch, idx}, :ok} -> {:ok, emit_system_message(state, "Switched to branch #{idx}.")}
+        {target, {:error, reason}} -> {:error, branch_error(target, reason)}
+      end
+    end
+  end
+
+  @spec branch_move(pid(), Session.branch_target(), [Session.branch_option()]) :: term()
+  defp branch_move(session, {:turn, turn}, opts), do: Session.branch_at(session, turn, opts)
+  defp branch_move(session, {:branch, idx}, opts), do: Session.switch_branch(session, idx, opts)
+
+  @spec branch_error(Session.branch_target(), term()) :: String.t()
+  defp branch_error({:turn, _turn}, reason) when is_binary(reason), do: reason
+
+  defp branch_error({:turn, _turn}, reason),
+    do: "Could not branch: #{ErrorWords.describe(reason)}"
+
+  defp branch_error({:branch, _idx}, reason),
+    do: "Could not switch: #{ErrorWords.describe(reason)}"
+
+  @spec parse_branch_args(String.t(), String.t()) ::
+          {:ok, integer(), String.t() | nil} | {:error, String.t()}
+  defp parse_branch_args(args, error_message) do
+    case Integer.parse(String.trim(args)) do
+      {n, rest} ->
+        focus = String.trim(rest)
+        {:ok, n, if(focus == "", do: nil, else: focus)}
+
+      :error ->
+        {:error, error_message}
     end
   end
 
@@ -1365,14 +1436,6 @@ defmodule MingaEditor.Agent.SlashCommand do
       {:ok, session}
     else
       {:error, "No active agent session"}
-    end
-  end
-
-  @spec parse_int(String.t(), String.t()) :: {:ok, integer()} | {:error, String.t()}
-  defp parse_int(str, error_message) do
-    case Integer.parse(String.trim(str)) do
-      {n, _} -> {:ok, n}
-      :error -> {:error, error_message}
     end
   end
 
