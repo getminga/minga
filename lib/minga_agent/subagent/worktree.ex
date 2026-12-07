@@ -104,9 +104,15 @@ defmodule MingaAgent.Subagent.Worktree do
   @spec require_clean_git(String.t(), module(), keyword()) :: :ok | {:error, String.t()}
   defp require_clean_git(root, backend, backend_opts) do
     case output(backend, backend_opts, root, ["status", "--porcelain"]) do
-      {:ok, ""} -> :ok
-      {:ok, _dirty} -> {:error, "Worktree isolation requires a clean git tree"}
-      {:error, reason} -> {:error, reason}
+      {:ok, ""} ->
+        :ok
+
+      {:ok, dirty} ->
+        {:error,
+         "Worktree isolation requires a clean git tree. Uncommitted files:\n#{String.trim(dirty)}\n\nCommit or stash these changes, or ask to start a worktree from HEAD without them."}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

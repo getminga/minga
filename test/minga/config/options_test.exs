@@ -264,7 +264,8 @@ defmodule Minga.Config.OptionsTest do
         "shell",
         "git_stage",
         "git_commit",
-        "rename"
+        "rename",
+        "set_worktree"
       ]
 
       assert Options.get(s, :agent_destructive_tools) == default_tools

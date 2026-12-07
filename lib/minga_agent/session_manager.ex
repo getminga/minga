@@ -1252,6 +1252,7 @@ defmodule MingaAgent.SessionManager do
           |> Keyword.merge(state.foreground_provider_opts)
           |> Keyword.drop([:project_view, :working_folder])
           |> Keyword.put(:project_root, child.root)
+          |> restrict_worktree_scope(child.worktree)
         end)
 
       case do_start_managed_session(state, opts, id) do
@@ -1271,6 +1272,10 @@ defmodule MingaAgent.SessionManager do
       stop_foreground_subagent(state, id, :initial_request_cancelled)
     end
   end
+
+  @spec restrict_worktree_scope(keyword(), Worktree.t() | nil) :: keyword()
+  defp restrict_worktree_scope(opts, nil), do: opts
+  defp restrict_worktree_scope(opts, %Worktree{}), do: Keyword.put(opts, :worktree_scope?, false)
 
   @spec settle_foreground_handback(
           state(),

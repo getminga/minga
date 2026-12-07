@@ -24,4 +24,9 @@ defmodule MingaAgent.ToolRouter.Context do
 
   def attribute(%__MODULE__{project_view: %ProjectView{} = view} = context, source),
     do: %{context | edit_source: source, project_view: ProjectView.attribute(view, source)}
+
+  @doc "Routes to another checked view without losing edit attribution."
+  @spec with_view(t(), ProjectView.t()) :: t()
+  def with_view(%__MODULE__{} = context, %ProjectView{} = view),
+    do: %{context | project_view: ProjectView.attribute(view, context.edit_source)}
 end

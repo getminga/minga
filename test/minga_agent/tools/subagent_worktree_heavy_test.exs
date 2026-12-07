@@ -33,6 +33,28 @@ defmodule MingaAgent.Tools.SubagentWorktreeHeavyTest do
     assert worktree_path in worktree_paths(root)
   end
 
+  test "a dirty checkout refusal names files and offers non-destructive next steps", %{
+    tmp_dir: dir
+  } do
+    root = init_git_repo!(dir)
+    File.write!(Path.join(root, "README.md"), "unsaved root\n")
+    File.write!(Path.join(root, "new.txt"), "new work\n")
+
+    assert {:error, reason} =
+             Subagent.execute("noop",
+               isolation: "worktree",
+               project_root: root,
+               provider: SubagentWorktreeProvider
+             )
+
+    assert reason =~ "README.md"
+    assert reason =~ "new.txt"
+    assert reason =~ "Commit or stash"
+    assert reason =~ "HEAD"
+    assert File.read!(Path.join(root, "README.md")) == "unsaved root\n"
+    assert worktree_paths(root) == [root]
+  end
+
   test "worktree isolation does not auto-approve a gated native write", %{tmp_dir: dir} do
     root = init_git_repo!(dir)
     worktrees_before = worktree_paths(root)

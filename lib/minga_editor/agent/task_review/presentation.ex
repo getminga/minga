@@ -804,7 +804,19 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
 
   @spec display_path(Path.t(), Path.t() | nil) :: String.t()
   defp display_path(path, nil), do: one_line(path)
-  defp display_path(path, root), do: path |> Path.relative_to(root) |> one_line()
+
+  defp display_path(path, root) do
+    label =
+      case Minga.Session.ReviewIndex.root_for_path(path) do
+        sibling when is_binary(sibling) and sibling != root ->
+          Path.basename(sibling) <> ":" <> Path.relative_to(path, sibling)
+
+        _ ->
+          Path.relative_to(path, root)
+      end
+
+    one_line(label)
+  end
 
   @spec one_line(String.t()) :: String.t()
   defp one_line(text), do: text |> String.replace(~r/[\x00-\x1F\x7F]+/, " ") |> String.trim()

@@ -319,6 +319,11 @@ defmodule MingaAgent.Tools.Subagent do
         active_skill_names = parent_ctx.active_skill_names
         extra_provider_opts = Keyword.get(opts, :provider_opts, [])
 
+        extra_provider_opts =
+          if worktree_isolation?(opts),
+            do: Keyword.put(extra_provider_opts, :worktree_scope?, false),
+            else: extra_provider_opts
+
         session_opts =
           [
             provider: resolved_provider.module,

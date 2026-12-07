@@ -13,6 +13,7 @@ defmodule MingaAgent.Tool.Context do
   alias MingaAgent.ProjectView.PathResolver
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.ToolRouter.Context, as: RouterContext
+  alias MingaAgent.WorktreeScope
 
   @type capture_key :: {:delivery, String.t(), String.t()}
   @type image_tool_result_delivery :: MingaAgent.ModelSelection.image_tool_result_delivery()
@@ -77,6 +78,55 @@ defmodule MingaAgent.Tool.Context do
   @spec put_working_folder(t(), MingaAgent.WorkingFolder.t()) :: t()
   def put_working_folder(%__MODULE__{} = context, working_folder),
     do: %{context | working_folder: working_folder}
+
+  @doc "Routes an absolute or relative file path in its own registered checkout."
+  @spec for_path(t(), String.t()) :: {t(), String.t()}
+  def for_path(%__MODULE__{} = context, path) do
+    absolute = Path.expand(path, context.project_root)
+    views = Map.get(context.metadata, :worktree_views, [])
+    current = context.router_context.project_view
+
+    {view, absolute} = worktree_path(views, context.project_root, path, absolute)
+
+    case view do
+      %{project_root: root} = view
+      when root != context.project_root ->
+        if current && MingaAgent.ProjectView.active?(current) &&
+             (not WorktreeScope.inside?(absolute, context.project_root) ||
+                byte_size(root) > byte_size(context.project_root)) do
+          router_context = RouterContext.with_view(context.router_context, view)
+          {%{context | project_root: root, router_context: router_context}, absolute}
+        else
+          {context, absolute}
+        end
+
+      _ ->
+        {context, absolute}
+    end
+  end
+
+  # A relative sibling path may be written from a root reached through an
+  # alias (such as /var on macOS). Resolve only the trusted root, not the
+  # requested file or any symlinks inside the checkout.
+  @spec worktree_path(WorktreeScope.t(), String.t(), String.t(), String.t()) ::
+          {MingaAgent.ProjectView.t() | nil, String.t()}
+  defp worktree_path(views, root, path, absolute) do
+    view = WorktreeScope.containing(views, absolute)
+
+    if is_nil(view) and views != [] and Path.type(path) == :relative and
+         not WorktreeScope.inside?(absolute, root) do
+      with {:ok, canonical} <- Minga.Project.Root.canonical_path(root),
+           canonical_path = Path.expand(path, canonical),
+           %MingaAgent.ProjectView{} = alternate <-
+             WorktreeScope.containing(views, canonical_path) do
+        {alternate, canonical_path}
+      else
+        _unavailable -> {nil, absolute}
+      end
+    else
+      {view, absolute}
+    end
+  end
 
   @doc "Scopes a record-owned artifact capability to one durably admitted tool call."
   @spec for_tool_call(t(), GenServer.server(), String.t(), String.t()) :: t()

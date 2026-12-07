@@ -13,6 +13,8 @@ defmodule Minga.Git.Backend do
   """
 
   @callback root_for(path :: String.t()) :: {:ok, String.t()} | :not_git
+  @callback worktrees(git_root :: String.t()) :: [String.t()]
+  @optional_callbacks worktrees: 1
 
   @callback show_head(git_root :: String.t(), relative_path :: String.t()) ::
               {:ok, String.t()} | :error

@@ -100,6 +100,19 @@ defmodule Minga.Session.ReviewIndex do
     end
   end
 
+  @doc "Finds the most specific started review index containing a file, without filesystem or Git calls."
+  @spec root_for_path(String.t()) :: String.t() | nil
+  def root_for_path(path), do: if(Path.type(path) == :absolute, do: find_root(path))
+
+  @spec find_root(String.t()) :: String.t() | nil
+  defp find_root(path) do
+    case lookup(path, []) do
+      {_pid, _table} -> path
+      nil when path == "/" -> nil
+      nil -> find_root(Path.dirname(path))
+    end
+  end
+
   @spec lookup(String.t(), [option()]) :: {pid(), :ets.tid()} | nil
   defp lookup(root, opts) do
     case Registry.lookup(Keyword.get(opts, :registry, @registry), root) do

@@ -4,8 +4,8 @@ defmodule MingaAgent.Tools do
 
   Each tool is declared once as a `MingaAgent.Tool.Spec` with a name, description,
   JSON Schema parameters, and a context-bound callback factory. Tools are scoped
-  to the project root directory for safety: file operations refuse to escape
-  the project boundary.
+  to the project root and its registered Git worktrees for safety. Each file
+  operation stays inside the selected checkout.
 
   ## Available tools
 
@@ -20,6 +20,7 @@ defmodule MingaAgent.Tools do
   | `grep`            | Search file contents for a pattern                   |
   | `fetch_url`       | Fetch a URL and return readable text content         |
   | `shell`           | Run a shell command in the project root              |
+  | `set_worktree`    | Select a registered Git worktree as the working root |
   | `git_status`      | Show changed files with structured status (read-only)|
   | `git_diff`        | Show unified diff for files or all changes (read-only)|
   | `git_log`         | Show recent commits with structured output (read-only)|
@@ -78,7 +79,7 @@ defmodule MingaAgent.Tools do
           image_tool_result_delivery: Context.image_tool_result_delivery()
         ]
 
-  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename)
+  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)
   @file_read_tools ~w(read_file list_directory find grep)
   @no_job_session "Jobs are unavailable: this tool call has no owning agent session."
   @read_only_tools ~w(read_file memory_read fetch_output list_directory find grep fetch_url git_status git_diff git_log diagnostics definition references hover document_symbols workspace_symbols describe_runtime describe_tools produce_rewrite job_status job_output)
@@ -141,6 +142,7 @@ defmodule MingaAgent.Tools do
       grep(),
       fetch_url(),
       shell(),
+      set_worktree(),
       job_status(),
       job_output(),
       job_cancel(),
@@ -214,7 +216,8 @@ defmodule MingaAgent.Tools do
         "properties" => %{
           "path" => %{
             "type" => "string",
-            "description" => "Path to the file, relative to the project root"
+            "description" =>
+              "File path relative to the working root, or a path in a registered worktree"
           },
           "offset" => %{
             "type" => "integer",
@@ -235,10 +238,9 @@ defmodule MingaAgent.Tools do
       capabilities: [:read_project],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
-          path = checked_tool_path!(root, args["path"], :requested)
+          {context, path} = Context.for_path(context, args["path"])
+          path = checked_tool_path!(context.project_root, path, :requested)
 
           case ReadFile.capture(context, path, build_read_opts(args)) do
             {:error, :ambiguous_file_owner} -> {:error, duplicate_file_buffer(path)}
@@ -344,7 +346,10 @@ defmodule MingaAgent.Tools do
       parameter_schema: %{
         "type" => "object",
         "properties" => %{
-          "path" => %{"type" => "string", "description" => "Path relative to the project root"},
+          "path" => %{
+            "type" => "string",
+            "description" => "Path relative to the working root or in a registered worktree"
+          },
           "mode" => %{"type" => "string", "enum" => ["create", "replace"]},
           "content" => %{"type" => "string", "description" => "Complete new file content"},
           "expected_revision" => revision_schema()
@@ -376,7 +381,10 @@ defmodule MingaAgent.Tools do
       parameter_schema: %{
         "type" => "object",
         "properties" => %{
-          "path" => %{"type" => "string", "description" => "Path relative to the project root"},
+          "path" => %{
+            "type" => "string",
+            "description" => "Path relative to the working root or in a registered worktree"
+          },
           "expected_revision" => revision_schema(),
           "edits" => %{
             "type" => "array",
@@ -421,7 +429,10 @@ defmodule MingaAgent.Tools do
       parameter_schema: %{
         "type" => "object",
         "properties" => %{
-          "path" => %{"type" => "string", "description" => "Path relative to the project root"},
+          "path" => %{
+            "type" => "string",
+            "description" => "Path relative to the working root or in a registered worktree"
+          },
           "expected_revision" => revision_schema()
         },
         "required" => ["path", "expected_revision"]
@@ -458,8 +469,9 @@ defmodule MingaAgent.Tools do
   @spec mutate_file(Context.t(), map(), Minga.Buffer.FileMutation.operation()) ::
           {:ok, String.t() | MingaAgent.Tool.FileMutationResult.t()} | {:error, String.t()}
   defp mutate_file(context, args, operation) do
+    {context, path} = Context.for_path(context, args["path"])
     root = Path.expand(context.project_root)
-    {requested, canonical} = checked_tool_path!(root, args["path"], :both)
+    {requested, canonical} = checked_tool_path!(root, path, :both)
     shown = Path.relative_to(requested, root)
     fallback_path = if operation == :delete, do: requested, else: canonical
 
@@ -471,7 +483,7 @@ defmodule MingaAgent.Tools do
            requested,
            expected,
            operation,
-           Context.file_mutation_options(context, shown)
+           Context.file_mutation_options(context, mutation_report_path(context, requested, shown))
          ) do
       {:ok, %Minga.Buffer.FileMutation.Receipt{} = receipt} ->
         path = receipt.path || fallback_path
@@ -491,6 +503,16 @@ defmodule MingaAgent.Tools do
         {:error, mutation_refusal(fallback_path, shown, operation, reason)}
     end
   end
+
+  @spec mutation_report_path(Context.t(), String.t(), String.t()) :: String.t()
+  defp mutation_report_path(
+         %Context{router_context: %{project_view: %ProjectView{worktree_metadata: {_, _}}}},
+         requested,
+         _shown
+       ),
+       do: requested
+
+  defp mutation_report_path(_context, _requested, shown), do: shown
 
   @spec committed_text(
           String.t(),
@@ -581,7 +603,7 @@ defmodule MingaAgent.Tools do
           "path" => %{
             "type" => "string",
             "description" =>
-              "Path to the directory, relative to the project root. Use \".\" for the project root."
+              "Directory path relative to the working root or in a registered worktree. Use \".\" for the working root."
           }
         },
         "required" => ["path"]
@@ -594,11 +616,10 @@ defmodule MingaAgent.Tools do
       context_requirements: [:tool_context],
       metadata: %{pack: :read_only_tools},
       build: fn context ->
-        root = context.project_root
-        router_ctx = context.router_context
-
         fn args ->
-          path = resolve_and_validate_path!(root, args["path"])
+          {context, path} = Context.for_path(context, args["path"])
+          path = resolve_and_validate_path!(context.project_root, path)
+          router_ctx = context.router_context
 
           result =
             case ToolRouter.list_directory(router_ctx, path) do
@@ -638,7 +659,7 @@ defmodule MingaAgent.Tools do
           "path" => %{
             "type" => "string",
             "description" =>
-              "Directory to search in, relative to the project root. Defaults to the project root."
+              "Directory to search, relative to the working root or in a registered worktree. Defaults to the working root."
           },
           "type" => %{
             "type" => "string",
@@ -660,12 +681,12 @@ defmodule MingaAgent.Tools do
       context_requirements: [:tool_context],
       metadata: %{pack: :read_only_tools},
       build: fn context ->
-        root = context.project_root
-        router_ctx = context.router_context
         process_backend = Map.get(context.metadata, :process_backend, SystemProcessBackend)
 
         fn args ->
-          path = resolve_and_validate_path!(root, args["path"] || ".")
+          {context, path} = Context.for_path(context, args["path"] || ".")
+          path = resolve_and_validate_path!(context.project_root, path)
+          router_ctx = context.router_context
 
           case ToolRouter.search_context(router_ctx, path) do
             {:ok, search} ->
@@ -706,7 +727,7 @@ defmodule MingaAgent.Tools do
           "path" => %{
             "type" => "string",
             "description" =>
-              "Directory to search in, relative to the project root. Defaults to the project root."
+              "Directory to search, relative to the working root or in a registered worktree. Defaults to the working root."
           },
           "glob" => %{
             "type" => "string",
@@ -731,12 +752,12 @@ defmodule MingaAgent.Tools do
       context_requirements: [:tool_context],
       metadata: %{pack: :read_only_tools},
       build: fn context ->
-        root = context.project_root
-        router_ctx = context.router_context
         process_backend = Map.get(context.metadata, :process_backend, SystemProcessBackend)
 
         fn args ->
-          path = resolve_and_validate_path!(root, args["path"] || ".")
+          {context, path} = Context.for_path(context, args["path"] || ".")
+          path = resolve_and_validate_path!(context.project_root, path)
+          router_ctx = context.router_context
 
           case ToolRouter.search_context(router_ctx, path) do
             {:ok, search} ->
@@ -762,7 +783,7 @@ defmodule MingaAgent.Tools do
     Spec.new!(
       name: "shell",
       description: """
-      Run a shell command in the project root directory. Returns the combined
+      Run a shell command in the session's working root. Returns the combined
       stdout and stderr with a bounded 51KB preview and a stable fetch_output
       reference to admitted raw output. Quota exhaustion and interruption are
       explicit incomplete results. Commands time out after 30 seconds.
@@ -835,6 +856,39 @@ defmodule MingaAgent.Tools do
             )
           else
             {:error, reason} -> {:error, inspect(reason)}
+          end
+        end
+      end
+    )
+  end
+
+  @spec set_worktree() :: Spec.t()
+  defp set_worktree do
+    Spec.new!(
+      name: "set_worktree",
+      description:
+        "Change this session's tool working directory to a registered Git worktree of the same project. Subsequent relative file paths, shell commands and Git tools use that checkout. Requires approval.",
+      parameter_schema: %{
+        "type" => "object",
+        "properties" => %{
+          "path" => %{"type" => "string", "description" => "Path to the worktree root"}
+        },
+        "required" => ["path"]
+      },
+      source: :builtin,
+      category: :git,
+      approval_level: :ask,
+      capabilities: [:mutate_project],
+      context_requirements: [:tool_context],
+      build: fn context ->
+        fn args ->
+          case Map.get(context.metadata, :select_worktree) do
+            select when is_function(select, 1) ->
+              {_scoped, path} = Context.for_path(context, args["path"])
+              select.(path)
+
+            nil ->
+              {:error, "Changing worktrees is unavailable in this session."}
           end
         end
       end
@@ -1203,8 +1257,11 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_read],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-        fn _args -> GitTools.status(root) |> retained_process_result(context) end
+        fn _args ->
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.status(cwd || context.project_root) |> retained_process_result(context)
+          end
+        end
       end
     )
   end
@@ -1236,13 +1293,16 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_read],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
+          {context, path} = git_file_scope!(context, args["path"])
+
           opts = []
-          opts = if args["path"], do: [{:path, args["path"]} | opts], else: opts
+          opts = if path, do: [{:path, path} | opts], else: opts
           opts = if args["staged"], do: [{:staged, args["staged"]} | opts], else: opts
-          GitTools.diff(root, opts) |> retained_process_result(context)
+
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.diff(cwd || context.project_root, opts) |> retained_process_result(context)
+          end
         end
       end
     )
@@ -1275,13 +1335,15 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_read],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
+          {context, path} = git_file_scope!(context, args["path"])
           opts = []
           opts = if args["count"], do: [{:count, args["count"]} | opts], else: opts
-          opts = if args["path"], do: [{:path, args["path"]} | opts], else: opts
-          GitTools.log(root, opts) |> retained_process_result(context)
+          opts = if path, do: [{:path, path} | opts], else: opts
+
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.log(cwd || context.project_root, opts) |> retained_process_result(context)
+          end
         end
       end
     )
@@ -1311,11 +1373,12 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_mutate],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
           paths = args["paths"] || []
-          GitTools.stage(root, paths)
+
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.stage(cwd || context.project_root, paths)
+          end
         end
       end
     )
@@ -1345,13 +1408,22 @@ defmodule MingaAgent.Tools do
       capabilities: [:git_mutate],
       context_requirements: [:tool_context],
       build: fn context ->
-        root = context.project_root
-
         fn args ->
-          GitTools.commit(root, args["message"])
+          with {:ok, cwd} <- ToolRouter.working_dir_result(context.router_context) do
+            GitTools.commit(cwd || context.project_root, args["message"])
+          end
         end
       end
     )
+  end
+
+  @spec git_file_scope!(Context.t(), String.t() | nil) :: {Context.t(), String.t() | nil}
+  defp git_file_scope!(context, nil), do: {context, nil}
+
+  defp git_file_scope!(context, path) do
+    {context, path} = Context.for_path(context, path)
+    path = checked_tool_path!(context.project_root, path, :requested)
+    {context, Path.relative_to(path, context.project_root)}
   end
 
   # ── Memory tools ──────────────────────────────────────────────────────────────

@@ -48,6 +48,13 @@ defmodule Minga.Git.Stub do
     :ok
   end
 
+  @doc "Sets the registered worktrees returned for a repository root."
+  @spec set_worktrees(String.t(), [String.t()]) :: :ok
+  def set_worktrees(root, paths) do
+    :ets.insert(@table, {{:worktrees, Path.expand(root)}, paths})
+    :ok
+  end
+
   @doc "Sets the status entries returned for `git_root`."
   @spec set_status(String.t(), [Minga.Git.status_entry()]) :: :ok
   def set_status(git_root, entries) when is_list(entries) do
@@ -204,6 +211,7 @@ defmodule Minga.Git.Stub do
   def clear(git_root) do
     expanded = Path.expand(git_root)
     :ets.match_delete(@table, {{:root, expanded}, :_})
+    :ets.match_delete(@table, {{:worktrees, expanded}, :_})
     :ets.match_delete(@table, {{:status, expanded}, :_})
     :ets.match_delete(@table, {{:status_error, expanded}, :_})
     :ets.match_delete(@table, {{:head, expanded, :_}, :_})
@@ -235,6 +243,15 @@ defmodule Minga.Git.Stub do
   @spec root_for(String.t()) :: {:ok, String.t()} | :not_git
   def root_for(path) do
     walk_ancestors({:root, Path.expand(path)})
+  end
+
+  @impl true
+  @spec worktrees(String.t()) :: [String.t()]
+  def worktrees(root) do
+    case :ets.lookup(@table, {:worktrees, Path.expand(root)}) do
+      [{_, paths}] -> paths
+      [] -> []
+    end
   end
 
   @impl true

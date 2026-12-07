@@ -337,7 +337,7 @@ defmodule MingaEditor.StatusBar.Data do
       merge_conflict_count: merge_conflict_count(buf),
       plan_limit: plan_limit(state),
       needs_you_count: needs_you_count(state, agent_status),
-      unreviewed_count: unreviewed_count(state),
+      unreviewed_count: unreviewed_count(state, file_path),
       minga_id: id,
       minga_state: minga_state,
       minga_title: task_title(entry, ui),
@@ -995,15 +995,17 @@ defmodule MingaEditor.StatusBar.Data do
   defp needs_you_count(_state, agent_status), do: active_needs_you(agent_status)
 
   # The project's files with unreviewed Minga changes, open or not (ADR-0012, decision 7).
-  @spec unreviewed_count(EditorState.t() | map()) :: non_neg_integer()
-  defp unreviewed_count(%{workspace: %MingaEditor.Session.State{} = workspace}) do
-    case MingaEditor.Session.State.project_root(workspace) do
+  @spec unreviewed_count(EditorState.t() | map(), String.t() | nil) :: non_neg_integer()
+  defp unreviewed_count(%{workspace: %MingaEditor.Session.State{} = workspace}, path) do
+    root = if is_binary(path), do: ReviewIndex.root_for_path(path)
+
+    case root || MingaEditor.Session.State.project_root(workspace) do
       root when is_binary(root) -> ReviewIndex.count(root)
       nil -> 0
     end
   end
 
-  defp unreviewed_count(_state), do: 0
+  defp unreviewed_count(_state, _path), do: 0
 
   @spec active_needs_you(atom() | nil) :: 0 | 1
   defp active_needs_you(agent_status) do
