@@ -355,15 +355,17 @@ defmodule MingaEditor.Agent.UIState do
   def track_image_attach(%__MODULE__{panel: panel} = state, ref, pending) when is_reference(ref),
     do: %{state | panel: %{panel | image_attaches: Map.put(panel.image_attaches, ref, pending)}}
 
-  @doc "Holds an image attach that arrived while the draft was being written, in arrival order."
+  @doc "Holds an image attach that arrived while the draft was being written."
   @spec hold_image_attach(t(), MingaEditor.Agent.ImageAttach.held()) :: t()
   def hold_image_attach(%__MODULE__{panel: panel} = state, held),
-    do: %{state | panel: %{panel | held_image_attaches: panel.held_image_attaches ++ [held]}}
+    do: %{state | panel: %{panel | held_image_attaches: [held | panel.held_image_attaches]}}
 
   @doc "Takes every held image attach, oldest first."
   @spec take_held_image_attaches(t()) :: {[MingaEditor.Agent.ImageAttach.held()], t()}
   def take_held_image_attaches(%__MODULE__{panel: panel} = state),
-    do: {panel.held_image_attaches, %{state | panel: %{panel | held_image_attaches: []}}}
+    do:
+      {Enum.reverse(panel.held_image_attaches),
+       %{state | panel: %{panel | held_image_attaches: []}}}
 
   @doc "Takes the image attach a session answer belongs to, if any."
   @spec take_image_attach(t(), reference()) ::

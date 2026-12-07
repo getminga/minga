@@ -57,6 +57,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
           pasted_blocks: [paste_block()],
           draft_images: MingaAgent.DraftImages.t(),
           image_attaches: %{reference() => MingaEditor.Agent.ImageAttach.pending()},
+          # Newest first; `UIState.take_held_image_attaches/1` answers them oldest first.
           held_image_attaches: [MingaEditor.Agent.ImageAttach.held()],
           credentials_configured: boolean(),
           credential_readiness: Credentials.readiness()
