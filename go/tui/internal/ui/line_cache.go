@@ -85,11 +85,12 @@ type windowLineCache struct {
 // rowIndex is zero for position-independent rows and the actual index when
 // cursorline, gutter, indent guides, or overlays make composition positional.
 type lineCacheKey struct {
-	rowID    uint64
-	hash     uint32
-	twist    uint8
-	review   protocol.GutterReviewMarkKind
-	rowIndex int
+	rowID      uint64
+	hash       uint32
+	twist      uint8
+	review     protocol.GutterReviewMarkKind
+	edgeCursor bool
+	rowIndex   int
 	// line is the row's current source line when a gutter paints it.
 	// A resident row can move to another line while its id, hash and rank stay the same.
 	line  uint32

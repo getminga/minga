@@ -97,16 +97,6 @@ func fitModelineRow(items []modelineItem, budget, reserve, noticeMinimum, moreWi
 	essential := max(0, budget-noticeMinimum)
 	fitNativeModeline(items, budget-reserve, essential)
 	overflow = modelineWidth(items) > essential || pendingShort || noticeMinimum > budget
-	if !overflow && slices.ContainsFunc(items, func(item modelineItem) bool {
-		return item.dropped && strings.HasPrefix(item.segment.Name, "review_")
-	}) {
-		candidate := slices.Clone(items)
-		fitNativeModeline(candidate, budget-reserve-moreWidth, essential-moreWidth)
-		if modelineWidth(candidate) <= essential-moreWidth {
-			copy(items, candidate)
-			overflow = true
-		}
-	}
 	if overflow {
 		combined = noticeMinimum > 0 && essential-moreWidth < modelineProtectedWidth(items)
 		if combined {

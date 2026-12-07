@@ -254,6 +254,15 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     uri = source.path && SyncServer.path_to_uri(source.path)
     diagnostics = diagnostic_lines(uri, source, line_text, state.appearance.theme)
     {attribution, action, source} = attribution(state, source)
+    actions_key = MingaEditor.Shell.Traditional.InFileReview.source_key(state, :act_menu)
+
+    source =
+      Map.put(
+        source,
+        :actions_key,
+        if(source.trigger == :cursor or actions_key == "g.", do: actions_key, else: "")
+      )
+
     sections = {diagnostics, attribution}
     local_lines = Builder.local_code(sections)
     range = source_character(source.position, line_text)
@@ -378,12 +387,47 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
 
       {writer, {target, scope, extent, ordinals, kind}} ->
         {lines, action} = writer_lines(state, writer)
-        lines = lines ++ offer_lines(state, writer, scope, extent, ordinals, kind)
+
+        lines =
+          lines ++
+            offer_lines(state, writer, scope, extent, ordinals, kind) ++
+            review_hints(state, source)
+
         {lines, action, Map.put(source, :review_offer, target)}
 
       nil ->
         {[], nil, source}
     end
+  end
+
+  @spec review_hints(State.t(), HoverPopup.code_source()) :: [MingaAgent.Markdown.parsed_line()]
+  defp review_hints(state, %{trigger: :cursor}), do: review_key_lines(state)
+
+  defp review_hints(state, %{window: window, buffer: buffer, position: position}) do
+    case SessionState.active_window_struct(state.workspace) do
+      %Window{id: ^window, content: {:buffer, ^buffer}} ->
+        if Buffer.cursor(buffer) == position, do: review_key_lines(state), else: []
+
+      _other ->
+        []
+    end
+  end
+
+  @spec review_key_lines(State.t()) :: [MingaAgent.Markdown.parsed_line()]
+  defp review_key_lines(state) do
+    hints =
+      for {command, label} <- [
+            {:keep_minga_change, "keep"},
+            {:reject_minga_change, "reject"},
+            {:next_minga_change, "next"},
+            {:dot_repeat, "repeat"}
+          ],
+          key = MingaEditor.Shell.Traditional.InFileReview.source_key(state, command),
+          key != "" do
+        "#{key} #{label}"
+      end
+
+    if hints == [], do: [], else: [{[{Enum.join(hints, " · "), :plain}], :text}]
   end
 
   @spec writer_lines(State.t(), Minga.Buffer.Provenance.attribution() | nil) ::

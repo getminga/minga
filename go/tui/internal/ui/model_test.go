@@ -3774,7 +3774,7 @@ func TestPublishedHoverRoutesEachVisibleActionAndWrappedLink(t *testing.T) {
 			{Segments: []protocol.RichSegment{{Style: 1, Text: "Read "}, {Style: 14, LinkID: 2, Text: "Documentation"}}},
 			{Segments: []protocol.RichSegment{{Style: 14, LinkID: 2, Text: "continued"}}},
 		}}},
-		generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 51, Actions: true, OpenLabel: "Open documentation", OpenKey: "↩"}},
+		generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 51, Actions: true, OpenLabel: "Open documentation", OpenKey: "↩", ActionsKey: "g."}},
 	}
 	// The hover popup is registry-placed now (#2281): it renders at its BEAM
 	// placement rect and its hover-action zone is scanned from there.
@@ -4396,7 +4396,7 @@ func commandQuits(cmd tea.Cmd) bool {
 func TestHoverFooterShowsAccentLabelsWithDimmedShortcuts(t *testing.T) {
 	model := New(60, 16, nil)
 	style := model.panelStyle().Width(0)
-	footer, cells := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩"}, style, 56)
+	footer, cells := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩", ActionsKey: "g."}, style, 56)
 	if got := ansi.Strip(footer); got != "Open conversation ↩   Actions g." || cells != len([]rune(got)) {
 		t.Fatalf("footer = %q (%d cells)", got, cells)
 	}
@@ -4407,8 +4407,12 @@ func TestHoverFooterShowsAccentLabelsWithDimmedShortcuts(t *testing.T) {
 			t.Fatalf("footer %q lacks styled part %q", footer, part)
 		}
 	}
+	unbound, _ := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true}, style, 56)
+	if got := ansi.Strip(unbound); got != "Actions" {
+		t.Fatalf("unbound Actions should remain clickable without a shortcut, got %q", got)
+	}
 
-	narrow, _ := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩"}, style, 20)
+	narrow, _ := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩", ActionsKey: "g."}, style, 20)
 	if got := ansi.Strip(narrow); got != "Open conversation ↩" {
 		t.Fatalf("narrow footer = %q, want only the item that fits whole", got)
 	}

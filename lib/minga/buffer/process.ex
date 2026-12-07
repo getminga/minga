@@ -1933,6 +1933,19 @@ defmodule Minga.Buffer.Process do
   def prepare_task_reject(server, selection, durable? \\ false),
     do: GenServer.call(server, {:prepare_task_reject, selection, durable?})
 
+  @doc "Captures the exact pending selection so a confirmed save can reissue its units."
+  @spec prepare_selection_reject(
+          GenServer.server(),
+          review_selection() | {:offer, review_target()}
+        ) ::
+          {:ok, task_reject_offer(), pos_integer()} | :empty | {:error, review_selection_error()}
+  def prepare_selection_reject(server, selection),
+    do: GenServer.call(server, {:prepare_selection_reject, selection})
+
+  @doc "The single-buffer decision target of a captured or reissued Reject offer."
+  @spec selection_reject_target(task_reject_offer()) :: review_target()
+  def selection_reject_target(%{buffer: buffer, target: target}), do: {buffer, target}
+
   @doc "Checks a live Reject offer without reselecting or changing the buffer."
   @spec task_reject_current?(GenServer.server(), task_reject_offer()) :: boolean()
   def task_reject_current?(server, offer),
@@ -4115,6 +4128,28 @@ defmodule Minga.Buffer.Process do
       with {:ok, target} <- UndoHistory.prepare_review(state.undo_history, selection) do
         {task, count} = UndoHistory.review_summary(target)
         {:ok, task_reject_offer(state, target, durable?), task, count}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:prepare_selection_reject, {:offer, {owner, target}}}, _from, state) do
+    reply =
+      if owner == self() and UndoHistory.current_review_offer?(state.undo_history, target) do
+        {_scope, count} = UndoHistory.review_summary(target)
+        {:ok, task_reject_offer(state, target, false), count}
+      else
+        {:error, :stale_selection}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:prepare_selection_reject, selection}, _from, state) do
+    reply =
+      with {:ok, {_, target}, _scope, count} <-
+             prepare_review_offer(state, selection, :target_only) do
+        {:ok, task_reject_offer(state, target, false), count}
       end
 
     {:reply, reply, state}

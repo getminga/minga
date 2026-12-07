@@ -124,50 +124,6 @@ func TestModelineOverflowOpensSharedInspectionAndRestoresFullRowOnResize(t *test
 	}
 }
 
-func TestTaskReviewSourceActionsFitOrExposeInspection(t *testing.T) {
-	status := boardModeline()
-	status.ModelineInspectionKey = "SPC h m"
-	const keep = "in_file_review_at:keep:1:<0.42.0>:2:3:4"
-	status.Left = append(status.Left,
-		protocol.StatusSegment{Name: "review_keep", Text: "SPC a y Keep", Key: "SPC a y", Command: keep, Drop: 7},
-		protocol.StatusSegment{Name: "review_reject", Text: "SPC a d Reject", Key: "SPC a d", Command: "in_file_review_at:reject:1:<0.42.0>:2:3:4", Drop: 7},
-		protocol.StatusSegment{Name: "review_next", Text: "]h Next", Key: "]h", Command: "next_minga_change_at:1:<0.42.0>:2:3:4", Drop: 7},
-		protocol.StatusSegment{Name: "review_diff", Text: "g. Show Diff…", Key: "g.", Command: "in_file_review_at:act:1:<0.42.0>:2:3:4", Drop: 7},
-	)
-	status.Left[2].Text = "retry.ex"
-	model := New(120, 40, nil)
-	model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
-	model.layout = model.computeLayout()
-	view := model.View()
-	for _, label := range []string{"change 1/2", "SPC a y Keep", "SPC a d Reject", "]h Next", "g. Show Diff…"} {
-		if !strings.Contains(ansi.Strip(model.footerLines()[0]), label) {
-			t.Fatalf("wide source footer omitted %q: %s", label, ansi.Strip(model.footerLines()[0]))
-		}
-	}
-	zone := waitForZone(t, model, zoneIDModelineSegment(8))
-	view.OnMouse(tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft}))
-	if hit := model.presentedClick.take(); !hit.claimed || string(hit.packet) != string(protocol.EncodeGUIExecuteCommand(keep)) {
-		t.Fatalf("Keep lost its painted target: %+v", hit)
-	}
-	next, _ := model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	compact := next.(Model)
-	view = compact.View()
-	if footer := ansi.Strip(compact.footerLines()[0]); !strings.Contains(footer, "change 1/2") || !strings.Contains(footer, "More ›") {
-		t.Fatalf("compact source omitted its position or action inspection: %q", footer)
-	}
-	zone = waitForZone(t, compact, zoneIDModelineMore)
-	view.OnMouse(tea.MouseClickMsg(tea.Mouse{X: zone.StartX, Y: zone.StartY, Button: tea.MouseLeft}))
-	if hit := compact.presentedClick.take(); !hit.claimed || string(hit.packet) != string(protocol.EncodeGUIExecuteCommand("inspect_modeline")) {
-		t.Fatalf("compact source inspection lost its command: %+v", hit)
-	}
-	rich := richModeline()
-	rich.Left = append(rich.Left, status.Left[8:]...)
-	compact.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: rich}
-	if footer := ansi.Strip(compact.footerLines()[0]); !strings.Contains(footer, "config: defaults") || !strings.Contains(footer, "E 1") {
-		t.Fatalf("source actions displaced protected editing facts: %q", footer)
-	}
-}
-
 func TestModelineMoreTeachesTheActiveInspectionKey(t *testing.T) {
 	status := richModeline()
 	status.ModelineInspectionKey = "SPC h m"

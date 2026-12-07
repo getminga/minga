@@ -82,28 +82,6 @@ func TestModelineNoticePressureProtectsModeAndAttention(t *testing.T) {
 	}
 }
 
-func TestReviewSourceActionOverflowPreservesDurableModelineFacts(t *testing.T) {
-	for _, tc := range []struct {
-		budget int
-		more   bool
-	}{
-		{220, true},
-		{160, false},
-	} {
-		items := []modelineItem{
-			{segment: protocol.StatusSegment{Name: "mode"}, full: modelineVariant{width: 40}},
-			{segment: protocol.StatusSegment{Name: "filename"}, full: modelineVariant{width: 50}},
-			{segment: protocol.StatusSegment{Name: "problem"}, full: modelineVariant{width: 45}},
-			{segment: protocol.StatusSegment{Name: "review_keep", Drop: 7}, full: modelineVariant{width: 80}},
-			{segment: protocol.StatusSegment{Name: "review_reject", Drop: 7}, full: modelineVariant{width: 80}},
-		}
-		_, more, _ := fitModelineRow(items, tc.budget, 0, 0, 50, false)
-		if more != tc.more || items[0].dropped || items[1].dropped || items[2].dropped || !items[3].dropped || !items[4].dropped {
-			t.Errorf("%d: source action inspection displaced a durable fact or lost its route: %+v, More=%v", tc.budget, items, more)
-		}
-	}
-}
-
 func TestModelineMarksAndInspectionLinks(t *testing.T) {
 	for _, tc := range []struct {
 		segment protocol.StatusSegment

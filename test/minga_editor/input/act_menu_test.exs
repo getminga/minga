@@ -278,6 +278,29 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert Buffer.content(buffer) == "ONE\nTWO\nthree\n"
   end
 
+  test "an exact review selection teaches the rebound source shortcuts once" do
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+    :ok = Minga.Keymap.bind(keymap, :normal, "SPC a y", :agent_abort, "Stop", [])
+    :ok = Minga.Keymap.bind(keymap, :normal, "SPC a k", :keep_minga_change, "Keep", [])
+    :ok = Minga.Keymap.bind(keymap, :normal, "SPC a e", :agent_abort, "Stop", [])
+    :ok = Minga.Keymap.bind(keymap, :normal, "SPC a r", :inline_edit, "Rewrite", [])
+    :ok = Minga.Keymap.bind(keymap, :normal, "SPC a ?", :agent_abort, "Stop", [])
+    ctx = start_editor("one\nmine\n", keymap_server: keymap)
+    buffer = active_buffer(ctx)
+    change(buffer, 0, "ONE", "task")
+    :ok = Buffer.move_to(buffer, {0, 0})
+
+    model = ctx |> send_keys_sync("Vg.") |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert [%{hint: "SPC a k"}, %{hint: "SPC a d"}] = model.lead
+
+    assert [%{section: "This selection", hint: "SPC a r"}] =
+             Enum.filter(model.rows, &(&1.label == "Rewrite selection"))
+
+    assert [%{section: "This selection", hint: ""}] =
+             Enum.filter(model.rows, &(&1.label == "Ask Minga about selection"))
+  end
+
   test "a range containing a whole change and a truncated change offers only the whole unit" do
     ctx = start_editor("one\nmine\ntwo\nthree\n")
     buffer = active_buffer(ctx)
@@ -506,7 +529,7 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert popup.open_action == {:open_session, "task", "insert"}
 
     assert MingaEditor.HoverPopup.copy_text(popup) ==
-             "Minga · Task task\nUnreviewed · just now\nChange 1 of 2 in file · 1 line written"
+             "Minga · Task task\nUnreviewed · just now\nChange 1 of 2 in file · 1 line written\nSPC a y keep · SPC a d reject · ]h next · . repeat"
 
     boundary = send_keys_sync(ctx, "<Esc>0K")
     popup = MingaEditor.Shell.Runtime.state(boundary.shell_runtime).hover_popup
@@ -514,7 +537,7 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert popup.code_source.review_offer == target
 
     assert MingaEditor.HoverPopup.copy_text(popup) ==
-             "Minga · Task task\nUnreviewed · just now\nDeletion offer · Task task\nUnreviewed · Edit time unknown\nChange 2 of 2 in file · 4 bytes removed"
+             "Minga · Task task\nUnreviewed · just now\nDeletion offer · Task task\nUnreviewed · Edit time unknown\nChange 2 of 2 in file · 4 bytes removed\nSPC a y keep · SPC a d reject · ]h next · . repeat"
 
     state = send_keys_sync(ctx, "g.")
     menu = ActMenuWorkflow.current(state)

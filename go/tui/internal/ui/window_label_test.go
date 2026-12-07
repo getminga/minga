@@ -149,6 +149,18 @@ func TestTaskReviewSourceOverflowCueOnlyWhenClipped(t *testing.T) {
 	if got := render(protocol.WindowContent{}, 15); got != "Your plan limit" {
 		t.Fatalf("ordinary editable source must retain its normal clipping, got %q", got)
 	}
+	window.CursorVisible = true
+	window.CursorCol = 14
+	if got := render(window, 15); got != "Your plan limit" {
+		t.Fatalf("caret at the edge must retain the character beneath it, got %q", got)
+	}
+	window.CursorVisible = false
+	row.Spans = []protocol.Span{{StartCol: 14, EndCol: 23, FG: 0x98BE65, BG: 0x2C3A2C}}
+	painted := model.renderRow(window, row, 0, 15, false, 0)
+	at := strings.Index(painted, "…")
+	if at < 0 || !strings.Contains(painted[strings.LastIndex(painted[:at], "\x1b["):at], "48;2;44;58;44") {
+		t.Fatalf("overflow cue lost the last cell's review tint: %q", painted)
+	}
 }
 
 func TestReviewSourceClearsOnlyAtCommittedDelta(t *testing.T) {

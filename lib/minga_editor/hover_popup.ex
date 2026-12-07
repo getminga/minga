@@ -33,6 +33,7 @@ defmodule MingaEditor.HoverPopup do
           optional(:presentation) => non_neg_integer(),
           optional(:terminal_caret_row) => non_neg_integer() | nil,
           optional(:review_offer) => Minga.Buffer.Process.review_target() | nil,
+          optional(:actions_key) => String.t(),
           trigger: :cursor | :pointer,
           tab: MingaEditor.State.Tab.id() | nil,
           window: MingaEditor.Window.id(),

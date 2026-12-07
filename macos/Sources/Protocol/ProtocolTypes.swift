@@ -1447,8 +1447,9 @@ public enum Wire {
         public let openLabel: String
         /// The key that runs the Open action, for example "↩". Empty means no key runs it.
         public let openKey: String
+        public let actionsKey: String
 
-        public init(id: UInt64, showsActions: Bool, canFocusDocument: Bool = false, canCopyDocument: Bool = false, canCloseDocument: Bool = false, hasDocumentLinks: Bool = false, openLabel: String, openKey: String = "") {
+        public init(id: UInt64, showsActions: Bool, canFocusDocument: Bool = false, canCopyDocument: Bool = false, canCloseDocument: Bool = false, hasDocumentLinks: Bool = false, openLabel: String, openKey: String = "", actionsKey: String = "") {
             self.id = id
             self.showsActions = showsActions
             self.canFocusDocument = canFocusDocument
@@ -1457,6 +1458,7 @@ public enum Wire {
             self.hasDocumentLinks = hasDocumentLinks
             self.openLabel = openLabel
             self.openKey = openKey
+            self.actionsKey = actionsKey
         }
 
         public static let hidden = HoverOffer(id: 0, showsActions: false, openLabel: "")

@@ -57,9 +57,10 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
 
   @typedoc "A confirmed `SPC a d` in a buffer with unsaved edits."
   @type change_context :: %{
-          buffer: pid(),
+          offer: BufferProcess.task_reject_offer(),
           tasks: [String.t()],
-          request: change_request()
+          count: pos_integer(),
+          continuation: MingaEditor.VimState.PendingKeep.continuation()
         }
 
   @typedoc "A confirmed `SPC a u`: the task, the buffer it was pressed in with the exact target the prompt named, and the files to save first."
@@ -80,14 +81,10 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
 
   @doc "Rejects the change `selection` names, asking to save the buffer first when it has unsaved edits."
   @spec reject_change(EditorState.t(), pid(), change_request()) :: EditorState.t()
-  def reject_change(state, buffer, {selection, continuation} = request) do
-    case unsaved_file?(buffer) && Buffer.prepare_review(buffer, selection) do
-      {:ok, target, _scope, _count} ->
-        PromptUI.open(state, SaveAndRejectChange,
-          kind: :confirm,
-          label: SaveAndRejectChange.label(file_name(state, buffer)),
-          context: %{buffer: buffer, tasks: Buffer.review_target_tasks(target), request: request}
-        )
+  def reject_change(state, buffer, {selection, continuation}) do
+    case unsaved_file?(buffer) && BufferProcess.prepare_selection_reject(buffer, selection) do
+      {:ok, offer, count} ->
+        prompt_change(state, offer, count, continuation)
 
       _clean_or_nothing_to_reject ->
         InFileReview.decide(state, buffer, selection, :reject, continuation)
@@ -96,18 +93,88 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
     :exit, _reason -> unavailable(state)
   end
 
+  @doc "Rejects an exact Act menu offer, saving unsaved text through the same confirmation."
+  @spec reject_offer(
+          EditorState.t(),
+          pid(),
+          BufferProcess.review_target(),
+          pos_integer(),
+          MingaEditor.VimState.PendingKeep.continuation()
+        ) ::
+          EditorState.t()
+  def reject_offer(state, buffer, target, count, continuation) do
+    if unsaved_file?(buffer) do
+      case BufferProcess.prepare_selection_reject(buffer, {:offer, target}) do
+        {:ok, offer, _units} -> prompt_change(state, offer, count, continuation)
+        _stale -> NoticeWorkflow.publish(state, "The change moved. Inspect it again.")
+      end
+    else
+      InFileReview.decide_offer(state, buffer, target, :reject, count, continuation)
+    end
+  catch
+    :exit, _reason -> unavailable(state)
+  end
+
+  @spec prompt_change(
+          EditorState.t(),
+          BufferProcess.task_reject_offer(),
+          pos_integer(),
+          MingaEditor.VimState.PendingKeep.continuation()
+        ) ::
+          EditorState.t()
+  defp prompt_change(state, offer, count, continuation) do
+    target = BufferProcess.selection_reject_target(offer)
+
+    PromptUI.open(state, SaveAndRejectChange,
+      kind: :confirm,
+      label: SaveAndRejectChange.label(file_name(state, offer.buffer)),
+      context: %{
+        offer: offer,
+        tasks: Buffer.review_target_tasks(target),
+        count: count,
+        continuation: continuation
+      }
+    )
+  end
+
   @doc "`y` on the save prompt of `SPC a d`: drops the task's parked edits on the buffer, saves it, then rejects."
   @spec confirm_change(EditorState.t(), change_context()) :: EditorState.t()
-  def confirm_change(state, %{buffer: buffer, tasks: tasks} = context),
-    do: BufferManagement.save_then(state, buffer, {__MODULE__, :change_saved, [context]}, tasks)
+  def confirm_change(state, %{offer: offer, tasks: tasks} = context),
+    do:
+      BufferManagement.save_then_reject(
+        state,
+        offer,
+        {__MODULE__, :change_saved, [context]},
+        tasks
+      )
 
-  @doc "Runs after `SPC a d`'s save: rejects the change once the file is saved, or names why it was not saved."
-  @spec change_saved(EditorState.t(), :saved | {:not_saved, term()}, change_context()) ::
+  @doc "Runs after the save, acting on the reissued exact offer or naming why it was not saved."
+  @spec change_saved(
+          EditorState.t(),
+          {:saved, BufferProcess.task_reject_offer()} | {:not_saved, term()},
+          change_context()
+        ) ::
           EditorState.t()
-  def change_saved(state, :saved, %{buffer: buffer, request: {selection, continuation}}),
-    do: InFileReview.decide(state, buffer, selection, :reject, continuation)
+  def change_saved(
+        %{workspace: %{buffers: %{active: buffer}}} = state,
+        {:saved, %{buffer: buffer} = offer},
+        %{count: count, continuation: continuation}
+      ),
+      do:
+        InFileReview.decide_offer(
+          state,
+          buffer,
+          BufferProcess.selection_reject_target(offer),
+          :reject,
+          count,
+          continuation
+        )
 
-  def change_saved(state, {:not_saved, reason}, %{buffer: buffer}),
+  def change_saved(state, {:saved, _offer}, _context),
+    do:
+      NoticeWorkflow.publish(state, "Nothing rejected: the original buffer is no longer focused.")
+
+  def change_saved(state, {:not_saved, reason}, %{offer: %{buffer: buffer}}),
     do:
       not_saved(
         state,

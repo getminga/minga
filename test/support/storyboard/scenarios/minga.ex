@@ -835,11 +835,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                    end)
 
             facts = Map.new(Model.modeline_segments(model), &{&1.id, &1})
-            assert %{text: "SPC a y Keep", key: "SPC a y"} = facts.review_keep
-            assert %{text: "SPC a d Reject", key: "SPC a d"} = facts.review_reject
-            assert %{text: "]h Next", key: "]h", target: target} = facts.review_next
-            assert facts.change.target == target
-            assert %{text: "g. Show Diff…", key: "g."} = facts.review_diff
+            assert %{key: "]h", label: label} = facts.change
+            assert label =~ "Inspect modeline for actions"
+            refute Map.has_key?(facts, :review_keep)
+            refute Map.has_key?(facts, :review_reject)
 
             model |> assert_focus(:editor) |> assert_mode(:normal)
           end)
@@ -1027,10 +1026,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new(
             "hover names the writer, exact offered units and written extent, review state and age",
             fn model ->
-              assert %{actions?: true, open_label: "Open conversation", open_key: "↩"} =
+              assert %{
+                       actions?: true,
+                       actions_key: "g.",
+                       open_label: "Open conversation",
+                       open_key: "↩"
+                     } =
                        model.ui.hover_popup
 
-              assert ["Minga · Clarify the plan limit message", status, facts] = hover_text(model)
+              assert ["Minga · Clarify the plan limit message", status, facts, hints] =
+                       hover_text(model)
+
+              assert hints == "SPC a y keep · SPC a d reject · ]h next · . repeat"
               assert facts == "Changes 1, 2 of 2 in file · 2 lines written"
               assert status =~ "Unreviewed · just now"
               model
@@ -1137,7 +1144,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec act_menu_start(1 | 2) :: keyword()
   defp act_menu_start(1),
-    do: [review_edits: [act_menu_replacement()], review_task: @review_task]
+    do: [
+      review_edits: [act_menu_replacement()],
+      review_task: @review_task,
+      save_review_edits?: true
+    ]
 
   defp act_menu_start(2) do
     [_first, middle, last] = review_edits()
@@ -1197,7 +1208,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec attribution_hover?(Model.t()) :: boolean()
   defp attribution_hover?(model) do
-    match?(["Minga · " <> _, "Unreviewed · " <> _, "Change" <> _], hover_text(model))
+    match?(["Minga · " <> _, "Unreviewed · " <> _, "Change" <> _ | _], hover_text(model))
   end
 
   @spec hover_text(Model.t()) :: [String.t()]

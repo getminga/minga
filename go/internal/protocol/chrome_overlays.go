@@ -288,7 +288,7 @@ func decodeHoverAction(payload []byte) (HoverAction, string, int) {
 		return HoverAction{}, "", len(payload)
 	}
 	size := 3 + int(u16(payload, 1))
-	if size < 17 || len(payload) < size || payload[3] != 1 || payload[12] > 0x1f {
+	if size < 19 || len(payload) < size || payload[3] != 1 || payload[12] > 0x1f {
 		return HoverAction{}, "", min(len(payload), size)
 	}
 	offer := binary.BigEndian.Uint64(payload[4:12])
@@ -297,13 +297,17 @@ func decodeHoverAction(payload []byte) (HoverAction, string, int) {
 		return HoverAction{}, "", size
 	}
 	key, end, ok := readString16(payload[:size], end)
+	if !ok {
+		return HoverAction{}, "", size
+	}
+	actionsKey, end, ok := readString16(payload[:size], end)
 	if !ok || end != size {
 		return HoverAction{}, "", size
 	}
 	flags := payload[12]
 	return HoverAction{Offer: offer, Actions: flags&1 != 0, FocusDocument: flags&2 != 0,
 		CopyDocument: flags&4 != 0, CloseDocument: flags&8 != 0, DocumentLinks: flags&16 != 0,
-		OpenLabel: label, OpenKey: key}, label, size
+		OpenLabel: label, OpenKey: key, ActionsKey: actionsKey}, label, size
 }
 
 func decodeSignatureHelp(payload []byte) (SignatureHelp, string, int) {

@@ -172,7 +172,7 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 
 In a file, the crossing in the gutter marks the start of a pending Minga change. Use `]h` or `[h` to move between changes, `ih` for the changed text itself, or `ah` for the surrounding lines. `:'<,'>Minga keep` keeps the changes touched by selected lines; `:%Minga reject` rejects pending changes across the file. A Keep leaves a dim mark until a later commit on the same branch includes that saved change. If a commit includes only part of an insertion, the rest stays marked.
 
-While the caret is inside a pending change in Normal mode, the modeline offers Keep, Reject, Next and Show Diff with their source keys. If they do not fit, click More or press `SPC h m` to inspect the same actions without moving the caret. Show Diff opens the Act menu on that change (`g.`, then `=`).
+Hover over the pending source to see its available file keys. Inspect the modeline (`SPC h m` with the default Vim leader) for Keep, Reject, Next and Show Diff without moving the caret. Show Diff opens the Act menu on that change; choose Show diff there.
 
 **In a subagent peek**
 

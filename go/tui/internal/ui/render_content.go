@@ -376,6 +376,9 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 		key, cacheable := m.lineCacheKeyFor(window, row, sourceRowIndex)
 		key.twist = twist.ink
 		key.review = reviewMark
+		if window.ReviewSource.Ordinal != 0 {
+			key.edgeCursor = m.reviewEdgeCursor(window, sourceRowIndex, contentRowIndex, m.presentationScrollEffectiveLeft(window)+contentWidth-1)
+		}
 		if semantics := m.residentSemanticsFor(window); semantics != nil {
 			key.semantic = residentRowDigest(semantics, uint32(sourceRowIndex))
 		}
@@ -864,14 +867,16 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 			// visible cells blank, rather than shifting the following text.
 			text = strings.Repeat(" ", min(end, scrollRight)-max(col, scrollLeft))
 		}
+		// The overflow cue uses the last visible cell's style, including its
+		// review tint. Never replace the source character under the caret.
+		if window.ReviewSource.Ordinal != 0 && width > 0 && end >= scrollRight &&
+			min(end, scrollRight)-max(col, scrollLeft) == 1 &&
+			!m.reviewEdgeCursor(window, sourceRowIndex, contentRowIndex, scrollRight-1) &&
+			(end > scrollRight || graphemes.Next()) {
+			text = "…"
+		}
 		builder.WriteString(renderCell(style, text))
 		col = end
-	}
-	// The review source is a fitted preview. Mark its clipped edge without
-	// altering the source row or its committed cursor/pointer coordinates.
-	if window.ReviewSource.Ordinal != 0 && width > 0 && (col > scrollRight || col == scrollRight && graphemes.Next()) {
-		cue := "…"
-		return base.Render(fitStyled(xansi.Truncate(builder.String(), width-displayWidth(cue), ""), width-displayWidth(cue)) + cue)
 	}
 	textEndVisible := col >= scrollLeft
 	// A span's background covers its whole column range, including columns past the row
@@ -895,6 +900,13 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 		}
 	}
 	return base.Render(fitStyled(builder.String(), width))
+}
+
+func (m Model) reviewEdgeCursor(window protocol.WindowContent, sourceRowIndex, contentRowIndex, edge int) bool {
+	if semantics := m.residentSemanticsFor(window); semantics != nil {
+		return semantics.Cursor.Eligible && int(semantics.Cursor.Row) == sourceRowIndex && int(semantics.Cursor.Col) == edge
+	}
+	return window.CursorVisible && int(window.CursorRow) == contentRowIndex && int(window.CursorCol) == edge
 }
 
 func (m Model) applyWindowOverlays(style lipgloss.Style, window protocol.WindowContent, rowIndex int, col int) lipgloss.Style {

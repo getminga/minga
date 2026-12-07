@@ -2678,24 +2678,29 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             guard payloadLen == 1 else { throw ProtocolDecodeError.malformed }
             return (.guiHoverAction(.hidden), size)
         }
-        // valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16)
-        guard data[payloadStart] == 1, payloadLen >= 14 else { throw ProtocolDecodeError.malformed }
+        // valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16) + actions_key(string16)
+        guard data[payloadStart] == 1, payloadLen >= 16 else { throw ProtocolDecodeError.malformed }
         let offer = try readU64(data, payloadStart + 1)
         let flags = data[payloadStart + 9]
         let labelLength = Int(try readU16(data, payloadStart + 10))
-        guard offer != 0, flags <= 0x1f, payloadLen >= 14 + labelLength else { throw ProtocolDecodeError.malformed }
+        guard offer != 0, flags <= 0x1f, payloadLen >= 16 + labelLength else { throw ProtocolDecodeError.malformed }
         let labelStart = payloadStart + 12
         let label = try decodeUTF8(data[labelStart..<(labelStart + labelLength)]) ?? ""
         let keyLengthStart = labelStart + labelLength
         let keyLength = Int(try readU16(data, keyLengthStart))
-        guard payloadLen == 14 + labelLength + keyLength else { throw ProtocolDecodeError.malformed }
+        guard payloadLen >= 16 + labelLength + keyLength else { throw ProtocolDecodeError.malformed }
         let keyStart = keyLengthStart + 2
         let key = try decodeUTF8(data[keyStart..<(keyStart + keyLength)]) ?? ""
+        let actionsKeyLengthStart = keyStart + keyLength
+        let actionsKeyLength = Int(try readU16(data, actionsKeyLengthStart))
+        guard payloadLen == 16 + labelLength + keyLength + actionsKeyLength else { throw ProtocolDecodeError.malformed }
+        let actionsKeyStart = actionsKeyLengthStart + 2
+        let actionsKey = try decodeUTF8(data[actionsKeyStart..<(actionsKeyStart + actionsKeyLength)]) ?? ""
         return (.guiHoverAction(.init(
             id: offer, showsActions: flags & 0x01 != 0, canFocusDocument: flags & 0x02 != 0,
             canCopyDocument: flags & 0x04 != 0, canCloseDocument: flags & 0x08 != 0,
             hasDocumentLinks: flags & 0x10 != 0,
-            openLabel: label, openKey: key
+            openLabel: label, openKey: key, actionsKey: actionsKey
         )), size)
 
     case .guiSignatureHelp:

@@ -233,7 +233,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   end
 
   test "current source actions keep and reject the same exact changes by key or pointer" do
-    for path <- [:keyboard, :pointer] do
+    for path <- [:keyboard, :pointer, :act_menu], unsaved? <- [false, true] do
       session =
         Session.start(
           content: "abc\nhuman\ndef",
@@ -242,16 +242,26 @@ defmodule MingaEditor.Integration.ModelineClickTest do
             {{1, 0}, 5, "HUMAN", EditSource.user()},
             {{2, 0}, 3, "DEF", EditSource.minga("task", "second")}
           ],
-          save_review_edits?: true
+          save_review_edits?: not unsaved?
         )
         |> Session.press("gg")
 
       try do
         buffer = EditorCase.active_window_buffer(session.ctx)
-        first_reject = source_action(session, "reject")
+
+        if unsaved? do
+          assert {:ok, _} = Buffer.set_option(buffer, :trim_trailing_whitespace, true)
+          Buffer.move_to(buffer, {1, 5})
+          Buffer.insert_text(buffer, "  ")
+          Buffer.move_to(buffer, {0, 0})
+          Session.press(session, [])
+        end
+
+        {inspected, first_reject} = source_action(session, :review_reject)
+        Session.press(inspected, "esc")
         assert %{text: "change 1/2"} = change_segment(session)
 
-        opened = source_gesture(session, path, "g.", source_action(session, "act"))
+        opened = source_gesture(session, path, "g.", :review_diff)
         assert Model.open?(Session.model(opened), :act_menu)
         diff = Session.press(opened, "=")
         assert Model.open?(Session.model(diff), :hover_popup)
@@ -259,24 +269,41 @@ defmodule MingaEditor.Integration.ModelineClickTest do
         closed = Session.press(diff, "esc")
         assert Buffer.cursor(buffer) == {0, 0}
 
-        second = source_gesture(closed, path, "] h", encoded_review_target(closed))
+        second = source_gesture(closed, path, "] h", :review_next)
         assert %{text: "change 2/2"} = change_segment(second)
         assert Buffer.cursor(buffer) == {2, 0}
 
         # The pointer action from the former cursor must not reject the second change.
-        second = Session.click(second, {:gui_action, {:execute_command, first_reject}})
-        assert Buffer.content(buffer) == "ABC\nHUMAN\nDEF"
+        second = Session.click(second, {:gui_action, first_reject})
 
-        rejected = source_gesture(second, path, "SPC a d", source_action(second, "reject"))
+        assert Buffer.content(buffer) ==
+                 if(unsaved?, do: "ABC\nHUMAN  \nDEF", else: "ABC\nHUMAN\nDEF")
+
+        version = Buffer.version(buffer)
+        rejected = source_gesture(second, path, "SPC a d", :review_reject)
+
+        rejected =
+          if unsaved? do
+            assert MingaEditor.PromptUI.open?(EditorCase.editor_state(rejected.ctx))
+            Session.press(rejected, "y")
+          else
+            rejected
+          end
+
+        assert Buffer.version(buffer) > version
+        refute Buffer.dirty?(buffer)
+        assert File.read!(Buffer.file_path(buffer)) == "ABC\nHUMAN\ndef"
         assert Buffer.content(buffer) == "ABC\nHUMAN\ndef"
 
         human = Session.press(rejected, "g g j")
         refute change_segment(human)
-        refute Enum.any?(Model.modeline_segments(Session.model(human)), &(&1.id == :review_keep))
+        absent = Session.click(human, {:gui_action, {:execute_command, "inspect_modeline"}})
+        refute HoverPopup.copy_text(inspection(absent)) =~ "Show Diff in the Act menu"
+        Session.press(absent, "esc")
 
         first = Session.press(human, "g g")
         Minga.Events.subscribe(:buffer_review_changed, registry: session.ctx.events_registry)
-        kept = source_gesture(first, path, "SPC a y", source_action(first, "keep"))
+        kept = source_gesture(first, path, "SPC a y", :review_keep)
 
         assert_receive {:minga_event, :buffer_review_changed,
                         %Minga.Events.BufferEvent{buffer: ^buffer}}
@@ -290,15 +317,98 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     end
   end
 
-  defp source_gesture(session, :keyboard, keys, _target), do: Session.press(session, keys)
+  test "source inspection teaches only active CUA and rebound Vim keys" do
+    for model <- [:cua, :vim] do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil}, id: model)
 
-  defp source_gesture(session, :pointer, _keys, target),
-    do: Session.click(session, {:gui_action, {:execute_command, target}})
+      if model == :vim do
+        :ok = Minga.Keymap.bind(keymap, :normal, "SPC a y", :agent_abort, "Stop", [])
+        :ok = Minga.Keymap.bind(keymap, :normal, "SPC a k", :keep_minga_change, "Keep", [])
+      else
+        :ok = Minga.Keymap.bind(keymap, {:editor, :cua}, "C-k", :keep_minga_change, "Keep", [])
+      end
 
-  defp source_action(session, action) do
-    packet = StatusBarEncoder.encode_command(Session.model(session).ui.status_bar)
-    [target] = Regex.run(~r/in_file_review_at:#{action}:\d+:<\d+\.\d+\.\d+>:\d+:\d+:\d+/, packet)
-    target
+      session =
+        Session.start(
+          content: "abc",
+          review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}],
+          editing_model: model,
+          options: [space_leader: :off],
+          keymap_server: keymap
+        )
+
+      try do
+        Buffer.move_to(EditorCase.active_window_buffer(session.ctx), {0, 0})
+        Session.press(session, [])
+        inspected = Session.click(session, {:gui_action, {:execute_command, "inspect_modeline"}})
+        text = HoverPopup.copy_text(inspection(inspected))
+        assert text =~ if(model == :vim, do: "Keep · SPC a k", else: "Keep · C-k")
+        refute text =~ "Keep · SPC a y"
+
+        if model == :cua do
+          refute text =~ "]h"
+          refute text =~ "g."
+          refute text =~ "Reject · SPC a d"
+        end
+
+        Session.press(inspected, "esc")
+
+        :sys.replace_state(
+          session.ctx.editor,
+          &MingaEditor.Shell.Traditional.CodeHoverWorkflow.open_cursor/1
+        )
+
+        Session.press(session, [])
+        hover = Session.model(session).ui.hover_popup
+        assert hover.actions_key == if(model == :vim, do: "g.", else: "")
+
+        assert HoverPopup.copy_text(inspection(session)) =~
+                 if(model == :vim, do: "SPC a k keep", else: "C-k keep")
+
+        opened =
+          Session.click(session, {:gui_action, {:hover_open_action, hover.offer_id, :actions}})
+
+        menu = Session.model(opened).ui.act_menu
+        assert [%{hint: keep}, %{hint: reject}] = menu.lead
+        assert keep == if(model == :vim, do: "SPC a k", else: "C-k")
+        assert reject == if(model == :vim, do: "SPC a d", else: "")
+
+        if model == :cua do
+          refute Enum.any?(menu.rows, &String.starts_with?(&1.hint, "SPC"))
+        end
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
+  defp source_gesture(session, :keyboard, keys, _id), do: Session.press(session, keys)
+
+  defp source_gesture(session, :act_menu, _keys, :review_reject) do
+    opened = source_gesture(session, :pointer, "g.", :review_diff)
+    menu = Session.model(opened).ui.act_menu
+    reject = Enum.find(menu.lead, &String.starts_with?(&1.label, "Reject"))
+    Session.click(opened, {:gui_action, {:act_menu_action, menu.id, reject.id}})
+  end
+
+  defp source_gesture(session, :act_menu, keys, id),
+    do: source_gesture(session, :pointer, keys, id)
+
+  defp source_gesture(session, :pointer, _keys, id) do
+    {session, action} = source_action(session, id)
+    Session.click(session, {:gui_action, action})
+  end
+
+  defp source_action(session, id) do
+    session = Session.click(session, {:gui_action, {:execute_command, "inspect_modeline"}})
+    popup = inspection(session)
+
+    index =
+      popup.links
+      |> Tuple.to_list()
+      |> Enum.find_index(fn {_, _, {:modeline, %{segment: segment}}} -> segment.id == id end)
+
+    {session, {:hover_open_action, popup.offer_id, {:link, index + 2}}}
   end
 
   defp keep_and_wait(session, buffer, keys) do

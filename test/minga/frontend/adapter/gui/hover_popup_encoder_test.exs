@@ -67,14 +67,14 @@ defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoderTest do
       assert HoverPopupEncoder.encode_command(hover_model()) ==
                <<@op_gui_hover_popup, 1, 5::16, 10::16, 1, 2::16, 1::16, 0, 2::16, 0, 5::16,
                  "hello", 13, 0x11, 0x22, 0x33, 0x01, 5::16, "world", @op_gui_hover_action,
-                 28::16, 1, 42::64, 1, 11::16, "Open source", 3::16, "↩">>
+                 32::16, 1, 42::64, 1, 11::16, "Open source", 3::16, "↩", 2::16, "g.">>
     end
 
     test "never sends a key without its label" do
       model = %{hover_model() | open_label: nil, open_key: "↩"}
 
       assert HoverPopupEncoder.encode_command(model) =~
-               <<@op_gui_hover_action, 14::16, 1, 42::64, 1, 0::16, 0::16>>
+               <<@op_gui_hover_action, 18::16, 1, 42::64, 1, 0::16, 0::16, 2::16, "g.">>
     end
 
     test "an inline-only document sends its offer and link IDs without footer capabilities" do
@@ -92,7 +92,7 @@ defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoderTest do
 
       encoded = HoverPopupEncoder.encode_command(model)
       assert encoded =~ <<15, 5::16, 13::16, "Parser failed">>
-      assert encoded =~ <<@op_gui_hover_action, 14::16, 1, 57::64, 0, 0::16, 0::16>>
+      assert encoded =~ <<@op_gui_hover_action, 16::16, 1, 57::64, 0, 0::16, 0::16, 0::16>>
     end
 
     test "updates a visible offer when its Focus capability changes" do
@@ -102,10 +102,13 @@ defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoderTest do
       {full_available, caches} =
         HoverPopupEncoder.encode(%{preview | focus_document?: true}, caches)
 
-      assert full_available =~ <<@op_gui_hover_action, 14::16, 1, 42::64, 0x03, 0::16, 0::16>>
+      assert full_available =~
+               <<@op_gui_hover_action, 18::16, 1, 42::64, 0x03, 0::16, 0::16, 2::16, "g.">>
 
       {revoked, _caches} = HoverPopupEncoder.encode(preview, caches)
-      assert revoked =~ <<@op_gui_hover_action, 14::16, 1, 42::64, 0x01, 0::16, 0::16>>
+
+      assert revoked =~
+               <<@op_gui_hover_action, 18::16, 1, 42::64, 0x01, 0::16, 0::16, 2::16, "g.">>
     end
 
     test "encodes syntax fallback foreground" do
@@ -143,6 +146,7 @@ defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoderTest do
       ],
       offer_id: 42,
       actions?: true,
+      actions_key: "g.",
       open_label: "Open source",
       open_key: "↩"
     }
