@@ -271,7 +271,8 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
             :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
           end
 
-        assert %{visible?: true, input: "normalize_path"} = Session.model(session).ui.minibuffer
+        assert %{visible?: true, title: "Search project", query: "normalize_path"} =
+                 Session.model(session).ui.picker
       after
         Session.stop(session)
       end
@@ -328,8 +329,8 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
             :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
           end
 
-        assert %{visible?: true, mode: :search_prompt, input: "limit_lable"} =
-                 Session.model(session).ui.minibuffer
+        assert %{visible?: true, title: "Search project", query: "limit_lable"} =
+                 Session.model(session).ui.picker
       after
         Session.stop(session)
       end
