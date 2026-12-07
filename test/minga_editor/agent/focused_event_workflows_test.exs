@@ -46,9 +46,11 @@ defmodule MingaEditor.Agent.FocusedEventWorkflowsTest do
     shell_state = Map.put(FakeShell.init([]), :session, self())
     state = %{event_state() | shell_runtime: Runtime.new(entry, shell_state)}
 
-    updated = StatusEventWorkflow.context_usage(state, 90, 100)
+    updated = StatusEventWorkflow.context_usage(state, 90, 100, 80)
 
-    assert updated.workspace.agent_ui.panel.context_estimate == 90
+    assert %{context_estimate: 90, context_reported: 80, context_window: 100} =
+             updated.workspace.agent_ui.panel
+
     assert RenderCorrelation.scheduled?(updated.render.render_correlation)
     assert Runtime.state(updated.shell_runtime) == shell_state
   end

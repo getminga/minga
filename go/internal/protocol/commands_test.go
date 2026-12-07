@@ -1908,6 +1908,34 @@ func TestDecodeAgentChatInputFocusedSectionRoundTripAndDefault(t *testing.T) {
 	}
 }
 
+func TestDecodeAgentChatContextUsageSection(t *testing.T) {
+	label, detail := "62k / 200k context · 31%", "58,000 reported by the provider + 4,400 estimated tokens"
+	body := binary.BigEndian.AppendUint16(nil, uint16(len(label)))
+	body = append(body, label...)
+	body = binary.BigEndian.AppendUint16(body, uint16(len(detail)))
+	body = append(body, detail...)
+	payload := []byte{generated.OPGuiAgentChat, 2}
+	payload = append(payload, section(0x01, []byte{1, 0})...)
+	payload = append(payload, section(0x13, body)...)
+
+	command, err := DecodeCommand(payload)
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	chat := command.Chrome.AgentChat
+	if chat.ContextLabel != label || chat.ContextDetail != detail {
+		t.Fatalf("context usage = %q, %q; want %q, %q", chat.ContextLabel, chat.ContextDetail, label, detail)
+	}
+
+	absent, err := DecodeCommand(append([]byte{generated.OPGuiAgentChat, 1}, section(0x01, []byte{1, 0})...))
+	if err != nil {
+		t.Fatalf("DecodeCommand returned error: %v", err)
+	}
+	if absent.Chrome.AgentChat.ContextLabel != "" {
+		t.Fatalf("absent section left label %q", absent.Chrome.AgentChat.ContextLabel)
+	}
+}
+
 func TestDecodeAgentChatKeepsDraftAndExplicitAvailability(t *testing.T) {
 	retry := AgentStartRemedy{Kind: AgentStartRemedyRetry, Label: "Retry", KeyHint: "r"}
 	setUp := AgentStartRemedy{Kind: AgentStartRemedySetUpProvider, Label: "Set up provider", KeyHint: "s"}

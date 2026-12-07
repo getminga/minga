@@ -771,6 +771,13 @@ public final class AgentChatState {
     public func setTitle(_ title: String) {
         if self.title != title { self.title = title }
     }
+
+    /// How full the conversation's context is; nil before it has any context.
+    public private(set) var contextUsage: AgentContextUsage?
+
+    public func setContextUsage(_ usage: AgentContextUsage?) {
+        if contextUsage != usage { contextUsage = usage }
+    }
     public private(set) var conversationRect: GUICellRect?
 
     public func placeConversation(_ rect: GUICellRect?) {
@@ -1084,6 +1091,7 @@ public final class AgentChatState {
     public func hide() {
         visible = false
         setTitle("")
+        setContextUsage(nil)
         placeConversation(nil)
         promptFocused = false
         lifecycle = .conversation

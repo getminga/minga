@@ -1901,6 +1901,15 @@ func TestAgentChatLeavesWorkingStatusToModeline(t *testing.T) {
 	}
 }
 
+func TestAgentChatSummaryShowsContextUsage(t *testing.T) {
+	model := New(120, 24, nil)
+	chat := protocol.AgentChat{Visible: true, ModelName: "test:model", ThinkingLevel: "medium", ContextLabel: "62k / 200k context · 31%"}
+	body := ansi.Strip(strings.Join(model.renderAgentChatPanelWithLimit(chat, 120, 20), "\n"))
+	if !strings.Contains(body, "thinking medium · 62k / 200k context · 31%") {
+		t.Fatalf("the summary row should carry the BEAM's context label: %q", body)
+	}
+}
+
 func TestSplitSeparatorsRenderOnContent(t *testing.T) {
 	model := New(24, 6, nil)
 	model.chrome = map[byte]protocol.ChromePayload{generated.OPGuiSplitSeparators: {Splits: protocol.SplitSeparators{Verticals: []protocol.VerticalSeparator{{Col: 2, StartRow: 0, EndRow: 0}}}}}

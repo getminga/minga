@@ -37,6 +37,18 @@ public struct AgentComposerHint: Sendable, Equatable {
     }
 }
 
+/// How full the conversation's context is, as the BEAM authors it (gui_agent_chat section 0x13):
+/// the short label the header shows and the detail that separates reported tokens from estimated ones.
+public struct AgentContextUsage: Sendable, Equatable {
+    public let label: String
+    public let detail: String
+
+    public init(label: String, detail: String) {
+        self.label = label
+        self.detail = detail
+    }
+}
+
 /// The session and request identity carried by a committed turn control.
 public struct AgentStopTarget: Sendable, Equatable {
     public let sessionID: String

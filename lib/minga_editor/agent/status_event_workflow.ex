@@ -91,13 +91,22 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
     display_status_changed(state, session, project_display_status(state, status))
   end
 
-  @doc "Records the context usage estimate shown for the agent."
-  @spec context_usage(EditorState.t(), non_neg_integer(), non_neg_integer() | nil) ::
-          EditorState.t()
-  def context_usage(%EditorState{} = state, estimated_tokens, _context_limit) do
+  @doc """
+  Records the context usage shown for the agent: the total, the model's window (nil when
+  unknown), and the provider-reported part (nil when the whole total is estimated).
+  """
+  @spec context_usage(
+          EditorState.t(),
+          non_neg_integer(),
+          non_neg_integer() | nil,
+          non_neg_integer() | nil
+        ) :: EditorState.t()
+  def context_usage(%EditorState{} = state, tokens, context_limit, reported \\ nil) do
+    window = if is_integer(context_limit) and context_limit > 0, do: context_limit
+
     state
     |> TraditionalWorkflow.install_agent_ui(
-      UIState.record_context_estimate(state.workspace.agent_ui, estimated_tokens)
+      UIState.record_context_estimate(state.workspace.agent_ui, tokens, reported, window)
     )
     |> MingaEditor.schedule_render(16)
   end
