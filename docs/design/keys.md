@@ -346,7 +346,7 @@ When Minga asks a question, the card above the composer takes keys whenever the 
 |---|---|
 | `1` to `9` | Choose that option. With one single-choice question, choosing sends; with several questions, it records the answer and moves to the next unanswered one; in a multi-select question, it ticks |
 | `j` / `k`, `↓` / `↑` | Move the highlight; the typed answer is the last row |
-| `↩` | Choose the highlighted option; in a multi-select question, confirm the ticks (send with one question, move on with several); on Submit, send |
+| `↩` | Choose the highlighted option; in a multi-select question, confirm the ticks (send with one question, move on with several); on Submit, send. The card opens on the recommended option when Minga marked one, so `↩` right away takes it; it is still your key press, never an automatic answer |
 | `space` | Tick or untick the highlighted option (multi-select) |
 | `i` | Type an answer (the field's number does the same) |
 | `Tab` / `⇧Tab` | Next / previous question, then Submit (several questions only) |

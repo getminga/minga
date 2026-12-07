@@ -25,14 +25,14 @@ MONO = "ui-monospace,'SF Mono',Menlo,monospace"
 Q = [
     dict(head="Reset time", multi=False,
          text="When the plan limit is reached, how should the modeline say when it resets? The provider sends both a reset timestamp and a retry-after window, and they can disagree by a few minutes.",
-         opts=[("Clock time", "“Resets 14:30”. Uses the provider’s reset timestamp in your time zone, so it stays right if you leave Minga open."),
+         opts=[("Clock time", "“Resets 14:30”, from the provider’s reset timestamp in your time zone. It stays right if you leave Minga open, and it is the time the provider enforces.", True),
                ("Countdown", "“Resets in 40 min”. Uses retry-after and updates every minute, so the modeline changes while you work."),
                ("Both, clock first", "“Resets 14:30 · 40 min”. The most precise, but the segment is wider and drops sooner in a narrow window.")]),
     dict(head="Where", multi=True,
          text="Where else should the limit show, besides the modeline? Choose any.",
-         opts=[("Tasks drawer row", "“Waiting · plan limit, resets 14:30” on the waiting task’s row."),
+         opts=[("Tasks drawer row", "“Waiting · plan limit, resets 14:30” on the waiting task’s row, where you already look for why a task stopped.", True),
                ("Conversation", "A one-line notice under the last step, with Retry once the limit resets."),
-               ("Desktop notification", "Only while Minga is in the background and a task was waiting on the limit."),
+               ("Desktop notification", "Only while Minga is in the background and a task was waiting on the limit, so you hear about it without watching the window.", True),
                ("Echo area", "One line when the limit is first hit, then it clears.")]),
     dict(head="Retry", multi=False,
          text="Should Minga retry on its own once the limit resets?",
@@ -50,14 +50,14 @@ def checkbox(on, focus=False):
         return f'<span style="width:14px;height:14px;flex:none;border-radius:4px;background:{ACC};display:inline-flex;align-items:center;justify-content:center;color:#1e1f24;font-size:11px;font-weight:800;line-height:1">✓</span>'
     return f'<span style="width:12px;height:12px;flex:none;border-radius:4px;border:1.5px solid {"#c9c7c2" if focus else "#7a7c85"}"></span>'
 
-def m_option(n, label, desc, sel=False, multi=False, checked=False, chosen=False, keyw=22):
+def m_option(n, label, desc, sel=False, multi=False, checked=False, chosen=False, keyw=22, rec=False, rec_style=None):
     bg = f"background:{SEL};box-shadow:inset 3px 0 0 {ACC};" if sel else ""
     kc = ACC if sel else KEY
     box = f'<span style="width:22px;flex:none;display:flex;align-items:center;height:18px">{checkbox(checked, sel)}</span>' if multi else ""
     tick = f'<span style="color:#7fbf7a;font-size:12px;margin-left:8px">✓ chosen</span>' if chosen else ""
     return f'''<div style="display:flex;align-items:flex-start;border-radius:5px;padding:3px 10px 4px 10px;min-height:18px;{bg}">
 <span style="width:{keyw}px;flex:none;font-family:{MONO};font-size:12px;font-weight:700;color:{kc};line-height:18px">{n}</span>{box}
-<span style="flex:1;min-width:0"><span style="display:block;font-size:13px;font-weight:600;color:#ecebe8;line-height:18px">{label}{tick}</span><span style="display:block;font-size:12px;color:#a5a39e;line-height:17px">{desc}</span></span></div>'''
+<span style="flex:1;min-width:0"><span style="display:block;font-size:13px;font-weight:600;color:#ecebe8;line-height:18px">{rec_label(label, rec, rec_style or REC_STYLE)}{tick}</span><span style="display:block;font-size:12px;color:#a5a39e;line-height:17px">{desc}</span></span></div>'''
 
 FIELD_MAX_LINES = 6  # a typed answer grows to six lines, then the field scrolls inside itself
 
@@ -74,6 +74,18 @@ def m_field(n, text=None, focus=False, keyw=22, multi=False, scroll=0):
 def field_thumb(scroll):
     if not scroll: return ""
     return f'<span style="position:absolute;right:2px;top:{12 + scroll // 3}px;width:3px;height:44px;border-radius:2px;background:#7a7c85"></span>'
+
+REC_STYLE = "text"  # "text" (A) or "pill" (B); see the comparison board
+
+def rec_label(label, rec, style):
+    """The label with its Recommended tag. The tag's first word is glued to the label's last word so a wrap never leaves it alone on a line."""
+    if not rec: return label
+    if style == "pill":
+        tag = '<span style="display:inline-block;font-weight:400;font-size:10.5px;line-height:14px;padding:0 6px;border-radius:4px;background:#2f3038;box-shadow:inset 0 0 0 1px #3a3b43;color:#a5a39e;vertical-align:1px">Recommended</span>'
+    else:
+        tag = '<span style="font-weight:400;font-size:12px;color:#a5a39e">Recommended</span>'
+    head, _, last = label.rpartition(" ")
+    return f'{head} <span style="white-space:nowrap">{last}&nbsp;&nbsp;{tag}</span>' if head else f'<span style="white-space:nowrap">{last}&nbsp;&nbsp;{tag}</span>'
 
 def chip(label, state):
     if state == "done":
@@ -97,8 +109,8 @@ def m_card(qi, steps=None, hl=0, checked=(), chosen=None, field=None, field_focu
     q = Q[qi] if isinstance(qi, int) else qi
     n_opts = len(q["opts"])
     rows = []
-    for i, (lab, desc) in enumerate(q["opts"]):
-        rows.append(m_option(i + 1, lab, desc, sel=(hl == i and not field_focus), multi=q["multi"], checked=(i in checked), chosen=(chosen == i)))
+    for i, (lab, desc, *rec) in enumerate(q["opts"]):
+        rows.append(m_option(i + 1, lab, desc, sel=(hl == i and not field_focus), multi=q["multi"], checked=(i in checked), chosen=(chosen == i), rec=bool(rec)))
     rows.append(m_field(n_opts + 1, field, field_focus, multi=q["multi"], scroll=field_scroll))
     right = ""
     strip = ""
@@ -162,7 +174,7 @@ def keytable(rows): return '<div class="kt">' + "".join(f'<code>{H.escape(k_)}</
 def exits(rows): return "".join(f'<div><code>{H.escape(a)}</code> &nbsp;→&nbsp; <span class="t">{t}</span></div>' for a, t in rows)
 
 KEYS = [("1–9", "Choose that option. With one question, choosing sends. With several, it records the answer and moves to the next unanswered question. In a multi-select question it toggles."),
-        ("j k  ↓ ↑", "Move the highlight. The typed answer is the last row."),
+        ("j k  ↓ ↑", "Move the highlight. The typed answer is the last row. The card opens on the recommended option when Minga marked one, so ↩ or 1 takes it; nothing is chosen for you."),
         ("↩", "Choose the highlighted option; in a multi-select question, confirm the ticks and move on; on Submit, send."),
         ("space", "Tick or untick the highlighted option (multi-select)."),
         ("i", "Type an answer: focus the field. Its number does the same."),
@@ -211,7 +223,7 @@ write("Batch9_minga_question_states.dc.html", page("Batch 9: question card state
 <div style="flex:1"><h4>The typed answer</h4><p>Always the last row, numbered after the options. In a single-choice question a typed answer replaces the chosen option. The field grows with its text and never scrolls sideways.</p></div></div>''', h=900))
 
 # ================================================================ board 3: macOS narrow pane
-card_narrow = m_card(0, hl=1, hints=CARD_HINTS_ONE)
+card_narrow = m_card(0, hl=0, hints=CARD_HINTS_ONE)
 narrow = f'<div style="width:340px;flex:none;display:flex;flex-direction:column;border-left:1px solid rgba(255,255,255,0.08);min-height:0">{m_pane(card_narrow, border=False)}</div>'
 leftn = f'<div style="flex:1;overflow:hidden;padding-top:6px;font-family:{MONO};font-size:13px;color:#c9c7c2">{code(13, minga="unreviewed")}</div>'
 macn = macwin(f'<div style="flex:1;min-height:0;display:flex">{leftn}{narrow}</div>' + needs_modeline(), title="", path="", w=1100, h=860)
@@ -220,6 +232,11 @@ write("Batch9_minga_question_narrow.dc.html", page("Batch 9: question card in a 
 # ================================================================ TUI helpers
 def wrap(t, w): return textwrap.wrap(t, w)
 TSEL = "#24303d"; FIELD = "#2a2b32"; T_FIELD_MAX = 6
+T_REC = "recommended"; T_REC_STYLE = "text"
+def t_rec(g, r, x, on, style=None):
+    """The recommended tag after a bold label: dim text (A) or a faint surface chip (B), never reverse video."""
+    if (style or T_REC_STYLE) == "pill": g.put(r, x - 1, f" {T_REC} ", G.SUB, "#33343c")
+    else: g.put(r, x, T_REC, G.DIM, TSEL if on else None)
 
 def t_card(W, qi, steps=None, hl=0, checked=(), field=None, field_focus=False, bottom=None, submit=None, decline=True, bottom_right=None):
     """Return a Grid for the card, sized to fit its content at width W."""
@@ -231,8 +248,9 @@ def t_card(W, qi, steps=None, hl=0, checked=(), field=None, field_focus=False, b
         lines.append(("blank", None))
     for l_ in wrap(q["text"], inner): lines.append(("q", l_))
     lines.append(("blank", None))
-    for i, (lab, desc) in enumerate(q["opts"]):
-        for k_, l_ in enumerate(wrap(lab, inner - keyc - boxw)): lines.append(("opt", (i, l_, k_ == 0)))
+    for i, (lab, desc, *rec) in enumerate(q["opts"]):
+        lw = wrap(lab, inner - keyc - boxw - (len(T_REC) + 3 if rec else 0))
+        for k_, l_ in enumerate(lw): lines.append(("opt", (i, l_, k_ == 0, bool(rec) and k_ == len(lw) - 1)))
         for d_ in wrap(desc, inner - keyc - boxw): lines.append(("desc", (i, d_)))
     ftxt = field or ""
     fl = wrap(ftxt, inner - keyc - boxw - 2) if ftxt else [""]
@@ -257,12 +275,13 @@ def t_card(W, qi, steps=None, hl=0, checked=(), field=None, field_focus=False, b
         elif kind == "q":
             g.put(r, 2, p, G.TXT)
         elif kind == "opt":
-            i, lab, first = p
+            i, lab, first, rec_ = p
             on = (hl == i and not field_focus)
             if on: g.bgrow(r, 1, W - 2, TSEL); g.put(r, 1, "▌", ACC, TSEL)
             if first: g.put(r, 2, f"{i + 1}", ACC if on else KEY, TSEL if on else None, "b")
             if multi and first: g.put(r, 2 + keyc, "[x]" if i in checked else "[ ]", ACC if i in checked else G.SUB, TSEL if on else None)
-            g.put(r, 2 + keyc + boxw, lab, G.TXT, TSEL if on else None, "b")
+            e = g.put(r, 2 + keyc + boxw, lab, G.TXT, TSEL if on else None, "b")
+            if rec_: t_rec(g, r, e + 2, on)
         elif kind == "desc":
             i, d_ = p
             on = (hl == i and not field_focus)
@@ -382,7 +401,7 @@ QO = dict(head="Reset time", multi=False,
 
 def m_card_scrolled(q, steps, hl, offset, hints, submit, thumb=(18, 38)):
     """A card taller than its space: header and step strip pinned on top, keys and Submit pinned below, the question and options scroll between."""
-    rows = [m_option(i + 1, lab, desc, sel=(hl == i)) for i, (lab, desc) in enumerate(q["opts"])]
+    rows = [m_option(i + 1, lab, desc, sel=(hl == i), rec=bool(rec)) for i, (lab, desc, *rec) in enumerate(q["opts"])]
     rows.append(m_field(len(q["opts"]) + 1))
     cur = steps.index("cur") + 1
     head = f'''<div style="display:flex;align-items:center;gap:6px;height:20px">{B.st("Needs you",13)}<span style="font-size:12px;font-weight:600;color:{AMB}">Minga asks</span><span style="color:#8f8d88;font-size:12px">· {q["head"]}</span><span style="flex:1"></span><span style="color:#a5a39e;font-size:12px;white-space:nowrap">{cur} of {len(steps)}</span></div>'''
@@ -455,3 +474,45 @@ note = '''<div class="nt" style="flex:1;padding-top:22px"><h4>Long text in the t
 <p><b style="color:#e6e4df">Wrapped label:</b> continuation rows start at the label’s column. The number and <code>[x]</code> appear only on the first row, so the key column reads as one number per option.</p>
 <p><b style="color:#e6e4df">Card taller than the space:</b> the transcript yields every row, then the card fills the space above the composer. The top border, the step strip and a quiet rule are pinned on top; the Submit row and the bottom border with the keys are pinned below. Between them the question and options scroll. The cue is a thumb (<code>┃</code>) in the card’s right border, an <code>↑</code> when content is above, and “↓ N more” in the bottom border when content is below. The highlighted option is always fully in view.</p></div>'''
 write("Batch9_minga_question_long_tui.dc.html", page("Batch 9: question card with long text (TUI 80x24)", f'<div style="display:flex;gap:24px">{ta}{tb}</div><div style="display:flex;gap:24px;align-items:flex-start">{tc}{note}</div>', h=880))
+
+# ================================================================ boards 8 and 9: the Recommended tag, text (A) against pill (B)
+QR = dict(head="Reset time", multi=False,
+          text="When the plan limit is reached, how should the modeline say when it resets?",
+          opts=[("Show the clock time from the provider’s reset field", "“Resets 14:30” in your time zone. It stays right if you leave Minga open, and it is the time the provider enforces.", True),
+                ("Countdown", "“Resets in 40 min”. Updates every minute, so the modeline changes while you work.")])
+
+def rec_rows(style, hl):
+    rows = [m_option(i + 1, lab, desc, sel=(hl == i), rec=bool(rec), rec_style=style) for i, (lab, desc, *rec) in enumerate(QR["opts"])]
+    return f'<div style="display:flex;flex-direction:column;gap:2px;margin:0 -6px">{"".join(rows)}</div>'
+
+def rec_cell(style, w):
+    inner = f'''<div style="margin:0;border:1px solid {AMB};border-radius:8px;background:#23242a;padding:12px">
+<div style="display:flex;align-items:center;gap:6px;height:20px">{B.st("Needs you",13)}<span style="font-size:12px;font-weight:600;color:{AMB}">Minga asks</span><span style="color:#8f8d88;font-size:12px">· Reset time</span></div>
+<div style="margin:10px 0;font-size:14px;line-height:20px;color:#ecebe8">{QR["text"]}</div>
+<div style="font-size:11px;color:#7a7c85;margin:0 0 4px">When the card opens (highlighted)</div>{rec_rows(style, 0)}
+<div style="font-size:11px;color:#7a7c85;margin:12px 0 4px">After j (at rest)</div>{rec_rows(style, 1)}</div>'''
+    return f'<div style="width:{w}px;flex:none;background:#1e1f24;border-radius:10px;padding:12px;box-sizing:border-box">{inner}</div>'
+
+def rec_row(lab, style):
+    return f'<div style="display:flex;gap:24px;align-items:flex-start"><div style="width:120px;flex:none" class="nt"><h4>{lab}</h4></div>{rec_cell(style, 640)}{rec_cell(style, 340)}</div>'
+
+cmp_note = '''<div class="nt" style="display:flex;gap:28px"><div style="width:560px"><h4>What both share</h4><p>Minga marks at most one option of a single-choice question as recommended; it is listed first and highlighted when the card opens, so ↩ or 1 takes it, and nothing is chosen or sent for you. The tag says only “Recommended”; the description carries Minga’s reason. The tag is glued to the label’s last word, so when the label wraps they move to the next line together and the tag is never alone on a line.</p></div>
+<div style="flex:1"><h4>Reading the two</h4><p>A is plain secondary text, regular weight: nothing new to draw, and it reads as a quiet aside to the bold label. B is a small rounded chip on a faint surface fill with a hairline from the quiet border role; it sits on the label’s baseline without raising the row, with regular-weight text inside.</p></div></div>'''
+write("Batch9_minga_question_recommended.dc.html", page("Batch 9: the Recommended tag, text against pill (macOS)",
+      '<div class="lab"><b>Recommended tag</b>  normal pane width (left) and 340 pt (right); the label wraps at 340 pt</div>' + rec_row("A · text", "text") + rec_row("B · pill", "pill") + cmp_note, h=1230))
+
+def tui_rec(style):
+    global T_REC_STYLE
+    old, T_REC_STYLE = T_REC_STYLE, style
+    g = G.Grid(TW1, TH1)
+    tc_ = G.Grid(LW, TH1 - 2); tcode(tc_, 15, minga="unreviewed", dim=False, width=LW - 1); g.blit(tc_, 0, 0)
+    bot_ = [("1-2", G.TXT), (" choose  ", G.DIM), ("j/k", G.TXT), (" move  ", G.DIM), ("i", G.TXT), (" type  ", G.DIM), ("n", G.TXT), (" don’t answer  ", G.DIM), ("esc", G.TXT), (" later", G.DIM)]
+    card_ = t_card(CW - 2, QR, hl=0, bottom=bot_, decline=False)
+    g.blit(t_conv(CW, TH1 - 2, card_, TRANS, title_w=40), 0, LW)
+    t_modeline(g, TH1 - 2, TW1)
+    T_REC_STYLE = old
+    return g
+tra = G.term(tui_rec("text").html("tg small"), "A · dim text", "after the bold label, in the dim role")
+trb = G.term(tui_rec("pill").html("tg small"), "B · faint chip", "a surface-tint background behind the word, not reverse video")
+tnote = '''<div class="nt" style="flex:1;padding-top:22px"><h4>The terminal</h4><p>The label wraps a column early so the tag never lands alone on a row. A uses the dim text role. B puts the word on a one-step surface tint with a cell of padding; on the highlighted row the chip still reads, because its tint differs from the selection bar.</p><p>In 16 colours the chip’s tint can collapse into the background, so B falls back to A there.</p></div>'''
+write("Batch9_minga_question_recommended_tui.dc.html", page("Batch 9: the Recommended tag, text against chip (TUI 120x40)", f'<div style="display:flex;gap:24px;align-items:flex-start"><div style="display:flex;flex-direction:column;gap:14px">{tra}{trb}</div>{tnote}</div>', h=1180))
