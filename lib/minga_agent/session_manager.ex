@@ -14,7 +14,6 @@ defmodule MingaAgent.SessionManager do
   use GenServer
 
   alias MingaAgent.ArtifactStores.Runtime, as: ArtifactRuntime
-  alias MingaAgent.ProjectView
   alias MingaAgent.Session
   alias MingaAgent.SessionListing
   alias MingaAgent.SessionStore
@@ -1719,9 +1718,9 @@ defmodule MingaAgent.SessionManager do
 
   @spec check_task_conversation_capacity(state(), keyword()) :: :ok | {:error, :live_capacity}
   defp check_task_conversation_capacity(state, opts) do
-    if Keyword.has_key?(opts, :managed_task_view) and
+    if Keyword.has_key?(opts, :managed_task_conversation) and
          Enum.count(state.sessions, fn {_id, entry} ->
-           Keyword.has_key?(entry.restart_opts, :managed_task_view)
+           Keyword.has_key?(entry.restart_opts, :managed_task_conversation)
          end) >= @task_conversation_limit do
       {:error, :live_capacity}
     else
@@ -2260,7 +2259,7 @@ defmodule MingaAgent.SessionManager do
           Process.demonitor(ref, [:flush])
         end)
 
-        release_task_view(entry.restart_opts)
+        release_task_conversation(entry.restart_opts)
 
       :error ->
         :ok
@@ -2271,11 +2270,10 @@ defmodule MingaAgent.SessionManager do
     %{state | sessions: sessions, background_subagents: background_subagents}
   end
 
-  @spec release_task_view(keyword()) :: :ok
-  defp release_task_view(opts) do
-    case Keyword.get(opts, :managed_task_view) do
-      {%ProjectView{} = view, owner, id, token} ->
-        ProjectView.close(view)
+  @spec release_task_conversation(keyword()) :: :ok
+  defp release_task_conversation(opts) do
+    case Keyword.get(opts, :managed_task_conversation) do
+      {owner, id, token} ->
         send(owner, {:task_conversation_released, id, token})
 
       nil ->

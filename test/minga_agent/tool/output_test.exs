@@ -121,6 +121,23 @@ defmodule MingaAgent.Tool.OutputTest do
              )
   end
 
+  test "historical retained source revisions are restored but never created for new reads" do
+    {:ok, range} = Range.new(:full, :bytes, 0, 4, 4)
+    attrs = [source_id: "/project/file", scope: range, sha256: Reference.digest("text")]
+    {:ok, revision} = Revision.new([{:source_kind, :disk} | attrs])
+    {:ok, output} = Output.new("text", :complete, range, revision: revision)
+    encoded = Codec.encode(output)
+
+    for kind <- [:fork, :changeset] do
+      historical = put_in(encoded, ["revision", "source_kind"], Atom.to_string(kind))
+      assert {:ok, restored} = Codec.decode(historical)
+      assert restored.revision.source_kind == kind
+      assert restored.revision.sha256 == revision.sha256
+      assert Codec.encode(restored) == historical
+      assert {:error, :invalid_revision} = Revision.new([{:source_kind, kind} | attrs])
+    end
+  end
+
   defp reference(bytes) do
     {:ok, token} = Reference.token("durable-session", String.duplicate("a", 32))
 

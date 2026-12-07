@@ -626,8 +626,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   test "a view left from an earlier start does not give a session without a folder its files",
        context do
     File.write!(target(context), "must stay out of reach")
-    {:ok, stale_view} = MingaAgent.ProjectView.overlay(context.project)
-    on_exit(fn -> MingaAgent.ProjectView.close(stale_view) end)
+    {:ok, stale_view} = MingaAgent.ProjectView.direct(context.project)
 
     session =
       start_session(context,
@@ -1250,8 +1249,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
     await_done(session, "shell")
 
-    # The command ran in Minga's editable view of the session folder, so the file it wrote is staged there
-    # and nothing was written into the folder the argument named.
+    assert File.read!(Path.join(context.project, "where.txt")) == context.project <> "\n"
     refute File.exists?(Path.join(elsewhere, "where.txt"))
   end
 
@@ -2312,7 +2310,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     reopened = start_session(%{context | suffix: {context.suffix, :reopened}})
     :ok = Session.subscribe(reopened)
     assert_receive {:agent_event, ^reopened, {:connection_changed, _initial}}
-    %{connection: %{target: previous_target}} = Session.editor_snapshot(reopened)
     assert :ok = Session.load_session(reopened, record_id)
 
     receive do
@@ -2329,21 +2326,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
              Enum.find(
                Session.messages(reopened),
                &match?({:tool_call, %{name: "write_file"}}, &1)
-             )
-
-    assert {:ok, source} = ProjectView.resolve_source(view, "buffer.txt")
-
-    revision =
-      Minga.Buffer.FileMutation.revision("draft\n", nil, {:project_view, source.source_id})
-
-    assert {:error, :stale_target} =
-             Session.apply_review_mutation(
-               previous_target,
-               view,
-               "buffer.txt",
-               source,
-               revision,
-               {:replace, "original\n"}
              )
 
     assert {:ok, "draft\n"} = ProjectView.read_file(view, "buffer.txt")
@@ -2375,8 +2357,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     end
 
     assert {:ok, "draft\n"} = ProjectView.read_file(view, "buffer.txt")
-    assert {:ok, diff} = ProjectView.diff(view)
-    assert %{path: "buffer.txt", kind: :modified} in diff
     assert File.read!(path) == "draft\n"
     assert Minga.Buffer.content(buffer) == "draft\n"
   end

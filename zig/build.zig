@@ -190,20 +190,6 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_run.step);
     b.step("run-install", "Install the PTY run helper").dependOn(&install_run.step);
 
-    // ── Clone tree (copy-on-write clone for agent overlays) ──────────────
-    const clone_tree_exe = b.addExecutable(.{
-        .use_llvm = use_lld,
-        .use_lld = use_lld,
-        .name = "minga-clone-tree",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/clone_tree_main.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    clone_tree_exe.root_module.link_libc = true;
-    b.installArtifact(clone_tree_exe);
-
     // Language server process lifetime guard (stdio stays on the original pipes).
     const lsp_guard_exe = b.addExecutable(.{
         .use_llvm = use_lld,
@@ -279,20 +265,6 @@ pub fn build(b: *std.Build) void {
 
     const run_hook_runner_tests = b.addRunArtifact(hook_runner_tests);
     test_step.dependOn(&run_hook_runner_tests.step);
-
-    const clone_tree_tests = b.addTest(.{
-        .use_llvm = use_lld,
-        .use_lld = use_lld,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/clone_tree_main.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    clone_tree_tests.root_module.link_libc = true;
-
-    const run_clone_tree_tests = b.addRunArtifact(clone_tree_tests);
-    test_step.dependOn(&run_clone_tree_tests.step);
 
     // Tree-sitter highlight benchmark: the synthetic edit loop used by autoresearch, or per-edit work counts and
     // stage times for a fixture and edit script (#4472). Pass arguments after `--`; `--help` lists them.

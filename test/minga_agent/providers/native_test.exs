@@ -7,7 +7,7 @@ defmodule MingaAgent.Providers.NativeTest do
   alias Minga.Git.Stub, as: GitStub
   alias MingaAgent.Event
   alias MingaAgent.TurnUsage
-  alias MingaAgent.ProjectView.RecordingBackend
+  alias MingaAgent.ProjectView
   alias MingaAgent.Providers.Native
   alias ReqLLM.StreamChunk
   alias MingaAgent.Providers.Native.ReqLLMAdapter
@@ -1993,19 +1993,12 @@ defmodule MingaAgent.Providers.NativeTest do
       tmp_dir: dir
     } do
       root = Path.join(dir, "root")
-      working_dir = Path.join(dir, "working")
       File.mkdir_p!(Path.join(root, "lib"))
-      File.mkdir_p!(Path.join(working_dir, "lib"))
-      File.write!(Path.join(root, "lib/file.txt"), "root text")
-      File.write!(Path.join(working_dir, "lib/file.txt"), "view text")
-
-      {:ok, project_view} =
-        RecordingBackend.create(root,
-          parent: self(),
-          working_dir: working_dir,
-          workspace_id: 7,
-          env: [{"PROJECT_VIEW_SENTINEL", "present"}]
-        )
+      path = Path.join(root, "lib/file.txt")
+      File.write!(path, "root text")
+      buffer = start_supervised!({Minga.Buffer.Process, file_path: path})
+      assert :ok = Minga.Buffer.replace_content(buffer, "view text", :user)
+      {:ok, project_view} = ProjectView.direct(root)
 
       call_count = :counters.new(1, [:atomics])
 

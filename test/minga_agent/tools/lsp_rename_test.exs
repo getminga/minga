@@ -409,7 +409,6 @@ defmodule MingaAgent.Tools.LspRenameTest do
   @spec context(String.t()) :: ToolContext.t()
   defp context(project_root) do
     {:ok, view} = ProjectView.direct(project_root)
-    on_exit(fn -> ProjectView.close(view) end)
     ToolContext.new(project_root: project_root, project_view: view)
   end
 

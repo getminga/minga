@@ -221,7 +221,7 @@ defmodule MingaAgent.Tool.ExecutorTest do
       context =
         Context.new(
           project_root: "/tmp/context-root",
-          router_context: MingaAgent.ToolRouter.context(nil, nil)
+          router_context: MingaAgent.ToolRouter.context()
         )
 
       assert {:ok, {"/tmp/context-root", %{"x" => 1}}} =
@@ -269,7 +269,7 @@ defmodule MingaAgent.Tool.ExecutorTest do
       context =
         [
           project_root: "/tmp/context-root",
-          router_context: MingaAgent.ToolRouter.context(nil, nil)
+          router_context: MingaAgent.ToolRouter.context()
         ]
         |> Context.new()
         |> Context.put_working_folder({:unavailable, :none})
@@ -310,7 +310,7 @@ defmodule MingaAgent.Tool.ExecutorTest do
       context =
         Context.new(
           project_root: "/tmp/admission-root",
-          router_context: MingaAgent.ToolRouter.context(nil, nil)
+          router_context: MingaAgent.ToolRouter.context()
         )
 
       for sdk? <- [false, true] do

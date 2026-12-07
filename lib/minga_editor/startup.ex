@@ -10,7 +10,6 @@ defmodule MingaEditor.Startup do
   # when flowing through bare-map pattern matches in accessor functions.
   @dialyzer {:no_opaque, build_initial_state: 1}
 
-  alias Minga.Session.StagedDrafts
   alias MingaEditor.Agent.UIState
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.Handlers.Notifications
@@ -61,7 +60,11 @@ defmodule MingaEditor.Startup do
 
   @spec announce_legacy_drafts(EditorState.t()) :: EditorState.t()
   defp announce_legacy_drafts(state) do
-    dir = StagedDrafts.dir()
+    dir =
+      Path.join(
+        System.get_env("XDG_DATA_HOME") || Path.expand("~/.local/share"),
+        "minga/staged_drafts"
+      )
 
     case File.ls(dir) do
       {:ok, [_ | _]} ->

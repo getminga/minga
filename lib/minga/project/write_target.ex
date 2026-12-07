@@ -1,8 +1,8 @@
-defmodule MingaAgent.Changeset.PublicationTarget do
+defmodule Minga.Project.WriteTarget do
   @moduledoc """
-  Resolves where staging reads or publishing writes touch the project, and refuses targets outside the project root.
+  Resolves where project reads and writes touch the filesystem, and refuses targets outside the project root.
 
-  Publication must never write or delete outside the project, and staging must never read file content from outside it. A project-relative path can still leave the root through a symlink, either a directory component (`vendor -> /elsewhere`) or the final component (`config.txt -> /etc/config.txt`). This module follows every symlink in the target the same way the operating system would, including dangling links, and requires the result to stay strictly under the real path of the project root. Symlinks that resolve inside the root are allowed.
+  A project-relative path can still leave the root through a symlink, either a directory component (`vendor -> /elsewhere`) or the final component (`config.txt -> /etc/config.txt`). This module follows every symlink in the target the same way the operating system would, including dangling links, and requires the result to stay strictly under the real path of the project root. Symlinks that resolve inside the root are allowed.
 
   Resolution reads the file system through the given `Minga.Buffer.Persistence.FileSystem` module, so the same backend that performs the read or write also answers the containment question.
 
@@ -11,21 +11,21 @@ defmodule MingaAgent.Changeset.PublicationTarget do
 
   @max_symlink_depth 40
 
-  @typedoc "File-system backend and its options, as configured for publication."
-  @type publication :: {module(), keyword()}
+  @typedoc "File-system implementation and its options."
+  @type file_system :: {module(), keyword()}
 
-  @typedoc "Why a publication target was refused or could not be resolved."
+  @typedoc "Why a target was refused or could not be resolved."
   @type error :: :outside_project_root | :invalid_path | :eloop | term()
 
   @doc """
   Returns the real path that a write to `relative_path` must replace.
 
-  Every symlink is followed. A missing tail is allowed, because publication may create new files and directories, but the existing part must resolve inside the project root.
+  Every symlink is followed. A missing tail is allowed, because a write may create new files and directories, but the existing part must resolve inside the project root.
   """
-  @spec write_path(String.t(), String.t(), publication()) :: {:ok, String.t()} | {:error, error()}
-  def write_path(project_root, relative_path, publication)
+  @spec write_path(String.t(), String.t(), file_system()) :: {:ok, String.t()} | {:error, error()}
+  def write_path(project_root, relative_path, file_system)
       when is_binary(project_root) and is_binary(relative_path) do
-    resolve_inside(project_root, relative_path, publication)
+    resolve_inside(project_root, relative_path, file_system)
   end
 
   @doc """
@@ -33,13 +33,13 @@ defmodule MingaAgent.Changeset.PublicationTarget do
 
   Every symlink is followed. A missing tail resolves to the path where the file would be, so the caller's own read reports `:enoent`. The existing part must resolve inside the project root; a path that leaves it returns `{:error, :outside_project_root}` before any content is read.
   """
-  @spec read_path(String.t(), String.t(), publication()) :: {:ok, String.t()} | {:error, error()}
+  @spec read_path(String.t(), String.t(), file_system()) :: {:ok, String.t()} | {:error, error()}
   def read_path(project_root, relative_path, file_system)
       when is_binary(project_root) and is_binary(relative_path) do
     resolve_inside(project_root, relative_path, file_system)
   end
 
-  @spec resolve_inside(String.t(), String.t(), publication()) ::
+  @spec resolve_inside(String.t(), String.t(), file_system()) ::
           {:ok, String.t()} | {:error, error()}
   defp resolve_inside(project_root, relative_path, {file_system, opts}) do
     with {:ok, real_root} <- real_root(file_system, project_root, opts),
@@ -53,7 +53,7 @@ defmodule MingaAgent.Changeset.PublicationTarget do
 
   Use this for absolute paths from an untrusted source, such as a language-server URI. The path is resolved from the file-system root, so a project root that is itself reached through a symlink still matches. The real path must stay strictly inside the real path of the project root, and the relative path is relative to that real root. Read the checked file through the returned real path, not through the untrusted `path`, so that a symlink swapped in after the check cannot redirect the read. A path that is not absolute is refused with `:invalid_path`. A missing tail is allowed, as in `write_path/3`.
   """
-  @spec relative_path(String.t(), String.t(), publication()) ::
+  @spec relative_path(String.t(), String.t(), file_system()) ::
           {:ok, {relative :: String.t(), real :: String.t()}} | {:error, error()}
   def relative_path(project_root, path, {file_system, opts})
       when is_binary(project_root) and is_binary(path) do
@@ -89,20 +89,20 @@ defmodule MingaAgent.Changeset.PublicationTarget do
 
   The parent directory is fully resolved and the final component is kept, so deleting an in-root symlink removes the link rather than its target. The final component's own resolution must also stay inside the project root. A final name of `.`, `..`, or an empty path names no entry and is refused with `:invalid_path`.
   """
-  @spec remove_path(String.t(), String.t(), publication()) ::
+  @spec remove_path(String.t(), String.t(), file_system()) ::
           {:ok, String.t()} | {:error, error()}
-  def remove_path(project_root, relative_path, publication)
+  def remove_path(project_root, relative_path, file_system)
       when is_binary(project_root) and is_binary(relative_path) do
     case Path.basename(relative_path) do
       name when name in ["", ".", ".."] ->
         {:error, :invalid_path}
 
       name ->
-        remove_entry(project_root, Path.dirname(relative_path), name, publication)
+        remove_entry(project_root, Path.dirname(relative_path), name, file_system)
     end
   end
 
-  @spec remove_entry(String.t(), String.t(), String.t(), publication()) ::
+  @spec remove_entry(String.t(), String.t(), String.t(), file_system()) ::
           {:ok, String.t()} | {:error, error()}
   defp remove_entry(project_root, parent, name, {file_system, opts}) do
     with {:ok, real_root} <- real_root(file_system, project_root, opts),

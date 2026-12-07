@@ -2,11 +2,8 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
-  alias Minga.Buffer.Fork
   alias MingaAgent.ArtifactQuota
   alias MingaAgent.ArtifactStore
-  alias MingaAgent.BufferForkStore
-  alias MingaAgent.Changeset
   alias MingaAgent.ProjectView
   alias MingaAgent.Tool.Limitation
   alias MingaAgent.Tool.Output.Range
@@ -69,7 +66,7 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
     assert output.view == "first"
   end
 
-  test "buffer and fork owners return bounded prefixes of unsaved content", %{
+  test "buffer owners return bounded prefixes of unsaved content", %{
     tmp_dir: root
   } do
     path = Path.join(root, "unsaved.txt")
@@ -78,12 +75,6 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
     prefix = :binary.copy("u", limit)
     assert :ok = Buffer.replace_content(buffer, prefix <> "!")
     assert {^prefix, _version, false} = Buffer.content_prefix_with_version(buffer, limit)
-
-    fork_store = start_supervised!(BufferForkStore)
-    assert {:ok, fork} = BufferForkStore.get_or_create(fork_store, path, buffer)
-    fork_prefix = :binary.copy("f", limit)
-    assert :ok = Fork.replace_content(fork, fork_prefix <> "!")
-    assert {^fork_prefix, _fork_version, false} = Fork.content_prefix_with_version(fork, limit)
   end
 
   test "line capture bytes match across routed owners without changing full-file bytes", %{
@@ -96,10 +87,7 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
     store = start_store(Path.join(root, "parity-artifacts"))
     disk_path = Path.join(root, "disk-lines.txt")
     buffer_path = Path.join(root, "buffer-lines.txt")
-    fork_path = Path.join(root, "fork-lines.txt")
-    changeset_path = Path.join(root, "changeset-lines.txt")
     direct_path = Path.join(root, "direct-lines.txt")
-    overlay_path = Path.join(root, "overlay-lines.txt")
 
     for path <- [disk_path, direct_path], do: File.write!(path, bytes)
 
@@ -113,36 +101,13 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
 
     assert :ok = Buffer.replace_content(buffer, bytes)
 
-    {:ok, fork_source} =
-      start_supervised(
-        Supervisor.child_spec(
-          {Minga.Buffer.Process, content: "ancestor", file_path: fork_path},
-          id: {:line_parity_fork_source, make_ref()}
-        )
-      )
-
-    {:ok, fork_store} = start_supervised(BufferForkStore)
-    {:ok, fork} = BufferForkStore.get_or_create(fork_store, fork_path, fork_source)
-    assert :ok = Fork.replace_content(fork, bytes)
-
-    changeset = start_supervised!({MingaAgent.Changeset.Server, project_root: root})
-    assert :ok = Changeset.write_file(changeset, "changeset-lines.txt", bytes)
     {:ok, direct_view} = ProjectView.direct(root)
-    {:ok, overlay_view} = ProjectView.overlay(root)
-    assert :ok = ProjectView.write_file(overlay_view, "overlay-lines.txt", bytes)
-
-    on_exit(fn ->
-      ProjectView.close(direct_view)
-      ProjectView.close(overlay_view)
-    end)
 
     sources = [
       {%Context{}, disk_path},
       {%Context{}, buffer_path},
-      {%Context{fork_store: fork_store}, fork_path},
-      {%Context{changeset: changeset}, changeset_path},
       {%Context{project_view: direct_view}, direct_path},
-      {%Context{project_view: overlay_view}, overlay_path}
+      {%Context{project_view: direct_view}, buffer_path}
     ]
 
     {:ok, selected_range} =
@@ -189,7 +154,6 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
     store = start_store(Path.join(root, "unsupported-artifacts"))
     disk_path = Path.join(root, "disk.png")
     buffer_path = Path.join(root, "buffer.png")
-    fork_path = Path.join(root, "fork.png")
     File.write!(disk_path, bytes)
 
     {:ok, buffer} =
@@ -202,44 +166,15 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
 
     assert :ok = Buffer.replace_content(buffer, bytes)
 
-    {:ok, fork_source} =
-      start_supervised(
-        Supervisor.child_spec(
-          {Minga.Buffer.Process, content: "source", file_path: fork_path},
-          id: {:unsupported_fork_source, make_ref()}
-        )
-      )
-
-    {:ok, fork_store} = start_supervised(BufferForkStore)
-    {:ok, fork} = BufferForkStore.get_or_create(fork_store, fork_path, fork_source)
-    assert :ok = Fork.replace_content(fork, bytes)
-
-    changeset = start_supervised!({MingaAgent.Changeset.Server, project_root: root})
-    changeset_path = Path.join(root, "changeset.png")
-    assert :ok = Changeset.write_file(changeset, "changeset.png", bytes)
     {:ok, direct_view} = ProjectView.direct(root)
-    {:ok, overlay_view} = ProjectView.overlay(root, fork_store: fork_store)
-    assert :ok = ProjectView.write_file(overlay_view, "overlay.png", bytes)
-
-    on_exit(fn ->
-      ProjectView.close(direct_view)
-      ProjectView.close(overlay_view)
-    end)
 
     sources = [
       {%Context{}, disk_path, {:delivery, "unsupported-disk", "read"}},
       {%Context{}, buffer_path, {:delivery, "unsupported-buffer", "read"}},
-      {%Context{fork_store: fork_store}, fork_path, {:delivery, "unsupported-fork", "read"}},
-      {%Context{changeset: changeset}, changeset_path,
-       {:delivery, "unsupported-changeset", "read"}},
       {%Context{project_view: direct_view}, disk_path,
-       {:delivery, "unsupported-direct-view", "read"}},
-      {%Context{project_view: overlay_view}, buffer_path,
-       {:delivery, "unsupported-overlay-buffer", "read"}},
-      {%Context{project_view: overlay_view}, fork_path,
-       {:delivery, "unsupported-overlay-fork", "read"}},
-      {%Context{project_view: overlay_view}, Path.join(root, "overlay.png"),
-       {:delivery, "unsupported-overlay-edit", "read"}}
+       {:delivery, "unsupported-direct-disk", "read"}},
+      {%Context{project_view: direct_view}, buffer_path,
+       {:delivery, "unsupported-direct-buffer", "read"}}
     ]
 
     for {context, path, delivery_key} <- sources do
@@ -258,18 +193,19 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
     end
   end
 
-  test "late changeset line capture retains exact selected bytes and source identity", %{
+  test "late live buffer line capture retains exact selected bytes and source identity", %{
     tmp_dir: root
   } do
-    changeset = start_supervised!({MingaAgent.Changeset.Server, project_root: root})
+    {:ok, view} = ProjectView.direct(root)
     path = Path.join(root, "late.txt")
     bytes = :binary.copy("skipped\n", 20_000) <> "å\n尾\n" <> :binary.copy("unused\n", 20_000)
-    assert :ok = Changeset.write_file(changeset, "late.txt", bytes)
+    File.write!(path, bytes)
+    start_supervised!({Buffer.Process, file_path: path})
     store = start_store(Path.join(root, "late-artifacts"))
 
     assert {:ok, output} =
              SourceCapture.capture(
-               %Context{changeset: changeset},
+               %Context{project_view: view},
                path,
                store,
                {:delivery, "late", "read"},
@@ -278,8 +214,9 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
              )
 
     assert output.capture == :complete
-    assert output.revision.source_id == path
-    assert output.revision.source_kind == :changeset
+    assert {:ok, source} = ProjectView.resolve_source(view, "late.txt")
+    assert output.revision.source_id == source.source_id
+    assert output.revision.source_kind == :project_view
 
     {:ok, range} = Range.new(:full, :bytes, 0, 6, 6)
     assert {:ok, %{bytes: "å\n尾"}} = ArtifactStore.fetch(store, output.reference, range)

@@ -3,7 +3,6 @@ defmodule MingaAgent.Tools.WriteFileTest do
 
   alias Minga.Buffer
   alias Minga.Test.TempDir
-  alias MingaAgent.Changeset
   alias MingaAgent.ProjectView
   alias MingaAgent.Test.RetainedContextFixture
   alias MingaAgent.Tool.Context
@@ -24,47 +23,39 @@ defmodule MingaAgent.Tools.WriteFileTest do
     }
   end
 
-  for route <- [:changeset, :overlay, :direct] do
-    @tag route: route
-    test "explicit create through #{route} preserves Unicode, empty files, and nested paths",
-         %{write_spec: spec, route: route} do
-      ctx = start_route(spec, route)
+  test "explicit live create preserves Unicode, empty files, and nested paths",
+       %{write_spec: spec} do
+    ctx = start_route(spec, :direct)
 
-      for {relative_path, content} <- [{"a/b/unicode.txt", "Ελληνικά 日本語"}, {"empty.txt", ""}] do
-        assert {:ok, _} =
-                 ctx.write_file.(%{
-                   "path" => relative_path,
-                   "mode" => "create",
-                   "content" => content,
-                   "expected_revision" => "absent"
-                 })
+    for {relative_path, content} <- [{"a/b/unicode.txt", "Ελληνικά 日本語"}, {"empty.txt", ""}] do
+      assert {:ok, _} =
+               ctx.write_file.(%{
+                 "path" => relative_path,
+                 "mode" => "create",
+                 "content" => content,
+                 "expected_revision" => "absent"
+               })
 
-        path = Path.join(ctx.context.project_root, relative_path)
-        assert {:ok, ^content} = Context.read_file(ctx.context, path)
+      path = Path.join(ctx.context.project_root, relative_path)
+      assert {:ok, ^content} = Context.read_file(ctx.context, path)
+      assert File.read!(path) == content
+    end
 
-        if route == :direct do
-          assert File.read!(path) == content
-        else
-          refute File.exists?(path)
-        end
-      end
+    for mode <- ["create", "replace"] do
+      assert {:error, _} =
+               ctx.write_file.(%{
+                 "path" => @relative_path,
+                 "mode" => mode,
+                 "content" => "must not commit",
+                 "expected_revision" => "absent"
+               })
 
-      for mode <- ["create", "replace"] do
-        assert {:error, _} =
-                 ctx.write_file.(%{
-                   "path" => @relative_path,
-                   "mode" => mode,
-                   "content" => "must not commit",
-                   "expected_revision" => "absent"
-                 })
-
-        assert {:ok, @original} = Context.read_file(ctx.context, ctx.path)
-        assert File.read!(ctx.path) == @original
-      end
+      assert {:ok, @original} = Context.read_file(ctx.context, ctx.path)
+      assert File.read!(ctx.path) == @original
     end
   end
 
-  for route <- [:changeset, :overlay, :direct, :buffer] do
+  for route <- [:direct, :buffer] do
     @tag route: route
     test "replace through #{route} requires the current full read revision",
          %{route: route} = specs do
@@ -83,7 +74,7 @@ defmodule MingaAgent.Tools.WriteFileTest do
         "expected_revision" => revision
       }
 
-      if route == :changeset do
+      if route == :direct do
         assert_replace_guards(ctx, args)
       end
 
@@ -96,9 +87,7 @@ defmodule MingaAgent.Tools.WriteFileTest do
       assert message =~ "stale revision"
       assert {:ok, ^content} = Context.read_file(ctx.context, ctx.path)
       assert full_revision(ctx.context, store, specs.read_spec, "after-refusal") == newer
-
-      disk_bytes = if route in [:buffer, :direct], do: content, else: @original
-      assert File.read!(ctx.path) == disk_bytes
+      assert File.read!(ctx.path) == content
 
       if route == :buffer do
         {:ok, buffer} = Buffer.pid_for_path(ctx.path)
@@ -143,16 +132,12 @@ defmodule MingaAgent.Tools.WriteFileTest do
 
     opts =
       case route do
-        :changeset ->
-          [changeset: start_supervised!({Changeset.Server, project_root: root})]
-
         :buffer ->
           start_supervised!({Buffer.Process, file_path: path})
           []
 
-        route when route in [:direct, :overlay] ->
-          {:ok, view} = apply(ProjectView, route, [root])
-          on_exit(fn -> ProjectView.close(view) end)
+        :direct ->
+          {:ok, view} = ProjectView.direct(root)
           [project_view: view]
       end
 

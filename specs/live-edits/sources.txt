@@ -9,7 +9,7 @@ lib/minga/buffer/effect_admission.ex
 lib/minga/session/swap.ex
 lib/minga/session/swap/*.ex
 lib/minga_agent/tool_router.ex
-lib/minga_agent/project_view/direct.ex
+lib/minga_agent/project_view.ex
 lib/minga_agent/session.ex
 lib/minga_agent/session/live_effects.ex
 lib/minga/lsp/client.ex

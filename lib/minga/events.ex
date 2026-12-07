@@ -522,12 +522,9 @@ defmodule Minga.Events do
           | :foreground_subagent_disposed
           | :node_connected
           | :node_disconnected
-          | :changeset_merged
-          | :changeset_budget_exhausted
           | :load_user_themes
           | :option_changed
           | :power_thermal_state_changed
-          | :buffer_fork_conflict
           | :file_written
           | :file_watcher_ready
           | :extension_updates_available
@@ -570,8 +567,6 @@ defmodule Minga.Events do
           | MingaAgent.Subagent.Handle.t()
           | Minga.Distribution.Events.NodeConnectedEvent.t()
           | Minga.Distribution.Events.NodeDisconnectedEvent.t()
-          | MingaAgent.Changeset.MergedEvent.t()
-          | MingaAgent.Changeset.BudgetExhaustedEvent.t()
           | Minga.Extension.UpdatesAvailableEvent.t()
           | Minga.Extension.DeferredBatchCompleteEvent.t()
           | Minga.FileWatcher.ReadyEvent.t()
@@ -721,12 +716,8 @@ defmodule Minga.Events do
           :ok
   @spec broadcast(:node_connected, Minga.Distribution.Events.NodeConnectedEvent.t()) :: :ok
   @spec broadcast(:node_disconnected, Minga.Distribution.Events.NodeDisconnectedEvent.t()) :: :ok
-  @spec broadcast(:changeset_merged, MingaAgent.Changeset.MergedEvent.t()) :: :ok
-  @spec broadcast(:changeset_budget_exhausted, MingaAgent.Changeset.BudgetExhaustedEvent.t()) ::
-          :ok
   @spec broadcast(:load_user_themes, LoadUserThemesEvent.t()) :: :ok
   @spec broadcast(:agent_hook, AgentHookEvent.t()) :: :ok
-  @spec broadcast(:buffer_fork_conflict, map()) :: :ok
   @spec broadcast(:file_written, FileWrittenEvent.t()) :: :ok
   @spec broadcast(:file_watcher_ready, Minga.FileWatcher.ReadyEvent.t()) :: :ok
   @spec broadcast(:extension_updates_available, Minga.Extension.UpdatesAvailableEvent.t()) :: :ok

@@ -972,10 +972,6 @@ defmodule Minga.Buffer do
   @spec reload_if_offered(t(), TextSnapshot.identity(), binary()) :: :ok | {:error, term()}
   defdelegate reload_if_offered(server, identity, offered), to: BufferProcess
 
-  @doc "Marks the buffer saved when its content already equals the file on disk."
-  @spec mark_saved_if_disk_matches(t()) :: :ok | {:error, term()}
-  defdelegate mark_saved_if_disk_matches(server), to: BufferProcess
-
   @doc "Marks an unchanged fileless scratch buffer clean after its owner saves the text."
   @spec confirm_scratch_save(t(), non_neg_integer()) :: :ok | :stale
   defdelegate confirm_scratch_save(server, version), to: BufferProcess
@@ -1019,14 +1015,6 @@ defmodule Minga.Buffer do
   @doc "Drops the Minga edits of task `task_id` that wait for you to save this buffer, and returns their steps."
   @spec drop_minga_waits(t(), Minga.Buffer.Author.id()) :: [Minga.Buffer.Author.step()]
   defdelegate drop_minga_waits(server, task_id), to: BufferProcess
-
-  @doc "Publishes a fork deletion only while its original parent content is current, retaining the open buffer."
-  @spec publish_fork_deletion(
-          t(),
-          String.t(),
-          (-> :ok | {:conflict, term()} | {:error, term()})
-        ) :: :ok | {:conflict, term()} | {:error, term()}
-  defdelegate publish_fork_deletion(server, ancestor, publication), to: BufferProcess
 
   @doc "Append text to the end of the buffer."
   @spec append(t(), String.t()) :: :ok

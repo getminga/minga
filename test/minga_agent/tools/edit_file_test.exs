@@ -3,8 +3,6 @@ defmodule MingaAgent.Tools.EditFileTest do
 
   alias Minga.Buffer
   alias Minga.Test.TempDir
-  alias MingaAgent.BufferForkStore
-  alias MingaAgent.Changeset
   alias MingaAgent.ProjectView
   alias MingaAgent.Test.RetainedContextFixture
   alias MingaAgent.Tool.Context
@@ -25,7 +23,7 @@ defmodule MingaAgent.Tools.EditFileTest do
     }
   end
 
-  for route <- [:buffer, :fork, :changeset, :direct, :overlay] do
+  for route <- [:buffer, :direct] do
     test "applies one atomic, revision-checked batch through #{route}", specs do
       route = unquote(route)
       ctx = start_route(specs.edit_spec, route)
@@ -68,10 +66,6 @@ defmodule MingaAgent.Tools.EditFileTest do
 
       assert full_revision(read_file, "after-refusal") == newer
       assert_owner_effects(route, ctx, expected)
-
-      if route in [:changeset, :direct, :overlay] do
-        assert_missing_append(ctx)
-      end
     end
   end
 
@@ -93,7 +87,7 @@ defmodule MingaAgent.Tools.EditFileTest do
   end
 
   test "requires an existing target, a nonempty batch, and a full-source revision", specs do
-    ctx = start_route(specs.edit_spec, :changeset)
+    ctx = start_route(specs.edit_spec, :direct)
     read_file = retained_reader(ctx.context, specs.read_spec)
     revision = full_revision(read_file, "before")
     edits = [%{"old_text" => "one", "new_text" => "ONE"}]
@@ -121,6 +115,7 @@ defmodule MingaAgent.Tools.EditFileTest do
     assert {:error, message} = edit(ctx, revision, edits, "missing.txt")
     assert message =~ "does not exist"
     assert_missing(ctx, "missing.txt")
+    assert_missing_append(ctx)
 
     assert full_revision(read_file, "after-refusal") == revision
     assert {:ok, @original} = Context.read_file(ctx.context, ctx.path)
@@ -128,7 +123,7 @@ defmodule MingaAgent.Tools.EditFileTest do
   end
 
   test "old single-edit arguments are not an alternate unchecked API", specs do
-    ctx = start_route(specs.edit_spec, :changeset)
+    ctx = start_route(specs.edit_spec, :direct)
     read_file = retained_reader(ctx.context, specs.read_spec)
     revision = full_revision(read_file, "before")
 
@@ -143,22 +138,6 @@ defmodule MingaAgent.Tools.EditFileTest do
     assert full_revision(read_file, "after-refusal") == revision
     assert {:ok, @original} = Context.read_file(ctx.context, ctx.path)
     assert File.read!(ctx.path) == @original
-  end
-
-  test "a dead fork owner cannot fall back to direct edits", specs do
-    ctx = start_route(specs.edit_spec, :fork)
-    read_file = retained_reader(ctx.context, specs.read_spec)
-    revision = full_revision(read_file, "before")
-    store = ctx.context.router_context.fork_store
-    ref = Process.monitor(store)
-    Process.exit(store, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^store, _}
-
-    assert {:error, message} =
-             edit(ctx, revision, [%{"old_text" => "one", "new_text" => "ONE"}])
-
-    assert message =~ "fork_unavailable"
-    assert_owner_effects(:fork, ctx, @original)
   end
 
   defp start_route(spec, route) do
@@ -177,22 +156,7 @@ defmodule MingaAgent.Tools.EditFileTest do
     assert Buffer.content(buffer) == @original
   end
 
-  defp assert_owner_effects(:changeset, ctx, _expected) do
-    assert File.read!(ctx.path) == @original
-    assert :ok = Changeset.undo(ctx.context.router_context.changeset, @relative_path)
-    assert {:ok, @original} = Context.read_file(ctx.context, ctx.path)
-  end
-
-  defp assert_owner_effects(:fork, ctx, _expected) do
-    assert File.read!(ctx.path) == @original
-    {:ok, parent} = Buffer.pid_for_path(ctx.path)
-    assert Buffer.content(parent) == @original
-  end
-
   defp assert_owner_effects(:direct, ctx, expected), do: assert(File.read!(ctx.path) == expected)
-
-  defp assert_owner_effects(:overlay, ctx, _expected),
-    do: assert(File.read!(ctx.path) == @original)
 
   defp assert_missing_append(ctx) do
     assert {:error, message} =
@@ -219,17 +183,8 @@ defmodule MingaAgent.Tools.EditFileTest do
     []
   end
 
-  defp route_options(:fork, _root, path) do
-    start_supervised!({Buffer.Process, file_path: path})
-    [fork_store: start_supervised!(BufferForkStore)]
-  end
-
-  defp route_options(:changeset, root, _path),
-    do: [changeset: start_supervised!({Changeset.Server, project_root: root})]
-
-  defp route_options(route, root, _path) when route in [:direct, :overlay] do
-    {:ok, view} = apply(ProjectView, route, [root])
-    on_exit(fn -> ProjectView.close(view) end)
+  defp route_options(:direct, root, _path) do
+    {:ok, view} = ProjectView.direct(root)
     [project_view: view]
   end
 

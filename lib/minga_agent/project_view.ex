@@ -1,272 +1,381 @@
+# credo:disable-for-this-file Credo.Check.Refactor.RedundantWithClauseResult
+
 defmodule MingaAgent.ProjectView do
   @moduledoc """
-  Facade for workspace-local project file access.
+  Workspace-local access to live project files (ADR-0012).
 
-  Agent sessions use the direct backend. Paths are logical paths relative to `project_root`; callers never use frontend or tab labels to address files.
+  A conditional mutation goes through the file's buffer, which checks the revision and writes the file (`Minga.Buffer.conditional_mutate/6`). A file with no buffer gets one through `Minga.Buffer.acquire_file/3`, with no window. Every mutation takes a lease on its buffer, held by the task's turn (`lease_holder`, by default the calling process), whether the buffer was open or not, so a buffer opened only for Minga closes when the last task using it ends, and a buffer you have open is never closed by Minga (ADR-0012, decision 8). An edit to a buffer with your unsaved edits waits for your save and calls `on_wait` (decision 4).
 
-  A tool call attributes its copy of the view with `attribute/2`. The backend passes that source to the buffer that owns the write. An unattributed handle carries the legacy `:agent` source.
+  Reads come from the file's open buffer, including your unsaved edits, or from disk. Commands run in the project root.
+
+  Every path is checked by `Minga.Project.WriteTarget`: a symlink leading outside the project root is refused with `{:error, :outside_project_root}`. Mutations revalidate their destination at the buffer's write boundary.
   """
 
+  alias Minga.Buffer
+  alias Minga.Buffer.Author
   alias Minga.Buffer.EditSource
-
-  alias MingaAgent.ProjectView
-  alias MingaAgent.ProjectView.Direct
-  alias MingaAgent.ProjectView.Overlay
+  alias Minga.Buffer.FileMutation
+  alias Minga.Buffer.Persistence.SystemFileSystem
+  alias Minga.Project.WriteTarget
   alias MingaAgent.ProjectView.PathResolver
   alias MingaAgent.ProjectView.Source
   alias MingaAgent.WorkingFolder
 
-  @typedoc "Project view handle."
+  require Author
+
+  @file_system {SystemFileSystem, []}
+
+  @typedoc "A handle to a live project in one workspace."
   @type t :: %__MODULE__{
-          id: String.t(),
           project_root: String.t(),
-          backend: module(),
-          ref: ProjectView.Backend.ref(),
-          workspace_id: non_neg_integer() | nil,
           launch_folder: WorkingFolder.launch_selection() | nil,
           edit_source: EditSource.undo_source()
         }
+  @enforce_keys [:project_root]
+  defstruct [:project_root, :launch_folder, edit_source: :agent]
 
-  @enforce_keys [:id, :project_root, :backend, :ref]
-  defstruct [
-    :id,
-    :project_root,
-    :backend,
-    :ref,
-    :launch_folder,
-    workspace_id: nil,
-    edit_source: :agent
-  ]
+  @typedoc "Directory listing entry."
+  @type directory_entry :: %{name: String.t(), type: :file | :directory}
+
+  @typedoc """
+  Options for a conditional mutation.
+
+  - `:on_wait`: called with the buffer's pid when the edit waits for the user to save it.
+  - `:lease_holder`: the process whose life the buffer lease lasts, normally the task's turn.
+  - `:admission`: asks the session to grant the buffer a one-shot effect permit.
+  - `:planned_target`: pins the path and, if open, the owner observed when a batch was planned.
+  """
+  @type mutate_opt ::
+          {:on_wait, (pid() -> term())}
+          | {:lease_holder, pid()}
+          | {:admission,
+             (pid() ->
+                {:ok, FileMutation.Admission.t()} | {:error, :stale_invocation})}
+          | {:planned_target, planned_target()}
+
+  @type planned_target ::
+          {requested :: String.t(), resolved :: String.t(), pid() | nil, WriteTarget.stamp()}
 
   @doc "Returns this handle with its conditional mutations attributed to `source`."
   @spec attribute(t(), EditSource.undo_source()) :: t()
   def attribute(%__MODULE__{} = view, source), do: %{view | edit_source: source}
 
-  @doc "Creates a direct project view rooted at `project_root`."
+  @doc "Creates a project view rooted at `project_root`."
   @spec direct(String.t(), keyword()) :: {:ok, t()} | {:error, term()}
   def direct(project_root, opts \\ []) when is_binary(project_root) do
-    Direct.create(project_root, opts)
+    root = Path.expand(project_root)
+    launch = Keyword.get(opts, :launch_folder)
+
+    with :ok <- check_launch(launch, root),
+         :ok <- if(File.dir?(root), do: :ok, else: {:error, {:not_a_directory, root}}) do
+      {:ok,
+       %__MODULE__{
+         project_root: root,
+         launch_folder: launch
+       }}
+    end
   end
 
-  @doc "Creates an overlay-backed project view rooted at `project_root`."
-  @spec overlay(String.t(), keyword()) :: {:ok, t()} | {:error, term()}
-  def overlay(project_root, opts \\ []) when is_binary(project_root) do
-    Overlay.create(project_root, opts)
-  end
-
-  @doc """
-  Maps a tool path to this view's logical path.
-
-  Relative paths are already logical. An absolute path is accepted only when it is `project_root` or inside it; any other absolute path returns `{:error, :path_traversal}`.
-  """
+  @doc "Maps a tool path to a logical path relative to the project root."
   @spec logical_path(t(), String.t()) :: {:ok, String.t()} | {:error, :path_traversal}
-  def logical_path(%__MODULE__{project_root: root}, path) when is_binary(path) do
-    PathResolver.logical_path(root, path)
-  end
+  def logical_path(%__MODULE__{project_root: root}, path) when is_binary(path),
+    do: PathResolver.logical_path(root, path)
 
   @doc "Reads a file from the view."
   @spec read_file(t(), String.t()) :: {:ok, binary()} | {:error, term()}
-  def read_file(%__MODULE__{} = view, relative_path) when is_binary(relative_path) do
-    with {:ok, path} <- normalize_relative_path(relative_path) do
-      view.backend.read_file(view, path)
-    end
+  def read_file(%__MODULE__{} = view, relative_path) do
+    with {:ok, source} <- resolve_source(view, relative_path),
+         :ok <- check_root(view),
+         do: read_live(source)
   end
 
-  @doc "Resolves one source owner without reading bytes or changing routing during capture."
+  @doc "Resolves one source owner without materializing the file content."
   @spec resolve_source(t(), String.t()) :: {:ok, Source.t()} | {:error, term()}
-  def resolve_source(%__MODULE__{} = view, relative_path) when is_binary(relative_path) do
-    with {:ok, path} <- normalize_relative_path(relative_path) do
-      view.backend.resolve_source(view, path)
+  def resolve_source(%__MODULE__{} = view, relative_path) do
+    with {:ok, relative_path} <- normalize_relative_path(relative_path),
+         :ok <- check_root(view),
+         {:ok, real_path} <-
+           WriteTarget.read_path(view.project_root, relative_path, @file_system) do
+      source_id = source_id(view, relative_path)
+
+      case Buffer.editable_file_owner(source_id) do
+        {:ok, buffer} -> {:ok, Source.buffer(source_id, buffer)}
+        :not_found -> {:ok, Source.disk(source_id, real_path)}
+        {:error, :ambiguous_file_owner} = error -> error
+      end
     end
   end
 
-  @doc """
-  Commits one complete mutation only when the owning source still matches the revision.
-
-  Options are `MingaAgent.ProjectView.Backend.mutate_opt/0`: `on_wait` and `lease_holder`, used by the direct view, which edits the project through buffers.
-  """
+  @doc "Commits one complete mutation only when its owning source still matches the revision."
   @spec conditional_mutate(
           t(),
           String.t(),
-          Minga.Buffer.FileMutation.expectation(),
-          Minga.Buffer.FileMutation.operation(),
-          [ProjectView.Backend.mutate_opt()]
-        ) :: {:ok, Minga.Buffer.FileMutation.Receipt.t()} | {:error, term()}
+          FileMutation.expectation(),
+          FileMutation.operation(),
+          [mutate_opt()]
+        ) :: {:ok, FileMutation.Receipt.t()} | {:error, term()}
   def conditional_mutate(%__MODULE__{} = view, relative_path, expected, operation, opts \\ [])
-      when is_binary(relative_path) and is_list(opts) do
-    with {:ok, path} <- normalize_relative_path(relative_path),
-         :ok <- reject_tombstone_suffix(path) do
-      call_backend(fn ->
-        view.backend.conditional_mutate(view, path, expected, operation, opts)
-      end)
-    end
-  end
+      when is_list(opts) do
+    planned = Keyword.get(opts, :planned_target)
 
-  @doc "Writes a file in the view."
-  @spec write_file(t(), String.t(), binary()) :: :ok | {:error, term()}
-  def write_file(%__MODULE__{} = view, relative_path, content)
-      when is_binary(relative_path) and is_binary(content) do
-    with {:ok, path} <- normalize_relative_path(relative_path),
-         :ok <- reject_tombstone_suffix(path) do
-      view.backend.write_file(view, path, content)
-    end
-  end
+    with {:ok, relative_path} <- normalize_relative_path(relative_path),
+         source_id = source_id(view, relative_path),
+         :ok <- check_root(view),
+         {:ok, target} <- destination(view, relative_path, operation),
+         :ok <- validate_planned_path(view, target, planned),
+         :ok <- validate_planned_stamp(planned, :admit),
+         {:ok, buffer} <- acquire_buffer(view, source_id, operation, opts),
+         :ok <- validate_planned_owner(buffer, planned) do
+      checked =
+        {target,
+         fn path, phase ->
+           with :ok <- check_root(view),
+                :ok <- validate_edit_owner(source_id, buffer),
+                {:ok, current} <-
+                  checked_destination(view, relative_path, operation, source_id, path),
+                :ok <- validate_planned_path(view, current, planned),
+                :ok <- validate_planned_stamp(planned, phase),
+                do: {:ok, current}
+         end}
 
-  @doc "Replaces exact text in a file in the view."
-  @spec edit_file(t(), String.t(), String.t(), String.t()) :: :ok | {:error, term()}
-  def edit_file(%__MODULE__{} = view, relative_path, old_text, new_text)
-      when is_binary(relative_path) and is_binary(old_text) and is_binary(new_text) do
-    with {:ok, path} <- normalize_relative_path(relative_path),
-         :ok <- reject_tombstone_suffix(path) do
-      view.backend.edit_file(view, path, old_text, new_text)
-    end
-  end
-
-  @doc "Deletes a file from the view."
-  @spec delete_file(t(), String.t()) :: :ok | {:error, term()}
-  def delete_file(%__MODULE__{} = view, relative_path) when is_binary(relative_path) do
-    with {:ok, path} <- normalize_relative_path(relative_path),
-         :ok <- reject_tombstone_suffix(path) do
-      view.backend.delete_file(view, path)
+      mutate_buffer(
+        buffer,
+        {expected, operation},
+        {:project_view, source_id},
+        view,
+        Keyword.put(opts, :target, checked)
+      )
     end
   end
 
   @doc "Lists a directory in the view."
-  @spec list_directory(t(), String.t()) ::
-          {:ok, [ProjectView.Backend.directory_entry()]} | {:error, term()}
-  def list_directory(%__MODULE__{} = view, relative_path) when is_binary(relative_path) do
-    with {:ok, path} <- normalize_relative_path(relative_path, allow_root: true) do
-      view.backend.list_directory(view, path)
+  @spec list_directory(t(), String.t()) :: {:ok, [directory_entry()]} | {:error, term()}
+  def list_directory(%__MODULE__{} = view, relative_path) do
+    with {:ok, relative_path} <- normalize_relative_path(relative_path, allow_root: true),
+         :ok <- check_root(view),
+         {:ok, directory} <- directory_path(view, relative_path),
+         {:ok, names} <- File.ls(directory) do
+      {:ok, names |> Enum.sort() |> Enum.map(&directory_entry(directory, &1))}
     end
   end
 
-  @doc "Returns the directory shell commands should run in for this view."
+  @doc "Returns the directory shell commands should run in."
   @spec working_dir(t()) :: String.t() | {:error, term()}
-  def working_dir(%__MODULE__{} = view), do: view.backend.working_dir(view)
+  def working_dir(%__MODULE__{project_root: root} = view) do
+    with :ok <- check_root(view), do: root
+  end
 
-  @doc "Prepares and returns a working directory suitable for shell/search tools."
+  @doc "Returns a checked working directory suitable for shell and search tools."
   @spec prepare_working_dir(t()) :: {:ok, String.t()} | {:error, term()}
-  def prepare_working_dir(%__MODULE__{} = view), do: view.backend.prepare_working_dir(view)
+  def prepare_working_dir(%__MODULE__{project_root: root} = view) do
+    with :ok <- check_root(view), do: {:ok, root}
+  end
 
-  @doc "Returns environment variables shell commands should use for this view."
+  @doc "Returns the environment variables shell commands should use."
   @spec command_env(t()) :: [{String.t(), String.t()}] | {:error, term()}
-  def command_env(%__MODULE__{} = view), do: view.backend.command_env(view)
-
-  @doc "Returns backend-specific diff data for the view."
-  @spec diff(t()) :: {:ok, [map()]} | {:error, term()}
-  def diff(%__MODULE__{} = view), do: call_backend(fn -> view.backend.diff(view) end)
-
-  @doc "Promotes view-local changes to `target`."
-  @spec promote(t(), term()) :: :ok | {:conflict, map()} | {:error, term()}
-  def promote(%__MODULE__{} = view, target),
-    do: call_backend(fn -> view.backend.promote(view, target) end)
-
-  @doc "Discards one file from view-local state."
-  @spec discard_file(t(), String.t()) :: :ok | {:error, term()}
-  def discard_file(%__MODULE__{} = view, relative_path) when is_binary(relative_path) do
-    with {:ok, path} <- normalize_relative_path(relative_path),
-         :ok <- reject_tombstone_suffix(path) do
-      call_backend(fn -> view.backend.discard_file(view, path) end)
-    end
+  def command_env(%__MODULE__{} = view) do
+    with :ok <- check_root(view), do: []
   end
 
-  @doc "Discards view-local state."
-  @spec discard(t()) :: :ok | {:error, term()}
-  def discard(%__MODULE__{} = view), do: call_backend(fn -> view.backend.discard(view) end)
-
-  @doc "Releases backend-owned resources for the view."
-  @spec close(t()) :: :ok | {:error, term()}
-  def close(%__MODULE__{} = view), do: view.backend.close(view)
-
-  @doc "Returns capability flags for this view."
-  @spec capabilities(t()) :: ProjectView.Backend.capabilities()
-  def capabilities(%__MODULE__{} = view), do: view.backend.capabilities(view)
-
-  @doc """
-  Returns true when the underlying backend is still available.
-
-  Backends may report an unavailable owner either by exiting or by returning `{:error, reason}` from `working_dir/1` (the overlay backend does the latter after a successful promote stops its changeset). Both mean the view can no longer be handed to a session.
-  """
+  @doc "Returns true when the launch directory remains available."
   @spec active?(t()) :: boolean()
-  def active?(%__MODULE__{} = view) do
-    case working_dir(view) do
-      {:error, _reason} -> false
-      _dir -> true
-    end
-  catch
-    :exit, _ -> false
+  def active?(%__MODULE__{} = view), do: check_root(view) == :ok
+
+  @spec check_root(t()) :: :ok | {:error, :launch_folder_changed}
+  defp check_root(%__MODULE__{launch_folder: launch, project_root: root}) do
+    with :ok <- check_launch(launch, root),
+         do: if(File.dir?(root), do: :ok, else: {:error, :launch_folder_changed})
   end
 
-  @spec new(module(), String.t(), ProjectView.Backend.ref(), keyword()) :: t()
-  def new(backend, project_root, ref, opts) when is_atom(backend) and is_binary(project_root) do
-    %__MODULE__{
-      id: Keyword.get_lazy(opts, :id, fn -> unique_id() end),
-      project_root: Path.expand(project_root),
-      backend: backend,
-      ref: ref,
-      launch_folder: Keyword.get(opts, :launch_folder),
-      workspace_id: Keyword.get(opts, :workspace_id)
-    }
+  @spec check_launch(WorkingFolder.launch_selection() | nil, String.t()) ::
+          :ok | {:error, :launch_folder_changed}
+  defp check_launch(nil, _root), do: :ok
+
+  defp check_launch(launch, root) do
+    if WorkingFolder.launch_directory?(launch, root),
+      do: :ok,
+      else: {:error, :launch_folder_changed}
   end
 
   @spec normalize_relative_path(String.t(), keyword()) ::
           {:ok, String.t()} | {:error, :invalid_path | :path_traversal}
   def normalize_relative_path(path, opts \\ []) when is_binary(path) do
-    allow_root? = Keyword.get(opts, :allow_root, false)
-    reject_invalid_relative_path(path, normalized_components(path), allow_root?)
-  end
+    components = path |> Path.split() |> Enum.reject(&(&1 in [".", ""]))
 
-  @spec normalized_components(String.t()) :: [String.t()]
-  defp normalized_components(path) do
-    path
-    |> String.trim_leading("./")
-    |> Path.split()
-    |> Enum.reject(&(&1 in [".", ""]))
-  end
-
-  @spec reject_invalid_relative_path(String.t(), [String.t()], boolean()) ::
-          {:ok, String.t()} | {:error, :invalid_path | :path_traversal}
-  defp reject_invalid_relative_path(path, components, allow_root?) do
-    if String.starts_with?(path, "/") or Enum.member?(components, "..") do
-      {:error, :path_traversal}
-    else
-      reject_tombstone_components(components, allow_root?)
+    cond do
+      Path.type(path) == :absolute or ".." in components -> {:error, :path_traversal}
+      components != [] -> {:ok, Path.join(components)}
+      Keyword.get(opts, :allow_root, false) -> {:ok, ""}
+      true -> {:error, :invalid_path}
     end
   end
 
-  @spec reject_tombstone_suffix(String.t()) :: :ok | {:error, :invalid_path}
-  defp reject_tombstone_suffix(path) do
-    if tombstone_component?(Path.split(path)), do: {:error, :invalid_path}, else: :ok
+  # ── Live edits through buffers ──
+
+  # The source id is the path the agent names in the project, the same for reads and writes, so the revision a read
+  # returns is the one the buffer checks.
+  @spec source_id(t(), String.t()) :: String.t()
+  defp source_id(%__MODULE__{project_root: root}, relative_path),
+    do: Path.join(root, relative_path)
+
+  # A deletion unlinks the named entry, so an in-project symlink is removed rather than its target; every other
+  # operation writes the file the path resolves to. Either way the path must stay inside the project.
+  @spec destination(t(), String.t(), FileMutation.operation()) ::
+          {:ok, FileMutation.destination()} | {:error, term()}
+  defp destination(view, relative_path, :delete) do
+    with {:ok, entry} <-
+           WriteTarget.remove_path(view.project_root, relative_path, @file_system),
+         {:ok, backing} <-
+           WriteTarget.read_path(view.project_root, relative_path, @file_system) do
+      {:ok, {entry, backing}}
+    end
   end
 
-  @spec reject_tombstone_components([String.t()], boolean()) ::
-          {:ok, String.t()} | {:error, :invalid_path}
-  defp reject_tombstone_components(components, allow_root?) do
-    if tombstone_component?(components),
-      do: {:error, :invalid_path},
-      else: relative_path_from_components(components, allow_root?)
+  defp destination(view, relative_path, _operation) do
+    with {:ok, path} <-
+           WriteTarget.write_path(view.project_root, relative_path, @file_system),
+         do: {:ok, {path, path}}
   end
 
-  @spec relative_path_from_components([String.t()], boolean()) ::
-          {:ok, String.t()} | {:error, :invalid_path}
-  defp relative_path_from_components([], true), do: {:ok, ""}
-  defp relative_path_from_components([], false), do: {:error, :invalid_path}
-  defp relative_path_from_components(components, _allow_root?), do: {:ok, Path.join(components)}
+  @spec checked_destination(
+          t(),
+          String.t(),
+          FileMutation.operation(),
+          String.t(),
+          String.t()
+        ) ::
+          {:ok, FileMutation.destination()} | {:error, term()}
+  defp checked_destination(view, relative_path, operation, source_id, source_id),
+    do: destination(view, relative_path, operation)
 
-  @spec tombstone_component?([String.t()]) :: boolean()
-  defp tombstone_component?(components) do
-    Enum.any?(components, &String.ends_with?(&1, ".__changeset_deleted__"))
+  defp checked_destination(view, relative_path, operation, _source_id, buffer_path) do
+    with {:ok, {_, backing} = target} <- destination(view, relative_path, operation),
+         {:ok, {_, ^backing}} <-
+           WriteTarget.relative_path(view.project_root, buffer_path, @file_system) do
+      {:ok, target}
+    else
+      _ -> {:error, :write_target_changed}
+    end
   end
 
-  @spec call_backend((-> term())) :: term()
-  defp call_backend(operation) do
-    operation.()
+  @spec validate_edit_owner(String.t(), pid()) ::
+          :ok | {:error, :ambiguous_file_owner | :write_target_changed}
+  defp validate_edit_owner(path, buffer) do
+    case Buffer.editable_file_owner(path) do
+      {:ok, ^buffer} -> :ok
+      {:error, :ambiguous_file_owner} = error -> error
+      _owner_changed -> {:error, :write_target_changed}
+    end
+  end
+
+  @spec validate_planned_path(
+          t(),
+          FileMutation.destination(),
+          planned_target() | nil
+        ) ::
+          :ok | {:error, :write_target_changed}
+  defp validate_planned_path(_view, _target, nil), do: :ok
+
+  defp validate_planned_path(_view, {path, path}, {path, path, _owner, _stamp}), do: :ok
+
+  defp validate_planned_path(view, {resolved, resolved}, {requested, resolved, _owner, _stamp}) do
+    case WriteTarget.relative_path(view.project_root, requested, @file_system) do
+      {:ok, {_, ^resolved}} -> :ok
+      _ -> {:error, :write_target_changed}
+    end
+  end
+
+  defp validate_planned_path(_view, _target, _planned), do: {:error, :write_target_changed}
+
+  @spec validate_planned_owner(pid(), planned_target() | nil) ::
+          :ok | {:error, :write_target_changed}
+  defp validate_planned_owner(_buffer, nil), do: :ok
+  defp validate_planned_owner(_buffer, {_requested, _resolved, nil, _stamp}), do: :ok
+  defp validate_planned_owner(buffer, {_requested, _resolved, buffer, _stamp}), do: :ok
+  defp validate_planned_owner(_buffer, _planned), do: {:error, :write_target_changed}
+
+  @spec validate_planned_stamp(
+          planned_target() | nil,
+          FileMutation.target_phase()
+        ) ::
+          :ok | {:error, :write_target_changed}
+  # The plan's entry must be unchanged when admitted. After parking, a user's save may replace that
+  # entry's inode; the buffer rechecks the destination path and the operation's exact text instead.
+  defp validate_planned_stamp({_requested, resolved, _owner, stamp}, :admit) do
+    if WriteTarget.file_stamp(resolved) == {:ok, stamp},
+      do: :ok,
+      else: {:error, :write_target_changed}
+  end
+
+  defp validate_planned_stamp(_planned, _phase), do: :ok
+
+  @spec acquire_buffer(
+          t(),
+          String.t(),
+          FileMutation.operation(),
+          [mutate_opt()]
+        ) :: {:ok, pid()} | {:error, term()}
+  defp acquire_buffer(view, path, operation, opts) do
+    acquisition = [
+      lease: Keyword.get(opts, :lease_holder, self()),
+      author: open_author(view.edit_source),
+      allow_missing: creates?(operation)
+    ]
+
+    case Buffer.acquire_file(path, Minga.Events.default_registry(), acquisition) do
+      {:ok, buffer, _origin} -> {:ok, buffer}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  # Only a creation may start a buffer for a file that does not exist; anything else reports it missing.
+  @spec creates?(FileMutation.operation()) :: boolean()
+  defp creates?({:create, _content}), do: true
+  defp creates?(_operation), do: false
+
+  @spec open_author(Minga.Buffer.EditSource.undo_source()) :: Minga.Events.BufferEvent.author()
+  defp open_author(source) when Author.is_key(source), do: source
+  defp open_author(_source), do: :minga
+
+  @spec mutate_buffer(
+          pid(),
+          {FileMutation.expectation(), FileMutation.operation()},
+          FileMutation.identity(),
+          t(),
+          keyword()
+        ) :: {:ok, FileMutation.Receipt.t()} | {:error, term()}
+  defp mutate_buffer(buffer, {expected, operation}, identity, view, opts) do
+    Buffer.conditional_mutate(
+      buffer,
+      expected,
+      operation,
+      identity,
+      view.edit_source,
+      Keyword.take(opts, [:on_wait, :admission, :target])
+    )
   catch
-    :exit, reason -> {:error, {:project_view_unavailable, reason}}
+    :exit, reason -> {:error, {:buffer_unavailable, reason}}
   end
 
-  @spec unique_id() :: String.t()
-  defp unique_id do
-    :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower)
+  # Reads the text you would see: the open buffer's, or the file on disk when no buffer has it.
+  @spec read_live(Source.t()) :: {:ok, binary()} | {:error, term()}
+  defp read_live(%Source{owner: {:buffer, buffer}}) do
+    {:ok, Buffer.content(buffer)}
+  catch
+    :exit, reason -> {:error, {:buffer_unavailable, reason}}
+  end
+
+  defp read_live(%Source{owner: {:disk, path}}), do: File.read(path)
+
+  @spec directory_path(t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  defp directory_path(%__MODULE__{project_root: root}, ""), do: {:ok, root}
+
+  defp directory_path(%__MODULE__{project_root: root}, relative_path),
+    do: WriteTarget.read_path(root, relative_path, @file_system)
+
+  @spec directory_entry(String.t(), String.t()) :: directory_entry()
+  defp directory_entry(directory, name) do
+    type = if File.dir?(Path.join(directory, name)), do: :directory, else: :file
+    %{name: name, type: type}
   end
 end

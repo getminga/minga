@@ -4,7 +4,7 @@ defmodule MingaAgent.Tool.Context do
 
   This is a narrow capability object. It gives tool builders the project root, routed workspace access, command working directory data, and correlation ids without exposing raw session state.
 
-  A context bound to an admitted Session invocation also names who its edits belong to: the task is the Session's id (`session_id`) and the step is the tool call. Its routing context carries that author key (`Minga.Buffer.EditSource.minga/2`) to every buffer and fork it edits.
+  A context bound to an admitted Session invocation also names who its edits belong to: the task is the Session's id (`session_id`) and the step is the tool call. Its routing context carries that author key (`Minga.Buffer.EditSource.minga/2`) to every buffer it edits.
   """
 
   alias Minga.Buffer.EditSource
@@ -50,11 +50,7 @@ defmodule MingaAgent.Tool.Context do
 
     router_context =
       Keyword.get_lazy(attrs, :router_context, fn ->
-        ToolRouter.context(
-          Keyword.get(attrs, :project_view),
-          Keyword.get(attrs, :fork_store),
-          Keyword.get(attrs, :changeset)
-        )
+        ToolRouter.context(Keyword.get(attrs, :project_view))
       end)
 
     %__MODULE__{
@@ -118,7 +114,7 @@ defmodule MingaAgent.Tool.Context do
   end
 
   @doc "Makes a file write wait visibly on the named file and leases its buffer for the turn."
-  @spec file_mutation_options(t(), String.t()) :: [MingaAgent.ProjectView.Backend.mutate_opt()]
+  @spec file_mutation_options(t(), String.t()) :: [MingaAgent.ProjectView.mutate_opt()]
   def file_mutation_options(%__MODULE__{metadata: metadata, session_invocation: invocation}, path) do
     on_wait =
       case Map.get(metadata, :save_wait_callback) do
@@ -150,8 +146,6 @@ defmodule MingaAgent.Tool.Context do
     [
       project_root: context.project_root,
       project_view: context.router_context.project_view,
-      fork_store: context.router_context.fork_store,
-      changeset: context.router_context.changeset,
       parent_session: Map.get(context.metadata, :parent_session),
       shell_output_callback: Map.get(context.metadata, :shell_output_callback),
       artifact_store: context.artifact_store,

@@ -981,7 +981,7 @@ defmodule Minga.Buffer.UndoHistory do
         edited_at
       )
       when is_undo_source(source) and is_integer(at) do
-    record_minga_batch(history, version, patches, source, {:edit, attribution(source, edited_at)})
+    record_minga_batch(history, version, patches, source, attribution(source, edited_at))
   end
 
   @doc "Records validated positions without aligning identical surrounding text to a different author."
@@ -1001,33 +1001,23 @@ defmodule Minga.Buffer.UndoHistory do
     %{next | recording: original}
   end
 
-  @doc "Installs a staged merge as one review group, keeping its original writing steps and times."
-  @spec record_publication(
+  @spec record_minga_batch(
           t(),
           version(),
           patches(),
           edit_source(),
-          [Minga.Buffer.DraftOrigins.range()],
-          :derived | :exact
-        ) :: t()
-  def record_publication(history, version, [_ | _] = patches, source, origins, alignment)
-      when source == :agent or Author.is_key(source) do
-    record_minga_batch(history, version, patches, source, {:publication, origins, alignment})
-  end
-
-  @typep minga_recording ::
-           {:edit, Provenance.Run.attribution() | nil}
-           | {:publication, [Minga.Buffer.DraftOrigins.range()], :derived | :exact}
-
-  @spec record_minga_batch(t(), version(), patches(), edit_source(), minga_recording()) :: t()
-  defp record_minga_batch(history, version, patches, source, recording) do
+          Provenance.Run.attribution() | nil
+        ) ::
+          t()
+  defp record_minga_batch(history, version, patches, source, origin) do
     task = task_of(source)
     task_run = extend_task_run(history, task, version)
-    {group, history} = recording_group(history, source, recording)
+    {group, history} = minga_group(history, source)
     {tick, history} = advance(history)
     runs_before = Provenance.run_count(history.provenance)
 
-    provenance = replay_minga(history, group, patches, recording)
+    context = replay_context(history.recording, history.before)
+    provenance = replay(context, history.provenance, group, patches, origin)
 
     %{
       history
@@ -1040,32 +1030,6 @@ defmodule Minga.Buffer.UndoHistory do
     |> cap_untasked()
     |> compact_inline(max(Provenance.run_count(provenance) - runs_before, 0))
     |> want_compaction()
-  end
-
-  @spec recording_group(t(), edit_source(), minga_recording()) :: {Provenance.group_id(), t()}
-  defp recording_group(history, source, {:edit, _origin}), do: minga_group(history, source)
-
-  defp recording_group(history, :agent, {:publication, _ranges, _alignment}),
-    do: open_minga_group(history, {:minga, :untasked}, :agent)
-
-  defp recording_group(history, source, {:publication, _ranges, _alignment}),
-    do: open_minga_group(history, Author.author(source), source)
-
-  @spec replay_minga(t(), Provenance.group_id(), patches(), minga_recording()) :: Provenance.t()
-  defp replay_minga(history, group, patches, {:edit, origin}) do
-    context = replay_context(history.recording, history.before)
-    replay(context, history.provenance, group, patches, origin)
-  end
-
-  defp replay_minga(history, group, patches, {:publication, origins, alignment}) do
-    context =
-      if alignment == :exact,
-        do: :coarse,
-        else: replay_context(history.recording, history.before)
-
-    context
-    |> replay(history.provenance, group, patches)
-    |> Provenance.attribute_publication(group, origins)
   end
 
   @spec attribution(edit_source(), integer() | nil) :: Provenance.Run.attribution() | nil

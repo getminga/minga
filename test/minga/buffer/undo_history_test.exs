@@ -27,17 +27,15 @@ defmodule Minga.Buffer.UndoHistoryTest do
     UndoHistory.reject_review(history, target, document, nonce)
   end
 
-  test "exact publication keeps the other identical byte instead of sliding a deletion" do
+  test "positioned edits keep the other identical byte instead of sliding a deletion" do
     world = world("x", shadow: false) |> edit(:user, 1, 0, "x")
     history = UndoHistory.before_change(world.history, world.doc)
     patch = UndoPatch.replacement(0, "x", "", {0, 0})
 
-    for {alignment, author} <- [exact: :you, derived: :unattributed] do
-      recorded =
-        UndoHistory.record_publication(history, world.version, [patch], @step_one, [], alignment)
+    recorded =
+      UndoHistory.record_positioned_batch(history, world.version, [patch], @step_one, @t0, 75)
 
-      assert Provenance.author_at(UndoHistory.provenance(recorded), 0) == author
-    end
+    assert Provenance.author_at(UndoHistory.provenance(recorded), 0) == :you
   end
 
   describe "your groups" do

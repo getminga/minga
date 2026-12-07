@@ -10,13 +10,13 @@ defmodule MingaAgent.Tools.DiagnosticFeedbackTest do
     Process.put(:minga_config_options, options)
     assert {:ok, true} = Minga.Config.Options.set(options, :agent_diagnostic_feedback, true)
     File.write!(Path.join(root, "code.txt"), "one two")
-    changeset = start_supervised!({MingaAgent.Changeset.Server, project_root: root})
+    {:ok, view} = MingaAgent.ProjectView.direct(root)
     retained = MingaAgent.Test.RetainedContextFixture.new(root, "diagnostic-feedback")
 
     context =
       MingaAgent.Tool.Context.new(
         project_root: root,
-        changeset: changeset,
+        project_view: view,
         artifact_store: retained.artifact_store
       )
 
@@ -62,8 +62,7 @@ defmodule MingaAgent.Tools.DiagnosticFeedbackTest do
              })
 
     refute message =~ "No LSP diagnostics"
-    assert {:ok, "done"} = MingaAgent.Changeset.read_file(changeset, "code.txt")
-    assert File.read!(Path.join(root, "code.txt")) == "one two"
+    assert File.read!(Path.join(root, "code.txt")) == "done"
   end
 
   describe "await/2 without LSP" do

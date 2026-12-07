@@ -514,7 +514,7 @@ defmodule MingaAgent.Providers.NativeMCPTest do
         }
       )
 
-    inspected = inspect(:sys.get_state(provider))
+    inspected = inspect(:sys.get_state(provider), limit: :infinity)
     refute inspected =~ secret
     assert inspected =~ "GITHUB_TOKEN"
     assert inspected =~ "[REDACTED]"

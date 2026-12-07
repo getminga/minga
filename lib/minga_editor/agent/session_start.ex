@@ -9,7 +9,6 @@ defmodule MingaEditor.Agent.SessionStart do
   The manager's error reply, the manager's exit, or the start deadline marks the starting tab failed and keeps its draft. A start that succeeds after its deadline is stopped when its reply arrives. These functions return the next state; the Editor schedules the render.
   """
 
-  alias MingaAgent.ProjectView
   alias MingaAgent.SessionManager
   alias MingaEditor.Agent.SessionFollowUp
   alias MingaEditor.Agent.StartFailure
@@ -37,8 +36,6 @@ defmodule MingaEditor.Agent.SessionStart do
           token: reference(),
           request: :gen_server.request_id(),
           workspace: String.t(),
-          project_view: ProjectView.t() | nil,
-          created_project_view?: boolean(),
           start_request: StartRequest.t(),
           phase: phase(),
           folder_notice: String.t() | nil
@@ -48,8 +45,6 @@ defmodule MingaEditor.Agent.SessionStart do
     :token,
     :request,
     :workspace,
-    :project_view,
-    :created_project_view?,
     :start_request,
     :phase
   ]
@@ -72,14 +67,12 @@ defmodule MingaEditor.Agent.SessionStart do
           EditorState.t(),
           String.t(),
           keyword(),
-          {ProjectView.t() | nil, boolean()},
           StartRequest.t()
         ) :: EditorState.t()
   def request(
         state,
         workspace_id,
         session_opts,
-        {project_view, created?},
         %StartRequest{} = start_request
       ) do
     token = make_ref()
@@ -96,8 +89,6 @@ defmodule MingaEditor.Agent.SessionStart do
       token: token,
       request: request,
       workspace: workspace_id,
-      project_view: project_view,
-      created_project_view?: created?,
       start_request: start_request,
       phase: {:awaiting, timer},
       folder_notice: folder_notice(session_opts, start_request)
@@ -110,7 +101,7 @@ defmodule MingaEditor.Agent.SessionStart do
     Enum.any?(starts, fn {_token, start} ->
       start.workspace == workspace_id and
         (match?({:awaiting, _timer}, start.phase) or
-           (start.phase in [:abandoned, :retiring] and managed_task_view?(start)))
+           (start.phase in [:abandoned, :retiring] and managed_task?(start)))
     end)
   end
 
@@ -204,7 +195,7 @@ defmodule MingaEditor.Agent.SessionStart do
   defp settle(state, %__MODULE__{phase: :abandoned} = start, {:reply, {:ok, _id, session}}) do
     stop_orphan(state, session)
 
-    if managed_task_view?(start),
+    if managed_task?(start),
       do: EditorState.track_agent_session_start(state, %{start | phase: :retiring}),
       else: EditorState.finish_agent_session_start(state, start.token)
   end
@@ -230,8 +221,7 @@ defmodule MingaEditor.Agent.SessionStart do
 
   @spec retire_unstarted(EditorState.t(), t()) :: EditorState.t()
   defp retire_unstarted(state, %__MODULE__{workspace: id} = start) do
-    if managed_task_view?(start) do
-      close_project_view(start)
+    if managed_task?(start) do
       TaskWorkflow.retire_refused_start(state, id)
     else
       state
@@ -251,7 +241,6 @@ defmodule MingaEditor.Agent.SessionStart do
         |> run_follow_up(start, session)
 
       _gone_or_remote ->
-        unless managed_task_view?(start), do: close_project_view(start)
         stop_orphan(state, session)
 
         MingaEditor.Agent.TaskWorkflow.start_failed(
@@ -319,7 +308,6 @@ defmodule MingaEditor.Agent.SessionStart do
   @spec fail(EditorState.t(), t(), StartFailure.t(), term()) :: EditorState.t()
   defp fail(state, start, %StartFailure{} = failure, reason) do
     Minga.Log.error(:agent, "[Agent] #{failure.message} (#{inspect(reason)})")
-    unless managed_task_view?(start), do: close_project_view(start)
 
     state =
       MingaEditor.Agent.TaskWorkflow.start_failed(
@@ -353,17 +341,8 @@ defmodule MingaEditor.Agent.SessionStart do
 
   defp subscriber(%EditorState{}), do: self()
 
-  @spec close_project_view(t()) :: :ok | {:error, term()}
-  defp close_project_view(%__MODULE__{
-         project_view: %ProjectView{} = view,
-         created_project_view?: true
-       }),
-       do: ProjectView.close(view)
-
-  defp close_project_view(%__MODULE__{}), do: :ok
-
-  @spec managed_task_view?(t()) :: boolean()
-  defp managed_task_view?(%__MODULE__{start_request: %StartRequest{follow_up: work}}),
+  @spec managed_task?(t()) :: boolean()
+  defp managed_task?(%__MODULE__{start_request: %StartRequest{follow_up: work}}),
     do: match?({:task_prompt, _, _, _, _}, work)
 
   # A session nobody displays is stopped off the Editor; the manager may be

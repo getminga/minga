@@ -26,7 +26,6 @@ defmodule Minga.Buffer.Process do
     CursorContext,
     CursorShift,
     Document,
-    DraftOrigins,
     FileMutation,
     GitAuthorship,
     InspectionSnapshot,
@@ -655,57 +654,6 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  @doc """
-  Merges fork content against the current parent, optionally staging the raw fork
-  draft before installing the merge. Staging runs under parent ownership and
-  failure leaves the parent unchanged. The merge is one undo entry attributed
-  to `source`, with one patch per changed region.
-  """
-  @spec merge_fork(
-          GenServer.server(),
-          Document.t(),
-          {Document.t(), DraftOrigins.t()},
-          :agent | Author.key(),
-          (String.t() -> :ok | {:conflict, term()} | {:error, term()}) | nil
-        ) :: {:ok, String.t()} | {:conflict, term()} | {:error, term()}
-  def merge_fork(server, ancestor, {fork, origins}, source, staging \\ nil)
-      when (source == :agent or Author.is_key(source)) and
-             (is_nil(staging) or is_function(staging, 1)) do
-    GenServer.call(server, {:merge_fork, ancestor, fork, origins, staging, source}, :infinity)
-  end
-
-  @doc """
-  Installs a resolved fork only at the reviewed parent revision, after staging succeeds.
-
-  The installation is one undo entry attributed to `source`, with one patch per changed region.
-  """
-  @spec install_fork_resolution(
-          GenServer.server(),
-          non_neg_integer(),
-          {String.t(), [FileMutation.splice()], [DraftOrigins.range()]},
-          String.t(),
-          (String.t() -> :ok | {:conflict, term()} | {:error, term()}),
-          :agent | Author.key()
-        ) :: {:ok, String.t()} | {:conflict, term()} | {:error, term()}
-  def install_fork_resolution(server, version, merged, fork_content, staging, source)
-      when source == :agent or Author.is_key(source) do
-    GenServer.call(
-      server,
-      {:install_fork_resolution, version, merged, fork_content, staging, source},
-      :infinity
-    )
-  end
-
-  @doc "Publishes deletion under parent ownership without discarding the open buffer's bytes."
-  @spec publish_fork_deletion(
-          GenServer.server(),
-          String.t(),
-          (-> :ok | {:conflict, term()} | {:error, term()})
-        ) :: :ok | {:conflict, term()} | {:error, term()}
-  def publish_fork_deletion(server, ancestor, publication) when is_function(publication, 0) do
-    GenServer.call(server, {:publish_fork_deletion, ancestor, publication}, :infinity)
-  end
-
   @doc "Deletes the character before the cursor (backspace)."
   @spec delete_before(GenServer.server()) :: :ok
   def delete_before(server) do
@@ -1001,17 +949,6 @@ defmodule Minga.Buffer.Process do
           :ok | {:error, term()}
   def reload_if_offered(server, identity, offered) do
     GenServer.call(server, {:reload_if_offered, identity, offered}, @file_io_call_timeout)
-  end
-
-  @doc """
-  Marks the buffer saved when its content already equals the file on disk.
-
-  Used after another owner (for example, an agent edit publication) wrote the buffer's exact content to its file. Content, cursor, and undo history are untouched. Returns `{:error, :content_differs}` and leaves the buffer dirty when disk and buffer disagree, so unsaved user edits are never hidden.
-  """
-  @spec mark_saved_if_disk_matches(GenServer.server()) ::
-          :ok | {:error, :content_differs | :no_file_path | term()}
-  def mark_saved_if_disk_matches(server) do
-    GenServer.call(server, :mark_saved_if_disk_matches, @file_io_call_timeout)
   end
 
   @doc "Acknowledges the current disk metadata after the user chooses to keep local edits."
@@ -2916,94 +2853,6 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  def handle_call(
-        {:merge_fork, _ancestor, _fork, _origins, _staging, _source},
-        _from,
-        %{read_only: true} = state
-      ) do
-    {:reply, {:error, :read_only}, state}
-  end
-
-  def handle_call({:merge_fork, ancestor, fork, origins, staging, source}, _from, state) do
-    ancestor_content = Document.content(ancestor)
-    parent_content = Document.content(state.document)
-    fork_content = Document.content(fork)
-
-    merge =
-      if parent_content == ancestor_content do
-        {:ok, :base}
-      else
-        Minga.Core.Diff.merge3_projected(
-          String.split(ancestor_content, "\n"),
-          String.split(fork_content, "\n"),
-          String.split(parent_content, "\n"),
-          DraftOrigins.base_lines(origins, ancestor, fork)
-        )
-      end
-
-    with {:ok, selected} <- merge,
-         :ok <- stage_fork_content(staging, fork_content) do
-      {merged, geometry, attribution} =
-        fork_publication(
-          selected,
-          {ancestor, ancestor_content},
-          state.document,
-          fork,
-          fork_content,
-          origins
-        )
-
-      next = replace_content_by_changes(state, merged, source, geometry, attribution)
-      {:reply, {:ok, merged}, next}
-    else
-      failure -> {:reply, failure, state}
-    end
-  end
-
-  def handle_call({:install_fork_resolution, _, _, _, _, _}, _from, %{read_only: true} = state) do
-    {:reply, {:error, :read_only}, state}
-  end
-
-  def handle_call(
-        {:install_fork_resolution, version, {merged, geometry, origins}, fork_content, staging,
-         source},
-        _from,
-        state
-      ) do
-    with ^version <- BufState.version(state),
-         :ok <- stage_fork_content(staging, fork_content) do
-      {:reply, {:ok, merged},
-       replace_content_by_changes(state, merged, source, geometry, origins)}
-    else
-      {:error, _} = error -> {:reply, error, state}
-      {:conflict, _} = conflict -> {:reply, conflict, state}
-      _version -> {:reply, {:error, :stale_parent}, state}
-    end
-  end
-
-  def handle_call(
-        {:publish_fork_deletion, _ancestor, _publication},
-        _from,
-        %{read_only: true} = state
-      ) do
-    {:reply, {:error, :read_only}, state}
-  end
-
-  def handle_call({:publish_fork_deletion, ancestor, publication}, _from, state) do
-    if Document.content(state.document) == ancestor do
-      result =
-        try do
-          publication.()
-        catch
-          :exit, reason -> {:error, {:deletion_publication_failed, reason}}
-        end
-
-      {:reply, result, state}
-    else
-      {:reply, {:conflict, :parent_changed}, state}
-    end
-  end
-
   def handle_call(:delete_before, _from, %{read_only: true} = state) do
     {:reply, {:error, :read_only}, state}
   end
@@ -3407,25 +3256,6 @@ defmodule Minga.Buffer.Process do
 
     defer_content_replaced(new_state)
     {:reply, :ok, new_state, {:continue, :retry_minga_waits}}
-  end
-
-  def handle_call(:mark_saved_if_disk_matches, _from, %{file_path: nil} = state),
-    do: {:reply, {:error, :no_file_path}, state}
-
-  def handle_call(:mark_saved_if_disk_matches, _from, state) do
-    content = Document.content(state.document)
-
-    case Persistence.read_content(state, state.file_path) do
-      {:ok, ^content} ->
-        metadata = Persistence.file_metadata(state, state.file_path)
-        {:reply, :ok, mark_saved(state, metadata, content), {:continue, :retry_minga_waits}}
-
-      {:ok, _other} ->
-        {:reply, {:error, :content_differs}, state}
-
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
-    end
   end
 
   def handle_call(:acknowledge_disk_change, _from, %{file_path: nil} = state) do
@@ -5445,7 +5275,7 @@ defmodule Minga.Buffer.Process do
 
       [_ | _] ->
         state
-        |> record_replacement(document, source, patches, :direct, geometry)
+        |> record_replacement(document, source, patches, geometry)
         |> mark_created(operation)
         |> BufState.mark_dirty()
         |> Map.put(:decorations, Decorations.new())
@@ -7520,18 +7350,6 @@ defmodule Minga.Buffer.Process do
     |> Map.merge(explicit_values)
   end
 
-  @spec stage_fork_content(
-          (String.t() -> :ok | {:conflict, term()} | {:error, term()}) | nil,
-          String.t()
-        ) :: :ok | {:conflict, term()} | {:error, term()}
-  defp stage_fork_content(nil, _fork_content), do: :ok
-
-  defp stage_fork_content(staging, fork_content) do
-    staging.(fork_content)
-  catch
-    :exit, reason -> {:error, {:fork_staging_failed, reason}}
-  end
-
   @spec mutation_generation(FileMutation.identity(), state()) :: non_neg_integer() | nil
   defp mutation_generation({:project_view, _source_id}, _state), do: nil
   defp mutation_generation(_identity, state), do: BufState.version(state)
@@ -7569,15 +7387,13 @@ defmodule Minga.Buffer.Process do
           state(),
           String.t(),
           BufState.edit_source(),
-          FileMutation.geometry(),
-          :direct | [DraftOrigins.range()]
+          FileMutation.geometry()
         ) :: state()
   defp replace_content_by_changes(
          state,
          new_content,
          source,
-         geometry \\ :whole,
-         origins \\ :direct
+         geometry \\ :whole
        ) do
     new_document =
       new_content
@@ -7590,7 +7406,7 @@ defmodule Minga.Buffer.Process do
       patches = replacement_patches(state.document, new_document, geometry)
 
       state
-      |> record_replacement(new_document, source, patches, origins, geometry)
+      |> record_replacement(new_document, source, patches, geometry)
       |> mark_dirty()
       |> Map.put(:decorations, Decorations.new())
       |> record_installed(state, EditSource.from_undo_source(source))
@@ -7602,10 +7418,9 @@ defmodule Minga.Buffer.Process do
           Document.t(),
           BufState.edit_source(),
           nonempty_list(UndoPatch.t()),
-          :direct | [DraftOrigins.range()],
           FileMutation.geometry()
         ) :: state()
-  defp record_replacement(state, document, source, patches, :direct, {:positioned, _}) do
+  defp record_replacement(state, document, source, patches, {:positioned, _}) do
     version = BufState.version(state)
 
     install_document(state, document, fn history ->
@@ -7620,56 +7435,8 @@ defmodule Minga.Buffer.Process do
     end)
   end
 
-  defp record_replacement(state, document, source, patches, :direct, _geometry),
+  defp record_replacement(state, document, source, patches, _geometry),
     do: push_undo_batch(state, document, source, patches)
-
-  defp record_replacement(state, document, source, patches, origins, geometry) do
-    version = BufState.version(state)
-    alignment = if geometry == :whole, do: :derived, else: :exact
-
-    install_document(
-      state,
-      document,
-      &UndoHistory.record_publication(&1, version, patches, source, origins, alignment)
-    )
-  end
-
-  @spec fork_publication(
-          :base | Minga.Core.Diff.projected_merge(),
-          {Document.t(), binary()},
-          Document.t(),
-          Document.t(),
-          binary(),
-          DraftOrigins.t()
-        ) :: {binary(), FileMutation.geometry(), [DraftOrigins.range()]}
-  defp fork_publication(:base, {_document, ancestor}, _parent, _fork, fork_content, origins) do
-    splices = DraftOrigins.splices_from_base(origins, ancestor, fork_content)
-    {fork_content, splices, DraftOrigins.ranges(origins)}
-  end
-
-  defp fork_publication(
-         {{lines, placements}, alignment},
-         {ancestor, _content},
-         parent,
-         fork,
-         _bytes,
-         origins
-       ) do
-    merged = Enum.join(lines, "\n")
-
-    {geometry, attribution} =
-      DraftOrigins.replay(
-        origins,
-        ancestor,
-        parent,
-        fork,
-        merged,
-        placements,
-        alignment
-      )
-
-    {merged, geometry, attribution}
-  end
 
   @spec replacement_patches(Document.t(), Document.t(), FileMutation.geometry()) ::
           nonempty_list(UndoPatch.t())

@@ -3,28 +3,26 @@ defmodule MingaAgent.Tool.ContextTest do
 
   alias Minga.Buffer.FileMutation
   alias MingaAgent.ProjectView
-  alias MingaAgent.ProjectView.RecordingBackend
-  alias MingaAgent.ProjectView.UnavailableBackend
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Invocation
 
   @moduletag :tmp_dir
 
   test "extension-facing accessors preserve successful simple-value contracts", %{tmp_dir: root} do
-    working_dir = Path.join(root, "view")
-    env = [{"ROUTED", "true"}]
-
-    {:ok, view} =
-      RecordingBackend.create(root, parent: self(), working_dir: working_dir, env: env)
+    {:ok, view} = ProjectView.direct(root)
 
     context = Context.new(project_root: root, project_view: view)
 
-    assert Context.working_dir(context) == working_dir
-    assert Context.command_env(context) == env
+    assert Context.working_dir(context) == root
+    assert Context.command_env(context) == []
   end
 
   test "extension-facing accessors retain simple defaults when routing fails", %{tmp_dir: root} do
-    {:ok, view} = UnavailableBackend.create(root, workspace_id: 7)
+    launch = MingaAgent.WorkingFolder.pin_launch({:folder, root})
+    {:ok, view} = ProjectView.direct(root, launch_folder: launch)
+    File.rename!(root, root <> "-moved")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf!(root <> "-moved") end)
     context = Context.new(project_root: root, project_view: view)
 
     assert Context.working_dir(context) == nil
@@ -44,31 +42,29 @@ defmodule MingaAgent.Tool.ContextTest do
   end
 
   describe "a bound session invocation attributes its edits to Minga's task and step" do
-    test "a staged edit of an open buffer is published under the author key", %{tmp_dir: root} do
-      path = Path.join(root, "staged.txt")
+    test "a live edit of an open buffer is recorded under the author key", %{tmp_dir: root} do
+      path = Path.join(root, "live.txt")
       File.write!(path, "one\ntwo\n")
       buffer = start_supervised!({Minga.Buffer.Process, file_path: path})
-      {:ok, view} = ProjectView.overlay(root)
+      {:ok, view} = ProjectView.direct(root)
+      session = MingaAgent.Test.NativeProviderFixture.start_provider_subscriber(self(), nil, [])
 
       context =
         [project_root: root, project_view: view]
         |> Context.new()
-        |> Context.bind_session_invocation(self(), invocation("call-5"), "task-9")
+        |> Context.bind_session_invocation(session, invocation("call-5"), "task-9")
 
-      {:ok, source} = ProjectView.resolve_source(view, "staged.txt")
+      {:ok, source} = ProjectView.resolve_source(view, "live.txt")
       expected = FileMutation.revision("one\ntwo\n", nil, {:project_view, source.source_id})
 
       assert {:ok, _receipt} =
                Context.conditional_mutate(context, path, expected, {:replace, "1\ntwo\n"})
 
-      assert Minga.Buffer.content(buffer) == "one\ntwo\n"
-      assert :ok = ProjectView.promote(view, :project_root)
+      assert File.read!(path) == "1\ntwo\n"
       assert Minga.Buffer.content(buffer) == "1\ntwo\n"
 
       assert [{{:minga, "task-9", "call-5"}, _regions}] =
                Minga.Buffer.Process.minga_changes(buffer, "task-9")
-
-      assert :ok = ProjectView.close(view)
     end
   end
 

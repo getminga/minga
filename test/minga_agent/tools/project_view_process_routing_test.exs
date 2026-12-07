@@ -1,7 +1,7 @@
 defmodule MingaAgent.Tools.ProjectViewProcessRoutingTest do
   use ExUnit.Case, async: true
 
-  alias MingaAgent.ProjectView.UnavailableBackend
+  alias MingaAgent.ProjectView
   alias MingaAgent.Test.RecordingProcessBackend
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tools
@@ -16,7 +16,10 @@ defmodule MingaAgent.Tools.ProjectViewProcessRoutingTest do
   end
 
   test "routing failures prevent find, grep, and shell process execution", %{root: root} do
-    {:ok, view} = UnavailableBackend.create(root, workspace_id: 99)
+    launch = MingaAgent.WorkingFolder.pin_launch({:folder, root})
+    {:ok, view} = ProjectView.direct(root, launch_folder: launch)
+    File.rename!(root, root <> "-moved")
+    File.mkdir_p!(root)
 
     context =
       Context.new(
@@ -32,31 +35,6 @@ defmodule MingaAgent.Tools.ProjectViewProcessRoutingTest do
         ] do
       assert {:error, message} = call_tool(context, name, args)
       assert message =~ "project_view_unavailable"
-    end
-  end
-
-  test "a terminated changeset prevents find, grep, and shell process execution", %{root: root} do
-    {:ok, changeset} =
-      start_supervised({MingaAgent.Changeset.Server, project_root: root})
-
-    context =
-      Context.new(
-        project_root: root,
-        changeset: changeset,
-        metadata: %{process_backend: RecordingProcessBackend}
-      )
-
-    ref = Process.monitor(changeset)
-    Process.exit(changeset, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^changeset, _reason}
-
-    for {name, args} <- [
-          {"find", %{"pattern" => "*.txt", "path" => "lib"}},
-          {"grep", %{"pattern" => "needle", "path" => "lib"}},
-          {"shell", %{"command" => "echo must-not-run"}}
-        ] do
-      assert {:error, message} = call_tool(context, name, args)
-      assert message =~ "noproc"
     end
   end
 

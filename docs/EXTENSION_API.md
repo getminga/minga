@@ -794,7 +794,7 @@ The dynamic grammar registry is an ETS table (`read_concurrency: true`) initiali
 
 ## Model routes
 
-Your company runs an LLM gateway, or you already pay for a model subscription that has its own sign-in tool. You want that model in `/model` without giving up what Minga's agent does well: tool approvals, retries, compaction, changesets, and saved history. A model route is the seam for that. Your extension supplies model replies; Minga keeps running the turn.
+Your company runs an LLM gateway, or you already pay for a model subscription that has its own sign-in tool. You want that model in `/model` without giving up what Minga's agent does well: tool approvals, retries, compaction, live attributed edits, and saved history. A model route is the seam for that. Your extension supplies model replies; Minga keeps running the turn.
 
 ### What a route does, and what it never does
 

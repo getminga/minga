@@ -87,15 +87,10 @@ jobs:
               "scripts/check_macos_release_optimization",
               "scripts/test_macos_unit",
               "scripts/check_conformance_recovery",
-              # The real overlay clone helper runs only on macOS.
-              "zig/src/clone_tree_main.zig",
-              "lib/minga_agent/changeset/overlay.ex",
-              "lib/minga_agent/changeset/overlay/**",
               "lib/minga/clipboard.ex",
               "lib/minga/clipboard/**",
               "test/minga/clipboard/system_test.exs",
               "zig/src/hook_runner_main.zig",
-              "test/minga_agent/changeset/overlay_clone_test.exs",
           ]
 
           RECOVERY = ALWAYS + [
@@ -417,7 +412,7 @@ jobs:
         run: |
           tar -cf "$RUNNER_TEMP/elixir-test-build.tar" \
             _build/test/lib/minga \
-            priv/minga-{parser,hook-runner,shell-output-reader,clone-tree,lsp-guard,run} \
+            priv/minga-{parser,hook-runner,shell-output-reader,lsp-guard,run} \
             zig/zig-out/bin/minga-parser
       - uses: actions/upload-artifact@v4
         with:

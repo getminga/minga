@@ -70,8 +70,6 @@ defmodule MingaAgent.Tools do
   @type tools_opts :: [
           project_root: String.t(),
           project_view: ProjectView.t() | nil,
-          changeset: pid() | nil,
-          fork_store: pid() | nil,
           parent_session: GenServer.server() | nil,
           shell_output_callback: (String.t() -> :ok) | nil,
           process_backend: module(),
@@ -479,13 +477,7 @@ defmodule MingaAgent.Tools do
         path = receipt.path || fallback_path
 
         text =
-          maybe_append_diagnostics(
-            path,
-            append_workspace_context(
-              context.router_context,
-              committed_text(path, shown, operation, receipt)
-            )
-          )
+          maybe_append_diagnostics(path, committed_text(path, shown, operation, receipt))
 
         case context.session_invocation do
           nil ->
@@ -614,8 +606,7 @@ defmodule MingaAgent.Tools do
                 ListDirectory.execute(path)
 
               {:ok, entries} ->
-                {:ok,
-                 append_workspace_context(router_ctx, format_project_view_entries(path, entries))}
+                {:ok, DirectoryListing.format_entries(path, entries)}
 
               {:error, reason} ->
                 {:error, inspect(reason)}
@@ -1246,13 +1237,12 @@ defmodule MingaAgent.Tools do
       context_requirements: [:tool_context],
       build: fn context ->
         root = context.project_root
-        router_ctx = context.router_context
 
         fn args ->
           opts = []
           opts = if args["path"], do: [{:path, args["path"]} | opts], else: opts
           opts = if args["staged"], do: [{:staged, args["staged"]} | opts], else: opts
-          GitTools.diff(root, opts, router_ctx) |> retained_process_result(context)
+          GitTools.diff(root, opts) |> retained_process_result(context)
         end
       end
     )
@@ -1863,20 +1853,6 @@ defmodule MingaAgent.Tools do
     else
       {message, :complete}
     end
-  end
-
-  @spec append_workspace_context(ToolRouter.context(), String.t()) :: String.t()
-  defp append_workspace_context(router_ctx, message) do
-    case ToolRouter.workspace_label(router_ctx) do
-      nil -> message
-      label -> "[#{label}]\n" <> message
-    end
-  end
-
-  @spec format_project_view_entries(String.t(), [ProjectView.Backend.directory_entry()]) ::
-          String.t()
-  defp format_project_view_entries(path, entries) do
-    DirectoryListing.format_entries(path, entries)
   end
 
   # ── Path safety ─────────────────────────────────────────────────────────────

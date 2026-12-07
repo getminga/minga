@@ -287,7 +287,7 @@ defmodule MingaEditor.Commands.AgentSession do
         ) ::
           state()
   defp start_in_folder(state, id, ui, folder, selection, request) do
-    {view, _created?} = project = project_view_from_root(WorkingFolder.root(folder), request)
+    view = project_view_from_root(WorkingFolder.root(folder), request)
 
     if task_launch_allowed?(state, id, request.follow_up, view) do
       panel = Panel.ensure_configured_model(ui.panel, state.interaction.options_server)
@@ -299,11 +299,10 @@ defmodule MingaEditor.Commands.AgentSession do
         |> Keyword.put(:session_id, id)
         |> Keyword.put(:launch_folder, selection)
         |> put_conversation_title(request.follow_up)
-        |> manage_task_view(state, id, view)
+        |> manage_task_conversation(state, id, view)
 
-      SessionStart.request(state, id, opts, project, request)
+      SessionStart.request(state, id, opts, request)
     else
-      if view, do: ProjectView.close(view)
       workspace_start_failed(state, id, StartFailure.launch_folder_changed(request))
     end
   end
@@ -317,12 +316,17 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp task_launch_allowed?(_state, _id, _ui, _view), do: true
 
-  @spec manage_task_view(keyword(), state(), String.t(), ProjectView.t() | nil) :: keyword()
-  defp manage_task_view(opts, state, id, %ProjectView{launch_folder: {_, _}} = view) do
-    Keyword.put(opts, :managed_task_view, {view, self(), id, TaskWorkflow.live_token(state, id)})
+  @spec manage_task_conversation(keyword(), state(), String.t(), ProjectView.t() | nil) ::
+          keyword()
+  defp manage_task_conversation(opts, state, id, %ProjectView{launch_folder: {_, _}}) do
+    Keyword.put(
+      opts,
+      :managed_task_conversation,
+      {self(), id, TaskWorkflow.live_token(state, id)}
+    )
   end
 
-  defp manage_task_view(opts, _state, _id, _view), do: opts
+  defp manage_task_conversation(opts, _state, _id, _view), do: opts
 
   @spec put_conversation_title(keyword(), SessionStart.follow_up()) :: keyword()
   defp put_conversation_title(opts, {:prompt, goal, _task}),
@@ -780,9 +784,8 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp maybe_put_provider_module(opts, _provider_module), do: opts
 
-  @spec project_view_from_root(String.t() | nil, StartRequest.t()) ::
-          {ProjectView.t() | nil, boolean()}
-  defp project_view_from_root(nil, _request), do: {nil, false}
+  @spec project_view_from_root(String.t() | nil, StartRequest.t()) :: ProjectView.t() | nil
+  defp project_view_from_root(nil, _request), do: nil
 
   defp project_view_from_root(root, request) do
     opts =
@@ -792,8 +795,8 @@ defmodule MingaEditor.Commands.AgentSession do
       end
 
     case ProjectView.direct(root, opts) do
-      {:ok, project_view} -> {project_view, true}
-      {:error, _reason} -> {nil, false}
+      {:ok, project_view} -> project_view
+      {:error, _reason} -> nil
     end
   end
 end
