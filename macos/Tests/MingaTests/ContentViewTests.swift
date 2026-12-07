@@ -1165,18 +1165,14 @@ struct ContentViewTests {
         dispatcher.promoteVisibleEditorSnapshot(start)
         let event = MountedPreciseScrollEvent(
             locationInWindow: editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight), to: nil),
-            windowNumber: 0, deltaY: -editor.cellHeight, phase: precise ? .began : []
+            windowNumber: 0, deltaY: precise ? -editor.cellHeight : -1, phase: precise ? .began : []
         )
         event.preciseDeltas = precise
         editor.scrollWheel(with: event)
         let pending = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: start)
         #expect(pending.unconfirmedLines == 0)
         #expect((pending.presentation?.offset.y ?? 0) == 0)
-        if precise {
-            #expect(spy.actions.last == .scrollBatch(windowID: 1, deltaLines: 1, direction: 0))
-        } else {
-            #expect(spy.mouseEventCalls.last?.button == MOUSE_SCROLL_DOWN)
-        }
+        #expect(spy.actions.last == .scrollBatch(windowID: 1, deltaLines: 1, direction: 0))
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 2, continuation: 1, resident: false)))
@@ -1265,13 +1261,14 @@ struct ContentViewTests {
         dispatcher.promoteVisibleEditorPresentation(snapshot: initial, localTransform: nil)
         let event = MountedPreciseScrollEvent(
             locationInWindow: editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil),
-            windowNumber: 0, deltaY: -editor.cellHeight, phase: []
+            windowNumber: 0, deltaY: -1, phase: []
         )
         event.preciseDeltas = false
+        let startupActionCount = spy.actions.count
 
         editor.scrollWheel(with: event)
 
-        #expect(spy.mouseEventCalls.count == 1)
+        #expect(spy.actions.dropFirst(startupActionCount) == [.scrollBatch(windowID: 1, deltaLines: 1, direction: 0)])
         #expect(editor.interactionSnapshot.scrollWindowId == nil)
         #expect(editor.interactionSnapshot.scrollOffset == .zero)
     }
