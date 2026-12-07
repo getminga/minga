@@ -89,6 +89,7 @@ defmodule Minga.MixProject do
         {"docs/AGENTIC-KEYMAP.md", title: "Key reference"},
         # Run Agents Unattended
         "docs/HOOKS.md",
+        "docs/AGENT-COMMAND-SANDBOX.md",
         "docs/MCP.md",
         "docs/REMOTE_AGENTS.md",
         # Extend Minga
@@ -143,6 +144,7 @@ defmodule Minga.MixProject do
         ],
         "Run Agents Unattended": [
           "docs/HOOKS.md",
+          "docs/AGENT-COMMAND-SANDBOX.md",
           "docs/MCP.md",
           "docs/REMOTE_AGENTS.md"
         ],
