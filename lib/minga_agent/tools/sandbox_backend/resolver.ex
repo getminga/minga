@@ -2,16 +2,16 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   @moduledoc """
   Selects the sandbox backend for the current OS and wraps commands in it.
 
-  This is the only place that decides how a model-directed command is confined. A backend counts as available only when `Availability` has run a real confined command under it, so a binary that exists but cannot start a sandbox is unavailable.
+  This is the only place that decides how a model-directed command is confined, and it has four outcomes:
 
-  Two outcomes are possible when no backend is available (an OS without one, or a backend that cannot confine):
-
-    * By default the command is wrapped for **unconfined** execution: the same cleared, rebuilt environment, no sandbox. Callers do not choose this; it is visible to the user through the Session's once-per-session warning, and the Session's approval step has already asked for the command (see `unavailable_reason/1`).
-    * With `:agent_sandbox_fail_if_unavailable` set, `wrap/3` and `wrap_argv/3` return the refusal `"Command not run: ..."`.
+    * **Sandbox off** (`:agent_sandbox_enabled`, the default, like Claude Code's `sandbox.enabled`): nothing is wrapped. Commands run exactly as they did before the sandbox existed, with no warning.
+    * **Confined**: the command runs under the backend. A backend counts as available only when `Availability` has run a real confined command under it, so a binary that exists but cannot start a sandbox is unavailable.
+    * **Excluded**: a shell command that matches `:agent_sandbox_excluded_commands` runs outside the sandbox. The Session still asks for approval first.
+    * **Unavailable** (an OS without a backend, or one that cannot confine): by default the command is wrapped for unconfined execution with the same cleared environment, and the Session has already asked for approval and warned once (see `unavailable_reason/1`). With `:agent_sandbox_fail_if_unavailable` set, `wrap/3` and `wrap_argv/3` return the refusal "Command not run: ...".
 
   A backend that is available never falls back. If it fails to build a sandbox for one command, that command is refused with `:backend_unavailable`, which is an error for that command and not the "unsupported or unavailable" case.
 
-  There is no other configuration switch for confinement. The one test-only exception is compile-time: when `config :minga, sandbox_test_backend: Module` is set while compiling (only `config/test.exs` does), `select/1` returns that module so suites that exercise unrelated behavior can run without a working Bubblewrap. It is read with `Application.compile_env/3`, so a production release cannot change it at runtime, and the module lives under `test/support`.
+  The one test-only exception is compile-time: when `config :minga, sandbox_test_backend: Module` is set while compiling (only `config/test.exs` does), `select/1` returns that module so suites that exercise unrelated behavior can run without a working Bubblewrap. It is read with `Application.compile_env/3`, so a production release cannot change it at runtime, and the module lives under `test/support`.
   """
 
   alias MingaAgent.Tools.SandboxBackend
@@ -26,7 +26,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   @type select_result :: {:ok, module()} | {:error, refusal(), String.t()}
   @type wrap_result :: {:ok, String.t()} | {:error, {refusal(), String.t()}}
   @type argv_result :: {:ok, [String.t(), ...]} | {:error, {refusal(), String.t()}}
-  @type option :: {:backend, module()} | {:fail_if_unavailable, boolean()}
+  @type option :: {:backend, module()} | {:fail_if_unavailable, boolean()} | {:enabled, boolean()}
 
   @doc """
   Returns the sandbox backend module for the current OS.
@@ -41,11 +41,24 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
     end
   end
 
-  @doc "Selects the OS backend and wraps a shell command string in one step."
+  @doc """
+  Wraps a shell command string in one step.
+
+  A command matching the policy's `excluded_commands` is wrapped for unconfined execution.
+  """
   @spec wrap(SandboxPolicy.t(), String.t(), [option()]) :: wrap_result()
   def wrap(%SandboxPolicy{} = policy, command, opts \\ []) when is_binary(command) do
-    with {:ok, argv} <- wrap_argv(policy, ["/bin/sh", "-c", command], opts) do
-      {:ok, SandboxBackend.shell_join(argv)}
+    cond do
+      not enabled?(opts) ->
+        {:ok, command}
+
+      SandboxPolicy.excluded_command?(policy, command) ->
+        {:ok, SandboxBackend.shell_join(unconfined_argv(policy, ["/bin/sh", "-c", command]))}
+
+      true ->
+        with {:ok, argv} <- wrap_argv(policy, ["/bin/sh", "-c", command], opts) do
+          {:ok, SandboxBackend.shell_join(argv)}
+        end
     end
   end
 
@@ -56,6 +69,11 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   """
   @spec wrap_argv(SandboxPolicy.t(), [String.t(), ...], [option()]) :: argv_result()
   def wrap_argv(%SandboxPolicy{} = policy, [_ | _] = argv, opts \\ []) do
+    if enabled?(opts), do: confine_argv(policy, argv, opts), else: {:ok, argv}
+  end
+
+  @spec confine_argv(SandboxPolicy.t(), [String.t(), ...], [option()]) :: argv_result()
+  defp confine_argv(policy, argv, opts) do
     case select(opts) do
       {:ok, backend} ->
         backend_result(backend.wrap_argv(policy, argv), backend)
@@ -80,9 +98,31 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   """
   @spec unavailable_reason([option()]) :: String.t() | nil
   def unavailable_reason(opts \\ []) do
-    case select(opts) do
-      {:ok, _backend} -> nil
-      {:error, _reason, message} -> message
+    if enabled?(opts) do
+      case select(opts) do
+        {:error, _reason, message} -> message
+        _available -> nil
+      end
+    end
+  end
+
+  @doc """
+  True when `command` really runs under the sandbox: the sandbox is on, a backend is available and no exclusion covers the command.
+
+  Denial notices are only truthful for a confined command.
+  """
+  @spec confined?(SandboxPolicy.t(), String.t(), [option()]) :: boolean()
+  def confined?(%SandboxPolicy{} = policy, command, opts \\ []) do
+    enabled?(opts) and unavailable_reason(opts) == nil and
+      not SandboxPolicy.excluded_command?(policy, command)
+  end
+
+  @doc "True when the sandbox is switched on (`:agent_sandbox_enabled`). Off, no command is wrapped."
+  @spec enabled?([option()]) :: boolean()
+  def enabled?(opts \\ []) do
+    case Keyword.fetch(opts, :enabled) do
+      {:ok, value} -> value
+      :error -> configured_flag(:agent_sandbox_enabled)
     end
   end
 
@@ -91,15 +131,15 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   def fail_if_unavailable?(opts \\ []) do
     case Keyword.fetch(opts, :fail_if_unavailable) do
       {:ok, value} -> value
-      :error -> configured_fail_if_unavailable?()
+      :error -> configured_flag(:agent_sandbox_fail_if_unavailable)
     end
   end
 
-  @spec configured_fail_if_unavailable?() :: boolean()
-  defp configured_fail_if_unavailable? do
-    Minga.Config.get(:agent_sandbox_fail_if_unavailable) == true
+  @spec configured_flag(atom()) :: boolean()
+  defp configured_flag(option) do
+    Minga.Config.get(option) == true
   rescue
-    # The Options agent is not started (a bare unit test). Refusal is opt-in.
+    # The Options agent is not started (a bare unit test). Both flags are opt-in.
     _error -> false
   catch
     :exit, _reason -> false

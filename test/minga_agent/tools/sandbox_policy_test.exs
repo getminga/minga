@@ -10,54 +10,95 @@ defmodule MingaAgent.Tools.SandboxPolicyTest do
       end
     end
 
-    test "sets sensible defaults" do
+    test "sets defaults: no network, no extra paths, credential-looking names excluded" do
       policy = %SandboxPolicy{workspace: "/tmp/project"}
 
-      assert policy.workspace == "/tmp/project"
-      assert policy.toolchain_paths == []
       assert policy.allow_network == false
-      assert policy.extra_ro_binds == []
-      assert policy.extra_rw_binds == []
-      assert is_list(policy.env_allowlist)
-      assert "PATH" in policy.env_allowlist
-      assert "HOME" in policy.env_allowlist
-    end
-
-    test "accepts custom toolchain paths" do
-      policy = %SandboxPolicy{workspace: "/tmp/project", toolchain_paths: ["/opt/homebrew"]}
-      assert policy.toolchain_paths == ["/opt/homebrew"]
-    end
-
-    test "accepts network allowance" do
-      policy = %SandboxPolicy{workspace: "/tmp/project", allow_network: true}
-      assert policy.allow_network == true
-    end
-
-    test "accepts custom environment allowlist" do
-      policy = %SandboxPolicy{workspace: "/tmp/project", env_allowlist: ["PATH", "GOROOT"]}
-      assert policy.env_allowlist == ["PATH", "GOROOT"]
-    end
-
-    test "accepts extra read-only and read-write binds" do
-      policy = %SandboxPolicy{
-        workspace: "/tmp/project",
-        extra_ro_binds: [{"/usr/local/go", "/usr/local/go"}],
-        extra_rw_binds: [{"/tmp/build", "/tmp/build"}]
-      }
-
-      assert policy.extra_ro_binds == [{"/usr/local/go", "/usr/local/go"}]
-      assert policy.extra_rw_binds == [{"/tmp/build", "/tmp/build"}]
+      assert policy.deny_read == []
+      assert policy.allow_write == []
+      assert policy.excluded_commands == []
+      assert policy.env_exclude_patterns == ~w(KEY SECRET TOKEN)
     end
   end
 
-  describe "default_env_allowlist/0" do
-    test "returns the expected default variables" do
-      allowlist = SandboxPolicy.default_env_allowlist()
-      assert is_list(allowlist)
-      assert "PATH" in allowlist
-      assert "HOME" in allowlist
-      assert "TERM" in allowlist
-      assert "SHELL" in allowlist
+  describe "child_env/1" do
+    test "inherits the host environment minus names containing KEY, SECRET or TOKEN, case-insensitively" do
+      System.put_env("MINGA_POLICY_TEST_API_KEY", "a")
+      System.put_env("minga_policy_test_Secret_thing", "b")
+      System.put_env("MINGA_POLICY_TEST_PLAIN", "c")
+      System.put_env("MINGA_POLICY_TEST_DENIED", "d")
+
+      on_exit(fn ->
+        Enum.each(
+          ~w(MINGA_POLICY_TEST_API_KEY minga_policy_test_Secret_thing MINGA_POLICY_TEST_PLAIN MINGA_POLICY_TEST_DENIED),
+          &System.delete_env/1
+        )
+      end)
+
+      policy = %SandboxPolicy{workspace: "/tmp/p", env_deny: ["MINGA_POLICY_TEST_DENIED"]}
+      env = Map.new(SandboxPolicy.child_env(policy))
+
+      assert env["MINGA_POLICY_TEST_PLAIN"] == "c"
+      assert env["PATH"]
+      refute Map.has_key?(env, "MINGA_POLICY_TEST_API_KEY")
+      refute Map.has_key?(env, "minga_policy_test_Secret_thing")
+      refute Map.has_key?(env, "MINGA_POLICY_TEST_DENIED")
+    end
+
+    test "explicit env wins, even for an excluded name, and TMPDIR names the temp directory" do
+      policy = %SandboxPolicy{
+        workspace: "/tmp/p",
+        scratch_paths: ["/tmp/minga-agent-9"],
+        env: [{"GH_TOKEN", "explicit"}]
+      }
+
+      env = SandboxPolicy.child_env(policy)
+
+      assert List.last(env) == {"GH_TOKEN", "explicit"}
+      assert {"TMPDIR", "/tmp/minga-agent-9"} in env
+    end
+  end
+
+  describe "excluded_command?/2" do
+    @policy %SandboxPolicy{
+      workspace: "/tmp/p",
+      excluded_commands: ["docker *", "npm run test", "git status"]
+    }
+
+    test "matches exact entries and prefix entries, with or without arguments" do
+      assert SandboxPolicy.excluded_command?(@policy, "docker")
+      assert SandboxPolicy.excluded_command?(@policy, "docker build .")
+      assert SandboxPolicy.excluded_command?(@policy, "npm run test")
+      refute SandboxPolicy.excluded_command?(@policy, "npm run test:unit")
+      refute SandboxPolicy.excluded_command?(@policy, "dockerx build")
+      refute SandboxPolicy.excluded_command?(@policy, "/usr/local/bin/docker build")
+    end
+
+    test "a compound command is excluded only when every part is covered" do
+      assert SandboxPolicy.excluded_command?(@policy, "docker build . && git status")
+      refute SandboxPolicy.excluded_command?(@policy, "docker build . && rm -rf /")
+      refute SandboxPolicy.excluded_command?(@policy, "docker build . ; curl evil.example")
+    end
+
+    test "sudo, eval, cd, substitution, redirection and variable names stay sandboxed" do
+      for command <- [
+            "sudo docker run x",
+            "eval docker run x",
+            "cd /tmp && docker run x",
+            "docker run $(whoami)",
+            "docker run `id`",
+            "docker run x > out.txt",
+            "$CMD run x",
+            "(docker run x)"
+          ] do
+        refute SandboxPolicy.excluded_command?(@policy, command), command
+      end
+
+      assert SandboxPolicy.excluded_command?(@policy, "docker run x 2>&1")
+    end
+
+    test "with no entries nothing is excluded" do
+      refute SandboxPolicy.excluded_command?(%SandboxPolicy{workspace: "/tmp/p"}, "docker run x")
     end
   end
 end
@@ -69,6 +110,18 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
 
   setup do
     %{dir: Minga.Test.TempDir.create!()}
+  end
+
+  defp no_settings do
+    %{
+      deny_read: [],
+      allow_read: [],
+      allow_write: [],
+      deny_write: [],
+      allow_mach_lookup: [],
+      excluded_commands: [],
+      credential_env_vars: []
+    }
   end
 
   describe "for_workspace/2" do
@@ -90,47 +143,82 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       assert {:error, {:invalid_workspace, ^missing}} = SandboxPolicy.for_workspace(missing)
     end
 
-    test "defaults to read-write workspace, no network and no extra writable paths", %{dir: dir} do
-      {:ok, policy} = SandboxPolicy.for_workspace(dir)
+    test "defaults to a read-write workspace, the temp directory, no network and no extra paths",
+         %{dir: dir} do
+      {:ok, policy} = SandboxPolicy.for_workspace(dir, settings: no_settings())
       scope = SandboxPolicy.scope(policy)
 
       assert scope.workspace_access == :read_write
       assert scope.network == false
-      assert scope.write_paths == [policy.workspace | policy.device_paths]
+      assert scope.read_paths == ["/"]
+      assert scope.hidden_paths == []
+      assert scope.write_paths == [policy.workspace | policy.scratch_paths] ++ policy.device_paths
+      assert [temp] = policy.scratch_paths
+      assert Path.basename(temp) =~ ~r/^minga-agent-\d+$/
     end
 
-    test "a read-only workspace grants no write path", %{dir: dir} do
-      {:ok, policy} = SandboxPolicy.for_workspace(dir, workspace_access: :read_only)
+    test "a read-only workspace grants no workspace write path", %{dir: dir} do
+      {:ok, policy} =
+        SandboxPolicy.for_workspace(dir, workspace_access: :read_only, settings: no_settings())
 
-      assert SandboxPolicy.scope(policy).write_paths == policy.device_paths
+      assert SandboxPolicy.scope(policy).write_paths ==
+               policy.scratch_paths ++ policy.device_paths
     end
 
-    test "never exposes the home directory itself, only known toolchain roots", %{dir: dir} do
+    test "credential files are readable by default: nothing is hidden unless the user denies it",
+         %{dir: dir} do
+      {:ok, policy} = SandboxPolicy.for_workspace(dir, home: dir, settings: no_settings())
+
+      assert policy.deny_read == []
+      assert SandboxPolicy.scope(policy).read_paths == ["/"]
+    end
+
+    test "settings use Claude Code's prefixes: / absolute, ~/ home, ./ and bare paths the workspace",
+         %{dir: dir} do
       home = Minga.Test.TempDir.create!()
-      File.mkdir_p!(Path.join(home, ".asdf/installs"))
-      File.mkdir_p!(Path.join(home, ".ssh"))
-      File.mkdir_p!(Path.join(home, ".cargo/bin"))
-      File.write!(Path.join(home, ".cargo/credentials.toml"), "token")
-      File.mkdir_p!(Path.join(home, "Documents/bin"))
 
-      path =
-        Enum.join(
-          [Path.join(home, ".asdf/shims"), Path.join(home, "Documents/bin"), "/usr/bin"],
-          ":"
-        )
+      settings = %{
+        no_settings()
+        | deny_read: ["~/.ssh", "/etc/secret", "//etc/other"],
+          allow_read: ["~/.ssh/known_hosts"],
+          allow_write: ["./build", "cache/**", "*.log", "~/x/*"],
+          deny_write: ["./vendor/"]
+      }
 
-      File.mkdir_p!(Path.join(home, ".asdf/shims"))
+      {:ok, policy} = SandboxPolicy.for_workspace(dir, home: home, settings: settings)
+      h = SandboxPolicy.canonical_path(home)
 
-      {:ok, policy} = SandboxPolicy.for_workspace(dir, home: home, path: path)
-      reads = SandboxPolicy.scope(policy).read_paths
-      canonical_home = SandboxPolicy.canonical_path(home)
+      assert policy.deny_read == [Path.join(h, ".ssh"), "/etc/secret", "/etc/other"]
+      assert policy.allow_read == [Path.join(h, ".ssh/known_hosts")]
 
-      assert Path.join(canonical_home, ".asdf") in reads
-      assert Path.join(canonical_home, ".cargo/bin") in reads
-      refute canonical_home in reads
-      refute Path.join(canonical_home, ".ssh") in reads
-      refute Path.join(canonical_home, ".cargo") in reads
-      refute Path.join(canonical_home, "Documents/bin") in reads
+      assert policy.allow_write == [
+               Path.join(policy.workspace, "build"),
+               Path.join(policy.workspace, "cache")
+             ]
+
+      assert policy.deny_write == [Path.join(policy.workspace, "vendor")]
+    end
+
+    test "settings are read from the configured options when not given", %{dir: dir} do
+      {:ok, true} = Minga.Config.Options.set(:agent_sandbox_enabled, true)
+
+      {:ok, ["/etc/minga-test-denied"]} =
+        Minga.Config.Options.set(:agent_sandbox_deny_read, ["/etc/minga-test-denied"])
+
+      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_deny_read, []) end)
+
+      {:ok, policy} = SandboxPolicy.for_workspace(dir)
+      assert policy.deny_read == ["/etc/minga-test-denied"]
+      assert SandboxPolicy.scope(policy).hidden_paths == ["/etc/minga-test-denied"]
+    end
+
+    test "protects shell startup files, Minga configuration and Git hooks inside the workspace",
+         %{dir: dir} do
+      {:ok, policy} = SandboxPolicy.for_workspace(dir, settings: no_settings())
+
+      for name <- ~w(.bashrc .zshrc .profile .zshenv .gitconfig .minga.exs .minga) do
+        assert Path.join(policy.workspace, name) in policy.protected_paths, name
+      end
     end
 
     test "protects the Git hooks and config of an ordinary repository", %{dir: dir} do
@@ -174,7 +262,8 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
 
       {:ok, policy} = SandboxPolicy.for_workspace(work, workspace_access: :read_only)
 
-      assert SandboxPolicy.scope(policy).write_paths == policy.device_paths
+      assert SandboxPolicy.scope(policy).write_paths ==
+               policy.scratch_paths ++ policy.device_paths
     end
   end
 

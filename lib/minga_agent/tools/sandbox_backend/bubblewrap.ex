@@ -2,16 +2,14 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   @moduledoc """
   Linux sandbox backend using Bubblewrap (`bwrap`).
 
-  The command runs in fresh mount, PID, IPC and (unless the policy allows network) network namespaces, in its own session. The filesystem the command sees is built from scratch, so anything not bound below does not exist for it:
+  The command runs in fresh mount, PID, IPC and (unless the policy allows network) network namespaces, in its own session. Like Claude Code (https://code.claude.com/docs/en/sandboxing), the whole machine is readable and almost nothing is writable. The mount list, in order (later mounts win):
 
-    1. the policy's scratch paths as in-memory directories (a private `/tmp` and an empty home directory),
-    2. the read-only toolchain paths from the policy (system directories and version-manager roots),
-    3. the workspace, read-write or read-only per the policy,
-    4. explicit extra binds, then the policy's protected paths read-only over the top.
+    1. the entire filesystem read-only (`--ro-bind / /`), with `/proc` and the policy's device nodes on top,
+    2. every writable directory from the policy (the workspace when read-write, the per-user temporary directory, `allow_write` and explicit binds),
+    3. each `deny_read` path hidden (a directory is replaced by an empty in-memory one, a file by `/dev/null`), then each `allow_read` path bound back read-only,
+    4. each protected and `deny_write` path read-only over the top, so a writable directory cannot be used to change them. A protected path that does not exist yet is not bound (`--ro-bind-try`), so a command can still create it.
 
-  Mount order matters: later mounts win, so the temporary directories come first and the workspace may live under `/tmp` or the home directory. On systems where `/bin`, `/lib` and friends are symlinks into `/usr`, the symlinks are recreated instead of bound, because binding the link target would leave `/bin/sh` missing.
-
-  The environment is cleared and rebuilt from the policy allowlist and explicit `env`. Every argument is passed as its own argv element, so paths and values containing spaces or quotes cannot change the command.
+  The environment is cleared and rebuilt from `SandboxPolicy.child_env/1`. Every argument is passed as its own argv element, so paths and values containing spaces or quotes cannot change the command. `allow_mach_lookup` is a macOS setting and is ignored here.
   """
 
   @behaviour MingaAgent.Tools.SandboxBackend
@@ -32,8 +30,22 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
         {:error, :backend_unavailable}
 
       bwrap ->
-        {:ok, [bwrap | build_args(policy)] ++ ["--" | argv]}
+        with :ok <- ensure_temp_dirs(policy) do
+          {:ok, [bwrap | build_args(policy)] ++ ["--" | argv]}
+        end
     end
+  end
+
+  # The per-user temporary directory is the one writable place outside the workspace, so it must exist before it can be mounted.
+  @spec ensure_temp_dirs(SandboxPolicy.t()) :: :ok | {:error, term()}
+  defp ensure_temp_dirs(%SandboxPolicy{scratch_paths: paths}) do
+    Enum.reduce_while(paths, :ok, fn path, :ok ->
+      with :ok <- File.mkdir_p(path), :ok <- File.chmod(path, 0o700) do
+        {:cont, :ok}
+      else
+        {:error, reason} -> {:halt, {:error, {:temp_dir, path, reason}}}
+      end
+    end)
   end
 
   @impl true
@@ -47,68 +59,54 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   @doc "Builds the `bwrap` arguments for a policy, without the command. Pure; exposed for testing."
   @spec build_args(SandboxPolicy.t()) :: [String.t()]
   def build_args(%SandboxPolicy{} = policy) do
-    scratch_mounts(policy) ++
-      toolchain_binds(policy.toolchain_paths) ++
-      workspace_bind(policy) ++
-      extra_binds("--ro-bind", policy.extra_ro_binds) ++
-      extra_binds("--bind", policy.extra_rw_binds) ++
-      protected_binds(policy.protected_paths) ++
-      platform_mounts(policy) ++
+    ["--ro-bind", "/", "/"] ++
+      Enum.flat_map(policy.device_paths, &["--dev", &1]) ++
+      ["--proc", "/proc"] ++
+      write_binds(policy) ++
+      read_denials(policy.deny_read) ++
+      read_reallowances(policy.allow_read) ++
+      read_only_overlays(policy.protected_paths ++ policy.deny_write) ++
       network_flags(policy.allow_network) ++
       ~w(--unshare-pid --unshare-ipc --new-session --die-with-parent) ++
       env_flags(policy)
   end
 
-  # In-memory directories hide everything under them that the policy does not bind back, while giving tools somewhere writable for caches. They come first, so the workspace and toolchain binds can sit under them.
-  @spec scratch_mounts(SandboxPolicy.t()) :: [String.t()]
-  defp scratch_mounts(%SandboxPolicy{scratch_paths: paths}) do
-    Enum.flat_map(paths, &["--tmpfs", &1])
+  @spec write_binds(SandboxPolicy.t()) :: [String.t()]
+  defp write_binds(policy) do
+    policy
+    |> SandboxPolicy.write_binds()
+    |> Enum.filter(fn {source, _destination} ->
+      File.exists?(SandboxPolicy.canonical_path(source))
+    end)
+    |> Enum.flat_map(fn {source, destination} ->
+      ["--bind", SandboxPolicy.canonical_path(source), destination]
+    end)
   end
 
-  # `/proc` and the device nodes need their own mount types; any other platform read root is a plain read-only bind.
-  @spec platform_mounts(SandboxPolicy.t()) :: [String.t()]
-  defp platform_mounts(%SandboxPolicy{platform_read_roots: roots, device_paths: devices}) do
-    Enum.flat_map(roots, fn
-      "/proc" -> ["--proc", "/proc"]
-      root -> existing_bind("--ro-bind", root)
-    end) ++ Enum.flat_map(devices, &["--dev", &1])
-  end
-
-  @spec toolchain_binds([String.t()]) :: [String.t()]
-  defp toolchain_binds([]), do: toolchain_binds(SandboxPolicy.system_roots())
-
-  defp toolchain_binds(paths) do
+  # A directory becomes an empty in-memory one and a file becomes `/dev/null`, so the path still exists and fails quietly. A path that does not exist has nothing to hide.
+  @spec read_denials([String.t()]) :: [String.t()]
+  defp read_denials(paths) do
     Enum.flat_map(paths, fn path ->
-      case File.read_link(path) do
-        {:ok, target} -> ["--symlink", target, path]
-        {:error, _reason} -> existing_bind("--ro-bind", path)
+      cond do
+        File.dir?(path) -> ["--tmpfs", path]
+        File.exists?(path) -> ["--ro-bind", "/dev/null", path]
+        true -> []
       end
     end)
   end
 
-  @spec existing_bind(String.t(), String.t()) :: [String.t()]
-  defp existing_bind(flag, path) do
-    if File.exists?(path), do: [flag, path, path], else: []
-  end
-
-  @spec workspace_bind(SandboxPolicy.t()) :: [String.t()]
-  defp workspace_bind(%SandboxPolicy{workspace: workspace, workspace_access: :read_write}),
-    do: ["--bind", workspace, workspace]
-
-  defp workspace_bind(%SandboxPolicy{workspace: workspace, workspace_access: :read_only}),
-    do: ["--ro-bind", workspace, workspace]
-
-  @spec extra_binds(String.t(), [SandboxPolicy.bind()]) :: [String.t()]
-  defp extra_binds(flag, binds) do
-    Enum.flat_map(binds, fn {source, destination} ->
-      [flag, SandboxPolicy.canonical_path(source), destination]
+  # Re-binding from the host after the denial puts the real content back, read-only.
+  @spec read_reallowances([String.t()]) :: [String.t()]
+  defp read_reallowances(paths) do
+    Enum.flat_map(paths, fn path ->
+      if File.exists?(path), do: ["--ro-bind", path, path], else: []
     end)
   end
 
   # `--ro-bind-try` skips a missing path, such as a repository without a `hooks` directory.
-  @spec protected_binds([String.t()]) :: [String.t()]
-  defp protected_binds(paths) do
-    Enum.flat_map(paths, fn path -> ["--ro-bind-try", path, path] end)
+  @spec read_only_overlays([String.t()]) :: [String.t()]
+  defp read_only_overlays(paths) do
+    Enum.flat_map(Enum.uniq(paths), fn path -> ["--ro-bind-try", path, path] end)
   end
 
   @spec network_flags(boolean()) :: [String.t()]

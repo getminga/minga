@@ -14,48 +14,67 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
     |> Enum.find_index(&(&1 == [flag, value]))
   end
 
+  defp chunks(policy), do: Enum.chunk_every(args(policy), 3, 1, :discard)
+
   describe "build_args/1" do
-    test "mounts the workspace read-write and the toolchain read-only" do
-      policy = %SandboxPolicy{workspace: "/work/project", toolchain_paths: ["/opt/toolchain"]}
+    test "starts from the whole machine read-only, then mounts the workspace read-write" do
+      policy = %SandboxPolicy{workspace: "/work/project"}
       args = args(policy)
 
-      assert "--bind" in args
-
-      assert Enum.chunk_every(args, 3, 1, :discard)
-             |> Enum.member?(["--bind", "/work/project", "/work/project"])
+      assert Enum.take(args, 3) == ["--ro-bind", "/", "/"]
+      assert ["--proc", "/proc"] in Enum.chunk_every(args, 2, 1, :discard)
     end
 
     test "mounts a read-only workspace without a writable bind" do
       policy = %SandboxPolicy{workspace: "/work/project", workspace_access: :read_only}
 
-      assert Enum.chunk_every(args(policy), 3, 1, :discard)
-             |> Enum.member?(["--ro-bind", "/work/project", "/work/project"])
-
-      refute "--bind" in args(policy)
+      refute Enum.any?(chunks(policy), &match?(["--bind", _, "/work/project"], &1))
     end
 
-    test "creates temporary directories before binds so a workspace under /tmp or home stays visible" do
-      policy = %SandboxPolicy{workspace: "/tmp/project", home: "/tmp", scratch_paths: ["/tmp"]}
-      args = args(policy)
+    test "binds only the policy's writable directories, and only when they exist" do
+      dir = Minga.Test.TempDir.create!()
+      missing = Path.join(dir, "missing")
 
-      tmpfs = index_of(args, "--tmpfs", "/tmp")
-      workspace = Enum.find_index(args, &(&1 == "--bind"))
+      policy = %SandboxPolicy{
+        workspace: dir,
+        allow_write: [missing],
+        extra_rw_binds: [{dir, dir}],
+        scratch_paths: [dir]
+      }
 
-      assert tmpfs < workspace
+      binds = for ["--bind", source, destination] <- chunks(policy), do: {source, destination}
+
+      assert {dir, dir} in binds
+      refute Enum.any?(binds, fn {_source, destination} -> destination == missing end)
     end
 
-    test "recreates a symlinked system directory instead of binding its target" do
-      root = Minga.Test.TempDir.create!()
-      File.mkdir_p!(Path.join(root, "real"))
-      File.ln_s!("real", Path.join(root, "link"))
+    test "hides a denied directory and a denied file, then re-allows a path inside the region" do
+      dir = Minga.Test.TempDir.create!()
+      denied = Path.join(dir, "secrets")
+      file = Path.join(dir, "token")
+      File.mkdir_p!(Path.join(denied, "public"))
+      File.write!(file, "x")
+      File.write!(Path.join(denied, "public/ok.txt"), "ok")
 
       policy = %SandboxPolicy{
         workspace: "/work/project",
-        toolchain_paths: [Path.join(root, "link")]
+        deny_read: [denied, file, Path.join(dir, "absent")],
+        allow_read: [Path.join(denied, "public")]
       }
 
-      assert Enum.chunk_every(args(policy), 3, 1, :discard)
-             |> Enum.member?(["--symlink", "real", Path.join(root, "link")])
+      args = args(policy)
+
+      assert index_of(args, "--tmpfs", denied)
+      assert ["--ro-bind", "/dev/null", file] in chunks(policy)
+      refute Enum.member?(args, Path.join(dir, "absent"))
+
+      reallow =
+        Enum.find_index(
+          chunks(policy),
+          &(&1 == ["--ro-bind", Path.join(denied, "public"), Path.join(denied, "public")])
+        )
+
+      assert index_of(args, "--tmpfs", denied) < reallow
     end
 
     test "denies network by default and shares it only when the policy allows" do
@@ -75,10 +94,13 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
       end
     end
 
-    test "clears the environment, then sets only allowlisted and explicit variables" do
+    test "clears the environment, then sets the policy environment minus excluded names" do
+      System.put_env("MINGA_BWRAP_TEST_API_KEY", "hunter2")
+      on_exit(fn -> System.delete_env("MINGA_BWRAP_TEST_API_KEY") end)
+
       policy = %SandboxPolicy{
         workspace: "/work/project",
-        env_allowlist: ["PATH", "MINGA_BWRAP_TEST_UNSET"],
+        scratch_paths: ["/tmp/minga-agent-1"],
         env: [{"EXPLICIT", "1"}]
       }
 
@@ -87,47 +109,49 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
       assert "--clearenv" in args
       assert index_of(args, "--setenv", "PATH") != nil
       assert index_of(args, "--setenv", "EXPLICIT") != nil
-      refute "MINGA_BWRAP_TEST_UNSET" in args
-      refute index_of(args, "--setenv", "XDG_DATA_HOME")
+
+      assert ["--setenv", "TMPDIR", "/tmp/minga-agent-1"] in Enum.chunk_every(
+               args,
+               3,
+               1,
+               :discard
+             )
+
+      refute index_of(args, "--setenv", "MINGA_BWRAP_TEST_API_KEY")
     end
 
-    test "keeps protected paths read-only over a writable bind, and tolerates a missing one" do
+    test "keeps protected and deny_write paths read-only over a writable bind, and tolerates a missing one" do
+      dir = Minga.Test.TempDir.create!()
+
       policy = %SandboxPolicy{
-        workspace: "/work/project",
-        protected_paths: ["/work/project/.git/hooks"]
+        workspace: dir,
+        protected_paths: [Path.join(dir, ".git/hooks")],
+        deny_write: [Path.join(dir, "vendor")]
       }
 
-      args = args(policy)
+      chunks = chunks(policy)
+      hooks = Path.join(dir, ".git/hooks")
 
-      assert Enum.chunk_every(args, 3, 1, :discard)
-             |> Enum.member?([
-               "--ro-bind-try",
-               "/work/project/.git/hooks",
-               "/work/project/.git/hooks"
-             ])
+      assert ["--ro-bind-try", hooks, hooks] in chunks
+      assert ["--ro-bind-try", Path.join(dir, "vendor"), Path.join(dir, "vendor")] in chunks
 
-      assert Enum.find_index(args, &(&1 == "--bind")) <
-               Enum.find_index(args, &(&1 == "--ro-bind-try"))
+      assert Enum.find_index(chunks, &match?(["--bind", ^dir, ^dir], &1)) <
+               Enum.find_index(chunks, &match?(["--ro-bind-try", _, _], &1))
     end
 
-    test "includes extra read-only and read-write binds" do
-      policy = %SandboxPolicy{
-        workspace: "/work/project",
-        extra_ro_binds: [{"/opt/go", "/opt/go"}],
-        extra_rw_binds: [{"/opt/cache", "/opt/cache"}]
-      }
+    test "ignores allow_mach_lookup, which is a macOS setting" do
+      with_lookup =
+        args(%SandboxPolicy{workspace: "/work", allow_mach_lookup: ["com.example.svc"]})
 
-      chunks = Enum.chunk_every(args(policy), 3, 1, :discard)
-
-      assert ["--ro-bind", "/opt/go", "/opt/go"] in chunks
-      assert ["--bind", "/opt/cache", "/opt/cache"] in chunks
+      assert with_lookup == args(%SandboxPolicy{workspace: "/work"})
     end
   end
 
   describe "wrap_argv/2" do
     test "keeps every argument as its own element, so quoting cannot change the command" do
       if Bubblewrap.available?() do
-        workspace = "/work/it's a \"project\"; rm -rf"
+        workspace = Path.join(Minga.Test.TempDir.create!(), "it's a \"project\"; rm -rf")
+        File.mkdir_p!(workspace)
         policy = %SandboxPolicy{workspace: workspace}
 
         assert {:ok, argv} = Bubblewrap.wrap_argv(policy, ["/bin/sh", "-c", "echo 'hi'; exit 3"])
@@ -148,11 +172,13 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
   describe "wrap_command/2" do
     test "shell-escapes every argument, including paths with quotes and the command itself" do
       if Bubblewrap.available?() do
-        policy = %SandboxPolicy{workspace: "/work/it's here"}
+        workspace = Path.join(Minga.Test.TempDir.create!(), "it's here")
+        File.mkdir_p!(workspace)
+        policy = %SandboxPolicy{workspace: workspace}
 
         assert {:ok, wrapped} = Bubblewrap.wrap_command(policy, "echo 'hello world'")
 
-        assert wrapped =~ "'/work/it'\\''s here'"
+        assert wrapped =~ "/it'\\''s here'"
         assert wrapped =~ "'/bin/sh' '-c' 'echo '\\''hello world'\\'''"
       end
     end

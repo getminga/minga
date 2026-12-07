@@ -105,6 +105,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.Tools.JobOwner
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Providers.Native.ReqLLMAdapter
   alias ReqLLM.Context
 
@@ -3844,7 +3845,9 @@ defmodule MingaAgent.Session do
     :agent_tool_permissions,
     :agent_tool_approval,
     :agent_destructive_tools,
-    :agent_sandbox_fail_if_unavailable
+    :agent_sandbox_enabled,
+    :agent_sandbox_fail_if_unavailable,
+    :agent_sandbox_excluded_commands
   ]
 
   @spec prepare_tool_invocation(state(), Invocation.t(), pid()) :: {:reply, term(), state()}
@@ -3874,7 +3877,15 @@ defmodule MingaAgent.Session do
 
       entries = Map.put(state.tool_authority.invocations, key, entry)
       authority = %{state.tool_authority | invocations: entries}
-      state = announce_sandbox_fallback(%{state | tool_authority: authority}, spec, values)
+
+      state =
+        announce_sandbox_fallback(
+          %{state | tool_authority: authority},
+          spec,
+          invocation.arguments,
+          values
+        )
+
       {:reply, {:ok, requirement}, state}
     else
       true -> {:reply, {:refused, :duplicate_invocation}, state}
@@ -3884,16 +3895,18 @@ defmodule MingaAgent.Session do
   end
 
   # Tells the user, once per session, that agent commands are running without the sandbox. It goes to the transcript (the agent surface) and to *Messages*, even when a rule or `:none` approval means no prompt follows.
-  @spec announce_sandbox_fallback(state(), ToolSpec.t(), map()) :: state()
-  defp announce_sandbox_fallback(%{sandbox_fallback_announced?: true} = state, _spec, _values),
-    do: state
+  @spec announce_sandbox_fallback(state(), ToolSpec.t(), map(), map()) :: state()
+  defp announce_sandbox_fallback(
+         %{sandbox_fallback_announced?: true} = state,
+         _spec,
+         _args,
+         _values
+       ),
+       do: state
 
-  defp announce_sandbox_fallback(state, spec, values) do
-    case sandbox_fallback_reason(spec, values) do
-      nil ->
-        state
-
-      reason ->
+  defp announce_sandbox_fallback(state, spec, args, values) do
+    case unconfined_run(spec, args, values) do
+      {:unavailable, reason} ->
         message =
           "Agent commands are running without the sandbox. #{reason} Each command that needs it asks for approval first. Set agent_sandbox_fail_if_unavailable to refuse them instead."
 
@@ -3903,6 +3916,9 @@ defmodule MingaAgent.Session do
         |> append_error_message_once(message)
         |> notify_messages_changed()
         |> broadcast({:warning, message})
+
+      _confined_or_excluded ->
+        state
     end
   end
 
@@ -4297,8 +4313,8 @@ defmodule MingaAgent.Session do
        )
        when (is_map(permissions) or is_nil(permissions)) and
               approval in [:none, :all, :destructive] and is_list(destructive) do
-    # A command-backed tool that would run unconfined is treated as destructive, so it asks under `:destructive` even when it only reads. `:none` still means no prompts, and an explicit per-tool permission still wins.
-    unconfined? = sandbox_fallback_reason(spec, values) != nil
+    # A command-backed tool that would run unconfined (sandbox unavailable, or the shell command is excluded) is treated as destructive, so it asks under `:destructive` even when it only reads. `:none` still means no prompts, and an explicit per-tool permission still wins.
+    unconfined? = unconfined_run(spec, args, values) != nil
     destructive_call? = unconfined? or MingaAgent.Tools.destructive?(spec.name, args, destructive)
 
     case {state.tool_authority.read_only?, TurnExecution.mode(state.turn_execution)} do
@@ -4319,14 +4335,43 @@ defmodule MingaAgent.Session do
 
   defp authorize_invocation(_state, _spec, _args, _invalid), do: {:error, :options_unavailable}
 
-  # Why this call would run without the sandbox, or `nil` when it is confined, refused, or not command-backed.
-  @spec sandbox_fallback_reason(ToolSpec.t(), map()) :: String.t() | nil
-  defp sandbox_fallback_reason(spec, values) do
-    if MingaAgent.Tools.command_backed?(spec.name) and
-         Map.get(values, :agent_sandbox_fail_if_unavailable) != true do
-      SandboxResolver.unavailable_reason()
+  # How this call would run without the sandbox: `{:unavailable, reason}` when no backend can confine it and the user has not asked for refusal, `:excluded` when it is a shell command the user listed in `:agent_sandbox_excluded_commands`, and `nil` when it is confined, refused, not command-backed, or the sandbox is off.
+  @spec unconfined_run(ToolSpec.t(), map(), map()) :: {:unavailable, String.t()} | :excluded | nil
+  defp unconfined_run(spec, args, values) do
+    cond do
+      Map.get(values, :agent_sandbox_enabled) != true ->
+        nil
+
+      not MingaAgent.Tools.command_backed?(spec.name) ->
+        nil
+
+      excluded_shell?(spec, args, values) ->
+        :excluded
+
+      Map.get(values, :agent_sandbox_fail_if_unavailable) == true ->
+        nil
+
+      reason = SandboxResolver.unavailable_reason() ->
+        {:unavailable, reason}
+
+      true ->
+        nil
     end
   end
+
+  @spec excluded_shell?(ToolSpec.t(), map(), map()) :: boolean()
+  defp excluded_shell?(%ToolSpec{name: "shell"}, %{"command" => command}, values)
+       when is_binary(command) do
+    SandboxPolicy.excluded_command?(
+      %SandboxPolicy{
+        workspace: "/",
+        excluded_commands: Map.get(values, :agent_sandbox_excluded_commands, [])
+      },
+      command
+    )
+  end
+
+  defp excluded_shell?(_spec, _args, _values), do: false
 
   @spec tool_policy(ToolSpec.t(), map() | nil, atom(), boolean()) ::
           {:ok, :ready | :approval_required} | {:error, term()}

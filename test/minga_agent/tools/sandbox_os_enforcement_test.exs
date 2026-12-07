@@ -43,8 +43,30 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
     workspace = Minga.Test.TempDir.create!()
     outside = Minga.Test.TempDir.create!()
     File.write!(Path.join(outside, "secret.txt"), @secret)
-    {:ok, policy} = SandboxPolicy.for_workspace(workspace)
+    {:ok, policy} = SandboxPolicy.for_workspace(workspace, settings: settings(%{}))
     %{workspace: workspace, outside: outside, policy: policy}
+  end
+
+  defp settings(overrides) do
+    Map.merge(
+      %{
+        deny_read: [],
+        allow_read: [],
+        allow_write: [],
+        deny_write: [],
+        allow_mach_lookup: [],
+        excluded_commands: [],
+        credential_env_vars: []
+      },
+      Map.new(overrides)
+    )
+  end
+
+  defp policy!(ctx, overrides \\ [], opts \\ []) do
+    {:ok, policy} =
+      SandboxPolicy.for_workspace(ctx.workspace, [settings: settings(overrides)] ++ opts)
+
+    policy
   end
 
   defp run(command, ctx, opts \\ []) do
@@ -81,35 +103,91 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       assert output =~ "nothing was rolled back"
     end
 
-    test "private files outside the workspace cannot be read", ctx do
-      secret = Path.join(ctx.outside, "secret.txt")
-
-      assert {:ok, output} = run("cat #{secret}", ctx)
-
-      refute output =~ @secret
-      assert output =~ "[exit code:"
-    end
-
-    test "the user's home directory credentials are not readable", ctx do
-      home = System.user_home!()
+    test "files outside the workspace are readable by default, credential files included", ctx do
+      ssh = Path.join(ctx.outside, ".ssh")
+      File.mkdir_p!(ssh)
+      File.write!(Path.join(ssh, "id_ed25519"), "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n")
 
       assert {:ok, output} =
                run(
-                 "cat #{home}/.ssh/id_rsa #{home}/.ssh/id_ed25519 #{home}/.aws/credentials #{home}/.netrc 2>&1; true",
+                 "cat #{Path.join(ctx.outside, "secret.txt")} #{Path.join(ssh, "id_ed25519")}",
                  ctx
                )
 
-      refute output =~ "PRIVATE KEY"
-      refute output =~ "aws_secret_access_key"
+      assert output =~ @secret
+      assert output =~ "PRIVATE KEY"
     end
 
-    test "a symlink in the workspace cannot reach a file outside it", ctx do
+    test "a deny_read path is refused, and allow_read re-opens one path inside it", ctx do
+      region = Path.join(ctx.outside, "region")
+      File.mkdir_p!(Path.join(region, "open"))
+      File.write!(Path.join(region, "closed.txt"), @secret)
+      File.write!(Path.join(region, "open/ok.txt"), "allowed")
+
+      policy =
+        policy!(ctx, deny_read: [region], allow_read: [Path.join(region, "open")])
+
+      assert {:ok, denied} = run("cat #{region}/closed.txt", ctx, policy: policy)
+      refute denied =~ @secret
+      assert denied =~ "[exit code:"
+
+      assert {:ok, reopened} = run("cat #{region}/open/ok.txt", ctx, policy: policy)
+      assert reopened =~ "allowed"
+    end
+
+    test "a deny_read file is refused too", ctx do
+      secret = Path.join(ctx.outside, "secret.txt")
+      policy = policy!(ctx, deny_read: [secret])
+
+      assert {:ok, output} = run("cat #{secret}", ctx, policy: policy)
+
+      refute output =~ @secret
+    end
+
+    test "allow_write opens one extra path, and nothing else outside the workspace", ctx do
+      extra = Path.join(ctx.outside, "extra")
+      File.mkdir_p!(extra)
+      policy = policy!(ctx, allow_write: [extra])
+
+      assert {:ok, ""} = run("echo ok > #{extra}/new.txt", ctx, policy: policy)
+      assert File.read!(Path.join(extra, "new.txt")) == "ok\n"
+
+      assert {:ok, output} = run("echo no > #{ctx.outside}/other.txt", ctx, policy: policy)
+      refute File.exists?(Path.join(ctx.outside, "other.txt"))
+      assert output =~ "[exit code:"
+    end
+
+    test "deny_write protects a path inside the writable workspace", ctx do
+      File.mkdir_p!(Path.join(ctx.workspace, "vendor"))
+      File.write!(Path.join(ctx.workspace, "vendor/lib.txt"), "original")
+      policy = policy!(ctx, deny_write: ["./vendor"])
+
+      assert {:ok, output} =
+               run("echo changed > vendor/lib.txt; echo fine > other.txt", ctx, policy: policy)
+
+      assert File.read!(Path.join(ctx.workspace, "vendor/lib.txt")) == "original"
+      assert File.read!(Path.join(ctx.workspace, "other.txt")) == "fine\n"
+      assert output =~ "Read-only file system"
+    end
+
+    test "only the per-user temp directory is writable outside the workspace", ctx do
+      assert {:ok, output} =
+               run("echo $TMPDIR; echo t > $TMPDIR/scratch.txt && cat $TMPDIR/scratch.txt", ctx)
+
+      assert output =~ "minga-agent-"
+      assert output =~ "\nt"
+
+      marker = "minga-test-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = run("echo no > /tmp/#{marker}", ctx)
+      refute File.exists?(Path.join("/tmp", marker))
+    end
+
+    test "a symlink in the workspace cannot be used to write a file outside it", ctx do
       secret = Path.join(ctx.outside, "secret.txt")
       File.ln_s!(secret, Path.join(ctx.workspace, "link"))
 
-      assert {:ok, output} = run("cat link; echo overwritten > link", ctx)
+      assert {:ok, _output} = run("echo overwritten > link", ctx)
 
-      refute output =~ @secret
       assert File.read!(secret) == @secret
     end
 
@@ -131,6 +209,27 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
       refute File.exists?(Path.join(ctx.workspace, "blocked.txt"))
       assert output =~ "[exit code:"
+    end
+
+    test "shell startup files, .minga.exs and .minga/ stay read-only inside the workspace", ctx do
+      File.write!(Path.join(ctx.workspace, ".bashrc"), "original\n")
+      File.write!(Path.join(ctx.workspace, ".minga.exs"), "original\n")
+      File.mkdir_p!(Path.join(ctx.workspace, ".minga"))
+      File.write!(Path.join(ctx.workspace, ".minga/skill.md"), "original\n")
+      policy = policy!(ctx)
+
+      assert {:ok, _output} =
+               run(
+                 "echo x >> .bashrc; echo x >> .minga.exs; echo x >> .minga/skill.md; echo ok > ordinary.txt",
+                 ctx,
+                 policy: policy
+               )
+
+      for file <- [".bashrc", ".minga.exs", ".minga/skill.md"] do
+        assert File.read!(Path.join(ctx.workspace, file)) == "original\n", file
+      end
+
+      assert File.exists?(Path.join(ctx.workspace, "ordinary.txt"))
     end
 
     test "Git hooks and config stay read-only so a command cannot plant code for later", ctx do
@@ -204,18 +303,34 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   end
 
   describe "environment and descriptors" do
-    test "host environment variables outside the allowlist do not reach the command", ctx do
-      # The test profile (config/test.exs) gives this BEAM a private XDG_DATA_HOME, standing in for a host credential.
-      assert System.get_env("XDG_DATA_HOME")
+    test "the host environment is inherited, minus names that look like credentials", ctx do
+      System.put_env("MINGA_OS_TEST_PLAIN", "visible")
+      System.put_env("MINGA_OS_TEST_API_KEY", "hunter2")
+      System.put_env("MINGA_OS_TEST_LISTED", "listed")
 
-      assert {:ok, output} = run("env; echo \"xdg=[$XDG_DATA_HOME]\"", ctx)
+      on_exit(fn ->
+        Enum.each(
+          ~w(MINGA_OS_TEST_PLAIN MINGA_OS_TEST_API_KEY MINGA_OS_TEST_LISTED),
+          &System.delete_env/1
+        )
+      end)
 
-      refute output =~ "XDG_DATA_HOME="
-      assert output =~ "xdg=[]"
+      policy = policy!(ctx, credential_env_vars: ["MINGA_OS_TEST_LISTED"])
+
+      assert {:ok, output} =
+               run(
+                 "echo plain=[$MINGA_OS_TEST_PLAIN] key=[$MINGA_OS_TEST_API_KEY] listed=[$MINGA_OS_TEST_LISTED]",
+                 ctx,
+                 policy: policy
+               )
+
+      assert output =~ "plain=[visible]"
+      assert output =~ "key=[]"
+      assert output =~ "listed=[]"
     end
 
-    test "only the allowlist and explicit env are visible", ctx do
-      {:ok, policy} = SandboxPolicy.for_workspace(ctx.workspace, env: [{"EXPLICIT_VAR", "yes"}])
+    test "explicit env is visible and normalized for usability", ctx do
+      policy = policy!(ctx, [], env: [{"EXPLICIT_VAR", "yes"}])
 
       assert {:ok, output} = run("echo explicit=$EXPLICIT_VAR pager=$PAGER", ctx, policy: policy)
 
@@ -241,9 +356,22 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       assert output =~ "runtime-ok"
     end
 
+    test "an excluded command runs outside the sandbox, a similar one does not", ctx do
+      policy = policy!(ctx, excluded_commands: ["touch *"])
+      target = Path.join(ctx.outside, "excluded.txt")
+
+      assert {:ok, ""} = run("touch #{target}", ctx, policy: policy)
+      assert File.exists?(target)
+
+      other = Path.join(ctx.outside, "not-excluded.txt")
+      assert {:ok, output} = run("echo no > #{other}", ctx, policy: policy)
+      refute File.exists?(other)
+      assert output =~ "[sandbox:"
+    end
+
     test "git can create a repository and commit inside the workspace", ctx do
       command =
-        "git init -q . && echo hi > file && git add file && git -c user.name=t -c user.email=t@example.com commit -q -m first && git log --oneline | wc -l"
+        "export GIT_CONFIG_GLOBAL=/dev/null; git init -q . && echo hi > file && git add file && git -c user.name=t -c user.email=t@example.com commit -q -m first && git log --oneline | wc -l"
 
       assert {:ok, output} = run(command, ctx)
 

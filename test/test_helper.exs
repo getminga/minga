@@ -151,6 +151,9 @@ Minga.Config.Options.set(:auto_save_delay_ms, 0)
 # Disable agent alerts for editors that read the global options. A test of the alert gives its editor its own options.
 Minga.Config.Options.set(:agent_notifications, false)
 
+# The sandbox is off by default. The suite turns it on so every test that runs a command exercises the sandbox path (a passthrough backend stands in for the OS one); tests of the off state set it back.
+Minga.Config.Options.set(:agent_sandbox_enabled, true)
+
 # Keep test fixture paths out of persisted project history.
 Minga.Config.Options.set(:persist_known_projects, false)
 Minga.Config.Options.set(:persist_recent_files, false)

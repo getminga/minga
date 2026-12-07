@@ -20,7 +20,7 @@ defmodule MingaAgent.Tools.ShellSandboxRefusalTest do
     assert {:error, message} = Shell.execute("touch #{marker}", dir, 5)
 
     assert message =~ "Command not run"
-    assert message =~ "without a sandbox"
+    assert message =~ "does not run agent commands without one"
     refute File.exists?(marker)
   end
 

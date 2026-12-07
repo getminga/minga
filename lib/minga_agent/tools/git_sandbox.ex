@@ -1,12 +1,10 @@
 defmodule MingaAgent.Tools.GitSandbox do
   @moduledoc """
-  Confines the Git commands the agent's Git tools run, while keeping the user's Git configuration working.
+  Confines the Git commands the agent's Git tools run.
 
-  Git in a terminal reads `~/.gitconfig`, the XDG Git directory and whatever those files include (identity, `includeIf` work and personal splits, signing settings). The agent's Git commands see the same files, read-only, so identity and settings come from the user's own configuration. Only the files Git reports as read, plus `ignore`, `attributes` and the allowed-signers file, are bound: not the rest of `~/.config/git`, which may hold a credentials file, and nothing under `~/.ssh` or `~/.gnupg`.
+  The sandbox lets a command read the whole machine, so Git sees the user's own configuration (`~/.gitconfig`, the XDG Git directory and whatever they include) and identity, signing and other settings apply as they do in a terminal. Observing commands (`status`, `diff`, `log`) mount the repository read-only; `stage` and `commit` mount it read-write. See `MingaAgent.Tools.SandboxPolicy` for the rules, including the write-protected `.git/hooks` and `.git/config`.
 
-  Signing is brokered, never exposed. When `commit.gpgsign` is on for a commit, `MingaAgent.Tools.SigningBroker` runs the user's real signing program outside the sandbox for exactly that call, so the private key and any forwarded `ssh-agent` socket stay out of reach of repository hooks.
-
-  Observing commands (`status`, `diff`, `log`) mount the repository read-only; `stage` and `commit` mount it read-write. See `MingaAgent.Tools.SandboxPolicy` for the mounts.
+  Signing goes through `MingaAgent.Tools.SigningBroker` when `commit.gpgsign` is on: the user's real signing program runs outside the sandbox for exactly that call. Credential files are readable by default, as in Claude Code and Codex, so this matters when the user has put the signing key under `:agent_sandbox_deny_read`; then the signature still works and a repository hook still cannot read the key.
   """
 
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
@@ -18,13 +16,18 @@ defmodule MingaAgent.Tools.GitSandbox do
           | {:home, String.t()}
           | {:xdg_config_home, String.t() | nil}
 
-  @forbidden_dirs ~w(.ssh .gnupg .aws .kube .docker)
-
   @doc "Runs `fun` with every Git command it starts confined, or returns the refusal."
   @spec run(String.t(), SandboxPolicy.workspace_access(), [option()], (-> result)) ::
           result | {:error, String.t()}
         when result: var
   def run(git_root, access, opts, fun) when is_function(fun, 0) do
+    if SandboxResolver.enabled?(), do: run_confined(git_root, access, opts, fun), else: fun.()
+  end
+
+  @spec run_confined(String.t(), SandboxPolicy.workspace_access(), [option()], (-> result)) ::
+          result | {:error, String.t()}
+        when result: var
+  defp run_confined(git_root, access, opts, fun) do
     home = opts |> Keyword.get_lazy(:home, &System.user_home!/0) |> SandboxPolicy.canonical_path()
     xdg = Keyword.get_lazy(opts, :xdg_config_home, fn -> System.get_env("XDG_CONFIG_HOME") end)
     host_env = [{"HOME", home}, {"XDG_CONFIG_HOME", xdg}]
@@ -32,7 +35,7 @@ defmodule MingaAgent.Tools.GitSandbox do
     with {:ok, policy} <- build_policy(git_root, access, home, xdg),
          {:ok, broker} <- open_broker(access, git_root, home, host_env) do
       try do
-        policy = with_git_config(policy, git_root, home, xdg, host_env) |> with_broker(broker)
+        policy = with_broker(policy, broker)
         Minga.Git.confined(confinement(policy, opts), fun)
       after
         if broker, do: SigningBroker.close(broker)
@@ -43,14 +46,9 @@ defmodule MingaAgent.Tools.GitSandbox do
   @spec build_policy(String.t(), SandboxPolicy.workspace_access(), String.t(), String.t() | nil) ::
           {:ok, SandboxPolicy.t()} | {:error, String.t()}
   defp build_policy(git_root, access, home, xdg) do
-    case SandboxPolicy.for_workspace(git_root,
-           workspace_access: access,
-           home: home,
-           git_config: :host
-         ) do
+    case SandboxPolicy.for_workspace(git_root, workspace_access: access, home: home) do
       {:ok, policy} ->
-        # Git reads the user's files at these locations, so name them even when the user relies on the default; a backend must not substitute its own.
-        env = [{"HOME", home}, {"XDG_CONFIG_HOME", xdg || Path.join(home, ".config")}]
+        env = [{"HOME", home} | if(xdg, do: [{"XDG_CONFIG_HOME", xdg}], else: [])]
         {:ok, %{policy | env: policy.env ++ env}}
 
       {:error, {:invalid_workspace, path}} ->
@@ -72,72 +70,6 @@ defmodule MingaAgent.Tools.GitSandbox do
         {:error, refusal} -> {:error, SandboxResolver.refusal_message(refusal)}
       end
     end
-  end
-
-  # ── Git configuration ────────────────────────────────────────────────────
-
-  @spec with_git_config(SandboxPolicy.t(), String.t(), String.t(), String.t() | nil, keyword()) ::
-          SandboxPolicy.t()
-  defp with_git_config(policy, git_root, home, xdg, host_env) do
-    binds = config_files(git_root, home, xdg, host_env)
-    %{policy | extra_ro_binds: policy.extra_ro_binds ++ binds}
-  end
-
-  # Each file is bound at the path Git will look it up by, from its real location, because dotfile managers make `~/.gitconfig` a symlink into another directory.
-  @spec config_files(String.t(), String.t(), String.t() | nil, keyword()) :: [
-          SandboxPolicy.bind()
-        ]
-  defp config_files(git_root, home, xdg, host_env) do
-    xdg_git = Path.join(xdg || Path.join(home, ".config"), "git")
-
-    defaults =
-      [Path.join(home, ".gitconfig")] ++
-        Enum.map(~w(config ignore attributes), &Path.join(xdg_git, &1))
-
-    (defaults ++ included_files(git_root, host_env) ++ allowed_signers(git_root, home, host_env))
-    |> Enum.uniq()
-    |> Enum.map(fn path -> {SandboxPolicy.canonical_path(path), Path.expand(path)} end)
-    |> Enum.filter(fn {source, dest} ->
-      File.regular?(source) and under?(dest, home) and not forbidden?(source, home) and
-        not forbidden?(dest, home)
-    end)
-    |> Enum.map(fn {source, dest} -> {source, dest} end)
-  end
-
-  # Every file Git actually read for this repository, found by asking Git itself, so `include.path` and matching `includeIf` entries are followed exactly as a terminal would.
-  @spec included_files(String.t(), keyword()) :: [String.t()]
-  defp included_files(git_root, host_env) do
-    case git(["config", "--list", "--show-origin", "--includes", "-z"], git_root, host_env) do
-      {:ok, output} ->
-        output
-        |> String.split(<<0>>)
-        |> Enum.flat_map(fn
-          "file:" <> path -> [path |> String.split("\n") |> hd()]
-          _other -> []
-        end)
-        |> Enum.reject(&String.starts_with?(&1, git_root <> "/"))
-
-      :error ->
-        []
-    end
-  end
-
-  @spec allowed_signers(String.t(), String.t(), keyword()) :: [String.t()]
-  defp allowed_signers(git_root, home, host_env) do
-    case config_value("gpg.ssh.allowedSignersFile", git_root, host_env) do
-      nil -> []
-      path -> [expand(path, home)]
-    end
-  end
-
-  @spec under?(String.t(), String.t()) :: boolean()
-  defp under?(path, home), do: String.starts_with?(path, home <> "/")
-
-  @spec forbidden?(String.t(), String.t()) :: boolean()
-  defp forbidden?(path, home) do
-    Enum.any?(@forbidden_dirs, fn dir ->
-      String.starts_with?(path, Path.join(home, dir) <> "/")
-    end)
   end
 
   # ── Signing ──────────────────────────────────────────────────────────────
@@ -175,8 +107,7 @@ defmodule MingaAgent.Tools.GitSandbox do
     %{
       policy
       | env: policy.env ++ additions.env,
-        extra_rw_binds: policy.extra_rw_binds ++ additions.rw_binds,
-        extra_ro_binds: policy.extra_ro_binds ++ additions.ro_binds
+        extra_rw_binds: policy.extra_rw_binds ++ additions.rw_binds
     }
   end
 
@@ -215,8 +146,4 @@ defmodule MingaAgent.Tools.GitSandbox do
       _failed -> :error
     end
   end
-
-  @spec expand(String.t(), String.t()) :: String.t()
-  defp expand("~/" <> rest, home), do: Path.join(home, rest)
-  defp expand(path, _home), do: path
 end

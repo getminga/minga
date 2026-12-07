@@ -144,14 +144,13 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
       refute Enum.any?(rest, &String.contains?(&1, "bwrap"))
     end
 
-    test "the unconfined environment is the same one the sandbox would build, credentials excluded",
+    test "the unconfined environment is the one the sandbox would build, credential-looking names excluded",
          %{policy: policy} do
       System.put_env("MINGA_TEST_SECRET_TOKEN", "hunter2")
       on_exit(fn -> System.delete_env("MINGA_TEST_SECRET_TOKEN") end)
 
       {:ok, argv} = Resolver.wrap_argv(policy, ["/usr/bin/env"], fail_if_unavailable: false)
       refute Enum.any?(argv, &String.contains?(&1, "hunter2"))
-      assert "GIT_CONFIG_GLOBAL=/dev/null" in argv
     end
 
     test "wrap/3 renders the unconfined command as a shell string", %{policy: policy} do
@@ -184,6 +183,48 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
       on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_fail_if_unavailable, false) end)
 
       assert {:error, {:backend_unavailable, _}} = Resolver.wrap_argv(policy, ["/bin/true"])
+    end
+  end
+
+  describe "with the sandbox switched off" do
+    setup do
+      {:ok, false} = Minga.Config.Options.set(:agent_sandbox_enabled, false)
+      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_enabled, true) end)
+      :ok
+    end
+
+    test "nothing is wrapped and no unavailability is reported, whatever the backend", %{
+      policy: policy
+    } do
+      unavailable!()
+
+      assert Resolver.unavailable_reason() == nil
+      assert {:ok, ["/bin/echo", "hi"]} = Resolver.wrap_argv(policy, ["/bin/echo", "hi"])
+      assert {:ok, "echo hi"} = Resolver.wrap(policy, "echo hi")
+      refute Resolver.confined?(policy, "echo hi")
+    end
+
+    test "a command runs as it always did: host environment, no sandbox notice", %{
+      workspace: workspace
+    } do
+      System.put_env("MINGA_OFF_TEST_API_KEY", "still-visible")
+      on_exit(fn -> System.delete_env("MINGA_OFF_TEST_API_KEY") end)
+
+      assert {:ok, output} =
+               Shell.execute("echo $MINGA_OFF_TEST_API_KEY; echo x >&2; exit 1", workspace, 5)
+
+      assert output =~ "still-visible"
+
+      assert {:ok, failed} =
+               Shell.execute("echo 'Operation not permitted' >&2; exit 1", workspace, 5)
+
+      refute failed =~ "[sandbox:"
+    end
+
+    test "a policy passed in changes nothing either", %{workspace: workspace, policy: policy} do
+      marker = Path.join(workspace, "ran")
+      assert {:ok, _} = Shell.execute("touch #{marker}", workspace, 5, sandbox: policy)
+      assert File.exists?(marker)
     end
   end
 

@@ -2,22 +2,17 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   @moduledoc """
   macOS sandbox backend using `sandbox-exec` with a Seatbelt (SBPL) profile passed inline with `-p`.
 
-  Every path in the profile comes from the `SandboxPolicy`: the platform read roots, the hidden paths, the scratch directory and the writable devices are the policy's, so `SandboxPolicy.scope/1` states what the profile grants.
-
-  The profile starts from `(deny default)`, so the command and every descendant can do only what it lists:
+  It enforces the same `SandboxPolicy` as the Linux backend, so `SandboxPolicy.scope/1` states what the profile grants. Like Claude Code (https://code.claude.com/docs/en/sandboxing), the whole machine is readable and almost nothing is writable. The profile starts from `(deny default)`, so the command and every descendant can do only what it lists:
 
     1. run programs, fork, signal processes in the same sandbox, and read system information and the notification shared memory,
-    2. look up a short list of system services (user and group lookups, notifications, logging). Every other service is refused, which keeps a command from asking LaunchServices, Apple Events or the keychain to act for it outside the sandbox,
-    3. read what the macOS loader and common toolchains need (`/System`, `/usr`, the selected developer tools, the Homebrew and MacPorts prefixes without their `var` data) plus the policy's toolchain paths,
-    4. read the workspace, and write it when the policy allows,
-    5. write the policy's scratch directory (one per workspace), which the command sees as `TMPDIR`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`,
-    6. explicit extra paths, then the policy's protected paths made unwritable over the top (in SBPL the last matching rule wins).
+    2. look up a short list of system services (user and group lookups, notifications, logging) plus the policy's `allow_mach_lookup` names (Claude Code's `allowMachLookup`). Every other service is refused, which keeps a command from asking LaunchServices, Apple Events, launchd or the keychain to act for it outside the sandbox,
+    3. read every file and directory, then refuse the policy's `deny_read` paths and re-allow its `allow_read` paths (in SBPL the last matching rule wins),
+    4. write the workspace when the policy allows, the per-user temporary directory (which the command sees as `TMPDIR`), the writable devices, and `allow_write` and explicit bind paths,
+    5. the policy's protected and `deny_write` paths made unwritable over the top, whether or not they exist yet.
 
-  File metadata (`stat`) is readable everywhere, because path resolution and `getcwd` need it; file contents and directory listings outside the list are not. Unlike Bubblewrap, `sandbox-exec` cannot swap the home directory for an empty one, so a withheld home file fails with "Operation not permitted" rather than "No such file or directory". `SandboxPolicy.child_env/1` sets `GIT_CONFIG_GLOBAL=/dev/null` for an `:isolated` policy as the stand-in for the empty home, because Git treats an unreadable `~/.gitconfig` as fatal. A `:host` policy omits it and binds the user's Git configuration files read-only instead.
+  Unlike Bubblewrap, `sandbox-exec` cannot replace a denied path with an empty one, so a denied read fails with "Operation not permitted" rather than "No such file or directory". Network access, including DNS through `mDNSResponder`, is refused unless the policy allows it.
 
-  Network access, including DNS through `mDNSResponder`, is refused unless the policy allows it.
-
-  The environment is cleared with `env -i` and rebuilt from the policy allowlist and explicit `env`. Paths in the profile are canonical (symlinks resolved), because the kernel checks the resolved path.
+  The environment is cleared with `env -i` and rebuilt from `SandboxPolicy.child_env/1`. Paths in the profile are canonical (symlinks resolved), because the kernel checks the resolved path.
   """
 
   @behaviour MingaAgent.Tools.SandboxBackend
@@ -36,8 +31,6 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
 
   @network_services ~w(com.apple.dnssd.service com.apple.trustd com.apple.trustd.agent)
 
-  @read_ops "file-read-data file-read-xattr"
-
   @impl true
   @spec available?() :: boolean()
   def available? do
@@ -48,10 +41,10 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   @spec wrap_argv(SandboxPolicy.t(), [String.t(), ...]) ::
           {:ok, [String.t(), ...]} | {:error, term()}
   def wrap_argv(%SandboxPolicy{} = policy, [_ | _] = argv) do
-    with {:ok, scratch} <- ensure_scratch(policy) do
+    with :ok <- ensure_scratch(policy) do
       {:ok,
        [@sandbox_exec_path, "-p", build_profile(policy), "/usr/bin/env", "-i"] ++
-         env_assignments(policy, scratch) ++ argv}
+         env_assignments(policy) ++ argv}
     end
   end
 
@@ -63,39 +56,22 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
     end
   end
 
-  # The scratch directory persists between commands in the same workspace, as the workspace itself does, and the system's periodic cleanup of temporary files removes it once it is unused.
-  @spec ensure_scratch(SandboxPolicy.t()) :: {:ok, String.t() | nil} | {:error, term()}
-  defp ensure_scratch(%SandboxPolicy{scratch_paths: []}), do: {:ok, nil}
-
-  defp ensure_scratch(%SandboxPolicy{scratch_paths: [scratch | _rest]}) do
-    with :ok <- File.mkdir_p(Path.join(scratch, "tmp")),
-         :ok <- File.mkdir_p(Path.join(scratch, "config")),
-         :ok <- File.mkdir_p(Path.join(scratch, "cache")),
-         :ok <- File.chmod(scratch, 0o700) do
-      {:ok, scratch}
-    else
-      {:error, reason} -> {:error, {:scratch_dir, scratch, reason}}
-    end
-  end
-
-  # `env -i` drops every inherited variable, so credentials in the host environment never reach the command.
-  # The scratch variables come first so the allowlist and explicit `env` can override them.
-  @spec env_assignments(SandboxPolicy.t(), String.t() | nil) :: [String.t()]
-  defp env_assignments(%SandboxPolicy{} = policy, scratch) do
-    Enum.map(scratch_env(scratch) ++ SandboxPolicy.child_env(policy), fn {name, value} ->
-      name <> "=" <> value
+  # The per-user temporary directory persists between commands, and the system's periodic cleanup of temporary files removes it once it is unused.
+  @spec ensure_scratch(SandboxPolicy.t()) :: :ok | {:error, term()}
+  defp ensure_scratch(%SandboxPolicy{scratch_paths: paths}) do
+    Enum.reduce_while(paths, :ok, fn path, :ok ->
+      with :ok <- File.mkdir_p(path), :ok <- File.chmod(path, 0o700) do
+        {:cont, :ok}
+      else
+        {:error, reason} -> {:halt, {:error, {:scratch_dir, path, reason}}}
+      end
     end)
   end
 
-  @spec scratch_env(String.t() | nil) :: [{String.t(), String.t()}]
-  defp scratch_env(nil), do: []
-
-  defp scratch_env(scratch) do
-    [
-      {"TMPDIR", Path.join(scratch, "tmp") <> "/"},
-      {"XDG_CONFIG_HOME", Path.join(scratch, "config")},
-      {"XDG_CACHE_HOME", Path.join(scratch, "cache")}
-    ]
+  # `env -i` drops every inherited variable, then the policy's environment is set, so excluded credentials never reach the command.
+  @spec env_assignments(SandboxPolicy.t()) :: [String.t()]
+  defp env_assignments(%SandboxPolicy{} = policy) do
+    Enum.map(SandboxPolicy.child_env(policy), fn {name, value} -> name <> "=" <> value end)
   end
 
   @doc "Builds the SBPL profile for a policy. Pure; exposed for testing."
@@ -112,44 +88,32 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
       # Without the notification shared memory every `notify` check falls back to a service call.
       # Erlang then starts about 80 ms slower.
       ~s|(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))|,
-      "(allow file-read-metadata)",
+      # Reading is allowed everywhere by default, as in Claude Code and Codex; `deny_read` and `allow_read` follow.
+      "(allow file-read*)",
       "(allow file-ioctl)",
-      services_clause(@services),
-      root_read_clause(),
-      read_clause(policy.platform_read_roots),
-      hide_clause(policy.hidden_paths),
-      read_clause(policy.toolchain_paths),
-      workspace_clause(policy.workspace, policy.workspace_access),
+      services_clause(@services ++ policy.allow_mach_lookup),
+      deny_read_clause(policy.deny_read),
+      allow_read_clause(policy.allow_read),
+      write_clause(Enum.map(SandboxPolicy.write_binds(policy), fn {source, _dest} -> source end)),
       device_write_clause(policy.device_paths),
-      read_write_clause(policy.scratch_paths),
-      read_clause(Enum.map(policy.extra_ro_binds, fn {source, _dest} -> source end)),
-      read_write_clause(Enum.map(policy.extra_rw_binds, fn {source, _dest} -> source end)),
-      protect_clause(policy.protected_paths),
+      protect_clause(Enum.uniq(policy.protected_paths ++ policy.deny_write)),
       network_clause(policy.allow_network)
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n")
   end
 
-  # The loader lists `/` itself, so the root directory is readable as a single entry, not as a subtree.
-  @spec root_read_clause() :: String.t()
-  defp root_read_clause, do: "(allow #{@read_ops} (literal \"/\"))"
+  @spec deny_read_clause([String.t()]) :: String.t()
+  defp deny_read_clause([]), do: ""
+  defp deny_read_clause(paths), do: "(deny file-read*#{filters(paths)})"
 
-  @spec read_clause([String.t()]) :: String.t()
-  defp read_clause([]), do: ""
-  defp read_clause(paths), do: "(allow #{@read_ops}#{filters(paths)})"
+  @spec allow_read_clause([String.t()]) :: String.t()
+  defp allow_read_clause([]), do: ""
+  defp allow_read_clause(paths), do: "(allow file-read*#{filters(paths)})"
 
-  @spec hide_clause([String.t()]) :: String.t()
-  defp hide_clause([]), do: ""
-  defp hide_clause(paths), do: "(deny #{@read_ops}#{filters(paths)})"
-
-  @spec read_write_clause([String.t()]) :: String.t()
-  defp read_write_clause([]), do: ""
-  defp read_write_clause(paths), do: "(allow #{@read_ops} file-write*#{filters(paths)})"
-
-  @spec workspace_clause(String.t(), SandboxPolicy.workspace_access()) :: String.t()
-  defp workspace_clause(workspace, :read_write), do: read_write_clause([workspace])
-  defp workspace_clause(workspace, :read_only), do: read_clause([workspace])
+  @spec write_clause([String.t()]) :: String.t()
+  defp write_clause([]), do: ""
+  defp write_clause(paths), do: "(allow file-write*#{filters(paths)})"
 
   # Devices are listed as paths. `/dev/fd` is a directory of descriptors, so it is matched as a prefix.
   @spec device_write_clause([String.t()]) :: String.t()

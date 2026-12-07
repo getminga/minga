@@ -343,7 +343,7 @@ set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell"
 set :agent_destructive_tools, []
 ```
 
-Approval never changes what a command can access. Every command the agent runs is confined by an operating-system sandbox with no network and no access to your home directory beyond language runtimes, whatever the approval mode. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
+Approval never changes what a command can access. With `:agent_sandbox_enabled` on, every command the agent runs is confined by an operating-system sandbox (no network, writes only to the project and a temp directory), whatever the approval mode. The sandbox is off by default. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
 
 The two options are orthogonal. `:agent_tool_approval` controls *whether* to prompt. `:agent_destructive_tools` controls *which tools* count as destructive when the mode is `:destructive`.
 

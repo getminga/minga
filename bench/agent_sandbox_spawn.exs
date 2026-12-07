@@ -30,6 +30,8 @@ defmodule Minga.Bench.AgentSandboxSpawn do
   @spec main([String.t()]) :: :ok
   def main(argv) do
     {opts, _rest} = OptionParser.parse!(argv, strict: [reps: :integer, output: :string, warmup: :integer])
+    # The sandbox is off by default; the bench measures it on.
+    {:ok, true} = Minga.Config.Options.set(:agent_sandbox_enabled, true)
     reps = Keyword.get(opts, :reps, 30)
     warmup = Keyword.get(opts, :warmup, 3)
     workspace = Path.join(System.tmp_dir!(), "minga-sandbox-bench-#{System.unique_integer([:positive])}")

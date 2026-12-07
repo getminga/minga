@@ -87,8 +87,11 @@ defmodule MingaAgent.Tools.OutputLimit do
         end
 
       nil ->
-        {:error,
-         "Command not run: no sandbox policy was supplied, and Minga does not run agent commands without a sandbox."}
+        if SandboxResolver.enabled?(),
+          do:
+            {:error,
+             "Command not run: no sandbox policy was supplied, and the sandbox is on, so Minga does not run agent commands without one."},
+          else: {:ok, [cmd | args]}
     end
   end
 

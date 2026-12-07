@@ -46,7 +46,10 @@ defmodule Minga.Test.SandboxProbe do
 
   @spec argv(SandboxPolicy.t(), module()) :: {:ok, [String.t(), ...]} | {:error, term()}
   defp argv(policy, backend) do
-    case Resolver.wrap_argv(policy, ["/bin/sh", "-c", "echo probe-ok"], backend: backend) do
+    case Resolver.wrap_argv(policy, ["/bin/sh", "-c", "echo probe-ok"],
+           backend: backend,
+           enabled: true
+         ) do
       {:ok, argv} -> {:ok, argv}
       {:error, {_reason, message}} -> {:error, message}
     end

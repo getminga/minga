@@ -130,7 +130,20 @@ defmodule MingaAgent.Tools.GitSandboxTest do
       end
     end
 
-    test "a hook cannot read private files outside the workspace", ctx do
+    test "a hook cannot read a path the user put under :agent_sandbox_deny_read", ctx do
+      secret = Path.join(ctx.outside, "secret.txt")
+      File.write!(secret, "hunter2")
+      {:ok, _} = Minga.Config.Options.set(:agent_sandbox_deny_read, [ctx.outside])
+      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_deny_read, []) end)
+      install_hook(ctx.root, "pre-commit", "cat #{secret} > leaked.txt 2>/dev/null\nexit 0\n")
+      {:ok, _} = GitTools.stage(ctx.root, ["file.txt"], ctx.opts)
+
+      assert {:ok, _} = GitTools.commit(ctx.root, "read hook", ctx.opts)
+
+      assert File.read!(Path.join(ctx.root, "leaked.txt")) == ""
+    end
+
+    test "private files outside the workspace are readable by default", ctx do
       secret = Path.join(ctx.outside, "secret.txt")
       File.write!(secret, "hunter2")
       install_hook(ctx.root, "pre-commit", "cat #{secret} > leaked.txt 2>/dev/null\nexit 0\n")
@@ -138,7 +151,7 @@ defmodule MingaAgent.Tools.GitSandboxTest do
 
       assert {:ok, _} = GitTools.commit(ctx.root, "read hook", ctx.opts)
 
-      assert File.read!(Path.join(ctx.root, "leaked.txt")) == ""
+      assert File.read!(Path.join(ctx.root, "leaked.txt")) == "hunter2"
     end
   end
 

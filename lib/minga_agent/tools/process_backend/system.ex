@@ -9,6 +9,7 @@ defmodule MingaAgent.Tools.ProcessBackend.System do
 
   alias MingaAgent.Tools.Find
   alias MingaAgent.Tools.Grep
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.Shell
 
@@ -42,14 +43,17 @@ defmodule MingaAgent.Tools.ProcessBackend.System do
     end
   end
 
-  # Every model-directed shell command runs under a sandbox policy. The default policy is the working directory, read-write, with no network. A caller that already holds a policy (a widened one) passes it as `:sandbox`; there is no option that skips confinement.
+  # With the sandbox on (`:agent_sandbox_enabled`), every model-directed shell command runs under a sandbox policy; with it off the command runs as it did before the sandbox existed. The default policy is the working directory, read-write, with no network. A caller that already holds a policy (a widened one) passes it as `:sandbox`; there is no option that skips confinement.
   @spec confine(String.t(), keyword()) :: {:ok, keyword()} | {:error, String.t()}
   defp confine(cwd, opts) do
-    case Keyword.fetch(opts, :sandbox) do
-      {:ok, _policy} ->
+    case {Keyword.fetch(opts, :sandbox), SandboxResolver.enabled?()} do
+      {_policy, false} ->
         {:ok, opts}
 
-      :error ->
+      {{:ok, _policy}, true} ->
+        {:ok, opts}
+
+      {:error, true} ->
         case SandboxPolicy.for_workspace(cwd) do
           {:ok, policy} ->
             {:ok, Keyword.put(opts, :sandbox, policy)}

@@ -34,16 +34,29 @@ defmodule MingaAgent.Tools.SandboxDenialTest do
       assert SandboxDenial.classify(%{policy | allow_network: true}, 6, output) == nil
     end
 
-    test "a missing path outside the policy that exists on the host was hidden by the sandbox", %{
+    test "a missing path under deny_read that exists on the host was hidden by the sandbox", %{
       policy: policy
     } do
       outside = Minga.Test.TempDir.create!()
+      File.write!(Path.join(outside, "new.txt"), "x")
+      policy = %{policy | deny_read: [SandboxPolicy.canonical_path(outside)]}
       output = "sh: #{Path.join(outside, "new.txt")}: No such file or directory"
 
       assert %SandboxDenial{kind: :filesystem, evidence: evidence} =
                SandboxDenial.classify(policy, 1, output)
 
       assert evidence =~ "not visible inside the sandbox"
+    end
+
+    test "allow_read re-opens a path inside a denied region, so a miss there is ordinary", %{
+      policy: policy
+    } do
+      outside = SandboxPolicy.canonical_path(Minga.Test.TempDir.create!())
+      File.write!(Path.join(outside, "new.txt"), "x")
+      policy = %{policy | deny_read: [outside], allow_read: [Path.join(outside, "new.txt")]}
+      output = "sh: #{Path.join(outside, "new.txt")}: No such file or directory"
+
+      assert SandboxDenial.classify(policy, 1, output) == nil
     end
 
     test "a missing path whose directory does not exist on the host is an ordinary mistake", %{

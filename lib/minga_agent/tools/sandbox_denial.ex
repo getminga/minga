@@ -64,7 +64,7 @@ defmodule MingaAgent.Tools.SandboxDenial do
     end
   end
 
-  # Bubblewrap builds the command's filesystem from scratch, so a path the policy withholds does not exist for it and the command reports "No such file or directory", exactly like a mistyped path. The two differ in one checkable way: a path outside the policy that does exist on the host was hidden by the sandbox, while a path whose parent directory is missing on the host is an ordinary mistake.
+  # Reads are allowed everywhere by default, so the only paths the sandbox hides are the policy's `deny_read` paths that no `allow_read` entry re-opens. Bubblewrap replaces a hidden file with an empty one and a hidden directory with an empty directory, so the command usually sees "No such file or directory" or an empty listing, exactly like a mistyped path. A path that exists on the host and is covered by `deny_read` was hidden by the sandbox.
   @spec hidden_path(SandboxPolicy.t(), String.t()) :: String.t() | nil
   defp hidden_path(policy, output) do
     output
@@ -82,15 +82,9 @@ defmodule MingaAgent.Tools.SandboxDenial do
   @spec hidden_by_policy?(SandboxPolicy.t(), String.t()) :: boolean()
   defp hidden_by_policy?(policy, path) do
     host_path = SandboxPolicy.canonical_path(path)
-    scope = SandboxPolicy.scope(policy)
-    visible = scope.read_paths ++ scope.write_paths ++ ["/dev", "/proc"]
-    parent = Path.dirname(host_path)
 
-    # The temporary directory and home are always present (and empty) inside the sandbox, so a missing file directly in them is an ordinary miss, not a hidden path.
-    scratch_roots = ["/", "/tmp" | List.wrap(policy.home)]
-
-    not Enum.any?(visible, &within?(host_path, &1)) and
-      (File.exists?(host_path) or (parent not in scratch_roots and File.dir?(parent)))
+    Enum.any?(policy.deny_read, &within?(host_path, &1)) and
+      not Enum.any?(policy.allow_read, &within?(host_path, &1)) and File.exists?(host_path)
   end
 
   @spec within?(String.t(), String.t()) :: boolean()
@@ -111,7 +105,7 @@ defmodule MingaAgent.Tools.SandboxDenial do
   end
 
   def notice(%__MODULE__{kind: :filesystem, evidence: evidence}) do
-    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It may have tried to read or write outside the project directory, which the sandbox does not allow. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]"
+    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It may have tried to write outside the project and its temporary directory, or to read a path your sandbox settings deny, which the sandbox does not allow. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]"
   end
 
   @doc "The message returned when the backend failed to start the command."

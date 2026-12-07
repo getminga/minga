@@ -19,6 +19,9 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
     end)
 
     assert {:ok, _} = Options.set(context.options_name, :agent_destructive_tools, ["shell"])
+
+    # The session decides approval from its own options server. The suite turns the sandbox on for the application's.
+    assert {:ok, _} = Options.set(context.options_name, :agent_sandbox_enabled, true)
     :ok
   end
 
@@ -188,6 +191,70 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
       result = saved_tool_result(context, session)
       assert result.metadata.is_error
       assert Enum.map_join(result.content, "", & &1.text) =~ "Command not run:"
+    end
+  end
+
+  describe "excluded commands" do
+    test "run unconfined through approval, and only the listed ones", context do
+      assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_sandbox_excluded_commands, ["echo *"])
+
+      session =
+        start_session(context,
+          tool_calls: [{"shell", %{"command" => "echo listed > excluded.txt"}, "prefix-call"}]
+        )
+
+      assert :ok = Session.send_prompt(session, "run it")
+      # A redirection keeps the call sandboxed, and shell asks anyway as a destructive tool.
+      assert_receive {:agent_event, ^session, {:approval_pending, _}}, @timeout
+    end
+
+    test "an excluded read-only-looking tool still asks, because nothing confines it", context do
+      assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
+      assert {:ok, _} = Options.set(context.options_name, :agent_destructive_tools, [])
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_sandbox_excluded_commands, ["echo *"])
+
+      session =
+        start_session(context, tool_calls: [{"shell", %{"command" => "echo hi"}, "prefix-call"}])
+
+      assert :ok = Session.send_prompt(session, "run it")
+
+      assert_receive {:agent_event, ^session,
+                      {:approval_pending, %Public{target: %Target{} = target}}},
+                     @timeout,
+                     "an excluded command ran without approval"
+
+      refute_received {:agent_event, ^session, {:warning, _}}
+      assert :ok = Session.respond_to_approval(session, target, :approve)
+      await_done(session, "shell")
+    end
+  end
+
+  describe "when the sandbox is off (the default)" do
+    test "an unavailable backend changes nothing: no warning, no extra approval, command runs",
+         context do
+      assert {:ok, _} = Options.set(context.options_name, :agent_sandbox_enabled, false)
+      assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
+      assert {:ok, _} = Options.set(:agent_sandbox_enabled, false)
+      on_exit(fn -> Options.set(:agent_sandbox_enabled, true) end)
+      sandbox_unavailable!()
+      register_builtin(context, "grep")
+
+      session =
+        start_session(context,
+          tool_calls: [{"grep", %{"pattern" => "nothing"}, "prefix-call"}]
+        )
+
+      assert :ok = Session.send_prompt(session, "search")
+      await_done(session, "grep")
+
+      refute_received {:agent_event, ^session, {:approval_pending, _}}
+      refute_received {:agent_event, ^session, {:warning, _}}
+      refute_received {:minga_event, :log_message, %{text: "Agent commands are running" <> _}}
     end
   end
 

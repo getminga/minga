@@ -102,8 +102,7 @@ defmodule MingaAgent.Tools.SigningBroker do
   @doc "What the sandbox needs to run git with this channel: environment, and the paths to bind."
   @spec sandbox_additions(t()) :: %{
           env: [{String.t(), String.t()}],
-          rw_binds: [{String.t(), String.t()}],
-          ro_binds: [{String.t(), String.t()}]
+          rw_binds: [{String.t(), String.t()}]
         }
   def sandbox_additions(%__MODULE__{dir: dir, shim: shim}) do
     config =
@@ -118,8 +117,7 @@ defmodule MingaAgent.Tools.SigningBroker do
         {"GIT_CONFIG_COUNT", Integer.to_string(length(@program_keys))},
         {"MINGA_SIGN_CHANNEL", dir} | config
       ],
-      rw_binds: [{dir, dir}],
-      ro_binds: [{shim, shim}]
+      rw_binds: [{dir, dir}]
     }
   end
 

@@ -109,11 +109,13 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
       assert git!(ctx.home, ctx.root, ["log", "-1", "--format=%G?"]) == "G\n"
     end
 
-    test "a hook cannot read the private key or the user's ssh directory", ctx do
+    test "with the key's directory under :agent_sandbox_deny_read, a hook cannot read it but signing still works",
+         ctx do
+      deny_read!([Path.dirname(ctx.key)])
+
       install_hook(ctx.root, "pre-commit", """
       cat #{ctx.key} > leaked.txt 2>&1
       ls -a #{Path.dirname(ctx.key)} >> leaked.txt 2>&1
-      env | grep -i -e SSH_AUTH_SOCK -e GNUPG >> leaked.txt
       exit 0
       """)
 
@@ -122,8 +124,17 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
       leaked = File.read!(Path.join(ctx.root, "leaked.txt"))
       refute leaked =~ "PRIVATE KEY"
       assert leaked =~ "No such file or directory"
-      refute leaked =~ "SSH_AUTH_SOCK"
       assert git!(ctx.home, ctx.root, ["log", "-1", "--format=%G?"]) == "G\n"
+    end
+
+    test "credential files are readable by default, as in Claude Code and Codex", ctx do
+      install_hook(ctx.root, "pre-commit", """
+      cat #{ctx.key} > leaked.txt 2>&1
+      exit 0
+      """)
+
+      assert {:ok, "Committed " <> _} = commit!(ctx)
+      assert File.read!(Path.join(ctx.root, "leaked.txt")) =~ "PRIVATE KEY"
     end
 
     test "the broker refuses requests that are not Git signing requests", ctx do
@@ -268,5 +279,11 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
     |> File.ls!()
     |> Enum.filter(&String.starts_with?(&1, "minga-sign-"))
     |> Enum.sort()
+  end
+
+  # The suite runs with the sandbox on; the paths come from the same option a user would set.
+  defp deny_read!(paths) do
+    {:ok, _} = Minga.Config.Options.set(:agent_sandbox_deny_read, paths)
+    on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_deny_read, []) end)
   end
 end
