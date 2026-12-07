@@ -60,7 +60,8 @@ struct NativeSidebarHeader: View {
             GitStatusHeaderView(
                 state: input.gitStatusState,
                 projectName: projectName,
-                leadingPadding: leadingPadding
+                leadingPadding: leadingPadding,
+                sendAction: gitStatusAction
             )
         case .observatory:
             ObservatorySidebarHeader(
@@ -76,6 +77,11 @@ struct NativeSidebarHeader: View {
     private var headerAction: ViewActionHandler<FileTreeHeaderView.Action>? {
         guard let sendAction else { return nil }
         return { sendAction(.fileTreeHeader($0)) }
+    }
+
+    private var gitStatusAction: ViewActionHandler<GitStatusView.Action>? {
+        guard let sendAction else { return nil }
+        return { sendAction(.gitStatus($0)) }
     }
 }
 

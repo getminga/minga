@@ -203,6 +203,7 @@ defmodule Minga.Test.Storyboard.Session do
         Keyword.merge(conversation_opts, Keyword.take(opts, [:agent_task_clock]))
 
     {option_opts, option_children} = fixture_options(opts)
+    {command_opts, command_children} = git_command_registry(Keyword.get(opts, :git_status))
 
     {project_opts, project_children} =
       if verified_source? do
@@ -225,7 +226,7 @@ defmodule Minga.Test.Storyboard.Session do
             :editing_model,
             :keymap_server
           ]) ++
-          option_opts ++ project_opts
+          option_opts ++ project_opts ++ command_opts
       )
 
     relay = start_relay(ctx, parser)
@@ -263,7 +264,9 @@ defmodule Minga.Test.Storyboard.Session do
       parser: parser,
       peek_parent: peek_parent,
       staged: staged,
-      children: [relay | option_children ++ project_children ++ conversation_children]
+      children: [
+        relay | option_children ++ project_children ++ conversation_children ++ command_children
+      ]
     }
 
     session =
@@ -1378,6 +1381,25 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   defp fixture_status(status, _pid, _id), do: {status, status, nil}
+
+  # Git scenarios own their command registrations, so concurrent exports of the
+  # synchronized and no-history fixtures cannot change one another's offers.
+  @spec git_command_registry(map() | nil) :: {keyword(), [atom()]}
+  defp git_command_registry(nil), do: {[], []}
+
+  defp git_command_registry(facts) do
+    registry = Module.concat(__MODULE__, "GitCommands#{System.unique_integer([:positive])}")
+    ExUnit.Callbacks.start_supervised!({Minga.Command.Registry, name: registry}, id: registry)
+
+    for command <- Map.get(facts, :fixture_commands, []) do
+      :ok =
+        Minga.Command.Registry.register(registry, command, Atom.to_string(command), fn state ->
+          MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, Atom.to_string(command))
+        end)
+    end
+
+    {[command_registry: registry], [registry]}
+  end
 
   # Git Status comes from an extension (GitExtended), so a scenario installs the core panel with the repository facts it needs.
   @spec install_git_status(EditorCase.editor_ctx(), Path.t(), map() | nil) :: :ok

@@ -172,6 +172,44 @@ func TestNativeGitStatusPresenter(t *testing.T) {
 	}
 }
 
+func TestCleanGitNativeInspectionUsesCommittedActions(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	var packets [][]byte
+	f := frontend{send: func(packet []byte) bool { packets = append(packets, packet); return true }}
+	sidebars := treeSidebar()
+	sidebars.Sidebars.ActiveID = "git"
+	git := protocol.GitStatus{PanelID: 42, Branch: "main", Empty: &generated.EmptyList{
+		Glyph: "●", Title: "Nothing to commit on main.", Why: "Up to date with its upstream.",
+		Selected: 1,
+		Actions: []generated.EmptyListAction{
+			{ID: "git_log", Key: "L", Label: "Show log"},
+			{ID: "git_blame_line", Key: "B", Label: "Blame line"},
+		},
+	}}
+	f.scene.chrome = map[byte]protocol.ChromePayload{
+		generated.OPGuiSidebars:  sidebars,
+		generated.OPGuiGitStatus: {Git: git},
+	}
+	ui := f.newGitStatus("git")
+	f.gitSidebar = ui
+	ui.update(&f, git)
+	if ui.selected != ui.rows[1].row || ui.details.LastChild().(*gtk.Label).Text() != git.Empty.Why {
+		t.Fatal("native clean status lost authored reason or selection")
+	}
+	log := ui.rows[0]
+	log.row.Child().(*gtk.Button).Emit("clicked")
+	git.PanelID++
+	f.scene.chrome[generated.OPGuiGitStatus] = protocol.ChromePayload{Git: git}
+	ui.update(&f, git)
+	log.row.Child().(*gtk.Button).Emit("clicked")
+	ui.rows[1].row.Child().(*gtk.Button).Emit("clicked")
+	if len(packets) != 2 || !bytes.Equal(packets[0], protocol.EncodeGUIExecuteCommand("git_status_clean_action:42:git_log")) || !bytes.Equal(packets[1], protocol.EncodeGUIExecuteCommand("git_status_clean_action:43:git_blame_line")) {
+		t.Fatalf("clean history actions lost exact panel identity: %x", packets)
+	}
+}
+
 func TestNativeGitStatusSectionHeaderClick(t *testing.T) {
 	if !nativeGTKTest(t) {
 		return

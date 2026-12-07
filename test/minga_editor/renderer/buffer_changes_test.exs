@@ -252,6 +252,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :focus_owner,
                :focus_tree,
                :force_keyframe?,
+               :git_clean_tree,
                :git_syncing,
                :gui_config_state,
                :highlighting,

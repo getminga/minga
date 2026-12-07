@@ -714,7 +714,7 @@ defmodule MingaEditor.Commands do
   # we return state unchanged. Otherwise, call the registered execute function.
 
   def execute(state, cmd) when is_atom(cmd) do
-    case Command.lookup(cmd) do
+    case Command.Registry.lookup(state.interaction.command_registry, cmd) do
       {:ok, %Command{} = command} ->
         execute_checked(state, cmd, command)
 

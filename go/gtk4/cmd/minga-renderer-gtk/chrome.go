@@ -237,7 +237,7 @@ func (f *frontend) applyChromeTheme() {
 .minga-file-tree-list row:selected button, .minga-file-tree-list row:selected .directory { color: inherit; }
 .minga-file-tree-header { background: #%06x; color: #%06x; border-bottom: 1px solid #%06x; }
 .minga-file-tree-list .tree-modified { color: #%06x; }
-.minga-file-tree-list .tree-staged { color: #%06x; }
+.minga-file-tree-list .tree-staged, .minga-file-tree .git-done { color: #%06x; }
 .minga-file-tree-list .tree-untracked { color: #%06x; }
 .minga-file-tree-list .tree-guides { color: #%06x; font-family: monospace; }
 .minga-file-tree-list button { padding: 2px 4px; border-radius: 4px; }

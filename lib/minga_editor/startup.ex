@@ -223,6 +223,7 @@ defmodule MingaEditor.Startup do
         Interaction.new(
           editing_model: editing_model,
           keymap_server: keymap_server,
+          command_registry: Keyword.get(opts, :command_registry, Minga.Command.Registry),
           options_server: options_server,
           project_server: Keyword.get(opts, :project_server, Minga.Project),
           clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),

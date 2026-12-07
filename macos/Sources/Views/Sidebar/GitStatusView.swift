@@ -73,7 +73,7 @@ public struct GitStatusView: View {
                 } else if snapshot.repoState == .loading {
                     loadingView
                 } else if snapshot.isClean {
-                    cleanView
+                    cleanView(snapshot)
                 } else {
                     fileList(snapshot)
                 }
@@ -83,7 +83,7 @@ public struct GitStatusView: View {
             .clipped()
             .layoutPriority(0)
 
-            // Git actions are available for any normal repo. A clean tree can still be ahead/behind, and amend does not require file changes.
+            // Preserve explicit commit/amend controls, even for a clean tree.
             if snapshot.repoState == .normal, snapshot.panelID != 0 {
                 commitArea(snapshot)
                     .fixedSize(horizontal: false, vertical: true)
@@ -142,10 +142,10 @@ public struct GitStatusView: View {
     }
 
     @ViewBuilder
-    private var cleanView: some View {
+    private func cleanView(_ snapshot: GitStatusSnapshot) -> some View {
         if let clean = state.cleanTree {
             EmptyListPanel(empty: clean, textColor: theme.treeFg, accentColor: theme.accent, selectionColor: theme.treeSelectionBg) { action in
-                sendAction?(.executeCommand(name: action.id))
+                sendAction?(.executeCommand(name: "git_status_clean_action:\(snapshot.panelID):\(action.id)"))
             }
         } else {
             legacyCleanView
@@ -552,22 +552,24 @@ public struct GitStatusView: View {
                         )
                 )
 
-                // Push / Pull / Fetch row
-                HStack(spacing: Spacing.xs) {
-                    if snapshot.behind > 0 {
-                        miniButton(systemName: "arrow.down.circle", label: "Pull \(snapshot.behind)") {
-                            sendAction?(.pull(panelID: panelID))
+                // The synchronized clean-tree offer is local. Keep explicit remote controls for dirty and unsynchronized repositories.
+                if !snapshot.isClean || snapshot.ahead > 0 || snapshot.behind > 0 || state.cleanTree == nil {
+                    HStack(spacing: Spacing.xs) {
+                        if snapshot.behind > 0 {
+                            miniButton(systemName: "arrow.down.circle", label: "Pull \(snapshot.behind)") {
+                                sendAction?(.pull(panelID: panelID))
+                            }
                         }
-                    }
-                    if snapshot.ahead > 0 {
-                        miniButton(systemName: "arrow.up.circle", label: "Push \(snapshot.ahead)") {
-                            sendAction?(.push(panelID: panelID))
+                        if snapshot.ahead > 0 {
+                            miniButton(systemName: "arrow.up.circle", label: "Push \(snapshot.ahead)") {
+                                sendAction?(.push(panelID: panelID))
+                            }
                         }
+                        miniButton(systemName: "arrow.2.circlepath", label: "Fetch") {
+                            sendAction?(.fetch(panelID: panelID))
+                        }
+                        Spacer()
                     }
-                    miniButton(systemName: "arrow.2.circlepath", label: "Fetch") {
-                        sendAction?(.fetch(panelID: panelID))
-                    }
-                    Spacer()
                 }
 
                 // Commit / Amend button

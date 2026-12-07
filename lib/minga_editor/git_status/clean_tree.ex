@@ -1,6 +1,6 @@
 defmodule MingaEditor.GitStatus.CleanTree do
   @moduledoc """
-  What git status says when there is nothing to commit, and the next steps it offers, in the panel's own keys: push when commits wait to go up, pull when commits wait to come down, and fetch to check.
+  What Git Status says when there is nothing to commit. A synchronized tree offers local inspection instead of remote operations. The available inspection commands come from the editor's registered capabilities.
 
   A clean tree is a finished, good state, so it carries the Done glyph and no warning colour (`design/boards/Batch4_git_ext_queue_empty.dc.html`). The builder draws it and the panel's keys run the preselected step, so both read the same steps.
   """
@@ -11,7 +11,12 @@ defmodule MingaEditor.GitStatus.CleanTree do
   @done_glyph "●"
 
   @typedoc "What the clean tree knows: its branch and how far it is from its upstream."
-  @type facts :: %{branch: String.t() | nil, ahead: non_neg_integer(), behind: non_neg_integer()}
+  @type facts :: %{
+          required(:branch) => String.t() | nil,
+          required(:ahead) => non_neg_integer(),
+          required(:behind) => non_neg_integer(),
+          optional(:local_actions) => [atom()]
+        }
 
   @doc "The empty-state anatomy for a clean tree, with `selected` preselected."
   @spec empty_list(facts(), non_neg_integer()) :: EmptyList.t()
@@ -41,6 +46,18 @@ defmodule MingaEditor.GitStatus.CleanTree do
   def command_at(facts, cursor), do: Enum.at(commands(facts), selected_index(facts, cursor))
 
   @spec steps(facts()) :: [EmptyStateBuilder.step()]
+  defp steps(%{ahead: 0, behind: 0} = facts) do
+    available = Map.get(facts, :local_actions, [])
+
+    steps =
+      Enum.filter(
+        [{:git_log, "Show log", "L"}, {:git_blame_line, "Blame line", "B"}],
+        fn {command, _, _} -> command in available end
+      )
+
+    if steps == [], do: [{:open_config, "Edit config", "e"}], else: steps
+  end
+
   defp steps(%{ahead: ahead, behind: behind}) do
     push = if ahead > 0, do: [{:git_status_push, "Push to remote", "P"}], else: []
     pull = [{:git_status_pull, "Pull updates", "l"}]
@@ -53,7 +70,12 @@ defmodule MingaEditor.GitStatus.CleanTree do
   defp title(branch), do: "Nothing to commit on #{branch}."
 
   @spec why(facts()) :: String.t()
-  defp why(%{ahead: 0, behind: 0}), do: "Up to date with its upstream."
+  defp why(%{ahead: 0, behind: 0} = facts) do
+    if Map.get(facts, :local_actions, []) == [],
+      do: "Up to date with its upstream. Local history unavailable.",
+      else: "Up to date with its upstream."
+  end
+
   defp why(%{ahead: ahead, behind: 0}), do: "#{commits(ahead)} to push."
   defp why(%{ahead: 0, behind: behind}), do: "#{commits(behind)} to pull."
 

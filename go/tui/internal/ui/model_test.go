@@ -3631,6 +3631,51 @@ func TestGitSidebarClicksUseLastFlushedPanel(t *testing.T) {
 	}
 }
 
+func TestGitSidebarCleanActionsAndCloseUseDisplayedPanel(t *testing.T) {
+	for _, size := range [][2]uint16{{80, 24}, {120, 40}} {
+		out := make(chan []byte, 64)
+		model := New(size[0], size[1], out)
+		git := protocol.GitStatus{
+			PanelID: 42, Branch: "main",
+			Empty: &generated.EmptyList{
+				Title: "Nothing to commit on main.", Why: "Up to date with its upstream.",
+				Actions: []generated.EmptyListAction{
+					{ID: "git_log", Key: "L", Label: "Show log"},
+					{ID: "git_blame_line", Key: "B", Label: "Blame line"},
+				},
+			},
+		}
+		model.chrome = gitSidebarChrome(git)
+		model = applyTo(t, model)
+		shown := model.View()
+		git.PanelID++
+		model.chrome = gitSidebarChrome(git)
+		model = applyTo(t, model)
+		pending := model.View()
+		drainOutboundPackets(out)
+		for _, step := range []struct {
+			view  tea.View
+			label string
+			want  string
+		}{
+			{shown, "Show log", "git_status_clean_action:42:git_log"},
+			{shown, "Blame line", "git_status_clean_action:42:git_blame_line"},
+			{pending, "Show log", "git_status_clean_action:43:git_log"},
+			{pending, "q close", "git_status_close:43"},
+		} {
+			y := renderedGitRow(t, step.view, step.label)
+			line := strings.Split(ansi.Strip(step.view.Content), "\n")[y]
+			x := strings.Index(line, step.label)
+			click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
+			updated, _ := updateFromPublishedView(model, step.view, click)
+			model = updated.(Model)
+			if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIExecuteCommand(step.want)) {
+				t.Fatalf("click %s sent %x, want %s", step.label, packets, step.want)
+			}
+		}
+	}
+}
+
 func TestGitSidebarPublishesReplacementWithIdenticalCells(t *testing.T) {
 	out := make(chan []byte, 64)
 	model := New(100, 14, out)
