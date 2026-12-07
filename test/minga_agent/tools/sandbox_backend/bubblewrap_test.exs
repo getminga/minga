@@ -154,13 +154,17 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
 
       chunks = chunks(policy)
 
-      for path <- [missing_file, missing_dir] do
+      first_missing = Path.join(dir, "no-such-dir")
+
+      for path <- [missing_file, missing_dir, first_missing] do
         assert ["--tmpfs", path, "--remount-ro"] in chunks
         assert Enum.any?(chunks, &match?(["--remount-ro", ^path, _], &1))
       end
 
       refute Enum.member?(args(policy), beyond)
-      assert Bubblewrap.placeholders(policy) == Enum.sort([missing_file, missing_dir])
+
+      assert Bubblewrap.placeholders(policy) ==
+               Enum.sort([missing_file, missing_dir, first_missing])
     end
 
     test "nothing is mounted for a missing protected path in a workspace the command cannot write" do
@@ -173,6 +177,24 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
       }
 
       assert Bubblewrap.placeholders(policy) == []
+    end
+
+    test "directories above a protected path are mount points beneath the writable binds" do
+      dir = canonical_tmp!()
+      vendor = Path.join(dir, "vendor")
+      lib = Path.join(vendor, "lib")
+      File.mkdir_p!(lib)
+
+      chunks =
+        chunks(%SandboxPolicy{workspace: dir, protected_paths: [Path.join(lib, ".bashrc")]})
+
+      write = Enum.find_index(chunks, &(&1 == ["--bind", dir, dir]))
+
+      for path <- [vendor, lib] do
+        assert Enum.find_index(chunks, &(&1 == ["--ro-bind", path, path])) < write
+      end
+
+      refute ["--ro-bind", dir, dir] in chunks
     end
 
     test "a pinned directory is bound onto itself after the writable mounts, so it cannot be renamed" do

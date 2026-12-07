@@ -215,6 +215,132 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
     end
   end
 
+  describe "directories above protected paths stay in place" do
+    setup ctx do
+      init_repo!(ctx.workspace)
+      %{policy: policy!(ctx.workspace)}
+    end
+
+    test "a missing protected path cannot be put in place by renaming a directory onto it", ctx do
+      output =
+        run(
+          "mkdir m && mv m .minga; echo minga=$?; mkdir v && mv v .vscode; echo vscode=$?",
+          ctx.workspace,
+          ctx.policy
+        )
+
+      assert output =~ "minga=1"
+      assert output =~ "vscode=1"
+      refute File.exists?(Path.join(ctx.workspace, ".minga"))
+      refute File.exists?(Path.join(ctx.workspace, ".vscode"))
+    end
+
+    test "the directory holding a nested repository, and the workspace itself, cannot be moved",
+         ctx do
+      nested = Path.join(ctx.workspace, "vendor/lib")
+      File.mkdir_p!(nested)
+      init_repo!(nested)
+      policy = policy!(ctx.workspace)
+
+      output =
+        run(
+          "mv vendor vendor2; echo vendor=$?; mv vendor/lib vendor/lib2; echo lib=$?; " <>
+            "mv \"$PWD\" \"$TMPDIR/moved\"; echo workspace=$?",
+          ctx.workspace,
+          policy
+        )
+
+      for check <- ~w(vendor lib workspace), do: assert(output =~ "#{check}=1", check)
+      assert File.exists?(Path.join(nested, ".git/config"))
+    end
+
+    test "a pinned directory stays writable, and files move in and out of it", ctx do
+      nested = Path.join(ctx.workspace, "vendor/lib")
+      File.mkdir_p!(nested)
+      init_repo!(nested)
+
+      output =
+        run(
+          "echo y > vendor/lib/f && mv vendor/lib/f g && ln g vendor/h && mv vendor/h h && echo rc=$?",
+          ctx.workspace,
+          policy!(ctx.workspace)
+        )
+
+      assert output =~ "rc=0"
+    end
+
+    test "the parent of a deny_write path cannot be renamed", ctx do
+      File.mkdir_p!(Path.join(ctx.workspace, "conf"))
+      policy = policy!(ctx.workspace, %{deny_write: ["./conf/settings.toml"]})
+
+      output = run("mv conf conf2; echo rc=$?", ctx.workspace, policy)
+
+      assert output =~ "rc=1"
+      assert File.dir?(Path.join(ctx.workspace, "conf"))
+    end
+
+    test "a deny_write path under a missing directory cannot be put in place", ctx do
+      policy = policy!(ctx.workspace, %{deny_write: ["./conf/deep/settings.toml"]})
+
+      output =
+        run(
+          "mkdir -p conf/deep; echo mk=$?; mkdir -p x/deep && echo y > x/deep/settings.toml && mv x conf; echo mv=$?",
+          ctx.workspace,
+          policy
+        )
+
+      assert output =~ "mk=1"
+      assert output =~ "mv=1"
+      refute File.exists?(Path.join(ctx.workspace, "conf"))
+    end
+
+    test "ordinary renames and deletes in the workspace, and Git, still work", ctx do
+      output =
+        run(
+          "mkdir -p d/e && echo y > d/e/f && mv d/e/f d/e/g && mv d d2 && rm -rf d2 && " <>
+            "mv a.txt b.txt && git add -A && GIT_CONFIG_GLOBAL=/dev/null " <>
+            "git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -qm two && " <>
+            "git log --oneline | wc -l | tr -d ' ' && echo rc=$?",
+          ctx.workspace,
+          ctx.policy
+        )
+
+      assert output =~ "2\nrc=0"
+      assert File.exists?(Path.join(ctx.workspace, "b.txt"))
+    end
+  end
+
+  describe "read-denied paths inside the workspace" do
+    setup ctx do
+      key = Path.join(ctx.workspace, "outer/secrets/key")
+      File.mkdir_p!(Path.dirname(key))
+      File.write!(key, "hunter2")
+      %{key: key}
+    end
+
+    test "cannot be renamed or moved out to read them under another name", ctx do
+      for denied <- ["./outer/secrets", "./outer/secrets/key"] do
+        output =
+          run(
+            "mv outer o2; echo outer=$?; mv outer/secrets s2; echo dir=$?; mv outer/secrets/key k; echo file=$?; " <>
+              "rm outer/secrets/key; echo rm=$?; cat s2/key o2/secrets/key k",
+            ctx.workspace,
+            policy!(ctx.workspace, %{deny_read: [denied]})
+          )
+
+        for check <- ~w(outer dir file rm), do: assert(output =~ "#{check}=1", check)
+        refute output =~ "hunter2"
+        assert File.read!(ctx.key) == "hunter2"
+      end
+    end
+
+    test "other files in the workspace can still be renamed and deleted", ctx do
+      policy = policy!(ctx.workspace, %{deny_read: ["./outer/secrets"]})
+
+      assert run("echo x > f && mv f g && rm g && echo ok", ctx.workspace, policy) =~ "ok"
+    end
+  end
+
   describe "other Git directories" do
     test "a nested repository's hooks and config, and a submodule's, are read-only", ctx do
       init_repo!(ctx.workspace)

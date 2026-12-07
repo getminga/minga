@@ -84,9 +84,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
 
   # Claude Code keeps these write-protected inside a writable working directory: shell startup files, `.gitconfig`, `.gitmodules`, editor and tool configuration, and `hooks` and `config` inside `.git`. Minga adds its own configuration, which is code that runs with the user's access.
   @protected_workspace_files ~w(
-    .bashrc .bash_profile .bash_login .bash_logout .profile
-    .zshrc .zshenv .zprofile .zlogin .zlogout
-    .gitconfig .gitmodules .ripgreprc .minga.exs .minga .vscode .idea
+    .gitconfig .gitmodules .bashrc .bash_profile .zshrc .zprofile .profile .ripgreprc
+    .vscode .idea .minga .minga.exs
   )
 
   @macos_device_paths ~w(/dev/null /dev/zero /dev/tty /dev/dtracehelper /dev/fd)

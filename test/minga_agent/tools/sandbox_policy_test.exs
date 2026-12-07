@@ -234,7 +234,7 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
          %{dir: dir} do
       {:ok, policy} = SandboxPolicy.for_workspace(dir, settings: no_settings())
 
-      for name <- ~w(.bashrc .zshrc .profile .zshenv .gitconfig .minga.exs .minga) do
+      for name <- ~w(.bashrc .zshrc .profile .zprofile .gitconfig .minga.exs .minga) do
         assert Path.join(policy.workspace, name) in policy.protected_paths, name
       end
     end

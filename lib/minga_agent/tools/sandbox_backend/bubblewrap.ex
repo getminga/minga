@@ -5,11 +5,12 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   The command runs in fresh mount, PID, IPC and (unless the policy allows network) network namespaces, in its own session and its own user namespace, which it cannot nest (`--disable-userns` when this `bwrap` supports it). Like Claude Code (https://code.claude.com/docs/en/sandboxing), the whole machine is readable and almost nothing is writable. The mount list, in order (later mounts win):
 
     1. the entire filesystem read-only (`--ro-bind / /`), with `/proc` and the policy's device nodes on top,
-    2. every writable directory from the policy (the workspace when read-write, the per-user temporary directory, `allow_write` and the Git directories a linked worktree needs),
-    3. each `deny_read` path hidden (a directory is replaced by an empty in-memory one, a file by `/dev/null`), then each `allow_read` path bound back read-only,
-    4. every writable directory that lies inside a region step 3 touched, bound again, with the hides and re-allows that belong inside it, so reading rules never take writability away (Claude Code's own example, `deny_read ["~/"]` with `allow_read ["."]`, keeps the project writable),
-    5. each pinned path (a repository's `.git`) bound onto itself, which makes it a mount point that cannot be renamed or replaced,
-    6. each protected and `deny_write` path read-only over the top, so a writable directory cannot be used to change them. A path that does not exist yet gets an empty read-only directory mounted there, so it cannot be created either. Bubblewrap leaves an empty directory behind in the workspace to mount on; the launcher script removes it when the last command in that workspace ends. It is a directory and not a `/dev/null` file because Git skips empty directories, while `git add -A` refuses a device file.
+    2. beneath step 3, every directory between a writable directory and a protected, `deny_write`, pinned or `deny_read` path bound onto itself. The next steps cover these mounts, so they change nothing a command can read or write, but the kernel still refuses to rename or remove a directory that is a mount point, so none of them can be moved aside to move the path with it,
+    3. every writable directory from the policy (the workspace when read-write, the per-user temporary directory, `allow_write` and the Git directories a linked worktree needs),
+    4. each `deny_read` path hidden (a directory is replaced by an empty in-memory one, a file by `/dev/null`), then each `allow_read` path bound back read-only,
+    5. every writable directory that lies inside a region step 4 touched, bound again, with the hides and re-allows that belong inside it, so reading rules never take writability away (Claude Code's own example, `deny_read ["~/"]` with `allow_read ["."]`, keeps the project writable),
+    6. each pinned path (a repository's `.git`) bound onto itself, which makes it a mount point that cannot be renamed or replaced,
+    7. each protected and `deny_write` path read-only over the top, so a writable directory cannot be used to change them. A path that does not exist yet gets an empty read-only directory mounted at its first missing component, so it cannot be created either. Bubblewrap leaves an empty directory behind in the workspace to mount on; the launcher script removes it when the last command in that workspace ends. It is a directory and not a `/dev/null` file because Git skips empty directories, while `git add -A` refuses a device file.
 
   With the network off and no allowed Unix socket, a seccomp filter (see `Seccomp`) also refuses `socket(AF_UNIX, ...)`, so a command cannot reach D-Bus, Docker or X11 through a socket file. The launcher script writes the filter to a private temporary file, hands it to `bwrap` as file descriptor 3 and deletes it, so nothing a sandboxed command can write is ever read as the filter.
 
@@ -75,6 +76,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
       ["--ro-bind", "/", "/"] ++
         Enum.flat_map(policy.device_paths, &["--dev", &1]) ++
         ["--proc", "/proc"] ++
+        ancestor_pins(policy, destinations) ++
         bind_args(writes) ++
         read_mounts(policy, writes) ++
         pin_mounts(policy.pinned_paths, destinations) ++
@@ -157,6 +159,38 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
 
   # ── Pinned and protected paths ────────────────────────────────────────────
 
+  # A directory holding a bind mount can still be renamed, taking the mount with it, so each one below a writable directory has to be a mount point itself.
+  # These go before the writable binds, which cover them: there is no mount boundary for a command to run into, yet the kernel's rename and rmdir checks still see the mount.
+  # Claude Code's sandbox runtime pins ancestors the same way.
+  @spec ancestor_pins(SandboxPolicy.t(), [String.t()]) :: [String.t()]
+  defp ancestor_pins(policy, destinations) do
+    seeds =
+      Enum.concat([
+        policy.protected_paths,
+        policy.deny_write,
+        policy.pinned_paths,
+        policy.deny_read
+      ])
+
+    seeds
+    |> Enum.flat_map(&ancestors/1)
+    |> by_depth()
+    |> Enum.filter(&(strictly_inside_any?(&1, destinations) and File.dir?(&1)))
+    |> Enum.flat_map(&["--ro-bind", &1, &1])
+  end
+
+  @spec ancestors(String.t()) :: [String.t()]
+  defp ancestors(path) do
+    case Path.dirname(path) do
+      ^path -> []
+      parent -> [parent | ancestors(parent)]
+    end
+  end
+
+  @spec strictly_inside_any?(String.t(), [String.t()]) :: boolean()
+  defp strictly_inside_any?(path, roots),
+    do: Enum.any?(roots, &(path != &1 and inside?(path, &1)))
+
   # Binding a directory onto itself makes it a mount point, and a mount point cannot be renamed or removed, so `.git` cannot be moved aside and replaced. Its contents stay as writable as they were.
   @spec pin_mounts([String.t()], [String.t()]) :: [String.t()]
   defp pin_mounts(paths, destinations) do
@@ -167,27 +201,42 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
         do: arg
   end
 
-  # An existing path is bound read-only over itself. A missing one gets an empty read-only directory, but only where the command could otherwise create it: in an existing directory that is writable. These mounts go last so nothing above can undo them.
+  # An existing path is bound read-only over itself.
+  # A missing one gets an empty read-only directory at its first missing component, but only where the command could otherwise create it: in an existing directory that is writable.
+  # These mounts go last so nothing above can undo them.
   @spec protect_mounts(SandboxPolicy.t(), [String.t()]) :: {[String.t()], [String.t()]}
   defp protect_mounts(policy, destinations) do
-    (policy.protected_paths ++ policy.deny_write)
-    |> by_depth()
-    |> Enum.reduce({[], []}, fn path, {args, placeholders} ->
-      cond do
-        present?(path) ->
-          {args ++ ["--ro-bind-try", path, path], placeholders}
+    {present, missing} =
+      (policy.protected_paths ++ policy.deny_write)
+      |> Enum.uniq()
+      |> Enum.split_with(&present?/1)
 
-        creatable?(path, destinations) ->
-          {args ++ ["--tmpfs", path, "--remount-ro", path], placeholders ++ [path]}
+    placeholders =
+      missing
+      |> Enum.map(&first_missing/1)
+      |> Enum.filter(&creatable?(&1, destinations))
+      |> by_depth()
 
-        true ->
-          {args, placeholders}
-      end
-    end)
+    args =
+      (present ++ placeholders)
+      |> by_depth()
+      |> Enum.flat_map(&protect_args(&1, &1 in placeholders))
+
+    {args, placeholders}
   end
+
+  @spec protect_args(String.t(), boolean()) :: [String.t()]
+  defp protect_args(path, true), do: ["--tmpfs", path, "--remount-ro", path]
+  defp protect_args(path, false), do: ["--ro-bind-try", path, path]
 
   @spec present?(String.t()) :: boolean()
   defp present?(path), do: match?({:ok, _stat}, File.lstat(path))
+
+  @spec first_missing(String.t()) :: String.t()
+  defp first_missing(path) do
+    parent = Path.dirname(path)
+    if parent == path or present?(parent), do: path, else: first_missing(parent)
+  end
 
   @spec creatable?(String.t(), [String.t()]) :: boolean()
   defp creatable?(path, destinations) do

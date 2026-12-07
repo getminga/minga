@@ -115,6 +115,9 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
   defp mounts(args) do
     triples = Enum.chunk_every(args, 3, 1, :discard)
 
+    # Read-only self-binds ahead of the first writable bind hold directories in place and are covered by it.
+    uncovered = Enum.drop_while(triples, &(not match?(["--bind", _, _], &1)))
+
     %{
       readable_root: for(["--ro-bind", "/", "/"] <- triples, do: "/"),
       writable:
@@ -131,7 +134,7 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
         end),
       reallowed:
         for(
-          ["--ro-bind", src, dst] <- triples,
+          ["--ro-bind", src, dst] <- uncovered,
           src == dst and src != "/" and src != "/dev/null",
           do: dst
         ),
