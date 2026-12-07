@@ -107,6 +107,15 @@ defmodule MingaEditor.Commands.Lsp do
     end
   end
 
+  @doc "Shows only the language servers attached to the captured file."
+  @spec info_buffer_clients(state(), pid()) :: state()
+  def info_buffer_clients(state, buffer) do
+    case Enum.filter(SyncServer.clients_for_buffer(buffer), &Process.alive?/1) do
+      [] -> NoticeWorkflow.publish(state, "No language server checks this file.")
+      clients -> show_info(state, build_lsp_info_markdown(clients))
+    end
+  end
+
   @doc "Retries only the failed instance offered to the user."
   @spec recover(state(), {atom(), String.t()}) :: state()
   def recover(state, {name, root} = key) do

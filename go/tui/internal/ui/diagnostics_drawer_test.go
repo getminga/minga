@@ -92,7 +92,7 @@ func TestDiagnosticsDrawerClicksTheFlushedRowAndKeepsACompactRemedyReachable(t *
 	empty := generated.GuiDiagnosticsDrawerFields{
 		Offer: 21, Title: "Diagnostics", Focused: 1, ReplaceRows: 1,
 		Empty: generated.EmptyList{
-			Title: "No problems in this file.", Why: "No language server checks this file.", Selected: 1,
+			Title: "This file is not checked.", Why: "No language server checks this file.", Selected: 1,
 			Actions: []generated.EmptyListAction{
 				{ID: "tool_manage", Label: "Install a language server"},
 				{ID: "lsp_info", Label: "Show what ran"},
@@ -115,6 +115,63 @@ func TestDiagnosticsDrawerClicksTheFlushedRowAndKeepsACompactRemedyReachable(t *
 	}
 	if hit := model.presentedClick.take(); hit.claimed {
 		t.Fatalf("an unpainted drawer intercepted an editor click: %+v", hit)
+	}
+}
+
+func TestDiagnosticsDrawerEmptyReportsKeepBothActionsAndSelection(t *testing.T) {
+	for _, size := range []struct{ width, height, drawer uint16 }{{80, 24, 8}, {120, 40, 14}} {
+		for _, state := range []struct {
+			title, why, id, label, key string
+			kind                       byte
+		}{
+			{"This file is not checked.", "No language server checks this file.", "tool_manage", "Install a language server", "", 3},
+			{"This file is not checked.", "Waiting for a diagnostic report for this file.", "lsp_restart", "Restart language server", "r", 2},
+			{"No problems reported.", "expert reported no problems in project_search.ex.", "lsp_restart", "Restart language server", "r", 2},
+		} {
+			model := New(size.width, size.height, nil)
+			drawer := generated.GuiDiagnosticsDrawerFields{
+				Offer: 99, Title: "Diagnostics", Focused: 1, ReplaceRows: 1,
+				Empty: generated.EmptyList{Title: state.title, Why: state.why, Actions: []generated.EmptyListAction{
+					{ID: state.id, Label: state.label, Key: state.key},
+					{ID: "lsp_info", Label: "Show what ran"},
+				}},
+			}
+			model.surfacePlacements = []generated.SurfacePlacement{{
+				SurfaceID: surfaceIDDiagnostics, Rect: generated.Rect{Row: size.height - size.drawer - 2, Width: size.width, Height: size.drawer}, Z: 175,
+			}}
+			for selected := range drawer.Empty.Actions {
+				drawer.Empty.Selected = uint8(selected)
+				model.applyMutation(protocol.Command{Kind: protocol.CommandChrome, Chrome: protocol.ChromePayload{
+					Opcode: generated.OPGuiDiagnosticsDrawer, DiagnosticsDrawer: drawer,
+				}})
+				model.layout = model.computeLayout()
+				shown := model.View()
+				text := ansi.Strip(shown.Content)
+				for _, visible := range []string{state.title, state.why, state.label, "Show what ran"} {
+					if !strings.Contains(text, visible) {
+						t.Fatalf("%dx%d lost %q:\n%s", size.width, size.height, visible, text)
+					}
+				}
+				for index, label := range []string{state.label, "Show what ran"} {
+					for y, line := range strings.Split(text, "\n") {
+						if !strings.Contains(line, label) {
+							continue
+						}
+						if strings.Contains(line, "▌") != (index == selected) {
+							t.Fatalf("wrong structural selection: %q", line)
+						}
+						kind := state.kind
+						if index == 1 {
+							kind = 4
+						}
+						shown.OnMouse(tea.MouseClickMsg(tea.Mouse{X: 4, Y: y, Button: tea.MouseLeft}))
+						if hit := model.presentedClick.take(); !bytes.Equal(hit.packet, protocol.EncodeGUIDiagnosticsDrawerAction(99, kind, 0)) {
+							t.Fatalf("wrong clicked action %q: %+v", label, hit)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

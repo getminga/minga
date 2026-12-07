@@ -148,22 +148,28 @@ write("Batch4_search_empty.dc.html",board("Batch 4: search with nothing found",(
  "The prompt owns every typed key, so the next steps are result rows you move to, never chords: ⌃A and ⌃H edit text in a prompt. Each row shows the ripgrep flag it adds, so the menu teaches the Doom syntax (limit_lable -- -uu)."))
 
 # ===== 3. code empties
-diag=es("No problems in this project.","elixir-ls and credo checked 1,204 files · 4 s ago",[("r","Check again"),("SPC c l i","Show what ran")],glyph="Done")
-dwin=macwin(editor_area(code(4,dim=True))+drawer(("*diagnostics*","Diagnostics"),'',f'{hint("q","close")}',diag,h=150)+modeline(file="*diagnostics*",right=None,pos="1:1"),w=684,h=300)
-e1=macwin(editor_area(code(3))+echo(f'<span style="color:#dcdce2">No code actions at 240:31.</span><span style="flex:1"></span>{hint("SPC a ?","ask Minga")}')+modeline(right=None),w=684,h=138)
-e2=macwin(editor_area(code(3))+echo(f'<span style="color:#dcdce2">No references to <span style="font-family:ui-monospace,monospace;font-size:12px">limit_label/1</span>.</span><span style="flex:1"></span>{hint("SPC c d","go to definition")}')+modeline(right=None),w=684,h=138)
-mac=f'<div style="display:flex;gap:24px">{labeled("SPC c x","nothing to report, and when it was last checked",dwin)}<div style="display:flex;flex-direction:column;gap:10px"><div class="lab"><b>SPC c a  ·  SPC c D</b>  a one-line answer in the echo area; nothing opens</div>{e1}{e2}</div></div>'
-g1=tgrid(62,TH); tcode(g1,8,dim=True,width=62)
-d=tbox(g1,0,9,62,[("*diagnostics*",G.SUB),("  Diagnostics",G.TXT,"b")],[("q",G.TXT),(" close",G.DIM)])
-tes(d,"No problems in this project.","elixir-ls and credo checked 1,204 files · 4 s ago",[("r","Check again"),("SPC c l i","Show what ran")],glyph=("●",G.GREEN),r=1)
-blit(g1,d,9); tml(g1,18,"NORMAL",[(" *diagnostics* ",G.TXT,"#30313a","b")])
-g2=tgrid(62,TH); tcode(g2,13,dim=False,width=62)
-g2.fill(14,0,62,"#1b1c21"); g2.segs(14,1,[("No code actions at 240:31.",G.TXT,"#1b1c21"),("   SPC a ?",G.TXT,"#1b1c21"),(" ask Minga",G.DIM,"#1b1c21")])
-g2.fill(16,0,62,"#1b1c21"); g2.segs(16,1,[("No references to limit_label/1.",G.TXT,"#1b1c21"),("   SPC c d",G.TXT,"#1b1c21"),(" definition",G.DIM,"#1b1c21")])
-tml(g2,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b")])
-write("Batch4_code_empty.dc.html",board("Batch 4: code intelligence with nothing to show",("Code empty states","a list only opens when there is something in it"),mac,"",tterms((g1,"TUI","SPC c x"),(g2,"","SPC c a, then SPC c D (two separate moments)")),
- [("diagnostics: r (preselected)","code.diagnostics.none (checks again)"),("diagnostics: SPC c l i","code.lsp_info"),("diagnostics: q / esc","edit.plain"),("actions: SPC a ?","minga.inline_ask (ask Minga about the line)"),("actions: (any key)","edit.plain (the echo fades)"),("references: SPC c d","edit.plain (at the definition)"),("references: (any key)","edit.plain")],
- "Empty actions and references never open a drawer: an empty list is a dead end you have to close. The echo line answers and gets out of the way. Diagnostics opens because you asked for the list; it says when it last checked so \"none\" is trustworthy."))
+unchecked=("This file is not checked.","No language server checks this file.",[("","Install a language server"),("","Show what ran")])
+checked=("No problems reported.","expert reported no problems in project_search.ex.",[("r","Restart language server"),("","Show what ran")])
+def diagnostics_win(state):
+    return macwin(editor_area(code(4,dim=True))+drawer(("","Diagnostics"),'',f'{hint("j/k","move")}{sp()}{hint("↩","open")}{sp()}{hint("q","close")}',es(*state),h=174)+modeline(file="project_search.ex",right=None),title="project_search.ex",path="lib/ledger/search",w=452,h=300)
+e1=macwin(editor_area(code(3))+echo(f'<span style="color:#dcdce2">No code actions at 240:31.</span><span style="flex:1"></span>{hint("SPC a ?","ask Minga")}')+modeline(right=None),w=452,h=138)
+e2=macwin(editor_area(code(3))+echo(f'<span style="color:#dcdce2">No references to <span style="font-family:ui-monospace,monospace;font-size:12px">limit_label/1</span>.</span><span style="flex:1"></span>{hint("SPC c d","go to definition")}')+modeline(right=None),w=452,h=138)
+mac=f'<div style="display:flex;gap:12px">{labeled("SPC c x","No server applies",diagnostics_win(unchecked))}{labeled("SPC c x","The current file has an empty report",diagnostics_win(checked))}<div style="display:flex;flex-direction:column;gap:10px"><div class="lab"><b>SPC c a  ·  SPC c D</b>  a one-line answer in the echo area</div>{e1}{e2}</div></div>'
+def diagnostics_grid(state):
+    g=tgrid(62,TH); tcode(g,8,dim=True,width=62)
+    d=tbox(g,0,9,62,[("Diagnostics",G.TXT,"b")],[("j/k",G.TXT),(" move   ",G.DIM),("↩",G.TXT),(" open   ",G.DIM),("q",G.TXT),(" close",G.DIM)])
+    tes(d,*state,r=1); d.put(4,1,"▌",G.TXT,"#2c3e57")
+    blit(g,d,9); tml(g,18,"NORMAL",[(" project_search.ex ",G.TXT,"#30313a","b")])
+    return g
+g1=diagnostics_grid(unchecked); gclean=diagnostics_grid(checked)
+g2=tgrid(62,7); tcode(g2,2,dim=False,width=62)
+g2.fill(2,0,62,"#1b1c21"); g2.segs(2,1,[("No code actions at 240:31.",G.TXT,"#1b1c21"),("   SPC a ?",G.TXT,"#1b1c21"),(" ask Minga",G.DIM,"#1b1c21")])
+g2.fill(4,0,62,"#1b1c21"); g2.segs(4,1,[("No references to limit_label/1.",G.TXT,"#1b1c21"),("   SPC c d",G.TXT,"#1b1c21"),(" definition",G.DIM,"#1b1c21")])
+tml(g2,6,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b")])
+tui=f'<div style="display:flex;flex-direction:column;gap:12px">{tterms((g1,"TUI","unchecked file"),(gclean,"TUI","empty report"))}{G.term(g2.html(),"TUI","SPC c a, then SPC c D (two separate moments)")}</div>'
+write("Batch4_code_empty.dc.html",board("Batch 4: code intelligence with nothing to show",("Code empty states","Diagnostics distinguishes no checker from an actual report; other empty answers stay in the echo area"),mac,"",tui,
+ [("diagnostics: ↩ or first row click","Install a language server or Restart language server, as offered"),("diagnostics: r (when offered)","Restart language server"),("diagnostics: j/k or arrows, ↩ / row click","Show what ran"),("diagnostics: q / esc / click editor","edit.plain (same file and caret)"),("actions: SPC a ?","minga.inline_ask (ask Minga about the line)"),("references: SPC c d","edit.plain (at the definition)")],
+ "An empty report is not the same as no report. Diagnostics describes the current file and its checker, not a project-wide count. The first applicable remedy has a selected row; move to another row, then press Return or click it. Empty actions and references stay in the echo area."))
 
 # ===== 4a. files empties
 FROWS=[("Create lib/…/chrome_stat_test.ex","new file"),("Search the project for chrome_stat_test","SPC s p"),("Search ignored files too","-- -u")]

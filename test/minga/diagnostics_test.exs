@@ -145,9 +145,10 @@ defmodule Minga.DiagnosticsTest do
 
       # No per-URI counter or tombstone survives a clear.
       state = :sys.get_state(s)
-      assert state |> Map.keys() |> Enum.sort() == [:lines, :published, :table, :uri_index]
-      assert :ets.info(state.published, :size) == 0
-      assert :ets.info(state.lines, :size) == 0
+
+      for table <- [state.table, state.uri_index, state.published, state.lines] do
+        assert :ets.info(table, :size) == 0
+      end
     end
 
     test "changed_since copies nothing for the known revision and survives clear/republish ABA",
@@ -582,15 +583,35 @@ defmodule Minga.DiagnosticsTest do
   end
 
   describe "publishing empty diagnostics" do
-    test "publishing empty list clears diagnostics for source+uri", %{server: s} do
-      Diagnostics.publish(s, :server_a, @uri, [make_diag()])
-      assert Enum.count(Diagnostics.for_uri(s, @uri)) == 1
+    test "an empty report replaces findings without erasing check evidence or adding counts", %{
+      server: s
+    } do
+      assert Diagnostics.report(s, @uri) == {0, [], []}
+      Diagnostics.publish(s, :server_a, @uri, [make_diag(line: 3)])
+      previous = Diagnostics.revision(s, @uri)
 
       Diagnostics.publish(s, :server_a, @uri, [])
-      assert Diagnostics.for_uri(s, @uri) == []
+      assert {revision, [], [:server_a]} = Diagnostics.report(s, @uri)
+      assert revision > previous
+      assert Diagnostics.snapshot(s, @uri) == {revision, []}
+      assert Diagnostics.changed_since(s, @uri, previous) == {:changed, revision, [], %{}}
+      assert Diagnostics.count(s, @uri) == %{error: 0, warning: 0, info: 0, hint: 0}
+      assert Diagnostics.count_tuple(s, @uri) == nil
+      assert Diagnostics.count_tuples_by_uri_prefix(s, "file:///tmp") == %{}
+      assert Diagnostics.gutter_signs_by_line(s, @uri) == %{}
+      assert Diagnostics.on_line(s, @uri, 3) == []
+      assert Diagnostics.next(s, @uri, 0) == nil
+      assert Diagnostics.prev(s, @uri, 0) == nil
+
+      Diagnostics.publish(s, :server_b, @uri, [])
+      Diagnostics.clear(s, :server_a, @uri)
+      assert {next, [], [:server_b]} = Diagnostics.report(s, @uri)
+      assert next > revision
+      Diagnostics.clear(s, :server_b, @uri)
+      assert Diagnostics.report(s, @uri) == {0, [], []}
     end
 
-    test "publishing empty list removes the source from URI tracking", %{server: s} do
+    test "clearing a source also removes its explicit empty reports", %{server: s} do
       uri = @uri
       Minga.Events.subscribe(:diagnostics_updated)
 
@@ -606,9 +627,46 @@ defmodule Minga.DiagnosticsTest do
 
       Diagnostics.clear_source(s, :server_a)
 
-      refute_receive {:minga_event, :diagnostics_updated,
-                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri, source: :server_a}},
-                     50
+      assert_receive {:minga_event, :diagnostics_updated,
+                      %Minga.Events.DiagnosticsUpdatedEvent{uri: ^uri, source: :server_a}}
+
+      assert Diagnostics.report(s, uri) == {0, [], []}
+    end
+
+    test "a dead language-server instance removes only its publications, including empty ones", %{
+      server: s
+    } do
+      owner =
+        spawn(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      source = {:expert, owner}
+      uri = unique_uri()
+      Minga.Events.subscribe(:diagnostics_updated)
+      for _ <- 1..10, do: Diagnostics.publish(s, source, uri, [])
+      Diagnostics.publish(s, {:expert, self()}, uri, [])
+      assert {_, [], sources} = Diagnostics.report(s, uri)
+      assert Enum.sort(sources) == Enum.sort([source, {:expert, self()}])
+      %{table: table, published: published, uri_index: index, lines: lines} = :sys.get_state(s)
+      assert :ets.info(table, :size) == 2
+      assert :ets.info(published, :size) == 1
+      assert :ets.info(index, :size) == 1
+      assert :ets.info(lines, :size) == 0
+
+      for _ <- 1..11 do
+        assert_receive {:minga_event, :diagnostics_updated, %{uri: ^uri, source: :expert}}
+      end
+
+      send(owner, :stop)
+      assert_receive {:minga_event, :diagnostics_updated, %{uri: ^uri, source: :expert}}
+      assert {_, [], [{:expert, pid}]} = Diagnostics.report(s, uri)
+      assert pid == self()
+      Diagnostics.clear(s, {:expert, self()}, uri)
+      assert Diagnostics.report(s, uri) == {0, [], []}
+      for tab <- [table, published, index, lines], do: assert(:ets.info(tab, :size) == 0)
     end
   end
 

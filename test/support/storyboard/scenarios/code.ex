@@ -132,16 +132,37 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
       ),
       Entry.built("code.diagnostics.none",
         reach: "1 SPC c x",
-        recognize: &empty_diagnostics_drawer?/1,
+        recognize: &empty_diagnostics_drawer?(&1, "This file is not checked."),
         checks: [
-          Check.new("an empty list says so and points somewhere", fn model ->
+          Check.new("an unchecked file says so and offers the applicable remedies", fn model ->
             empty = model.ui.diagnostics_drawer.empty
-            assert empty.title == "No problems in this file."
+            assert model.ui.diagnostics_drawer.focused?
+            assert empty.title == "This file is not checked."
+            assert empty.selected == 0
             assert empty.why == "No language server checks this file."
 
             assert Enum.map(empty.actions, &{&1.key, &1.label}) == [
                      {"", "Install a language server"},
                      {"", "Show what ran"}
+                   ]
+          end)
+        ]
+      ),
+      Entry.built("code.diagnostics.clean",
+        start: [diagnostics: {:connected_empty, :expert}],
+        reach: "SPC c x",
+        recognize: &empty_diagnostics_drawer?(&1, "No problems reported."),
+        checks: [
+          Check.new("the current file's explicit empty report identifies its checker", fn model ->
+            empty = model.ui.diagnostics_drawer.empty
+            assert model.ui.diagnostics_drawer.focused?
+            assert empty.title == "No problems reported."
+            assert empty.why == "expert reported no problems in project_search.ex."
+            assert empty.selected == 0
+
+            assert Enum.map(empty.actions, &{&1.id, &1.key, &1.label}) == [
+                     {"lsp_restart", "r", "Restart language server"},
+                     {"lsp_info", "", "Show what ran"}
                    ]
           end)
         ]
@@ -198,13 +219,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
 
   defp diagnostics_listing?(_model), do: false
 
-  @spec empty_diagnostics_drawer?(Model.t()) :: boolean()
-  defp empty_diagnostics_drawer?(%Model{
-         ui: %{diagnostics_drawer: %{offer: offer, empty: empty}}
-       }),
-       do: offer > 0 and empty != nil
+  @spec empty_diagnostics_drawer?(Model.t(), String.t()) :: boolean()
+  defp empty_diagnostics_drawer?(
+         %Model{ui: %{diagnostics_drawer: %{offer: offer, empty: %{title: title}}}},
+         title
+       ),
+       do: offer > 0
 
-  defp empty_diagnostics_drawer?(_model), do: false
+  defp empty_diagnostics_drawer?(_model, _title), do: false
 
   @spec hover_position() :: Minga.Buffer.Document.position()
   defp hover_position, do: Session.fixture_position(@search, @hover_line, "parse_rg_json_line")

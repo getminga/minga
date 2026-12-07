@@ -307,7 +307,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     }
 
     :ok = Diagnostics.publish(:new_task_attachment_projection, uri, [diagnostic])
-    on_exit(fn -> Diagnostics.publish(:new_task_attachment_projection, uri, []) end)
+    on_exit(fn -> Diagnostics.clear(:new_task_attachment_projection, uri) end)
     send_keys_sync(ctx, "@")
     choose_attachment(ctx, &(&1.label == "Attach current diagnostics"))
     await_picker_fetch(ctx)

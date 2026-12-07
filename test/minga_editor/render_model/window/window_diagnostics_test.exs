@@ -39,6 +39,14 @@ defmodule MingaEditor.RenderModel.Window.WindowDiagnosticsTest do
     assert WindowDiagnostics.visible(WindowDiagnostics.empty(), 0, 100) == []
   end
 
+  test "an explicit empty report removes every mark while retaining its publication revision" do
+    next = WindowDiagnostics.apply_change(view([diagnostic(3, 3)]), {:changed, 8, [], %{}})
+    assert WindowDiagnostics.snapshot(next) == {8, []}
+    assert next.overview == []
+    assert WindowDiagnostics.visible(next, 0, 100) == []
+    assert WindowDiagnostics.cursor_message(next, 3) == nil
+  end
+
   test "visible keeps published order, duplicates and malformed spans" do
     late = diagnostic(9, 9, "late")
     duplicate = diagnostic(9, 9, "late")

@@ -60,6 +60,18 @@ defmodule MingaAgent.Tools.LspDiagnosticsTest do
       {:ok, result} = LspDiagnostics.execute("/nonexistent/path/file.ex")
       assert result =~ "No diagnostics"
     end
+
+    @tag :tmp_dir
+    test "an explicit empty report is still zero findings to the agent tool", %{tmp_dir: dir} do
+      path = Path.join(dir, "clean.ex")
+      uri = Minga.LSP.SyncServer.path_to_uri(path)
+      Diagnostics.publish(:agent_empty_report_test, uri, [])
+      on_exit(fn -> Diagnostics.clear(:agent_empty_report_test, uri) end)
+      assert {revision, []} = Diagnostics.snapshot(uri)
+      assert revision > 0
+      assert {:ok, result} = LspDiagnostics.execute(path)
+      assert result =~ "No diagnostics"
+    end
   end
 
   # Helper to test formatting without needing the full runtime
