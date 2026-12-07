@@ -31,14 +31,19 @@ defmodule MingaAgent.Tools.SandboxDenial do
     "Could not connect",
     "Connection refused",
     "ECONNREFUSED",
-    "ENETUNREACH"
+    "ENETUNREACH",
+    ":econnrefused",
+    ":enetunreach"
   ]
 
   @filesystem_markers [
     "Read-only file system",
     "Operation not permitted",
     "EROFS",
-    "EPERM"
+    "EPERM",
+    ":erofs",
+    ":eperm",
+    ":eacces"
   ]
 
   @doc """

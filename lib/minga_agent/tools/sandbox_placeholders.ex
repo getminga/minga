@@ -6,15 +6,18 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
 
   A placeholder is an empty directory, which Git ignores, except where Git insists on reading a file: `commondir` holds `.` (the directory is its own common directory) and `config.worktree` is empty.
 
-  What was created is also written to a journal in Minga's data directory, one file per running Minga, so the next start removes whatever a crash left behind.
+  What was created is also written to a journal in Minga's data directory, one file per running Minga, so the next start removes whatever a crash left behind. A command whose writable directories include the data directory could write a journal of its own, so recovery believes only entries that look like something Minga makes: one of the protected names, or a protected file of a Git directory, of the matching kind. A leftover for a `deny_write` path of your own is therefore not removed after a crash.
   """
 
   use GenServer
 
   alias Minga.UserPaths
   alias MingaAgent.Tools.SandboxGit
+  alias MingaAgent.Tools.SandboxPolicy
 
   @retry_ms 200
+  # What Minga protects inside a Git directory.
+  @git_dir_names ~w(hooks config commondir gitdir config.worktree)
 
   @type kind :: :directory | {:file, String.t()}
   @type placeholder :: {String.t(), kind()}
@@ -242,17 +245,16 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
     end
   end
 
-  # Git dies on a `commondir` it cannot read and on an empty one, and reads `config.worktree` as a file.
   @spec new_kind(String.t()) :: kind()
   defp new_kind(path) do
-    git_dir? = File.regular?(Path.join(Path.dirname(path), "HEAD"))
-
-    case Path.basename(path) do
-      "commondir" when git_dir? -> {:file, ".\n"}
-      "config.worktree" when git_dir? -> {:file, ""}
-      _other -> :directory
-    end
+    if git_dir?(Path.dirname(path)), do: git_kind(Path.basename(path)), else: :directory
   end
+
+  # Git dies on a `commondir` it cannot read and on an empty one, and reads `config.worktree` as a file.
+  @spec git_kind(String.t()) :: kind()
+  defp git_kind("commondir"), do: {:file, ".\n"}
+  defp git_kind("config.worktree"), do: {:file, ""}
+  defp git_kind(_name), do: :directory
 
   @spec create(String.t(), kind()) :: :ok | {:error, File.posix()}
   defp create(path, :directory) do
@@ -328,13 +330,29 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
 
   @spec read_journal(String.t()) :: [placeholder()]
   defp read_journal(file) do
-    case File.read(file) do
-      {:ok, binary} -> :erlang.binary_to_term(binary, [:safe])
-      {:error, _reason} -> []
+    with {:ok, binary} <- File.read(file),
+         entries when is_list(entries) <- :erlang.binary_to_term(binary, [:safe]) do
+      Enum.filter(entries, &placeholder?/1)
+    else
+      _unreadable -> []
     end
   rescue
     ArgumentError -> []
   end
+
+  @spec placeholder?(term()) :: boolean()
+  defp placeholder?({path, kind}) when is_binary(path) do
+    name = Path.basename(path)
+
+    Path.type(path) == :absolute and Path.expand(path) == path and
+      ((name in SandboxPolicy.protected_names() and kind == :directory) or
+         (name in @git_dir_names and git_dir?(Path.dirname(path)) and kind == git_kind(name)))
+  end
+
+  defp placeholder?(_other), do: false
+
+  @spec git_dir?(String.t()) :: boolean()
+  defp git_dir?(dir), do: File.regular?(Path.join(dir, "HEAD"))
 
   @spec present?(String.t()) :: boolean()
   defp present?(path), do: match?({:ok, _stat}, File.lstat(path))

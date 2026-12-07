@@ -62,6 +62,21 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
     end
   end
 
+  defp args_file(argv) do
+    [_marker, file | _] = Enum.drop_while(argv, &(&1 != "minga-sandbox"))
+    file
+  end
+
+  # Starts an owner that finds `entries` in the journal of a process that is gone.
+  defp recover(ctx, entries) do
+    journal = Path.join(ctx.base, "journal")
+    File.mkdir_p!(journal)
+    File.write!(Path.join(journal, "999999999"), :erlang.term_to_binary(entries))
+    server = start_supervised!({SandboxPlaceholders, name: unique_name(), journal_dir: journal})
+    SandboxPlaceholders.sweep(server)
+    refute File.exists?(Path.join(journal, "999999999"))
+  end
+
   defp unique_name, do: :"placeholders_#{System.unique_integer([:positive])}"
 
   defp wait_for(path), do: wait_until(fn -> File.exists?(path) end)
@@ -328,26 +343,77 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
     end
 
     test "a placeholder recorded by a Minga that is gone is removed at startup", ctx do
-      journal = Path.join(ctx.base, "journal")
+      git_dir = Path.join(ctx.workspace, ".git")
+      File.mkdir_p!(git_dir)
+      File.write!(Path.join(git_dir, "HEAD"), "ref: refs/heads/main\n")
       leftover = Path.join(ctx.workspace, ".minga.exs")
-      redirect = Path.join(ctx.workspace, "commondir")
+      redirect = Path.join(git_dir, "commondir")
       kept = Path.join(ctx.workspace, ".vscode")
-      File.mkdir_p!(journal)
       File.mkdir!(leftover)
       File.write!(redirect, ".\n")
       File.mkdir!(kept)
       File.write!(Path.join(kept, "mine"), "x")
 
-      entries = [{leftover, :directory}, {redirect, {:file, ".\n"}}, {kept, :directory}]
-      File.write!(Path.join(journal, "999999999"), :erlang.term_to_binary(entries))
-
-      server = start_supervised!({SandboxPlaceholders, name: unique_name(), journal_dir: journal})
-      SandboxPlaceholders.sweep(server)
+      recover(ctx, [{leftover, :directory}, {redirect, {:file, ".\n"}}, {kept, :directory}])
 
       refute File.exists?(leftover)
       refute File.exists?(redirect)
       assert File.exists?(Path.join(kept, "mine"))
-      refute File.exists?(Path.join(journal, "999999999"))
+    end
+
+    test "a forged journal cannot delete other files or directories", ctx do
+      empty_file = Path.join(ctx.base, "important.lock")
+      empty_dir = Path.join(ctx.base, "uploads")
+      lookalike = Path.join(ctx.base, "commondir")
+      File.write!(empty_file, "")
+      File.mkdir!(empty_dir)
+      File.write!(lookalike, ".\n")
+
+      recover(ctx, [
+        {empty_file, {:file, ""}},
+        {empty_dir, :directory},
+        {lookalike, {:file, ".\n"}},
+        :not_an_entry
+      ])
+
+      assert File.exists?(empty_file)
+      assert File.dir?(empty_dir)
+      assert File.exists?(lookalike)
+    end
+
+    test "a protected path that vanishes before bwrap mounts it stops the command", ctx do
+      config = Path.join(ctx.workspace, ".minga.exs")
+      # As another Minga's placeholder looks to this one: an existing path.
+      File.mkdir!(config)
+      args = Bubblewrap.build_args(policy!(ctx.workspace))
+      File.rmdir!(config)
+
+      {output, status} =
+        System.cmd("bwrap", (args -- ["--seccomp", "3"]) ++ ["--", "touch", "ran"],
+          cd: ctx.workspace,
+          stderr_to_stdout: true
+        )
+
+      assert status != 0
+      assert output =~ "Can't find source path"
+      refute File.exists?(Path.join(ctx.workspace, "ran"))
+    end
+
+    test "the arguments file is deleted by the launch, or on release when nothing launches",
+         ctx do
+      policy = policy!(ctx.workspace)
+
+      {:ok, argv} = Bubblewrap.wrap_argv(policy, ["/bin/true"])
+      file = args_file(argv)
+      assert File.exists?(file)
+      [executable | args] = argv
+      assert {"", 0} = System.cmd(executable, args, cd: ctx.workspace, stderr_to_stdout: true)
+      refute File.exists?(file)
+
+      {:ok, unused} = Bubblewrap.wrap_argv(policy, ["/bin/true"])
+      assert File.exists?(args_file(unused))
+      SandboxPlaceholders.release()
+      refute File.exists?(args_file(unused))
     end
   end
 
@@ -385,6 +451,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
                  sandbox_backend: Bubblewrap
                )
 
+      assert message =~ "Command not run:"
       assert message =~ "bwrap accepts at most 9000"
       refute File.exists?(Path.join(ctx.workspace, "ran"))
       assert SandboxPlaceholders.sweep() == []

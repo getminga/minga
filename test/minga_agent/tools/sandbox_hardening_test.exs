@@ -329,6 +329,20 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
                "[sandbox:"
     end
 
+    test "reads the error names Erlang prints as well as the C ones", %{policy: policy} do
+      for {marker, kind} <- [
+            {":econnrefused", :network},
+            {":enetunreach", :network},
+            {":erofs", :filesystem},
+            {":eacces", :filesystem}
+          ] do
+        output = "** (MatchError) {:error, #{marker}}"
+
+        assert %SandboxDenial{kind: ^kind, evidence: ^marker} =
+                 SandboxDenial.classify(policy, 1, output)
+      end
+    end
+
     test "leaves an ordinary failure, a success and a missing policy alone", %{policy: policy} do
       assert SandboxDenial.annotate(policy, 1, "no such thing", @confined) ==
                "no such thing"

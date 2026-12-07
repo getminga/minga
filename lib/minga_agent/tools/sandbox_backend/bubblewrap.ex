@@ -121,7 +121,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
       bind_args(writes) ++
       read_mounts(policy, writes) ++
       pin_mounts(policy.pinned_paths, destinations) ++
-      protect_mounts(protected(policy), placeholders) ++
+      protect_mounts(protected(policy), placeholders, destinations) ++
       network_flags(policy.allow_network) ++
       userns_flags(bwrap) ++
       if(unix_filter?(policy), do: ["--seccomp", "3"], else: []) ++
@@ -250,19 +250,42 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
         do: arg
   end
 
-  # An existing path is bound read-only over itself.
-  # A placeholder is bound without `-try`: if it vanished, the command must fail to start rather than run unprotected.
+  # Every protected path is bound without `-try`. One that vanishes before `bwrap` mounts it (a placeholder another
+  # Minga removed, say) must stop the command from starting rather than leave it unprotected.
+  # The same holds for one that
+  # vanished before it was looked at here: it is missing, creatable and not held, so it is still bound.
+  # Only a symlink that leads nowhere is tried, because nothing can be mounted on it.
   # These mounts go last so nothing above can undo them.
-  @spec protect_mounts([String.t()], [String.t()]) :: [String.t()]
-  defp protect_mounts(protected, placeholders) do
+  @spec protect_mounts([String.t()], [String.t()], [String.t()]) :: [String.t()]
+  defp protect_mounts(protected, placeholders, destinations) do
     placeheld = MapSet.new(placeholders)
-    present = Enum.filter(protected, &(not MapSet.member?(placeheld, &1) and present?(&1)))
 
-    (present ++ placeholders)
+    unheld =
+      Enum.reject(protected, fn path ->
+        Enum.any?([path | ancestors(path)], &MapSet.member?(placeheld, &1))
+      end)
+
+    present = Enum.filter(unheld, &present?/1)
+
+    vanished =
+      (unheld -- present)
+      |> SandboxPlaceholders.wanted(destinations)
+      |> Enum.map(fn {path, _kind} -> path end)
+
+    (present ++ vanished ++ placeholders)
     |> by_depth()
-    |> Enum.flat_map(fn path ->
-      [if(MapSet.member?(placeheld, path), do: "--ro-bind", else: "--ro-bind-try"), path, path]
-    end)
+    |> Enum.flat_map(&[bind_flag(&1), &1, &1])
+  end
+
+  @spec bind_flag(String.t()) :: String.t()
+  defp bind_flag(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :symlink}} ->
+        if File.exists?(path), do: "--ro-bind", else: "--ro-bind-try"
+
+      _present_or_vanished ->
+        "--ro-bind"
+    end
   end
 
   @spec present?(String.t()) :: boolean()

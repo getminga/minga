@@ -61,11 +61,9 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
       assert MapSet.subset?(MapSet.new(present(scope.pinned_paths)), MapSet.new(mounts.writable))
       assert MapSet.new(mounts.hidden) == MapSet.new(present(scope.hidden_paths))
 
-      assert MapSet.new(mounts.reallowed -- placeholders) ==
-               MapSet.new(present(scope.reallowed_paths))
-
-      assert MapSet.new(mounts.read_only_over ++ placeholders) ==
-               MapSet.new(scope.read_only_paths)
+      assert MapSet.new(mounts.reallowed) == MapSet.new(present(scope.reallowed_paths))
+      assert MapSet.new(mounts.read_only_over) == MapSet.new(scope.read_only_paths)
+      assert placeholders -- mounts.read_only_over == []
     end
 
     test "a path that does not exist is listed as hidden but binds nothing", ctx do
@@ -139,12 +137,23 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
         end),
       reallowed:
         for(
-          ["--ro-bind", src, dst] <- uncovered,
+          ["--ro-bind", src, dst] <- Enum.drop(uncovered, -after_last_bind(uncovered)),
           src == dst and src != "/" and src != "/dev/null",
           do: dst
         ),
-      read_only_over: for(["--ro-bind-try", _src, dst] <- triples, do: dst)
+      # The protected paths are bound after the last writable bind.
+      read_only_over:
+        for(
+          [flag, _src, dst] <- Enum.take(triples, -after_last_bind(triples)),
+          flag in ["--ro-bind", "--ro-bind-try"],
+          do: dst
+        )
     }
+  end
+
+  # How many triples follow the last writable bind.
+  defp after_last_bind(triples) do
+    triples |> Enum.reverse() |> Enum.take_while(&(not match?(["--bind", _, _], &1))) |> length()
   end
 
   # What an SBPL profile allows, hides and protects.

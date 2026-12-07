@@ -539,7 +539,12 @@ defmodule MingaAgent.Tools.ShellTest do
       assert String.trim(output) == "3"
     end
 
-    test "disables pager via environment", %{tmp_dir: dir} do
+    test "disables the pager with the sandbox off", %{tmp_dir: dir} do
+      # The suite turns the sandbox on; this is about the path without it.
+      {:ok, false} = Minga.Config.Options.set(:agent_sandbox_enabled, false)
+      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_enabled, true) end)
+      refute MingaAgent.Tools.SandboxBackend.Resolver.enabled?()
+
       # git log would normally open a pager, but our env sets PAGER=cat
       assert {:ok, output} = Shell.execute(~S|echo "$PAGER $GIT_PAGER $TERM"|, dir, 5)
       assert String.trim(output) == "cat cat dumb"

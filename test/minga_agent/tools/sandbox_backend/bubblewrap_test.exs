@@ -132,11 +132,11 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
       policy = %SandboxPolicy{workspace: dir, protected_paths: [hooks], deny_write: [vendor]}
       chunks = chunks(policy)
 
-      assert ["--ro-bind-try", hooks, hooks] in chunks
-      assert ["--ro-bind-try", vendor, vendor] in chunks
+      assert ["--ro-bind", hooks, hooks] in chunks
+      assert ["--ro-bind", vendor, vendor] in chunks
 
       assert Enum.find_index(chunks, &match?(["--bind", ^dir, ^dir], &1)) <
-               Enum.find_index(chunks, &match?(["--ro-bind-try", _, _], &1))
+               Enum.find_index(chunks, &(&1 == ["--ro-bind", hooks, hooks]))
     end
 
     test "a protected path that does not exist gets a placeholder mounted read-only, so it cannot be created" do
