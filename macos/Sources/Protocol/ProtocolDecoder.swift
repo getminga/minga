@@ -3161,6 +3161,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             },
             view: Wire.TasksDrawer.View(rawValue: fields.view) ?? .list,
             viewTitle: fields.viewTitle, viewLines: fields.viewLines.map(\.text),
+            viewLineNumbers: fields.viewLines.map(\.number),
             viewOffset: Int(fields.viewOffset), prompt: fields.prompt,
             empty: fields.hasEmpty == 0 ? nil : Wire.EmptyList(
                 glyph: fields.empty.glyph, title: fields.empty.title, why: fields.empty.why,

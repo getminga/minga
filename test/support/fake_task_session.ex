@@ -10,7 +10,7 @@ defmodule Minga.Test.FakeTaskSession do
   use GenServer
 
   alias MingaAgent.Event.ToolEnd
-  alias MingaAgent.ToolApproval.Preview
+  alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
 
@@ -91,19 +91,49 @@ defmodule Minga.Test.FakeTaskSession do
     )
   end
 
-  @doc "The approval a `:needs_you` fake task asks for."
+  @path "test/minga_agent/usage_limit_test.exs"
+
+  # The file a `:needs_you` fake task asks to create: a real multiline write, so its preview is the real one.
+  @content """
+  defmodule MingaAgent.UsageLimitTest do
+    use ExUnit.Case, async: true
+
+    alias MingaAgent.UsageLimit
+
+    describe "classify/1" do
+      test "a 429 with usage_limit_reached is a usage limit" do
+        error = %{status: 429, body: %{"error" => %{"type" => "usage_limit_reached"}}}
+        assert UsageLimit.classify(error) == :usage_limit
+      end
+
+      test "a 429 without a usage limit body is a rate limit" do
+        error = %{status: 429, body: %{"error" => %{"type" => "rate_limit_exceeded"}}}
+        assert UsageLimit.classify(error) == :rate_limit
+      end
+
+      test "any other error is not a limit" do
+        assert UsageLimit.classify(%{status: 500, body: %{}}) == :other
+      end
+    end
+  end
+  """
+
+  @doc "The path a `:needs_you` fake task asks to create."
+  @spec path() :: String.t()
+  def path, do: @path
+
+  @doc "The content a `:needs_you` fake task asks to write."
+  @spec content() :: String.t()
+  def content, do: @content
+
+  @doc "The approval a `:needs_you` fake task asks for: creating `path/0` with `content/0`, previewed as the real approval is."
   @spec approval(pid()) :: Public.t()
   def approval(pid) do
     Public.new(
       Target.new("fake-#{inspect(pid)}", "request-1", "call-1"),
       "write_file",
-      %{"path" => "test/minga_agent/usage_limit_test.exs"},
-      Preview.new(
-        :diff,
-        "Create test/minga_agent/usage_limit_test.exs +86",
-        ["+ defmodule MingaAgent.UsageLimitTest do"],
-        creates_file?: true
-      )
+      %{"path" => @path, "content" => @content},
+      ToolApproval.build_write_preview(@path, :absent, @content)
     )
   end
 

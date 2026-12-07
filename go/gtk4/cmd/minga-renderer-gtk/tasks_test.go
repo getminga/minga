@@ -246,7 +246,8 @@ func TestTasksHeaderEmptyRunCapturesExactCommand(t *testing.T) {
 }
 
 func TestTasksDiffHeaderRequiresExactPaintedOffer(t *testing.T) {
-	drawer := generated.GuiTasksDrawerFields{Visible: 1, Focused: 1, View: tasks.DiffView, KeyOffer: 81}
+	// The diff asks its own question; its answers stay pointer targets for that exact offer.
+	drawer := generated.GuiTasksDrawerFields{Visible: 1, Focused: 1, View: tasks.DiffView, KeyOffer: 81, Prompt: "Create lib/a.ex?"}
 	for _, key := range []string{"y", "a", "t", "n"} {
 		action := tasksHintAction(drawer, key)
 		if action == nil {

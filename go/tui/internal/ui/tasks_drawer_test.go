@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -701,5 +702,80 @@ func TestTerminalFocusKeepsTasksAndSourcePresentation(t *testing.T) {
 		if border.Content != "╭" || !sameColor(border.Style.Fg, want) {
 			t.Fatalf("%T: drawer corner %v, want %v", transition.msg, border, want)
 		}
+	}
+}
+
+// The approval document (board Batch2_minga_approval_diff): the numbered lines, the whole question at normal and
+// compact widths, and answers a pointer gives with the diff's own offer, gated like the key on the painted question.
+func TestTasksApprovalDiffNumbersLinesAsksWholeAndAnswersByPointer(t *testing.T) {
+	path := "test/minga_agent/a/deeply/nested/directory/that/names/the/exact/usage_limit_test.exs"
+	for _, size := range []struct{ width, height int }{{120, 40}, {80, 24}} {
+		model := tasksDrawerModel(t, 1)
+		model.width, model.height = size.width, size.height
+		payload := model.chrome[generated.OPGuiTasksDrawer]
+		payload.TasksDrawer = generated.GuiTasksDrawerFields{
+			Visible: 1, Focused: 1, Name: "*minga-approval*", Title: "Add tests", KeyOffer: 77,
+			Counts:    []generated.TasksDrawerCount{{State: 2, Count: 1}},
+			View:      tasks.DiffView,
+			ViewTitle: "◉ Needs you · Add tests\nwants to create " + path + " +12\nnew file · 12 lines",
+			Hints: []generated.TasksDrawerHint{{Key: "y", Label: "once"}, {Key: "a", Label: "always"}, {Key: "t", Label: "this turn"},
+				{Key: "n", Label: "deny"}, {Key: "]h", Label: "next"}, {Key: "esc", Label: "back"}},
+			Prompt: "Create " + path + "?",
+		}
+		for n := 1; n <= 12; n++ {
+			payload.TasksDrawer.ViewLines = append(payload.TasksDrawer.ViewLines, generated.TasksDrawerLine{Text: "+line " + strconv.Itoa(n), Number: uint32(n)})
+		}
+		model.chrome[generated.OPGuiTasksDrawer] = payload
+		model.surfacePlacements = []generated.SurfacePlacement{{
+			SurfaceID: surfaceIDTasksDrawer, Rect: generated.Rect{Row: uint16(size.height - 12), Col: 0, Width: uint16(size.width), Height: 10}, Z: 175, HitKind: 8,
+		}}
+		model.layout = model.computeLayout()
+		shown := model.View()
+		text := ansi.Strip(shown.Content)
+		flat := strings.ReplaceAll(text, "\n", "")
+		if strings.Contains(text, `\n`) || strings.Contains(text, `"◉`) {
+			t.Fatalf("%dx%d the header's lines are lines, not a quoted string:\n%s", size.width, size.height, text)
+		}
+		for _, want := range []string{"◉ Needs you · Add tests", "new file · 12 lines", " 1 +line 1", " 2 +line 2", "y once", "esc back"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%dx%d approval document is missing %q:\n%s", size.width, size.height, want, text)
+			}
+		}
+		// The question wraps rather than cutting the path, so each part of it is on screen.
+		for _, part := range strings.Split(path, "/") {
+			if !strings.Contains(flat, part) {
+				t.Fatalf("%dx%d question lost %q:\n%s", size.width, size.height, part, text)
+			}
+		}
+		presentation := model.tasksPresentation(payload.TasksDrawer)
+		if !presentation.KeyVisible || presentation.KeyOffer != 77 {
+			t.Fatalf("%dx%d a whole question witnesses its keys: %+v", size.width, size.height, presentation)
+		}
+		for key, want := range map[string][]byte{
+			"y": protocol.EncodeGUITasksDrawerAction("", "y", 77, true),
+			"n": protocol.EncodeGUITasksDrawerAction("", "n", 77, true),
+		} {
+			shown.OnMouse(clickAt(waitForZone(t, model, zoneIDTasksDiffAnswer(key))))
+			if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, want) {
+				t.Fatalf("%dx%d a click on %s answers the shown offer: %v", size.width, size.height, key, hit.packet)
+			}
+		}
+		shown.OnMouse(clickAt(waitForZone(t, model, tasksDiffBackZone)))
+		if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUITasksDrawerAction("", "q", 0, false)) {
+			t.Fatalf("%dx%d esc back returns to the list: %v", size.width, size.height, hit.packet)
+		}
+	}
+}
+
+func TestTasksApprovalQuestionTooTallForTheDrawerAuthorizesNoKeys(t *testing.T) {
+	model := New(100, 24, nil)
+	drawer := generated.GuiTasksDrawerFields{
+		Visible: 1, Focused: 1, KeyOffer: 9, View: tasks.DiffView, ViewTitle: "◉ Needs you · Add tests",
+		Prompt: "Create " + strings.Repeat("deep/", 60) + "a.exs?",
+	}
+	model.chrome = map[byte]protocol.ChromePayload{generated.OPGuiTasksDrawer: {TasksDrawer: drawer}}
+	_ = model.renderTasksDrawer(drawer, 40, 5)
+	if model.zones.Get(tasksStopWitnessZone) != nil {
+		t.Fatal("a question cut short by the drawer must not witness a decision")
 	}
 }

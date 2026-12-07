@@ -83,7 +83,7 @@ defmodule Minga.Frontend.Adapter.GUI.TasksDrawerEncoder do
       rows: Enum.map(model.rows, &row/1),
       view: view_byte(model.view),
       view_title: model.view_title,
-      view_lines: Enum.map(model.view_lines, &%{text: &1, number: 0}),
+      view_lines: view_lines(model),
       view_offset: model.view_offset,
       prompt: model.prompt,
       has_empty: if(model.empty, do: 1, else: 0),
@@ -91,6 +91,14 @@ defmodule Minga.Frontend.Adapter.GUI.TasksDrawerEncoder do
       key_offer: model.key_offer
     }
   end
+
+  # A view line carries its file line number, 0 when it has none.
+  @spec view_lines(TasksDrawer.t()) :: [map()]
+  defp view_lines(%TasksDrawer{view_lines: lines, view_numbers: []}),
+    do: Enum.map(lines, &%{text: &1, number: 0})
+
+  defp view_lines(%TasksDrawer{view_lines: lines, view_numbers: numbers}),
+    do: Enum.zip_with(lines, numbers, &%{text: &1, number: &2})
 
   # The empty state's next steps; a drawer with tasks sends an all-zero empty_list behind has_empty = 0.
   @spec empty(EmptyList.t() | nil) :: map()

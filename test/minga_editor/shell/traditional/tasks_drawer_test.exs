@@ -85,7 +85,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
              "Update the docs"
            ]
 
-    assert %{state: :needs_you, detail: ["Create test/minga_agent/usage_limit_test.exs +86"]} =
+    assert %{state: :needs_you, detail: ["test/minga_agent/usage_limit_test.exs"]} =
              TasksDrawer.selected(model)
 
     assert model.counts == [needs_you: 1, working: 1, done: 1]
@@ -700,8 +700,22 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
 
       model = drawer(ctx)
       assert model.view == :diff
-      assert model.view_title =~ "Create test/minga_agent/usage_limit_test.exs +86"
-      assert model.view_lines == ["+ defmodule MingaAgent.UsageLimitTest do"]
+      written = FakeTaskSession.content() |> String.split("\n") |> Enum.drop(-1)
+      count = length(written)
+      assert count > 1
+
+      assert model.name == "*minga-approval*"
+      assert model.counts == [needs_you: 1]
+
+      assert model.view_title ==
+               "◉ Needs you · Add tests\n" <>
+                 "wants to create test/minga_agent/usage_limit_test.exs +#{count}\n" <>
+                 "new file · #{count} lines"
+
+      assert model.prompt == "Create test/minga_agent/usage_limit_test.exs?"
+      assert model.view_lines == Enum.map(written, &("+" <> &1))
+      assert model.view_numbers == Enum.to_list(1..count)
+      assert StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name == model.name
 
       send_keys_sync(ctx, "<Esc>")
       assert drawer(ctx).view == :list and drawer(ctx).visible?
@@ -1063,7 +1077,48 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       refute_received {:fake_task_answered, _, _, _}
     end
 
-    for call_id <- ["call-1", "call-2"], surface <- [:list_key, :list_click, :diff_key] do
+    test "a pointer answer in the diff answers the request it shows, once, and returns to the list",
+         %{
+           ctx: ctx
+         } do
+      asking = FakeTaskSession.start(ctx.editor, "Add tests", :needs_you, observer: self())
+      send_keys_sync(ctx, "<Space>aa")
+      row = TasksDrawer.selected(drawer(ctx)).id
+      drawer_key(ctx, "=")
+      %TasksDrawer{view: :diff, key_offer: offer} = drawer(ctx)
+      target = FakeTaskSession.approval(asking).target
+
+      # Selecting, scrolling or a click whose question was not fully on screen approves nothing.
+      send_keys_sync(ctx, "jk")
+      send_gui_action(ctx, {:tasks_drawer_action, {:click, "", "y"}, {offer, false}})
+      send_gui_action(ctx, {:tasks_drawer_action, {:click, row, "y"}, {offer, true}})
+      refute_received {:fake_task_answered, _, _, _}
+      assert drawer(ctx).view == :diff
+
+      drawer_click(ctx, "", "a", offer)
+      assert_receive {:fake_task_answered, ^asking, ^target, :approve_session}
+      drawer_click(ctx, "", "a", offer)
+      refute_received {:fake_task_answered, _, _, _}
+
+      model = drawer(ctx)
+      assert model.view == :list and model.focused?
+      assert TasksDrawer.selected(model).id == row
+    end
+
+    test "esc from the diff, by key or pointer, returns to the list without answering", %{
+      ctx: ctx
+    } do
+      FakeTaskSession.start(ctx.editor, "Add tests", :needs_you, observer: self())
+      send_keys_sync(ctx, "<Space>aa")
+      drawer_key(ctx, "=")
+      assert drawer(ctx).view == :diff
+      drawer_click(ctx, "", "q")
+      assert %TasksDrawer{view: :list, visible?: true, focused?: true} = drawer(ctx)
+      refute_received {:fake_task_answered, _, _, _}
+    end
+
+    for call_id <- ["call-1", "call-2"],
+        surface <- [:list_key, :list_click, :diff_key, :diff_click] do
       test "a delayed #{surface} cannot answer the next request on the same row (#{call_id})", %{
         ctx: ctx
       } do
@@ -1080,10 +1135,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       send_keys_sync(ctx, "w<Space>aa")
       source = {active_window_id(ctx), buffer_cursor(ctx)}
 
-      assert %{id: row, detail: ["Create test/minga_agent/usage_limit_test.exs +86"]} =
+      assert %{id: row, detail: ["test/minga_agent/usage_limit_test.exs"]} =
                TasksDrawer.selected(drawer(ctx))
 
-      if surface == :diff_key do
+      if surface in [:diff_key, :diff_click] do
         drawer_key(ctx, "=")
         assert drawer(ctx).view == :diff
       end
@@ -1103,6 +1158,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       delayed =
         case surface do
           :list_click -> {:click, row, "a"}
+          :diff_click -> {:click, "", "a"}
           _key -> {:key, ?a, 0}
         end
 

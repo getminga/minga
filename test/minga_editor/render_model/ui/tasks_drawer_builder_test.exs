@@ -159,7 +159,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
           nil
         )
 
-      assert String.ends_with?(diff.view_title, path)
+      assert diff.view_title =~ "wants to write " <> path <> "\n"
+      assert diff.prompt == "Write #{path}?"
     end
   end
 

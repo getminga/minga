@@ -23,6 +23,11 @@ defmodule MingaAgent.ToolApproval do
   # The most bytes of a command one preview line carries.
   @command_preview_bytes 16_000
 
+  # A request's diff is the decision itself, so its approval preview carries every changed line up to this bound, then
+  # says how many more there are; a finished step's card keeps a short sample.
+  @approval_diff_lines 5_000
+  @sample_diff_lines 20
+
   @typedoc "A pending tool approval."
   @type t :: %__MODULE__{
           tool_call_id: String.t(),
@@ -92,10 +97,24 @@ defmodule MingaAgent.ToolApproval do
   @spec build_file_diff_preview(String.t(), String.t(), String.t()) :: preview()
   def build_file_diff_preview(path, before_content, after_content)
       when is_binary(path) and is_binary(before_content) and is_binary(after_content) do
-    Preview.new(
-      :diff,
-      path,
-      preview_lines(["file: #{path}" | diff_preview_lines(before_content, after_content)])
+    path
+    |> diff_preview(file_diff(before_content, after_content), @sample_diff_lines)
+    |> sample_preview()
+  end
+
+  @doc """
+  Builds the approval preview of a write that puts `content` at `path`, from the file as the request found it: its content, `:absent` when it does not exist (the write creates it), or `:unreadable`.
+
+  It is IO-free: every changed line, numbered in its file, up to a bound, with the exact added and removed counts.
+  """
+  @spec build_write_preview(String.t(), String.t() | :absent | :unreadable, String.t()) ::
+          preview()
+  def build_write_preview(path, before, content)
+      when is_binary(path) and is_binary(content) do
+    before_text = if is_binary(before), do: before, else: ""
+
+    diff_preview(path, file_diff(before_text, content), @approval_diff_lines,
+      creates_file?: before == :absent
     )
   end
 
@@ -106,13 +125,7 @@ defmodule MingaAgent.ToolApproval do
   end
 
   defp do_build_preview("write_file", %{"path" => path} = args) when is_binary(path) do
-    content = stringify_value(Map.get(args, "content", ""))
-    {before, creates_file?} = read_target(path)
-    lines = diff_preview_lines(before, content)
-
-    Preview.new(:diff, path, preview_lines(["file: #{path}" | lines]),
-      creates_file?: creates_file?
-    )
+    build_write_preview(path, read_target(path), stringify_value(Map.get(args, "content", "")))
   end
 
   defp do_build_preview(name, args)
@@ -122,9 +135,8 @@ defmodule MingaAgent.ToolApproval do
 
   defp do_build_preview("edit_file", %{"path" => path} = args) do
     path = stringify_value(path)
-    lines = edit_diff_preview_lines(Map.get(args, "edits", []))
-
-    Preview.new(:diff, path, preview_lines(["file: #{path}" | lines]))
+    content = read_existing(path)
+    diff_preview(path, edit_diff(Map.get(args, "edits", []), content), @approval_diff_lines)
   end
 
   defp do_build_preview(name, %{"paths" => paths})
@@ -167,6 +179,15 @@ defmodule MingaAgent.ToolApproval do
     read_only_preview(name, args)
   end
 
+  # A finished edit's card samples its batch without reading the file, so its lines carry no file line numbers.
+  defp do_build_transcript_preview("edit_file", %{"path" => path} = args) do
+    path = stringify_value(path)
+
+    path
+    |> diff_preview(edit_diff(Map.get(args, "edits", []), nil), @sample_diff_lines)
+    |> sample_preview()
+  end
+
   defp do_build_transcript_preview(name, args) do
     name
     |> do_build_preview(args)
@@ -185,58 +206,151 @@ defmodule MingaAgent.ToolApproval do
 
   defp transcript_safe_preview(%Preview{} = preview), do: preview
 
+  # A sample is not the whole change, so it keeps only the change's lines, not its numbering.
+  @spec sample_preview(preview()) :: preview()
+  defp sample_preview(%Preview{} = preview),
+    do: Preview.new(:diff, preview.summary, preview.lines)
+
   # Whether the request creates its file is decided once, from the file as it is when the request is presented.
-  @spec read_target(String.t()) :: {String.t(), boolean()}
+  @spec read_target(String.t()) :: String.t() | :absent | :unreadable
   defp read_target(path) do
     case ToolRouter.read_file(ToolRouter.context(), path) do
-      {:ok, content} -> {content, false}
-      {:error, :enoent} -> {"", true}
-      _other -> {"", false}
+      {:ok, content} -> content
+      {:error, :enoent} -> :absent
+      _other -> :unreadable
     end
   end
 
-  @spec diff_preview_lines(String.t(), String.t()) :: [String.t()]
-  defp diff_preview_lines(before, after_text) do
-    before_lines = String.split(before, "\n")
-    after_lines = String.split(after_text, "\n")
+  # An edit names its lines by where its text is in the file the request found; an unreadable file numbers nothing.
+  @spec read_existing(String.t()) :: String.t() | nil
+  defp read_existing(path) do
+    case ToolRouter.read_file(ToolRouter.context(), path) do
+      {:ok, content} -> content
+      _missing -> nil
+    end
+  end
+
+  # A changed line and its file line number, 0 when the line's place in the file is not known.
+  @typep numbered :: {non_neg_integer(), String.t()}
+
+  @spec diff_preview(String.t(), [numbered()], pos_integer(), keyword()) :: preview()
+  defp diff_preview(path, changes, bound, opts \\ []) do
+    added = Enum.count(changes, &match?({_, "+" <> _}, &1))
+    removed = Enum.count(changes, &match?({_, "-" <> _}, &1))
+    {shown, rest} = Enum.split(changes, bound)
+    {numbers, lines} = Enum.unzip([{0, "file: #{path}"} | shown ++ left_out(shown, length(rest))])
+
+    Preview.new(
+      :diff,
+      path,
+      preview_lines(lines),
+      Keyword.merge(opts, numbers: numbers, added: added, removed: removed)
+    )
+  end
+
+  # What follows the shown lines: a note when nothing changed, or how many changed lines the bound leaves out.
+  @spec left_out([numbered()], non_neg_integer()) :: [numbered()]
+  defp left_out([], 0), do: [{0, "No textual changes detected"}]
+  defp left_out(_shown, 0), do: []
+  defp left_out(_shown, count), do: [{0, "… #{count} more changed lines are not shown"}]
+
+  # The added and removed lines of a whole-file change, each numbered in the file it belongs to.
+  @spec file_diff(String.t(), String.t()) :: [numbered()]
+  defp file_diff(before, after_text) do
+    {before_lines, after_lines} = diff_lines(before, after_text)
+    numbered_changes(before_lines, after_lines, 1)
+  end
+
+  # A final newline ends the last line rather than starting another, when both sides end with one or a side is empty.
+  # A change that only adds or removes the final newline still shows as a changed line.
+  @spec diff_lines(String.t(), String.t()) :: {[String.t()], [String.t()]}
+  defp diff_lines(before, after_text) do
+    terminated? =
+      (before == "" or String.ends_with?(before, "\n")) and
+        (after_text == "" or String.ends_with?(after_text, "\n"))
+
+    {text_lines(before, terminated?), text_lines(after_text, terminated?)}
+  end
+
+  @spec text_lines(String.t(), boolean()) :: [String.t()]
+  defp text_lines("", true), do: []
+
+  defp text_lines(text, true),
+    do: text |> String.split("\n") |> Enum.drop(-1)
+
+  defp text_lines(text, false), do: String.split(text, "\n")
+
+  # A removed line keeps the number it had, an added line takes the number it will have; both start at `first`.
+  @spec numbered_changes([String.t()], [String.t()], non_neg_integer()) :: [numbered()]
+  defp numbered_changes(before_lines, after_lines, first) do
+    number = fn line -> if first > 0, do: line, else: 0 end
 
     before_lines
     |> List.myers_difference(after_lines)
-    |> Enum.flat_map(&diff_op_preview_lines/1)
-    |> Enum.take(20)
-    |> case do
-      [] -> ["No textual changes detected"]
-      lines -> lines
-    end
+    |> Enum.flat_map_reduce({first, first}, fn
+      {:eq, lines}, {old, new} ->
+        {[], {old + length(lines), new + length(lines)}}
+
+      {:del, lines}, {old, new} ->
+        {lines |> Enum.with_index(old) |> Enum.map(fn {l, n} -> {number.(n), "-" <> l} end),
+         {old + length(lines), new}}
+
+      {:ins, lines}, {old, new} ->
+        {lines |> Enum.with_index(new) |> Enum.map(fn {l, n} -> {number.(n), "+" <> l} end),
+         {old, new + length(lines)}}
+    end)
+    |> elem(0)
   end
 
-  @spec diff_op_preview_lines({:eq | :ins | :del, [String.t()]}) :: [String.t()]
-  defp diff_op_preview_lines({:eq, _lines}), do: []
-  defp diff_op_preview_lines({:ins, lines}), do: Enum.map(lines, &("+" <> &1))
-  defp diff_op_preview_lines({:del, lines}), do: Enum.map(lines, &("-" <> &1))
-
-  @spec edit_diff_preview_lines(term()) :: [String.t()]
-  defp edit_diff_preview_lines(edits) when is_list(edits) do
+  # Each edit applies to the content the earlier edits left, as edit_file applies them, so each is numbered where it
+  # lands; once an edit's place is unknown, later ones are not numbered either.
+  @spec edit_diff(term(), String.t() | nil) :: [numbered()]
+  defp edit_diff(edits, content) when is_list(edits) do
     edits
-    |> Enum.flat_map(&edit_entry_diff_preview_lines/1)
-    |> Enum.reject(&(&1 == "No textual changes detected"))
-    |> case do
-      [] -> ["No textual changes detected"]
-      lines -> Enum.take(lines, 20)
+    |> Enum.filter(&is_map/1)
+    |> Enum.map(&stringify_keys/1)
+    |> Enum.flat_map_reduce(content, fn edit, content ->
+      old_text = stringify_value(Map.get(edit, "old_text", ""))
+      new_text = stringify_value(Map.get(edit, "new_text", ""))
+      {first, next} = locate_edit(content, old_text, new_text)
+      {before_lines, after_lines} = diff_lines(old_text, new_text)
+      {numbered_changes(before_lines, after_lines, first), next}
+    end)
+    |> elem(0)
+  end
+
+  defp edit_diff(_edits, _content), do: []
+
+  # The line an edit starts on in `content`, and the content after it; 0 and nil when it cannot be placed.
+  @spec locate_edit(String.t() | nil, String.t(), String.t()) ::
+          {non_neg_integer(), String.t() | nil}
+  defp locate_edit(nil, _old_text, _new_text), do: {0, nil}
+
+  defp locate_edit(content, "", new_text) do
+    separator = if content == "" or String.ends_with?(content, "\n"), do: "", else: "\n"
+    {line_count(content) + 1, content <> separator <> new_text}
+  end
+
+  defp locate_edit(content, old_text, new_text) do
+    case :binary.matches(content, old_text) do
+      [{at, length}] ->
+        prefix = binary_part(content, 0, at)
+        suffix = binary_part(content, at + length, byte_size(content) - at - length)
+        {newlines(prefix) + 1, prefix <> new_text <> suffix}
+
+      _missing_or_ambiguous ->
+        {0, nil}
     end
   end
 
-  defp edit_diff_preview_lines(_edits), do: ["No textual changes detected"]
+  @spec line_count(String.t()) :: non_neg_integer()
+  defp line_count(""), do: 0
 
-  @spec edit_entry_diff_preview_lines(term()) :: [String.t()]
-  defp edit_entry_diff_preview_lines(edit) when is_map(edit) do
-    edit = stringify_keys(edit)
-    old_text = stringify_value(Map.get(edit, "old_text", ""))
-    new_text = stringify_value(Map.get(edit, "new_text", ""))
-    diff_preview_lines(old_text, new_text)
-  end
+  defp line_count(text),
+    do: if(String.ends_with?(text, "\n"), do: newlines(text), else: newlines(text) + 1)
 
-  defp edit_entry_diff_preview_lines(_edit), do: []
+  @spec newlines(String.t()) :: non_neg_integer()
+  defp newlines(text), do: text |> :binary.matches("\n") |> length()
 
   @spec stringify_keys(map()) :: map()
   defp stringify_keys(map) do

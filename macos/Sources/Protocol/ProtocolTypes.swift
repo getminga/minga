@@ -609,8 +609,10 @@ public enum Wire {
         public let view: View
         public let viewTitle: String
         public let viewLines: [String]
+        /// Each view line's number in the file a request's diff changes, 0 where a line has none; empty when no line is numbered.
+        public let viewLineNumbers: [UInt32]
         public let viewOffset: Int
-        /// A question the drawer is asking (a stop to confirm), or empty.
+        /// A question the drawer is asking (a stop to confirm, or the shown request's "Create lib/a.ex?"), or empty.
         public let prompt: String
         /// The empty-state anatomy when the drawer has no tasks: what happened, why, and the next steps.
         public let empty: EmptyList?
@@ -620,8 +622,8 @@ public enum Wire {
         public init(
             visible: Bool, focused: Bool, name: String, title: String, note: String,
             counts: [(state: SpineState, count: Int)], hints: [Hint], rows: [Row],
-            view: View = .list, viewTitle: String = "", viewLines: [String] = [], viewOffset: Int = 0,
-            prompt: String = "", empty: EmptyList? = nil, keyOffer: UInt64 = 0
+            view: View = .list, viewTitle: String = "", viewLines: [String] = [], viewLineNumbers: [UInt32] = [],
+            viewOffset: Int = 0, prompt: String = "", empty: EmptyList? = nil, keyOffer: UInt64 = 0
         ) {
             self.visible = visible
             self.focused = focused
@@ -634,6 +636,7 @@ public enum Wire {
             self.view = view
             self.viewTitle = viewTitle
             self.viewLines = viewLines
+            self.viewLineNumbers = viewLineNumbers
             self.viewOffset = viewOffset
             self.prompt = prompt
             self.empty = empty
@@ -648,6 +651,7 @@ public enum Wire {
             lhs.visible == rhs.visible && lhs.focused == rhs.focused && lhs.name == rhs.name
                 && lhs.title == rhs.title && lhs.note == rhs.note && lhs.hints == rhs.hints && lhs.rows == rhs.rows
                 && lhs.view == rhs.view && lhs.viewTitle == rhs.viewTitle && lhs.viewLines == rhs.viewLines
+                && lhs.viewLineNumbers == rhs.viewLineNumbers
                 && lhs.viewOffset == rhs.viewOffset && lhs.prompt == rhs.prompt && lhs.empty == rhs.empty
                 && lhs.keyOffer == rhs.keyOffer
                 && lhs.counts.map(\.state) == rhs.counts.map(\.state) && lhs.counts.map(\.count) == rhs.counts.map(\.count)
