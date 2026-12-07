@@ -255,19 +255,29 @@ struct SemanticPopupViewTests {
                 Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: "Minga · Task writer"),
             ]),
         ])
-        state.updateOpenAction(.init(id: 45, showsActions: true, openLabel: "Open conversation", openKey: "↩"))
+        state.updateOpenAction(.init(id: 45, showsActions: true, openLabel: "Open conversation", openKey: "↩", actionsKey: "g."))
 
-        let strings = try HoverPopupOverlay(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
-            .findAll(ViewInspectorQuery.text)
-            .compactMap { try? $0.string() }
+        let strings = try footerStrings(state)
 
         #expect(strings.contains("Open conversation"))
         #expect(strings.contains("↩"))
         #expect(strings.contains("Actions"))
         #expect(strings.contains("g."))
         #expect(!strings.contains("Focus"))
+
+        // When the active bindings leave Actions unbound, the BEAM sends no key and the footer teaches none.
+        state.updateOpenAction(.init(id: 46, showsActions: true, openLabel: "Open conversation", openKey: "↩"))
+        let unbound = try footerStrings(state)
+        #expect(unbound.contains("Actions"))
+        #expect(!unbound.contains("g."))
+    }
+
+    @MainActor private func footerStrings(_ state: HoverPopupState) throws -> [String] {
+        try HoverPopupOverlay(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewInspectorQuery.text)
+            .compactMap { try? $0.string() }
     }
 
     @Test("Each hover footer label runs the action its key runs")
