@@ -12,10 +12,32 @@ defmodule Minga.Test.Storyboard.Scenarios.Git do
   def entries do
     [
       Entry.built("git.status.clean",
+        start: [git_status: %{branch: "main", ahead: 0, behind: 0, entries: []}],
+        reach: "1",
+        recognize: fn model ->
+          Model.open?(model, :git_status) and
+            match?(%{ui: %{git_status: %{ahead: 0, behind: 0, empty: %{}}}}, model)
+        end,
+        checks: [
+          Check.new(
+            "a synchronized tree without GitExtended history offers a local remedy",
+            fn model ->
+              assert_empty_state(model,
+                title: "Nothing to commit on main.",
+                description: "Up to date with its upstream. Local history unavailable.",
+                actions: [{"e", "Edit config"}]
+              )
+            end
+          ),
+          Check.new("the sidebar owns keyboard focus", &assert_focus(&1, :git_status))
+        ]
+      ),
+      Entry.built("git.status.clean_ahead",
         start: [git_status: %{branch: "main", ahead: 2, entries: []}],
         reach: "1",
         recognize:
-          &(Model.open?(&1, :git_status) and match?(%{ui: %{git_status: %{empty: %{}}}}, &1)),
+          &(Model.open?(&1, :git_status) and
+              match?(%{ui: %{git_status: %{ahead: 2, empty: %{}}}}, &1)),
         checks: [
           Check.new(
             "a clean tree says so and offers the push that waits first, in the panel's own keys",

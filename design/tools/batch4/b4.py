@@ -189,20 +189,53 @@ write("Batch4_files_empty.dc.html",board("Batch 4: files with nothing in them",(
  "The switcher prompt owns typed letters, so its next steps are rows you move to with ⌃J ⌃K and run with ↩, never chords. The tree is a special buffer, so a and A are bare keys there, like dired."))
 
 # ===== 4b. git, extensions, queue
-gs=es("Nothing to commit on main.","Up to date with origin/main · last commit 2 h ago",[("l","Show log"),("SPC g B","Blame this file")],hover=1,glyph="Done")
-n1=minimac(editor_area(code(3,dim=True))+drawer(("*git-status*","Git Status"),'',f'{hint("q","close")}',gs,h=170)+mini_ml("*git-status*"),"chrome_state.ex","…/session")
+def git_sidebar(desc, actions):
+    body = es("Nothing to commit on main.", desc, actions, glyph="Done")
+    panel = f'<div style="position:relative;width:250px;flex:none;background:#292c3c;border-right:1px solid #737994"><div style="height:30px;padding:0 12px;display:flex;align-items:center;justify-content:space-between;color:#c6d0f5"><b>Git Status · main</b>{hint("q","close")}</div><div style="position:absolute;inset:30px 0 0">{body.replace("width:300px","width:100%").replace("width:84px","width:24px")}</div></div>'
+    return minimac(f'<div style="display:flex;flex:1;min-height:0">{panel}{editor_area(code(3,dim=True))}</div>'+mini_ml("chrome_state.ex"),"chrome_state.ex","…/session")
+
+def git_terminal(desc, actions):
+    import textwrap
+    g=tgrid(42,14)
+    g.bgrow(0,0,24,SURF)
+    g.put(0,1,"git main",G.TXT,None,"b")
+    g.put(0,17,"q close",G.DIM)
+    for r in range(13):
+        g.put(r,24,"│",G.BORDER)
+    g.put(2,1,"● Nothing to commit",G.GREEN)
+    g.put(3,3,"on main.",G.TXT)
+    lines=textwrap.wrap(desc,22)
+    for i,line in enumerate(lines):
+        g.put(4+i,1,line,G.DIM)
+    for i,(key,label) in enumerate(actions):
+        r=5+len(lines)+i
+        if i==0:
+            g.bgrow(r,0,24,"#2c3e57")
+        g.put(r,1,key,G.BLUE,None,"b")
+        g.put(r,3,label,G.TXT)
+    g.put(2,26,"1  def run do",G.CODE)
+    g.put(3,26,"2    :ok",G.CODE)
+    g.put(4,26,"3  end",G.CODE)
+    tml(g,13,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b")])
+    return g
+
+git_variants=[
+    ("synchronized, inspection available","Up to date with its upstream.",[("L","Show log"),("B","Blame line")]),
+    ("synchronized, inspection unavailable","Up to date with its upstream. Local history unavailable.",[("e","Edit config")]),
+    ("clean, ahead","2 commits to push.",[("P","Push to remote"),("l","Pull updates"),("f","Fetch updates")]),
+]
 ex=es("No extensions installed.","Extensions add languages, tools and commands.",[("SPC h e l","Browse extensions"),("SPC f p","Open your config")])
 n2=minimac(editor_area("")+drawer(("*extensions*","Extensions"),'',f'{hint("q","close")}',ex,h=170)+mini_ml("*extensions*"),"*scratch*","")
 qu=es("Nothing queued.","Messages you queue while Minga works wait here.",[("↩","Back to the composer")])
 convo='<div style="flex:1;min-height:0;padding:10px 16px;font-size:12.5px;color:#c9c7c2"><div style="color:#b98cf0;font-size:11px;font-weight:600">Minga</div><div>Plan limit now shows in the modeline.</div></div>'
 n3=minimac(convo+drawer(("*minga-queue*","Queue"),'',f'{hint("q","close")}',qu,h=150,focus=True)+mini_ml("*minga-queue*"),"Show the plan limit…","conversation")
-mac=row3(labeled("SPC g g","a clean tree",n1),labeled("SPC h e l","no extensions",n2),labeled("SPC a q q","an empty queue",n3))
-u1=mini_t([("*git-status*",G.SUB),("  Git Status",G.TXT,"b")],"Nothing to commit on main.","Up to date with origin/main",[("l","Show log"),("SPC g B","Blame this file")],[("q",G.TXT),(" close",G.DIM)],glyph=("●",G.GREEN))
+mac=row3(*(labeled("SPC g g",title,git_sidebar(desc,actions)) for title,desc,actions in git_variants))+row3(labeled("SPC h e l","no extensions",n2),labeled("SPC a q q","an empty queue",n3))
+git_terms=tterms(*((git_terminal(desc,actions),"TUI",title) for title,desc,actions in git_variants))
 u2=mini_t([("*extensions*",G.SUB),("  Extensions",G.TXT,"b")],"No extensions installed.","Add languages, tools, commands.",[("SPC h e l","Browse extensions"),("SPC f p","Open your config")],[("q",G.TXT),(" close",G.DIM)])
 u3=mini_t([("*minga-queue*",G.SUB),("  Queue",G.TXT,"b")],"Nothing queued.","Queued messages wait here.",[("↩","Back to the composer")],[("q",G.TXT),(" close",G.DIM)])
-write("Batch4_git_ext_queue_empty.dc.html",board("Batch 4: git, extensions and the queue, empty",("Status empty states","calm, specific, and one key away from the obvious next step"),mac,"",tterms((u1,"TUI","SPC g g"),(u2,"","SPC h e l"),(u3,"","SPC a q q")),
- [("git: l","git.log (recent commits)"),("git: SPC g B","git.blame"),("git: q","edit.plain"),("extensions: SPC h e l","settings.extensions (the catalogue)"),("extensions: SPC f p","edit.plain (your config)"),("extensions: q","edit.plain"),("queue: ↩ (preselected) or q","minga.conversation (focus back to the composer)")],
- "A clean tree uses the Done shape because it is a finished, good state; nothing here uses amber or red. The queue's empty state teaches the one key that fills it."))
+write("Batch4_git_ext_queue_empty.dc.html",board("Batch 4: git, extensions and the queue, empty",("Status empty states","calm, specific, and one key away from the obvious next step"),mac,"",git_terms+tterms((u2,"","SPC h e l"),(u3,"","SPC a q q")),
+ [("git: L","git.log (when registered)"),("git: B","git.blame (when registered and a source is available)"),("git: e","edit.plain (config, when inspection is unavailable)"),("git: q","edit.plain"),("extensions: SPC h e l","settings.extensions (the catalogue)"),("extensions: SPC f p","edit.plain (your config)"),("extensions: q","edit.plain"),("queue: ↩ (preselected) or q","minga.conversation (focus back to the composer)")],
+ "A clean tree uses the Done shape because it is a finished, good state; nothing here uses amber or red. Git Status stays in the shared leading sidebar. Only the ahead variant offers remote actions. The queue's empty state teaches the one key that fills it."))
 
 # ===== 5. search.quickfix
 def qrow(sel,file,line,txt,minga=False):

@@ -610,13 +610,16 @@ This list comes with the optional GitExtended extension ([Optional extensions](C
 | `↩` | Open the file. On a clean tree, run the highlighted next step |
 | `cc` | Start a commit |
 | `cg` | Write a commit message with the agent |
-| `f` | Fetch |
-| `l` | Pull |
-| `P` | Push |
+| `L` | Show local log, when offered |
+| `B` | Blame line, when offered |
+| `e` | Edit config when local inspection is unavailable |
+| `f` | Fetch, when synchronizing or the tree has changes |
+| `l` | Pull, when synchronizing or the tree has changes |
+| `P` | Push, when there are commits to push or the tree has changes |
 | `r` | Pull, then retry a push that failed |
 | `q` or `esc` | Close the list |
 
-A clean tree lists its next steps instead of files: Push when commits wait to go up, Pull and Fetch. `j` and `k` move between them, `↩` runs the highlighted one, and a click runs any of them. With desktop shortcuts, `P`, `l` and `f` work too.
+A clean, synchronized tree offers local history and blame when their commands are available. If neither is available, it names the limitation and offers Edit config. When commits are ahead of or behind the upstream, the first selected action is the remote operation that would synchronize them. `j` and `k` move between the offered actions, `↩` runs the highlighted one, and a click runs any of them. Desktop shortcuts use the same action keys.
 
 ## In a prompt or the composer
 

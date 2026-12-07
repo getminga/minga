@@ -130,6 +130,45 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
 
   def git_status_panel(%EditorState{}), do: nil
 
+  @doc "The offered clean-tree facts, including the local commands applicable to the source."
+  @spec clean_tree_facts(state()) :: MingaEditor.GitStatus.CleanTree.facts() | nil
+  def clean_tree_facts(state) do
+    case git_status_panel(state) do
+      %GitStatusPanel{repo_state: :normal, entries: []} = panel ->
+        actions = local_inspection_commands(state, panel)
+        panel |> Map.take([:branch, :ahead, :behind]) |> Map.put(:local_actions, actions)
+
+      _ ->
+        nil
+    end
+  end
+
+  @spec local_inspection_commands(state(), GitStatusPanel.t()) :: [atom()]
+  defp local_inspection_commands(state, %GitStatusPanel{ahead: 0, behind: 0, git_root: root})
+       when is_binary(root) do
+    path = EditorAPI.active_path(state)
+    project = EditorAPI.project_root(state)
+
+    [
+      {:git_log, within_repo?(project || path, root)},
+      {:git_blame_line, within_repo?(path, root)}
+    ]
+    |> Enum.flat_map(fn {command, applicable?} ->
+      if applicable? and match?({:ok, _}, Minga.Command.lookup(command)), do: [command], else: []
+    end)
+  end
+
+  defp local_inspection_commands(_state, _panel), do: []
+
+  @spec within_repo?(String.t() | nil, String.t()) :: boolean()
+  defp within_repo?(nil, _root), do: false
+
+  defp within_repo?(path, root) do
+    path = Path.expand(path)
+    root = Path.expand(root)
+    path == root or String.starts_with?(path, root <> "/")
+  end
+
   @doc "Replaces the exact panel, also allowing core fixtures to install a visible panel."
   @spec replace_git_status(state(), GitStatusPanel.t() | nil) :: state()
   def replace_git_status(%EditorState{} = state, nil) do

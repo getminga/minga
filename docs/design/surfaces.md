@@ -229,6 +229,8 @@ Every empty state, and every notice that offers actions, has the same anatomy so
 
 The block is left-aligned inside its panel. Close controls are not repeated in the body: `q close` lives in the drawer header and the bottom border.
 
+The clean Git Status sidebar selects Show log (`L`) and Blame line (`B`) only when their registered commands are applicable to the source. When neither is available, it names the limitation and offers Edit config (`e`). A clean tree with commits to synchronize retains the remote steps, with the waiting direction selected first. Close returns to the source; it never synchronizes.
+
 ## Blame
 
 The grouped column is deferred to [GitExtended #4](https://github.com/getminga/minga-git-extended/issues/4). GitExtended currently uses `SPC g B` to show a notice for the current line. The planned view adds a narrow column on the left of the code, not a new buffer.

@@ -733,7 +733,17 @@ func (m Model) renderGitStatusPanel(git protocol.GitStatus, style, selected lipg
 	}
 	lines[0] = style.Bold(true).Render(fit(title, width))
 	startRow := 1
-	if toast.Visible && toast.Action == 1 && toast.ID != 0 && height >= 4 {
+	closeHint := "q close"
+	if git.PanelID != 0 && width >= lipgloss.Width(closeHint) {
+		if lipgloss.Width(title)+spaceSM.cols()+lipgloss.Width(closeHint) <= width {
+			room := width - lipgloss.Width(closeHint) - spaceSM.cols()
+			lines[0] = style.Bold(true).Render(fit(title, room) + gap(spaceSM) + m.zones.Mark(zoneIDGitClose, closeHint))
+		} else if height > startRow {
+			lines[startRow] = style.Render(m.zones.Mark(zoneIDGitClose, closeHint))
+			startRow++
+		}
+	}
+	if toast.Visible && toast.Action == 1 && toast.ID != 0 && height > startRow {
 		lines[startRow] = style.Bold(true).Render(fit("Pull & Retry (r)", width))
 		if startRow < hits.box.Height {
 			hits.retryID = toast.ID

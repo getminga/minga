@@ -1183,21 +1183,39 @@ exits = [
   { key = "↩", click = "row", to = "edit.plain" },
   { key = "q", click = "close", to = "edit.plain" },
 ]
-notes = "Lives in the sidebar today; the Spine makes it a buffer (magit-style). SPC g g (Doom magit-status, free on main) opens it."
+notes = "Git Status uses the shared leading sidebar. SPC g g opens it when the extension is registered."
 
 [[scenario]]
 id = "git.status.clean"
 journey = "git"
-title = "Git status with a clean tree"
-surfaces = ["buffer:git_status"]
+title = "Git status with a synchronized clean tree"
+surfaces = ["sidebar:git_status"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch4_git_ext_queue_empty.dc.html", tui = "Batch4_git_ext_queue_empty.dc.html" }
 exits = [
-  { key = "l", click = "Show log row", to = "git.log" },
+  { key = "L", click = "Show log row", to = "git.log", note = "Only when the local history command is registered" },
+  { key = "B", click = "Blame line row", to = "git.blame", note = "Only when the local blame command is registered and a source file is available" },
+  { key = "e", click = "Edit config row", to = "edit.plain", note = "When neither local inspection command is available" },
   { key = "q", click = "close", to = "edit.plain" },
 ]
+notes = "The fixture has no GitExtended inspection command registered; the real synchronized sidebar offers Edit config, not a fake log or remote operation."
+
+[[scenario]]
+id = "git.status.clean_ahead"
+journey = "git"
+title = "Git status with a clean tree ahead of upstream"
+surfaces = ["sidebar:git_status"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_git_ext_queue_empty.dc.html", tui = "Batch4_git_ext_queue_empty.dc.html" }
+reached_by = "Opening Git Status in a clean repository that is ahead of its upstream."
+exits = [
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "Two commits to push; Push, Pull and Fetch remain authored remote actions. The fixture does not execute them."
 
 [[scenario]]
 id = "git.why_line"

@@ -62,6 +62,9 @@ defmodule Minga.Keymap.Scope.GitStatus do
          {"p", "Preview diff"},
          {"P", "Push to remote"},
          {"l", "Pull from remote"},
+         {"L", "Show local log (when offered)"},
+         {"B", "Blame line (when offered)"},
+         {"e", "Edit config (when offered)"},
          {"r", "Pull and retry a failed push"},
          {"f", "Fetch from remote"},
          {"cc", "Start commit (enter message)"},
@@ -100,6 +103,9 @@ defmodule Minga.Keymap.Scope.GitStatus do
     |> Bindings.bind(~k(p), :git_status_open_diff, "Preview diff")
     |> Bindings.bind(~k(P), :git_status_push, "Push to remote")
     |> Bindings.bind(~k(l), :git_status_pull, "Pull from remote")
+    |> Bindings.bind(~k(L), :git_log, "Show local log")
+    |> Bindings.bind(~k(B), :git_blame_line, "Blame line")
+    |> Bindings.bind(~k(e), :open_config, "Edit config")
     |> Bindings.bind(~k(r), :git_status_retry, "Pull and retry")
     |> Bindings.bind(~k(f), :git_status_fetch, "Fetch from remote")
     # Open/commit
@@ -130,10 +136,14 @@ defmodule Minga.Keymap.Scope.GitStatus do
         |> Bindings.bind(~k(RET), :git_status_activate, "Open file or run step")
         |> Bindings.bind(~k(P), :git_status_push, "Push to remote")
         |> Bindings.bind(~k(l), :git_status_pull, "Pull from remote")
+        |> Bindings.bind(~k(L), :git_log, "Show local log")
+        |> Bindings.bind(~k(B), :git_blame_line, "Blame line")
+        |> Bindings.bind(~k(e), :open_config, "Edit config")
         |> Bindings.bind(~k(f), :git_status_fetch, "Fetch from remote")
         |> Bindings.bind([{?c, @cmd}], :git_commit_open, "Start commit")
         |> Bindings.bind(~k(C-c), :git_commit_open, "Start commit")
         # Close
+        |> Bindings.bind(~k(q), :git_status_close, "Close git status")
         |> Bindings.bind(~k(ESC), :git_status_close, "Close git status")
       end
     )

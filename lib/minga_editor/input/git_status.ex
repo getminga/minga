@@ -71,7 +71,7 @@ defmodule MingaEditor.Input.GitStatus do
   @spec execute(EditorState.t(), atom()) :: EditorState.t()
   defp execute(state, command)
        when command in [:git_status_next, :move_down, :git_status_prev, :move_up] do
-    case clean_tree(state) do
+    case SidebarWorkflow.clean_tree_facts(state) do
       nil ->
         navigate(state, row_motion(command))
 
@@ -89,9 +89,15 @@ defmodule MingaEditor.Input.GitStatus do
 
   # ↩ opens the selected file, or on a clean tree runs the selected next step; `o` only ever opens a file.
   defp execute(state, :git_status_activate) do
-    case clean_tree(state) do
-      nil -> file_action(state, :git_status_open_file)
-      facts -> Commands.execute(state, CleanTree.command_at(facts, tui_state(state).cursor_index))
+    case SidebarWorkflow.clean_tree_facts(state) do
+      nil ->
+        file_action(state, :git_status_open_file)
+
+      facts ->
+        Commands.GitStatus.clean_action(
+          state,
+          CleanTree.command_at(facts, tui_state(state).cursor_index)
+        )
     end
   end
 
@@ -110,8 +116,15 @@ defmodule MingaEditor.Input.GitStatus do
     do: Commands.GitStatus.panel_action(state, :git_unstage_all)
 
   defp execute(state, command)
-       when command in [:git_status_push, :git_status_pull, :git_status_fetch],
-       do: Commands.execute(state, command)
+       when command in [:git_status_push, :git_status_pull, :git_status_fetch] do
+    case SidebarWorkflow.clean_tree_facts(state) do
+      %{ahead: 0, behind: 0} -> Commands.GitStatus.clean_action(state, command)
+      _ -> Commands.execute(state, command)
+    end
+  end
+
+  defp execute(state, command) when command in [:git_log, :git_blame_line, :open_config],
+    do: Commands.GitStatus.clean_action(state, command)
 
   defp execute(state, :git_status_retry), do: GitToastWorkflow.retry_current(state)
   defp execute(state, :git_commit_open), do: Commands.execute(state, :git_commit_open)
@@ -132,18 +145,6 @@ defmodule MingaEditor.Input.GitStatus do
 
       _missing ->
         state
-    end
-  end
-
-  # A clean tree has no file rows, only its next steps: the facts they depend on, or nil while there are entries.
-  @spec clean_tree(EditorState.t()) :: CleanTree.facts() | nil
-  defp clean_tree(state) do
-    case SidebarWorkflow.git_status_panel(state) do
-      %Panel{repo_state: :normal, entries: []} = panel ->
-        Map.take(panel, [:branch, :ahead, :behind])
-
-      _rows_or_none ->
-        nil
     end
   end
 

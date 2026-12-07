@@ -29,6 +29,7 @@ const (
 	zonePrefixTimelineReview   = "timeline:review:"
 	zonePrefixEmptyStateItem   = "empty-state:item:"
 	zoneIDGitRetry             = "git:retry"
+	zoneIDGitClose             = "git:close"
 	reviewModelineCommand      = "next_minga_change_at:"
 	wheelListRows              = 3
 )
@@ -1028,6 +1029,7 @@ func (m Model) presentedGitStatusHandler(layers []*lipgloss.Layer) func(tea.Mous
 		zones[i] = m.zones.Get(zoneIDGitStatusRow(target.row))
 	}
 	retryZone := m.zones.Get(zoneIDGitRetry)
+	closeZone := m.zones.Get(zoneIDGitClose)
 	actionZones := make([]*zoneInfo, len(hits.actions))
 	for i := range hits.actions {
 		actionZones[i] = m.zones.Get(zoneIDEmptyListAction(i))
@@ -1052,9 +1054,13 @@ func (m Model) presentedGitStatusHandler(layers []*lipgloss.Layer) func(tea.Mous
 			claim.packet = protocol.EncodeGUIGitPullAndRetry(hits.retryID)
 			return
 		}
+		if hits.panelID != 0 && closeZone.InBounds(click) {
+			claim.packet = protocol.EncodeGUIExecuteCommand(fmt.Sprintf("git_status_close:%d", hits.panelID))
+			return
+		}
 		for i, zone := range actionZones {
 			if zone.InBounds(click) {
-				claim.packet = protocol.EncodeGUIExecuteCommand(hits.actions[i])
+				claim.packet = protocol.EncodeGUIExecuteCommand(fmt.Sprintf("git_status_clean_action:%d:%s", hits.panelID, hits.actions[i]))
 				return
 			}
 		}
