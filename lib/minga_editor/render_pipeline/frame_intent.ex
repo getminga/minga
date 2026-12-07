@@ -192,7 +192,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       ShellState.drawers(shell),
       TaskWorkflow.task_time(state),
       focused?,
-      ShellState.tasks_cover_title(shell)
+      ShellState.tasks_cover_title(shell),
+      state.conversations
     )
   end
 

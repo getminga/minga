@@ -48,6 +48,7 @@ defmodule Minga.Keymap.Scope.Tasks do
          {"=", "Show the request's diff"},
          {"c", "New task"},
          {"r", "Retry"},
+         {"f", "Ask Minga to fix the failed task"},
          {"o", "Output"},
          {"i", "Inspect"},
          {"x", "Stop, after asking"},
@@ -75,12 +76,15 @@ defmodule Minga.Keymap.Scope.Tasks do
     |> Bindings.bind(~k(=), :tasks_show_diff, "Show diff")
     |> Bindings.bind(~k(c), :tasks_new, "New task")
     |> Bindings.bind(~k(r), :tasks_retry, "Retry")
+    |> Bindings.bind(~k(f), :tasks_ask_fix, "Ask Minga to fix")
     |> Bindings.bind(~k(o), :tasks_output, "Output")
     |> Bindings.bind(~k(i), :tasks_inspect, "Inspect")
     |> Bindings.bind(~k(x), :tasks_stop, "Stop")
     |> Bindings.bind(~k(RET), :tasks_open, "Open")
     |> Bindings.bind(~k(g .), :tasks_act_menu, "Act on the selected task")
     |> Bindings.bind(~k(] h), :tasks_next_change, "Next change")
+    |> Bindings.bind(~k(] ]), :tasks_next_reference, "Next failure")
+    |> Bindings.bind(~k([ [), :tasks_prev_reference, "Previous failure")
     |> Bindings.bind(~k([ h), :tasks_prev_change, "Previous change")
     |> Bindings.bind(~k(q), :tasks_back, "Back or close")
     |> Bindings.bind(~k(ESC), :tasks_clear_filter, "Clear filter or go back")

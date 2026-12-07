@@ -161,6 +161,27 @@ func TestTasksHeaderTargetsDisplayedSelection(t *testing.T) {
 	}
 }
 
+func TestTasksOutputRecoveryNamesThePaintedOffer(t *testing.T) {
+	drawer := generated.GuiTasksDrawerFields{
+		Visible: 1, Focused: 1, View: 2, KeyOffer: 81,
+		Hints: []generated.TasksDrawerHint{{Key: "r", Label: "Retry"}, {Key: "f", Label: "Ask Minga to fix"}, {Key: "↩", Label: "Open file:line"}, {Key: "q", Label: "Back"}},
+	}
+	painted := tasks.Present(drawer, false)
+	for _, key := range []string{"r", "f", "↩", "q"} {
+		action := tasksHintAction(drawer, key)
+		if action == nil || !bytes.Equal(action(painted), protocol.EncodeGUITasksDrawerAction("", key, 81, false)) {
+			t.Fatalf("%q lost the offered output action", key)
+		}
+		if got := action(tasks.Presentation{KeyOffer: 82}); got != nil {
+			t.Fatalf("%q acquired a replacement output: %x", key, got)
+		}
+	}
+	drawer.Hints = []generated.TasksDrawerHint{{Key: "q", Label: "Back"}}
+	if tasksHintAction(drawer, "↩") != nil || tasksHintAction(drawer, "r") != nil || tasksHintAction(drawer, "f") != nil {
+		t.Fatal("an unavailable action became a pointer target")
+	}
+}
+
 func TestTasksFilterHintsUseDrawerActionsNotApprovalOrClose(t *testing.T) {
 	drawer := generated.GuiTasksDrawerFields{
 		Visible: 1, Focused: 1, KeyOffer: 81,

@@ -316,6 +316,29 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 // a row click names the selected row from this frame, while a diff decision
 // must use the key route and the visibility of this exact painted offer.
 func tasksHintAction(drawer generated.GuiTasksDrawerFields, key string) func(tasks.Presentation) []byte {
+	if drawer.View != tasks.ListView && drawer.View != tasks.DiffView {
+		for _, hint := range drawer.Hints {
+			if hint.Key == "j/k" && (key == "j" || key == "k") {
+				offer := drawer.KeyOffer
+				return func(p tasks.Presentation) []byte {
+					if offer == 0 || p.KeyOffer != offer {
+						return nil
+					}
+					return p.Key(rune(key[0]), 0, false)
+				}
+			}
+			if hint.Key == key && (key == "r" || key == "f" || key == "↩" || key == "q") {
+				offer := drawer.KeyOffer
+				return func(p tasks.Presentation) []byte {
+					if offer == 0 || p.KeyOffer != offer {
+						return nil
+					}
+					return protocol.EncodeGUITasksDrawerAction("", key, offer, false)
+				}
+			}
+		}
+		return nil
+	}
 	for _, hint := range drawer.Hints {
 		if hint.Key != key || !tasks.FilterHint(hint) {
 			continue
@@ -573,13 +596,29 @@ func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList, reveal bo
 }
 
 func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
-	title := tasksWrappedLabel(drawer.ViewTitle)
-	title.AddCSSClass("heading")
-	title.SetMarginStart(chromeInset)
-	title.SetMarginEnd(chromeInset)
-	ui.body.Append(title)
-	if drawer.View == tasks.DiffView && drawer.ViewTitle != "" {
-		ui.witness = tasksWitness{label: title, clip: &ui.viewport.Widget}
+	if drawer.View != tasks.DiffView {
+		summary, location, _ := strings.Cut(drawer.ViewTitle, "\n")
+		title := tasksWrappedLabel(summary)
+		title.AddCSSClass("heading")
+		if len(drawer.Counts) == 1 {
+			title.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", ui.palette.states[drawer.Counts[0].State], markup(summary)))
+		}
+		title.SetMarginStart(chromeInset)
+		title.SetMarginEnd(chromeInset)
+		ui.body.Append(title)
+		target := tasksWrappedLabel(location)
+		target.SetMarginStart(chromeInset)
+		target.SetMarginEnd(chromeInset)
+		ui.body.Append(target)
+	} else {
+		title := tasksWrappedLabel(drawer.ViewTitle)
+		title.AddCSSClass("heading")
+		title.SetMarginStart(chromeInset)
+		title.SetMarginEnd(chromeInset)
+		ui.body.Append(title)
+		if drawer.ViewTitle != "" {
+			ui.witness = tasksWitness{label: title, clip: &ui.viewport.Widget}
+		}
 	}
 	for _, line := range drawer.ViewLines[min(int(drawer.ViewOffset), len(drawer.ViewLines)):] {
 		text := line.Text
@@ -587,6 +626,10 @@ func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
 			text = " "
 		}
 		l := label(text)
+		if drawer.View != tasks.DiffView {
+			l = tasksWrappedLabel(text)
+			l.SetSelectable(true)
+		}
 		l.SetMarginStart(chromeInset)
 		l.SetMarginEnd(chromeInset)
 		color := ""

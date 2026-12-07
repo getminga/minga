@@ -22,6 +22,7 @@ defmodule Minga.Test.FakeTaskSession do
           | :waiting
           | :stopped
           | :failed
+          | :failed_output
           | :done
           | :opened
           | {:working, keyword()}
@@ -135,6 +136,29 @@ defmodule Minga.Test.FakeTaskSession do
          is_error: true,
          result:
            "1) test resume keeps the queued inputs\n   test/minga_agent/session_test.exs:142\n** (MatchError) no match of right hand side value"
+       }},
+      {:error, "Test run crashed"}
+    ]
+  end
+
+  defp events(_pid, title, :failed_output) do
+    [
+      {:title_changed, title},
+      {:status_changed, :tool_executing},
+      {:tool_started,
+       %MingaAgent.Event.ToolStart{
+         tool_call_id: "test-1",
+         name: "shell",
+         args: %{"command" => "mix test test/ledger/search/project_search_test.exs"}
+       }},
+      {:tool_ended,
+       %ToolEnd{
+         tool_call_id: "test-1",
+         name: "shell",
+         outcome: :error,
+         is_error: true,
+         result:
+           "1) test parses search results\n   test/ledger/search/project_search_test.exs:3\n** (MatchError) no match of right hand side value\n   lib/ledger/search/project_search.ex:294\n1 test, 1 failure"
        }},
       {:error, "Test run crashed"}
     ]

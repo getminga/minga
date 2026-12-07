@@ -103,6 +103,41 @@ func TestTasksDrawerClicksUseTheFlushedRowOffer(t *testing.T) {
 	}
 }
 
+func TestTasksOutputOffersExactRecoveryAtBothWidths(t *testing.T) {
+	model := tasksDrawerModel(t, 1)
+	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 14}}
+	drawer := model.chrome[generated.OPGuiTasksDrawer]
+	drawer.TasksDrawer.View = 2
+	drawer.TasksDrawer.Name, drawer.TasksDrawer.Title = "*minga-output*", "Read only"
+	drawer.TasksDrawer.ViewTitle = "◆ Failed · Run tests\nOpen test/first.exs:3"
+	drawer.TasksDrawer.ViewLines = []generated.TasksDrawerLine{{Text: "$ shell: mix test"}, {Text: "failure bytes: α  β"}}
+	drawer.TasksDrawer.Hints = []generated.TasksDrawerHint{{Key: "r", Label: "Retry"}, {Key: "f", Label: "Ask Minga to fix"}, {Key: "↩", Label: "Open file:line"}, {Key: "j/k", Label: "scroll"}, {Key: "q", Label: "Back"}}
+	drawer.TasksDrawer.KeyOffer = 82
+	model.chrome[generated.OPGuiTasksDrawer] = drawer
+	for _, width := range []int{120, 80} {
+		model.width, model.layout.drawer.Width = width, width
+		shown := model.View()
+		text := ansi.Strip(shown.Content)
+		for _, want := range []string{"*minga-output*", "◆ Failed", "Open test/first.exs:3", "$ shell: mix test", "failure bytes: α  β", "r Retry", "f Ask Minga to fix", "↩ Open file:line", "q Back"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%d-column output lost %q:\n%s", width, want, text)
+			}
+		}
+		for _, key := range []string{"r", "f", "↩", "q"} {
+			shown.OnMouse(clickAt(waitForZone(t, model, zoneIDTasksOutputAction(key))))
+			if got := model.presentedClick.take(); !bytes.Equal(got.packet, protocol.EncodeGUITasksDrawerAction("", key, 82, false)) {
+				t.Fatalf("%q pointer did not carry the displayed output offer: %x", key, got.packet)
+			}
+		}
+	}
+	// The pinned heading must not hide all reading rows in the compact drawer.
+	drawer.TasksDrawer.ViewTitle = "◆ Failed · " + strings.Repeat("long goal ", 100) + "\nOpen " + strings.Repeat("folder/", 100) + "file.ex:3"
+	text := ansi.Strip(strings.Join(model.renderTasksDrawer(drawer.TasksDrawer, 80, 9), "\n"))
+	if !strings.Contains(text, "$ shell: mix test") {
+		t.Fatalf("a long heading displaced the entire retained body:\n%s", text)
+	}
+}
+
 func TestTasksDrawerKeyKeepsItsPaintedOfferAcrossNewCommits(t *testing.T) {
 	packets := make(chan []byte, 16)
 	model := tasksDrawerModel(t, 1)

@@ -39,6 +39,117 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
 
   defp drawers(state), do: TraditionalState.drawers(state.shell_runtime.state)
 
+  test "output offers the actual task root, exact named source and retained draft, and rejects a replaced offer" do
+    root = Minga.Test.TempDir.create!()
+    first = Path.join(root, "first.ex")
+    second = Path.join(root, "second.ex")
+    File.write!(first, "first line\nfirst exact source\n")
+    File.write!(second, "second exact source\n")
+    result = "first.ex:2\nfailure bytes: α  β\nsecond.ex:1"
+    failure = "Task stopped: test failure"
+
+    events = [
+      {:status_changed, :tool_executing},
+      {:tool_started,
+       %ToolStart{tool_call_id: "shell", name: "shell", args: %{"command" => "mix test"}}},
+      {:tool_ended,
+       %MingaAgent.Event.ToolEnd{
+         tool_call_id: "shell",
+         name: "shell",
+         outcome: :error,
+         result: result
+       }},
+      {:error, failure}
+    ]
+
+    {state, id} = state_with_task(events)
+    state = Conversations.update(state, id, &Conversation.in_project(&1, root))
+    state = TasksDrawerWorkflow.run(state, :tasks_output)
+    model = output_model(state)
+    assert model.name == "*minga-output*"
+    assert model.view_title =~ "Open first.ex:2"
+    assert "$ shell: mix test" in model.view_lines
+    assert failure in model.view_lines
+    assert {"f", "Ask Minga to fix"} in model.hints
+    assert {"↩", "Open file:line"} in model.hints
+
+    next = TasksDrawerWorkflow.run(state, :tasks_next_reference)
+    next_model = output_model(next)
+    assert next_model.view_title =~ "Open second.ex:1"
+    refute next_model.key_offer == model.key_offer
+    assert TasksDrawerWorkflow.click(next, "", "↩", {model.key_offer, false}) == next
+    assert TasksDrawerWorkflow.run(next, :tasks_open, {model.key_offer, false}) == next
+
+    {:ok, %{session: session}} = Conversations.fetch(state, id)
+    replaced = TaskWorkflow.observe(state, session, {:error, "Replacement failure"})
+    refute output_model(replaced).key_offer == model.key_offer
+    assert TasksDrawerWorkflow.click(replaced, "", "f", {model.key_offer, false}) == replaced
+    assert TasksDrawerWorkflow.run(replaced, :tasks_retry, {model.key_offer, false}) == replaced
+
+    File.write!(first, "first line\nchanged source\n")
+    assert TasksDrawerWorkflow.click(state, "", "↩", {model.key_offer, false}) == state
+    File.write!(first, "first line\nfirst exact source\n")
+
+    {:handled, opened} =
+      MingaEditor.Input.TasksDrawer.handle_key(state, 13, 0, {model.key_offer, false})
+
+    assert Minga.Buffer.file_path(opened.workspace.buffers.active) == first
+
+    assert Minga.Buffer.content(opened.workspace.buffers.active) ==
+             "first line\nfirst exact source\n"
+
+    assert Minga.Buffer.cursor(opened.workspace.buffers.active) == {1, 0}
+    refute TasksDrawerWorkflow.focused?(opened)
+
+    opened = TasksDrawerWorkflow.click(next, "", "↩", {next_model.key_offer, false})
+    assert Minga.Buffer.file_path(opened.workspace.buffers.active) == second
+    assert Minga.Buffer.content(opened.workspace.buffers.active) == "second exact source\n"
+    assert Minga.Buffer.cursor(opened.workspace.buffers.active) == {0, 0}
+
+    asked = TasksDrawerWorkflow.click(state, "", "f", {model.key_offer, false})
+    assert Conversations.focused_id(asked) == id
+    draft = MingaEditor.Agent.PromptBuffer.prompt_text(asked.workspace.agent_ui)
+    assert draft =~ result
+    assert draft =~ failure
+    assert draft =~ "mix test"
+    refute TasksDrawerWorkflow.focused?(asked)
+
+    returned = TasksDrawerWorkflow.run(state, :tasks_back, {model.key_offer, false})
+    assert output_model(returned).view == :list
+    assert TasksDrawerWorkflow.focused?(returned)
+    assert TasksDrawerWorkflow.click(returned, "", "f", {model.key_offer, false}) == returned
+  end
+
+  test "an unavailable local reference and a successful settlement do not advertise inert recovery actions" do
+    {state, id} = state_with_task([{:status_changed, :thinking}, {:error, "missing.ex:9999"}])
+
+    state =
+      Conversations.update(state, id, &Conversation.in_project(&1, Minga.Test.TempDir.create!()))
+
+    state = TasksDrawerWorkflow.run(state, :tasks_output)
+    model = output_model(state)
+    assert model.view_title =~ "No valid local file:line"
+    refute Enum.any?(model.hints, &(elem(&1, 0) == "↩"))
+    assert TasksDrawerWorkflow.run(state, :tasks_open, {model.key_offer, false}) == state
+
+    {state, _id} = state_with_task([{:status_changed, :thinking}, {:status_changed, :idle}])
+    state = TasksDrawerWorkflow.run(state, :tasks_output)
+    model = output_model(state)
+    assert model.view_title =~ "Done"
+    refute Enum.any?(model.hints, &(elem(&1, 0) in ["r", "f", "↩"]))
+  end
+
+  defp output_model(state) do
+    TasksDrawerBuilder.build(
+      state.agent_connection.tasks,
+      drawers(state),
+      0,
+      true,
+      nil,
+      state.conversations
+    )
+  end
+
   test "↩ on a working task brings its conversation to the front and closes the drawer" do
     {state, id} = state_with_task([{:status_changed, :thinking}])
     source = Windows.active_struct(state.workspace.windows)

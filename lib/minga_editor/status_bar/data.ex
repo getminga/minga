@@ -91,7 +91,7 @@ defmodule MingaEditor.StatusBar.Data do
 
     state
     |> from_window(file_identities)
-    |> with_tasks_focus(focus_owner)
+    |> with_tasks_focus(state, focus_owner)
     |> with_commands_key(state, focus_owner)
   end
 
@@ -118,12 +118,14 @@ defmodule MingaEditor.StatusBar.Data do
   end
 
   # Names the focused Tasks drawer while retaining its covered source facts.
-  @spec with_tasks_focus(t(), Minga.RenderModel.UI.FocusOwner.t() | nil) :: t()
+  @spec with_tasks_focus(t(), EditorState.t() | map(), Minga.RenderModel.UI.FocusOwner.t() | nil) ::
+          t()
   defp with_tasks_focus(
          %__MODULE__{common: %Common{status: status} = common, content: content} = data,
+         state,
          %Minga.RenderModel.UI.FocusOwner{surface: :tasks}
        ) do
-    name = Minga.RenderModel.UI.TasksDrawer.buffer_name()
+    name = tasks_focus_name(state)
 
     content =
       case content do
@@ -135,7 +137,24 @@ defmodule MingaEditor.StatusBar.Data do
     %{data | common: %{common | status: status, compact_file_name: nil}, content: content}
   end
 
-  defp with_tasks_focus(%__MODULE__{} = data, _focus_owner), do: data
+  defp with_tasks_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
+
+  @spec tasks_focus_name(EditorState.t() | map()) :: String.t()
+  defp tasks_focus_name(
+         %EditorState{shell_runtime: %{state: %TraditionalState{} = shell}} = state
+       ) do
+    view = TraditionalState.drawers(shell).view
+
+    case MingaEditor.RenderModel.UI.TasksDrawerBuilder.current_view(
+           state.agent_connection.tasks,
+           view
+         ) do
+      {:output, _row} -> Minga.RenderModel.UI.TasksDrawer.output_buffer_name()
+      _list_or_diff -> Minga.RenderModel.UI.TasksDrawer.buffer_name()
+    end
+  end
+
+  defp tasks_focus_name(_state), do: Minga.RenderModel.UI.TasksDrawer.buffer_name()
 
   @doc "Attaches GUI-ready configured modeline segments to status bar data."
   @spec with_modeline_segments(t(), Theme.t()) :: t()
