@@ -2,7 +2,7 @@ defmodule MingaAgent.Session.ChildLedger do
   @moduledoc """
   The parent Session's authority for its child agents: their identity, status, latest result and the notice it owes the parent agent.
 
-  The Session is the only writer. Runners (`MingaAgent.Subagent.Runner`) drive the child sessions and report back; the ledger decides what those reports mean. At most 32 children run at once; extra children and follow-ups wait in admission order for a slot. At most 128 records are retained, and admission evicts the oldest record that ended, owes no notice and has no live session.
+  The Session is the only writer. Runners (`MingaAgent.Subagent.Runner`) drive the child sessions and report back; the ledger decides what those reports mean. At most 32 children run at once; extra children and follow-ups wait in admission order for a slot. At most 128 records are retained, and admission evicts the oldest record that ended and owes no notice; the caller ends the session an evicted record held.
 
   Children live only as long as their processes, so the ledger is not saved with the conversation.
 

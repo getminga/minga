@@ -43,6 +43,7 @@ defmodule MingaAgent.Session.Children do
     specs = Enum.map(tasks, &Map.put(&1, :context, context))
 
     with {:ok, records, ledger} <- ChildLedger.admit(children.ledger, specs, now) do
+      shut_down_evicted(children.ledger, ledger)
       children = start_ready(%{children | ledger: ledger}, now)
       {:ok, Enum.map(records, &fetch!(children, &1.id)), children}
     end
@@ -61,6 +62,15 @@ defmodule MingaAgent.Session.Children do
     %{children | ledger: ledger}
     |> start_ready(now)
     |> answer_waiters()
+  end
+
+  # A message for a working child reached its runner after that request settled.
+  # The settle report came first, so the child has ended and the message starts a follow-up the ledger counts.
+  def event(%__MODULE__{} = children, id, _runner, {:steer_missed, text}, now) do
+    case message(children, id, text, now) do
+      {:ok, children} -> children
+      {:error, _reason} -> children
+    end
   end
 
   def event(%__MODULE__{} = children, _id, _runner, _event, _now), do: children
@@ -113,9 +123,7 @@ defmodule MingaAgent.Session.Children do
   def wait_timed_out(%__MODULE__{} = children, key) do
     case Enum.split_with(children.waiters, &(&1.key == key)) do
       {[waiter], rest} ->
-        {children, result} = take(%{children | waiters: rest}, waiter.ids, true)
-        GenServer.reply(waiter.from, {:ok, result})
-        children
+        reply(%{children | waiters: rest}, waiter, true)
 
       {[], _waiters} ->
         children
@@ -132,7 +140,7 @@ defmodule MingaAgent.Session.Children do
     case ChildLedger.fetch(children.ledger, id) do
       {:ok, %Record{status: :running, runner: runner, session_id: session_id}}
       when is_pid(runner) and is_binary(session_id) ->
-        Runner.follow_up(runner, text)
+        Runner.steer(runner, text)
         {:ok, children}
 
       {:ok, %Record{status: status}} when status in [:running, :queued] ->
@@ -170,12 +178,6 @@ defmodule MingaAgent.Session.Children do
       {:error, :child_not_found} = error ->
         error
     end
-  end
-
-  @doc "Ends every child's session, for a parent that is going away."
-  @spec shut_down(t()) :: :ok
-  def shut_down(%__MODULE__{} = children) do
-    Enum.each(ChildLedger.runners(children.ledger), &Runner.shut_down/1)
   end
 
   @doc "Returns ended children whose result the agent has not received."
@@ -245,10 +247,32 @@ defmodule MingaAgent.Session.Children do
 
     Enum.reduce(done, %{children | waiters: waiting}, fn waiter, acc ->
       Process.cancel_timer(waiter.timer)
-      {acc, result} = take(acc, waiter.ids, false)
-      GenServer.reply(waiter.from, {:ok, result})
-      acc
+      reply(acc, waiter, false)
     end)
+  end
+
+  # A caller that died, such as a tool worker killed by an abort, consumes nothing.
+  # Its results still reach the agent as notices.
+  @spec reply(t(), waiter(), boolean()) :: t()
+  defp reply(children, %{from: {caller, _tag} = from} = waiter, timed_out?) do
+    if Process.alive?(caller) do
+      {children, result} = take(children, waiter.ids, timed_out?)
+      GenServer.reply(from, {:ok, result})
+      children
+    else
+      children
+    end
+  end
+
+  # Admission evicted these records; their runners end the sessions they still hold.
+  @spec shut_down_evicted(ChildLedger.t(), ChildLedger.t()) :: :ok
+  defp shut_down_evicted(before, kept) do
+    kept_runners = MapSet.new(ChildLedger.runners(kept))
+
+    before
+    |> ChildLedger.runners()
+    |> Enum.reject(&MapSet.member?(kept_runners, &1))
+    |> Enum.each(&Runner.shut_down/1)
   end
 
   # Returns the children's records and consumes the results of those that ended.

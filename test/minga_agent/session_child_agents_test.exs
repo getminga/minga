@@ -262,6 +262,27 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert {:ok, %Record{notice: :delivered}} = Session.child(parent, "agent-1")
   end
 
+  test "a wait whose caller died consumes nothing, so the result still arrives as a notice",
+       ctx do
+    parent = start_parent(ctx, spawn_call([{"abandoned", nil}]))
+    assert :ok = Session.send_prompt(parent, "delegate")
+    %{"abandoned" => turn} = await_children(["abandoned"])
+    assert_receive {:parent_request, _after_spawn}, @timeout
+    await_idle(parent)
+
+    # An aborted turn kills the tool worker that is blocked in the wait.
+    caller = spawn(fn -> Session.await_children(parent, [], 60_000) end)
+    await_waiter(parent)
+    ref = Process.monitor(caller)
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^caller, :killed}, @timeout
+
+    send(turn, {:answer, "result nobody waited for"})
+    assert_receive {:parent_request, messages}, @timeout
+    assert [notice] = Enum.filter(messages, &JobNotice.notice?/1)
+    assert notice_text(notice) =~ "result nobody waited for"
+  end
+
   # ── Helpers ────────────────────────────────────────────────────────────────
 
   defp spawn_call(tasks) do

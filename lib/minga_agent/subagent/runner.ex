@@ -59,6 +59,15 @@ defmodule MingaAgent.Subagent.Runner do
   def follow_up(runner, prompt) when is_pid(runner) and is_binary(prompt),
     do: GenServer.cast(runner, {:follow_up, prompt})
 
+  @doc """
+  Adds a message to the child's current request.
+
+  When that request has already settled, the runner reports `{:steer_missed, prompt}` to the parent after its settle report, and the parent sends the message as a counted follow-up.
+  """
+  @spec steer(pid(), String.t()) :: :ok
+  def steer(runner, prompt) when is_pid(runner) and is_binary(prompt),
+    do: GenServer.cast(runner, {:steer, prompt})
+
   @doc "Stops the child's current request. The child keeps its session for a later follow-up."
   @spec stop(pid()) :: :ok
   def stop(runner) when is_pid(runner), do: GenServer.cast(runner, :stop)
@@ -106,13 +115,27 @@ defmodule MingaAgent.Subagent.Runner do
   def handle_cast({:follow_up, prompt}, %{phase: :idle} = state),
     do: {:noreply, send_prompt(state, prompt, 0)}
 
+  def handle_cast({:follow_up, _prompt}, state), do: {:noreply, state}
+
   # A message for a working child joins its current request; the request's end reports the answer.
-  def handle_cast({:follow_up, prompt}, %{phase: {:awaiting, _reminders, _seen?}} = state) do
+  def handle_cast({:steer, prompt}, %{phase: {:awaiting, _reminders, _seen?}} = state) do
     _ = safe_call(fn -> Session.send_prompt(state.child, prompt) end)
     {:noreply, state}
   end
 
-  def handle_cast({:follow_up, _prompt}, state), do: {:noreply, state}
+  # The child's session is not ready for the request's prompt yet, so the message goes with it.
+  def handle_cast(
+        {:steer, prompt},
+        %{phase: {:sending, pending, reminders, attempt, ref}} = state
+      ),
+      do:
+        {:noreply,
+         %{state | phase: {:sending, pending <> "\n\n" <> prompt, reminders, attempt, ref}}}
+
+  def handle_cast({:steer, prompt}, state) do
+    report(state, {:steer_missed, prompt})
+    {:noreply, state}
+  end
 
   def handle_cast(:stop, %{phase: {:sending, _prompt, _reminders, _attempt, timer}} = state) do
     Process.cancel_timer(timer)

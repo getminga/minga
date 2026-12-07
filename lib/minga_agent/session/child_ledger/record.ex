@@ -118,9 +118,9 @@ defmodule MingaAgent.Session.ChildLedger.Record do
   def ended?(%__MODULE__{status: {:ended, _outcome}}), do: true
   def ended?(%__MODULE__{}), do: false
 
-  @doc "Returns true when the record may be evicted: it ended, owes no notice and its session is gone."
+  @doc "Returns true when the record may be evicted: it ended and owes no notice. Evicting it ends any session it still holds."
   @spec evictable?(t()) :: boolean()
-  def evictable?(%__MODULE__{status: {:ended, _outcome}, notice: notice, runner: nil})
+  def evictable?(%__MODULE__{status: {:ended, _outcome}, notice: notice})
       when notice != :pending,
       do: true
 
