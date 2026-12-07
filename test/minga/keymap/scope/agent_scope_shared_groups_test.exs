@@ -24,12 +24,12 @@ defmodule Minga.Keymap.Scope.AgentScopeSharedGroupsTest do
       end
     end
 
-    test "Enter and Cmd+Enter send, Alt+Enter adds a newline, Ctrl+Enter queues, Cmd+. stops",
+    test "Enter and Cmd+Enter send or queue, Ctrl+Enter sends now, Alt+Enter adds a newline, Cmd+. stops",
          %{trie: trie} do
-      assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, 0})
-      assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, @cmd})
+      assert {:command, :agent_send_or_queue} = Bindings.lookup(trie, {13, 0})
+      assert {:command, :agent_send_or_queue} = Bindings.lookup(trie, {13, @cmd})
+      assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, @ctrl})
       assert {:command, :agent_insert_newline} = Bindings.lookup(trie, {13, @alt})
-      assert {:command, :agent_queue_follow_up} = Bindings.lookup(trie, {13, @ctrl})
       assert {:command, :agent_abort} = Bindings.lookup(trie, {?., @cmd})
     end
 
@@ -67,12 +67,19 @@ defmodule Minga.Keymap.Scope.AgentScopeSharedGroupsTest do
       {:ok, trie: AgentScope.keymap(:input_normal, [])}
     end
 
-    test "Enter and Cmd+Enter send and Cmd+. stops; Alt+Enter queues only while typing",
+    test "Enter and Cmd+Enter send or queue and Cmd+. stops; the modified Enter keys are Insert only",
          %{trie: trie} do
-      assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, 0})
-      assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, @cmd})
+      assert {:command, :agent_send_or_queue} = Bindings.lookup(trie, {13, 0})
+      assert {:command, :agent_send_or_queue} = Bindings.lookup(trie, {13, @cmd})
       assert {:command, :agent_abort} = Bindings.lookup(trie, {?., @cmd})
       assert Bindings.lookup(trie, {13, @alt}) == :not_found
+      assert Bindings.lookup(trie, {13, @ctrl}) == :not_found
+    end
+
+    test "with :chat_enter_sends off, Enter and Cmd+Enter send and steer" do
+      trie = AgentScope.keymap(:input_normal, chat_enter_sends: false)
+      assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, 0})
+      assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, @cmd})
     end
 
     test "only Ctrl+C remains of the control keys", %{trie: trie} do

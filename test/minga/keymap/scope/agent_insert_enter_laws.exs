@@ -11,9 +11,14 @@ defmodule Minga.Keymap.Scope.AgentInsertEnterLaws do
   @alt_enter {13, 0x04}
   @ctrl_enter {13, 0x02}
 
-  laws "with :chat_enter_sends on, Enter sends, Alt+Enter adds a new line and Ctrl+Enter queues" do
-    law(enter_sends(),
-      expects: Agent.insert_enter_command(true, @enter) === :agent_submit_or_newline,
+  laws "with :chat_enter_sends on, the composer's Enter keys follow Claude Code" do
+    law(enter_sends_or_queues(),
+      expects: Agent.insert_enter_command(true, @enter) === :agent_send_or_queue,
+      proof: ~LEAN"rfl"
+    )
+
+    law(ctrl_enter_sends_now(),
+      expects: Agent.insert_enter_command(true, @ctrl_enter) === :agent_submit_or_newline,
       proof: ~LEAN"rfl"
     )
 
@@ -22,8 +27,8 @@ defmodule Minga.Keymap.Scope.AgentInsertEnterLaws do
       proof: ~LEAN"rfl"
     )
 
-    law(ctrl_enter_queues(),
-      expects: Agent.insert_enter_command(true, @ctrl_enter) === :agent_queue_follow_up,
+    law(normal_enter_matches_insert_enter(),
+      expects: Agent.send_command(true) === Agent.insert_enter_command(true, @enter),
       proof: ~LEAN"rfl"
     )
   end
@@ -41,6 +46,11 @@ defmodule Minga.Keymap.Scope.AgentInsertEnterLaws do
 
     law(ctrl_enter_is_unbound(),
       expects: Agent.insert_enter_command(false, @ctrl_enter) === nil,
+      proof: ~LEAN"rfl"
+    )
+
+    law(normal_enter_sends_and_steers(),
+      expects: Agent.send_command(false) === :agent_submit_or_newline,
       proof: ~LEAN"rfl"
     )
   end

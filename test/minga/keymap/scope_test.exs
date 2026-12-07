@@ -133,10 +133,10 @@ defmodule Minga.Keymap.ScopeTest do
       assert {:command, :agent_input_to_normal} = Scope.resolve_key(:agent, :insert, {27, 0})
     end
 
-    test "Enter sends from insert mode and input-normal" do
-      assert {:command, :agent_submit_or_newline} = Scope.resolve_key(:agent, :insert, {13, 0})
+    test "Enter sends (or queues while Minga works) from insert mode and input-normal" do
+      assert {:command, :agent_send_or_queue} = Scope.resolve_key(:agent, :insert, {13, 0})
 
-      assert {:command, :agent_submit_or_newline} =
+      assert {:command, :agent_send_or_queue} =
                Scope.resolve_key(:agent, :input_normal, {13, 0})
     end
 
@@ -233,8 +233,8 @@ defmodule Minga.Keymap.ScopeTest do
 
       for {key, action} <- [
             {"Enter", "Send"},
-            {"Enter", "Steer"},
-            {"Ctrl+Enter (Insert)", "Queue Next"},
+            {"Ctrl+Enter (Insert)", "Steer"},
+            {"Enter", "Queue Next"},
             {"SPC a s (Normal)", "Stop"},
             {"Enter", "Continue"}
           ] do

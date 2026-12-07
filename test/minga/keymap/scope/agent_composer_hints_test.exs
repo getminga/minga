@@ -24,28 +24,37 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
   }
 
   # Hints made of more than one press, checked on their own below.
-  @sequences ["esc ↩", "SPC a s", "esc SPC a q f"]
+  @sequences ["esc ↩", "SPC a s"]
 
   # Each composer setting as hint options and the keymap context it stands for.
   @settings [
-    {[enter_sends: true, ctrl_enter: true], [chat_enter_sends: true]},
+    {[enter_sends: true, ctrl_enter: true, busy: true], [chat_enter_sends: true]},
     {[enter_sends: true, ctrl_enter: false], [chat_enter_sends: true]},
     {[enter_sends: false], [chat_enter_sends: false]}
   ]
 
   test "the hints for each focus, frontend and turn" do
     assert AgentScope.composer_key_hints(:insert, native_gui: true, ctrl_enter: true) ==
-             [{"↩", "send"}, {"⌥↩", "new line"}, {"⌃↩", "queue"}, {"esc", "normal"}]
+             [{"↩", "send"}, {"⌥↩", "new line"}, {"esc", "normal"}]
 
-    # A terminal without the Kitty keyboard protocol sends ⌃↩ as ↩, so queue names the leader key.
-    assert AgentScope.composer_key_hints(:insert, native_gui: false, working: true) ==
+    # While the turn is busy ↩ queues, as in Claude Code, and ⌃↩ steers where the frontend can send it.
+    assert AgentScope.composer_key_hints(:insert,
+             native_gui: true,
+             working: true,
+             busy: true,
+             ctrl_enter: true
+           ) ==
              [
-               {"⌃C", "stop"},
-               {"↩", "send"},
+               {"⌘.", "stop"},
+               {"↩", "queue"},
+               {"⌃↩", "steer"},
                {"⌥↩", "new line"},
-               {"esc SPC a q f", "queue"},
                {"esc", "normal"}
              ]
+
+    # A terminal without the Kitty keyboard protocol sends ⌃↩ as ↩, which queues, so it hints no steer key.
+    assert AgentScope.composer_key_hints(:insert, native_gui: false, working: true, busy: true) ==
+             [{"⌃C", "stop"}, {"↩", "queue"}, {"⌥↩", "new line"}, {"esc", "normal"}]
 
     assert AgentScope.composer_key_hints(:insert, native_gui: true, enter_sends: false) ==
              [{"⌘↩", "send"}, {"⌥↩", "queue"}, {"esc", "normal"}]
@@ -53,17 +62,27 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
     assert AgentScope.composer_key_hints(:insert,
              native_gui: false,
              working: true,
+             busy: true,
              enter_sends: false
            ) ==
              [{"⌃C", "stop"}, {"esc ↩", "send"}, {"⌥↩", "queue"}, {"esc", "normal"}]
 
-    assert AgentScope.composer_key_hints(:normal, native_gui: false, working: true) ==
+    assert AgentScope.composer_key_hints(:normal, native_gui: false, working: true, busy: true) ==
+             [{"SPC a s", "stop"}, {"↩", "queue"}, {"i", "insert"}]
+
+    assert AgentScope.composer_key_hints(:normal,
+             native_gui: false,
+             working: true,
+             busy: true,
+             enter_sends: false
+           ) ==
              [{"SPC a s", "stop"}, {"↩", "send"}, {"i", "insert"}]
 
     # ⌃C copies with desktop shortcuts, so the terminal hints no stop key there.
     assert AgentScope.composer_key_hints(:cua, native_gui: false, working: true) ==
              [{"↩", "send"}, {"⌥↩", "new line"}]
 
+    # A turn waiting for an approval can be stopped but is not busy, so ↩ sends.
     assert AgentScope.composer_key_hints(:normal, native_gui: true, working: true) ==
              [{"⌘.", "stop"}, {"↩", "send"}, {"i", "insert"}]
 
@@ -144,21 +163,30 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
 
   test "each Enter hint runs the command it names, under each setting" do
     expected = %{
-      "send" => :agent_submit_or_newline,
-      "new line" => :agent_insert_newline,
-      "queue" => :agent_queue_follow_up
+      true => %{
+        {"↩", "send"} => :agent_send_or_queue,
+        {"↩", "queue"} => :agent_send_or_queue,
+        {"⌃↩", "steer"} => :agent_submit_or_newline,
+        {"⌥↩", "new line"} => :agent_insert_newline
+      },
+      false => %{
+        {"⌘↩", "send"} => :agent_submit_or_newline,
+        {"⌥↩", "queue"} => :agent_queue_follow_up
+      }
     }
 
-    for native <- [true, false],
-        {setting, context} <- @settings,
-        {keys, action} <- AgentScope.composer_key_hints(:insert, [native_gui: native] ++ setting),
-        Map.has_key?(expected, action),
-        keys not in @sequences do
+    for enter_sends <- [true, false],
+        native <- [true, false],
+        busy <- [true, false],
+        ctrl_enter <- [true, false],
+        opts = [native_gui: native, busy: busy, ctrl_enter: ctrl_enter, enter_sends: enter_sends],
+        {keys, _action} = hint <- AgentScope.composer_key_hints(:insert, opts),
+        command = get_in(expected, [enter_sends, hint]) do
       [key] = Map.fetch!(@hint_keys, keys)
 
-      assert Bindings.lookup(AgentScope.keymap(:insert, context), key) ==
-               {:command, Map.fetch!(expected, action)},
-             "#{keys} is hinted to #{action} in Insert under #{inspect(context)}"
+      assert Bindings.lookup(AgentScope.keymap(:insert, chat_enter_sends: enter_sends), key) ==
+               {:command, command},
+             "#{inspect(hint)} in Insert with :chat_enter_sends #{enter_sends}"
     end
   end
 

@@ -22,7 +22,6 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
 
   @moduletag :tmp_dir
   @capabilities %Capabilities{frontend_type: :native_gui, semantic_ui: true}
-  @ctrl 0x02
 
   # A press that waited on the suspended Session would take its 5 s call timeout.
   @press_budget_us 1_000_000
@@ -83,11 +82,11 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
         {elapsed, _state} =
           :timer.tc(fn ->
             send_keys_sync(ctx, text)
-            send_key_sync(ctx, 13, @ctrl)
+            send_key_sync(ctx, 13, 0)
           end)
 
         assert elapsed < @press_budget_us,
-               "pressing ⌃↩ after #{inspect(text)} waited #{div(elapsed, 1000)} ms on the Session"
+               "pressing ↩ after #{inspect(text)} waited #{div(elapsed, 1000)} ms on the Session"
 
         refute minibuffer(ctx) =~ "Wait for"
       end
@@ -141,7 +140,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
 
     for text <- texts do
       send_keys_sync(ctx, text)
-      send_key_sync(ctx, 13, @ctrl)
+      send_key_sync(ctx, 13, 0)
     end
 
     {_session, record} = editor_state(ctx).workspace.agent_ui.draft_save.target
@@ -221,9 +220,9 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
     await_working(ctx)
 
     send_keys_sync(ctx, "see @missing.ex now")
-    send_key_sync(ctx, 13, @ctrl)
+    send_key_sync(ctx, 13, 0)
     send_keys_sync(ctx, "also tests")
-    send_key_sync(ctx, 13, @ctrl)
+    send_key_sync(ctx, 13, 0)
 
     wait_until(ctx, fn _state -> minibuffer(ctx) =~ "not sent" end,
       max_attempts: 500,
@@ -238,7 +237,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
 
     # The composer takes presses again: the whole text is pressed as one message,
     # its files are read again, and nothing is queued or lost.
-    send_key_sync(ctx, 13, @ctrl)
+    send_key_sync(ctx, 13, 0)
 
     wait_until(ctx, fn state -> state.workspace.agent_ui.draft_save.held_presses == [] end,
       max_attempts: 500,
@@ -260,7 +259,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
     :ok = :sys.suspend(session)
 
     send_keys_sync(ctx, "first")
-    send_key_sync(ctx, 13, @ctrl)
+    send_key_sync(ctx, 13, 0)
     send_keys_sync(ctx, "second")
 
     :ok = :sys.resume(session)
@@ -276,7 +275,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
     send_keys_sync(ctx, "!")
     assert prompt(ctx) == "second!"
 
-    send_key_sync(ctx, 13, @ctrl)
+    send_key_sync(ctx, 13, 0)
 
     wait_until(ctx, fn _state -> prompt(ctx) == "" end,
       max_attempts: 500,

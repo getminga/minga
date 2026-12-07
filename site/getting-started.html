@@ -309,11 +309,11 @@ minga .</code></pre>
           <ul class="spec-ledger">
             <li class="spec-row">
               <span class="spec-key"><kbd>↩</kbd> / <kbd>⌥↩</kbd></span>
-              <span class="spec-detail"><strong>Send, or start a new line.</strong> <kbd>↩</kbd> sends from Insert and Normal mode; <kbd>⌥↩</kbd> adds a line while you type. Prefer <kbd>↩</kbd> for a new line? Add <code>set :chat_enter_sends, false</code> to your config.</span>
+              <span class="spec-detail"><strong>Send, or start a new line.</strong> <kbd>↩</kbd> sends from Insert and Normal mode, and while the agent works it queues your message for after the current step, as in Claude Code. <kbd>⌥↩</kbd> adds a line while you type. Prefer <kbd>↩</kbd> for a new line? Add <code>set :chat_enter_sends, false</code> to your config.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>⌃↩</kbd></span>
-              <span class="spec-detail"><strong>Queue the message</strong> for after the agent's turn while it works. In a terminal without the Kitty keyboard protocol, press <kbd>esc</kbd> then <kbd>SPC a q f</kbd>.</span>
+              <span class="spec-detail"><strong>Send now.</strong> While the agent works, this steers the running turn instead of waiting. A terminal without the Kitty keyboard protocol sends it as <kbd>↩</kbd>, which queues.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><code>/model &lt;name&gt;</code></span>

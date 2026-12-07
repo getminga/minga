@@ -1303,6 +1303,16 @@ defmodule MingaEditor.Commands.Agent do
   defp restore_volatile_queue(state, {steering, follow_up}, restore),
     do: restore.(state, steering ++ follow_up)
 
+  @doc """
+  The composer's Enter, as in Claude Code: while Minga works the draft queues for after the current turn; otherwise it is sent the way `submit_prompt/1` sends it, which also continues a stopped turn and runs a failed start's remedy.
+  """
+  @spec scope_send_or_queue(state()) :: state()
+  def scope_send_or_queue(state) do
+    if working?(state),
+      do: scope_queue_follow_up(state),
+      else: submit_prompt(state)
+  end
+
   @doc "Queues the current input as a follow-up; submits normally when agent is idle."
   @spec scope_queue_follow_up(state()) :: state()
   def scope_queue_follow_up(state) do
@@ -1318,10 +1328,7 @@ defmodule MingaEditor.Commands.Agent do
           "No agent session, try closing and reopening the panel"
         )
 
-      MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).runtime.status in [
-        :thinking,
-        :tool_executing
-      ] ->
+      working?(state) ->
         case {SlashCommand.indented_credential_command?(text), SlashCommand.slash_command?(text)} do
           {true, _} ->
             reject_indented_credential_command(state)
@@ -1339,6 +1346,14 @@ defmodule MingaEditor.Commands.Agent do
         submit_prompt(state)
     end
   end
+
+  # A turn that is thinking or running a tool takes queued input after it; any other status sends.
+  @spec working?(state()) :: boolean()
+  defp working?(state),
+    do:
+      MingaAgent.RuntimeState.busy?(
+        MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state).runtime
+      )
 
   @doc "Dequeues all pending messages back into the prompt input without aborting."
   @spec scope_dequeue(state()) :: state()
@@ -2229,6 +2244,7 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_submit_or_abort, "Submit or abort agent", :scope_submit_or_abort},
     {:agent_ctrl_c, "Normal mode (also aborts while streaming)", :scope_ctrl_c},
     {:agent_queue_follow_up, "Queue as follow-up or submit if idle", :scope_queue_follow_up},
+    {:agent_send_or_queue, "Send, or queue while Minga works", :scope_send_or_queue},
     {:agent_dequeue, "Dequeue messages back to editor", :scope_dequeue},
     {:agent_toggle_help, "Toggle agent help", :scope_toggle_help},
     {:agent_dismiss_help, "Close agent help", :scope_dismiss_help},

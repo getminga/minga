@@ -434,6 +434,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     AgentScope.composer_key_hints(
       composer_focus(ctx.intent.frame.editing_model, ctx.workspace.editing.mode),
       native_gui: MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
+      busy: busy?(ctx.intent.frame.shell_state),
       enter_sends: ctx.intent.frame.chat_enter_sends,
       ctrl_enter: ctx.intent.frame.ctrl_enter,
       working: stoppable?,
@@ -441,6 +442,11 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       remedy: UIState.start_remedy(ctx.workspace.agent_ui) != nil
     )
   end
+
+  # ↩ queues exactly while the send command would queue (`MingaEditor.Commands.Agent.scope_send_or_queue/1`).
+  @spec busy?(term()) :: boolean()
+  defp busy?(shell_state),
+    do: MingaAgent.RuntimeState.busy?(TraditionalState.agent(shell_state).runtime)
 
   @spec composer_focus(atom(), atom()) :: AgentScope.composer_focus()
   defp composer_focus(:cua, _mode), do: :cua

@@ -376,7 +376,7 @@ Any other key does nothing. The conversation is not a file, so a stray key never
 
 ### In the queue
 
-When Minga is working, `⌃↩` in the Vim composer adds a next-turn message (`⌥↩` with `:chat_enter_sends` off). Leave the composer and press `SPC a q q`, or click **Queue** in the conversation header, to manage the waiting messages.
+When Minga is working, `↩` in the Vim composer adds a next-turn message, as in Claude Code (`⌥↩` with `:chat_enter_sends` off). Leave the composer and press `SPC a q q`, or click **Queue** in the conversation header, to manage the waiting messages.
 
 | Keys | Action |
 |---|---|
@@ -646,9 +646,9 @@ In Insert mode:
 
 | Keys | Action |
 |------|--------|
-| `↩` or `⌘↩` | Send the message. While the agent is working, it steers the running turn |
+| `↩` or `⌘↩` | Send the message. While the agent is working, queue it for after the current step instead, as Claude Code does |
+| `⌃↩` | Send now. While the agent is working, it steers the running turn |
 | `⌥↩`, `⇧↩` or `⌃J` | Start a new line |
-| `⌃↩` | While the agent is working, queue the message for after its turn. Otherwise send it |
 | `⌘.` | Stop the agent's turn on macOS. The queue and your draft are kept |
 | Up / Down | Move within the draft. At its first or last line, recall earlier messages |
 | `⌃U`, `⌃W`, `⌃A`, `⌃E`, `⌃H`, `⌃K` | Edit the line, as in every prompt: `⌃U` deletes to the start of the line, `⌃W` the word before the cursor |
@@ -666,7 +666,7 @@ In Normal mode:
 | `esc` | Leave the composer for the conversation, where `q` closes the view |
 | `SPC a q f` | Queue the message for after the agent's turn |
 
-If you would rather `↩` start a new line while you type, add `set :chat_enter_sends, false` to your [configuration](CONFIGURATION.md). Then `↩` in Insert mode starts a new line, `⌥↩` queues, and you send with `↩` in Normal mode or `⌘↩`.
+If you would rather `↩` start a new line while you type, add `set :chat_enter_sends, false` to your [configuration](CONFIGURATION.md). Then `↩` in Insert mode starts a new line, `⌥↩` queues, and you send with `↩` in Normal mode or `⌘↩`, which steer while the agent is working.
 
 Shift with an arrow key keeps its Vim meaning here and does not start a selection. To select, press `esc`, then `v`, and use Vim motions. With desktop shortcuts, `↩` sends, `⇧↩`, `⌥↩` and `⌃J` start a new line, Up and Down recall earlier messages, and `⌘.` stops Minga while it works (macOS). To edit one waiting message, open [the queue](#in-the-queue) and press `↩` on its row.
 
@@ -677,7 +677,7 @@ You are here when you run Minga in a terminal instead of the macOS app. Every ta
 - **Use `⌃` where the macOS app uses `⌘`.** The desktop shortcut tables above list both columns. In the default Vim keys nothing needs `⌘`.
 - **`⌘S` and `⌘Z` work where the terminal reports `⌘`.** With the Kitty keyboard protocol (Ghostty, kitty, WezTerm), `⌘S` saves in any mode and `⌘Z` undoes in Normal mode, unless the terminal keeps the key for itself. Everywhere else use `⌃S` and `u`.
 - **Modified Enter and Backspace need a modern terminal.** `⌃↩`, `⌃⌫` and their Shift forms reach Minga only from a terminal that reports them (the Kitty keyboard protocol, as in Ghostty, kitty and WezTerm). Elsewhere they arrive as plain Enter and Backspace, which never accept or reject a change.
-- **`⇧↩` and `⌃↩` depend on the terminal too.** `↩` sends and `⌥↩` and `⌃J` start a new line in the composer from any terminal. `⌃↩` queues only from a terminal that reports it (the Kitty keyboard protocol); elsewhere it arrives as `↩` and sends, so queue with `esc` and then `SPC a q f`, as the composer's hint says. `⌘↩` and `⌘.` reach Minga only from a terminal that reports `⌘` and does not keep the key for itself; stop with `SPC a s` everywhere.
+- **`⇧↩` and `⌃↩` depend on the terminal too.** `↩` sends (or queues while the agent works) and `⌥↩` and `⌃J` start a new line in the composer from any terminal. `⌃↩` steers only from a terminal that reports it (the Kitty keyboard protocol); elsewhere it arrives as `↩` and queues, so nothing is interrupted by mistake. `⌘↩` and `⌘.` reach Minga only from a terminal that reports `⌘` and does not keep the key for itself; stop with `SPC a s` everywhere.
 - **`esc` then `↩` sends, also when you type it fast.** Without the Kitty keyboard protocol a terminal sends Esc and Alt as the same byte, so Minga reads an `esc` that arrives on its own as Esc and what follows as a separate key. Inside tmux older than 3.5, set `escape-time` to 10 so tmux does not join the two keys into `⌥↩` itself.
 - **Long Help scrolls with the keyboard.** In the agent view's Help, Up, Down, Page Up, Page Down, Home and End scroll, and so does the mouse wheel.
 - **Leader keys with desktop shortcuts.** A terminal cannot tell that Space is held, so press Space and then the leader key quickly. Minga removes the space it typed.

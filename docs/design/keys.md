@@ -122,7 +122,7 @@ The modeline answers a stop of the conversation it speaks for: it reads "Minga s
 | Keys | Action | Status |
 |---|---|---|
 | `SPC a q q` | Focus `*minga-queue*` inside the conversation | shipped (#4055); was `SPC a J` (154) and `SPC a q` dequeue (163) |
-| `SPC a q f` | Queue the composer input as a follow-up (`⌃↩` in the composer's Insert does the same) | shipped; was `SPC a f` (165) |
+| `SPC a q f` | Queue the composer input as a follow-up (`↩` in the composer does the same while Minga works) | shipped; was `SPC a f` (165) |
 
 **`SPC a x` Context ›**
 
@@ -329,13 +329,13 @@ Special buffers (git status, the file tree, blame) follow the same rule as Minga
 
 ## Composer
 
-The composer is a buffer with Vim editing that opens in Insert when `SPC a v` opens the conversation. It sends like a chat input: `↩` sends from Insert as well as Normal, the way comint, ERC and every chat box do, so Vim editing is a layer over sending rather than a reason for `↩` to add a line. `set :chat_enter_sends, false` restores the #4055 keys: `↩` in Insert is a newline and `⌥↩` queues.
+The composer is a buffer with Vim editing that opens in Insert when `SPC a v` opens the conversation. It sends like a chat input with Claude Code's keys: `↩` sends from Insert as well as Normal, and while Minga works it queues the draft for after the current step rather than interrupting; `⌃↩` sends now. Vim editing is a layer over sending, not a reason for `↩` to add a line. A terminal without the Kitty keyboard protocol sends `⌃↩` as `↩`, which queues, so the key that degrades never interrupts. `set :chat_enter_sends, false` restores the #4055 keys: `↩` in Insert is a newline, `⌥↩` queues, and Normal-mode `↩` or ⌘↩ sends and steers.
 
 | Keys | Action | Status |
 |---|---|---|
-| `↩` in Insert or Normal, ⌘↩ | Send; steers while Minga works | shipped (#5242); `↩` in Insert was newline (#4055) |
+| `↩` in Insert or Normal, ⌘↩ | Send; queues the next message while Minga works (`SPC a q f` from Normal too) | shipped (#5242); `↩` in Insert was newline and Normal `↩` steered (#4055) |
+| `⌃↩` in Insert | Send now; steers while Minga works. Hinted only where the frontend can send it | shipped (#5242) |
 | `⌥↩` in Insert | Newline (`⇧↩` and `⌃J` too) | shipped (#5242); was queue (#4055) |
-| `⌃↩` in Insert | Queue next message (`SPC a q f` from Normal). A terminal without the Kitty keyboard protocol sends it as `↩`, so the hint there names `esc SPC a q f` | shipped (#5242); was ⌥↩ (#4055) |
 | `⌘.` | Stop; the queue is kept (`SPC a s` in the terminal) | shipped (#4055) |
 | `esc` in Normal | Leave the composer for the conversation, where `q` closes the split | kept |
 | `q` in Normal | Vim's macro key, as in any buffer | changed (#4055); was "leave the composer" |
