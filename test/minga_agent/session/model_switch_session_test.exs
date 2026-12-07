@@ -103,7 +103,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert :ok = Session.send_prompt(session, "and again")
     assert_receive {:transport_options, 3, next}, @timeout
     assert Keyword.has_key?(next, :reasoning_effort)
-    await_idle(session)
+    await_finished(session)
   end
 
   test "a cross-provider switch sends converted history while the stored history keeps its replay state",
