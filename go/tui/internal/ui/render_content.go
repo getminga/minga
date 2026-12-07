@@ -1941,9 +1941,13 @@ func (m Model) renderEmptyFolder(lines []string, empty generated.EmptyList, clos
 		}
 		border := lipgloss.NewStyle().Foreground(borderColor).Background(theme.TreeSurface())
 		lead := border.Render("─" + gap(spaceXS))
-		label := closeHint.Key + gap(spaceXS) + closeHint.Label
+		key := ""
+		if closeHint.Key != "" {
+			key = border.Foreground(theme.TreeText()).Render(closeHint.Key) + border.Render(gap(spaceXS))
+		}
 		room := max(width-lipgloss.Width(lead)-spaceXS.cols()-1, 0)
-		hint := border.Foreground(theme.TreeMutedText()).Render(xansi.Truncate(label, room, ""))
+		label := border.Foreground(theme.TreeMutedText()).Render(closeHint.Label)
+		hint := xansi.Truncate(key+label, room, "")
 		hint = m.zones.Mark(zoneIDFileTreeClose, hint)
 		trail := border.Render(" " + strings.Repeat("─", max(width-lipgloss.Width(lead)-lipgloss.Width(hint)-1, 0)))
 		lines = append(lines, border.Width(width).Render(lead+hint+trail))

@@ -57,7 +57,7 @@ public struct FileTreeHeaderView: View {
                 Button {
                     sendAction?(.close(command: hint.id))
                 } label: {
-                    Text("\(hint.key) \(hint.label)")
+                    Text(hint.key.isEmpty ? hint.label : "\(hint.key) \(hint.label)")
                         .font(Typography.monospacedSmall)
                         .foregroundStyle(theme.tabInactiveFg)
                         .fixedSize()
@@ -65,7 +65,7 @@ public struct FileTreeHeaderView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Close file tree (\(hint.key))")
+                .help(hint.key.isEmpty ? "Close file tree" : "Close file tree (\(hint.key))")
                 .accessibilityLabel("Close file tree")
                 .accessibilityHint(hint.key)
             }
