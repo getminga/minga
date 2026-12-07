@@ -154,24 +154,31 @@ defmodule MingaEditor.ResultListWorkflow do
       server = state.interaction.keymap_server
       context = [keymap_server: server]
 
-      select =
-        server
-        |> Keymap.normal_bindings()
-        |> Enum.find_value(fn
-          {key, {:enter_visual_line, _}} ->
-            if unshadowed?(key, :normal, context), do: Bindings.format_key(key)
-
-          _ ->
-            nil
-        end)
-
-      act =
-        Enum.find_value(@act_sequences, fn [first | _] = keys ->
-          if unshadowed?(first, :visual, context), do: Enum.map_join(keys, &Bindings.format_key/1)
-        end)
+      select = selection_key(server, context)
+      act = act_key(context)
 
       if select && act, do: " · Select rows: #{select} then #{act}", else: ""
     end
+  end
+
+  @spec selection_key(Keymap.server(), keyword()) :: String.t() | nil
+  defp selection_key(server, context) do
+    server
+    |> Keymap.normal_bindings()
+    |> Enum.find_value(fn
+      {key, {:enter_visual_line, _}} ->
+        if unshadowed?(key, :normal, context), do: Bindings.format_key(key)
+
+      _ ->
+        nil
+    end)
+  end
+
+  @spec act_key(keyword()) :: String.t() | nil
+  defp act_key(context) do
+    Enum.find_value(@act_sequences, fn [first | _] = keys ->
+      if unshadowed?(first, :visual, context), do: Enum.map_join(keys, &Bindings.format_key/1)
+    end)
   end
 
   @spec unshadowed?(Bindings.key(), Keymap.Scope.vim_state(), keyword()) :: boolean()
