@@ -62,6 +62,36 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
     end
   end
 
+  @doc """
+  Refuses a hosted request whose selected stream transport would not run the `on_finch_request` hook.
+
+  Only ReqLLM's Finch (SSE) transport calls the hook. A WebSocket or in-process transport would send the request without admission, so it is refused before dispatch rather than sent unchecked.
+  """
+  @spec check_transport(LLMDB.Model.t(), keyword()) ::
+          :ok | {:error, {:request_admission_refused, term()}}
+  def check_transport(%LLMDB.Model{} = model, opts) when is_list(opts) do
+    case selected_transport(model, opts) do
+      :http ->
+        :ok
+
+      _skips_hook ->
+        {:error, {:request_admission_refused, {:unknown_input_size, :transport_skips_admission}}}
+    end
+  end
+
+  # An explicit internal transport wins; otherwise the provider chooses, as ReqLLM's request plan does.
+  @spec selected_transport(LLMDB.Model.t(), keyword()) :: atom() | {:error, term()}
+  defp selected_transport(model, opts) do
+    case Keyword.get(opts, :stream_transport, :http) do
+      :http ->
+        with {:ok, provider} <- ReqLLM.ProviderDispatch.get(model, :chat, stream: true),
+             do: ReqLLM.Provider.Adapter.stream_transport(provider, model, opts)
+
+      requested ->
+        requested
+    end
+  end
+
   @doc "Turns ReqLLM's report of a refused build back into Minga's refusal; other errors pass through."
   @spec normalize_error(term()) :: term()
   def normalize_error(
@@ -83,8 +113,10 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
 
   @spec measure(Finch.Request.body(), Route.request_provider()) ::
           {binary(), RequestCapacity.input_measurement(), RequestCapacity.output_cap()}
+  # A streamed body cannot be read without consuming it, so it is refused as unknown; the digest of
+  # no bytes keeps the evidence well-formed so Session records the real reason.
   defp measure({:stream, _stream}, _provider),
-    do: {<<>>, {:unavailable, :streamed_body}, :omitted}
+    do: {:crypto.hash(:sha256, <<>>), {:unavailable, :streamed_body}, :omitted}
 
   defp measure(body, provider) do
     binary = IO.iodata_to_binary(body || "")

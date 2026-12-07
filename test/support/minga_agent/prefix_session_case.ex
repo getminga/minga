@@ -187,8 +187,14 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       end
 
       if Keyword.get(opts, :wire?, false) do
+        # The Req path rejects the streaming-only admission hook, which does not change the body.
         {:ok, request} =
-          ReqLLM.Providers.OpenAICodex.prepare_request(:chat, model, messages, options)
+          ReqLLM.Providers.OpenAICodex.prepare_request(
+            :chat,
+            model,
+            messages,
+            Keyword.delete(options, :on_finch_request)
+          )
 
         wire =
           request

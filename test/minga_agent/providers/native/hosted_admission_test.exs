@@ -212,9 +212,43 @@ defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
                HostedAdmission.assess(permissive_limits(), "not json", :openai, &decision/2)
     end
 
-    test "a streamed body is unknown, not a fit" do
+    test "a streamed body is unknown, not a fit, with a digest Session accepts as evidence" do
+      test = self()
+
+      authorize = fn digest, evidence ->
+        send(test, {:digest, digest})
+        decision(digest, evidence)
+      end
+
       assert {:error, {:request_admission_refused, {:unknown_input_size, :streamed_body}}} =
-               HostedAdmission.assess(permissive_limits(), {:stream, []}, :openai, &decision/2)
+               HostedAdmission.assess(permissive_limits(), {:stream, []}, :openai, authorize)
+
+      assert_received {:digest, digest}
+      assert byte_size(digest) == 32
+    end
+  end
+
+  describe "check_transport/2" do
+    test "admits the Finch transport that runs the hook" do
+      for spec <- Map.values(@specs) do
+        {:ok, model} = ReqLLM.model(spec)
+        assert :ok = HostedAdmission.check_transport(model, @base_opts)
+      end
+    end
+
+    test "refuses a WebSocket transport, which would send the request without admission" do
+      {:ok, model} = ReqLLM.model(@specs.openai_codex)
+      opts = Keyword.put(@base_opts, :provider_options, openai_stream_transport: :websocket)
+
+      assert {:error,
+              {:request_admission_refused, {:unknown_input_size, :transport_skips_admission}}} =
+               HostedAdmission.check_transport(model, opts)
+
+      assert {:error, {:request_admission_refused, _reason}} =
+               HostedAdmission.check_transport(
+                 model,
+                 Keyword.put(@base_opts, :stream_transport, :websocket)
+               )
     end
   end
 

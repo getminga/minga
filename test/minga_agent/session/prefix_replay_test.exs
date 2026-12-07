@@ -446,7 +446,12 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
       if model.provider == :openrouter do
         {:ok, request} =
-          ReqLLM.Providers.OpenRouter.prepare_request(:chat, model, messages, options)
+          ReqLLM.Providers.OpenRouter.prepare_request(
+            :chat,
+            model,
+            messages,
+            Keyword.delete(options, :on_finch_request)
+          )
 
         wire =
           request
@@ -727,7 +732,12 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
       if model.provider == :anthropic do
         {:ok, request} =
-          ReqLLM.Providers.Anthropic.prepare_request(:chat, model, messages, options)
+          ReqLLM.Providers.Anthropic.prepare_request(
+            :chat,
+            model,
+            messages,
+            Keyword.delete(options, :on_finch_request)
+          )
 
         wire =
           request

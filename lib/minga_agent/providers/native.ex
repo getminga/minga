@@ -1795,6 +1795,7 @@ defmodule MingaAgent.Providers.Native do
          context = Context.new(canonical_messages),
          :ok <- emit_context_usage(lctx, context),
          stream_opts = prepared_stream_opts(lctx, attempt, stream_opts),
+         :ok <- admission_transport(lctx.selection.request_model, stream_opts),
          {:ok, stream_response} <-
            ReqLLMAdapter.stream(
              lctx.llm_client,
@@ -1886,6 +1887,14 @@ defmodule MingaAgent.Providers.Native do
 
     # A cache hit would skip the HTTP hook, so hosted requests never read the response cache.
     opts |> Keyword.delete(:cache) |> Keyword.put(:on_finch_request, hook)
+  end
+
+  # A hosted request is admitted inside the Finch hook, so its transport must be one that runs it.
+  @spec admission_transport(LLMDB.Model.t(), keyword()) :: :ok | {:error, term()}
+  defp admission_transport(model, opts) do
+    if Keyword.has_key?(opts, :on_finch_request),
+      do: HostedAdmission.check_transport(model, opts),
+      else: :ok
   end
 
   @spec session_id(pid()) :: String.t() | nil
