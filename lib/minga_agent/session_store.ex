@@ -740,39 +740,45 @@ defmodule MingaAgent.SessionStore do
     with {:ok, record, %{presentation: current} = facts} <- read_record_for_write(path, id, opts),
          {^expected, _draft} <- current,
          {:ok, store} <- ensure_artifact_store(id, opts) do
-      case capture_images(store, images, [], []) do
-        {:ok, added, pins} ->
-          table =
-            Enum.reduce(added, draft.images, fn {object_id, image}, table ->
-              DraftImages.put(table, object_id, image)
-            end)
+      {result, pins} =
+        case capture_images(store, images, [], []) do
+          {:ok, added, pins} ->
+            {save_images(path, id, {record, facts}, expected, draft, added, opts), pins}
 
-          result =
-            with {:ok, encoded} <- encode_draft(%{draft | images: table}),
-                 {:ok, revision} <-
-                   save_presentation_revision(
-                     path,
-                     id,
-                     {record, facts},
-                     expected,
-                     encoded,
-                     opts,
-                     :attach_draft
-                   ) do
-              {:ok, revision, {:images, added}}
-            end
+          {:error, reason, pins} ->
+            {{:error, reason}, pins}
+        end
 
-          # As for text snapshots, only the delivery pins are released here.
-          Enum.each(pins, &ArtifactStore.release(store, &1))
-          result
-
-        {:error, reason, pins} ->
-          Enum.each(pins, &ArtifactStore.release(store, &1))
-          {:error, reason}
-      end
+      # As for text snapshots, only the delivery pins are released here.
+      Enum.each(pins, &ArtifactStore.release(store, &1))
+      result
     else
       {:error, _reason} = error -> error
       {revision, _draft} -> {:error, {:stale_draft_revision, revision}}
+    end
+  end
+
+  @spec save_images(
+          String.t(),
+          String.t(),
+          {map(), writable_record_facts()},
+          draft_revision(),
+          DraftSnapshot.t(),
+          [{DraftImages.object_id(), DraftImages.Image.t()}],
+          keyword()
+        ) ::
+          {:ok, draft_revision(), {:images, [{DraftImages.object_id(), DraftImages.Image.t()}]}}
+          | {:error, term()}
+  defp save_images(path, id, read, expected, draft, added, opts) do
+    table =
+      Enum.reduce(added, draft.images, fn {object_id, image}, table ->
+        DraftImages.put(table, object_id, image)
+      end)
+
+    with {:ok, encoded} <- encode_draft(%{draft | images: table}),
+         {:ok, revision} <-
+           save_presentation_revision(path, id, read, expected, encoded, opts, :attach_draft) do
+      {:ok, revision, {:images, added}}
     end
   end
 
@@ -809,12 +815,16 @@ defmodule MingaAgent.SessionStore do
 
     with :ok <- validate_presentation_id(id),
          :ok <- validate_artifact_opts(opts) do
-      with_record_workflow(path, fn ->
-        with {:ok, _revision, draft} <- read_committed_presentation(path, id, opts) do
-          images = DraftImages.live(presentation_images(draft), text)
-          read_image_bytes(id, images, opts)
-        end
-      end)
+      with_record_workflow(path, fn -> resolve_saved_images(path, id, text, opts) end)
+    end
+  end
+
+  @spec resolve_saved_images(Path.t(), String.t(), String.t(), keyword()) ::
+          {:ok, DraftImages.t(), %{DraftImages.object_id() => binary()}} | {:error, term()}
+  defp resolve_saved_images(path, id, text, opts) do
+    with {:ok, _revision, draft} <- read_committed_presentation(path, id, opts) do
+      images = DraftImages.live(presentation_images(draft), text)
+      read_image_bytes(id, images, opts)
     end
   end
 
@@ -828,15 +838,24 @@ defmodule MingaAgent.SessionStore do
     if DraftImages.empty?(images) do
       {:ok, images, %{}}
     else
-      with {:ok, store} <- ensure_artifact_store(id, opts) do
-        Enum.reduce_while(images.images, {:ok, images, %{}}, fn {object_id, image},
-                                                                {:ok, images, bytes} ->
-          case DraftAttachment.read_bytes(store, image.reference) do
-            {:ok, data} -> {:cont, {:ok, images, Map.put(bytes, object_id, data)}}
-            {:error, _reason} = error -> {:halt, error}
-          end
-        end)
+      with {:ok, store} <- ensure_artifact_store(id, opts),
+           {:ok, bytes} <- read_each_image(store, Map.to_list(images.images), %{}) do
+        {:ok, images, bytes}
       end
+    end
+  end
+
+  @spec read_each_image(
+          GenServer.server(),
+          [{DraftImages.object_id(), DraftImages.Image.t()}],
+          %{DraftImages.object_id() => binary()}
+        ) :: {:ok, %{DraftImages.object_id() => binary()}} | {:error, term()}
+  defp read_each_image(_store, [], bytes), do: {:ok, bytes}
+
+  defp read_each_image(store, [{object_id, image} | rest], bytes) do
+    case DraftAttachment.read_bytes(store, image.reference) do
+      {:ok, data} -> read_each_image(store, rest, Map.put(bytes, object_id, data))
+      {:error, _reason} = error -> error
     end
   end
 

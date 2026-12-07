@@ -23,7 +23,7 @@ defmodule MingaAgent.DraftSnapshot do
         }
 
   @enforce_keys [:text, :cursor, :paste_blocks, :attachments]
-  defstruct @enforce_keys ++ [images: %DraftImages{}]
+  defstruct [:text, :cursor, :paste_blocks, :attachments, images: %DraftImages{}]
 
   @doc "Validates a snapshot and encodes its versioned storage representation."
   @spec encode(t()) :: {:ok, map()} | {:error, :invalid_draft_snapshot | :draft_too_large}
@@ -370,18 +370,24 @@ defmodule MingaAgent.DraftSnapshot do
     if Enum.count_until(entries, @max_entries + 1) > @max_entries do
       {:error, :draft_too_large}
     else
-      initial = %DraftImages{next_object_id: next_object_id, next_number: next_number}
-
-      Enum.reduce_while(entries, {:ok, initial}, fn entry, {:ok, images} ->
-        case decode_image(entry) do
-          {:ok, object_id, image} -> {:cont, {:ok, DraftImages.put(images, object_id, image)}}
-          {:error, _} = error -> {:halt, error}
-        end
-      end)
+      decode_entries(entries, %DraftImages{
+        next_object_id: next_object_id,
+        next_number: next_number
+      })
     end
   end
 
   defp decode_images(_invalid), do: {:error, :invalid_draft_snapshot}
+
+  @spec decode_entries([term()], DraftImages.t()) :: {:ok, DraftImages.t()} | {:error, term()}
+  defp decode_entries([], images), do: {:ok, images}
+
+  defp decode_entries([entry | rest], images) do
+    case decode_image(entry) do
+      {:ok, object_id, image} -> decode_entries(rest, DraftImages.put(images, object_id, image))
+      {:error, _} = error -> error
+    end
+  end
 
   @spec decode_image(term()) ::
           {:ok, DraftImages.object_id(), DraftImages.Image.t()} | {:error, term()}
@@ -391,15 +397,24 @@ defmodule MingaAgent.DraftSnapshot do
          "name" => name,
          "content" => content
        })
-       when is_integer(object_id) and is_integer(number) and number >= 1 do
-    with true <- match?({:ok, _}, DraftImages.object_id(0x100000 + object_id)),
-         true <- valid_field?(name),
-         {:ok, {:snapshot, reference}} <- decode_content(content) do
-      {:ok, object_id, DraftImages.Image.new(number, reference, name)}
-    else
-      _invalid -> {:error, :invalid_draft_snapshot}
-    end
+       when is_integer(object_id) and object_id in 1..0xFFFD and is_integer(number) and
+              number >= 1 do
+    if valid_field?(name),
+      do: decode_image_content(object_id, number, name, content),
+      else: {:error, :invalid_draft_snapshot}
   end
 
   defp decode_image(_invalid), do: {:error, :invalid_draft_snapshot}
+
+  @spec decode_image_content(DraftImages.object_id(), pos_integer(), String.t(), term()) ::
+          {:ok, DraftImages.object_id(), DraftImages.Image.t()} | {:error, term()}
+  defp decode_image_content(object_id, number, name, content) do
+    case decode_content(content) do
+      {:ok, {:snapshot, reference}} ->
+        {:ok, object_id, DraftImages.Image.new(number, reference, name)}
+
+      _invalid ->
+        {:error, :invalid_draft_snapshot}
+    end
+  end
 end

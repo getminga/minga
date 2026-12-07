@@ -420,6 +420,7 @@ defmodule Minga.Credo.EditorStateOwnership.Config do
     "Minga.Keymap.Scope",
     "MingaAgent.Branch",
     "MingaAgent.CostCalculator",
+    "MingaAgent.DraftImages",
     "MingaAgent.EditBoundary",
     "MingaAgent.Event",
     "MingaAgent.EventLog.EventRecord",

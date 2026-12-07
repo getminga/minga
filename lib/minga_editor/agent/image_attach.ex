@@ -278,26 +278,31 @@ defmodule MingaEditor.Agent.ImageAttach do
         count
       )
       when is_binary(text) do
-    if DraftImages.markers?(text) do
-      present = images |> DraftImages.live_ids(Buffer.content(buf)) |> MapSet.new()
-      {kept, repeated} = drop_present_markers(text, images, present)
-
-      case DraftImages.live_ids(images, kept) do
-        [] ->
-          {kept, count, report_repeated(state, repeated)}
-
-        carried ->
-          repeated =
-            if count > 1, do: Enum.uniq(repeated ++ numbers(images, carried)), else: repeated
-
-          {kept, 1, report_repeated(state, Enum.sort(repeated))}
-      end
-    else
-      {text, count, state}
-    end
+    if DraftImages.markers?(text),
+      do: put_markers(state, images, Buffer.content(buf), text, count),
+      else: {text, count, state}
   end
 
   def composer_put(state, _buf, text, count), do: {text, count, state}
+
+  @spec put_markers(State.t(), DraftImages.t(), String.t(), String.t(), pos_integer()) ::
+          {String.t(), pos_integer(), State.t()}
+  defp put_markers(state, images, draft, text, count) do
+    present = images |> DraftImages.live_ids(draft) |> MapSet.new()
+    {kept, repeated} = drop_present_markers(text, images, present)
+
+    case DraftImages.live_ids(images, kept) do
+      [] ->
+        {kept, count, report_repeated(state, repeated)}
+
+      carried when count > 1 ->
+        repeated = Enum.uniq(repeated ++ numbers(images, carried))
+        {kept, 1, report_repeated(state, Enum.sort(repeated))}
+
+      _carried ->
+        {kept, 1, report_repeated(state, repeated)}
+    end
+  end
 
   @spec numbers(DraftImages.t(), [DraftImages.object_id()]) :: [pos_integer()]
   defp numbers(images, object_ids) do
@@ -312,19 +317,24 @@ defmodule MingaEditor.Agent.ImageAttach do
     {pieces, {_seen, repeated}} =
       ~r/[\x{100000}-\x{10FFFD}]/u
       |> Regex.split(text, include_captures: true)
-      |> Enum.map_reduce({present, []}, fn piece, {seen, repeated} ->
-        with <<codepoint::utf8>> <- piece,
-             {:ok, object_id} <- DraftImages.object_id(codepoint),
-             {:ok, image} <- DraftImages.fetch(images, object_id) do
-          if MapSet.member?(seen, object_id),
-            do: {"", {seen, [image.number | repeated]}},
-            else: {piece, {MapSet.put(seen, object_id), repeated}}
-        else
-          _text_or_unknown -> {piece, {seen, repeated}}
-        end
-      end)
+      |> Enum.map_reduce({present, []}, &keep_first_marker(&1, &2, images))
 
     {Enum.join(pieces), repeated |> Enum.uniq() |> Enum.sort()}
+  end
+
+  # A known marker already seen (in the draft or earlier in this put) is left out and its number noted.
+  @spec keep_first_marker(String.t(), {MapSet.t(), [pos_integer()]}, DraftImages.t()) ::
+          {String.t(), {MapSet.t(), [pos_integer()]}}
+  defp keep_first_marker(piece, {seen, repeated} = acc, images) do
+    with <<codepoint::utf8>> <- piece,
+         {:ok, object_id} <- DraftImages.object_id(codepoint),
+         {:ok, image} <- DraftImages.fetch(images, object_id) do
+      if MapSet.member?(seen, object_id),
+        do: {"", {seen, [image.number | repeated]}},
+        else: {piece, {MapSet.put(seen, object_id), repeated}}
+    else
+      _text_or_unknown -> {piece, acc}
+    end
   end
 
   @spec report_repeated(State.t(), [pos_integer()]) :: State.t()
@@ -363,7 +373,8 @@ defmodule MingaEditor.Agent.ImageAttach do
         "Attached #{Path.basename(file.path)} as Image #{file.number}"
 
       [first | _] ->
-        "Attached #{length(files)} images as Image #{first.number} to Image #{List.last(files).number}"
+        last = Enum.max_by(files, & &1.number)
+        "Attached #{length(files)} images as Image #{first.number} to Image #{last.number}"
     end
   end
 
