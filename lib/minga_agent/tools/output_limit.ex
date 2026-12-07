@@ -4,6 +4,9 @@ defmodule MingaAgent.Tools.OutputLimit do
   """
 
   alias MingaAgent.Tools.OutputLimit.Result
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxDenial
+  alias MingaAgent.Tools.SandboxPolicy
 
   @default_max_bytes 51_200
   @default_timeout_ms 10_000
@@ -14,7 +17,9 @@ defmodule MingaAgent.Tools.OutputLimit do
           cd: String.t(),
           stderr_to_stdout: boolean(),
           max_bytes: pos_integer(),
-          timeout_ms: pos_integer()
+          timeout_ms: pos_integer(),
+          sandbox: SandboxPolicy.t(),
+          sandbox_backend: module()
         ]
 
   @typep output_state ::
@@ -34,9 +39,57 @@ defmodule MingaAgent.Tools.OutputLimit do
   Collects an explicitly non-retained utility command under a finite byte allowance.
   This allowance terminates the producer, unlike the presentation-only cap used
   by retained shell captures.
+
+  The command always runs confined: `:sandbox` must be a `SandboxPolicy`. Without one, or without a working sandbox backend, nothing is started and the result has status `:refused` and a message beginning "Command not run".
   """
   @spec collect_command(String.t(), [String.t()], command_opts()) :: command_result()
   def collect_command(cmd, args, opts \\ []) when is_binary(cmd) and is_list(args) do
+    case confined_argv(cmd, args, opts) do
+      {:ok, [executable | confined_args]} ->
+        executable |> run_command(confined_args, opts) |> report_backend_failure()
+
+      {:error, message} ->
+        Result.new(message, :refused, {:incomplete, :capture_failed})
+    end
+  end
+
+  # A backend that could not start the command exits nonzero with its own error text. That must not look like an empty search or an ordinary failure.
+  @spec report_backend_failure(command_result()) :: command_result()
+  defp report_backend_failure(%Result{status: status, output: output} = result)
+       when is_integer(status) do
+    if SandboxDenial.backend_failure?(status, output) do
+      Result.new(
+        SandboxDenial.backend_failure_message(output),
+        :refused,
+        {:incomplete, :capture_failed}
+      )
+    else
+      result
+    end
+  end
+
+  defp report_backend_failure(result), do: result
+
+  @spec confined_argv(String.t(), [String.t()], command_opts()) ::
+          {:ok, [String.t(), ...]} | {:error, String.t()}
+  defp confined_argv(cmd, args, opts) do
+    case Keyword.get(opts, :sandbox) do
+      %SandboxPolicy{} = policy ->
+        resolver_opts = if backend = opts[:sandbox_backend], do: [backend: backend], else: []
+
+        case SandboxResolver.wrap_argv(policy, [cmd | args], resolver_opts) do
+          {:ok, argv} -> {:ok, argv}
+          {:error, refusal} -> {:error, SandboxResolver.refusal_message(refusal)}
+        end
+
+      nil ->
+        {:error,
+         "Command not run: no sandbox policy was supplied, and Minga does not run agent commands without a sandbox."}
+    end
+  end
+
+  @spec run_command(String.t(), [String.t()], command_opts()) :: command_result()
+  defp run_command(cmd, args, opts) do
     max_bytes = Keyword.get(opts, :max_bytes, @default_max_bytes)
     timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
 

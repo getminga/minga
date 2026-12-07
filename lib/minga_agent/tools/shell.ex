@@ -8,6 +8,13 @@ defmodule MingaAgent.Tools.Shell do
   produces no output for 3 seconds, a "running..." indicator is sent.
   Stdout and stderr are merged. The exit code is included in the result
   so the caller knows if the command succeeded.
+
+  Every command runs confined. The caller must pass a `:sandbox`
+  `MingaAgent.Tools.SandboxPolicy`; without one, or when no sandbox backend is
+  available, the command is refused and never started. There is no unconfined
+  path through this module. A command that exits nonzero with output showing
+  the sandbox blocked it gets a `[sandbox: ...]` notice appended, and
+  `:on_sandbox_denial` is called with the classification.
   """
 
   @typedoc "Options for shell execution."
@@ -20,6 +27,8 @@ defmodule MingaAgent.Tools.Shell do
           capture_key: term() | nil,
           helper_path: String.t(),
           sandbox: MingaAgent.Tools.SandboxPolicy.t(),
+          sandbox_backend: module(),
+          on_sandbox_denial: (MingaAgent.Tools.SandboxDenial.t() -> :ok),
           monotonic_ms: (-> integer())
         ]
 
@@ -27,6 +36,8 @@ defmodule MingaAgent.Tools.Shell do
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tools.OutputCapture
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxDenial
+  alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.Shell.OutputReader
 
@@ -56,7 +67,14 @@ defmodule MingaAgent.Tools.Shell do
       a "running..." indicator (default: #{@running_indicator_ms})
     - `:monotonic_ms` — clock for output collection, in the VM's monotonic
       millisecond time domain. Startup and teardown always use the VM clock.
-    - `:env` — additional environment variables to include in the command process.
+    - `:env` — additional environment variables for the command. The sandbox
+      clears the host environment, so these and the policy's allowlist are the
+      whole child environment.
+    - `:sandbox` — required `SandboxPolicy` confining the command and every
+      descendant.
+    - `:sandbox_backend` — names a real backend explicitly (enforcement tests).
+    - `:on_sandbox_denial` — called once with a `SandboxDenial` when the output
+      shows the sandbox probably blocked the command.
   """
   @spec execute(String.t(), String.t(), pos_integer(), execute_opts()) :: result()
   def execute(command, cwd, timeout_secs, opts \\ [])
@@ -91,6 +109,8 @@ defmodule MingaAgent.Tools.Shell do
       clock: clock,
       on_output: Keyword.get(opts, :on_output),
       on_exit_status: Keyword.get(opts, :on_exit_status),
+      on_sandbox_denial: Keyword.get(opts, :on_sandbox_denial),
+      sandbox: Keyword.get(opts, :sandbox),
       indicator_ms: Keyword.get(opts, :running_indicator_ms, @running_indicator_ms),
       acc: empty_output_state(),
       pending: empty_output_state(),
@@ -115,9 +135,9 @@ defmodule MingaAgent.Tools.Shell do
           execute_opts()
         ) :: {:ok, transport()} | {:error, term()}
   defp open_output(command, cwd, env, _capture, deadline, opts) do
-    case apply_sandbox(command, opts) do
+    case apply_sandbox(command, env, opts) do
       {:ok, wrapped} ->
-        OutputReader.open(wrapped, cwd, safe_env_charlist(env), deadline, opts)
+        OutputReader.open(wrapped, cwd, safe_env_charlist([]), deadline, opts)
 
       {:error, reason} ->
         {:error, reason}
@@ -126,13 +146,29 @@ defmodule MingaAgent.Tools.Shell do
     error -> {:error, Exception.message(error)}
   end
 
-  @spec apply_sandbox(String.t(), execute_opts()) :: {:ok, String.t()} | {:error, term()}
-  defp apply_sandbox(command, opts) do
+  # The command never reaches the spawn without a policy and a working backend. The caller-supplied and normalized environment become part of the policy, because the backend clears the host environment before starting the command.
+  @spec apply_sandbox(String.t(), [{String.t(), String.t()}], execute_opts()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp apply_sandbox(command, env, opts) do
     case Keyword.get(opts, :sandbox) do
-      nil -> {:ok, command}
-      policy -> SandboxResolver.wrap(policy, command)
+      %SandboxPolicy{} = policy ->
+        policy = %{policy | env: normalized_env() ++ policy.env ++ env}
+        resolver_opts = Keyword.take(opts, [:sandbox_backend]) |> rename_backend_opt()
+
+        case SandboxResolver.wrap(policy, command, resolver_opts) do
+          {:ok, wrapped} -> {:ok, wrapped}
+          {:error, refusal} -> {:error, SandboxResolver.refusal_message(refusal)}
+        end
+
+      nil ->
+        {:error,
+         "Command not run: no sandbox policy was supplied, and Minga does not run agent commands without a sandbox."}
     end
   end
+
+  @spec rename_backend_opt(keyword()) :: keyword()
+  defp rename_backend_opt(sandbox_backend: backend), do: [backend: backend]
+  defp rename_backend_opt([]), do: []
 
   @spec failed_start(collect_state(), term()) :: result()
   defp failed_start(%{capture: nil}, :timeout), do: {:error, {:incomplete, :timeout, ""}}
@@ -159,6 +195,8 @@ defmodule MingaAgent.Tools.Shell do
            clock: (-> integer()),
            on_output: (String.t() -> :ok) | nil,
            on_exit_status: (integer() -> :ok) | nil,
+           on_sandbox_denial: (SandboxDenial.t() -> :ok) | nil,
+           sandbox: SandboxPolicy.t() | nil,
            indicator_ms: pos_integer(),
            acc: output_state(),
            pending: output_state(),
@@ -288,15 +326,57 @@ defmodule MingaAgent.Tools.Shell do
     flush_if_needed(state)
     output = state.acc |> output_state_to_binary() |> String.trim_trailing()
 
-    result = if exit_code == 0, do: output, else: "#{output}\n[exit code: #{exit_code}]"
-    {:ok, result}
+    case sandbox_outcome(state, exit_code, output) do
+      :backend_failed -> {:error, SandboxDenial.backend_failure_message(output)}
+      outcome -> {:ok, exit_text(output, exit_code, outcome)}
+    end
   end
 
   defp finish_exit(state, exit_code) do
     flush_if_needed(state)
-    status_text = if exit_code == 0, do: "", else: "\n[exit code: #{exit_code}]"
-    finish_capture(state, :complete, status_text)
+    output = state.acc |> output_state_to_binary() |> String.trim_trailing()
+
+    case sandbox_outcome(state, exit_code, output) do
+      :backend_failed ->
+        finish_capture(
+          state,
+          {:incomplete, :capture_failed},
+          "\n[" <> SandboxDenial.backend_failure_message(output) <> "]"
+        )
+
+      outcome ->
+        finish_capture(state, :complete, exit_status_text(exit_code, outcome))
+    end
   end
+
+  @spec sandbox_outcome(collect_state(), integer(), String.t()) ::
+          :ordinary | :backend_failed | SandboxDenial.t()
+  defp sandbox_outcome(%{sandbox: nil}, _exit_code, _output), do: :ordinary
+
+  defp sandbox_outcome(state, exit_code, output) do
+    cond do
+      SandboxDenial.backend_failure?(exit_code, output) ->
+        :backend_failed
+
+      denial = SandboxDenial.classify(state.sandbox, exit_code, output) ->
+        if state.on_sandbox_denial, do: state.on_sandbox_denial.(denial)
+        denial
+
+      true ->
+        :ordinary
+    end
+  end
+
+  @spec exit_text(String.t(), integer(), :ordinary | SandboxDenial.t()) :: String.t()
+  defp exit_text(output, 0, _outcome), do: output
+  defp exit_text(output, exit_code, outcome), do: output <> exit_status_text(exit_code, outcome)
+
+  @spec exit_status_text(integer(), :ordinary | SandboxDenial.t()) :: String.t()
+  defp exit_status_text(0, _outcome), do: ""
+  defp exit_status_text(exit_code, :ordinary), do: "\n[exit code: #{exit_code}]"
+
+  defp exit_status_text(exit_code, %SandboxDenial{} = denial),
+    do: "\n[exit code: #{exit_code}]\n" <> SandboxDenial.notice(denial)
 
   @spec finish_capture(collect_state(), :complete | {:incomplete, term()}, String.t()) :: result()
   defp finish_capture(%{capture: {store, capture}} = state, status, status_text) do
@@ -521,15 +601,13 @@ defmodule MingaAgent.Tools.Shell do
     end
   end
 
+  # Normalization for usability (no pager, dumb terminal). It is not a confinement mechanism: the sandbox backend is what clears the inherited environment.
+  @spec normalized_env() :: [{String.t(), String.t()}]
+  defp normalized_env, do: [{"PAGER", "cat"}, {"GIT_PAGER", "cat"}, {"TERM", "dumb"}]
+
   @spec safe_env_charlist([{String.t(), String.t()}]) :: [{charlist(), charlist()}]
   defp safe_env_charlist(extra_env) do
-    base = [
-      {"PAGER", "cat"},
-      {"GIT_PAGER", "cat"},
-      {"TERM", "dumb"}
-    ]
-
-    Enum.map(base ++ extra_env, fn {key, value} ->
+    Enum.map(extra_env, fn {key, value} ->
       {String.to_charlist(key), String.to_charlist(value)}
     end)
   end

@@ -47,6 +47,14 @@ jobs:
           path: ${{ runner.temp }}
       - name: Install the test build
         run: tar -xf "$RUNNER_TEMP/elixir-test-build.tar"
+      # The sandbox enforcement tests run the real Bubblewrap backend. Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, which Bubblewrap needs.
+      - name: Install Bubblewrap for sandbox enforcement tests
+        if: inputs.lane != 'highlight'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind /usr /usr --symlink usr/bin /bin --proc /proc --dev /dev --unshare-net -- /usr/bin/true
       - name: Run Elixir test partition
         if: inputs.lane != 'isolated' && inputs.lane != 'highlight'
         env:

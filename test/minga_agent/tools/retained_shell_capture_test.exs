@@ -13,7 +13,7 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
   alias MingaAgent.Tools.FetchOutput
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemBackend
-  alias MingaAgent.Tools.Shell
+  alias Minga.Test.ShellHarness, as: Shell
 
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 

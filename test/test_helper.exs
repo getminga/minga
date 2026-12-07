@@ -76,6 +76,22 @@ c_compiler_exclude =
     [:c_compiler]
   end
 
+# `:sandbox_os` tests run commands under the real OS sandbox backend (Bubblewrap or sandbox-exec) and probe actual
+# confinement. Outside CI a host that cannot run the backend skips them with a notice. In CI they must run, so they fail.
+sandbox_exclude =
+  case Minga.Test.SandboxProbe.status() do
+    :ready ->
+      []
+
+    {:unavailable, reason} ->
+      if System.get_env("CI") do
+        []
+      else
+        IO.puts("Skipping :sandbox_os tests: #{reason}")
+        [:sandbox_os]
+      end
+  end
+
 # The packaged native IPC helper exists only after the macOS Xcode app build.
 macos_ipc_exclude = if System.get_env("MINGA_IPC_HELPER"), do: [], else: [:macos_ipc_helper]
 
@@ -100,7 +116,7 @@ ExUnit.start(
       swift_exclude ++
       macos_ipc_exclude ++
       apple_inference_exclude ++
-      parser_exclude ++ c_compiler_exclude
+      parser_exclude ++ c_compiler_exclude ++ sandbox_exclude
 )
 
 # A test that leaves `:standard_error` unregistered makes a later write by Mix kill the VM with no test result (#4289).

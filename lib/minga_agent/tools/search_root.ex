@@ -43,6 +43,31 @@ defmodule MingaAgent.Tools.SearchRoot do
     |> retain_query_items(exec_opts)
   end
 
+  @doc """
+  Returns the sandbox policy a search command runs under.
+
+  A caller-supplied `:sandbox` wins. Otherwise the policy is the filter root (the project root, so `.gitignore` files above a searched subdirectory stay visible) mounted read-only: a search can read the project and nothing else, and cannot write or reach the network.
+  """
+  @spec sandbox_policy(String.t(), keyword()) ::
+          {:ok, MingaAgent.Tools.SandboxPolicy.t()} | {:error, String.t()}
+  def sandbox_policy(path, exec_opts) when is_binary(path) and is_list(exec_opts) do
+    case Keyword.fetch(exec_opts, :sandbox) do
+      {:ok, policy} ->
+        {:ok, policy}
+
+      :error ->
+        root = Keyword.get(exec_opts, :filter_root, path)
+
+        case MingaAgent.Tools.SandboxPolicy.for_workspace(root, workspace_access: :read_only) do
+          {:ok, policy} ->
+            {:ok, policy}
+
+          {:error, {:invalid_workspace, root}} ->
+            {:error, "Command not run: #{root} is not a directory"}
+        end
+    end
+  end
+
   @spec root_disposition(String.t(), keyword()) ::
           :search | :ignored | {:error, String.t()}
   defp root_disposition(path, exec_opts) do

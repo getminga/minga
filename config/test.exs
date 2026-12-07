@@ -44,6 +44,9 @@ config :minga, parser_os_process: Minga.Test.ParserOsProcessStub
 # A root a test registers answers project searches from memory, so concurrent tests never spawn ripgrep for it.
 config :minga, project_search_module: Minga.Test.ProjectSearchStub
 
+# Agent commands always run under a sandbox backend. Suites that need real commands but not real confinement use this passthrough, selected at compile time so a release cannot enable it. Enforcement tests name the real backend explicitly.
+config :minga, sandbox_test_backend: Minga.Test.PassthroughSandboxBackend
+
 # Use the platform stub so tests don't shell out to osascript/gio for
 # trash operations. Tests that need real trash behavior override this in setup.
 config :minga, platform_module: Minga.Platform.Stub

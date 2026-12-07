@@ -86,11 +86,29 @@ defmodule MingaAgent.Tools.Find do
     timeout_ms = Keyword.get(exec_opts, :timeout_ms, OutputLimit.default_timeout_ms())
     {cmd, args} = build_command(pattern, type, max_depth)
 
+    with {:ok, sandbox} <- SearchRoot.sandbox_policy(path, exec_opts) do
+      run_collect(cmd, args, path, sandbox, filter_root, max_bytes, timeout_ms)
+    end
+  rescue
+    error in ErlangError -> {:error, "Find command not found: #{Exception.message(error)}"}
+  end
+
+  @spec run_collect(
+          String.t(),
+          [String.t()],
+          String.t(),
+          MingaAgent.Tools.SandboxPolicy.t(),
+          String.t(),
+          pos_integer(),
+          pos_integer()
+        ) :: SearchRoot.collect_result()
+  defp run_collect(cmd, args, path, sandbox, filter_root, max_bytes, timeout_ms) do
     case OutputLimit.collect_command(cmd, args,
            cd: path,
            stderr_to_stdout: true,
            max_bytes: max_bytes,
-           timeout_ms: timeout_ms
+           timeout_ms: timeout_ms,
+           sandbox: sandbox
          ) do
       %Result{output: output, status: status, capture: capture}
       when status in [0, 1, :terminated] ->

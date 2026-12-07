@@ -2,7 +2,7 @@ defmodule MingaAgent.Tools.ShellTest do
   # Spawns shell OS processes, which must not run async.
   use ExUnit.Case, async: false
 
-  alias MingaAgent.Tools.Shell
+  alias Minga.Test.ShellHarness, as: Shell
   alias MingaAgent.Tools.OutputLimit
 
   @collector_debounce_ms 200
@@ -121,7 +121,7 @@ defmodule MingaAgent.Tools.ShellTest do
 
     {worker, monitor} =
       spawn_monitor(fn ->
-        assert {:ok, port} = Shell.Operation.open([command], dir, [])
+        assert {:ok, port} = MingaAgent.Tools.Shell.Operation.open([command], dir, [])
 
         receive do
           {^port, {:data, "armed\n"}} ->
@@ -145,9 +145,11 @@ defmodule MingaAgent.Tools.ShellTest do
     replacement_command =
       "while [ ! -f release-replacement ]; do sleep 0.05; done; printf replacement"
 
-    assert {:ok, replacement} = Shell.Operation.open([replacement_command], dir, [])
-    assert :ok = Shell.Operation.cancel(old_port)
-    assert :ok = Shell.Operation.cancel(old_port)
+    assert {:ok, replacement} =
+             MingaAgent.Tools.Shell.Operation.open([replacement_command], dir, [])
+
+    assert :ok = MingaAgent.Tools.Shell.Operation.cancel(old_port)
+    assert :ok = MingaAgent.Tools.Shell.Operation.cancel(old_port)
     File.write!(Path.join(dir, "release-replacement"), "")
     assert_receive {^replacement, {:data, "replacement"}}, 1_000
     assert_receive {^replacement, {:exit_status, 0}}, 1_000
