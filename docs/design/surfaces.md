@@ -143,7 +143,7 @@ Mockups and storyboards draw at the app's real default metrics, so they never pr
 - A task that fans out shows its subagents beneath it as a tree (`├─`, `└─`), each with its state.
 - Filter: `/` or the Filter control opens the same minibuffer prompt. Enter applies the query to goals, files and state words, keeping a matching subagent beneath its parent. The header counts still describe all tasks. Escape or Clear filter restores the full tree; an empty result explains this action.
 - Empty state: "No one's at the table yet." with one primary next action, preselected: `c` New task; a second step where the board shows one, `SPC a S h` Resume an earlier session. `q` or `esc` returns focus to the window you came from.
-- New task: `c` in the drawer (or `SPC a n`) opens a "New task ›" minibuffer prompt (`n` is Deny on a needs-you row). The goal you type becomes the task's title; the selection is attached as context, `@` adds more, `↩` starts it, `esc` cancels.
+- New task: `c` in the drawer (or `SPC a n`) opens a "New task ›" minibuffer prompt (`n` is Deny on a needs-you row). The goal you type becomes the task's title; the selection is attached as context, `@` adds more, `↩` starts it, `esc` cancels. The goal comes first and holds the only caret; under it, each attached snapshot is an `@file kind "preview"` chip (or "No context attached"), then the controls `@ Add context`, `Start`, `Cancel`. While the goal has the keyboard the modeline reads `INSERT` and `New task`, not the covered file, and the Tasks drawer keeps its selected row without its keys.
 
 ## Review
 

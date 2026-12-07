@@ -578,11 +578,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.task.new",
         start: @new_task_start,
         reach: @new_task_reach,
-        recognize: &new_task_prompt?/1,
+        recognize: &new_task_with_context?/1,
         checks: [
           Check.new("the prompt says New task ›", &assert(&1.minibuffer_prompt =~ "New task ›")),
-          Check.new("captured selection and context action are shown", fn model ->
-            assert model.ui.minibuffer.context =~ "selection snapshot"
+          Check.new("the captured selection is one chip with its exact text", fn model ->
+            assert model.ui.minibuffer.context == ~s(@project_search.ex selection "nor")
 
             assert Enum.map(model.ui.minibuffer.candidates, & &1.id) == [
                      "Start",
@@ -592,12 +592,37 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
             model
           end),
+          Check.new("the goal owns the keyboard and the modeline", &assert_new_task_focus/1),
           Check.new("the task stays selected without the drawer's keyboard hints", fn model ->
             assert %{visible?: true, focused?: false, hints: []} = drawer = model.ui.tasks_drawer
 
             assert %{title: @waiting_goal} =
                      Minga.RenderModel.UI.TasksDrawer.selected(drawer)
 
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.task.new.empty",
+        start: @new_task_start,
+        reach: "1 SPC a a c f i x",
+        recognize: &new_task_without_context?/1,
+        checks: [
+          Check.new("the goal says no context is attached", fn model ->
+            assert model.ui.minibuffer.context == "No context attached"
+            assert model.ui.minibuffer.input == "fix"
+
+            assert Enum.map(model.ui.minibuffer.candidates, & &1.id) == [
+                     "Start",
+                     "Cancel",
+                     "Context"
+                   ]
+
+            model
+          end),
+          Check.new("the goal owns the keyboard and the modeline", &assert_new_task_focus/1),
+          Check.new("the drawer keeps its task without its keyboard hints", fn model ->
+            assert %{visible?: true, focused?: false, hints: []} = model.ui.tasks_drawer
             model
           end)
         ]
@@ -1378,6 +1403,27 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     do: String.contains?(prompt, "New task")
 
   def new_task_prompt?(%Model{}), do: false
+
+  @spec new_task_with_context?(Model.t()) :: boolean()
+  defp new_task_with_context?(model),
+    do: new_task_prompt?(model) and not new_task_without_context?(model)
+
+  @spec new_task_without_context?(Model.t()) :: boolean()
+  defp new_task_without_context?(
+         %Model{ui: %{minibuffer: %{context: "No context attached"}}} = model
+       ),
+       do: new_task_prompt?(model)
+
+  defp new_task_without_context?(%Model{}), do: false
+
+  # The prompt has the keyboard; the modeline names it rather than the covered source.
+  @spec assert_new_task_focus(Model.t()) :: Model.t()
+  defp assert_new_task_focus(model) do
+    assert_focus(model, :prompt)
+    assert %{mode: :insert, file: %{name: "New task"}} = model.ui.status_bar.data
+    refute Enum.any?(Model.modeline_segments(model), &(&1.id == :filetype))
+    model
+  end
 
   @spec new_task_context?(Model.t()) :: boolean()
   defp new_task_context?(%Model{

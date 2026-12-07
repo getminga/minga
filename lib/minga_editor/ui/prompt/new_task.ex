@@ -140,7 +140,11 @@ defmodule MingaEditor.UI.Prompt.NewTask do
 
   @impl true
   @spec label() :: String.t()
-  def label, do: "New task › "
+  def label, do: title() <> " › "
+
+  @doc "The prompt's name, which the modeline shows while the goal owns the keyboard."
+  @spec title() :: String.t()
+  def title, do: "New task"
 
   @impl true
   @spec on_submit(String.t(), State.t()) :: State.t()

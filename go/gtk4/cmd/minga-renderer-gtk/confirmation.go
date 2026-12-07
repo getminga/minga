@@ -24,6 +24,9 @@ func (f *frontend) minibufferAreaHeight() int {
 	if view := f.chromeView.confirmation; mini.Mode == reviewConfirmationMode && view != nil && view.generation == mini.Generation {
 		return view.height
 	}
+	if newTaskPrompt(mini) {
+		return newTaskHeight
+	}
 	return minibufferHeight
 }
 

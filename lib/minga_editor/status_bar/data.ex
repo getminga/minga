@@ -49,6 +49,7 @@ defmodule MingaEditor.StatusBar.Data do
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.OperationFeedback
+  alias MingaEditor.State.Prompt, as: PromptState
   alias MingaEditor.State.RouteUsage
   alias MingaEditor.StatusBar.Data.Agent, as: StatusAgent
   alias MingaEditor.StatusBar.Data.Buffer, as: StatusBuffer
@@ -94,6 +95,7 @@ defmodule MingaEditor.StatusBar.Data do
     state
     |> from_window(file_identities)
     |> with_tasks_focus(state, focus_owner)
+    |> with_new_task_focus(state, focus_owner)
     |> with_commands_key(state, focus_owner)
   end
 
@@ -145,6 +147,53 @@ defmodule MingaEditor.StatusBar.Data do
   end
 
   defp with_tasks_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
+
+  # The New task goal owns the keyboard while its source and Tasks row stay put
+  # behind it, so the modeline names the prompt being typed into, not the covered buffer.
+  # The editing mode is unchanged; the pill reports that typing inserts into the goal.
+  @spec with_new_task_focus(
+          t(),
+          EditorState.t() | map(),
+          Minga.RenderModel.UI.FocusOwner.t() | nil
+        ) :: t()
+  defp with_new_task_focus(
+         %__MODULE__{common: %Common{status: status} = common} = data,
+         %EditorState{
+           shell_runtime: %{
+             state: %{modal: {:prompt, %{prompt_ui: %PromptState{kind: :new_task} = prompt}}}
+           }
+         },
+         %Minga.RenderModel.UI.FocusOwner{surface: :prompt}
+       ) do
+    {_label, _input, cursor} = PromptState.render_data(prompt)
+
+    # The pill is a presentation fact about the goal field, not an editing-mode transition.
+    status =
+      struct!(status,
+        mode: :insert,
+        file: %StatusFile{name: MingaEditor.UI.Prompt.NewTask.title(), filetype: :text},
+        dirty?: false,
+        cursor: %StatusCursor{line: 0, col: cursor, line_count: 1},
+        selection: %StatusSelection{},
+        pending_keys: ""
+      )
+
+    %{
+      data
+      | common: %{
+          common
+          | status: status,
+            mode_state: nil,
+            prompt_focus?: true,
+            # Leader keys type into the goal here, so the modeline teaches none of them.
+            key_hints?: false,
+            compact_file_name: nil,
+            result_list_hint: nil
+        }
+    }
+  end
+
+  defp with_new_task_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
 
   @spec tasks_focus_name(EditorState.t() | map()) :: String.t()
   defp tasks_focus_name(
@@ -1024,6 +1073,7 @@ defmodule MingaEditor.StatusBar.Data do
       minga_detail: common.minga_detail,
       conversation_focus?: common.conversation_focus?,
       source_caret?: common.source_caret?,
+      prompt_focus?: common.prompt_focus?,
       review: common.review,
       minga_progress: common.minga_progress,
       minga_file: common.minga_file,

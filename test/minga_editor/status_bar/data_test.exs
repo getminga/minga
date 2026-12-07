@@ -587,6 +587,43 @@ defmodule MingaEditor.StatusBar.DataTest do
     assert Data.to_modeline_data(data).selection_info == {:lines, 3}
   end
 
+  describe "New task focus" do
+    test "the modeline names the goal being typed, not the covered source or its filetype" do
+      {state, _buf} = state_with_buffer("source", nil, :elixir)
+
+      state =
+        MingaEditor.PromptUI.open(state, MingaEditor.UI.Prompt.NewTask,
+          kind: :new_task,
+          default: "fix it",
+          context: %{opening: make_ref(), offers: [], error: nil, background: true}
+        )
+
+      assert MingaEditor.FocusOwner.derive(state).surface == :prompt
+      assert state.workspace.editing.mode == :normal
+
+      %Data{common: %Common{status: status}} = data = Data.from_state(state)
+
+      assert %SemanticStatusData{
+               mode: :insert,
+               dirty?: false,
+               file: %StatusFile{name: "New task"},
+               cursor: %StatusCursor{line: 0, col: 6}
+             } = status
+
+      table = :"status_bar_data_new_task_#{System.unique_integer([:positive])}"
+      start_supervised!({ModelineSegments, name: table})
+
+      %Data{common: %Common{status: %SemanticStatusData{modeline_segments: segments}}} =
+        Data.with_modeline_segments(data, state.appearance.theme, table)
+
+      ids = Enum.map(segments.left ++ segments.right, & &1.id)
+      refute :filetype in ids
+      # Leader keys would type into the goal, so no segment teaches one.
+      assert Enum.all?(segments.left ++ segments.right, &(&1.key in [nil, ""]))
+      assert Enum.find(segments.right, &(&1.id == :position)).text == "1:7"
+    end
+  end
+
   describe "modeline facts" do
     test "pending task requests count together while the Minga segment describes the focused conversation" do
       session = self()

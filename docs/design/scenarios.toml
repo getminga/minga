@@ -120,7 +120,7 @@ exits = [
   { key = "↩", click = "file row", to = "edit.plain" },
   { key = "↩ on a task row", click = "task row", to = "minga.conversation" },
   { key = "SPC SPC", click = "Find file", to = "files.project_find" },
-  { key = "SPC a n", click = "New task", to = "minga.task.new" },
+  { key = "SPC a n", click = "New task", to = "minga.task.new.empty" },
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
 ]
@@ -178,7 +178,7 @@ exits = [
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC SPC", click = "Find file", to = "files.project_find" },
   { key = "SPC p a", click = "Add as project", to = "start.project_switcher" },
-  { key = "SPC a n", click = "New task", to = "minga.task.new" },
+  { key = "SPC a n", click = "New task", to = "minga.task.new.empty" },
 ]
 notes = "Opens with the directory itself as the root; the home buffer carries a one-line note and the file tree action."
 
@@ -427,7 +427,7 @@ exits = [
   { key = "SPC g x", click = "mode pill › Git › Conflicts (macOS: also the menu bar)", to = "git.conflict" },
   { key = "SPC g z", click = "mode pill › Git › Stash (macOS: also the menu bar)", to = "git.stash" },
   { key = "SPC a a", click = "modeline needs-you segment, or mode pill › Minga › Tasks", to = "minga.tasks.empty", note = "nothing else is happening, so no tasks yet" },
-  { key = "SPC a n", click = "mode pill › Minga › New task (macOS: also the menu bar)", to = "minga.task.new" },
+  { key = "SPC a n", click = "mode pill › Minga › New task (macOS: also the menu bar)", to = "minga.task.new.empty" },
   { key = "SPC a v", click = "modeline Minga segment", to = "minga.conversation" },
   { key = "SPC a r (with a task and its source file)", click = "mode pill › Minga › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
   { key = "SPC a ?", click = "mode pill › Minga › Ask about the line or selection (macOS: also the menu bar)", to = "minga.inline_ask" },
@@ -1660,7 +1660,7 @@ status = "designed"
 boards = { macos = "Batch1_minga_tasks_empty.dc.html", tui = "Batch1_minga_tasks_empty.dc.html" }
 transient = true
 exits = [
-  { key = "c or ↩ on New task", click = "New task", to = "minga.task.new" },
+  { key = "c or ↩ on New task", click = "New task", to = "minga.task.new.empty" },
   { key = "j ↩", click = "Resume an earlier session", to = "minga.session_resume" },
   { key = "q", click = "drawer close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
@@ -1731,6 +1731,23 @@ exits = [
   { key = "@", click = "Add context", to = "minga.task.new.context", note = "Opens the attachment chooser; Escape returns to the unchanged goal." },
 ]
 notes = "The goal becomes the task's title. The current selection is captured as an immutable snapshot before opening, including unsaved text. @ adds or inspects context through the attachment chooser. Start admits the displayed goal and snapshots; Cancel discards them."
+
+[[scenario]]
+id = "minga.task.new.empty"
+journey = "minga"
+title = "New task › with nothing attached (c in the tasks drawer without a selection)"
+surfaces = ["drawer:tasks", "minibuffer"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch1_minga_task_new.dc.html", tui = "Batch1_minga_task_new.dc.html" }
+transient = true
+exits = [
+  { key = "↩", click = "Start", to = "minga.conversation", note = "An accepted goal opens its named conversation beside source." },
+  { key = "esc", click = "Cancel", to = "minga.tasks.list", note = "Returns to the tasks drawer with its selection unchanged." },
+  { key = "@", click = "Add context", to = "minga.task.new.context", note = "Opens the attachment chooser; Escape returns to the unchanged goal." },
+]
+notes = "The context line says nothing is attached, so Start admits only the goal. @ attaches a file, buffer or diagnostics snapshot."
 
 [[scenario]]
 id = "minga.task.new.context"
@@ -1830,9 +1847,9 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
   { key = "↩", click = "Show tasks", to = "minga.tasks.list" },
-  { key = "j ↩", click = "New task", to = "minga.task.new" },
+  { key = "j ↩", click = "New task", to = "minga.task.new.empty" },
   { key = "SPC a a", click = "", to = "minga.tasks.list", keyboard_only = "Show tasks has the click" },
-  { key = "SPC a n", click = "", to = "minga.task.new", keyboard_only = "New task has the click" },
+  { key = "SPC a n", click = "", to = "minga.task.new.empty", keyboard_only = "New task has the click" },
 ]
 notes = "Empty state with the next action. No voice line."
 

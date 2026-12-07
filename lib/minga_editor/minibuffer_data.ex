@@ -131,12 +131,17 @@ defmodule MingaEditor.MinibufferData do
 
   def visible?(_state), do: false
 
-  @doc "The terminal reserves a 3-row Review question above its modeline, except on a very short grid."
+  @doc """
+  Footer rows the terminal reserves below the editor, modeline included.
+
+  A Review question takes 3 rows above the modeline. New task takes 4: the bordered goal, its context chips, and the keys in the bottom border. Both fall back to the one-row minibuffer on a very short grid.
+  """
   @spec terminal_footer_rows(EditorState.t() | Input.t(), pos_integer()) :: pos_integer()
   def terminal_footer_rows(state, rows) do
     cond do
       rows >= 5 and review_confirmation?(state) -> 4
-      rows >= 5 and new_task?(state) -> 4
+      rows >= 6 and new_task?(state) -> 5
+      new_task?(state) -> 2
       visible?(state) -> 2
       true -> 1
     end

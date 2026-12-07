@@ -82,6 +82,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:minga_detail) => String.t() | nil,
           optional(:conversation_focus?) => boolean(),
           optional(:source_caret?) => boolean(),
+          optional(:prompt_focus?) => boolean(),
           optional(:minga_progress) => {non_neg_integer(), pos_integer()} | nil,
           optional(:minga_file) => String.t() | nil,
           optional(:minga_here?) => boolean(),
@@ -888,6 +889,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @spec filetype_segment(context()) :: [Segment.t()]
   defp filetype_segment(%{data: %{conversation_focus?: true}}), do: []
   defp filetype_segment(%{data: %{source_caret?: false}}), do: []
+  # A focused prompt has no filetype; the covered source's menu must not act for it.
+  defp filetype_segment(%{data: %{prompt_focus?: true}}), do: []
 
   defp filetype_segment(%{data: %{review: {_, _, :review}, file_name: name}})
        when name in ["", "*minga-review*"],
