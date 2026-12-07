@@ -1441,7 +1441,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x7A | act_menu_target | `kind(u8) + target` | Open a menu for an exact chrome target. Picker (0): generation(u32) + activation ID(u32). Fold (1): window(u16) + generation(u64) + source line(u32). File tree (2): generation(u64) + item ID(string16). Approval (3): session, request, and tool-call IDs (each string16). Tasks row (4): row ID(string16) + displayed approval offer(u64). |
 | 0x34 | system_will_sleep | (empty) | System is about to sleep |
 | 0x35 | system_did_wake | (empty) | System woke and BEAM should refresh external state |
-| 0x36 | cmd_copy | (empty) | Execute mode-aware copy from the macOS menu |
+| 0x36 | cmd_copy | (empty) | Execute mode-aware copy from the macOS menu or the Linux ⌃⇧C chord |
 | 0x37 | cmd_cut | (empty) | Execute mode-aware cut from the macOS menu |
 | 0x38 | git_push | panel_id(8) | Push the offered Git Status panel's branch |
 | 0x39 | git_pull | panel_id(8) | Pull from the offered Git Status panel's upstream branch |
