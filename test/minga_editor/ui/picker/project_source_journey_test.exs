@@ -159,5 +159,19 @@ defmodule MingaEditor.UI.Picker.ProjectSourceJourneyTest do
       assert selected_label(editor) == "bravo"
       assert Minga.Project.known_projects(ctx.project) == ctx.known
     end
+
+    test "SPC p d lists the editor's projects and removes the confirmed one from the same service",
+         ctx do
+      editor = start_home(ctx)
+      send_keys_sync(editor, "<Space>pd")
+
+      assert Enum.sort(Enum.map(picker_state(editor).filtered, & &1.label)) == ["alpha", "bravo"]
+
+      send_keys_sync(editor, "brav<CR>")
+      assert modal(editor) == :prompt
+      send_keys_sync(editor, "yes<CR>")
+
+      assert Enum.map(Minga.Project.known_projects(ctx.project), &Path.basename/1) == ["alpha"]
+    end
   end
 end
