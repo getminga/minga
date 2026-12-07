@@ -54,7 +54,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          bwrap --ro-bind /usr /usr --symlink usr/bin /bin --proc /proc --dev /dev --unshare-net -- /usr/bin/true
+          # Bind the whole root read-only as Minga's backend does: on newer runners /usr/bin/true can resolve outside /usr.
+          bwrap --ro-bind / / --proc /proc --dev /dev --unshare-net -- true
       - name: Run Elixir test partition
         if: inputs.lane != 'isolated' && inputs.lane != 'highlight'
         env:
