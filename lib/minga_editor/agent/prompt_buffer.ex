@@ -358,7 +358,8 @@ defmodule MingaEditor.Agent.PromptBuffer do
 
   def insert_paste(%UIState{} = state, text) when is_binary(text) do
     state = ensure(state)
-    clean_text = String.replace(text, "\0", "")
+    # A paste can never smuggle in a marker character; markers come only from attaching.
+    clean_text = text |> String.replace("\0", "") |> DraftImages.strip()
 
     if clean_text |> String.split("\n") |> Enum.count() < @paste_collapse_threshold do
       Buffer.insert_text(state.panel.prompt_buffer, clean_text)
@@ -413,8 +414,9 @@ defmodule MingaEditor.Agent.PromptBuffer do
 
   @doc "Saves non-blank prompt text to history."
   @spec save_to_history(UIState.t()) :: UIState.t()
-  def save_to_history(%UIState{} = state) do
-    text = prompt_text(state)
+  def save_to_history(%UIState{panel: panel} = state) do
+    # History keeps an image marker as its label; the image itself stays with the sent message.
+    text = DraftImages.labelled(panel.draft_images, prompt_text(state))
     if String.trim(text) == "", do: state, else: UIState.remember_prompt(state, text)
   end
 

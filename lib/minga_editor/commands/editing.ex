@@ -1097,6 +1097,7 @@ defmodule MingaEditor.Commands.Editing do
   @spec paste_from_register(state(), pid(), :before | :after, pos_integer()) :: state()
   defp paste_from_register(state, buf, direction, count) do
     {text, reg_type, state} = Helpers.get_register(state)
+    {text, count, state} = MingaEditor.Agent.ImageAttach.composer_put(state, buf, text, count)
 
     case text do
       nil ->
@@ -1104,6 +1105,9 @@ defmodule MingaEditor.Commands.Editing do
 
       text when reg_type == :linewise ->
         paste_linewise(buf, text, direction, count)
+        state
+
+      "" ->
         state
 
       text ->

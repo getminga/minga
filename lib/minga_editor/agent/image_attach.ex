@@ -263,6 +263,90 @@ defmodule MingaEditor.Agent.ImageAttach do
     :exit, _reason -> :unset
   end
 
+  @doc """
+  Checks text about to be put into the composer. A marker whose image is already in the message is left out, and so is a second copy within the put, so a message never holds the same image twice; the notice says which. A put with a count would repeat its images, so a put that carries one goes in once.
+
+  A put into any other buffer is unchanged.
+  """
+  @spec composer_put(State.t(), pid(), String.t() | nil, pos_integer()) ::
+          {String.t() | nil, pos_integer(), State.t()}
+  def composer_put(
+        %{workspace: %{agent_ui: %UIState{panel: %{prompt_buffer: buf, draft_images: images}}}} =
+          state,
+        buf,
+        text,
+        count
+      )
+      when is_binary(text) do
+    if DraftImages.markers?(text) do
+      present = images |> DraftImages.live_ids(Buffer.content(buf)) |> MapSet.new()
+      {kept, repeated} = drop_present_markers(text, images, present)
+
+      case DraftImages.live_ids(images, kept) do
+        [] ->
+          {kept, count, report_repeated(state, repeated)}
+
+        carried ->
+          repeated =
+            if count > 1, do: Enum.uniq(repeated ++ numbers(images, carried)), else: repeated
+
+          {kept, 1, report_repeated(state, Enum.sort(repeated))}
+      end
+    else
+      {text, count, state}
+    end
+  end
+
+  def composer_put(state, _buf, text, count), do: {text, count, state}
+
+  @spec numbers(DraftImages.t(), [DraftImages.object_id()]) :: [pos_integer()]
+  defp numbers(images, object_ids) do
+    for object_id <- object_ids,
+        {:ok, image} = DraftImages.fetch(images, object_id),
+        do: image.number
+  end
+
+  @spec drop_present_markers(String.t(), DraftImages.t(), MapSet.t()) ::
+          {String.t(), [pos_integer()]}
+  defp drop_present_markers(text, images, present) do
+    {pieces, {_seen, repeated}} =
+      ~r/[\x{100000}-\x{10FFFD}]/u
+      |> Regex.split(text, include_captures: true)
+      |> Enum.map_reduce({present, []}, fn piece, {seen, repeated} ->
+        with <<codepoint::utf8>> <- piece,
+             {:ok, object_id} <- DraftImages.object_id(codepoint),
+             {:ok, image} <- DraftImages.fetch(images, object_id) do
+          if MapSet.member?(seen, object_id),
+            do: {"", {seen, [image.number | repeated]}},
+            else: {piece, {MapSet.put(seen, object_id), repeated}}
+        else
+          _text_or_unknown -> {piece, {seen, repeated}}
+        end
+      end)
+
+    {Enum.join(pieces), repeated |> Enum.uniq() |> Enum.sort()}
+  end
+
+  @spec report_repeated(State.t(), [pos_integer()]) :: State.t()
+  defp report_repeated(state, []), do: state
+
+  defp report_repeated(state, [number]),
+    do:
+      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+        state,
+        "Image #{number} is already in this message"
+      )
+
+  defp report_repeated(state, numbers) do
+    {init, [last]} = Enum.split(numbers, -1)
+    names = Enum.map_join(init, ", ", &"Image #{&1}") <> " and Image #{last}"
+
+    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+      state,
+      "#{names} are already in this message"
+    )
+  end
+
   @doc "Writes the `*Messages*` lines for files that were attached and returns the modeline notice."
   @spec record_attached([file(), ...]) :: String.t()
   def record_attached(files) do

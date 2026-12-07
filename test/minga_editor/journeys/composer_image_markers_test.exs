@@ -5,6 +5,8 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
 
   use Minga.Test.EditorCase, async: true
 
+  import Hammox
+
   alias Minga.Config.Options
   alias MingaAgent.DraftImages
   alias MingaAgent.Session
@@ -23,6 +25,13 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     File.write!(path, "A file beside the conversation")
     options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
 
+    # Clipboard sync is on, the way many people run Vim, so every yank and put
+    # below also goes through the system clipboard.
+    clipboard = Minga.Test.ClipboardFixture.start!()
+    store = start_supervised!({Agent, fn -> nil end})
+    stub(Minga.Clipboard.Mock, :write, fn text -> Agent.update(store, fn _ -> text end) end)
+    stub(Minga.Clipboard.Mock, :read, fn -> Agent.get(store, & &1) end)
+
     ctx =
       start_editor("A file beside the conversation",
         file_path: path,
@@ -31,7 +40,9 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
         capabilities: @capabilities,
         options_server: options,
         agent_provider_module: Minga.Test.SessionSlowMockProvider,
-        agent_arrival_budget_ms: 4_000
+        agent_arrival_budget_ms: 4_000,
+        clipboard: :unnamedplus,
+        clipboard_server: clipboard
       )
 
     Minga.Events.subscribe(:log_message)
@@ -40,7 +51,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     session = await_session(ctx)
     Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
     configure_model(ctx)
-    %{editor_ctx: ctx, session: session, dir: dir}
+    %{editor_ctx: ctx, session: session, dir: dir, clipboard: clipboard}
   end
 
   test "pasting image paths inserts one marker per image, in order, and stores copies", %{
@@ -94,6 +105,100 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     )
 
     assert DraftImages.empty?(draft_images(ctx))
+  end
+
+  describe "editing a marker in Normal mode" do
+    setup %{editor_ctx: ctx, dir: dir} do
+      send_keys_sync(ctx, "ab")
+      paste(ctx, write_png(dir, "shot.png"))
+      await_markers(ctx, 1)
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      marker = DraftImages.marker(id)
+      assert prompt(ctx) == "ab" <> marker <> " "
+      send_keys_sync(ctx, "<Esc>")
+      %{marker: marker}
+    end
+
+    test "h and l step over a marker in one move", %{editor_ctx: ctx, marker: marker} do
+      send_keys_sync(ctx, "0l")
+      assert cursor(ctx) == {0, 1}
+      send_keys_sync(ctx, "l")
+      assert cursor(ctx) == {0, 2}
+      send_keys_sync(ctx, "l")
+      assert cursor(ctx) == {0, 2 + byte_size(marker)}
+      send_keys_sync(ctx, "h")
+      assert cursor(ctx) == {0, 2}
+    end
+
+    test "x takes the whole marker and u brings it back", %{editor_ctx: ctx, marker: marker} do
+      send_keys_sync(ctx, "0llx")
+      assert prompt(ctx) == "ab "
+      send_keys_sync(ctx, "u")
+      assert prompt(ctx) == "ab" <> marker <> " "
+    end
+
+    test "a Visual selection that touches a marker deletes it whole", %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "0lvld")
+      assert prompt(ctx) == "a "
+    end
+
+    test "dw from the marker takes it", %{editor_ctx: ctx} do
+      send_keys_sync(ctx, "0lldw")
+      refute DraftImages.markers?(prompt(ctx))
+    end
+
+    test "putting a marker already in the message inserts nothing for it", %{
+      editor_ctx: ctx,
+      marker: marker
+    } do
+      send_keys_sync(ctx, "0llvyp")
+      assert prompt(ctx) == "ab" <> marker <> " "
+      assert minibuffer(ctx) =~ "Image 1 is already in this message"
+    end
+
+    test "the system clipboard gets the label, and a put still brings the image back", %{
+      editor_ctx: ctx,
+      clipboard: clipboard,
+      marker: marker
+    } do
+      send_keys_sync(ctx, "0llvd")
+
+      wait_until(ctx, fn _state -> Minga.Clipboard.read(clipboard) == "[Image 1]" end,
+        message: "expected the clipboard to hold the label"
+      )
+
+      send_keys_sync(ctx, "0P")
+      assert prompt(ctx) == marker <> "ab "
+    end
+
+    test "deleting a marker and putting it elsewhere moves the image", %{
+      editor_ctx: ctx,
+      marker: marker
+    } do
+      send_keys_sync(ctx, "0llx0P")
+      assert prompt(ctx) == marker <> "ab "
+      refute minibuffer(ctx) =~ "already in this message"
+    end
+  end
+
+  test "a paste of several images is one undo step", %{editor_ctx: ctx, dir: dir} do
+    paste(ctx, "#{write_png(dir, "a.png")} #{write_png(dir, "b.png")}")
+    await_markers(ctx, 2)
+    send_keys_sync(ctx, "<Esc>u")
+    assert prompt(ctx) == ""
+  end
+
+  test "the clipboard and history get labels, never the marker character", %{
+    editor_ctx: ctx,
+    dir: dir
+  } do
+    send_keys_sync(ctx, "see ")
+    paste(ctx, write_png(dir, "a.png"))
+    await_markers(ctx, 1)
+
+    ui = editor_state(ctx).workspace.agent_ui
+    remembered = PromptBuffer.save_to_history(ui).panel.prompt_history
+    assert remembered == ["see [Image 1] "]
   end
 
   describe "sending" do
@@ -227,6 +332,9 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
 
     :ok
   end
+
+  defp cursor(ctx),
+    do: Minga.Buffer.cursor(editor_state(ctx).workspace.agent_ui.panel.prompt_buffer)
 
   defp draft_images(ctx), do: editor_state(ctx).workspace.agent_ui.panel.draft_images
   defp prompt(ctx), do: PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui)
