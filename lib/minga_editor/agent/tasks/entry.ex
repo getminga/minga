@@ -69,6 +69,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           turns: non_neg_integer(),
           worked?: boolean(),
           outputs: [output()],
+          output_commands: %{term() => String.t()},
+          output_omitted?: boolean(),
           alert: alert() | nil,
           started_at: integer(),
           changed_at: integer(),
@@ -97,6 +99,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     turns: 0,
     worked?: false,
     outputs: [],
+    output_commands: %{},
+    output_omitted?: false,
     alert: nil,
     spawn: nil,
     task_calls: %{}
@@ -193,7 +197,15 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         _now
       )
       when task_id != previous,
-      do: %{entry | task_id: task_id, task_calls: %{}}
+      do: %{
+        entry
+        | task_id: task_id,
+          task_calls: %{},
+          output_commands: %{},
+          outputs: [],
+          output_omitted?: false,
+          failure: nil
+      }
 
   def observe(%__MODULE__{} = entry, event, now) do
     case apply_event(entry, event, now) do
@@ -246,6 +258,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       entry
       | activity: Activity.start_tool(entry.activity, event.tool_call_id, event.name, event.args),
         waiting: nil,
+        output_commands: remember_command(entry.output_commands, event),
         task_calls: record_task_call(entry.task_calls, event)
     }
   end
@@ -257,11 +270,16 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   end
 
   defp apply_event(entry, {:tool_ended, %MingaAgent.Event.ToolEnd{} = ended}, _now) do
+    {command, commands} = Map.pop(entry.output_commands, output_key(ended))
+    {outputs, omitted?} = record_output(entry, ended, command)
+
     %{
       entry
       | save_waits: List.keydelete(entry.save_waits, ended.tool_call_id, 0),
         activity: Activity.finish_tool(entry.activity, ended.tool_call_id),
-        outputs: record_output(entry.outputs, ended)
+        outputs: outputs,
+        output_commands: commands,
+        output_omitted?: omitted?
     }
   end
 
@@ -269,6 +287,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     %{
       entry
       | save_waits: List.keydelete(entry.save_waits, id, 0),
+        output_commands: Map.delete(entry.output_commands, id),
         activity: Activity.finish_tool(entry.activity, id)
     }
   end
@@ -315,13 +334,54 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   defp apply_event(entry, _event, _now), do: entry
 
-  @spec record_output([output()], MingaAgent.Event.ToolEnd.t()) :: [output()]
-  defp record_output(outputs, %MingaAgent.Event.ToolEnd{name: name, result: result})
-       when is_binary(result) and result != "" do
-    [{name, cut(result)} | outputs] |> Enum.take(@max_outputs)
+  # A tool's start and end both carry its call id, so a command is found again when the call ends.
+  @spec output_key(MingaAgent.Event.ToolStart.t() | MingaAgent.Event.ToolEnd.t()) :: term()
+  defp output_key(event), do: event.tool_call_id
+
+  @spec remember_command(map(), MingaAgent.Event.ToolStart.t()) :: map()
+  defp remember_command(commands, %{name: "shell", args: %{"command" => command}} = event)
+       when is_binary(command),
+       do: Map.put(commands, output_key(event), command)
+
+  defp remember_command(commands, _event), do: commands
+
+  @spec record_output(t(), MingaAgent.Event.ToolEnd.t(), String.t() | nil) ::
+          {[output()], boolean()}
+  defp record_output(entry, %{name: name, result: result, outcome: outcome} = ended, command)
+       when is_binary(result) and (result != "" or is_binary(command) or outcome == :error) do
+    {identity, command_omitted?} = command_identity(name, command)
+
+    identity =
+      case ended.output do
+        %{job_verdict: {verdict, code}} when is_integer(code) ->
+          "#{identity} (#{verdict}, exit #{code})"
+
+        _ ->
+          identity
+      end
+
+    outputs = [{identity, cut(result)} | entry.outputs]
+
+    omitted? =
+      entry.output_omitted? or length(outputs) > @max_outputs or
+        byte_size(result) > @max_output_bytes or command_omitted?
+
+    {Enum.take(outputs, @max_outputs), omitted?}
   end
 
-  defp record_output(outputs, _ended), do: outputs
+  defp record_output(entry, _ended, _command), do: {entry.outputs, entry.output_omitted?}
+
+  # Command identity is additional metadata, not another unbounded output store.
+  @spec command_identity(String.t(), String.t() | nil) :: {String.t(), boolean()}
+  defp command_identity(name, nil), do: {name, false}
+
+  defp command_identity(name, command) when byte_size(command) <= 4096,
+    do: {"#{name}: #{command}", false}
+
+  defp command_identity(name, command) do
+    prefix = command |> binary_part(0, 4096) |> String.replace_invalid()
+    {"#{name}: #{prefix}…", true}
+  end
 
   @spec cut(String.t()) :: String.t()
   defp cut(result) when byte_size(result) <= @max_output_bytes, do: result
@@ -364,6 +424,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         save_waits: [],
         stop_target: nil,
         activity: Activity.finish_turn(entry.activity),
+        output_commands: %{},
         changed_at: now
     }
   end
@@ -396,6 +457,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         question: nil,
         waiting: nil,
         save_waits: [],
+        output_commands: %{},
         changed_at: now
     }
 
@@ -407,6 +469,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         turns: entry.turns + 1,
         activity: Activity.finish_turn(entry.activity),
         waiting: nil,
+        output_commands: %{},
         save_waits: []
     }
   end

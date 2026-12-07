@@ -10,11 +10,13 @@ defmodule MingaEditor.Input.ActMenuTest do
   alias MingaEditor.Input.Router
   alias MingaEditor.PromptUI
   alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.Renderer.TextInteractionIndex
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.{ActMenu, ActMenuWorkflow, ModalWorkflow, NoticeWorkflow}
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.ModalOverlay.Completion, as: CompletionPayload
+  alias MingaEditor.State.Render
   alias MingaEditor.State.Windows
   alias MingaEditor.Viewport
   alias MingaEditor.Window
@@ -98,7 +100,10 @@ defmodule MingaEditor.Input.ActMenuTest do
 
     state = send_keys_sync(ctx, "g.")
 
-    assert %{title: "○ Selection · 48 lines · 1 whole Minga change", lead: [keep, reject]} =
+    assert %{
+             title: "○ Selection · 48 lines · 1 whole Minga change · 0 of your lines",
+             lead: [keep, reject]
+           } =
              state |> ActMenuWorkflow.current() |> ActMenu.model()
 
     assert keep.label == "Keep change"
@@ -124,7 +129,7 @@ defmodule MingaEditor.Input.ActMenuTest do
     selection = send_keys_sync(ctx, "Vjjg.")
 
     assert %{
-             title: "○ Selection · 3 lines · 1 whole Minga change",
+             title: "○ Selection · 3 lines · 1 whole Minga change · 1 of your lines",
              lead: [keep, reject],
              selected: selected
            } = selection |> ActMenuWorkflow.current() |> ActMenu.model()
@@ -154,7 +159,10 @@ defmodule MingaEditor.Input.ActMenuTest do
 
     selection = send_keys_sync(ctx, "Vjjjjg.")
 
-    assert %{title: "○ Selection · 5 lines · 1 whole Minga change", lead: [keep, reject]} =
+    assert %{
+             title: "○ Selection · 5 lines · 1 whole Minga change · 0 of your lines",
+             lead: [keep, reject]
+           } =
              selection |> ActMenuWorkflow.current() |> ActMenu.model()
 
     assert keep.label == "Keep change"
@@ -245,27 +253,180 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert Buffer.content(buffer) == "one human\n"
   end
 
-  test "a partial character selection describes the whole offered change and stale pointer Reject is refused" do
+  test "a partial character selection never offers a whole change, and a stale row cannot act" do
     ctx = start_editor("one\ntwo\nthree\n")
     buffer = active_buffer(ctx)
     replace(buffer, {0, 0}, 8, "ONE\nTWO\n", "task")
     :ok = Buffer.move_to(buffer, {0, 0})
 
-    selection = send_keys_sync(ctx, "vlg.")
+    state = send_keys_sync(ctx, "vlg.")
+    menu = ActMenuWorkflow.current(state)
 
     assert %{
              id: offer,
-             title: "○ Selection · 1 line · 1 whole Minga change",
-             lead: [keep, reject]
-           } =
-             selection |> ActMenuWorkflow.current() |> ActMenu.model()
+             title: "Selection · 1 line · 0 whole Minga changes · 0 of your lines",
+             lead: [copy],
+             rows: rows
+           } = ActMenu.model(menu)
 
-    assert keep.detail == "Accept Minga text on 2 lines; leave removals"
-    assert reject.detail == "Remove Minga text; restore 6 bytes; your edits stay"
+    assert copy.label == "Copy selection"
+    refute Enum.any?(rows, &(&1.label in ["Keep change", "Reject change"]))
+    comment = Enum.find(rows, &(&1.label == "Comment"))
     :ok = Buffer.move_to(buffer, {1, 0})
-    refused = ActMenuWorkflow.click(selection, offer, reject.id)
+    refused = ActMenuWorkflow.click(state, offer, comment.id)
     assert NoticeWorkflow.message(refused) == "The target changed. Open the act menu again."
     assert Buffer.content(buffer) == "ONE\nTWO\nthree\n"
+  end
+
+  test "a range containing a whole change and a truncated change offers only the whole unit" do
+    ctx = start_editor("one\nmine\ntwo\nthree\n")
+    buffer = active_buffer(ctx)
+    change(buffer, 0, "ONE", "whole")
+    replace(buffer, {2, 0}, 10, "TWO\nTHREE\n", "partial")
+    replace_with_source(buffer, {1, 0}, 4, "MINE", EditSource.user())
+    :ok = Buffer.move_to(buffer, {0, 0})
+    state = send_keys_sync(ctx, "Vjjg.")
+
+    assert %{
+             title: "○ Selection · 3 lines · 1 whole Minga change · 1 of your lines",
+             lead: [keep, _reject]
+           } =
+             state |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert keep.label == "Keep change"
+    assert keep.hint == ""
+    send_keys_sync(ctx, "y")
+    assert :empty = Buffer.prepare_review(buffer, {:task, {:minga, "whole"}})
+    assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "partial"}})
+    assert buffer_content(ctx) == "ONE\nMINE\nTWO\nTHREE\n"
+  end
+
+  test "a read-only selection has scope and copy but no unsupported review or editing actions" do
+    ctx = start_editor("one\nmine\n")
+    buffer = active_buffer(ctx)
+    change(buffer, 0, "ONE", "task")
+    replace_with_source(buffer, {1, 0}, 4, "MINE", EditSource.user())
+    :ok = Buffer.set_read_only(buffer, true)
+    :ok = Buffer.move_to(buffer, {0, 0})
+
+    state = send_keys_sync(ctx, "Vjg.")
+    model = state |> ActMenuWorkflow.current() |> ActMenu.model()
+    assert model.title == "Selection · 2 lines · 0 whole Minga changes · 1 of your lines"
+    assert [%{label: "Copy selection"}] = model.lead
+
+    refute Enum.any?(
+             model.rows,
+             &(&1.label in [
+                 "Keep change",
+                 "Reject change",
+                 "Rewrite selection",
+                 "Comment",
+                 "Format selection",
+                 "Cut selection"
+               ])
+           )
+
+    send_keys_sync(ctx, "C")
+    assert buffer_content(ctx) == "ONE\nMINE\n"
+  end
+
+  test "clicking a presented ribbon in a read-only buffer leaves the editor unchanged" do
+    state = TestHelpers.base_state(content: "one\nmine\n")
+    buffer = state.workspace.buffers.active
+    window = state.workspace.windows.active
+    change(buffer, 0, "ONE", "task")
+    :ok = Buffer.set_read_only(buffer, true)
+    %{review_lease: lease} = Buffer.renderer_consume(buffer)
+    assert {:ok, [{:text, id, {0, 0}, 0}]} = Buffer.render_review_regions(buffer, lease, [{0, 0}])
+
+    index =
+      TextInteractionIndex.publish_gutters(TextInteractionIndex.new(), %{window => {1, lease}})
+
+    render = Render.connect_renderer(state.render, self(), TextInteractionIndex.reader(index))
+    state = %{state | render: render}
+
+    next = ActMenuWorkflow.open_ribbon(state, window, 1, {:text, id, {0, 0}}, {0, 0})
+
+    assert ActMenuWorkflow.current(next) == nil
+    assert NoticeWorkflow.message(next) == NoticeWorkflow.message(state)
+    assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "task"}})
+  end
+
+  test "local selection actions match Visual command semantics by key and exact row identity" do
+    for {label, key, source, expected, offset} <- [
+          {"Comment", "c", "start\none\ntwo\nlast\n", "start\n# ONE\n# TWO\nlast\n", {0, 0}},
+          {"Format selection", "f", "start\n  one\n two\nlast\n", "start\nONE\nTWO\nlast\n",
+           {2, 1}}
+        ],
+        route <- [:key, :pointer] do
+      ctx = start_editor(source)
+      buffer = active_buffer(ctx)
+      :ok = Buffer.set_filetype(buffer, :elixir)
+      {first, second} = offset
+      replace(buffer, {1, first}, 3, "ONE", "captured")
+      replace_with_source(buffer, {2, second}, 3, "TWO", EditSource.user())
+      :ok = Buffer.move_to(buffer, {0, 0})
+      state = send_keys_sync(ctx, "jVjg.")
+      menu = ActMenuWorkflow.current(state)
+      model = ActMenu.model(menu)
+      assert model.title == "○ Selection · 2 lines · 1 whole Minga change · 1 of your lines"
+      row = Enum.find(model.rows, &(&1.label == label))
+      assert row.section == "This selection"
+
+      case route do
+        :key -> send_keys_sync(ctx, key)
+        :pointer -> send_gui_action(ctx, {:act_menu_action, model.id, row.id})
+      end
+
+      assert buffer_content(ctx) == expected
+      assert editor_mode(ctx) == :normal
+    end
+  end
+
+  test "copying a mixed selection by key or row preserves every source byte" do
+    for route <- [:key, :pointer] do
+      ctx = start_editor("one\ngap\ntwo\n")
+      buffer = active_buffer(ctx)
+      change(buffer, 0, "ONE", "first")
+      change(buffer, 2, "TWO", "second")
+      replace_with_source(buffer, {1, 0}, 3, "my gap", EditSource.user())
+      :ok = Buffer.move_to(buffer, {0, 0})
+      state = send_keys_sync(ctx, "Vjjg.")
+      model = state |> ActMenuWorkflow.current() |> ActMenu.model()
+
+      assert %{section: "This selection", id: id} =
+               Enum.find(model.rows, &(&1.label == "Copy selection"))
+
+      case route do
+        :key -> send_keys_sync(ctx, "C")
+        :pointer -> send_gui_action(ctx, {:act_menu_action, model.id, id})
+      end
+
+      assert buffer_content(ctx) == "ONE\nmy gap\nTWO\n"
+
+      assert MingaEditor.State.Registers.get(MingaEditor.Editing.registers(editor_state(ctx)), "") ==
+               {"ONE\nmy gap\nTWO\n", :linewise}
+
+      assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "first"}})
+      assert {:ok, _, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "second"}})
+    end
+  end
+
+  test "captured conversation never teaches the remembered task's shortcut" do
+    state = TestHelpers.base_state(content: "one\n")
+    buffer = state.workspace.buffers.active
+    change(buffer, 0, "ONE", "captured")
+    :ok = Buffer.move_to(buffer, {0, 0})
+
+    for remembered <- ["other", "captured"] do
+      state = MingaEditor.State.Conversations.remember(state, remembered)
+      menu = state |> ActMenuWorkflow.open_file(:caret) |> ActMenuWorkflow.current()
+      model = ActMenu.model(menu)
+      row = Enum.find(model.rows, &(&1.label == "Open conversation"))
+      assert row.hint == ""
+      assert ActMenu.action(menu, model.id, row.id) == {:review, {:conversation, "captured"}}
+      refute Enum.any?(model.rows, &(&1.label == "Blame this line"))
+    end
   end
 
   test "Enter keeps the exact grouped review at the caret, not the later ribbon" do
@@ -485,7 +646,7 @@ defmodule MingaEditor.Input.ActMenuTest do
     selection = send_keys_sync(ctx, "Vjjg.")
 
     assert %{
-             title: "○ Selection · 3 lines · 2 whole Minga changes",
+             title: "○ Selection · 3 lines · 2 whole Minga changes · 1 of your lines",
              lead: [keep, reject],
              selected: selected
            } =

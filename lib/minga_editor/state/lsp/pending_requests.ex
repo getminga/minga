@@ -16,7 +16,6 @@ defmodule MingaEditor.State.LSP.PendingRequests do
             selection_ref: nil,
             next_workspace_generation: 1
 
-  @type operation_kind :: :references | :rename
   @type position :: {non_neg_integer(), non_neg_integer()}
   @type workspace_generation :: pos_integer()
   @type workspace_key :: {:code_action, pid()}
@@ -47,10 +46,6 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           | {:completion_resolve, pid(), pid(), non_neg_integer(), non_neg_integer(), map()}
           | {:signature_help, pid(), pid(), non_neg_integer(), position()}
           | {:hover, pid()}
-          | {:operation, operation_kind(), MingaEditor.State.Operation.id(),
-             MingaEditor.State.Tab.id() | nil}
-          | {:operation, operation_kind(), MingaEditor.State.Operation.id(),
-             MingaEditor.State.Tab.id() | nil, Minga.LSP.PositionEncoding.encoding()}
           | {:workspace_operation, :rename, MingaEditor.State.Operation.id(),
              MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
           | {:workspace_response, :code_action, workspace_generation(),
@@ -82,6 +77,11 @@ defmodule MingaEditor.State.LSP.PendingRequests do
                      :implementation
                    ] and
                    elem(kind, 1) in [:utf8, :utf16, :utf32]
+
+  defguardp reference_response_guard(kind)
+            when is_tuple(kind) and tuple_size(kind) == 3 and elem(kind, 0) == :references and
+                   is_integer(elem(kind, 1)) and elem(kind, 1) > 0 and
+                   elem(kind, 2) in [:utf8, :utf16, :utf32]
 
   @doc "Tracks one provider-owned completion result request by its full session identity."
   @spec track_completion_result(t(), MingaEditor.CompletionTrigger.tracking_fact()) ::
@@ -176,7 +176,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
 
   def track_response(%__MODULE__{} = pending, ref, kind, client, buffer, version, tab_id, cursor)
       when is_reference(ref) and is_pid(client) and is_pid(buffer) and is_integer(version) and
-             (navigation_response_guard(kind) or
+             (navigation_response_guard(kind) or reference_response_guard(kind) or
                 kind in [
                   :hover,
                   :document_highlight,
@@ -290,36 +290,6 @@ defmodule MingaEditor.State.LSP.PendingRequests do
     track_request(pending, ref, {:hover, client})
   end
 
-  @spec track_operation(
-          t(),
-          reference(),
-          operation_kind(),
-          MingaEditor.State.Operation.id(),
-          MingaEditor.State.Tab.id() | nil
-        ) :: {:ok, t()} | {:error, :duplicate_ref}
-  def track_operation(pending, ref, kind, operation_id, tab_id),
-    do: track_operation(pending, ref, kind, operation_id, tab_id, nil)
-
-  @spec track_operation(
-          t(),
-          reference(),
-          operation_kind(),
-          MingaEditor.State.Operation.id(),
-          MingaEditor.State.Tab.id() | nil,
-          Minga.LSP.PositionEncoding.encoding() | nil
-        ) :: {:ok, t()} | {:error, :duplicate_ref}
-  def track_operation(%__MODULE__{} = pending, ref, kind, operation_id, tab_id, encoding)
-      when is_reference(ref) and kind in [:references, :rename] and is_integer(operation_id) and
-             operation_id > 0 and (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
-             (is_nil(encoding) or encoding in [:utf8, :utf16, :utf32]) do
-    request =
-      if encoding,
-        do: {:operation, kind, operation_id, tab_id, encoding},
-        else: {:operation, kind, operation_id, tab_id}
-
-    track_request(pending, ref, request)
-  end
-
   @spec track_workspace_operation(
           t(),
           reference(),
@@ -376,10 +346,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
       when is_integer(tab_id) and tab_id > 0 do
     {requests, by_ref} =
       Enum.reduce(pending.by_ref, {[], pending.by_ref}, fn
-        {ref, {:operation, _kind, _operation_id, ^tab_id} = request}, {requests, by_ref} ->
-          {[request | requests], Map.delete(by_ref, ref)}
-
-        {ref, {:operation, _kind, _operation_id, ^tab_id, _encoding} = request},
+        {ref, {:response, {:references, _, _}, _, _, _, ^tab_id, _} = request},
         {requests, by_ref} ->
           {[request | requests], Map.delete(by_ref, ref)}
 

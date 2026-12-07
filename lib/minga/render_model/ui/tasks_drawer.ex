@@ -34,6 +34,7 @@ defmodule Minga.RenderModel.UI.TasksDrawer do
         }
 
   @buffer_name "*minga-tasks*"
+  @output_buffer_name "*minga-output*"
 
   defstruct visible?: false,
             focused?: false,
@@ -54,6 +55,10 @@ defmodule Minga.RenderModel.UI.TasksDrawer do
   @doc "The fixed name of the semantic Tasks surface."
   @spec buffer_name() :: String.t()
   def buffer_name, do: @buffer_name
+
+  @doc "The named read-only record displayed by the Tasks output view."
+  @spec output_buffer_name() :: String.t()
+  def output_buffer_name, do: @output_buffer_name
 
   @doc "The drawer when it is not on screen."
   @spec hidden() :: t()

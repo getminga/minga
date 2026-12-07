@@ -369,7 +369,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Session.send_prompt(session, "write once")
     assert_receive {:before_start, worker}, @timeout
     assert {:error, :request_active} = Session.activate_skill(session, "selected")
-    assert {:error, :request_active} = Session.set_model(session, "openai:other-model")
+    # A model switch while busy is accepted and queued (see ModelSwitchSessionTest).
     selection = Session.editor_snapshot(session).model_selection
     assert {:error, :request_active} = Session.set_thinking_level(session, "low")
     assert Session.editor_snapshot(session).model_selection == selection

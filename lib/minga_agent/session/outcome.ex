@@ -5,7 +5,7 @@ defmodule MingaAgent.Session.Outcome do
   Request identity and the source conversation revision let Session reject a
   late or duplicate outcome without changing the durable boundary.
 
-  A `yielded?` outcome ends the request between tool rounds without a new response, because Session asked for a compaction before the next model request. Its messages are exactly the completed tool round's dispatch source.
+  A `yielded?` outcome ends the request between tool rounds without a new response, because Session asked for a compaction or a model switch before the next model request. Its messages are exactly the completed tool round's dispatch source.
   """
 
   alias MingaAgent.Session.Request
@@ -42,7 +42,7 @@ defmodule MingaAgent.Session.Outcome do
     }
   end
 
-  @doc "Builds the outcome of a request that stops between tool rounds so Session can compact; `messages` is the round's exact dispatch source."
+  @doc "Builds the outcome of a request that stops between tool rounds so Session can compact or switch models; `messages` is the round's exact dispatch source."
   @spec yielded(Request.t(), [Message.t()]) :: t()
   def yielded(%Request{} = request, messages) when is_list(messages),
     do: %{new(request, messages) | yielded?: true}

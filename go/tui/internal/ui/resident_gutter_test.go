@@ -245,6 +245,13 @@ func TestFoldGutterPreservesLineNumberAndCursorLineCells(t *testing.T) {
 					} else if sign == nil || sign.Content != fold.glyph || effectiveStyle(sign.Style, "", "").fg != "#112233" {
 						t.Fatalf("fold sign lost its glyph or ink: %+v", sign)
 					}
+					if current {
+						for col := range width {
+							if cell := got.CellAt(col, 0); cell == nil || effectiveStyle(cell.Style, "", "").bg != "#223344" {
+								t.Errorf("current gutter cell %d breaks the cursor-line tint: %+v", col, cell)
+							}
+						}
+					}
 					for col := 0; col < width; col++ {
 						if col == foldCol {
 							continue

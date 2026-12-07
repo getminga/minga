@@ -19,7 +19,7 @@ The release workload exercises both paths. An engineer uses Minga's real editor 
 
 The workflow must control actual review/check behavior. Prompt wording, a decorative dashboard, a static graph picture or a supplied completed application does not satisfy the promise. Existing build tools, Git and a browser remain usable; Minga does not need replacements for them.
 
-The main conversation and one retained editor group stay independently usable while task-local views are created, changed, hidden and reopened. Inspecting a worker must not retarget the main conversation, lose its reading position or discard an unsent draft. Supported authored text inputs offer Vim and CUA; chat defaults to CUA with Vim opt-in, help uses active bindings and native OS dialogs remain native.
+The main conversation and one retained editor group stay independently usable while task-local views are created, changed, hidden and reopened. Inspecting a worker must not retarget the main conversation, lose its reading position or discard an unsent draft. Supported authored text inputs offer Vim and CUA; chat sends on ↩ like a chat input while a Vim composer keeps Vim editing (#5242, with `:chat_enter_sends` to opt out), help uses active bindings and native OS dialogs remain native.
 
 ## Keep the existing authorities
 

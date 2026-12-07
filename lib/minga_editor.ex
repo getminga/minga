@@ -648,6 +648,7 @@ defmodule MingaEditor do
       state
       |> dispatch_command(cmd)
       |> MingaEditor.LspActions.reconcile_selection()
+      |> MingaEditor.Shell.Traditional.NoticeWorkflow.reconcile_source()
 
     new_state = Renderer.render_or_async(new_state)
     {:reply, :ok, new_state}

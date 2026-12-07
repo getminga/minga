@@ -29,6 +29,7 @@ That's it. Save the file and press `SPC h r`. The status bar shows "Config reloa
 | `:autopair` | boolean | `true` | Auto-insert matching brackets and quotes |
 | `:autopair_block` | boolean | `true` | Auto-insert language-aware block-closing keywords on Enter |
 | `:scroll_margin` | non-negative integer | `5` | Lines to keep visible above/below cursor when scrolling |
+| `:chat_enter_sends` | boolean | `true` | Whether the Vim agent composer uses Claude Code's keys: `↩` sends from Insert and Normal mode and queues while the agent works, `⌃↩` or `⌃X ⌃S` sends now (steering a working turn) and `⌥↩` adds a new line. Set `false` for `↩` to add a new line in Insert mode, `⌥↩` to queue, and `↩` in Normal mode or `⌘↩` to send and steer |
 | `:hover_delay_ms` | positive integer | `300` | Milliseconds the pointer rests on code before Minga offers a hover. The hover appears only when there is something to show: documentation, a diagnostic under the pointer, or Minga's edit attribution |
 | `:max_file_size` | positive integer | `10485760` | Maximum file size in bytes Minga will open. Larger files show a text-only "file too large" surface instead of loading a buffer; checked with a pre-read stat so the gap buffer and tree-sitter parser never touch the content. Default 10 MB. Raise it for the brave. |
 | `:resident_store_max_lines` | non-negative integer | `65536` | Maximum number of laid-out rows that can stay loaded in each frontend for immediate scrolling. Continuations count as rows. Set to `0` to disable residence. See [Fast scrolling (residence)](#fast-scrolling-residence) below. |
@@ -45,6 +46,7 @@ That's it. Save the file and press `SPC h r`. The status bar shows "Config reloa
 | `:persist_recent_files` | boolean | `true` | Write recent file history to disk (see [Projects](PROJECTS.md)) |
 | `:agent_model` | string or `nil` | `nil` | Default model intent; resolves to one exact executable route before activation (see [Agent model selection](AGENT-MODEL-SELECTION.md)) |
 | `:agent_thinking_level` | string or `nil` | `nil` | Default thinking level for the configured agent model, when supported by that route |
+| `:agent_thinking_level_model_overrides` | map or `nil` | `nil` | Per-model thinking levels keyed by `"provider/model"`, for example `%{"anthropic/claude-sonnet-4-5" => "high"}`. Switching to a model starts at its level here, otherwise at `:agent_thinking_level`, otherwise at the level in use, limited to the levels the model supports |
 | `:agent_model_favorites` | list of strings | `[]` | Stable model-route IDs or named hosted `provider:model` IDs pinned to the top of the picker |
 | `:agent_tool_approval` | `:destructive`, `:all`, `:none` | `:destructive` | When to prompt before executing agent tools |
 | `:agent_destructive_tools` | list of strings | `["write_file", "edit_file", "delete_file", "shell", "git_stage", "git_commit", "rename", "set_worktree"]` | Which tools are classified as destructive |

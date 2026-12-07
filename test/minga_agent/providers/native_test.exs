@@ -3188,6 +3188,9 @@ defmodule MingaAgent.Providers.NativeTest do
           llm_client: client
         )
 
+      # The provider's own model produced the response, so its replay metadata is sent back as stored.
+      {:ok, %{model_selection: selection}} = Native.get_state(pid)
+
       assistant =
         Context.assistant("Original group",
           tool_calls:
@@ -3201,6 +3204,7 @@ defmodule MingaAgent.Providers.NativeTest do
             image_tool_result_delivery: "provider-owned"
           }
         )
+        |> MingaAgent.Session.PortableHistory.stamp(selection)
 
       results = [
         Context.tool_result_message("read_file", "completed", "completed result", %{

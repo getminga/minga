@@ -285,6 +285,9 @@ func TestNarrowModelineMakesRoomWithoutMovingTheHoveredSegment(t *testing.T) {
 			if start < 0 || ansi.StringWidth(after[:start]) != x || !strings.Contains(after, tc.cue) {
 				t.Fatalf("missing cue or moved target at column %d:\nbefore %q\nafter  %q", x, before, after)
 			}
+			if !strings.Contains(after, "  "+tc.cue+"  ") && !strings.HasSuffix(strings.TrimRight(after, " "), "  "+tc.cue) {
+				t.Fatalf("hover explanation merged into adjacent modeline facts: %q", after)
+			}
 			updated, _ = model.Update(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0}))
 			if cleared := ansi.Strip(updated.(Model).footerLines()[0]); cleared != before {
 				t.Fatalf("leaving the modeline should restore its original layout:\nbefore %q\nafter  %q", before, cleared)
@@ -320,6 +323,56 @@ func TestModelineCompactHoverOffersInspectionKeyWhenFullCueCannotFit(t *testing.
 	updated, _ = hovered.Update(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0}))
 	if cleared := ansi.Strip(updated.(Model).footerLines()[0]); cleared != before {
 		t.Fatalf("leaving the modeline did not restore the row: %q", cleared)
+	}
+}
+
+func TestModelineHoverCompactsFactsOnlyWhenThePointerStillFits(t *testing.T) {
+	status := boardModeline()
+	status.Left[2].Text = "project_search.ex ●"
+	status.Left[2].HasCompact = true
+	status.Left[2].Compact = "project…rch.ex ●"
+	status.Left[5].Text = "Minga here 2/3"
+	status.Left = status.Left[:6]
+	status.ModelineInspectionKey = "SPC h m"
+	for _, tc := range []struct {
+		name   string
+		offset int
+		want   []string
+		absent string
+	}{
+		{"compact target", 1, []string{"◉ 1", "project…rch.ex ●", "change 1/2", "◐ 2/3", "  1 task needs you · SPC a a"}, "SPC h m"},
+		{"pointer outside compact target", 5, []string{"◉ Needs you", "project_search.ex ●", "change 1/2", "◐ 2/3", "SPC h m"}, "1 task needs you"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := New(80, 24, nil)
+			model.chrome[generated.OPGuiStatusBar] = protocol.ChromePayload{Status: status}
+			model.layout = model.computeLayout()
+			view := model.View()
+			before := ansi.Strip(model.footerLines()[0])
+			zone := waitForZone(t, model, zoneIDModelineSegment(1))
+			point := tea.Mouse{X: zone.StartX + tc.offset, Y: zone.StartY}
+			updated, _ := updateFromPublishedView(model, view, tea.MouseMotionMsg(point))
+			dwell := updated.(Model)
+			footer := ansi.Strip(dwell.footerLines()[0])
+			for _, fact := range tc.want {
+				if !strings.Contains(footer, fact) {
+					t.Fatalf("missing %q in %q", fact, footer)
+				}
+			}
+			if strings.Contains(footer, tc.absent) {
+				t.Fatalf("unexpected %q in %q", tc.absent, footer)
+			}
+			point.Button = tea.MouseLeft
+			dwell.View().OnMouse(tea.MouseClickMsg(point))
+			if hit := dwell.presentedClick.take(); !hit.claimed || string(hit.packet) != string(protocol.EncodeGUIExecuteCommand("agent_tasks")) {
+				t.Fatalf("hover changed its click target: %+v", hit)
+			}
+			updated, _ = dwell.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEsc}))
+			cleared := updated.(Model)
+			if after := ansi.Strip(cleared.footerLines()[0]); cleared.modelineHover.valid || after != before {
+				t.Fatalf("Escape did not restore the resting modeline:\nbefore %q\nafter  %q", before, after)
+			}
+		})
 	}
 }
 

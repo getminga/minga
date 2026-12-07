@@ -1,6 +1,6 @@
 defmodule MingaEditor.Journeys.ComposerKeysTest do
   @moduledoc """
-  The composer behaves like a Vim buffer: it opens in Insert, `↩` adds a newline while typing, and Normal-mode `↩` or `⌘↩` sends. `⌥↩` queues, `SPC a s` and `⌘.` stop and keep the queue, and `q` closes the split only outside the composer (docs/design/keys.md, Composer; #4055).
+  The composer behaves like a Vim buffer with Claude Code's send keys: it opens in Insert, `↩` (and `⌘↩`) sends from Insert and Normal and queues while Minga works, `⌃↩` sends now and steers a working turn, and `⌥↩` adds a newline while typing (#5242). With `:chat_enter_sends` off, `↩` in Insert adds a newline, `⌥↩` queues and Normal-mode `↩` or `⌘↩` sends and steers, as #4055 built it. `SPC a s` and `⌘.` stop and keep the queue, and `q` closes the split only outside the composer (docs/design/keys.md, Composer).
 
   The slow mock provider starts a turn and never finishes it, so a sent prompt leaves Minga working until it is stopped.
   """
@@ -19,6 +19,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   alias MingaEditor.StatusBar.Data, as: StatusBarData
 
   @capabilities %Capabilities{frontend_type: :native_gui, semantic_ui: true}
+  @ctrl 0x02
   @alt 0x04
   @cmd 0x08
 
@@ -49,7 +50,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
         session
       end
 
-    %{editor_ctx: ctx, session: session}
+    %{editor_ctx: ctx, session: session, options: options}
   end
 
   @tag draft_loaded: false
@@ -60,26 +61,67 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert state.workspace.keymap_scope == :agent
   end
 
-  test "Enter adds a newline in Insert; Normal-mode Enter sends", %{
+  test "Enter sends from Insert; Alt+Enter adds a newline while typing", %{
     editor_ctx: ctx,
     session: session
   } do
+    send_keys_async(ctx, "first")
+    send_key_sync(ctx, 13, @alt)
+    send_keys_sync(ctx, "second")
+    assert prompt(ctx) == "first\nsecond"
+    assert user_messages(session) == []
+
+    send_keys_sync(ctx, "<CR>")
+
+    # The send is answered in the Editor's mailbox, so the composer clears when the answer lands.
+    assert user_messages(session) == ["first\nsecond"]
+    await_prompt(ctx, "")
+    assert editor_mode(ctx) == :insert
+  end
+
+  test "with :chat_enter_sends off, Enter adds a newline in Insert and Normal-mode Enter sends",
+       %{
+         editor_ctx: ctx,
+         session: session,
+         options: options
+       } do
+    Options.set(options, :chat_enter_sends, false)
+
     send_keys_sync(ctx, "first<CR>second")
     assert prompt(ctx) == "first\nsecond"
     assert user_messages(session) == []
 
     send_keys_sync(ctx, "<Esc><CR>")
 
-    # The send is answered in the Editor's mailbox, so the composer clears when the answer lands.
     assert user_messages(session) == ["first\nsecond"]
     await_prompt(ctx, "")
+  end
+
+  test "with :chat_enter_sends off, Alt+Enter queues while Minga works", %{
+    editor_ctx: ctx,
+    session: session,
+    options: options
+  } do
+    Options.set(options, :chat_enter_sends, false)
+    send_keys_async(ctx, "start")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    send_keys_async(ctx, "later")
+    send_key_sync(ctx, 13, @alt)
+    await_prompt(ctx, "")
+    assert Session.get_queued_messages(session) == {[], ["later"]}
   end
 
   test "a pending count or operator keeps Enter for Vim instead of sending", %{
     editor_ctx: ctx,
     session: session
   } do
-    send_keys_sync(ctx, "one<CR>two<CR>three<Esc>gg2<CR>")
+    send_keys_async(ctx, "one")
+    send_key_sync(ctx, 13, @alt)
+    send_keys_async(ctx, "two")
+    send_key_sync(ctx, 13, @alt)
+    send_keys_sync(ctx, "three<Esc>gg2<CR>")
     assert user_messages(session) == []
     assert prompt(ctx) == "one\ntwo\nthree"
 
@@ -88,7 +130,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert prompt(ctx) == "one\ntwo\nthree"
   end
 
-  test "Cmd+Enter sends from Insert, and sending while Minga works steers", %{
+  test "Cmd+Enter sends from Insert, and Ctrl+Enter steers while Minga works", %{
     editor_ctx: ctx,
     session: session
   } do
@@ -98,12 +140,65 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     await_working(ctx)
 
     send_keys_async(ctx, "steer")
+    send_key_sync(ctx, 13, @ctrl)
+    await_prompt(ctx, "")
+    assert Session.get_queued_messages(session) == {["steer"], []}
+  end
+
+  test "Ctrl+X Ctrl+S steers while Minga works, from any terminal", %{
+    editor_ctx: ctx,
+    session: session
+  } do
+    send_keys_async(ctx, "start")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    send_keys_async(ctx, "steer")
+    send_key_sync(ctx, ?x, @ctrl)
+    send_key_sync(ctx, ?s, @ctrl)
+    await_prompt(ctx, "")
+    assert Session.get_queued_messages(session) == {["steer"], []}
+  end
+
+  test "Ctrl+X followed by a letter types the letter", %{editor_ctx: ctx, session: session} do
+    send_keys_async(ctx, "ab")
+    send_key_sync(ctx, ?x, @ctrl)
+    send_keys_sync(ctx, "c")
+    assert prompt(ctx) == "abc"
+    assert user_messages(session) == []
+  end
+
+  test "Cmd+Enter queues while Minga works, as Enter does", %{
+    editor_ctx: ctx,
+    session: session
+  } do
+    send_keys_async(ctx, "start")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    send_keys_async(ctx, "later")
+    send_key_sync(ctx, 13, @cmd)
+    await_prompt(ctx, "")
+    assert Session.get_queued_messages(session) == {[], ["later"]}
+  end
+
+  test "with :chat_enter_sends off, Cmd+Enter steers while Minga works", %{
+    editor_ctx: ctx,
+    session: session,
+    options: options
+  } do
+    Options.set(options, :chat_enter_sends, false)
+    send_keys_async(ctx, "start")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    send_keys_async(ctx, "steer")
     send_key_sync(ctx, 13, @cmd)
     await_prompt(ctx, "")
     assert Session.get_queued_messages(session) == {["steer"], []}
   end
 
-  test "Alt+Enter queues the next message while Minga works", %{
+  test "Enter queues the next message while Minga works", %{
     editor_ctx: ctx,
     session: session
   } do
@@ -431,7 +526,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   # after typing, as a fast typist does (#4260).
   defp queue(ctx, text) do
     send_keys_async(ctx, text)
-    send_key_sync(ctx, 13, @alt)
+    send_key_sync(ctx, 13, 0)
     await_prompt(ctx, "")
   end
 

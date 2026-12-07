@@ -15,6 +15,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   alias MingaEditor.Agent.ErrorWords
   alias MingaEditor.Agent.SubagentPeekWorkflow
   alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Agent.TaskOutput
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.FocusOwner
@@ -45,6 +46,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           | :tasks_show_diff
           | :tasks_new
           | :tasks_retry
+          | :tasks_ask_fix
           | :tasks_output
           | :tasks_inspect
           | :tasks_stop
@@ -54,6 +56,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           | :tasks_prev_change
           | :tasks_back
           | :tasks_clear_filter
+          | :tasks_next_reference
+          | :tasks_prev_reference
 
   @type child_inspect :: {String.t(), pid(), MingaEditor.Agent.Tasks.Subagent.identity()}
   @type presented :: {non_neg_integer(), boolean()}
@@ -78,6 +82,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     "n" => :tasks_deny,
     "=" => :tasks_show_diff,
     "r" => :tasks_retry,
+    "f" => :tasks_ask_fix,
     "o" => :tasks_output,
     "i" => :tasks_inspect,
     "x" => :tasks_stop,
@@ -97,6 +102,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     :tasks_show_diff,
     :tasks_new,
     :tasks_retry,
+    :tasks_ask_fix,
     :tasks_output,
     :tasks_inspect,
     :tasks_stop,
@@ -267,6 +273,17 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
        when is_map_key(@decisions, command),
        do: act_on_approval(state, row, command, offer)
 
+  defp dispatch_key(
+         state,
+         %Drawers{view: {:output, row}, offset: offset, reference: reference},
+         command,
+         _,
+         {identity, _}
+       )
+       when command in [:tasks_open, :tasks_retry, :tasks_ask_fix] do
+    output_action(state, row, {offset, reference}, command, identity)
+  end
+
   defp dispatch_key(state, %Drawers{view: :list}, command, row, {offer, visible?})
        when request_action?(command),
        do:
@@ -275,8 +292,12 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
            else: state
          )
 
-  defp dispatch_key(state, drawer, command, row, _offer),
-    do: dispatch(state, drawer, command, row)
+  defp dispatch_key(state, drawer, command, row, {identity, _}) do
+    if TaskOutput.output_offer?(identity) and
+         command in [:tasks_open, :tasks_retry, :tasks_ask_fix],
+       do: state,
+       else: dispatch(state, drawer, command, row)
+  end
 
   @doc """
   Applies a click from the drawer: `focus` (a click on empty space) gives the drawer the keyboard, `select` selects the row, a key the row shows runs its command on that row, and `q` steps back or closes. A click names the row it was on, so it acts on that task even if rows moved since the frame it saw.
@@ -327,6 +348,23 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   @spec click_command(EditorState.t(), String.t(), command(), presented()) ::
           EditorState.t()
+  defp click_command(state, row, command, {identity, _})
+       when command in [:tasks_open, :tasks_retry, :tasks_ask_fix] do
+    case drawers(state) do
+      %Drawers{stack: [:tasks | _], view: {:output, target}, offset: offset, reference: reference}
+      when row == "" ->
+        output_action(state, target, {offset, reference}, command, identity)
+
+      %Drawers{view: {:output, _}} ->
+        state
+
+      _other ->
+        if TaskOutput.output_offer?(identity),
+          do: state,
+          else: click_list_command(state, row, command)
+    end
+  end
+
   defp click_command(state, row, command, {offer, visible?}) when request_action?(command) do
     state = state |> forget_vanished_stop() |> refresh_view()
     drawer = drawers(state)
@@ -340,12 +378,15 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     end
   end
 
-  defp click_command(state, "", command, _offer) do
+  defp click_command(state, row, command, _offer), do: click_list_command(state, row, command)
+
+  @spec click_list_command(EditorState.t(), String.t(), command()) :: EditorState.t()
+  defp click_list_command(state, "", command) do
     state = state |> forget_vanished_stop() |> refresh_view()
     dispatch(state, drawers(state), command, nil)
   end
 
-  defp click_command(state, row, command, _offer) do
+  defp click_list_command(state, row, command) do
     state = refresh_view(state)
     drawer = drawers(state)
 
@@ -456,6 +497,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
            if(command == :tasks_next, do: 1, else: -1)
          )
 
+  defp dispatch(state, %Drawers{view: {:output, row}}, :tasks_back, _selected),
+    do: state |> show(:list) |> select(row)
+
   defp dispatch(state, %Drawers{view: view}, :tasks_back, _selected) when view != :list,
     do: show(state, :list)
 
@@ -463,11 +507,26 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
        when command in [:tasks_next_change, :tasks_prev_change],
        do: jump_change(state, view_lines(state, view), offset, command)
 
-  defp dispatch(state, %Drawers{view: {:output, row}}, :tasks_retry, _selected),
-    do: state |> show(:list) |> retry(row)
+  defp dispatch(
+         state,
+         %Drawers{view: {:output, row}, offset: offset, reference: reference},
+         command,
+         _selected
+       )
+       when command in [:tasks_next_reference, :tasks_prev_reference] do
+    case entry(state, row) do
+      %Entry{} = entry ->
+        direction = if command == :tasks_next_reference, do: :next, else: :previous
 
-  defp dispatch(state, %Drawers{view: {:output, row}, offset: offset}, :tasks_open, _selected),
-    do: open_reference(state, row, offset)
+        case TaskOutput.jump(output_rows(state, entry), {offset, reference}, direction) do
+          {target, ordinal} -> update(state, &TraditionalState.scroll_drawer(&1, target, ordinal))
+          nil -> state
+        end
+
+      nil ->
+        state
+    end
+  end
 
   defp dispatch(state, %Drawers{view: view}, _command, _selected) when view != :list, do: state
 
@@ -636,7 +695,16 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   end
 
   defp view_lines(state, {:output, row}),
-    do: state |> entry(row) |> TasksDrawerBuilder.output_lines()
+    do: Enum.map(output_rows(state, entry(state, row)), &elem(&1, 0))
+
+  @spec output_rows(EditorState.t(), Entry.t()) :: [TaskOutput.row()]
+  defp output_rows(state, entry),
+    do:
+      TaskOutput.rows(
+        entry,
+        Map.get(state.conversations, entry.task_id),
+        TaskOutput.width(state.frontend)
+      )
 
   # ]h and [h step between runs of added or removed lines.
   @spec jump_change(EditorState.t(), [String.t()], non_neg_integer(), command()) ::
@@ -653,34 +721,93 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     if target, do: update(state, &TraditionalState.scroll_drawer(&1, target)), else: state
   end
 
-  # ↩ in the output opens the first file:line at or below the top of the view, so a failure's location is one key away.
-  @file_line ~r/([\w.\/-]+\.\w+):(\d+)/
+  @spec output_action(
+          EditorState.t(),
+          String.t(),
+          TaskOutput.position(),
+          command(),
+          non_neg_integer()
+        ) :: EditorState.t()
+  defp output_action(state, row, position, command, identity) do
+    with %Entry{} = entry <- entry(state, row),
+         %{identity: ^identity} = offer <-
+           TaskOutput.offer(
+             entry,
+             position,
+             Map.get(state.conversations, entry.task_id),
+             output_rows(state, entry)
+           ) do
+      perform_output_action(state, entry, row, command, offer)
+    else
+      _stale -> state
+    end
+  end
 
-  @spec open_reference(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
-  defp open_reference(state, row, offset) do
-    reference =
-      case entry(state, row) do
-        %Entry{} = entry ->
-          entry
-          |> TasksDrawerBuilder.output_lines()
-          |> Enum.drop(offset)
-          |> Enum.find_value(&Regex.run(@file_line, &1, capture: :all_but_first))
+  @spec perform_output_action(
+          EditorState.t(),
+          Entry.t(),
+          String.t(),
+          command(),
+          TaskOutput.offer()
+        ) :: EditorState.t()
+  defp perform_output_action(state, _entry, row, :tasks_retry, %{retry?: true}),
+    do: state |> show(:list) |> select(row) |> retry(row)
 
-        nil ->
-          nil
-      end
+  defp perform_output_action(state, entry, _row, :tasks_open, %{
+         location: {_, path, line, source} = location
+       }) do
+    if TaskOutput.valid_location?(entry, Map.get(state.conversations, entry.task_id), location) do
+      open_output_location(state, path, line, source)
+    else
+      NoticeWorkflow.publish(state, "Location target changed")
+    end
+  end
 
-    case reference do
-      [path, line] ->
-        root = MingaEditor.Input.InlineOverlay.project_root(state)
-        uri = Minga.LSP.SyncServer.path_to_uri(Path.expand(path, root))
+  defp perform_output_action(state, entry, _row, :tasks_ask_fix, %{ask?: true}) do
+    opened = MingaEditor.Commands.Agent.open_session(state, entry.task_id)
 
-        state
-        |> close()
-        |> MingaEditor.LspActions.open_location(uri, max(String.to_integer(line) - 1, 0), 0)
+    if Conversations.focused_id(opened) == entry.task_id do
+      alias MingaEditor.Agent.{DraftWorkflow, PromptBuffer}
+      alias MingaEditor.Shell.Traditional.Workflow
 
-      nil ->
-        NoticeWorkflow.publish(state, "No file:line in this output")
+      ui = PromptBuffer.ensure(opened.workspace.agent_ui)
+
+      text =
+        "\n\nPlease fix the failed task: #{Entry.title(entry)}\n\n" <>
+          TaskOutput.text(entry) <> "\n\n"
+
+      ui = PromptBuffer.insert_char(ui, text)
+
+      opened
+      |> close()
+      |> update(&TraditionalState.blur_drawer/1)
+      |> Workflow.install_agent_ui(ui)
+      |> DraftWorkflow.edited(ui.panel.prompt_buffer)
+      |> MingaEditor.Commands.Agent.scope_focus_input()
+    else
+      NoticeWorkflow.publish(state, "Cannot open this task's conversation to draft a fix")
+    end
+  end
+
+  defp perform_output_action(state, _entry, _row, _command, _offer), do: state
+
+  @spec open_output_location(EditorState.t(), String.t(), pos_integer(), String.t()) ::
+          EditorState.t()
+  defp open_output_location(state, path, line, source) do
+    case MingaEditor.LspLocationNavigation.jump(
+           state,
+           path,
+           {line - 1, 0},
+           {:matching_line, source}
+         ) do
+      {:ok, opened} ->
+        close(opened)
+
+      {:error, reason, unchanged} ->
+        NoticeWorkflow.publish(
+          unchanged,
+          MingaEditor.LspLocationNavigation.failure_message(reason)
+        )
     end
   end
 

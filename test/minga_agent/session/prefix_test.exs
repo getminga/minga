@@ -702,8 +702,9 @@ defmodule MingaAgent.Session.PrefixTest do
              Continuation.change_model_prefix(completed, candidate("next"))
 
     assert {:ok, restored} = switched |> ContinuationCodec.encode() |> ContinuationCodec.decode()
+    # The stored history is not rewritten; the next request converts it for its model.
     assert {:ok, branch} = Continuation.branch_at(restored, "thinking", 4)
-    assert List.last(branch.messages) == Context.user("think")
+    assert List.last(branch.messages) == thinking
   end
 
   test "file references cannot inherit a replacement key or account through model selection" do
@@ -722,7 +723,7 @@ defmodule MingaAgent.Session.PrefixTest do
     {:ok, same_namespace} = PrefixStore.candidate("another model", first.schemas, first.identity)
 
     assert {:ok, :applied, _switched} =
-             Continuation.change_model_prefix(history, same_namespace, :retain)
+             Continuation.change_model_prefix(history, same_namespace)
 
     changed_identity =
       put_in(first.identity, [:authentication, :account_id], "replacement-account")
@@ -731,6 +732,6 @@ defmodule MingaAgent.Session.PrefixTest do
       PrefixStore.candidate("another model", first.schemas, changed_identity)
 
     assert {:error, :unportable_attachment} =
-             Continuation.change_model_prefix(history, different_namespace, :retain)
+             Continuation.change_model_prefix(history, different_namespace)
   end
 end

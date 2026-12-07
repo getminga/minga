@@ -39,6 +39,7 @@ defmodule Minga.Config.Options do
   @type option_name ::
           :editing_model
           | :space_leader
+          | :chat_enter_sends
           | :tab_width
           | :line_numbers
           | :show_gutter_separator
@@ -71,6 +72,7 @@ defmodule Minga.Config.Options do
           | :agent_provider
           | :agent_model
           | :agent_thinking_level
+          | :agent_thinking_level_model_overrides
           | :agent_model_favorites
           | :agent_tool_approval
           | :agent_destructive_tools
@@ -229,6 +231,8 @@ defmodule Minga.Config.Options do
      "Editing model used for text input and selection."},
     {:space_leader, {:enum, [:chord, :off]}, :chord,
      "How the Space key enters leader-key sequences in normal mode."},
+    {:chat_enter_sends, :boolean, true,
+     "Whether Enter sends from Insert mode in the Vim agent composer (Alt+Enter adds a new line). Set false for Enter to add a new line in Insert and send from Normal mode."},
     {:tab_width, :pos_integer, 2, "Number of spaces per tab stop."},
     {:line_numbers, {:enum, [:hybrid, :absolute, :relative, :none]}, :hybrid,
      "Line number style shown in the editor gutter."},
@@ -295,6 +299,8 @@ defmodule Minga.Config.Options do
     {:agent_model, :string_or_nil, nil, "Default model used by new agent sessions."},
     {:agent_thinking_level, :string_or_nil, nil,
      "Default thinking level used by new agent sessions."},
+    {:agent_thinking_level_model_overrides, :map_or_nil, nil,
+     "Per-model thinking levels keyed by \"provider/model\"; switching to that model starts at its level."},
     {:agent_model_favorites, :string_list, [],
      "Stable model-route ids or legacy provider:model ids pinned to the top of the picker."},
     {:agent_tool_approval, {:enum, [:destructive, :all, :none]}, :destructive,

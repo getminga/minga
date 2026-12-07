@@ -33,10 +33,16 @@ defmodule Minga.Keymap.Scope.AgentStartRemedyTest do
     end
   end
 
-  test "Enter submits from the composer only while a remedy is offered, so slash commands still run" do
-    for remedy <- @remedies do
-      trie = AgentScope.start_remedy_keymap(:composer, agent_start_remedy: remedy)
-      assert Bindings.lookup(trie, {13, 0}) == {:command, :agent_submit_or_newline}
+  test "Enter keeps the composer's send command while a remedy is offered, so slash commands still run" do
+    for remedy <- @remedies,
+        {setting, command} <- [{true, :agent_send_or_queue}, {false, :agent_submit_or_newline}] do
+      trie =
+        AgentScope.start_remedy_keymap(:composer,
+          agent_start_remedy: remedy,
+          chat_enter_sends: setting
+        )
+
+      assert Bindings.lookup(trie, {13, 0}) == {:command, command}
     end
 
     assert Bindings.lookup(AgentScope.start_remedy_keymap(:composer, []), {13, 0}) == :not_found
@@ -57,7 +63,7 @@ defmodule Minga.Keymap.Scope.AgentStartRemedyTest do
   test "the key hint names the key bound at each focus" do
     for {focus, hint, key, command} <- [
           {:chat, "r", "r", :agent_start_remedy},
-          {:composer, "Enter", "RET", :agent_submit_or_newline},
+          {:composer, "Enter", "RET", :agent_send_or_queue},
           {:cua, "Enter", "RET", :agent_submit_or_newline}
         ] do
       assert AgentScope.start_remedy_key_hint(focus) == hint
@@ -67,20 +73,31 @@ defmodule Minga.Keymap.Scope.AgentStartRemedyTest do
     end
   end
 
-  test "in the composer's Insert, Enter stays a newline and the hint names Escape first" do
-    assert AgentScope.start_remedy_key_hint(:composer_insert) == "Esc, Enter"
-
+  test "in the composer's Insert, Enter sends, which runs the remedy as it does in Normal" do
     for remedy <- @remedies do
-      assert AgentScope.start_remedy_keymap(:composer_insert, agent_start_remedy: remedy) ==
-               Bindings.new()
-
       assert Bindings.lookup(AgentScope.keymap(:insert, agent_start_remedy: remedy), {13, 0}) ==
-               {:command, :agent_insert_newline}
+               {:command, :agent_send_or_queue}
 
       assert Bindings.lookup(
                AgentScope.keymap(:input_normal, agent_start_remedy: remedy),
                {13, 0}
              ) ==
+               {:command, :agent_send_or_queue}
+    end
+  end
+
+  test "with :chat_enter_sends off, Enter in Insert stays a newline and the hint names Escape first" do
+    assert AgentScope.start_remedy_key_hint(:composer_insert) == "Esc, Enter"
+
+    for remedy <- @remedies do
+      context = [agent_start_remedy: remedy, chat_enter_sends: false]
+
+      assert AgentScope.start_remedy_keymap(:composer_insert, context) == Bindings.new()
+
+      assert Bindings.lookup(AgentScope.keymap(:insert, context), {13, 0}) ==
+               {:command, :agent_insert_newline}
+
+      assert Bindings.lookup(AgentScope.keymap(:input_normal, context), {13, 0}) ==
                {:command, :agent_submit_or_newline}
     end
   end

@@ -266,7 +266,7 @@ defmodule MingaEditor.Input.Scoped do
         ) ::
           MingaEditor.Input.Handler.result()
   defp resolve_scope_key(state, scope_name, vim_state, key, cp, mods) do
-    case Keymap.resolve_scoped_key(scope_name, vim_state, key, agent_keymap_context(state)) do
+    case Keymap.resolve_scoped_key(scope_name, vim_state, key, AgentPanel.keymap_context(state)) do
       {:command, command} ->
         {:handled, Commands.execute(state, command)}
 
@@ -306,17 +306,6 @@ defmodule MingaEditor.Input.Scoped do
       true ->
         {:passthrough, state}
     end
-  end
-
-  # The Agent scope binds the displayed start remedy.
-  @spec agent_keymap_context(EditorState.t()) :: keyword()
-  defp agent_keymap_context(state) do
-    ui = state.workspace.agent_ui
-
-    [
-      keymap_server: state.interaction.keymap_server,
-      agent_start_remedy: UIState.start_remedy(ui)
-    ]
   end
 
   # dispatch_vim_key extracted to MingaEditor.Input.AgentPanel.dispatch_vim_key/3.

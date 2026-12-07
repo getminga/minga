@@ -89,7 +89,7 @@ defmodule Minga.Keymap.GrammarTest do
     assert %{scope: :agent, state: :input_normal, overlay: :none, keys: [{13, 0}]} =
              Enum.find(
                inventory,
-               &(&1.command == :agent_submit_or_newline and &1.state == :input_normal)
+               &(&1.command == :agent_send_or_queue and &1.state == :input_normal)
              )
   end
 
@@ -119,6 +119,19 @@ defmodule Minga.Keymap.GrammarTest do
 
     Fix the binding. Never add rows to #{Path.relative_to_cwd(@baseline_path)}.
     """
+  end
+
+  test "the composer keys with :chat_enter_sends off follow the grammar too", %{doom: doom} do
+    baseline = @baseline_path |> KeyGrammar.read_baseline() |> MapSet.new(&KeyGrammar.identity/1)
+
+    opt_out = KeyGrammar.inventory(chat_enter_sends: false)
+
+    new =
+      opt_out
+      |> KeyGrammar.violations(doom, KeyGrammar.contexts(), opt_out)
+      |> Enum.reject(&MapSet.member?(baseline, KeyGrammar.identity(&1)))
+
+    assert new == [], format(new)
   end
 
   test "the baseline lists only violations that still exist", %{violations: violations} do
@@ -227,7 +240,7 @@ defmodule Minga.Keymap.GrammarTest do
 
     test "passes only where it runs the composer's Normal-mode ↩ command" do
       for state <- [:insert, :input_normal] do
-        assert composer_rules(:agent, state, :agent_submit_or_newline) == [], "#{state}"
+        assert composer_rules(:agent, state, :agent_send_or_queue) == [], "#{state}"
       end
     end
 
@@ -235,8 +248,8 @@ defmodule Minga.Keymap.GrammarTest do
       for {scope, state, command} <- [
             {:agent, :insert, :agent_queue_follow_up},
             {:agent, :input_normal, :agent_insert_newline},
-            {:agent, :normal, :agent_submit_or_newline},
-            {:editor, :normal, :agent_submit_or_newline}
+            {:agent, :normal, :agent_send_or_queue},
+            {:editor, :normal, :agent_send_or_queue}
           ] do
         assert composer_rules(scope, state, command) == [:platform_key],
                "#{scope}/#{state} #{command}"

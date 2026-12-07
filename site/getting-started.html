@@ -293,7 +293,7 @@ minga .</code></pre>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a a</kbd></span>
-              <span class="spec-detail"><strong>Tasks drawer.</strong> Every task Minga is working on, needs-you first. Filter with <kbd>/</kbd>, clear the filter with <kbd>Esc</kbd>, answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd> or <kbd>n</kbd>, start a task with <kbd>c</kbd>, close with <kbd>q</kbd>.</span>
+              <span class="spec-detail"><strong>Tasks drawer.</strong> Every task Minga is working on, needs-you first. Filter with <kbd>/</kbd>, clear the filter with <kbd>Esc</kbd>, answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd> or <kbd>n</kbd>, start a task with <kbd>c</kbd>, close with <kbd>q</kbd>. On a failed task, press <kbd>o</kbd> to read the retained output, <kbd>↩</kbd> to visit the offered source location, or <kbd>f</kbd> to ask Minga about that result in its unsent draft.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a r</kbd></span>
@@ -307,6 +307,14 @@ minga .</code></pre>
 
           <h3>In the composer</h3>
           <ul class="spec-ledger">
+            <li class="spec-row">
+              <span class="spec-key"><kbd>↩</kbd> / <kbd>⌥↩</kbd></span>
+              <span class="spec-detail"><strong>Send, or start a new line.</strong> <kbd>↩</kbd> sends from Insert and Normal mode, and while the agent works it queues your message for after the current step, as in Claude Code. <kbd>⌥↩</kbd> adds a line while you type. Prefer <kbd>↩</kbd> for a new line? Add <code>set :chat_enter_sends, false</code> to your config.</span>
+            </li>
+            <li class="spec-row">
+              <span class="spec-key"><kbd>⌃↩</kbd> / <kbd>⌃X ⌃S</kbd></span>
+              <span class="spec-detail"><strong>Send now.</strong> While the agent works, this steers the running turn instead of waiting. A terminal without the Kitty keyboard protocol sends <kbd>⌃↩</kbd> as <kbd>↩</kbd>, which queues; <kbd>⌃X ⌃S</kbd> works in every terminal.</span>
+            </li>
             <li class="spec-row">
               <span class="spec-key"><code>/model &lt;name&gt;</code></span>
               <span class="spec-detail"><strong>Switch models</strong> in the middle of a conversation. Replace <code>&lt;name&gt;</code> with a model that <code>/model</code> lists.</span>

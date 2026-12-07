@@ -497,15 +497,29 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.task.output",
-        start: [tasks: @settled_tasks],
-        reach: "1 SPC a a j j o",
+        start: [tasks: [{"Run the session test suite", :failed_output}]],
+        reach: "1 SPC a a o",
         recognize: &tasks_view?(&1, :output),
         checks: [
-          Check.new("the output shows the run and its failure", fn model ->
-            assert "Test run crashed" in model.ui.tasks_drawer.view_lines
-            model
-          end),
-          Check.new("retry is on r", &assert_keys_hinted(&1, ["r"]))
+          Check.new(
+            "the output names the retained command, exact location and failure",
+            fn model ->
+              drawer = model.ui.tasks_drawer
+              assert drawer.name == "*minga-output*"
+              assert model.ui.status_bar.data.file.name == drawer.name
+              assert drawer.view_title =~ "◆ Failed"
+              assert drawer.view_title =~ "test/ledger/search/project_search_test.exs:3"
+
+              assert "$ shell: mix test test/ledger/search/project_search_test.exs" in drawer.view_lines
+
+              assert "Test run crashed" in drawer.view_lines
+              model
+            end
+          ),
+          Check.new(
+            "all applicable recovery actions are taught",
+            &assert_keys_hinted(&1, ["r", "f", "↩", "q"])
+          )
         ]
       ),
       Entry.pending(
@@ -751,8 +765,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         checks:
           conversation_checks(:working, [
             {"⌃C", "stop"},
-            {"esc ↩", "send"},
-            {"⌥↩", "queue"},
+            {"↩", "queue"},
+            {"⌃X ⌃S", "steer"},
+            {"⌥↩", "new line"},
             {"esc", "normal"}
           ])
       ),
@@ -762,8 +777,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: &conversation?(&1, :stopped),
         checks:
           conversation_checks(:stopped, [
-            {"esc ↩", "continue"},
-            {"⌥↩", "queue"},
+            {"↩", "continue"},
+            {"⌥↩", "new line"},
             {"esc", "normal"}
           ])
       ),
@@ -862,19 +877,29 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.act_menu.filtered",
         start: act_menu_start(1),
-        reach: "g g ] h g . /conversation",
+        reach: "g g ] h g . /op",
         recognize: &match?(%Model{ui: %{act_menu: %{query: <<_, _::binary>>}}}, &1),
         checks: [
-          Check.new("Filtering projects only the matching action and selects it", fn model ->
-            assert %{
-                     lead: [],
-                     rows: [%{id: action, label: "Open conversation"}],
-                     selected: action
-                   } =
-                     model.ui.act_menu
+          Check.new(
+            "Filtering retains multiple matching actions and the captured change",
+            fn model ->
+              assert %{
+                       title: "○ Minga’s change · 1 line · unreviewed",
+                       lead: [],
+                       rows: rows,
+                       selected: action,
+                       query: "op"
+                     } =
+                       model.ui.act_menu
 
-            assert_focus(model, :act_menu)
-          end)
+              assert [
+                       %{label: "Open conversation", key: "o", hint: "", id: ^action},
+                       %{label: "Copy file:line link"}
+                     ] = rows
+
+              assert_focus(model, :act_menu)
+            end
+          )
         ]
       ),
       Entry.built("minga.act_menu.selection",
@@ -884,7 +909,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         checks: [
           Check.new("Two separate edits are offered together without leaving Visual", fn model ->
             assert %{
-                     title: "○ Selection · 3 lines · 2 whole Minga changes",
+                     title: "○ Selection · 3 lines · 2 whole Minga changes · 1 of your lines",
                      lead: [
                        %{
                          id: keep,
@@ -902,7 +927,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             assert %{selection: %{mode: :lines, size: 3}, cursor: %{line: 261}} =
                      model.ui.status_bar.data
 
-            assert Enum.any?(model.ui.act_menu.rows, &(&1.label == "Rewrite selection"))
+            for label <- ["Rewrite selection", "Comment", "Format selection", "Copy selection"] do
+              assert Enum.any?(
+                       model.ui.act_menu.rows,
+                       &(&1.label == label and &1.section == "This selection")
+                     )
+            end
+
             model |> assert_focus(:act_menu) |> assert_mode(:visual)
           end)
         ]

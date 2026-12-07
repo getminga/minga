@@ -114,9 +114,14 @@ defmodule MingaEditor.Shell.Traditional.State do
   def put_blocked_review(%__MODULE__{} = state, offer), do: %{state | blocked_review: offer}
 
   @doc "Applies the notice publish transition, with the next steps the notice names."
-  @spec publish_notice(t(), String.t(), [Minga.RenderModel.UI.EmptyList.Action.t()]) :: t()
-  def publish_notice(%__MODULE__{} = state, message, actions \\ []),
-    do: %{state | notice: Notice.publish(state.notice, message, actions)}
+  @spec publish_notice(
+          t(),
+          String.t(),
+          [Minga.RenderModel.UI.EmptyList.Action.t()],
+          Notice.action_source() | nil
+        ) :: t()
+  def publish_notice(%__MODULE__{} = state, message, actions \\ [], action_source \\ nil),
+    do: %{state | notice: Notice.publish(state.notice, message, actions, action_source)}
 
   @doc "Records a notice timer for the matching notice identity."
   @spec record_notice_timer(t(), Notice.id(), reference()) :: t()
@@ -513,10 +518,10 @@ defmodule MingaEditor.Shell.Traditional.State do
   def show_drawer_view(%__MODULE__{} = state, view),
     do: %{state | drawers: Drawers.show(state.drawers, view)}
 
-  @doc "Scrolls the tasks drawer's diff or output view."
-  @spec scroll_drawer(t(), non_neg_integer()) :: t()
-  def scroll_drawer(%__MODULE__{} = state, offset),
-    do: %{state | drawers: Drawers.scroll(state.drawers, offset)}
+  @doc "Scrolls the tasks drawer's diff or output view, optionally selecting a reference on that row."
+  @spec scroll_drawer(t(), non_neg_integer(), non_neg_integer()) :: t()
+  def scroll_drawer(%__MODULE__{} = state, offset, reference \\ 0),
+    do: %{state | drawers: Drawers.scroll(state.drawers, offset, reference)}
 
   @doc "Asks the tasks drawer to confirm stopping a row's task, or clears the question."
   @spec confirm_drawer_stop(t(), {String.t(), {String.t(), String.t()}} | nil) :: t()

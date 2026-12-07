@@ -1553,7 +1553,7 @@ func (m Model) renderGutterEntry(gutter protocol.Gutter, cursor gutterCursor, en
 			content += cellStyle.Foreground(m.palette().GutterFold()).Render(fold)
 		}
 	}
-	return leadingMark + style.Render(fitStyled(content, width)) + mark
+	return leadingMark + style.Render(fitStyledWithPad(content, width, cellStyle)) + mark
 }
 
 // gutterSignColor returns the sign's Git or annotation color. Diagnostics never take the sign column.

@@ -171,8 +171,9 @@ defmodule Minga.Buffer.Process do
           | {:presented_ribbon, Minga.Buffer.RendererConsume.review_lease(), ReviewRibbon.head()}
           | {:visual, :char | :line, Document.position(), Document.position(), non_neg_integer()}
   @type review_selection_error :: :invalid_range | :stale_selection
+  @type selection_extent :: {selected_lines :: pos_integer(), your_lines :: non_neg_integer()}
   @type review_extent ::
-          {ReviewRibbon.extent(), selected_lines :: pos_integer() | nil,
+          {ReviewRibbon.extent(), selection_extent() | nil,
            Provenance.reversal_extent() | :blocked}
   @type hover_attribution ::
           {Provenance.attribution() | nil,
@@ -1950,10 +1951,11 @@ defmodule Minga.Buffer.Process do
   def reject_task_offer(server, offer),
     do: GenServer.call(server, {:reject_task_offer, offer}, @file_io_call_timeout)
 
-  @doc "Prepares a decision with its source and selection extents and direct reversal counts."
+  @doc "Prepares a menu decision for whole units contained in a visual selection, with its source, selection and reversal extents."
   @spec prepare_review_with_extent(GenServer.server(), review_selection()) ::
           {:ok, review_target(), UndoHistory.review_scope(), pos_integer(), review_extent()}
           | :empty
+          | {:empty, selection_extent()}
           | {:error, review_selection_error()}
   def prepare_review_with_extent(server, selection),
     do: GenServer.call(server, {:prepare_review, selection, :with_extent})
@@ -9737,12 +9739,13 @@ defmodule Minga.Buffer.Process do
           {:ok, review_target(), UndoHistory.review_scope(), pos_integer()}
           | {:ok, review_target(), UndoHistory.review_scope(), pos_integer(), review_extent()}
           | :empty
+          | {:empty, selection_extent()}
           | {:error, review_selection_error()}
   defp prepare_review_offer(state, {:visual, kind, anchor, cursor, version}, detail) do
     if version == BufState.version(state) do
       case visual_review_bounds(state.document, kind, anchor, cursor) do
-        {first, stop, include_eof?} = bounds ->
-          result = UndoHistory.prepare_review_range(state.undo_history, first, stop, include_eof?)
+        {_, _, _} = bounds ->
+          result = prepare_visual_review(state, bounds, detail)
           review_offer(state, result, detail, bounds)
 
         {:error, :invalid_range} = error ->
@@ -9753,9 +9756,24 @@ defmodule Minga.Buffer.Process do
     end
   end
 
+  defp prepare_review_offer(%{read_only: true}, _selection, :with_extent), do: :empty
+
   defp prepare_review_offer(state, selection, detail) do
     review_offer(state, prepare_review_selection(state, selection), detail, nil)
   end
+
+  @spec prepare_visual_review(
+          state(),
+          {non_neg_integer(), non_neg_integer(), boolean()},
+          :target_only | :with_extent
+        ) :: {:ok, UndoHistory.review_target()} | :empty
+  defp prepare_visual_review(%{read_only: true}, _bounds, :with_extent), do: :empty
+
+  defp prepare_visual_review(state, {first, stop, include_eof?}, :with_extent),
+    do: UndoHistory.prepare_whole_review_range(state.undo_history, first, stop, include_eof?)
+
+  defp prepare_visual_review(state, {first, stop, include_eof?}, :target_only),
+    do: UndoHistory.prepare_review_range(state.undo_history, first, stop, include_eof?)
 
   @spec review_offer(
           state(),
@@ -9766,6 +9784,7 @@ defmodule Minga.Buffer.Process do
           {:ok, review_target(), UndoHistory.review_scope(), pos_integer()}
           | {:ok, review_target(), UndoHistory.review_scope(), pos_integer(), review_extent()}
           | :empty
+          | {:empty, selection_extent()}
           | {:error, review_selection_error()}
   defp review_offer(state, {:ok, target}, :with_extent, bounds) do
     {scope, unit_count} = UndoHistory.review_summary(target)
@@ -9776,10 +9795,13 @@ defmodule Minga.Buffer.Process do
         else: unit_count
 
     extent = review_source_extent(state, target)
-    selected_lines = review_selected_lines(state.document, bounds)
+    selection = review_selection_extent(state, bounds)
     reversal = UndoHistory.review_reversal_extent(state.undo_history, target)
-    {:ok, {self(), target}, scope, count, {extent, selected_lines, reversal}}
+    {:ok, {self(), target}, scope, count, {extent, selection, reversal}}
   end
+
+  defp review_offer(state, :empty, :with_extent, {_, _, _} = bounds),
+    do: {:empty, review_selection_extent(state, bounds)}
 
   defp review_offer(_state, {:ok, target}, :target_only, _bounds) do
     {scope, count} = UndoHistory.review_summary(target)
@@ -9813,17 +9835,33 @@ defmodule Minga.Buffer.Process do
     ReviewRibbon.extent(state.document, sources)
   end
 
-  @spec review_selected_lines(
-          Document.t(),
+  @spec review_selection_extent(
+          state(),
           {non_neg_integer(), non_neg_integer(), boolean()} | nil
-        ) ::
-          pos_integer() | nil
-  defp review_selected_lines(_document, nil), do: nil
+        ) :: selection_extent() | nil
+  defp review_selection_extent(_state, nil), do: nil
 
-  defp review_selected_lines(document, {first, stop, include_eof?}) do
+  defp review_selection_extent(state, {first, stop, include_eof?}) do
+    document = state.document
     {first_row, last_row} = ReviewRibbon.source_rows(document, first, stop)
     last_row = if include_eof?, do: Document.line_count(document) - 1, else: last_row
-    last_row - first_row + 1
+
+    {your_lines, _last_counted} =
+      state.undo_history
+      |> UndoHistory.provenance()
+      |> Provenance.spans(first, stop)
+      |> Enum.reduce({0, -1}, fn
+        {start, finish, :you, _key}, {count, last_counted} ->
+          {first_line, last_line} = ReviewRibbon.source_rows(document, start, finish)
+
+          {count + max(0, last_line - max(first_line, last_counted + 1) + 1),
+           max(last_counted, last_line)}
+
+        _other, acc ->
+          acc
+      end)
+
+    {last_row - first_row + 1, your_lines}
   end
 
   @spec prepare_review_selection(state(), review_selection()) ::

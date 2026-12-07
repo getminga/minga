@@ -11,6 +11,7 @@ defmodule MingaEditor.TabWorkflow do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
@@ -111,6 +112,7 @@ defmodule MingaEditor.TabWorkflow do
     state
     |> ConversationWorkflow.rejoin_focused()
     |> ModalWorkflow.dismiss_if_stale()
+    |> NoticeWorkflow.reconcile_source()
     |> TraditionalWorkflow.install_agent_spinner_stop()
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
     |> AgentHistorySource.dismiss_if_stale()

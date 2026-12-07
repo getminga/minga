@@ -679,7 +679,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       assert "$ shell" in model.view_lines
       assert "Test run crashed" in model.view_lines
 
-      send_keys_sync(ctx, "r")
+      assert StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name ==
+               "*minga-output*"
+
+      drawer_key(ctx, "r")
       assert_receive {:fake_task_continued, ^failed}
       assert drawer(ctx).view == :list
     end

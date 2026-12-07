@@ -33,6 +33,7 @@ defmodule MingaAgent.EventLog.EventRecord do
           | :context_usage
           | :turn_limit_reached
           | :driver_changed
+          | :model_changed
 
   @type t :: %__MODULE__{
           id: non_neg_integer() | nil,

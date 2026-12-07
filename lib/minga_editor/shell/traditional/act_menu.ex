@@ -34,7 +34,6 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
              | :preview
              | :copy_link
              | :ask
-             | :rewrite
              | {:conversation, String.t()}}
           | {:clipboard, :cut | :copy | :paste}
           | {:picker, MingaEditor.PickerUI.menu_action()}

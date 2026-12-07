@@ -167,33 +167,34 @@ def f3(d):
     d.put(2,2,"Task: Show the plan limit instead of …",G.CODE)
     d.put(3,2,"Change 1 of 2 · unreviewed",G.DIM)
 tpop(g1,2,12,5,46,[("K",G.SUB),("  Minga",G.PURPLE,"b")],None,f3,bottom_right=tfoot(("Open conversation","↩"),("Actions","g.")))
-g1.fill(TH-3,0,62,"#1b1c21"); g1.segs(TH-3,1,[("1 task needs you · ",G.TXT,"#1b1c21"),("SPC a a",G.PURPLE,"#1b1c21","b"),("   (mouse over the segment)",G.DIM,"#1b1c21")])
-tmode(g1,TH-2,"NORMAL",[(" ◉ 1 ",G.AMBER,"#3a3120","b"),(" chrome_state.ex ",G.TXT,"#30313a","b"),(" change 1/2 ",G.PURPLE,"#2e2840"),(" ○ ",G.SUB,"#25262c")]," 233:4 ")
-g1.c[TH-2][1][2]=g1.c[TH-2][1][2]
-write("Batch7_hover_minga_and_chrome.dc.html",board("Batch 7: hover on Minga's lines and the modeline",("Hover beyond code","the same surface explains Minga's work and every piece of chrome"),mac,"",tterm(g1,"TUI","K on a Minga line; modeline hover writes to the echo row"),
- [("Minga line: K or dwell","minga.hover.attribution"),("attribution: g.","minga.act_menu (target: this change)"),("attribution: ↩","minga.conversation"),("modeline Needs you: click","minga.tasks.needs_you"),("modeline change 1/2: click","minga.review.in_file (jumps to the change)"),("modeline Minga: click","minga.conversation"),("any: move away or esc","edit.plain")],
- "Tooltips on chrome are one line: what it means, then the key. In the TUI there is no floating tooltip for chrome: when the terminal reports mouse motion, the text appears in the echo row, so nothing ever covers the code. State glyph tooltips always include the reason and time, never just the state word."))
+tmode(g1,TH-2,"NORMAL",[("◉ Needs you",G.AMBER,"#25262c","b"),("chrome_state.ex",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c")],"233:4")
+g2=G.Grid(80,TH)
+for i,(n,t,m) in enumerate(TM): trow(g2,i,n,t,m,bg=("#25262d" if n==233 else None))
+tmode(g2,TH-2,"NORMAL",[("◉ 1",G.AMBER,"#25262c","b"),("project…rch.ex ●",G.TXT,"#25262c","b"),("change 1/2",G.PURPLE,"#25262c"),("◐ 2/3",G.PURPLE,"#25262c"),(" 1 task needs you ·",G.TXT,"#25262c"),("SPC a a",G.PURPLE,"#25262c","b")],"")
+tui=f'<div style="display:flex;gap:12px">{tterm(g1,"TUI","K on a Minga line")}{tterm(g2,"TUI 80 columns","modeline hover uses the separated echo lane")}</div>'
+write("Batch7_hover_minga_and_chrome.dc.html",board("Batch 7: hover on Minga's lines and the modeline",("Hover beyond code","the same surface explains Minga's work and every piece of chrome"),mac,"",tui,
+ [("Minga line: K or dwell","minga.hover.attribution"),("attribution: g.","minga.act_menu (target: this change)"),("attribution: ↩","minga.conversation"),("modeline Needs you: click","minga.tasks.needs_you"),("modeline change 1/2: click","minga.review.in_file (jumps to the change)"),("modeline Minga: click","minga.conversation"),("modeline: esc or move away","edit.working")],
+ "Tooltips on chrome are one line: what it means, then the key. In the TUI pointer motion places the hint in the existing modeline echo area, with a wider gap than between chips. Compact facts keep their count, file identity, change and plan step. When the whole hint cannot fit, Inspect modeline preserves access to the exact fact. Escape or pointer departure restores the resting row; no extra row or floating tooltip covers the source."))
 
 # ===== 3. act menu on a Minga change
 rows="".join(mrow(n,t,m,bg="rgba(164,99,230,0.06)" if m else "") for n,t,m in M_CODE)
-items=[sep("This change"),item("y","Keep","SPC a y","accept 4 lines",sel=True),item("=","Show diff","SPC g d"),item("o","Open conversation","SPC a v"),item("n","Reject","SPC a d","removes 4 lines, restores 1"),
+items=[sep("This change"),item("y","Keep","SPC a y","accept 4 lines",sel=True),item("=","Show diff"),item("o","Open conversation"),item("n","Reject","SPC a d","removes 4 lines, restores 1"),
        sep("Anywhere"),item("l","Copy file:line link"),item("a","Ask Minga about this","SPC a ?")]
 GLW=B.st("Waiting",13); META_CH=f'<span style="display:inline-flex;align-items:center;gap:5px">· 4 lines ·{B.st("Waiting",11)}unreviewed</span>'
 DEC_CH=("decision",[("y","Keep","accept 4 lines","SPC a y",True),("n","Reject","removes 4 lines, restores 1","SPC a d",False)])
-GR_CH=[("This change",[("=","Show diff"),("o","Open conversation","","SPC a v")]),("Anywhere",[("l","Copy file:line link"),("?","Ask Minga about this","","SPC a ?")])]
+GR_CH=[("This change",[("=","Show diff"),("o","Open conversation")]),("This file",[("l","Copy file:line link"),("d","Attach file diagnostics to Agent draft","","SPC a x d")]),("Anywhere",[("a","Ask Minga about this","","SPC a ?")])]
 menu=menuA(GLW,"Minga's change 1 of 2",META_CH,"minga",DEC_CH,GR_CH,w=470,left=150,top_px=92)
 m1=macwin(area(rows.replace('<span class="code">','<span class="code">',1),menu,h=366)+modeline(file="chrome_state.ex",right="Elixir",pos="232:1"),title="chrome_state.ex",path="lib/minga_editor/session",w=684,h=430)
-items2=[item("o","Open conversation","SPC a v",sel=True),item("l","Copy file:line link")]
-menu2=menuA(GLW,"Minga's change 1 of 2",META_CH,"minga",None,[("",[("o","Open conversation","","SPC a v",True),("l","Copy file:line link")])],w=470,left=150,top_px=92,filt="op")
+menu2=menuA(GLW,"Minga's change 1 of 2",META_CH,"minga",None,[("This change",[("o","Open conversation","","",True)]),("This file",[("l","Copy file:line link")])],w=470,left=150,top_px=92,filt="op")
 m2=macwin(area(rows,menu2)+modeline(file="chrome_state.ex",right="Elixir",pos="232:1"),title="chrome_state.ex",path="lib/minga_editor/session",w=684,h=380)
-mac=f'<div style="display:flex;gap:24px">{labeled("g. on a Minga change","the likely action is preselected; letters run an action; destructive last",m1)}{labeled("Typing filters","“op” leaves two actions; ↩ runs the highlighted one",m2)}</div>'
+mac=f'<div style="display:flex;gap:24px">{labeled("g. on a Minga change","the likely action is preselected; letters run an action; destructive last",m1)}{labeled("Typing filters","“op” leaves two matches; open the highlighted captured conversation with ↩",m2)}</div>'
 g1=G.Grid(62,TH)
 for i,(n,t,m) in enumerate(TM): trow(g1,i,n,t,m)
 tmenuA(g1,5,6,52,"minga",[("○ ",G.SUB),("Minga's change 1 of 2",G.TXT,"b"),(" · 4 lines",G.DIM)],DEC_CH,GR_CH)
 tmode(g1,TH-2,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" change 1/2 ",G.PURPLE,"#2e2840")]," 232:1 ")
 write("Batch7_act_change.dc.html",board("Batch 7: the act menu on a Minga change",("g. (or ⌃. or right-click)","one menu for whatever is under the cursor; the BEAM decides what it offers"),mac,"",tterm(g1,"TUI","the same menu as a Lip Gloss layer at the cursor"),
- [("y / ↩ on Keep","minga.review.in_file (change kept; cursor to the next change)"),("=","minga.review.diff_inline"),("o","minga.conversation"),("n","minga.review.in_file (change rejected)"),("l","edit.plain (link copied, echo confirms)"),("?","minga.inline_ask"),("typing","minga.act_menu (filtered)"),("esc","edit.plain")],
- "Each row shows the letter that runs it inside the menu and, on the right, the key that runs it without the menu, so the menu teaches the direct keys. Consequences are written next to the action (“removes 4 lines, restores 1”). Destructive actions sit last in their group and are never preselected. The header always names the target, so you know what you are acting on."))
+ [("y / ↩ on Keep","minga.review.in_file (change kept; cursor to the next change)"),("=","minga.review.diff_inline"),("o","minga.conversation"),("n","minga.review.in_file (change rejected)"),("l","edit.plain (link copied, echo confirms)"),("a","minga.inline_ask"),("typing","minga.act_menu (filtered)"),("esc","edit.plain")],
+ "Each row shows its local action key, and teaches a direct key only when it applies to the same captured target. Open conversation opens the change's task, not a different remembered conversation. Blame this line is available when GitExtended supplies it. Destructive actions sit last and are never preselected. The header always names the target, so you know what you are acting on."))
 
 # ===== 4. act menu on other targets + right-click
 def miniA(title,html,w=262,h=286):
@@ -232,19 +233,19 @@ S_CODE=[(229,f'{kw("defp")} chrome_state(ws) {kw("do")}',"you"),(230,'  %{status
  (236,f'{kw("defp")} usage_limit(ws) {kw("do")}',"head"),(237,f'  ws |&gt; payload() |&gt; {mod("UsageLimit")}.of()',"last"),(238,kw("end"),"")]
 SEL="rgba(26,149,242,0.20)"
 rows="".join(mrow(n,t,m,bg=SEL if 229<=n<=237 else "") for n,t,m in S_CODE)
-items=[sep("9 lines · 2 Minga changes · 2 of your lines"),item("y","Keep 2 changes","SPC a y","4 lines",sel=True),item("a","Ask Minga about the selection","SPC a ?"),item("e","Rewrite selection","SPC a e"),item("c","Comment","gc"),item("f","Format selection","="),item("l","Copy as file:line link"),item("n","Reject 2 changes","SPC a d","removes 4 lines")]
+items=[sep("9 lines · 2 Minga changes · 2 of your lines"),item("y","Keep 2 changes","SPC a y","4 lines",sel=True),item("a","Ask Minga about selection","SPC a ?"),item("e","Rewrite selection","SPC a e"),item("c","Comment","gc"),item("f","Format selection","="),item("C","Copy selection","y"),item("n","Reject 2 changes","SPC a d","removes 4 lines")]
 DEC_SEL=("decision",[("y","Keep 2 changes","4 lines","SPC a y",True),("n","Reject 2 changes","removes 4 lines","SPC a d",False)])
-GR_SEL=[("This selection",[("a","Ask Minga about it","","SPC a ?"),("e","Rewrite selection","","SPC a e"),("c","Comment","","gc"),("f","Format selection","","SPC c f"),("l","Copy as file:line link")])]
-menu=menuA("","Selection","· 229-237 · 2 Minga changes · 2 of your lines","minga",DEC_SEL,GR_SEL,w=440,left=300,top_px=84)
+GR_SEL=[("This selection",[("a","Ask Minga about selection","","SPC a ?"),("e","Rewrite selection","","SPC a e"),("c","Comment","","gc"),("f","Format selection","","="),("C","Copy selection","","y")]),("This file",[("l","Copy file:line link")])]
+menu=menuA("","Selection","· 9 lines · 2 whole Minga changes · 2 of your lines","minga",DEC_SEL,GR_SEL,w=440,left=300,top_px=84)
 m1=macwin(area(rows,menu)+modeline(mode="NORMAL",file="chrome_state.ex",right="Elixir",pos="9 lines"),title="chrome_state.ex",path="lib/minga_editor/session",w=1392,h=480)
 mac=labeled("g. with a Visual selection","actions apply to everything selected, and say how much",m1)
 g1=G.Grid(70,TH)
 TS=[(229,"defp chrome_state(ws) do","you"),(230,"  %{status: ..., limit: usage_limit(ws)}","you"),(231,"end",""),(232,"",""),(233,"@spec workspace_agent_status(...)","head"),(234,"defp workspace_agent_status(ws) do","body"),(235,"",""),(236,"defp usage_limit(ws) do","head"),(237,"  ws |> payload() |> UsageLimit.of()","body"),(238,"end","")]
 for i,(n,t,m) in enumerate(TS): trow(g1,i,n,t,m,bg=("#363a44" if 229<=n<=237 else None))
-tmenuA(g1,4,22,46,"minga",[("Selection",G.TXT,"b"),(" · 2 changes",G.DIM)],DEC_SEL,GR_SEL,cover_gutter=False)
+tmenuA(g1,4,4,64,"minga",[("Selection",G.TXT,"b"),(" · 9 lines · 2 changes · 2 of your lines",G.DIM)],DEC_SEL,GR_SEL,cover_gutter=False)
 tmode(g1,TH-2,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b")]," 9 lines ")
 write("Batch7_act_selection.dc.html",board("Batch 7: the act menu on a selection",("Act on all","Embark's act-all: one menu, every target in the selection, with counts"),mac,"",tterm(g1,"TUI","the same menu on a Visual selection"),
- [("y","minga.review.in_file (both changes kept)"),("a","minga.inline_ask (selection attached)"),("e","minga.inline_edit"),("c / f","edit.plain"),("l","edit.plain (link copied)"),("n","edit.prompt (confirm reject 2 changes)"),("esc","edit.visual (selection kept)")],
+ [("y","minga.review.in_file (both changes kept)"),("a","minga.inline_ask (selection attached)"),("e","minga.inline_edit"),("c / f / C","edit.plain"),("l","edit.plain (link copied)"),("n","edit.prompt (confirm reject 2 changes)"),("esc","edit.visual (selection kept)")],
  "The header counts what the selection contains, so “Keep 2 changes” is never a surprise. Actions that only apply to Minga's lines say so in the count; your own lines are untouched by Keep and Reject. Esc keeps the selection so you can adjust it and act again."))
 
 # ===== 6. picker: act on a match, act on all, export

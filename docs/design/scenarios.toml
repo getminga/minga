@@ -409,8 +409,10 @@ exits = [
   { key = "insert mode typing", click = "", to = "code.completion" },
   { key = "K on a documented symbol", click = "hover a symbol", to = "code.hover" },
   { key = "SPC c a", click = "mode pill › Code › Code actions (macOS: also the menu bar)", to = "code.actions" },
+  { key = "SPC c a (without a language server)", click = "mode pill › Code › Code actions (without a language server)", to = "code.actions.no_server" },
   { key = "SPC c r", click = "mode pill › Code › Rename symbol (macOS: also the menu bar)", to = "code.rename" },
   { key = "SPC c D", click = "mode pill › Code › References (macOS: also the menu bar)", to = "code.references" },
+  { key = "SPC c D (without a language server)", click = "mode pill › Code › References (without a language server)", to = "code.references.no_server" },
   { key = "SPC c h", click = "mode pill › Code › Call hierarchy (macOS: also the menu bar)", to = "code.call_hierarchy" },
   { key = "SPC c x", click = "mode pill › Code › List diagnostics (macOS: also the menu bar)", to = "code.diagnostics.none" },
   { key = "SPC g g", click = "modeline git segment", to = "git.status" },
@@ -753,17 +755,17 @@ notes = "macOS has a SearchToolbar; the Spine wants the minibuffer form on both 
 id = "search.buffer.no_results"
 journey = "search"
 title = "Buffer search with no match"
-surfaces = ["editor", "search_toolbar"]
+surfaces = ["editor", "modeline", "notifications"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch4_search_empty.dc.html", tui = "Batch4_search_empty.dc.html" }
 transient = true
 exits = [
-  { key = "SPC s p", click = "mode pill › Search › Search project (macOS: also the menu bar)", to = "search.project" },
-  { key = "esc", click = "search field close", to = "edit.plain" },
+  { key = "SPC s p", click = "notice project-search action", to = "search.project" },
+  { key = "esc", to = "edit.plain", keyboard_only = "ordinary Normal-mode Escape acknowledges the notice; no search prompt remains" },
 ]
-notes = "The minibuffer says no matches and names the next step: search the project with the same query."
+notes = "The closed search prompt leaves a leading-aligned, separated modeline echo notice with the unsuccessful query and project-search recovery. The offered action carries the same query."
 
 [[scenario]]
 id = "search.project"
@@ -922,7 +924,7 @@ exits = [
   { key = "SPC c x", click = "modeline diagnostics segment", to = "code.diagnostics.list" },
   { key = "SPC c a", click = "hover › Fix", to = "code.actions" },
 ]
-notes = "The macOS board predates the V4.1 modeline; redraw during the storyboard."
+notes = "The macOS board predates the V4.1 modeline; redraw during the storyboard. Terminal captures for this scenario use a terminal that reports styled underlines and underline colour, so error and warning shapes are distinct. Terminals without those capabilities intentionally use plain severity-coloured underlines."
 
 [[scenario]]
 id = "code.completion"
@@ -1065,10 +1067,26 @@ status = "designed"
 boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
 transient = true
 exits = [
-  { key = "SPC a ?", click = "mode pill › Minga › Ask about the line or selection (macOS: also the menu bar)", to = "minga.inline_ask" },
+  { key = "SPC a ?", click = "ask Minga echo action", to = "minga.inline_ask" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Answers in the echo area, never an empty drawer: no code actions here, with the next step (ask Minga). Any other key goes back to editing."
+notes = "A connected language server returns an empty code-action list. The echo area names the current location and Ask Minga recovery, never an empty drawer. Any other key goes back to editing."
+
+[[scenario]]
+id = "code.actions.no_server"
+journey = "code"
+title = "Code actions without a language server"
+surfaces = ["minibuffer"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
+transient = true
+exits = [
+  { key = "SPC a ?", click = "ask Minga echo action", to = "minga.inline_ask" },
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+notes = "Unavailable-server variant of the board's echo layout. The reason explicitly says no language server, rather than implying a connected server returned an empty result."
 
 [[scenario]]
 id = "code.rename"
@@ -1111,10 +1129,26 @@ status = "designed"
 boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
 transient = true
 exits = [
-  { key = "SPC c d", click = "mode pill › Code › Go to definition (macOS: also the menu bar)", to = "edit.plain" },
+  { key = "SPC c d", click = "go to definition echo action", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Answers in the echo area, never an empty drawer: no references found, with the next step (go to definition). Any other key goes back to editing."
+notes = "A connected language server returns an empty reference list. Answers in the echo area name the symbol and go to definition, never an empty drawer. Any other key goes back to editing."
+
+[[scenario]]
+id = "code.references.no_server"
+journey = "code"
+title = "References without a language server"
+surfaces = ["minibuffer"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
+transient = true
+exits = [
+  { key = "SPC s p", click = "search the project echo action", to = "search.project" },
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+notes = "Unavailable-server variant of the board's echo layout. Project search is offered instead of definition, and the reason explicitly says no server."
 
 [[scenario]]
 id = "code.call_hierarchy"
@@ -1721,12 +1755,13 @@ status = "designed"
 boards = { macos = "Batch2_minga_task_output.dc.html", tui = "Batch2_minga_task_output.dc.html" }
 exits = [
   { key = "r", click = "Retry", to = "minga.tasks.working" },
-  { key = "f (planned)", click = "Ask Minga to fix (planned)", to = "minga.conversation" },
-  { key = "↩", click = "file:line link (planned)", to = "edit.plain", note = "target: exact offered local location, independent of OSC 8; shipped Enter opens the first matching reference" },
-  { key = "]] / [[", click = "", to = "minga.task.output", note = "next or previous failure" },
-  { key = "q", click = "close", to = "minga.tasks.list" },
+  { key = "f", click = "Ask Minga to fix", to = "minga.conversation" },
+  { key = "↩", click = "Open file:line", to = "edit.plain", note = "opens the exact named local reference from the retained record" },
+  { key = "j / k", click = "", to = "minga.task.output", keyboard_only = "scrolls the retained result and advances the offered source location" },
+  { key = "]] / [[", click = "", to = "minga.task.output", keyboard_only = "moves to the next or previous local reference" },
+  { key = "q", click = "Back", to = "minga.tasks.list" },
 ]
-notes = "Opened with o on a failed or waiting row. The target is a read-only buffer with highlighted failures and exact in-editor reference actions, not external hyperlinks. Today's Tasks drawer has a first-match Enter shortcut, not per-reference actions. The shared output matcher is planned in Runs S1 (#4389). Ask Minga to fix with the output attached is planned, not bound in the shipped drawer."
+notes = "Opened with o on a task row. The read-only *minga-output* record names the actual retained tool result, settlement and any omitted earlier output. Enter and its pointer control open the named local file:line; f places the exact retained record in the originating task's unsent draft. Only applicable actions are offered. Complete command-stream retention belongs to Runs S1 (#4389)."
 
 [[scenario]]
 id = "minga.review.keep_all.confirm"
@@ -2751,7 +2786,7 @@ exits = [
   { key = "esc", click = "move the pointer away", to = "edit.working" },
 ]
 reached_by = "the pointer resting on a modeline segment or state glyph"
-notes = "In the TUI the text goes to the echo area, only when the terminal reports pointer motion."
+notes = "The TUI pointer explanation occupies the existing echo lane, with wider boundaries than chip spacing; it never covers the editor. Compact facts keep the attention count, file identity, change and plan step. If the complete hint cannot fit, the existing modeline inspection is the recovery route. Escape or pointer departure restores the resting row."
 
 [[scenario]]
 id = "minga.act_menu"
@@ -2778,7 +2813,7 @@ notes = "Keep and Reject explain the exact pending replacement. The same menu op
 [[scenario]]
 id = "minga.act_menu.filtered"
 journey = "minga"
-title = "Act menu after typing: only matching actions, the top one highlighted"
+title = "Act menu after typing: multiple matching actions, captured conversation selected"
 surfaces = ["act_menu"]
 states = []
 frontends = ["macos", "tui"]
@@ -2789,6 +2824,8 @@ exits = [
   { key = "↩", click = "a row", to = "minga.conversation", note = "runs the highlighted action" },
   { key = "esc", click = "click outside", to = "minga.review.in_file" },
 ]
+notes = "Filter by op to retain Open conversation and Copy file:line link. Open conversation acts on the captured task; the remembered-conversation chord toggles a split instead, so it is not advertised."
+
 
 [[scenario]]
 id = "minga.act_menu.selection"
@@ -2802,12 +2839,15 @@ boards = { macos = "Batch7_act_selection.dc.html", tui = "Batch7_act_selection.d
 transient = true
 exits = [
   { key = "y", click = "Keep 2 changes", to = "edit.plain", note = "both pending changes are decided" },
-  { key = "a", click = "Ask Minga about the selection", to = "minga.inline_ask" },
+  { key = "a", click = "Ask Minga about selection", to = "minga.inline_ask" },
   { key = "e", click = "Rewrite selection", to = "minga.inline_edit" },
+  { key = "c", click = "Comment", to = "edit.plain" },
+  { key = "f", click = "Format selection", to = "edit.plain" },
+  { key = "C", click = "Copy selection", to = "edit.plain" },
   { key = "n", click = "Reject 2 changes", to = "edit.prompt", note = "confirms first" },
   { key = "esc", click = "click outside", to = "edit.visual.line", note = "the selection is kept" },
 ]
-notes = "The three selected lines contain two separate pending Minga changes and a human edit. The header gives the selection extent, the decision bar gives the whole Minga contribution, and Reject explains what it restores while preserving the human edit."
+notes = "The three selected lines contain two separate pending Minga changes and a human edit. The header gives both the total selection extent and the number of user-authored lines. Decisions affect only whole changes inside the selection; Reject explains what it restores while preserving the human edit. Comment and Format selection use the existing gc and = visual line commands."
 
 [[scenario]]
 id = "minga.review.diff_inline"

@@ -54,6 +54,7 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.LocationSource
   alias MingaEditor.UI.Picker.MatchEffect
+  alias MingaEditor.UI.Picker.NoticeSource
   alias MingaEditor.UI.Picker.ProjectSearchSource
   alias MingaEditor.UI.Picker.ProjectFileCandidate
   alias MingaEditor.UI.Picker.RecentFileSource
@@ -461,7 +462,8 @@ defmodule MingaEditor.PickerUI do
         picker: picker,
         source: source_module,
         callback_source: callback_source,
-        restore: Source.capture_origin(state),
+        # Notice inspection never previews a file. Restoring its opening cursor would make a stale offer current again.
+        restore: if(source_module == NoticeSource, do: nil, else: Source.capture_origin(state)),
         restore_theme: state.appearance.theme,
         context: context,
         layout: layout

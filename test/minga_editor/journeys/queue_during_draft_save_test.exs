@@ -18,7 +18,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
 
   @moduletag :tmp_dir
   @capabilities %Capabilities{frontend_type: :native_gui, semantic_ui: true}
-  @alt 0x04
+  @ctrl 0x02
   @cmd 0x08
 
   setup %{tmp_dir: dir} do
@@ -46,8 +46,8 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
 
   # {what the key does, the key, the queue the text lands in}
   for {kind, mods, expected} <- [
-        {"a steer (⌘↩)", @cmd, {["later"], []}},
-        {"a follow-up (⌥↩)", @alt, {[], ["later"]}}
+        {"a steer (⌃↩)", @ctrl, {["later"], []}},
+        {"a follow-up (↩)", 0, {[], ["later"]}}
       ] do
     @mods mods
     @expected expected
@@ -67,7 +67,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
          editor_ctx: ctx,
          session: session
        } do
-    press_during_autosave(ctx, session, @alt, " still")
+    press_during_autosave(ctx, session, 0, " still")
 
     assert Session.get_queued_messages(session) == {[], ["later"]}
     {_session, record} = draft_save(ctx).target
@@ -107,7 +107,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
       await_working(ctx)
       load = begin_load(ctx)
       send_keys_sync(ctx, "later")
-      send_key_sync(ctx, 13, @alt)
+      send_key_sync(ctx, 13, 0)
 
       assert [{:queue, _target, :follow_up, "later", {"later", "later", _marker}}] =
                draft_save(ctx).held_presses

@@ -11,6 +11,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias Minga.LSP.SyncServer
   alias Minga.Project.FileTree
   alias Minga.Mode.VisualState
+  alias Minga.Keymap.Active
   alias Minga.RenderModel.UI.ActMenu, as: Model
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
   alias MingaEditor.Agent.DraftSave
@@ -341,6 +342,9 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
           do: open_review(state, anchor, source, offer, continuation),
           else: stale(state)
 
+      {:empty, selection_extent} ->
+        show_file(state, anchor, ordinary_source, buffer, cursor, selection_extent)
+
       empty_or_invalid when empty_or_invalid in [:empty, {:error, :invalid_range}] ->
         if review_target_matches?(expected, nil),
           do: show_file(state, anchor, ordinary_source, buffer, cursor),
@@ -376,6 +380,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         source = {window, buffer, version, elem(head, 2)}
         open_review(focused, anchor, source, offer, :notice)
       else
+        :empty -> state
         _stale -> stale(state)
       end
     else
@@ -707,27 +712,60 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
          state,
          anchor,
          file,
-         {:ok, target, scope, count, {extent, selected_lines, reversal}},
+         {:ok, target, scope, count, {extent, selection_extent, reversal}},
          continuation
        ) do
     # The target already owns the whole history decision. At a twist, its
     # several underlying units are one visible action and one receipt.
     count = if continuation == :notice, do: 1, else: count
     {subject, changes} = review_subject(count)
-    selection? = is_integer(selected_lines)
+    selection? = not is_nil(selection_extent)
     section = if selection?, do: "This selection", else: "This change"
-    title = review_title(subject, extent, selected_lines, count)
+    title = review_title(subject, extent, selection_extent, count)
+
+    exact_shortcuts? = direct_review_target?(file, target, continuation)
+    keymap = state.interaction.keymap_server
+    keep_hint = if exact_shortcuts?, do: Active.leader_key(:keep_minga_change, keymap), else: ""
+
+    reject_hint =
+      if exact_shortcuts?, do: Active.leader_key(:reject_minga_change, keymap), else: ""
 
     lead = [
-      {section, "y", "Keep #{changes}", "SPC a y", keep_consequence(extent, reversal, selection?),
+      {section, "y", "Keep #{changes}", keep_hint, keep_consequence(extent, reversal, selection?),
        false, {:review, :keep}},
-      {section, "n", "Reject #{changes}", "SPC a d", reject_consequence(reversal, selection?),
+      {section, "n", "Reject #{changes}", reject_hint, reject_consequence(reversal, selection?),
        true, {:review, :reject}}
     ]
 
     source = {:review, file, target, count, continuation}
-    rows = review_rows(file, scope, continuation, section)
+    rows = review_rows(state, file, scope, continuation, section)
     replace(state, ActMenu.new(title, :minga, anchor, source, lead, rows))
+  end
+
+  @spec direct_review_target?(
+          ActMenu.file_source(),
+          BufferProcess.review_target(),
+          PendingKeep.continuation()
+        ) :: boolean()
+  defp direct_review_target?({_, buffer, version, cursor}, target, {:visual, visual, _}) do
+    case Buffer.prepare_review(
+           buffer,
+           {:visual, visual.visual_type, visual.visual_anchor, cursor, version}
+         ) do
+      {:ok, direct, _, _} -> BufferProcess.same_review_target?(direct, target)
+      _ -> false
+    end
+  end
+
+  defp direct_review_target?({_, buffer, _, cursor}, target, :notice) do
+    if Buffer.cursor(buffer) == cursor do
+      case Buffer.prepare_review(buffer, {:cursor, 1}) do
+        {:ok, direct, _, _} -> BufferProcess.same_review_target?(direct, target)
+        _ -> false
+      end
+    else
+      false
+    end
   end
 
   @spec review_subject(pos_integer()) :: {String.t(), String.t()}
@@ -741,14 +779,19 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp review_size({:removed_bytes, bytes}), do: " · #{bytes} bytes removed"
   defp review_size(:none), do: ""
 
-  @spec review_title(String.t(), ReviewRibbon.extent(), pos_integer() | nil, pos_integer()) ::
+  @spec review_title(
+          String.t(),
+          ReviewRibbon.extent(),
+          BufferProcess.selection_extent() | nil,
+          pos_integer()
+        ) ::
           String.t()
   defp review_title(subject, extent, nil, _count),
     do: "○ " <> subject <> review_size(extent) <> " · unreviewed"
 
-  defp review_title(_subject, _extent, selected_lines, count) do
+  defp review_title(_subject, _extent, {selected_lines, your_lines}, count) do
     changes = if count == 1, do: "1 whole Minga change", else: "#{count} whole Minga changes"
-    "○ Selection · #{line_count(selected_lines)} · #{changes}"
+    "○ Selection · #{line_count(selected_lines)} · #{changes} · #{your_lines} of your lines"
   end
 
   @spec keep_consequence(
@@ -807,25 +850,28 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp byte_count(bytes), do: "#{bytes} bytes"
 
   @spec review_rows(
+          State.t(),
           ActMenu.file_source(),
           UndoHistory.review_scope(),
           PendingKeep.continuation(),
           String.t()
-        ) ::
-          [ActMenu.choice()]
-  defp review_rows({_, buffer, _, _}, scope, continuation, section) do
-    rows = [{section, "=", "Show diff", "=", "", false, {:review, :preview}}]
+        ) :: [ActMenu.choice()]
+  defp review_rows(state, {_, buffer, _, _}, scope, continuation, section) do
+    rows = [{section, "=", "Show diff", "", "", false, {:review, :preview}}]
 
     conversation =
       case scope do
         {:minga, task} when is_binary(task) ->
-          [
-            {section, "o", "Open conversation", "", "", false, {:review, {:conversation, task}}}
-          ]
+          # The global chord toggles the remembered split and focuses input;
+          # this action unconditionally opens the captured task at its transcript.
+          [{section, "o", "Open conversation", "", "", false, {:review, {:conversation, task}}}]
 
         _multiple ->
           []
       end
+
+    selection? = match?({:visual, _, _}, continuation)
+    selection = if selection?, do: selection_rows(state, buffer, true), else: []
 
     file_rows =
       case Buffer.file_path(buffer) do
@@ -833,48 +879,75 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
           [
             {"This file", "l", "Copy file:line link", "", "", false, {:review, :copy_link}},
             attach_file_diagnostics()
-          ]
+          ] ++ if(selection?, do: [], else: blame_rows(state, buffer, "b"))
 
         nil ->
           []
       end
 
-    minga = [{"Anywhere", "a", "Ask Minga about this", "SPC a ?", "", false, {:review, :ask}}]
+    minga =
+      if selection?,
+        do: [],
+        else: [{"Anywhere", "a", "Ask Minga about this", "SPC a ?", "", false, {:review, :ask}}]
 
-    selection =
-      if match?({:visual, _, _}, continuation) do
-        [{"Anywhere", "e", "Rewrite selection", "SPC a e", "", false, {:review, :rewrite}}]
-      else
-        []
-      end
-
-    rows ++ conversation ++ file_rows ++ minga ++ selection
+    rows ++ conversation ++ selection ++ file_rows ++ minga
   end
 
-  @spec show_file(State.t(), Model.anchor() | nil, ActMenu.source(), pid(), CursorContext.t()) ::
-          State.t()
-  defp show_file(state, anchor, source, buffer, cursor) do
-    title = if is_binary(cursor.file_path), do: Path.basename(cursor.file_path), else: "Editor"
+  @spec show_file(
+          State.t(),
+          Model.anchor() | nil,
+          ActMenu.source(),
+          pid(),
+          CursorContext.t(),
+          BufferProcess.selection_extent() | nil
+        ) :: State.t()
+  defp show_file(state, anchor, source, buffer, cursor, selection_extent \\ nil) do
     selection? = match?({:selection, _, _}, source)
+
+    title =
+      case selection_extent do
+        {lines, yours} ->
+          "Selection · #{line_count(lines)} · 0 whole Minga changes · #{yours} of your lines"
+
+        nil ->
+          if is_binary(cursor.file_path), do: Path.basename(cursor.file_path), else: "Editor"
+      end
+
     language_server? = is_binary(cursor.file_path) and SyncServer.clients_for_buffer(buffer) != []
     diagnostic = at_cursor_diagnostic(cursor)
     ask = {"Anywhere", "?", "Ask Minga about this", "SPC a ?", "", false, {:command, :inline_ask}}
     {role, lead, more} = file_lead(selection?, language_server?, diagnostic, ask)
 
-    editing = [
-      {"This file", "p", "Paste", "p", "", false, {:clipboard, :paste}},
-      {"This file", "s", "Select all", "", "", false, {:command, :select_all}},
-      {"This file", "t", "Toggle comment", "gcc", "", false, {:command, :toggle_comment_line}},
-      {"This file", "b", "Attach buffer to Agent draft", "SPC a x b", "", false,
-       {:command, :agent_attach_buffer}},
-      {"This file", "m", "Format document", "SPC c f", "", false, {:command, :format_buffer}}
-    ]
+    editing =
+      if selection? do
+        [
+          {"This file", "b", "Attach buffer to Agent draft", "SPC a x b", "", false,
+           {:command, :agent_attach_buffer}}
+        ]
+      else
+        [
+          {"This file", "s", "Select all", "", "", false, {:command, :select_all}},
+          {"This file", "b", "Attach buffer to Agent draft", "SPC a x b", "", false,
+           {:command, :agent_attach_buffer}}
+        ] ++
+          if Buffer.read_only?(buffer) do
+            []
+          else
+            [
+              {"This file", "p", "Paste", "p", "", false, {:clipboard, :paste}},
+              {"This file", "t", "Toggle comment", "gcc", "", false,
+               {:command, :toggle_comment_line}},
+              {"This file", "m", "Format document", "SPC c f", "", false,
+               {:command, :format_buffer}}
+            ]
+          end
+      end
 
     editing =
       if is_binary(cursor.file_path), do: [attach_file_diagnostics() | editing], else: editing
 
     links =
-      if language_server? do
+      if language_server? and not selection? do
         [
           {"At the cursor", "g", "Go to definition", "SPC c d", "", false,
            {:command, :goto_definition}},
@@ -888,30 +961,28 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         []
       end
 
-    selection =
-      if selection? do
-        [
-          {"This selection", "a", "Attach selection to Agent draft", "", "", false,
-           {:command, :agent_attach_selection}},
-          {"This selection", "x", "Cut selection", "d", "Removes the selected text", true,
-           {:clipboard, :cut}}
-        ]
-      else
-        []
-      end
+    selection = if selection?, do: selection_rows(state, buffer, false), else: []
+    blame = if selection?, do: [], else: blame_rows(state, buffer, "B")
 
     replace(
       state,
-      ActMenu.new(title, role, anchor, source, lead, selection ++ more ++ links ++ editing)
+      ActMenu.new(
+        title,
+        role,
+        anchor,
+        source,
+        lead,
+        selection ++ links ++ editing ++ blame ++ more
+      )
     )
   end
 
   @spec file_lead(boolean(), boolean(), Diagnostic.t() | nil, ActMenu.choice()) ::
           {Model.role(), [ActMenu.choice()], [ActMenu.choice()]}
-  defp file_lead(true, _server, _diagnostic, ask),
+  defp file_lead(true, _server, _diagnostic, _ask),
     do:
-      {:neutral, [{"This selection", "c", "Copy selection", "y", "", false, {:clipboard, :copy}}],
-       [ask]}
+      {:neutral, [{"This selection", "C", "Copy selection", "y", "", false, {:clipboard, :copy}}],
+       []}
 
   defp file_lead(false, true, diagnostic, ask) do
     case diagnostic do
@@ -931,6 +1002,62 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   end
 
   defp file_lead(false, false, _diagnostic, ask), do: {:neutral, [ask], []}
+
+  @spec selection_rows(State.t(), pid(), boolean()) :: [ActMenu.choice()]
+  defp selection_rows(state, buffer, copy?) do
+    copy =
+      if copy?,
+        do: [{"This selection", "C", "Copy selection", "y", "", false, {:clipboard, :copy}}],
+        else: []
+
+    keymap = state.interaction.keymap_server
+
+    ask =
+      {"This selection", "a", "Ask Minga about selection", Active.leader_key(:inline_ask, keymap),
+       "", false, {:command, :inline_ask}}
+
+    attach =
+      {"This selection", "A", "Attach selection to Agent draft", "", "", false,
+       {:command, :agent_attach_selection}}
+
+    mutable =
+      if Buffer.read_only?(buffer) do
+        []
+      else
+        [
+          {"This selection", "e", "Rewrite selection", Active.leader_key(:inline_edit, keymap),
+           "", false, {:command, :inline_edit}},
+          {"This selection", "c", "Comment", "gc", "", false,
+           {:command, :comment_visual_selection}},
+          {"This selection", "f", "Format selection", "=", "Reindent selected lines", false,
+           {:command, :reindent_visual_selection}}
+        ]
+      end
+
+    cut =
+      if not copy? and not Buffer.read_only?(buffer),
+        do: [
+          {"This selection", "x", "Cut selection", "d", "Removes the selected text", true,
+           {:clipboard, :cut}}
+        ],
+        else: []
+
+    [ask] ++ mutable ++ copy ++ [attach] ++ cut
+  end
+
+  @spec blame_rows(State.t(), pid(), String.t()) :: [ActMenu.choice()]
+  defp blame_rows(state, buffer, key) do
+    if Minga.Git.Tracker.tracked?(buffer) and
+         match?({:ok, _}, Minga.Command.lookup(:git_blame_line)) do
+      [
+        {"This file", key, "Blame this line",
+         Active.leader_key(:git_blame_line, state.interaction.keymap_server), "", false,
+         {:command, :git_blame_line}}
+      ]
+    else
+      []
+    end
+  end
 
   @spec attach_file_diagnostics() :: ActMenu.choice()
   defp attach_file_diagnostics do
@@ -957,16 +1084,21 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   end
 
   @spec source_current?(State.t(), ActMenu.source()) :: boolean()
-  defp source_current?(state, {:review, file, _target, _count, :notice}),
-    do: file_current?(state, file)
+  defp source_current?(state, {:review, {_, buffer, version, _} = file, target, _count, :notice}),
+    do: file_current?(state, file) and Buffer.review_offer_current(buffer, version, target) == :ok
 
-  defp source_current?(state, {:review, file, _target, _count, {:visual, visual, _cursor}}),
-    do: source_current?(state, {:selection, file, visual})
+  defp source_current?(
+         state,
+         {:review, {_, buffer, version, _} = file, target, _count, {:visual, visual, _cursor}}
+       ),
+       do:
+         source_current?(state, {:selection, file, visual}) and
+           Buffer.review_offer_current(buffer, version, target) == :ok
 
   defp source_current?(state, {:selection, {_, buffer, _, cursor} = file, visual}),
     do:
-      file_current?(state, file) and state.workspace.editing.mode_state == visual and
-        Buffer.cursor(buffer) == cursor
+      file_current?(state, file) and state.workspace.editing.mode == :visual and
+        state.workspace.editing.mode_state == visual and Buffer.cursor(buffer) == cursor
 
   defp source_current?(state, {:file, {_, buffer, _, cursor} = file}),
     do: file_current?(state, file) and Buffer.cursor(buffer) == cursor
@@ -1035,7 +1167,6 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       :ok ->
         case action do
           :ask -> MingaEditor.dispatch_command(state, :inline_ask)
-          :rewrite -> MingaEditor.dispatch_command(state, :inline_edit)
           {:conversation, task} -> AgentCommands.open_session(state, task)
         end
 
@@ -1052,6 +1183,19 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   defp perform(state, {:file, {_, buffer, _, _}}, :attach_file_diagnostics),
     do: DiagnosticAttachmentSource.open_buffer(state, buffer)
+
+  defp perform(state, {:review, file, _, _, continuation}, {:command, :git_blame_line}) do
+    case review_position(file, continuation) do
+      :ok -> MingaEditor.dispatch_command(state, :git_blame_line)
+      :stale -> stale(state)
+    end
+  end
+
+  defp perform(state, _source, {:command, command})
+       when command in [:comment_visual_selection, :reindent_visual_selection] do
+    state = MingaEditor.dispatch_command(state, command)
+    %{state | workspace: SessionState.transition_mode(state.workspace, :normal)}
+  end
 
   defp perform(state, _source, {:command, command}),
     do: MingaEditor.dispatch_command(state, command)

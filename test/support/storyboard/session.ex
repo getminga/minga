@@ -123,6 +123,7 @@ defmodule Minga.Test.Storyboard.Session do
   `:review_task` binds the fixture's task identity and title. Its `:open?` option opens the review with the real leader keys and waits for the generated buffer before another key acts on it.
 
   `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `{:connected_empty, server_name}` attaches an isolated checker to the current file and publishes an explicit empty report. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
+  `:lsp_replies` supplies method-keyed language-server replies for the open start file. The isolated client receives the real request (including the synchronized document context for code actions) before returning its reply.
 
   `:recovery_problem` supplies a config failure or language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
@@ -242,7 +243,7 @@ defmodule Minga.Test.Storyboard.Session do
       :sys.get_state(ctx.editor)
     end
 
-    seed_tasks(ctx, Keyword.get(opts, :tasks, []))
+    seed_tasks(ctx, Keyword.get(opts, :tasks, []), root)
     install_git_status(ctx, root, Keyword.get(opts, :git_status))
 
     peek_parent =
@@ -282,6 +283,7 @@ defmodule Minga.Test.Storyboard.Session do
     session
     |> seed_diagnostics(Keyword.get(opts, :diagnostics, []))
     |> seed_hover_source(Keyword.get(opts, :hover_source))
+    |> seed_lsp_replies(Keyword.get(opts, :lsp_replies))
     |> seed_recovery_problem(Keyword.get(opts, :recovery_problem))
     |> seed_file_picker(project_opts[:project_server], inventory)
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
@@ -526,33 +528,123 @@ defmodule Minga.Test.Storyboard.Session do
   defp seed_hover_source(session, nil), do: session
 
   defp seed_hover_source(session, markdown: markdown) do
+    # Keep hover on the same isolated request/reply boundary as other LSP scenarios.
+    reply = %{"contents" => %{"kind" => "markdown", "value" => markdown}}
+    seed_lsp_replies(session, %{"textDocument/hover" => reply})
+  end
+
+  @spec seed_lsp_replies(t(), map() | nil) :: t()
+  defp seed_lsp_replies(session, nil), do: session
+
+  defp seed_lsp_replies(session, replies) do
     session = if file_open?(session), do: session, else: open_file(session)
     buffer = EditorCase.active_window_buffer(session.ctx)
-    reply = %{"contents" => %{"kind" => "markdown", "value" => markdown}}
-    child = {:storyboard_hover_provider, make_ref()}
+    uri = Minga.LSP.SyncServer.path_to_uri(Buffer.file_path(buffer))
+    child = {:storyboard_lsp_provider, make_ref()}
+    observer = self()
 
     client =
-      ExUnit.Callbacks.start_supervised!({Task, fn -> reply_to_hover(reply) end}, id: child)
+      ExUnit.Callbacks.start_supervised!(
+        {Task, fn -> reply_to_lsp(replies, uri, buffer, observer) end},
+        id: child
+      )
 
     Minga.LSP.SyncServer.put_clients(buffer, [client])
     ExUnit.Callbacks.on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
     %{session | children: [child | session.children]}
   end
 
-  @spec reply_to_hover(map()) :: no_return()
-  defp reply_to_hover(reply) do
+  @spec reply_to_lsp(map(), String.t(), pid(), pid()) :: no_return()
+  defp reply_to_lsp(replies, uri, buffer, observer) do
     receive do
       {:"$gen_call", from, :encoding} ->
         GenServer.reply(from, :utf16)
 
-      {:"$gen_cast", {:async_request, "textDocument/hover", _params, caller, ref}} ->
-        send(caller, {:lsp_response, ref, {:ok, reply}})
+      {:"$gen_call", from, :ready_encoding} ->
+        GenServer.reply(from, {:ok, :utf16})
+
+      {:"$gen_call", from, :status} ->
+        GenServer.reply(from, :ready)
+
+      {:"$gen_call", from, :capabilities} ->
+        GenServer.reply(from, %{})
+
+      {:"$gen_call", from, :sync_kind} ->
+        GenServer.reply(from, :full)
+
+      {:"$gen_call", from,
+       {:request_document, ^uri, ^buffer, snapshot, method, params, caller, ref}} ->
+        context = %Minga.LSP.DocumentContext{
+          client: self(),
+          buffer: buffer,
+          uri: uri,
+          buffer_file_path: snapshot.file_path,
+          buffer_revision: snapshot.version,
+          buffer_sequence: snapshot.sequence,
+          lsp_version: 1,
+          encoding: :utf16
+        }
+
+        GenServer.reply(from, {:ok, ref, context})
+        reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
+
+      {:"$gen_call", from, {:validate_document_version, ^uri, 1, ^buffer, revision, sequence}} ->
+        result =
+          if Buffer.sync_revision(buffer) == {revision, sequence},
+            do: :ok,
+            else: {:error, :version_mismatch}
+
+        GenServer.reply(from, result)
+
+      {:"$gen_cast", {:async_request, method, params, caller, ref}} ->
+        reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
 
       _notification ->
         :ok
     end
 
-    reply_to_hover(reply)
+    reply_to_lsp(replies, uri, buffer, observer)
+  end
+
+  @spec reply_to_lsp_request(
+          map(),
+          String.t(),
+          map(),
+          pid(),
+          reference(),
+          String.t(),
+          pid(),
+          pid()
+        ) :: :ok
+  defp reply_to_lsp_request(
+         replies,
+         method,
+         %{"textDocument" => %{"uri" => uri}} = params,
+         caller,
+         ref,
+         uri,
+         buffer,
+         observer
+       ) do
+    send(observer, {:storyboard_lsp_request, buffer, method, params})
+
+    case Map.fetch(replies, method) do
+      {:ok, reply} when is_function(reply, 1) ->
+        send(caller, {:lsp_response, ref, {:ok, reply.(params)}})
+
+      {:ok, reply} ->
+        send(caller, {:lsp_response, ref, {:ok, reply}})
+
+      :error ->
+        send(caller, {:lsp_response, ref, {:error, "Unsupported fixture request"}})
+    end
+
+    :ok
+  end
+
+  defp reply_to_lsp_request(_replies, _method, _params, caller, ref, _uri, _buffer, _observer) do
+    send(caller, {:lsp_response, ref, {:error, "Wrong fixture document"}})
+    :ok
   end
 
   @typedoc "An attributed edit: replace `length` bytes at a `{line, byte_col}` position with the text."
@@ -1496,13 +1588,27 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # Fake agent sessions for scenarios that show Minga's tasks (`Minga.Test.FakeTaskSession`), oldest first.
-  @spec seed_tasks(EditorCase.editor_ctx(), [{String.t(), Minga.Test.FakeTaskSession.seed()}]) ::
+  @spec seed_tasks(
+          EditorCase.editor_ctx(),
+          [{String.t(), Minga.Test.FakeTaskSession.seed()}],
+          String.t()
+        ) ::
           :ok
-  defp seed_tasks(_ctx, []), do: :ok
+  defp seed_tasks(_ctx, [], _root), do: :ok
 
-  defp seed_tasks(ctx, tasks) do
-    Enum.each(tasks, fn {title, seed} ->
-      Minga.Test.FakeTaskSession.start(ctx.editor, title, seed)
+  defp seed_tasks(ctx, tasks, root) do
+    Enum.each(tasks, fn
+      {title, :failed_output} ->
+        pid = FakeTaskSession.start(ctx.editor, title, :failed_output)
+
+        :sys.replace_state(ctx.editor, fn state ->
+          id = "storyboard-task-output"
+          conversation = Conversation.new(id, UIState.new(), root) |> Conversation.attach(pid)
+          state |> Conversations.open(conversation) |> TaskWorkflow.follow(pid, session_id: id)
+        end)
+
+      {title, seed} ->
+        FakeTaskSession.start(ctx.editor, title, seed)
     end)
 
     _ = EditorCase.editor_state(ctx)

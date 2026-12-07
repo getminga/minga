@@ -688,7 +688,7 @@ defmodule MingaAgent.Providers.Native do
          %Request{epoch_id: id, prefix: %Prefix{epoch_id: id, schemas: schemas}} = request
        ) do
     with :ok <- validate_tool_capability(state.selection, schemas),
-         :ok <- validate_image_capability(state.selection, request.messages) do
+         :ok <- validate_image_capability(state.selection, new_input(request.messages)) do
       validate_video_capability(state.selection, request.messages)
     end
   end
@@ -698,6 +698,16 @@ defmodule MingaAgent.Providers.Native do
       {:error,
        {:portable_context_transition_required,
         "The request has unknown prefix evidence. Retain the saved conversation or use /new for a fresh conversation."}}
+
+  # Images already in the history reach a model without image input as placeholders
+  # (`PortableHistory.for_model/2`), so only an image the user is sending now is refused.
+  @spec new_input([ReqLLM.Message.t()]) :: [ReqLLM.Message.t()]
+  defp new_input(messages) do
+    case Enum.take(messages, -1) do
+      [%ReqLLM.Message{role: :user}] = input -> input
+      _other -> []
+    end
+  end
 
   @spec validate_tool_capability(ModelSelection.t(), [term()]) :: :ok | {:error, String.t()}
   defp validate_tool_capability(_selection, []), do: :ok
@@ -788,6 +798,14 @@ defmodule MingaAgent.Providers.Native do
 
   defp validate_file_capability(_selection, messages),
     do: ReqLLM.Provider.Defaults.validate_image_only_attachments(Context.new(messages))
+
+  @spec validate_readable_compaction(ModelSelection.t(), [ReqLLM.Message.t()]) ::
+          :ok | {:error, String.t()}
+  defp validate_readable_compaction(selection, messages) do
+    if PortableHistory.unreadable_compaction?(messages, selection),
+      do: {:error, PortableHistory.message(:unportable_compaction)},
+      else: :ok
+  end
 
   @spec validate_retained_history(Prefix.t(), [ReqLLM.Message.t()]) :: :ok | {:error, String.t()}
   defp validate_retained_history(%Prefix{identity: %{native_contract: :unknown}}, messages) do
@@ -880,9 +898,9 @@ defmodule MingaAgent.Providers.Native do
       ) do
     result =
       with :ok <- validate_tool_capability(preview.selection, preview.prefix.schemas),
-           :ok <- validate_image_capability(preview.selection, messages),
            :ok <- validate_video_capability(preview.selection, messages),
-           :ok <- validate_file_capability(preview.selection, messages) do
+           :ok <- validate_file_capability(preview.selection, messages),
+           :ok <- validate_readable_compaction(preview.selection, messages) do
         validate_retained_history(preview.prefix, messages)
       end
 
@@ -1784,8 +1802,8 @@ defmodule MingaAgent.Providers.Native do
       )
 
     case result do
-      {:ok, {:compact, messages}} ->
-        yield_for_compaction(lctx, messages)
+      {:ok, {:yield, messages}} ->
+        yield_round(lctx, messages)
 
       {:ok, {context, stream_response}} ->
         process_and_continue(lctx, context, stream_response)
@@ -1809,14 +1827,15 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  # Session answers `{:compact, messages}` when the next request would pass the compaction threshold
-  # between tool rounds: the request then ends at the completed round and Session compacts and resumes.
+  # Session answers `{:yield, messages}` between tool rounds when the conversation must change before
+  # the next model request: it would pass the compaction threshold, or the user switched models. The
+  # request then ends at the completed round, and Session compacts or switches and resumes the task.
   @spec dispatch_stream(loop_ctx(), Dispatch.source()) ::
-          {:ok, {Context.t(), ReqLLM.StreamResponse.t()} | {:compact, [ReqLLM.Message.t()]}}
+          {:ok, {Context.t(), ReqLLM.StreamResponse.t()} | {:yield, [ReqLLM.Message.t()]}}
           | {:error, term()}
   defp dispatch_stream(lctx, source) do
     case begin_native_dispatch(lctx, source) do
-      {:compact, messages} -> {:ok, {:compact, messages}}
+      {:yield, messages} -> {:ok, {:yield, messages}}
       begun -> dispatch_begun_stream(lctx, begun)
     end
   end
@@ -1839,6 +1858,7 @@ defmodule MingaAgent.Providers.Native do
              auth_opts
            ),
          context = Context.new(canonical_messages),
+         stream_opts = thinking_opts(lctx.selection, messages, stream_opts),
          stream_opts = prepared_stream_opts(lctx, attempt, stream_opts),
          :ok <- admission_transport(lctx.selection.request_model, stream_opts),
          {:ok, stream_response} <-
@@ -1855,9 +1875,24 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  # A task that switched to an Anthropic model between tool rounds continues a tool loop whose
+  # assistant message lost its thinking; the API accepts that request only without thinking.
+  @spec thinking_opts(ModelSelection.t(), [ReqLLM.Message.t()], keyword()) :: keyword()
+  defp thinking_opts(
+         %ModelSelection{route: %{execution: %{wire_protocol: "anthropic_messages"}}},
+         messages,
+         opts
+       ) do
+    if PortableHistory.thinking_continuable?(messages),
+      do: opts,
+      else: Keyword.delete(opts, :reasoning_effort)
+  end
+
+  defp thinking_opts(_selection, _messages, opts), do: opts
+
   @spec begin_native_dispatch(loop_ctx(), Dispatch.source()) ::
           {:ok, Dispatch.t(), [ReqLLM.Message.t()]}
-          | {:compact, [ReqLLM.Message.t()]}
+          | {:yield, [ReqLLM.Message.t()]}
           | {:error, term()}
   defp begin_native_dispatch(lctx, source) do
     GenServer.call(
@@ -1963,6 +1998,7 @@ defmodule MingaAgent.Providers.Native do
           {:ok, [ReqLLM.Message.t()]} | {:error, term()}
   defp outbound_messages(lctx, messages) do
     with {:ok, messages} <- project_request_history(lctx.history_projection, messages) do
+      messages = PortableHistory.for_model(messages, lctx.selection)
       delivery = ModelSelection.image_tool_result_delivery(lctx.selection)
 
       case project_outbound_messages(lctx, messages, delivery, nil) do
@@ -1977,7 +2013,7 @@ defmodule MingaAgent.Providers.Native do
   defp portable_request_history(%Request{messages: messages}, %Prefix{
          identity: %{native_contract: :unknown}
        }) do
-    retained_count = length(messages) - 1
+    retained_count = length(messages) - length(request_input(messages))
 
     case PortableHistory.convert(Enum.take(messages, retained_count), :retain) do
       {:ok, portable, _counts} -> {:ok, retained_count, portable}
@@ -1986,6 +2022,18 @@ defmodule MingaAgent.Providers.Native do
   end
 
   defp portable_request_history(_request, _current_prefix), do: :unchanged
+
+  # What the request adds to the retained history: the new prompt, or, for a request that resumes
+  # a task from completed tool results, the tool round it continues.
+  @spec request_input([ReqLLM.Message.t()]) :: [ReqLLM.Message.t()]
+  defp request_input(messages) do
+    case Enum.split_while(Enum.reverse(messages), &(&1.role == :tool)) do
+      {[], [input | _]} -> [input]
+      {[], []} -> []
+      {results, [%ReqLLM.Message{role: :assistant} = call | _]} -> Enum.reverse([call | results])
+      {results, _rest} -> Enum.reverse(results)
+    end
+  end
 
   @spec project_request_history(term(), [ReqLLM.Message.t()]) ::
           {:ok, [ReqLLM.Message.t()]} | {:error, term()}
@@ -2038,9 +2086,9 @@ defmodule MingaAgent.Providers.Native do
   defp outbound_artifact_store(_lctx, _message, _delivery, store), do: {:ok, store}
 
   # The request ends after its completed tool round, with no new response, so Session can compact
-  # the conversation and resume it. The outcome is exactly the round's dispatch source.
-  @spec yield_for_compaction(loop_ctx(), [ReqLLM.Message.t()]) :: :ok
-  defp yield_for_compaction(lctx, messages) do
+  # the conversation or switch its model and resume it. The outcome is exactly the round's dispatch source.
+  @spec yield_round(loop_ctx(), [ReqLLM.Message.t()]) :: :ok
+  defp yield_round(lctx, messages) do
     emit(lctx, %Event.AgentEnd{usage: nil, outcome: Outcome.yielded(lctx.request, messages)})
     :ok
   end
@@ -2125,7 +2173,7 @@ defmodule MingaAgent.Providers.Native do
            usage: usage
          }
        ) do
-    updated_context = Context.append(context, with_context_usage(lctx, assistant_message, usage))
+    updated_context = Context.append(context, recorded_response(lctx, assistant_message, usage))
     normalized = normalize_usage(usage, lctx.selection)
     report_turn_cost(lctx, normalized)
     outcome = Outcome.new(lctx.request, updated_context.messages)
@@ -2142,7 +2190,7 @@ defmodule MingaAgent.Providers.Native do
            usage: usage
          }
        ) do
-    updated_context = Context.append(context, with_context_usage(lctx, assistant_message, usage))
+    updated_context = Context.append(context, recorded_response(lctx, assistant_message, usage))
     normalized = normalize_usage(usage, lctx.selection)
     turn_cost = turn_cost_from_usage(normalized)
     report_turn_cost(lctx, normalized)
@@ -3472,7 +3520,7 @@ defmodule MingaAgent.Providers.Native do
           :current
           | {:activate, String.t()}
           | {:deactivate, String.t()}
-          | {:model, ModelSelection.t(), :exact | {:handoff, :retain | :reject}}
+          | {:model, ModelSelection.t(), MingaAgent.Session.ModelSwitch.transition()}
           | {:selected, term(), [String.t()]}
         ) ::
           {:ok, [Skills.skill()], term()} | {:error, term()}
@@ -3940,6 +3988,12 @@ defmodule MingaAgent.Providers.Native do
   defp report_turn_cost(_lctx, _usage), do: :ok
 
   defdelegate detect_project_root, to: Minga.Project, as: :resolve_root
+
+  # The stored response records its context total and the model that produced it, so a later
+  # request on another model converts it (`PortableHistory.for_model/2`).
+  @spec recorded_response(loop_ctx(), ReqLLM.Message.t(), map() | nil) :: ReqLLM.Message.t()
+  defp recorded_response(lctx, message, usage),
+    do: lctx |> with_context_usage(message, usage) |> PortableHistory.stamp(lctx.selection)
 
   # The response carries the provider's context total (pi's `calculateContextTokens`: input with
   # cache reads and writes, plus output), so Session can estimate the context from it. A route whose

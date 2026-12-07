@@ -41,6 +41,7 @@ defmodule MingaEditor.StatusBar.Data do
   alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Shell.Traditional.Modeline
   alias MingaEditor.Shell.Traditional.Notice
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
@@ -92,7 +93,7 @@ defmodule MingaEditor.StatusBar.Data do
 
     state
     |> from_window(file_identities)
-    |> with_tasks_focus(focus_owner)
+    |> with_tasks_focus(state, focus_owner)
     |> with_commands_key(state, focus_owner)
   end
 
@@ -119,12 +120,14 @@ defmodule MingaEditor.StatusBar.Data do
   end
 
   # Names the focused Tasks drawer while retaining its covered source facts.
-  @spec with_tasks_focus(t(), Minga.RenderModel.UI.FocusOwner.t() | nil) :: t()
+  @spec with_tasks_focus(t(), EditorState.t() | map(), Minga.RenderModel.UI.FocusOwner.t() | nil) ::
+          t()
   defp with_tasks_focus(
          %__MODULE__{common: %Common{status: status} = common, content: content} = data,
+         state,
          %Minga.RenderModel.UI.FocusOwner{surface: :tasks}
        ) do
-    name = Minga.RenderModel.UI.TasksDrawer.buffer_name()
+    name = tasks_focus_name(state)
 
     content =
       case content do
@@ -141,7 +144,24 @@ defmodule MingaEditor.StatusBar.Data do
     }
   end
 
-  defp with_tasks_focus(%__MODULE__{} = data, _focus_owner), do: data
+  defp with_tasks_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
+
+  @spec tasks_focus_name(EditorState.t() | map()) :: String.t()
+  defp tasks_focus_name(
+         %EditorState{shell_runtime: %{state: %TraditionalState{} = shell}} = state
+       ) do
+    view = TraditionalState.drawers(shell).view
+
+    case MingaEditor.RenderModel.UI.TasksDrawerBuilder.current_view(
+           state.agent_connection.tasks,
+           view
+         ) do
+      {:output, _row} -> Minga.RenderModel.UI.TasksDrawer.output_buffer_name()
+      _list_or_diff -> Minga.RenderModel.UI.TasksDrawer.buffer_name()
+    end
+  end
+
+  defp tasks_focus_name(_state), do: Minga.RenderModel.UI.TasksDrawer.buffer_name()
 
   @doc "Attaches GUI-ready configured modeline segments to status bar data."
   @spec with_modeline_segments(t(), Theme.t()) :: t()
@@ -560,20 +580,25 @@ defmodule MingaEditor.StatusBar.Data do
   def notice_actions(
         %{shell_runtime: %{state: %{notice: %Notice{actions: [_ | _]} = notice}}} = state
       ) do
-    keymap = keymap_server(state)
-    hints? = key_hints?(state)
+    if NoticeWorkflow.source_identity_current?(state, notice.action_source) do
+      keymap = keymap_server(state)
+      hints? = key_hints?(state)
 
-    Enum.map(notice.actions, fn action ->
-      key =
-        if hints?,
-          do: notice_action_key(action, keymap),
-          else: ""
-
-      %{action | id: Notice.action_target(notice, action), key: key}
-    end)
+      Enum.map(notice.actions, fn action ->
+        key = notice_action_key(action, keymap, hints?)
+        %{action | id: Notice.action_target(notice, action), key: key}
+      end)
+    else
+      []
+    end
   end
 
   def notice_actions(_state), do: []
+
+  @spec notice_action_key(Minga.RenderModel.UI.EmptyList.Action.t(), term(), boolean()) ::
+          String.t()
+  defp notice_action_key(action, keymap, true), do: notice_action_key(action, keymap)
+  defp notice_action_key(_action, _keymap, false), do: ""
 
   # The blocked Review notice names a captured decision, not the ordinary
   # cursor-based command whose leader sequence enters that decision.

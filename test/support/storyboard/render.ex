@@ -32,6 +32,8 @@ defmodule Minga.Test.Storyboard.Render do
     "search.buffer.no_results",
     "code.actions.none",
     "code.references.none",
+    "code.actions.no_server",
+    "code.references.no_server",
     "start.open_dir.restored"
   ]
   @macos_geometry_path "test/storyboard/macos_geometry.json"

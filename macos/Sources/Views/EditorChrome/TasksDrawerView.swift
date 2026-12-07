@@ -122,23 +122,45 @@ public struct TasksDrawerView: View {
 
     /// One request's diff or one task's output, from the BEAM's scroll offset; a diff's lines in their colours.
     @ViewBuilder private func viewBody(_ drawer: Wire.TasksDrawer) -> some View {
-        Text(drawer.viewTitle)
-            .font(Typography.font(.body, weight: .semibold))
-            .foregroundStyle(theme.popupFg)
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .background {
-                if drawer.prompt.isEmpty && drawer.focused && drawer.view == .diff, !drawer.viewTitle.isEmpty {
-                    ApprovalKeyboardDrawProbe(state: state.requestPresentation, offer: drawer.keyOffer)
-                        .allowsHitTesting(false)
-                }
+        if drawer.view == .output {
+            let parts = drawer.viewTitle.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                Text(String(part))
+                    .font(Typography.font(.body, weight: index == 0 ? .semibold : .regular))
+                    .foregroundStyle(index == 0 ? drawer.counts.first.map { theme.stateColor($0.state) } ?? theme.popupFg : theme.popupFg)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .anatomyPart(index == 0 ? "output.header" : "output.reference", text: String(part), font: .body)
             }
-            .padding(.bottom, Spacing.xs)
+        } else {
+            Text(drawer.viewTitle)
+                .font(Typography.font(.body, weight: .semibold))
+                .foregroundStyle(theme.popupFg)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    if drawer.prompt.isEmpty && drawer.focused && drawer.view == .diff, !drawer.viewTitle.isEmpty {
+                        ApprovalKeyboardDrawProbe(state: state.requestPresentation, offer: drawer.keyOffer)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding(.bottom, Spacing.xs)
+        }
         ForEach(Array(drawer.viewLines.dropFirst(drawer.viewOffset).enumerated()), id: \.offset) { _, line in
-            Text(line.isEmpty ? " " : line)
-                .font(Typography.font(.small, design: .monospaced))
-                .foregroundStyle(lineColor(line, diff: drawer.view == .diff))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if drawer.view == .output {
+                Text(line.isEmpty ? " " : line)
+                    .font(Typography.font(.small, design: .monospaced))
+                    .foregroundStyle(theme.popupFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .anatomyPart("output.body", text: line, font: .small)
+            } else {
+                Text(line.isEmpty ? " " : line)
+                    .font(Typography.font(.small, design: .monospaced))
+                    .foregroundStyle(lineColor(line, diff: true))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
@@ -194,7 +216,7 @@ public struct TasksDrawerView: View {
 
     private func headerLine(_ drawer: Wire.TasksDrawer, compact: Bool) -> some View {
         HStack(spacing: Spacing.md) {
-            Text(drawer.title)
+            Text(drawer.view == .output ? "\(drawer.name) \(drawer.title)" : drawer.title)
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.popupFg)
                 .lineLimit(1)
@@ -207,7 +229,7 @@ public struct TasksDrawerView: View {
             }
             countGroups(drawer, spacing: compact ? Spacing.sm : Spacing.xl)
             Spacer(minLength: Spacing.xl)
-            if drawer.focused {
+            if drawer.focused || drawer.view == .output {
                 hints(drawer, compact: compact)
             }
         }
@@ -234,15 +256,15 @@ public struct TasksDrawerView: View {
     private func hints(_ drawer: Wire.TasksDrawer, compact: Bool) -> some View {
         HStack(spacing: compact ? Spacing.sm : Spacing.xl) {
             ForEach(Array(drawer.hints.enumerated()), id: \.offset) { _, hint in
-                hintView(hint, compact: compact)
+                hintView(hint, drawer: drawer, compact: compact)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    @ViewBuilder private func hintView(_ hint: Wire.TasksDrawer.Hint, compact: Bool) -> some View {
+    @ViewBuilder private func hintView(_ hint: Wire.TasksDrawer.Hint, drawer: Wire.TasksDrawer, compact: Bool) -> some View {
         let filterAction = hint.key == "/" || (hint.key == "esc" && hint.label == "Clear filter")
-        let showLabel = !compact || filterAction
+        let showLabel = !compact || filterAction || drawer.view == .output
         let label = HStack(spacing: Spacing.xs) {
             Text(hint.key)
                 .font(Typography.font(.small, weight: .semibold, design: .monospaced))
@@ -255,7 +277,11 @@ public struct TasksDrawerView: View {
         }
         .anatomyPart("drawer.hint", text: showLabel ? "\(hint.key) \(hint.label)" : hint.key, font: .small)
         .accessibilityLabel("\(hint.key) \(hint.label)")
-        if hint.key == "q" {
+        if drawer.view == .output && ["r", "f", "↩", "q"].contains(hint.key) {
+            Button { sendAction?(.rowAction(rowID: "", action: hint.key, offer: drawer.keyOffer)) } label: { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel(hint.label)
+        } else if hint.key == "q" {
             Button { sendAction?(.rowAction(rowID: "", action: "q")) } label: { label }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close the tasks drawer")
