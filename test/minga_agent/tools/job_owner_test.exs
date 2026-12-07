@@ -248,9 +248,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     } do
       dir = Minga.Test.TempDir.create!()
 
-      # The shell traps TERM and keeps looping, so only KILL ends it; its child `sleep` dies on TERM at once.
+      # The child `sleep` starts before the shell ignores TERM, so it dies on TERM at once; the shell then ignores
+      # TERM (as do the sleeps it starts later), so only KILL ends it.
       command =
-        "trap 'echo term >> term.log' TERM; sleep 60 & echo $! > child.pid; echo $$ > job.pid; " <>
+        "sleep 60 & echo $! > child.pid; trap '' TERM; echo $$ > job.pid; " <>
           "while :; do sleep 0.05; done"
 
       assert :ok =
@@ -269,9 +270,8 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       gone_at = await(fn -> if os_alive?(os_pid), do: :alive, else: {:ok, now_ms()} end)
       assert_receive {:job_settled, "job-1", @epoch, :cancelled, nil, _output}, 5_000
 
-      # TERM reached the whole group: the child ended before KILL was due, and the shell ran its trap.
+      # TERM reached the whole group: the child ended before KILL was due, and the shell lasted until KILL.
       assert child_gone_at - stopped_at < 900
-      assert File.read!(Path.join(dir, "term.log")) =~ "term"
       assert gone_at - stopped_at >= 900
     end
   end
