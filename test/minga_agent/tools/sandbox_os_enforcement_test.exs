@@ -6,7 +6,6 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   alias MingaAgent.Session.JobLedger.Record
   alias MingaAgent.Tools.JobOwner
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemBackend
-  alias MingaAgent.Tools.SandboxDenial
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.Shell
 
@@ -77,11 +76,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       ctx.workspace,
       Keyword.get(opts, :timeout, 20),
       sandbox: policy,
-      sandbox_backend: SandboxProbe.backend(),
-      on_sandbox_denial: fn denial ->
-        send(self(), {:sandbox_denial, denial})
-        :ok
-      end
+      sandbox_backend: SandboxProbe.backend()
     )
   end
 
@@ -98,7 +93,6 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
       refute File.exists?(target)
       assert output =~ "[exit code:"
-      assert_received {:sandbox_denial, %SandboxDenial{kind: :filesystem}}
       assert output =~ "[sandbox:"
       assert output =~ "nothing was rolled back"
     end
@@ -175,7 +169,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       assert {:ok, output} =
                run("echo $TMPDIR; echo t > $TMPDIR/scratch.txt && cat $TMPDIR/scratch.txt", ctx)
 
-      assert output =~ "minga-agent-"
+      assert output =~ "minga-agent"
       assert output =~ "\nt"
 
       marker = "minga-test-#{System.unique_integer([:positive])}"
@@ -268,7 +262,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
         assert {:error, :timeout} = :gen_tcp.accept(ctx.listener, 300)
         assert output =~ "[exit code:"
-        assert_received {:sandbox_denial, %SandboxDenial{}}
+        assert output =~ "[sandbox:"
       end
     end
 

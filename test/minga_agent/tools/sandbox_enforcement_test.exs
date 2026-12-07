@@ -75,24 +75,23 @@ defmodule MingaAgent.Tools.SandboxEnforcementTest do
   end
 
   describe "command wrapping preserves the original command" do
-    test "bwrap wraps without mangling the command" do
+    test "bwrap passes the command as separate arguments" do
       policy = %SandboxPolicy{workspace: "/home/user/project"}
+      command = ["/bin/sh", "-c", "gcc -o hello hello.c && ./hello"]
 
-      # `wrap_command/2` resolves the `bwrap` executable, so it refuses on a host without one (macOS).
-      case Bubblewrap.wrap_command(policy, "gcc -o hello hello.c && ./hello") do
-        {:ok, wrapped} ->
-          assert wrapped =~ "'--' '/bin/sh' '-c' 'gcc -o hello hello.c && ./hello'"
-
-        {:error, :backend_unavailable} ->
-          refute Bubblewrap.available?()
+      # `wrap_argv/2` resolves the `bwrap` executable, so it refuses on a host without one (macOS).
+      case Bubblewrap.wrap_argv(policy, command) do
+        {:ok, argv} -> assert Enum.take(argv, -3) == command
+        {:error, :backend_unavailable} -> refute Bubblewrap.available?()
       end
     end
 
-    test "sandbox-exec wraps without mangling the command" do
+    test "sandbox-exec passes the command as separate arguments" do
       policy = %SandboxPolicy{workspace: "/Users/dev/project"}
-      {:ok, wrapped} = SandboxExec.wrap_command(policy, "gcc -o hello hello.c && ./hello")
+      command = ["/bin/sh", "-c", "gcc -o hello hello.c && ./hello"]
+      {:ok, argv} = SandboxExec.wrap_argv(policy, command)
 
-      assert wrapped =~ "'/bin/sh' '-c' 'gcc -o hello hello.c && ./hello'"
+      assert Enum.take(argv, -3) == command
     end
   end
 end

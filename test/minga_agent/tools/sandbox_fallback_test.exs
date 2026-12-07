@@ -21,9 +21,6 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
     @impl true
     def wrap_argv(_policy, [_ | _]),
       do: {:ok, ["/bin/sh", "-c", "echo denied by host >&2; exit 71"]}
-
-    @impl true
-    def wrap_command(_policy, _command), do: {:ok, "exit 71"}
   end
 
   defmodule MissingBackend do
@@ -35,9 +32,6 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
 
     @impl true
     def wrap_argv(_policy, [_ | _]), do: {:error, :missing}
-
-    @impl true
-    def wrap_command(_policy, _command), do: {:error, :missing}
   end
 
   setup do
@@ -144,6 +138,30 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
       refute Enum.any?(rest, &String.contains?(&1, "bwrap"))
     end
 
+    test "the fallback creates the temporary directory TMPDIR points at", %{policy: policy} do
+      [scratch] = policy.scratch_paths
+      File.rm_rf!(scratch)
+
+      assert {:ok, _argv} =
+               Resolver.wrap_argv(policy, ["/bin/echo", "hi"], fail_if_unavailable: false)
+
+      assert File.dir?(scratch)
+      assert {:ok, %File.Stat{mode: mode}} = File.stat(scratch)
+      assert Bitwise.band(mode, 0o777) == 0o700
+    end
+
+    test "a temporary directory somebody else could write is refused, not used", %{policy: policy} do
+      [scratch] = policy.scratch_paths
+      File.mkdir_p!(scratch)
+      File.chmod!(scratch, 0o777)
+      on_exit(fn -> File.chmod(scratch, 0o700) end)
+
+      assert {:error, {:unsafe_temp_dir, message}} =
+               Resolver.wrap_argv(policy, ["/bin/echo", "hi"], fail_if_unavailable: false)
+
+      assert message =~ "cannot be used"
+    end
+
     test "the unconfined environment is the one the sandbox would build, credential-looking names excluded",
          %{policy: policy} do
       System.put_env("MINGA_TEST_SECRET_TOKEN", "hunter2")
@@ -219,6 +237,15 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
                Shell.execute("echo 'Operation not permitted' >&2; exit 1", workspace, 5)
 
       refute failed =~ "[sandbox:"
+    end
+
+    test "a command starts with the pager and terminal settings it always had", %{
+      workspace: workspace
+    } do
+      assert {:ok, output} =
+               Shell.execute(~S|echo "$PAGER $GIT_PAGER $TERM"|, workspace, 5)
+
+      assert String.trim(output) == "cat cat dumb"
     end
 
     test "a policy passed in changes nothing either", %{workspace: workspace, policy: policy} do

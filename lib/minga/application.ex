@@ -192,6 +192,12 @@ defmodule Minga.Application do
     unless minimal? do
       if match?({:ok, _}, result) do
         Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, &prune_old_sessions/0)
+
+        # The first sandbox probe starts a real process and can take seconds; do it here so the Session never waits for it.
+        Task.Supervisor.start_child(
+          Minga.Eval.TaskSupervisor,
+          &MingaAgent.Tools.SandboxBackend.Resolver.warm/0
+        )
       end
     end
 

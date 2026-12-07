@@ -40,7 +40,7 @@ defmodule MingaAgent.Tools.OutputLimit do
   This allowance terminates the producer, unlike the presentation-only cap used
   by retained shell captures.
 
-  The command always runs confined: `:sandbox` must be a `SandboxPolicy`. Without one, or without a working sandbox backend, nothing is started and the result has status `:refused` and a message beginning "Command not run".
+  With the sandbox on (`:agent_sandbox_enabled`) the command runs confined: `:sandbox` must be a `SandboxPolicy`. Without one, or when the backend cannot build a sandbox and the user asked for refusal, nothing is started and the result has status `:refused` and a message beginning "Command not run". With the sandbox off the command runs as it always did.
   """
   @spec collect_command(String.t(), [String.t()], command_opts()) :: command_result()
   def collect_command(cmd, args, opts \\ []) when is_binary(cmd) and is_list(args) do

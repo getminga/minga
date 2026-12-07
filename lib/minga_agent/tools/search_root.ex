@@ -46,7 +46,7 @@ defmodule MingaAgent.Tools.SearchRoot do
   @doc """
   Returns the sandbox policy a search command runs under.
 
-  A caller-supplied `:sandbox` wins. Otherwise the policy is the filter root (the project root, so `.gitignore` files above a searched subdirectory stay visible) mounted read-only: a search can read the project and nothing else, and cannot write or reach the network.
+  A caller-supplied `:sandbox` wins. Otherwise the policy is the filter root (the project root, so `.gitignore` files above a searched subdirectory stay visible) mounted read-only: a search reads what any sandboxed command reads, minus the user's `deny_read` paths, and cannot write or reach the network.
   """
   @spec sandbox_policy(String.t(), keyword()) ::
           {:ok, MingaAgent.Tools.SandboxPolicy.t()} | {:error, String.t()}

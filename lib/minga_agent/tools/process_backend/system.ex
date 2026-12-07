@@ -2,7 +2,7 @@ defmodule MingaAgent.Tools.ProcessBackend.System do
   @moduledoc """
   Production process backend for agent discovery and shell tools.
 
-  Every process it starts is confined by a `MingaAgent.Tools.SandboxPolicy`. Shell commands get a policy built here; `find` and `grep` build theirs in `Find`/`Grep` through `SearchRoot.sandbox_policy/2`. A missing or unavailable sandbox backend refuses the command.
+  With the sandbox on (`:agent_sandbox_enabled`), every process it starts is confined by a `MingaAgent.Tools.SandboxPolicy`. Shell commands get a policy built here; `find` and `grep` build theirs in `Find`/`Grep` through `SearchRoot.sandbox_policy/2`. A backend that cannot confine refuses the command, or falls back to an approved unconfined run (see `SandboxBackend.Resolver`). With the sandbox off, commands run as they did before it existed.
   """
 
   @behaviour MingaAgent.Tools.ProcessBackend

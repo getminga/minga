@@ -8,6 +8,7 @@ defmodule MingaAgent.Tools.GitSandbox do
   """
 
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxDenial
   alias MingaAgent.Tools.SandboxPolicy
 
   @type option ::
@@ -31,7 +32,15 @@ defmodule MingaAgent.Tools.GitSandbox do
     xdg = Keyword.get_lazy(opts, :xdg_config_home, fn -> System.get_env("XDG_CONFIG_HOME") end)
 
     with {:ok, policy} <- build_policy(git_root, access, home, xdg) do
-      Minga.Git.confined(confinement(policy, opts), fun)
+      policy_opts = resolver_opts(opts)
+
+      case Minga.Git.confined(confinement(policy, policy_opts), fun) do
+        {:error, message} when is_binary(message) ->
+          {:error, SandboxDenial.annotate(policy, 1, message, policy_opts)}
+
+        result ->
+          result
+      end
     end
   end
 
@@ -48,14 +57,16 @@ defmodule MingaAgent.Tools.GitSandbox do
     end
   end
 
-  @spec confinement(SandboxPolicy.t(), [option()]) :: Minga.Git.confinement()
-  defp confinement(policy, opts) do
-    resolver_opts =
-      case opts[:sandbox_backend] do
-        nil -> []
-        backend -> [backend: backend]
-      end
+  @spec resolver_opts([option()]) :: keyword()
+  defp resolver_opts(opts) do
+    case opts[:sandbox_backend] do
+      nil -> []
+      backend -> [backend: backend]
+    end
+  end
 
+  @spec confinement(SandboxPolicy.t(), keyword()) :: Minga.Git.confinement()
+  defp confinement(policy, resolver_opts) do
     fn argv ->
       case SandboxResolver.wrap_argv(policy, argv, resolver_opts) do
         {:ok, wrapped} -> {:ok, wrapped}

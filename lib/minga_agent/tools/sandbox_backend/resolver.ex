@@ -7,7 +7,9 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
     * **Sandbox off** (`:agent_sandbox_enabled`, the default, like Claude Code's `sandbox.enabled`): nothing is wrapped. Commands run exactly as they did before the sandbox existed, with no warning.
     * **Confined**: the command runs under the backend. A backend counts as available only when `Availability` has run a real confined command under it, so a binary that exists but cannot start a sandbox is unavailable.
     * **Excluded**: a shell command that matches `:agent_sandbox_excluded_commands` runs outside the sandbox. The Session still asks for approval first.
-    * **Unavailable** (an OS without a backend, or one that cannot confine): by default the command is wrapped for unconfined execution with the same cleared environment, and the Session has already asked for approval and warned once (see `unavailable_reason/1`). With `:agent_sandbox_fail_if_unavailable` set, `wrap/3` and `wrap_argv/3` return the refusal "Command not run: ...".
+    * **Unavailable** (an OS without a backend, or one that cannot confine): by default the command is wrapped for unconfined execution with the same environment filtering, and the Session warns once (see `unavailable_reason/1`) and has the command approved, unless the user has explicitly allowed that tool without asking (Claude Code behaves the same: an explicit `allow` rule skips the prompt, the fallback warning still shows). With `:agent_sandbox_fail_if_unavailable` set, `wrap/3` and `wrap_argv/3` return the refusal "Command not run: ...".
+
+  In every outcome that sets `TMPDIR` (confined, excluded or fallback) the per-user temporary directory is created and checked first (`SandboxTemp`), so compilers and `mktemp` work and a directory someone else planted is refused.
 
   A backend that is available never falls back. If it fails to build a sandbox for one command, that command is refused with `:backend_unavailable`, which is an error for that command and not the "unsupported or unavailable" case.
 
@@ -19,10 +21,12 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   alias MingaAgent.Tools.SandboxBackend.Bubblewrap
   alias MingaAgent.Tools.SandboxBackend.SandboxExec
   alias MingaAgent.Tools.SandboxPolicy
+  alias MingaAgent.Tools.SandboxTemp
 
   @test_backend Application.compile_env(:minga, :sandbox_test_backend, nil)
 
-  @type refusal :: :unsupported_platform | :backend_unavailable | :not_a_backend
+  @type refusal ::
+          :unsupported_platform | :backend_unavailable | :not_a_backend | :unsafe_temp_dir
   @type select_result :: {:ok, module()} | {:error, refusal(), String.t()}
   @type wrap_result :: {:ok, String.t()} | {:error, {refusal(), String.t()}}
   @type argv_result :: {:ok, [String.t(), ...]} | {:error, {refusal(), String.t()}}
@@ -53,7 +57,9 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
         {:ok, command}
 
       SandboxPolicy.excluded_command?(policy, command) ->
-        {:ok, SandboxBackend.shell_join(unconfined_argv(policy, ["/bin/sh", "-c", command]))}
+        with {:ok, argv} <- unconfined_argv(policy, ["/bin/sh", "-c", command]) do
+          {:ok, SandboxBackend.shell_join(argv)}
+        end
 
       true ->
         with {:ok, argv} <- wrap_argv(policy, ["/bin/sh", "-c", command], opts) do
@@ -76,7 +82,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   defp confine_argv(policy, argv, opts) do
     case select(opts) do
       {:ok, backend} ->
-        backend_result(backend.wrap_argv(policy, argv), backend)
+        with :ok <- ensure_temp(policy),
+             do: backend_result(backend.wrap_argv(policy, argv), backend)
 
       {:error, reason, message} when reason in [:unsupported_platform, :backend_unavailable] ->
         if fail_if_unavailable?(opts),
@@ -84,7 +91,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
             {:error,
              {reason,
               message <> " Commands are refused because agent_sandbox_fail_if_unavailable is set."}},
-          else: {:ok, unconfined_argv(policy, argv)}
+          else: unconfined_argv(policy, argv)
 
       {:error, reason, message} ->
         {:error, {reason, message}}
@@ -107,15 +114,80 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   end
 
   @doc """
+  Like `unavailable_reason/1`, but never probes, so a GenServer can call it. `{:ok, nil}` means a backend is available (or the sandbox is off), `{:ok, message}` that none can confine, and `:unknown` that the first probe has not finished (see `warm/0`).
+  """
+  @spec cached_unavailable_reason([option()]) :: {:ok, String.t() | nil} | :unknown
+  def cached_unavailable_reason(opts \\ []) do
+    if enabled?(opts), do: cached_selection(opts), else: {:ok, nil}
+  end
+
+  @spec cached_selection([option()]) :: {:ok, String.t() | nil} | :unknown
+  defp cached_selection(opts) do
+    case probed_backend(opts) do
+      {:probed, backend, name} ->
+        case Availability.cached(backend) do
+          :unknown -> :unknown
+          :ready -> {:ok, nil}
+          {:unavailable, detail} -> {:ok, unavailable_message(name, detail)}
+        end
+
+      :not_probed ->
+        case select(opts) do
+          {:error, _reason, message} -> {:ok, message}
+          {:ok, _backend} -> {:ok, nil}
+        end
+    end
+  end
+
+  @doc "Probes the platform's sandbox backend now, when the sandbox is on, so later callers find the answer cached. Blocks for the probe; run it from a task."
+  @spec warm() :: :ok
+  def warm do
+    if enabled?() do
+      case probed_backend([]) do
+        {:probed, backend, _name} -> Availability.status(backend)
+        :not_probed -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  # The real backend a probe decides about: the named one, or the platform's. The test backend is trusted without a probe.
+  @spec probed_backend([option()]) :: {:probed, module(), String.t()} | :not_probed
+  defp probed_backend(opts) do
+    case Keyword.fetch(opts, :backend) do
+      {:ok, backend} -> named_probe(backend)
+      :error -> if @test_backend, do: :not_probed, else: platform_probe()
+    end
+  end
+
+  @spec named_probe(module()) :: {:probed, module(), String.t()} | :not_probed
+  defp named_probe(Bubblewrap), do: {:probed, Bubblewrap, "bwrap (Bubblewrap)"}
+  defp named_probe(SandboxExec), do: {:probed, SandboxExec, "sandbox-exec"}
+  defp named_probe(_other), do: :not_probed
+
+  @spec platform_probe() :: {:probed, module(), String.t()} | :not_probed
+  defp platform_probe do
+    case :os.type() do
+      {:unix, :darwin} -> {:probed, SandboxExec, "sandbox-exec"}
+      {:unix, :linux} -> {:probed, Bubblewrap, "bwrap (Bubblewrap)"}
+      _other -> :not_probed
+    end
+  end
+
+  @doc """
   True when `command` really runs under the sandbox: the sandbox is on, a backend is available and no exclusion covers the command.
 
   Denial notices are only truthful for a confined command.
   """
   @spec confined?(SandboxPolicy.t(), String.t(), [option()]) :: boolean()
   def confined?(%SandboxPolicy{} = policy, command, opts \\ []) do
-    enabled?(opts) and unavailable_reason(opts) == nil and
-      not SandboxPolicy.excluded_command?(policy, command)
+    sandboxed?(opts) and not SandboxPolicy.excluded_command?(policy, command)
   end
+
+  @doc "True when the sandbox is on and a backend is available, so a command that is not excluded really runs confined."
+  @spec sandboxed?([option()]) :: boolean()
+  def sandboxed?(opts \\ []), do: enabled?(opts) and unavailable_reason(opts) == nil
 
   @doc "True when the sandbox is switched on (`:agent_sandbox_enabled`). Off, no command is wrapped."
   @spec enabled?([option()]) :: boolean()
@@ -145,12 +217,28 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
     :exit, _reason -> false
   end
 
-  @spec unconfined_argv(SandboxPolicy.t(), [String.t(), ...]) :: [String.t(), ...]
+  @spec unconfined_argv(SandboxPolicy.t(), [String.t(), ...]) :: argv_result()
   defp unconfined_argv(%SandboxPolicy{} = policy, argv) do
-    assignments =
-      Enum.map(SandboxPolicy.child_env(policy), fn {name, value} -> name <> "=" <> value end)
+    with :ok <- ensure_temp(policy) do
+      assignments =
+        Enum.map(SandboxPolicy.child_env(policy), fn {name, value} -> name <> "=" <> value end)
 
-    ["/usr/bin/env", "-i" | assignments] ++ argv
+      {:ok, ["/usr/bin/env", "-i" | assignments] ++ argv}
+    end
+  end
+
+  # `TMPDIR` points at the per-user temporary directory whether or not a sandbox is around the command, so it must exist and be ours.
+  @spec ensure_temp(SandboxPolicy.t()) :: :ok | {:error, {refusal(), String.t()}}
+  defp ensure_temp(%SandboxPolicy{scratch_paths: paths, home: home}) do
+    case SandboxTemp.ensure_all(paths, home) do
+      :ok ->
+        :ok
+
+      {:error, {:temp_dir, path, reason}} ->
+        {:error,
+         {:unsafe_temp_dir,
+          "The temporary directory #{path} cannot be used (#{inspect(reason)}). Remove or fix it, then try again."}}
+    end
   end
 
   @doc "Renders a refusal as the message shown to the user and the model. The command was not run."

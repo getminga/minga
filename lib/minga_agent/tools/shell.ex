@@ -9,12 +9,15 @@ defmodule MingaAgent.Tools.Shell do
   Stdout and stderr are merged. The exit code is included in the result
   so the caller knows if the command succeeded.
 
-  Every command runs confined. The caller must pass a `:sandbox`
-  `MingaAgent.Tools.SandboxPolicy`; without one, or when no sandbox backend is
-  available, the command is refused and never started. There is no unconfined
-  path through this module. A command that exits nonzero with output showing
-  the sandbox blocked it gets a `[sandbox: ...]` notice appended, and
-  `:on_sandbox_denial` is called with the classification.
+  With the sandbox on (`:agent_sandbox_enabled`) a command runs confined. The
+  caller must pass a `:sandbox` `MingaAgent.Tools.SandboxPolicy`; without one the
+  command is refused and never started. When no backend can confine, the command
+  is refused too, or, unless `:agent_sandbox_fail_if_unavailable` is set, runs
+  unconfined after the Session has warned and had it approved. A command that
+  matches `:agent_sandbox_excluded_commands` also runs unconfined, through
+  approval. With the sandbox off, commands start exactly as they did before the
+  sandbox existed. A confined command that exits nonzero with output showing the
+  sandbox blocked it gets a `[sandbox: ...]` notice appended.
   """
 
   @typedoc "Options for shell execution."
@@ -28,7 +31,6 @@ defmodule MingaAgent.Tools.Shell do
           helper_path: String.t(),
           sandbox: MingaAgent.Tools.SandboxPolicy.t(),
           sandbox_backend: module(),
-          on_sandbox_denial: (MingaAgent.Tools.SandboxDenial.t() -> :ok),
           monotonic_ms: (-> integer())
         ]
 
@@ -67,14 +69,13 @@ defmodule MingaAgent.Tools.Shell do
       a "running..." indicator (default: #{@running_indicator_ms})
     - `:monotonic_ms` — clock for output collection, in the VM's monotonic
       millisecond time domain. Startup and teardown always use the VM clock.
-    - `:env` — additional environment variables for the command. The sandbox
-      clears the host environment, so these and the policy's allowlist are the
-      whole child environment.
-    - `:sandbox` — required `SandboxPolicy` confining the command and every
-      descendant.
+    - `:env` — additional environment variables for the command. With the
+      sandbox on they join the policy's environment (the host environment minus
+      credential-looking names); with it off they are added to the host
+      environment.
+    - `:sandbox` — the `SandboxPolicy` confining the command and every
+      descendant (required while the sandbox is on).
     - `:sandbox_backend` — names a real backend explicitly (enforcement tests).
-    - `:on_sandbox_denial` — called once with a `SandboxDenial` when the output
-      shows the sandbox probably blocked the command.
   """
   @spec execute(String.t(), String.t(), pos_integer(), execute_opts()) :: result()
   def execute(command, cwd, timeout_secs, opts \\ [])
@@ -109,7 +110,6 @@ defmodule MingaAgent.Tools.Shell do
       clock: clock,
       on_output: Keyword.get(opts, :on_output),
       on_exit_status: Keyword.get(opts, :on_exit_status),
-      on_sandbox_denial: Keyword.get(opts, :on_sandbox_denial),
       sandbox: denial_policy(command, opts),
       indicator_ms: Keyword.get(opts, :running_indicator_ms, @running_indicator_ms),
       acc: empty_output_state(),
@@ -137,8 +137,10 @@ defmodule MingaAgent.Tools.Shell do
   defp open_output(command, cwd, env, _capture, deadline, opts) do
     case apply_sandbox(command, env, opts) do
       {:ok, wrapped} ->
-        # With the sandbox on, the policy carries the environment (the backend clears the host's). With it off, the command starts as it always did.
-        port_env = if SandboxResolver.enabled?(resolver_opts(opts)), do: [], else: env
+        # With the sandbox on, the policy carries the environment (the backend clears the host's). With it off, the command starts exactly as it always did: the host environment plus the pager and terminal settings.
+        port_env =
+          if SandboxResolver.enabled?(resolver_opts(opts)), do: [], else: normalized_env() ++ env
+
         OutputReader.open(wrapped, cwd, safe_env_charlist(port_env), deadline, opts)
 
       {:error, reason} ->
@@ -218,7 +220,6 @@ defmodule MingaAgent.Tools.Shell do
            clock: (-> integer()),
            on_output: (String.t() -> :ok) | nil,
            on_exit_status: (integer() -> :ok) | nil,
-           on_sandbox_denial: (SandboxDenial.t() -> :ok) | nil,
            sandbox: SandboxPolicy.t() | nil,
            indicator_ms: pos_integer(),
            acc: output_state(),
@@ -382,7 +383,6 @@ defmodule MingaAgent.Tools.Shell do
         :backend_failed
 
       denial = SandboxDenial.classify(state.sandbox, exit_code, output) ->
-        if state.on_sandbox_denial, do: state.on_sandbox_denial.(denial)
         denial
 
       true ->

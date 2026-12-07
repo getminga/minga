@@ -9,6 +9,7 @@ defmodule MingaAgent.Tools.Find do
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.OutputLimit.Result
   alias MingaAgent.Tools.PathIgnore
+  alias MingaAgent.Tools.SandboxDenial
   alias MingaAgent.Tools.SearchRoot
 
   @type exec_opts :: [
@@ -137,12 +138,26 @@ defmodule MingaAgent.Tools.Find do
 
         {:ok, records, capture}
 
-      %Result{output: output} ->
-        {:error, "Find failed: #{String.trim(output)}"}
+      %Result{output: output, status: status} ->
+        {:error, failure("Find failed: #{String.trim(output)}", sandbox, backend, status)}
     end
   rescue
     error in ErlangError -> {:error, "Find command not found: #{Exception.message(error)}"}
   end
+
+  # A failed search says when the sandbox probably caused it, so the model does not retry something that can never work.
+  @spec failure(String.t(), MingaAgent.Tools.SandboxPolicy.t(), module() | nil, term()) ::
+          String.t()
+  defp failure(message, sandbox, backend, status) when is_integer(status) do
+    SandboxDenial.annotate(
+      sandbox,
+      status,
+      message,
+      if(backend, do: [backend: backend], else: [])
+    )
+  end
+
+  defp failure(message, _sandbox, _backend, _status), do: message
 
   @spec build_command(String.t(), String.t(), non_neg_integer()) :: {String.t(), [String.t()]}
   defp build_command(pattern, type, max_depth) do

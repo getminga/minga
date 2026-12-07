@@ -5,6 +5,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Availability do
   Finding the executable is not enough. A container or hardened host can disable unprivileged user namespaces, and a build running under App Sandbox has `sandbox-exec` on disk but cannot use it. So the check starts a real confined command and requires its output.
 
   The result is cached for the life of the VM, because the answer does not change while Minga runs and a probe spawns a process. Minga must restart to notice an installed or repaired backend. The cache lives in `:persistent_term`, so reading it costs nothing on the command path.
+
+  A probe can take up to five seconds when a backend hangs, so a process that must not block (the Session) reads `cached/1` and never calls `status/1`. `Resolver.warm/0` fills the cache from a task when Minga starts.
   """
 
   alias MingaAgent.Tools.SandboxPolicy
@@ -14,7 +16,12 @@ defmodule MingaAgent.Tools.SandboxBackend.Availability do
 
   @type status :: :ready | {:unavailable, String.t()}
 
-  @doc "Returns the cached status for `backend`, probing it on first use."
+  @doc "Returns the cached status for `backend` without probing: `:unknown` until `status/1` or a warm-up has run."
+  @spec cached(module()) :: :unknown | status()
+  def cached(backend) when is_atom(backend),
+    do: :persistent_term.get({__MODULE__, backend}, :unknown)
+
+  @doc "Returns the cached status for `backend`, probing it on first use. Blocks for the probe, so not for a GenServer callback."
   @spec status(module()) :: status()
   def status(backend) when is_atom(backend) do
     key = {__MODULE__, backend}

@@ -11,7 +11,6 @@ defmodule Minga.Test.PassthroughSandboxBackend do
 
   @behaviour MingaAgent.Tools.SandboxBackend
 
-  alias MingaAgent.Tools.SandboxBackend
   alias MingaAgent.Tools.SandboxPolicy
 
   @impl true
@@ -27,14 +26,6 @@ defmodule Minga.Test.PassthroughSandboxBackend do
     else
       assignments = Enum.map(env, fn {name, value} -> name <> "=" <> value end)
       {:ok, ["/usr/bin/env" | assignments] ++ argv}
-    end
-  end
-
-  @impl true
-  @spec wrap_command(SandboxPolicy.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def wrap_command(%SandboxPolicy{} = policy, command) do
-    with {:ok, argv} <- wrap_argv(policy, ["/bin/sh", "-c", command]) do
-      {:ok, SandboxBackend.shell_join(argv)}
     end
   end
 end

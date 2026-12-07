@@ -9,6 +9,7 @@ defmodule MingaAgent.Tools.SandboxDenial do
   Nothing here rolls anything back. `notice/1` says so explicitly, because a command that wrote files before it hit the denial leaves those files in place.
   """
 
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.Tools.SandboxPolicy
 
   @type kind :: :network | :filesystem
@@ -90,6 +91,25 @@ defmodule MingaAgent.Tools.SandboxDenial do
   @spec within?(String.t(), String.t()) :: boolean()
   defp within?(path, root), do: path == root or String.starts_with?(path, root <> "/")
 
+  @doc """
+  Appends the sandbox notice to the failure text of a tool that ran a confined command (`find`, `grep`, a Git tool) when the text shows the sandbox probably blocked something. Returns `output` unchanged for no policy, a sandbox that was not around the command, or an ordinary failure.
+
+  `status` is the command's exit status, or any nonzero integer when only the failure text is known (a Git tool reports a message, not a status).
+  """
+  @spec annotate(SandboxPolicy.t() | nil, integer(), String.t(), keyword()) :: String.t()
+  def annotate(policy, status, output, resolver_opts \\ [])
+
+  def annotate(nil, _status, output, _resolver_opts), do: output
+
+  def annotate(%SandboxPolicy{} = policy, status, output, resolver_opts) do
+    denial = if SandboxResolver.sandboxed?(resolver_opts), do: classify(policy, status, output)
+
+    case denial do
+      %__MODULE__{} -> output <> "\n" <> notice(denial)
+      nil -> output
+    end
+  end
+
   @doc "True when the backend itself failed to set up the sandbox, so the command never ran."
   @spec backend_failure?(integer(), String.t()) :: boolean()
   def backend_failure?(exit_code, output) when is_integer(exit_code) and exit_code != 0 do
@@ -105,7 +125,7 @@ defmodule MingaAgent.Tools.SandboxDenial do
   end
 
   def notice(%__MODULE__{kind: :filesystem, evidence: evidence}) do
-    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It may have tried to write outside the project and its temporary directory, or to read a path your sandbox settings deny, which the sandbox does not allow. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]"
+    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It may have tried to write outside the project and its temporary directory, to read a path your sandbox settings deny, or to open a Unix socket, which the sandbox does not allow. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]"
   end
 
   @doc "The message returned when the backend failed to start the command."

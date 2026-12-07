@@ -3908,7 +3908,7 @@ defmodule MingaAgent.Session do
     case unconfined_run(spec, args, values) do
       {:unavailable, reason} ->
         message =
-          "Agent commands are running without the sandbox. #{reason} Each command that needs it asks for approval first. Set agent_sandbox_fail_if_unavailable to refuse them instead."
+          "Agent commands are running without the sandbox. #{reason} Each command asks for approval first, unless you have allowed that tool without asking. Set agent_sandbox_fail_if_unavailable to refuse them instead."
 
         Minga.API.message(message)
 
@@ -4336,7 +4336,8 @@ defmodule MingaAgent.Session do
   defp authorize_invocation(_state, _spec, _args, _invalid), do: {:error, :options_unavailable}
 
   # How this call would run without the sandbox: `{:unavailable, reason}` when no backend can confine it and the user has not asked for refusal, `:excluded` when it is a shell command the user listed in `:agent_sandbox_excluded_commands`, and `nil` when it is confined, refused, not command-backed, or the sandbox is off.
-  @spec unconfined_run(ToolSpec.t(), map(), map()) :: {:unavailable, String.t()} | :excluded | nil
+  @spec unconfined_run(ToolSpec.t(), map(), map()) ::
+          {:unavailable, String.t()} | :excluded | :checking | nil
   defp unconfined_run(spec, args, values) do
     cond do
       Map.get(values, :agent_sandbox_enabled) != true ->
@@ -4351,11 +4352,13 @@ defmodule MingaAgent.Session do
       Map.get(values, :agent_sandbox_fail_if_unavailable) == true ->
         nil
 
-      reason = SandboxResolver.unavailable_reason() ->
-        {:unavailable, reason}
-
       true ->
-        nil
+        # Never probe here: this runs inside the Session, and a probe can block for seconds. Until the first probe has finished the call is treated as unconfined, so it asks for approval, but nothing is announced.
+        case SandboxResolver.cached_unavailable_reason() do
+          {:ok, nil} -> nil
+          {:ok, reason} -> {:unavailable, reason}
+          :unknown -> :checking
+        end
     end
   end
 
