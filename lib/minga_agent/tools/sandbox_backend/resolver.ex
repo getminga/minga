@@ -288,8 +288,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   defp backend_result({:ok, _wrapped} = ok, _backend), do: ok
 
   defp backend_result({:error, reason}, backend) do
-    {:error,
-     {:backend_unavailable, "#{inspect(backend)} could not build a sandbox: #{inspect(reason)}"}}
+    detail = if is_binary(reason), do: reason, else: inspect(reason)
+    {:error, {:backend_unavailable, "#{inspect(backend)} could not build a sandbox: #{detail}"}}
   end
 
   # The test backend is trusted without a probe. Its `available?/0` lets a suite simulate an unavailable sandbox.

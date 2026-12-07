@@ -14,6 +14,8 @@ defmodule Minga.Bench.AgentSandboxSpawn do
 
       XDG_DATA_HOME=$(mktemp -d) mix run bench/agent_sandbox_spawn.exs -- --reps 30 --output /tmp/agent_sandbox_spawn.json
 
+  `--nested-repos N` adds N repositories to the workspace.
+
   Run it in the dev environment (the default sandbox backend is selected there; the test environment substitutes a passthrough). `XDG_DATA_HOME` must be a temporary directory, so the run never writes your real `agent_events.db`; the script refuses otherwise. It prints a p50/p95 table and writes every raw sample as JSON.
   """
 
@@ -29,13 +31,17 @@ defmodule Minga.Bench.AgentSandboxSpawn do
 
   @spec main([String.t()]) :: :ok
   def main(argv) do
-    {opts, _rest} = OptionParser.parse!(argv, strict: [reps: :integer, output: :string, warmup: :integer])
+    # `mix run script -- --flag` hands the "--" through, and OptionParser stops at it.
+    argv = Enum.drop_while(argv, &(&1 == "--"))
+
+    {opts, _rest} = OptionParser.parse!(argv, strict: [reps: :integer, output: :string, warmup: :integer, nested_repos: :integer])
     # The sandbox is off by default; the bench measures it on.
     {:ok, true} = Minga.Config.Options.set(:agent_sandbox_enabled, true)
     reps = Keyword.get(opts, :reps, 30)
     warmup = Keyword.get(opts, :warmup, 3)
     workspace = Path.join(System.tmp_dir!(), "minga-sandbox-bench-#{System.unique_integer([:positive])}")
     File.mkdir_p!(workspace)
+    make_nested_repos(workspace, Keyword.get(opts, :nested_repos, 0))
 
     {:ok, policy} = SandboxPolicy.for_workspace(workspace)
     backend = select_backend!()
@@ -50,8 +56,23 @@ defmodule Minga.Bench.AgentSandboxSpawn do
 
     policy_us = for _ <- 1..reps, do: timed(fn -> SandboxPolicy.for_workspace(workspace) end)
 
+    IO.puts("protected paths=#{length(policy.protected_paths)}")
     report(results, policy_us, backend, reps, opts[:output])
     File.rm_rf(workspace)
+    :ok
+  end
+
+  # Repository directories the sandbox protects, to measure a project with many of them.
+  defp make_nested_repos(_workspace, 0), do: :ok
+
+  defp make_nested_repos(workspace, count) do
+    for index <- 1..count do
+      git = Path.join([workspace, "repo#{index}", ".git"])
+      File.mkdir_p!(Path.join(git, "hooks"))
+      File.write!(Path.join(git, "config"), "")
+      File.write!(Path.join(git, "HEAD"), "ref: refs/heads/main\n")
+    end
+
     :ok
   end
 

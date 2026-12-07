@@ -266,7 +266,7 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
 
         assert {:ok, argv} = Bubblewrap.wrap_argv(policy, ["/bin/sh", "-c", "echo 'hi'; exit 3"])
 
-        assert workspace in argv
+        assert workspace in file_options(argv)
         assert Enum.take(argv, -4) == ["--", "/bin/sh", "-c", "echo 'hi'; exit 3"]
       end
     end
@@ -279,6 +279,13 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
     end
   end
 
+  # The NUL-separated options `bwrap` reads from the file named after the script.
+  defp file_options(argv) do
+    [_marker, file | _] = Enum.drop_while(argv, &(&1 != "minga-sandbox"))
+    on_exit(fn -> File.rm(file) end)
+    file |> File.read!() |> String.split(<<0>>)
+  end
+
   describe "paths and commands with quotes" do
     test "stay single argv elements, so nothing needs shell escaping" do
       if Bubblewrap.available?() do
@@ -288,7 +295,7 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
 
         assert {:ok, argv} = Bubblewrap.wrap_argv(policy, ["/bin/sh", "-c", "echo 'hello world'"])
 
-        assert workspace in argv
+        assert workspace in file_options(argv)
         assert Enum.take(argv, -3) == ["/bin/sh", "-c", "echo 'hello world'"]
       end
     end

@@ -52,6 +52,16 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
     output
   end
 
+  # Only what the scan looks for, which is much faster than `git init` a few hundred times.
+  defp make_repositories(workspace, count) do
+    for index <- 1..count do
+      git = Path.join([workspace, "repo#{index}", ".git"])
+      File.mkdir_p!(Path.join(git, "hooks"))
+      File.write!(Path.join(git, "config"), "")
+      File.write!(Path.join(git, "HEAD"), "ref: refs/heads/main\n")
+    end
+  end
+
   defp unique_name, do: :"placeholders_#{System.unique_integer([:positive])}"
 
   defp wait_for(path), do: wait_until(fn -> File.exists?(path) end)
@@ -285,6 +295,38 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       assert SandboxPlaceholders.sweep() == []
     end
 
+    test "a sandbox nobody holds a placeholder for any more keeps it while it runs", ctx do
+      policy = policy!(ctx.workspace)
+      config = Path.join(ctx.workspace, ".minga.exs")
+
+      command =
+        "touch started; while [ ! -e go ]; do sleep 0.02; done; echo x > .minga.exs; echo rc=$?"
+
+      {:ok, [executable | args]} = Bubblewrap.wrap_argv(policy, ["/bin/sh", "-c", command])
+
+      port =
+        Port.open({:spawn_executable, executable}, [
+          :binary,
+          :exit_status,
+          :stderr_to_stdout,
+          args: args,
+          cd: ctx.workspace
+        ])
+
+      wait_for(Path.join(ctx.workspace, "started"))
+
+      # What another Minga, or a command that outlived its caller, looks like: running, with no holder.
+      SandboxPlaceholders.release()
+
+      assert config in SandboxPlaceholders.sweep()
+      File.write!(Path.join(ctx.workspace, "go"), "")
+      assert_receive {^port, {:data, output}}, 5_000
+      assert output =~ "Read-only file system" or output =~ "rc=1" or output =~ "Is a directory"
+      assert_receive {^port, {:exit_status, 0}}, 5_000
+
+      wait_until(fn -> not File.exists?(config) end)
+    end
+
     test "a placeholder recorded by a Minga that is gone is removed at startup", ctx do
       journal = Path.join(ctx.base, "journal")
       leftover = Path.join(ctx.workspace, ".minga.exs")
@@ -306,6 +348,46 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       refute File.exists?(redirect)
       assert File.exists?(Path.join(kept, "mine"))
       refute File.exists?(Path.join(journal, "999999999"))
+    end
+  end
+
+  describe "projects with many repositories" do
+    # The kernel's limit for one argument, which the whole `bwrap` command line used to be.
+    @max_arg_strlen 131_072
+
+    test "a command line past the kernel's limit still starts, and the protection holds", ctx do
+      make_repositories(ctx.workspace, 250)
+      policy = policy!(ctx.workspace)
+
+      assert policy |> Bubblewrap.build_args() |> Enum.map(&(byte_size(&1) + 1)) |> Enum.sum() >
+               @max_arg_strlen
+
+      output =
+        run(
+          "echo x > repo250/.git/hooks/pre-commit; echo hook=$?; echo x >> repo1/.git/config; echo cfg=$?; " <>
+            "echo x > repo99/.git/commondir; echo dir=$?; mv repo7 moved; echo mv=$?; echo ok > fine && echo fine",
+          ctx.workspace,
+          policy
+        )
+
+      for check <- ~w(hook cfg dir mv), do: assert(output =~ "#{check}=1", check)
+      assert output =~ "fine"
+      assert SandboxPlaceholders.sweep() == []
+      refute File.exists?(Path.join(ctx.workspace, "repo99/.git/commondir"))
+    end
+
+    test "more mounts than bwrap accepts refuses the command and says why", ctx do
+      make_repositories(ctx.workspace, 400)
+
+      assert {:error, message} =
+               Shell.execute("touch ran", ctx.workspace, 20,
+                 sandbox: policy!(ctx.workspace),
+                 sandbox_backend: Bubblewrap
+               )
+
+      assert message =~ "bwrap accepts at most 9000"
+      refute File.exists?(Path.join(ctx.workspace, "ran"))
+      assert SandboxPlaceholders.sweep() == []
     end
   end
 

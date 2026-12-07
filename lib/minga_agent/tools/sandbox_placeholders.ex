@@ -2,7 +2,7 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
   @moduledoc """
   Owns the placeholders the Linux sandbox puts on the host for protected paths that do not exist yet.
 
-  Bubblewrap can only keep a path from being created by mounting something on it, which needs something to mount on. Removing that from the host detaches the mount in every running sandbox that has it, and the command there can then create the path. So one process counts who uses each placeholder: a command claims the ones it mounts before it starts and releases them when it has ended, and the process monitors the caller so a caller that dies releases too. A placeholder is removed only when nobody holds it and no running `bwrap` on this machine (also one started by another Minga, or one that outlived its caller) still names it. Claude Code's sandbox runtime defers its cleanup the same way while a sandbox is active.
+  Bubblewrap can only keep a path from being created by mounting something on it, which needs something to mount on. Removing that from the host detaches the mount in every running sandbox that has it, and the command there can then create the path. So one process counts who uses each placeholder: a command claims the ones it mounts before it starts and releases them when it has ended, and the process monitors the caller so a caller that dies releases too. A placeholder is removed only when nobody holds it and no running `bwrap` has it mounted (a sandbox started by another Minga, or one that outlived its caller). Claude Code's sandbox runtime defers its cleanup the same way while a sandbox is active.
 
   A placeholder is an empty directory, which Git ignores, except where Git insists on reading a file: `commondir` holds `.` (the directory is its own common directory) and `config.worktree` is empty.
 
@@ -23,6 +23,7 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
            journal_dir: String.t(),
            records: %{String.t() => entry()},
            monitors: %{pid() => reference()},
+           files: %{pid() => [String.t()]},
            retry: reference() | nil
          }
 
@@ -41,17 +42,22 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
   """
   @spec claim(GenServer.server(), [String.t()], [String.t()]) :: [String.t()]
   def claim(server \\ __MODULE__, paths, roots),
-    do: GenServer.call(server, {:claim, paths, roots})
+    do: GenServer.call(server, {:claim, paths, roots}, :infinity)
+
+  @doc "Deletes `file` when the calling process releases or exits, in case the command that was to delete it never ran."
+  @spec discard_on_release(GenServer.server(), String.t()) :: :ok
+  def discard_on_release(server \\ __MODULE__, file),
+    do: GenServer.call(server, {:discard_on_release, file}, :infinity)
 
   @doc "Releases everything the calling process holds, removing placeholders nobody else uses."
   @spec release(GenServer.server()) :: :ok
   def release(server \\ __MODULE__) do
-    if GenServer.whereis(server), do: GenServer.call(server, :release), else: :ok
+    if GenServer.whereis(server), do: GenServer.call(server, :release, :infinity), else: :ok
   end
 
   @doc "Removes every placeholder nobody uses now, and returns the ones that remain."
   @spec sweep(GenServer.server()) :: [String.t()]
-  def sweep(server \\ __MODULE__), do: GenServer.call(server, :sweep)
+  def sweep(server \\ __MODULE__), do: GenServer.call(server, :sweep, :infinity)
 
   @doc """
   The placeholders needed so that none of `paths` can be created below `roots`, given the ones already `known`.
@@ -77,7 +83,7 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
       end)
 
     SandboxGit.create_cache()
-    state = %{journal_dir: journal_dir, records: %{}, monitors: %{}, retry: nil}
+    state = %{journal_dir: journal_dir, records: %{}, monitors: %{}, files: %{}, retry: nil}
     {:ok, state, {:continue, :recover}}
   end
 
@@ -107,6 +113,11 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
     {:reply, Enum.map(wanted, &elem(&1, 0)), monitor(state, caller)}
   end
 
+  def handle_call({:discard_on_release, file}, {caller, _tag}, state) do
+    files = Map.update(state.files, caller, [file], &[file | &1])
+    {:reply, :ok, monitor(%{state | files: files}, caller)}
+  end
+
   def handle_call(:release, {caller, _tag}, state), do: {:reply, :ok, drop_holder(state, caller)}
 
   def handle_call(:sweep, _from, state) do
@@ -132,13 +143,15 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
   defp drop_holder(state, pid) do
     {ref, monitors} = Map.pop(state.monitors, pid)
     if ref, do: Process.demonitor(ref, [:flush])
+    {files, remaining} = Map.pop(state.files, pid, [])
+    Enum.each(files, &File.rm/1)
 
     records =
       Map.new(state.records, fn {path, record} ->
         {path, %{record | holders: MapSet.delete(record.holders, pid)}}
       end)
 
-    sweep_records(%{state | records: records, monitors: monitors})
+    sweep_records(%{state | records: records, monitors: monitors, files: remaining})
   end
 
   # ── Removal ──────────────────────────────────────────────────────────────
@@ -163,28 +176,42 @@ defmodule MingaAgent.Tools.SandboxPlaceholders do
 
   defp schedule_retry(state, _needed), do: state
 
-  # The paths a running `bwrap` has on its command line.
+  # The paths a running sandbox has something mounted on. Its first process is a `bwrap` inside the sandbox's own mount
+  # namespace, so reading the `bwrap` processes is enough, whatever they were started with.
   @spec mounted_by_a_sandbox([String.t()]) :: [String.t()]
   defp mounted_by_a_sandbox([]), do: []
 
   defp mounted_by_a_sandbox(paths) do
-    arguments =
-      "/proc/[0-9]*/cmdline"
+    mounted =
+      "/proc/[0-9]*"
       |> Path.wildcard()
-      |> Enum.reduce(MapSet.new(), &add_sandbox_arguments/2)
+      |> Enum.filter(&(File.read(Path.join(&1, "comm")) == {:ok, "bwrap\n"}))
+      |> Enum.reduce(MapSet.new(), &add_mount_points/2)
 
-    Enum.filter(paths, &MapSet.member?(arguments, &1))
+    Enum.filter(paths, &MapSet.member?(mounted, &1))
   end
 
-  @spec add_sandbox_arguments(String.t(), MapSet.t(String.t())) :: MapSet.t(String.t())
-  defp add_sandbox_arguments(cmdline, acc) do
-    with {:ok, contents} <- File.read(cmdline),
-         [program | args] <- :binary.split(contents, <<0>>, [:global]),
-         "bwrap" <- Path.basename(program) do
-      Enum.into(args, acc)
-    else
-      _other -> acc
+  # The fifth field of `mountinfo` is the mount point. While `bwrap` is still setting up it is below `/newroot`.
+  @spec add_mount_points(String.t(), MapSet.t(String.t())) :: MapSet.t(String.t())
+  defp add_mount_points(process, acc) do
+    case File.read(Path.join(process, "mountinfo")) do
+      {:ok, contents} ->
+        contents
+        |> String.split("\n", trim: true)
+        |> Enum.reduce(acc, fn line, acc ->
+          point = line |> String.split(" ") |> Enum.at(4) |> unescape_mount_point()
+          MapSet.put(acc, String.replace_prefix(point, "/newroot/", "/"))
+        end)
+
+      {:error, _reason} ->
+        acc
     end
+  end
+
+  # `mountinfo` writes space, tab, newline and backslash as octal escapes.
+  @spec unescape_mount_point(String.t()) :: String.t()
+  defp unescape_mount_point(point) do
+    Regex.replace(~r/\\([0-7]{3})/, point, fn _all, octal -> <<String.to_integer(octal, 8)>> end)
   end
 
   # ── Files ────────────────────────────────────────────────────────────────

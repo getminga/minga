@@ -14,6 +14,8 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
 
   Unless the network or all Unix sockets are allowed, a seccomp filter (see `Seccomp`) also refuses `socket(AF_UNIX, ...)`, so a command cannot reach D-Bus, Docker or X11 through a socket file. `allow_unix_sockets` names paths, which seccomp cannot see, so it is ignored here, as in Claude Code's runtime. `bwrap` takes the filter on a file descriptor, which only a shell can open for it: a short script writes the filter to a private temporary file, opens it as descriptor 3, deletes it and becomes `bwrap`, so nothing a sandboxed command can write is ever read as the filter.
 
+  Every option goes to `bwrap` in a file (`--args`, NUL-separated), which the same script opens as descriptor 4 and deletes. Only the command stays on the command line, so a project with many repositories cannot push it past the kernel's limit for one argument. Claude Code's runtime does this when the line would not fit. `bwrap` still accepts at most 9000 arguments, file included (about 3000 mounts), so a policy past that is refused with the reason and nothing runs.
+
   The environment is cleared and rebuilt from `SandboxPolicy.child_env/1`. Every argument is passed as its own argv element, so paths and values containing spaces or quotes cannot change the command. `allow_mach_lookup` is a macOS setting and is ignored here.
   """
 
@@ -23,6 +25,9 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   alias MingaAgent.Tools.SandboxPlaceholders
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.SandboxTemp
+
+  # bwrap's cap on parsed arguments, the command line and the `--args` file together.
+  @max_bwrap_args 9000
 
   @impl true
   @spec available?() :: boolean()
@@ -40,9 +45,39 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
         with :ok <- SandboxTemp.ensure_all(policy.scratch_paths, policy.home),
              {:ok, filter} <- filter(policy) do
           placeholders = SandboxPlaceholders.claim(protected(policy), destinations(policy))
-          bwrap_argv = [bwrap | plan(policy, bwrap, placeholders)] ++ ["--" | argv]
-          {:ok, launch(bwrap_argv, filter)}
+          wrap_planned(policy, bwrap, plan(policy, bwrap, placeholders), filter, argv)
         end
+    end
+  end
+
+  @spec wrap_planned(SandboxPolicy.t(), String.t(), [String.t()], binary() | nil, [String.t()]) ::
+          {:ok, [String.t(), ...]} | {:error, term()}
+  defp wrap_planned(policy, bwrap, options, filter, argv) do
+    # `bwrap --args 4 -- argv...` are the words that stay on the command line.
+    count = length(options) + length(argv) + 4
+
+    if count > @max_bwrap_args do
+      {:error,
+       "this project needs #{count} bwrap arguments and bwrap accepts at most #{@max_bwrap_args}. " <>
+         "Each repository inside the project adds its hooks and settings to protect; run from a directory " <>
+         "with fewer repositories in it."}
+    else
+      with {:ok, file} <- write_args(policy, options) do
+        {:ok, launch([bwrap, "--args", "4", "--" | argv], file, filter)}
+      end
+    end
+  end
+
+  # Beside the temporary directory, never inside it: no sandboxed command may write what `bwrap` is told to do.
+  @spec write_args(SandboxPolicy.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
+  defp write_args(%SandboxPolicy{scratch_paths: scratch_paths, home: home}, options) do
+    dir = (List.first(scratch_paths) || SandboxTemp.path(home)) <> "-args"
+    file = Path.join(dir, "#{System.pid()}-#{System.unique_integer([:positive])}")
+
+    with :ok <- SandboxTemp.ensure(dir, home),
+         :ok <- SandboxPlaceholders.discard_on_release(file),
+         :ok <- File.write(file, Enum.map(options, &[&1, 0]), [:exclusive]) do
+      {:ok, file}
     end
   end
 
@@ -220,12 +255,13 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   # These mounts go last so nothing above can undo them.
   @spec protect_mounts([String.t()], [String.t()]) :: [String.t()]
   defp protect_mounts(protected, placeholders) do
-    present = Enum.filter(protected -- placeholders, &present?/1)
+    placeheld = MapSet.new(placeholders)
+    present = Enum.filter(protected, &(not MapSet.member?(placeheld, &1) and present?(&1)))
 
     (present ++ placeholders)
     |> by_depth()
     |> Enum.flat_map(fn path ->
-      [if(path in placeholders, do: "--ro-bind", else: "--ro-bind-try"), path, path]
+      [if(MapSet.member?(placeheld, path), do: "--ro-bind", else: "--ro-bind-try"), path, path]
     end)
   end
 
@@ -300,23 +336,32 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
     if unix_filter?(policy), do: Seccomp.unix_socket_filter(), else: {:ok, nil}
   end
 
-  # `sh -c SCRIPT minga-sandbox bwrap ARGS...` opens the filter as descriptor 3 and then becomes `bwrap`.
-  # Without a filter `bwrap` is started directly.
-  @spec launch([String.t(), ...], binary() | nil) :: [String.t(), ...]
-  defp launch(bwrap_argv, nil), do: bwrap_argv
+  # `sh -c SCRIPT minga-sandbox ARGSFILE bwrap --args 4 -- argv...` opens the files and then becomes `bwrap`.
+  @spec launch([String.t(), ...], String.t(), binary() | nil) :: [String.t(), ...]
+  defp launch(bwrap_argv, file, filter),
+    do: ["/bin/sh", "-c", script(filter), "minga-sandbox", file | bwrap_argv]
 
-  defp launch(bwrap_argv, filter),
-    do: ["/bin/sh", "-c", script(filter), "minga-sandbox" | bwrap_argv]
-
-  @spec script(binary()) :: String.t()
+  @spec script(binary() | nil) :: String.t()
   defp script(filter) do
+    filter_part(filter) <>
+      """
+      exec 4< "$1" || exit 126
+      rm -f "$1"
+      shift
+      exec "$@"
+      """
+  end
+
+  @spec filter_part(binary() | nil) :: String.t()
+  defp filter_part(nil), do: ""
+
+  defp filter_part(filter) do
     """
     d=$(mktemp -d) || exit 126
     printf '#{Seccomp.printf_format(filter)}' > "$d/filter" || exit 126
     exec 3< "$d/filter" || exit 126
     rm -f "$d/filter"
     rmdir "$d"
-    exec "$@"
     """
   end
 
