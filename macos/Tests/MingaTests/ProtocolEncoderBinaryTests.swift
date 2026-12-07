@@ -1311,7 +1311,7 @@ struct EncoderAgentToolApprovalTests {
     @Test("all decisions encode the immutable IDs in session request tool order")
     func approvalLayout() throws {
         let decisions: [(AgentApprovalDecision, UInt8)] = [
-            (.approve, 1), (.approveSession, 2), (.approveTurn, 3), (.reject, 4)
+            (.approve, 1), (.approveSession, 2), (.approveTurn, 3), (.reject, 4), (.approveRuleSession, 5), (.approveRuleProject, 6)
         ]
         for (decision, rawValue) in decisions {
             let payload = captureFrame {

@@ -168,6 +168,19 @@ public enum NotificationLevel: Sendable, Equatable {
     }
 }
 
+/// Semantic tool-approval decisions; wire values belong to the generated protocol.
+/// The BEAM names the decision each approval card control sends, and the frontend sends it back unchanged.
+public enum AgentApprovalDecision: Equatable, Sendable {
+    case approve
+    case approveSession
+    case approveTurn
+    case reject
+    /// Trust the rule the displayed card names (a program and subcommand, with its access) for this session.
+    case approveRuleSession
+    /// Trust the rule the displayed card names in every later session in this project.
+    case approveRuleProject
+}
+
 /// Namespace for all binary protocol data types decoded from the BEAM.
 public enum Wire {
 
@@ -2292,6 +2305,33 @@ public enum Wire {
         }
     }
 
+    /// One control on an approval card, authored by the BEAM: the key that answers the card, the decision the control sends, and its words.
+    public struct ApprovalAction: Equatable, Sendable {
+        public let key: String
+        public let decision: AgentApprovalDecision
+        public let label: String
+
+        public init(key: String, decision: AgentApprovalDecision, label: String) {
+            self.key = key
+            self.decision = decision
+            self.label = label
+        }
+    }
+
+    /// What an approval card asks for and the controls that answer it, all authored by the BEAM.
+    /// `accessLines` say what the call needs beyond the sandbox's defaults, `ruleText` names the trust rule a rule decision grants (empty when none is offered), and `actions` are the card's controls in display order.
+    public struct ApprovalOffer: Equatable, Sendable {
+        public let accessLines: [String]
+        public let ruleText: String
+        public let actions: [ApprovalAction]
+
+        public init(accessLines: [String], ruleText: String, actions: [ApprovalAction]) {
+            self.accessLines = accessLines
+            self.ruleText = ruleText
+            self.actions = actions
+        }
+    }
+
     /// A chat message from gui_agent_transcript, with a stable BEAM-assigned ID.
     public struct ChatMessage: Sendable {
         /// Stable uint32 ID assigned by the BEAM. Persists across streaming updates.
@@ -2320,7 +2360,7 @@ public enum Wire {
         case toolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, result: String, previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
         /// Tool call with pre-styled result runs from tree-sitter.
         case styledToolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, resultLines: [[StyledTextRun]], previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
-        case approvalToolCall(name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String])
+        case approvalToolCall(name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String], offer: ApprovalOffer)
         case system(text: String, isError: Bool)
         case usage(input: UInt32, output: UInt32, cacheRead: UInt32, cacheWrite: UInt32, costMicros: UInt32)
     }

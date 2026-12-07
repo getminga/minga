@@ -45,14 +45,8 @@ nonisolated public enum FrontendActionComposition {
     }
     public static func outbound(_ action: AgentApprovalCard.Action) -> OutboundAction {
         switch action {
-        case .approve(let sessionId, let requestId, let toolCallId):
-            .agentToolApproval(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: .approve)
-        case .trustSession(let sessionId, let requestId, let toolCallId):
-            .agentToolApproval(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: .approveSession)
-        case .trustTurn(let sessionId, let requestId, let toolCallId):
-            .agentToolApproval(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: .approveTurn)
-        case .deny(let sessionId, let requestId, let toolCallId):
-            .agentToolApproval(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: .reject)
+        case .decide(let sessionId, let requestId, let toolCallId, let decision):
+            .agentToolApproval(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: decision)
         case .openActMenu(let sessionId, let requestId, let toolCallId):
             .actMenuTarget(.approval(sessionID: sessionId, requestID: requestId, toolCallID: toolCallId))
         }

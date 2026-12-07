@@ -73,13 +73,6 @@ nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
     case discarded = 0
     case active = 1
 }
-/// Semantic tool-approval decisions; wire values belong to the generated protocol.
-nonisolated public enum AgentApprovalDecision: Equatable, Sendable {
-    case approve
-    case approveSession
-    case approveTurn
-    case reject
-}
 
 
 /// Every event the native frontend can send to the BEAM.

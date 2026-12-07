@@ -5035,10 +5035,54 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
             previewLines.append(line)
             approvalPos += 2 + lineLen
         }
-        return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .approvalToolCall(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines)), nextOffset: approvalPos)]
+        let offer = try decodeApprovalOffer(data: data, pos: &approvalPos, end: end)
+        return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .approvalToolCall(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer)), nextOffset: approvalPos)]
 
     default:
         throw ProtocolDecodeError.malformed
+    }
+}
+
+/// Reads what an approval card asks for and its controls, all authored by the BEAM: access lines, the rule text, then each action's key, decision byte and label.
+/// A missing key or a decision byte the protocol does not define is malformed, so the card never shows a control that sends nothing the BEAM accepts.
+private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int) throws -> Wire.ApprovalOffer {
+    guard end >= pos + 2 else { throw ProtocolDecodeError.malformed }
+    let accessCount = Int(try readU16(data, pos))
+    pos += 2
+    var accessLines: [String] = []
+    try FrameDecodeAccounting.reserve(.arrayEntries, accessCount)
+    accessLines.reserveCapacity(accessCount)
+    for _ in 0..<accessCount {
+        accessLines.append(try readRequiredString16(data: data, pos: &pos, end: end))
+    }
+    let ruleText = try readRequiredString16(data: data, pos: &pos, end: end)
+    guard end >= pos + 1 else { throw ProtocolDecodeError.malformed }
+    let actionCount = Int(data[pos])
+    pos += 1
+    var actions: [Wire.ApprovalAction] = []
+    try FrameDecodeAccounting.reserve(.arrayEntries, actionCount)
+    actions.reserveCapacity(actionCount)
+    for _ in 0..<actionCount {
+        let key = try readString8(data: data, pos: &pos, end: end)
+        guard !key.isEmpty, end >= pos + 1 else { throw ProtocolDecodeError.malformed }
+        let decision = try approvalDecision(wire: data[pos])
+        pos += 1
+        let label = try readRequiredString16(data: data, pos: &pos, end: end)
+        actions.append(Wire.ApprovalAction(key: key, decision: decision, label: label))
+    }
+    return Wire.ApprovalOffer(accessLines: accessLines, ruleText: ruleText, actions: actions)
+}
+
+/// The semantic decision for a wire `agent_approval_decision` byte; 0 and unknown values are malformed.
+private func approvalDecision(wire byte: UInt8) throws -> AgentApprovalDecision {
+    switch GeneratedProtocol.AgentApprovalDecision(rawValue: byte) {
+    case .approve: .approve
+    case .approveSession: .approveSession
+    case .approveTurn: .approveTurn
+    case .reject: .reject
+    case .approveRuleSession: .approveRuleSession
+    case .approveRuleProject: .approveRuleProject
+    default: throw ProtocolDecodeError.malformed
     }
 }
 

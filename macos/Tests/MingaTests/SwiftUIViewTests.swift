@@ -1131,6 +1131,14 @@ struct StatusBarViewViewTests {
 @Suite("AgentChatView View Structure")
 struct AgentChatViewTests {
 
+    /// The standard card's actions as the BEAM sends them.
+    private static let standardApprovalOffer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: [
+        .init(key: "y", decision: .approve, label: "Approve once"),
+        .init(key: "a", decision: .approveSession, label: "Always for this session"),
+        .init(key: "t", decision: .approveTurn, label: "This turn"),
+        .init(key: "n", decision: .reject, label: "Deny")
+    ])
+
     @MainActor private func chatState(messages: [ChatMessageEntry] = []) -> AgentChatState {
         let state = AgentChatState()
         state.visible = true
@@ -1384,7 +1392,7 @@ struct AgentChatViewTests {
     @MainActor func approvalButtonsKeepDisplayedIdentity() throws {
         let spy = SpyEncoder()
         let state = chatState(messages: [
-            .approvalToolCall(id: 1, name: "shell", summary: "git diff --cached", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["git diff --cached"])
+            .approvalToolCall(id: 1, name: "shell", summary: "git diff --cached", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["git diff --cached"], offer: Self.standardApprovalOffer)
         ])
         state.promptMode = .insert
         state.prompt = "unfinished draft"
@@ -1397,7 +1405,7 @@ struct AgentChatViewTests {
         // Keep the rendered closures, then switch to a different session whose
         // pending tool has the same tool-call ID. Current state cannot retarget them.
         state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 2, content: .approvalToolCall(name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: []))
+            Wire.ChatMessage(beamId: 2, content: .approvalToolCall(name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: [], offer: Self.standardApprovalOffer))
         ])
 
         func tap(_ title: String) throws {
@@ -1407,10 +1415,10 @@ struct AgentChatViewTests {
             try button.tap()
         }
 
-        try tap("Approve (y)")
-        try tap("Trust for session (a)")
-        try tap("Trust for this turn (t)")
-        try tap("Deny (n)")
+        try tap("[y] Approve once")
+        try tap("[a] Always for this session")
+        try tap("[t] This turn")
+        try tap("[n] Deny")
 
         #expect(spy.actions == [
             .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .approve),
@@ -1423,10 +1431,64 @@ struct AgentChatViewTests {
         #expect(state.promptMode == .insert)
     }
 
+    @Test("A shell trust-rule card draws its access lines and the BEAM's actions in order, each sending its own decision")
+    @MainActor func ruleApprovalCardDrawsTheOffer() throws {
+        let spy = SpyEncoder()
+        let offer = Wire.ApprovalOffer(
+            accessLines: ["Network access", "Why: read the pull request"],
+            ruleText: "`gh pr view` with network",
+            actions: [
+                .init(key: "y", decision: .approve, label: "Approve once"),
+                .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session"),
+                .init(key: "a", decision: .approveRuleProject, label: "Always for this project"),
+                .init(key: "n", decision: .reject, label: "Deny")
+            ]
+        )
+        let state = chatState(messages: [
+            .approvalToolCall(id: 1, name: "shell", summary: "Run `gh pr view 42`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ gh pr view 42"], offer: offer)
+        ])
+
+        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+            .environment(\.themeColors, ThemeColors())
+        let body = try sut.inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Network access"))
+        #expect(strings.contains("Why: read the pull request"))
+
+        let buttons = body.findAll(ViewType.Button.self)
+        let titles = buttons.compactMap { try? $0.labelView().text().string() }
+        // The labels are drawn verbatim, backticks included, in the BEAM's order.
+        #expect(titles == ["[y] Approve once", "[l] Trust `gh pr view` with network for this session", "[a] Always for this project", "[n] Deny"])
+        for button in buttons { try button.tap() }
+
+        #expect(spy.actions == [
+            .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .approve),
+            .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .approveRuleSession),
+            .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .approveRuleProject),
+            .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .reject)
+        ])
+        #expect(spy.keyPressCalls.isEmpty)
+    }
+
+    @Test("An approval card with no access lines draws nothing for them, and one with no actions draws no buttons")
+    @MainActor func approvalCardDrawsOnlyWhatTheOfferCarries() throws {
+        let state = chatState(messages: [
+            .approvalToolCall(id: 1, name: "shell", summary: "Run `ls`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ ls"], offer: Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: []))
+        ])
+        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let body = try sut.inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Run `ls`?"))
+        #expect(strings.contains("$ ls"))
+        let titles = body.findAll(ViewType.Button.self).compactMap { try? $0.labelView().text().string() }
+        #expect(!titles.contains { $0.hasPrefix("[") })
+    }
+
     @Test("An approval card's title is the BEAM's question, with no words of the frontend's and no raw tool name")
     @MainActor func approvalCardTitleIsTheQuestion() throws {
         let state = chatState(messages: [
-            .approvalToolCall(id: 1, name: "write_file", summary: "Write ./notes.txt?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 1, previewLines: ["+hello"])
+            .approvalToolCall(id: 1, name: "write_file", summary: "Write ./notes.txt?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 1, previewLines: ["+hello"], offer: Self.standardApprovalOffer)
         ])
 
         let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
@@ -1441,7 +1503,7 @@ struct AgentChatViewTests {
     @Test("An approval card draws every line of a command: a long or many-line command makes the card taller, and is never cut")
     @MainActor func approvalCardDrawsTheWholeCommand() throws {
         func cardHeight(_ lines: [String]) -> CGFloat {
-            let card = AgentApprovalCard(name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: lines, sendAction: nil)
+            let card = AgentApprovalCard(name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: lines, offer: Self.standardApprovalOffer, sendAction: nil)
                 .environment(\.themeColors, ThemeColors())
                 .frame(width: 480)
             return NSHostingView(rootView: card).fittingSize.height
@@ -1457,7 +1519,7 @@ struct AgentChatViewTests {
         #expect(cardHeight([long]) >= oneLine + 6 * rowHeight)
 
         let state = chatState(messages: [
-            .approvalToolCall(id: 1, name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: [long, "cwd: /tmp/project"])
+            .approvalToolCall(id: 1, name: "shell", summary: "Run `echo`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: [long, "cwd: /tmp/project"], offer: Self.standardApprovalOffer)
         ])
         let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
