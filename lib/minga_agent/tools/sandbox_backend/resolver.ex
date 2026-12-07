@@ -307,9 +307,10 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   defp select_named(Bubblewrap), do: check_available(Bubblewrap, "bwrap (Bubblewrap)")
   defp select_named(SandboxExec), do: check_available(SandboxExec, "sandbox-exec")
 
-  defp select_named(backend)
-       when backend == @test_backend and is_atom(backend) and backend != nil,
-       do: check_test_backend(backend)
+  # Only a test build configures a test backend; defining this clause without one would be a guard that can never match.
+  if @test_backend do
+    defp select_named(@test_backend), do: check_test_backend(@test_backend)
+  end
 
   defp select_named(backend),
     do: {:error, :not_a_backend, "#{inspect(backend)} is not a sandbox backend"}
