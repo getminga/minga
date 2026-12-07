@@ -38,6 +38,7 @@ defmodule MingaEditor.StatusBar.Data do
   alias MingaEditor.Editing
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Shell.Traditional.Modeline
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
@@ -132,7 +133,12 @@ defmodule MingaEditor.StatusBar.Data do
       end
 
     status = %{status | file: %{status.file | name: name}, dirty?: false}
-    %{data | common: %{common | status: status, compact_file_name: nil}, content: content}
+
+    %{
+      data
+      | common: %{common | status: status, compact_file_name: nil, result_list_hint: nil},
+        content: content
+    }
   end
 
   defp with_tasks_focus(%__MODULE__{} = data, _focus_owner), do: data
@@ -168,10 +174,22 @@ defmodule MingaEditor.StatusBar.Data do
     common = build_common_data(state, buf, filename)
 
     %__MODULE__{
-      common: %{common | compact_file_name: compact, source_caret?: is_pid(buf)},
+      common: %{
+        common
+        | compact_file_name: compact,
+          source_caret?: is_pid(buf),
+          result_list_hint: result_list_hint(state, buf)
+      },
       content: %StatusBuffer{}
     }
   end
+
+  @spec result_list_hint(EditorState.t() | map(), pid() | nil) ::
+          ResultListWorkflow.discovery() | nil
+  defp result_list_hint(%EditorState{} = state, buffer) when is_pid(buffer),
+    do: ResultListWorkflow.discovery(state, buffer)
+
+  defp result_list_hint(_state, _buffer), do: nil
 
   @spec build_focused_buffer_data(
           EditorState.t() | map(),
@@ -936,6 +954,7 @@ defmodule MingaEditor.StatusBar.Data do
       safe_mode: status.safe_mode?,
       file_name: status.file.name,
       compact_file_name: common.compact_file_name,
+      result_list_hint: common.result_list_hint,
       filetype: status.file.filetype,
       dirty_marker: if(status.dirty?, do: " ● ", else: ""),
       cursor_line: status.cursor.line,

@@ -2816,8 +2816,24 @@ frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch7_act_picker.dc.html", tui = "Batch7_act_picker.dc.html" }
 exits = [
+  { key = "V j j g.", click = "drag three rows, then right-click the selection", to = "files.file_list.selection", note = "act on the selected rows" },
   { key = "g.", click = "right-click", to = "minga.act_menu", note = "acts on the row or the selection" },
   { key = "↩", click = "a row", to = "edit.plain" },
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "files.file_list.selection"
+journey = "files"
+title = "*file-list*: Act menu on three selected exported file paths"
+surfaces = ["buffer:file_list", "act_menu"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch7_act_picker.dc.html", tui = "Batch7_act_picker.dc.html" }
+exits = [
+  { key = "esc", click = "close", to = "files.file_list", note = "keeps the selected rows" },
+  { key = "↩", click = "Open 3 files", to = "edit.plain" },
+  { key = "Q", click = "Send 3 to quickfix", to = "search.quickfix" },
 ]

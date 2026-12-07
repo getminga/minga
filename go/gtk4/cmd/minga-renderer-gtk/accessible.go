@@ -3,6 +3,21 @@ package main
 /*
 #cgo pkg-config: gtk4
 #include "accessible.h"
+
+// Query the same native accessible text interface that assistive technology uses.
+static GBytes *minga_accessible_editor_contents(uintptr_t widget, int *first, int *last) {
+    GtkAccessibleText *text = GTK_ACCESSIBLE_TEXT((GtkWidget *) widget);
+    GtkAccessibleTextInterface *iface = GTK_ACCESSIBLE_TEXT_GET_IFACE(text);
+    gsize count = 0;
+    GtkAccessibleTextRange *ranges = NULL;
+    *first = *last = -1;
+    if (iface->get_selection(text, &count, &ranges) && count > 0) {
+        *first = ranges[0].start;
+        *last = ranges[0].start + ranges[0].length;
+    }
+    g_free(ranges);
+    return iface->get_contents(text, 0, G_MAXUINT);
+}
 */
 import "C"
 
@@ -26,6 +41,16 @@ func newAccessibleEditor() *gtk.DrawingArea {
 func updateAccessibleEditor(view *gtk.DrawingArea, name, text string, caret, first, last int) {
 	C.minga_accessible_editor_update(C.uintptr_t(view.Object.Native()), (*C.char)(unsafe.Pointer(unsafe.StringData(name))), C.size_t(len(name)), (*C.char)(unsafe.Pointer(unsafe.StringData(text))), C.size_t(len(text)), C.uint(caret), C.int(first), C.int(last))
 	runtime.KeepAlive(view)
+}
+
+func accessibleEditorContents(view *gtk.DrawingArea) (string, int, int) {
+	var first, last C.int
+	bytes := C.minga_accessible_editor_contents(C.uintptr_t(view.Object.Native()), &first, &last)
+	defer C.g_bytes_unref(bytes)
+	var size C.gsize
+	data := C.g_bytes_get_data(bytes, &size)
+	runtime.KeepAlive(view)
+	return C.GoStringN((*C.char)(unsafe.Pointer(data)), C.int(size)), int(first), int(last)
 }
 
 // GdkEvent is not a GObject. Pass the borrowed event directly from the controller to the input method.
