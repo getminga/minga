@@ -531,15 +531,7 @@ type keymapEntry struct {
 }
 
 func (f *frontend) keymapEntries(hardwareCode uint) []keymapEntry {
-	keys, keyvals, ok := f.window.Widget.Display().MapKeycode(hardwareCode)
-	if !ok {
-		return nil
-	}
-	entries := make([]keymapEntry, 0, len(keys))
-	for n := range min(len(keys), len(keyvals)) {
-		entries = append(entries, keymapEntry{group: keys[n].Group(), level: keys[n].Level(), keyval: keyvals[n]})
-	}
-	return entries
+	return mapKeycode(f.window.Widget.Display(), hardwareCode)
 }
 
 // chordKeyval names the key a Ctrl, Alt or Super chord matches. GTK hands us
