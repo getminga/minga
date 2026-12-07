@@ -1248,6 +1248,19 @@ defmodule MingaAgent.SessionStoreTest do
       assert loaded.memory =~ "Use concise answers"
     end
 
+    test "a save keeps the sessions folder private, even after something opened it up",
+         %{tmp_dir: dir} do
+      data = sample_data("private-folder")
+      sessions = SessionStore.sessions_dir(dir)
+
+      assert :ok = SessionStore.save(data, dir)
+      assert Bitwise.band(File.stat!(sessions).mode, 0o7777) == 0o700
+
+      File.chmod!(sessions, 0o755)
+      assert :ok = SessionStore.save(data, dir)
+      assert Bitwise.band(File.stat!(sessions).mode, 0o7777) == 0o700
+    end
+
     test "the folder a conversation works in is written to its record and read back as written",
          %{tmp_dir: dir} do
       folders = [
