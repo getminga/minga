@@ -69,7 +69,7 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
         {:ok, rows(ctx, files), Map.put(meta, :file_scope, coverage(ctx, files))}
 
       {:error, message} ->
-        sections_or_error(rows(ctx, []), message)
+        sections_or_error(rows(ctx, []), message, failed_scan(ctx))
     end
   end
 
@@ -83,8 +83,9 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
   Rows with the project's files are checked as Find file checks them. Rows of the sections alone carry no activation, so they are current while the switcher's project still is.
   """
   @spec current_fetch?(term() | nil, Source.fetch_meta() | nil, GenServer.server()) :: boolean()
-  def current_fetch?(identity, %{status: _message} = meta, project) when map_size(meta) == 1,
-    do: FileSource.current_fetch?(identity, nil, project)
+  def current_fetch?(identity, %{status: _message} = meta, project)
+      when map_size(meta) == 1 or (map_size(meta) == 2 and is_map_key(meta, :file_scope_error)),
+      do: FileSource.current_fetch?(identity, nil, project)
 
   def current_fetch?(identity, meta, project),
     do: FileSource.current_fetch?(identity, meta, project)
@@ -136,11 +137,27 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
     :exit, _ -> false
   end
 
+  # Which project scan failed, so a miss can say so: the cached inventory or the rescan with ignored files.
+  # Without a project there is no scan to report.
+  @spec failed_scan(Context.t()) :: :inventory | :with_ignored | nil
+  defp failed_scan(%Context{
+         picker_ui: %{context: %{find_file_session: _, include_ignored: true}}
+       }),
+       do: :with_ignored
+
+  defp failed_scan(%Context{picker_ui: %{context: %{find_file_session: _session}}}),
+    do: :inventory
+
+  defp failed_scan(%Context{}), do: nil
+
   # Rows of the sections alone carry no activation; `current_fetch?/3` checks them against the switcher's project.
-  @spec sections_or_error([Item.t()], String.t()) ::
+  @spec sections_or_error([Item.t()], String.t(), :inventory | :with_ignored | nil) ::
           {:ok, [Item.t()], map()} | {:error, String.t()}
-  defp sections_or_error([], message), do: {:error, message}
-  defp sections_or_error(rows, message), do: {:ok, rows, %{status: message}}
+  defp sections_or_error([], message, _scan), do: {:error, message}
+  defp sections_or_error(rows, message, nil), do: {:ok, rows, %{status: message}}
+
+  defp sections_or_error(rows, message, scan),
+    do: {:ok, rows, %{status: message, file_scope_error: {scan, message}}}
 
   @spec rows(Context.t(), [Item.t()]) :: [Item.t()]
   defp rows(%Context{pins: pins, project_root: root} = ctx, files) do
@@ -255,6 +272,18 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
   @spec empty(Empty.request()) :: Empty.t() | nil
   def empty(%{query: query, context: %{file_scope: coverage} = context}),
     do: SwitcherNextSteps.switcher_empty(query, {:project, coverage}, create_folder(context))
+
+  def empty(%{
+        query: query,
+        total: total,
+        context: %{find_file_session: session, file_scope_error: {scan, message}} = context
+      }),
+      do:
+        SwitcherNextSteps.switcher_empty(
+          query,
+          {:failed, total, session.project_root, scan, message},
+          create_folder(context)
+        )
 
   def empty(%{query: query, total: total, context: %{find_file_session: session} = context}),
     do:

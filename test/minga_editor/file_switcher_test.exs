@@ -414,6 +414,26 @@ defmodule MingaEditor.FileSwitcherTest do
              ]
     end
 
+    test "a rescan that fails says so with its reason instead of claiming the list is not ready",
+         ctx do
+      # The root disappears before the wider scan, so the scan itself fails.
+      File.rename!(ctx.root, ctx.root <> ".gone")
+      on_exit(fn -> File.rename(ctx.root <> ".gone", ctx.root) end)
+      send_keys_sync(ctx.editor, "<C-j><C-j><CR>")
+      await_picker_fetch(ctx.editor)
+      assert picker_state(ctx.editor).query == "chrome_stat_test"
+
+      model = PickerBuilder.build(Context.from_editor_state(editor_state(ctx.editor)))
+      [failure, listed, root_line] = String.split(model.empty.why, "\n")
+      assert failure =~ ~r/^Could not search ignored files: .+/
+      assert listed =~ ~r/^Searched \d+ listed files? only\.$/
+      assert root_line == "Root: #{ctx.root}"
+      refute model.empty.why =~ "not ready"
+
+      # No rescan row loops back, and with the root gone the refused Create is not offered.
+      assert Enum.map(model.items, & &1.label) == ["Search the project for chrome_stat_test"]
+    end
+
     test "Create says Open when the named file already exists", ctx do
       File.write!(path(ctx, "lib/chrome_stat_test"), "already here\n")
       send_keys_sync(ctx.editor, "<BS>t")

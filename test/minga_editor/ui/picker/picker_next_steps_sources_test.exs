@@ -190,6 +190,34 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
       assert steps(empty) == [{:create, "zz"}, {:search_project, "zz"}]
     end
 
+    test "a failed rescan says it could not search ignored files and why, and offers no retry", %{
+      root: root
+    } do
+      scope = {:failed, 2, root, :with_ignored, "Directory not found: #{root.path}"}
+      empty = SwitcherNextSteps.switcher_empty("zz", scope, "lib")
+
+      assert empty.why ==
+               "Could not search ignored files: Directory not found: #{root.path}\nSearched 2 listed files only.\nRoot: #{root.path}"
+
+      assert steps(empty) == [{:create, "lib/zz"}, {:search_project, "zz"}]
+    end
+
+    test "a failed inventory says it could not list the project's files", %{root: root} do
+      empty = SwitcherNextSteps.switcher_empty("zz", {:failed, 1, root, :inventory, "boom"}, "")
+
+      assert empty.why ==
+               "Could not list the project's files: boom\nSearched 1 listed file only.\nRoot: #{root.path}"
+    end
+
+    test "a path the project refuses gets no Create row", %{root: root} do
+      coverage = %{root: root, files: 2, ignored: :all}
+
+      for query <- ["/etc/passwd", "../outside.ex"] do
+        assert steps(SwitcherNextSteps.switcher_empty(query, {:project, coverage}, "")) ==
+                 [{:search_project, query}]
+      end
+    end
+
     test "without a project it says only open buffers were searched and never offers a project" do
       empty = SwitcherNextSteps.switcher_empty("zz", {:listed, 1, nil, :projectless})
 

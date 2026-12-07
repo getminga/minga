@@ -31,12 +31,16 @@ defmodule MingaEditor.UI.Picker.SwitcherNextSteps do
   @typedoc "What a switcher fetch searched in a project: its root, how many files and which ones."
   @type coverage :: %{root: Root.t(), files: non_neg_integer(), ignored: ignored()}
 
+  @typedoc "A project scan the switcher runs: the cached inventory, or the rescan that includes ignored files."
+  @type scan :: :inventory | :with_ignored
+
   @typedoc """
-  What the switcher searched when nothing matched: a project's files, or only the listed buffers (`count`) because the project's file list is not ready, there is no project, or the project service failed.
+  What the switcher searched when nothing matched: a project's files; only the listed rows (`count`) because the project's file list is not ready, there is no project, or the project service failed; or only the listed rows because a project scan failed with a message.
   """
   @type scope ::
           {:project, coverage()}
           | {:listed, non_neg_integer(), Root.t() | nil, availability()}
+          | {:failed, non_neg_integer(), Root.t(), scan(), String.t()}
 
   @doc "Guidance when a project has not been opened."
   @spec no_project_message() :: String.t()
@@ -93,11 +97,19 @@ defmodule MingaEditor.UI.Picker.SwitcherNextSteps do
     do:
       "Searched #{count(listed, "listed file")} only; the project's file list is not ready.\nRoot: #{path}"
 
+  defp searched({:failed, listed, %Root{path: path}, scan, message}),
+    do:
+      "#{failed_scan(scan)}: #{message}\nSearched #{count(listed, "listed file")} only.\nRoot: #{path}"
+
   defp searched({:listed, listed, _root, :projectless}),
     do: "Searched #{count(listed, "open buffer")} only.\n" <> no_project_message()
 
   defp searched({:listed, listed, _root, {:unavailable, message}}),
     do: "Searched #{count(listed, "open buffer")} only.\n" <> message
+
+  @spec failed_scan(scan()) :: String.t()
+  defp failed_scan(:with_ignored), do: "Could not search ignored files"
+  defp failed_scan(:inventory), do: "Could not list the project's files"
 
   @spec ignored_coverage(ignored()) :: String.t()
   defp ignored_coverage(:skipped), do: ". Ignored files were skipped."
@@ -106,11 +118,15 @@ defmodule MingaEditor.UI.Picker.SwitcherNextSteps do
 
   @spec switcher_rows(String.t(), scope(), String.t()) :: [Item.t()]
   defp switcher_rows(name, {:project, %{root: root, ignored: ignored}}, folder) do
-    [create_row(name, root, folder), search_row(name)] ++ ignored_rows(name, ignored)
+    create_rows(name, root, folder, [search_row(name) | ignored_rows(name, ignored)])
   end
 
   defp switcher_rows(name, {:listed, _listed, %Root{} = root, :project}, folder),
-    do: [create_row(name, root, folder), search_row(name)]
+    do: create_rows(name, root, folder, [search_row(name)])
+
+  # A failed scan is not retried from here: the user changes the query or searches the project instead.
+  defp switcher_rows(name, {:failed, _listed, %Root{} = root, _scan, _message}, folder),
+    do: create_rows(name, root, folder, [search_row(name)])
 
   defp switcher_rows(name, {:listed, _listed, _root, availability}, _folder) do
     {_guidance, rows} = next_steps(name, availability)
@@ -124,18 +140,19 @@ defmodule MingaEditor.UI.Picker.SwitcherNextSteps do
   defp ignored_rows(_name, _ignored), do: []
 
   # The row names the path it acts on. A file already there is opened, never replaced, so the row says Open.
-  @spec create_row(String.t(), Root.t(), String.t()) :: Item.t()
-  defp create_row(name, root, folder) do
+  # A path the project refuses (absolute, or outside the root) gets no row, since running it would be refused.
+  @spec create_rows(String.t(), Root.t(), String.t(), [Item.t()]) :: [Item.t()]
+  defp create_rows(name, root, folder, rest) do
     relative = create_path(name, folder)
 
     case Root.resolve_destination(root, relative) do
       {:ok, path} ->
         if File.regular?(path),
-          do: Empty.row({:create, relative}, "Open #{relative}", "existing file"),
-          else: Empty.row({:create, relative}, "Create #{relative}", "new file")
+          do: [Empty.row({:create, relative}, "Open #{relative}", "existing file") | rest],
+          else: [Empty.row({:create, relative}, "Create #{relative}", "new file") | rest]
 
       {:error, _reason} ->
-        Empty.row({:create, relative}, "Create #{relative}", "new file")
+        rest
     end
   end
 

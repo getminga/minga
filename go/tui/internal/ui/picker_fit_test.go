@@ -565,3 +565,85 @@ func TestLongProjectSearchKeepsQueryCountScopeAndFlagsAtBothWidths(t *testing.T)
 		}
 	}
 }
+
+// The switcher's no-match keeps its coverage line and its Root line, each on one row, when the drawer is short.
+// A root that fits stays whole; a longer one is cut from the left so the project's own folder stays visible.
+func TestPickerFitSwitcherNoMatchKeepsCoverageAndRoot(t *testing.T) {
+	const coverage = "Searched 1,204 files in this project. Ignored files were skipped."
+	short := "/home/me/code/ledger"
+	long := "/home/me/" + strings.Repeat("nested-folder/", 12) + "ledger"
+	labels := []string{"Create lib/ledger/search/chrome_stat_test", "Search the project for chrome_stat_test", "Search ignored files too"}
+	for _, size := range [][2]uint16{{80, 24}, {120, 40}} {
+		for _, root := range []string{short, long} {
+			for _, compact := range []bool{false, true} {
+				name := fmt.Sprintf("%dx%d root=%d compact=%v", size[0], size[1], len(root), compact)
+				model, _ := fitPicker(t, size[0], size[1], 3, 3)
+				payload := model.chrome[generated.OPGuiPicker]
+				picker := &payload.Picker
+				picker.Presentation = protocol.PickerSwitcher
+				picker.Query = "chrome_stat_test"
+				title := "Nothing matches “chrome_stat_test”."
+				if compact {
+					// A query wider than the terminal leaves the header one row per line.
+					title = "Nothing matches “" + strings.Repeat("chrome_stat_test ", 200) + "”."
+				}
+				picker.Empty = &generated.EmptyList{Title: title, Why: coverage + "\nRoot: " + root}
+				for i, label := range labels {
+					picker.Items[i].Label = label
+				}
+				model.chrome[generated.OPGuiPicker] = payload
+				lines := strings.Split(ansi.Strip(model.View().Content), "\n")
+
+				if !anyLine(lines, func(l string) bool { return strings.Contains(l, coverage) }) {
+					t.Fatalf("%s: the coverage line must be whole on one row:\n%s", name, strings.Join(lines, "\n"))
+				}
+				rootRow := anyLine(lines, func(l string) bool { return strings.Contains(l, "Root: "+root) })
+				cutRow := anyLine(lines, func(l string) bool {
+					return strings.Contains(l, "Root: …") && strings.Contains(l, "nested-folder/ledger")
+				})
+				switch {
+				case root == short && !rootRow:
+					t.Fatalf("%s: a root that fits must stay whole:\n%s", name, strings.Join(lines, "\n"))
+				case root == long && compact && !cutRow:
+					t.Fatalf("%s: a long root must be cut from the left, keeping its end:\n%s", name, strings.Join(lines, "\n"))
+				case root == long && !compact && !rootRow && !cutRow && !strings.Contains(strings.Join(lines, ""), "ledger"):
+					t.Fatalf("%s: the root line is missing:\n%s", name, strings.Join(lines, "\n"))
+				}
+				for _, label := range labels {
+					if !anyLine(lines, func(l string) bool { return strings.Contains(l, label) }) {
+						t.Fatalf("%s: next step %q is hidden:\n%s", name, label, strings.Join(lines, "\n"))
+					}
+				}
+				if fit, ok := model.pickerFit(); !ok || fit.Rows != 3 {
+					t.Fatalf("%s: wrong fit %+v", name, fit)
+				}
+			}
+		}
+	}
+}
+
+func anyLine(lines []string, match func(string) bool) bool {
+	for _, line := range lines {
+		if match(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFitLineCutsALongFinalTokenFromTheLeft(t *testing.T) {
+	cases := []struct {
+		line  string
+		width int
+		want  string
+	}{
+		{"Root: /a/b", 20, "Root: /a/b"},
+		{"Root: /home/me/code/ledger", 20, "Root: …/code/ledger"},
+		{"Searched 3 files in this project.", 20, "Searched 3 files in…"},
+	}
+	for _, c := range cases {
+		if got := fitLine(c.line, c.width); got != c.want || ansi.StringWidth(got) > c.width {
+			t.Errorf("fitLine(%q, %d) = %q, want %q", c.line, c.width, got, c.want)
+		}
+	}
+}
