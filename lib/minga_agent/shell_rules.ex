@@ -12,7 +12,8 @@ defmodule MingaAgent.ShellRules do
     * backgrounding (a lone `&`), `|&`, subshells and groups (`(`, `)`, `{ ...; }`);
     * an environment assignment before the program (`FOO=1 cmd`), a word starting with an unquoted `~` or `#`, and a line break;
     * a program word or subcommand word that is a glob or starts with `-`;
-    * shell keywords (`if`, `for`, `!`) and programs that run another program from their arguments (`env`, `sudo`, `xargs`, `eval`, `exec`, `timeout`, `nohup` and the like).
+    * shell keywords (`if`, `for`, `!`), programs that run another program from their arguments (`env`, `sudo`, `xargs`, `eval`, `exec`, `timeout`, `nohup` and the like), and builtins that run a string or change what a later stage runs (`cd`, `export`, `alias`, `trap`, `set` and the like). Programs are compared by their lowercased name without a directory, so `/usr/bin/env` and `ENV` count as `env`;
+    * a shell named by a directory other than the system ones (`./bash -c ...`).
 
   Shell wrappers follow Codex: `bash -c`, `bash -lc` and their `sh` and `zsh` equivalents are split into the commands of their script when the script is itself understood, and matched command by command. When it is not, the whole command is unclassifiable.
 
@@ -46,6 +47,11 @@ defmodule MingaAgent.ShellRules do
 
   # Programs that run another program named in their arguments, so their prefix says nothing about what runs.
   @runners ~w(env sudo doas su runuser xargs eval exec command builtin source . nohup timeout nice ionice stdbuf setsid chroot flock watch strace ltrace script parallel unbuffer busybox)
+
+  # Builtins that run a string, or change what a later stage runs (its directory, environment, functions or options).
+  @state_builtins ~w(trap hash enable export alias unalias set unset declare typeset readonly local shopt cd pushd popd)
+
+  @unclassifiable_programs MapSet.new(@runners ++ @state_builtins)
 
   @shells ~w(bash sh zsh)
   @shell_dirs ["", "/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
@@ -141,15 +147,19 @@ defmodule MingaAgent.ShellRules do
   defp stage_prefix([{program, true} | _rest], _depth) when program != "", do: :unclassifiable
 
   defp stage_prefix([{program, false} | rest] = words, depth) do
+    # Compared by name, lowercased: `/usr/bin/env`, `ENV` and `Bash` run the same program on a case-insensitive
+    # filesystem such as macOS's.
+    name = program |> Path.basename() |> String.downcase()
+
     cond do
-      program == "" or program in @keywords or program in @runners ->
+      program == "" or program in @keywords or MapSet.member?(@unclassifiable_programs, name) ->
         :unclassifiable
 
       String.contains?(program, "=") ->
         :unclassifiable
 
-      shell?(program) ->
-        wrapper_script(rest, depth)
+      name in @shells ->
+        if known_shell?(program), do: wrapper_script(rest, depth), else: :unclassifiable
 
       true ->
         subcommand_prefix(words)
@@ -166,11 +176,13 @@ defmodule MingaAgent.ShellRules do
 
   defp wrapper_script(_args, _depth), do: :unclassifiable
 
-  @spec shell?(String.t()) :: boolean()
-  defp shell?(program), do: Enum.any?(@shells, fn shell -> program in shell_paths(shell) end)
-
-  @spec shell_paths(String.t()) :: [String.t()]
-  defp shell_paths(shell), do: Enum.map(@shell_dirs, &(&1 <> shell))
+  # A shell named by a directory outside the system ones (`./bash`) is some other program, so its script says nothing
+  # about what runs.
+  @spec known_shell?(String.t()) :: boolean()
+  defp known_shell?(program) do
+    lower = String.downcase(program)
+    not String.contains?(lower, "/") or (Path.dirname(lower) <> "/") in @shell_dirs
+  end
 
   @spec subcommand_prefix([word(), ...]) :: {:ok, [[String.t(), ...], ...]} | :unclassifiable
   defp subcommand_prefix([{program, false} | args]) do
