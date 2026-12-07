@@ -268,11 +268,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             &assert_focus(&1, :editor)
           ),
           Check.new("tasks is shown", &assert_keys_shown(&1, ["a"])),
-          Check.pending(
-            "conversation, review, inspect and watch fit on one panel",
-            4028,
-            &assert_keys_shown(&1, ["v", "r", "i", "w"])
-          ),
+          Check.new("conversation, review and inspect fit on one panel", fn model ->
+            model
+            |> assert_keys_shown(["v", "r", "i", "W", "A"])
+            |> assert_leaf("i", "Inspect subagent")
+          end),
           Check.new("Queue ›, Context › and Session › are groups", fn model ->
             model
             |> assert_group("q", "Queue")

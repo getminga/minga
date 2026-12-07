@@ -41,6 +41,7 @@ type zoneManager struct {
 	approvalRoots   map[string]struct{}
 	picker          pickerPointerZones
 	whichKey        whichKeyPointerZones
+	whichKeyPage    whichKeyPageState
 }
 
 func newZoneManager() *zoneManager {

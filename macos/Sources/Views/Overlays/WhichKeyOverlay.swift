@@ -160,6 +160,7 @@ public struct WhichKeyOverlay: View {
     /// A crumb above the open group goes back up to it; the open group's own crumb is plain text.
     @ViewBuilder
     private func crumbButton(_ crumb: Wire.WhichKeyCrumb) -> some View {
+        let offered = state.model
         let words = HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
             Text(crumb.key)
                 .font(Typography.monospacedSmall)
@@ -175,7 +176,10 @@ public struct WhichKeyOverlay: View {
                 .accessibilityLabel(crumb.label.isEmpty ? crumb.key : "\(crumb.key) \(crumb.label)")
                 .help(crumb.label.isEmpty ? crumb.key : "\(crumb.key) \(crumb.label)")
         } else {
-            Button(action: { sendAction?(.back(path: crumb.path)) }) { words }
+            Button(action: {
+                guard state.model == offered else { return }
+                sendAction?(.back(path: crumb.path))
+            }) { words }
                 .buttonStyle(.plain)
                 .pointingHandCursor()
                 .help("Back to \(crumb.path)")
@@ -212,8 +216,10 @@ public struct WhichKeyOverlay: View {
     }
 
     private func entryRow(_ entry: Wire.WhichKeyEntry, keyWidth: CGFloat) -> some View {
-        WhichKeyRowButton(action: {
-            sendAction?(.press(path: state.path, codepoint: entry.codepoint, modifiers: entry.modifiers))
+        let offered = state.model
+        return WhichKeyRowButton(action: {
+            guard state.model == offered else { return }
+            sendAction?(.press(path: offered.path, codepoint: entry.codepoint, modifiers: entry.modifiers))
         }) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(entry.key)
@@ -252,8 +258,8 @@ public struct WhichKeyOverlay: View {
         }
         // Key, label, count and ⌘ key share one baseline (anatomy rule 3), not one vertical centre.
         .frame(height: Self.rowPitch)
-        .help(entry.isGroup ? "Open \(entry.label)" : "\(entry.label) · \(state.path) \(entry.key)")
-        .accessibilityLabel(entry.label)
+        .help("\(entry.key) \(entry.label) \(entry.count)")
+        .accessibilityLabel("\(entry.key) \(entry.label) \(entry.count)")
         .accessibilityHint("Press \(entry.key)")
         .anatomyPart("whichKey.entry", text: "\(entry.key) \(entry.label)")
     }
@@ -386,18 +392,27 @@ public enum WhichKeyLayout {
 #Preview("Which Key") {
     let theme = PreviewFixtures.theme()
     let entries: [Wire.WhichKeyEntry] = [
-        .init(kind: 0, key: "a", label: "Agent view", section: "Tasks", count: "· 2"),
-        .init(kind: 0, key: "n", label: "New session", section: "Tasks"),
-        .init(kind: 0, key: "s", label: "Stop", section: "Tasks"),
+        .init(kind: 0, key: "a", label: "Tasks", section: "Tasks", count: "· 1 \(SpineState.needsYou.word.lowercased())", countTone: .needsYou),
+        .init(kind: 0, key: "n", label: "New task", section: "Tasks"),
+        .init(kind: 0, key: "i", label: "Inspect subagent", section: "Tasks"),
+        .init(kind: 0, key: "s", label: "Stop", section: "Tasks", platformKey: "⌘."),
         .init(kind: 0, key: "v", label: "Conversation split", section: "Conversation"),
+        .init(kind: 0, key: "?", label: "Ask about this", section: "Conversation"),
+        .init(kind: 0, key: "e", label: "Rewrite selection", section: "Conversation"),
         .init(kind: 1, key: "q", label: "Queue ›", section: "Conversation"),
-        .init(kind: 0, key: "r", label: "Pending reviews", section: "Changes", count: "· 3"),
+        .init(kind: 0, key: "r", label: "Review task changes", section: "Changes", count: "· 2"),
+        .init(kind: 0, key: "y", label: "Keep Minga change", section: "Changes"),
+        .init(kind: 0, key: "d", label: "Reject Minga change", section: "Changes"),
+        .init(kind: 0, key: "u", label: "Reject all…", section: "Changes"),
+        .init(kind: 1, key: "x", label: "Context ›", section: "More"),
         .init(kind: 1, key: "S", label: "Session ›", section: "More"),
+        .init(kind: 0, key: "W", label: "Why this line", section: "More"),
+        .init(kind: 0, key: "A", label: "Code autobiography", section: "More"),
     ]
     let model = Wire.WhichKey(
         visible: true, path: "SPC a",
         breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
-        count: "· 2",
+        count: "· 1 \(SpineState.needsYou.word.lowercased())", countTone: .needsYou,
         hints: [.init(key: "⌫", label: "back"), .init(key: "esc", label: "close")],
         entries: entries)
     return WhichKeyOverlay(state: WhichKeyState(model: model))

@@ -1317,7 +1317,6 @@ exits = [
   { key = "v", click = "Conversation row", to = "minga.conversation" },
   { key = "r", click = "Review row", to = "minga.review.buffer" },
   { key = "i on a conversation with subagents", click = "Inspect row", to = "minga.subagent.peek", note = "The which-key fixture has no subagents. The seeded peek fixture drives this command from a real parent conversation." },
-  { key = "w", click = "Watch row", to = "terminal.minga_shell" },
   { key = "u", click = "Reject all row", to = "minga.reject_all.confirm" },
   { key = "esc", click = "click outside", to = "edit.plain" },
   { key = "backspace", click = "breadcrumb SPC", to = "edit.whichkey.leader" },
