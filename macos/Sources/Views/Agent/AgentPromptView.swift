@@ -143,7 +143,7 @@ public struct AgentPromptView: View {
                     .frame(height: textHeight)
                     .overlay(alignment: .topLeading) {
                         if state.prompt.isEmpty {
-                            Text(state.continueTarget == nil ? "Ask Minga" : "Continue, or tell Minga what to do instead")
+                            Text(state.composerResumeTarget == nil ? "Ask Minga" : "Continue, or tell Minga what to do instead")
                                 .font(Typography.font(.body))
                                 .foregroundStyle(theme.agentInputPlaceholder)
                                 .allowsHitTesting(false)
@@ -270,11 +270,11 @@ struct AgentPromptActionButtons: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        let active = state.status.spineState != .stopped && (state.status.hasActiveTurn || state.stopTarget != nil)
+        let active = state.composerTurnActive
         let hasDraft = state.promptPresentation != 0 && !state.prompt.isEmpty
         let queue = active && hasDraft ? state.queueTarget : nil
         let stop = active ? state.stopTarget : nil
-        let resume = !active && state.lifecycle == .conversation ? state.continueTarget : nil
+        let resume = state.composerResumeTarget
         // Send waits for a live conversation; while the session starts the draft
         // is kept and the "Starting Agent" notice explains why.
         let sendable = hasDraft && !active && state.lifecycle == .conversation
@@ -319,3 +319,14 @@ struct AgentPromptActionButtons: View {
     }
 }
 
+extension AgentChatState {
+    /// Whether Minga's turn is running, as the composer decides it for both its placeholder and its controls.
+    var composerTurnActive: Bool {
+        status.spineState != .stopped && (status.hasActiveTurn || stopTarget != nil)
+    }
+
+    /// The stopped request Continue resumes. Only offered when no turn is running in a live conversation.
+    var composerResumeTarget: AgentStopTarget? {
+        !composerTurnActive && lifecycle == .conversation ? continueTarget : nil
+    }
+}
