@@ -199,12 +199,10 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
     {:ok, entry} = Tasks.fetch(tasks, pid)
     assert entry.output_omitted?
-    assert [_, _, _, _, _] = MingaEditor.Agent.Tasks.Entry.outputs(entry)
+    assert [_, _, _, _, {"tool5", retained}] = MingaEditor.Agent.Tasks.Entry.outputs(entry)
     lines = TasksDrawerBuilder.output_lines(entry)
     refute "result 0" in lines
     assert Enum.any?(lines, &String.contains?(&1, "omitted"))
-
-    retained = entry |> MingaEditor.Agent.Tasks.Entry.outputs() |> List.last() |> elem(1)
 
     displayed =
       lines
