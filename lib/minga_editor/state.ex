@@ -780,6 +780,12 @@ defmodule MingaEditor.State do
     do: {kind, operation_id}
 
   defp tab_operation_identity(
+         {:response, {:references, operation_id, _encoding}, _, _, _, tab_id, _cursor},
+         tab_id
+       ),
+       do: {:references, operation_id}
+
+  defp tab_operation_identity(
          {:workspace_operation, kind, operation_id, tab_id, _context},
          tab_id
        ),

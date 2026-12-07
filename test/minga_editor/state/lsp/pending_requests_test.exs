@@ -443,12 +443,15 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     format = operation(spawn_process(), make_ref())
 
     assert {:ok, pending} =
-             PendingRequests.track_operation(
+             PendingRequests.track_response(
                PendingRequests.new(),
                current_ref,
-               :references,
-               1,
-               10
+               {:references, 1, :utf16},
+               spawn_process(),
+               spawn_process(),
+               0,
+               10,
+               {0, 0}
              )
 
     assert {:ok, pending} = PendingRequests.track_operation(pending, other_ref, :rename, 2, 20)

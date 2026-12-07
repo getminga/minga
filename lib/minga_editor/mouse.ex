@@ -46,6 +46,7 @@ defmodule MingaEditor.Mouse do
   alias MingaEditor.Mouse.TextEvent
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State.FileTree, as: FileTreeState
@@ -801,7 +802,10 @@ defmodule MingaEditor.Mouse do
     with {:ok, _position} <- validate_target(target),
          {:ok, focused} <- focus_target(state, target),
          {:ok, moved_position} <- move_target(target, position) do
-      {:ok, follow_target_cursor(focused, target), moved_position}
+      # A source click leaves the old source just as a key does. A delayed
+      # click on its now-retired echo action must not run on the new caret.
+      {:ok, focused |> NoticeWorkflow.acknowledge() |> follow_target_cursor(target),
+       moved_position}
     end
   end
 

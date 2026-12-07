@@ -289,6 +289,31 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     do: LspActions.handle_selection_range_response(state, result, origin)
 
   defp dispatch_pending_response(
+         {:response, {:references, operation_id, encoding}, client, buffer, version, tab_id,
+          cursor},
+         state,
+         result
+       ) do
+    if response_current?(state, client, buffer, version, tab_id, cursor) do
+      LspActions.handle_references_response(state, result, operation_id, encoding)
+    else
+      %{
+        state
+        | feedback:
+            Feedback.accept_operation_feedback(
+              state.feedback,
+              OperationFeedback.finish(
+                state.feedback.operation_feedback,
+                operation_id,
+                :stale,
+                "References response ignored after source changed"
+              )
+            )
+      }
+    end
+  end
+
+  defp dispatch_pending_response(
          {:response, kind, client, buffer, version, tab_id, cursor},
          state,
          result

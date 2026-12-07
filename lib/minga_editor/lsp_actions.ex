@@ -205,17 +205,17 @@ defmodule MingaEditor.LspActions do
 
           path ->
             uri = SyncServer.path_to_uri(path)
-            {line, col} = Buffer.cursor(buf)
+
+            %CursorContext{version: version, line_text: line_text} =
+              context =
+              Buffer.cursor_context(buf)
+
+            cursor = CursorContext.position(context)
             encoding = Client.encoding(client)
 
             params = %{
               "textDocument" => %{"uri" => uri},
-              "position" =>
-                PositionEncoding.to_lsp(
-                  {line, col},
-                  buf |> Buffer.lines_at([line]) |> Map.get(line, ""),
-                  encoding
-                ),
+              "position" => PositionEncoding.to_lsp(cursor, line_text, encoding),
               "context" => %{"includeDeclaration" => true}
             }
 
@@ -236,12 +236,14 @@ defmodule MingaEditor.LspActions do
             ref = Client.request(client, "textDocument/references", params)
 
             state
-            |> track_operation_request(
+            |> track_response_request(
               ref,
-              :references,
-              operation.id,
+              {:references, operation.id, encoding},
+              client,
+              buf,
+              version,
               active_tab_id(state),
-              encoding
+              cursor
             )
             |> mark_operation_running(operation.id, "Finding references…")
         end
@@ -2659,22 +2661,6 @@ defmodule MingaEditor.LspActions do
       )
 
     %{state | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)}
-  end
-
-  @spec track_operation_request(
-          state(),
-          reference(),
-          :references | :rename,
-          Operation.id(),
-          pos_integer() | nil,
-          PositionEncoding.encoding() | nil
-        ) :: state()
-  defp track_operation_request(state, ref, kind, operation_id, tab_id, encoding) do
-    %{
-      state
-      | lsp:
-          LSPState.track_operation_request(state.lsp, ref, kind, operation_id, tab_id, encoding)
-    }
   end
 
   @spec track_workspace_operation_request(

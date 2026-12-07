@@ -11,6 +11,123 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.StatusBar.Data
 
+  for {scenario, method, chord} <- [
+        {"code.actions.none", "textDocument/codeAction", "SPC a ?"},
+        {"code.references.none", "textDocument/references", "SPC c d"}
+      ],
+      gesture <- [:keyboard, :pointer] do
+    test "#{scenario} runs the same recovery by #{gesture} on the requesting source" do
+      session = Registry.drive(unquote(scenario), rendering: :enabled, width: 80, height: 24)
+
+      try do
+        buffer = active_window_buffer(session.ctx)
+        content = Buffer.content(buffer)
+        {line, col} = Buffer.cursor(buffer)
+        uri = Minga.LSP.SyncServer.path_to_uri(Buffer.file_path(buffer))
+        position = %{"line" => line, "character" => col}
+        method = unquote(method)
+
+        assert_receive {:storyboard_lsp_request, ^buffer, ^method,
+                        %{"textDocument" => %{"uri" => ^uri}} = params}
+
+        case method do
+          "textDocument/codeAction" ->
+            assert params["range"] == %{"start" => position, "end" => position}
+
+          "textDocument/references" ->
+            assert params["position"] == position
+        end
+
+        [action] = Session.model(session).ui.status_bar.data.message_actions
+        assert action.key == unquote(chord)
+
+        session =
+          case unquote(gesture) do
+            :keyboard -> Session.press(session, unquote(chord))
+            :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
+          end
+
+        case method do
+          "textDocument/codeAction" ->
+            ask =
+              editor_state(session.ctx).shell_runtime.state
+              |> MingaEditor.Shell.Traditional.State.inline_asks()
+              |> MingaEditor.State.InlineAsk.active(buffer)
+
+            assert %{anchor_line: ^line, phase: :input} = ask
+            assert ask.context_text == Buffer.content_on_lines(buffer, line, line)
+            refute_receive {:storyboard_lsp_request, ^buffer, _, _}
+
+          "textDocument/references" ->
+            assert_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition",
+                            %{"textDocument" => %{"uri" => ^uri}, "position" => ^position}}
+
+            definition = Session.fixture_position(Session.default_file(), 404, "normalize_path")
+            wait_until(session.ctx, fn _ -> Buffer.cursor(buffer) == definition end)
+        end
+
+        assert Buffer.content(buffer) == content
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
+  test "old empty reference and action offers cannot run after moving the source cursor" do
+    for scenario <- ["code.actions.none", "code.references.none"], move <- [:key, :pointer] do
+      session = Registry.drive(scenario, rendering: :enabled)
+
+      try do
+        buffer = active_window_buffer(session.ctx)
+        [action] = Session.model(session).ui.status_bar.data.message_actions
+        original = Buffer.cursor(buffer)
+
+        session =
+          case move do
+            :key -> Session.press(session, "j")
+            :pointer -> Session.click(session, {:mouse, 0, 15})
+          end
+
+        cursor = Buffer.cursor(buffer)
+        refute cursor == original
+        session = Session.click(session, {:gui_action, {:execute_command, action.id}})
+
+        assert Buffer.cursor(buffer) == cursor
+        refute_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition", _}
+
+        assert editor_state(session.ctx).shell_runtime.state
+               |> MingaEditor.Shell.Traditional.State.inline_asks()
+               |> MingaEditor.State.InlineAsk.active(buffer) == nil
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
+  test "unavailable reference recovery searches the exact word by key or pointer" do
+    for gesture <- [:keyboard, :pointer] do
+      session =
+        Registry.drive("code.references.no_server", rendering: :enabled, width: 80, height: 24)
+
+      try do
+        buffer = active_window_buffer(session.ctx)
+        assert Minga.LSP.SyncServer.clients_for_buffer(buffer) == []
+        [action] = Session.model(session).ui.status_bar.data.message_actions
+        assert action.key == "SPC s p"
+
+        session =
+          case gesture do
+            :keyboard -> Session.press(session, action.key)
+            :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
+          end
+
+        assert %{visible?: true, input: "normalize_path"} = Session.model(session).ui.minibuffer
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
   test "inspecting a presented notice exposes its full explanation and runs the exact recovery" do
     session = Registry.drive("search.buffer.no_results", rendering: :enabled)
 

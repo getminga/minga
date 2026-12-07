@@ -71,8 +71,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
   def entries do
     [
       Entry.built("code.diagnostics.in_file",
-        start: [diagnostics: diagnostics()],
-        reach: "] e",
+        start: [diagnostics: diagnostics(), options: [scroll_margin: 0]],
+        reach: "] e z t",
         recognize: &in_file_diagnostics?/1,
         checks: [
           Check.new("the diagnostic key lands on the error without a duplicate echo", fn model ->
@@ -168,14 +168,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
         ]
       ),
       Entry.built("code.actions.none",
-        reach: "1 SPC c a",
-        recognize: &(is_binary(&1.echo) and &1.echo =~ ~r/^No code actions/),
+        reach: "SPC c a",
+        start: [lsp_replies: %{"textDocument/codeAction" => []}],
+        recognize: &(notice_answer?(&1, "No code actions", "(no language server)") == :connected),
         checks: [
           Check.new(
             "the echo line answers and names the next step, and nothing opens",
             fn model ->
               model
-              |> assert_notice("No code actions at 294:22 (no language server)", [
+              |> assert_notice("No code actions at 294:22", [
                 {"SPC a ?", "ask Minga"}
               ])
               |> assert_resting()
@@ -184,11 +185,47 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
         ]
       ),
       Entry.built("code.references.none",
-        reach: "1 SPC c D",
-        recognize: &(is_binary(&1.echo) and &1.echo =~ ~r/^No references/),
+        reach: "SPC c D",
+        start: [
+          lsp_replies: %{
+            "textDocument/references" => [],
+            "textDocument/definition" => &definition_location/1
+          }
+        ],
+        recognize: &(notice_answer?(&1, "No references", "(no server)") == :connected),
         checks: [
           Check.new(
             "the echo line answers and names the next step, and nothing opens",
+            fn model ->
+              model
+              |> assert_notice("No references to normalize_path", [
+                {"SPC c d", "go to definition"}
+              ])
+              |> assert_resting()
+            end
+          )
+        ]
+      ),
+      Entry.built("code.actions.no_server",
+        reach: "1 SPC c a",
+        recognize:
+          &(notice_answer?(&1, "No code actions", "(no language server)") == :unavailable),
+        checks: [
+          Check.new("the unavailable server is distinct from an empty reply", fn model ->
+            model
+            |> assert_notice("No code actions at 294:22 (no language server)", [
+              {"SPC a ?", "ask Minga"}
+            ])
+            |> assert_resting()
+          end)
+        ]
+      ),
+      Entry.built("code.references.no_server",
+        reach: "1 SPC c D",
+        recognize: &(notice_answer?(&1, "No references", "(no server)") == :unavailable),
+        checks: [
+          Check.new(
+            "without a server, references offer project search rather than definition",
             fn model ->
               model
               |> assert_notice("No references to normalize_path (no server)", [
@@ -211,6 +248,26 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
         ]
       )
     ]
+  end
+
+  @spec notice_answer?(Model.t(), String.t(), String.t()) :: :connected | :unavailable | nil
+  defp notice_answer?(%Model{echo: echo}, prefix, qualifier) when is_binary(echo) do
+    if String.starts_with?(echo, prefix) do
+      if String.ends_with?(echo, qualifier), do: :unavailable, else: :connected
+    end
+  end
+
+  defp notice_answer?(_model, _prefix, _qualifier), do: nil
+
+  @spec definition_location(map()) :: map()
+  defp definition_location(%{"textDocument" => %{"uri" => uri}}) do
+    {line, col} = Session.fixture_position(@search, 404, "normalize_path")
+    position = %{"line" => line, "character" => col}
+
+    %{
+      "uri" => uri,
+      "range" => %{"start" => position, "end" => position}
+    }
   end
 
   @spec diagnostics_listing?(Model.t()) :: boolean()

@@ -23,6 +23,7 @@ defmodule MingaEditor.State.LSP do
   @type navigation_kind :: :definition | :peek_definition | :type_definition | :implementation
   @type current_origin_response_kind ::
           {navigation_kind(), Minga.LSP.PositionEncoding.encoding()}
+          | {:references, MingaEditor.State.Operation.id(), Minga.LSP.PositionEncoding.encoding()}
           | :document_highlight
           | :code_action
           | :prepare_rename
@@ -52,6 +53,10 @@ defmodule MingaEditor.State.LSP do
              MingaEditor.State.Tab.id() | nil, Minga.LSP.PositionEncoding.encoding() | nil}
           | {:workspace_operation, :rename, MingaEditor.State.Operation.id(),
              MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
+          | {:response,
+             {:references, MingaEditor.State.Operation.id(),
+              Minga.LSP.PositionEncoding.encoding()}, pid(), pid(), non_neg_integer(),
+             MingaEditor.State.Tab.id() | nil, {non_neg_integer(), non_neg_integer()}}
 
   @type t :: %__MODULE__{
           status: MingaEditor.Shell.Traditional.Modeline.lsp_status(),

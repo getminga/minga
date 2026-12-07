@@ -83,6 +83,11 @@ defmodule MingaEditor.State.LSP.PendingRequests do
                    ] and
                    elem(kind, 1) in [:utf8, :utf16, :utf32]
 
+  defguardp reference_response_guard(kind)
+            when is_tuple(kind) and tuple_size(kind) == 3 and elem(kind, 0) == :references and
+                   is_integer(elem(kind, 1)) and elem(kind, 1) > 0 and
+                   elem(kind, 2) in [:utf8, :utf16, :utf32]
+
   @doc "Tracks one provider-owned completion result request by its full session identity."
   @spec track_completion_result(t(), MingaEditor.CompletionTrigger.tracking_fact()) ::
           {:ok, t()} | {:error, :duplicate_ref}
@@ -176,7 +181,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
 
   def track_response(%__MODULE__{} = pending, ref, kind, client, buffer, version, tab_id, cursor)
       when is_reference(ref) and is_pid(client) and is_pid(buffer) and is_integer(version) and
-             (navigation_response_guard(kind) or
+             (navigation_response_guard(kind) or reference_response_guard(kind) or
                 kind in [
                   :hover,
                   :document_highlight,
@@ -380,6 +385,10 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           {[request | requests], Map.delete(by_ref, ref)}
 
         {ref, {:operation, _kind, _operation_id, ^tab_id, _encoding} = request},
+        {requests, by_ref} ->
+          {[request | requests], Map.delete(by_ref, ref)}
+
+        {ref, {:response, {:references, _, _}, _, _, _, ^tab_id, _} = request},
         {requests, by_ref} ->
           {[request | requests], Map.delete(by_ref, ref)}
 

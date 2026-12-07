@@ -400,7 +400,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert_receive {:lsp_request, "textDocument/references", _params, caller, ref}
       assert caller == self()
 
-      assert {:ok, {:operation, :references, operation_id, nil, :utf16}} =
+      assert {:ok,
+              {:response, {:references, operation_id, :utf16}, ^client, ^buffer, _, nil, {0, 0}}} =
                LSPState.fetch_pending_request(state.lsp, ref)
 
       assert OperationFeedback.selected(state.feedback.operation_feedback).id == operation_id
@@ -975,7 +976,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
                "Code action rejected because its source document changed"
     end
 
-    test "operation response remains correlated after the active workspace changes" do
+    test "references response terminalizes without recovery after the active workspace changes" do
       state = file_buffer_state("hello\n")
       client = start_fake_lsp_client()
       buffer = state.workspace.buffers.active
@@ -984,7 +985,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       assert_receive {:lsp_request, "textDocument/references", _params, _caller, ref}
 
-      {:ok, {:operation, :references, operation_id, nil, :utf16}} =
+      {:ok, {:response, {:references, operation_id, :utf16}, ^client, ^buffer, _, nil, _}} =
         LSPState.fetch_pending_request(state.lsp, ref)
 
       switched_state = %{state | workspace: base_state().workspace}
@@ -993,10 +994,33 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert effects == [:render_now]
       assert LSPState.fetch_pending_request(result.lsp, ref) == :error
       assert OperationFeedback.selected(result.feedback.operation_feedback).id == operation_id
-      assert OperationFeedback.selected(result.feedback.operation_feedback).status == :success
+      assert OperationFeedback.selected(result.feedback.operation_feedback).status == :stale
 
       assert OperationFeedback.selected(result.feedback.operation_feedback).message ==
-               "No references found"
+               "References response ignored after source changed"
+
+      assert NoticeWorkflow.message(result) == nil
+    end
+
+    test "a reference reply from a previous cursor or document revision cannot offer recovery" do
+      for change <- [:cursor, :revision] do
+        state = file_buffer_state("hello\nworld\n")
+        client = start_fake_lsp_client()
+        buffer = state.workspace.buffers.active
+        register_lsp_client(buffer, client)
+        state = MingaEditor.LspActions.find_references(state)
+        assert_receive {:lsp_request, "textDocument/references", _, _, ref}
+
+        case change do
+          :cursor -> Minga.Buffer.move_to(buffer, {1, 0})
+          :revision -> Minga.Buffer.insert_text(buffer, "changed ")
+        end
+
+        {result, [:render_now]} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, []}})
+        assert OperationFeedback.selected(result.feedback.operation_feedback).status == :stale
+        assert NoticeWorkflow.message(result) == nil
+        assert result.shell_runtime.state.modal == :none
+      end
     end
 
     test "operation response for a different active tab terminalizes without domain effects" do

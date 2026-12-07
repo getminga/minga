@@ -104,6 +104,17 @@ func renderStoryboardTranscript(t *testing.T, transcript storyboardTranscript) (
 	model := withoutMotion(New(uint16(transcript.Cols), uint16(transcript.Rows), nil))
 	updated, _ := model.Update(tea.ColorProfileMsg{Profile: colorprofile.TrueColor})
 	model = updated.(Model)
+	// The diagnostic board shows the shapes a modern terminal can draw. All
+	// other scenes retain the ordinary fallback unless they exercise a capability.
+	if transcript.Scenario == "code.diagnostics.in_file" {
+		for _, msg := range []tea.Msg{
+			tea.CapabilityMsg{Content: "Smulx=\x1b[4:%p1%dm"},
+			tea.CapabilityMsg{Content: "Setulc=\x1b[58:2::%p1%dm"},
+		} {
+			updated, _ := model.Update(msg)
+			model = updated.(Model)
+		}
+	}
 	var warnings []string
 	warn := func(_ byte, text string) { warnings = append(warnings, text) }
 	for i, encoded := range transcript.Packets {
@@ -131,7 +142,17 @@ func renderStoryboardTranscript(t *testing.T, transcript storyboardTranscript) (
 	if transcript.Scenario == "chrome.tooltip" {
 		model = dwellOnStoryboardModeline(t, model)
 	}
-	return serializeStoryboardFrame(t, transcript, model)
+	frame, parts := serializeStoryboardFrame(t, transcript, model)
+	if transcript.Scenario == "code.diagnostics.in_file" {
+		text, styles, _ := strings.Cut(frame, "## styles")
+		if !strings.Contains(styles, "underline-curly") || !strings.Contains(styles, "underline-dotted") {
+			t.Fatal("the diagnostic frame must visibly distinguish error and warning underline shapes")
+		}
+		if strings.Count(text, "Expert:") != 1 {
+			t.Fatal("only the cursor line should contain the inline checker message")
+		}
+	}
+	return frame, parts
 }
 
 func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
@@ -310,8 +331,17 @@ func effectiveStyle(style uv.Style, defaultFg, defaultBg string) styleRun {
 			attrs = append(attrs, attr.name)
 		}
 	}
-	if style.Underline != uv.UnderlineStyleNone {
+	switch style.Underline {
+	case uv.UnderlineStyleCurly:
+		attrs = append(attrs, "underline-curly")
+	case uv.UnderlineStyleDotted:
+		attrs = append(attrs, "underline-dotted")
+	case uv.UnderlineStyleNone:
+	default:
 		attrs = append(attrs, "underline")
+	}
+	if style.Underline != uv.UnderlineStyleNone && style.UnderlineColor != nil {
+		attrs = append(attrs, "underline-color:"+hexColor(style.UnderlineColor, fg))
 	}
 	if style.Attrs&uv.AttrReverse != 0 {
 		fg, bg = bg, fg

@@ -39,6 +39,35 @@ func TestNoticeNamesItsNextStepAfterTheMessage(t *testing.T) {
 	}
 }
 
+func TestModelineNoticeConnectedLSPRecovery(t *testing.T) {
+	for _, example := range []struct{ message, key, label, target string }{
+		{"No code actions at 294:22", "SPC a ?", "ask Minga", "notice_action:1:inline_ask"},
+		{"No references to normalize_path", "SPC c d", "go to definition", "notice_action:2:goto_definition"},
+	} {
+		for _, width := range []uint16{80, 120} {
+			model := noticeModel(width)
+			payload := model.chrome[generated.OPGuiStatusBar]
+			payload.Status.Message = example.message
+			payload.Status.MessageActions = []generated.EmptyListAction{{ID: example.target, Key: example.key, Label: example.label}}
+			model.chrome[generated.OPGuiStatusBar] = payload
+			view := model.View()
+			text := ansi.Strip(view.Content)
+			want := example.message + " · " + example.key
+			if width == 120 {
+				want += " " + example.label
+			}
+			if !strings.Contains(text, want) {
+				t.Fatalf("%d columns: missing %q:\n%s", width, want, text)
+			}
+			zone := waitForZone(t, model, zoneIDNoticeAction(0))
+			view.OnMouse(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX + 1, Y: zone.StartY}))
+			if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUIExecuteCommand(example.target)) {
+				t.Fatalf("%d columns: click did not retain %s: %+v", width, example.target, hit)
+			}
+		}
+	}
+}
+
 func TestANarrowEchoLineKeepsTheMessageWholeAndTheNextStepsKey(t *testing.T) {
 	// At 70 columns the step's word gives way; the message and the key stay.
 	view := ansi.Strip(noticeModel(70).View().Content)

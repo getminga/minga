@@ -147,11 +147,14 @@ defmodule MingaEditor.State.TabSwitchTest do
         state
         | lsp:
             state.lsp
-            |> LSPState.track_operation_request(
+            |> LSPState.track_response_request(
               make_ref(),
-              :references,
-              references.id,
-              tab_id
+              {:references, references.id, :utf16},
+              self(),
+              state.workspace.buffers.active,
+              0,
+              tab_id,
+              {0, 0}
             )
             |> LSPState.track_operation_request(make_ref(), :rename, rename.id, tab_id)
       }
