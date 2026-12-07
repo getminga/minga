@@ -666,7 +666,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          %{} = facts <- SidebarWorkflow.clean_tree_facts(state),
          command when is_atom(command) and not is_nil(command) <-
            Enum.find(CleanTree.commands(facts), &(Atom.to_string(&1) == action)) do
-      normalize_command_result(Commands.GitStatus.clean_action(state, command))
+      normalize_command_result(Commands.GitStatus.run_step(state, command))
     else
       _stale -> state
     end

@@ -308,10 +308,12 @@ Special buffers (git status, the file tree, blame) follow the same rule as Minga
 
 | Buffer | Keys | Action |
 |---|---|---|
-| Git status | `L` | Local Git log (when offered) |
-| Git status | `B` | Blame line (when offered) |
-| Git status | `e` | Edit config when neither local inspection is available |
-| Git status | `l` | Pull updates when offered, never local Git log |
+| Git status | `L` | Local Git log (if registered) |
+| Git status | `B` | Blame line (if registered) |
+| Git status | `e` | Edit config |
+| Git status | `l` | Pull updates, never local Git log |
+| Git status | `f` | Fetch updates (also when synchronized) |
+| Git status | `P` | Push to remote |
 | Git status | `q` | Close |
 | File tree | `a` / `A` | New file / new folder (the dired convention) |
 | File tree | `q` | Close |

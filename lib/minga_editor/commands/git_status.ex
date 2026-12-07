@@ -8,7 +8,6 @@ defmodule MingaEditor.Commands.GitStatus do
   use MingaEditor.Commands.Provider
 
   alias MingaEditor.Commands
-  alias MingaEditor.GitStatus.CleanTree
   alias MingaEditor.GitStatus.Panel
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
@@ -25,25 +24,12 @@ defmodule MingaEditor.Commands.GitStatus do
   def execute(state, :git_status_pull), do: panel_action(state, :git_pull)
   def execute(state, :git_status_fetch), do: panel_action(state, :git_fetch)
 
-  @doc "Runs only a currently offered clean-tree action, returning local inspection to source focus first."
-  @spec clean_action(state(), atom()) :: state()
-  def clean_action(state, command) do
-    case SidebarWorkflow.clean_tree_facts(state) do
-      nil ->
-        state
+  @doc "Runs a sidebar step, returning local inspection to source focus first."
+  @spec run_step(state(), atom()) :: state()
+  def run_step(state, command) when command in [:git_log, :git_blame_line, :open_config],
+    do: state |> SidebarWorkflow.close_git_status() |> Commands.execute(command)
 
-      facts ->
-        if command in CleanTree.commands(facts) do
-          if command in [:git_log, :git_blame_line, :open_config] do
-            state |> SidebarWorkflow.close_git_status() |> Commands.execute(command)
-          else
-            Commands.execute(state, command)
-          end
-        else
-          state
-        end
-    end
-  end
+  def run_step(state, command), do: Commands.execute(state, command)
 
   @doc "Runs a whole-repository action on the open git status panel; without one, nothing happens."
   @spec panel_action(

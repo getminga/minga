@@ -291,16 +291,27 @@ defmodule MingaEditor.Extension.GitStatusTest do
     File.write!(file_path, "committed text\n")
     state = TestHelpers.base_state(sidebar_registry: ctx.table)
     :ok = Buffer.open(state.workspace.buffers.active, file_path)
+
+    state =
+      MingaEditor.Handlers.BufferRegistry.monitor_buffer(state, state.workspace.buffers.active)
+
     panel = Panel.new(%{git_root: ctx.tmp_dir, branch: "main", entries: []})
     opened = SidebarWorkflow.replace_git_status(state, panel)
     opened = SidebarWorkflow.handle_git_status_action(opened, "activate", :builtin)
     id = SidebarWorkflow.git_status_panel(opened).id
 
-    facts = SidebarWorkflow.clean_tree_facts(opened)
-    assert facts.local_actions == [:git_log, :git_blame_line]
-    ignored = Router.route_key(opened, ?l, 0)
-    assert SidebarWorkflow.git_status_panel(ignored).id == id
-    assert NoticeWorkflow.message(ignored) == NoticeWorkflow.message(opened)
+    buffer = state.workspace.buffers.active
+    :sys.suspend(buffer)
+
+    try do
+      assert SidebarWorkflow.clean_tree_facts(opened).local_actions == [:git_log, :git_blame_line]
+    after
+      :sys.resume(buffer)
+    end
+
+    pulled = Router.route_key(opened, ?l, 0)
+    assert SidebarWorkflow.git_status_panel(pulled).id == id
+    assert NoticeWorkflow.message(pulled) == "Git operation not scheduled: :scheduler_unavailable"
 
     reopened = SidebarWorkflow.replace_git_status(opened, panel)
     assert SidebarWorkflow.git_status_panel(reopened).id != id
@@ -342,5 +353,19 @@ defmodule MingaEditor.Extension.GitStatusTest do
       assert result.workspace.buffers.active == state.workspace.buffers.active
       assert SidebarWorkflow.git_status_panel(result) == nil
     end
+
+    dirty =
+      Panel.new(%{
+        git_root: ctx.tmp_dir,
+        branch: "main",
+        entries: [%Minga.Git.StatusEntry{path: "clean.txt", status: :modified, staged: false}]
+      })
+
+    offered =
+      state
+      |> SidebarWorkflow.replace_git_status(dirty)
+      |> SidebarWorkflow.handle_git_status_action("activate", :builtin)
+
+    assert NoticeWorkflow.message(Router.route_key(offered, ?L, 0)) == "git_log"
   end
 end

@@ -610,16 +610,16 @@ This list comes with the optional GitExtended extension ([Optional extensions](C
 | `↩` | Open the file. On a clean tree, run the highlighted next step |
 | `cc` | Start a commit |
 | `cg` | Write a commit message with the agent |
-| `L` | Show local log, when offered |
-| `B` | Blame line, when offered |
-| `e` | Edit config when local inspection is unavailable |
-| `f` | Fetch, when synchronizing or the tree has changes |
-| `l` | Pull, when synchronizing or the tree has changes |
-| `P` | Push, when there are commits to push or the tree has changes |
+| `L` | Show local log, when the command is registered |
+| `B` | Blame line, when the command is registered |
+| `e` | Edit config |
+| `f` | Fetch, including checking for updates on a synchronized tree |
+| `l` | Pull |
+| `P` | Push |
 | `r` | Pull, then retry a push that failed |
 | `q` or `esc` | Close the list |
 
-A clean, synchronized tree offers local history and blame when their commands are available. If neither is available, it names the limitation and offers Edit config. When commits are ahead of or behind the upstream, the first selected action is the remote operation that would synchronize them. `j` and `k` move between the offered actions, `↩` runs the highlighted one, and a click runs any of them. Desktop shortcuts use the same action keys.
+A clean, synchronized tree offers local history and blame when their commands are available. If neither is available, it names the limitation and offers Edit config. When commits are ahead of or behind the upstream, the first selected action is the remote operation that would synchronize them. `j` and `k` move between the offered actions, `↩` runs the highlighted one, and a click runs any of them. The explicit remote keys remain available, even when the tree is clean and synchronized. Desktop shortcuts use the same action keys.
 
 ## In a prompt or the composer
 

@@ -34,7 +34,8 @@ defmodule MingaEditor.Input.GitStatus do
           {:prefix, Keymap.Bindings.node_t()} | {:command, atom()} | :not_found
   defp resolve_binding(state, nil, key) do
     Keymap.resolve_scoped_key(:git_status, Editing.binding_state(state), key,
-      keymap_server: state.interaction.keymap_server
+      keymap_server: state.interaction.keymap_server,
+      command_registry: state.interaction.command_registry
     )
   end
 
@@ -94,7 +95,7 @@ defmodule MingaEditor.Input.GitStatus do
         file_action(state, :git_status_open_file)
 
       facts ->
-        Commands.GitStatus.clean_action(
+        Commands.GitStatus.run_step(
           state,
           CleanTree.command_at(facts, tui_state(state).cursor_index)
         )
@@ -116,15 +117,15 @@ defmodule MingaEditor.Input.GitStatus do
     do: Commands.GitStatus.panel_action(state, :git_unstage_all)
 
   defp execute(state, command)
-       when command in [:git_status_push, :git_status_pull, :git_status_fetch] do
-    case SidebarWorkflow.clean_tree_facts(state) do
-      %{ahead: 0, behind: 0} -> Commands.GitStatus.clean_action(state, command)
-      _ -> Commands.execute(state, command)
-    end
-  end
-
-  defp execute(state, command) when command in [:git_log, :git_blame_line, :open_config],
-    do: Commands.GitStatus.clean_action(state, command)
+       when command in [
+              :git_status_push,
+              :git_status_pull,
+              :git_status_fetch,
+              :git_log,
+              :git_blame_line,
+              :open_config
+            ],
+       do: Commands.GitStatus.run_step(state, command)
 
   defp execute(state, :git_status_retry), do: GitToastWorkflow.retry_current(state)
   defp execute(state, :git_commit_open), do: Commands.execute(state, :git_commit_open)

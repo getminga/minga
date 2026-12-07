@@ -12,15 +12,58 @@ defmodule Minga.Test.Storyboard.Scenarios.Git do
   def entries do
     [
       Entry.built("git.status.clean",
+        start: [
+          git_status: %{
+            branch: "main",
+            ahead: 0,
+            behind: 0,
+            entries: [],
+            fixture_commands: [:git_log, :git_blame_line]
+          }
+        ],
+        reach: "1",
+        recognize: fn model ->
+          Model.open?(model, :git_status) and
+            match?(
+              %{
+                ui: %{
+                  git_status: %{ahead: 0, behind: 0, empty: %{actions: [%{id: "git_log"} | _]}}
+                }
+              },
+              model
+            )
+        end,
+        checks: [
+          Check.new(
+            "a synchronized tree selects registered local inspection",
+            fn model ->
+              assert_empty_state(model,
+                title: "Nothing to commit on main.",
+                description: "Up to date with its upstream.",
+                actions: [{"L", "Show log"}, {"B", "Blame line"}]
+              )
+            end
+          ),
+          Check.new("the sidebar owns keyboard focus", &assert_focus(&1, :git_status))
+        ]
+      ),
+      Entry.built("git.status.clean_unavailable",
         start: [git_status: %{branch: "main", ahead: 0, behind: 0, entries: []}],
         reach: "1",
         recognize: fn model ->
           Model.open?(model, :git_status) and
-            match?(%{ui: %{git_status: %{ahead: 0, behind: 0, empty: %{}}}}, model)
+            match?(
+              %{
+                ui: %{
+                  git_status: %{ahead: 0, behind: 0, empty: %{actions: [%{id: "open_config"}]}}
+                }
+              },
+              model
+            )
         end,
         checks: [
           Check.new(
-            "a synchronized tree without GitExtended history offers a local remedy",
+            "a synchronized tree without local history offers a real configuration remedy",
             fn model ->
               assert_empty_state(model,
                 title: "Nothing to commit on main.",

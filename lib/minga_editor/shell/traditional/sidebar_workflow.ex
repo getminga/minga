@@ -146,7 +146,12 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   @spec local_inspection_commands(state(), GitStatusPanel.t()) :: [atom()]
   defp local_inspection_commands(state, %GitStatusPanel{ahead: 0, behind: 0, git_root: root})
        when is_binary(root) do
-    path = EditorAPI.active_path(state)
+    path =
+      MingaEditor.State.BufferLifecycle.FileIdentities.path(
+        state.buffer_lifecycle.file_identities,
+        state.workspace.buffers.active
+      )
+
     project = EditorAPI.project_root(state)
 
     [
@@ -154,7 +159,11 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
       {:git_blame_line, within_repo?(path, root)}
     ]
     |> Enum.flat_map(fn {command, applicable?} ->
-      if applicable? and match?({:ok, _}, Minga.Command.lookup(command)), do: [command], else: []
+      if applicable? and
+           match?(
+             {:ok, _},
+             Minga.Command.Registry.lookup(state.interaction.command_registry, command)
+           ), do: [command], else: []
     end)
   end
 
