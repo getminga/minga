@@ -91,7 +91,7 @@ A terminal with the Kitty keyboard protocol (Kitty, Ghostty, WezTerm, iTerm, foo
 
 Without the Kitty keyboard protocol, the Esc key and the Alt modifier are the same byte: Esc is `ESC`, and `⌥↩` is `ESC` followed by Enter. Minga tells them apart by how the bytes arrive, because a terminal writes the bytes of one key together:
 
-- `ESC` and a key in one read are Alt and that key. `⌥↩` queues.
+- `ESC` and a key in one read are Alt and that key. `⌥↩` adds a new line in the composer.
 - A read that is only the `ESC` byte is the Esc key, and what the next read brings is a separate key. So Esc then Enter typed by a person in a local terminal sends, however fast, and the same holds for Esc then Space or Esc then `j`. The Esc key is delivered the moment the next key arrives.
 - An Esc with nothing after it is delivered after 50 ms, the same default as Neovim's `ttimeoutlen`. That wait is what lets an arrow key still be one key when a slow link splits its sequence after the first byte, so it cannot be shorter without breaking those.
 

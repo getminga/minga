@@ -23,6 +23,7 @@ func TestAChordReachesTheBEAMWithItsCodeAndModifiers(t *testing.T) {
 		"⌘[":         {tea.Key{Code: '[', Mod: tea.ModSuper}, '[', protocol.ModSuper},
 		"⌘↩":         {tea.Key{Code: tea.KeyEnter, Mod: tea.ModSuper}, 13, protocol.ModSuper},
 		"⌥↩":         {tea.Key{Code: tea.KeyEnter, Mod: tea.ModAlt}, 13, protocol.ModAlt},
+		"⌃↩":         {tea.Key{Code: tea.KeyEnter, Mod: tea.ModCtrl}, 13, protocol.ModCtrl},
 		"⌥F":         {tea.Key{Code: 'f', Mod: tea.ModAlt}, 'f', protocol.ModAlt},
 		"⌃C":         {tea.Key{Code: 'c', Mod: tea.ModCtrl}, 'c', protocol.ModCtrl},
 		"⌃.":         {tea.Key{Code: '.', Mod: tea.ModCtrl}, '.', protocol.ModCtrl},

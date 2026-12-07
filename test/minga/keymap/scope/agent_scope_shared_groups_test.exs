@@ -24,15 +24,25 @@ defmodule Minga.Keymap.Scope.AgentScopeSharedGroupsTest do
       end
     end
 
-    test "Enter adds a newline; Cmd+Enter sends, Alt+Enter queues, Cmd+. stops", %{trie: trie} do
-      assert {:command, :agent_insert_newline} = Bindings.lookup(trie, {13, 0})
+    test "Enter and Cmd+Enter send, Alt+Enter adds a newline, Ctrl+Enter queues, Cmd+. stops",
+         %{trie: trie} do
+      assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, 0})
       assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, @cmd})
-      assert {:command, :agent_queue_follow_up} = Bindings.lookup(trie, {13, @alt})
+      assert {:command, :agent_insert_newline} = Bindings.lookup(trie, {13, @alt})
+      assert {:command, :agent_queue_follow_up} = Bindings.lookup(trie, {13, @ctrl})
       assert {:command, :agent_abort} = Bindings.lookup(trie, {?., @cmd})
     end
 
-    test "Ctrl+Enter and Alt+Up no longer queue or dequeue", %{trie: trie} do
+    test "with :chat_enter_sends off, Enter adds a newline, Alt+Enter queues and Ctrl+Enter is unbound" do
+      trie = AgentScope.keymap(:insert, chat_enter_sends: false)
+
+      assert {:command, :agent_insert_newline} = Bindings.lookup(trie, {13, 0})
+      assert {:command, :agent_submit_or_newline} = Bindings.lookup(trie, {13, @cmd})
+      assert {:command, :agent_queue_follow_up} = Bindings.lookup(trie, {13, @alt})
       assert Bindings.lookup(trie, {13, @ctrl}) == :not_found
+    end
+
+    test "Alt+Up no longer dequeues", %{trie: trie} do
       assert Bindings.lookup(trie, {0xF700, @alt}) == :not_found
       assert Bindings.lookup(trie, {57_352, @alt}) == :not_found
     end

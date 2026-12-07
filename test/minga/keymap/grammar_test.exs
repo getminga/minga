@@ -121,6 +121,18 @@ defmodule Minga.Keymap.GrammarTest do
     """
   end
 
+  test "the composer keys with :chat_enter_sends off follow the grammar too", %{doom: doom} do
+    baseline = @baseline_path |> KeyGrammar.read_baseline() |> MapSet.new(&KeyGrammar.identity/1)
+
+    new =
+      [chat_enter_sends: false]
+      |> KeyGrammar.inventory()
+      |> KeyGrammar.violations(doom)
+      |> Enum.reject(&MapSet.member?(baseline, KeyGrammar.identity(&1)))
+
+    assert new == [], format(new)
+  end
+
   test "the baseline lists only violations that still exist", %{violations: violations} do
     current = MapSet.new(violations, &KeyGrammar.identity/1)
 

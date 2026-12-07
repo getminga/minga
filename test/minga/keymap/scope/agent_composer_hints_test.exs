@@ -7,6 +7,7 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
 
   @enter 13
   @escape 27
+  @ctrl 0x02
   @alt 0x04
   @cmd 0x08
 
@@ -14,6 +15,7 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
   @hint_keys %{
     "⌘↩" => [{@enter, @cmd}],
     "⌥↩" => [{@enter, @alt}],
+    "⌃↩" => [{@enter, @ctrl}],
     "↩" => [{@enter, 0}],
     "⌘." => [{?., @cmd}],
     "esc" => [{@escape, 0}],
@@ -22,13 +24,37 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
   }
 
   # Hints made of more than one press, checked on their own below.
-  @sequences ["esc ↩", "SPC a s"]
+  @sequences ["esc ↩", "SPC a s", "esc SPC a q f"]
+
+  # Each composer setting as hint options and the keymap context it stands for.
+  @settings [
+    {[enter_sends: true, ctrl_enter: true], [chat_enter_sends: true]},
+    {[enter_sends: true, ctrl_enter: false], [chat_enter_sends: true]},
+    {[enter_sends: false], [chat_enter_sends: false]}
+  ]
 
   test "the hints for each focus, frontend and turn" do
-    assert AgentScope.composer_key_hints(:insert, native_gui: true) ==
+    assert AgentScope.composer_key_hints(:insert, native_gui: true, ctrl_enter: true) ==
+             [{"↩", "send"}, {"⌥↩", "new line"}, {"⌃↩", "queue"}, {"esc", "normal"}]
+
+    # A terminal without the Kitty keyboard protocol sends ⌃↩ as ↩, so queue names the leader key.
+    assert AgentScope.composer_key_hints(:insert, native_gui: false, working: true) ==
+             [
+               {"⌃C", "stop"},
+               {"↩", "send"},
+               {"⌥↩", "new line"},
+               {"esc SPC a q f", "queue"},
+               {"esc", "normal"}
+             ]
+
+    assert AgentScope.composer_key_hints(:insert, native_gui: true, enter_sends: false) ==
              [{"⌘↩", "send"}, {"⌥↩", "queue"}, {"esc", "normal"}]
 
-    assert AgentScope.composer_key_hints(:insert, native_gui: false, working: true) ==
+    assert AgentScope.composer_key_hints(:insert,
+             native_gui: false,
+             working: true,
+             enter_sends: false
+           ) ==
              [{"⌃C", "stop"}, {"esc ↩", "send"}, {"⌥↩", "queue"}, {"esc", "normal"}]
 
     assert AgentScope.composer_key_hints(:normal, native_gui: false, working: true) ==
@@ -61,17 +87,18 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
     end
   end
 
-  test "a failed start's remedy owns ↩ in Normal, so no hint offers to send" do
+  test "a failed start's remedy owns ↩ wherever ↩ sends, so no hint offers to send" do
     for native <- [true, false], working <- [true, false] do
       opts = [native_gui: native, working: working, remedy: true]
 
-      assert AgentScope.composer_key_hints(:insert, opts) == [
+      assert AgentScope.composer_key_hints(:insert, opts) == []
+      assert AgentScope.composer_key_hints(:normal, opts) == []
+      assert AgentScope.composer_key_hints(:cua, opts) == []
+
+      assert AgentScope.composer_key_hints(:insert, [enter_sends: false] ++ opts) == [
                {"↩", "new line"},
                {"esc", "normal"}
              ]
-
-      assert AgentScope.composer_key_hints(:normal, opts) == []
-      assert AgentScope.composer_key_hints(:cua, opts) == []
     end
   end
 
@@ -87,13 +114,17 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
     for {focus, state} <- [insert: :insert, normal: :input_normal, cua: :cua],
         native <- [true, false],
         working <- [true, false],
+        {setting, context} <- @settings,
         {keys, _action} <-
-          AgentScope.composer_key_hints(focus, native_gui: native, working: working),
+          AgentScope.composer_key_hints(
+            focus,
+            [native_gui: native, working: working] ++ setting
+          ),
         keys not in @sequences,
         sequence = Map.fetch!(@hint_keys, keys),
         # `i` and `esc` in the composer's Normal mode are Vim's own keys, handled by the Mode FSM.
         not (focus == :normal and keys in ["i", "esc"]) do
-      trie = AgentScope.keymap(state, [])
+      trie = AgentScope.keymap(state, context)
 
       assert match?({:command, _}, Bindings.lookup(trie, hd(sequence))),
              "#{keys} is shown in #{focus} but #{state} binds nothing for it"
@@ -108,6 +139,26 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
             do: keys
 
       refute "SPC a s" in keys, "#{focus} must not hint SPC a s, where SPC types a space"
+    end
+  end
+
+  test "each Enter hint runs the command it names, under each setting" do
+    expected = %{
+      "send" => :agent_submit_or_newline,
+      "new line" => :agent_insert_newline,
+      "queue" => :agent_queue_follow_up
+    }
+
+    for native <- [true, false],
+        {setting, context} <- @settings,
+        {keys, action} <- AgentScope.composer_key_hints(:insert, [native_gui: native] ++ setting),
+        Map.has_key?(expected, action),
+        keys not in @sequences do
+      [key] = Map.fetch!(@hint_keys, keys)
+
+      assert Bindings.lookup(AgentScope.keymap(:insert, context), key) ==
+               {:command, Map.fetch!(expected, action)},
+             "#{keys} is hinted to #{action} in Insert under #{inspect(context)}"
     end
   end
 

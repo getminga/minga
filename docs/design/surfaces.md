@@ -164,7 +164,7 @@ Two ways to review, for two situations.
 
 An underlined filename beside a completed edit opens that exact local project file in the editor. From transcript Normal mode, `gf` offers the same verified steps, with directories and step context to distinguish repeated filenames. `SPC a v` returns to the conversation and its draft. A filename link is not a line-number link, and an assistant's Markdown local URL is not an editor action. The TUI sends the same in-app action as macOS rather than handing a local URL to the terminal.
 
-The composer is a real buffer. It starts in Insert; `↩` is a newline in Insert; Normal-mode `↩` or ⌘↩ sends (steering while Minga works); `⌥↩` queues the next message; ⌘. stops. Its key hints appear only while it has focus.
+The composer is a real buffer. It starts in Insert; `↩` or ⌘↩ sends from Insert and Normal (steering while Minga works); `⌥↩` is a newline in Insert; `⌃↩` queues the next message; ⌘. stops. `:chat_enter_sends false` makes `↩` a newline in Insert and `⌥↩` the queue key. Its key hints appear only while it has focus.
 
 `*minga-queue*` sits between the transcript and the composer. It appears when there is a message waiting or removed, or when `SPC a q q` focuses it. Each row is a whole message with its attachments. `dd` removes it, `p` or `P` puts it back after or before another row in the same queue, and `↩` moves it into the local composer for editing. In a remote conversation, `↩` opens a separate editor and keeps the message queued. `q` returns focus to the composer or transcript. The list scrolls within its block rather than pushing the composer off screen.
 

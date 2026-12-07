@@ -133,11 +133,16 @@ defmodule Minga.Keymap.ScopeTest do
       assert {:command, :agent_input_to_normal} = Scope.resolve_key(:agent, :insert, {27, 0})
     end
 
-    test "Enter adds a newline in insert mode and sends from input-normal" do
-      assert {:command, :agent_insert_newline} = Scope.resolve_key(:agent, :insert, {13, 0})
+    test "Enter sends from insert mode and input-normal" do
+      assert {:command, :agent_submit_or_newline} = Scope.resolve_key(:agent, :insert, {13, 0})
 
       assert {:command, :agent_submit_or_newline} =
                Scope.resolve_key(:agent, :input_normal, {13, 0})
+    end
+
+    test "with :chat_enter_sends off, Enter adds a newline in insert mode" do
+      assert {:command, :agent_insert_newline} =
+               Scope.resolve_key(:agent, :insert, {13, 0}, chat_enter_sends: false)
     end
 
     test "Backspace resolves to agent_input_backspace in insert mode" do
@@ -227,11 +232,11 @@ defmodule Minga.Keymap.ScopeTest do
       assert [{"Composer", bindings} | _] = Scope.help_groups(:agent, :chat)
 
       for {key, action} <- [
-            {"Enter (Normal)", "Send"},
-            {"Enter (Normal)", "Steer"},
-            {"Alt+Enter (Insert)", "Queue Next"},
+            {"Enter", "Send"},
+            {"Enter", "Steer"},
+            {"Ctrl+Enter (Insert)", "Queue Next"},
             {"SPC a s (Normal)", "Stop"},
-            {"Enter (Normal)", "Continue"}
+            {"Enter", "Continue"}
           ] do
         assert Enum.any?(bindings, fn {keys, description} ->
                  String.contains?(keys, key) and String.starts_with?(description, action)

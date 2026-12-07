@@ -177,8 +177,10 @@ defmodule Minga.Test.KeyGrammar do
     {{?v, @ctrl}, [:picker], :any, "⌃V opens the selection in a vertical split (Telescope)"},
     {{?t, @ctrl}, [:picker], [:picker_toggle_pin], "⌃T pins or unpins the selection (Telescope)"},
     {{?q, @ctrl}, [:picker], [:picker_quickfix], "⌃Q sends the results to quickfix (Telescope)"},
-    {{@enter, @alt}, [:typing], [:agent_queue_follow_up],
-     "⌥↩ queues the next message in the composer"},
+    {{@enter, @alt}, [:typing], [:agent_insert_newline, :agent_queue_follow_up],
+     "⌥↩ adds a new line in the composer, or queues with :chat_enter_sends off"},
+    {{@enter, @ctrl}, [:typing], [:agent_queue_follow_up],
+     "⌃↩ queues the next message from the composer while ↩ sends"},
     {{?\\, @ctrl}, [:terminal], :any, "⌃\\ ⌃N leaves TERMINAL mode (Vim, Neovim)"},
     {{?n, @ctrl}, [:terminal], :any, "⌃\\ ⌃N leaves TERMINAL mode (Vim, Neovim)"},
     {{?., @ctrl},
@@ -297,12 +299,16 @@ defmodule Minga.Test.KeyGrammar do
 
   # ── Inventory ───────────────────────────────────────────────────────────────
 
-  @doc "Every built-in binding: leader, Vim normal, every built-in scope and vim state, overlays, and consulted keymaps."
-  @spec inventory() :: [binding()]
-  def inventory do
+  @doc """
+  Every built-in binding: leader, Vim normal, every built-in scope and vim state, overlays, and consulted keymaps.
+
+  `settings` are keymap context entries that stand for user options, such as `chat_enter_sends: false`; every scope keymap is evaluated with them, so each setting's keymap can be checked on its own.
+  """
+  @spec inventory(keyword()) :: [binding()]
+  def inventory(settings \\ []) do
     leader_bindings() ++
       vim_normal_bindings() ++
-      scope_bindings() ++ overlay_bindings() ++ composer_remedy_bindings()
+      scope_bindings(settings) ++ overlay_bindings() ++ composer_remedy_bindings()
   end
 
   @doc "Scope and vim state pairs in the inventory that have no grammar context."
@@ -360,8 +366,8 @@ defmodule Minga.Test.KeyGrammar do
 
   defp prefix_marker?(_command), do: false
 
-  @spec scope_bindings() :: [binding()]
-  defp scope_bindings do
+  @spec scope_bindings(keyword()) :: [binding()]
+  defp scope_bindings(settings) do
     Enum.flat_map(ScopeRegistry.builtin_modules(), fn module ->
       scope = module.name()
       shared = walk(module.shared_keymap())
@@ -369,12 +375,13 @@ defmodule Minga.Test.KeyGrammar do
       Enum.flat_map(@scope_states, fn state ->
         effective =
           @scope_contexts
-          |> Enum.flat_map(fn context -> walk(module.keymap(state, context)) end)
+          |> Enum.flat_map(fn context -> walk(module.keymap(state, context ++ settings)) end)
           |> Kernel.++(shared)
           |> Enum.uniq()
           |> Enum.map(fn {keys, command} -> effective(scope, state, keys, command) end)
 
-        effective ++ shadowed_group_bindings(module, state, :none, module.keymap(state, []))
+        effective ++
+          shadowed_group_bindings(module, state, :none, module.keymap(state, settings))
       end)
     end)
   end

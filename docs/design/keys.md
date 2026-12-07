@@ -15,7 +15,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 1. **Mnemonic leader sequences first.** `SPC`, then the which-key group letter, then the action letter. The groups are `a` Minga, `b` buffers, `c` code, `f` files, `g` git, `h` help, `o` open, `p` project, `q` quit and session, `s` search, `t` toggles, `w` windows.
 2. **Vim grammar inside buffers.** Operators, motions, text objects, `]x` / `[x` pairs and the `g` prefix.
 3. **Single mnemonic letters only in special buffers.** `y` yes or keep, `n` no or reject, `r` retry, `o` output, `q` quit, and so on, in buffers where letters are not text.
-4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩` in the composer, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
+4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩` and `⌃↩` in the composer, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
 5. **macOS platform keys only as aliases** of a binding that needs no modifier: ⌘S, ⌘Z, ⌘W, ⌘Q, ⌘., ⌘1 to ⌘4, ⌘[ and ⌘]. In the composer only, ⌘↩ sends, as `↩` does in the composer's Normal mode.
 6. **Never** three-modifier chords, ⌃⌘ or ⌥⌘ combinations, or function keys.
 
@@ -122,7 +122,7 @@ The modeline answers a stop of the conversation it speaks for: it reads "Minga s
 | Keys | Action | Status |
 |---|---|---|
 | `SPC a q q` | Focus `*minga-queue*` inside the conversation | shipped (#4055); was `SPC a J` (154) and `SPC a q` dequeue (163) |
-| `SPC a q f` | Queue the composer input as a follow-up (`⌥↩` in the composer does the same) | shipped; was `SPC a f` (165) |
+| `SPC a q f` | Queue the composer input as a follow-up (`⌃↩` in the composer's Insert does the same) | shipped; was `SPC a f` (165) |
 
 **`SPC a x` Context ›**
 
@@ -329,13 +329,13 @@ Special buffers (git status, the file tree, blame) follow the same rule as Minga
 
 ## Composer
 
-The composer is a buffer with Vim editing that opens in Insert when `SPC a v` opens the conversation.
+The composer is a buffer with Vim editing that opens in Insert when `SPC a v` opens the conversation. It sends like a chat input: `↩` sends from Insert as well as Normal, the way comint, ERC and every chat box do, so Vim editing is a layer over sending rather than a reason for `↩` to add a line. `set :chat_enter_sends, false` restores the #4055 keys: `↩` in Insert is a newline and `⌥↩` queues.
 
 | Keys | Action | Status |
 |---|---|---|
-| `↩` in Insert | Newline | shipped (#4055); was send |
-| `↩` in Normal, ⌘↩ | Send; steers while Minga works | shipped (#4055) |
-| `⌥↩` in Insert | Queue next message (`SPC a q f` from Normal) | shipped (#4055); was ⌃↩ |
+| `↩` in Insert or Normal, ⌘↩ | Send; steers while Minga works | shipped (#5242); `↩` in Insert was newline (#4055) |
+| `⌥↩` in Insert | Newline (`⇧↩` and `⌃J` too) | shipped (#5242); was queue (#4055) |
+| `⌃↩` in Insert | Queue next message (`SPC a q f` from Normal). A terminal without the Kitty keyboard protocol sends it as `↩`, so the hint there names `esc SPC a q f` | shipped (#5242); was ⌥↩ (#4055) |
 | `⌘.` | Stop; the queue is kept (`SPC a s` in the terminal) | shipped (#4055) |
 | `esc` in Normal | Leave the composer for the conversation, where `q` closes the split | kept |
 | `q` in Normal | Vim's macro key, as in any buffer | changed (#4055); was "leave the composer" |

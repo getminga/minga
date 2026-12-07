@@ -94,8 +94,7 @@ defmodule MingaEditor.Input.AgentPanel do
              :agent,
              binding_state,
              key,
-             keymap_server: state.interaction.keymap_server,
-             agent_start_remedy: UIState.start_remedy(state.workspace.agent_ui)
+             keymap_context(state)
            ) do
         {:command, command} ->
           execute_prompt_binding(state, command)
@@ -113,6 +112,21 @@ defmodule MingaEditor.Input.AgentPanel do
       # first, then Vim editing targets the prompt buffer.
       dispatch_composer_normal_key(state, cp, mods)
     end
+  end
+
+  @doc """
+  The Agent scope's keymap context for this editor: the keymap server, the failed start's remedy (if any) and the `:chat_enter_sends` setting.
+
+  Every path that resolves Agent scope keys uses this, so the composer's Insert and Normal keys agree on what ↩ does.
+  """
+  @spec keymap_context(EditorState.t()) :: Minga.Keymap.Scope.context()
+  def keymap_context(state) do
+    [
+      keymap_server: state.interaction.keymap_server,
+      agent_start_remedy: UIState.start_remedy(state.workspace.agent_ui),
+      chat_enter_sends:
+        Minga.Config.Options.get(state.interaction.options_server, :chat_enter_sends) != false
+    ]
   end
 
   @doc """
@@ -141,8 +155,7 @@ defmodule MingaEditor.Input.AgentPanel do
              :agent,
              :input_normal,
              key,
-             keymap_server: state.interaction.keymap_server,
-             agent_start_remedy: UIState.start_remedy(state.workspace.agent_ui)
+             keymap_context(state)
            ) do
         {:command, command} -> {:command, command}
         _prefix_or_unbound -> :not_found

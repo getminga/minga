@@ -81,7 +81,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     {presentation, session} =
       chat_presentation(
         lifecycle,
-        remedy_focus(ctx.intent.frame.editing_model, ctx.workspace.editing.mode, agent_ui)
+        remedy_focus(ctx.intent.frame, ctx.workspace.editing.mode, agent_ui)
       )
 
     shell_agent = TraditionalState.agent(ctx.intent.frame.shell_state)
@@ -362,16 +362,22 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   # Key dispatch resolves CUA keys through one trie, a focused Vim composer's
-  # keys through the prompt (Enter runs the remedy), and other Vim keys through
-  # chat navigation (`r` runs it), so the hint follows the same facts.
-  @spec remedy_focus(atom(), atom(), UIState.t()) :: AgentScope.start_remedy_focus()
-  defp remedy_focus(:cua, _mode, _ui), do: :cua
+  # keys through the prompt (Enter runs the remedy, from Insert too while Enter
+  # sends), and other Vim keys through chat navigation (`r` runs it), so the hint
+  # follows the same facts.
+  @spec remedy_focus(MingaEditor.RenderPipeline.FrameIntent.t(), atom(), UIState.t()) ::
+          AgentScope.start_remedy_focus()
+  defp remedy_focus(%{editing_model: :cua}, _mode, _ui), do: :cua
 
-  defp remedy_focus(_vim, :insert, %UIState{panel: %Panel{input_focused: true}}),
-    do: :composer_insert
+  defp remedy_focus(
+         %{chat_enter_sends: false},
+         :insert,
+         %UIState{panel: %Panel{input_focused: true}}
+       ),
+       do: :composer_insert
 
-  defp remedy_focus(_vim, _mode, %UIState{panel: %Panel{input_focused: true}}), do: :composer
-  defp remedy_focus(_vim, _mode, %UIState{}), do: :chat
+  defp remedy_focus(_frame, _mode, %UIState{panel: %Panel{input_focused: true}}), do: :composer
+  defp remedy_focus(_frame, _mode, %UIState{}), do: :chat
 
   # The label and key hint come from the BEAM so no frontend authors remedy copy;
   # the hint is the key the Agent scope binds at the current focus.
@@ -428,6 +434,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     AgentScope.composer_key_hints(
       composer_focus(ctx.intent.frame.editing_model, ctx.workspace.editing.mode),
       native_gui: MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
+      enter_sends: ctx.intent.frame.chat_enter_sends,
+      ctrl_enter: ctx.intent.frame.ctrl_enter,
       working: stoppable?,
       stopped: continuable?,
       remedy: UIState.start_remedy(ctx.workspace.agent_ui) != nil
