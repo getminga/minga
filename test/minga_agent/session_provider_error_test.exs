@@ -233,8 +233,9 @@ defmodule MingaAgent.SessionProviderErrorTest do
       File.write!(Path.join(dir, "test.txt"), "file contents")
       {listener, port} = loopback_listener()
 
-      # The prompt alone measures over the fixture model's 200k-token context once it is encoded.
-      oversized = String.duplicate("word ", 100_000)
+      # The prompt alone is one item over the fixture model's 200k-token context, so compaction
+      # could not make the request fit and the gate refuses it up front.
+      oversized = String.duplicate("word ", 200_000)
 
       session =
         start_failing_native_session(dir, fn
@@ -257,7 +258,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
       assert :ok = Session.send_prompt(session, oversized, :infinity)
       message = await_failed_turn(session)
 
-      assert message =~ "does not fit this model"
+      assert message =~ "compaction cannot shrink a single item"
       assert message =~ "The saved history was retained"
       refute_received {:loopback_connection, ^listener}
 
