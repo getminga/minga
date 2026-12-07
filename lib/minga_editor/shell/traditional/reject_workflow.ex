@@ -15,6 +15,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   alias Minga.Core.Plural
   alias Minga.Session.ReviewIndex
   alias MingaAgent.Session, as: AgentSession
+  alias MingaAgent.SessionStore
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Effect.{Outcome, Policy, Request}
@@ -169,7 +170,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
     context = %{
       origin: effect.origin,
       task: effect.task,
-      title: effect.title,
+      title: effect.title || stored_task_title(effect.task),
       offer: effect.offer,
       count: scope.changes,
       entries: scope.entries,
@@ -425,6 +426,14 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
     case task_id(task) do
       nil -> nil
       id -> Tasks.title_for(state.agent_connection.tasks, id)
+    end
+  end
+
+  @spec stored_task_title(Minga.Buffer.UndoHistory.task()) :: String.t() | nil
+  defp stored_task_title(task) do
+    case task_id(task) do
+      nil -> nil
+      id -> SessionStore.stored_title(id)
     end
   end
 

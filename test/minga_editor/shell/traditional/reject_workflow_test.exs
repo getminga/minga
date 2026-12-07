@@ -13,6 +13,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Session.{ReviewIndex, Swap}
+  alias MingaAgent.SessionStore
   alias MingaEditor.Commands.Editing
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
@@ -145,6 +146,37 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       canceled |> open_offer() |> confirm_task()
       assert File.read!(first_path) == "a\nlocal human\n"
       assert File.read!(second_path) == "b\n"
+    end
+
+    test "a closed conversation uses its saved custom title instead of its task id", ctx do
+      id = "closed-review-#{System.unique_integer([:positive])}"
+      title = "Clarify the plan limit after closing the conversation"
+      on_exit(fn -> SessionStore.delete(id) end)
+
+      assert :ok =
+               SessionStore.save(%{
+                 id: id,
+                 timestamp: "2026-12-01T00:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Original goal"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               })
+
+      assert {:ok, ^title} = SessionStore.rename_conversation(id, title, nil, [])
+      {path, buffer} = file_buffer(ctx, "one.txt", "before\n")
+      minga_edit(buffer, path, {:edit, [{"before", "after"}]}, id)
+      state = state_with([buffer])
+
+      connection =
+        state.agent_connection
+        |> AgentConnection.follow_task(buffer, 0, session_id: id, title: "Original goal")
+        |> AgentConnection.forget_task(buffer)
+
+      prompt = open_offer(%{state | agent_connection: connection})
+      assert label(prompt) == "Reject all 1 change in 1 file from “#{title}”? Your edits stay."
+      confirm_task(prompt)
+      assert File.read!(path) == "before\n"
     end
 
     test "a title too long for the wire label stays visible in its readonly value", ctx do
