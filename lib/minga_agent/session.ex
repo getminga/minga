@@ -91,7 +91,10 @@ defmodule MingaAgent.Session do
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
   alias MingaAgent.SubagentContext
+  alias MingaAgent.ProjectRules
+  alias MingaAgent.ShellRules
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.UsageLimit
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
@@ -110,7 +113,9 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.Tools.JobOwner
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxDenial
   alias MingaAgent.Tools.SandboxPolicy
+  alias MingaAgent.Tools.SandboxPolicy.Access
   alias MingaAgent.Providers.Native.ReqLLMAdapter
   alias ReqLLM.Context
 
@@ -230,6 +235,8 @@ defmodule MingaAgent.Session do
           subscriber_lifecycle: SubscriberLifecycle.t(),
           tool_approval_policy: tool_approval_policy(),
           sandbox_fallback_announced?: boolean(),
+          # The last shell command the sandbox blocked and what it was denied, so the card for its rerun says so.
+          sandbox_denial: {String.t(), SandboxDenial.kind()} | nil,
           tool_authority: map(),
           idle_gc_timeout_ms: non_neg_integer(),
           persistence: Persistence.t(),
@@ -262,6 +269,14 @@ defmodule MingaAgent.Session do
         }
 
   @provider_stop_timeout_ms 1_000
+  @approval_decisions [
+    :approve,
+    :approve_session,
+    :approve_turn,
+    :approve_rule_session,
+    :approve_rule_project,
+    :reject
+  ]
   @boundary_save_failure_message "Conversation save failed. The previous durable boundary remains resumable; this change is not yet durable."
   @provider_restart_options [
     provider_restart_backoff_base_ms: :base_delay_ms,
@@ -916,10 +931,14 @@ defmodule MingaAgent.Session do
 
   Identity validation and resolution occur together inside the Session callback. A stale target leaves the current approval untouched.
   """
-  @type approval_decision :: :approve | :approve_session | :approve_turn | :reject
+  @type approval_decision :: Offer.decision()
   @type approval_target :: ApprovalTarget.t()
   @type approval_error ::
-          :stale_session | :stale_request | :approval_not_found | :no_pending_approval
+          :stale_session
+          | :stale_request
+          | :approval_not_found
+          | :no_pending_approval
+          | :decision_not_offered
   @typep approval_resolution :: {state(), ToolApproval.t(), approval_decision()}
   @typep approval_retirement ::
            {state(), ToolApproval.t(), approval_decision() | :approval_timeout | :interrupted}
@@ -927,7 +946,7 @@ defmodule MingaAgent.Session do
   @spec respond_to_approval(GenServer.server(), approval_target(), approval_decision()) ::
           :ok | {:error, approval_error()}
   def respond_to_approval(session, %ApprovalTarget{} = target, decision)
-      when decision in [:approve, :approve_session, :approve_turn, :reject] do
+      when decision in @approval_decisions do
     GenServer.call(session, {:respond_to_approval, target, decision})
   end
 
@@ -1156,7 +1175,7 @@ defmodule MingaAgent.Session do
   @spec respond_to_approval_as(GenServer.server(), pid(), approval_target(), approval_decision()) ::
           :ok | {:error, approval_error() | :not_driver}
   def respond_to_approval_as(session, client_pid, %ApprovalTarget{} = target, decision)
-      when is_pid(client_pid) and decision in [:approve, :approve_session, :approve_turn, :reject] do
+      when is_pid(client_pid) and decision in @approval_decisions do
     GenServer.call(session, {:respond_to_approval_as, client_pid, target, decision})
   end
 
@@ -1990,6 +2009,7 @@ defmodule MingaAgent.Session do
       subscriber_lifecycle: SubscriberLifecycle.new(),
       tool_approval_policy: Keyword.get(opts, :tool_approval_policy, :interactive),
       sandbox_fallback_announced?: false,
+      sandbox_denial: nil,
       tool_authority: %{
         options: Keyword.get(opts, :options_server, Options),
         registry: Keyword.get(provider_opts, :tool_registry, ToolRegistry),
@@ -3889,7 +3909,8 @@ defmodule MingaAgent.Session do
     :agent_destructive_tools,
     :agent_sandbox_enabled,
     :agent_sandbox_fail_if_unavailable,
-    :agent_sandbox_excluded_commands
+    :agent_sandbox_excluded_commands,
+    :agent_allow_unsandboxed_commands
   ]
 
   @spec prepare_tool_invocation(state(), Invocation.t(), pid()) :: {:reply, term(), state()}
@@ -4358,12 +4379,40 @@ defmodule MingaAgent.Session do
        when (is_map(permissions) or is_nil(permissions)) and
               approval in [:none, :all, :destructive] and is_list(destructive) do
     # A command-backed tool that would run unconfined (sandbox unavailable,
-    # or the shell command is excluded) is treated as destructive,
+    # the shell command is excluded, or it asked to run unconfined) is treated as destructive,
     # so it asks under `:destructive` even when it only reads.
+    # A confined shell command that asks for nothing beyond the sandbox's defaults is not destructive:
+    # the sandbox carries the safety, as in Claude Code's sandboxed auto-allow and Codex's on-request mode.
     # `:none` still means no prompts, and an explicit per-tool permission still wins.
-    unconfined? = unconfined_run(spec, args, values) != nil
-    destructive_call? = unconfined? or MingaAgent.Tools.destructive?(spec.name, args, destructive)
+    unconfined = unconfined_run(spec, args, values)
+    sandboxed? = Map.get(values, :agent_sandbox_enabled) == true and unconfined == nil
 
+    destructive_call? =
+      unconfined != nil or
+        MingaAgent.Tools.destructive?(spec.name, args, destructive, sandboxed: sandboxed?)
+
+    with :ok <- unsandboxed_allowed(spec, args, values) do
+      authorize_mode(state, spec, args, permissions, approval, destructive_call?)
+    end
+  end
+
+  defp authorize_invocation(_state, _spec, _args, _invalid), do: {:error, :options_unavailable}
+
+  # Claude Code's `allowUnsandboxedCommands: false`: a request to run without the sandbox is refused before asking,
+  # and the model is told to work within it.
+  @spec unsandboxed_allowed(ToolSpec.t(), map(), map()) ::
+          :ok | {:error, :unsandboxed_commands_disabled}
+  defp unsandboxed_allowed(%ToolSpec{name: "shell"}, %{"unconfined" => true}, %{
+         agent_sandbox_enabled: true,
+         agent_allow_unsandboxed_commands: false
+       }),
+       do: {:error, :unsandboxed_commands_disabled}
+
+  defp unsandboxed_allowed(_spec, _args, _values), do: :ok
+
+  @spec authorize_mode(state(), ToolSpec.t(), map(), map() | nil, atom(), boolean()) ::
+          {:ok, :ready | :approval_required} | {:error, term()}
+  defp authorize_mode(state, spec, args, permissions, approval, destructive_call?) do
     case {state.tool_authority.read_only?, TurnExecution.mode(state.turn_execution)} do
       {true, _mode} ->
         if MingaAgent.Tools.read_only_name?(spec.name),
@@ -4380,23 +4429,27 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp authorize_invocation(_state, _spec, _args, _invalid), do: {:error, :options_unavailable}
-
   # How this call would run without the sandbox:
   # `{:unavailable, reason}` when no backend can confine it and the user has not asked for refusal,
+  # `:requested` when it is a shell command that asked to run unconfined,
   # `:excluded` when it is a shell command the user listed in `:agent_sandbox_excluded_commands`,
   # and `nil` when it is confined, refused, not command-backed, or the sandbox is off.
-  @spec unconfined_run(ToolSpec.t(), map(), map()) ::
-          {:unavailable, String.t()} | :excluded | :checking | nil
-  defp unconfined_run(spec, args, values) do
+  @spec unconfined_run(ToolSpec.t() | String.t(), map(), map()) ::
+          {:unavailable, String.t()} | :excluded | :requested | :checking | nil
+  defp unconfined_run(%ToolSpec{name: name}, args, values), do: unconfined_run(name, args, values)
+
+  defp unconfined_run(name, args, values) when is_binary(name) do
     cond do
       Map.get(values, :agent_sandbox_enabled) != true ->
         nil
 
-      not MingaAgent.Tools.command_backed?(spec.name) ->
+      not MingaAgent.Tools.command_backed?(name) ->
         nil
 
-      excluded_shell?(spec, args, values) ->
+      name == "shell" and Map.get(args, "unconfined") == true ->
+        :requested
+
+      excluded_shell?(name, args, values) ->
         :excluded
 
       Map.get(values, :agent_sandbox_fail_if_unavailable) == true ->
@@ -4414,8 +4467,8 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec excluded_shell?(ToolSpec.t(), map(), map()) :: boolean()
-  defp excluded_shell?(%ToolSpec{name: "shell"}, %{"command" => command}, values)
+  @spec excluded_shell?(String.t(), map(), map()) :: boolean()
+  defp excluded_shell?("shell", %{"command" => command}, values)
        when is_binary(command) do
     SandboxPolicy.excluded_command?(
       %SandboxPolicy{
@@ -4427,6 +4480,198 @@ defmodule MingaAgent.Session do
   end
 
   defp excluded_shell?(_spec, _args, _values), do: false
+
+  # ── Shell approval offers and trust rules ─────────────────────────────────
+
+  # What a shell approval is judged against and what its card offers.
+  # With the sandbox on, the card names the access the command runs with, and when rules apply
+  # (`:destructive` approval and no per-tool permission for shell, which always wins)
+  # it offers the rules that would trust this kind of command.
+  # Everything else keeps the standard card and exact-command trust, as before rules existed.
+  @spec approval_terms(state(), Event.ToolApproval.t()) ::
+          {TurnExecution.rule_context(), Offer.t()}
+  defp approval_terms(
+         state,
+         %Event.ToolApproval{name: "shell", args: %{"command" => command} = args} = event
+       )
+       when is_binary(command) do
+    with {:ok, values, _stamp} <-
+           Options.read_versioned(state.tool_authority.options, @authorization_options),
+         true <- Map.get(values, :agent_sandbox_enabled) == true,
+         {:ok, {requested, reason}} <- Access.from_args(args) do
+      shell_approval_terms(state, event, command, {requested, reason}, values)
+    else
+      _sandbox_off_or_unreadable -> {nil, Offer.standard()}
+    end
+  end
+
+  defp approval_terms(_state, _event), do: {nil, Offer.standard()}
+
+  @spec shell_approval_terms(
+          state(),
+          Event.ToolApproval.t(),
+          String.t(),
+          Access.request(),
+          map()
+        ) :: {TurnExecution.rule_context(), Offer.t()}
+  defp shell_approval_terms(state, event, command, {requested, reason}, values) do
+    home = System.get_env("HOME")
+    root = session_root(state)
+    workspace = event.working_directory || root || "/"
+    cause = unconfined_cause(unconfined_run("shell", event.args, values))
+
+    access =
+      if cause,
+        do: Access.unconfined(),
+        else: Access.normalize(requested, workspace, home)
+
+    if Access.default?(access) do
+      # Nothing beyond the sandbox's defaults: it asks only because a setting says so (approval `:all`,
+      # or a per-tool permission), and the standard card with exact-command trust answers it.
+      {nil, Offer.standard()}
+    else
+      escalation_terms(state, command, access, {reason, cause, root, home}, values)
+    end
+  end
+
+  @spec escalation_terms(
+          state(),
+          String.t(),
+          Access.t(),
+          {String.t(), Offer.unconfined_cause(), String.t() | nil, String.t() | nil},
+          map()
+        ) :: {TurnExecution.rule_context(), Offer.t()}
+  defp escalation_terms(state, command, access, {reason, cause, root, home}, values) do
+    offer_opts = [
+      access: access,
+      reason: reason,
+      unconfined: cause,
+      rerun: rerun_kind(state, command, access),
+      home: home
+    ]
+
+    if rules_apply?(values) do
+      project_rules = project_rules(root)
+      trusted = TurnExecution.session_rules(state.turn_execution) ++ project_rules
+      project_root = if ProjectRules.savable?(root), do: root
+
+      offer =
+        Offer.shell(
+          offer_opts ++
+            [
+              rules: ShellRules.uncovered_rules(command, access, trusted),
+              project_root: project_root
+            ]
+        )
+
+      {%{access: access, project_rules: project_rules}, offer}
+    else
+      {nil, Offer.shell(offer_opts ++ [rules: :not_applicable])}
+    end
+  end
+
+  @spec rules_apply?(map()) :: boolean()
+  defp rules_apply?(%{agent_tool_approval: :destructive} = values) do
+    case Map.get(values, :agent_tool_permissions) do
+      permissions when is_map(permissions) ->
+        not Map.has_key?(permissions, "shell") and not Map.has_key?(permissions, :shell)
+
+      _none ->
+        true
+    end
+  end
+
+  defp rules_apply?(_values), do: false
+
+  @spec unconfined_cause({:unavailable, String.t()} | :excluded | :requested | :checking | nil) ::
+          Offer.unconfined_cause()
+  defp unconfined_cause(nil), do: nil
+  defp unconfined_cause(:requested), do: :requested
+  defp unconfined_cause(:excluded), do: :excluded
+  defp unconfined_cause(_unavailable_or_checking), do: :unavailable
+
+  @spec session_root(state()) :: String.t() | nil
+  defp session_root(%{working_folder: nil}), do: nil
+  defp session_root(%{working_folder: folder}), do: MingaAgent.WorkingFolder.root(folder)
+
+  @spec project_rules(String.t() | nil) :: [MingaAgent.ShellRules.Rule.t()]
+  defp project_rules(root) do
+    case ProjectRules.load(root) do
+      {:ok, rules} ->
+        rules
+
+      {:error, reason} ->
+        Minga.Log.warning(
+          :agent,
+          "Shell trust rules for #{root} were not loaded: #{inspect(reason)}"
+        )
+
+        []
+    end
+  end
+
+  # The card for a command the sandbox just blocked says it is a rerun, when the rerun asks for more access.
+  @spec rerun_kind(state(), String.t(), Access.t()) :: SandboxDenial.kind() | nil
+  defp rerun_kind(%{sandbox_denial: {command, kind}}, command, access) do
+    if Access.default?(access), do: nil, else: kind
+  end
+
+  defp rerun_kind(_state, _command, _access), do: nil
+
+  # A card was shown for the rerun, so the denial has been offered once and is not offered again.
+  @spec forget_sandbox_denial(state(), Event.ToolApproval.t()) :: state()
+  defp forget_sandbox_denial(
+         %{sandbox_denial: {command, _kind}} = state,
+         %Event.ToolApproval{args: %{"command" => command}}
+       ),
+       do: %{state | sandbox_denial: nil}
+
+  defp forget_sandbox_denial(state, _event), do: state
+
+  @spec note_sandbox_denial(state(), ToolCall.t(), Event.ToolEnd.t()) :: state()
+  defp note_sandbox_denial(
+         state,
+         %ToolCall{name: "shell", args: %{"command" => command}},
+         %Event.ToolEnd{result: result}
+       )
+       when is_binary(command) and is_binary(result) do
+    case SandboxDenial.reported_kind(result) do
+      nil -> state
+      kind -> %{state | sandbox_denial: {command, kind}}
+    end
+  end
+
+  defp note_sandbox_denial(state, _tool, _event), do: state
+
+  # "Always for this project": the rule is saved to the project's rules file. The call is approved either way,
+  # and the rule is trusted for the session; if it cannot be saved the user is told it lasts only for this session.
+  @spec save_project_rules(approval_resolution()) :: approval_resolution()
+  defp save_project_rules(
+         {state, %ToolApproval{offer: %Offer{project_root: root, rules: rules}} = approval,
+          :approve_rule_project}
+       )
+       when is_binary(root) do
+    state =
+      case ProjectRules.add(root, rules) do
+        {:ok, _saved} ->
+          append_system_message(
+            state,
+            "Saved for this project: #{ShellRules.describe(rules)} runs without asking (#{Minga.Project.collapse_home(ProjectRules.path(root))}).",
+            :info
+          )
+
+        {:error, reason} ->
+          append_system_message(
+            state,
+            "Could not save the rule for this project (#{inspect(reason)}). #{ShellRules.describe(rules)} is trusted for this session only.",
+            :error
+          )
+      end
+
+    {state, approval, :approve_rule_project}
+  end
+
+  defp save_project_rules(resolution), do: resolution
 
   @spec tool_policy(ToolSpec.t(), map() | nil, atom(), boolean()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
@@ -4523,7 +4768,7 @@ defmodule MingaAgent.Session do
   defp begin_approved_tool_execution({_state, _approval, :reject} = resolution), do: resolution
 
   defp begin_approved_tool_execution({state, approval, decision})
-       when decision in [:approve, :approve_session, :approve_turn] do
+       when decision in @approval_decisions do
     transcript =
       Transcript.update_tool_call(
         state.transcript,
@@ -6914,6 +7159,7 @@ defmodule MingaAgent.Session do
         |> begin_approved_tool_execution()
         |> send_approval_response()
         |> record_approval_resolution()
+        |> save_project_rules()
         |> maybe_append_approval_rejection()
         |> notify_messages_changed()
         |> broadcast({:approval_resolved, target, decision})
@@ -6923,6 +7169,9 @@ defmodule MingaAgent.Session do
     else
       {:error, :approval_not_found} ->
         {:reply, {:error, :approval_not_found}, state}
+
+      {:error, :decision_not_offered} ->
+        {:reply, {:error, :decision_not_offered}, state}
 
       {:error, :no_pending_approval} ->
         Minga.Log.warning(:agent, "[Session] respond_to_approval called with no pending approval")
@@ -7931,14 +8180,16 @@ defmodule MingaAgent.Session do
   defp handle_provider_event(%Event.ToolApproval{} = event, state) do
     case validate_approval_liveness(state, event.tool_call_id) do
       :ok ->
+        {rule_context, offer} = approval_terms(state, event)
+
         case {TurnExecution.error(state.turn_execution),
-              TurnExecution.trusted_scope(state.turn_execution, event)} do
+              TurnExecution.trusted_scope(state.turn_execution, event, rule_context)} do
           {message, _scope} when is_binary(message) ->
             send(event.reply_to, {:tool_approval_response, event.tool_call_id, :reject})
             broadcast(state, {:approval_rejected, event.tool_call_id, event.name, message})
 
           {nil, nil} ->
-            request_tool_approval(event, state)
+            request_tool_approval(event, offer, forget_sandbox_denial(state, event))
 
           {nil, scope} ->
             auto_approve_tool(event, state, scope)
@@ -7967,7 +8218,10 @@ defmodule MingaAgent.Session do
     case Transcript.current_tool_call(state.transcript, event.tool_call_id) do
       %ToolCall{} = tool ->
         completed = record_tool_terminal(tool, event, active_request_authored_text(state))
-        complete_provider_tool(state, event, completed)
+
+        state
+        |> note_sandbox_denial(tool, event)
+        |> complete_provider_tool(event, completed)
 
       nil ->
         state
@@ -8208,24 +8462,29 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec request_tool_approval(Event.ToolApproval.t(), state()) :: state()
-  defp request_tool_approval(event, %{tool_approval_policy: {:auto_approve, scope}} = state) do
+  @spec request_tool_approval(Event.ToolApproval.t(), Offer.t(), state()) :: state()
+  defp request_tool_approval(
+         event,
+         _offer,
+         %{tool_approval_policy: {:auto_approve, scope}} = state
+       ) do
     auto_approve_tool(event, state, scope)
   end
 
-  defp request_tool_approval(event, %{tool_approval_policy: {:reject, message}} = state) do
+  defp request_tool_approval(event, _offer, %{tool_approval_policy: {:reject, message}} = state) do
     send(event.reply_to, {:tool_approval_response, event.tool_call_id, {:reject, message}})
     broadcast(state, {:approval_rejected, event.tool_call_id, event.name, message})
   end
 
-  defp request_tool_approval(event, state) do
+  defp request_tool_approval(event, offer, state) do
     approval =
       ToolApproval.new(
         tool_call_id: event.tool_call_id,
         name: event.name,
         args: event.args,
         reply_to: event.reply_to,
-        working_directory: event.working_directory
+        working_directory: event.working_directory,
+        offer: offer
       )
 
     case TurnExecution.request_approval(state.turn_execution, approval) do

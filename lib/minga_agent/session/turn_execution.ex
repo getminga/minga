@@ -12,8 +12,12 @@ defmodule MingaAgent.Session.TurnExecution do
   alias MingaAgent.Question.Pending, as: PendingQuestion
   alias MingaAgent.Question.Target, as: QuestionTarget
   alias MingaAgent.Tool.Output.Reference
+  alias MingaAgent.ShellRules
+  alias MingaAgent.ShellRules.Rule
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
+  alias MingaAgent.Tools.SandboxPolicy.Access
 
   @typedoc "Execution mode, independent of whether a provider turn is active."
   @type mode :: :exec | :plan
@@ -95,7 +99,14 @@ defmodule MingaAgent.Session.TurnExecution do
   @type display_status :: status() | :approval_waiting
 
   @typedoc "Supported approval response."
-  @type approval_decision :: :approve | :approve_session | :approve_turn | :reject
+  @type approval_decision :: Offer.decision()
+
+  @typedoc """
+  How a shell approval is judged against trust rules.
+
+  `nil` means rules do not apply (the sandbox is off, approval is `:all`, or a per-tool permission decides), and only tool-name and exact-command trust count, as before rules existed. Otherwise `access` is the normalized access the command runs with and `project_rules` the rules saved for the project.
+  """
+  @type rule_context :: %{access: Access.t(), project_rules: [Rule.t()]} | nil
 
   @typedoc "Canonical turn execution state."
   @type t :: %__MODULE__{
@@ -348,7 +359,8 @@ defmodule MingaAgent.Session.TurnExecution do
 
   @doc "Resolves the matching pending approval and restores the active runtime phase."
   @spec resolve_approval(t(), String.t(), approval_decision()) ::
-          {:ok, ToolApproval.t(), t()} | {:error, :approval_not_found | :no_pending_approval}
+          {:ok, ToolApproval.t(), t()}
+          | {:error, :approval_not_found | :no_pending_approval | :decision_not_offered}
   def resolve_approval(
         %__MODULE__{
           phase: {:active, activity, %ToolApproval{} = approval, error}
@@ -356,9 +368,17 @@ defmodule MingaAgent.Session.TurnExecution do
         approval_id,
         decision
       )
-      when is_binary(approval_id) and
-             decision in [:approve, :approve_session, :approve_turn, :reject] do
-    resolve_matching_approval(execution, activity, approval, error, approval_id, decision)
+      when is_binary(approval_id) and is_atom(decision) do
+    cond do
+      approval.tool_call_id != approval_id ->
+        {:error, :approval_not_found}
+
+      Offer.offered?(approval.offer, decision) ->
+        resolve_matching_approval(execution, activity, approval, error, approval_id, decision)
+
+      true ->
+        {:error, :decision_not_offered}
+    end
   end
 
   def resolve_approval(%__MODULE__{}, _approval_id, _decision),
@@ -1240,11 +1260,50 @@ defmodule MingaAgent.Session.TurnExecution do
   @spec trust_levels(t()) :: %{String.t() => trust_scope()}
   def trust_levels(%__MODULE__{trust_levels: trust_levels}), do: trust_levels
 
-  @doc "Returns the matching trust scope for one provider approval event."
-  @spec trusted_scope(t(), Event.ToolApproval.t()) :: trust_scope() | nil
-  def trusted_scope(%__MODULE__{trust_levels: trust_levels}, %Event.ToolApproval{} = event) do
-    Map.get(trust_levels, trust_key(event.name, event.args)) || Map.get(trust_levels, event.name)
+  @doc """
+  Returns the matching trust scope for one provider approval event.
+
+  Trust for the tool's name always counts. With a `rule_context` a shell command is matched against the session's rules and the project's rules through `MingaAgent.ShellRules`: every stage must be covered with at least the access it runs with. Exact-command trust then counts only for a command the parser cannot classify. Without one, the exact-command key counts as it always did.
+  """
+  @spec trusted_scope(t(), Event.ToolApproval.t(), rule_context()) :: trust_scope() | nil
+  def trusted_scope(execution, event, rule_context \\ nil)
+
+  def trusted_scope(
+        %__MODULE__{trust_levels: trust_levels} = execution,
+        %Event.ToolApproval{name: "shell", args: %{"command" => command}} = event,
+        %{access: %Access{} = access, project_rules: project_rules}
+      )
+      when is_binary(command) do
+    rules = session_rules(execution) ++ project_rules
+
+    cond do
+      scope = Map.get(trust_levels, event.name) -> scope
+      ShellRules.covered?(command, access, rules) -> :session
+      ShellRules.analyze(command) == :unclassifiable -> exact_scope(trust_levels, event)
+      true -> nil
+    end
   end
+
+  def trusted_scope(%__MODULE__{trust_levels: trust_levels}, %Event.ToolApproval{} = event, _ctx),
+    do: exact_scope(trust_levels, event)
+
+  @doc "The shell trust rules granted for this session, from `trust_levels`."
+  @spec session_rules(t()) :: [Rule.t()]
+  def session_rules(%__MODULE__{trust_levels: trust_levels}) do
+    Enum.flat_map(trust_levels, fn {key, _scope} ->
+      case Rule.from_key(key) do
+        {:ok, rule} -> [rule]
+        :error -> []
+      end
+    end)
+  end
+
+  @spec exact_scope(%{String.t() => trust_scope()}, Event.ToolApproval.t()) ::
+          trust_scope() | nil
+  defp exact_scope(trust_levels, event),
+    do:
+      Map.get(trust_levels, trust_key(event.name, event.args)) ||
+        Map.get(trust_levels, event.name)
 
   @doc "Validates and stores an edit boundary by absolute path."
   @spec set_boundary(t(), String.t(), non_neg_integer(), non_neg_integer()) ::
@@ -1336,6 +1395,13 @@ defmodule MingaAgent.Session.TurnExecution do
 
   defp maybe_put_decision_trust(execution, approval, :approve_turn),
     do: put_trust(execution, approval_trust_key(approval), :turn)
+
+  # A rule is granted exactly as the card showed it. "Always for this project" also trusts it for this session:
+  # the Session saves it to the project's rules file.
+  defp maybe_put_decision_trust(execution, %ToolApproval{offer: offer}, decision)
+       when decision in [:approve_rule_session, :approve_rule_project] do
+    Enum.reduce(offer.rules, execution, &put_trust(&2, Rule.to_key(&1), :session))
+  end
 
   defp maybe_put_decision_trust(execution, _approval, _decision), do: execution
 

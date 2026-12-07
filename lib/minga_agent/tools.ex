@@ -66,6 +66,7 @@ defmodule MingaAgent.Tools do
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
+  alias MingaAgent.Tools.SandboxPolicy.Access
   alias Minga.Config
 
   @typedoc "Options passed to `all/1`."
@@ -133,6 +134,29 @@ defmodule MingaAgent.Tools do
 
   def destructive?(name, _args, destructive_list) when is_list(destructive_list) do
     name in destructive_list
+  end
+
+  @doc """
+  Like `destructive?/3`, knowing whether the sandbox confines this call.
+
+  With `sandboxed: true` (the sandbox is on and a backend confines the command), a `shell` call that asks for nothing beyond the sandbox's defaults is not destructive, so it runs without asking under `:destructive` approval. This is Claude Code's sandboxed auto-allow and Codex's `workspace-write` sandbox with `on-request` approval: the sandbox decides what is safe. A call that asks for network, extra write paths or to run unconfined stays destructive. Trust rules are not consulted here; the Session applies them to the approval that follows.
+  """
+  @spec destructive?(String.t(), map(), [String.t()], keyword()) :: boolean()
+  def destructive?("shell", args, destructive_list, opts) when is_map(args) and is_list(opts) do
+    if Keyword.get(opts, :sandboxed, false) and default_access?(args),
+      do: false,
+      else: destructive?("shell", args, destructive_list)
+  end
+
+  def destructive?(name, args, destructive_list, opts) when is_list(opts),
+    do: destructive?(name, args, destructive_list)
+
+  @spec default_access?(map()) :: boolean()
+  defp default_access?(args) do
+    case Access.from_args(args) do
+      {:ok, {access, _reason}} -> Access.default?(access)
+      {:error, _message} -> false
+    end
   end
 
   @spec configured_destructive_tools() :: [String.t()]
@@ -843,6 +867,20 @@ defmodule MingaAgent.Tools do
       Use job_status and job_output to inspect jobs without waiting,
       job_input to write to a background job's or service's standard input,
       and job_cancel to stop one. Foreground commands read no input.
+      To create, edit, delete or rename project files, use write_file,
+      edit_file and delete_file, not shell commands such as sed -i, echo >,
+      cat <<EOF, mv or rm: Minga tracks and attributes changes made through its
+      file tools, and a file a shell command changes shows up only as an
+      untracked change.
+      When the user has turned the command sandbox on, a command can read most
+      of the machine, write only the working root and the temporary directory,
+      and has no network. Such a command runs without asking. If a command
+      needs more, ask for it up front: network: true for network access,
+      write_paths for paths outside the writable ones, or unconfined: true to
+      run without the sandbox, always with a one-line reason. The user is asked
+      to approve that access first. If a command fails with a [sandbox: ...]
+      notice, run it again with the access it was denied and a reason; never
+      try to work around the sandbox another way.
       """,
       parameter_schema: %{
         "type" => "object",
@@ -878,6 +916,27 @@ defmodule MingaAgent.Tools do
                   "TCP port on 127.0.0.1 that accepts a connection. Refused when the sandbox gives the command its own network; use pattern then."
               }
             }
+          },
+          "network" => %{
+            "type" => "boolean",
+            "description" =>
+              "Ask for network access for this command when the sandbox is on. The user approves it first. Defaults to false."
+          },
+          "write_paths" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" =>
+              "Paths outside the working root and temporary directory this command needs to write, when the sandbox is on: /absolute, ~/home-relative or ./relative, with a trailing /** for a directory. The user approves them first."
+          },
+          "unconfined" => %{
+            "type" => "boolean",
+            "description" =>
+              "Ask to run this command without the sandbox, only when it cannot work inside it even with network or write_paths. The user approves it first, and it can be turned off. Defaults to false."
+          },
+          "reason" => %{
+            "type" => "string",
+            "description" =>
+              "One line saying why the command needs network, write_paths or unconfined. Shown to the user on the approval card."
           }
         },
         "required" => ["command"]
@@ -899,6 +958,7 @@ defmodule MingaAgent.Tools do
           background? = args["background"] == true
 
           with {:ok, service} <- shell_service(args),
+               {:ok, access} <- requested_access(args),
                {:ok, cwd} <- ToolRouter.working_dir_result(router_ctx),
                {:ok, env} <- ToolRouter.command_env_result(router_ctx) do
             shell_root = cwd || root
@@ -918,7 +978,8 @@ defmodule MingaAgent.Tools do
               process_backend: process_backend,
               env: env,
               artifact_store: context.artifact_store,
-              capture_key: context.capture_key
+              capture_key: context.capture_key,
+              sandbox_access: access
             ]
 
             shell_opts = put_pinned_shell_check(shell_opts, context)
@@ -931,6 +992,7 @@ defmodule MingaAgent.Tools do
               )
             end
           else
+            {:error, {:invalid_access, message}} -> {:error, "Command not run: " <> message}
             {:error, reason} when is_binary(reason) -> {:error, reason}
             {:error, reason} -> {:error, inspect(reason)}
           end
@@ -1024,6 +1086,15 @@ defmodule MingaAgent.Tools do
     do: if(String.trim(text) == "", do: nil, else: text)
 
   defp blank_to_nil(other), do: other
+
+  @spec requested_access(map()) ::
+          {:ok, Access.t()} | {:error, {:invalid_access, String.t()}}
+  defp requested_access(args) do
+    case Access.from_args(args) do
+      {:ok, {access, _reason}} -> {:ok, access}
+      {:error, message} -> {:error, {:invalid_access, message}}
+    end
+  end
 
   @spec set_worktree() :: Spec.t()
   defp set_worktree do

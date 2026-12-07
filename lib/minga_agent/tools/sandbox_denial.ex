@@ -45,6 +45,11 @@ defmodule MingaAgent.Tools.SandboxDenial do
     "listen EPERM"
   ]
 
+  # The way out the notice offers, as Claude Code's `dangerouslyDisableSandbox` retry and Codex's escalation request do:
+  # the model asks for the access with the shell tool's arguments, and the user approves it first.
+  @network_rerun "To run it with network access, call shell again with the same command, network: true and a one-line reason; the user is asked to approve it first."
+  @filesystem_rerun "If it needs to write a path outside the project, call shell again with the same command, write_paths naming those paths (or unconfined: true if that is not enough) and a one-line reason; the user is asked to approve it first."
+
   @filesystem_markers [
     "Read-only file system",
     "Operation not permitted",
@@ -145,15 +150,27 @@ defmodule MingaAgent.Tools.SandboxDenial do
   @spec notice(t()) :: String.t()
   def notice(%__MODULE__{kind: :network, evidence: evidence})
       when evidence in @local_binding_markers do
-    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It probably tried to listen on a localhost port, which the sandbox refuses while network access is off. Set :agent_sandbox_allow_local_binding to let commands listen on localhost; they still cannot connect to anything there. If it was creating a Unix socket, list its path in :agent_sandbox_allow_unix_sockets instead. Anything the command did before that point was kept; nothing was rolled back.]"
+    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It probably tried to listen on a localhost port, which the sandbox refuses while network access is off. Set :agent_sandbox_allow_local_binding to let commands listen on localhost; they still cannot connect to anything there. If it was creating a Unix socket, list its path in :agent_sandbox_allow_unix_sockets instead. Anything the command did before that point was kept; nothing was rolled back. #{@network_rerun}]"
   end
 
   def notice(%__MODULE__{kind: :network, evidence: evidence}) do
-    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. Network access is off for agent commands, so the sandbox may have blocked it. Anything the command did before that point was kept; nothing was rolled back.]"
+    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. Network access is off for agent commands, so the sandbox may have blocked it. Anything the command did before that point was kept; nothing was rolled back. #{@network_rerun}]"
   end
 
   def notice(%__MODULE__{kind: :filesystem, evidence: evidence}) do
-    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It may have tried to write outside the project and its temporary directory, to read a path your sandbox settings deny, or to open a Unix socket, which the sandbox refuses unless your sandbox settings allow it. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]"
+    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It may have tried to write outside the project and its temporary directory, to read a path your sandbox settings deny, or to open a Unix socket, which the sandbox refuses unless your sandbox settings allow it. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back. #{@filesystem_rerun}]"
+  end
+
+  @doc """
+  The kind of denial a finished command's text reports, read back from the notice `notice/1` wrote, or nil when it reports none. The Session uses it to say, on the card for the rerun, that the sandbox blocked the command.
+  """
+  @spec reported_kind(String.t()) :: kind() | nil
+  def reported_kind(text) when is_binary(text) do
+    cond do
+      String.contains?(text, @network_rerun) -> :network
+      String.contains?(text, @filesystem_rerun) -> :filesystem
+      true -> nil
+    end
   end
 
   @doc "The message returned when the backend failed to start the command."

@@ -79,6 +79,7 @@ defmodule Minga.Config.Options do
           | :agent_tool_permissions
           | :agent_sandbox_enabled
           | :agent_sandbox_fail_if_unavailable
+          | :agent_allow_unsandboxed_commands
           | :agent_sandbox_allow_all_unix_sockets
           | :agent_sandbox_allow_local_binding
           | :agent_sandbox_deny_read
@@ -333,6 +334,8 @@ defmodule Minga.Config.Options do
      "Run agent commands inside an OS sandbox (Claude Code's sandbox.enabled). Off runs them unconfined, as before."},
     {:agent_sandbox_fail_if_unavailable, :boolean, false,
      "With the sandbox on, refuse agent commands when it cannot start instead of warning once and running them unconfined through approval (Claude Code's sandbox.failIfUnavailable)."},
+    {:agent_allow_unsandboxed_commands, :boolean, true,
+     "With the sandbox on, let an agent command ask to run without the sandbox, through approval (Claude Code's sandbox.allowUnsandboxedCommands). False refuses those requests."},
     {:agent_sandbox_deny_read, :string_list, [],
      "Paths sandboxed commands cannot read (Claude Code's sandbox.filesystem.denyRead). Prefixes: / absolute, ~/ home, ./ project."},
     {:agent_sandbox_allow_read, :string_list, [],

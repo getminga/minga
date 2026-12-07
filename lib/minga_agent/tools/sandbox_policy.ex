@@ -227,6 +227,15 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     }
   end
 
+  @doc """
+  The refusal for a command that asked to run without the sandbox while `:agent_allow_unsandboxed_commands` is off (Claude Code's `allowUnsandboxedCommands: false`). It tells the model to work within the sandbox.
+  """
+  @spec unsandboxed_refusal() :: String.t()
+  def unsandboxed_refusal do
+    "Command not run: running commands without the sandbox is turned off (agent_allow_unsandboxed_commands is false). " <>
+      "Work within the sandbox: ask for network: true or write_paths if the command needs them, or use Minga's file tools."
+  end
+
   @doc "True when `command` runs outside the sandbox under this policy: it asked to run unconfined and was approved, or it matches `excluded_commands`."
   @spec runs_unconfined?(t(), String.t()) :: boolean()
   def runs_unconfined?(%__MODULE__{unconfined: true}, _command), do: true

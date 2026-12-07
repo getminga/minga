@@ -1,0 +1,314 @@
+defmodule MingaAgent.Session.ShellTrustRulesTest do
+  # The sandbox switch and `agent_allow_unsandboxed_commands` are read from the application's Options by the spawn,
+  # and approved commands run as OS processes.
+  use MingaAgent.Test.PrefixSessionCase, async: false
+
+  alias Minga.Config.Options
+  alias MingaAgent.ProjectRules
+  alias MingaAgent.Session
+  alias MingaAgent.ShellRules.Rule
+  alias MingaAgent.Tool.Registry, as: ToolRegistry
+  alias MingaAgent.ToolApproval.Offer
+  alias MingaAgent.ToolApproval.Public
+  alias MingaAgent.Tools.SandboxPolicy.Access
+
+  @timeout 5_000
+
+  setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup context do
+    on_exit(fn -> Options.set(:agent_allow_unsandboxed_commands, true) end)
+
+    # The session decides approval from its own options server. The suite turns the sandbox on for the application's.
+    assert {:ok, _} = Options.set(context.options_name, :agent_sandbox_enabled, true)
+    assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
+
+    spec = Enum.find(MingaAgent.Tools.specs(), &(&1.name == "shell"))
+    assert :ok = ToolRegistry.register(context.registry, spec)
+    :ok
+  end
+
+  defp shell(command, id, extra \\ %{}),
+    do: {"shell", Map.merge(%{"command" => command}, extra), id}
+
+  defp network(reason \\ "fetch it"), do: %{"network" => true, "reason" => reason}
+
+  defp await_card(session) do
+    assert_receive {:agent_event, ^session, {:approval_pending, %Public{} = approval}}, @timeout
+    approval
+  end
+
+  defp keys(%Public{offer: %Offer{actions: actions}}), do: Enum.map(actions, & &1.key)
+
+  describe "inside the sandbox's defaults" do
+    test "a command that writes the project runs without a card", context do
+      File.write!(Path.join(context.project, "x.ex"), "a\n")
+
+      session =
+        start_session(context, tool_calls: [shell("sed -i 's/a/b/' x.ex", "prefix-call")])
+
+      assert :ok = Session.send_prompt(session, "edit")
+      await_done(session, "shell")
+
+      refute_received {:agent_event, ^session, {:approval_pending, _}}
+      assert File.read!(Path.join(context.project, "x.ex")) == "b\n"
+    end
+
+    test "with the sandbox off, shell keeps asking as before", context do
+      assert {:ok, _} = Options.set(context.options_name, :agent_sandbox_enabled, false)
+      session = start_session(context, tool_calls: [shell("echo hi", "prefix-call")])
+
+      assert :ok = Session.send_prompt(session, "run")
+      approval = await_card(session)
+
+      assert keys(approval) == ["y", "a", "t", "n"]
+      assert approval.offer.access_lines == []
+      assert :ok = Session.respond_to_approval(session, approval.target, :reject)
+    end
+  end
+
+  describe "a command that needs more" do
+    test "asks with a card that names the access, the reason and the exact rule", context do
+      session =
+        start_session(context, tool_calls: [shell("echo one | head -1", "prefix-call", network())])
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      approval = await_card(session)
+
+      assert approval.offer.access_lines == ["Network access", "Why: fetch it"]
+      assert approval.offer.rule_text == "`echo` and `head` with network"
+      assert keys(approval) == ["y", "l", "a", "n"]
+
+      assert Enum.find(approval.offer.actions, &(&1.key == "l")).label ==
+               "Trust `echo` and `head` with network for this session"
+
+      assert :ok = Session.respond_to_approval(session, approval.target, :approve)
+      await_done(session, "shell")
+    end
+
+    test "Trust like this lets the next command of that kind run unasked, and only that kind", context do
+      session =
+        start_session(context,
+          tool_calls: [
+            shell("echo one", "call-1", network()),
+            shell("echo two", "call-2", network()),
+            shell("printf three", "call-3", network())
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      first = await_card(session)
+      assert :ok = Session.respond_to_approval(session, first.target, :approve_rule_session)
+
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
+                     @timeout
+
+      third = await_card(session)
+      assert third.target.tool_call_id == "call-3"
+      assert third.offer.rule_text == "`printf` with network"
+      assert :ok = Session.respond_to_approval(session, third.target, :reject)
+
+      rule = Rule.new(["echo"], %Access{network: true})
+      assert Map.has_key?(Session.list_tool_trust(session), Rule.to_key(rule))
+    end
+
+    test "a rule never covers wider access than it was granted", context do
+      session =
+        start_session(context,
+          tool_calls: [
+            shell("echo one", "call-1", network()),
+            shell("echo two", "call-2", %{"unconfined" => true, "reason" => "needs more"})
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      first = await_card(session)
+      assert :ok = Session.respond_to_approval(session, first.target, :approve_rule_session)
+
+      second = await_card(session)
+      assert second.target.tool_call_id == "call-2"
+
+      assert [
+               "Runs without the sandbox: it can read, write and reach anything you can",
+               "Why: needs more"
+             ] = second.offer.access_lines
+
+      assert second.offer.rule_text == "`echo` without the sandbox"
+      assert :ok = Session.respond_to_approval(session, second.target, :reject)
+    end
+
+    test "a command the parser cannot split gets the standard card and no rule", context do
+      session =
+        start_session(context, tool_calls: [shell("echo $HOME", "prefix-call", network())])
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      approval = await_card(session)
+
+      assert keys(approval) == ["y", "a", "t", "n"]
+      assert approval.offer.rule_text == ""
+      assert approval.offer.access_lines == ["Network access", "Why: fetch it"]
+
+      assert {:error, :decision_not_offered} =
+               Session.respond_to_approval(session, approval.target, :approve_rule_session)
+
+      assert :ok = Session.respond_to_approval(session, approval.target, :reject)
+    end
+
+    test "Always for this project saves the rule, and a saved rule covers later commands", context do
+      session =
+        start_session(context,
+          tool_calls: [
+            shell("echo one", "call-1", network()),
+            shell("echo two", "call-2", network())
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      first = await_card(session)
+      assert "a" in keys(first)
+      assert :ok = Session.respond_to_approval(session, first.target, :approve_rule_project)
+
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
+                     @timeout
+
+      await_done(session, "shell")
+
+      assert {:ok, [%Rule{prefix: ["echo"], access: %Access{network: true}}]} =
+               ProjectRules.load(context.project)
+
+      assert File.read!(ProjectRules.path(context.project)) =~ ~s(prefix = ["echo"])
+    end
+
+    test "a rule saved for the project covers a command in a new session", context do
+      {:ok, _} = ProjectRules.add(context.project, [Rule.new(["echo"], %Access{network: true})])
+
+      session =
+        start_session(context, tool_calls: [shell("echo one", "prefix-call", network())])
+
+      assert :ok = Session.send_prompt(session, "fetch")
+
+      assert_receive {:agent_event, ^session,
+                      {:tool_auto_approved, "prefix-call", "shell", :session}},
+                     @timeout
+
+      await_done(session, "shell")
+    end
+  end
+
+  describe "settings that win over rules" do
+    setup context do
+      {:ok, _} = ProjectRules.add(context.project, [Rule.new(["echo"], %Access{network: true})])
+      :ok
+    end
+
+    test "approval :all asks even for a trusted kind of command", context do
+      assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :all)
+
+      session =
+        start_session(context, tool_calls: [shell("echo one", "prefix-call", network())])
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      approval = await_card(session)
+      assert keys(approval) == ["y", "a", "t", "n"]
+      assert :ok = Session.respond_to_approval(session, approval.target, :reject)
+    end
+
+    test "a per-tool ask asks even for a trusted kind of command", context do
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_tool_permissions, %{"shell" => :ask})
+
+      session =
+        start_session(context, tool_calls: [shell("echo one", "prefix-call", network())])
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      approval = await_card(session)
+      assert :ok = Session.respond_to_approval(session, approval.target, :reject)
+    end
+
+    test "a per-tool deny refuses even a trusted kind of command", context do
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_tool_permissions, %{"shell" => :deny})
+
+      session =
+        start_session(context, tool_calls: [shell("echo one", "prefix-call", network())])
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      await_done(session, "shell")
+      refute_received {:agent_event, ^session, {:approval_pending, _}}
+      refute_received {:agent_event, ^session, {:tool_auto_approved, _, _, _}}
+    end
+  end
+
+  describe "running without the sandbox" do
+    test "the card says plainly that the command runs without the sandbox", context do
+      session =
+        start_session(context,
+          tool_calls: [shell("echo hi", "prefix-call", %{"unconfined" => true})]
+        )
+
+      assert :ok = Session.send_prompt(session, "run")
+      approval = await_card(session)
+
+      assert approval.offer.access_lines == [
+               "Runs without the sandbox: it can read, write and reach anything you can"
+             ]
+
+      assert :ok = Session.respond_to_approval(session, approval.target, :approve)
+      await_done(session, "shell")
+    end
+
+    test "agent_allow_unsandboxed_commands false refuses the request and tells the model to stay inside",
+         context do
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_allow_unsandboxed_commands, false)
+
+      assert {:ok, _} = Options.set(:agent_allow_unsandboxed_commands, false)
+
+      session =
+        start_session(context,
+          tool_calls: [shell("echo hi", "prefix-call", %{"unconfined" => true})]
+        )
+
+      assert :ok = Session.send_prompt(session, "run")
+      await_done(session, "shell")
+      refute_received {:agent_event, ^session, {:approval_pending, _}}
+
+      result = saved_tool_result(context, session)
+      text = Enum.map_join(result.content, "", & &1.text)
+      assert text =~ "agent_allow_unsandboxed_commands is false"
+      assert text =~ "Work within the sandbox"
+    end
+  end
+
+  describe "a command the sandbox denied" do
+    test "tells the model how to ask, and the card for its rerun says the sandbox blocked it",
+         context do
+      denied = "echo Network is unreachable; exit 1"
+
+      session =
+        start_session(context,
+          tool_calls: [shell(denied, "call-1"), shell(denied, "call-2", network("retry"))]
+        )
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      approval = await_card(session)
+
+      assert approval.target.tool_call_id == "call-2"
+
+      assert [
+               "The sandbox blocked this command's network access. Approving reruns it with:",
+               "Network access",
+               "Why: retry"
+             ] = approval.offer.access_lines
+
+      assert :ok = Session.respond_to_approval(session, approval.target, :reject)
+      await_done(session, "shell")
+
+      result = saved_tool_result(context, session, "call-1")
+      text = Enum.map_join(result.content, "", & &1.text)
+      assert text =~ "call shell again with the same command, network: true"
+    end
+  end
+end
