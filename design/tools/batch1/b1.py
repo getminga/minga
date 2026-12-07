@@ -286,15 +286,22 @@ write("Batch1_minga_review_confirms.dc.html",board("Batch 1: keep all and reject
  "y and n mean yes and no here as everywhere Minga asks. The prompt names the task, the count and what is left untouched."))
 
 # ===== 6. minga.review.empty
+# The empty Review opens in the same left sidebar as a Review with changes, so it never moves when work arrives.
 body=es_body("Nothing to review.","Minga's changes show up here when a task finishes or asks you to look.",[("SPC a a","Show tasks"),("SPC a n","New task")])
-mac=macwin(editor_area(code(8,dim=True))+drawer(("*minga-review*","Review"),'',hint("q","close"),body,h=200)+modeline(file="*minga-review*",right=None,pos="1:1"))
-g=G.Grid(TW,TH); tcode(g,8,dim=True)
-d=G.Grid(TW-6,10,bg=G.SURF)
-d.box(0,0,10,TW-6,G.FOCUS,G.SURF,title=[("*minga-review*",G.SUB),("  Review",G.TXT,"b")],bottom=[("q",G.TXT),(" close",G.DIM)],bottom_right=[("SPC a r",G.FAINT)])
-tes_box(d,"Nothing to review.","Minga's changes show up here when a task finishes or asks you to look.",[("SPC a a","Show tasks"),("SPC a n","New task")])
-for y in range(10):
-    for x in range(TW-6): g.c[8+y][3+x]=list(d.c[y][x])
+rev=f'''<div style="width:520px;flex:none;border-right:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;background:#23242a">
+<div style="height:30px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid rgba(255,255,255,0.05);font-size:12px"><span style="color:#8f8d88;font-family:ui-monospace,monospace">*minga-review*</span><span style="flex:1"></span>{hint("q","close")}</div>
+<div style="flex:1;position:relative">{body}</div></div>'''
+mac=macwin(f'<div style="flex:1;min-height:0;display:flex">{rev}<div style="flex:1;overflow:hidden;padding-top:6px;font-family:ui-monospace,monospace;font-size:13px;color:#c9c7c2">{code(12,dim=True)}</div></div>'+modeline(file="*minga-review*",right=None,pos="1:1"))
+g=G.Grid(TW,TH)
+rv=G.Grid(60,18,bg=G.SURF)
+rv.box(0,0,18,60,G.FOCUS,G.SURF,title=[("*minga-review*",G.SUB)],bottom=[("q",G.TXT),(" close",G.DIM)],bottom_right=[("SPC a r",G.FAINT)])
+tes_box(rv,"Nothing to review.","Minga's changes show up here when a task finishes or asks you to look.",[("SPC a a","Show tasks"),("SPC a n","New task")])
+for y in range(18):
+    for x in range(60): g.c[y][x]=list(rv.c[y][x])
+tc=G.Grid(66,18); tcode(tc,14,dim=True,width=64)
+for y in range(18):
+    for x in range(66): g.c[y][62+x]=list(tc.c[y][x])
 tmode(g,18,parts=[(" *minga-review* ",G.TXT,"#30313a","b"),("  main +11 ",G.SUB,"#25262c")],right=" 1:1 ")
-write("Batch1_minga_review_empty.dc.html",board("Batch 1: nothing to review",("SPC a r with nothing waiting","an empty state that points to where work comes from"),mac,"",tterm(g,"TUI","same drawer, same words"),
+write("Batch1_minga_review_empty.dc.html",board("Batch 1: nothing to review",("SPC a r with nothing waiting","an empty state that points to where work comes from"),mac,"",tterm(g,"TUI","same sidebar, same words"),
  [("↩ / SPC a a (preselected)","minga.tasks.list (or minga.tasks.empty)"),("j ↩ / SPC a n","minga.task.new"),("q / esc","edit.plain")],
  "No voice line here: Passt. is reserved for the moment a task completes."))
