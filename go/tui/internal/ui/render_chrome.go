@@ -1075,7 +1075,13 @@ func (m Model) pickerHeight(picker protocol.Picker) int {
 		return height
 	}
 	need := 2 + len(emptyListHeader(*picker.Empty, m.width, m.pickerEmptyColors(), m.palette())) + len(picker.Items) + 1
-	return max(height, min(need, max(m.layout.grid.Height-1, 4)))
+	limit := max(m.layout.grid.Height-1, 4)
+	if picker.ListKeys {
+		// A recovery-only list has no results arriving as the user types.
+		// Fit its actual rows rather than reserving a search result viewport.
+		return min(need, limit)
+	}
+	return max(height, min(need, limit))
 }
 
 // pickerListHeaderRows is the title row, plus the separator when the list has room for it.

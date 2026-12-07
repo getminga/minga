@@ -1251,7 +1251,7 @@ This section is the reference for installing, loading and updating extensions fr
 
 ### Optional extensions
 
-These extensions install only when you opt in. Add the lines you want to `config.exs` and restart Minga:
+These are documented examples of optional extensions, not a list of your installed extensions or a live package catalogue. To opt in, add the lines you want to `~/.config/minga/config.exs` and restart Minga. Use `SPC f p` to open your config.
 
 ```elixir
 extension :minga_adversarial, git: "https://github.com/getminga/minga-adversarial"
@@ -1344,7 +1344,7 @@ end
 
 ### Loading extensions
 
-Extensions can be loaded from three sources: local paths, git repositories, and Hex packages. Declare them in your config file:
+Extensions can be loaded from three sources: local paths, git repositories, and Hex packages. Declare them in your config file.
 
 ```elixir
 # ~/.config/minga/config.exs

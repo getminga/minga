@@ -2589,7 +2589,20 @@ frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch4_git_ext_queue_empty.dc.html", tui = "Batch4_git_ext_queue_empty.dc.html" }
 exits = [
-  { key = "SPC h e l", click = "mode pill › Help › Extensions › List extensions (macOS: also the menu bar)", to = "settings.extensions" },
+  { key = "↩", click = "Browse documented extensions", to = "settings.extensions.discovery" },
+  { key = "j ↩", click = "Open your config", to = "edit.plain" },
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "settings.extensions.discovery"
+journey = "settings"
+title = "Documented optional extensions (offline Help)"
+surfaces = ["buffer:help"]
+states = []
+frontends = ["macos", "tui"]
+status = "existing-only"
+exits = [
   { key = "q", click = "close", to = "edit.plain" },
 ]
 

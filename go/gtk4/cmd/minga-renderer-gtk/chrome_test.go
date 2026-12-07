@@ -186,6 +186,61 @@ func TestNativePickerNextSteps(t *testing.T) {
 	}
 }
 
+func TestPickerExtensionsDiscoveryHintsWrapAndFollowSelection(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	f := frontend{
+		root:       gtk.NewOverlay(),
+		modalLayer: gtk.NewFixed(),
+		height:     540,
+		send:       func([]byte) bool { return true },
+	}
+	picker := protocol.Picker{
+		Visible: true, Generation: 7, ListRevision: 11, ListKeys: true,
+		Title: "Extensions",
+		Empty: &generated.EmptyList{Title: "No extensions installed.", Why: "Extensions add languages, tools and commands."},
+		Hints: []generated.KeyHint{{Keys: "j k", Word: "move"}, {Keys: "↩", Word: "run"}, {Keys: "q", Word: "close"}},
+		Items: []protocol.PickerItem{
+			{ActivationID: 51, Label: "Browse documented extensions", Annotation: "↩"},
+			{ActivationID: 97, Label: "Open your config", Annotation: "SPC f p"},
+		},
+	}
+	f.scene.chrome = map[byte]protocol.ChromePayload{}
+	var wideDetailHeight, widePanelHeight int
+	for index, width := range []int{680, 240} {
+		f.width = width
+		f.root.Allocate(width, f.height, -1, nil)
+		picker.Selected = uint16(index)
+		f.scene.chrome[generated.OPGuiPicker] = protocol.ChromePayload{Picker: picker}
+		f.showPicker(picker)
+		ui := &f.chromeView
+		if ui.pickerQuery.Visible() || !ui.pickerHints.Visible() || ui.pickerHints.Text() != "j k move · ↩ run · q close" {
+			t.Fatal("list keys must show the authored hints instead of a query")
+		}
+		if !ui.pickerDetail.Visible() || ui.pickerDetail.Text() != picker.Empty.Title+"\n"+picker.Empty.Why {
+			t.Fatal("the full empty-state reason must stay visible")
+		}
+		list, ok := ui.pickerRows.FirstChild().(*gtk.ListBox)
+		if !ok || list.RowAtIndex(2) != nil || list.SelectedRow() == nil || list.SelectedRow().Index() != index {
+			t.Fatalf("expected two recovery rows and selection %d", index)
+		}
+		for rowIndex, name := range []string{"Browse documented extensions · ↩", "Open your config · SPC f p"} {
+			row := list.RowAtIndex(rowIndex)
+			if row == nil || !nativeAccessibleLabelMatches(row, name) || !nativeAccessibleLabelMatches(row.Child().(*gtk.Button), name) {
+				t.Fatalf("missing accessible recovery action %q", name)
+			}
+		}
+		_, detailHeight, _, _ := ui.pickerDetail.Measure(gtk.OrientationVertical, width-2*chromeInset)
+		_, panelHeight := ui.pickerPanel.SizeRequest()
+		if index == 0 {
+			wideDetailHeight, widePanelHeight = detailHeight, panelHeight
+		} else if detailHeight <= wideDetailHeight || panelHeight-widePanelHeight != detailHeight-wideDetailHeight {
+			t.Fatalf("compact reason must wrap and grow the card only by the extra text height: detail %d→%d, panel %d→%d", wideDetailHeight, detailHeight, widePanelHeight, panelHeight)
+		}
+	}
+}
+
 func TestModelineInspectorCommitsDocumentAndExactOffer(t *testing.T) {
 	var f frontend
 	commit := func(keyframe bool, payloads ...protocol.ChromePayload) scene {

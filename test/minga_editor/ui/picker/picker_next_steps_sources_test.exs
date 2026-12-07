@@ -167,13 +167,25 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
   end
 
   describe "extensions" do
-    test "with none installed, says what extensions are for and points at the config" do
+    test "with none installed, offers documented discovery before configuration" do
       empty = ExtensionListSource.empty(%{query: "", total: 0, context: nil})
 
       assert empty.title == "No extensions installed."
       assert empty.why == "Extensions add languages, tools and commands."
-      assert rows(empty) == [{"SPC f p", "Open your config"}]
+
+      assert rows(empty) == [
+               {"↩", "Browse documented extensions"},
+               {"SPC f p", "Open your config"}
+             ]
+
       refute empty.typing?
+    end
+
+    test "filtering installed extensions keeps the query and the config route" do
+      empty = ExtensionListSource.empty(%{query: "other", total: 1, context: nil})
+      assert empty.title == "No extension matches “other”."
+      assert empty.typing?
+      assert rows(empty) == [{"SPC f p", "Open your config"}]
     end
   end
 end
