@@ -26,11 +26,6 @@
           "rows": 44,
           "prompt": {"cols": 86, "rows": 8}
         },
-        "agent_chat+subagent_peek": {
-          "cols": 183,
-          "rows": 45,
-          "prompt": {"cols": 39, "rows": 8}
-        },
         "empty_state": {
           "cols": 183,
           "rows": 45

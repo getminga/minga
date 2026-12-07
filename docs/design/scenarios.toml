@@ -1283,7 +1283,6 @@ exits = [
   { key = "a (with no tasks)", click = "Tasks row when no tasks exist", to = "minga.tasks.empty" },
   { key = "v", click = "Conversation row", to = "minga.conversation" },
   { key = "r", click = "Review row", to = "minga.review.buffer" },
-  { key = "i on a conversation with subagents", click = "Inspect row", to = "minga.subagent.peek", note = "The which-key fixture has no subagents. The seeded peek fixture drives this command from a real parent conversation." },
   { key = "w", click = "Watch row", to = "terminal.minga_shell" },
   { key = "u", click = "Reject all row", to = "minga.reject_all.confirm" },
   { key = "esc", click = "click outside", to = "edit.plain" },
@@ -1394,8 +1393,6 @@ exits = [
   { key = "esc esc SPC a q q", click = "Queue", to = "minga.queue" },
   { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
   { key = "esc esc SPC a r", click = "2 files changed · review", to = "minga.review.buffer" },
-  { key = "Tab then ↩ on a Started line", click = "Started line", to = "minga.subagent.peek" },
-  { key = "esc esc SPC a i (with subagents)", click = "", to = "minga.subagent.peek", note = "The peek fixture seeds a real fan-out and exercises this path; this conversation fixture has no children." },
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
@@ -1434,24 +1431,6 @@ exits = [
   { key = "q", click = "close", to = "minga.conversation" },
 ]
 notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret."
-
-[[scenario]]
-id = "minga.subagent.peek"
-journey = "minga"
-title = "Peeking at a done subagent beside the parent conversation"
-surfaces = ["split:conversation", "split:subagent", "composer"]
-states = ["working", "done"]
-frontends = ["macos", "tui"]
-status = "designed"
-boards = { macos = "V41SubagentMac.dc.html", tui = "V41SubagentTui.dc.html" }
-exits = [
-  { key = "]] / [[", click = "sibling glyph", to = "minga.subagent.peek" },
-  { key = "za", click = "Brief header", to = "minga.subagent.peek" },
-  { key = "i", click = "Message this subagent", to = "minga.subagent.peek" },
-  { key = "↩ in the child composer", click = "Send", to = "minga.subagent.peek" },
-  { key = "q", click = "close", to = "minga.conversation" },
-]
-notes = "The inspection shows ]] Next, [[ Prev, za Brief, i Message this subagent and q Close, including compact splits. Return sends only inside the child composer. Each conversation uses its own committed split bounds without covering the other pane. The modeline describes the parent conversation, not a source caret."
 
 [[scenario]]
 id = "minga.tasks.list"
@@ -1496,20 +1475,18 @@ exits = [
 [[scenario]]
 id = "minga.tasks.child_selected"
 journey = "minga"
-title = "Tasks drawer with a foreground child selected"
+title = "Tasks drawer with a child agent selected"
 surfaces = ["drawer:tasks", "modeline"]
-states = ["working", "done"]
+states = ["working"]
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html" }
 transient = true
 exits = [
-  { key = "i", click = "Inspect", to = "minga.subagent.peek" },
   { key = "k to the task row", click = "task row title", to = "minga.tasks.working" },
-  { key = "q with the conversation behind the drawer", click = "drawer close", to = "minga.conversation" },
   { key = "q with an editor behind the drawer", click = "drawer close", to = "edit.plain" },
 ]
-notes = "Move to the child with j or click its row. The child's Inspect control opens the same split as a Started row in its parent's conversation."
+notes = "Move to the child with j or click its row. A child agent is a task of its own, drawn beneath the task that started it, so its Inspect control opens its own conversation like any working task's."
 
 [[scenario]]
 id = "minga.tasks.empty"

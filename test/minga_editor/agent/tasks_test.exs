@@ -9,7 +9,6 @@ defmodule MingaEditor.Agent.TasksTest do
   alias MingaAgent.TodoItem
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
-  alias MingaEditor.Agent.Tasks.Subagent
 
   defp session, do: spawn(fn -> :ok end)
 
@@ -356,12 +355,6 @@ defmodule MingaEditor.Agent.TasksTest do
         |> Tasks.observe(done, {:status_changed, :idle}, 2)
         |> Tasks.follow(working, 0, title: "Plan limit")
         |> Tasks.observe(working, {:status_changed, :thinking}, 3)
-        |> Tasks.observe(
-          working,
-          {:tool_started,
-           %ToolStart{tool_call_id: "s1", name: "subagent", args: %{"task" => "Fact-check"}}},
-          4
-        )
         |> Tasks.follow(asks, 0, title: "Tests")
         |> Tasks.observe(asks, {:approval_pending, approval(1)}, 1)
         |> Tasks.follow(child, 5, title: "Background audit", parent: working)
@@ -371,101 +364,12 @@ defmodule MingaEditor.Agent.TasksTest do
              end) == [
                {"Tests", 0},
                {"Plan limit", 0},
-               {"Fact-check", 1},
                {"Background audit", 1},
                {"Docs", 0}
              ]
 
-      assert Tasks.counts(tasks) == %{needs_you: 1, working: 2, done: 1}
+      assert Tasks.counts(tasks) == %{needs_you: 1, working: 1, done: 1}
       assert Tasks.needs_you_count(tasks) == 1
-    end
-
-    test "foreground subagents settle independently when provider call IDs repeat" do
-      pid = session()
-      first = {"request-1", "checkpoint-1", "same"}
-      second = {"request-2", "checkpoint-2", "same"}
-
-      start = fn key, title ->
-        {:tool_started,
-         %ToolStart{
-           tool_call_id: "same",
-           name: "subagent",
-           invocation_key: key,
-           args: %{"task" => title}
-         }}
-      end
-
-      background = %ToolStart{
-        tool_call_id: "s3",
-        name: "subagent",
-        args: %{"task" => "Bg", "background" => true}
-      }
-
-      completed = %ToolEnd{
-        tool_call_id: "same",
-        name: "subagent",
-        invocation_key: first,
-        outcome: :complete
-      }
-
-      failed = %ToolEnd{
-        tool_call_id: "same",
-        name: "subagent",
-        invocation_key: second,
-        outcome: :error,
-        is_error: true
-      }
-
-      tasks =
-        Tasks.new()
-        |> Tasks.follow(pid, 0, title: "Review two changes")
-        |> Tasks.observe(pid, start.(first, "One"), 1)
-        |> Tasks.observe(pid, start.(second, "Two"), 1)
-        |> Tasks.observe(pid, {:tool_started, background}, 1)
-        |> Tasks.observe(pid, {:tool_ended, completed}, 2)
-        |> Tasks.observe(pid, {:tool_ended, failed}, 2)
-
-      assert [
-               %Subagent{title: "One", state: :done, invocation_key: ^first},
-               %Subagent{title: "Two", state: :failed, invocation_key: ^second}
-             ] = entry(tasks, pid).subagents
-
-      [_parent, one, two] = MingaEditor.RenderModel.UI.TasksDrawerBuilder.row_ids(tasks)
-      refute one == two
-    end
-
-    test "a fan-out records report counts and each child's original Result in handback order" do
-      pid = session()
-      earlier = {"request", "older", "old"}
-      first = {"request", "current", "first"}
-      second = {"request", "current", "second"}
-      tasks = Tasks.follow(Tasks.new(), pid, 0)
-
-      tasks =
-        Enum.reduce([earlier, first, second], tasks, fn {_, _, call} = key, acc ->
-          event = %ToolStart{tool_call_id: call, name: "subagent", invocation_key: key}
-          Tasks.observe(acc, pid, {:tool_started, event}, 1)
-        end)
-
-      tasks =
-        Enum.reduce([earlier, second, first, second], tasks, fn {_, _, call} = key, acc ->
-          event = %ToolEnd{
-            tool_call_id: call,
-            name: "subagent",
-            outcome: :complete,
-            invocation_key: key,
-            result: "original #{call} result"
-          }
-
-          Tasks.observe(acc, pid, {:tool_ended, event}, 2)
-        end)
-
-      assert Enum.map(entry(tasks, pid).subagents, &{&1.invocation_key, &1.reports, &1.result}) ==
-               [
-                 {earlier, {1, 1}, "original old result"},
-                 {first, {2, 2}, "original first result"},
-                 {second, {1, 2}, "original second result"}
-               ]
     end
 
     test "a restarted session keeps its task; a stopped one is forgotten" do
@@ -551,5 +455,4 @@ defmodule MingaEditor.Agent.TasksTest do
   end
 
   defp title(%Entry{} = entry), do: Entry.title(entry)
-  defp title(%Subagent{title: title}), do: title
 end

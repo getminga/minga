@@ -8,7 +8,7 @@ Chrome speaks only when state changes, and then in words. The resting screen is 
 
 ## 2. One owner per fact
 
-Every fact has one owner and one value. Minga's state is one BEAM value; the modeline, the tasks drawer, the subagent peek, notifications and both frontends render that value with the same words, shapes and colours. A frontend may decide how to draw a token. It may not invent a colour, a glyph, a label or an order.
+Every fact has one owner and one value. Minga's state is one BEAM value; the modeline, the tasks drawer, notifications and both frontends render that value with the same words, shapes and colours. A frontend may decide how to draw a token. It may not invent a colour, a glyph, a label or an order.
 
 ## 3. Every key has a click, and every click teaches its key
 

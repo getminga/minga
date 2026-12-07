@@ -112,7 +112,6 @@ defmodule MingaEditor.TabWorkflow do
     |> ConversationWorkflow.rejoin_focused()
     |> ModalWorkflow.dismiss_if_stale()
     |> TraditionalWorkflow.install_agent_spinner_stop()
-    |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
     |> AgentHistorySource.dismiss_if_stale()
     |> AgentChecklistSource.dismiss_if_stale()
     |> AgentDraftAttachmentSource.dismiss_if_stale()

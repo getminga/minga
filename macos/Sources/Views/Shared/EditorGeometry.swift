@@ -79,7 +79,7 @@ public struct ConversationPaneGeometry: Equatable, Sendable {
         self.verticalSeparators = verticalSeparators
     }
 
-    /// Project a committed conversation or peek rect into native pane bounds.
+    /// Project a committed conversation rect into native pane bounds.
     /// The split reserves a column, but Metal paints only its first device pixel.
     /// The last pane also owns the native remainder after the fitted grid.
     func frame(

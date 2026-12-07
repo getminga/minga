@@ -4,7 +4,7 @@ defmodule Minga.Test.FakeTaskSession do
 
   `start/2` starts one under the test supervisor and replays the events that put it in the requested state. An answer replies `:ok`, resolves the approval and reports `{:fake_task_answered, pid, target, decision}` to `:observer`.
 
-  Seeds, as `{title, state}`: `:needs_you`, `:waiting_for_save` (an edit that waits for you to save `lib/ledger.ex`), `:working`, `:waiting`, `:stopped`, `:failed`, `:done`, `{:working, subagents: [titles]}`, or `:opened`, a conversation that was opened and never prompted, so it has no goal and is not a task (its title is unused).
+  Seeds, as `{title, state}`: `:needs_you`, `:waiting_for_save` (an edit that waits for you to save `lib/ledger.ex`), `:working`, `:waiting`, `:stopped`, `:failed`, `:done`, `{:working, subagents: [titles]}` (a working task with one working child agent per title, announced beneath it the way `MingaAgent.SessionManager` announces background children), or `:opened`, a conversation that was opened and never prompted, so it has no goal and is not a task (its title is unused).
   """
 
   use GenServer
@@ -28,21 +28,46 @@ defmodule Minga.Test.FakeTaskSession do
 
   @doc "Starts a fake task titled `title` in `seed`, attached to `editor`. Options: `:observer`."
   @spec start(pid(), String.t(), seed(), keyword()) :: pid()
-  def start(editor, title, seed, opts \\ []) do
-    id = {__MODULE__, System.unique_integer([:positive])}
+  def start(editor, title, seed, opts \\ [])
 
-    pid =
-      ExUnit.Callbacks.start_supervised!(
-        %{
-          id: id,
-          start: {GenServer, :start_link, [__MODULE__, {editor, Keyword.get(opts, :observer)}]}
-        },
-        []
-      )
+  def start(editor, title, {:working, subagents: titles}, opts) do
+    parent = start(editor, title, :working, opts)
+    Enum.each(titles, &start_child(editor, parent, &1, opts))
+    parent
+  end
 
+  def start(editor, title, seed, opts) do
+    pid = start_process(editor, opts)
     send(editor, {:agent_event, pid, {:credentials_status, true}})
     Enum.each(events(pid, title, seed), &send(editor, {:agent_event, pid, &1}))
     pid
+  end
+
+  @spec start_child(pid(), pid(), String.t(), keyword()) :: pid()
+  defp start_child(editor, parent, title, opts) do
+    pid = start_process(editor, opts)
+    id = "fake-child-#{System.unique_integer([:positive])}"
+
+    handle =
+      MingaAgent.Subagent.Handle.new(session_id: id, pid: pid, parent_pid: parent, task: title)
+
+    send(editor, {:minga_event, :background_subagent_started, handle})
+    send(editor, {:agent_event, pid, {:credentials_status, true}})
+    Enum.each(events(pid, title, :working), &send(editor, {:agent_event, pid, &1}))
+    pid
+  end
+
+  @spec start_process(pid(), keyword()) :: pid()
+  defp start_process(editor, opts) do
+    id = {__MODULE__, System.unique_integer([:positive])}
+
+    ExUnit.Callbacks.start_supervised!(
+      %{
+        id: id,
+        start: {GenServer, :start_link, [__MODULE__, {editor, Keyword.get(opts, :observer)}]}
+      },
+      []
+    )
   end
 
   @doc "The approval a `:needs_you` fake task asks for."
@@ -94,26 +119,6 @@ defmodule Minga.Test.FakeTaskSession do
       {:stop_target_changed, {"fake", "request-1"}},
       {:tool_started, %MingaAgent.Event.ToolStart{tool_call_id: "edit-1", name: "edit_file"}}
     ]
-
-  defp events(_pid, title, {:working, subagents: titles}) do
-    starts =
-      titles
-      |> Enum.with_index()
-      |> Enum.map(fn {task, index} ->
-        {:tool_started,
-         %MingaAgent.Event.ToolStart{
-           tool_call_id: "sub-#{index}",
-           name: "subagent",
-           args: %{"task" => task}
-         }}
-      end)
-
-    [
-      {:title_changed, title},
-      {:status_changed, :tool_executing},
-      {:stop_target_changed, {"fake", "request-1"}} | starts
-    ]
-  end
 
   defp events(_pid, title, :waiting),
     do: [
@@ -177,6 +182,9 @@ defmodule Minga.Test.FakeTaskSession do
     if state.observer, do: send(state.observer, {:fake_task_stopped, self(), target})
     {:reply, :ok, state}
   end
+
+  # The editor subscribes to an announced child before following it; the fake sends its events directly.
+  def handle_call({:subscribe, _subscriber, _opts}, _from, state), do: {:reply, :ok, state}
 
   def handle_call(_request, _from, state), do: {:reply, {:error, :unsupported}, state}
 end

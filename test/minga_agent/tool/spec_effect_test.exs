@@ -64,7 +64,7 @@ defmodule MingaAgent.Tool.SpecEffectTest do
 
     @sequential ~w(
       ask_user code_actions delete_file edit_file git_commit git_stage job_cancel rename shell
-      subagent task task_message task_stop task_wait todo_write write_file
+      task task_message task_stop task_wait todo_write write_file
     )
 
     test "only built-ins declared read-only run concurrently; every other built-in is sequential" do

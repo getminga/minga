@@ -162,11 +162,6 @@ defmodule MingaAgent.Session do
           stopped_request_id: String.t() | nil,
           admission: admission() | nil,
           task_turn: TaskTurn.t() | nil,
-          subagent_handback:
-            {pid(), reference(), String.t() | nil}
-            | {pid(), reference(), String.t() | :dispatching | nil, [binary()]}
-            | nil,
-          foreground_subagent?: boolean(),
           transcript: Transcript.t(),
           continuation: Continuation.t(),
           checklist: Checklist.t(),
@@ -474,13 +469,6 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :subagent_context, 15_000)
   end
 
-  @doc "Returns the provider context of this worker's live admitted subagent call."
-  @spec admitted_subagent_context(GenServer.server(), String.t(), Invocation.t()) ::
-          {:ok, subagent_context()} | {:error, term()}
-  def admitted_subagent_context(session, task_id, %Invocation{} = invocation) do
-    GenServer.call(session, {:admitted_subagent_context, task_id, invocation}, 15_000)
-  end
-
   @doc "Records the ordered file plan before any file is applied."
   @spec plan_workspace_edit(GenServer.server(), Invocation.t(), [String.t()]) ::
           :ok | {:error, :stale_invocation}
@@ -493,24 +481,6 @@ defmodule MingaAgent.Session do
           {:ok, Admission.t()} | {:error, :stale_invocation}
   def register_live_effect(session, %Invocation{} = invocation, owner, effect) do
     GenServer.call(session, {:register_live_effect, invocation, owner, effect}, :infinity)
-  end
-
-  @doc "Runs one foreground child only for the caller's live admitted invocation."
-  @spec run_admitted_subagent(
-          GenServer.server(),
-          String.t(),
-          Invocation.t(),
-          String.t(),
-          keyword(),
-          keyword()
-        ) ::
-          {:ok, String.t(), MingaAgent.Subagent.Worktree.t() | nil} | {:error, term()}
-  def run_admitted_subagent(session, task_id, invocation, brief, session_opts, opts) do
-    GenServer.call(
-      session,
-      {:run_admitted_subagent, task_id, invocation, brief, session_opts, opts},
-      :infinity
-    )
   end
 
   @doc "Returns the conversation messages."
@@ -1869,8 +1839,6 @@ defmodule MingaAgent.Session do
       stopped_request_id: nil,
       admission: nil,
       task_turn: nil,
-      subagent_handback: Keyword.get(opts, :subagent_handback),
-      foreground_subagent?: Keyword.get(opts, :foreground_subagent?, false),
       transcript:
         Transcript.new(
           [Message.system(initial_system_message(timestamp, Keyword.get(opts, :startup_notice)))],
@@ -2099,10 +2067,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:send_prompt, content}, _from, %{subagent_handback: {_, _, nil}} = state) do
-    handle_prompt({content, nil}, :steering, state)
-  end
-
   def handle_call({:send_prompt, content}, _from, state) do
     handle_prompt(prompt_input(content), :steering, state)
   end
@@ -2147,41 +2111,10 @@ defmodule MingaAgent.Session do
   def handle_call(
         {:send_prompt_for_id, session_id, content},
         _from,
-        %{session_id: session_id, foreground_subagent?: true, session_manager: manager} = state
-      ) do
-    case SessionManager.authorize_foreground_prompt(manager, session_id) do
-      :ok -> handle_prompt(prompt_input(content), :steering, state)
-      {:error, _reason} = error -> {:reply, error, state}
-    end
-  end
-
-  def handle_call(
-        {:send_prompt_for_id, session_id, content},
-        _from,
         %{session_id: session_id} = state
       ) do
     handle_prompt(prompt_input(content), :steering, state)
   end
-
-  def handle_call(
-        {:start_foreground_brief, id, ref, content},
-        _from,
-        %{session_id: id, subagent_handback: {manager, ref, nil, []}} = state
-      ) do
-    state = %{state | subagent_handback: {manager, ref, :dispatching, []}}
-
-    case handle_prompt({content, nil}, :steering, state) do
-      {:reply, {:error, reason}, next}
-      when reason in [:provider_not_ready, :credentials_pending] ->
-        {:reply, {:error, reason}, %{next | subagent_handback: {manager, ref, nil, []}}}
-
-      outcome ->
-        outcome
-    end
-  end
-
-  def handle_call({:start_foreground_brief, _id, _ref, _content}, _from, state),
-    do: {:reply, {:error, :stale_subagent_brief}, state}
 
   def handle_call({:send_attached_prompt, record_id, shown, content}, {caller, _tag}, state)
       when node(caller) == node() do
@@ -2462,7 +2395,7 @@ defmodule MingaAgent.Session do
   def handle_call(:jobs, _from, state), do: {:reply, JobLedger.list(state.job_ledger), state}
 
   def handle_call({:spawn_children, _context, _tasks}, _from, state)
-      when state.background_subagent or state.foreground_subagent?,
+      when state.background_subagent,
       do: {:reply, {:error, :child_cannot_spawn}, state}
 
   def handle_call({:spawn_children, context, tasks}, _from, state) do
@@ -2517,9 +2450,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call({:load_session, _id, _origin}, _from, %{foreground_subagent?: true} = state),
-    do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
-
   def handle_call({:load_session, _id, origin_id}, _from, state)
       when is_binary(origin_id) and origin_id != state.session_id,
       do: {:reply, {:error, :stale_session}, state}
@@ -2536,13 +2466,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        {:import_legacy_session, _id, _origin},
-        _from,
-        %{foreground_subagent?: true} = state
-      ),
-      do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
-
   def handle_call({:import_legacy_session, _id, origin_id}, _from, state)
       when is_binary(origin_id) and origin_id != state.session_id,
       do: {:reply, {:error, :stale_session}, state}
@@ -2557,7 +2480,7 @@ defmodule MingaAgent.Session do
   def handle_call(
         {:copy_legacy_session, id, origin},
         {caller, _},
-        %{session_id: origin, foreground_subagent?: false} = state
+        %{session_id: origin} = state
       )
       when node(caller) == node() and is_binary(id) and is_binary(origin) do
     result =
@@ -3364,51 +3287,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  def handle_call(
-        {:admitted_subagent_context, task_id, %Invocation{name: "subagent"} = invocation},
-        {worker, _tag},
-        %{session_id: task_id, session_manager: manager} = state
-      )
-      when is_pid(manager) do
-    case live_admitted_invocation(state, invocation, worker) do
-      :ok -> {:reply, {:ok, build_subagent_context(state)}, state}
-      {:error, _reason} = error -> {:reply, error, state}
-    end
-  end
-
-  def handle_call({:admitted_subagent_context, _task_id, _invocation}, _from, state),
-    do: {:reply, {:error, :subagent_owner_unavailable}, state}
-
-  def handle_call(
-        {:run_admitted_subagent, task_id, %Invocation{name: "subagent"} = invocation, brief,
-         session_opts, opts},
-        {worker, _} = worker_from,
-        %{session_id: task_id, session_manager: manager} = state
-      )
-      when is_pid(manager) do
-    with :ok <- live_admitted_invocation(state, invocation, worker),
-         :ok <-
-           SessionManager.admit_foreground_subagent(
-             manager,
-             {task_id, Invocation.key(invocation)},
-             worker_from,
-             brief,
-             session_opts,
-             opts
-           ) do
-      {:noreply, state}
-    else
-      {:error, _reason} = error -> {:reply, error, state}
-    end
-  end
-
-  def handle_call(
-        {:run_admitted_subagent, _task_id, _invocation, _brief, _session_opts, _opts},
-        _from,
-        state
-      ),
-      do: {:reply, {:error, :subagent_owner_unavailable}, state}
-
   def handle_call({:checklist_invocation, %Invocation{} = invocation}, {worker, _}, state) do
     reply_to_checklist_invocation(state, invocation, worker)
   end
@@ -3509,7 +3387,7 @@ defmodule MingaAgent.Session do
          changes,
          {request_id, _, tool_call_id} = identity,
          result_message,
-         worker
+         _worker
        ) do
     source = completed_effect_source(state.continuation, changes, identity, result_message)
 
@@ -3526,8 +3404,6 @@ defmodule MingaAgent.Session do
       {:ok, committed} ->
         committed =
           retire_completed_approval(committed, request_id, tool_call_id, result_message, :saved)
-
-        acknowledge_foreground_report(committed, identity, worker)
 
         entries =
           Map.delete(
@@ -3576,24 +3452,6 @@ defmodule MingaAgent.Session do
   end
 
   defp completed_effect_source(_continuation, _changes, _identity, _result), do: nil
-
-  @spec acknowledge_foreground_report(state(), Invocation.key(), pid()) :: :ok
-  defp acknowledge_foreground_report(%{session_manager: manager} = state, identity, worker)
-       when is_pid(manager) do
-    case Map.get(state.tool_authority.invocations, identity) do
-      %{invocation: %Invocation{name: "subagent"}, worker: ^worker} ->
-        SessionManager.acknowledge_foreground_report(
-          manager,
-          {state.session_id, identity},
-          worker
-        )
-
-      _ ->
-        :ok
-    end
-  end
-
-  defp acknowledge_foreground_report(_state, _identity, _worker), do: :ok
 
   @spec retain_file_change([FileChange.t()], FileChange.identity(), FileChange.t() | nil) ::
           {:ok, [FileChange.t()]} | {:error, :file_change_identity_conflict}
@@ -5227,7 +5085,6 @@ defmodule MingaAgent.Session do
       state
       |> interrupt_live_effects(cause)
       |> settle_active_task_turn(:stopped, "The task was #{cause}.")
-      |> fail_subagent_handback("Subagent's initial request was #{cause}.")
       |> remember_stopped_request(cause)
       |> cancel_admission(interrupted_admission(state.admission, cause))
       |> cancel_waiting_tool(source_execution)
@@ -5358,7 +5215,6 @@ defmodule MingaAgent.Session do
 
             state
             |> settle_task_turn(source_request, :done, nil)
-            |> settle_subagent_handback(source_request)
             |> finish_provider_turn(completing)
 
           {:accepted, {:error, _reason}} ->
@@ -5403,47 +5259,11 @@ defmodule MingaAgent.Session do
 
   defp settle_task_turn(state, _request, _status, _message), do: state
 
-  @spec settle_subagent_handback(state(), Request.t() | nil) :: state()
-  defp settle_subagent_handback(
-         %{subagent_handback: {manager, ref, request_id, deltas}} = state,
-         %Request{request_id: request_id}
-       ) do
-    text = deltas |> Enum.reverse() |> IO.iodata_to_binary()
-    send(manager, {:foreground_subagent_handback, state.session_id, self(), ref, {:ok, text}})
-    %{state | subagent_handback: nil}
-  end
-
-  defp settle_subagent_handback(
-         %{subagent_handback: {recipient, ref, request_id}} = state,
-         %Request{request_id: request_id}
-       ) do
-    send(recipient, {:subagent_handback, self(), ref})
-    %{state | subagent_handback: nil}
-  end
-
-  defp settle_subagent_handback(state, _request), do: state
-
-  @spec fail_subagent_handback(state(), String.t()) :: state()
-  defp fail_subagent_handback(
-         %{subagent_handback: {manager, ref, _request_id, _}} = state,
-         message
-       ) do
-    send(
-      manager,
-      {:foreground_subagent_handback, state.session_id, self(), ref, {:error, message}}
-    )
-
-    %{state | subagent_handback: nil}
-  end
-
-  defp fail_subagent_handback(state, _message), do: state
-
   @spec fail_completed_turn(state(), TurnExecution.t(), String.t()) :: state()
   defp fail_completed_turn(state, completing, message) do
     execution = TurnExecution.fail(completing, message)
 
     state
-    |> fail_subagent_handback(message)
     |> mark_unsaved_active_tools()
     |> notify_hooks(:error, message)
     |> announce_turn_status(execution)
@@ -5460,7 +5280,6 @@ defmodule MingaAgent.Session do
     execution = TurnExecution.fail(completing, message)
 
     state
-    |> fail_subagent_handback(message)
     |> mark_unsaved_active_tools()
     |> announce_turn_status(execution)
     |> notify_messages_changed()
@@ -5945,7 +5764,6 @@ defmodule MingaAgent.Session do
     state =
       state
       |> settle_active_task_turn(:failed, message)
-      |> fail_subagent_handback(message)
       |> interrupt_execution_approval(source_execution)
       |> interrupt_question()
       |> abort_active_tools(source_execution, true)
@@ -6170,11 +5988,6 @@ defmodule MingaAgent.Session do
       event.tool_call_id
       |> ToolCall.new(event.name, event.args, event.invocation_key)
       |> ToolCall.set_auto_approved_scope(scope)
-
-    event =
-      if event.name == "subagent" and event.invocation_key,
-        do: %{event | entry_id: state.transcript.next_id},
-        else: event
 
     state = append_msg(state, {:tool_call, tool_call})
 
@@ -6502,10 +6315,6 @@ defmodule MingaAgent.Session do
   defp handle_prompt(content, kind, state, draft_revision \\ :preserve, reply_to \\ nil)
 
   @typep prompt_reply :: GenServer.from() | {GenServer.from(), TaskTurn.target()} | nil
-
-  defp handle_prompt(_content, _kind, %{subagent_handback: {_, _, nil, _}} = state, _draft, _to) do
-    {:reply, {:error, :subagent_initial_request_active}, state}
-  end
 
   defp handle_prompt(_content, _kind, %{credential_readiness: :checking} = state, _draft, _to) do
     {:reply, {:error, :credentials_pending}, state}
@@ -7178,7 +6987,6 @@ defmodule MingaAgent.Session do
           |> record_user_message_event(user_message)
           |> announce_first_goal(first_goal)
           |> notify_messages_changed()
-          |> bind_subagent_handback(request)
           |> bind_task_turn(request, target)
 
         dispatch_new_turn_request(admitted, request, execution, target)
@@ -7205,23 +7013,6 @@ defmodule MingaAgent.Session do
        do: {:reply, reply, settle_task_turn(state, request, :failed, format_error(reason))}
 
   defp settle_task_dispatch_failure(reply, _request), do: reply
-
-  @spec bind_subagent_handback(state(), Request.t()) :: state()
-  defp bind_subagent_handback(
-         %{subagent_handback: {manager, ref, :dispatching, deltas}} = state,
-         %Request{request_id: request_id}
-       ) do
-    %{state | subagent_handback: {manager, ref, request_id, deltas}}
-  end
-
-  defp bind_subagent_handback(
-         %{subagent_handback: {recipient, ref, nil}} = state,
-         %Request{request_id: request_id}
-       ) do
-    %{state | subagent_handback: {recipient, ref, request_id}}
-  end
-
-  defp bind_subagent_handback(state, _request), do: state
 
   # The first prompt of an untitled conversation is its goal; the tasks drawer names the task by it.
   @spec first_goal(state(), Message.t()) :: String.t() | nil
@@ -7327,17 +7118,6 @@ defmodule MingaAgent.Session do
 
   # ── Event handling ──────────────────────────────────────────────────────────
 
-  @spec retain_subagent_delta(state(), binary()) :: state()
-  defp retain_subagent_delta(
-         %{subagent_handback: {manager, ref, request_id, deltas}} = state,
-         delta
-       )
-       when is_binary(request_id) do
-    %{state | subagent_handback: {manager, ref, request_id, [delta | deltas]}}
-  end
-
-  defp retain_subagent_delta(state, _delta), do: state
-
   @spec retain_task_delta(state(), binary()) :: state()
   defp retain_task_delta(%{task_turn: %TaskTurn{} = task} = state, delta),
     do: %{state | task_turn: TaskTurn.append(task, delta)}
@@ -7367,7 +7147,6 @@ defmodule MingaAgent.Session do
 
   defp handle_provider_event(%Event.TextDelta{delta: delta}, state) do
     state
-    |> retain_subagent_delta(delta)
     |> retain_task_delta(delta)
     |> Map.update!(:transcript, &Transcript.append_stream_tail(&1, :assistant, [delta]))
     |> broadcast({:text_delta, delta})
@@ -10698,9 +10477,6 @@ defmodule MingaAgent.Session do
 
   @spec attach_provider_process(state(), pid()) :: state()
   defp attach_provider_process(state, pid) do
-    # Register before unlinking, so a stop during attachment still drains the provider.
-    if state.foreground_subagent?, do: notify_provider_attachment(state, pid)
-
     Process.unlink(pid)
     monitor_ref = Process.monitor(pid)
 
@@ -10721,9 +10497,7 @@ defmodule MingaAgent.Session do
 
   @spec finish_provider_attachment(state()) :: state()
   defp finish_provider_attachment(state) do
-    if not state.foreground_subagent? do
-      notify_provider_attachment(state, ProviderLifecycle.pid(state.provider))
-    end
+    notify_provider_attachment(state, ProviderLifecycle.pid(state.provider))
 
     state = clear_provider_start_error(state)
     state = %{state | connection: Connection.provider_recovered(state.connection)}

@@ -9,7 +9,6 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
-  alias MingaAgent.Event.ToolStart
   alias MingaAgent.Session
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Session.ConnectionTarget
@@ -19,11 +18,8 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
   alias MingaAgent.ToolApproval.Target
   alias Minga.Test.TranscriptSyncDriver
   alias MingaEditor.AgentLifecycle
-  alias MingaEditor.FocusOwner
-  alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
-  alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.AgentConnection
@@ -87,41 +83,6 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
   defp handle(state, msg) do
     {:noreply, updated} = MingaEditor.handle_info(msg, state)
     updated
-  end
-
-  defp drawer_with_inactive_parent do
-    incoming = start_supervised!({StubServer, messages: [{:user, "Inspect delegated work"}]})
-
-    state =
-      [fixture_conversation(2, incoming, "inspect-parent")]
-      |> base_state(1)
-      |> connect_arrivals([incoming])
-
-    connection = %ConnectionSnapshot{
-      target: ConnectionTarget.new(incoming, "inspect-parent", nil, make_ref()),
-      credential_readiness: :configured,
-      model_selection: nil,
-      provider_phase: :running,
-      operation: :idle,
-      problem: nil
-    }
-
-    start = %ToolStart{
-      name: "subagent",
-      tool_call_id: "child",
-      invocation_key: {"request", "batch", "child"},
-      args: %{"task" => "Read the examples"}
-    }
-
-    state =
-      state
-      |> TaskWorkflow.follow(incoming, title: "Review the draft")
-      |> TaskWorkflow.observe(incoming, {:connection_changed, connection})
-      |> TaskWorkflow.observe(incoming, {:tool_started, start})
-      |> TasksDrawerWorkflow.open()
-
-    [_parent, child] = TasksDrawerBuilder.row_ids(state.agent_connection.tasks)
-    {state, child, incoming, connection}
   end
 
   defp tool_end(id, name) do
@@ -292,106 +253,6 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
 
       assert recovered.workspace.agent_ui.panel.transcript ===
                arrived.workspace.agent_ui.panel.transcript
-    end
-
-    test "a delayed conversation capture keeps and then reattaches its exact restored child" do
-      incoming = start_supervised!({StubServer, messages: [{:user, "Inspect delegated work"}]})
-      record = "retained-peek-parent"
-      identity = {record, {"request", "batch", "child"}}
-      state = [fixture_conversation(2, incoming, record)] |> base_state(nil)
-      viewport = Windows.active_struct(state.workspace.windows).viewport
-      source = state.workspace.windows
-      parent = Window.new_agent_chat(2, record, viewport, 1)
-      peek = Window.new_subagent_peek(3, {2, identity}, viewport)
-      {:ok, tree} = WindowTree.split(source.tree, 1, :vertical, 2)
-      {:ok, tree} = WindowTree.split(tree, 2, :vertical, 3)
-      windows = Windows.new(tree, 3, 4, Map.merge(source.map, %{2 => parent, 3 => peek}))
-      state = put_in(state.workspace.windows, windows) |> connect_arrivals([incoming])
-
-      :ok = :sys.suspend(incoming)
-
-      waiting =
-        try do
-          state
-          |> MingaEditor.Agent.ConversationWorkflow.rejoin_focused()
-          |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
-        after
-          :ok = :sys.resume(incoming)
-        end
-
-      assert {:ok, %{content: {:subagent_peek, {2, ^identity}}}} =
-               Windows.fetch(waiting.workspace.windows, 3)
-
-      assert waiting.workspace.windows.active == 2
-
-      assert_receive {_, %{status: :idle}} = snapshot_reply, 1_000
-      pending = handle(waiting, snapshot_reply)
-
-      assert_receive {:agent_event, ^incoming, {:editor_arrival_ready, token, {snapshot, text}}},
-                     1_000
-
-      connection = %ConnectionSnapshot{
-        target: ConnectionTarget.new(incoming, record, nil, make_ref()),
-        credential_readiness: :checking,
-        model_selection: nil,
-        provider_phase: :running,
-        operation: :idle,
-        problem: nil
-      }
-
-      recovered =
-        handle(
-          pending,
-          {:agent_event, incoming,
-           {:editor_arrival_ready, token, {%{snapshot | connection: connection}, text}}}
-        )
-
-      assert recovered.agent_connection.peek_session.identity == identity
-
-      assert {:ok, %{content: {:subagent_peek, {2, ^identity}}}} =
-               Windows.fetch(recovered.workspace.windows, 3)
-    end
-
-    test "a queued click from a closed drawer does not navigate to a surviving child" do
-      {state, child, _session, _connection} = drawer_with_inactive_parent()
-      closed = TasksDrawerWorkflow.run(state, :tasks_back)
-      assert Conversations.focused_id(closed) == nil
-
-      next = TasksDrawerWorkflow.click(closed, child, "i")
-      assert Conversations.focused_id(next) == nil
-      refute TasksDrawerWorkflow.focused?(next)
-    end
-
-    for interruption <- [:reopen_drawer, :new_task_prompt] do
-      test "an exact child activation cannot take focus from #{interruption} after its parent arrives" do
-        {state, child, session, connection} = drawer_with_inactive_parent()
-        pending = TasksDrawerWorkflow.click(state, child, "i")
-
-        assert_receive {:agent_event, ^session, {:editor_arrival_ready, token, {snapshot, text}}},
-                       1_000
-
-        state =
-          case unquote(interruption) do
-            :reopen_drawer ->
-              pending |> TasksDrawerWorkflow.run(:tasks_back) |> TasksDrawerWorkflow.open()
-
-            :new_task_prompt ->
-              TasksDrawerWorkflow.run(pending, :tasks_new)
-          end
-
-        expected_surface = if unquote(interruption) == :reopen_drawer, do: :tasks, else: :prompt
-
-        recovered =
-          handle(
-            state,
-            {:agent_event, session,
-             {:editor_arrival_ready, token, {%{snapshot | connection: connection}, text}}}
-          )
-
-        assert %{surface: ^expected_surface} = FocusOwner.derive(recovered)
-
-        assert Conversations.focused_id(recovered) == "inspect-parent"
-      end
     end
 
     test "a delayed Ingest capture releases the frame at the original deadline" do

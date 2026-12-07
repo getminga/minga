@@ -141,7 +141,6 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 |------|--------|
 | `SPC a a` | Open the [tasks drawer](#in-the-tasks-drawer), or close it when it has the keyboard |
 | `SPC a v` | Open the conversation beside your file, or close the focused conversation. From a source jump, reopen the same conversation and its unsent draft |
-| `SPC a i` | Inspect the latest batch of subagents beside its parent conversation |
 | `SPC a n` | New task: start beside what you are doing, with any Visual selection captured as context |
 | `SPC a S n` | New, empty agent session in the conversation |
 | `SPC a S f` | Choose a folder-blocked tool step and open a new conversation with the original request as an unsent draft |

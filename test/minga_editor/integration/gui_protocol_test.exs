@@ -244,59 +244,6 @@ defmodule Minga.Integration.GUIProtocolTest do
            ]
   end
 
-  test "peek metadata and its transcript decode as separate scoped commands", %{harness: harness} do
-    alias Minga.Frontend.Adapter.GUI.{SubagentPeekEncoder, SubagentPeekTranscriptEncoder}
-    alias Minga.RenderModel.UI.SubagentPeek
-
-    model = %SubagentPeek{
-      parent_window_id: 12,
-      steps: [{77, "child-one", "Started Citation Audit", "1 of 2 reports in"}],
-      parent_rect: {0, 0, 40, 30},
-      peek_rect: {0, 41, 40, 30},
-      pane: %{
-        window_id: 13,
-        token: "child-one",
-        parent: "Find sources",
-        title: "Citation Audit",
-        state: :done,
-        elapsed: "3m",
-        index: 1,
-        siblings: [{"child-one", "Citation Audit", :done}, {"child-two", "Review", :working}],
-        brief: "Check citations",
-        brief_open?: false,
-        result: "Vérifié",
-        prompt: "",
-        cursor: {0, 0},
-        focused?: true,
-        editing?: false,
-        sending?: false,
-        notice: nil
-      },
-      transcript: {7, [{77, {:assistant, "First child only"}}], false}
-    }
-
-    {metadata, caches} = SubagentPeekEncoder.encode(model, Caches.new())
-    {child, _caches} = SubagentPeekTranscriptEncoder.encode(model, caches)
-
-    assert %{
-             "parent_window_id" => 12,
-             "pane_token" => "child-one",
-             "result" => "Vérifié",
-             "sibling_tokens" => ["child-one", "child-two"],
-             "steps" => [
-               %{
-                 "entry_id" => 77,
-                 "token" => "child-one",
-                 "label" => "Started Citation Audit",
-                 "report" => "1 of 2 reports in"
-               }
-             ]
-           } = round_trip(harness, metadata, "gui_subagent_peek")
-
-    assert %{"mode" => 0, "epoch" => 7, "entry_ids" => [77]} =
-             round_trip(harness, child, "gui_subagent_peek_transcript")
-  end
-
   describe "resident semantic production encoder round-trip" do
     test "keyframe preserves positive row revision and all absolute semantic layers", %{
       harness: harness

@@ -264,7 +264,7 @@ func (m Model) agentTranscriptPageSize() int {
 	if !ok {
 		return 1
 	}
-	body := m.parentAgentBody()
+	body := m.conversationBody()
 	limit := body.Height
 	mainWidth := max(body.Width-2, 1)
 	mainBudget := max(limit-agentPanelHeaderRows(limit), 0)
@@ -1243,4 +1243,16 @@ func formatAgentTokens(value uint32) string {
 		return fmt.Sprintf("%.1fK", float64(value)/1_000)
 	}
 	return fmt.Sprintf("%d", value)
+}
+
+// conversationBody is the conversation surface's committed body rectangle in screen cells.
+func (m Model) conversationBody() uiRect {
+	for _, placement := range m.surfacePlacements {
+		if placement.SurfaceID == surfaceIDConversation {
+			rect := placement.Rect
+			screen := m.layout.body.screenRect(rect)
+			return uiRect{X: int(rect.Col), Y: int(rect.Row), Width: screen.Width, Height: screen.Height}
+		}
+	}
+	return uiRect{}
 }

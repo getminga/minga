@@ -4,7 +4,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   An entry is the editor's projection of one session's events. It never calls the session; `MingaEditor.Agent.Tasks` installs the transitions below as the session's events arrive, and the tasks drawer and the modeline read the derived `state/2` and `words/2`.
 
-  `subagents` tracks the foreground children and their handback state through the parent's tool events. A background subagent is a separate entry whose `parent` names the task that started it.
+  A child agent is a separate entry whose `parent` names the task that started it.
 
   `save_waits` are the task's file edits that wait for you to save the file (ADR-0012, decision 4), by tool call, the latest first. While one waits, the task needs you, the way an approval does.
 
@@ -15,7 +15,6 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   alias MingaAgent.Checklist
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.PendingApproval
-  alias MingaEditor.Agent.Tasks.Subagent
 
   @typedoc "The session status the task last reported."
   @type status :: :idle | :plan | :thinking | :tool_executing | :error | :stopped
@@ -62,8 +61,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           outputs: [output()],
           alert: alert() | nil,
           started_at: integer(),
-          changed_at: integer(),
-          subagents: [Subagent.t()]
+          changed_at: integer()
         }
 
   @enforce_keys [:pid, :seq, :started_at, :changed_at]
@@ -87,8 +85,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     turns: 0,
     worked?: false,
     outputs: [],
-    alert: nil,
-    subagents: []
+    alert: nil
   ]
 
   @working [:thinking, :tool_executing]
@@ -152,21 +149,13 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       do: %{entry | stop_target: target}
 
   def observe(
-        %__MODULE__{pid: pid, task_id: nil} = entry,
-        {:connection_changed,
-         %MingaAgent.Session.ConnectionSnapshot{target: %{session: pid, session_id: task_id}}},
-        _now
-      ),
-      do: %{entry | task_id: task_id}
-
-  def observe(
         %__MODULE__{pid: pid, task_id: previous} = entry,
         {:connection_changed,
          %MingaAgent.Session.ConnectionSnapshot{target: %{session: pid, session_id: task_id}}},
         _now
       )
       when task_id != previous,
-      do: %{entry | task_id: task_id, subagents: []}
+      do: %{entry | task_id: task_id}
 
   def observe(%__MODULE__{} = entry, event, now) do
     case apply_event(entry, event, now) do
@@ -214,12 +203,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   defp apply_event(entry, {:display_status_changed, status}, _now),
     do: change_status(entry, status)
 
-  defp apply_event(entry, {:tool_started, %MingaAgent.Event.ToolStart{} = event}, now) do
+  defp apply_event(entry, {:tool_started, %MingaAgent.Event.ToolStart{} = event}, _now) do
     %{
       entry
       | activity: Activity.start_tool(entry.activity, event.tool_call_id, event.name, event.args),
-        waiting: nil,
-        subagents: Subagent.started(entry.subagents, event, now)
+        waiting: nil
     }
   end
 
@@ -229,22 +217,20 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     %{entry | save_waits: [{tool_call_id, path} | waits]}
   end
 
-  defp apply_event(entry, {:tool_ended, %MingaAgent.Event.ToolEnd{} = ended}, now) do
+  defp apply_event(entry, {:tool_ended, %MingaAgent.Event.ToolEnd{} = ended}, _now) do
     %{
       entry
       | save_waits: List.keydelete(entry.save_waits, ended.tool_call_id, 0),
         activity: Activity.finish_tool(entry.activity, ended.tool_call_id),
-        subagents: Subagent.ended(entry.subagents, ended, now),
         outputs: record_output(entry.outputs, ended)
     }
   end
 
-  defp apply_event(entry, {:tool_interrupted, id}, now) do
+  defp apply_event(entry, {:tool_interrupted, id}, _now) do
     %{
       entry
       | save_waits: List.keydelete(entry.save_waits, id, 0),
-        activity: Activity.finish_tool(entry.activity, id),
-        subagents: Subagent.interrupted(entry.subagents, id, now)
+        activity: Activity.finish_tool(entry.activity, id)
     }
   end
 
@@ -324,7 +310,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   @doc """
   Moves the task to the session that replaced its crashed one.
 
-  The new session starts at rest and announces nothing until it works again, so the crashed session's turn, wait, request and running subagents end here.
+  The new session starts at rest and announces nothing until it works again, so the crashed session's turn, wait and request end here.
   """
   @spec restart(t(), pid(), integer()) :: t()
   def restart(%__MODULE__{} = entry, new_pid, now) when is_pid(new_pid) do
@@ -339,7 +325,6 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         save_waits: [],
         stop_target: nil,
         activity: Activity.finish_turn(entry.activity),
-        subagents: Subagent.stop_running(entry.subagents, now),
         changed_at: now
     }
   end

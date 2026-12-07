@@ -29,9 +29,8 @@ OUT_DIR=/tmp/minga-out python3 edit.py
 
 | Path | Generates |
 |---|---|
-| `tuigen/` | Terminal UI boards drawn on a real cell grid, the way Lip Gloss and Bubble Tea render: `edit.py` (editing and which-key), `tasks.py`, `review.py`, `talkopen.py` (conversation and find file), `powers.py` (terminal capabilities), `subagent.py`. `grid.py` holds the cell grid, borders, colour downgrades to 256 and 16 colours, and the two-tone twist. |
+| `tuigen/` | Terminal UI boards drawn on a real cell grid, the way Lip Gloss and Bubble Tea render: `edit.py` (editing and which-key), `tasks.py`, `review.py`, `talkopen.py` (conversation and find file), `powers.py` (terminal capabilities). `grid.py` holds the cell grid, borders, colour downgrades to 256 and 16 colours, and the two-tone twist. |
 | `v4gen/` | macOS boards: `gen41.py` (editing, which-key, tasks, keys), `gen_shell.py` (the built-in terminal on macOS and in the TUI). `gen.py` is the earlier V4 round, kept for comparison and not published. |
-| `subagentgen/` | `mac.py`, the macOS subagent peek. It reads the committed `V41Talk.dc.html` as its page template. |
 | `batch1/` to `batch9/` | The storyboard batches, one script each (`b1.py` to `b9.py`). Batch 1 holds the shared macOS and TUI frame helpers that the later batches load. Batch 7 is the act menu and hover; batch 8 reuses it for the TUI diagnostic hover and the macOS focus-lost window. Batch 9 is the question card. |
 | `actbrand/` | The act menu designs. `dira.py` holds the Direction A menu helpers, shared by batch 7 and the mouse boards; `ab.py` draws the comparison. |
 | `mouse/`, `mousevid/` | The seven mouse patterns: `mouse.py` draws stills, `vid.py` draws CSS animations of them. `snap.sh` captures frames from an animation with headless Chrome. |

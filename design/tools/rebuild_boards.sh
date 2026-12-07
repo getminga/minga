@@ -21,8 +21,7 @@ export_() { BOARDS_DIR="$DEST" python3 "$TOOLS/export_boards.py" "$@"; }
 
 gen v4gen gen41.py v4
 gen v4gen gen_shell.py v4
-for t in edit powers review subagent talkopen tasks; do gen tuigen "$t.py" tui; done
-gen subagentgen mac.py v4
+for t in edit powers review talkopen tasks; do gen tuigen "$t.py" tui; done
 for b in 1 2 3 4 5 6 7 8 9; do gen "batch$b" "b$b.py" "b$b"; done
 gen mouse mouse.py mouse
 gen mousevid vid.py vid

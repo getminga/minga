@@ -707,29 +707,6 @@ struct KeyboardInputTests {
         #expect(!view.hasMarkedText())
     }
 
-    @Test("child composition commits one semantic action to its exact peek composer")
-    @MainActor func peekCompositionCommitsToExactChild() throws {
-        let spy = SpyEncoder()
-        let gui = GUIState()
-        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
-        let rect = Wire.SubagentPeek.Rect(row: 0, col: 0, width: 40, height: 24)
-        let sibling = Wire.SubagentPeek.Sibling(token: "exact-child", title: "Child", state: 1)
-        let pane = Wire.SubagentPeek.Pane(
-            windowID: 8, parentRect: rect, peekRect: rect, token: sibling.token,
-            parent: "Parent", title: sibling.title, state: 1, elapsed: "1s",
-            index: 1, siblings: [sibling], brief: "Inspect", result: "", prompt: "",
-            cursorRow: 0, cursorColumn: 0, flags: 3, notice: ""
-        )
-        gui.subagentPeekState.publish(metadata: .init(parentWindowID: 7, steps: [], pane: pane), transcript: nil)
-        let notFound = NSRange(location: NSNotFound, length: 0)
-        view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
-        view.insertText("日本", replacementRange: notFound)
-
-        #expect(spy.keyPressCalls.isEmpty)
-        #expect(spy.actions.contains(.subagentPeek(.insertText, windowID: 8, displayed: "exact-child", target: "日本", row: 0, column: 0)))
-        #expect(view.hasMarkedText() == false)
-    }
-
     @Test("composer Escape and ordinary typing reach the BEAM in key order, even before a new frame")
     @MainActor func parentComposerKeysFollowModalDispatch() throws {
         let spy = SpyEncoder()
@@ -752,7 +729,7 @@ struct KeyboardInputTests {
         view.keyDown(with: i)
 
         #expect(spy.keyPressCalls.map(\.codepoint) == [27, 105, 105])
-        #expect(!spy.actions.contains { if case .subagentPeek = $0 { true } else { false } })
+        #expect(!spy.actions.contains { if case .agentComposerText = $0 { true } else { false } })
     }
 
     @Test("parent composition commits with its displayed draft presentation rather than generic keys")
@@ -770,7 +747,7 @@ struct KeyboardInputTests {
         view.insertText("日本", replacementRange: notFound)
 
         #expect(spy.keyPressCalls.isEmpty)
-        #expect(spy.actions.contains(.subagentPeek(.insertText, windowID: 65_534, displayed: "201", target: "日本", row: 0, column: 0)))
+        #expect(spy.actions.contains(.agentComposerText(generation: 201, text: "日本")))
     }
 
     @Test("input method cancellation clears marked text without changing the document")

@@ -200,8 +200,6 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_tasks_drawer: 0xAC,
       gui_menu_bar: 0xAD,
       gui_agent_queue: 0xAE,
-      gui_subagent_peek: 0xAF,
-      gui_subagent_peek_transcript: 0xB0,
       gui_act_menu: 0xB1,
       gui_file_location_action: 0xB2,
       gui_diagnostics_drawer: 0xB3,
@@ -288,7 +286,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       which_key_back: 0x74,
       agent_continue_turn: 0x75,
       agent_queue_action: 0x76,
-      subagent_peek_action: 0x77,
+      agent_composer_text: 0x77,
       act_menu_action: 0x78,
       review_ribbon_act: 0x79,
       act_menu_target: 0x7A,
@@ -304,7 +302,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
 
   test "retired GUI opcode slots stay unassigned", %{schema: schema} do
     refute Enum.any?(schema["opcodes"], fn opcode ->
-             opcode["direction"] == "beam_to_frontend" and opcode["value"] in [0x75, 0x88]
+             opcode["direction"] == "beam_to_frontend" and
+               opcode["value"] in [0x75, 0x88, 0xAF, 0xB0]
            end)
 
     refute Enum.any?(schema["gui_actions"], &(&1["value"] in 0x29..0x2B))

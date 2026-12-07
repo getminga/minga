@@ -128,7 +128,8 @@ version = "2.0.0"
 # protocol_version 84 (#4809) appends picker presentation (0 popup, 1 switcher drawer) and adds the switcher's action hints section.
 # protocol_version 85 replaces speculative native Space insertion/retraction with an ordered physical gesture and adds atomic committed text input.
 # protocol_version 86 adds terminal bell, desktop, and combined delivery kinds to the identity-bound agent_desktop_notification; native and withdrawal kinds retain their payload.
-protocol_version = 86
+# protocol_version 87 (#3442) retires the subagent peek: gui_subagent_peek (0xAF), gui_subagent_peek_transcript (0xB0) and the subagent_peek_step, subagent_peek_sibling and subagent_peek_pane structures are gone, and gui_action 0x77 becomes agent_composer_text, which carries only the parent composer's committed text.
+protocol_version = 87
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1208,22 +1209,7 @@ direction = "beam_to_frontend"
 consumers = ["swift", "go"]
 framing = "len32"
 
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_subagent_peek"
-value = 0xAF
-direction = "beam_to_frontend"
-consumers = ["swift", "go"]
-framing = "len32"
-
-# Same payload as gui_agent_transcript, with a separate resident base.
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_subagent_peek_transcript"
-value = 0xB0
-direction = "beam_to_frontend"
-consumers = ["swift", "go"]
-framing = "len32"
+# 0xAF and 0xB0, formerly gui_subagent_peek and gui_subagent_peek_transcript, are retired.
 
 [[opcodes]]
 category = "gui_semantic"
@@ -1678,10 +1664,10 @@ value = 0x75
 name = "agent_queue_action"
 value = 0x76
 
-# kind(u8) + window_id(u16) + displayed_token(string16) + target_token(string16)
-# + row(u32) + byte_column(u32). The Started action has no displayed peek token.
+# Committed prompt presentation ID (u64) + committed text (string16, nonempty UTF-8).
+# An IME commit into the Agent composer is one text action, not a burst of key presses.
 [[gui_actions]]
-name = "subagent_peek_action"
+name = "agent_composer_text"
 value = 0x77
 
 # Pointer: offer(u64) + action_id(u16), then target_visible(u8: 0 or 1) for bound menus only.
@@ -2556,45 +2542,6 @@ fields = [
   { name = "label", type = "string8" },
   { name = "preview", type = "string16" },
   { name = "attachment_count", type = "u16" },
-]
-
-[[structures]]
-name = "subagent_peek_step"
-fields = [
-  { name = "entry_id", type = "u32" },
-  { name = "token", type = "string16" },
-  { name = "label", type = "string16" },
-  { name = "report", type = "string16" },
-]
-
-[[structures]]
-name = "subagent_peek_sibling"
-fields = [
-  { name = "token", type = "string16" },
-  { name = "title", type = "string16" },
-  { name = "state", type = "u8" },
-]
-
-[[structures]]
-name = "subagent_peek_pane"
-fields = [
-  { name = "window_id", type = "u16" },
-  { name = "parent_rect", type = "struct", element = "rect" },
-  { name = "peek_rect", type = "struct", element = "rect" },
-  { name = "token", type = "string16" },
-  { name = "parent", type = "string16" },
-  { name = "title", type = "string16" },
-  { name = "state", type = "u8" },
-  { name = "elapsed", type = "string8" },
-  { name = "index", type = "u16" },
-  { name = "siblings", type = "counted_array", count_type = "u16", element = "subagent_peek_sibling" },
-  { name = "brief", type = "string32" },
-  { name = "result", type = "string32" },
-  { name = "prompt", type = "string32" },
-  { name = "cursor_row", type = "u32" },
-  { name = "cursor_column", type = "u32" },
-  { name = "flags", type = "u8" },
-  { name = "notice", type = "string16" },
 ]
 
 [[structures]]
@@ -3664,15 +3611,6 @@ conditional_tail = { guard = "visible == 1", fields = [
   { name = "removed", type = "counted_array", count_type = "u8", element = "agent_queue_row" },
   { name = "empty", type = "struct", element = "empty_list" },
 ] }
-
-# Steps are the exact retained parent message IDs. The pane array contains zero or one pane.
-[[command_fields]]
-opcode = "gui_subagent_peek"
-fields = [
-  { name = "parent_window_id", type = "u16" },
-  { name = "steps", type = "counted_array", count_type = "u16", element = "subagent_peek_step" },
-  { name = "panes", type = "counted_array", count_type = "u8", element = "subagent_peek_pane" },
-]
 
 [[command_fields]]
 opcode = "gui_act_menu"

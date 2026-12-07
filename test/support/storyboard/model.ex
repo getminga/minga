@@ -26,7 +26,6 @@ defmodule Minga.Test.Storyboard.Model do
           | :git_status
           | :agent_chat
           | :agent_queue
-          | :subagent_peek
           | :empty_state
           | :edit_timeline
           | :tasks_drawer
@@ -324,7 +323,6 @@ defmodule Minga.Test.Storyboard.Model do
       git_status: match?(%{panel_id: id} when id != 0, ui.git_status),
       agent_chat: visible?(ui.agent_chat),
       agent_queue: visible?(ui.agent_queue),
-      subagent_peek: match?(%{pane: pane} when not is_nil(pane), ui.subagent_peek),
       empty_state: visible?(ui.empty_state),
       edit_timeline: visible?(ui.edit_timeline),
       tasks_drawer: visible?(ui.tasks_drawer),

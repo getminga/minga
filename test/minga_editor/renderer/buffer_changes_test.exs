@@ -296,12 +296,10 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :last_search_pattern,
                :launchpad,
                :mouse,
-               :peek_transcript,
                :review_frames,
                :review_projection,
                :review_source,
                :search,
-               :subagent_peek,
                :task_review
              ]
 

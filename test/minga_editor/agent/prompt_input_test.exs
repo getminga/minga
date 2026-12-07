@@ -62,6 +62,17 @@ defmodule MingaEditor.Agent.PromptInputTest do
              Protocol.decode_event(<<0x07, 0x67, 1::16, 123::64, 1::signed-32>>)
   end
 
+  test "a committed composer text action carries its presentation and nonempty UTF-8 text" do
+    text = "日本"
+
+    assert Protocol.decode_event(<<0x07, 0x77, 201::64, byte_size(text)::16, text::binary>>) ==
+             {:ok, {:gui_action, {:agent_composer_text, 201, text}}}
+
+    for payload <- [<<0::64, 1::16, "a">>, <<201::64, 0::16>>, <<201::64, 1::16, 0xFF>>] do
+      assert {:error, :malformed} = Protocol.decode_event(<<0x07, 0x77, payload::binary>>)
+    end
+  end
+
   test "queue controls carry the exact displayed draft and active turn into the editor" do
     for {code, kind, offer, expected} <- [{0, :steering, 0, nil}, {1, :follow_up, 76, 76}] do
       packet = <<0x07, 0x6E, 201::64, offer::64, code, 6::16, "record", 7::16, "request", 39::64>>
@@ -179,13 +190,13 @@ defmodule MingaEditor.Agent.PromptInputTest do
            ) == 1
   end
 
-  test "a late parent IME commit can neither refocus a transcript nor write into a different pane" do
+  test "a late parent IME commit cannot refocus a transcript" do
     {state, _regular} = prompt_state("parent draft")
     {state, _runtime, _connection, _ui} = with_send_owner(state)
     {state, _output, _model, _lease, _registry} = present(state, 20, 201)
     buffer = state.workspace.agent_ui.panel.prompt_buffer
     Buffer.move_to(buffer, {0, byte_size("parent draft")})
-    action = {:subagent_peek_action, :insert_text, 65_534, "201", "日本", {0, 0}}
+    action = {:agent_composer_text, 201, "日本"}
 
     blurred_ui = PromptBuffer.set_input_focused(state.workspace.agent_ui, false)
     blurred = %{state | workspace: SessionState.set_agent_ui(state.workspace, blurred_ui)}
@@ -194,23 +205,6 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
     opened = GuiActionHandler.dispatch(state, action)
     assert PromptBuffer.input_text(opened.workspace.agent_ui) == "parent draft日本"
-
-    key = {"request", "batch", "child"}
-    {:ok, %Window{viewport: viewport}} = Windows.fetch(state.workspace.windows, 1)
-    peek = Window.new_subagent_peek(2, {1, {state.last_conversation, key}}, viewport)
-    {:ok, tree} = MingaEditor.WindowTree.split(state.workspace.windows.tree, 1, :vertical, 2)
-    windows = Windows.new(tree, 2, 3, Map.put(state.workspace.windows.map, 2, peek))
-
-    inspecting = %{
-      state
-      | workspace:
-          state.workspace
-          |> SessionState.set_windows(windows)
-          |> SessionState.set_keymap_scope(:subagent_peek)
-    }
-
-    _ = GuiActionHandler.dispatch(inspecting, action)
-    assert Buffer.content(buffer) == "parent draft日本"
   end
 
   test "Send refuses absent or obsolete attachment offers before running a slash command" do
@@ -249,7 +243,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
     insert = fn state, receipt, text ->
       GuiActionHandler.dispatch(
         state,
-        {:subagent_peek_action, :insert_text, 65_534, "#{receipt}", text, {0, 0}}
+        {:agent_composer_text, receipt, text}
       )
     end
 

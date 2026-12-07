@@ -28,7 +28,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.SplitSeparatorsBuilder
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.RenderModel.UI.StatusBarBuilder
-  alias MingaEditor.RenderModel.UI.SubagentPeekBuilder
   alias MingaEditor.RenderModel.UI.ThemeBuilder
   alias MingaEditor.RenderModel.UI.WhichKeyBuilder
   alias MingaEditor.StatusBar.Data, as: StatusBarData
@@ -59,7 +58,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       signature_help: SignatureHelpBuilder.build(ctx),
       agent_chat: agent_chat,
       agent_queue: QueueBuilder.build(ctx, agent_chat.visible?),
-      subagent_peek: SubagentPeekBuilder.build(ctx),
       agent_help: AgentHelpBuilder.build(ctx),
       empty_state: EmptyStateBuilder.build(ctx),
       edit_timeline: EditTimelineBuilder.build(ctx),

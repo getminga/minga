@@ -48,7 +48,7 @@ defmodule MingaEditor.Input.AgentPanel do
           MingaEditor.Input.Handler.result()
   # A stale parent composer cannot claim text over a different focused surface.
   defp route_panel_key(_panel, %{workspace: %{keymap_scope: scope}} = state, _cp, _mods)
-       when scope in [:file_tree, :subagent_peek],
+       when scope == :file_tree,
        do: {:passthrough, state}
 
   defp route_panel_key(

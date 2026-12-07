@@ -1325,7 +1325,6 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp kill_active_listed_tab(%{workspace: %{windows: windows}} = state, intent) do
     case MingaEditor.State.Windows.active_struct(windows) do
       %{content: {:agent_chat, _}} -> MingaEditor.Agent.ConversationWorkflow.close_visible(state)
-      %{content: {:subagent_peek, _}} -> MingaEditor.Agent.SubagentPeekWorkflow.close(state)
       _ordinary -> remove_current_buffer(state, intent)
     end
   end
@@ -1742,7 +1741,6 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp close_pane_or_quit(%{workspace: %{windows: windows}} = state) do
     case MingaEditor.State.Windows.active_struct(windows) do
       %{content: {:agent_chat, _}} -> MingaEditor.Agent.ConversationWorkflow.close_visible(state)
-      %{content: {:subagent_peek, _}} -> MingaEditor.Agent.SubagentPeekWorkflow.close(state)
       _ordinary -> close_ordinary_pane_or_quit(state)
     end
   end
@@ -1785,7 +1783,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec quit_would_exit_editor?(state()) :: boolean()
   defp quit_would_exit_editor?(%{workspace: %{keymap_scope: scope}})
-       when scope in [:agent, :queue, :subagent_peek],
+       when scope in [:agent, :queue],
        do: false
 
   defp quit_would_exit_editor?(%{shell_runtime: %{state: %{tab_bar: %TabBar{}}}} = state) do

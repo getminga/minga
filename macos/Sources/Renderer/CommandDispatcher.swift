@@ -609,8 +609,6 @@ final class CommandDispatcher {
             committedMetadata: priorSnapshot?.metadata ?? .empty,
             registeredFontIds: registeredFontIds,
             committedTranscript: guiState.agentChatState.transcriptSnapshot,
-            committedPeek: guiState.subagentPeekState.metadata,
-            committedPeekTranscript: guiState.subagentPeekState.transcript.transcriptSnapshot,
             stagingLimit: resourcePolicy.staging.weight,
             residentLimit: resourcePolicy.resident.weightPerWindow
         )
@@ -764,9 +762,6 @@ final class CommandDispatcher {
         if let chrome = transaction.chrome {
             if let transcript = chrome.transcript {
                 guiState.agentChatState.publishTranscript(transcript)
-            }
-            if let peek = chrome.peek {
-                guiState.subagentPeekState.publish(metadata: peek.metadata, transcript: peek.transcript)
             }
             for command in chrome.commands { apply(command, effects: &effects) }
         }
@@ -1361,7 +1356,7 @@ final class CommandDispatcher {
         case .guiConversationRect(let rect):
             guiState.agentChatState.placeConversation(rect)
 
-        case .guiAgentTranscript, .guiSubagentPeek, .guiSubagentPeekTranscript:
+        case .guiAgentTranscript:
             // Prepared transactions publish the validated value snapshot directly.
             // Reaching this path would bypass all-or-nothing transcript validation.
             assertionFailure("resident Agent updates must be prepared before publication")

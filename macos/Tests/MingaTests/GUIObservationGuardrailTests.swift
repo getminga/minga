@@ -29,7 +29,6 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Agent/AgentChatState.swift#AgentChatState": "protocol presentation owner",
         "Sources/Views/Agent/AgentHelpState.swift#AgentHelpState": "protocol presentation owner",
         "Sources/Views/Agent/AgentQueueState.swift#AgentQueueState": "protocol presentation owner",
-        "Sources/Views/Agent/SubagentPeekView.swift#SubagentPeekState": "protocol presentation owner",
 
         "Sources/Views/EditorChrome/DiagnosticsDrawerState.swift#DiagnosticsDrawerState": "protocol presentation owner",
         "Sources/Views/EditorChrome/QuickfixDrawerState.swift#QuickfixDrawerState": "protocol presentation owner",
@@ -74,7 +73,6 @@ struct GUIObservationGuardrailTests {
         "Sources/Extensions/FrontendExtensionRuntime.swift: @ObservationIgnored private var decoders: [String: Decoder] = [:]": "decoder registry storage, not rendered state",
         "Sources/Extensions/FrontendExtensionRuntime.swift: @ObservationIgnored private var viewBuilders: [String: ViewBuilder] = [:]": "view-builder registry storage, not rendered state",
         "Sources/Views/Agent/AgentHelpState.swift: @ObservationIgnored let scrollAttachment = AgentHelpScrollAttachment()": "discardable mounted scroll attachment, not rendered state",
-        "Sources/Views/Agent/SubagentPeekView.swift: @ObservationIgnored private var visibleSteps: Set<String> = []": "mounted-row identity for keyboard navigation, not rendered state",
         "Sources/Views/EditorChrome/DiagnosticsDrawerState.swift: @ObservationIgnored let viewport = ListDrawerViewport()": "discardable native reading position; committed list fields remain observed",
         "Sources/Views/EditorChrome/QuickfixDrawerState.swift: @ObservationIgnored let viewport = ListDrawerViewport()": "discardable native reading position; committed list fields remain observed",
         "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var holdTask: Task<Void, Never>?": "task lifecycle handle, not rendered state",

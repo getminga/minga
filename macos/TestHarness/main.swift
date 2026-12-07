@@ -382,21 +382,6 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         ]
         return result
 
-    case .guiSubagentPeek(let peek):
-        return [
-            "type": "gui_subagent_peek",
-            "parent_window_id": peek.parentWindowID,
-            "steps": peek.steps.map { ["entry_id": $0.entryID, "token": $0.token, "label": $0.label, "report": $0.report] },
-            "pane_token": peek.pane?.token ?? "",
-            "result": peek.pane?.result ?? "",
-            "sibling_tokens": peek.pane?.siblings.map(\.token) ?? []
-        ]
-    case .guiSubagentPeekTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages):
-        return [
-            "type": "gui_subagent_peek_transcript", "mode": Int(mode), "epoch": Int(epoch), "truncated": truncated,
-            "trim_front": Int(trimFront), "base_count": Int(baseCount), "entry_ids": messages.map(\.beamId)
-        ]
-
     case .guiAgentTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages):
         let approvals = messages.compactMap { message -> [String: Any]? in
             guard case .approvalToolCall(let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines) = message.content else {

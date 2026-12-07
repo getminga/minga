@@ -44,15 +44,6 @@ defmodule MingaEditor.Renderer.TranscriptUpdate do
   def advance_base(base, %Intent{workspace: workspace}),
     do: advance_source(base, WorkspaceIntent.transcript_source(workspace))
 
-  @doc "Advances the child transcript or closes its base when the pane disappears."
-  @spec advance_peek_base(base(), Intent.t()) :: {base(), t() | nil}
-  def advance_peek_base(base, %Intent{workspace: workspace}) do
-    case WorkspaceIntent.peek_source(workspace) do
-      nil -> {unseeded(base), nil}
-      source -> advance_source(base, source)
-    end
-  end
-
   @doc "Requires the next submission to seed this base without losing its revision."
   @spec unseeded(base()) :: base()
   def unseeded({:unseeded, _revision} = base), do: base

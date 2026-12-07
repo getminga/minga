@@ -18,7 +18,6 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias MingaAgent.InferenceRoute.StatusChangedEvent
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.SessionEventWorkflow
-  alias MingaEditor.Agent.SubagentPeekSession
   alias MingaEditor.Agent.UIState
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.Frontend.Protocol
@@ -281,22 +280,6 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     handle_node_disconnected(state, event)
   end
 
-  def dispatch(state, :foreground_subagent_changed, %{manager: manager} = child, _msg) do
-    if GenServer.whereis(state.agent_connection.session_manager) == manager do
-      state |> SubagentPeekSession.child_changed(child) |> MingaEditor.schedule_render(16)
-    else
-      state
-    end
-  end
-
-  def dispatch(state, :foreground_subagent_disposed, %{manager: manager} = child, _msg) do
-    if GenServer.whereis(state.agent_connection.session_manager) == manager do
-      state |> SubagentPeekSession.child_disposed(child) |> MingaEditor.schedule_render(16)
-    else
-      state
-    end
-  end
-
   def dispatch(
         state,
         :background_subagent_started,
@@ -361,7 +344,6 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     |> MingaEditor.Agent.TaskWorkflow.stopped(pid)
     |> MingaEditor.Agent.Arrival.retire(pid)
     |> end_conversation(id, pid, reason)
-    |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
   end
 
   def dispatch(state, :load_user_themes, _payload, _msg) do

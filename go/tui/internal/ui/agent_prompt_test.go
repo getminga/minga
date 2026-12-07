@@ -601,7 +601,7 @@ func TestPromptFitUsesCommittedConversationWidthBesideSource(t *testing.T) {
 	chat := protocol.AgentChat{Visible: true, Prompt: "metadata", PromptVisibleRows: 1}
 	model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("one"), 0, 0, 0, 0, protocol.Selection{}), 815)
 	p, _ := model.agentPromptPlacement()
-	rect := model.parentAgentBody()
+	rect := model.conversationBody()
 	if model.layout.body.X == 0 || p.width != rect.Width-4-p.prefix-1 {
 		t.Fatalf("fit ignored sidebar, pane bounds, border, prefix or padding: p=%+v body=%+v", p, rect)
 	}
@@ -883,7 +883,7 @@ func TestCompactConversationControlsKeepDraftAndDisplayedTargets(t *testing.T) {
 	}
 }
 
-func TestTinyParentComposerDisclosesActionsWithoutTakingChildCells(t *testing.T) {
+func TestTinyParentComposerDisclosesActionsInItsSplit(t *testing.T) {
 	for _, width := range []int{11, 5, 3, 2} {
 		for _, height := range []int{8, 16} {
 			for _, status := range []byte{1, 7} {
@@ -898,15 +898,11 @@ func TestTinyParentComposerDisclosesActionsWithoutTakingChildCells(t *testing.T)
 					model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("d"), 0, 0, 0, 0, protocol.Selection{}), 818)
 					body := model.layout.body
 					parent := uiRect{X: body.X + 5, Y: body.Y, Width: width, Height: body.Height}
-					peek := peekChromeForTest(1, peekFocused)
-					pane := &peek.Chrome.SubagentPeek.Panes[0]
-					pane.ParentRect = generated.Rect{Col: 5, Width: uint16(width), Height: uint16(body.Height)}
-					pane.PeekRect = generated.Rect{Col: uint16(6 + width), Width: uint16(body.Width - 6 - width), Height: uint16(body.Height)}
 					source := protocol.Rect{Width: 4, Height: uint16(body.Height)}
 					queue := queueTestFixture()
 					queue.Removed, queue.RemovedNote = nil, ""
 					updated, _ := model.Update(port.PacketMsg{Commands: []protocol.Command{
-						beginFrame(2, 1), conversationPlacementCommand(model, parent), peek,
+						beginFrame(2, 1), conversationPlacementCommand(model, parent),
 						queueTestCommand(t, queue),
 						{Kind: protocol.CommandWindowContent, Window: protocol.WindowContent{
 							ID: 7, Rows: []protocol.WindowRow{{ID: 700, Text: "source"}},
@@ -922,7 +918,7 @@ func TestTinyParentComposerDisclosesActionsWithoutTakingChildCells(t *testing.T)
 					}})
 					model = updated.(Model)
 					if model.frames.Sequence() != 2 {
-						t.Fatal("child split frame rejected")
+						t.Fatal("tiny split frame rejected")
 					}
 					shown := model.View()
 					lines := strings.Split(ansi.Strip(shown.Content), "\n")

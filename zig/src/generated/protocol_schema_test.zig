@@ -132,8 +132,6 @@ test "generated opcode constants match schema" {
     try std.testing.expectEqual(@as(u8, 0xAB), opcodes.OP_GUI_AGENT_HELP);
     try std.testing.expectEqual(@as(u8, 0xAC), opcodes.OP_GUI_TASKS_DRAWER);
     try std.testing.expectEqual(@as(u8, 0xAE), opcodes.OP_GUI_AGENT_QUEUE);
-    try std.testing.expectEqual(@as(u8, 0xAF), opcodes.OP_GUI_SUBAGENT_PEEK);
-    try std.testing.expectEqual(@as(u8, 0xB0), opcodes.OP_GUI_SUBAGENT_PEEK_TRANSCRIPT);
     try std.testing.expectEqual(@as(u8, 0xB1), opcodes.OP_GUI_ACT_MENU);
     try std.testing.expectEqual(@as(u8, 0xB2), opcodes.OP_GUI_FILE_LOCATION_ACTION);
     try std.testing.expectEqual(@as(u8, 0xB3), opcodes.OP_GUI_DIAGNOSTICS_DRAWER);
@@ -215,7 +213,7 @@ test "generated opcode constants match schema" {
     try std.testing.expectEqual(@as(u8, 0x74), opcodes.GUI_ACTION_WHICH_KEY_BACK);
     try std.testing.expectEqual(@as(u8, 0x75), opcodes.GUI_ACTION_AGENT_CONTINUE_TURN);
     try std.testing.expectEqual(@as(u8, 0x76), opcodes.GUI_ACTION_AGENT_QUEUE_ACTION);
-    try std.testing.expectEqual(@as(u8, 0x77), opcodes.GUI_ACTION_SUBAGENT_PEEK_ACTION);
+    try std.testing.expectEqual(@as(u8, 0x77), opcodes.GUI_ACTION_AGENT_COMPOSER_TEXT);
     try std.testing.expectEqual(@as(u8, 0x78), opcodes.GUI_ACTION_ACT_MENU_ACTION);
     try std.testing.expectEqual(@as(u8, 0x79), opcodes.GUI_ACTION_REVIEW_RIBBON_ACT);
     try std.testing.expectEqual(@as(u8, 0x7A), opcodes.GUI_ACTION_ACT_MENU_TARGET);
@@ -354,8 +352,6 @@ test "protocol re-exports generated opcode constants" {
     try std.testing.expectEqual(opcodes.OP_GUI_AGENT_HELP, protocol.OP_GUI_AGENT_HELP);
     try std.testing.expectEqual(opcodes.OP_GUI_TASKS_DRAWER, protocol.OP_GUI_TASKS_DRAWER);
     try std.testing.expectEqual(opcodes.OP_GUI_AGENT_QUEUE, protocol.OP_GUI_AGENT_QUEUE);
-    try std.testing.expectEqual(opcodes.OP_GUI_SUBAGENT_PEEK, protocol.OP_GUI_SUBAGENT_PEEK);
-    try std.testing.expectEqual(opcodes.OP_GUI_SUBAGENT_PEEK_TRANSCRIPT, protocol.OP_GUI_SUBAGENT_PEEK_TRANSCRIPT);
     try std.testing.expectEqual(opcodes.OP_GUI_ACT_MENU, protocol.OP_GUI_ACT_MENU);
     try std.testing.expectEqual(opcodes.OP_GUI_FILE_LOCATION_ACTION, protocol.OP_GUI_FILE_LOCATION_ACTION);
     try std.testing.expectEqual(opcodes.OP_GUI_DIAGNOSTICS_DRAWER, protocol.OP_GUI_DIAGNOSTICS_DRAWER);
@@ -437,7 +433,7 @@ test "protocol re-exports generated opcode constants" {
     try std.testing.expectEqual(opcodes.GUI_ACTION_WHICH_KEY_BACK, protocol.GUI_ACTION_WHICH_KEY_BACK);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_CONTINUE_TURN, protocol.GUI_ACTION_AGENT_CONTINUE_TURN);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_QUEUE_ACTION, protocol.GUI_ACTION_AGENT_QUEUE_ACTION);
-    try std.testing.expectEqual(opcodes.GUI_ACTION_SUBAGENT_PEEK_ACTION, protocol.GUI_ACTION_SUBAGENT_PEEK_ACTION);
+    try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_COMPOSER_TEXT, protocol.GUI_ACTION_AGENT_COMPOSER_TEXT);
     try std.testing.expectEqual(opcodes.GUI_ACTION_ACT_MENU_ACTION, protocol.GUI_ACTION_ACT_MENU_ACTION);
     try std.testing.expectEqual(opcodes.GUI_ACTION_REVIEW_RIBBON_ACT, protocol.GUI_ACTION_REVIEW_RIBBON_ACT);
     try std.testing.expectEqual(opcodes.GUI_ACTION_ACT_MENU_TARGET, protocol.GUI_ACTION_ACT_MENU_TARGET);
@@ -577,8 +573,6 @@ test "protocol exposes generated opcode declarations" {
         if (!@hasDecl(protocol, "OP_GUI_AGENT_HELP")) @compileError("missing OP_GUI_AGENT_HELP");
         if (!@hasDecl(protocol, "OP_GUI_TASKS_DRAWER")) @compileError("missing OP_GUI_TASKS_DRAWER");
         if (!@hasDecl(protocol, "OP_GUI_AGENT_QUEUE")) @compileError("missing OP_GUI_AGENT_QUEUE");
-        if (!@hasDecl(protocol, "OP_GUI_SUBAGENT_PEEK")) @compileError("missing OP_GUI_SUBAGENT_PEEK");
-        if (!@hasDecl(protocol, "OP_GUI_SUBAGENT_PEEK_TRANSCRIPT")) @compileError("missing OP_GUI_SUBAGENT_PEEK_TRANSCRIPT");
         if (!@hasDecl(protocol, "OP_GUI_ACT_MENU")) @compileError("missing OP_GUI_ACT_MENU");
         if (!@hasDecl(protocol, "OP_GUI_FILE_LOCATION_ACTION")) @compileError("missing OP_GUI_FILE_LOCATION_ACTION");
         if (!@hasDecl(protocol, "OP_GUI_DIAGNOSTICS_DRAWER")) @compileError("missing OP_GUI_DIAGNOSTICS_DRAWER");
@@ -660,7 +654,7 @@ test "protocol exposes generated opcode declarations" {
         if (!@hasDecl(protocol, "GUI_ACTION_WHICH_KEY_BACK")) @compileError("missing GUI_ACTION_WHICH_KEY_BACK");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_CONTINUE_TURN")) @compileError("missing GUI_ACTION_AGENT_CONTINUE_TURN");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_QUEUE_ACTION")) @compileError("missing GUI_ACTION_AGENT_QUEUE_ACTION");
-        if (!@hasDecl(protocol, "GUI_ACTION_SUBAGENT_PEEK_ACTION")) @compileError("missing GUI_ACTION_SUBAGENT_PEEK_ACTION");
+        if (!@hasDecl(protocol, "GUI_ACTION_AGENT_COMPOSER_TEXT")) @compileError("missing GUI_ACTION_AGENT_COMPOSER_TEXT");
         if (!@hasDecl(protocol, "GUI_ACTION_ACT_MENU_ACTION")) @compileError("missing GUI_ACTION_ACT_MENU_ACTION");
         if (!@hasDecl(protocol, "GUI_ACTION_REVIEW_RIBBON_ACT")) @compileError("missing GUI_ACTION_REVIEW_RIBBON_ACT");
         if (!@hasDecl(protocol, "GUI_ACTION_ACT_MENU_TARGET")) @compileError("missing GUI_ACTION_ACT_MENU_TARGET");

@@ -88,12 +88,6 @@ paths = ["lib"]
 reason = "undo is not split by author yet"
 
 [[claim]]
-phrase = "Subagent Peek"
-pattern = "subagent_peek|SubagentPeek"
-paths = ["lib"]
-reason = "the subagent peek is not in the code yet"
-
-[[claim]]
 phrase = "*minga-review*"
 pattern = "minga-review"
 paths = ["lib"]

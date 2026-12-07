@@ -179,17 +179,9 @@ type Model struct {
 	// transcriptRenderer owns the bounded, disposable styled-row cache for the
 	// resident transcript. It never owns semantic messages or scroll state.
 	transcriptRenderer *agentTranscriptRenderer
-	peekTranscript     *residentTranscript
-	peekRenderer       *agentTranscriptRenderer
-	peekToken          string
-	peekSteps          map[uint32]generated.SubagentPeekStep
-	peekSelected       string
-	peekBriefOffset    int
-	peekResultOffset   int
 
-	peekHitRevision uint64
-	queueScroll     agentQueueScroll
-	queueViewport   agentQueueViewport
+	queueScroll   agentQueueScroll
+	queueViewport agentQueueViewport
 }
 
 func New(width, height uint16, out chan<- []byte) Model {
@@ -484,23 +476,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if chat, ok := m.agentChat(); ok && component == "agent" {
-			if pane, focused := m.focusedSubagentPeek(); focused {
-				if pane.Flags&peekEditing == 0 && m.peekTranscript != nil {
-					if rows, scroll := agentTranscriptScrollRows(msg, int(pane.PeekRect.Height)); scroll {
-						m.peekTranscript.scrollBy(rows)
-					}
-				}
-				if packet, sent := keyPacket(msg, m.latency.Stamp()); sent {
-					m.send(packet)
-				}
-				break
-			}
-			if packet, handled := m.peekParentKey(chat, msg); handled {
-				if packet != nil {
-					m.send(packet)
-				}
-				break
-			}
 			if packet, handled := m.agent.handleKey(chat, m.transcript, msg); handled {
 				m.send(packet)
 				break
@@ -679,9 +654,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.scrollAgentQueue(mouse, delta) {
 				break
 			}
-			if m.scrollSubagentPeek(msg, delta) {
-				break
-			}
 			if updated, ok := m.localMouse(msg); ok {
 				m = updated
 				break
@@ -852,7 +824,7 @@ func (m *Model) queueAgentWheelScroll(msg tea.MouseMsg, delta int) {
 	}
 	mouse := msg.Mouse()
 	x, y := m.layout.body.Translate(mouse.X, mouse.Y)
-	if !m.parentAgentBody().Contains(x, y) {
+	if !m.conversationBody().Contains(x, y) {
 		return
 	}
 	m.transcript.scrollBy(delta)
@@ -1013,9 +985,6 @@ func (m Model) View() tea.View {
 		// An identity-only change still needs to publish a new OnMouse snapshot.
 		out += fmt.Sprintf("\x1b[0:%dm", m.queueScroll.hitRevision)
 	}
-	if m.protocolError == "" && len(m.peekSteps) != 0 {
-		out += fmt.Sprintf("\x1b[0:%dm", m.peekHitRevision)
-	}
 	if paintedMenu.offer != 0 {
 		out += fmt.Sprintf("\x1b[0:%dm", m.actMenuHitRevision)
 	}
@@ -1055,9 +1024,6 @@ func (m Model) View() tea.View {
 		return view // The modal presents its committed query; no caret behind it.
 	}
 	if m.outputDrawerFocused() {
-		return view
-	}
-	if _, focused := m.focusedSubagentPeek(); focused {
 		return view
 	}
 	if m.agentChatVisible() {
@@ -1217,7 +1183,6 @@ func (m *Model) applyMutation(command protocol.Command) {
 		// The resident owners consume these commands at preparation. Never replay
 		// their wire payloads into terminal chrome.
 		if command.Chrome.Opcode == generated.OPGuiAgentTranscript ||
-			command.Chrome.Opcode == generated.OPGuiSubagentPeekTranscript ||
 			command.Chrome.Opcode == generated.OPGuiGutter ||
 			command.Chrome.Opcode == generated.OPGuiTaskReview {
 			return
@@ -1230,9 +1195,6 @@ func (m *Model) applyMutation(command protocol.Command) {
 		}
 		if command.Chrome.Opcode == generated.OPGuiAgentQueue {
 			m.reconcileAgentQueue(command.Chrome.AgentQueue)
-		}
-		if command.Chrome.Opcode == generated.OPGuiSubagentPeek {
-			m.reconcilePeekMetadata(command.Chrome.SubagentPeek)
 		}
 		if command.Chrome.Opcode == generated.OPGuiOutputDrawer {
 			m.output.apply(command.Chrome.OutputDrawer)

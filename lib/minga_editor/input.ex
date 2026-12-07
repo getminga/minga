@@ -39,7 +39,6 @@ defmodule MingaEditor.Input do
   alias MingaEditor.Input.Scoped
   alias MingaEditor.Input.Sidebar
   alias MingaEditor.Input.SignatureHelp
-  alias MingaEditor.Input.SubagentPeek
   alias MingaEditor.Input.TaskReview
   alias MingaEditor.Input.TasksDrawer
   alias MingaEditor.Input.DiagnosticsDrawer
@@ -69,7 +68,6 @@ defmodule MingaEditor.Input do
     {DiagnosticsDrawer, 15},
     {QuickfixDrawer, 15},
     {OutputDrawer, 15},
-    {SubagentPeek, 16},
     {TaskReview, 17},
     {ResultList, 18},
     {ToolApproval, 20},

@@ -6,7 +6,6 @@ defmodule MingaEditor.RenderPipeline.Intent do
   """
 
   alias MingaEditor.HighlightSync
-  alias MingaEditor.RenderModel.UI.SubagentPeekBuilder
   alias MingaEditor.RenderPipeline.FrameIntent
   alias MingaEditor.RenderPipeline.WindowIntent
   alias MingaEditor.RenderPipeline.WorkspaceIntent
@@ -39,7 +38,6 @@ defmodule MingaEditor.RenderPipeline.Intent do
     workspace =
       state.workspace
       |> WorkspaceIntent.from_workspace(search, state.buffer_lifecycle.file_identities)
-      |> WorkspaceIntent.with_subagent_peek(SubagentPeekBuilder.capture(state))
 
     %__MODULE__{
       frame: FrameIntent.from_editor_state(state, workspace.file_identities),
@@ -115,11 +113,6 @@ defmodule MingaEditor.RenderPipeline.Intent do
   @spec agent_transcript(t()) :: WorkspaceIntent.agent_transcript()
   def agent_transcript(%__MODULE__{workspace: %WorkspaceIntent{agent_transcript: transcript}}),
     do: transcript
-
-  @doc "Replaces the child transcript phase without changing the parent root."
-  @spec with_peek_transcript(t(), WorkspaceIntent.agent_transcript()) :: t()
-  def with_peek_transcript(%__MODULE__{} = intent, transcript),
-    do: %{intent | workspace: WorkspaceIntent.with_peek_transcript(intent.workspace, transcript)}
 
   @doc "Marks semantic frame state for a recovery keyframe without adding cache state."
   @spec force_keyframe(t()) :: t()

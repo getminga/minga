@@ -2,7 +2,7 @@ defmodule MingaAgent.SubagentContext do
   @moduledoc """
   Configuration context inherited by child subagent sessions.
 
-  The subagent tool uses this struct to carry the parent session's provider, model, thinking level, active skills, and project root across module boundaries without relying on a raw map shape.
+  Child agents use this struct to carry the parent session's provider, model, thinking level, active skills, and project root across module boundaries without relying on a raw map shape.
   """
 
   @typedoc "Inherited context for a child subagent session."

@@ -102,7 +102,7 @@ defmodule MingaEditor.StatusBar.Data do
   @spec from_window(EditorState.t() | map(), WorkspaceIntent.file_identities() | nil) :: t()
   defp from_window(state, file_identities) do
     case Map.get(state.workspace.windows.map, state.workspace.windows.active) do
-      %{content: {kind, _ref}} when kind in [:agent_chat, :subagent_peek] ->
+      %{content: {:agent_chat, _ref}} ->
         build_agent_data(state)
 
       # Name the project home, not an inventory buffer hidden under it.

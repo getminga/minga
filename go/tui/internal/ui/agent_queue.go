@@ -78,7 +78,7 @@ func (m Model) agentComposerBudget(chat protocol.AgentChat, budget int) int {
 func (m *Model) refreshAgentQueueViewport() {
 	queue := m.agentQueue()
 	chat, ok := m.agentChat()
-	body := m.parentAgentBody()
+	body := m.conversationBody()
 	limit := body.Height
 	if queue.Visible == 0 || !ok || !chat.Visible || chat.Lifecycle != protocol.AgentChatConversation || limit == 0 {
 		m.queueViewport = agentQueueViewport{}

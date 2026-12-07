@@ -27,7 +27,7 @@ The modeline is the spine. It is the one place state is always visible.
    The state, file, plan and tooltip describe the same conversation: the remembered conversation in ordinary source, the task under Review (including its bound source), or the parent conversation in a peek. The tooltip names the task's goal and explains a wait, failure or retry when the task has reported one. The separate needs-you segment counts all tasks requiring attention, including failed starts. `SPC a v` and the Minga segment open that same conversation; a click from a superseded conversation does nothing.
 7. Diagnostics: error and warning marks with counts, the error count in the failure role. While a checker is broken, a persistent problem segment takes this slot instead ("elixir-ls failed", "config: defaults"), so a clean count is never shown when nothing is checking.
 8. Filetype.
-9. Position as `240:31` when the focused surface has a source caret. Conversation, queue and subagent peek omit source filetype and position; their own composer and transcript already show focus. A board that shows a source position while these surfaces have focus is not a position contract.
+9. Position as `240:31` when the focused surface has a source caret. Conversation and queue omit source filetype and position; their own composer and transcript already show focus. A board that shows a source position while these surfaces have focus is not a position contract.
 
 **Truncation**, dropped first to last when the window narrows: optional segments, filetype, position, git, then Minga's words down to the glyph and plan step, then warnings. Mode, needs-you, the file name, change position, diagnostics with errors, and persistent problems take precedence over all of these. If they still do not fit, use the compact labels the BEAM supplied. The filename keeps the distinguishing directory and unsaved dot; the needs-you mark keeps its count.
 
@@ -53,7 +53,7 @@ Pause after `SPC`, or any prefix, and which-key opens as one panel anchored abov
 
 One rule everywhere, so nothing traps you:
 
-- **`q` closes Minga's special buffers and splits** and returns focus to the window you came from: the conversation (in Normal mode, outside the composer), the queue, the subagent peek, the review buffer, the tasks drawer, the checklist, draft attachments, retained history and the observatory. This is the Emacs `special-mode` convention (`q` runs `quit-window` in help, Dired, `*Messages*` and Magit) and what Doom does for popups. In a file, `q` stays Vim's macro key.
+- **`q` closes Minga's special buffers and splits** and returns focus to the window you came from: the conversation (in Normal mode, outside the composer), the queue, the review buffer, the tasks drawer, the checklist, draft attachments, retained history and the observatory. This is the Emacs `special-mode` convention (`q` runs `quit-window` in help, Dired, `*Messages*` and Magit) and what Doom does for popups. In a file, `q` stays Vim's macro key.
 - **`esc` closes anything transient**: prompts and confirmations cancel, pickers and menus close, overlays such as the protocol error dismiss (its Reload action stays available in the notice it leaves). In a terminal in TERM mode, `esc` goes to the shell; use `⌃\ ⌃N` first.
 
 ## Drawers
@@ -248,18 +248,6 @@ See [marks](marks.md#diagnostics) for underlines and signs.
 - The modeline shows counts only when there is something to report.
 - **Empty answers stay in the echo area.** When there are no code actions or no references, the echo area says so and names the next step ("No code actions at 3:7 · SPC a ? ask Minga", "No references to parse · SPC c d go to definition"; without a language server, "No references to parse (no server) · SPC s p search the project", which carries the word). When you open Diagnostics explicitly, an empty drawer explains what it knows and offers actions you can select with the keyboard or mouse.
 - If a change Minga is making produces an error, Minga fixes it as part of its work and says so in a tool step.
-
-## Subagent peek
-
-When a task fans out into subagents, each subagent can be inspected without leaving the parent conversation. `SPC a i`, or `↩` on a "Started ◐ Fact-Check Auditor" line, opens the subagent as a split on the right:
-
-- **Header**: breadcrumb (parent task › subagent), its state and time ("Done · worked 3m"), and a sibling strip of glyphs ("◐ ◐ ● ◐  3 of 4"). The visible `]]` Next and `[[` Prev hints explain how to step through siblings in place; each glyph is clickable. `q` Close returns to the parent conversation.
-- **Brief**: what the parent asked, folded by default. Its header teaches `za` and can be clicked to fold or unfold it.
-- **So far**: live activity as sentences with state glyphs.
-- **Result**: what it handed back to the parent.
-- **Composer**: a distinct "Message this subagent" action teaches `i` and opens the exact child's draft. Return sends only from inside the child composer; Escape returns to inspection without losing the draft.
-
-The parent conversation reports progress as tool-step lines ("1 of 4 reports in"). There is no permanent third column of siblings; the full list is the tasks drawer's tree, one key away.
 
 ## Notifications and background
 

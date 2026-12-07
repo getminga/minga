@@ -18,7 +18,6 @@ defmodule MingaEditor.Window.Content do
   |-----|-----------|-----------|
   | `:buffer` | `pid()` (Buffer.Process) | Yes |
   | `:agent_chat` | Session ID | No |
-  | `:subagent_peek` | Parent window and exact child invocation | No |
   | `:empty` | `:semantic` | No |
 
   `:empty` is the zero-buffers launchpad surface (#2689): the window stays
@@ -26,15 +25,12 @@ defmodule MingaEditor.Window.Content do
   launchpad frame natively.
   """
 
-  @type peek_ref :: {MingaEditor.Window.id(), MingaAgent.SessionManager.foreground_identity()}
-
   @typedoc """
   A content reference identifying what a window pane displays.
   """
   @type t ::
           {:buffer, pid()}
           | {:agent_chat, String.t()}
-          | {:subagent_peek, peek_ref()}
           | {:empty, :semantic}
 
   @doc "Creates a buffer content reference."
@@ -43,12 +39,6 @@ defmodule MingaEditor.Window.Content do
 
   @spec agent_chat(String.t()) :: t()
   def agent_chat(id) when is_binary(id), do: {:agent_chat, id}
-
-  @doc "References one child in a peek beside its originating conversation window."
-  @spec subagent_peek(peek_ref()) :: t()
-  def subagent_peek({parent_window, {parent_task, {_request, _checkpoint, _call}}} = ref)
-      when is_integer(parent_window) and is_binary(parent_task),
-      do: {:subagent_peek, ref}
 
   @doc "Creates a semantic empty-state (launchpad) content reference."
   @spec empty() :: t()

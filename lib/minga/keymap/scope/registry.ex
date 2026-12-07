@@ -32,7 +32,6 @@ defmodule Minga.Keymap.Scope.Registry do
     Minga.Keymap.Scope.Queue,
     Minga.Keymap.Scope.Quickfix,
     Minga.Keymap.Scope.ResultList,
-    Minga.Keymap.Scope.SubagentPeek,
     Minga.Keymap.Scope.TaskReview,
     Minga.Keymap.Scope.Tasks
   ]
