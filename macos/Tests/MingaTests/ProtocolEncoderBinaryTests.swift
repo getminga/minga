@@ -620,7 +620,7 @@ struct EncoderGUIActionTests {
             Issue.record("Expected focused hover offer")
             return
         }
-        #expect(focusedOffer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: ""))
+        #expect(focusedOffer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: "", actionsKey: "g."))
     }
 
     @Test("hover footer decoder keeps the Open verb and its key apart")

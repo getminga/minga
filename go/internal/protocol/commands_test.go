@@ -1771,7 +1771,7 @@ func TestDecodeTransientOverlayChrome(t *testing.T) {
 	}
 	action[12] = 0x1d
 	command, err = DecodeCommand(action)
-	if err != nil || command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, CopyDocument: true, CloseDocument: true, DocumentLinks: true, OpenLabel: "Open docs", OpenKey: "↩"}) {
+	if err != nil || command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, CopyDocument: true, CloseDocument: true, DocumentLinks: true, OpenLabel: "Open docs", OpenKey: "↩", ActionsKey: "g."}) {
 		t.Fatalf("focused hover capabilities decoded incorrectly: %+v, %v", command.Chrome.HoverAction, err)
 	}
 
