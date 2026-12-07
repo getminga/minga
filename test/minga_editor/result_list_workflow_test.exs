@@ -49,8 +49,32 @@ defmodule MingaEditor.ResultListWorkflowTest do
 
     assert Enum.any?(left, fn segment ->
              segment.id == :result_list_hint and
-               segment.label == "Find file · 3 · Select rows: V then g."
+               segment.label == "Find file · 3 · Select rows: V then g." and
+               segment.compact == "Find file · 3"
            end)
+  end
+
+  test "CUA discovery retains the actual query and count without Vim-only key claims", %{
+    tmp_dir: dir
+  } do
+    {list, _paths} = files(dir, ["one.txt", "two.txt", "three.txt"])
+    list = ResultList.new(:files, "Find file: retry", ResultList.entries(list))
+    {state, buffer} = export(list)
+    state = put_in(state.interaction.editing_model, :cua)
+
+    assert ResultListWorkflow.discovery(state, buffer) == {"Find file: retry · 3", "retry · 3"}
+  end
+
+  test "long queries keep the full authored hint and retain a bounded compact identity", %{
+    tmp_dir: dir
+  } do
+    {list, _paths} = files(dir, ["one.txt", "two.txt", "three.txt"])
+    query = "retry_very_long_query_with_details"
+    list = ResultList.new(:files, "Find file: #{query}", ResultList.entries(list))
+    {state, buffer} = export(list)
+
+    assert ResultListWorkflow.discovery(state, buffer) ==
+             {"Find file: #{query} · 3 · Select rows: V then g.", "retry_very_long… · 3"}
   end
 
   test "keyboard and drag select exact rows, closing Act preserves the selection and Quickfix receives only those paths",

@@ -41,7 +41,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:safe_mode) => boolean(),
           :file_name => String.t(),
           optional(:compact_file_name) => String.t() | nil,
-          optional(:result_list_hint) => String.t() | nil,
+          optional(:result_list_hint) => MingaEditor.ResultListWorkflow.discovery() | nil,
           :filetype => atom(),
           optional(:queue_focused?) => boolean(),
           :dirty_marker => String.t(),
@@ -539,7 +539,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   @spec result_list_hint(context()) :: [Segment.t()]
-  defp result_list_hint(%{data: %{result_list_hint: hint}} = ctx) when is_binary(hint) do
+  defp result_list_hint(%{data: %{result_list_hint: {hint, compact}}} = ctx) do
     [
       %Segment{
         id: :result_list_hint,
@@ -547,6 +547,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         fg: ctx.info_fg,
         bg: ctx.bar_bg,
         drop: @never,
+        compact: compact,
         label: hint
       }
     ]

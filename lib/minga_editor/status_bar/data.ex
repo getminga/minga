@@ -184,7 +184,8 @@ defmodule MingaEditor.StatusBar.Data do
     }
   end
 
-  @spec result_list_hint(EditorState.t() | map(), pid() | nil) :: String.t() | nil
+  @spec result_list_hint(EditorState.t() | map(), pid() | nil) ::
+          ResultListWorkflow.discovery() | nil
   defp result_list_hint(%EditorState{} = state, buffer) when is_pid(buffer),
     do: ResultListWorkflow.discovery(state, buffer)
 
