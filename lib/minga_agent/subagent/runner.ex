@@ -118,9 +118,20 @@ defmodule MingaAgent.Subagent.Runner do
   def handle_cast({:follow_up, _prompt}, state), do: {:noreply, state}
 
   # A message for a working child joins its current request; the request's end reports the answer.
-  def handle_cast({:steer, prompt}, %{phase: {:awaiting, _reminders, _seen?}} = state) do
-    _ = safe_call(fn -> Session.send_prompt(state.child, prompt) end)
-    {:noreply, state}
+  # A child that went idle before the runner saw it starts a new turn with the message instead.
+  # That turn is now the request: the stale idle event is ignored and the new turn's end settles it.
+  def handle_cast({:steer, prompt}, %{phase: {:awaiting, reminders, _seen?}} = state) do
+    case safe_call(fn -> Session.send_prompt(state.child, prompt) end) do
+      {:queued, :steering} ->
+        {:noreply, state}
+
+      :ok ->
+        {:noreply, %{state | phase: {:awaiting, reminders, false}}}
+
+      _refused ->
+        report(state, {:steer_missed, prompt})
+        {:noreply, state}
+    end
   end
 
   # The child's session is not ready for the request's prompt yet, so the message goes with it.

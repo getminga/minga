@@ -66,10 +66,11 @@ defmodule MingaAgent.Session.Children do
 
   # A message for a working child reached its runner after that request settled.
   # The settle report came first, so the child has ended and the message starts a follow-up the ledger counts.
+  # A child that is still running refused the message, so it is dropped rather than sent back to the runner in a loop.
   def event(%__MODULE__{} = children, id, _runner, {:steer_missed, text}, now) do
-    case message(children, id, text, now) do
-      {:ok, children} -> children
-      {:error, _reason} -> children
+    case fetch(children, id) do
+      {:ok, %Record{status: {:ended, _outcome}}} -> follow_up_or_keep(children, id, text, now)
+      _running_or_gone -> children
     end
   end
 
@@ -198,6 +199,14 @@ defmodule MingaAgent.Session.Children do
   def list(%__MODULE__{ledger: ledger}), do: ChildLedger.list(ledger)
 
   # ── Internals ──────────────────────────────────────────────────────────────
+
+  @spec follow_up_or_keep(t(), Record.id(), String.t(), DateTime.t()) :: t()
+  defp follow_up_or_keep(children, id, text, now) do
+    case message(children, id, text, now) do
+      {:ok, children} -> children
+      {:error, _reason} -> children
+    end
+  end
 
   @spec start_ready(t(), DateTime.t()) :: t()
   defp start_ready(children, now) do

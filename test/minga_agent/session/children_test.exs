@@ -47,6 +47,14 @@ defmodule MingaAgent.Session.ChildrenTest do
              Children.fetch(children, "agent-1")
   end
 
+  test "a message a still-running child refused is dropped, not sent back to its runner" do
+    children =
+      Children.event(running_child("work"), "agent-1", self(), {:steer_missed, "x"}, @now)
+
+    refute_received {:"$gen_cast", _request}
+    assert {:ok, %Record{status: :running}} = Children.fetch(children, "agent-1")
+  end
+
   test "admission past the retained limit evicts an ended, delivered child and ends its session" do
     runners = start_supervised!(DynamicSupervisor)
     children = %{running_child("old") | supervisor: runners}
