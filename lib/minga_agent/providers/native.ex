@@ -49,7 +49,6 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.Hooks.Dispatcher, as: HookDispatcher
   alias MingaAgent.Hooks.PostToolUsePayload
-  alias MingaAgent.Hooks.PreCompactPayload
   alias MingaAgent.Hooks.PreToolUsePayload
   alias MingaAgent.Hooks.Result, as: HookResult
   alias MingaAgent.Hooks.Registry, as: HookRegistry
@@ -106,6 +105,9 @@ defmodule MingaAgent.Providers.Native do
                          {:ok, ReqLLM.StreamResponse.t()} | {:error, term()})
 
   @typedoc "Function that executes a matching hook."
+  # A length stop with less output than this is an early stop: the input filled the window.
+  @early_length_stop_bytes 2_000
+
   @type hook_runner :: (MingaAgent.Hooks.Hook.t(), PreToolUsePayload.t() -> HookResult.t())
 
   @typedoc """
@@ -216,20 +218,15 @@ defmodule MingaAgent.Providers.Native do
     GenServer.call(pid, :get_available_models, 10_000)
   end
 
-  @doc "Manually compacts an immutable continuation snapshot."
-  @spec compact(GenServer.server(), [ReqLLM.Message.t()]) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  @impl MingaAgent.Provider
-  def compact(pid, messages) when is_list(messages) do
-    GenServer.call(pid, {:compact, messages}, 30_000)
-  end
+  @doc """
+  Returns the function that runs one compaction summary request on this route.
 
-  @doc "Compacts messages only when they exceed the configured context threshold."
-  @spec compact(GenServer.server(), [ReqLLM.Message.t()], keyword()) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  def compact(pid, messages, opts) when is_list(messages) and is_list(opts) do
-    GenServer.call(pid, {:compact, messages, opts}, 30_000)
-  end
+  The function binds the route's credentials when it runs and sends every hosted summary request through the same `on_finch_request` admission as a turn, so Session can run it in its own worker.
+  """
+  @spec compaction_summarizer(GenServer.server()) ::
+          {:ok, MingaAgent.Compaction.summarize_fn()} | {:error, term()}
+  @impl MingaAgent.Provider
+  def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
 
   @impl MingaAgent.Provider
   @spec set_model(GenServer.server(), ModelSelection.t()) :: :ok | {:error, term()}
@@ -1056,47 +1053,16 @@ defmodule MingaAgent.Providers.Native do
     {:reply, {:ok, candidates}, state}
   end
 
-  def handle_call({:compact, _messages}, _from, state) when state.execution.tag == :active do
-    {:reply, {:error, "Cannot compact while streaming"}, state}
-  end
+  # A route that declares `compaction: :unsupported` (Apple, or a contributed route that opts out) is never summarized.
+  def handle_call(
+        :compaction_summarizer,
+        _from,
+        %{selection: %ModelSelection{policy: %{compaction: :unsupported}}} = state
+      ),
+      do: {:reply, {:error, "This model route does not support compaction."}, state}
 
-  def handle_call({:compact, messages}, _from, state) when is_list(messages) do
-    context = Context.new(messages)
-
-    case dispatch_pre_compact(context, state.config) do
-      :ok ->
-        result = dispatch_compact(context, state)
-        {:reply, result, state}
-
-      {:error, _result} ->
-        {:reply, {:error, "compaction blocked by hook"}, state}
-    end
-  end
-
-  def handle_call({:compact, _messages, _opts}, _from, state)
-      when state.execution.tag == :active do
-    {:reply, {:error, "Cannot compact while streaming"}, state}
-  end
-
-  def handle_call({:compact, messages, opts}, _from, state)
-      when is_list(messages) and is_list(opts) do
-    threshold = Keyword.get(opts, :threshold, state.config.compaction_threshold)
-
-    if is_nil(threshold) do
-      {:reply, {:ok, messages, "Context compaction is disabled."}, state}
-    else
-      context = Context.new(messages)
-
-      case dispatch_pre_compact(context, state.config) do
-        :ok ->
-          result = dispatch_maybe_compact(context, state, opts)
-          {:reply, result, state}
-
-        {:error, _result} ->
-          {:reply, {:error, "compaction blocked by hook"}, state}
-      end
-    end
-  end
+  def handle_call(:compaction_summarizer, _from, state),
+    do: {:reply, {:ok, summary_client(state)}, state}
 
   def handle_call({:set_model, %ModelSelection{}}, _from, %{prefix_preview: %{}} = state),
     do: {:reply, {:error, :prefix_transition_active}, state}
@@ -2017,6 +1983,17 @@ defmodule MingaAgent.Providers.Native do
   # Streamed text is already projected to the user. Do not append an incomplete
   # assistant response to the model context as if it were a completed turn.
   @spec handle_stream_error(loop_ctx(), String.t(), term()) :: {:error, term()}
+  # A length stop before the model wrote much means the input left no room for output: it is
+  # reported as an overflow, which Session recovers with one compaction and one retry.
+  defp handle_stream_error(lctx, partial_text, {:incomplete_response, :length} = reason)
+       when byte_size(partial_text) < @early_length_stop_bytes do
+    reported_error(
+      lctx,
+      "The response stopped almost at once because the conversation no longer leaves room for it in this model's context window.",
+      reason
+    )
+  end
+
   defp handle_stream_error(lctx, _partial_text, {:incomplete_response, finish_reason}) do
     emit(lctx, %Event.TextDelta{
       delta:
@@ -3133,78 +3110,6 @@ defmodule MingaAgent.Providers.Native do
     _, reason -> Log.warning(:agent, "PostToolUse hook dispatch failed: #{inspect(reason)}")
   end
 
-  @spec dispatch_pre_compact(Context.t(), AgentConfig.t()) :: :ok | {:error, HookResult.t()}
-  defp dispatch_pre_compact(context, config) do
-    message_count = Enum.count(context.messages)
-    payload = PreCompactPayload.new(message_count)
-    HookDispatcher.pre_compact(config.agent_hooks, PreCompactPayload.to_map(payload))
-  rescue
-    e ->
-      Log.warning(:agent, "PreCompact hook dispatch failed: #{Exception.message(e)}")
-      {:error, HookResult.dispatch_error(Exception.message(e))}
-  catch
-    _, reason ->
-      Log.warning(:agent, "PreCompact hook dispatch failed: #{inspect(reason)}")
-      {:error, HookResult.dispatch_error(inspect(reason))}
-  end
-
-  # ── Compaction dispatch ─────────────────────────────────────────────────────
-
-  # Every route compacts through the portable summary, which sends history only through the
-  # route's bound credentials and keeps the system prompt. Provider-native compaction must
-  # meet both guarantees before it can be routed here again (#3434).
-  @spec dispatch_compact(Context.t(), state()) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  defp dispatch_compact(context, state), do: portable_compact(context, state)
-
-  @spec dispatch_maybe_compact(Context.t(), state(), keyword()) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  defp dispatch_maybe_compact(context, state, opts) do
-    compact_opts = [
-      model: state.selection.request_model,
-      context_limit: state.selection.policy.limits.context,
-      llm_client: summary_client(state),
-      threshold: Keyword.get(opts, :threshold, state.config.compaction_threshold),
-      keep_recent: Keyword.get(opts, :keep_recent, state.config.compaction_keep_recent)
-    ]
-
-    normalize_compact_result(maybe_compact_with_opts(context, compact_opts))
-  end
-
-  @spec normalize_compact_result(
-          {:compacted, Context.t(), String.t()}
-          | {:ok, Context.t()}
-          | {:error, String.t()}
-        ) :: {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  defp normalize_compact_result({:compacted, new_context, summary_info}),
-    do: {:ok, new_context.messages, summary_info}
-
-  defp normalize_compact_result({:ok, unchanged}),
-    do: {:ok, unchanged.messages, "Context is already below the compaction threshold."}
-
-  defp normalize_compact_result({:error, _reason} = error), do: error
-
-  @spec portable_compact(Context.t(), state()) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, String.t()}
-  defp portable_compact(context, state) do
-    compact_opts = [
-      model: state.selection.request_model,
-      context_limit: state.selection.policy.limits.context,
-      llm_client: summary_client(state)
-    ]
-
-    case Compaction.compact(context, compact_opts) do
-      {:compacted, new_context, summary_info} ->
-        {:ok, new_context.messages, summary_info}
-
-      {:ok, unchanged} ->
-        {:ok, unchanged.messages, "Context is already small enough, no compaction needed."}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
   # ── Helpers ─────────────────────────────────────────────────────────────────
 
   @spec initial_selection!(keyword(), AgentConfig.t(), String.t(), String.t() | nil) ::
@@ -3251,7 +3156,7 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec summary_client(state()) :: Compaction.summary_fn()
+  @spec summary_client(state()) :: Compaction.summarize_fn()
   defp summary_client(state) do
     authentication = fn ->
       with %Credentials.Binding{identity: expected} <- state.authentication,
@@ -3300,7 +3205,28 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  defp summary_request_opts(_state), do: fn -> [] end
+  # Apple counts the exact prompt on device and asks for admission with that count, as a turn does.
+  defp summary_request_opts(%{selection: %{route: %{request_provider: :apple}} = selection}) do
+    limits = selection.policy.limits
+
+    admission = fn _digest, tokens, prefix, cap, context ->
+      RequestCapacity.assess(limits, {:provider_count, tokens, prefix}, {:encoded, cap}, context).decision
+    end
+
+    fn -> [apple_admission: admission] end
+  end
+
+  # A hosted summary request is measured and admitted in the HTTP hook, against the same limits as a turn.
+  defp summary_request_opts(%{selection: selection}) do
+    hook =
+      HostedAdmission.finch_hook(
+        selection.policy.limits,
+        selection.route.request_provider,
+        fn _digest, evidence -> evidence.decision end
+      )
+
+    fn -> [on_finch_request: hook] end
+  end
 
   @spec summary_epoch(Prefix.t() | :unknown) :: String.t() | nil
   defp summary_epoch(%Prefix{epoch_id: epoch_id}) when is_binary(epoch_id), do: epoch_id
@@ -3311,16 +3237,6 @@ defmodule MingaAgent.Providers.Native do
     opts
     |> Keyword.get(:model_resolver_opts, [])
     |> Keyword.get(:inference_routes, MingaAgent.InferenceRouteRegistry)
-  end
-
-  @spec maybe_compact_with_opts(Context.t(), keyword()) ::
-          {:compacted, Context.t(), String.t()} | {:ok, Context.t()} | {:error, String.t()}
-  defp maybe_compact_with_opts(context, opts) do
-    if Keyword.get(opts, :threshold) == nil do
-      {:ok, context}
-    else
-      Compaction.maybe_compact(context, opts)
-    end
   end
 
   @spec refresh_tool_registry_contributions(state()) :: {:ok, state()} | {:error, term()}
@@ -4031,9 +3947,21 @@ defmodule MingaAgent.Providers.Native do
     }
   end
 
-  # A contributed route classifies its own failures; admission and tool-state failures keep core wording.
+  # A request that did not fit the context window asks Session to compact and retry once.
   @spec loop_error_event(loop_ctx(), String.t(), term()) :: Event.Error.t()
-  defp loop_error_event(
+  defp loop_error_event(lctx, message, reason) do
+    case route_error_event(lctx, message, reason) do
+      %Event.Error{recovery: nil} = event ->
+        if Compaction.overflow?(reason), do: %{event | recovery: :compact}, else: event
+
+      event ->
+        event
+    end
+  end
+
+  # A contributed route classifies its own failures; admission and tool-state failures keep core wording.
+  @spec route_error_event(loop_ctx(), String.t(), term()) :: Event.Error.t()
+  defp route_error_event(
          %{selection: %{route: %{request_provider: :contributed}}} = lctx,
          message,
          reason
@@ -4047,7 +3975,7 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  defp loop_error_event(lctx, message, reason), do: error_event(message, reason, lctx.selection)
+  defp route_error_event(lctx, message, reason), do: error_event(message, reason, lctx.selection)
 
   @spec contributed_error_event(loop_ctx(), term()) :: Event.Error.t()
   defp contributed_error_event(lctx, reason) do

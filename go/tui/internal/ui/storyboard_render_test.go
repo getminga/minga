@@ -131,7 +131,7 @@ func renderStoryboardTranscript(t *testing.T, transcript storyboardTranscript) (
 	if transcript.Scenario == "chrome.tooltip" {
 		model = dwellOnStoryboardModeline(t, model)
 	}
-	return serializeStoryboardFrame(transcript, model)
+	return serializeStoryboardFrame(t, transcript, model)
 }
 
 func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
@@ -188,14 +188,18 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 //
 // Colours are the effective colours a viewer sees: cells without a colour take the view's default foreground or background, and reverse video swaps them.
 // Wide glyphs occupy their cells; the continuation cell adds no text, so a text row can be shorter in runes than the terminal is wide.
-func serializeStoryboardFrame(transcript storyboardTranscript, model Model) (string, []byte) {
+func serializeStoryboardFrame(t *testing.T, transcript storyboardTranscript, model Model) (string, []byte) {
 	view := model.View()
 	buffer := uv.NewScreenBuffer(transcript.Cols, transcript.Rows)
 	buffer.Method = ansi.GraphemeWidth
 	uv.NewStyledString(view.Content).Draw(buffer, buffer.Bounds())
+	grid := newCellGrid(buffer, transcript.Cols, transcript.Rows)
+	if transcript.Scenario == "edit.visual" {
+		assertVisualFoldChevrons(t, model, grid)
+	}
 	parts, err := json.MarshalIndent(map[string]any{
 		"version": 1, "scenario": transcript.Scenario, "frontend": "tui", "theme": transcript.Theme,
-		"size": transcript.Size, "parts": storyboardParts(model, newCellGrid(buffer, transcript.Cols, transcript.Rows)),
+		"size": transcript.Size, "parts": storyboardParts(model, grid),
 	}, "", " ")
 	if err != nil {
 		panic(err)
@@ -241,6 +245,38 @@ func serializeStoryboardFrame(transcript storyboardTranscript, model Model) (str
 		text.WriteByte('\n')
 	}
 	return text.String() + styles.String(), parts
+}
+
+// The Visual fixture closes two nearby clauses before selecting text. Check both actual gutter cells, not just the parser's fold ranges or the presence of a triangle elsewhere in the frame.
+func assertVisualFoldChevrons(t *testing.T, model Model, grid cellGrid) {
+	t.Helper()
+	want := map[uint32]bool{299: false, 303: false}
+	for _, id := range model.windowOrder {
+		window := model.frames.Windows[id]
+		gutter, hasGutter := model.windowGutter(id)
+		placement, placed := model.semanticWindowPlacement(window)
+		if !hasGutter || !placed {
+			continue
+		}
+		_, height := model.windowRenderDimensions(window, hasGutter, gutter)
+		painted := model.windowVisibleRows(window, model.presentationSourceStart(window, height), height)
+		x := model.layout.body.X + placement.col + gutterFoldCell(gutter)
+		for index, row := range painted.rows {
+			if _, expected := want[row.BufferLine]; !expected {
+				continue
+			}
+			y := model.layout.body.Y + placement.row + index
+			if row.Kind != protocol.WindowRowFoldStart || y < 0 || y >= len(grid) || x < 0 || x >= len(grid[y]) || grid[y][x] != "▸" {
+				t.Fatalf("source line %d: expected a closed-fold chevron in gutter cell (%d,%d)", row.BufferLine+1, x, y)
+			}
+			want[row.BufferLine] = true
+		}
+	}
+	for line, found := range want {
+		if !found {
+			t.Fatalf("closed fold on source line %d is missing from the visible Visual fixture", line+1)
+		}
+	}
 }
 
 // styleRun is a span of cells in one row with the same effective style.

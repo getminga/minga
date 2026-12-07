@@ -80,9 +80,15 @@ defmodule MingaAgent.Provider do
   @doc "Continues work from an immutable, versioned request snapshot."
   @callback continue(provider(), MingaAgent.Session.Request.t()) :: :ok | {:error, term()}
 
-  @doc "Compacts an immutable continuation and returns its replacement messages."
-  @callback compact(provider(), [ReqLLM.Message.t()]) ::
-              {:ok, [ReqLLM.Message.t()], String.t()} | {:error, term()}
+  @doc """
+  Returns the function that runs one compaction summary request on this provider's current route.
+
+  Session owns compaction and calls the function from its own worker, so it must not depend on the provider process staying idle. A provider without this callback cannot compact.
+  """
+  @callback compaction_summarizer(provider()) ::
+              {:ok,
+               ([ReqLLM.Message.t()], keyword() -> {:ok, String.t(), map()} | {:error, term()})}
+              | {:error, term()}
 
   @doc "Returns the current session state (model info, streaming status, etc.)."
   @callback get_state(provider()) :: {:ok, session_state()} | {:error, term()}
@@ -130,6 +136,6 @@ defmodule MingaAgent.Provider do
     cycle_model: 1,
     set_model: 2,
     continue: 2,
-    compact: 2
+    compaction_summarizer: 1
   ]
 end

@@ -34,6 +34,10 @@ defmodule MingaAgent.Test.PrefixSessionCase do
 
   setup do
     dir = Minga.Test.TempDir.create!()
+
+    # The session retains the supplied project spelling, but reload canonicalizes plain folders.
+    # Use the real fixture path even when TMPDIR is a symlink (as on macOS).
+    {:ok, dir} = Minga.Project.Root.canonical_path(dir)
     suffix = System.unique_integer([:positive])
     events = unique_name("Events", suffix)
     start_supervised!({Registry, name: events, keys: :duplicate})
@@ -235,7 +239,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
           model: model,
           model_resolver_opts: context.resolver_opts,
           config: %MingaAgent.Config{
-            compaction_threshold: nil,
             tool_approval: Options.get(context.options_name, :agent_tool_approval),
             tool_permissions: Options.get(context.options_name, :agent_tool_permissions),
             destructive_tools: Options.get(context.options_name, :agent_destructive_tools)

@@ -521,6 +521,14 @@ struct WhichKeyOverlayViewTests {
         for button in buttons { try button.tap() }
         #expect(sent.contains(.back(path: "SPC")))
         #expect(sent.contains(.press(path: "SPC a", codepoint: 0x71, modifiers: 0)))
+
+        // These are the actions of the painted offer, not of a new offer on
+        // the same path that arrived before the old callbacks could run.
+        sut.state.update(.init(visible: true, path: "SPC a", breadcrumb: model.breadcrumb,
+                               entries: [.init(kind: 0, key: "q", codepoint: 0x71, label: "Different action")]))
+        sent.removeAll()
+        for button in buttons { try button.tap() }
+        #expect(sent.isEmpty)
     }
 
     @Test("Mounted picker Commands fits its window without moving the picker, source or modeline")

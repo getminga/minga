@@ -389,7 +389,9 @@ home = true
 exits = [
   { key = "SPC (pause)", click = "mode pill", to = "edit.whichkey.leader" },
   { key = ":", click = "mode pill › Commands", to = "edit.command_line" },
-  { key = "v", click = "drag to select", to = "edit.visual" },
+  { key = "v l l l l", click = "drag across five source characters", to = "edit.visual" },
+  { key = "v", click = "drag across one source character", to = "edit.visual.single" },
+  { key = "0 V j j $", click = "triple-click and drag down three source lines", to = "edit.visual.line" },
   { key = "/", click = "mode pill › Search › Search in buffer", to = "search.buffer" },
   { key = "SPC s p", click = "mode pill › Search › Search project (macOS: also the menu bar)", to = "search.project" },
   { key = "SPC s r", click = "mode pill › Search › Search and replace (macOS: also the menu bar)", to = "search.replace" },
@@ -473,7 +475,7 @@ exits = [
 [[scenario]]
 id = "edit.visual"
 journey = "edit"
-title = "Visual selection"
+title = "Visual selection extending across five characters"
 surfaces = ["editor", "modeline"]
 states = []
 frontends = ["macos", "tui"]
@@ -485,6 +487,37 @@ exits = [
   { key = "SPC a e", click = "mode pill › Minga › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
   { key = "SPC a y (with Minga changes selected)", click = "mode pill › Minga › Keep change (macOS: also the menu bar)", to = "edit.plain" },
 ]
+notes = "Close the two nearby clauses at lines 300 and 304, then center line 294 so both closed-fold chevrons stay visible at all terminal sizes. Start the selection at line 294, column 22; extend with four right motions through column 26, selecting the source bytes `norma`."
+
+[[scenario]]
+id = "edit.visual.single"
+journey = "edit"
+title = "Visual selection of one character"
+surfaces = ["editor", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch7_act_selection.dc.html", tui = "Batch7_act_selection.dc.html" }
+exits = [
+  { key = "esc", click = "click elsewhere", to = "edit.plain" },
+  { key = "l l l l", click = "extend the selection", to = "edit.visual" },
+]
+notes = "A single `v` selects the source character `n` at line 294, column 22."
+
+[[scenario]]
+id = "edit.visual.line"
+journey = "edit"
+title = "V-LINE selection extending across three source lines"
+surfaces = ["editor", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch7_act_selection.dc.html", tui = "Batch7_act_selection.dc.html" }
+exits = [
+  { key = "esc", click = "click elsewhere", to = "edit.plain" },
+]
+notes = "Start at the beginning of line 294, enter V and move down twice to the end of line 296; select the complete source lines 294–296, including the file, line and column fields."
+
 [[scenario]]
 id = "edit.command_line"
 journey = "edit"
@@ -1283,7 +1316,6 @@ exits = [
   { key = "a (with no tasks)", click = "Tasks row when no tasks exist", to = "minga.tasks.empty" },
   { key = "v", click = "Conversation row", to = "minga.conversation" },
   { key = "r", click = "Review row", to = "minga.review.buffer" },
-  { key = "w", click = "Watch row", to = "terminal.minga_shell" },
   { key = "u", click = "Reject all row", to = "minga.reject_all.confirm" },
   { key = "esc", click = "click outside", to = "edit.plain" },
   { key = "backspace", click = "breadcrumb SPC", to = "edit.whichkey.leader" },
@@ -2698,7 +2730,7 @@ exits = [
   { key = "a", click = "Ask Minga about the selection", to = "minga.inline_ask" },
   { key = "e", click = "Rewrite selection", to = "minga.inline_edit" },
   { key = "n", click = "Reject 2 changes", to = "edit.prompt", note = "confirms first" },
-  { key = "esc", click = "click outside", to = "edit.visual", note = "the selection is kept" },
+  { key = "esc", click = "click outside", to = "edit.visual.line", note = "the selection is kept" },
 ]
 notes = "The three selected lines contain two separate pending Minga changes and a human edit. The header gives the selection extent, the decision bar gives the whole Minga contribution, and Reject explains what it restores while preserving the human edit."
 

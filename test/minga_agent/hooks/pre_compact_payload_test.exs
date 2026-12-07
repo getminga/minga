@@ -25,8 +25,27 @@ defmodule MingaAgent.Hooks.PreCompactPayloadTest do
     assert map == %{
              "event" => "PreCompact",
              "session_id" => "sess_2",
-             "message_count" => 5
+             "trigger" => "manual",
+             "message_count" => 5,
+             "messages_to_summarize" => 0,
+             "kept_messages" => 0,
+             "tokens_before" => 0,
+             "instructions" => nil
            }
+  end
+
+  test "new/3 describes the compaction about to run" do
+    payload =
+      PreCompactPayload.new(12, "sess_3",
+        trigger: "overflow",
+        messages_to_summarize: 9,
+        kept_messages: 3,
+        tokens_before: 4_200,
+        instructions: "focus on tests"
+      )
+
+    assert %{"trigger" => "overflow", "kept_messages" => 3, "instructions" => "focus on tests"} =
+             PreCompactPayload.to_map(payload)
   end
 
   test "payload is JSON-encodable" do

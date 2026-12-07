@@ -260,10 +260,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             &assert_focus(&1, :editor)
           ),
           Check.new("tasks is shown", &assert_keys_shown(&1, ["a"])),
-          Check.pending(
-            "conversation, review, inspect and watch fit on one panel",
-            4028,
-            &assert_keys_shown(&1, ["v", "r", "i", "w"])
+          Check.new(
+            "conversation and review fit on one panel",
+            &assert_keys_shown(&1, ["v", "r", "W", "A"])
           ),
           Check.new("Queue ›, Context › and Session › are groups", fn model ->
             model
@@ -855,6 +854,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                      ],
                      selected: keep
                    } = model.ui.act_menu
+
+            assert %{selection: %{mode: :lines, size: 3}, cursor: %{line: 261}} =
+                     model.ui.status_bar.data
 
             assert Enum.any?(model.ui.act_menu.rows, &(&1.label == "Rewrite selection"))
             model |> assert_focus(:act_menu) |> assert_mode(:visual)

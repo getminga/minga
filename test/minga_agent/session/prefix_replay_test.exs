@@ -918,13 +918,16 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert %{"revision" => 1, "durable" => true, "task_count" => 2} =
              tool_json(written, "checklist-first")
 
-    # Six recent groups keep these ordinary turns, not the checklist tool exchange.
     Enum.each(1..3, fn turn ->
       assert :ok = Session.send_prompt(session, "Ordinary turn #{turn}")
       await_idle(session)
     end)
 
-    assert {:ok, "Context compacted" <> _details} = Session.compact(session)
+    # A tiny keep budget summarizes everything older, the checklist tool exchange included.
+    assert {:ok, 1} =
+             Options.set(context.options_name, :agent_compaction_keep_recent_tokens, 1)
+
+    assert {:ok, _summary} = Session.compact(session)
 
     record = Session.session_id(session)
 

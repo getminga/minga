@@ -84,8 +84,9 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     def init(nil), do: {:ok, nil}
 
     @impl GenServer
-    def handle_call(request, _from, state) when request in [:compact, :continue],
-      do: {:reply, {:error, {:conversation_read_only, @line}}, state}
+    def handle_call(request, _from, state)
+        when request in [:continue, {:compact, nil, :start}],
+        do: {:reply, {:error, {:conversation_read_only, @line}}, state}
   end
 
   defp start_session(dir, opts \\ []) do

@@ -95,8 +95,10 @@ defmodule Minga.Config.Options do
           | :agent_max_turns
           | :agent_max_cost
           | :agent_mcp_servers
-          | :agent_compaction_threshold
-          | :agent_compaction_keep_recent
+          | :agent_compaction
+          | :agent_compaction_reserve_tokens
+          | :agent_compaction_keep_recent_tokens
+          | :agent_compaction_model_overrides
           | :agent_approval_timeout
           | :agent_subagent_timeout
           | :agent_mention_max_file_size
@@ -343,10 +345,14 @@ defmodule Minga.Config.Options do
     {:agent_max_turns, :pos_integer, 100, "Maximum number of turns allowed in an agent session."},
     {:agent_max_cost, :float_or_nil, nil, "Optional cost ceiling for an agent session."},
     {:agent_mcp_servers, :map_list, [], "MCP server definitions made available to the agent."},
-    {:agent_compaction_threshold, :float_or_nil, 0.8,
-     "Conversation-size threshold that triggers agent context compaction."},
-    {:agent_compaction_keep_recent, :pos_integer, 6,
-     "Number of recent conversation turns preserved during compaction."},
+    {:agent_compaction, :boolean, true,
+     "Compact the agent conversation automatically when its context estimate exceeds the model's window minus the reserve. /compact works either way."},
+    {:agent_compaction_reserve_tokens, :non_neg_integer, 16_384,
+     "Tokens kept free below the context window; automatic compaction runs when the estimate crosses into them."},
+    {:agent_compaction_keep_recent_tokens, :non_neg_integer, 20_000,
+     "About how many tokens of the most recent conversation compaction keeps verbatim."},
+    {:agent_compaction_model_overrides, :map_or_nil, nil,
+     "Per-model compaction settings keyed by \"provider/model\", each a map of reserve_tokens and keep_recent_tokens."},
     {:agent_approval_timeout, :pos_integer, 300_000,
      "Milliseconds before an agent approval prompt times out."},
     {:agent_subagent_timeout, :pos_integer, 300_000,

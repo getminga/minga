@@ -42,8 +42,6 @@ defmodule MingaAgent.ConfigTest do
 
       assert config.agent_hooks == []
       assert config.prompt_cache == true
-      assert config.compaction_threshold == 0.80
-      assert config.compaction_keep_recent == 6
       assert config.approval_timeout_ms == 300_000
       assert config.subagent_timeout_ms == 300_000
       assert config.shell_debounce_ms == 200

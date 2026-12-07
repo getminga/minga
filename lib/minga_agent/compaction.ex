@@ -1,293 +1,590 @@
 defmodule MingaAgent.Compaction do
   @moduledoc """
-  Semantic tool-group-aware context compaction for agent sessions.
+  Pure compaction of a long agent conversation, following pi's design (earendil-works/pi `packages/coding-agent/src/core/compaction/compaction.ts`).
 
-  Compaction plans over complete semantic groups so tool calls and their
-  results are never split. A "group" is one of:
+  A compaction keeps the most recent history verbatim and replaces everything older with one structured summary:
 
-  - Consecutive system messages (always kept, never compacted).
-  - A single user message.
-  - A plain assistant message (no tool calls).
-  - A tool exchange: an assistant message with `tool_calls` plus all matching
-    tool-result messages.
+  1. `prepare/2` walks backward from the newest message, accumulating estimated tokens until `keep_recent_tokens` is reached, and cuts there. It cuts only at a user or assistant message, never at a tool result, so a tool call and its results always stay on the same side. When the cut lands inside one user message's span, the earlier part of that span is summarized separately (a split turn).
+  2. `summarize/3` asks the model for a summary in pi's format, from the conversation serialized as labeled text. A repeated compaction passes the previous summary in, so the summary is updated rather than rebuilt.
+  3. `install/4` returns the compacted history: the leading system messages, then the summary message, then the kept messages unchanged. The summary message carries the compaction entry in its metadata (`entry/1`).
 
-  Every route compacts with a portable summary: an LLM call, made through the
-  route's bound credentials, that preserves tool arguments, results, decisions,
-  and obligations while keeping the system messages. Provider-native compaction
-  endpoints are not used until they can bind route credentials and retain the
-  system prompt.
-
-  Compaction is a version-checked durable Session transition. The provider's
-  `compact/2` callback returns new messages; Session installs them via
-  `Continuation.replace_messages` after persistence succeeds.
+  Nothing here touches Session state, persistence or the network: Session owns the transition and the summarizer function is supplied by the provider.
   """
 
-  alias MingaAgent.Compaction.Group
-  alias MingaAgent.Compaction.Plan
+  alias MingaAgent.Compaction.Settings
   alias MingaAgent.TokenEstimator
   alias ReqLLM.Context
   alias ReqLLM.Message
+  alias ReqLLM.Message.ContentPart
 
-  @typedoc "A function that takes (model, messages, opts) and returns {:ok, text} or {:error, reason}."
-  @type summary_fn :: (LLMDB.Model.t(), [Message.t()], keyword() ->
-                         {:ok, String.t()} | {:error, term()})
+  @typedoc "Token usage reported for the summary request."
+  @type usage :: %{optional(String.t()) => non_neg_integer()}
 
-  @typedoc "Options for compaction."
-  @type compact_opts :: [
-          model: LLMDB.Model.t(),
-          llm_client: summary_fn(),
-          context_limit: pos_integer() | nil,
-          threshold: float(),
-          keep_recent: pos_integer()
-        ]
+  @typedoc "Runs one summary request and returns its text and usage."
+  @type summarize_fn :: ([Message.t()], keyword() ->
+                           {:ok, String.t(), usage()} | {:error, term()})
 
-  @default_threshold 0.80
-  @default_keep_recent 6
-  @summary_max_tokens 2048
+  @typedoc "The compaction entry recorded on a summary message."
+  @type entry :: %{String.t() => term()}
 
-  # ── Public API ───────────────────────────────────────────────────────────────
+  defmodule Preparation do
+    @moduledoc "What one compaction summarizes and keeps, computed before any model call."
 
-  @doc """
-  Checks whether compaction is needed and performs it if so.
-
-  Returns `{:compacted, new_context, summary_text}` if compaction was
-  performed, or `{:ok, context}` if the context is within limits.
-
-  Options:
-  - `:model` -- exact request model used for the summary call
-  - `:llm_client` -- the LLM client function for generating the summary
-  - `:context_limit` -- exact resolved context limit; automatic compaction is disabled when unknown
-  - `:threshold` -- fraction of context limit that triggers compaction (default: 0.80)
-  - `:keep_recent` -- number of recent non-system groups to preserve verbatim (default: 6)
-  """
-  @spec maybe_compact(Context.t(), compact_opts()) ::
-          {:compacted, Context.t(), String.t()} | {:ok, Context.t()} | {:error, String.t()}
-  def maybe_compact(context, opts) do
-    estimated = TokenEstimator.estimate(context.messages)
-    limit = Keyword.get(opts, :context_limit)
-    threshold = Keyword.get(opts, :threshold, @default_threshold)
-
-    if is_integer(limit) and limit > 0 and estimated > limit * threshold do
-      compact(context, opts)
-    else
-      {:ok, context}
-    end
-  end
-
-  @doc """
-  Forces compaction regardless of token count.
-
-  Groups the conversation into semantic units, plans which groups to compact,
-  and generates a summary of the compacted groups. System groups are always
-  kept. The most recent `keep_recent` non-system groups are kept verbatim.
-  Tool exchanges (assistant + tool results) are never split.
-  """
-  @spec compact(Context.t(), compact_opts()) ::
-          {:compacted, Context.t(), String.t()} | {:ok, Context.t()} | {:error, String.t()}
-  def compact(context, opts) do
-    keep_recent = Keyword.get(opts, :keep_recent, @default_keep_recent)
-    plan = plan(context.messages, keep_recent)
-
-    if Plan.actionable?(plan) do
-      do_portable_compact(plan, opts)
-    else
-      {:ok, context}
-    end
-  end
-
-  @doc """
-  Groups messages into semantic units and partitions them into a compaction plan.
-
-  System groups are always kept. The last `keep_recent` non-system groups are
-  kept verbatim. Everything else is marked for compaction.
-  """
-  @spec plan([Message.t()], non_neg_integer()) :: Plan.t()
-  def plan(messages, keep_recent) when is_list(messages) and is_integer(keep_recent) do
-    groups = group_messages(messages)
-    partition_groups(groups, keep_recent)
-  end
-
-  @doc """
-  Groups a flat message list into semantic units.
-
-  Scans left-to-right:
-  - Consecutive `:system` messages form one `:system` group.
-  - A `:user` message forms one `:user` group.
-  - An `:assistant` message with `tool_calls` starts a `:tool_exchange` group
-    that includes subsequent `:tool` messages.
-  - A plain `:assistant` message forms one `:assistant` group.
-  """
-  @spec group_messages([Message.t()]) :: [Group.t()]
-  def group_messages(messages) when is_list(messages) do
-    messages
-    |> do_group([])
-    |> Enum.reverse()
-  end
-
-  # ── Portable summary compaction ──────────────────────────────────────────────
-
-  @spec do_portable_compact(Plan.t(), compact_opts()) ::
-          {:compacted, Context.t(), String.t()} | {:error, String.t()}
-  defp do_portable_compact(plan, opts) do
-    model = Keyword.fetch!(opts, :model)
-    llm_client = Keyword.fetch!(opts, :llm_client)
-
-    summary_prompt = build_summary_prompt(plan.to_compact)
-
-    summary_messages = [
-      Context.system(
-        "You are a conversation summarizer. Produce a concise summary of the conversation below. " <>
-          "Preserve: file paths, code snippets discussed, decisions made, tool call arguments and results, " <>
-          "current task obligations, and durable output references. Use bullet points. Be thorough but concise."
-      ),
-      Context.user(summary_prompt)
+    @enforce_keys [
+      :system,
+      :previous,
+      :to_summarize,
+      :turn_prefix,
+      :kept,
+      :tokens_before,
+      :read_files,
+      :modified_files
     ]
+    defstruct @enforce_keys
 
-    case llm_client.(model, summary_messages, max_tokens: @summary_max_tokens) do
-      {:ok, summary_text} when is_binary(summary_text) ->
-        before_tokens =
-          TokenEstimator.estimate(Plan.compactable_messages(plan) ++ Plan.kept_messages(plan))
+    @type t :: %__MODULE__{
+            system: [ReqLLM.Message.t()],
+            previous: MingaAgent.Compaction.entry() | nil,
+            to_summarize: [ReqLLM.Message.t()],
+            turn_prefix: [ReqLLM.Message.t()],
+            kept: [ReqLLM.Message.t()],
+            tokens_before: non_neg_integer(),
+            read_files: [String.t()],
+            modified_files: [String.t()]
+          }
+  end
 
-        summary_msg =
-          Context.user(
-            "[Conversation Summary -- earlier context was compacted]\n\n#{summary_text}"
-          )
+  @entry_key "minga_compaction"
+  @tool_result_max_chars 2_000
+  @summary_max_tokens 8_192
 
-        system_msgs = kept_system(plan)
-        recent_msgs = kept_non_system(plan)
-        new_messages = system_msgs ++ [summary_msg] ++ recent_msgs
-        after_tokens = TokenEstimator.estimate(new_messages)
+  @summary_prefix "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
+  @summary_suffix "\n</summary>"
 
-        summary_info =
-          "Context compacted (#{format_tokens(before_tokens)} -> #{format_tokens(after_tokens)} estimated tokens)"
+  # The prompts below are pi's (MIT), so a summary has the same structure in both tools.
+  @system_prompt """
+  You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
 
-        {:compacted, Context.new(new_messages), summary_info}
+  Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.\
+  """
 
-      {:error, reason} ->
-        {:error, "Compaction failed: #{inspect(reason)}"}
+  @format """
+  ## Goal
+  [What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
+
+  ## Constraints & Preferences
+  - [Any constraints, preferences, or requirements mentioned by user]
+  - [Or "(none)" if none were mentioned]
+
+  ## Progress
+  ### Done
+  - [x] [Completed tasks/changes]
+
+  ### In Progress
+  - [ ] [Current work]
+
+  ### Blocked
+  - [Issues preventing progress, if any]
+
+  ## Key Decisions
+  - **[Decision]**: [Brief rationale]
+
+  ## Next Steps
+  1. [Ordered list of what should happen next]
+
+  ## Critical Context
+  - [Any data, examples, or references needed to continue]
+  - [Or "(none)" if not applicable]
+
+  Keep each section concise. Preserve exact file paths, function names, and error messages.\
+  """
+
+  @summary_prompt "The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.\n\nUse this EXACT format:\n\n" <>
+                    @format
+
+  @update_prompt """
+                 The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
+
+                 Update the existing structured summary with new information. RULES:
+                 - PRESERVE all existing information from the previous summary
+                 - ADD new progress, decisions, and context from the new messages
+                 - UPDATE the Progress section: move items from "In Progress" to "Done" when completed
+                 - UPDATE "Next Steps" based on what was accomplished
+                 - PRESERVE exact file paths, function names, and error messages
+                 - If something is no longer relevant, you may remove it
+
+                 Use this EXACT format:
+
+                 """ <> @format
+
+  @turn_prefix_prompt """
+  The messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.
+
+  Create a concise checkpoint of the user's request and the progress shown above. This checkpoint will be placed before the later messages so the conversation can continue with the necessary context.
+
+  ## Original Request
+  [What did the user ask for?]
+
+  ## Progress So Far
+  - [Key decisions and work completed in these messages]
+
+  ## Context Needed to Continue
+  - [Information from these messages needed to understand the later work]
+
+  Only summarize information explicitly present above. Do not infer or recreate later messages.\
+  """
+
+  @read_tools ["read_file"]
+  @modify_tools ["write_file", "edit_file", "delete_file"]
+
+  # ── Trigger ──────────────────────────────────────────────────────────────────
+
+  @doc """
+  Estimates the context tokens a request built from `messages` and the system `instructions` uses.
+
+  This is the estimate the automatic trigger compares with the context window. It is a character heuristic (`MingaAgent.TokenEstimator`), not a bound, so a request it lets through can still overflow; that is recovered by one compaction and retry.
+  """
+  @spec estimate_context_tokens([Message.t()], [String.t()]) :: non_neg_integer()
+  def estimate_context_tokens(messages, instructions \\ [])
+      when is_list(messages) and is_list(instructions) do
+    TokenEstimator.estimate(messages) +
+      Enum.reduce(instructions, 0, &(TokenEstimator.estimate_string(&1) + &2))
+  end
+
+  @doc "Whether automatic compaction should run: the estimate exceeds the window minus the reserve."
+  @spec should_compact?(non_neg_integer(), pos_integer() | nil, Settings.t()) :: boolean()
+  def should_compact?(tokens, context_window, %Settings{enabled: true, reserve_tokens: reserve})
+      when is_integer(tokens) and is_integer(context_window) and context_window > 0,
+      do: tokens > context_window - reserve
+
+  def should_compact?(_tokens, _context_window, %Settings{}), do: false
+
+  @overflow_patterns [
+    ~r/prompt is too long/i,
+    ~r/input is too long/i,
+    ~r/maximum context length/i,
+    ~r/context[ _]length[ _]exceeded/i,
+    ~r/exceeds? (the )?(model'?s? )?context (window|length|limit)/i,
+    ~r/too many (input )?tokens(?! per)/i,
+    ~r/reduce the length of the messages/i
+  ]
+
+  @doc """
+  Whether a failed request's reason means the conversation did not fit the model's context window.
+
+  It covers Minga's own admission refusals for retained history, a response cut off by its length limit, and provider errors whose message reports a context overflow. A matching failure is recovered with one compaction and one retry.
+  """
+  @spec overflow?(term()) :: boolean()
+  def overflow?({:request_admission_refused, {:history_exceeded, _detail}}), do: true
+
+  def overflow?({:request_admission_refused, reason})
+      when reason in [:input_limit_exceeded, :context_reservation_exceeded],
+      do: true
+
+  def overflow?({:incomplete_response, :length}), do: true
+
+  def overflow?({wrapper, reason}) when wrapper in [:http_streaming_failed, :exit],
+    do: overflow?(reason)
+
+  def overflow?(%{cause: cause} = reason),
+    do: overflow?(cause) or overflow?(Map.delete(reason, :cause))
+
+  def overflow?(%{status: 413}), do: true
+
+  def overflow?(%{} = reason) do
+    reason
+    |> Map.take([:message, :reason, :response_body, "message", "error", "response_body"])
+    |> Map.values()
+    |> Enum.any?(&overflow?/1)
+  end
+
+  def overflow?(text) when is_binary(text),
+    do: Enum.any?(@overflow_patterns, &Regex.match?(&1, text))
+
+  def overflow?(_reason), do: false
+
+  # ── Preparation ──────────────────────────────────────────────────────────────
+
+  @doc """
+  Chooses the cut and the messages to summarize, or reports that there is nothing older than the kept history.
+
+  The history after the leading system messages and any previous summary is walked backward; the first valid cut at or after the point where `keep_recent_tokens` is reached starts the kept history.
+  """
+  @spec prepare([Message.t()], Settings.t()) ::
+          {:ok, Preparation.t()} | {:error, :nothing_to_compact}
+  def prepare(messages, %Settings{keep_recent_tokens: keep}) when is_list(messages) do
+    {system, rest} = Enum.split_while(messages, &(&1.role == :system))
+    {previous, entries} = split_previous(rest)
+    entries = List.to_tuple(entries)
+    cut = find_cut(entries, keep)
+    turn_start = turn_start(entries, cut)
+    history_end = if turn_start >= 0, do: turn_start, else: cut
+    to_summarize = slice(entries, 0, history_end)
+    turn_prefix = if turn_start >= 0, do: slice(entries, turn_start, cut), else: []
+
+    if to_summarize == [] and turn_prefix == [] do
+      {:error, :nothing_to_compact}
+    else
+      {read, modified} = file_lists(previous, to_summarize ++ turn_prefix)
+
+      {:ok,
+       %Preparation{
+         system: system,
+         previous: previous,
+         to_summarize: to_summarize,
+         turn_prefix: turn_prefix,
+         kept: slice(entries, cut, tuple_size(entries)),
+         tokens_before: estimate_context_tokens(messages),
+         read_files: read,
+         modified_files: modified
+       }}
     end
   end
 
-  @spec kept_system(Plan.t()) :: [Message.t()]
-  defp kept_system(%Plan{to_keep: groups}) do
-    groups
-    |> Enum.filter(&(&1.kind == :system))
-    |> Enum.flat_map(& &1.messages)
+  @spec split_previous([Message.t()]) :: {entry() | nil, [Message.t()]}
+  defp split_previous([first | rest] = messages) do
+    case entry(first) do
+      nil -> {nil, messages}
+      entry -> {entry, rest}
+    end
   end
 
-  @spec kept_non_system(Plan.t()) :: [Message.t()]
-  defp kept_non_system(%Plan{to_keep: groups}) do
-    groups
-    |> Enum.reject(&(&1.kind == :system))
-    |> Enum.flat_map(& &1.messages)
+  defp split_previous([]), do: {nil, []}
+
+  # pi's findCutPoint: walk backward to the keep-recent budget, then cut at the closest valid
+  # cut point at or after that message; with no budget overrun, keep from the first cut point.
+  @spec find_cut(tuple(), non_neg_integer()) :: non_neg_integer()
+  defp find_cut(entries, keep) do
+    size = tuple_size(entries)
+    cut_points = for index <- 0..(size - 1)//1, cut_point?(elem(entries, index)), do: index
+
+    case cut_points do
+      [] -> 0
+      [first | _] -> budget_cut(entries, size - 1, 0, keep, cut_points, first)
+    end
   end
 
-  # ── Grouping ─────────────────────────────────────────────────────────────────
+  @spec budget_cut(
+          tuple(),
+          integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          [non_neg_integer()],
+          non_neg_integer()
+        ) ::
+          non_neg_integer()
+  defp budget_cut(_entries, index, _total, _keep, _cut_points, default) when index < 0,
+    do: default
 
-  @spec do_group([Message.t()], [Group.t()]) :: [Group.t()]
-  defp do_group([], groups), do: groups
+  defp budget_cut(entries, index, total, keep, cut_points, default) do
+    total = total + TokenEstimator.estimate([elem(entries, index)])
 
-  defp do_group([%Message{role: :system} = msg | rest], groups) do
-    {system_rest, remaining} = Enum.split_while(rest, &(&1.role == :system))
-    system_msgs = [msg | system_rest]
-    group = Group.new(:system, system_msgs, TokenEstimator.estimate(system_msgs))
-    do_group(remaining, [group | groups])
+    if total >= keep,
+      do: first_cut_at_or_after(cut_points, index),
+      else: budget_cut(entries, index - 1, total, keep, cut_points, default)
   end
 
-  defp do_group([%Message{role: :user} = msg | rest], groups) do
-    group = Group.new(:user, [msg], TokenEstimator.estimate([msg]))
-    do_group(rest, [group | groups])
-  end
+  # The closest cut point at or after `index`, or the last one when every cut point is earlier.
+  @spec first_cut_at_or_after([non_neg_integer()], non_neg_integer()) :: non_neg_integer()
+  defp first_cut_at_or_after(cut_points, index) do
+    [last | earlier] = Enum.reverse(cut_points)
 
-  defp do_group([%Message{role: :assistant, tool_calls: calls} = msg | rest], groups)
-       when is_list(calls) and calls != [] do
-    {tool_results, remaining} = Enum.split_while(rest, &(&1.role == :tool))
-    exchange_msgs = [msg | tool_results]
-    group = Group.new(:tool_exchange, exchange_msgs, TokenEstimator.estimate(exchange_msgs))
-    do_group(remaining, [group | groups])
-  end
-
-  defp do_group([%Message{role: :assistant} = msg | rest], groups) do
-    group = Group.new(:assistant, [msg], TokenEstimator.estimate([msg]))
-    do_group(rest, [group | groups])
-  end
-
-  defp do_group([%Message{role: :tool} = msg | rest], groups) do
-    # Orphaned tool result (no preceding assistant with tool_calls).
-    # Treat as its own group so it is never silently dropped.
-    group = Group.new(:tool_exchange, [msg], TokenEstimator.estimate([msg]))
-    do_group(rest, [group | groups])
-  end
-
-  # ── Partitioning ─────────────────────────────────────────────────────────────
-
-  @spec partition_groups([Group.t()], non_neg_integer()) :: Plan.t()
-  defp partition_groups(groups, keep_recent) do
-    {system_groups, non_system} = Enum.split_with(groups, &(&1.kind == :system))
-
-    total = length(non_system)
-    keep_count = min(keep_recent, total)
-    split_at = total - keep_count
-
-    {to_compact, to_keep_non_system} = Enum.split(non_system, split_at)
-
-    Plan.new(to_compact, system_groups ++ to_keep_non_system)
-  end
-
-  # ── Summary building ─────────────────────────────────────────────────────────
-
-  @spec build_summary_prompt([Group.t()]) :: String.t()
-  defp build_summary_prompt(groups) do
-    formatted =
-      groups
-      |> Enum.flat_map(& &1.messages)
-      |> Enum.map_join("\n\n", &format_message_for_summary/1)
-
-    "Summarize this conversation, preserving tool call details and results:\n\n#{formatted}"
-  end
-
-  @spec format_message_for_summary(Message.t()) :: String.t()
-  defp format_message_for_summary(msg) do
-    role = msg.role |> Atom.to_string() |> String.capitalize()
-    content = extract_content(msg)
-    tool_info = message_tool_annotation(msg)
-    "**#{role}:**#{tool_info}\n#{content}"
-  end
-
-  @spec message_tool_annotation(Message.t()) :: String.t()
-  defp message_tool_annotation(%{role: :assistant, tool_calls: [_ | _] = calls}) do
-    summary =
-      Enum.map_join(calls, "\n", fn call ->
-        func = Map.get(call, :function, %{})
-        name = Map.get(func, :name, "unknown")
-        args = Map.get(func, :arguments, "{}")
-        "  Tool call: #{name}(#{args})"
-      end)
-
-    "\n#{summary}"
-  end
-
-  defp message_tool_annotation(%{role: :tool, tool_call_id: id}) when is_binary(id) do
-    " [tool_call_id: #{id}]"
-  end
-
-  defp message_tool_annotation(_), do: ""
-
-  @spec extract_content(Message.t()) :: String.t()
-  defp extract_content(%{content: content}) when is_list(content) do
-    Enum.map_join(content, "\n", fn
-      %{text: text} when is_binary(text) -> text
-      other -> inspect(other)
+    Enum.reduce_while(earlier, last, fn
+      cut, _closest when cut >= index -> {:cont, cut}
+      _cut, closest -> {:halt, closest}
     end)
   end
 
-  defp extract_content(%{content: content}) when is_binary(content), do: content
-  defp extract_content(_), do: ""
+  @spec cut_point?(Message.t()) :: boolean()
+  defp cut_point?(%Message{role: role}), do: role in [:user, :assistant]
 
-  @spec format_tokens(non_neg_integer()) :: String.t()
-  defp format_tokens(tokens) when tokens >= 1000 do
-    "#{Float.round(tokens / 1000, 1)}k"
+  # A cut at an assistant message splits the user-message span it belongs to.
+  @spec turn_start(tuple(), non_neg_integer()) :: integer()
+  defp turn_start(entries, cut) when cut < tuple_size(entries) do
+    case elem(entries, cut) do
+      %Message{role: :user} -> -1
+      _assistant -> Enum.find(cut..0//-1, -1, &match?(%Message{role: :user}, elem(entries, &1)))
+    end
   end
 
-  defp format_tokens(tokens), do: "#{tokens}"
+  defp turn_start(_entries, _cut), do: -1
+
+  @spec slice(tuple(), non_neg_integer(), non_neg_integer()) :: [Message.t()]
+  defp slice(entries, from, to) when from < to,
+    do: for(index <- from..(to - 1), do: elem(entries, index))
+
+  defp slice(_entries, _from, _to), do: []
+
+  # ── Summary ──────────────────────────────────────────────────────────────────
+
+  @doc """
+  Produces the summary for a preparation with one summary request, or two for a split turn.
+
+  `focus` is the optional `/compact` instruction. The returned text already ends with the cumulative read and modified file lists.
+  """
+  @spec summarize(Preparation.t(), summarize_fn(), String.t() | nil) ::
+          {:ok, String.t(), usage()} | {:error, term()}
+  def summarize(%Preparation{} = prep, summarize, focus \\ nil) when is_function(summarize, 2) do
+    previous = prep.previous && prep.previous["summary"]
+
+    with {:ok, text, usage} <- summarize_parts(prep, previous, summarize, focus) do
+      {:ok, text <> format_files(prep.read_files, prep.modified_files), usage}
+    end
+  end
+
+  @spec summarize_parts(Preparation.t(), String.t() | nil, summarize_fn(), String.t() | nil) ::
+          {:ok, String.t(), usage()} | {:error, term()}
+  defp summarize_parts(%Preparation{turn_prefix: []} = prep, previous, summarize, focus),
+    do: history_summary(prep.to_summarize, previous, summarize, focus)
+
+  defp summarize_parts(%Preparation{} = prep, previous, summarize, focus) do
+    with {:ok, history, history_usage} <- split_history(prep, previous, summarize, focus),
+         {:ok, prefix, prefix_usage} <-
+           request(turn_prefix_prompt(prep.turn_prefix, focus), summarize) do
+      {:ok, "#{history}\n\n---\n\n**Turn Context (split turn):**\n\n#{prefix}",
+       add_usage(history_usage, prefix_usage)}
+    end
+  end
+
+  @spec split_history(Preparation.t(), String.t() | nil, summarize_fn(), String.t() | nil) ::
+          {:ok, String.t(), usage()} | {:error, term()}
+  defp split_history(%Preparation{to_summarize: []}, previous, _summarize, _focus),
+    do: {:ok, previous || "No prior history.", %{}}
+
+  defp split_history(%Preparation{to_summarize: messages}, previous, summarize, focus),
+    do: history_summary(messages, previous, summarize, focus)
+
+  @spec history_summary([Message.t()], String.t() | nil, summarize_fn(), String.t() | nil) ::
+          {:ok, String.t(), usage()} | {:error, term()}
+  defp history_summary(messages, previous, summarize, focus) do
+    base = if previous, do: @update_prompt, else: @summary_prompt
+
+    previous_block =
+      if previous, do: "<previous-summary>\n#{previous}\n</previous-summary>\n\n", else: ""
+
+    "<conversation>\n#{serialize(messages)}\n</conversation>\n\n#{previous_block}#{with_focus(base, focus)}"
+    |> request(summarize)
+  end
+
+  @spec turn_prefix_prompt([Message.t()], String.t() | nil) :: String.t()
+  defp turn_prefix_prompt(messages, focus),
+    do:
+      "# Conversation\n#{serialize(messages)}\n\n# Instructions\n#{with_focus(@turn_prefix_prompt, focus)}"
+
+  @spec with_focus(String.t(), String.t() | nil) :: String.t()
+  defp with_focus(prompt, focus) when is_binary(focus) do
+    case String.trim(focus) do
+      "" -> prompt
+      focus -> "#{prompt}\n\nAdditional focus: #{focus}"
+    end
+  end
+
+  defp with_focus(prompt, nil), do: prompt
+
+  @spec request(String.t(), summarize_fn()) :: {:ok, String.t(), usage()} | {:error, term()}
+  defp request(prompt, summarize) do
+    case summarize.([Context.system(@system_prompt), Context.user(prompt)],
+           max_tokens: @summary_max_tokens
+         ) do
+      {:ok, text, usage} when is_binary(text) ->
+        if String.trim(text) == "",
+          do: {:error, :empty_summary},
+          else: {:ok, String.trim(text), usage}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec add_usage(usage(), usage()) :: usage()
+  defp add_usage(left, right), do: Map.merge(left, right, fn _key, a, b -> a + b end)
+
+  # ── Installation ─────────────────────────────────────────────────────────────
+
+  @doc """
+  Returns the compacted history: system messages, the summary message, then the kept messages unchanged.
+
+  The summary message records the compaction entry: summary, tokens before, the summary request's usage, the file lists, the number of kept messages that follow it, and whether a hook supplied the summary.
+  """
+  @spec install(Preparation.t(), String.t(), usage(), keyword()) :: [Message.t()]
+  def install(%Preparation{} = prep, summary, usage, opts \\ [])
+      when is_binary(summary) and is_map(usage) do
+    entry = %{
+      "summary" => summary,
+      "tokens_before" => prep.tokens_before,
+      "usage" => usage,
+      "read_files" => prep.read_files,
+      "modified_files" => prep.modified_files,
+      "kept_messages" => length(prep.kept),
+      "from_hook" => Keyword.get(opts, :from_hook, false)
+    }
+
+    message = Context.user(@summary_prefix <> summary <> @summary_suffix, %{@entry_key => entry})
+    Enum.concat(prep.system, [message | prep.kept])
+  end
+
+  @doc "The compaction entry a summary message carries, or `nil` for any other message."
+  @spec entry(Message.t()) :: entry() | nil
+  def entry(%Message{role: :user, metadata: %{@entry_key => %{"summary" => _} = entry}}),
+    do: entry
+
+  def entry(%Message{}), do: nil
+
+  # ── Serialization ────────────────────────────────────────────────────────────
+
+  @doc """
+  Serializes messages as labeled text for a summary request, as pi's `serializeConversation` does.
+
+  Thinking is omitted, and each tool result is cut to #{@tool_result_max_chars} characters with a marker naming how many were dropped.
+  """
+  @spec serialize([Message.t()]) :: String.t()
+  def serialize(messages) when is_list(messages) do
+    messages
+    |> Enum.flat_map(&serialize_message/1)
+    |> Enum.join("\n\n")
+  end
+
+  @spec serialize_message(Message.t()) :: [String.t()]
+  defp serialize_message(%Message{role: :user} = message) do
+    case text(message) do
+      "" -> []
+      text -> ["[User]: #{text}"]
+    end
+  end
+
+  defp serialize_message(%Message{role: :assistant} = message) do
+    text =
+      if Enum.any?(List.wrap(message.content), &match?(%ContentPart{type: :text}, &1)),
+        do: ["[Assistant]: #{text(message)}"],
+        else: []
+
+    calls =
+      case message.tool_calls do
+        [_ | _] = calls ->
+          ["[Assistant tool calls]: " <> Enum.map_join(calls, "; ", &format_call/1)]
+
+        _none ->
+          []
+      end
+
+    text ++ calls
+  end
+
+  defp serialize_message(%Message{role: :tool} = message) do
+    case text(message) do
+      "" -> []
+      text -> ["[Tool result]: #{truncate(text)}"]
+    end
+  end
+
+  defp serialize_message(%Message{}), do: []
+
+  @spec format_call(term()) :: String.t()
+  defp format_call(call) do
+    function = Map.get(call, :function, %{})
+    name = Map.get(function, :name, "unknown")
+
+    args =
+      case call_arguments(call) do
+        %{} = args when map_size(args) > 0 ->
+          args
+          |> Enum.sort_by(fn {key, _value} -> to_string(key) end)
+          |> Enum.map_join(", ", fn {key, value} -> "#{key}=#{JSON.encode!(value)}" end)
+
+        _other ->
+          ""
+      end
+
+    "#{name}(#{args})"
+  end
+
+  @spec call_arguments(term()) :: map()
+  defp call_arguments(call) do
+    case call |> Map.get(:function, %{}) |> Map.get(:arguments) do
+      %{} = args ->
+        args
+
+      json when is_binary(json) ->
+        case JSON.decode(json) do
+          {:ok, %{} = args} -> args
+          _invalid -> %{}
+        end
+
+      _other ->
+        %{}
+    end
+  end
+
+  @spec truncate(String.t()) :: String.t()
+  defp truncate(text) do
+    length = String.length(text)
+
+    if length <= @tool_result_max_chars,
+      do: text,
+      else:
+        "#{String.slice(text, 0, @tool_result_max_chars)}\n\n[... #{length - @tool_result_max_chars} more characters truncated]"
+  end
+
+  @spec text(Message.t()) :: String.t()
+  defp text(%Message{content: content}) when is_binary(content), do: content
+
+  defp text(%Message{content: parts}) when is_list(parts) do
+    parts
+    |> Enum.flat_map(fn
+      %ContentPart{type: :text, text: text} when is_binary(text) -> [text]
+      _other -> []
+    end)
+    |> Enum.join("\n")
+  end
+
+  defp text(%Message{}), do: ""
+
+  # ── File tracking ────────────────────────────────────────────────────────────
+
+  @spec file_lists(entry() | nil, [Message.t()]) :: {[String.t()], [String.t()]}
+  defp file_lists(previous, messages) do
+    {read, modified} =
+      if previous && previous["from_hook"] != true,
+        do:
+          {MapSet.new(previous["read_files"] || []), MapSet.new(previous["modified_files"] || [])},
+        else: {MapSet.new(), MapSet.new()}
+
+    {read, modified} =
+      for %Message{role: :assistant, tool_calls: [_ | _] = calls} <- messages,
+          call <- calls,
+          reduce: {read, modified} do
+        acc -> add_file_op(acc, call)
+      end
+
+    {read |> MapSet.difference(modified) |> Enum.sort(), Enum.sort(modified)}
+  end
+
+  @spec add_file_op({MapSet.t(), MapSet.t()}, term()) :: {MapSet.t(), MapSet.t()}
+  defp add_file_op({read, modified}, call) do
+    name = call |> Map.get(:function, %{}) |> Map.get(:name)
+
+    case call_arguments(call) do
+      %{"path" => path} when is_binary(path) and name in @read_tools ->
+        {MapSet.put(read, path), modified}
+
+      %{"path" => path} when is_binary(path) and name in @modify_tools ->
+        {read, MapSet.put(modified, path)}
+
+      _other ->
+        {read, modified}
+    end
+  end
+
+  @spec format_files([String.t()], [String.t()]) :: String.t()
+  defp format_files(read, modified) do
+    sections =
+      [{"read-files", read}, {"modified-files", modified}]
+      |> Enum.reject(fn {_tag, files} -> files == [] end)
+      |> Enum.map(fn {tag, files} -> "<#{tag}>\n#{Enum.join(files, "\n")}\n</#{tag}>" end)
+
+    case sections do
+      [] -> ""
+      sections -> "\n\n" <> Enum.join(sections, "\n\n")
+    end
+  end
 end

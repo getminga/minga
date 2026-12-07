@@ -78,7 +78,7 @@ defmodule MingaAgent.Providers.NativeCwdTest do
             tools: nil,
             llm_client: client,
             process_backend: RecordingProcessBackend,
-            config: agent_config(compaction_threshold: nil, tool_approval: :none)
+            config: agent_config(tool_approval: :none)
           ]
         )
 

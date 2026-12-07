@@ -310,8 +310,8 @@ defmodule MingaAgent.Event do
     @enforce_keys [:message]
     defstruct [:message, kind: :unknown, provider: nil, recovery: nil, usage_limit: nil]
 
-    @typedoc "A recovery the user is offered alongside the message: `:choose_model` when switching models is the way forward."
-    @type recovery :: :choose_model | nil
+    @typedoc "A recovery alongside the message: `:choose_model` when switching models is the way forward, `:compact` when the request did not fit the context window and Session compacts and retries once."
+    @type recovery :: :choose_model | :compact | nil
 
     @typedoc "`usage_limit` is set exactly when `kind` is `:usage_limit_reached`; build that error with `usage_limit/3`."
     @type t :: %__MODULE__{

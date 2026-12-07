@@ -1527,7 +1527,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert {:ok, _} = Options.set(context.options_name, :agent_tool_permissions, permissions)
 
     config = %MingaAgent.Config{
-      compaction_threshold: nil,
       tool_approval: Options.get(context.options_name, :agent_tool_approval),
       tool_permissions: permissions,
       destructive_tools: Options.get(context.options_name, :agent_destructive_tools),
@@ -1608,7 +1607,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     end
 
     config = %MingaAgent.Config{
-      compaction_threshold: nil,
       tool_approval: Options.get(context.options_name, :agent_tool_approval),
       tool_permissions: Options.get(context.options_name, :agent_tool_permissions),
       destructive_tools: Options.get(context.options_name, :agent_destructive_tools),
@@ -2706,7 +2704,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   defp approval_config(context, fields) do
     struct!(
       %MingaAgent.Config{
-        compaction_threshold: nil,
         tool_approval: Options.get(context.options_name, :agent_tool_approval),
         tool_permissions: Options.get(context.options_name, :agent_tool_permissions),
         destructive_tools: Options.get(context.options_name, :agent_destructive_tools)

@@ -8,6 +8,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.Providers.Apple
+  alias MingaAgent.Providers.Native.HostedAdmission
   alias MingaAgent.Providers.Native.InferenceRouteStream
   alias MingaAgent.Providers.Native.ReqLLMAdapter.ToolCall
   alias MingaAgent.ModelSelection
@@ -465,7 +466,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
   @doc """
   Builds the summary callback expected by the compaction subsystem.
 
-  `summary_opts` runs once per summary request and its options are added to that request; contributed routes receive their registry and a fresh `:summary` conversation identity this way.
+  `summary_opts` runs once per summary request and its options are added to that request; contributed routes receive their registry and a fresh `:summary` conversation identity this way, and other routes receive their request admission. A hosted request that carries the `on_finch_request` admission hook is refused before dispatch when its transport would skip the hook, and a refusal comes back as `{:request_admission_refused, reason}`.
   """
   @spec summary_client(
           llm_client(),
@@ -473,7 +474,7 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
           AgentConfig.t(),
           (-> {:ok, keyword()} | {:error, term()}),
           (-> keyword())
-        ) :: MingaAgent.Compaction.summary_fn()
+        ) :: MingaAgent.Compaction.summarize_fn()
   def summary_client(
         llm_client,
         %ModelSelection{} = selection,
@@ -481,9 +482,9 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
         authentication,
         summary_opts \\ fn -> [] end
       ) do
-    fn _model, messages, opts ->
+    fn messages, opts ->
       with {:ok, auth_opts} <- authentication.(),
-           request_opts <-
+           request_opts =
              opts
              |> Keyword.take([:max_tokens])
              |> limit_summary_tokens(selection.policy.limits.request_output)
@@ -492,12 +493,40 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapter do
              |> maybe_add_prompt_cache(selection.route.request_provider, config)
              |> maybe_add_codex_originator(selection)
              |> Keyword.merge(summary_opts.()),
+           :ok <- summary_transport(selection.request_model, request_opts),
            {:ok, stream_response} <-
              stream(llm_client, selection.request_model, messages, request_opts),
-           {:ok, response} <- StreamResponse.process_stream(stream_response) do
-        {:ok, Response.text(response) || ""}
+           {:ok, response} <- StreamResponse.process_stream(stream_response),
+           :ok <- complete_summary(response) do
+        {:ok, Response.text(response) || "", summary_usage(response)}
+      else
+        {:error, reason} -> {:error, HostedAdmission.normalize_error(reason)}
       end
     end
+  end
+
+  # A summary cut off by its token cap is incomplete and must not become the conversation's checkpoint.
+  @spec complete_summary(Response.t()) :: :ok | {:error, :summary_truncated}
+  defp complete_summary(%Response{finish_reason: :length}), do: {:error, :summary_truncated}
+  defp complete_summary(%Response{}), do: :ok
+
+  @spec summary_usage(Response.t()) :: %{String.t() => non_neg_integer()}
+  defp summary_usage(%Response{usage: usage}) when is_map(usage) do
+    for {key, value} <- usage,
+        key in [:input_tokens, :output_tokens, :cached_tokens, :reasoning_tokens],
+        is_integer(value),
+        into: %{},
+        do: {Atom.to_string(key), value}
+  end
+
+  defp summary_usage(%Response{}), do: %{}
+
+  # A summary request admitted by the HTTP hook must use a transport that runs it.
+  @spec summary_transport(LLMDB.Model.t(), keyword()) :: :ok | {:error, term()}
+  defp summary_transport(model, opts) do
+    if Keyword.has_key?(opts, :on_finch_request),
+      do: HostedAdmission.check_transport(model, opts),
+      else: :ok
   end
 
   @spec limit_summary_tokens(keyword(), pos_integer()) :: keyword()

@@ -17,9 +17,12 @@ defmodule Minga.Test.SessionContinuationProvider do
   @spec send_prompt(GenServer.server(), Request.t()) :: :ok
   def send_prompt(pid, %Request{} = request), do: GenServer.call(pid, {:send_prompt, request})
 
-  @spec compact(GenServer.server(), [ReqLLM.Message.t()], keyword()) ::
-          {:ok, [ReqLLM.Message.t()], String.t()} | {:error, term()}
-  def compact(pid, messages, opts), do: GenServer.call(pid, {:compact, messages, opts})
+  # The summary is `opts[:summary]` (default "test summary"), `{:error, reason}`, or `:hold`; each summary
+  # request is reported to the test as `{:summary_request, messages}`.
+  @impl MingaAgent.Provider
+  @spec compaction_summarizer(GenServer.server()) ::
+          {:ok, MingaAgent.Compaction.summarize_fn()}
+  def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
 
   @impl MingaAgent.Provider
   @spec continue(GenServer.server(), Request.t()) :: :ok
@@ -54,7 +57,7 @@ defmodule Minga.Test.SessionContinuationProvider do
        test_pid: Keyword.fetch!(opts, :test_pid),
        requests: %{},
        model_result: Keyword.get(opts, :model_result, :ok),
-       compacted_messages: Keyword.get(opts, :compacted_messages),
+       summary: Keyword.get(opts, :summary, "test summary"),
        # Scripted replies to successive prompts; once exhausted, every prompt is accepted.
        send_results: Keyword.get(opts, :send_results, []),
        system_prompt: Keyword.get(opts, :system_prompt)
@@ -76,9 +79,31 @@ defmodule Minga.Test.SessionContinuationProvider do
   def handle_call({:set_model, _model}, _from, state),
     do: {:reply, state.model_result, state}
 
-  def handle_call({:compact, messages, _opts}, _from, state) do
-    compacted_messages = state.compacted_messages || messages
-    {:reply, {:ok, compacted_messages, "test context compaction"}, state}
+  def handle_call(:compaction_summarizer, _from, state) do
+    test_pid = state.test_pid
+    summary = state.summary
+
+    summarize = fn messages, _opts ->
+      send(test_pid, {:summary_request, messages})
+
+      case summary do
+        {:error, _reason} = error ->
+          error
+
+        # The test releases a held summary with `{:release_summary, text}`.
+        :hold ->
+          send(test_pid, {:summary_held, self()})
+
+          receive do
+            {:release_summary, text} -> {:ok, text, %{}}
+          end
+
+        text when is_binary(text) ->
+          {:ok, text, %{"input_tokens" => 10, "output_tokens" => 5}}
+      end
+    end
+
+    {:reply, {:ok, summarize}, state}
   end
 
   def handle_call(
