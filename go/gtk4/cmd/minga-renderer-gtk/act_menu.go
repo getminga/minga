@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"runtime"
 
 	"github.com/diamondburned/gotk4/pkg/cairo"
 	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
@@ -308,7 +309,10 @@ func (ui *actMenuView) row(f *frontend, row generated.ActMenuRow, lead bool) *gt
 	target := &actMenuRowView{
 		offer: ui.model.OfferID, id: row.ID, reviewYes: actMenuReviewYes(ui.model, row),
 	}
-	button := actionButton("", row.Label, func() {
+	button := gtk.NewButton()
+	button.SetFocusOnClick(false)
+	button.SetTooltipText(row.Label)
+	button.ConnectClicked(func() {
 		if packet := ui.rowAction(target); packet != nil {
 			f.send(packet)
 		}
@@ -333,8 +337,9 @@ func (ui *actMenuView) row(f *frontend, row generated.ActMenuRow, lead bool) *gt
 	}
 	labels.Append(text)
 	line.Append(labels)
-	if row.Hint != "" {
+	if row.Hint != "" && !lead {
 		hint := label(row.Hint)
+		hint.SetEllipsize(pango.EllipsizeNone)
 		hint.AddCSSClass("muted")
 		hint.SetVAlign(gtk.AlignStart)
 		line.Append(hint)
@@ -345,15 +350,36 @@ func (ui *actMenuView) row(f *frontend, row generated.ActMenuRow, lead bool) *gt
 		detail.AddCSSClass("muted")
 		labels.Append(detail)
 	}
+	if row.Hint != "" && lead {
+		hint := tasksWrappedLabel(row.Hint)
+		hint.SetXAlign(1)
+		hint.AddCSSClass("muted")
+		labels.Append(hint)
+	}
 	button.SetChild(line)
+	// GtkButton's label comes from its child by default. Its custom row
+	// layout has several descendants, so name the actionable widget itself.
+	button.ConnectMap(func() {
+		nativeAccessibleName(button, row.Label)
+		if description := controlText(row.Detail, row.Hint); description != "" {
+			value := coreglib.NewValue(description)
+			button.Accessible.UpdateProperty([]gtk.AccessibleProperty{gtk.AccessiblePropertyDescription}, []coreglib.Value{*value})
+			runtime.KeepAlive(value)
+		}
+	})
 	target.button, target.label = button, text
 	if row.ID != 0 {
 		ui.rows[row.ID] = target
 	}
+	var flag int32
 	if row.ID != 0 && row.ID == ui.model.Selected {
 		button.AddCSSClass("selected")
 		ui.selected = &button.Widget
+		flag = 1
 	}
+	value := coreglib.NewValue(flag)
+	button.Accessible.UpdateState([]gtk.AccessibleState{gtk.AccessibleStateSelected}, []coreglib.Value{*value})
+	runtime.KeepAlive(value)
 	return button
 }
 

@@ -85,16 +85,16 @@ def meta_html(): return f'<span style="display:inline-flex;align-items:center;ga
 def menu_A(w=470,left=70,top=84):
     body=(head(GL_UNREV,T_HEAD,meta_html(),"minga")
       +decision([("y","Keep","accept 4 lines","SPC a y",True),("n","Reject","removes 4 lines, restores 1","SPC a d",False)],"minga")
-      +glabel("This change")+row("=","Show diff")+row("o","Open conversation","","SPC a v")
-      +glabel("This file")+row("l","Copy file:line link")+row("b","Blame this line","","SPC g B")
-      +glabel("Anywhere")+row("?","Ask Minga about this","","SPC a ?")+foot())
+      +glabel("This change")+row("=","Show diff")+row("o","Open conversation")
+      +glabel("This file")+row("l","Copy file:line link")
+      +glabel("Anywhere")+row("a","Ask Minga about this","","SPC a ?")+foot())
     return shell(body,"minga",w,left,top)
 def menu_B(w=420,left=62,top=78):
     body=(head(GL_UNREV,T_HEAD,meta_html(),"minga")
-      +glabel("This change")+row("y","Keep","accept 4 lines","SPC a y",sel=True)+row("=","Show diff")+row("o","Open conversation","","SPC a v")
+      +glabel("This change")+row("y","Keep","accept 4 lines","SPC a y",sel=True)+row("=","Show diff")+row("o","Open conversation")
       +row("n","Reject","removes 4 lines, restores 1","SPC a d")
-      +glabel("This file")+row("l","Copy file:line link")+row("b","Blame this line","","SPC g B")
-      +glabel("Anywhere")+row("?","Ask Minga about this","","SPC a ?")+foot())
+      +glabel("This file")+row("l","Copy file:line link")
+      +glabel("Anywhere")+row("a","Ask Minga about this","","SPC a ?")+foot())
     return strand_shell(body,w,left,top)
 
 def mainwin(menu,cont,w=900,h=466,pos="232:1"):
@@ -150,9 +150,9 @@ def tgrid(style):
             L=" y Keep · 4 lines "; Rr=" n Reject · removes 4, restores 1 "
             d.put(r,2,L,"#1e1f24",MP,"b"); d.put(r,2+len(L)+1,Rr,G.TXT,"#3a3c44")
             r=3
-            rows=[("lab","This change"),("=","Show diff",""),("o","Open conversation","SPC a v"),("lab","This file"),("l","Copy file:line link",""),("b","Blame this line","SPC g B"),("lab","Anywhere"),("?","Ask Minga about this","SPC a ?")]
+            rows=[("lab","This change"),("=","Show diff",""),("o","Open conversation",""),("lab","This file"),("l","Copy file:line link",""),("lab","Anywhere"),("a","Ask Minga about this","SPC a ?")]
         else:
-            rows=[("lab","This change"),("y","Keep · accept 4 lines","SPC a y","sel"),("=","Show diff",""),("o","Open conversation","SPC a v"),("n","Reject · removes 4, restores 1","SPC a d"),("lab","This file"),("l","Copy file:line link",""),("b","Blame this line","SPC g B"),("lab","Anywhere"),("?","Ask Minga about this","SPC a ?")]
+            rows=[("lab","This change"),("y","Keep · accept 4 lines","SPC a y","sel"),("=","Show diff",""),("o","Open conversation",""),("n","Reject · removes 4, restores 1","SPC a d"),("lab","This file"),("l","Copy file:line link",""),("lab","Anywhere"),("a","Ask Minga about this","SPC a ?")]
         for it in rows:
             if it[0]=="lab":
                 d.put(r,3,it[1],G.DIM,None,"b"); r+=1; continue
@@ -179,7 +179,7 @@ def tgrid(style):
 
 # ---------------- Direction A (owner choice) drawn by the shared helpers in dira.py
 DEC_CHANGE=("decision",[("y","Keep","accept 4 lines","SPC a y",True),("n","Reject","removes 4 lines, restores 1","SPC a d",False)])
-GR_CHANGE=[("This change",[("=","Show diff"),("o","Open conversation","","SPC a v")]),("This file",[("l","Copy file:line link"),("b","Blame this line","","SPC g B")]),("Anywhere",[("?","Ask Minga about this","","SPC a ?")])]
+GR_CHANGE=[("This change",[("=","Show diff"),("o","Open conversation")]),("This file",[("l","Copy file:line link")]),("Anywhere",[("a","Ask Minga about this","","SPC a ?")])]
 def menu_A(w=470,left=70,top=84):
     return menuA(GL_UNREV,T_HEAD,meta_html(),"minga",DEC_CHANGE,GR_CHANGE,w=w,left=left,top_px=top)
 _diag_B=diag_menu; _file_B=file_menu
@@ -200,7 +200,7 @@ def tgrid(style):
     tmode(g,TH-2,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b"),(" change 1/2 ",G.PURPLE,"#2e2840")]," 232:1 ")
     return g
 
-EXITS=[("y / ↩ (Keep preselected)","minga.review.in_file (kept; cursor to the next change)"),("n Reject","minga.review.in_file (rejected; never preselected)"),("=","minga.review.diff_inline"),("o","minga.conversation"),("l","edit.plain (link copied)"),("b","git.blame"),("?","minga.inline_ask"),("typing","minga.act_menu.filtered"),("esc","edit.plain")]
+EXITS=[("y / ↩ (Keep preselected)","minga.review.in_file (kept; cursor to the next change)"),("n Reject","minga.review.in_file (rejected; never preselected)"),("=","minga.review.diff_inline"),("o","minga.conversation (captured task)"),("l","edit.plain (link copied)"),("a","minga.inline_ask"),("typing","minga.act_menu.filtered"),("esc","edit.plain")]
 
 def board_dir(style,name,title,sub,note,menu,cont):
     mac=f'<div style="display:flex;gap:24px">{labeled("g. on a Minga change", sub, mainwin(menu,cont))}{insets(style)}</div>'
@@ -208,7 +208,7 @@ def board_dir(style,name,title,sub,note,menu,cont):
 
 board_dir("A","ActMenu_DirectionA.dc.html","Act menu, direction A: decision first",
   "the yes or no sits on top as two halves with their consequences; everything else is a quieter list",
-  "The yes/no grammar leads: Keep and Reject are two halves of one decision, each with its consequence, Keep preselected, Reject never. Below, verbs are grouped by what they act on. The left edge carries the target's role colour: minga for Minga's change, failure for a diagnostic, neutral for a file. The TUI draws the decision as two reverse-video halves.",
+  "The yes/no grammar leads: Keep and Reject are two halves of one decision, each with its consequence, Keep preselected, Reject never. Below, verbs are grouped by what they act on. Open conversation acts on the captured task; the remembered-conversation toggle does not do the same thing and is not taught. Blame this line is available when GitExtended supplies it. The left edge carries the target's role colour: minga for Minga's change, failure for a diagnostic, neutral for a file. The TUI draws the decision as two reverse-video halves.",
   menu_A(),False)
 board_dir("B","ActMenu_DirectionB.dc.html","Act menu, direction B: strand anchored",
   "the change's strand runs down out of the gutter and becomes the menu's edge; the first row is the decision",

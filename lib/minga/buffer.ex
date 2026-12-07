@@ -1085,6 +1085,7 @@ defmodule Minga.Buffer do
           {:ok, BufferProcess.review_target(), Minga.Buffer.UndoHistory.review_scope(),
            pos_integer(), BufferProcess.review_extent()}
           | :empty
+          | {:empty, BufferProcess.selection_extent()}
           | {:error, BufferProcess.review_selection_error()}
   defdelegate prepare_review_with_extent(server, selection), to: BufferProcess
 

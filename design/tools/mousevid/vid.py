@@ -277,9 +277,9 @@ def board_actmenu():
     WAIT='<svg width="13" height="13" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="#a5a39e" stroke-width="1.6"/></svg>'
     menu=frappe(menuA(WAIT,"Minga's change 1 of 2","· 4 lines · unreviewed","minga",
         ("decision",[("y","Keep","accept 4 lines","SPC a y",True),("n","Reject","removes 4 lines, restores 1","SPC a d",False)]),
-        [("This change",[("=","Show diff"),("o","Open conversation","","SPC a v")]),
-         ("The symbol",[("g","Go to definition","","SPC c d"),("r","Find references","","SPC c D")]),
-         ("Anywhere",[("l","Copy file:line link"),("?","Ask Minga about this","","SPC a ?")])],
+        [("This change",[("=","Show diff"),("o","Open conversation")]),
+         ("This file",[("l","Copy file:line link")]),
+         ("Anywhere",[("a","Ask Minga about this","","SPC a ?")])],
         w=AW,left=MX,top_px=MY))
     HY=MY+35; HH=46; HW=(AW-4-20-6)//2
     KX=MX+3+10; RX=KX+HW+6

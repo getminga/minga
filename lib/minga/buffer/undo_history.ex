@@ -2254,6 +2254,36 @@ defmodule Minga.Buffer.UndoHistory do
     review_target(history, units)
   end
 
+  @doc "Prepares only whole review units contained in a selection, using the same history authority as ordinary Review."
+  @spec prepare_whole_review_range(t(), non_neg_integer(), non_neg_integer(), boolean()) ::
+          {:ok, review_target()} | :empty
+  def prepare_whole_review_range(history, first, stop, include_eof?) do
+    case prepare_review_range(history, first, stop, include_eof?) do
+      {:ok, {_revision, units}} ->
+        units =
+          Enum.filter(units, fn {_task, groups} ->
+            case Provenance.keep_sites(history.provenance, groups) do
+              [] ->
+                false
+
+              sites ->
+                Enum.all?(sites, fn
+                  {point, point} ->
+                    point >= first and (point < stop or (include_eof? and point == stop))
+
+                  {start, finish} ->
+                    start >= first and finish <= stop
+                end)
+            end
+          end)
+
+        review_target(history, units)
+
+      :empty ->
+        :empty
+    end
+  end
+
   @doc "Checks whether two pending unit representatives belong to the same task."
   @spec same_review_task?(t(), Provenance.group_id(), Provenance.group_id()) :: boolean()
   def same_review_task?(history, left, right),
