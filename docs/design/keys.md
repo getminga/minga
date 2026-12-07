@@ -15,7 +15,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 1. **Mnemonic leader sequences first.** `SPC`, then the which-key group letter, then the action letter. The groups are `a` Minga, `b` buffers, `c` code, `f` files, `g` git, `h` help, `o` open, `p` project, `q` quit and session, `s` search, `t` toggles, `w` windows.
 2. **Vim grammar inside buffers.** Operators, motions, text objects, `]x` / `[x` pairs and the `g` prefix.
 3. **Single mnemonic letters only in special buffers.** `y` yes or keep, `n` no or reject, `r` retry, `o` output, `q` quit, and so on, in buffers where letters are not text.
-4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩` and `⌃↩` in the composer, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
+4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩`, `⌃↩` and `⌃X ⌃S` in the composer, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
 5. **macOS platform keys only as aliases** of a binding that needs no modifier: ⌘S, ⌘Z, ⌘W, ⌘Q, ⌘., ⌘1 to ⌘4, ⌘[ and ⌘]. In the composer only, ⌘↩ sends, as `↩` does in the composer's Normal mode.
 6. **Never** three-modifier chords, ⌃⌘ or ⌥⌘ combinations, or function keys.
 
@@ -335,6 +335,7 @@ The composer is a buffer with Vim editing that opens in Insert when `SPC a v` op
 |---|---|---|
 | `↩` in Insert or Normal, ⌘↩ | Send; queues the next message while Minga works (`SPC a q f` from Normal too) | shipped (#5242); `↩` in Insert was newline and Normal `↩` steered (#4055) |
 | `⌃↩` in Insert | Send now; steers while Minga works. Hinted only where the frontend can send it | shipped (#5242) |
+| `⌃X ⌃S` in Insert | Send now from any terminal, as in Claude Code; the hint names it where `⌃↩` arrives as `↩` | shipped (#5242) |
 | `⌥↩` in Insert | Newline (`⇧↩` and `⌃J` too) | shipped (#5242); was queue (#4055) |
 | `⌘.` | Stop; the queue is kept (`SPC a s` in the terminal) | shipped (#4055) |
 | `esc` in Normal | Leave the composer for the conversation, where `q` closes the split | kept |

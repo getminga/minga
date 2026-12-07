@@ -88,31 +88,55 @@ defmodule MingaEditor.Input.AgentPanel do
     if binding_state == :cua or Minga.Editing.inserting?(state) or (cp == 9 and mods == 0) do
       # Resolve commands through the active agent binding state.
       # Normal-mode Tab can navigate Review while the draft remains focused.
-      key = {cp, mods}
-
-      case Keymap.resolve_scoped_key(
-             :agent,
-             binding_state,
-             key,
-             keymap_context(state)
-           ) do
-        {:command, command} ->
-          execute_prompt_binding(state, command)
-
-        {:prefix, _node} ->
-          # No prefix sequences in insert/CUA mode currently
-          state
-
-        :not_found ->
-          # Printable chars and @-mention trigger
-          handle_panel_self_insert(state, cp, mods)
-      end
+      resolve_panel_key(state, binding_state, cp, mods)
     else
       # Normal, visual, operator-pending: a failed start's remedy key runs
       # first, then Vim editing targets the prompt buffer.
       dispatch_composer_normal_key(state, cp, mods)
     end
   end
+
+  # A key sequence such as ⌃X ⌃S waits on the composer's pending prefix; a key that does not continue it is
+  # handled on its own, so ⌃X followed by a letter still types the letter.
+  @spec resolve_panel_key(EditorState.t(), atom(), non_neg_integer(), non_neg_integer()) ::
+          EditorState.t()
+  defp resolve_panel_key(state, binding_state, cp, mods) do
+    key = {cp, mods}
+
+    case UIState.pending_prefix(state.workspace.agent_ui) do
+      nil ->
+        resolve_fresh_panel_key(state, binding_state, key)
+
+      %Keymap.Bindings.Node{} = prefix ->
+        state = install_ui(state, UIState.clear_prefix(state.workspace.agent_ui))
+
+        case Keymap.Bindings.lookup(prefix, key) do
+          {:command, command} -> execute_prompt_binding(state, command)
+          {:prefix, node} -> install_ui(state, UIState.set_prefix(state.workspace.agent_ui, node))
+          :not_found -> resolve_fresh_panel_key(state, binding_state, key)
+        end
+    end
+  end
+
+  @spec resolve_fresh_panel_key(EditorState.t(), atom(), {non_neg_integer(), non_neg_integer()}) ::
+          EditorState.t()
+  defp resolve_fresh_panel_key(state, binding_state, {cp, mods} = key) do
+    case Keymap.resolve_scoped_key(:agent, binding_state, key, keymap_context(state)) do
+      {:command, command} ->
+        execute_prompt_binding(state, command)
+
+      {:prefix, node} ->
+        install_ui(state, UIState.set_prefix(state.workspace.agent_ui, node))
+
+      :not_found ->
+        # Printable chars and @-mention trigger
+        handle_panel_self_insert(state, cp, mods)
+    end
+  end
+
+  @spec install_ui(EditorState.t(), UIState.t()) :: EditorState.t()
+  defp install_ui(state, ui),
+    do: MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
 
   @doc """
   The Agent scope's keymap context for this editor: the keymap server, the failed start's remedy (if any) and the `:chat_enter_sends` setting.

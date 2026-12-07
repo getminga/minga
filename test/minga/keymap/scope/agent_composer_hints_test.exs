@@ -24,7 +24,7 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
   }
 
   # Hints made of more than one press, checked on their own below.
-  @sequences ["esc ↩", "SPC a s"]
+  @sequences ["esc ↩", "SPC a s", "⌃X ⌃S"]
 
   # Each composer setting as hint options and the keymap context it stands for.
   @settings [
@@ -52,9 +52,15 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
                {"esc", "normal"}
              ]
 
-    # A terminal without the Kitty keyboard protocol sends ⌃↩ as ↩, which queues, so it hints no steer key.
+    # A terminal without the Kitty keyboard protocol sends ⌃↩ as ↩, which queues, so it hints ⌃X ⌃S to steer.
     assert AgentScope.composer_key_hints(:insert, native_gui: false, working: true, busy: true) ==
-             [{"⌃C", "stop"}, {"↩", "queue"}, {"⌥↩", "new line"}, {"esc", "normal"}]
+             [
+               {"⌃C", "stop"},
+               {"↩", "queue"},
+               {"⌃X ⌃S", "steer"},
+               {"⌥↩", "new line"},
+               {"esc", "normal"}
+             ]
 
     assert AgentScope.composer_key_hints(:insert, native_gui: true, enter_sends: false) ==
              [{"⌘↩", "send"}, {"⌥↩", "queue"}, {"esc", "normal"}]
@@ -188,6 +194,21 @@ defmodule Minga.Keymap.Scope.AgentComposerHintsTest do
                {:command, command},
              "#{inspect(hint)} in Insert with :chat_enter_sends #{enter_sends}"
     end
+  end
+
+  test "⌃X ⌃S steers from Insert while ↩ sends, and is unbound with :chat_enter_sends off" do
+    sequence = [{?x, @ctrl}, {?s, @ctrl}]
+
+    assert {:command, :agent_submit_or_newline, _description} =
+             Bindings.lookup_sequence(AgentScope.keymap(:insert, []), sequence)
+
+    assert match?(
+             {:prefix, _},
+             Bindings.lookup(AgentScope.keymap(:insert, []), {?x, @ctrl})
+           )
+
+    assert Bindings.lookup(AgentScope.keymap(:insert, chat_enter_sends: false), {?x, @ctrl}) ==
+             :not_found
   end
 
   test "a stop hint runs a stop where it is shown" do

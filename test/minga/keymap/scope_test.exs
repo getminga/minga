@@ -233,7 +233,7 @@ defmodule Minga.Keymap.ScopeTest do
 
       for {key, action} <- [
             {"Enter", "Send"},
-            {"Ctrl+Enter (Insert)", "Steer"},
+            {"Ctrl+Enter", "Steer"},
             {"Enter", "Queue Next"},
             {"SPC a s (Normal)", "Stop"},
             {"Enter", "Continue"}

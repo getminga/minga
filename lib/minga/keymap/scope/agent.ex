@@ -7,7 +7,7 @@ defmodule Minga.Keymap.Scope.Agent do
   `y`/`Y` copy content, and prefix sequences (`z`, `g`, `]`, `[`) provide
   fold, go-to, and bracket navigation.
 
-  The composer is a buffer with Vim editing. It starts in Insert, where printable characters type. By default (`:chat_enter_sends` on) the keys follow Claude Code: `↩` (and its macOS alias `⌘↩`) sends from Insert and Normal, and queues the draft for after the turn while Minga works; `⌃↩` in Insert sends now, steering a working turn; `⌥↩` adds a new line in Insert. With `:chat_enter_sends` off, `↩` in Insert adds a new line, `⌥↩` queues, and Normal-mode `↩` or `⌘↩` sends, steering while Minga works, as #4055 built it. `⌘.` stops Minga. Ctrl+C and ESC return to Normal mode; Ctrl+C also stops a working turn.
+  The composer is a buffer with Vim editing. It starts in Insert, where printable characters type. By default (`:chat_enter_sends` on) the keys follow Claude Code: `↩` (and its macOS alias `⌘↩`) sends from Insert and Normal, and queues the draft for after the turn while Minga works; `⌃↩` (or `⌃X ⌃S` from any terminal) in Insert sends now, steering a working turn; `⌥↩` adds a new line in Insert. With `:chat_enter_sends` off, `↩` in Insert adds a new line, `⌥↩` queues, and Normal-mode `↩` or `⌘↩` sends, steering while Minga works, as #4055 built it. `⌘.` stops Minga. Ctrl+C and ESC return to Normal mode; Ctrl+C also stops a working turn.
 
   The keymap context carries the setting as `:chat_enter_sends` (see `MingaEditor.Input.AgentPanel.keymap_context/1`); a context without it gets the default.
 
@@ -227,13 +227,15 @@ defmodule Minga.Keymap.Scope.Agent do
 
   defp enter_hint(false, send, _opts), do: {"↩", send}
 
-  # ⌃↩ steers a busy turn. Without the Kitty keyboard protocol a terminal sends ⌃↩ as ↩, which queues, so the
-  # hint is shown only where the frontend can send it.
+  # ⌃↩ steers a busy turn. Without the Kitty keyboard protocol a terminal sends ⌃↩ as ↩, which queues, so there
+  # the hint names ⌃X ⌃S, which every terminal sends.
   @spec steer_hint([composer_hint_option()]) :: [{String.t(), String.t()}]
   defp steer_hint(opts) do
-    if Keyword.get(opts, :busy, false) and Keyword.get(opts, :ctrl_enter, false),
-      do: [{"⌃↩", "steer"}],
-      else: []
+    cond do
+      not Keyword.get(opts, :busy, false) -> []
+      Keyword.get(opts, :ctrl_enter, false) -> [{"⌃↩", "steer"}]
+      true -> [{"⌃X ⌃S", "steer"}]
+    end
   end
 
   @spec insert_send_hint(boolean(), String.t()) :: {String.t(), String.t()}
@@ -383,13 +385,29 @@ defmodule Minga.Keymap.Scope.Agent do
 
   @spec bind_insert_enter_keys(Bindings.node_t(), boolean()) :: Bindings.node_t()
   defp bind_insert_enter_keys(trie, enter_sends?) do
-    Enum.reduce(@insert_enter_keys, trie, fn key, acc ->
+    @insert_enter_keys
+    |> Enum.reduce(trie, fn key, acc ->
       case insert_enter_command(enter_sends?, key) do
         nil -> acc
         command -> Bindings.bind(acc, [key], command, insert_enter_description(command))
       end
     end)
+    |> bind_send_now_fallback(enter_sends?)
   end
+
+  # Ctrl+X Ctrl+S sends now from any terminal, as in Claude Code, where Ctrl+Enter arrives as Enter without the
+  # Kitty keyboard protocol. With `:chat_enter_sends` off, Cmd+Enter and Normal-mode Enter already steer.
+  @spec bind_send_now_fallback(Bindings.node_t(), boolean()) :: Bindings.node_t()
+  defp bind_send_now_fallback(trie, true),
+    do:
+      Bindings.bind(
+        trie,
+        [{?x, @ctrl}, {?s, @ctrl}],
+        :agent_submit_or_newline,
+        insert_enter_description(:agent_submit_or_newline)
+      )
+
+  defp bind_send_now_fallback(trie, false), do: trie
 
   @spec insert_enter_description(atom()) :: String.t()
   defp insert_enter_description(:agent_send_or_queue), do: "Send (queues while Minga works)"
@@ -447,7 +465,7 @@ defmodule Minga.Keymap.Scope.Agent do
          {"i / a / Enter", "Focus the composer"},
          {"Enter / Cmd+Enter", "Send a draft when idle"},
          {"Enter / Cmd+Enter / SPC a q f (Normal)", "Queue Next while Minga works"},
-         {"Ctrl+Enter (Insert)", "Steer the running turn with the draft"},
+         {"Ctrl+Enter / Ctrl+X Ctrl+S (Insert)", "Steer the running turn with the draft"},
          {"Alt+Enter (Insert)", "New line; Esc enters Normal mode"},
          {"set :chat_enter_sends, false", "Enter adds a new line in Insert and Alt+Enter queues"},
          {"Ctrl-c (Insert) / SPC a s (Normal) / Cmd+.", "Stop; the queue is kept"},

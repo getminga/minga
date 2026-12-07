@@ -145,6 +145,29 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert Session.get_queued_messages(session) == {["steer"], []}
   end
 
+  test "Ctrl+X Ctrl+S steers while Minga works, from any terminal", %{
+    editor_ctx: ctx,
+    session: session
+  } do
+    send_keys_async(ctx, "start")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+
+    send_keys_async(ctx, "steer")
+    send_key_sync(ctx, ?x, @ctrl)
+    send_key_sync(ctx, ?s, @ctrl)
+    await_prompt(ctx, "")
+    assert Session.get_queued_messages(session) == {["steer"], []}
+  end
+
+  test "Ctrl+X followed by a letter types the letter", %{editor_ctx: ctx, session: session} do
+    send_keys_async(ctx, "ab")
+    send_key_sync(ctx, ?x, @ctrl)
+    send_keys_sync(ctx, "c")
+    assert prompt(ctx) == "abc"
+    assert user_messages(session) == []
+  end
+
   test "Cmd+Enter queues while Minga works, as Enter does", %{
     editor_ctx: ctx,
     session: session

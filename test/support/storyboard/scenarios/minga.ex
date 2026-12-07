@@ -749,6 +749,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           conversation_checks(:working, [
             {"⌃C", "stop"},
             {"↩", "queue"},
+            {"⌃X ⌃S", "steer"},
             {"⌥↩", "new line"},
             {"esc", "normal"}
           ])
