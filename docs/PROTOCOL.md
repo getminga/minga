@@ -1103,6 +1103,8 @@ Total size: 4 + msg_len bytes.
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `PROTOCOL_VERSION` (Zig parser). Bump it whenever the wire contract changes incompatibly.
 
+Version 89 appends the empty File Tree's actionable close hint after its empty list in `gui_file_tree` (0x93).
+
 Version 88 replaces the question picker offer with the inline [question card](GUI_PROTOCOL.md#0x78-gui_agent_chat-sectioned-format) and offer/step-bound question actions.
 
 Version 74 takes diagnostics out of the gutter: `gui_gutter` sign types 4 to 7 and 10 are retired, and sections 0x0A and 0x0B carry the document's diagnostic overview for the native scrollbar (see [gui_gutter](GUI_PROTOCOL.md#0x7b-gui_gutter-sectioned-format)). Version 66 keeps the rows a closed fold hides in an unwrapped resident store: every line keeps its row, a fold header counts one line, and section 0x0D on `gui_window_content`, A1 and A2 names the hidden rows (see [Resident source lines](GUI_PROTOCOL.md#resident-source-lines)). Version 59 requires the shared You shade and kept Minga ink slots in `gui_theme`. Version 58 adds independent authored-region revisions to `gui_gutter`.
