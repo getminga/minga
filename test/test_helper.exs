@@ -85,12 +85,6 @@ macos_ipc_exclude = if System.get_env("MINGA_IPC_HELPER"), do: [], else: [:macos
 apple_inference_exclude =
   if System.get_env("MINGA_APPLE_INFERENCE") == "1", do: [], else: [:apple_inference]
 
-# `:overlay_clone` tests clone with the real minga-clone-tree helper, which needs
-# macOS and an APFS temporary directory. Linux reflink support depends on the
-# file system.
-overlay_clone_exclude =
-  if match?({:unix, :darwin}, :os.type()), do: [], else: [:overlay_clone]
-
 # `:distributed` tests boot a real peer node (Erlang distribution / epmd) and
 # are excluded by default. Run them with `mix test --include distributed`.
 # `:perf` tests drive timing-sensitive render-path benchmarks and print
@@ -106,7 +100,7 @@ ExUnit.start(
       swift_exclude ++
       macos_ipc_exclude ++
       apple_inference_exclude ++
-      overlay_clone_exclude ++ parser_exclude ++ c_compiler_exclude
+      parser_exclude ++ c_compiler_exclude
 )
 
 # A test that leaves `:standard_error` unregistered makes a later write by Mix kill the VM with no test result (#4289).

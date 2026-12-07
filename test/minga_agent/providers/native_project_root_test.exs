@@ -22,8 +22,7 @@ defmodule MingaAgent.Providers.NativeProjectRootTest do
     File.write!(Path.join(project, "notes.md"), "project notes\n")
     File.write!(Path.join(launch_dir, "notes.md"), "launch notes\n")
 
-    {:ok, view} = ProjectView.overlay(project)
-    on_exit(fn -> ProjectView.close(view) end)
+    {:ok, view} = ProjectView.direct(project)
 
     pid =
       start_supervised!(

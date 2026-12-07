@@ -118,6 +118,6 @@ defmodule MingaAgent.Introspection do
 
   @spec enabled_features() :: [atom()]
   defp enabled_features do
-    [:tools, :sessions, :events, :changesets, :buffer_fork]
+    [:tools, :sessions, :events]
   end
 end

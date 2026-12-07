@@ -50,7 +50,6 @@ defmodule Minga.Credo.DependencyDirectionCheck do
     "Minga.Buffer.Cursor",
     "Minga.Buffer.CursorShift",
     "Minga.Buffer.Document",
-    "Minga.Buffer.DraftOrigins",
     "Minga.Buffer.EditDelta",
     "Minga.Buffer.EditSource",
     "Minga.Buffer.FileMutation",
@@ -214,8 +213,6 @@ defmodule Minga.Credo.DependencyDirectionCheck do
   @agent_level_0_prefixes [
     "Minga.Extension.Agent",
     "MingaAgent.Branch",
-    "MingaAgent.Changeset.BudgetExhaustedEvent",
-    "MingaAgent.Changeset.MergedEvent",
     "MingaAgent.CostCalculator",
     "MingaAgent.EditBoundary",
     "MingaAgent.Event",

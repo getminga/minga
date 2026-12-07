@@ -177,7 +177,6 @@ defmodule MingaAgent.Gateway.JsonRpc do
     opts = []
     opts = if params["model"], do: [{:model, params["model"]} | opts], else: opts
     opts = if params["provider"], do: [{:provider, params["provider"]} | opts], else: opts
-    opts = if params["changeset"], do: [{:changeset, params["changeset"]} | opts], else: opts
     opts
   end
 

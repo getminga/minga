@@ -2523,52 +2523,6 @@ defmodule Minga.Buffer.Provenance do
     end
   end
 
-  @doc "Attaches original writer facts to newly published runs without changing their review group."
-  @spec attribute_publication(
-          t(),
-          group_id(),
-          [{non_neg_integer(), pos_integer(), Run.attribution()}]
-        ) :: t()
-  def attribute_publication(%__MODULE__{} = prov, _group, []), do: prov
-
-  def attribute_publication(%__MODULE__{} = prov, group, ranges) do
-    ranges
-    |> Enum.reduce(prov, fn {start, count, attribution}, acc ->
-      stop = start + count
-
-      acc =
-        acc
-        |> split_publication_at(group, start)
-        |> split_publication_at(group, stop)
-
-      tree =
-        acc.tree
-        |> RunTree.live_between(start, stop)
-        |> Enum.reduce(acc.tree, fn
-          {%Run{group: ^group} = run, _offset}, tree ->
-            RunTree.update(tree, %{run | attribution: attribution})
-
-          _other, tree ->
-            tree
-        end)
-
-      remember_fresh(%{acc | tree: tree})
-    end)
-    |> renumber_when_deep()
-  end
-
-  @spec split_publication_at(t(), group_id(), non_neg_integer()) :: t()
-  defp split_publication_at(prov, group, offset) do
-    case RunTree.at_offset(prov.tree, offset) do
-      {%Run{group: ^group} = run, start} when start < offset ->
-        {_left, _right, prov} = split_run(prov, run, offset - start)
-        prov
-
-      _other ->
-        prov
-    end
-  end
-
   @spec attribution_review(Run.t()) :: :unreviewed | :kept | :recorded
   defp attribution_review(%Run{kept?: true}), do: :kept
   defp attribution_review(%Run{group: group}) when is_integer(group), do: :unreviewed

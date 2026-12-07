@@ -819,13 +819,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
       refute File.exists?(Path.join(new, "new-file.txt"))
     end
 
-    test "a local selection opens disk content despite a remote path collision and an unpublished edit",
+    test "a local selection opens disk content despite a remote path collision",
          %{tmp_dir: dir} do
       path = project_file!(dir, "shared.txt", "local bytes")
       {state, b, _draft} = dir |> project_home() |> add_conversation("Keep my draft")
-      {:ok, view} = ProjectView.overlay(Path.dirname(path))
-      on_exit(fn -> ProjectView.close(view) end)
-      assert :ok = ProjectView.write_file(view, "shared.txt", "unpublished bytes")
 
       remote =
         start_supervised!({BufferProcess, file_path: path, storage: {:remote, node(), path}})
@@ -847,15 +844,13 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert Buffer.content(local) == "local bytes"
       assert %Window{content: {:buffer, ^local}} = active_window(opened)
       assert Buffer.content(remote) == "remote local bytes"
-      assert {:ok, "unpublished bytes"} = ProjectView.read_file(view, "shared.txt")
 
       assert :ok = Buffer.insert_text(local, "dirty ")
       events = opened.extension_surfaces.events_registry
       assert {:ok, ^local, :existing} = Buffer.acquire_file(path, events, [])
       assert {:ok, ^local} = Buffer.pid_for_file(path)
 
-      {:ok, fresh_view} = ProjectView.overlay(Path.dirname(path))
-      on_exit(fn -> ProjectView.close(fresh_view) end)
+      {:ok, fresh_view} = ProjectView.direct(Path.dirname(path))
       assert {:ok, "dirty local bytes"} = ProjectView.read_file(fresh_view, "shared.txt")
 
       assert :ok = GenServer.stop(remote)
@@ -1883,7 +1878,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert :not_found = Buffer.pid_for_file(path)
     end
 
-    test "an absent local file pane opens from disk, not a remote or staged collision",
+    test "an absent local file pane opens from disk, not a remote collision",
          %{tmp_dir: dir} do
       path = project_file!(dir, "source.txt", "local bytes")
       launch_path = project_file!(dir, "launch.txt", "launch")
@@ -1894,9 +1889,6 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert :ok = Buffer.insert_text(sibling, "dirty ")
       manual = dir |> project_home() |> manual_split(launcher, sibling)
       {conversation, b, draft} = add_conversation(manual, "Return here")
-      {:ok, view} = ProjectView.overlay(Path.dirname(path))
-      on_exit(fn -> ProjectView.close(view) end)
-      assert :ok = ProjectView.write_file(view, "source.txt", "staged bytes")
 
       remote =
         start_supervised!({BufferProcess, file_path: path, storage: {:remote, node(), path}},
@@ -1920,7 +1912,6 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert Buffer.content(sibling) == "dirty sibling"
       assert Buffer.cursor(launcher) == {0, 3}
       assert Buffer.content(remote) == "remote local bytes"
-      assert {:ok, "staged bytes"} = ProjectView.read_file(view, "source.txt")
       returned = keys(opened, " av")
       assert Conversations.focused_id(returned) == b
       assert Buffer.content(draft) == "Return here"

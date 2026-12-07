@@ -310,7 +310,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     replacement = write!(Path.join(root, "replacement.ex"))
     buffer = start_supervised!({BufferProcess, file_path: path})
     {:ok, resolved} = Minga.Project.Root.canonical_path(path)
-    {:ok, stamp} = MingaAgent.Changeset.PublicationTarget.file_stamp(resolved)
+    {:ok, stamp} = Minga.Project.WriteTarget.file_stamp(resolved)
     revision = FileMutation.revision("old_name\n", nil, {:project_view, path})
 
     assert {:error, :write_target_changed} =

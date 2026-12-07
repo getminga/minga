@@ -525,7 +525,10 @@ defmodule Minga.Buffer.MingaWriteTest do
     assert {:error, :launch_folder_changed} = ProjectView.read_file(view, "note.txt")
     assert {:error, :launch_folder_changed} = ProjectView.list_directory(view, "")
     assert {:error, :launch_folder_changed} = ProjectView.prepare_working_dir(view)
-    assert {:error, :launch_folder_changed} = ProjectView.delete_file(view, "note.txt")
+
+    assert {:error, :launch_folder_changed} =
+             ProjectView.conditional_mutate(view, "note.txt", expected, :delete)
+
     assert File.read!(path) == "not the requested checkout\n"
   end
 

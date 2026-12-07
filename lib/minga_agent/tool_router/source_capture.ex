@@ -11,10 +11,7 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
   alias MingaAgent.ArtifactStore
   alias MingaAgent.ArtifactStore.CaptureSpec
   alias Minga.Buffer
-  alias Minga.Buffer.Fork
-  alias MingaAgent.Changeset
   alias MingaAgent.ProjectView
-  alias MingaAgent.ProjectView.PathResolver
   alias MingaAgent.ProjectView.Source
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Limitation
@@ -145,49 +142,13 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
     :exit, reason -> {:error, {:project_view_unavailable, reason}}
   end
 
-  defp snapshot(%Context{fork_store: store} = context, path, opts) when is_pid(store) do
-    case MingaAgent.ToolRouter.claim_owner(context, path) do
-      {:ok, {:fork, fork}} ->
-        owner_snapshot({:fork, fork}, :fork, path, opts)
-
-      {:ok, {:changeset, changeset}} ->
-        changeset_snapshot(changeset, path, opts)
-
-      :not_found ->
-        snapshot_changeset_or_direct(context, path, opts)
-
-      {:error, _} = error ->
-        error
-    end
-  catch
-    :exit, reason -> {:error, {:source_unavailable, reason}}
-  end
-
-  defp snapshot(%Context{} = context, path, opts),
-    do: snapshot_changeset_or_direct(context, path, opts)
-
-  @spec snapshot_changeset_or_direct(Context.t(), String.t(), capture_opts()) :: snapshot_result()
-  defp snapshot_changeset_or_direct(%Context{changeset: changeset}, path, opts)
-       when is_pid(changeset) do
-    changeset_snapshot(changeset, path, opts)
-  catch
-    :exit, reason -> {:error, {:changeset_unavailable, reason}}
-  end
-
-  defp snapshot_changeset_or_direct(%Context{}, path, opts) do
+  defp snapshot(%Context{}, path, opts) do
     case Buffer.pid_for_file(path) do
       {:ok, buffer} -> owner_snapshot({:buffer, buffer}, :buffer, path, opts)
       :not_found -> disk_snapshot(path, opts)
     end
   catch
     :exit, reason -> {:error, {:buffer_lookup_failed, reason}}
-  end
-
-  @spec changeset_snapshot(pid(), String.t(), capture_opts()) :: snapshot_result()
-  defp changeset_snapshot(changeset, path, opts) do
-    with {:ok, relative_path} <- normalize_changeset_path(changeset, path) do
-      owner_snapshot({:changeset, changeset, relative_path}, :changeset, path, opts)
-    end
   end
 
   @spec owner_snapshot(owner(), Revision.source_kind(), String.t(), capture_opts()) ::
@@ -197,9 +158,6 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
 
   defp owner_snapshot(owner, kind, id, opts) do
     case read_owner_prefix(owner, 12) do
-      {:ok, {:disk, open_path}, version} ->
-        disk_snapshot(open_path, opts, kind, id, visible_generation(kind, version))
-
       {:ok, {:memory, sample, complete?}, version} ->
         with :ok <- preflight_image_sample(sample, id, image_delivery(opts)) do
           select_owner_snapshot(owner, kind, id, opts, sample, complete?, version)
@@ -252,7 +210,6 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
          :ok <- coherent_generation(version, final_version, id) do
       memory_full_snapshot(bytes, kind, id, visible_generation(kind, final_version))
     else
-      {:ok, {:disk, _path}, _version} -> {:error, {:source_changed_during_capture, id}}
       {:error, _reason} = error -> error
     end
   end
@@ -274,7 +231,6 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
       status = if complete?, do: :complete, else: {:incomplete, :capture_byte_limit}
       {:ok, snapshot(selected, status, range, kind, id, visible_generation(kind, final_version))}
     else
-      {:ok, {:disk, _path}, _version} -> {:error, {:source_changed_during_capture, id}}
       {:error, _reason} = error -> error
     end
   end
@@ -289,7 +245,7 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
   defp visible_generation(_kind, version), do: version
 
   @spec read_owner_prefix(owner(), pos_integer()) ::
-          MingaAgent.Changeset.SourceRead.prefix_result()
+          {:ok, {:memory, binary(), boolean()}, non_neg_integer()} | {:error, term()}
   defp read_owner_prefix({:buffer, pid}, max_bytes) do
     {bytes, version, complete?} = Buffer.content_prefix_with_version(pid, max_bytes)
     {:ok, {:memory, bytes, complete?}, version}
@@ -297,23 +253,10 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
     :exit, reason -> {:error, {:buffer_unavailable, reason}}
   end
 
-  defp read_owner_prefix({:fork, pid}, max_bytes) do
-    case Fork.content_prefix_with_version(pid, max_bytes) do
-      {bytes, version, complete?} -> {:ok, {:memory, bytes, complete?}, version}
-      {:error, _} = error -> error
-    end
-  catch
-    :exit, reason -> {:error, {:fork_unavailable, reason}}
-  end
-
-  defp read_owner_prefix({:changeset, pid, path}, max_bytes) do
-    Changeset.read_source_prefix_with_version(pid, path, max_bytes)
-  catch
-    :exit, reason -> {:error, {:changeset_unavailable, reason}}
-  end
-
   @spec read_owner_lines(owner(), non_neg_integer(), pos_integer(), pos_integer()) ::
-          MingaAgent.Changeset.SourceRead.lines_result()
+          {:ok, {:memory, binary(), non_neg_integer(), non_neg_integer(), boolean()},
+           non_neg_integer()}
+          | {:error, term()}
   defp read_owner_lines({:buffer, pid}, start, count, max_bytes) do
     {bytes, selected_count, total, version, complete?} =
       Buffer.content_on_lines_with_version(pid, start, count, max_bytes)
@@ -321,24 +264,6 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
     {:ok, {:memory, bytes, selected_count, total, complete?}, version}
   catch
     :exit, reason -> {:error, {:buffer_unavailable, reason}}
-  end
-
-  defp read_owner_lines({:fork, pid}, start, count, max_bytes) do
-    case Fork.content_on_lines_with_version(pid, start, count, max_bytes) do
-      {bytes, selected_count, total, version, complete?} ->
-        {:ok, {:memory, bytes, selected_count, total, complete?}, version}
-
-      {:error, _} = error ->
-        error
-    end
-  catch
-    :exit, reason -> {:error, {:fork_unavailable, reason}}
-  end
-
-  defp read_owner_lines({:changeset, pid, path}, start, count, max_bytes) do
-    Changeset.read_source_lines_with_version(pid, path, start, count, max_bytes)
-  catch
-    :exit, reason -> {:error, {:changeset_unavailable, reason}}
   end
 
   @spec memory_full_snapshot(
@@ -1183,14 +1108,6 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
   defp range!(kind, unit, start, count, total) do
     {:ok, range} = Range.new(kind, unit, start, count, total)
     range
-  end
-
-  @spec normalize_changeset_path(pid(), String.t()) ::
-          {:ok, String.t()} | {:error, :path_traversal}
-  defp normalize_changeset_path(changeset, path) do
-    changeset
-    |> Changeset.project_root()
-    |> PathResolver.logical_path(path)
   end
 
   @spec disk_error(String.t(), term()) :: String.t()

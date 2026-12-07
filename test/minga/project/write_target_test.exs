@@ -1,11 +1,11 @@
-defmodule MingaAgent.Changeset.PublicationTargetTest do
+defmodule Minga.Project.WriteTargetTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer.Persistence.SystemFileSystem
-  alias MingaAgent.Changeset.PublicationTarget
+  alias Minga.Project.WriteTarget
 
   @moduletag :tmp_dir
-  @publication {SystemFileSystem, []}
+  @file_system {SystemFileSystem, []}
 
   setup %{tmp_dir: dir} do
     project = Path.join(dir, "project")
@@ -22,18 +22,18 @@ defmodule MingaAgent.Changeset.PublicationTargetTest do
     File.ln_s!("../../outside", Path.join(project, "sub/a"))
 
     assert {:error, :outside_project_root} =
-             PublicationTarget.write_path(project, "sub/a/x", @publication)
+             WriteTarget.write_path(project, "sub/a/x", @file_system)
 
     assert {:error, :outside_project_root} =
-             PublicationTarget.remove_path(project, "sub/a/x", @publication)
+             WriteTarget.remove_path(project, "sub/a/x", @file_system)
   end
 
   test "reports a symlink loop as :eloop", %{project: project} do
     File.ln_s!("b", Path.join(project, "a"))
     File.ln_s!("a", Path.join(project, "b"))
 
-    assert {:error, :eloop} = PublicationTarget.write_path(project, "a", @publication)
-    assert {:error, :eloop} = PublicationTarget.remove_path(project, "a", @publication)
+    assert {:error, :eloop} = WriteTarget.write_path(project, "a", @file_system)
+    assert {:error, :eloop} = WriteTarget.remove_path(project, "a", @file_system)
   end
 
   test "does not treat a sibling sharing the root's name prefix as inside", %{
@@ -47,10 +47,10 @@ defmodule MingaAgent.Changeset.PublicationTargetTest do
     File.ln_s!("../project2", Path.join(project, "prefix_dir"))
 
     assert {:error, :outside_project_root} =
-             PublicationTarget.write_path(project, "prefix", @publication)
+             WriteTarget.write_path(project, "prefix", @file_system)
 
     assert {:error, :outside_project_root} =
-             PublicationTarget.write_path(project, "prefix_dir/x", @publication)
+             WriteTarget.write_path(project, "prefix_dir/x", @file_system)
 
     assert File.read!(Path.join(dir, "project2/x")) == "sibling"
   end
@@ -64,13 +64,13 @@ defmodule MingaAgent.Changeset.PublicationTargetTest do
     File.ln_s!(project, root_link)
     File.ln_s!(Path.join(root_link, "sub"), Path.join(project, "via_root_link"))
 
-    assert {:ok, target} = PublicationTarget.write_path(root_link, "sub/file.txt", @publication)
+    assert {:ok, target} = WriteTarget.write_path(root_link, "sub/file.txt", @file_system)
     assert target == Path.join(real_project, "sub/file.txt")
 
     assert {:ok, ^target} =
-             PublicationTarget.write_path(root_link, "via_root_link/file.txt", @publication)
+             WriteTarget.write_path(root_link, "via_root_link/file.txt", @file_system)
 
-    assert {:ok, entry} = PublicationTarget.remove_path(root_link, "sub/file.txt", @publication)
+    assert {:ok, entry} = WriteTarget.remove_path(root_link, "sub/file.txt", @file_system)
     assert entry == target
   end
 
@@ -81,7 +81,7 @@ defmodule MingaAgent.Changeset.PublicationTargetTest do
     File.ln_s!(outside, Path.join(project, "out"))
 
     assert {:error, :outside_project_root} =
-             PublicationTarget.write_path(project, "out/new/deeper/file.txt", @publication)
+             WriteTarget.write_path(project, "out/new/deeper/file.txt", @file_system)
 
     refute File.exists?(Path.join(outside, "new"))
   end
@@ -91,14 +91,14 @@ defmodule MingaAgent.Changeset.PublicationTargetTest do
     real_project: real_project
   } do
     assert {:ok, target} =
-             PublicationTarget.write_path(project, "sub/new/deeper/file.txt", @publication)
+             WriteTarget.write_path(project, "sub/new/deeper/file.txt", @file_system)
 
     assert target == Path.join(real_project, "sub/new/deeper/file.txt")
   end
 
   test "refuses removal paths whose final name is not an entry", %{project: project} do
     for path <- ["", ".", "..", "sub/.", "sub/.."] do
-      assert {:error, :invalid_path} = PublicationTarget.remove_path(project, path, @publication),
+      assert {:error, :invalid_path} = WriteTarget.remove_path(project, path, @file_system),
              "expected #{inspect(path)} to be refused"
     end
 
@@ -121,7 +121,7 @@ defmodule MingaAgent.Changeset.PublicationTargetTest do
         real_path = Path.join(real_project, "sub/file.txt")
 
         assert {:ok, {"sub/file.txt", ^real_path}} =
-                 PublicationTarget.relative_path(root_link, path, @publication),
+                 WriteTarget.relative_path(root_link, path, @file_system),
                "expected #{inspect(path)} to resolve inside the project"
       end
     end
@@ -139,13 +139,13 @@ defmodule MingaAgent.Changeset.PublicationTargetTest do
             project
           ] do
         assert {:error, :outside_project_root} =
-                 PublicationTarget.relative_path(project, path, @publication),
+                 WriteTarget.relative_path(project, path, @file_system),
                "expected #{inspect(path)} to be refused"
       end
 
       for path <- ["sub/file.txt", "untitled:Untitled-1"] do
         assert {:error, :invalid_path} =
-                 PublicationTarget.relative_path(project, path, @publication)
+                 WriteTarget.relative_path(project, path, @file_system)
       end
     end
   end

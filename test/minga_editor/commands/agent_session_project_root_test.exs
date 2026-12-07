@@ -49,7 +49,6 @@ defmodule MingaEditor.Commands.AgentSessionProjectRootTest do
     assert {:ok, %{project_root: ^project, project_view: %ProjectView{} = view}} =
              RecordingProvider.get_state(Session.get_provider(session))
 
-    on_exit(fn -> ProjectView.close(view) end)
     assert view.project_root == project
     assert ProjectView.read_file(view, "notes.md") == {:ok, "project notes\n"}
   end

@@ -12,7 +12,6 @@ pure_prefixes = [
   "Minga.Buffer.Cursor",
   "Minga.Buffer.CursorShift",
   "Minga.Buffer.Document",
-  "Minga.Buffer.DraftOrigins",
   "Minga.Buffer.EditDelta",
   "Minga.Buffer.EditSource",
   "Minga.Buffer.FileMutation",

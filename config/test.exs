@@ -41,11 +41,6 @@ config :minga, parser_pool_size: 1
 # Tests that must really kill a parser select Minga.Parser.OsProcess.System with the :os_process option.
 config :minga, parser_os_process: Minga.Test.ParserOsProcessStub
 
-# Agent overlays link installed JavaScript packages instead of cloning them
-# with the minga-clone-tree helper, so async tests never spawn it. Clone tests
-# pick a cloner explicitly.
-config :minga, overlay_cloner: MingaAgent.Test.Overlay.UnsupportedCloner
-
 # A root a test registers answers project searches from memory, so concurrent tests never spawn ripgrep for it.
 config :minga, project_search_module: Minga.Test.ProjectSearchStub
 

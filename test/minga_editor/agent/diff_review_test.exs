@@ -15,21 +15,6 @@ defmodule MingaEditor.Agent.DiffReviewTest do
     assert DiffReview.new("empty.txt", :absent, :absent) == nil
   end
 
-  test "adjacent merge conflicts can be decided independently without changing resolved context" do
-    review =
-      DiffReview.from_merge_conflicts("conflict.ex", [
-        {:resolved, ["preserved"]},
-        {:conflict, ["新增"], []},
-        {:conflict, [], ["親"]},
-        {:resolved, ["tail", ""]}
-      ])
-
-    resolved = review |> DiffReview.accept_current() |> DiffReview.reject_current()
-
-    assert DiffReview.resolved?(resolved)
-    assert DiffReview.materialized_lines(resolved) == ["preserved", "新增", "親", "tail", ""]
-  end
-
   describe "new/3" do
     test "returns nil when content is identical" do
       assert DiffReview.new("foo.ex", "hello\nworld\n", "hello\nworld\n") == nil
@@ -215,9 +200,12 @@ defmodule MingaEditor.Agent.DiffReviewTest do
 
   test "manual navigation wraps in either direction and uses the neighbor when all are resolved" do
     review =
-      DiffReview.from_merge_conflicts(
+      DiffReview.from_hunks(
         "f.ex",
-        Enum.map(["A", "B", "C", "D"], &{:conflict, [&1], ["old"]})
+        "A\nB\nC\nD",
+        Enum.map(0..3, fn index ->
+          %{hunk(:modified, index, 1, ["old"]) | old_start: index}
+        end)
       )
 
     review =
@@ -757,12 +745,10 @@ defmodule MingaEditor.Agent.DiffReviewTest do
 
   @spec tied_deletion_review() :: DiffReview.t()
   defp tied_deletion_review do
-    DiffReview.from_merge_conflicts("f.ex", [
-      {:resolved, ["p"]},
-      {:conflict, [], ["A"]},
-      {:conflict, [], ["B"]},
-      {:conflict, ["N"], ["C"]},
-      {:resolved, ["t", ""]}
+    DiffReview.from_hunks("f.ex", "p\nN\nt\n", [
+      %{hunk(:deleted, 1, 0, ["A"]) | old_start: 1},
+      %{hunk(:deleted, 1, 0, ["B"]) | old_start: 2},
+      %{hunk(:modified, 1, 1, ["C"]) | old_start: 3}
     ])
   end
 

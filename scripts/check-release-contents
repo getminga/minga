@@ -181,9 +181,6 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
         raise ValueError("Unexpected source in packaged extensions")
     required_native = [erts / "bin/beam.smp"]
     helpers = ["minga-renderer-go", "minga-parser", "minga-hook-runner", "minga-shell-output-reader"]
-    # Packages built from past source commits predate the overlay clone helper.
-    if (source_tree / "zig/src/clone_tree_main.zig").is_file():
-        helpers.append("minga-clone-tree")
     if (source_tree / "zig/src/lsp_guard.c").is_file():
         helpers.append("minga-lsp-guard")
     if (source_tree / "zig/src/run_main.zig").is_file():

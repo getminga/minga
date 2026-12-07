@@ -859,29 +859,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @doc "Applies a conditional review mutation only while the displayed Session target is current."
-  @spec apply_review_mutation(
-          ConnectionTarget.t(),
-          MingaAgent.ProjectView.t(),
-          String.t(),
-          MingaAgent.ProjectView.Source.t(),
-          Minga.Buffer.FileMutation.expectation(),
-          Minga.Buffer.FileMutation.operation()
-        ) :: :ok | {:error, term()}
-  def apply_review_mutation(
-        %ConnectionTarget{session: session} = target,
-        view,
-        path,
-        source,
-        revision,
-        operation
-      ) do
-    GenServer.call(
-      session,
-      {:apply_review_mutation, target, view, path, source, revision, operation}
-    )
-  end
-
   @doc "Returns attributed mutation counts per changed file in the targeted session."
   @spec changed_file_counts(ConnectionTarget.t()) ::
           {:ok, %{String.t() => pos_integer()}} | {:error, :stale_target}
@@ -2563,27 +2540,6 @@ defmodule MingaAgent.Session do
            {:ok, before_side, after_side} <- FileChange.cumulative_sides(state.file_changes, path),
            {:ok, store} <- ensure_artifact_store(state) do
         {:ok, store, before_side, after_side}
-      end
-
-    {:reply, result, state}
-  end
-
-  def handle_call(
-        {:apply_review_mutation, target, view, path, source, revision, operation},
-        _from,
-        state
-      ) do
-    result =
-      with :ok <- validate_connection_target(state, target),
-           {:ok, _receipt} <-
-             MingaAgent.ProjectView.Overlay.conditional_review_mutate(
-               view,
-               path,
-               source,
-               revision,
-               operation
-             ) do
-        :ok
       end
 
     {:reply, result, state}

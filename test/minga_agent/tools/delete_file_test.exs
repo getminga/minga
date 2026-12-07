@@ -2,7 +2,6 @@ defmodule MingaAgent.Tools.DeleteFileTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
-  alias MingaAgent.Changeset
   alias MingaAgent.ProjectView
   alias MingaAgent.Test.RetainedContextFixture
   alias MingaAgent.Tool.Context
@@ -13,72 +12,60 @@ defmodule MingaAgent.Tools.DeleteFileTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: root} = tags do
+  setup %{tmp_dir: root} do
     path = Path.join(root, "delete.txt")
     File.write!(path, "gone soon")
     retained = RetainedContextFixture.new(root, "delete-file")
 
-    opts =
-      case Map.get(tags, :route, :changeset) do
-        :changeset ->
-          [changeset: start_supervised!({Changeset.Server, project_root: root})]
+    {:ok, view} = ProjectView.direct(root)
 
-        :overlay ->
-          {:ok, view} = ProjectView.overlay(root)
-          on_exit(fn -> ProjectView.close(view) end)
-          [project_view: view]
-      end
+    context =
+      Context.new(project_root: root, artifact_store: retained.artifact_store, project_view: view)
 
-    context = Context.new([project_root: root, artifact_store: retained.artifact_store] ++ opts)
     %{context: context, path: path}
   end
 
-  for route <- [:changeset, :overlay] do
-    @tag route: route
-    test "deletes only the matching revision in the owned #{route} view", ctx do
-      revision = full_revision(ctx.context)
+  test "deletes only the matching revision in the live project view", ctx do
+    revision = full_revision(ctx.context)
 
-      assert {:ok, _} =
-               call(ctx.context, "delete_file", %{
-                 "path" => "delete.txt",
-                 "expected_revision" => revision
-               })
+    assert {:ok, _} =
+             call(ctx.context, "delete_file", %{
+               "path" => "delete.txt",
+               "expected_revision" => revision
+             })
 
-      assert {:error, _} = Context.read_file(ctx.context, ctx.path)
-      assert File.read!(ctx.path) == "gone soon"
+    refute File.exists?(ctx.path)
 
-      assert {:error, _} =
-               call(ctx.context, "delete_file", %{
-                 "path" => "delete.txt",
-                 "expected_revision" => revision
-               })
-    end
+    assert {:error, _} =
+             call(ctx.context, "delete_file", %{
+               "path" => "delete.txt",
+               "expected_revision" => revision
+             })
+  end
 
-    @tag route: route
-    test "stale #{route} deletion cannot remove newer content", ctx do
-      revision = full_revision(ctx.context)
+  test "stale deletion cannot remove newer content", ctx do
+    revision = full_revision(ctx.context)
 
-      assert {:ok, _} =
-               call(ctx.context, "write_file", %{
-                 "path" => "delete.txt",
-                 "mode" => "replace",
-                 "content" => "newer content",
-                 "expected_revision" => revision
-               })
+    assert {:ok, _} =
+             call(ctx.context, "write_file", %{
+               "path" => "delete.txt",
+               "mode" => "replace",
+               "content" => "newer content",
+               "expected_revision" => revision
+             })
 
-      newer = full_revision(ctx.context)
+    newer = full_revision(ctx.context)
 
-      assert {:error, message} =
-               call(ctx.context, "delete_file", %{
-                 "path" => "delete.txt",
-                 "expected_revision" => revision
-               })
+    assert {:error, message} =
+             call(ctx.context, "delete_file", %{
+               "path" => "delete.txt",
+               "expected_revision" => revision
+             })
 
-      assert message =~ "stale revision"
-      assert full_revision(ctx.context) == newer
-      assert {:ok, "newer content"} = Context.read_file(ctx.context, ctx.path)
-      assert File.read!(ctx.path) == "gone soon"
-    end
+    assert message =~ "stale revision"
+    assert full_revision(ctx.context) == newer
+    assert {:ok, "newer content"} = Context.read_file(ctx.context, ctx.path)
+    assert File.read!(ctx.path) == "newer content"
   end
 
   test "deletion requires a revision and rejects absent", ctx do
@@ -138,7 +125,6 @@ defmodule MingaAgent.Tools.DeleteFileTest do
     File.ln_s!("delete.txt", alias_path)
     buffer = start_supervised!({Buffer.Process, file_path: ctx.path})
     {:ok, view} = ProjectView.direct(root)
-    on_exit(fn -> ProjectView.close(view) end)
 
     context =
       Context.new(

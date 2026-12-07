@@ -23,7 +23,6 @@ defmodule MingaAgent.ProjectView.DirectLiveEditTest do
     root = Path.join(dir, "project")
     File.mkdir_p!(Path.join(root, "lib"))
     {:ok, view} = ProjectView.direct(root)
-    on_exit(fn -> ProjectView.close(view) end)
     %{root: root, view: ProjectView.attribute(view, @source)}
   end
 
@@ -88,8 +87,6 @@ defmodule MingaAgent.ProjectView.DirectLiveEditTest do
 
     refute File.exists?(created)
 
-    assert {:ok, [%{path: "lib/new.ex", kind: :deleted}]} = ProjectView.diff(ctx.view)
-    assert :ok = ProjectView.promote(ctx.view, :project_root)
     assert {:ok, ctx.root} == ProjectView.prepare_working_dir(ctx.view)
   end
 
@@ -187,7 +184,7 @@ defmodule MingaAgent.ProjectView.DirectLiveEditTest do
   test "the tool router with a direct view edits through buffers the same way", ctx do
     path = write(ctx.root, "lib/routed.ex", "one\n")
     task = holder()
-    router = ToolRouter.context(ctx.view, nil, nil)
+    router = ToolRouter.context(ctx.view)
 
     assert {:ok, %Receipt{after: "ONE\n"}} =
              ToolRouter.conditional_mutate(
@@ -210,7 +207,7 @@ defmodule MingaAgent.ProjectView.DirectLiveEditTest do
        ctx do
     path = write(ctx.root, "lib/read.ex", "one\ntwo\n")
     task = holder()
-    router = ToolRouter.context(ctx.view, nil, nil)
+    router = ToolRouter.context(ctx.view)
 
     assert {:ok, _receipt} =
              mutate(ctx.view, "lib/read.ex", {:edit, [{"two", "TWO"}]}, lease_holder: task)

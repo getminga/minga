@@ -17,14 +17,14 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
   alias Minga.LSP.PositionEncoding
   alias Minga.LSP.TextEdit
   alias Minga.LSP.WorkspaceEdit.Document
-  alias MingaAgent.Changeset.PublicationTarget
+  alias Minga.Project.WriteTarget
   alias MingaAgent.ProjectView
   alias MingaAgent.Session
   alias MingaAgent.Tool.Context
   alias MingaAgent.ToolRouter
 
   @typep target :: {Document.t(), {String.t(), String.t()}}
-  @typep closed_files :: %{String.t() => {PublicationTarget.stamp(), binary()}}
+  @typep closed_files :: %{String.t() => {WriteTarget.stamp(), binary()}}
   @opaque replay :: %{
             targets: MapSet.t({String.t(), String.t()}),
             open: Client.workspace_baselines(),
@@ -32,8 +32,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
           }
 
   @typep plan ::
-           {:write, ProjectView.Backend.planned_target(), String.t(),
-            [FileMutation.replacement()]}
+           {:write, ProjectView.planned_target(), String.t(), [FileMutation.replacement()]}
            | {:error, term()}
            | :unchanged
   @type result :: %{
@@ -181,7 +180,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
   end
 
   @spec capture_closed_file(String.t()) ::
-          {:ok, {PublicationTarget.stamp(), binary()}} | {:error, String.t()}
+          {:ok, {WriteTarget.stamp(), binary()}} | {:error, String.t()}
   defp capture_closed_file(path) do
     case read_stable_file(path) do
       {:ok, stamp, bytes} ->
@@ -196,11 +195,11 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
   end
 
   @spec read_stable_file(String.t()) ::
-          {:ok, PublicationTarget.stamp(), binary()} | {:error, term()}
+          {:ok, WriteTarget.stamp(), binary()} | {:error, term()}
   defp read_stable_file(path) do
-    with {:ok, stamp} <- PublicationTarget.file_stamp(path),
+    with {:ok, stamp} <- WriteTarget.file_stamp(path),
          {:ok, bytes} <- File.read(path),
-         {:ok, ^stamp} <- PublicationTarget.file_stamp(path) do
+         {:ok, ^stamp} <- WriteTarget.file_stamp(path) do
       {:ok, stamp, bytes}
     else
       {:ok, _changed} -> {:error, :write_target_changed}
@@ -213,7 +212,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
   defp contain(documents, root) do
     {targets, errors} =
       Enum.reduce(documents, {[], []}, fn document, {targets, errors} ->
-        case PublicationTarget.relative_path(root, document.path, @file_system) do
+        case WriteTarget.relative_path(root, document.path, @file_system) do
           {:ok, paths} -> {[{document, paths} | targets], errors}
           {:error, reason} -> {targets, [line(document.path, containment_error(reason)) | errors]}
         end
@@ -225,7 +224,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
     end
   end
 
-  @spec containment_error(PublicationTarget.error()) :: String.t()
+  @spec containment_error(WriteTarget.error()) :: String.t()
   defp containment_error(:outside_project_root), do: "outside the project root"
   defp containment_error(:invalid_path), do: "not a file path inside the project"
   defp containment_error(reason), do: "could not resolve the path: #{inspect(reason)}"
@@ -270,7 +269,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
   end
 
   @spec baseline(Document.t(), String.t(), Client.workspace_baselines(), closed_files()) ::
-          {:ok, binary(), pid() | nil, PublicationTarget.stamp()} | {:error, term()}
+          {:ok, binary(), pid() | nil, WriteTarget.stamp()} | {:error, term()}
   defp baseline(%Document{uri: uri, version: nil}, path, _observed, closed)
        when is_map_key(closed, uri) do
     {stamp, bytes} = Map.fetch!(closed, uri)
@@ -297,7 +296,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplier do
                  text.version,
                  text.sequence
                ),
-             {:ok, stamp} <- PublicationTarget.file_stamp(path),
+             {:ok, stamp} <- WriteTarget.file_stamp(path),
              do: {:ok, text.content, buffer, stamp}
 
       {{:error, :ambiguous_file_owner} = error, _} ->

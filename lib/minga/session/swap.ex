@@ -75,7 +75,7 @@ defmodule Minga.Session.Swap do
           optional(:pending) => checkpoint() | nil
         }
 
-  # The largest text a review record keeps, the limit staged drafts used.
+  # The largest text a review record keeps.
   @max_text_bytes 64 * 1024 * 1024
 
   @typedoc "Incarnation, generation and written time in microseconds."

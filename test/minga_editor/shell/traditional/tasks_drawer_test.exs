@@ -217,7 +217,6 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       end)
 
     assert {:ok, %{session: session}} = Conversations.fetch(state, session_id)
-    view = :sys.get_state(session).provider.opts[:project_view]
     :ok = Session.subscribe(session)
     ScriptedProvider.continue(provider)
     assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 5_000
@@ -230,10 +229,12 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert_receive {:scripted_provider_prompt, ordinary, "ordinary"}, 5_000
     ScriptedProvider.continue(ordinary)
 
-    view_down = Process.monitor(view.ref)
     assert :ok = SessionManager.stop_session_by_pid(manager, session)
-    assert_receive {:DOWN, ^view_down, :process, _, :normal}, 5_000
-    :sys.get_state(manager)
+
+    wait_until(ctx, fn state ->
+      not Map.has_key?(state.agent_connection.task_receipts.live, session_id)
+    end)
+
     assert {:ok, %{state: :starting}} = submit(ctx, launch, "Second note.txt", 2)
     assert_receive {:scripted_provider_prompt, after_release, "Second note.txt"}, 5_000
     ScriptedProvider.continue(after_release)
@@ -249,16 +250,15 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     original = editor_state(ctx).conversations
 
     for n <- 1..3 do
-      {handle, down} =
+      handle =
         with_manager_paused(manager, fn ->
           assert {:ok, %{handle: handle, state: :starting}} =
                    submit(ctx, launch, "Read note.txt", n)
 
-          start = pending_start(ctx)
-          {handle, Process.monitor(start.project_view.ref)}
+          handle
         end)
 
-      assert_receive {:DOWN, ^down, :process, _, :normal}, 5_000
+      wait_until(ctx, &(map_size(&1.agent_connection.session_starts) == 0))
       assert {:ok, %{state: :failed}} = GenServer.call(ctx.editor, {:task_mcp_read, handle})
       assert editor_state(ctx).conversations == original
     end
@@ -277,7 +277,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     {:ok, _blocker} = DynamicSupervisor.start_child(children, {Agent, fn -> nil end})
     fill_task_slots(ctx.editor)
 
-    {handle, id, down} =
+    {handle, id} =
       with_manager_paused(manager, fn ->
         assert {:ok, %{handle: handle, state: :starting}} =
                  submit(ctx, launch, "Read note.txt", 1)
@@ -288,28 +288,26 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
         prompt = editor_state(ctx).workspace.agent_ui.panel.prompt_buffer
         :ok = Minga.Buffer.replace_content(prompt, "My unsent note.txt draft", :user)
         :sys.replace_state(ctx.editor, &ConversationWorkflow.close_visible/1)
-        {handle, id, Process.monitor(start.project_view.ref)}
+        {handle, id}
       end)
 
-    assert_receive {:DOWN, ^down, :process, _, :normal}, 5_000
+    wait_until(ctx, &(map_size(&1.agent_connection.session_starts) == 0))
     assert {:ok, %{state: :failed}} = GenServer.call(ctx.editor, {:task_mcp_read, handle})
     assert {:error, :live_capacity} = submit(ctx, launch, "Another note.txt task", 2)
     assert {:ok, %{ui: ui}} = Conversations.fetch(editor_state(ctx), id)
     assert PromptBuffer.prompt_text(ui) == "My unsent note.txt draft"
     assert UIState.start_remedy(ui) == :retry
 
-    retry_down =
-      with_manager_paused(manager, fn ->
-        :sys.replace_state(ctx.editor, fn state ->
-          state |> ConversationWorkflow.open(id) |> AgentSession.retry_start()
-        end)
-
-        retry = pending_start(ctx)
-        assert retry.workspace == id
-        Process.monitor(retry.project_view.ref)
+    with_manager_paused(manager, fn ->
+      :sys.replace_state(ctx.editor, fn state ->
+        state |> ConversationWorkflow.open(id) |> AgentSession.retry_start()
       end)
 
-    assert_receive {:DOWN, ^retry_down, :process, _, :normal}, 5_000
+      retry = pending_start(ctx)
+      assert retry.workspace == id
+    end)
+
+    wait_until(ctx, &(map_size(&1.agent_connection.session_starts) == 0))
 
     assert PromptBuffer.prompt_text(editor_state(ctx).workspace.agent_ui) ==
              "My unsent note.txt draft"
@@ -324,18 +322,17 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     %{ctx: ctx, launch: launch, manager: manager} = task_editor(dir)
     fill_task_slots(ctx.editor)
 
-    {id, down} =
+    id =
       with_manager_paused(manager, fn ->
         assert {:ok, %{handle: handle}} = submit(ctx, launch, "Late note.txt", 1)
         start = pending_start(ctx)
         send(ctx.editor, {:agent_session_start_timeout, start.token})
         assert {:ok, %{state: :failed}} = GenServer.call(ctx.editor, {:task_mcp_read, handle})
         assert {:error, :live_capacity} = submit(ctx, launch, "Fresh note.txt", 2)
-        {start.workspace, Process.monitor(start.project_view.ref)}
+        start.workspace
       end)
 
-    assert_receive {:DOWN, ^down, :process, _, :normal}, 5_000
-    :sys.get_state(manager)
+    wait_until(ctx, &(map_size(&1.agent_connection.session_starts) == 0))
     assert :error = Conversations.fetch(editor_state(ctx), id)
     assert {:ok, %{state: :starting}} = submit(ctx, launch, "Fresh note.txt", 2)
     assert_receive {:scripted_provider_prompt, provider, "Fresh note.txt"}, 5_000

@@ -6,8 +6,6 @@ defmodule MingaEditor.StartupDirectoryTest do
   # The legacy-path regression gives startup a private XDG data directory.
   use Minga.Test.EditorCase, async: false
 
-  alias Minga.Session.StagedDraft
-  alias Minga.Session.StagedDrafts
   alias MingaEditor.Startup
 
   @moduletag :tmp_dir
@@ -66,21 +64,29 @@ defmodule MingaEditor.StartupDirectoryTest do
     end)
 
     System.put_env("XDG_DATA_HOME", dir)
-    store = StagedDrafts.dir()
+    store = Path.join(dir, "minga/staged_drafts")
     relative = "review.txt"
     file = Path.join(root, relative)
     File.write!(file, "original\n")
 
-    assert :ok =
-             StagedDrafts.write(
-               root,
-               "old-view",
-               1,
-               StagedDraft.new(relative, "original\n", "staged\n")
-             )
+    draft = Path.join(store, "project/view/path.json")
+    File.mkdir_p!(Path.dirname(draft))
 
-    draft = StagedDrafts.draft_file(root, "old-view", relative)
-    saved_bytes = File.read!(draft)
+    saved_bytes =
+      JSON.encode!(%{
+        "format" => "minga-staged-draft",
+        "version" => 1,
+        "project_root" => Base.encode64(root),
+        "view_id" => Base.encode64("old-view"),
+        "workspace_id" => 1,
+        "path" => Base.encode64(relative),
+        "base" => Base.encode64("original\n"),
+        "base_sha256" => :crypto.hash(:sha256, "original\n") |> Base.encode16(case: :lower),
+        "deleted" => false,
+        "content" => Base.encode64("staged\n")
+      })
+
+    File.write!(draft, saved_bytes)
 
     ctx = start_editor("original\n", file_path: file, project_root: root, rendering: :disabled)
     send(ctx.editor, {:minga_input, {:ready, ctx.width, ctx.height}})

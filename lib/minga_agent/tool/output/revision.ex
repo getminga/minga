@@ -4,9 +4,10 @@ defmodule MingaAgent.Tool.Output.Revision do
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.Tool.Output.Reference
 
-  @type source_kind :: :disk | :buffer | :fork | :changeset | :project_view | :query_snapshot
+  @type source_kind :: :disk | :buffer | :project_view | :query_snapshot
+  @type historical_source_kind :: :fork | :changeset
   @type t :: %__MODULE__{
-          source_kind: source_kind(),
+          source_kind: source_kind() | historical_source_kind(),
           source_id: String.t(),
           scope: Range.t(),
           generation: non_neg_integer() | nil,
@@ -19,6 +20,15 @@ defmodule MingaAgent.Tool.Output.Revision do
   @doc "Builds a revision from the captured content digest and an atomic source generation, when available."
   @spec new(keyword()) :: {:ok, t()} | {:error, :invalid_revision}
   def new(attrs) when is_list(attrs) do
+    case Keyword.get(attrs, :source_kind) do
+      kind when kind in [:disk, :buffer, :project_view, :query_snapshot] -> restore(attrs)
+      _ -> {:error, :invalid_revision}
+    end
+  end
+
+  @doc "Restores a persisted revision, including historical source kinds that no longer produce live revisions."
+  @spec restore(keyword()) :: {:ok, t()} | {:error, :invalid_revision}
+  def restore(attrs) when is_list(attrs) do
     build(
       Keyword.get(attrs, :source_kind),
       Keyword.get(attrs, :source_id),

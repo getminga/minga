@@ -131,7 +131,6 @@ defmodule MingaAgent.Providers.Native do
           project_root: String.t(),
           working_folder: WorkingFolder.t(),
           project_view: ProjectView.t() | nil,
-          owned_project_view?: boolean(),
           max_retries: non_neg_integer(),
           credential_opts: keyword(),
           authentication: MingaAgent.Credentials.Binding.t() | nil,
@@ -403,7 +402,6 @@ defmodule MingaAgent.Providers.Native do
       max_cost: max_cost,
       session_cost: 0.0,
       project_view: project_view,
-      owned_project_view?: requested_view == nil,
       base_tools: base_tools,
       mcp_tools: mcp_tools,
       custom_tools?: custom_tools?,
@@ -1335,7 +1333,6 @@ defmodule MingaAgent.Providers.Native do
   @impl true
   def terminate(_reason, state) do
     stop_registered_tool_workers(ExecutionState.workers(state.execution))
-    if state.owned_project_view?, do: ProjectView.close(state.project_view)
     cleanup_mcp(state.mcp_registry)
     :ok
   catch

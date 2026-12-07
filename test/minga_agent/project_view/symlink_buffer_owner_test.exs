@@ -3,8 +3,6 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
-  alias Minga.Buffer.Fork
-  alias MingaAgent.BufferForkStore
   alias MingaAgent.ProjectView
   alias MingaAgent.Test.RetainedContextFixture
   alias MingaAgent.Tool.Context
@@ -24,7 +22,6 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
     File.ln_s!("lib", Path.join(root, "linked"))
 
     {:ok, view} = ProjectView.direct(root)
-    on_exit(fn -> ProjectView.close(view) end)
     retained = RetainedContextFixture.new(root, "symlink-owner")
     owner = self()
 
@@ -134,15 +131,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
 
   test "without a project view, edit_file reaches a buffer opened through a symlink", ctx do
     buffer = open_with_unsaved_edit(ctx.root, "lib/link.ex")
-    store = start_supervised!(BufferForkStore)
     artifact_store = RetainedContextFixture.new(ctx.root, "symlink-owner-direct").artifact_store
-
-    fork_context =
-      Context.new(project_root: ctx.root, artifact_store: artifact_store, fork_store: store)
-
-    assert {:ok, _} = edit_unsaved(fork_context, "via fork")
-    assert Fork.content(BufferForkStore.get(store, ctx.real_path)) == "saved\nvia fork\n"
-    assert Buffer.content(buffer) == "saved\nunsaved\n"
 
     test_pid = self()
 

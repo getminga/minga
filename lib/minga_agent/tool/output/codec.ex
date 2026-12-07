@@ -211,7 +211,7 @@ defmodule MingaAgent.Tool.Output.Codec do
            encoded
        ) do
     with {:ok, kind} <- decode_tag(kind), {:ok, scope} <- decode_range(scope) do
-      Revision.new(
+      Revision.restore(
         source_kind: kind,
         source_id: id,
         scope: scope,

@@ -419,8 +419,6 @@ defmodule Minga.Credo.EditorStateOwnership.Config do
     "MingaEditor.Renderer.TranscriptUpdate",
     "Minga.Keymap.Scope",
     "MingaAgent.Branch",
-    "MingaAgent.Changeset.BudgetExhaustedEvent",
-    "MingaAgent.Changeset.MergedEvent",
     "MingaAgent.CostCalculator",
     "MingaAgent.EditBoundary",
     "MingaAgent.Event",

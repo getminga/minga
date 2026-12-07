@@ -185,7 +185,7 @@ defmodule MingaAgent.ToolApproval do
 
   @spec read_existing(String.t()) :: String.t()
   defp read_existing(path) do
-    case ToolRouter.read_file(ToolRouter.context(nil, nil), path) do
+    case ToolRouter.read_file(ToolRouter.context(), path) do
       {:ok, content} -> content
       _ -> ""
     end

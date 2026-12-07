@@ -2,7 +2,7 @@ defmodule Minga.Session.Instance do
   @moduledoc """
   Identifies one run of Minga in the files it leaves for a later run, and checks whether another run is still alive.
 
-  Staged draft owner records and swap files both have to answer "is the Minga that wrote this still running?". This module is the one place that decides it.
+  Swap files have to answer "is the Minga that wrote this still running?". This module is the one place that decides it.
 
   An instance is its OS process id plus that process's start time. A process id alone is not enough: the OS reuses it, so a record of an instance that exited could name an unrelated live process, and after a reboot a new Minga often gets the id an old one had. The start time comes from the OS in a form that does not depend on settings of either process:
 
@@ -14,16 +14,14 @@ defmodule Minga.Session.Instance do
   If neither source works, this instance is identified by its process id and a random token, and every other instance counts as gone, which is the behavior without owner records.
   """
 
-  alias Minga.Session.StagedDrafts
-
   @typedoc "One run of Minga: its OS process id and the start time the OS reports for that process."
-  @type t :: StagedDrafts.owner()
+  @type t :: %{os_pid: pos_integer(), started: String.t()}
 
   @typedoc "Variables added to the environment `ps` inherits, as another instance's environment would differ (for tests)."
   @type env :: [{String.t(), String.t()}]
 
   @doc "Returns this instance's identity."
-  @spec current(env()) :: StagedDrafts.owner()
+  @spec current(env()) :: t()
   def current(env \\ []) do
     os_pid = System.pid() |> String.to_integer()
 
@@ -37,7 +35,7 @@ defmodule Minga.Session.Instance do
   end
 
   @doc "Returns whether the process an owner record names is still the same running process."
-  @spec alive?(StagedDrafts.owner(), env()) :: boolean()
+  @spec alive?(t(), env()) :: boolean()
   def alive?(%{os_pid: os_pid, started: started}, env \\ []),
     do: start_time(os_pid, env) == {:ok, started}
 

@@ -1192,7 +1192,9 @@ Retained output has a separate `MingaAgent.ArtifactSupervisor` subtree with a `:
 
 The custom Credo check `Minga.Credo.DependencyDirectionCheck` enforces both maps. It flags Agent Level 0 references to Level 1 or 2 and Agent Level 1 references to Level 2. The check intentionally uses prefix lists so later extraction tickets can move a module group from Level 1 to Level 2 without rewriting the check.
 
-Safety-critical ownership does not move to optional packs. Credentials, approval, plan-mode refusal, retry, cost, compaction, session orchestration, event and message types, `MingaAgent.ToolRouter`, changesets, buffer forks, edit boundaries, and extension callback code leases stay in Level 0 or Level 1.
+Safety-critical ownership does not move to optional packs. Credentials, approval, plan-mode refusal, retry, cost, compaction, session orchestration, event and message types, `MingaAgent.ToolRouter`, edit boundaries, and extension callback code leases stay in Level 0 or Level 1.
+
+File tools use `MingaAgent.ProjectView` to read the current buffer or project file and to route approved edits into the buffer that owns the file. The buffer waits for unsaved user edits to be saved before committing an attributed mutation to disk. Git and shell tools see the same project files as the user. `Minga.Project.WriteTarget` checks symlink containment for these writes and for LSP workspace edits. The session swap records retain review authorship, not a separate working copy of the project.
 
 ### Agent conversation persistence and recovery
 

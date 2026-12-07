@@ -28,7 +28,7 @@ defmodule MingaAgent.Tool.SpecTest do
     assert spec.capabilities == [:mutate_project]
     assert spec.context_requirements == [:tool_context]
 
-    context = Context.new(project_root: "/tmp/demo", router_context: ToolRouter.context(nil, nil))
+    context = Context.new(project_root: "/tmp/demo", router_context: ToolRouter.context())
     callback = Spec.build_callback(spec, context)
     assert {:ok, {"/tmp/demo", %{"path" => "file.txt"}}} = callback.(%{"path" => "file.txt"})
   end

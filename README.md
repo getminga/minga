@@ -56,9 +56,9 @@ Try Minga's ideas in your browser on [mingacode.dev](https://mingacode.dev):
 When parallel agents stream output, run tools, and query LSP and MCP servers beside your editor, shared plugin heaps and single-threaded scripting loops are where stalls and cascading crashes show up. Minga runs each subsystem in its own Erlang VM process to isolate latency and failures, trading away single-binary startup speed.
 
 - **Preemptive scheduling and per-process GC.** Buffers, LSPs, hooks, extensions, MCP servers, and agents run in separate BEAM processes with separate heaps, so background work never freezes typing.
-- **Staged agent edits.** Agent file tools require a full-read revision token and stage changes off disk with crash-safe drafts (`~/.local/share/minga/staged_drafts`), syntax-highlighted review, and three-way merge (`SPC a p`); LSP inspects published open buffers and shell runs execute in a temp copy skipping `.git` and `node_modules`.
+- **Live agent edits.** Agent file tools require a full-read revision token and write through buffers to the project files. They wait for you to save any unsaved work first. Review marks track who wrote the changes, so you can keep or reject them after the write. LSP, Git and shell tools work with the real project.
 - **Native macOS and terminal parity.** Swift + Metal draws macOS, Go + Bubble Tea draws the terminal (packaged for macOS, Arch/Omarchy, Ubuntu, Debian, and Fedora), and Zig runs 50 tree-sitter grammars in a separate OS port.
-- **Headless agent durability over SSH.** Run `minga --headless` on a Linux devbox and attach via `minga attach ssh://devbox/work/app` over Erlang distribution with a shared cookie; agent sessions and staged drafts survive laptop sleep without copying source locally.
+- **Headless agent durability over SSH.** Run `minga --headless` on a Linux devbox and attach via `minga attach ssh://devbox/work/app` over Erlang distribution with a shared cookie; agent sessions and their written edits survive laptop sleep without copying source locally.
 - **Deterministic safety guardrails.** Gate tools with `PreToolUse` shell hooks, run crash-isolated stdio MCP servers (`mcp_<server>__*`), and plug in internal LLM routes (`MingaAgent.InferenceRoute`).
 
 ## Configure and extend in plain Elixir
