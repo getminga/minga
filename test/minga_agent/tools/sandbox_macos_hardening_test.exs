@@ -159,6 +159,154 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
     end
   end
 
+  describe "Git's code-execution files in missing and nested Git directories" do
+    # Each check prints `name=<status>`, so one confined command can try several writes.
+    defp attempts(checks) do
+      Enum.map_join(checks, " ", fn {name, command} ->
+        "(#{command}) 2>/dev/null; echo #{name}=$?;"
+      end)
+    end
+
+    defp assert_refused(output, names) do
+      for name <- names, do: assert(output =~ ~r/\b#{name}=[1-9]/, "#{name}: #{output}")
+    end
+
+    test "the workspace's .git/commondir cannot be written or created", ctx do
+      init_repo!(ctx.workspace)
+
+      output =
+        run(
+          attempts(
+            commondir: "echo /x > .git/commondir",
+            gitdir: "echo /x > .git/gitdir",
+            worktree_config: "echo x > .git/config.worktree"
+          ),
+          ctx.workspace,
+          policy!(ctx.workspace)
+        )
+
+      assert_refused(output, ~w(commondir gitdir worktree_config))
+
+      for name <- ~w(commondir gitdir config.worktree),
+          do: refute(File.exists?(Path.join(ctx.workspace, ".git/" <> name)))
+    end
+
+    test "a linked worktree's commondir and gitdir cannot be rewritten, and Git still commits there",
+         ctx do
+      main = Path.join(ctx.base, "main")
+      File.mkdir_p!(main)
+      init_repo!(main)
+      File.rm_rf!(ctx.workspace)
+      git!(main, ["worktree", "add", "-q", "-b", "wt", ctx.workspace])
+      admin = Path.join(main, ".git/worktrees/project")
+
+      before =
+        for name <- ~w(commondir gitdir),
+            into: %{},
+            do: {name, File.read!(Path.join(admin, name))}
+
+      output =
+        run(
+          attempts(
+            commondir: "echo /x > #{admin}/commondir",
+            gitdir: "echo /x > #{admin}/gitdir",
+            worktree_config: "echo x > #{admin}/config.worktree"
+          ) <>
+            " echo b > b.txt && git add b.txt && GIT_CONFIG_GLOBAL=/dev/null " <>
+            "git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -qm two && " <>
+            "git log --oneline | wc -l | tr -d ' '; echo commit=$?",
+          ctx.workspace,
+          policy!(ctx.workspace)
+        )
+
+      assert_refused(output, ~w(commondir gitdir worktree_config))
+      assert output =~ "2\ncommit=0"
+      for {name, text} <- before, do: assert(File.read!(Path.join(admin, name)) == text)
+      refute File.exists?(Path.join(admin, "config.worktree"))
+    end
+
+    test "git init in a project with no .git cannot write the new repository's config", ctx do
+      output =
+        run(
+          "export GIT_CONFIG_GLOBAL=/dev/null; git init -q . 2>&1; echo init=$?; " <>
+            "git config core.fsmonitor x 2>&1; echo config=$?",
+          ctx.workspace,
+          policy!(ctx.workspace)
+        )
+
+      assert_refused(output, ~w(init config))
+      config = Path.join(ctx.workspace, ".git/config")
+      refute File.exists?(config) and File.read!(config) =~ "fsmonitor"
+    end
+
+    test "a nested repository's config and hooks cannot be created", ctx do
+      init_repo!(ctx.workspace)
+
+      output =
+        run(
+          attempts(
+            config: "mkdir -p sub/.git && echo x > sub/.git/config",
+            hook: "mkdir -p sub/.git/hooks && echo x > sub/.git/hooks/x",
+            deep_config: "mkdir -p a/b/c/d/.git && echo x > a/b/c/d/.git/config",
+            commondir: "mkdir -p sub/.git && echo /x > sub/.git/commondir",
+            gitdir: "mkdir -p sub/.git && echo /x > sub/.git/gitdir",
+            worktree_config: "mkdir -p sub/.git && echo x > sub/.git/config.worktree"
+          ),
+          ctx.workspace,
+          policy!(ctx.workspace)
+        )
+
+      assert_refused(output, ~w(config hook deep_config commondir gitdir worktree_config))
+      refute File.exists?(Path.join(ctx.workspace, "sub/.git/config"))
+      refute File.exists?(Path.join(ctx.workspace, "sub/.git/hooks/x"))
+      refute File.exists?(Path.join(ctx.workspace, "a/b/c/d/.git/config"))
+    end
+
+    test "a submodule's Git directory cannot be given a config, hooks or a redirect", ctx do
+      init_repo!(ctx.workspace)
+
+      output =
+        run(
+          attempts(
+            config: "mkdir -p .git/modules/foo && echo x > .git/modules/foo/config",
+            hook: "mkdir -p .git/modules/foo/hooks && echo x > .git/modules/foo/hooks/x",
+            nested: "mkdir -p .git/modules/a/b && echo x > .git/modules/a/b/config",
+            commondir: "mkdir -p .git/modules/foo && echo /x > .git/modules/foo/commondir",
+            gitdir: "mkdir -p .git/modules/foo && echo /x > .git/modules/foo/gitdir"
+          ) <>
+            " mkdir -p .git/modules/foo/refs/heads/hooks .git/modules/foo/logs/refs/heads && " <>
+            "echo x > .git/modules/foo/refs/heads/config && echo x > .git/modules/foo/refs/heads/hooks/x && " <>
+            "echo x > .git/modules/foo/logs/refs/heads/config; echo refs=$?",
+          ctx.workspace,
+          policy!(ctx.workspace)
+        )
+
+      assert_refused(output, ~w(config hook nested commondir gitdir))
+      assert output =~ "refs=0"
+      refute File.exists?(Path.join(ctx.workspace, ".git/modules/foo/config"))
+      refute File.exists?(Path.join(ctx.workspace, ".git/modules/a/b/config"))
+    end
+
+    test "files merely named config or hooks outside a .git directory can be written", ctx do
+      init_repo!(ctx.workspace)
+
+      output =
+        run(
+          "mkdir -p lib/config hooks config/hooks git/hooks && echo x > lib/config/x.ex && " <>
+            "echo x > hooks/useThing.ts && echo x > config/hooks/pre-commit && echo x > lib/config.exs && " <>
+            "echo x > git/hooks/x && echo x > git/config && echo x > commondir && echo x > gitdir && " <>
+            "echo x > lib/x.git && mkdir -p a.git/hooks && echo x > a.git/config && echo x > a.git/hooks/x && " <>
+            "git checkout -qb config && git checkout -qb hooks && echo rc=$?",
+          ctx.workspace,
+          policy!(ctx.workspace)
+        )
+
+      assert output =~ "rc=0"
+      assert File.read!(Path.join(ctx.workspace, "lib/config/x.ex")) == "x\n"
+      assert File.read!(Path.join(ctx.workspace, "hooks/useThing.ts")) == "x\n"
+    end
+  end
+
   describe "read-denied paths inside the workspace" do
     setup ctx do
       secrets = Path.join(ctx.workspace, "secrets")
@@ -267,6 +415,14 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
 
       assert run(bind.(listed), ctx.workspace, policy) =~ "bound"
       assert run(bind.(unlisted), ctx.workspace, policy) =~ "bind: Operation not permitted"
+    end
+
+    test "with every Unix socket allowed, a command can connect to any of them", ctx do
+      policy = policy!(ctx.workspace, %{allow_all_unix_sockets: true})
+
+      assert run("perl #{ctx.connect} #{ctx.socket}", ctx.workspace, policy) =~ "connected"
+      assert {:ok, client} = :gen_tcp.accept(ctx.listener, 2_000)
+      :gen_tcp.close(client)
     end
 
     test "socketpair still works", ctx do

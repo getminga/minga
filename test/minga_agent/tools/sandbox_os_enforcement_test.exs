@@ -362,8 +362,20 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
     end
 
     test "git can create a repository and commit inside the workspace", ctx do
+      # macOS refuses the config of a repository created inside the sandbox (see `SandboxMacosHardeningTest`),
+      # so there the repository is created first, outside it. Linux protects it from the next command on.
+      init = if :os.type() == {:unix, :darwin}, do: "", else: "git init -q . && "
+
+      if init == "" do
+        {_output, 0} =
+          System.cmd("git", ["init", "-q", "."],
+            cd: ctx.workspace,
+            env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+          )
+      end
+
       command =
-        "export GIT_CONFIG_GLOBAL=/dev/null; git init -q . && echo hi > file && git add file && git -c user.name=t -c user.email=t@example.com commit -q -m first && git log --oneline | wc -l"
+        "export GIT_CONFIG_GLOBAL=/dev/null; #{init}echo hi > file && git add file && git -c user.name=t -c user.email=t@example.com commit -q -m first && git log --oneline | wc -l"
 
       assert {:ok, output} = run(command, ctx)
 

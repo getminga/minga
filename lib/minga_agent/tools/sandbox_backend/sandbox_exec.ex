@@ -128,23 +128,28 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   defp protect_clause(paths), do: "(deny file-write*#{filters(paths)})"
 
   # The names Claude Code's runtime denies by pattern, anywhere below the working directory and whether or not they
-  # exist, so a repository created by the same command cannot be given hooks or a config. `.git/commondir` is added
-  # at the root: it would point Git at another config.
+  # exist, so a repository created by the same command cannot be given hooks or a config. The same goes for every
+  # `.git` and submodule Git directory's `commondir`, `gitdir` and `config.worktree`, which point Git at another config.
+  # A submodule's `refs` and `logs` are left out, so a branch named `config` or `hooks/x` still works there.
   @spec nested_protect_clause(SandboxPolicy.t()) :: String.t()
   defp nested_protect_clause(%SandboxPolicy{workspace_access: :read_only}), do: ""
 
   defp nested_protect_clause(%SandboxPolicy{workspace: workspace}) do
-    root = "^" <> escape_regex(SandboxPolicy.canonical_path(workspace)) <> "/"
+    root = "^" <> escape_regex(SandboxPolicy.canonical_path(workspace)) <> "/(.*/)?"
     names = Enum.map_join(SandboxPolicy.protected_names(), "|", &escape_regex/1)
+    git_files = "(config|config\\.worktree|commondir|gitdir|hooks(/.*)?)$"
 
-    patterns = [
-      root <> "(.*/)?(#{names})(/.*)?$",
-      root <> "(.*/)?\\.git/(config|hooks(/.*)?)$",
-      root <> "\\.git/commondir$"
-    ]
-
-    "(deny file-write*" <> Enum.map_join(patterns, "", &" (regex #\"#{&1}\")") <> ")"
+    "(deny file-write*" <>
+      sbpl_regex(root <> "(#{names})(/.*)?$") <>
+      sbpl_regex(root <> "\\.git/" <> git_files) <>
+      " (require-all" <>
+      sbpl_regex(root <> "\\.git/modules/.+/" <> git_files) <>
+      " (require-not" <>
+      sbpl_regex(root <> "\\.git/modules/.+/(refs|logs)/") <> ")))"
   end
+
+  @spec sbpl_regex(String.t()) :: String.t()
+  defp sbpl_regex(pattern), do: " (regex #\"#{pattern}\")"
 
   # A raw SBPL string cannot hold a quote, so one in a path matches any character.
   @spec escape_regex(String.t()) :: String.t()
