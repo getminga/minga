@@ -75,6 +75,17 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     assert model.model_name == "Model unknown"
     assert model.continue_target == {"session-A", "stopped-request"}
     assert model.stop_target == nil
+
+    for {panel, expected} <- [
+          {Panel.set_model_name(panel, "gpt-6"), "gpt-6"},
+          {Panel.set_credential_readiness(panel, :unconfigured), "No model configured"},
+          {Panel.project_model_problem(panel, "Resolving model…"), "Resolving model…"}
+        ] do
+      assert context(session, panel, agent: agent)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:model_name) ==
+               expected
+    end
   end
 
   describe "model identity" do

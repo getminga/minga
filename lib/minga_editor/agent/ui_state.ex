@@ -134,6 +134,13 @@ defmodule MingaEditor.Agent.UIState do
   def model_label(%__MODULE__{chat_lifecycle: {:conversation, _session}, panel: panel}),
     do: Panel.chat_model_label(panel)
 
+  @doc "Whether a live conversation is still resolving its model identity, so its label is a placeholder rather than a model."
+  @spec model_resolving?(t()) :: boolean()
+  def model_resolving?(%__MODULE__{chat_lifecycle: {:conversation, _session}, panel: panel}),
+    do: Panel.model_resolving?(panel)
+
+  def model_resolving?(%__MODULE__{}), do: false
+
   @doc "The failure the tab shows when its start failed, otherwise nil."
   @spec start_failure(t()) :: StartFailure.t() | nil
   def start_failure(%__MODULE__{chat_lifecycle: {:failed, %StartFailure{} = failure}}),

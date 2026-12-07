@@ -1142,11 +1142,26 @@ func (ui *conversationView) updateActions(f *frontend, actions []conversationAct
 	ui.actions = next
 }
 
+func conversationHasActiveTurn(chat protocol.AgentChat) bool {
+	return chat.Status != 7 && (chat.Status == 1 || chat.Status == 2 || chat.Status == 5 || chat.StopTarget.SessionID != "")
+}
+
+func conversationCanContinueTurn(chat protocol.AgentChat) bool {
+	return !conversationHasActiveTurn(chat) && chat.ContinueTarget.SessionID != "" && chat.Lifecycle == protocol.AgentChatConversation
+}
+
+func conversationPromptPlaceholder(chat protocol.AgentChat) string {
+	if conversationCanContinueTurn(chat) {
+		return "Continue, or tell Minga what to do instead"
+	}
+	return "Ask Minga"
+}
+
 func conversationTurnActions(chat protocol.AgentChat, promptToken uint64) []conversationAction {
 	if chat.Lifecycle != protocol.AgentChatConversation {
 		return nil
 	}
-	active := chat.Status != 7 && (chat.Status == 1 || chat.Status == 2 || chat.Status == 5 || chat.StopTarget.SessionID != "")
+	active := conversationHasActiveTurn(chat)
 	draft := promptToken != 0 && chat.PromptPresentation == promptToken && chat.Prompt != ""
 	var actions []conversationAction
 	if active {
@@ -1160,8 +1175,10 @@ func conversationTurnActions(chat protocol.AgentChat, promptToken uint64) []conv
 			actions = append(actions, conversationAction{"Steer", protocol.EncodeGUIAgentComposerQueue(promptToken, chat.DraftAttachmentOffer, false, chat.QueueTarget)},
 				conversationAction{"Queue", protocol.EncodeGUIAgentComposerQueue(promptToken, chat.DraftAttachmentOffer, true, chat.QueueTarget)})
 		}
-	} else if packet := protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget); len(packet) != 0 {
-		actions = append(actions, conversationAction{"Continue", packet})
+	} else if conversationCanContinueTurn(chat) {
+		if packet := protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget); len(packet) != 0 {
+			actions = append(actions, conversationAction{"Continue", packet})
+		}
 	} else if draft {
 		actions = append(actions, conversationAction{"Send", protocol.EncodeGUIAgentComposerSubmit(promptToken, chat.DraftAttachmentOffer)})
 	}

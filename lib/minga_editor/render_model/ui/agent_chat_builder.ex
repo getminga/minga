@@ -413,10 +413,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # known names and explicit resolver problems without claiming discovery.
   @spec model_name(UIState.t(), atom()) :: String.t()
   defp model_name(ui, status) when status in [:thinking, :tool_executing, :stopped] do
-    case UIState.model_label(ui) do
-      "Resolving model…" -> "Model unknown"
-      label -> label
-    end
+    if UIState.model_resolving?(ui), do: "Model unknown", else: UIState.model_label(ui)
   end
 
   defp model_name(ui, _status), do: UIState.model_label(ui)

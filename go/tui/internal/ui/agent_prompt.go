@@ -152,7 +152,7 @@ func (m Model) renderAgentComposerWithLimit(chat protocol.AgentChat, width, budg
 			if row, ok := painted.row(index); ok {
 				text = m.renderRowAt(window, row, painted.index(index), index, placement.width, false, 0, nil, "")
 				if index == 0 && row.Text == "" && chat.Prompt == "" {
-					text = lipgloss.NewStyle().Foreground(p.AgentInputPlaceholder()).Background(bg).Italic(true).Render(agentComposerPlaceholder(placement.width))
+					text = lipgloss.NewStyle().Foreground(p.AgentInputPlaceholder()).Background(bg).Italic(true).Render(agentComposerPlaceholder(chat, placement.width))
 				}
 			}
 		}
@@ -215,7 +215,15 @@ func agentComposerKeyHints(chat protocol.AgentChat) []string {
 	return hints
 }
 
-func agentComposerPlaceholder(width int) string {
+func agentComposerPlaceholder(chat protocol.AgentChat, width int) string {
+	if agentCanContinueTurn(chat) {
+		for _, text := range []string{"Continue, or tell Minga what to do instead", "Draft a follow-up", "Draft"} {
+			if lipgloss.Width(text) <= width {
+				return text
+			}
+		}
+		return ""
+	}
 	for _, text := range []string{"Ask Minga to edit, explain, search, or run tools", "Ask Minga", "Ask"} {
 		if lipgloss.Width(text) <= width {
 			return text
@@ -395,12 +403,19 @@ type agentTurnControl struct {
 	enabled bool
 }
 
+func agentComposerHasActiveTurn(chat protocol.AgentChat) bool {
+	return chat.Status != 7 && (agentHasActiveTurn(chat.Status) || chat.StopTarget.SessionID != "")
+}
+
+func agentCanContinueTurn(chat protocol.AgentChat) bool {
+	return !agentComposerHasActiveTurn(chat) && chat.ContinueTarget.SessionID != "" && chat.Lifecycle == protocol.AgentChatConversation
+}
+
 func agentTurnControls(chat protocol.AgentChat) [4]agentTurnControl {
-	active := chat.Status != 7 && (agentHasActiveTurn(chat.Status) || chat.StopTarget.SessionID != "")
-	continuable := !active && chat.ContinueTarget.SessionID != "" && chat.Lifecycle == protocol.AgentChatConversation
+	active := agentComposerHasActiveTurn(chat)
 	draft := chat.PromptPresentation != 0 && chat.Prompt != ""
 	queue := active && draft && chat.QueueTarget.Sequence != 0
-	if continuable {
+	if agentCanContinueTurn(chat) {
 		return [4]agentTurnControl{{"Continue", true}}
 	}
 	// Keep the working controls in place; after Stop, do not advertise a
@@ -496,7 +511,7 @@ func (m Model) presentedComposerHandler() (func(tea.MouseClickMsg), uint64) {
 		var packet []byte
 		switch part.kind {
 		case agentControlSend:
-			if chat.ContinueTarget.SessionID != "" && !agentHasActiveTurn(chat.Status) {
+			if agentCanContinueTurn(chat) {
 				packet = protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)
 			} else if chat.Question != nil {
 				packet = protocol.EncodeGUIAgentComposerQueue(chat.PromptPresentation, chat.DraftAttachmentOffer, false, chat.QueueTarget)

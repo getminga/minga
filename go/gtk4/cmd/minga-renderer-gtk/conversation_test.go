@@ -100,6 +100,15 @@ func TestConversationActionsKeepExactDraftAndTurn(t *testing.T) {
 	if len(actions) != 4 || actions[0].label != "Stop" || actions[1].label != "Send" || actions[2].label != "Steer" || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) {
 		t.Fatalf("question controls: %#v", actions)
 	}
+	chat.Status = 0
+	chat.ContinueTarget = protocol.AgentStopTarget{SessionID: "session", RequestID: "previous"}
+	actions = conversationTurnActions(chat, 17)
+	if len(actions) != 4 || actions[1].label != "Send" || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) {
+		t.Fatalf("stop offer must take precedence over continue: %#v", actions)
+	}
+	if got := conversationPromptPlaceholder(chat); got != "Ask Minga" {
+		t.Fatalf("active placeholder: %q", got)
+	}
 	chat.Prompt = ""
 	if actions = conversationTurnActions(chat, 17); len(actions) != 1 || actions[0].label != "Stop" {
 		t.Fatalf("empty draft controls during question: %#v", actions)
@@ -115,6 +124,9 @@ func TestConversationActionsKeepExactDraftAndTurn(t *testing.T) {
 	actions = conversationTurnActions(chat, 17)
 	if len(actions) != 1 || actions[0].label != "Continue" || !bytes.Equal(actions[0].packet, protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)) {
 		t.Fatalf("stopped controls: %#v", actions)
+	}
+	if got := conversationPromptPlaceholder(chat); got != "Continue, or tell Minga what to do instead" {
+		t.Fatalf("stopped placeholder: %q", got)
 	}
 }
 

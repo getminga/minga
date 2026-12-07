@@ -143,7 +143,7 @@ public struct AgentPromptView: View {
                     .frame(height: textHeight)
                     .overlay(alignment: .topLeading) {
                         if state.prompt.isEmpty {
-                            Text(state.continueTarget == nil ? "Ask Minga" : "Draft a follow-up")
+                            Text(state.continueTarget == nil ? "Ask Minga" : "Continue, or tell Minga what to do instead")
                                 .font(Typography.font(.body))
                                 .foregroundStyle(theme.agentInputPlaceholder)
                                 .allowsHitTesting(false)
