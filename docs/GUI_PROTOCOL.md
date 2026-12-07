@@ -1282,7 +1282,7 @@ Folder review uses the text prompt's scrollable input for the canonical path. Re
 
 For `approval_tool_call` (`0x09`), `summary` is the card's headline: the question the BEAM asks in the decision's own words ("Write notes.txt?", "Run `mix test`?"). Frontends draw it as the card's title, add no words of their own, and never show `name`, the tool's raw name.
 
-The card's controls and what it asks for come from the BEAM, never from the frontend (version 94):
+The card's controls and what it asks for come from the BEAM, never from the frontend (version 95):
 
 - `access_lines` say what the call needs beyond the agent command sandbox's defaults, one line per kind: "Network access", "Write ~/Downloads", or "Runs without the sandbox: ..." for a command that runs unconfined, then "Why: ..." with the model's one-line reason. A rerun after a sandbox denial starts with a line saying the sandbox blocked it. Draw every line under the preview, as sent; an empty list draws nothing.
 - `rule_text` is the trust rule a rule decision grants, for example "`gh pr view` with network", or empty when the card offers none. The same words already appear in the rule actions' labels; it is carried separately so a frontend can show it beside the preview without parsing a label.
