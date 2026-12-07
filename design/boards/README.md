@@ -1,6 +1,6 @@
 # Design boards
 
-These are the accepted design boards for the Spine ([ADR-0006](../../docs/adr/0006-the-spine.md)): the target picture of every designed screen on macOS and in the terminal UI. They are the acceptance target for a migration change, for people and for agents. When a pull request changes a surface, the reviewer compares the rendered frame with the board that [`scenarios.toml`](../../docs/design/scenarios.toml) names for that scenario.
+These are the accepted design boards for the Spine ([ADR-0006](../../docs/adr/0006-the-spine.md)): the target picture of every designed screen on macOS and in the terminal UI, plus the few screens that differ on Linux. They are the acceptance target for a migration change, for people and for agents. When a pull request changes a surface, the reviewer compares the rendered frame with the board that [`scenarios.toml`](../../docs/design/scenarios.toml) names for that scenario.
 
 Each board is one self-contained HTML file. Open it in any browser; it needs no server, no script and no network except Google Fonts for one display face. Boards are drawn at real editor metrics (13 px text on 18 px lines on macOS, the cell grid in the TUI), so a screenshot of a board is a fair comparison with a screenshot of the app.
 
@@ -15,6 +15,7 @@ Each board is one self-contained HTML file. Open it in any browser; it needs no 
 | `ActMenu_DirectionA`, `ActMenu_Compare` | The chosen act menu design and the comparison that chose it. |
 | `Fold_Capsule` | A closed fold on macOS and in the terminal: the capsule, the closer, a decoration fold's count, the gutter mark, the open and close motion, and a Tuning table that names the file and symbol owning every value. |
 | `Output_Drawer` | The same output list with recent Messages and an empty Warnings preset, on macOS and in the TUI. |
+| `Linux_*` | The four places Linux differs from macOS: the window frame on GNOME, KDE and a tiling window manager, focus lost, the background needs-you notice, and where each ⌘ key goes. Every other surface on Linux follows its macOS board; see [`linux.md`](../../docs/design/linux.md). |
 | `Theme_frappe_*`, `Theme_latte_*` | Four core boards in Catppuccin Frappé (the default) and Latte, to show every colour is a theme role. |
 | `StoryboardInventory`, `StoryboardFlow` | The scenario inventory as a grid, and the design-time flow map. Both are generated from `scenarios.toml`. |
 
