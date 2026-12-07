@@ -22,7 +22,7 @@ Linux uses the terminal's keys. There is no ⌘ on Linux, so a macOS ⌘ alias h
 The desktop decides the frame; Minga adds only the title. `Linux_WindowFrame` shows the three cases.
 
 - **GNOME and other client-side desktops:** a GTK header bar with the `minga` wordmark and the centred title, exactly as the [macOS title bar](surfaces.md#title-bar) describes it, plus the window buttons the desktop is set to show (GNOME shows close only).
-- **KDE Plasma:** no header bar. KWin draws the frame in the user's decoration theme, and the title text is the same.
+- **KDE Plasma:** no header bar. KWin draws the frame in the user's decoration theme, with the title text and Minga's app icon from the `.desktop` file. The wordmark does not appear: KWin's frame holds no app content, and KDE's default frame wins over it.
 - **Tiling window managers** (Hyprland, Sway, i3 and the like): no frame. The window manager draws the border and the gaps.
 - A setting turns the header bar off on any desktop.
 - The header bar never holds buttons, tabs or a menu of Minga's.

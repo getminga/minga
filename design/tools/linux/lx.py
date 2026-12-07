@@ -34,12 +34,16 @@ def headerbar(title, path, focused=True):
             f'<span style="position:absolute;left:14px;font-family:\'Instrument Serif\',serif;font-style:italic;font-size:15px;color:#8f8d88">minga</span>'
             f'<div style="position:absolute;left:0;right:0;text-align:center;pointer-events:none">{_caption(title, path, not focused)}</div>{close}</div>')
 
+import base64
+# KWin shows the app icon from the .desktop file at the left of the title bar; it is Minga's mark on KDE, where the wordmark cannot go.
+APP_ICON = "data:image/svg+xml;base64," + base64.b64encode(open(_os.path.join(TOOLS, "..", "..", "assets", "minga_dark.svg"), "rb").read()).decode()
+
 def kwinbar(title, path, focused=True):
     """KDE Plasma: KWin draws the frame (server-side decoration), in the user's window decoration theme."""
     bg = "#31363b" if focused else "#2a2e32"
     btn = lambda g: f'<span style="width:20px;text-align:center;color:{"#dfe1e3" if focused else "#7f8489"};font-size:12px">{g}</span>'
     return (f'<div style="height:30px;flex:none;display:flex;align-items:center;gap:6px;padding:0 8px;background:{bg};position:relative;font-family:\'Noto Sans\',system-ui,sans-serif;font-size:12.5px">'
-            f'<span style="width:16px;height:16px;border-radius:4px;background:#4a4f55"></span>'
+            f'<img src="{APP_ICON}" width="16" height="16" alt="Minga" style="border-radius:3px">'
             f'<div style="position:absolute;left:0;right:0;text-align:center;pointer-events:none">{_caption(title, path, not focused)}</div>'
             f'<span style="flex:1"></span>{btn("⌄")}{btn("⌃")}{btn("×")}</div>')
 
@@ -80,12 +84,12 @@ def row3(*items): return '<div style="display:flex;gap:24px;align-items:flex-sta
 # ===== 1. Linux_WindowFrame
 frames = row3(
     ("GNOME", "Minga's header bar: the wordmark, the file and its folder, as on macOS, and the close button GNOME shows by default", gtkwin("gnome")),
-    ("KDE Plasma", "no header bar: KWin draws the frame in the user's decoration theme, with its own buttons", gtkwin("kde")),
+    ("KDE Plasma", "no header bar: KWin draws the frame in the user's decoration theme, with Minga's app icon where the wordmark would be", gtkwin("kde")),
     ("Tiled (Hyprland, Sway, i3)", "no frame at all: the window manager draws the border and the gaps", gtkwin("tiled")))
 write("Linux_WindowFrame.dc.html", page(
     "Linux: the window frame", ("The window frame on Linux", "the desktop decides the frame; Minga adds only the title, and never a menu"),
     [("Three desktops", "the same editor in each; only the frame changes", frames)],
-    note("Who draws what", "Minga asks for a header bar only where the desktop expects one (GNOME and other client-side desktops). On KDE it leaves the frame to KWin, and on a tiling window manager it draws none, so no dead bar and no buttons that do nothing. A setting turns the header bar off on any desktop. The title is the file and its folder, as on macOS; it never holds buttons, tabs or a menu.", 430)
+    note("Who draws what", "Minga asks for a header bar only where the desktop expects one (GNOME and other client-side desktops). On KDE it leaves the frame to KWin, which shows Minga's app icon in place of the wordmark, and on a tiling window manager it draws none, so no dead bar and no buttons that do nothing. A setting turns the header bar off on any desktop. The title is the file and its folder, as on macOS; it never holds buttons, tabs or a menu.", 430)
     + note("No menu bar, no menu button", "Every command is in which-key, and the mode pill is its mouse path: click it and the SPC list opens, exactly as in the TUI (<code>Mouse_MenuBar</code>, TUI half). <code>:</code> runs a command by name. Right-click opens the act menu, as on macOS (<code>Mouse_ActMenu</code>); it is not a stock context menu.", 430)
     + note("Accessibility", "Because there is no menu, the mode pill, which-key, the act menu and the modeline segments are real accessible widgets with labels, so Orca reaches every command the way VoiceOver reaches the macOS menu bar.", 380)))
 
