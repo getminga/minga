@@ -196,6 +196,12 @@ func TestReviewDecisionKeyConsumesRepeatAndUndrawnOffer(t *testing.T) {
 	if !f.reviewKey('n', 0, false) || len(sent) != 0 {
 		t.Fatal("undrawn offer forwarded unbound decision")
 	}
+	review := f.scene.reviews[7]
+	review.EmptyActions = 2
+	f.scene.reviews[7] = review
+	if f.reviewKey('n', 0, false) || len(sent) != 0 {
+		t.Fatal("empty Review swallowed a global leader continuation")
+	}
 }
 
 func TestReviewFitExcludesStationaryChromeAndFloorsOnlyOnce(t *testing.T) {

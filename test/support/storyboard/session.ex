@@ -2059,20 +2059,26 @@ defmodule Minga.Test.Storyboard.Session do
           end
 
         :editor when codepoint in [?y, ?n, ?Y] and mods in [0, 1] ->
-          case model(session).ui.task_review do
-            %{window_id: window, generation: generation, offer: offer}
-            when window == state.workspace.windows.active and offer > 0 ->
-              command =
-                case codepoint do
-                  ?y -> :task_review_keep
-                  ?n -> :task_review_reject
-                  ?Y -> :task_review_keep_all
-                end
+          # A Review decision needs a presented offer, but a pending key sequence owns its continuation.
+          if MingaEditor.Input.key_sequence_pending?(state) or
+               state.shell_runtime.state.whichkey.node != nil do
+            nil
+          else
+            case model(session).ui.task_review do
+              %{window_id: window, generation: generation, offer: offer}
+              when window == state.workspace.windows.active and offer > 0 ->
+                command =
+                  case codepoint do
+                    ?y -> :task_review_keep
+                    ?n -> :task_review_reject
+                    ?Y -> :task_review_keep_all
+                  end
 
-              {:task_review_action, window, generation, offer, {:decision, command}}
+                {:task_review_action, window, generation, offer, {:decision, command}}
 
-            _ordinary ->
-              nil
+              _ordinary ->
+                nil
+            end
           end
 
         _other ->

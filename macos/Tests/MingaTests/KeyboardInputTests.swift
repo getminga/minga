@@ -309,6 +309,30 @@ struct KeyboardInputTests {
             Issue.record("A fresh source key must remain ordinary editor input")
             return
         }
+
+        view.focusPolicy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 7, generation: 3))
+        gui.statusBarState.pendingKeys = "SPC a"
+        let n = try #require(keyEvent(keyCode: 45, characters: "n", charactersIgnoringModifiers: "n"))
+        view.keyDown(with: n)
+        guard case .keyPress(110, 0, _, 0)? = spy.actions.last else {
+            Issue.record("A pending leader must receive its continuation")
+            return
+        }
+
+        // Empty recovery also yields when the key arrives before a leader frame.
+        gui.statusBarState.pendingKeys = ""
+        let recovery = Wire.TaskReview.Node(id: "new", parentID: "", kind: .emptyAction, line: 0, flags: 0, fields: [])
+        let update = Wire.TaskReview(windowID: 7, generation: 12, offer: 203, selectedLine: nil,
+                                     closedGroups: [], replaceNodes: true, nodes: [recovery])
+        let document = try #require(Wire.TaskReviewDocument(update: update, previous: nil))
+        state.publish([TaskReviewPane(document: document, content: content)])
+        let beforeEmpty = spy.actions.count
+        view.keyDown(with: n)
+        #expect(spy.actions.count == beforeEmpty + 1)
+        guard case .keyPress(110, 0, _, 0)? = spy.actions.last else {
+            Issue.record("Empty Review must yield ordinary key input")
+            return
+        }
     }
 
     @Test("Tasks keys require the painted offer and never renew it on repeat")

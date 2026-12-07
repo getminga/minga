@@ -612,6 +612,16 @@ func TestTaskReviewEmptyRecoveryReturnFollowsBEAMCursor(t *testing.T) {
 		!bytes.Equal(packets[1][:6], protocol.EncodeKeyPress(13, 0, 0)[:6]) {
 		t.Fatalf("empty recovery did not preserve raw move and Return: %x", packets)
 	}
+	// The whole leader can arrive before the BEAM commits another frame.
+	for _, cp := range []rune{' ', 'a', 'n'} {
+		model = reviewKey(t, model, tea.Key{Code: cp, Text: string(cp)})
+	}
+	packets = drainOutboundPackets(out)
+	if len(packets) != 3 || !bytes.Equal(packets[0][:6], protocol.EncodeKeyPress(' ', 0, 0)[:6]) ||
+		!bytes.Equal(packets[1][:6], protocol.EncodeKeyPress('a', 0, 0)[:6]) ||
+		!bytes.Equal(packets[2][:6], protocol.EncodeKeyPress('n', 0, 0)[:6]) {
+		t.Fatalf("empty recovery swallowed a leader continuation: %x", packets)
+	}
 	window.CursorRow = 1
 	model = applyTo(t, model, beginFrame(2, 1), protocol.Command{Kind: protocol.CommandWindowContent, Window: window}, commitFrame(2))
 	drainOutboundPackets(out)

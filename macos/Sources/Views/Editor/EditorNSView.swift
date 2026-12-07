@@ -3909,11 +3909,14 @@ final class EditorNSView: MTKView {
     }
 
     private var focusedReviewDecisionWindowID: UInt16? {
-        guard dispatcher.guiState.statusBarState.mode == .normal,
+        let gui = dispatcher.guiState
+        guard gui.statusBarState.mode == .normal,
+              gui.statusBarState.pendingKeys.isEmpty, !gui.whichKeyState.visible,
               let owner = focusPolicy.focusOwnerState.decodedOwner,
               owner.responderKind == .editorView, owner.surface == 0,
               let windowID = UInt16(exactly: owner.windowID),
-              dispatcher.guiState.taskReviewPaneState.panes.contains(where: { $0.id == windowID }) else { return nil }
+              let pane = gui.taskReviewPaneState.panes.first(where: { $0.id == windowID }),
+              !pane.document.nodes.values.contains(where: { $0.kind == .emptyAction }) else { return nil }
         return windowID
     }
 
