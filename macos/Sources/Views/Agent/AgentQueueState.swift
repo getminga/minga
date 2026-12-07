@@ -46,8 +46,9 @@ extension Wire.AgentQueue {
             guard let selectedRow else { return nil }
             return AgentQueueRequest(action: action, origin: origin, row: selectedRow.identity)
         case .pasteAfter, .pasteBefore:
-            guard let selectedRow, let source = removed.first else { return nil }
-            return AgentQueueRequest(action: action, origin: origin, row: selectedRow.identity, removed: source.identity)
+            // With nothing waiting there is no row to place beside, so put back names only the removed message.
+            guard let source = removed.first, selectedRow != nil || pending.isEmpty else { return nil }
+            return AgentQueueRequest(action: action, origin: origin, row: selectedRow?.identity, removed: source.identity)
         }
     }
 

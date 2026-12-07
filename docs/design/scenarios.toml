@@ -1552,7 +1552,7 @@ exits = [
   { key = "↩", click = "edit", to = "minga.conversation" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret. The selected message is marked at the start of its row and wraps to show the whole message and its attachments. Nothing has been removed, so the header offers no put-back keys."
+notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret. The selected message is marked at the start of its row and wraps its preview and attachment count over up to four lines. Nothing has been removed, so the header offers no put-back keys."
 
 [[scenario]]
 id = "minga.queue.removed"

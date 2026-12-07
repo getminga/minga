@@ -181,6 +181,18 @@ func TestAgentQueueNoSelectedHintEmptyAndAtomicHide(t *testing.T) {
 	}
 	model = assertQueueClick(t, out, model, shown, hint.StartX, hint.StartY, "")
 
+	// With nothing waiting, put back names only the removed message.
+	waiting := queue.Pending
+	queue.Pending, queue.SelectedID, queue.Summary = nil, 0, "Nothing queued"
+	model = commitQueueTestModel(t, model, queue)
+	shown = model.View()
+	hint = model.zones.Get(agentQueueHintZone(0))
+	if hint == nil {
+		t.Fatal("put back hint was not visible with nothing waiting")
+	}
+	model = assertQueueClick(t, out, model, shown, hint.StartX, hint.StartY, queueActionTestHex(2, 0, 0, queue.Removed[0].ID, queue.Removed[0].Revision))
+	queue.Pending = waiting
+
 	queue.Pending, queue.Removed, queue.RemovedNote = nil, nil, ""
 	queue.Summary = "Queue"
 	queue.Hints = queue.Hints[1:]
@@ -318,7 +330,7 @@ func TestAgentQueueStoryboardPartsMatchPaintedRows(t *testing.T) {
 	}
 }
 
-func TestAgentQueueSelectedRowShowsWholeMessageBehindAMarker(t *testing.T) {
+func TestAgentQueueSelectedRowWrapsItsPreviewBehindAMarker(t *testing.T) {
 	model := residentModel(t, 12)
 	out := make(chan []byte, 64)
 	model.out = out
@@ -333,7 +345,7 @@ func TestAgentQueueSelectedRowShowsWholeMessageBehindAMarker(t *testing.T) {
 		t.Fatalf("the selected message did not wrap: %+v", v)
 	}
 	if got := strings.Join(strings.Fields(strings.Join(v.selectedText, " ")), " "); got != long+" · 2 attachments" {
-		t.Fatalf("selected text %q is not the whole message and its attachments", got)
+		t.Fatalf("selected text %q is not the selected preview and its attachments", got)
 	}
 	lines := strings.Split(renderedBody(model), "\n")
 	top := v.box.Y + len(v.header)

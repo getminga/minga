@@ -201,6 +201,22 @@ defmodule MingaEditor.Agent.QueueWorkflow do
        ),
        do: recalled(state)
 
+  # Put back into a queue drawn with nothing waiting names only the removed message. A source that is no
+  # longer removed does nothing, so a stale click stays inert.
+  defp apply_click(
+         state,
+         %{focus: {:focused, _}, contents: %{removed: removed}} = queue,
+         action,
+         nil,
+         {_, _} = source
+       )
+       when action in [:paste_after, :paste_before] do
+    case Enum.find(removed, &(&1.identity == source)) do
+      nil -> state
+      entry -> paste_from(state, queue, paste_side(action), nil, entry)
+    end
+  end
+
   defp apply_click(state, %{focus: {:focused, _}} = queue, action, identity, source) do
     case QueueSurface.pending_row(queue, identity) do
       %QueuedInputSummary{} = row -> click_row(state, queue, action, row, source)
@@ -229,12 +245,15 @@ defmodule MingaEditor.Agent.QueueWorkflow do
         state
 
       entry ->
-        side = if action == :paste_before, do: :before, else: :after
-        paste_from(state, queue, side, row, entry)
+        paste_from(state, queue, paste_side(action), row, entry)
     end
   end
 
   defp click_row(state, _queue, _action, _row, _source), do: state
+
+  @spec paste_side(:paste_after | :paste_before) :: :after | :before
+  defp paste_side(:paste_after), do: :after
+  defp paste_side(:paste_before), do: :before
 
   @doc "Leaves the queue without restoring its previous focus when another surface takes over."
   @spec blur(State.t()) :: State.t()

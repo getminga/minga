@@ -453,7 +453,10 @@ func (m Model) presentedAgentQueueHandler(layers []*lipgloss.Layer) func(tea.Mou
 			action := queue.Hints[i].Action
 			switch action {
 			case generated.AgentQueueActionPasteBefore, generated.AgentQueueActionPasteAfter:
-				claim.packet = encode(action, selected, removed)
+				// The row pair is absent only when nothing is waiting; otherwise put back needs the selected row.
+				if selected != (protocol.AgentQueueRowRef{}) || len(queue.Pending) == 0 {
+					claim.packet = encode(action, selected, removed)
+				}
 			case generated.AgentQueueActionSelect, generated.AgentQueueActionRemove, generated.AgentQueueActionEdit:
 				claim.packet = encode(action, selected, protocol.AgentQueueRowRef{})
 			case generated.AgentQueueActionClose:

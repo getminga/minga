@@ -599,7 +599,8 @@ func EncodeGUIAgentQueueAction(action generated.AgentQueueAction, workspaceID ui
 			return nil
 		}
 	case generated.AgentQueueActionPasteAfter, generated.AgentQueueActionPasteBefore:
-		if !valid(row) || !valid(removed) {
+		// With nothing waiting there is no row to place beside, so the row pair is absent.
+		if (!valid(row) && row != (AgentQueueRowRef{})) || !valid(removed) {
 			return nil
 		}
 	case generated.AgentQueueActionClose, generated.AgentQueueActionComposer:

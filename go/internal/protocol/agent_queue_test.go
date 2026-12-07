@@ -71,13 +71,29 @@ func TestAgentQueueWireRejectsIncompleteOrUnexpectedOffers(t *testing.T) {
 		{generated.AgentQueueActionRemove, AgentQueueRowRef{ID: 1}, zero},
 		{generated.AgentQueueActionEdit, row, row},
 		{generated.AgentQueueActionPasteAfter, row, zero},
-		{generated.AgentQueueActionPasteBefore, zero, row},
+		{generated.AgentQueueActionPasteBefore, AgentQueueRowRef{ID: 1}, row},
+		{generated.AgentQueueActionPasteAfter, zero, zero},
+		{generated.AgentQueueActionRemove, zero, zero},
+		{generated.AgentQueueActionEdit, zero, zero},
 		{generated.AgentQueueActionClose, row, zero},
 		{generated.AgentQueueActionComposer, zero, row},
 		{generated.AgentQueueActionUnknown, zero, zero},
 	} {
 		if got := EncodeGUIAgentQueueAction(tc.action, 11, "rec", tc.row, tc.removed); got != nil {
 			t.Errorf("unexpected action %d packet: %x", tc.action, got)
+		}
+	}
+}
+
+// With nothing waiting, put back names only the removed message; the absent row pair is two zeroes.
+func TestAgentQueueWirePutsBackIntoAnEmptyQueueWithoutARow(t *testing.T) {
+	removed := AgentQueueRowRef{ID: 7, Revision: 9}
+	for _, action := range []generated.AgentQueueAction{generated.AgentQueueActionPasteAfter, generated.AgentQueueActionPasteBefore} {
+		got := EncodeGUIAgentQueueAction(action, 11, "rec", AgentQueueRowRef{}, removed)
+		want := append([]byte{generated.OPGuiAction, generated.GUIActionAgentQueueAction, byte(action), 0, 0, 0, 11, 0, 3, 'r', 'e', 'c'}, make([]byte, 16)...)
+		want = append(want, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 9)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("action %d packet %x, want %x", action, got, want)
 		}
 	}
 }

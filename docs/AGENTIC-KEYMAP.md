@@ -387,7 +387,7 @@ When Minga is working, `↩` in the Vim composer adds a next-turn message, as in
 | `q` | Leave the queue and restore its previous focus |
 | `esc` | Cancel a partial key sequence without closing the queue |
 
-Each row is one whole message. The selected one is marked at the start of its row and shown whole, with its attachments. The queue's header shows `p` and `P` only when there is a removed message that can go back beside the selection. Removed messages stay out of the queue until you put them back. Minga keeps up to eight removed messages in memory and tells you when an older removal is gone for good. Removed messages do not survive closing Minga.
+Each row is one whole message. The selected one is marked at the start of its row and shows up to four lines of the message's preview, with its attachment count. The queue's header shows `p` and `P` only when there is a removed message that can go back beside the selection; with nothing waiting, `p` or a click on put back returns it to its empty queue. Removed messages stay out of the queue until you put them back. Minga keeps up to eight removed messages in memory and tells you when an older removal is gone for good. Removed messages do not survive closing Minga.
 
 ### In the changed-file view
 

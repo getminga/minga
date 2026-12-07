@@ -110,8 +110,10 @@ struct AgentQueueTests {
         for request in [select, paste, close, composer] {
             #expect(encoder.send(FrontendActionComposition.outbound(AgentChatView.Action.queue(request))) == .accepted)
         }
-        guard case .rejected(.invalidPayload) = encoder.send(.agentQueueAction(.pasteAfter, origin: drawn.origin, row: nil, removed: drawn.removed.first?.identity)) else {
-            Issue.record("A paste without a displayed pending anchor entered transport")
+        // With nothing waiting, put back names only the removed message; it still needs that message.
+        #expect(encoder.send(.agentQueueAction(.pasteAfter, origin: drawn.origin, row: nil, removed: drawn.removed.first?.identity)) == .accepted)
+        guard case .rejected(.invalidPayload) = encoder.send(.agentQueueAction(.pasteAfter, origin: drawn.origin, row: row.identity, removed: nil)) else {
+            Issue.record("A paste without a displayed removed message entered transport")
             return
         }
         #expect(encoder.waitForPendingWritesForTesting())
@@ -126,6 +128,7 @@ struct AgentQueueTests {
             + expected(3, pairs: [0, 0, 0, 0, 0, 0, 0, 32, 1, 2, 3, 4, 5, 6, 7, 8,
                                    0, 0, 0, 0, 0, 0, 0, 51, 8, 7, 6, 5, 4, 3, 2, 1])
             + expected(5, pairs: zeros + zeros) + expected(6, pairs: zeros + zeros)
+            + expected(2, pairs: zeros + [0, 0, 0, 0, 0, 0, 0, 51, 8, 7, 6, 5, 4, 3, 2, 1])
         #expect(raw.prefix(expectedActions.count) == expectedActions)
         // Invalid payloads report a diagnostic frame, not a GUI action.
         try #require(raw.count > expectedActions.count)
