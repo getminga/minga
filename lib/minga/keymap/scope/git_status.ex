@@ -107,9 +107,6 @@ defmodule Minga.Keymap.Scope.GitStatus do
     |> Bindings.bind(~k(RET), :git_status_activate, "Open file or run step")
     |> Bindings.bind(~k(c c), :git_commit_open, "Start commit")
     |> Bindings.bind(~k(c g), :git_generate_commit_message, "Generate AI commit message")
-    # Discard confirmation
-    |> Bindings.bind(~k(y), :git_status_confirm_discard, "Confirm discard")
-    |> Bindings.bind(~k(n), :git_status_cancel_discard, "Cancel discard")
     # Close
     |> Bindings.bind(~k(q), :git_status_close, "Close git status")
     |> Bindings.bind(~k(ESC), :git_status_close, "Close git status")
@@ -127,8 +124,6 @@ defmodule Minga.Keymap.Scope.GitStatus do
         |> Bindings.bind(~k(s), :git_status_stage, "Stage file")
         |> Bindings.bind(~k(u), :git_status_unstage, "Unstage file")
         |> Bindings.bind(~k(d), :git_status_discard, "Discard changes")
-        |> Bindings.bind(~k(y), :git_status_confirm_discard, "Confirm discard")
-        |> Bindings.bind(~k(n), :git_status_cancel_discard, "Cancel discard")
         |> Bindings.bind(~k(r), :git_status_retry, "Pull and retry")
         |> Bindings.bind(~k(TAB), :git_status_toggle_section, "Toggle section collapse")
         # Open/commit

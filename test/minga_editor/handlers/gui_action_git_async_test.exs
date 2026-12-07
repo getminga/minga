@@ -348,10 +348,11 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
     assert EffectScheduler.stats(scheduler).admitted == 0
   end
 
-  test "TUI discard confirms the offered panel, not a reopened panel for the same repository",
+  test "keyboard and native discard prompts confirm only the exact offered panel",
        %{state: state, git_root: root, scheduler: scheduler} do
     path = "shared.ex"
     {state, offered_id} = install_panel(state, root, [path])
+    state = SidebarWorkflow.select(state, "git_status")
     workspace = SessionState.set_keymap_scope(state.workspace, :git_status)
     panel = SidebarWorkflow.git_status_panel(state)
 
@@ -362,20 +363,56 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
       )
 
     assert {:handled, offered} = GitStatus.handle_key(state, ?d, 0)
-    assert NoticeWorkflow.message(offered) =~ "Discard changes to #{path}?"
-
-    assert %{discard_confirmation: {^offered_id, ^path, 1}} =
-             SidebarWorkflow.git_status_tui_state(offered)
+    assert {:prompt, %{prompt_ui: prompt}} = offered.shell_runtime.state.modal
+    assert prompt.label =~ "Discard changes to #{path}?"
+    assert %{panel_id: ^offered_id, path: ^path, section: 1} = prompt.context
+    generation = prompt.generation
 
     reopened = SidebarWorkflow.replace_git_status(offered, panel)
     assert SidebarWorkflow.git_status_panel(reopened).id != offered_id
-    assert {:handled, denied} = GitStatus.handle_key(reopened, ?y, 0)
-    assert NoticeWorkflow.message(denied) == "Git status target is no longer available"
-    assert %{discard_confirmation: nil} = SidebarWorkflow.git_status_tui_state(denied)
+    refute MingaEditor.PromptUI.open?(reopened)
+    denied = MingaEditor.PromptUI.activate(reopened, generation, "Yes")
     assert EffectScheduler.stats(scheduler).admitted == 0
 
-    assert {:handled, offered} = GitStatus.handle_key(denied, ?d, 0)
-    assert {:handled, state} = GitStatus.handle_key(offered, ?y, 0)
+    # The pointer request is a confirmation, not a mutation. A stale row
+    # must not open a prompt or inherit the replacement's token.
+    current_id = SidebarWorkflow.git_status_panel(denied).id
+
+    stale =
+      GuiActionHandler.dispatch(
+        denied,
+        {:execute_command, "git_status_discard_request:#{offered_id}:1:#{path}"}
+      )
+
+    refute MingaEditor.PromptUI.open?(stale)
+
+    offered =
+      GuiActionHandler.dispatch(
+        denied,
+        {:execute_command, "git_status_discard_request:#{current_id}:1:#{path}"}
+      )
+
+    assert {:prompt, %{prompt_ui: prompt}} = offered.shell_runtime.state.modal
+    assert %{panel_id: ^current_id, path: ^path, section: 1} = prompt.context
+
+    for action <- [
+          {:git_stage_file, current_id, path, 1},
+          {:git_discard_file, current_id, path, 1},
+          {:git_open_file, current_id, path, 1},
+          {:git_open_diff, current_id, path, 1},
+          {:execute_command, "git_status_close:#{current_id}"}
+        ] do
+      assert GuiActionHandler.dispatch(offered, action) == offered
+    end
+
+    assert EffectScheduler.stats(scheduler).admitted == 0
+    cancelled = MingaEditor.PromptUI.activate(offered, prompt.generation, "No")
+    refute MingaEditor.PromptUI.open?(cancelled)
+    assert EffectScheduler.stats(scheduler).admitted == 0
+
+    assert {:handled, offered} = GitStatus.handle_key(cancelled, ?d, 0)
+    assert {:prompt, %{prompt_ui: prompt}} = offered.shell_runtime.state.modal
+    state = MingaEditor.PromptUI.activate(offered, prompt.generation, "Yes")
     {state, request} = receive_resolved_mutation(state, scheduler, :discard, :running)
     assert %GitMutation{git_root: ^root, path: ^path} = request.effect
     {_state, outcome} = receive_result(state, scheduler, request.id)

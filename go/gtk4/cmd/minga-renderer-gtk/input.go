@@ -360,7 +360,7 @@ func (s scene) minibufferInput() bool {
 
 func (f *frontend) acceptsText() bool {
 	owner := f.owner()
-	if owner.Surface == fileTreeSurface {
+	if owner.Surface == fileTreeSurface || owner.Surface == gitStatusSurface {
 		return false
 	}
 	if owner.Surface == 16 {

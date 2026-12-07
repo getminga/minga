@@ -22,9 +22,7 @@ defmodule Minga.Keymap.Scope.GitStatusTest do
         {{?p, 0}, :git_status_open_diff},
         {{?P, 0}, :git_status_push},
         {{?l, 0}, :git_status_pull},
-        {{?f, 0}, :git_status_fetch},
-        {{?y, 0}, :git_status_confirm_discard},
-        {{?n, 0}, :git_status_cancel_discard}
+        {{?f, 0}, :git_status_fetch}
       ])
     end
 
@@ -93,8 +91,7 @@ defmodule Minga.Keymap.Scope.GitStatusTest do
 
     test "advertised discard and retry keys resolve in CUA" do
       for {key, command} <- [
-            {?y, :git_status_confirm_discard},
-            {?n, :git_status_cancel_discard},
+            {?d, :git_status_discard},
             {?r, :git_status_retry}
           ] do
         assert {:command, ^command} = Scope.resolve_key(:git_status, :cua, {key, 0})

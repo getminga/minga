@@ -25,6 +25,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
+  alias MingaEditor.GitStatus.TUIState
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.RenderModel.UI.SidebarsBuilder
@@ -360,6 +361,91 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       assert {:passthrough, _} = MingaEditor.Input.GitStatus.handle_key(focused, ?j, 0)
       assert focused.workspace.keymap_scope == :editor
     end
+  end
+
+  @tag :tmp_dir
+  test "a native Git close targets the exact panel even from source focus", %{
+    sidebar_registry: table,
+    tmp_dir: root
+  } do
+    state =
+      table
+      |> base_state()
+      |> SidebarWorkflow.replace_git_status(GitStatusPanel.new(%{git_root: root, entries: []}))
+      |> SidebarWorkflow.select("git_status")
+
+    panel = SidebarWorkflow.git_status_panel(state)
+    assert %{surface: :editor} = FocusOwner.derive(state)
+
+    stale =
+      GuiActionHandler.dispatch(state, {:execute_command, "git_status_close:#{panel.id + 1}"})
+
+    assert SidebarWorkflow.git_status_panel(stale) == panel
+    closed = GuiActionHandler.dispatch(state, {:execute_command, "git_status_close:#{panel.id}"})
+    assert SidebarWorkflow.git_status_panel(closed) == nil
+    assert SidebarWorkflow.active_id(closed) == nil
+    assert %{surface: :editor} = FocusOwner.derive(closed)
+    assert closed.workspace.buffers.active == state.workspace.buffers.active
+  end
+
+  @tag :tmp_dir
+  test "native Git header toggles the offered section exactly like TAB and rejects stale targets",
+       %{
+         sidebar_registry: table,
+         tmp_dir: root
+       } do
+    entries = [
+      %Minga.Git.StatusEntry{path: "shared", status: :modified, staged: true},
+      %Minga.Git.StatusEntry{path: "shared", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "new", status: :untracked, staged: false}
+    ]
+
+    state =
+      table
+      |> base_state()
+      |> SidebarWorkflow.replace_git_status(
+        GitStatusPanel.new(%{git_root: root, entries: entries})
+      )
+      |> SidebarWorkflow.select("git_status")
+
+    panel = SidebarWorkflow.git_status_panel(state)
+    action = {:execute_command, "git_status_toggle_section:#{panel.id}:1"}
+
+    for target <- ["#{panel.id + 1}:1", "#{panel.id}:3", "#{panel.id}:4"] do
+      assert GuiActionHandler.dispatch(
+               state,
+               {:execute_command, "git_status_toggle_section:" <> target}
+             ) == state
+    end
+
+    completion =
+      Completion.new([CompletionItem.from_fields(:test, %{label: "candidate"})], {0, 0})
+
+    modal =
+      ModalWorkflow.open(state, {:completion, CompletionPayload.new(1, completion: completion)})
+
+    assert GuiActionHandler.dispatch(modal, action) == modal
+
+    collapsed = GuiActionHandler.dispatch(state, action)
+    tui = SidebarWorkflow.git_status_tui_state(collapsed)
+    assert TUIState.presentation(tui) == {2, 2}
+    assert TUIState.current_entry(tui, entries) == {:section_header, :changes, 1}
+    assert %{surface: :editor} = FocusOwner.derive(collapsed)
+    refute Enum.any?(TUIState.flat_entries(tui, entries), &match?({:file, :changes, _}, &1))
+
+    expanded = GuiActionHandler.dispatch(collapsed, action)
+    assert TUIState.presentation(SidebarWorkflow.git_status_tui_state(expanded)) == {2, 0}
+
+    focused = MingaEditor.State.focus_keymap_scope(collapsed, :git_status)
+    assert {:handled, toggled} = MingaEditor.Input.GitStatus.handle_key(focused, 9, 0)
+
+    assert SidebarWorkflow.git_status_tui_state(toggled) ==
+             SidebarWorkflow.git_status_tui_state(expanded)
+
+    replaced = SidebarWorkflow.replace_git_status(expanded, panel)
+    assert GuiActionHandler.dispatch(replaced, action) == replaced
+    closed = SidebarWorkflow.close_git_status(expanded)
+    assert GuiActionHandler.dispatch(closed, action) == closed
   end
 
   test "queued accessibility focus cannot target replacement content", %{sidebar_registry: table} do

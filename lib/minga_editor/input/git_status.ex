@@ -11,7 +11,7 @@ defmodule MingaEditor.Input.GitStatus do
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input
   alias MingaEditor.Shell.Traditional.GitToastWorkflow
-  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.UI.Prompt.GitDiscardConfirm
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.State, as: EditorState
 
@@ -101,12 +101,7 @@ defmodule MingaEditor.Input.GitStatus do
   defp execute(state, :git_status_toggle_section),
     do: navigate(state, &TUIState.toggle_current_section/2)
 
-  defp execute(state, :git_status_close) do
-    case tui_state(state) do
-      %TUIState{discard_confirmation: nil} -> SidebarWorkflow.close_git_status(state)
-      %TUIState{} -> execute(state, :git_status_cancel_discard)
-    end
-  end
+  defp execute(state, :git_status_close), do: SidebarWorkflow.close_git_status(state)
 
   defp execute(state, :git_status_stage_all),
     do: Commands.GitStatus.panel_action(state, :git_stage_all)
@@ -123,22 +118,6 @@ defmodule MingaEditor.Input.GitStatus do
 
   defp execute(state, :git_generate_commit_message),
     do: Commands.execute(state, :git_generate_commit_message)
-
-  defp execute(state, :git_status_cancel_discard) do
-    navigate(state, fn tui, _ -> TUIState.clear_discard_confirmation(tui) end)
-  end
-
-  defp execute(state, :git_status_confirm_discard) do
-    case SidebarWorkflow.git_status_tui_state(state) do
-      %TUIState{discard_confirmation: {panel_id, path, section}} ->
-        state
-        |> execute(:git_status_cancel_discard)
-        |> GuiActionHandler.dispatch({:git_discard_file, panel_id, path, section})
-
-      _none ->
-        state
-    end
-  end
 
   defp execute(state, operation), do: file_action(state, operation)
 
@@ -199,11 +178,7 @@ defmodule MingaEditor.Input.GitStatus do
   end
 
   defp perform_file_action(state, :git_status_discard, panel_id, %{staged: false} = entry) do
-    state
-    |> navigate(fn tui, _ -> TUIState.request_discard(tui, panel_id, entry) end)
-    |> NoticeWorkflow.publish(
-      "Discard changes to #{entry.path}? Press y to confirm or n to cancel."
-    )
+    GitDiscardConfirm.open(state, panel_id, entry.path, Panel.section(entry))
   end
 
   defp perform_file_action(state, _operation, _panel_id, _entry), do: state

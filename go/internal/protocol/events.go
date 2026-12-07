@@ -783,8 +783,30 @@ func EncodeGUINotificationAction(id, actionID string) []byte {
 
 // EncodeGUIGitOpenDiff opens the clicked row in the displayed panel instance.
 func EncodeGUIGitOpenDiff(panelID uint64, path string, section byte) []byte {
+	return encodeGitEntryAction(generated.GUIActionGitOpenDiff, panelID, path, section)
+}
+
+// EncodeGUIGitOpenFile opens the exact displayed row's source file.
+func EncodeGUIGitOpenFile(panelID uint64, path string, section byte) []byte {
+	return encodeGitEntryAction(generated.GUIActionGitOpenFile, panelID, path, section)
+}
+
+// EncodeGUIGitStageFile stages the exact displayed working-tree row.
+func EncodeGUIGitStageFile(panelID uint64, path string, section byte) []byte {
+	return encodeGitEntryAction(generated.GUIActionGitStageFile, panelID, path, section)
+}
+
+// EncodeGUIGitUnstageFile unstages the exact displayed index row.
+func EncodeGUIGitUnstageFile(panelID uint64, path string, section byte) []byte {
+	return encodeGitEntryAction(generated.GUIActionGitUnstageFile, panelID, path, section)
+}
+
+func encodeGitEntryAction(action byte, panelID uint64, path string, section byte) []byte {
+	if panelID == 0 || path == "" || len(path) > 0xffff || section > 3 {
+		return nil
+	}
 	out := make([]byte, 2, 13+len(path))
-	out[0], out[1] = generated.OPGuiAction, generated.GUIActionGitOpenDiff
+	out[0], out[1] = generated.OPGuiAction, action
 	out = binary.BigEndian.AppendUint64(out, panelID)
 	return append(appendString16(out, path), section)
 }

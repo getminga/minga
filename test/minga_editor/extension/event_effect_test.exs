@@ -207,13 +207,39 @@ defmodule MingaEditor.Extension.EventEffectTest do
     EffectScheduler.finalize(ctx.scheduler, applied)
   end
 
-  test "render-only progress does not invalidate an otherwise current callback result", ctx do
+  test "render and invoking key history do not invalidate a callback, but newer input does",
+       ctx do
     render = RenderState.append_message(ctx.state.render, "render advanced", :info, :editor)
     current = %{ctx.state | render: render}
     candidate = EditorState.apply_theme(ctx.state, MingaEditor.UI.Theme.get!(:doom_one))
 
+    history =
+      MingaEditor.KeystrokeHistory.record(
+        current.interaction.keystroke_history,
+        %MingaEditor.KeystrokeHistory.Entry{
+          key: {?p, 0},
+          mode_before: :normal,
+          mode_after: :normal,
+          timestamp: 1
+        }
+      )
+
+    interaction =
+      MingaEditor.State.Interaction.accept_keystroke_history(current.interaction, history)
+
+    current = %{current | interaction: interaction}
+
     assert {:ok, accepted} =
              EditorState.accept_extension_event_result(current, ctx.state, candidate)
+
+    assert accepted.interaction.keystroke_history == history
+
+    assert :stale =
+             EditorState.accept_extension_event_result(
+               %{current | interaction: MingaEditor.State.Interaction.admit(interaction)},
+               ctx.state,
+               candidate
+             )
 
     assert accepted.render == render
     assert accepted.appearance == candidate.appearance
