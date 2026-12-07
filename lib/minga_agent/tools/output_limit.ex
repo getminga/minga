@@ -51,6 +51,8 @@ defmodule MingaAgent.Tools.OutputLimit do
       {:error, message} ->
         Result.new(message, :refused, {:incomplete, :capture_failed})
     end
+  after
+    SandboxResolver.release()
   end
 
   # A backend that could not start the command exits nonzero with its own error text.

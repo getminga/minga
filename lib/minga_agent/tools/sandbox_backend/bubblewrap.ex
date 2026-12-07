@@ -10,21 +10,19 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
     4. each `deny_read` path hidden (a directory is replaced by an empty in-memory one, a file by `/dev/null`), then each `allow_read` path bound back read-only,
     5. every writable directory that lies inside a region step 4 touched, bound again, with the hides and re-allows that belong inside it, so reading rules never take writability away (Claude Code's own example, `deny_read ["~/"]` with `allow_read ["."]`, keeps the project writable),
     6. each pinned path (a repository's `.git`) bound onto itself, which makes it a mount point that cannot be renamed or replaced,
-    7. each protected and `deny_write` path read-only over the top, so a writable directory cannot be used to change them. A path that does not exist yet gets an empty read-only directory mounted at its first missing component, so it cannot be created either. Bubblewrap leaves an empty directory behind in the workspace to mount on; the launcher script removes it when the last command in that workspace ends. It is a directory and not a `/dev/null` file because Git skips empty directories, while `git add -A` refuses a device file.
+    7. each protected and `deny_write` path read-only over the top, so a writable directory cannot be used to change them. A path that does not exist yet gets a placeholder on the host at its first missing component, mounted read-only, so it cannot be created either. `SandboxPlaceholders` creates and removes these: `wrap_argv/2` claims them for the calling process, which releases them when the command has ended.
 
-  With the network off and no allowed Unix socket, a seccomp filter (see `Seccomp`) also refuses `socket(AF_UNIX, ...)`, so a command cannot reach D-Bus, Docker or X11 through a socket file. The launcher script writes the filter to a private temporary file, hands it to `bwrap` as file descriptor 3 and deletes it, so nothing a sandboxed command can write is ever read as the filter.
+  Unless the network or all Unix sockets are allowed, a seccomp filter (see `Seccomp`) also refuses `socket(AF_UNIX, ...)`, so a command cannot reach D-Bus, Docker or X11 through a socket file. `allow_unix_sockets` names paths, which seccomp cannot see, so it is ignored here, as in Claude Code's runtime. `bwrap` takes the filter on a file descriptor, which only a shell can open for it: a short script writes the filter to a private temporary file, opens it as descriptor 3, deletes it and becomes `bwrap`, so nothing a sandboxed command can write is ever read as the filter.
 
   The environment is cleared and rebuilt from `SandboxPolicy.child_env/1`. Every argument is passed as its own argv element, so paths and values containing spaces or quotes cannot change the command. `allow_mach_lookup` is a macOS setting and is ignored here.
   """
 
   @behaviour MingaAgent.Tools.SandboxBackend
 
-  alias MingaAgent.Tools.SandboxBackend
   alias MingaAgent.Tools.SandboxBackend.Seccomp
+  alias MingaAgent.Tools.SandboxPlaceholders
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.SandboxTemp
-
-  @typep plan :: %{args: [String.t()], placeholders: [String.t()]}
 
   @impl true
   @spec available?() :: boolean()
@@ -41,9 +39,9 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
       bwrap ->
         with :ok <- SandboxTemp.ensure_all(policy.scratch_paths, policy.home),
              {:ok, filter} <- filter(policy) do
-          plan = plan(policy, bwrap)
-          bwrap_argv = [bwrap | plan.args] ++ ["--" | argv]
-          {:ok, launch(bwrap_argv, filter, plan.placeholders, policy)}
+          placeholders = SandboxPlaceholders.claim(protected(policy), destinations(policy))
+          bwrap_argv = [bwrap | plan(policy, bwrap, placeholders)] ++ ["--" | argv]
+          {:ok, launch(bwrap_argv, filter)}
         end
     end
   end
@@ -51,43 +49,49 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   @doc """
   Builds the `bwrap` arguments for a policy, without the command.
 
-  Exposed for testing. It reads the filesystem to decide which paths exist, and includes `--seccomp 3` when `wrap_argv/2` loads a filter; only the launcher script provides that descriptor.
+  Exposed for testing. It reads the filesystem to decide which paths exist, creates nothing, and includes `--seccomp 3` when `wrap_argv/2` loads a filter.
   """
   @spec build_args(SandboxPolicy.t()) :: [String.t()]
   def build_args(%SandboxPolicy{} = policy) do
-    policy |> plan(System.find_executable("bwrap")) |> Map.fetch!(:args)
+    plan(policy, System.find_executable("bwrap"), placeholders(policy))
   end
 
-  @doc "The empty directories `bwrap` creates in the workspace for protected paths that do not exist yet, which the launcher removes afterwards."
+  @doc "The placeholders a command under this policy needs for protected paths that do not exist yet."
   @spec placeholders(SandboxPolicy.t()) :: [String.t()]
   def placeholders(%SandboxPolicy{} = policy) do
-    policy |> plan(nil) |> Map.fetch!(:placeholders)
+    policy
+    |> protected()
+    |> SandboxPlaceholders.wanted(destinations(policy))
+    |> Enum.map(fn {path, _kind} -> path end)
   end
+
+  @spec protected(SandboxPolicy.t()) :: [String.t()]
+  defp protected(policy), do: Enum.uniq(policy.protected_paths ++ policy.deny_write)
+
+  @spec destinations(SandboxPolicy.t()) :: [String.t()]
+  defp destinations(policy),
+    do: policy |> existing_write_binds() |> Enum.map(fn {_source, destination} -> destination end)
 
   # ── Plan ──────────────────────────────────────────────────────────────────
 
-  @spec plan(SandboxPolicy.t(), String.t() | nil) :: plan()
-  defp plan(policy, bwrap) do
+  @spec plan(SandboxPolicy.t(), String.t() | nil, [String.t()]) :: [String.t()]
+  defp plan(policy, bwrap, placeholders) do
     writes = existing_write_binds(policy)
     destinations = Enum.map(writes, fn {_source, destination} -> destination end)
-    {protect_args, placeholders} = protect_mounts(policy, destinations)
 
-    args =
-      ["--ro-bind", "/", "/"] ++
-        Enum.flat_map(policy.device_paths, &["--dev", &1]) ++
-        ["--proc", "/proc"] ++
-        ancestor_pins(policy, destinations) ++
-        bind_args(writes) ++
-        read_mounts(policy, writes) ++
-        pin_mounts(policy.pinned_paths, destinations) ++
-        protect_args ++
-        network_flags(policy.allow_network) ++
-        userns_flags(bwrap) ++
-        if(unix_filter?(policy), do: ["--seccomp", "3"], else: []) ++
-        ~w(--unshare-pid --unshare-ipc --new-session --die-with-parent) ++
-        env_flags(policy)
-
-    %{args: args, placeholders: placeholders}
+    ["--ro-bind", "/", "/"] ++
+      Enum.flat_map(policy.device_paths, &["--dev", &1]) ++
+      ["--proc", "/proc"] ++
+      ancestor_pins(policy, destinations) ++
+      bind_args(writes) ++
+      read_mounts(policy, writes) ++
+      pin_mounts(policy.pinned_paths, destinations) ++
+      protect_mounts(protected(policy), placeholders) ++
+      network_flags(policy.allow_network) ++
+      userns_flags(bwrap) ++
+      if(unix_filter?(policy), do: ["--seccomp", "3"], else: []) ++
+      ~w(--unshare-pid --unshare-ipc --new-session --die-with-parent) ++
+      env_flags(policy)
   end
 
   @spec existing_write_binds(SandboxPolicy.t()) :: [{String.t(), String.t()}]
@@ -212,48 +216,21 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   end
 
   # An existing path is bound read-only over itself.
-  # A missing one gets an empty read-only directory at its first missing component,
-  # but only where the command could otherwise create it: in an existing directory that is writable.
+  # A placeholder is bound without `-try`: if it vanished, the command must fail to start rather than run unprotected.
   # These mounts go last so nothing above can undo them.
-  @spec protect_mounts(SandboxPolicy.t(), [String.t()]) :: {[String.t()], [String.t()]}
-  defp protect_mounts(policy, destinations) do
-    {present, missing} =
-      (policy.protected_paths ++ policy.deny_write)
-      |> Enum.uniq()
-      |> Enum.split_with(&present?/1)
+  @spec protect_mounts([String.t()], [String.t()]) :: [String.t()]
+  defp protect_mounts(protected, placeholders) do
+    present = Enum.filter(protected -- placeholders, &present?/1)
 
-    placeholders =
-      missing
-      |> Enum.map(&first_missing/1)
-      |> Enum.filter(&creatable?(&1, destinations))
-      |> by_depth()
-
-    args =
-      (present ++ placeholders)
-      |> by_depth()
-      |> Enum.flat_map(&protect_args(&1, &1 in placeholders))
-
-    {args, placeholders}
+    (present ++ placeholders)
+    |> by_depth()
+    |> Enum.flat_map(fn path ->
+      [if(path in placeholders, do: "--ro-bind", else: "--ro-bind-try"), path, path]
+    end)
   end
-
-  @spec protect_args(String.t(), boolean()) :: [String.t()]
-  defp protect_args(path, true), do: ["--tmpfs", path, "--remount-ro", path]
-  defp protect_args(path, false), do: ["--ro-bind-try", path, path]
 
   @spec present?(String.t()) :: boolean()
   defp present?(path), do: match?({:ok, _stat}, File.lstat(path))
-
-  @spec first_missing(String.t()) :: String.t()
-  defp first_missing(path) do
-    parent = Path.dirname(path)
-    if parent == path or present?(parent), do: path, else: first_missing(parent)
-  end
-
-  @spec creatable?(String.t(), [String.t()]) :: boolean()
-  defp creatable?(path, destinations) do
-    parent = Path.dirname(path)
-    File.dir?(parent) and Enum.any?(destinations, &inside?(parent, &1))
-  end
 
   # ── Namespaces, network, environment ──────────────────────────────────────
 
@@ -315,7 +292,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
   # ── Seccomp and the launcher script ───────────────────────────────────────
 
   @spec unix_filter?(SandboxPolicy.t()) :: boolean()
-  defp unix_filter?(%SandboxPolicy{allow_network: false, allow_unix_sockets: []}), do: true
+  defp unix_filter?(%SandboxPolicy{allow_network: false, allow_all_unix_sockets: false}), do: true
   defp unix_filter?(%SandboxPolicy{}), do: false
 
   @spec filter(SandboxPolicy.t()) :: {:ok, binary() | nil} | {:error, term()}
@@ -323,78 +300,24 @@ defmodule MingaAgent.Tools.SandboxBackend.Bubblewrap do
     if unix_filter?(policy), do: Seccomp.unix_socket_filter(), else: {:ok, nil}
   end
 
-  # The launcher is `sh -c SCRIPT minga-sandbox bwrap ARGS...`.
-  # It writes the filter to a private temporary file, opens it as descriptor 3 and deletes the file, and,
-  # when empty placeholder directories may be left behind,
-  # removes them once the last launcher for the workspace is done.
-  # With neither job `bwrap` is started directly.
-  @spec launch([String.t(), ...], binary() | nil, [String.t()], SandboxPolicy.t()) ::
-          [String.t(), ...]
-  defp launch(bwrap_argv, nil, [], _policy), do: bwrap_argv
+  # `sh -c SCRIPT minga-sandbox bwrap ARGS...` opens the filter as descriptor 3 and then becomes `bwrap`.
+  # Without a filter `bwrap` is started directly.
+  @spec launch([String.t(), ...], binary() | nil) :: [String.t(), ...]
+  defp launch(bwrap_argv, nil), do: bwrap_argv
 
-  defp launch(bwrap_argv, filter, placeholders, policy) do
-    ["/bin/sh", "-c", script(filter, placeholders, policy), "minga-sandbox" | bwrap_argv]
-  end
+  defp launch(bwrap_argv, filter),
+    do: ["/bin/sh", "-c", script(filter), "minga-sandbox" | bwrap_argv]
 
-  @spec script(binary() | nil, [String.t()], SandboxPolicy.t()) :: String.t()
-  defp script(filter, placeholders, policy) do
-    filter_part(filter) <> run_part(placeholders, policy)
-  end
-
-  @spec filter_part(binary() | nil) :: String.t()
-  defp filter_part(nil), do: ""
-
-  defp filter_part(filter) do
+  @spec script(binary()) :: String.t()
+  defp script(filter) do
     """
     d=$(mktemp -d) || exit 126
     printf '#{Seccomp.printf_format(filter)}' > "$d/filter" || exit 126
     exec 3< "$d/filter" || exit 126
     rm -f "$d/filter"
     rmdir "$d"
+    exec "$@"
     """
-  end
-
-  @spec run_part([String.t()], SandboxPolicy.t()) :: String.t()
-  defp run_part([], _policy), do: "exec \"$@\"\n"
-
-  defp run_part(placeholders, policy) do
-    lock = SandboxBackend.shell_escape(lock_dir(policy))
-    paths = Enum.map_join(placeholders, " ", &SandboxBackend.shell_escape/1)
-
-    """
-    lock=#{lock}
-    mkdir -p -m 700 "$lock" 2>/dev/null
-    : > "$lock/$$"
-    cleanup() {
-      rm -f "$lock/$$"
-      for f in "$lock"/*; do
-        [ -e "$f" ] || continue
-        kill -0 "${f##*/}" 2>/dev/null || rm -f "$f"
-      done
-      if [ -z "$(ls -A "$lock" 2>/dev/null)" ]; then
-        for p in #{paths}; do rmdir "$p" 2>/dev/null; done
-        rmdir "$lock" 2>/dev/null
-      fi
-    }
-    trap cleanup EXIT
-    trap 'exit 143' HUP INT TERM
-    "$@"
-    status=$?
-    exit "$status"
-    """
-  end
-
-  # One lock directory per workspace, beside the temporary directory and outside everything a command can write.
-  # Each running launcher leaves a file named for its pid; the placeholders go when none is left alive.
-  @spec lock_dir(SandboxPolicy.t()) :: String.t()
-  defp lock_dir(%SandboxPolicy{scratch_paths: [scratch | _rest], workspace: workspace}) do
-    key =
-      :sha256
-      |> :crypto.hash(workspace)
-      |> Base.url_encode64(padding: false)
-      |> binary_part(0, 16)
-
-    Path.join(scratch <> "-locks", key)
   end
 
   # ── Helpers ───────────────────────────────────────────────────────────────

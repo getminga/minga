@@ -20,6 +20,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   alias MingaAgent.Tools.SandboxBackend.Availability
   alias MingaAgent.Tools.SandboxBackend.Bubblewrap
   alias MingaAgent.Tools.SandboxBackend.SandboxExec
+  alias MingaAgent.Tools.SandboxPlaceholders
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.SandboxTemp
 
@@ -98,10 +99,14 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
     end
   end
 
+  @doc "Gives back what `wrap/3` or `wrap_argv/3` holds for the calling process. Call it once the command has ended."
+  @spec release() :: :ok
+  def release, do: SandboxPlaceholders.release()
+
   @doc """
   Why commands cannot be confined right now, or `nil` when a backend is available.
 
-  The Session asks this before it authorizes a command-backed tool, so a fallback never starts without the user's approval, and uses the message in its once-per-session warning. It does not look at `:agent_sandbox_fail_if_unavailable`: with that option set the command is refused instead, and the caller decides what that means for approval.
+  The Session asks this before it authorizes a command-backed tool, so a fallback asks first unless the user has explicitly allowed the tool or set approval to `:none`, and uses the message in its once-per-session warning. It does not look at `:agent_sandbox_fail_if_unavailable`: with that option set the command is refused instead, and the caller decides what that means for approval.
   """
   @spec unavailable_reason([option()]) :: String.t() | nil
   def unavailable_reason(opts \\ []) do

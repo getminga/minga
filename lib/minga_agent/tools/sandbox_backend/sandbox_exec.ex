@@ -87,8 +87,9 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
       write_clause(Enum.map(SandboxPolicy.write_binds(policy), fn {source, _dest} -> source end)),
       device_write_clause(policy.device_paths),
       protect_clause(Enum.uniq(policy.protected_paths ++ policy.deny_write)),
+      nested_protect_clause(policy),
       network_clause(policy.allow_network),
-      unix_socket_clause(policy.allow_unix_sockets),
+      unix_socket_clause(policy.allow_unix_sockets, policy.allow_all_unix_sockets),
       keep_in_place_clause(policy),
       keep_hidden_in_place_clause(policy),
       # Seatbelt checks `TIOCSTI` (typing into the terminal) as `hid-control`; `(deny default)` refuses it already.
@@ -126,6 +127,33 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   defp protect_clause([]), do: ""
   defp protect_clause(paths), do: "(deny file-write*#{filters(paths)})"
 
+  # The names Claude Code's runtime denies by pattern, anywhere below the working directory and whether or not they
+  # exist, so a repository created by the same command cannot be given hooks or a config. `.git/commondir` is added
+  # at the root: it would point Git at another config.
+  @spec nested_protect_clause(SandboxPolicy.t()) :: String.t()
+  defp nested_protect_clause(%SandboxPolicy{workspace_access: :read_only}), do: ""
+
+  defp nested_protect_clause(%SandboxPolicy{workspace: workspace}) do
+    root = "^" <> escape_regex(SandboxPolicy.canonical_path(workspace)) <> "/"
+    names = Enum.map_join(SandboxPolicy.protected_names(), "|", &escape_regex/1)
+
+    patterns = [
+      root <> "(.*/)?(#{names})(/.*)?$",
+      root <> "(.*/)?\\.git/(config|hooks(/.*)?)$",
+      root <> "\\.git/commondir$"
+    ]
+
+    "(deny file-write*" <> Enum.map_join(patterns, "", &" (regex #\"#{&1}\")") <> ")"
+  end
+
+  # A raw SBPL string cannot hold a quote, so one in a path matches any character.
+  @spec escape_regex(String.t()) :: String.t()
+  defp escape_regex(text) do
+    ~r/[.^$*+?()\[\]{}|\\]/
+    |> Regex.replace(text, "\\\\\\0")
+    |> String.replace("\"", ".")
+  end
+
   @spec services_clause([String.t()]) :: String.t()
   defp services_clause(names) do
     "(allow mach-lookup" <> Enum.map_join(names, "", &" (global-name #{sbpl_quote(&1)})") <> ")"
@@ -138,12 +166,18 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
     "(allow network* system-socket)\n" <> services_clause(@network_services)
   end
 
-  # A command may connect to or create the Unix sockets the policy names (Claude Code's `allowUnixSockets`) and no
-  # others. A listed directory covers the sockets inside it, as in Claude Code's runtime.
-  @spec unix_socket_clause([String.t()]) :: String.t()
-  defp unix_socket_clause([]), do: ""
+  # A command may connect to or create the Unix sockets the policy names (Claude Code's `allowUnixSockets`), or all of
+  # them (`allowAllUnixSockets`), and no others. A listed directory covers the sockets inside it.
+  @spec unix_socket_clause([String.t()], boolean()) :: String.t()
+  defp unix_socket_clause(_paths, true) do
+    ~s|(allow system-socket (socket-domain AF_UNIX))\n| <>
+      ~s|(allow network-bind (local unix-socket (path-regex #"^/")))\n| <>
+      ~s|(allow network-outbound (remote unix-socket (path-regex #"^/")))|
+  end
 
-  defp unix_socket_clause(paths) do
+  defp unix_socket_clause([], false), do: ""
+
+  defp unix_socket_clause(paths, false) do
     filters = Enum.map(paths, &"(subpath #{sbpl_quote(SandboxPolicy.canonical_path(&1))})")
 
     "(allow network-outbound" <>

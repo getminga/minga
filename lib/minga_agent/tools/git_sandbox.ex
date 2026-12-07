@@ -34,7 +34,7 @@ defmodule MingaAgent.Tools.GitSandbox do
     with {:ok, policy} <- build_policy(git_root, access, home, xdg) do
       policy_opts = resolver_opts(opts)
 
-      case Minga.Git.confined(confinement(policy, policy_opts), fun) do
+      case run_released(confinement(policy, policy_opts), fun) do
         {:error, message} when is_binary(message) ->
           {:error, SandboxDenial.annotate(policy, 1, message, policy_opts)}
 
@@ -42,6 +42,13 @@ defmodule MingaAgent.Tools.GitSandbox do
           result
       end
     end
+  end
+
+  @spec run_released(Minga.Git.confinement(), (-> result)) :: result when result: var
+  defp run_released(confinement, fun) do
+    Minga.Git.confined(confinement, fun)
+  after
+    SandboxResolver.release()
   end
 
   @spec build_policy(String.t(), SandboxPolicy.workspace_access(), String.t(), String.t() | nil) ::

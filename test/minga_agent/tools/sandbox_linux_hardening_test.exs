@@ -5,6 +5,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
   alias MingaAgent.Tools.GitSandbox
   alias MingaAgent.Tools.SandboxBackend.Bubblewrap
   alias MingaAgent.Tools.SandboxGit
+  alias MingaAgent.Tools.SandboxPlaceholders
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.Shell
 
@@ -49,6 +50,24 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       Shell.execute(command, workspace, 20, sandbox: policy, sandbox_backend: Bubblewrap)
 
     output
+  end
+
+  defp unique_name, do: :"placeholders_#{System.unique_integer([:positive])}"
+
+  defp wait_for(path), do: wait_until(fn -> File.exists?(path) end)
+
+  defp wait_until(check, attempts \\ 500) do
+    cond do
+      check.() ->
+        :ok
+
+      attempts == 0 ->
+        flunk("condition was never true")
+
+      true ->
+        Process.sleep(10)
+        wait_until(check, attempts - 1)
+    end
   end
 
   defp git!(dir, args) do
@@ -215,6 +234,122 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
       assert output =~ "rc=" and not (output =~ "rc=0")
       refute File.read!(Path.join(ctx.workspace, ".git/config")) =~ "fsmonitor"
+    end
+  end
+
+  describe "placeholders and running commands" do
+    test "the first command ending does not unprotect the second", ctx do
+      policy = policy!(ctx.workspace)
+      config = Path.join(ctx.workspace, ".minga.exs")
+      started = Path.join(ctx.workspace, "second-started")
+      go = Path.join(ctx.workspace, "go")
+
+      first =
+        Task.async(fn ->
+          run("while [ ! -e second-started ]; do sleep 0.02; done", ctx.workspace, policy)
+        end)
+
+      wait_for(config)
+
+      second =
+        Task.async(fn ->
+          run(
+            "touch second-started; while [ ! -e go ]; do sleep 0.02; done; echo x > .minga.exs; echo rc=$?",
+            ctx.workspace,
+            policy
+          )
+        end)
+
+      wait_for(started)
+      Task.await(first, 20_000)
+      assert File.dir?(config), "removed while the second command was still running"
+      File.write!(go, "")
+
+      assert Task.await(second, 20_000) =~ "rc=1"
+      assert SandboxPlaceholders.sweep() == []
+      refute File.exists?(config)
+    end
+
+    test "a killed command leaves no placeholder behind", ctx do
+      policy = policy!(ctx.workspace)
+      config = Path.join(ctx.workspace, ".minga.exs")
+
+      {pid, ref} =
+        spawn_monitor(fn -> run("touch started; sleep 2", ctx.workspace, policy) end)
+
+      wait_for(Path.join(ctx.workspace, "started"))
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+      wait_until(fn -> not File.exists?(config) end)
+      assert SandboxPlaceholders.sweep() == []
+    end
+
+    test "a placeholder recorded by a Minga that is gone is removed at startup", ctx do
+      journal = Path.join(ctx.base, "journal")
+      leftover = Path.join(ctx.workspace, ".minga.exs")
+      redirect = Path.join(ctx.workspace, "commondir")
+      kept = Path.join(ctx.workspace, ".vscode")
+      File.mkdir_p!(journal)
+      File.mkdir!(leftover)
+      File.write!(redirect, ".\n")
+      File.mkdir!(kept)
+      File.write!(Path.join(kept, "mine"), "x")
+
+      entries = [{leftover, :directory}, {redirect, {:file, ".\n"}}, {kept, :directory}]
+      File.write!(Path.join(journal, "999999999"), :erlang.term_to_binary(entries))
+
+      server = start_supervised!({SandboxPlaceholders, name: unique_name(), journal_dir: journal})
+      SandboxPlaceholders.sweep(server)
+
+      refute File.exists?(leftover)
+      refute File.exists?(redirect)
+      assert File.exists?(Path.join(kept, "mine"))
+      refute File.exists?(Path.join(journal, "999999999"))
+    end
+  end
+
+  describe "Git redirect files" do
+    test "a command cannot point .git at other config through commondir", ctx do
+      init_repo!(ctx.workspace)
+      commondir = Path.join(ctx.workspace, ".git/commondir")
+
+      output =
+        run(
+          "echo \"$TMPDIR/evil\" > .git/commondir; echo rc=$?; git status --short && echo status-ok",
+          ctx.workspace,
+          policy!(ctx.workspace)
+        )
+
+      assert output =~ "rc=1"
+      assert output =~ "status-ok"
+      SandboxPlaceholders.sweep()
+      refute File.exists?(commondir)
+    end
+
+    test "a linked worktree's commondir and gitdir cannot be rewritten", ctx do
+      main = Path.join(ctx.base, "main")
+      File.mkdir_p!(main)
+      init_repo!(main)
+      git!(main, ["worktree", "add", "-q", "../feature", "-b", "feature"])
+      work = Path.join(ctx.base, "feature")
+      admin = Path.join(main, ".git/worktrees/feature")
+      before = {File.read!(Path.join(admin, "commondir")), File.read!(Path.join(admin, "gitdir"))}
+
+      for {dir, target} <- [{work, admin}, {main, Path.join(main, ".git/worktrees/feature")}] do
+        output =
+          run(
+            "echo evil > #{target}/commondir; echo c=$?; echo evil > #{target}/gitdir; echo g=$?",
+            dir,
+            policy!(dir)
+          )
+
+        assert output =~ "c=1"
+        assert output =~ "g=1"
+      end
+
+      assert before ==
+               {File.read!(Path.join(admin, "commondir")), File.read!(Path.join(admin, "gitdir"))}
     end
   end
 
@@ -435,23 +570,22 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       end
     end
 
-    test "a listed socket can be reached, and an unlisted one still cannot", ctx do
+    test "listing a socket path opens nothing, and allowing all Unix sockets opens them", ctx do
       if ctx.python do
-        allowed = policy!(ctx.workspace, %{allow_unix_sockets: [ctx.socket]})
+        command = "#{ctx.python} -c \"#{@connect}\" #{ctx.socket} 2>&1; echo rc=$?"
+        listed = policy!(ctx.workspace, %{allow_unix_sockets: [ctx.socket]})
 
-        output =
-          run(
-            "#{ctx.python} -c \"#{@connect}\" #{ctx.socket} 2>&1; echo rc=$?",
-            ctx.workspace,
-            allowed
-          )
+        refute run(command, ctx.workspace, listed) =~ "connected"
+        assert {:error, :timeout} = :gen_tcp.accept(ctx.listener, 200)
 
-        assert output =~ "connected"
+        all = policy!(ctx.workspace, %{allow_all_unix_sockets: true})
+
+        assert run(command, ctx.workspace, all) =~ "connected"
         assert {:ok, _client} = :gen_tcp.accept(ctx.listener, 2_000)
       end
     end
 
-    test "socketpair, pipes and a new user namespace are not what is blocked", ctx do
+    test "socketpair and pipes still work, and a new user namespace is refused", ctx do
       if ctx.python do
         output =
           run(

@@ -41,6 +41,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           protected_paths: [String.t()],
           pinned_paths: [String.t()],
           allow_unix_sockets: [String.t()],
+          allow_all_unix_sockets: boolean(),
           platform: platform(),
           scratch_paths: [String.t()],
           device_paths: [String.t()],
@@ -72,6 +73,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           deny_write: [String.t()],
           allow_mach_lookup: [String.t()],
           allow_unix_sockets: [String.t()],
+          allow_all_unix_sockets: boolean(),
           excluded_commands: [String.t()],
           credential_env_vars: [String.t()]
         }
@@ -127,6 +129,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     protected_paths: [],
     pinned_paths: [],
     allow_unix_sockets: [],
+    allow_all_unix_sockets: false,
     platform: :linux,
     scratch_paths: [],
     device_paths: [],
@@ -166,6 +169,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           do: SandboxGit.layout(canonical, home, @protected_workspace_files),
           else: SandboxGit.empty()
 
+      warn_ignored_sockets(platform, settings)
+
       {:ok,
        %__MODULE__{
          workspace: canonical,
@@ -181,6 +186,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
          deny_write: resolve.(settings.deny_write),
          allow_mach_lookup: settings.allow_mach_lookup,
          allow_unix_sockets: resolve.(Map.get(settings, :allow_unix_sockets, [])),
+         allow_all_unix_sockets: Map.get(settings, :allow_all_unix_sockets, false),
          excluded_commands: settings.excluded_commands,
          protected_paths: Enum.uniq(root_protected(canonical) ++ git.protected),
          pinned_paths: git.pinned,
@@ -202,6 +208,10 @@ defmodule MingaAgent.Tools.SandboxPolicy do
        policy.extra_rw_binds)
     |> Enum.uniq()
   end
+
+  @doc "The file and directory names a command may never change, in the workspace or nested below it."
+  @spec protected_names() :: [String.t()]
+  def protected_names, do: @protected_workspace_files
 
   @doc "Returns the access this policy grants, as plain data."
   @spec scope(t()) :: scope()
@@ -230,13 +240,36 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     }
   end
 
-  # Linux enforces this with a seccomp filter on `socket(AF_UNIX, ...)`, which cannot look at a path,
-  # so any allowed socket lifts the filter for all of them. macOS names the paths.
+  # Linux refuses Unix sockets with a seccomp filter on `socket(AF_UNIX, ...)`, which cannot look at a path,
+  # so there it is all of them or none. macOS names the paths.
   @spec unix_sockets(t()) :: :blocked | :any | {:paths, [String.t()]}
   defp unix_sockets(%__MODULE__{allow_network: true}), do: :any
-  defp unix_sockets(%__MODULE__{allow_unix_sockets: []}), do: :blocked
-  defp unix_sockets(%__MODULE__{platform: :macos, allow_unix_sockets: paths}), do: {:paths, paths}
-  defp unix_sockets(%__MODULE__{}), do: :any
+  defp unix_sockets(%__MODULE__{allow_all_unix_sockets: true}), do: :any
+
+  defp unix_sockets(%__MODULE__{platform: :macos, allow_unix_sockets: [_ | _] = paths}),
+    do: {:paths, paths}
+
+  defp unix_sockets(%__MODULE__{}), do: :blocked
+
+  # Said once per VM: a policy is built for every command.
+  @spec warn_ignored_sockets(platform(), map()) :: :ok
+  defp warn_ignored_sockets(:linux, %{allow_unix_sockets: [_ | _]}) do
+    key = {__MODULE__, :warned_unix_sockets}
+
+    unless :persistent_term.get(key, false) do
+      :persistent_term.put(key, true)
+
+      Minga.Log.warning(
+        :agent,
+        "agent_sandbox_allow_unix_sockets is ignored on Linux, where sockets cannot be filtered by path. " <>
+          "Set agent_sandbox_allow_all_unix_sockets to allow every Unix socket."
+      )
+    end
+
+    :ok
+  end
+
+  defp warn_ignored_sockets(_platform, _settings), do: :ok
 
   @doc """
   The environment a command starts with, as `{name, value}` pairs in the order they apply (later wins).
@@ -349,7 +382,18 @@ defmodule MingaAgent.Tools.SandboxPolicy do
 
   @spec configured_settings() :: settings()
   defp configured_settings do
-    Map.new(@settings_keys, fn {key, option} -> {key, configured_list(option)} end)
+    @settings_keys
+    |> Map.new(fn {key, option} -> {key, configured_list(option)} end)
+    |> Map.put(:allow_all_unix_sockets, configured_flag(:agent_sandbox_allow_all_unix_sockets))
+  end
+
+  @spec configured_flag(atom()) :: boolean()
+  defp configured_flag(option) do
+    Minga.Config.get(option) == true
+  rescue
+    _error -> false
+  catch
+    :exit, _reason -> false
   end
 
   @spec configured_list(atom()) :: [String.t()]

@@ -34,6 +34,7 @@ defmodule Minga.Test.SandboxProbe do
           {output, status} -> {:unavailable, "backend exited #{status}: #{String.trim(output)}"}
         end
       after
+        Resolver.release()
         File.rm_rf(dir)
       end
     else

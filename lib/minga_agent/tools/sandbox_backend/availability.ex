@@ -75,6 +75,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Availability do
     rescue
       error -> {:unavailable, Exception.message(error)}
     after
+      MingaAgent.Tools.SandboxPlaceholders.release()
       File.rm_rf(dir)
     end
   end

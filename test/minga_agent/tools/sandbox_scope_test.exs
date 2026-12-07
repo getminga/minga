@@ -49,6 +49,7 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
          ctx do
       policy = policy(ctx, :linux)
       scope = SandboxPolicy.scope(policy)
+      placeholders = Bubblewrap.placeholders(policy)
       mounts = policy |> Bubblewrap.build_args() |> mounts()
 
       assert scope.read_paths == ["/"]
@@ -59,8 +60,12 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
 
       assert MapSet.subset?(MapSet.new(present(scope.pinned_paths)), MapSet.new(mounts.writable))
       assert MapSet.new(mounts.hidden) == MapSet.new(present(scope.hidden_paths))
-      assert MapSet.new(mounts.reallowed) == MapSet.new(present(scope.reallowed_paths))
-      assert MapSet.new(mounts.read_only_over) == MapSet.new(scope.read_only_paths)
+
+      assert MapSet.new(mounts.reallowed -- placeholders) ==
+               MapSet.new(present(scope.reallowed_paths))
+
+      assert MapSet.new(mounts.read_only_over ++ placeholders) ==
+               MapSet.new(scope.read_only_paths)
     end
 
     test "a path that does not exist is listed as hidden but binds nothing", ctx do
@@ -138,9 +143,7 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
           src == dst and src != "/" and src != "/dev/null",
           do: dst
         ),
-      read_only_over:
-        for(["--ro-bind-try", _src, dst] <- triples, do: dst) ++
-          for(["--remount-ro", dst, _next] <- triples, do: dst)
+      read_only_over: for(["--ro-bind-try", _src, dst] <- triples, do: dst)
     }
   end
 

@@ -139,7 +139,7 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
                Enum.find_index(chunks, &match?(["--ro-bind-try", _, _], &1))
     end
 
-    test "a protected path that does not exist is mounted as an empty read-only directory, so it cannot be created" do
+    test "a protected path that does not exist gets a placeholder mounted read-only, so it cannot be created" do
       dir = canonical_tmp!()
       missing_file = Path.join(dir, ".minga.exs")
       missing_dir = Path.join(dir, ".minga")
@@ -155,8 +155,8 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
       first_missing = Path.join(dir, "no-such-dir")
 
       for path <- [missing_file, missing_dir, first_missing] do
-        assert ["--tmpfs", path, "--remount-ro"] in chunks
-        assert Enum.any?(chunks, &match?(["--remount-ro", ^path, _], &1))
+        assert ["--ro-bind", path, path] in chunks
+        refute File.exists?(path), "build_args/1 creates nothing"
       end
 
       refute Enum.member?(args(policy), beyond)
@@ -233,14 +233,20 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
       assert Enum.any?(chunks, &(&1 == ["--bind", extra, extra]))
     end
 
-    test "loads the Unix socket filter unless the network is on or a socket is allowed" do
+    test "loads the Unix socket filter unless the network or every Unix socket is allowed" do
       assert "--seccomp" in args(%SandboxPolicy{workspace: "/work/project"})
       refute "--seccomp" in args(%SandboxPolicy{workspace: "/work/project", allow_network: true})
 
       refute "--seccomp" in args(%SandboxPolicy{
                workspace: "/work/project",
-               allow_unix_sockets: ["/var/run/docker.sock"]
+               allow_all_unix_sockets: true
              })
+
+      assert "--seccomp" in args(%SandboxPolicy{
+               workspace: "/work/project",
+               allow_unix_sockets: ["/var/run/docker.sock"]
+             }),
+             "a path list is macOS only"
     end
 
     test "ignores allow_mach_lookup, which is a macOS setting" do

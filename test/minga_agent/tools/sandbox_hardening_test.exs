@@ -187,6 +187,62 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
     end
   end
 
+  describe "SandboxGit redirect files" do
+    test "commondir, gitdir and config.worktree are protected in every Git directory", %{dir: dir} do
+      main = Path.join(dir, "main")
+      nested = Path.join(main, "deps/lib")
+      File.mkdir_p!(nested)
+      git!(main, ["init", "-q", "."])
+      git!(main, ["commit", "-q", "--allow-empty", "-m", "first"])
+      git!(main, ["worktree", "add", "-q", "../feature", "-b", "feature"])
+      git!(nested, ["init", "-q", "."])
+      submodule = Path.join(main, ".git/modules/sub")
+      File.mkdir_p!(Path.join(submodule, "objects"))
+      File.write!(Path.join(submodule, "HEAD"), "ref: refs/heads/main\n")
+
+      own = SandboxGit.layout(main, nil, []).protected
+      linked = SandboxGit.layout(Path.join(dir, "feature"), nil, []).protected
+
+      git_dirs = [".git", ".git/worktrees/feature", ".git/modules/sub", "deps/lib/.git"]
+
+      for git_dir <- git_dirs, name <- ~w(commondir gitdir config.worktree) do
+        assert Path.join([main, git_dir, name]) in own, "#{git_dir}/#{name}"
+      end
+
+      for name <- ~w(commondir gitdir config.worktree) do
+        assert Path.join([main, ".git/worktrees/feature", name]) in linked, name
+      end
+    end
+
+    test "the layout is asked again when .git is replaced", %{dir: dir} do
+      work = Path.join(dir, "work")
+      File.mkdir_p!(work)
+      git!(work, ["init", "-q", "."])
+      assert SandboxGit.layout(work, nil, []).pinned == [Path.join(work, ".git")]
+
+      main = Path.join(dir, "main")
+      File.mkdir_p!(main)
+      git!(main, ["init", "-q", "."])
+      git!(main, ["commit", "-q", "--allow-empty", "-m", "first"])
+      File.rm_rf!(work)
+      git!(main, ["worktree", "add", "-q", "../work", "-b", "work"])
+
+      assert Path.join(main, ".git/objects") in Enum.map(
+               SandboxGit.layout(work, nil, []).rw_binds,
+               &elem(&1, 0)
+             )
+    end
+
+    test "running out of time to look for repositories is logged", %{dir: dir} do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          SandboxGit.layout(dir, nil, [], scan_timeout_ms: 0)
+        end)
+
+      assert log =~ "stopped looking for repositories"
+    end
+  end
+
   describe "SandboxPolicy environment" do
     test "RELEASE_COOKIE is never passed on, and only Git's own GIT_CONFIG names are exempt" do
       host_env = %{
@@ -244,7 +300,16 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
 
       assert SandboxPolicy.scope(none).unix_sockets == :blocked
       assert SandboxPolicy.scope(none).pinned_paths == [Path.join(dir, ".git")]
-      assert SandboxPolicy.scope(some).unix_sockets == :any
+      assert SandboxPolicy.scope(some).unix_sockets == :blocked
+
+      {:ok, all} =
+        SandboxPolicy.for_workspace(dir,
+          platform: :linux,
+          settings:
+            Map.put(settings, :allow_unix_sockets, []) |> Map.put(:allow_all_unix_sockets, true)
+        )
+
+      assert SandboxPolicy.scope(all).unix_sockets == :any
       assert SandboxPolicy.scope(mac).unix_sockets == {:paths, ["/run/docker.sock"]}
     end
   end

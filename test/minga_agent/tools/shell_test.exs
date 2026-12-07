@@ -541,7 +541,8 @@ defmodule MingaAgent.Tools.ShellTest do
 
     test "disables pager via environment", %{tmp_dir: dir} do
       # git log would normally open a pager, but our env sets PAGER=cat
-      assert {:ok, _} = Shell.execute("echo $PAGER", dir, 5)
+      assert {:ok, output} = Shell.execute(~S|echo "$PAGER $GIT_PAGER $TERM"|, dir, 5)
+      assert String.trim(output) == "cat cat dumb"
     end
   end
 end

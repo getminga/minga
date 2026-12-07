@@ -124,6 +124,8 @@ defmodule MingaAgent.Tools.Shell do
       {:ok, port} -> collect_output(port, state)
       {:error, message} -> failed_start(state, message)
     end
+  after
+    SandboxResolver.release()
   end
 
   @spec open_output(

@@ -169,6 +169,7 @@ defmodule Minga.Application do
         else
           [
             {Minga.Services.Supervisor, startup_directory: startup_workspace_directory()},
+            MingaAgent.Tools.SandboxPlaceholders,
             MingaAgent.Supervisor
           ]
         end

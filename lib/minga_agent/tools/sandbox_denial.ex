@@ -129,7 +129,7 @@ defmodule MingaAgent.Tools.SandboxDenial do
   end
 
   def notice(%__MODULE__{kind: :filesystem, evidence: evidence}) do
-    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It may have tried to write outside the project and its temporary directory, to read a path your sandbox settings deny, or to open a Unix socket, which the sandbox does not allow. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]"
+    "[sandbox: this command exited nonzero and its output shows #{inspect(evidence)}. It may have tried to write outside the project and its temporary directory, to read a path your sandbox settings deny, or to open a Unix socket, which the sandbox refuses unless your sandbox settings allow it. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]"
   end
 
   @doc "The message returned when the backend failed to start the command."
