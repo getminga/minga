@@ -73,7 +73,7 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
 
     assert model.breadcrumb == [
              %{key: "SPC", label: "", path: "SPC"},
-             %{key: "a", label: "Minga", path: "SPC a"}
+             %{key: "a", label: "Agent", path: "SPC a"}
            ]
 
     assert %{label: "Queue ›", kind: :group} = Enum.find(model.entries, &(&1.key == "q"))

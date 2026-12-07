@@ -92,7 +92,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
 
     assert Enum.map(section(model, :next).items, &{&1.label, &1.chord}) == [
              {"Find a file", "SPC SPC"},
-             {"New task", "SPC a n"},
+             {"New task", "SPC a t"},
              {"File tree", "SPC o p"},
              {"Switch project", "SPC p p"}
            ]

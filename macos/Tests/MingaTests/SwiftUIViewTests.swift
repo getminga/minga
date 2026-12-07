@@ -532,7 +532,7 @@ struct WhichKeyOverlayViewTests {
     @MainActor func visibleWhichKey() throws {
         let model = Wire.WhichKey(
             visible: true, path: "SPC a",
-            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
             count: "· 1 needs you",
             hints: [.init(key: "⌫", label: "back")],
             entries: [
@@ -547,7 +547,7 @@ struct WhichKeyOverlayViewTests {
                 .findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         }
 
-        for text in ["SPC", "a", "Minga", "· 1 needs you", "back", "Files", "f", "Find file", "· 2", "b", "Buffers ›", "⌘S"] {
+        for text in ["SPC", "a", "Agent", "· 1 needs you", "back", "Files", "f", "Find file", "· 2", "b", "Buffers ›", "⌘S"] {
             #expect(strings.contains(text), "missing \(text)")
         }
     }
@@ -556,7 +556,7 @@ struct WhichKeyOverlayViewTests {
     @MainActor func rowAndCrumbClicks() throws {
         let model = Wire.WhichKey(
             visible: true, path: "SPC a",
-            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
             entries: [.init(kind: 1, key: "q", codepoint: 0x71, label: "Queue ›", section: "Conversation")])
         var sent: [WhichKeyOverlay.Action] = []
         let sut = WhichKeyOverlay(state: WhichKeyState(model: model), sendAction: { sent.append($0) })
@@ -710,7 +710,7 @@ struct WhichKeyOverlayViewTests {
                                platformKey: index == 0 ? "⌘S" : "")
         }
         let state = WhichKeyState(model: .init(visible: true, path: "SPC a",
-            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+            breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
             hints: [.init(key: "⌫", label: "back"), .init(key: "esc", label: "close")], entries: entries))
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder

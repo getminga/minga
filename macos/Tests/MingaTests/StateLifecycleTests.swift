@@ -164,7 +164,7 @@ struct FloatPopupStateLifecycleTests {
 struct WhichKeyStateLifecycleTests {
     private static let model = Wire.WhichKey(
         visible: true, path: "SPC a",
-        breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+        breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
         count: "· 1",
         entries: [
             .init(kind: 0, key: "a", label: "Agent view", section: "Tasks"),
@@ -180,7 +180,7 @@ struct WhichKeyStateLifecycleTests {
 
         #expect(state.visible == true)
         #expect(state.path == "SPC a")
-        #expect(state.breadcrumb.map(\.label) == ["", "Minga"])
+        #expect(state.breadcrumb.map(\.label) == ["", "Agent"])
         #expect(state.sections.map(\.title) == ["Tasks", "Conversation", "More"])
         #expect(state.sections[0].entries.map(\.key) == ["a", "n"])
         #expect(state.sections[1].entries[0].isGroup == true)

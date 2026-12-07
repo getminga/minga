@@ -63,8 +63,8 @@ defmodule Minga.Keymap.DefaultsTest do
     {~k(f o), :remote_find_file},
     # SPC a: everyday keys
     {~k(a a), :agent_tasks},
-    {~k(a n), :agent_new_task},
-    {~k(a S n), :agent_new_session},
+    {~k(a n), :agent_new_session},
+    {~k(a t), :agent_new_task},
     {~k(a s), :agent_abort},
     {~k(a u), :undo_agent_session},
     {~k(a v), :toggle_agent_split},
@@ -94,7 +94,6 @@ defmodule Minga.Keymap.DefaultsTest do
 
   # Keys docs/design/keys.md retires: they do nothing and are gone from which-key.
   @retired [
-    ~k(a t),
     ~k(a P),
     ~k(a c),
     ~k(a Q),
@@ -127,7 +126,7 @@ defmodule Minga.Keymap.DefaultsTest do
   ]
 
   @groups [
-    {~k(a), "Minga"},
+    {~k(a), "Agent"},
     {~k(a q), "Queue"},
     {~k(a x), "Context"},
     {~k(a S), "Session"},

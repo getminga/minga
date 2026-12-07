@@ -120,7 +120,8 @@ exits = [
   { key = "↩", click = "file row", to = "edit.plain" },
   { key = "↩ on a task row", click = "task row", to = "minga.conversation" },
   { key = "SPC SPC", click = "Find file", to = "files.project_find" },
-  { key = "SPC a n", click = "New task", to = "minga.task.new.empty" },
+  { key = "SPC a t", click = "New task", to = "minga.task.new.empty" },
+  { key = "SPC a n", click = "mode pill › Agent › New conversation", to = "minga.conversation.whole_window" },
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
 ]
@@ -178,7 +179,7 @@ exits = [
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC SPC", click = "Find file", to = "files.project_find" },
   { key = "SPC p a", click = "Add as project", to = "start.project_switcher" },
-  { key = "SPC a n", click = "New task", to = "minga.task.new.empty" },
+  { key = "SPC a t", click = "New task", to = "minga.task.new.empty" },
 ]
 notes = "Opens with the directory itself as the root; the home buffer carries a one-line note and the file tree action."
 
@@ -292,10 +293,10 @@ boards = { macos = "V41Edit.dc.html", tui = "V41TuiEdit.dc.html" }
 home = true
 exits = [
   { key = "SPC (pause)", click = "", to = "edit.whichkey.leader" },
-  { key = "SPC a (pause)", click = "mode pill › Minga (macOS: also the Minga menu)", to = "minga.whichkey" },
+  { key = "SPC a (pause)", click = "mode pill › Agent (macOS: also the Minga menu)", to = "minga.whichkey" },
   { key = "SPC a a", click = "modeline needs-you segment", to = "minga.tasks.needs_you" },
   { key = "SPC a v", click = "modeline Minga segment or Minga cursor chip", to = "minga.conversation" },
-  { key = "SPC a r", click = "mode pill › Minga › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
+  { key = "SPC a r", click = "mode pill › Agent › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
   { key = "]h", click = "twist head", to = "minga.review.in_file" },
   { key = "]h K", click = "rest the pointer on a Minga line", to = "minga.hover.attribution" },
   { key = "SPC ,", click = "title bar file name", to = "files.switcher" },
@@ -422,19 +423,19 @@ exits = [
   { key = "SPC c l i", click = "mode pill › Code › LSP › LSP info (macOS: also the menu bar)", to = "code.lsp_info" },
   { key = "SPC c l I", click = "mode pill › Code › LSP › Manage tools (macOS: also the menu bar)", to = "code.lsp_tools" },
   { key = "SPC m t o", click = "mode pill › Filetype › Test › Test output (macOS: also the menu bar)", to = "code.test_output" },
-  { key = "SPC a W", click = "mode pill › Minga › Why is this line like this? (macOS: also the menu bar)", to = "git.why_line" },
-  { key = "SPC a A", click = "mode pill › Minga › Code autobiography (macOS: also the menu bar)", to = "git.autobiography" },
+  { key = "SPC a W", click = "mode pill › Agent › Why is this line like this? (macOS: also the menu bar)", to = "git.why_line" },
+  { key = "SPC a A", click = "mode pill › Agent › Code autobiography (macOS: also the menu bar)", to = "git.autobiography" },
   { key = "SPC g c", click = "mode pill › Git › Commit (macOS: also the menu bar)", to = "git.commit" },
   { key = "SPC g x", click = "mode pill › Git › Conflicts (macOS: also the menu bar)", to = "git.conflict" },
   { key = "SPC g z", click = "mode pill › Git › Stash (macOS: also the menu bar)", to = "git.stash" },
-  { key = "SPC a a", click = "modeline needs-you segment, or mode pill › Minga › Tasks", to = "minga.tasks.empty", note = "nothing else is happening, so no tasks yet" },
-  { key = "SPC a n", click = "mode pill › Minga › New task (macOS: also the menu bar)", to = "minga.task.new.empty" },
+  { key = "SPC a a", click = "modeline needs-you segment, or mode pill › Agent › Tasks", to = "minga.tasks.empty", note = "nothing else is happening, so no tasks yet" },
+  { key = "SPC a t", click = "mode pill › Agent › New task (macOS: also the menu bar)", to = "minga.task.new.empty" },
   { key = "SPC a v", click = "modeline Minga segment", to = "minga.conversation" },
-  { key = "SPC a r (with a task and its source file)", click = "mode pill › Minga › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
-  { key = "SPC a ?", click = "mode pill › Minga › Ask about the line or selection (macOS: also the menu bar)", to = "minga.inline_ask" },
-  { key = "SPC a e", click = "mode pill › Minga › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
-  { key = "SPC a S m", click = "mode pill › Minga › Session › Pick model (macOS: also the menu bar)", to = "minga.model_picker" },
-  { key = "SPC a S h", click = "mode pill › Minga › Session › Resume a session (macOS: also the menu bar)", to = "minga.session_resume" },
+  { key = "SPC a r (with a task and its source file)", click = "mode pill › Agent › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
+  { key = "SPC a ?", click = "mode pill › Agent › Ask about the line or selection (macOS: also the menu bar)", to = "minga.inline_ask" },
+  { key = "SPC a e", click = "mode pill › Agent › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
+  { key = "SPC a S m", click = "mode pill › Agent › Session › Pick model (macOS: also the menu bar)", to = "minga.model_picker" },
+  { key = "SPC a S h", click = "mode pill › Agent › Session › Resume a session (macOS: also the menu bar)", to = "minga.session_resume" },
   { key = "SPC o t", click = "mode pill › Open › Terminal (macOS: also the menu bar)", to = "terminal.drawer" },
   { key = "SPC o T", click = "mode pill › Open › A terminal in the current window (macOS: also the menu bar)", to = "terminal.window" },
   { key = "SPC w v", click = "mode pill › Windows › Two splits side by side (macOS: also the menu bar)", to = "windows.split" },
@@ -448,10 +449,10 @@ exits = [
   { key = "⌘,", click = "Minga › Settings…", to = "settings.panel" },
   { key = "SPC q q (with unsaved files or Minga working)", click = "window close button, ⌘Q or Minga › Quit (TUI: mode pill › Quit)", to = "start.quit.confirm" },
   { key = "]e (with diagnostics in this file)", click = "click an underlined diagnostic", to = "code.diagnostics.in_file" },
-  { key = "SPC a S t", click = "mode pill › Minga › Session › Thinking level (macOS: also the menu bar)", to = "minga.thinking_picker" },
-  { key = "SPC a S k", click = "mode pill › Minga › Session › Minga's checklist (macOS: also the menu bar)", to = "minga.checklist" },
-  { key = "SPC a x l", click = "mode pill › Minga › Context › Draft attachments (macOS: also the menu bar)", to = "minga.attachments" },
-  { key = "SPC a S H", click = "mode pill › Minga › Session › Retained messages (macOS: also the menu bar)", to = "minga.retained_history" },
+  { key = "SPC a S t", click = "mode pill › Agent › Session › Thinking level (macOS: also the menu bar)", to = "minga.thinking_picker" },
+  { key = "SPC a S k", click = "mode pill › Agent › Session › Minga's checklist (macOS: also the menu bar)", to = "minga.checklist" },
+  { key = "SPC a x l", click = "mode pill › Agent › Context › Draft attachments (macOS: also the menu bar)", to = "minga.attachments" },
+  { key = "SPC a S H", click = "mode pill › Agent › Session › Retained messages (macOS: also the menu bar)", to = "minga.retained_history" },
   { key = "SPC a a then ↩ on a pending question row", click = "modeline needs-you segment › the question row in the tasks drawer", to = "minga.question", note = "answered from the needs-you row in the tasks drawer; SPC a Q is retired" },
   { key = ":checkhealth", click = "mode pill › Commands › checkhealth", to = "terminal.capabilities" },
 ]
@@ -487,9 +488,9 @@ boards = { macos = "Batch7_act_selection.dc.html", tui = "Batch7_act_selection.d
 exits = [
   { key = "esc", click = "click elsewhere", to = "edit.plain" },
   { key = "g.", click = "right-click the selection", to = "minga.act_menu.selection" },
-  { key = "SPC a e", click = "mode pill › Minga › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
-  { key = "SPC a y (with Minga changes selected)", click = "mode pill › Minga › Keep change (macOS: also the menu bar)", to = "edit.plain" },
-  { key = "SPC a n", click = "mode pill › Minga › New task (macOS: also the menu bar)", to = "minga.task.new" },
+  { key = "SPC a e", click = "mode pill › Agent › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
+  { key = "SPC a y (with Minga changes selected)", click = "mode pill › Agent › Keep change (macOS: also the menu bar)", to = "edit.plain" },
+  { key = "SPC a t", click = "mode pill › Agent › New task (macOS: also the menu bar)", to = "minga.task.new" },
 ]
 notes = "Close the two nearby clauses at lines 300 and 304, then center line 294 so both closed-fold chevrons stay visible at all terminal sizes. Start the selection at line 294, column 22; extend with four right motions through column 26, selecting the source bytes `norma`."
 
@@ -1541,6 +1542,23 @@ exits = [
 notes = "A bare @ lists at most 8 files: the open file and other open buffers first, then files this conversation mentioned or edited, then uncommitted changes, each tagged open, edited or M; with none of those it says Type to search files. Typing narrows with the file name weighted (exact name, then name prefix, then fuzzy), the full path only once the query has a /, and a +N more line when the list is cut off. Folders end in / and keep completing after you accept one. The popup floats over the transcript above the composer, so the transcript and composer keep their size and position (compare minga.conversation). The boards are the conversation's: the popup itself has no board yet and follows the popover and list row anatomy, so this scenario renders on both frontends against the conversation it floats over."
 
 [[scenario]]
+id = "minga.conversation.whole_window"
+journey = "minga"
+title = "A new conversation opened from the project home fills the window"
+surfaces = ["conversation", "composer", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+exits = [
+  { key = "↩ (Normal) or ⌘↩", click = "Send", to = "minga.conversation.whole_window" },
+  { key = "esc esc SPC a v", click = "the conversation's close button", to = "start.open_dir.home" },
+  { key = "esc esc q", click = "close split", to = "start.open_dir.home" },
+  { key = "esc esc SPC SPC, then ↩ on a file", click = "a file row in Find file", to = "minga.conversation", note = "the file opens in a new pane on the left and the conversation stays beside it" },
+]
+notes = "SPC a n or SPC a v with no file in front, such as on the project home: the conversation takes the empty window's place, so the window has one pane and no empty source pane beside it. Closing it brings the project home back in the same window, with focus in it. The conversation column follows the Talk boards; only the source pane beside it is gone. Opening a file from it puts the file in a new pane on its left, as other editors keep their agent panel open beside the file you open from it."
+
+[[scenario]]
 id = "minga.conversation.source_link"
 journey = "minga"
 title = "Completed verified edit offers its exact local filename"
@@ -1738,7 +1756,7 @@ exits = [
 [[scenario]]
 id = "minga.task.new"
 journey = "minga"
-title = "New task ›: the minibuffer prompt for a new task (c in the tasks drawer, or SPC a n)"
+title = "New task ›: the minibuffer prompt for a new task (c in the tasks drawer, or SPC a t)"
 surfaces = ["drawer:tasks", "minibuffer"]
 states = []
 frontends = ["macos", "tui"]
@@ -1869,7 +1887,7 @@ exits = [
   { key = "↩", click = "Show tasks", to = "minga.tasks.list" },
   { key = "j ↩", click = "New task", to = "minga.task.new.empty" },
   { key = "SPC a a", click = "", to = "minga.tasks.list", keyboard_only = "Show tasks has the click" },
-  { key = "SPC a n", click = "", to = "minga.task.new.empty", keyboard_only = "New task has the click" },
+  { key = "SPC a t", click = "", to = "minga.task.new.empty", keyboard_only = "New task has the click" },
 ]
 notes = "Empty state with the next action. No voice line."
 
@@ -2140,7 +2158,7 @@ exits = [
   { key = "↩ on a failed block (Normal)", click = "failed block glyph", to = "terminal.failed_block.menu" },
   { key = "SPC o t", click = "drawer close", to = "edit.working" },
   { key = "exit", click = "", to = "edit.working" },
-  { key = "SPC a a", click = "mode pill › Minga › Tasks, opened over the terminal drawer (macOS: also the menu bar)", to = "windows.drawer_stack" },
+  { key = "SPC a a", click = "mode pill › Agent › Tasks, opened over the terminal drawer (macOS: also the menu bar)", to = "windows.drawer_stack" },
 ]
 notes = "Planned interactive terminal (#4060) and command blocks (#4061). Local references use BEAM-owned exact locations from the command's context, independent of OSC 8."
 

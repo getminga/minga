@@ -79,16 +79,16 @@ recent=(num_row(1,"chrome_state.ex","lib/minga_editor/session","2 h ago",sel=Tru
 tasks=(task_row("Needs you","Add tests for the usage-limit classifier","Needs you","2m","#f2b544")
        +task_row("Done","Update the agent docs for the Spine","Done · 2 files to review","12m","#7fbf7a"))
 inner=(head("minga","~/code/minga","main · 11 changed · last commit 2 h ago")+sec("Recent in this project")+recent+sec("Minga tasks")+tasks
-       +acts_line(("SPC SPC","Find a file"),("SPC a n","New task"),("SPC o p","File tree"),("SPC p p","Switch project")))
+       +acts_line(("SPC SPC","Find a file"),("SPC a t","New task"),("SPC o p","File tree"),("SPC p p","Switch project")))
 mac=macwin(home_area(inner)+home_ml(needs=True),title="minga",path="~/code/minga",h=450)
 g=tui_home("minga","~/code/minga","main · 11 changed · last commit 2 h ago",
   [("Recent in this project",[[("1 ",G.PURPLE,None,"b"),("chrome_state.ex ",G.TXT),("lib/minga_editor/session",G.DIM),("   2 h ago",G.DIM)],[("2 ",G.PURPLE,None,"b"),("retry.ex ",G.TXT),("lib/minga_agent",G.DIM),("   2 h ago",G.DIM)],[("3 ",G.PURPLE,None,"b"),("usage_limit_test.exs ",G.TXT),("test/minga_agent",G.DIM),("   yesterday",G.DIM)]]),
    ("Minga tasks",[[("◉ ",G.AMBER),("Add tests for the usage-limit classifier  ",G.CODE),("Needs you",G.AMBER)],[("● ",G.GREEN),("Update the agent docs for the Spine  ",G.CODE),("Done · 2 files to review",G.GREEN)]])],
-  [("SPC SPC","Find a file"),("SPC a n","New task"),("SPC o p","File tree"),("SPC p p","Switch project")],needs=True)
+  [("SPC SPC","Find a file"),("SPC a t","New task"),("SPC o p","File tree"),("SPC p p","Switch project")],needs=True)
 tui=f'<div style="display:flex;gap:16px;align-items:flex-start">{tterm(g,"TUI","the same home buffer, launched in ~/code/minga")}</div>'
 note=f'<div style="margin-bottom:10px">{shell_snip("~/code/minga","minga .")}</div><code>minga</code> with no arguments inside a project means <code>minga .</code>. Shown when this project has no saved session; with one, Minga restores it instead. 1 to 9 open a recent file; j/k and ↩ work on any row. Home has no source caret or filetype, so its modeline names *home* and applicable status only. The home buffer is a resting view: nothing to close, SPC p h always brings it back.'
 write("Batch6_start_open_dir_home.dc.html",board("Batch 6: opening a project directory",("minga .  ·  first open, no saved session","the folder becomes the project root and Minga shows its home: where you were, what Minga is doing, what to do next"),mac,"",tui,
- [("1 to 9","edit.plain (that recent file)"),("↩ on a file row","edit.plain"),("↩ on a task row","minga.conversation (that task)"),("SPC SPC","files.project_find"),("SPC a n","minga.task.new"),("SPC o p","files.tree"),("SPC p p","start.project_switcher"),("SPC p h","start.open_dir.home (from anywhere, later)")],note))
+ [("1 to 9","edit.plain (that recent file)"),("↩ on a file row","edit.plain"),("↩ on a task row","minga.conversation (that task)"),("SPC SPC","files.project_find"),("SPC a t","minga.task.new"),("SPC o p","files.tree"),("SPC p p","start.project_switcher"),("SPC p h","start.open_dir.home (from anywhere, later)")],note))
 
 # ===== 2. start.open_dir.restored
 def pane(codehtml,title_file,active=True):
@@ -143,14 +143,14 @@ write("Batch6_start_open_dir_subdir.dc.html",board("Batch 6: opening a folder in
 inner=(head("notes","~/Downloads/notes","Not a project: no .git, mix.exs, package.json or other marker here.")
        +f'<div style="margin-top:6px;font-size:12.5px;color:#a5a39e">Minga uses this folder as the root for now.</div>'
        +sec("Recent in this folder")+'<div style="padding:0 10px;font-size:12.5px;color:#7a7c85">Nothing opened here yet.</div>'
-       +acts_line(("SPC o p","File tree"),("SPC SPC","Find a file"),("SPC p a","Remember as a project"),("SPC a n","New task"),sel_first=True))
+       +acts_line(("SPC o p","File tree"),("SPC SPC","Find a file"),("SPC p a","Remember as a project"),("SPC a t","New task"),sel_first=True))
 mac=macwin(home_area(inner)+home_ml(right="nogit"),title="notes",path="~/Downloads/notes",h=470)
 g=tui_home("notes","~/Downloads/notes","Not a project: no .git, mix.exs, package.json or other marker here.",
   [("Recent in this folder",[[("Nothing opened here yet.",G.DIM)]])],
-  [("SPC o p","File tree"),("SPC SPC","Find a file"),("SPC p a","Remember as a project"),("SPC a n","New task")],git=False,line2="Minga uses this folder as the root for now.",sel_first=True)
+  [("SPC o p","File tree"),("SPC SPC","Find a file"),("SPC p a","Remember as a project"),("SPC a t","New task")],git=False,line2="Minga uses this folder as the root for now.",sel_first=True)
 note=f'<div style="margin-bottom:10px">{shell_snip("~/Downloads/notes","minga .",branch="")}</div>No marker is not an error, so there is no warning colour. Project search, the file tree and Minga still work inside the folder (git segments appear only if it is a repository); SPC p a adds it to known projects so it shows up in SPC p p.'
 write("Batch6_start_open_dir_not_project.dc.html",board("Batch 6: opening a folder that is not a project",("minga .  ·  in a folder with no project marker","the folder is the root; home says so in one line and offers the file tree"),mac,"",tterm(g,"TUI","same home, no git segment in the modeline"),
- [("SPC o p (preselected)","files.tree"),("SPC SPC","files.project_find"),("SPC p a","start.project_switcher (after adding)"),("SPC a n","minga.task.new"),("SPC p h","start.open_dir.not_project (from anywhere, later)")],note))
+ [("SPC o p (preselected)","files.tree"),("SPC SPC","files.project_find"),("SPC p a","start.project_switcher (after adding)"),("SPC a t","minga.task.new"),("SPC p h","start.open_dir.not_project (from anywhere, later)")],note))
 
 # ===== 5. start.empty redraw
 proj=(num_row(1,"minga","~/code/self/minga","today · ◐ 1 working",sel=True)+num_row(2,"headsdown","~/code/work/headsdown","yesterday")

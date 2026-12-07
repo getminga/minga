@@ -582,11 +582,11 @@ func TestTaskReviewEmptyRecoveryReturnFollowsBEAMCursor(t *testing.T) {
 		reviewNode("show", "", 0, generated.TaskReviewNodeKindEmptyAction, 0,
 			reviewField(generated.TaskReviewFieldRolePrimaryKey, "SPC a a", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Show tasks", protocol.TaskReviewCommand)),
 		reviewNode("new", "", 1, generated.TaskReviewNodeKindEmptyAction, 0,
-			reviewField(generated.TaskReviewFieldRoleKey, "SPC a n", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " New task", protocol.TaskReviewCommand)),
+			reviewField(generated.TaskReviewFieldRoleKey, "SPC a t", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " New task", protocol.TaskReviewCommand)),
 	}
 	rows := []protocol.WindowRow{
 		{ID: 1, BufferLine: 0, ContentHash: 10, SourceLines: 1, Text: "SPC a a Show tasks"},
-		{ID: 2, BufferLine: 1, ContentHash: 11, SourceLines: 1, Text: "SPC a n New task"},
+		{ID: 2, BufferLine: 1, ContentHash: 11, SourceLines: 1, Text: "SPC a t New task"},
 	}
 	window := rankWindow(rows, 0, 0)
 	window.CursorVisible, window.CursorRow = true, 0

@@ -107,13 +107,13 @@ def board_modepill():
     code=code_block(CODE,err=ERR,cursor=236)
     WK_Y=450
     top=wk_panel(WK_Y,f'<span style="font-family:\'SF Mono\',Menlo,monospace;color:{TXT}">SPC</span> <b>Leader</b> <span style="color:{OV0}">· Git › only with GitExtended</span>',[
-        ("Groups",[("a","Minga ›","1 needs you",PEACH),("s","Search ›",None,None),("c","Code ›","1 error",RED),("f","Files ›",None,None),("b","Buffers ›",None,None)]),
+        ("Groups",[("a","Agent ›","1 needs you",PEACH),("s","Search ›",None,None),("c","Code ›","1 error",RED),("f","Files ›",None,None),("b","Buffers ›",None,None)]),
         ("",[("w","Windows ›",None,None),("o","Open ›",None,None),("h","Help ›",None,None),("t","Toggles ›",None,None),("q","Quit ›",None,None)]),
         ("Often",[("SPC","Find file in project",None,None),(",","Switch file",None,None),("/","Search project",None,None),(":","Execute command",None,None)]),
         ("More",[("m","Filetype ›",None,None),("p","Project ›",None,None),("1","Pinned 1",None,None),("2","Pinned 2",None,None),("3","Pinned 3",None,None),("4","Pinned 4",None,None),(";","Eval expression",None,None)])])
-    ming=wk_panel(WK_Y,f'<span style="font-family:\'SF Mono\',Menlo,monospace;color:{OV1};text-decoration:underline">SPC</span> <span style="color:{OV0}">›</span> <span style="font-family:\'SF Mono\',Menlo,monospace;color:{MAUVE}">a</span> <b style="color:{TXT}">Minga</b> <span style="margin-left:8px;color:{PEACH}">1 needs you</span>',[
-        ("Tasks",[("a","Tasks","1 needs you",PEACH),("n","New task",None,None),("i","Inspect subagent",None,None),("s","Stop  ⌘.",None,None)]),
-        ("Conversation",[("v","Conversation split",None,None),("?","Ask about this",None,None),("e","Rewrite selection",None,None),("q","Queue ›",None,None)]),
+    ming=wk_panel(WK_Y,f'<span style="font-family:\'SF Mono\',Menlo,monospace;color:{OV1};text-decoration:underline">SPC</span> <span style="color:{OV0}">›</span> <span style="font-family:\'SF Mono\',Menlo,monospace;color:{MAUVE}">a</span> <b style="color:{TXT}">Agent</b> <span style="margin-left:8px;color:{PEACH}">1 needs you</span>',[
+        ("Tasks",[("a","Tasks","1 needs you",PEACH),("t","New task",None,None),("i","Inspect subagent",None,None),("s","Stop  ⌘.",None,None)]),
+        ("Conversation",[("n","New conversation",None,None),("v","Conversation split",None,None),("?","Ask about this",None,None),("e","Rewrite selection",None,None),("q","Queue ›",None,None)]),
         ("Changes",[("r","Review task changes","2",OV1),("y","Keep Minga change",None,None),("d","Reject Minga change",None,None),("u","Reject all…",None,None)]),
         ("More",[("x","Context ›",None,None),("S","Session ›",None,None),("W","Why this line",None,None),("A","Code autobiography",None,None)])])
     # tasks drawer
@@ -159,7 +159,7 @@ def board_modepill():
     win=macwin(inner,title_html=title("chrome_state.ex","lib/minga_editor/session"))
     caps=[(0,1.5,"Plain editing. One front door for the mouse: the mode pill."),
           (1.5,4.6,"Click the mode pill. The top-level which-key opens, exactly as if you pressed SPC and paused."),
-          (4.6,8.2,"Click Minga. You drill into SPC › a, with live counts; the breadcrumb takes you back up."),
+          (4.6,8.2,"Click Agent. You drill into SPC › a, with live counts; the breadcrumb takes you back up."),
           (8.2,11.8,"Click Tasks. The tasks drawer opens with the task that needs you first."),
           (11.8,17.6,"Click Approve once. The row turns to Working and the needs-you segment leaves the modeline."),
           (17.6,21.2,"Drawer header hints are buttons. Click Close (the same as esc)."),
@@ -222,7 +222,7 @@ def board_modeline_menubar():
     inner+=mbar
     inner+=tint(tl,[(T_MENU-0.1,T_REVIEW+0.2)],26,MB+1,60,22,color="rgba(255,255,255,.18)",radius=4)
     MX=30; MY=MB+26
-    mitems=[("About Minga",None,None),None,("Tasks","SPC a a",None),("Conversation","SPC a v",None),("New Task…","SPC a n",None),("Review Changes","SPC a r",None),("Inspect subagent","SPC a i",None),None,("Keep Change","SPC a y",None),("Reject Change","SPC a d",None),("Reject All…","SPC a u",None),None,("Queue","SPC a q","›"),("Context","SPC a x","›"),("Session","SPC a S","›"),None,("Stop","SPC a s","⌘."),None,("Settings…",None,"⌘,"),None,("Quit Minga",None,"⌘Q")]
+    mitems=[("About Minga",None,None),None,("Tasks","SPC a a",None),("Conversation","SPC a v",None),("New Conversation","SPC a n",None),("New Task…","SPC a t",None),("Review Changes","SPC a r",None),("Inspect subagent","SPC a i",None),None,("Keep Change","SPC a y",None),("Reject Change","SPC a d",None),("Reject All…","SPC a u",None),None,("Queue","SPC a q","›"),("Context","SPC a x","›"),("Session","SPC a S","›"),None,("Stop","SPC a s","⌘."),None,("Settings…",None,"⌘,"),None,("Quit Minga",None,"⌘Q")]
     rows=[]; y=MY+6; ypos={}
     for it in mitems:
         if it is None:
@@ -363,13 +363,13 @@ def board_tui():
     T_PILL=1.8; T_A=4.6; T_TASKS=7.6; T_APP=11.6; T_ESC=15.2
     WR=22  # which-key panel top row
     wk_top=box(WR,0,MR-WR,COLS,S2,[(" SPC Leader ",TXT,True)],[(" ⌫ back · esc close ",OV1,False)])
-    entries=[("Groups",[("a","Minga › 1 needs you"),("s","Search ›"),("c","Code › 1 error"),("f","Files ›"),("b","Buffers ›")]),("",[("w","Windows ›"),("o","Open ›"),("h","Help ›"),("t","Toggles ›"),("q","Quit ›")]),("Often",[("SPC","Find file in project"),(",","Switch file"),("/","Search project"),(":","Execute command")]),("More",[("m","Filetype ›"),("p","Project ›"),("1","Pinned 1"),("2","Pinned 2"),("3","Pinned 3"),("4","Pinned 4"),(";","Eval expression")])]
+    entries=[("Groups",[("a","Agent › 1 needs you"),("s","Search ›"),("c","Code › 1 error"),("f","Files ›"),("b","Buffers ›")]),("",[("w","Windows ›"),("o","Open ›"),("h","Help ›"),("t","Toggles ›"),("q","Quit ›")]),("Often",[("SPC","Find file in project"),(",","Switch file"),("/","Search project"),(":","Execute command")]),("More",[("m","Filetype ›"),("p","Project ›"),("1","Pinned 1"),("2","Pinned 2"),("3","Pinned 3"),("4","Pinned 4"),(";","Eval expression")])]
     for ci,(heading,col) in enumerate(entries):
         wk_top+=T(WR+1,3+ci*27,heading,OV1,MANTLE,True)
         for ri,(k,lab) in enumerate(col):
             wk_top+=T(WR+2+ri,3+ci*27,k,MAUVE,MANTLE,True)+T(WR+2+ri,3+ci*27+4,lab,PEACH if "needs" in lab else (RED if "error" in lab else ("#BABBF1" if "›" in lab else TXT)),MANTLE)
-    wk_a=box(WR,0,MR-WR,COLS,S2,[(" SPC ",OV1,False),("› ",OV0,False),("a",MAUVE,True),(" Minga ",TXT,True)],[(" ⌫ back · esc close ",OV1,False)])
-    entries=[("Tasks",[("a","Tasks · 1 needs you"),("n","New task"),("i","Inspect subagent"),("s","Stop")]),("Conversation",[("v","Conversation split"),("?","Ask about this"),("e","Rewrite selection"),("q","Queue ›")]),("Changes",[("r","Review task changes · 2"),("y","Keep Minga change"),("d","Reject Minga change"),("u","Reject all…")]),("More",[("x","Context ›"),("S","Session ›"),("W","Why this line"),("A","Code autobiography")])]
+    wk_a=box(WR,0,MR-WR,COLS,S2,[(" SPC ",OV1,False),("› ",OV0,False),("a",MAUVE,True),(" Agent ",TXT,True)],[(" ⌫ back · esc close ",OV1,False)])
+    entries=[("Tasks",[("a","Tasks · 1 needs you"),("t","New task"),("i","Inspect subagent"),("s","Stop")]),("Conversation",[("n","New conversation"),("v","Conversation split"),("?","Ask about this"),("e","Rewrite selection"),("q","Queue ›")]),("Changes",[("r","Review task changes · 2"),("y","Keep Minga change"),("d","Reject Minga change"),("u","Reject all…")]),("More",[("x","Context ›"),("S","Session ›"),("W","Why this line"),("A","Code autobiography")])]
     for ci,(heading,col) in enumerate(entries):
         wk_a+=T(WR+1,3+ci*27,heading,OV1,MANTLE,True)
         for ri,(k,lab) in enumerate(col):
@@ -420,7 +420,7 @@ def board_tui():
            f'<div style="margin-top:8px">Chips are bracketed: <span style="font-family:\'SF Mono\',Menlo,monospace;color:{TXT}">[y Approve once]</span>.</div></div>')
     caps=[(0,1.0,"Plain editing in the terminal."),
           (1.0,2.0,"Hover the mode pill: the echo line names it. Click it."),
-          (2.0,4.8,"Which-key opens. Click Minga."),
+          (2.0,4.8,"Which-key opens. Click Agent."),
           (4.8,7.8,"SPC › a. Click Tasks."),
           (7.8,11.8,"The tasks drawer. Click the [y Approve once] chip."),
           (11.8,15.4,"The row turns to Working. Click [esc close] in the border."),

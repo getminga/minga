@@ -95,7 +95,7 @@ defmodule MingaEditor.Journeys.SendWhileSessionBusyTest do
 
     # A new conversation takes the front before the Session answers, so the answer is
     # handled with the pressed conversation in the background.
-    send_keys_async(ctx, "<SPC>aSn")
+    send_keys_async(ctx, "<SPC>an")
 
     wait_until(ctx, fn _state -> focused_conversation(ctx) not in [nil, origin] end,
       message: "expected the new conversation in front"

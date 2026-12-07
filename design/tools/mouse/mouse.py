@@ -48,7 +48,7 @@ def tml(g,r,parts,pill_bg=None,right=" 240:31 "):
 def note(lines): return '<div class="ex" style="width:330px;flex:none">'+"".join(f'<div style="margin-bottom:6px">{l}</div>' for l in lines)+'</div>'
 
 # ===== 1. mode pill opens which-key
-cols=[("Groups",[("a","Minga",("· 1 needs you","#f2b544"),True),("s","Search",None,True),("c","Code",("· 1 error","#e5707a"),True),("g","Git",("· 11 changed","#8f8d88"),True)]),
+cols=[("Groups",[("a","Agent",("· 1 needs you","#f2b544"),True),("s","Search",None,True),("c","Code",("· 1 error","#e5707a"),True),("g","Git",("· 11 changed","#8f8d88"),True)]),
       ("",[("f","Files",None,True),("b","Buffers",None,True),("w","Windows",None,True),("o","Open",None,True)]),
       ("",[("h","Help",None,True),("t","Toggles",None,True),("q","Quit and session",None,True),(":","Commands",None)]),
       ("Often",[("SPC","Find file",None),(",","Switch buffer",None),("/","Search project",None)])]
@@ -58,7 +58,7 @@ inner=f'<div style="flex:1;min-height:0;display:flex;flex-direction:column;posit
 mac=f'<div style="display:flex;gap:22px;align-items:flex-start">{macwin(inner,w=1010,h=320)}{note(["<b style=\'color:#e6e4df\'>One door for the mouse.</b> Clicking the mode pill is the same as pressing SPC and pausing. On hover the pill brightens and its tooltip reads Commands (SPC).","Group rows drill in (s Search shows the search group); command rows run; the breadcrumb goes back up; click outside or esc closes.","Every row still shows its key, so clicking teaches the keyboard."])}</div>'
 g=G.Grid(TW,TH); tcode(g,11,dim=True)
 wkg=G.Grid(TW,7,bg=SURF); wkg.box(0,0,7,TW,G.BORDER,SURF,title=[("SPC",G.TXT,"b")],bottom=[("⌫",G.TXT),(" back  ",G.DIM),("esc",G.TXT),(" close",G.DIM)])
-items=[(1,3,"a","Minga ›","· 1 needs you",G.AMBER),(2,3,"s","Search ›","",None),(3,3,"c","Code ›","· 1 error",G.RED),(4,3,"g","Git ›","· 11 changed",G.DIM),
+items=[(1,3,"a","Agent ›","· 1 needs you",G.AMBER),(2,3,"s","Search ›","",None),(3,3,"c","Code ›","· 1 error",G.RED),(4,3,"g","Git ›","· 11 changed",G.DIM),
        (1,36,"f","Files ›","",None),(2,36,"b","Buffers ›","",None),(3,36,"w","Windows ›","",None),(4,36,"o","Open ›","",None),
        (1,66,"h","Help ›","",None),(2,66,"t","Toggles ›","",None),(3,66,"q","Quit and session ›","",None),(4,66,":","Commands","",None),
        (1,96,"SPC","Find file","",None),(2,96,",","Switch buffer","",None),(3,96,"/","Search project","",None)]
@@ -82,15 +82,15 @@ def mi(label="",seq="",cmd="",sep=False,sel=False):
     if sep: return '<div style="height:1px;background:rgba(255,255,255,0.12);margin:4px 8px"></div>'
     bg="background:#3a6fd8;color:#fff;border-radius:4px;" if sel else ""
     return f'<div style="height:22px;display:flex;align-items:center;padding:0 10px;margin:0 4px;{bg}"><span>{label}</span><span style="color:{"#dbe6ff" if sel else "#7a7c85"};margin-left:8px;font-family:ui-monospace,monospace;font-size:11px">{seq}</span><span style="flex:1"></span><span style="color:{"#fff" if sel else "#a5a39e"};font-size:12px">{cmd}</span></div>'
-menu=''.join([mi("Tasks","SPC a a"),mi("New Task…","SPC a n","⌘N"),mi("Conversation","SPC a v",sel=True),mi("Review Changes","SPC a r"),mi("Inspect Task","SPC a i"),mi("Watch Minga","SPC a w"),mi(sep=True),mi("Keep Change","SPC a y"),mi("Reject Change","SPC a d"),mi("Reject All…","SPC a u"),mi(sep=True),mi("Queue","SPC a q","›"),mi("Context","SPC a x","›"),mi("Session","SPC a S","›"),mi(sep=True),mi("Stop","SPC a s","⌘."),mi(sep=True),mi("Settings…","","⌘,"),mi("Quit Minga","SPC q q","⌘Q")])
+menu=''.join([mi("Tasks","SPC a a"),mi("New Conversation","SPC a n"),mi("New Task…","SPC a t","⌘N"),mi("Conversation","SPC a v",sel=True),mi("Review Changes","SPC a r"),mi("Inspect Task","SPC a i"),mi("Watch Minga","SPC a w"),mi(sep=True),mi("Keep Change","SPC a y"),mi("Reject Change","SPC a d"),mi("Reject All…","SPC a u"),mi(sep=True),mi("Queue","SPC a q","›"),mi("Context","SPC a x","›"),mi("Session","SPC a S","›"),mi(sep=True),mi("Stop","SPC a s","⌘."),mi(sep=True),mi("Settings…","","⌘,"),mi("Quit Minga","SPC q q","⌘Q")])
 screen=f'''<div style="width:1010px;height:430px;flex:none;border-radius:10px;overflow:hidden;border:1px solid #2e3038;background:#1a1b20;position:relative;font-family:-apple-system,system-ui,sans-serif;font-size:13px;color:#ecebe8">
 <div style="height:26px;display:flex;align-items:center;gap:2px;padding:0 10px;background:rgba(40,41,48,0.96);border-bottom:1px solid rgba(255,255,255,0.08)"><span style="width:18px"></span>{bar}</div>
 <div style="position:absolute;left:28px;top:30px;right:28px;bottom:10px;opacity:0.55">{macwin(editor_area(code(8,dim=True))+modeline(right=None),w=950,h=380)}</div>
 <div style="position:absolute;left:26px;top:27px;width:300px;padding:4px 0;background:rgba(48,50,58,0.98);border:1px solid rgba(255,255,255,0.12);border-radius:7px;box-shadow:0 12px 30px rgba(0,0,0,0.5)">{menu}</div></div>'''
 mac=f'<div style="display:flex;gap:22px;align-items:flex-start">{screen}{note(["<b style=\'color:#e6e4df\'>The menu bar mirrors SPC.</b> Minga, File, Edit, View, Search, Code, Git, Window and Help follow the leader groups.","Native menus cannot draw a key sequence in the shortcut column, so the leader sequence sits dimmed in the title; a ⌘ shortcut shows where one exists.","Free with it: Help-menu search, VoiceOver, and custom shortcuts in System Settings."])}</div>'
 g=G.Grid(TW,TH); tcode(g,12,dim=True)
-wkg=G.Grid(TW,6,bg=SURF); wkg.box(0,0,6,TW,G.BORDER,SURF,title=[("SPC",G.DIM),(" › ",G.FAINT),("a",G.PURPLE,"b"),("  Minga",G.TXT,"b")],bottom=[("⌫",G.TXT),(" back  ",G.DIM),("esc",G.TXT),(" close",G.DIM)])
-it=[(1,3,"a","Tasks · 1 needs you"),(2,3,"n","New task…"),(3,3,"v","Conversation"),(4,3,"r","Review · 3"),(1,36,"i","Inspect a task"),(2,36,"w","Watch Minga"),(3,36,"s","Stop"),(4,36,"u","Reject all…"),(1,66,"y","Keep change"),(2,66,"d","Reject change"),(3,66,"?","Ask about this"),(1,96,"q","Queue ›"),(2,96,"x","Context ›"),(3,96,"S","Session ›")]
+wkg=G.Grid(TW,6,bg=SURF); wkg.box(0,0,6,TW,G.BORDER,SURF,title=[("SPC",G.DIM),(" › ",G.FAINT),("a",G.PURPLE,"b"),("  Agent",G.TXT,"b")],bottom=[("⌫",G.TXT),(" back  ",G.DIM),("esc",G.TXT),(" close",G.DIM)])
+it=[(1,3,"a","Tasks · 1 needs you"),(2,3,"t","New task…"),(3,3,"v","Conversation"),(4,3,"r","Review · 3"),(1,36,"i","Inspect a task"),(2,36,"w","Watch Minga"),(3,36,"s","Stop"),(4,36,"u","Reject all…"),(1,66,"y","Keep change"),(2,66,"d","Reject change"),(3,66,"?","Ask about this"),(4,66,"n","New conversation"),(1,96,"q","Queue ›"),(2,96,"x","Context ›"),(3,96,"S","Session ›")]
 wkg.bgrow(3,2,30,"#2c3a4a")
 for r,c,k_,lab in it:
     bg="#2c3a4a" if (r,c)==(3,3) else None

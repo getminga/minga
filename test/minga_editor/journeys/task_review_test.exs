@@ -166,7 +166,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     send_keys_sync(ctx, "<SPC>aa")
     assert TasksDrawerWorkflow.focused?(editor_state(ctx))
-    send_keys_sync(ctx, "q<SPC>an")
+    send_keys_sync(ctx, "q<SPC>at")
     assert minibuffer(ctx) =~ "New task ›"
     send_keys_sync(ctx, "<Esc>q")
     assert active_window_buffer(ctx) == ctx.buffer
@@ -1158,7 +1158,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   end
 
   defp open_task(ctx, draft) do
-    send_keys_sync(ctx, "<SPC>anReview #{draft}")
+    send_keys_sync(ctx, "<SPC>atReview #{draft}")
     submit_new_task(ctx)
 
     ready =

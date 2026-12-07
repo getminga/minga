@@ -7,7 +7,7 @@ defmodule Minga.Test.Storyboard.Assertions do
       model
       |> assert_surface(:which_key)
       |> assert_focus(:editor)
-      |> assert_group("a", "Minga")
+      |> assert_group("a", "Agent")
 
   The names follow `docs/design/surfaces.md`: modeline segment roles (`modeline_order/0`), which-key groups and leaves, keys shown on transient surfaces, the surface that is open and the one that has focus, and the empty-state anatomy (title, description, action list with the first action preselected).
   """

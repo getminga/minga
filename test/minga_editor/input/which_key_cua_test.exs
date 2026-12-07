@@ -29,14 +29,14 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
     %{ctx: ctx, options: options}
   end
 
-  test "a SPC a chord opens SPC › a Minga with its sections; Backspace goes up to SPC, then closes",
+  test "a SPC a chord opens SPC › a Agent with its sections; Backspace goes up to SPC, then closes",
        %{ctx: ctx} do
     send_gui_action(ctx, {:space_leader_gesture, :begin})
     send_gui_action(ctx, {:space_leader_gesture, {:chord, ?a, 0}})
 
     whichkey = whichkey(ctx)
     assert whichkey.prefix_keys == ["SPC", "a"]
-    assert whichkey.labels == ["Leader", "Minga"]
+    assert whichkey.labels == ["Leader", "Agent"]
 
     model = WhichKeyBuilder.build(%{whichkey | show: true})
     assert model.path == "SPC a"

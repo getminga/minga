@@ -35,7 +35,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
   alias MingaEditor.UI.Picker.{AgentSessionSource, Context}
   alias MingaEditor.Window
 
-  test "closing and reopening a conversation keeps the exact draft and returns to its source" do
+  test "closing and reopening a conversation keeps the exact draft and leaves the empty pane it filled" do
     {:ok, id, session} = SessionManager.start_session(persist?: false)
     on_exit(fn -> stop_session(session) end)
     %{connection: connection} = Session.editor_snapshot(session)
@@ -44,7 +44,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     BufferProcess.replace_content(draft, "draft for this conversation")
 
     closed = MingaEditor.Commands.Agent.return_to_editor(state)
-    assert closed.workspace.windows.active == 1
+    assert only_empty_pane?(closed)
     assert Conversations.focused_id(closed) == nil
     assert {:ok, %{session: ^session}} = Conversations.fetch(closed, id)
 
@@ -104,7 +104,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
                    1_000
 
     ended = EventDispatcher.dispatch(state, :agent_session_stopped, event, message)
-    assert ended.workspace.windows.active == 1
+    assert only_empty_pane?(ended)
     assert {:ok, %{session: nil, status: :idle, ui: ui}} = Conversations.fetch(ended, id)
     assert prompt_text(ui) == "restart draft"
     assert {:ok, %{session: ^other}} = Conversations.fetch(ended, other_id)
@@ -533,6 +533,12 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     assert {:ok, %{ui: original, session: ^session}} = Conversations.fetch(new, id)
     assert prompt_text(original) == "restart draft"
     assert original.panel.transcript == displayed
+  end
+
+  # The conversation filled the fixture's empty window, so closing it leaves one empty pane with focus.
+  defp only_empty_pane?(%EditorState{workspace: %{windows: windows}}) do
+    match?(%Window{content: {:empty, :semantic}}, Windows.active_struct(windows)) and
+      MingaEditor.WindowTree.leaves(windows.tree) == [windows.active]
   end
 
   defp state_with_named_connection(%{target: %{session: session, session_id: id}} = connection) do

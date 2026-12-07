@@ -90,13 +90,13 @@ panel=f'''
 <div style="position:absolute;left:0;right:0;bottom:28px;background:rgba(37,38,44,0.98);border-top:1px solid rgba(255,255,255,0.10);box-shadow:0 -18px 40px rgba(0,0,0,0.35);padding:14px 28px 16px">
   <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;font-size:12.5px">
     <span style="font-family:{MONO};color:#8f8d88">SPC</span><span style="color:#55575f">›</span>
-    <span style="font-family:{MONO};color:{GO}">a</span><span style="font-weight:700;font-size:13px">Minga</span>
+    <span style="font-family:{MONO};color:{GO}">a</span><span style="font-weight:700;font-size:13px">Agent</span>
     <span style="color:#55575f">·</span>{needs_badge}
     <span style="flex:1"></span><span style="color:#8f8d88;font-size:11.5px"><span style="font-family:{MONO}">⌫</span> back   <span style="font-family:{MONO}">esc</span> close</span>
   </div>
   <div style="display:flex;gap:40px">
-    {col("Tasks",[("a","Tasks",W,f'<span style="color:{A}">· 1 needs you</span>'),("n","New task",W,""),("i","Inspect subagent",W,""),("s","Stop",W,dim("⌘."))])}
-    {col("Conversation",[("v","Conversation split",W,""),("?","Ask about this",W,""),("e","Rewrite selection",W,""),("q","Queue",W,"",True)])}
+    {col("Tasks",[("a","Tasks",W,f'<span style="color:{A}">· 1 needs you</span>'),("t","New task",W,""),("i","Inspect subagent",W,""),("s","Stop",W,dim("⌘."))])}
+    {col("Conversation",[("n","New conversation",W,""),("v","Conversation split",W,""),("?","Ask about this",W,""),("e","Rewrite selection",W,""),("q","Queue",W,"",True)])}
     {col("Changes",[("r","Review task changes",W,dim("· 2")),("y","Keep Minga change",W,""),("d","Reject Minga change",W,""),("u","Reject all…",W,"")])}
     {col("More",[("x","Context",W,"",True),("S","Session",W,"",True),("W","Why this line",W,""),("A","Code autobiography",W,"")])}
   </div>
@@ -107,7 +107,7 @@ inset=f'''
   <div style="{NOTE};padding:12px 18px 14px">
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:12px"><span style="font-family:{MONO};color:#8f8d88">SPC</span><span style="font-weight:700">Leader</span></div>
     <div style="display:flex;gap:26px">
-      {col("Groups",[("a","Minga",W,f'<span style="color:{A}">· 1 needs you</span>',True),("s","Search",W,"",True),("c","Code",W,f'<span style="color:{R}">· 1 error</span>',True),("f","Files",W,"",True),("b","Buffers",W,"",True),("w","Windows",W,"",True),("o","Open",W,"",True),("h","Help",W,"",True),("t","Toggles",W,"",True),("q","Quit",W,"",True)])}
+      {col("Groups",[("a","Agent",W,f'<span style="color:{A}">· 1 needs you</span>',True),("s","Search",W,"",True),("c","Code",W,f'<span style="color:{R}">· 1 error</span>',True),("f","Files",W,"",True),("b","Buffers",W,"",True),("w","Windows",W,"",True),("o","Open",W,"",True),("h","Help",W,"",True),("t","Toggles",W,"",True),("q","Quit",W,"",True)])}
       <div>{col("Often",[("SPC","Find file in project",W,""),(",","Switch file",W,""),("/","Search project",W,""),(":","Execute command",W,"")])}{col("More",[("m","Filetype",W,"",True),("p","Project",W,"",True),("1","Pinned 1",W,""),("2","Pinned 2",W,""),("3","Pinned 3",W,""),("4","Pinned 4",W,""),(";","Eval expression",W,"")])}</div>
     </div>
   </div>
@@ -180,7 +180,7 @@ def table(title, rows, sub=""):
     s=f'<div style="color:#8f8d88;font-size:11px;margin:-4px 0 6px">{sub}</div>' if sub else ''
     return f'<div style="background:#24252b;border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:12px 14px"><div style="font-weight:700;font-size:13px;margin-bottom:8px">{title}</div>{s}{"".join(trs)}</div>'
 leader=table("Leader SPC",[("SPC SPC","Find file in project","kept",122),(":","Commands, ⌘K","kept",39),("SPC ,","Switch buffer, file switcher","new",""),("SPC g g","Git status (GitExtended)","new",""),("SPC g B","Blame (GitExtended)","new",""),("SPC s u","Edit timeline (undo history)","new",""),("SPC c x","Diagnostics list","changed",""),("SPC c d","Go to definition","changed","")])
-leadera=table("Leader SPC a  (Minga)",[("SPC a a","Tasks drawer","changed",138),("SPC a v","Conversation split","kept",140),("SPC a r","Review task changes","kept",158),("SPC a y  d","Keep / reject change at cursor","new",""),("SPC a s","Stop, ⌘.","kept",141),("SPC a i","Inspect subagent","kept",""),("SPC a u","Reject all, asks first","changed",166),("SPC a q","Queue ›  (q open, f follow-up)","changed",""),("SPC a x","Context ›  (b, f, d, l)","new",""),("SPC a S","Session ›  (h, R, m, t, l, H, k)","new","")],"Watch Minga is planned, not an active binding.")
+leadera=table("Leader SPC a  (Agent)",[("SPC a a","Tasks drawer","changed",138),("SPC a v","Conversation split","kept",140),("SPC a r","Review task changes","kept",158),("SPC a y  d","Keep / reject change at cursor","new",""),("SPC a s","Stop, ⌘.","kept",141),("SPC a i","Inspect subagent","kept",""),("SPC a u","Reject all, asks first","changed",166),("SPC a q","Queue ›  (q open, f follow-up)","changed",""),("SPC a x","Context ›  (b, f, d, l)","new",""),("SPC a S","Session ›  (h, R, m, t, l, H, k)","new","")],"Watch Minga is planned, not an active binding.")
 infile=table("In a file",[("]h  [h","Next / previous Minga change","new",""),("ih  ah","Text object: one Minga change","new",""),("vah SPC a y","Keep every change in the selection","new",""),(".","Repeat keep or reject","new",""),(":'<,'>Minga keep","Keep a range (or reject)","new",""),("]e  [e","Next / previous diagnostic","changed",""),("]d  [d","Next / previous git hunk","",""),("g.","Act on this (⌃. in prompts)","changed",""),("⌃O  ⌃I","Back / forward","",""),("K","Hover: diagnostic or docs","","")],"y n = Y q stay Vim here")
 review=table("*minga-review*",[("y  n","Keep / reject change","",""),("=","Toggle inline diff","",""),("Y","Keep all, asks y/n first","",""),("]h  [h","Next / previous change","",""),("↩","Jump to the change in its file","",""),("q","Close","","")])
 tasksk=table("*minga-tasks*",[("y a t n","Approve once, always, turn, deny","",""),("c","New task","",""),("r","Retry (waiting and failed rows)","",""),("o","Output","",""),("i","Inspect","",""),("x","Stop task, asks first","",""),("↩","Open conversation or review","",""),("j k  /  q","Move, filter, close","","")])
