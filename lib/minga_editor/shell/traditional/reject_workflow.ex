@@ -15,6 +15,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   alias Minga.Core.Plural
   alias Minga.Session.ReviewIndex
   alias MingaAgent.Session, as: AgentSession
+  alias MingaAgent.SessionStore
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Effect.{Outcome, Policy, Request}
@@ -36,12 +37,13 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   @typep origin ::
            {MingaEditor.State.Tab.id() | nil, Minga.RenderModel.UI.FocusOwner.t(), pid() | nil,
             Path.t() | nil, Minga.Buffer.Document.position() | nil}
-  @enforce_keys [:offer, :task, :count, :buffers, :origin, :generation, :options]
+  @enforce_keys [:offer, :task, :title, :count, :buffers, :origin, :generation, :options]
   defstruct @enforce_keys
 
   @type t :: %__MODULE__{
           offer: TaskReject.offer(),
           task: Minga.Buffer.UndoHistory.task(),
+          title: String.t() | nil,
           count: pos_integer(),
           buffers: [pid()],
           origin: origin(),
@@ -63,6 +65,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   @typedoc "A confirmed `SPC a u`: the task, the buffer it was pressed in with the exact target the prompt named, and the files to save first."
   @type task_context :: %{
           task: Minga.Buffer.UndoHistory.task(),
+          title: String.t() | nil,
           origin: origin(),
           offer: TaskReject.offer(),
           entries: [TaskReject.entry()],
@@ -138,6 +141,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
     effect = %__MODULE__{
       offer: offer,
       task: task,
+      title: task_title(state, task),
       count: count,
       buffers: BufferRegistry.buffer_inventory(state),
       origin: origin(state),
@@ -166,6 +170,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
     context = %{
       origin: effect.origin,
       task: effect.task,
+      title: effect.title || stored_task_title(effect.task),
       offer: effect.offer,
       count: scope.changes,
       entries: scope.entries,
@@ -226,17 +231,10 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
 
   @spec install_offer(EditorState.t(), Outcome.value()) :: EditorState.t()
   defp install_offer(state, {:completed, {context, scope}}) do
-    title =
-      case task_id(context.task) do
-        nil -> nil
-        id -> Tasks.title_for(state.agent_connection.tasks, id)
-      end
+    title = task_title(state, context.task) || context.title
 
-    PromptUI.open(state, RejectTask,
-      kind: :review_confirm,
-      label: RejectTask.label(context.task, title, scope, length(context.unsaved)),
-      context: context
-    )
+    presentation = RejectTask.presentation(context.task, title, scope, length(context.unsaved))
+    PromptUI.open(state, RejectTask, [kind: :review_confirm, context: context] ++ presentation)
   end
 
   defp install_offer(state, {:failed, _reason}),
@@ -422,6 +420,22 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   end
 
   defp stop_running(_state, _untasked), do: :ok
+
+  @spec task_title(EditorState.t(), Minga.Buffer.UndoHistory.task()) :: String.t() | nil
+  defp task_title(state, task) do
+    case task_id(task) do
+      nil -> nil
+      id -> Tasks.title_for(state.agent_connection.tasks, id)
+    end
+  end
+
+  @spec stored_task_title(Minga.Buffer.UndoHistory.task()) :: String.t() | nil
+  defp stored_task_title(task) do
+    case task_id(task) do
+      nil -> nil
+      id -> SessionStore.stored_title(id)
+    end
+  end
 
   @spec task_id(Minga.Buffer.UndoHistory.task()) :: String.t() | nil
   defp task_id({:minga, id}) when is_binary(id), do: id

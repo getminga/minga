@@ -117,7 +117,7 @@ public final class MinibufferState {
                 rawCandidates: [Wire.MinibufferCandidate]) {
         if self.mode == .reviewConfirm || mode == .reviewConfirm {
             if self.visible != visible || self.mode != mode || self.generation != generation ||
-                self.prompt != prompt || !self.candidates.map(\.itemID).elementsEqual(rawCandidates.lazy.map(\.id)) {
+                self.prompt != prompt || self.input != input || !self.candidates.map(\.itemID).elementsEqual(rawCandidates.lazy.map(\.id)) {
                 confirmationPresentation.reset()
             }
         }

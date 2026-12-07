@@ -1817,7 +1817,7 @@ notes = "Empty state with the next action. No voice line."
 [[scenario]]
 id = "minga.reject_all.confirm"
 journey = "minga"
-title = "Reject all 3 changes? y/n"
+title = "Reject all 3 changes in 2 files? y/n"
 surfaces = ["minibuffer"]
 states = []
 frontends = ["macos", "tui"]
@@ -1825,10 +1825,11 @@ status = "designed"
 boards = { macos = "Batch1_minga_review_confirms.dc.html", tui = "Batch1_minga_review_confirms.dc.html" }
 transient = true
 exits = [
-  { key = "y", click = "Reject all", to = "edit.plain" },
-  { key = "n", click = "Cancel", to = "edit.plain" },
+  { key = "y", click = "Yes", to = "edit.plain" },
+  { key = "n", click = "No", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "minibuffer prompt" },
 ]
+notes = "Names the exact task by its readable title and counts both files; the fixture includes a saved human edit that survives rejection."
 
 [[scenario]]
 id = "minga.conversation.stopped"
