@@ -192,7 +192,7 @@ defmodule MingaEditor.Agent.TasksTest do
 
     test "an approval is asked before the wait is shown", %{pid: pid, tasks: tasks} do
       asking = Tasks.observe(tasks, pid, {:approval_pending, approval(1)}, 3)
-      assert Entry.words(entry(asking, pid), 3) == "Needs you · wants to change a file"
+      assert Entry.words(entry(asking, pid), 3) == "Needs you · wants to write a file"
     end
   end
 
@@ -224,7 +224,7 @@ defmodule MingaEditor.Agent.TasksTest do
       needs_you = Tasks.observe(tasks, pid, {:approval_pending, approval(1)}, 1)
 
       assert Entry.words(entry(needs_you, pid), 1) ==
-               "Needs you · wants to change a file"
+               "Needs you · wants to write a file"
 
       waiting = Tasks.observe(tasks, pid, {:retry_scheduled, 40_000, "HTTP 429"}, 0)
       assert Entry.words(entry(waiting, pid), 0) == "Waiting · rate limited, retry in 40 s"

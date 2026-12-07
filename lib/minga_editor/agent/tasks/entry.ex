@@ -554,8 +554,14 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   defp reason(:needs_you, %__MODULE__{approval: nil}, _now), do: "has a question"
   defp reason(:needs_you, entry, _now), do: request_words(entry.approval)
 
-  defp reason(:waiting, %__MODULE__{waiting: {:retry, at, reason}}, now),
-    do: "#{retry_reason(reason)}, retry in #{seconds_until(at, now)} s"
+  defp reason(:waiting, %__MODULE__{waiting: {:retry, at, reason}}, now) do
+    countdown = "retry in #{seconds_until(at, now)} s"
+
+    case retry_reason(reason) do
+      "rate limited" -> "rate limited, #{countdown}"
+      other -> "#{countdown} · #{other}"
+    end
+  end
 
   defp reason(:waiting, %__MODULE__{waiting: {:limit, message}}, _now), do: message
   defp reason(:failed, entry, _now), do: entry.failure
@@ -573,6 +579,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     do: request_verb(preview.kind, name)
 
   @spec request_verb(MingaAgent.ToolApproval.Preview.kind(), String.t()) :: String.t()
+  defp request_verb(:diff, "edit_file"), do: "wants to edit a file"
+  defp request_verb(:diff, "write_file"), do: "wants to write a file"
   defp request_verb(:diff, _name), do: "wants to change a file"
   defp request_verb(:command, _name), do: "wants to run a command"
   defp request_verb(_kind, name), do: "wants to use #{name}"
