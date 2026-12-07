@@ -87,6 +87,8 @@ The page opens below the current pane in the read-only Help buffer. Scroll with 
 
 ### Keys
 
+A file dropped on a terminal arrives as a paste of its path, usually quoted or with backslash escapes. In the agent composer, a paste whose every path names an image file becomes numbered image markers (`󰋩 [Image 1]`); see [surfaces](surfaces.md#conversation-and-composer). A terminal that does not support bracketed paste types the path key by key instead, and it stays text.
+
 A terminal with the Kitty keyboard protocol (Kitty, Ghostty, WezTerm, iTerm, foot and Alacritty have it) reports each key as pressed: Esc is its own sequence with no delay, Tab is not `⌃I`, Enter is not `⌃M`, and `⌘` arrives as a modifier. Minga asks for it at startup and puts the terminal back as it was on exit. Minga also asks for xterm's modifyOtherKeys, which reports modified keys such as `⌥↩` as their own sequences but still sends Esc as a lone `ESC`, so the rule below applies there too.
 
 Without the Kitty keyboard protocol, the Esc key and the Alt modifier are the same byte: Esc is `ESC`, and `⌥↩` is `ESC` followed by Enter. Minga tells them apart by how the bytes arrive, because a terminal writes the bytes of one key together:
