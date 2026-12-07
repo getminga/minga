@@ -7,6 +7,8 @@ defmodule MingaAgent.Tools.OutputSink do
   The sink is pure and holds at most `max_bytes` of output however much the command writes, so it can follow a command that runs for hours. It never stores the full output; the shell's retained capture does that.
   """
 
+  alias MingaAgent.Tools.RollingTail
+
   @default_max_bytes 51_200
   @default_head_bytes 20_480
   @default_max_columns 768
@@ -31,34 +33,28 @@ defmodule MingaAgent.Tools.OutputSink do
   @type t :: %__MODULE__{
           max_bytes: pos_integer(),
           head_limit: non_neg_integer(),
-          tail_limit: non_neg_integer(),
           max_columns: pos_integer(),
           head: iodata(),
           head_size: non_neg_integer(),
-          tail: :queue.queue(binary()),
-          tail_size: non_neg_integer(),
+          tail: RollingTail.t(),
           column: non_neg_integer(),
           dropping_line?: boolean(),
           total_bytes: non_neg_integer(),
-          elided_bytes: non_neg_integer(),
           column_dropped_bytes: non_neg_integer(),
           column_truncated_lines: non_neg_integer()
         }
 
-  @enforce_keys [:max_bytes, :head_limit, :tail_limit, :max_columns]
+  @enforce_keys [:max_bytes, :head_limit, :max_columns, :tail]
   defstruct [
     :max_bytes,
     :head_limit,
-    :tail_limit,
     :max_columns,
+    :tail,
     head: [],
     head_size: 0,
-    tail: :queue.new(),
-    tail_size: 0,
     column: 0,
     dropping_line?: false,
     total_bytes: 0,
-    elided_bytes: 0,
     column_dropped_bytes: 0,
     column_truncated_lines: 0
   ]
@@ -84,7 +80,7 @@ defmodule MingaAgent.Tools.OutputSink do
     %__MODULE__{
       max_bytes: max_bytes,
       head_limit: head,
-      tail_limit: max_bytes - head,
+      tail: RollingTail.new(max_bytes - head),
       max_columns: Keyword.get(opts, :max_columns, @default_max_columns)
     }
   end
@@ -101,16 +97,16 @@ defmodule MingaAgent.Tools.OutputSink do
 
   @doc "True when the view leaves out any output."
   @spec truncated?(t()) :: boolean()
-  def truncated?(%__MODULE__{elided_bytes: elided, column_dropped_bytes: dropped}),
-    do: elided > 0 or dropped > 0
+  def truncated?(%__MODULE__{tail: tail, column_dropped_bytes: dropped}),
+    do: tail.dropped > 0 or dropped > 0
 
   @doc "Facts about what the view shows and leaves out."
   @spec summary(t()) :: summary()
   def summary(%__MODULE__{} = sink) do
     %{
       total_bytes: sink.total_bytes,
-      shown_bytes: sink.head_size + sink.tail_size,
-      elided_bytes: sink.elided_bytes,
+      shown_bytes: sink.head_size + sink.tail.size,
+      elided_bytes: sink.tail.dropped,
       column_dropped_bytes: sink.column_dropped_bytes,
       column_truncated_lines: sink.column_truncated_lines
     }
@@ -122,15 +118,18 @@ defmodule MingaAgent.Tools.OutputSink do
   When the middle was left out, the head and the tail are joined by `[... N bytes of output omitted ...]`.
   """
   @spec view(t()) :: String.t()
-  def view(%__MODULE__{elided_bytes: 0} = sink),
-    do: [sink.head, tail_binary(sink)] |> IO.iodata_to_binary() |> String.replace_invalid()
+  def view(%__MODULE__{tail: %RollingTail{dropped: 0} = tail} = sink),
+    do:
+      [sink.head, RollingTail.to_binary(tail)]
+      |> IO.iodata_to_binary()
+      |> String.replace_invalid()
 
   def view(%__MODULE__{} = sink) do
     head = sink.head |> IO.iodata_to_binary() |> trim_partial_end()
-    tail = sink |> tail_binary() |> trim_partial_start()
+    tail = sink.tail |> RollingTail.to_binary() |> trim_partial_start()
 
     String.replace_invalid(head) <>
-      "\n\n[... #{sink.elided_bytes} bytes of output omitted ...]\n\n" <>
+      "\n\n[... #{sink.tail.dropped} bytes of output omitted ...]\n\n" <>
       String.replace_invalid(tail)
   end
 
@@ -192,40 +191,7 @@ defmodule MingaAgent.Tools.OutputSink do
     keep(rest, %{sink | head: [sink.head, head], head_size: size + take})
   end
 
-  defp keep(data, sink) do
-    tail = :queue.in(data, sink.tail)
-    drop_tail_front(%{sink | tail: tail, tail_size: sink.tail_size + byte_size(data)})
-  end
-
-  @spec drop_tail_front(t()) :: t()
-  defp drop_tail_front(%__MODULE__{tail_size: size, tail_limit: limit} = sink) when size <= limit,
-    do: sink
-
-  defp drop_tail_front(sink) do
-    over = sink.tail_size - sink.tail_limit
-    {{:value, front}, rest} = :queue.out(sink.tail)
-
-    if byte_size(front) <= over do
-      drop_tail_front(%{
-        sink
-        | tail: rest,
-          tail_size: sink.tail_size - byte_size(front),
-          elided_bytes: sink.elided_bytes + byte_size(front)
-      })
-    else
-      kept = binary_part(front, over, byte_size(front) - over)
-
-      %{
-        sink
-        | tail: :queue.in_r(kept, rest),
-          tail_size: sink.tail_size - over,
-          elided_bytes: sink.elided_bytes + over
-      }
-    end
-  end
-
-  @spec tail_binary(t()) :: binary()
-  defp tail_binary(sink), do: sink.tail |> :queue.to_list() |> IO.iodata_to_binary()
+  defp keep(data, sink), do: %{sink | tail: RollingTail.push(sink.tail, data)}
 
   # ── UTF-8 edges ─────────────────────────────────────────────────────────────
 

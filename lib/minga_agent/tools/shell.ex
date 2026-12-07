@@ -56,6 +56,7 @@ defmodule MingaAgent.Tools.Shell do
   alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.OutputSink
+  alias MingaAgent.Tools.RollingTail
   alias MingaAgent.Tools.Shell.OutputReader
 
   @typedoc "Seconds the command may run, or `:infinity` for a command that runs until it is stopped (a service)."
@@ -287,9 +288,7 @@ defmodule MingaAgent.Tools.Shell do
            {chunks :: [binary()], retained_bytes :: non_neg_integer(), truncated? :: boolean()}
   @typep stream_state ::
            {sent_bytes :: non_neg_integer(), truncated? :: boolean(), utf8_tail :: binary()}
-  @typep spill ::
-           {chunks :: :queue.queue(binary()), bytes :: non_neg_integer(),
-            dropped :: non_neg_integer()}
+  @typep spill :: RollingTail.t()
   @typep collect_state :: %{
            deadline: integer() | :infinity,
            clock: (-> integer()),
@@ -412,42 +411,23 @@ defmodule MingaAgent.Tools.Shell do
   end
 
   @spec empty_spill() :: spill()
-  defp empty_spill, do: {:queue.new(), 0, 0}
+  defp empty_spill, do: RollingTail.new(@spill_tail_bytes)
 
   @spec spill(spill(), binary()) :: spill()
-  defp spill(spill, <<>>), do: spill
-
-  defp spill({chunks, bytes, dropped}, data),
-    do: drop_spill_front({:queue.in(data, chunks), bytes + byte_size(data), dropped})
-
-  @spec drop_spill_front(spill()) :: spill()
-  defp drop_spill_front({_chunks, bytes, _dropped} = spill) when bytes <= @spill_tail_bytes,
-    do: spill
-
-  defp drop_spill_front({chunks, bytes, dropped}) do
-    over = bytes - @spill_tail_bytes
-    {{:value, front}, rest} = :queue.out(chunks)
-
-    if byte_size(front) <= over do
-      drop_spill_front({rest, bytes - byte_size(front), dropped + byte_size(front)})
-    else
-      kept = binary_part(front, over, byte_size(front) - over)
-      {:queue.in_r(kept, rest), bytes - over, dropped + over}
-    end
-  end
+  defp spill(spill, data), do: RollingTail.push(spill, data)
 
   # Appends the held tail. When the middle was left out, a marker says how much, and the capture is incomplete.
   @spec flush_spill(collect_state(), :complete | {:incomplete, term()}) ::
           :complete | {:incomplete, term()}
-  defp flush_spill(%{spill: {_chunks, 0, 0}}, status), do: status
+  defp flush_spill(%{spill: %RollingTail{size: 0, dropped: 0}}, status), do: status
 
-  defp flush_spill(%{capture: capture, spill: {chunks, _bytes, dropped}}, status) do
+  defp flush_spill(%{capture: capture, spill: %RollingTail{dropped: dropped} = spill}, status) do
     marker =
       if dropped > 0,
         do: "\n\n[... #{dropped} bytes of output omitted ...]\n\n",
         else: ""
 
-    bytes = IO.iodata_to_binary([marker | :queue.to_list(chunks)])
+    bytes = marker <> RollingTail.to_binary(spill)
 
     case append_capture(capture, bytes) do
       :ok when dropped > 0 and status == :complete -> {:incomplete, :capture_byte_limit}
@@ -456,9 +436,7 @@ defmodule MingaAgent.Tools.Shell do
     end
   end
 
-  @spec append_capture(capture(), binary()) :: :ok | {:error, term()}
-  defp append_capture(nil, _data), do: :ok
-
+  @spec append_capture({GenServer.server(), Capture.t()}, binary()) :: :ok | {:error, term()}
   defp append_capture({store, capture}, data),
     do: OutputCapture.append_stream(store, capture, data)
 

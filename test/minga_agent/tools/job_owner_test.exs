@@ -248,10 +248,10 @@ defmodule MingaAgent.Tools.JobOwnerTest do
     } do
       dir = Minga.Test.TempDir.create!()
 
-      # The shell ignores TERM's default action, and its child keeps the group busy, so only KILL ends them.
+      # The shell traps TERM and keeps looping, so only KILL ends it; its child `sleep` dies on TERM at once.
       command =
-        "trap 'echo term >> term.log' TERM; (trap 'echo child-term >> term.log' TERM; " <>
-          "echo $$ > child.pid; while :; do sleep 0.05; done) & echo $$ > job.pid; wait; while :; do sleep 0.05; done"
+        "trap 'echo term >> term.log' TERM; sleep 60 & echo $! > child.pid; echo $$ > job.pid; " <>
+          "while :; do sleep 0.05; done"
 
       assert :ok =
                JobOwner.start_background(
@@ -260,17 +260,18 @@ defmodule MingaAgent.Tools.JobOwnerTest do
                )
 
       os_pid = await(fn -> read_pid(Path.join(dir, "job.pid")) end)
-      _child = await(fn -> read_pid(Path.join(dir, "child.pid")) end)
+      child = await(fn -> read_pid(Path.join(dir, "child.pid")) end)
 
-      stopped_at = System.monotonic_time(:millisecond)
+      stopped_at = now_ms()
       assert :ok = JobOwner.cancel(owner, "job-1")
-      assert_receive {:job_settled, "job-1", @epoch, :cancelled, nil, _output}
 
+      child_gone_at = await(fn -> if running?(child), do: :alive, else: {:ok, now_ms()} end)
       gone_at = await(fn -> if os_alive?(os_pid), do: :alive, else: {:ok, now_ms()} end)
+      assert_receive {:job_settled, "job-1", @epoch, :cancelled, nil, _output}, 5_000
 
-      term_log = File.read!(Path.join(dir, "term.log"))
-      assert term_log =~ "term"
-      assert term_log =~ "child-term"
+      # TERM reached the whole group: the child ended before KILL was due, and the shell ran its trap.
+      assert child_gone_at - stopped_at < 900
+      assert File.read!(Path.join(dir, "term.log")) =~ "term"
       assert gone_at - stopped_at >= 900
     end
   end
@@ -455,6 +456,15 @@ defmodule MingaAgent.Tools.JobOwnerTest do
 
       other ->
         flunk("condition not met: #{inspect(other)}")
+    end
+  end
+
+  # A killed child stays a zombie until its shell reaps it, so ask for its state rather than whether its pid exists.
+  @spec running?(String.t()) :: boolean()
+  defp running?(os_pid) do
+    case System.cmd("ps", ["-o", "stat=", "-p", os_pid], stderr_to_stdout: true) do
+      {stat, 0} -> not String.starts_with?(String.trim(stat), "Z")
+      {_none, _code} -> false
     end
   end
 
