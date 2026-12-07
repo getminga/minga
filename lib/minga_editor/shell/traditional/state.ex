@@ -114,9 +114,14 @@ defmodule MingaEditor.Shell.Traditional.State do
   def put_blocked_review(%__MODULE__{} = state, offer), do: %{state | blocked_review: offer}
 
   @doc "Applies the notice publish transition, with the next steps the notice names."
-  @spec publish_notice(t(), String.t(), [Minga.RenderModel.UI.EmptyList.Action.t()]) :: t()
-  def publish_notice(%__MODULE__{} = state, message, actions \\ []),
-    do: %{state | notice: Notice.publish(state.notice, message, actions)}
+  @spec publish_notice(
+          t(),
+          String.t(),
+          [Minga.RenderModel.UI.EmptyList.Action.t()],
+          Notice.action_source() | nil
+        ) :: t()
+  def publish_notice(%__MODULE__{} = state, message, actions \\ [], action_source \\ nil),
+    do: %{state | notice: Notice.publish(state.notice, message, actions, action_source)}
 
   @doc "Records a notice timer for the matching notice identity."
   @spec record_notice_timer(t(), Notice.id(), reference()) :: t()

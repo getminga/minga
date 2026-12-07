@@ -1000,6 +1000,23 @@ def parse_tui(path):
     return size, rows, styles
 
 
+def tui_text_decoration(attrs):
+    """Preserve the terminal's underline shape, colour and italic diagnostic text."""
+    style = ""
+    if "italic" in attrs:
+        style += ";font-style:italic"
+    if "underline" in attrs:
+        style += ";text-decoration:underline"
+        if "underline-curly" in attrs:
+            style += ";text-decoration-style:wavy"
+        elif "underline-dotted" in attrs:
+            style += ";text-decoration-style:dotted"
+        for attr in attrs.split(","):
+            if attr.startswith("underline-color:"):
+                style += ";text-decoration-color:" + attr.removeprefix("underline-color:")
+    return style
+
+
 def tui_html(path):
     (cols, _), rows, styles = parse_tui(path)
     out = []
@@ -1015,8 +1032,7 @@ def tui_html(path):
             style = f"color:{fg};background:{bg}"
             if "bold" in attrs:
                 style += ";font-weight:700"
-            if "underline" in attrs:
-                style += ";text-decoration:underline"
+            style += tui_text_decoration(attrs)
             if "faint" in attrs:
                 style += ";opacity:.7"
             out.append(f'<span style="{style}">{html.escape(chunk)}</span>')

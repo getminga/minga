@@ -29,6 +29,7 @@ defmodule MingaEditor.LspActions do
   alias Minga.Buffer.CursorContext
   alias Minga.Buffer.TextSnapshot
   alias Minga.Core.Plural
+  alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Commands
   alias MingaEditor.Handlers.BufferRegistry
@@ -81,18 +82,17 @@ defmodule MingaEditor.LspActions do
   end
 
   # Empty answers stay in the echo area (docs/design/surfaces.md, "Diagnostics"): say so, where, and the next step.
-  @spec no_code_actions(state(), String.t()) :: state()
-  defp no_code_actions(%{workspace: %{buffers: %{active: buf}}} = state, why) when is_pid(buf) do
-    {line, col} = Buffer.cursor(buf)
-
+  @spec no_code_actions(state(), String.t(), Notice.action_source() | nil) :: state()
+  defp no_code_actions(state, why, {_buffer, _version, {line, col}, _tab} = source) do
     NoticeWorkflow.publish(
       state,
       "No code actions at #{line + 1}:#{col + 1}#{why}",
-      EmptyStateBuilder.next_steps([{:inline_ask, "ask Minga"}])
+      EmptyStateBuilder.next_steps([{:inline_ask, "ask Minga"}]),
+      source
     )
   end
 
-  defp no_code_actions(state, why),
+  defp no_code_actions(state, why, nil),
     do:
       NoticeWorkflow.publish(
         state,
@@ -106,10 +106,11 @@ defmodule MingaEditor.LspActions do
   @spec references_without_server(state()) :: state()
   defp references_without_server(state) do
     step = EmptyStateBuilder.next_steps([{:search_project, "search the project"}])
+    source = NoticeWorkflow.current_source(state)
 
-    case symbol_at_cursor(state) do
+    case symbol_at_source(source) do
       nil ->
-        NoticeWorkflow.publish(state, "No references to this symbol (no server)", step)
+        NoticeWorkflow.publish(state, "No references to this symbol (no server)", step, source)
 
       symbol ->
         search =
@@ -122,21 +123,20 @@ defmodule MingaEditor.LspActions do
         NoticeWorkflow.publish(
           %{state | workspace: MingaEditor.Session.State.set_search(state.workspace, search)},
           "No references to #{symbol} (no server)",
-          step
+          step,
+          source
         )
     end
   end
 
   # The word under the cursor, which a project search can look for, or nil when the cursor is not on a word.
-  @spec symbol_at_cursor(state()) :: String.t() | nil
-  defp symbol_at_cursor(%{workspace: %{buffers: %{active: buf}}}) when is_pid(buf) do
-    {line, col} = Buffer.cursor(buf)
+  @spec symbol_at_source(Notice.action_source() | nil) :: String.t() | nil
+  defp symbol_at_source({buf, _version, {line, col}, _tab}) do
     text = buf |> Buffer.lines_at([line]) |> Map.get(line, "")
-
     Minga.Editing.Search.word_at_cursor(Minga.Buffer.Document.new(text), {0, col})
   end
 
-  defp symbol_at_cursor(_state), do: nil
+  defp symbol_at_source(nil), do: nil
 
   @doc "Sends a textDocument/definition request and previews the target in a popup."
   @spec peek_definition(state()) :: state()
@@ -205,17 +205,17 @@ defmodule MingaEditor.LspActions do
 
           path ->
             uri = SyncServer.path_to_uri(path)
-            {line, col} = Buffer.cursor(buf)
+
+            %CursorContext{version: version, line_text: line_text} =
+              context =
+              Buffer.cursor_context(buf)
+
+            cursor = CursorContext.position(context)
             encoding = Client.encoding(client)
 
             params = %{
               "textDocument" => %{"uri" => uri},
-              "position" =>
-                PositionEncoding.to_lsp(
-                  {line, col},
-                  buf |> Buffer.lines_at([line]) |> Map.get(line, ""),
-                  encoding
-                ),
+              "position" => PositionEncoding.to_lsp(cursor, line_text, encoding),
               "context" => %{"includeDeclaration" => true}
             }
 
@@ -236,12 +236,14 @@ defmodule MingaEditor.LspActions do
             ref = Client.request(client, "textDocument/references", params)
 
             state
-            |> track_operation_request(
+            |> track_response_request(
               ref,
-              :references,
-              operation.id,
+              {:references, operation.id, encoding},
+              client,
+              buf,
+              version,
               active_tab_id(state),
-              encoding
+              cursor
             )
             |> mark_operation_running(operation.id, "Finding references…")
         end
@@ -339,7 +341,7 @@ defmodule MingaEditor.LspActions do
 
   def code_action(%{workspace: %{buffers: %{active: buf}}} = state) do
     case lsp_client_for(state, buf) do
-      nil -> no_code_actions(state, " (no language server)")
+      nil -> no_code_actions(state, " (no language server)", NoticeWorkflow.current_source(state))
       client -> code_action_for_client(state, buf, client, Buffer.file_path(buf))
     end
   end
@@ -1146,10 +1148,28 @@ defmodule MingaEditor.LspActions do
           pos_integer(),
           PositionEncoding.encoding()
         ) :: state()
-  def handle_references_response(state, response, operation_id, encoding)
+  def handle_references_response(state, response, operation_id, encoding) do
+    handle_references_response(
+      state,
+      response,
+      operation_id,
+      encoding,
+      NoticeWorkflow.current_source(state)
+    )
+  end
+
+  @doc "Handles an admitted references response with its exact requesting source."
+  @spec handle_references_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          pos_integer(),
+          PositionEncoding.encoding(),
+          Notice.action_source() | nil
+        ) :: state()
+  def handle_references_response(state, response, operation_id, encoding, source)
       when encoding in [:utf8, :utf16, :utf32] do
     if OperationFeedback.active?(state.feedback.operation_feedback, operation_id) do
-      do_handle_references_response(state, response, operation_id, encoding)
+      do_handle_references_response(state, response, operation_id, encoding, source)
     else
       state
     end
@@ -1159,9 +1179,10 @@ defmodule MingaEditor.LspActions do
           state(),
           {:ok, term()} | {:error, term()},
           pos_integer(),
-          PositionEncoding.encoding()
+          PositionEncoding.encoding(),
+          Notice.action_source() | nil
         ) :: state()
-  defp do_handle_references_response(state, {:error, :timeout}, operation_id, _encoding) do
+  defp do_handle_references_response(state, {:error, :timeout}, operation_id, _encoding, _source) do
     %{
       state
       | feedback:
@@ -1177,7 +1198,7 @@ defmodule MingaEditor.LspActions do
     }
   end
 
-  defp do_handle_references_response(state, {:error, error}, operation_id, _encoding) do
+  defp do_handle_references_response(state, {:error, error}, operation_id, _encoding, _source) do
     Log.debug(:lsp, "References request failed: #{inspect(error)}")
 
     %{
@@ -1195,16 +1216,16 @@ defmodule MingaEditor.LspActions do
     }
   end
 
-  defp do_handle_references_response(state, {:ok, nil}, operation_id, _encoding),
-    do: no_references(state, operation_id)
+  defp do_handle_references_response(state, {:ok, nil}, operation_id, _encoding, source),
+    do: no_references(state, operation_id, source)
 
-  defp do_handle_references_response(state, {:ok, []}, operation_id, _encoding),
-    do: no_references(state, operation_id)
+  defp do_handle_references_response(state, {:ok, []}, operation_id, _encoding, source),
+    do: no_references(state, operation_id, source)
 
-  defp do_handle_references_response(state, {:ok, [single]}, operation_id, encoding) do
+  defp do_handle_references_response(state, {:ok, [single]}, operation_id, encoding, source) do
     case Location.decode(single) do
       nil ->
-        no_references(state, operation_id)
+        no_references(state, operation_id, source)
 
       {uri, line, col} ->
         {state, status, message} =
@@ -1239,16 +1260,18 @@ defmodule MingaEditor.LspActions do
     end
   end
 
-  defp do_handle_references_response(state, {:ok, locations}, operation_id, encoding)
+  defp do_handle_references_response(state, {:ok, locations}, operation_id, encoding, source)
        when is_list(locations) do
     items = locations_to_picker_items(locations, encoding, &Location.decode/1)
-    finish_references_picker(state, operation_id, items)
+    finish_references_picker(state, operation_id, items, source)
   end
 
-  @spec finish_references_picker(state(), pos_integer(), [map()]) :: state()
-  defp finish_references_picker(state, operation_id, []), do: no_references(state, operation_id)
+  @spec finish_references_picker(state(), pos_integer(), [map()], Notice.action_source() | nil) ::
+          state()
+  defp finish_references_picker(state, operation_id, [], source),
+    do: no_references(state, operation_id, source)
 
-  defp finish_references_picker(state, operation_id, items) do
+  defp finish_references_picker(state, operation_id, items, _source) do
     count = Enum.count(items)
 
     state =
@@ -1269,8 +1292,8 @@ defmodule MingaEditor.LspActions do
   end
 
   # The server found none: the operation ends, and the echo line names the next step instead of opening an empty list.
-  @spec no_references(state(), pos_integer()) :: state()
-  defp no_references(state, operation_id) do
+  @spec no_references(state(), pos_integer(), Notice.action_source() | nil) :: state()
+  defp no_references(state, operation_id, source) do
     feedback =
       Feedback.accept_operation_feedback(
         state.feedback,
@@ -1284,8 +1307,9 @@ defmodule MingaEditor.LspActions do
 
     NoticeWorkflow.publish(
       %{state | feedback: feedback},
-      "No references to #{symbol_at_cursor(state) || "this symbol"}",
-      EmptyStateBuilder.next_steps([{:goto_definition, "go to definition"}])
+      "No references to #{symbol_at_source(source) || "this symbol"}",
+      EmptyStateBuilder.next_steps([{:goto_definition, "go to definition"}]),
+      source
     )
   end
 
@@ -1347,18 +1371,36 @@ defmodule MingaEditor.LspActions do
           DocumentContext.t() | nil,
           LSPState.workspace_generation() | nil
         ) :: state()
-  def handle_code_action_response(state, {:error, error}, _context, _generation) do
+  def handle_code_action_response(state, result, context, generation) do
+    handle_code_action_response(
+      state,
+      result,
+      context,
+      generation,
+      NoticeWorkflow.current_source(state)
+    )
+  end
+
+  @doc "Handles an admitted code action with its exact requesting source."
+  @spec handle_code_action_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          DocumentContext.t() | nil,
+          LSPState.workspace_generation() | nil,
+          Notice.action_source() | nil
+        ) :: state()
+  def handle_code_action_response(state, {:error, error}, _context, _generation, _source) do
     Log.debug(:lsp, "Code action request failed: #{inspect(error)}")
     NoticeWorkflow.publish(state, "Code action request failed")
   end
 
-  def handle_code_action_response(state, {:ok, nil}, _context, _generation),
-    do: no_code_actions(state, "")
+  def handle_code_action_response(state, {:ok, nil}, _context, _generation, source),
+    do: no_code_actions(state, "", source)
 
-  def handle_code_action_response(state, {:ok, []}, _context, _generation),
-    do: no_code_actions(state, "")
+  def handle_code_action_response(state, {:ok, []}, _context, _generation, source),
+    do: no_code_actions(state, "", source)
 
-  def handle_code_action_response(state, {:ok, actions}, context, generation)
+  def handle_code_action_response(state, {:ok, actions}, context, generation, _source)
       when is_list(actions) do
     PickerUI.open(state, MingaEditor.UI.Picker.CodeActionSource, %{
       actions: actions,
@@ -2659,22 +2701,6 @@ defmodule MingaEditor.LspActions do
       )
 
     %{state | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)}
-  end
-
-  @spec track_operation_request(
-          state(),
-          reference(),
-          :references | :rename,
-          Operation.id(),
-          pos_integer() | nil,
-          PositionEncoding.encoding() | nil
-        ) :: state()
-  defp track_operation_request(state, ref, kind, operation_id, tab_id, encoding) do
-    %{
-      state
-      | lsp:
-          LSPState.track_operation_request(state.lsp, ref, kind, operation_id, tab_id, encoding)
-    }
   end
 
   @spec track_workspace_operation_request(

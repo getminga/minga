@@ -201,7 +201,7 @@ struct ModelineSegmentView: View {
                 .frame(width: Self.markSize, height: Self.markSize)
                 .foregroundStyle(theme.roleColor(.failure))
         } else if segment.kind == "warnings" {
-            Image(systemName: "exclamationmark.triangle")
+            Image(systemName: "exclamationmark.triangle.fill")
                 .font(Typography.font(.micro))
                 .frame(width: Self.markSize, height: Self.markSize)
                 .foregroundStyle(theme.roleColor(.warning))

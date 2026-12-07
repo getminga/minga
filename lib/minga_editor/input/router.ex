@@ -370,6 +370,7 @@ defmodule MingaEditor.Input.Router do
     |> InFileReview.resume_ready()
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.sync_cursor()
     |> CodeHoverWorkflow.reconcile_source()
+    |> NoticeWorkflow.reconcile_source()
     |> HoverPopupWorkflow.clear_finished_act_prefix()
     |> LspActions.reconcile_selection()
     |> maybe_schedule_document_highlight(snapshot.old_buffer, snapshot.old_cursor)

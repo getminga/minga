@@ -6,6 +6,7 @@ defmodule MingaEditor.UI.Picker.NoticeSource do
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Commands.Search, as: SearchCommands
   alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State
   alias MingaEditor.UI.Picker.{Context, Empty, Item}
 
@@ -31,7 +32,7 @@ defmodule MingaEditor.UI.Picker.NoticeSource do
 
         step = captured_step(command, captured)
 
-        Empty.row({id, step}, action.label, action.key)
+        Empty.row({id, captured.action_source, step}, action.label, action.key)
       end)
 
     %Empty{title: message, rows: rows, typing?: false}
@@ -52,10 +53,10 @@ defmodule MingaEditor.UI.Picker.NoticeSource do
   @impl true
   @spec on_select(Item.t(), State.t()) :: State.t()
   def on_select(
-        %Item{id: {:next_step, {id, step}}},
+        %Item{id: {:next_step, {id, source, step}}},
         %{shell_runtime: %{state: %{notice: %{id: id}}}} = state
       ) do
-    run_step(state, step)
+    if NoticeWorkflow.source_current?(state, source), do: run_step(state, step), else: state
   end
 
   def on_select(_item, state), do: state

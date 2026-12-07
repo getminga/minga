@@ -89,7 +89,7 @@ def tui_page(frame):
         for start, end, fg, bg, attrs in styles.get(row, []):
             for col in range(start, min(end + 1, cols)):
                 weight = "font-weight:700;" if "bold" in attrs else ""
-                line = "text-decoration:underline;" if "underline" in attrs else ""
+                line = renders.tui_text_decoration(attrs) + ";"
                 out.append(f'<i style="left:{col * CELL_WIDTH}px;top:{row * CELL_HEIGHT}px;color:{fg};background:{bg};'
                            f'{weight}{line}">{html.escape(cells[col]) if col < len(cells) else " "}</i>')
     return ("<!doctype html><meta charset=utf-8><style>body{margin:0;background:#000}"

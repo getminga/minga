@@ -185,26 +185,6 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   end
 
   defp dispatch_pending_response(
-         {:operation, kind, operation_id, origin_tab_id},
-         state,
-         result
-       ) do
-    if kind == :references do
-      dispatch_lsp_response({kind, operation_id, origin_tab_id, :utf16}, state, result)
-    else
-      dispatch_lsp_response({kind, operation_id, origin_tab_id}, state, result)
-    end
-  end
-
-  defp dispatch_pending_response(
-         {:operation, kind, operation_id, origin_tab_id, encoding},
-         state,
-         result
-       ) do
-    dispatch_lsp_response({kind, operation_id, origin_tab_id, encoding}, state, result)
-  end
-
-  defp dispatch_pending_response(
          {:workspace_operation, :rename, operation_id, origin_tab_id, context},
          state,
          result
@@ -217,9 +197,12 @@ defmodule MingaEditor.Handlers.LspEventHandler do
          state,
          result
        ) do
-    if workspace_response_current?(state, generation, context, tab_id, cursor),
-      do: LspActions.handle_code_action_response(state, result, context, generation),
-      else: state
+    if workspace_response_current?(state, generation, context, tab_id, cursor) do
+      source = {context.buffer, context.buffer_revision, cursor, tab_id}
+      LspActions.handle_code_action_response(state, result, context, generation, source)
+    else
+      state
+    end
   end
 
   defp dispatch_pending_response({:completion_result, fact}, state, result) do
@@ -287,6 +270,37 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   defp dispatch_pending_response({:selection_range, origin}, state, result),
     do: LspActions.handle_selection_range_response(state, result, origin)
+
+  defp dispatch_pending_response(
+         {:response, {:references, operation_id, encoding}, client, buffer, version, tab_id,
+          cursor},
+         state,
+         result
+       ) do
+    if response_current?(state, client, buffer, version, tab_id, cursor) do
+      LspActions.handle_references_response(
+        state,
+        result,
+        operation_id,
+        encoding,
+        {buffer, version, cursor, tab_id}
+      )
+    else
+      %{
+        state
+        | feedback:
+            Feedback.accept_operation_feedback(
+              state.feedback,
+              OperationFeedback.finish(
+                state.feedback.operation_feedback,
+                operation_id,
+                :stale,
+                "References response ignored after source changed"
+              )
+            )
+      }
+    end
+  end
 
   defp dispatch_pending_response(
          {:response, kind, client, buffer, version, tab_id, cursor},
@@ -361,31 +375,6 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp dispatch_lsp_response({:peek_definition, encoding}, state, result),
     do: LspActions.handle_peek_definition_response(state, result, encoding)
 
-  defp dispatch_lsp_response({:references, operation_id, encoding}, state, result),
-    do: LspActions.handle_references_response(state, result, operation_id, encoding)
-
-  defp dispatch_lsp_response({:references, operation_id, origin_tab_id, encoding}, state, result) do
-    {state, active_tab} = MingaEditor.Shell.Workflow.resolve_active_tab(state)
-
-    if operation_response_current?(origin_tab_id, active_tab) do
-      dispatch_lsp_response({:references, operation_id, encoding}, state, result)
-    else
-      %{
-        state
-        | feedback:
-            Feedback.accept_operation_feedback(
-              state.feedback,
-              OperationFeedback.finish(
-                state.feedback.operation_feedback,
-                operation_id,
-                :stale,
-                operation_tab_changed_message(:references)
-              )
-            )
-      }
-    end
-  end
-
   defp dispatch_lsp_response({:rename, operation_id, origin_tab_id, context}, state, result) do
     {state, active_tab} = MingaEditor.Shell.Workflow.resolve_active_tab(state)
 
@@ -447,11 +436,6 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   defp dispatch_lsp_response(:inlay_hint, state, result),
     do: LspActions.handle_inlay_hint_response(state, result)
-
-  defp dispatch_lsp_response(kind, state, _result) do
-    Minga.Log.debug(:lsp, "Unhandled LSP response kind: #{inspect(kind)}")
-    state
-  end
 
   defp dispatch_current_response(:code_lens, state, result, origin),
     do: LspActions.handle_code_lens_response(state, result, origin)
@@ -597,8 +581,4 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp operation_response_current?(nil, nil), do: true
   defp operation_response_current?(tab_id, %{id: tab_id}), do: true
   defp operation_response_current?(_origin_tab_id, _active_tab), do: false
-
-  @spec operation_tab_changed_message(:references) :: String.t()
-  defp operation_tab_changed_message(:references),
-    do: "References response ignored after tab switch"
 end

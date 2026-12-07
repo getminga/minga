@@ -409,8 +409,10 @@ exits = [
   { key = "insert mode typing", click = "", to = "code.completion" },
   { key = "K on a documented symbol", click = "hover a symbol", to = "code.hover" },
   { key = "SPC c a", click = "mode pill › Code › Code actions (macOS: also the menu bar)", to = "code.actions" },
+  { key = "SPC c a (without a language server)", click = "mode pill › Code › Code actions (without a language server)", to = "code.actions.no_server" },
   { key = "SPC c r", click = "mode pill › Code › Rename symbol (macOS: also the menu bar)", to = "code.rename" },
   { key = "SPC c D", click = "mode pill › Code › References (macOS: also the menu bar)", to = "code.references" },
+  { key = "SPC c D (without a language server)", click = "mode pill › Code › References (without a language server)", to = "code.references.no_server" },
   { key = "SPC c h", click = "mode pill › Code › Call hierarchy (macOS: also the menu bar)", to = "code.call_hierarchy" },
   { key = "SPC c x", click = "mode pill › Code › List diagnostics (macOS: also the menu bar)", to = "code.diagnostics.none" },
   { key = "SPC g g", click = "modeline git segment", to = "git.status" },
@@ -922,7 +924,7 @@ exits = [
   { key = "SPC c x", click = "modeline diagnostics segment", to = "code.diagnostics.list" },
   { key = "SPC c a", click = "hover › Fix", to = "code.actions" },
 ]
-notes = "The macOS board predates the V4.1 modeline; redraw during the storyboard."
+notes = "The macOS board predates the V4.1 modeline; redraw during the storyboard. Terminal captures for this scenario use a terminal that reports styled underlines and underline colour, so error and warning shapes are distinct. Terminals without those capabilities intentionally use plain severity-coloured underlines."
 
 [[scenario]]
 id = "code.completion"
@@ -1065,10 +1067,26 @@ status = "designed"
 boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
 transient = true
 exits = [
-  { key = "SPC a ?", click = "mode pill › Minga › Ask about the line or selection (macOS: also the menu bar)", to = "minga.inline_ask" },
+  { key = "SPC a ?", click = "ask Minga echo action", to = "minga.inline_ask" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Answers in the echo area, never an empty drawer: no code actions here, with the next step (ask Minga). Any other key goes back to editing."
+notes = "A connected language server returns an empty code-action list. The echo area names the current location and Ask Minga recovery, never an empty drawer. Any other key goes back to editing."
+
+[[scenario]]
+id = "code.actions.no_server"
+journey = "code"
+title = "Code actions without a language server"
+surfaces = ["minibuffer"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
+transient = true
+exits = [
+  { key = "SPC a ?", click = "ask Minga echo action", to = "minga.inline_ask" },
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+notes = "Unavailable-server variant of the board's echo layout. The reason explicitly says no language server, rather than implying a connected server returned an empty result."
 
 [[scenario]]
 id = "code.rename"
@@ -1111,10 +1129,26 @@ status = "designed"
 boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
 transient = true
 exits = [
-  { key = "SPC c d", click = "mode pill › Code › Go to definition (macOS: also the menu bar)", to = "edit.plain" },
+  { key = "SPC c d", click = "go to definition echo action", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Answers in the echo area, never an empty drawer: no references found, with the next step (go to definition). Any other key goes back to editing."
+notes = "A connected language server returns an empty reference list. Answers in the echo area name the symbol and go to definition, never an empty drawer. Any other key goes back to editing."
+
+[[scenario]]
+id = "code.references.no_server"
+journey = "code"
+title = "References without a language server"
+surfaces = ["minibuffer"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
+transient = true
+exits = [
+  { key = "SPC s p", click = "search the project echo action", to = "search.project" },
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+notes = "Unavailable-server variant of the board's echo layout. Project search is offered instead of definition, and the reason explicitly says no server."
 
 [[scenario]]
 id = "code.call_hierarchy"
