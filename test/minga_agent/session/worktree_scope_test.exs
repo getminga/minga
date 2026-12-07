@@ -2,11 +2,20 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
   # The live file mutations and session admission share the Buffer registry.
   use MingaAgent.Test.PrefixSessionCase, async: false
 
+  alias Minga.Buffer
   alias Minga.Config.Options
   alias Minga.Git.Stub, as: GitStub
+  alias MingaAgent.ProjectView
   alias MingaAgent.Session
+  alias MingaAgent.Test.RetainedContextFixture
+  alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Output
+  alias MingaAgent.Tool.Output.Revision
+  alias MingaAgent.Tool.Spec
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
+  alias MingaAgent.Tools
+  alias MingaAgent.WorktreeScope
 
   setup context do
     sibling = Path.join(context.dir, "feature")
@@ -160,6 +169,178 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
 
     assert Enum.map_join(saved_tool_result(context, session, "read").content, "", & &1.text) =~
              "main"
+  end
+
+  test "a sibling edit that waits for a save names the requested checkout path", ctx do
+    path = Path.join(ctx.sibling, "source.txt")
+    buffer = start_supervised!({Buffer.Process, file_path: path})
+
+    on_exit(fn ->
+      case Registry.lookup(Minga.Session.ReviewIndex.Registry, ctx.sibling) do
+        [{pid, _table}] ->
+          DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, pid)
+
+        [] ->
+          :ok
+      end
+    end)
+
+    assert {:ok, _version} =
+             Buffer.Process.replace_byte_range_if_version(
+               buffer,
+               Buffer.version(buffer),
+               {0, 0},
+               7,
+               "changed",
+               Buffer.EditSource.user()
+             )
+
+    {:ok, origin} = ProjectView.direct(ctx.project)
+    retained = RetainedContextFixture.new(ctx.dir, "worktree-wait")
+    owner = self()
+
+    context =
+      Context.new(
+        project_root: ctx.project,
+        project_view: origin,
+        artifact_store: retained.artifact_store,
+        metadata: %{
+          worktree_views: [origin | WorktreeScope.discover(origin)],
+          save_wait_callback: fn shown, waiting_on ->
+            send(owner, {:waiting, shown, waiting_on})
+          end
+        }
+      )
+
+    read_context =
+      Context.for_tool_call(context, retained.artifact_store, "worktree-wait", "read")
+
+    read = Enum.find(Tools.all(), &(&1.name == "read_file"))
+    assert {:ok, %Output{} = output} = Spec.build_callback(read, read_context).(%{"path" => path})
+
+    edit_context =
+      Context.for_tool_call(context, retained.artifact_store, "worktree-wait", "edit")
+
+    edit = Enum.find(Tools.all(), &(&1.name == "edit_file"))
+
+    args = %{
+      "path" => path,
+      "expected_revision" => Revision.token(output.revision),
+      "edits" => [%{"old_text" => "changed", "new_text" => "updated"}]
+    }
+
+    call = Task.async(fn -> Spec.build_callback(edit, edit_context).(args) end)
+    assert_receive {:waiting, ^path, ^buffer}
+    assert :ok = Buffer.save(buffer)
+    assert {:ok, text} = Task.await(call, :infinity)
+    assert text =~ "Waited for the user to save #{path}, then made the edit."
+    assert File.read!(path) == "updated"
+    assert File.read!(Path.join(ctx.project, "source.txt")) == "main"
+  end
+
+  for restart <- [:provider, :session, :removed_worktree] do
+    @restart restart
+    test "the working root is restored after #{@restart}", context do
+      calls = :atomics.new(1, [])
+
+      client = fn model, _messages, _options ->
+        chunks =
+          case :atomics.add_get(calls, 1, 1) do
+            1 ->
+              response_chunks(true, 1,
+                tool_calls: [{"set_worktree", %{"path" => "../feature"}, "select"}]
+              )
+
+            3 ->
+              response_chunks(true, 3,
+                tool_calls: [{"read_file", %{"path" => "source.txt"}, "restored-read"}]
+              )
+
+            5 ->
+              response_chunks(true, 5,
+                tool_calls: [{"set_worktree", %{"path" => context.project}, "reselect"}]
+              )
+
+            6 ->
+              response_chunks(true, 6,
+                tool_calls: [{"read_file", %{"path" => "source.txt"}, "reselected-read"}]
+              )
+
+            n ->
+              response_chunks(false, n, [])
+          end
+
+        stream_response(model, chunks)
+      end
+
+      opts = [
+        provider_opts: [llm_client: client],
+        session_opts: [
+          provider_restart_backoff_base_ms: 30_000,
+          provider_restart_backoff_max_ms: 30_000
+        ]
+      ]
+
+      session = start_session(context, opts)
+      assert :ok = Session.send_prompt(session, "Select the feature checkout")
+
+      assert_receive {:agent_event, ^session,
+                      {:approval_pending, %Public{name: "set_worktree", target: target}}},
+                     5_000
+
+      assert :ok = Session.respond_to_approval(session, target, :approve)
+      await_done(session, "set_worktree")
+
+      session = restart_session(context, session, opts, @restart)
+
+      assert :ok = Session.send_prompt(session, "Read source.txt")
+      await_done(session, "read_file")
+      result = saved_tool_result(context, session, "restored-read")
+      text = Enum.map_join(result.content, "", & &1.text)
+
+      if @restart == :removed_worktree do
+        assert result.metadata.is_error
+        assert text =~ "no longer registered"
+        assert text =~ context.sibling
+        assert text =~ "No tool ran"
+        assert :ok = Session.send_prompt(session, "Return to the original project")
+
+        assert_receive {:agent_event, ^session,
+                        {:approval_pending, %Public{name: "set_worktree", target: target}}},
+                       5_000
+
+        assert :ok = Session.respond_to_approval(session, target, :approve)
+        await_done(session, "read_file")
+        reselected = saved_tool_result(context, session, "reselected-read")
+        refute reselected.metadata.is_error
+        assert Enum.map_join(reselected.content, "", & &1.text) =~ "main"
+      else
+        refute result.metadata.is_error
+        assert text =~ "feature"
+        refute text =~ "main"
+      end
+    end
+  end
+
+  defp restart_session(_context, session, _opts, :provider) do
+    old_provider = Session.get_provider(session)
+    Process.exit(old_provider, :kill)
+    assert_receive {:agent_event, ^session, {:error, _message}}, 5_000
+    assert :ok = Session.restart_provider(session)
+    assert Session.get_provider(session) != old_provider
+    session
+  end
+
+  defp restart_session(context, session, opts, kind) do
+    record = Session.session_id(session)
+    assert :ok = stop_supervised!({:session, context.suffix})
+
+    if kind == :removed_worktree,
+      do: GitStub.set_worktrees(context.project, [context.project])
+
+    restored = start_session(context, opts)
+    assert :ok = Session.load_session(restored, record)
+    restored
   end
 
   defp git!(root, args) do

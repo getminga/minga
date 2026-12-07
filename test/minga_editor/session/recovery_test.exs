@@ -255,6 +255,57 @@ defmodule MingaEditor.Session.RecoveryTest do
       assert ReviewIndex.files(ctx.there.root) == []
     end
 
+    test "the start restores review inventory from registered siblings, but not unrelated projects",
+         ctx do
+      root = ctx.here.root
+      sibling = Path.join(Path.dirname(root), "sibling")
+      git!(root, ["init"])
+      hooks = Path.join(Path.dirname(root), "hooks")
+      File.mkdir_p!(hooks)
+      git!(root, ["config", "core.hooksPath", hooks])
+      git!(root, ["add", "mix.exs"])
+
+      git!(root, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "initial"
+      ])
+
+      git!(root, ["worktree", "add", "--detach", sibling, "HEAD"])
+      Minga.Git.Stub.set_worktrees(root, [root, sibling])
+      Minga.Git.Stub.set_worktrees(sibling, [root, sibling])
+
+      on_exit(fn ->
+        stop_review_index(sibling)
+        Minga.Git.Stub.clear(root)
+        Minga.Git.Stub.clear(sibling)
+      end)
+
+      paths =
+        for checkout <- [root, sibling, ctx.there.root] do
+          path = Path.join(checkout, "unreviewed.txt")
+          File.write!(path, "minga wrote this")
+          unrestorable_review(ctx.swap_dir, path)
+          path
+        end
+
+      [main_file, sibling_file, _unrelated_file] = paths
+      assert {:ok, {:resume, _}} = Recovery.run(effect(ctx, {:project, root}))
+      assert ReviewIndex.files(root) == [main_file]
+      assert ReviewIndex.files(sibling) == [sibling_file]
+      assert ReviewIndex.root_for_path(sibling_file) == sibling
+      assert ReviewIndex.count(sibling) == 1
+      assert ReviewIndex.project_files(root) == Enum.sort([main_file, sibling_file])
+      assert ReviewIndex.project_files(sibling) == Enum.sort([main_file, sibling_file])
+      assert ReviewIndex.files(ctx.there.root) == []
+    end
+
     test "an editor started on a file inside a project indexes that project too", ctx do
       unopened = Path.join(ctx.here.root, "unopened.txt")
       File.write!(unopened, "minga wrote this")
@@ -344,6 +395,10 @@ defmodule MingaEditor.Session.RecoveryTest do
     opts = [swap_dir: swap_dir, os_pid: 4242, incarnation: 1, generation: 1, review: review]
     :ok = Swap.write(path, "", opts)
     Swap.swap_path(path, opts)
+  end
+
+  defp git!(root, args) do
+    assert {_, 0} = System.cmd("git", args, cd: root, stderr_to_stdout: true)
   end
 
   defp stop_review_index(root) do

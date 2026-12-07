@@ -99,7 +99,8 @@ defmodule MingaAgent.SessionStore do
           # Written from the folder the conversation works in. Read back as the record holds it, unchecked:
           # the session decides the folder from it with `MingaAgent.WorkingFolder.restored/1`.
           optional(:working_folder) => MingaAgent.WorkingFolder.t(),
-          optional(:stored_working_folder) => MingaAgent.WorkingFolder.stored() | term()
+          optional(:stored_working_folder) => MingaAgent.WorkingFolder.stored() | term(),
+          optional(:tool_worktree) => MingaAgent.WorktreeScope.selection()
         }
 
   @typep deserialized_transcript_session :: %{
@@ -2236,7 +2237,8 @@ defmodule MingaAgent.SessionStore do
       "usage" => serialize_usage(data.usage),
       "branches" => Enum.map(Map.get(data, :branches, []), &serialize_branch/1),
       "memory" => Map.get(data, :memory),
-      "continuation" => ContinuationCodec.encode(data.continuation)
+      "continuation" => ContinuationCodec.encode(data.continuation),
+      "tool_worktree" => MingaAgent.WorktreeScope.stored(Map.get(data, :tool_worktree))
     }
     |> carry_custom_title(%{"custom_title" => Map.get(data, :custom_title)})
     |> put_checklist(Map.get(data, :checklist))
@@ -2402,6 +2404,7 @@ defmodule MingaAgent.SessionStore do
       |> Map.put(:file_changes, changes)
       |> Map.put(:job_ledger, ledger)
       |> Map.put(:stored_working_folder, data["working_folder"])
+      |> Map.put(:tool_worktree, MingaAgent.WorktreeScope.restored(data["tool_worktree"]))
       |> restore_pending_inputs(data)
     end
   end

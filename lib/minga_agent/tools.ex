@@ -473,7 +473,7 @@ defmodule MingaAgent.Tools do
     {context, path} = Context.for_path(context, args["path"])
     root = Path.expand(context.project_root)
     {requested, canonical} = checked_tool_path!(root, path, :both)
-    shown = Path.relative_to(requested, root)
+    shown = mutation_display_path(context, requested, args["path"])
     fallback_path = if operation == :delete, do: requested, else: canonical
 
     expected =
@@ -509,6 +509,17 @@ defmodule MingaAgent.Tools do
         {:error, mutation_refusal(fallback_path, shown, operation, reason)}
     end
   end
+
+  @spec mutation_display_path(Context.t(), String.t(), String.t()) :: String.t()
+  defp mutation_display_path(
+         %Context{router_context: %{project_view: %ProjectView{worktree_metadata: {_, _}}}},
+         _requested,
+         path
+       ),
+       do: path
+
+  defp mutation_display_path(context, requested, _path),
+    do: Path.relative_to(requested, context.project_root)
 
   @spec mutation_report_path(Context.t(), String.t(), String.t()) :: String.t()
   defp mutation_report_path(

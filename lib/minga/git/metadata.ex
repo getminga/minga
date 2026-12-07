@@ -25,6 +25,26 @@ defmodule Minga.Git.Metadata do
     end
   end
 
+  @doc "Lists canonical registered checkouts whose metadata belongs to this repository."
+  @spec registered_worktrees(String.t(), module()) :: {:ok, String.t(), [String.t()]} | :error
+  def registered_worktrees(root, backend \\ Minga.Git) do
+    with {:ok, origin} <- Root.canonical_path(root),
+         {:ok, common} <- common_directory(origin),
+         :ok <- if(worktree_member?(origin, common), do: :ok, else: :error),
+         paths <- backend.worktrees(root),
+         :ok <- if(origin in paths, do: :ok, else: :error) do
+      verified =
+        for path <- paths,
+            {:ok, ^path} <- [Root.canonical_path(path)],
+            worktree_member?(path, common),
+            do: path
+
+      {:ok, common, verified}
+    else
+      _unavailable -> :error
+    end
+  end
+
   @doc "Verifies that a checkout's metadata belongs to the specified common directory."
   @spec worktree_member?(String.t(), String.t()) :: boolean()
   def worktree_member?(root, common) do

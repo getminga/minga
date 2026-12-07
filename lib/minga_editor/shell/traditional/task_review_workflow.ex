@@ -1739,7 +1739,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
        when is_binary(root) do
     seen_paths = MapSet.new(seen, &safe_file_path/1)
 
-    Enum.reduce(ReviewIndex.files(root), observed, fn path, acc ->
+    Enum.reduce(ReviewIndex.project_files(root), observed, fn path, acc ->
       if MapSet.member?(seen_paths, path), do: acc, else: listed_offer(acc, path, effect)
     end)
   end
