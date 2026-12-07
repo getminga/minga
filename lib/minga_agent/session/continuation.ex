@@ -281,7 +281,8 @@ defmodule MingaAgent.Session.Continuation do
       do: {:ok, :unchanged, continuation}
 
   def change_prefix(
-        %__MODULE__{messages: [], boundaries: []} = continuation,
+        %__MODULE__{messages: [], boundaries: [], prefixes: %{selected: :unknown}} =
+          continuation,
         %Prefix{} = candidate
       ) do
     prefixes = select_prefix(continuation, candidate)
@@ -538,13 +539,23 @@ defmodule MingaAgent.Session.Continuation do
       epoch_id: continuation.active_request.epoch_id
     }
 
+    # Continue has no new user entry, so its request may refer to an entry before an already completed response. Preserve that response's exact branch boundary instead of appending a retroactive one.
+    boundaries =
+      case List.last(continuation.boundaries) do
+        %{transcript_id: previous} when turn_id <= previous ->
+          continuation.boundaries
+
+        _ ->
+          Enum.concat(continuation.boundaries, [boundary])
+      end
+
     %{
       continuation
       | messages: messages,
         revision: revision,
         active_request: nil,
         dispatch: nil,
-        boundaries: Enum.concat(continuation.boundaries, [boundary])
+        boundaries: boundaries
     }
   end
 
@@ -664,8 +675,8 @@ defmodule MingaAgent.Session.Continuation do
       revision = continuation.revision + 1
 
       boundaries =
-        case Enum.reverse(continuation.boundaries) do
-          [%{transcript_id: transcript_id} | _rest] ->
+        case {messages, List.last(continuation.boundaries)} do
+          {[_ | _], %{transcript_id: transcript_id}} ->
             [
               %{
                 transcript_id: transcript_id,
@@ -675,7 +686,7 @@ defmodule MingaAgent.Session.Continuation do
               }
             ]
 
-          [] ->
+          _ ->
             []
         end
 
@@ -701,6 +712,10 @@ defmodule MingaAgent.Session.Continuation do
 
   def seed_messages(%__MODULE__{tool_checkpoint: %{}}, _messages, _transcript_id),
     do: {:error, :effect_reconciliation_required}
+
+  def seed_messages(%__MODULE__{} = continuation, [], transcript_id)
+      when is_integer(transcript_id) and transcript_id > 0,
+      do: {:ok, continuation}
 
   def seed_messages(%__MODULE__{} = continuation, messages, transcript_id)
       when is_list(messages) and is_integer(transcript_id) and transcript_id > 0 do

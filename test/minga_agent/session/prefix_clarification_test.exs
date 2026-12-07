@@ -164,6 +164,111 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     refute_receive {:transport_request, 2, _, _}, 0
   end
 
+  for recovery <- [:continue, :new_message, :reload_checkpoint] do
+    test "a failed subagent and pending question preserve history on #{recovery}", context do
+      assert_recovery(context, unquote(recovery))
+    end
+  end
+
+  defp assert_recovery(context, recovery) do
+    calls = :atomics.new(1, [])
+    owner = self()
+
+    client = fn model, messages, _options ->
+      count = :atomics.add_get(calls, 1, 1)
+      send(owner, {:recovery_request, count, messages})
+
+      chunks =
+        if count == 2 do
+          response_chunks(true, count,
+            tool_calls: [
+              {"subagent", %{"task" => "Fix", "model" => "missing:unknown"}, "failed-child"},
+              {"ask_user", %{"prompt" => "Which output?"}, "pending-question"}
+            ]
+          )
+        else
+          response_chunks(false, count, [])
+        end
+
+      stream_response(model, chunks)
+    end
+
+    session = start_session(context, questions?: true, provider_opts: [llm_client: client])
+    assert :ok = Session.send_prompt(session, "Clarify first")
+    await_idle(session)
+    record = Session.session_id(session)
+    previous = load_continuation(context, record)
+
+    assert :ok = Session.continue(session)
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %MingaAgent.Event.ToolEnd{name: "subagent", is_error: true}}},
+                   @timeout
+
+    assert_receive {:agent_event, ^session, {:question_requested, _, _}}, @timeout
+    checkpointed = load_continuation(context, record)
+    assert checkpointed.tool_checkpoint
+
+    [%{status: {:completed, failure}}, %{tool_call_id: "pending-question"}] =
+      checkpointed.tool_checkpoint.calls
+
+    assert failure.metadata.is_error
+
+    session =
+      if recovery == :reload_checkpoint do
+        # A failed reconciliation on the old code left this last valid checkpoint on disk.
+        assert :ok = stop_supervised!({:session, context.suffix})
+        restored = start_session(context, questions?: true, provider_opts: [llm_client: client])
+        assert :ok = Session.load_session(restored, record)
+        restored
+      else
+        assert :ok = Session.stop_turn(session, Session.editor_snapshot(session).stop_target)
+
+        refute_receive {:agent_event, ^session,
+                        {:error, "Effect reconciliation save failed: " <> _}},
+                       0
+
+        session
+      end
+
+    saved = load_continuation(context, record)
+    assert saved.tool_checkpoint == nil
+    assert saved.active_request == nil
+    assert saved.durable_revision == saved.revision
+    assert Enum.take(saved.messages, length(previous.messages)) == previous.messages
+
+    assert Enum.take(saved.messages, length(checkpointed.tool_checkpoint.messages)) ==
+             checkpointed.tool_checkpoint.messages
+
+    assert Enum.at(saved.messages, -2) == failure
+    result = List.last(saved.messages)
+    assert result.tool_call_id == "pending-question"
+    assert Enum.map_join(result.content, "", & &1.text) =~ "Clarification interrupted"
+
+    case recovery do
+      :continue ->
+        assert :ok =
+                 Session.continue_stopped(
+                   session,
+                   Session.editor_snapshot(session).continue_target
+                 )
+
+      _ ->
+        assert :ok = Session.send_prompt(session, "Use the existing output")
+    end
+
+    assert_receive {:recovery_request, 3, messages}, @timeout
+
+    expected =
+      Enum.map(saved.messages, &MingaAgent.Providers.Native.ReqLLMAdapter.request_message/1)
+
+    assert Enum.take(messages, length(expected)) == expected
+    await_idle(session)
+    completed = load_continuation(context, record)
+    assert Enum.take(completed.messages, length(saved.messages)) == saved.messages
+    assert %{role: :assistant, content: [%{text: "finished"}]} = List.last(completed.messages)
+  end
+
   test "reopening a waiting clarification makes the interruption explicit without asking again",
        context do
     session =
@@ -188,6 +293,15 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     result = saved_tool_result(context, restored, "restart-question")
     assert Enum.map_join(result.content, "", & &1.text) =~ "Clarification interrupted"
     refute_receive {:transport_request, _, _, _}, 0
+  end
+
+  defp load_continuation(context, record) do
+    assert {:ok, saved} =
+             MingaAgent.SessionStore.load(record, context.store_dir,
+               artifact_runtime: context.runtime
+             )
+
+    saved.continuation
   end
 
   defp stop_question_worker(worker) do
