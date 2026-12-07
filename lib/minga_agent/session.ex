@@ -14089,7 +14089,7 @@ defmodule MingaAgent.Session do
   end
 
   @spec install_compaction(state(), compaction_run(), term()) ::
-          {state(), {:ok, String.t()} | {:error, String.t()}}
+          {state(), compaction_outcome()}
   defp install_compaction(state, run, {:server, message, tokens, usage}) do
     # The raw history stays before the provider compaction for models that cannot read it.
     message = Compaction.install_native(run.preparation, message, usage, tokens)
@@ -14110,10 +14110,14 @@ defmodule MingaAgent.Session do
   defp install_compaction(state, _run, other),
     do: {state, {:error, compaction_failure_text(other)}}
 
+  # A server compaction carries its stored message so the transcript can show its summary.
+  @typep compaction_outcome ::
+           {:ok, String.t()} | {:server, ReqLLM.Message.t()} | {:error, String.t()}
+
   # The compacted history is installed only over the exact history it summarized, and saved
   # before anyone hears success.
-  @spec install_compacted(state(), compaction_run(), [ReqLLM.Message.t()], term()) ::
-          {state(), term()}
+  @spec install_compacted(state(), compaction_run(), [ReqLLM.Message.t()], compaction_outcome()) ::
+          {state(), compaction_outcome()}
   defp install_compacted(state, run, messages, outcome) do
     continuation = state.continuation
 
@@ -14137,8 +14141,7 @@ defmodule MingaAgent.Session do
   end
 
   # Shows the outcome in place of the running line, answers waiters, and reports a failure.
-  @spec settle_compaction(state(), compaction_run(), {:ok, String.t()} | {:error, String.t()}) ::
-          state()
+  @spec settle_compaction(state(), compaction_run(), compaction_outcome()) :: state()
   defp settle_compaction(state, run, {:server, message}) do
     tokens = run.preparation.tokens_before
     summary = Compaction.entry(message)["summary"]

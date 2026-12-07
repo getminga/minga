@@ -289,13 +289,9 @@ defmodule MingaAgent.Compaction do
       Enum.reduce(List.wrap(calls), 0, fn call, acc -> acc + call_chars(call) end)
   end
 
-  @spec content_chars(term()) :: non_neg_integer()
-  defp content_chars(text) when is_binary(text), do: String.length(text)
-
+  @spec content_chars([term()]) :: non_neg_integer()
   defp content_chars(parts) when is_list(parts),
     do: Enum.reduce(parts, 0, &(part_chars(&1) + &2))
-
-  defp content_chars(_other), do: 0
 
   @spec part_chars(term()) :: non_neg_integer()
   defp part_chars(%ContentPart{type: type, text: text})
