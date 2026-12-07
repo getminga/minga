@@ -166,7 +166,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
 
         case DiagnosticsDrawer.selected(drawer) do
           nil ->
-            {_why, choices, selected} = DiagnosticsDrawer.recovery(drawer)
+            {_title, _why, choices, selected} = DiagnosticsDrawer.recovery(drawer)
             {command, _label} = Enum.at(choices, selected)
             run_remedy(state, drawer, command)
 
@@ -190,12 +190,13 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   defp run_remedy(state, drawer, command) do
     source = DiagnosticsDrawer.source(drawer)
 
-    with {_why, choices, _selected} <- DiagnosticsDrawer.recovery(drawer),
+    with {_title, _why, choices, _selected} <- DiagnosticsDrawer.recovery(drawer),
          {^command, _label} <- List.keyfind(choices, command, 0),
          {:ok, buffer} <- remedy_source(state.workspace, source) do
       case command do
         :lsp_restart -> LspCommands.restart_buffer_clients(state, buffer)
-        _global -> MingaEditor.Commands.execute(close(state), command)
+        :lsp_info -> LspCommands.info_buffer_clients(close(state), buffer)
+        :tool_manage -> MingaEditor.Commands.execute(close(state), :tool_manage)
       end
     else
       :unavailable ->
@@ -241,19 +242,18 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
          prior
        ) do
     uri = buffer_uri(buffer)
-    checked? = SyncServer.clients_for_buffer(buffer) != []
-    revision = publication_revision(uri)
+    {revision, diagnostics, sources} = if uri, do: Diagnostics.report(uri), else: {0, [], []}
+    check = check_status(buffer, uri, sources)
 
     cond do
       prior != nil and not source_uri?(prior, uri) ->
         :unavailable
 
-      prior != nil and DiagnosticsDrawer.current?(prior, uri, revision, checked?) ->
+      prior != nil and DiagnosticsDrawer.current?(prior, uri, revision, check) ->
         :unchanged
 
       true ->
         version = Buffer.version(buffer)
-        {revision, diagnostics} = if uri, do: Diagnostics.snapshot(uri), else: {0, []}
         rows = diagnostic_rows(buffer, diagnostics)
 
         {:offered,
@@ -261,11 +261,29 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
            identity(),
            {{id, generation}, buffer, version, uri, revision},
            rows,
-           checked?
+           check
          )}
     end
   catch
     :exit, {_, {GenServer, :call, [^buffer | _]}} -> :unavailable
+  end
+
+  @spec check_status(pid(), Diagnostics.uri() | nil, [Diagnostics.source()]) ::
+          DiagnosticsDrawer.check()
+  defp check_status(buffer, uri, sources) do
+    clients = Enum.filter(SyncServer.clients_for_buffer(buffer), &Process.alive?/1)
+    names = for {name, pid} <- sources, pid in clients, do: name
+
+    cond do
+      clients == [] ->
+        :no_server
+
+      uri != nil and length(names) == length(clients) ->
+        {:reported, uri |> SyncServer.uri_to_path() |> Path.basename(), Enum.sort(names)}
+
+      true ->
+        :awaiting_report
+    end
   end
 
   @spec source_uri?(DiagnosticsDrawer.t(), Diagnostics.uri() | nil) :: boolean()

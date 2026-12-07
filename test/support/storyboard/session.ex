@@ -122,7 +122,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:review_task` binds the fixture's task identity and title. Its `:open?` option opens the review with the real leader keys and waits for the generated buffer before another key acts on it.
 
-  `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
+  `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `{:connected_empty, server_name}` attaches an isolated checker to the current file and publishes an explicit empty report. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
 
   `:recovery_problem` supplies a config failure or language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
@@ -202,6 +202,7 @@ defmodule Minga.Test.Storyboard.Session do
         Keyword.merge(conversation_opts, Keyword.take(opts, [:agent_task_clock]))
 
     {option_opts, option_children} = fixture_options(opts)
+    {command_opts, command_children} = git_command_registry(Keyword.get(opts, :git_status))
 
     {project_opts, project_children} =
       if verified_source? do
@@ -224,7 +225,7 @@ defmodule Minga.Test.Storyboard.Session do
             :editing_model,
             :keymap_server
           ]) ++
-          option_opts ++ project_opts
+          option_opts ++ project_opts ++ command_opts
       )
 
     relay = start_relay(ctx, parser)
@@ -262,7 +263,9 @@ defmodule Minga.Test.Storyboard.Session do
       parser: parser,
       peek_parent: peek_parent,
       staged: staged,
-      children: [relay | option_children ++ project_children ++ conversation_children]
+      children: [
+        relay | option_children ++ project_children ++ conversation_children ++ command_children
+      ]
     }
 
     session =
@@ -393,8 +396,33 @@ defmodule Minga.Test.Storyboard.Session do
   defp open_start_file(session, true),
     do: if(file_open?(session), do: settle(session), else: open_file(session))
 
-  @spec seed_diagnostics(t(), [{Path.t(), [Minga.Diagnostics.Diagnostic.t()]}]) :: t()
+  @spec seed_diagnostics(
+          t(),
+          [{Path.t(), [Minga.Diagnostics.Diagnostic.t()]}] | {:connected_empty, atom()}
+        ) :: t()
   defp seed_diagnostics(session, []), do: session
+
+  defp seed_diagnostics(session, {:connected_empty, name}) do
+    session = if file_open?(session), do: session, else: open_file(session)
+    buffer = EditorCase.active_window_buffer(session.ctx)
+    uri = Minga.LSP.SyncServer.path_to_uri(session.file)
+    child = {:storyboard_diagnostics_checker, make_ref()}
+
+    client =
+      ExUnit.Callbacks.start_supervised!({Task, fn -> diagnostic_checker(name, session.root) end},
+        id: child
+      )
+
+    Minga.LSP.SyncServer.put_clients(buffer, [client])
+    Minga.Diagnostics.publish({name, client}, uri, [])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Minga.LSP.SyncServer.remove_buffer(buffer)
+      Minga.Diagnostics.clear({name, client}, uri)
+    end)
+
+    %{session | children: [child | session.children]}
+  end
 
   defp seed_diagnostics(session, diagnostics) do
     session = if file_open?(session), do: session, else: open_file(session)
@@ -409,6 +437,19 @@ defmodule Minga.Test.Storyboard.Session do
     end
 
     session
+  end
+
+  @spec diagnostic_checker(atom(), Path.t()) :: no_return()
+  defp diagnostic_checker(name, root) do
+    receive do
+      {:"$gen_call", from, :server_key} -> GenServer.reply(from, {name, root})
+      {:"$gen_call", from, :status} -> GenServer.reply(from, :ready)
+      {:"$gen_call", from, :server_name} -> GenServer.reply(from, name)
+      {:"$gen_call", from, :encoding} -> GenServer.reply(from, :utf16)
+      _notification -> :ok
+    end
+
+    diagnostic_checker(name, root)
   end
 
   @doc """
@@ -1416,6 +1457,25 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   defp fixture_status(status, _pid, _id), do: {status, status, nil}
+
+  # Git scenarios own their command registrations, so concurrent exports of the
+  # synchronized and no-history fixtures cannot change one another's offers.
+  @spec git_command_registry(map() | nil) :: {keyword(), [atom()]}
+  defp git_command_registry(nil), do: {[], []}
+
+  defp git_command_registry(facts) do
+    registry = Module.concat(__MODULE__, "GitCommands#{System.unique_integer([:positive])}")
+    ExUnit.Callbacks.start_supervised!({Minga.Command.Registry, name: registry}, id: registry)
+
+    for command <- Map.get(facts, :fixture_commands, []) do
+      :ok =
+        Minga.Command.Registry.register(registry, command, Atom.to_string(command), fn state ->
+          MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, Atom.to_string(command))
+        end)
+    end
+
+    {[command_registry: registry], [registry]}
+  end
 
   # Git Status comes from an extension (GitExtended), so a scenario installs the core panel with the repository facts it needs.
   @spec install_git_status(EditorCase.editor_ctx(), Path.t(), map() | nil) :: :ok

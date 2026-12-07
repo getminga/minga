@@ -351,7 +351,19 @@ func (ui *gitStatusView) showState(git protocol.GitStatus) {
 		add("Loading Git status…", true)
 	case 0:
 		if len(git.Entries) == 0 && git.Empty != nil {
-			add(controlText(git.Empty.Glyph, git.Empty.Title), true)
+			title := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+			inset(title)
+			if git.Empty.Glyph != "" {
+				glyph := label(git.Empty.Glyph)
+				glyph.AddCSSClass("git-done")
+				glyph.SetVAlign(gtk.AlignStart)
+				title.Append(glyph)
+			}
+			word := tasksWrappedLabel(git.Empty.Title)
+			word.AddCSSClass("heading")
+			word.SetHExpand(true)
+			title.Append(word)
+			ui.details.Append(title)
 			add(git.Empty.Why, false)
 		}
 	}
@@ -382,7 +394,21 @@ func (ui *gitStatusView) newRow(f *frontend, panelID uint64, rank int, model git
 	}
 	if model.kind == gitCleanRow {
 		button := actionButton(controlText(model.action.Key, model.action.Label), model.action.Label, func() { ui.activatePrimary(f, row) })
+		// GtkButton derives its accessible name from its native label. Keep that
+		// label while laying out the mnemonic and text at the leading edge.
+		text := button.Child().(*gtk.Label)
+		text.SetXAlign(0)
+		text.SetHAlign(gtk.AlignFill)
+		text.SetHExpand(true)
+		text.SetMarginStart(chromeInset)
+		color := f.fixtureColor(byte(generated.ColorRoleFocus), 0)
+		if color != 0 {
+			text.SetMarkup(fmt.Sprintf(`<span font_family="monospace" weight="bold" foreground="#%06x">%s</span>  %s`, color, markup(model.action.Key), markup(model.action.Label)))
+		} else {
+			text.SetMarkup(`<span font_family="monospace" weight="bold">` + markup(model.action.Key) + `</span>  ` + markup(model.action.Label))
+		}
 		row.row.SetChild(button)
+		row.row.SetActivatable(false)
 		nativeAccessibleName(row.row, model.action.Label)
 		nativeAccessibleName(button, model.action.Label)
 		nativeAccessibleName(button.Child(), model.action.Label)

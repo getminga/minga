@@ -32,8 +32,8 @@ defmodule Minga.Keymap.Scope.GitStatus do
   @impl true
   @spec keymap(Minga.Keymap.Scope.vim_state(), Minga.Keymap.Scope.context()) ::
           Bindings.node_t()
-  def keymap(:normal, _context), do: normal_trie()
-  def keymap(:cua, _context), do: cua_trie()
+  def keymap(:normal, context), do: bind_inspections(normal_trie(), context)
+  def keymap(:cua, context), do: bind_inspections(cua_trie(), context)
   def keymap(_state, _context), do: Bindings.new()
 
   @impl true
@@ -62,6 +62,9 @@ defmodule Minga.Keymap.Scope.GitStatus do
          {"p", "Preview diff"},
          {"P", "Push to remote"},
          {"l", "Pull from remote"},
+         {"L", "Show local log (if registered)"},
+         {"B", "Blame line (if registered)"},
+         {"e", "Edit config"},
          {"r", "Pull and retry a failed push"},
          {"f", "Fetch from remote"},
          {"cc", "Start commit (enter message)"},
@@ -100,6 +103,7 @@ defmodule Minga.Keymap.Scope.GitStatus do
     |> Bindings.bind(~k(p), :git_status_open_diff, "Preview diff")
     |> Bindings.bind(~k(P), :git_status_push, "Push to remote")
     |> Bindings.bind(~k(l), :git_status_pull, "Pull from remote")
+    |> Bindings.bind(~k(e), :open_config, "Edit config")
     |> Bindings.bind(~k(r), :git_status_retry, "Pull and retry")
     |> Bindings.bind(~k(f), :git_status_fetch, "Fetch from remote")
     # Open/commit
@@ -130,11 +134,29 @@ defmodule Minga.Keymap.Scope.GitStatus do
         |> Bindings.bind(~k(RET), :git_status_activate, "Open file or run step")
         |> Bindings.bind(~k(P), :git_status_push, "Push to remote")
         |> Bindings.bind(~k(l), :git_status_pull, "Pull from remote")
+        |> Bindings.bind(~k(e), :open_config, "Edit config")
         |> Bindings.bind(~k(f), :git_status_fetch, "Fetch from remote")
         |> Bindings.bind([{?c, @cmd}], :git_commit_open, "Start commit")
         |> Bindings.bind(~k(C-c), :git_commit_open, "Start commit")
         # Close
+        |> Bindings.bind(~k(q), :git_status_close, "Close git status")
         |> Bindings.bind(~k(ESC), :git_status_close, "Close git status")
+      end
+    )
+  end
+
+  @spec bind_inspections(Bindings.node_t(), keyword()) :: Bindings.node_t()
+  defp bind_inspections(trie, context) do
+    registry = Keyword.get(context, :command_registry, Minga.Command.Registry)
+
+    Enum.reduce(
+      [{~k(L), :git_log, "Show local log"}, {~k(B), :git_blame_line, "Blame line"}],
+      trie,
+      fn {key, command, label}, acc ->
+        case Minga.Command.Registry.lookup(registry, command) do
+          {:ok, _} -> Bindings.bind(acc, key, command, label)
+          :error -> acc
+        end
       end
     )
   end

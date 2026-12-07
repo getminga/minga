@@ -136,7 +136,7 @@ defmodule MingaEditor.FileSwitcherTest do
     layout = Layout.GUI.compute(state)
     assert {offer, {}} = MingaEditor.Shell.Traditional.DiagnosticsDrawer.publication(drawer)
     assert offer > 0
-    assert {_, _, 1} = MingaEditor.Shell.Traditional.DiagnosticsDrawer.recovery(drawer)
+    assert {_, _, _, 1} = MingaEditor.Shell.Traditional.DiagnosticsDrawer.recovery(drawer)
     assert layout.diagnostics_drawer != nil
 
     for open <- [

@@ -268,6 +268,11 @@ func (f *frontend) newLocationDrawer(d locationDrawer, compact bool) *locationDr
 	if d.empty.Title != "" {
 		for _, text := range []string{controlText(d.empty.Glyph, d.empty.Title), d.empty.Why} {
 			l := label(text)
+			l.SetSingleLineMode(false)
+			l.SetWrap(true)
+			l.SetWrapMode(pango.WrapWordChar)
+			l.SetEllipsize(pango.EllipsizeNone)
+			nativeAccessibleName(l, text)
 			l.SetTooltipText(text)
 			l.SetMarginStart(chromeInset)
 			l.SetSizeRequest(-1, listingRowHeight)
@@ -283,7 +288,7 @@ func (f *frontend) newLocationDrawer(d locationDrawer, compact bool) *locationDr
 			if kind == 0 {
 				continue
 			}
-			ui.appendRow(action.Key+" "+action.Label, "", "", "", "", func() { ui.send(f, ui.model.packet(kind, 0)) })
+			ui.appendRow(controlText(action.Key, action.Label), "", "", "", "", func() { ui.send(f, ui.model.packet(kind, 0)) })
 		}
 	} else if d.opcode == generated.OPGuiDiagnosticsDrawer {
 		for _, row := range d.diagnostics {
@@ -344,6 +349,9 @@ func (ui *locationDrawerView) replaceJump(f *frontend, hint generated.TasksDrawe
 		}
 	})
 	name := hint.Label + " selected location"
+	if ui.model.empty.Title != "" {
+		name = hint.Label + " selected action"
+	}
 	nativeAccessibleName(button, name)
 	if l, ok := button.Child().(*gtk.Label); ok {
 		nativeAccessibleName(l, name)

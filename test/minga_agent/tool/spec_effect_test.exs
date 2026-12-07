@@ -63,7 +63,7 @@ defmodule MingaAgent.Tool.SpecEffectTest do
     )
 
     @sequential ~w(
-      ask_user code_actions delete_file edit_file git_commit git_stage job_cancel rename shell
+      ask_user code_actions delete_file edit_file git_commit git_stage job_cancel rename set_worktree shell
       task task_message task_stop task_wait todo_write write_file
     )
 

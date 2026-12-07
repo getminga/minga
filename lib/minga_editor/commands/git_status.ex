@@ -7,6 +7,7 @@ defmodule MingaEditor.Commands.GitStatus do
 
   use MingaEditor.Commands.Provider
 
+  alias MingaEditor.Commands
   alias MingaEditor.GitStatus.Panel
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
@@ -22,6 +23,13 @@ defmodule MingaEditor.Commands.GitStatus do
   def execute(state, :git_status_push), do: panel_action(state, :git_push)
   def execute(state, :git_status_pull), do: panel_action(state, :git_pull)
   def execute(state, :git_status_fetch), do: panel_action(state, :git_fetch)
+
+  @doc "Runs a sidebar step, returning local inspection to source focus first."
+  @spec run_step(state(), atom()) :: state()
+  def run_step(state, command) when command in [:git_log, :git_blame_line, :open_config],
+    do: state |> SidebarWorkflow.close_git_status() |> Commands.execute(command)
+
+  def run_step(state, command), do: Commands.execute(state, command)
 
   @doc "Runs a whole-repository action on the open git status panel; without one, nothing happens."
   @spec panel_action(

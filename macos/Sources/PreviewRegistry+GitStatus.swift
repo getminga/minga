@@ -1,4 +1,5 @@
 import MingaUI
+import MingaProtocol
 import SwiftUI
 
 @MainActor
@@ -57,7 +58,15 @@ extension PreviewRegistry {
             lastCommitMessage: "chore: bump dependency versions",
             stashCount: 0,
             panelID: 1,
-            commitTargetID: 102
+            commitTargetID: 102,
+            cleanTree: Wire.EmptyList(
+                glyph: "●", title: "Nothing to commit on main.",
+                why: "Up to date with its upstream.", selected: 0,
+                actions: [
+                    Wire.EmptyListAction(id: "git_log", key: "L", label: "Show log"),
+                    Wire.EmptyListAction(id: "git_blame_line", key: "B", label: "Blame line")
+                ]
+            )
         )
 
         return GitStatusView(

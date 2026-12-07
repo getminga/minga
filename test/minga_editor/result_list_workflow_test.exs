@@ -8,9 +8,11 @@ defmodule MingaEditor.ResultListWorkflowTest do
   alias MingaEditor.Mouse
   alias MingaEditor.Mouse.Target.Text, as: TextTarget
   alias MingaEditor.Mouse.TextEvent
+  alias MingaEditor.Quickfix
   alias MingaEditor.{QuickfixWorkflow, ResultList, ResultListWorkflow}
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Shell.Traditional.{ActMenu, ActMenuWorkflow, NoticeWorkflow}
+  alias MingaEditor.StatusBar.Data
   alias MingaEditor.UI.Picker.ProjectFileCandidate
 
   @moduletag :tmp_dir
@@ -33,6 +35,89 @@ defmodule MingaEditor.ResultListWorkflowTest do
       dragged |> Router.dispatch(27, 0) |> result_pointer(buffer, [{:press, 2}, {:release, 2}])
 
     assert clicked.workspace.buffers.active == target
+  end
+
+  test "the file list teaches its actual source and selection without a transient notice", %{
+    tmp_dir: dir
+  } do
+    {list, _paths} = files(dir, ["one.txt", "two.txt", "three.txt"])
+    {state, _buffer} = export(list)
+    state = NoticeWorkflow.dismiss(state)
+
+    %{common: %{status: %{modeline_segments: %{left: left}}}} =
+      state |> Data.from_state() |> Data.with_modeline_segments(state.appearance.theme)
+
+    assert Enum.any?(left, fn segment ->
+             segment.id == :result_list_hint and
+               segment.label == "Find file · 3 · Select rows: V then g." and
+               segment.compact == "Find file · 3"
+           end)
+  end
+
+  test "CUA discovery retains the actual query and count without Vim-only key claims", %{
+    tmp_dir: dir
+  } do
+    {list, _paths} = files(dir, ["one.txt", "two.txt", "three.txt"])
+    list = ResultList.new(:files, "Find file: retry", ResultList.entries(list))
+    {state, buffer} = export(list)
+    state = put_in(state.interaction.editing_model, :cua)
+
+    assert ResultListWorkflow.discovery(state, buffer) == {"Find file: retry · 3", "retry · 3"}
+  end
+
+  test "long queries keep the full authored hint and retain a bounded compact identity", %{
+    tmp_dir: dir
+  } do
+    {list, _paths} = files(dir, ["one.txt", "two.txt", "three.txt"])
+    query = "retry_very_long_query_with_details"
+    list = ResultList.new(:files, "Find file: #{query}", ResultList.entries(list))
+    {state, buffer} = export(list)
+
+    assert ResultListWorkflow.discovery(state, buffer) ==
+             {"Find file: #{query} · 3 · Select rows: V then g.", "retry_very_long… · 3"}
+  end
+
+  test "keyboard and drag select exact rows, closing Act preserves the selection and Quickfix receives only those paths",
+       %{tmp_dir: dir} do
+    {list, paths} = files(dir, ["one.txt", "two.txt", "three.txt", "four.txt"])
+    {state, buffer} = export(list)
+    content = Buffer.content(buffer)
+    selected = state |> Router.dispatch(?V, 0) |> Router.dispatch(?j, 0)
+    cursor = Buffer.cursor(buffer)
+    menu = selected |> Router.dispatch(?g, 0) |> Router.dispatch(?., 0)
+
+    assert %{title: "Selection · 2 of 4 in *file-list*"} =
+             menu |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    closed = Router.dispatch(menu, 27, 0)
+    assert Minga.Editing.selecting?(closed)
+    assert Buffer.cursor(buffer) == cursor
+    assert Buffer.content(buffer) == content
+
+    acted = closed |> Router.dispatch(?g, 0) |> Router.dispatch(?., 0) |> Router.dispatch(?Q, 0)
+
+    assert Enum.map(Quickfix.entries(acted.interaction.quickfix), &elem(&1, 0)) ==
+             Enum.take(paths, 2)
+
+    assert Buffer.cursor(buffer) == cursor
+    assert Buffer.content(buffer) == content
+
+    {state, buffer} = export(list)
+    dragged = result_pointer(state, buffer, [{:press, 1}, {:drag, 2}, {:release, 2}])
+
+    cursor = Buffer.cursor(buffer)
+    menu = result_pointer(dragged, buffer, [{:press, 1}], :right)
+
+    assert %{title: "Selection · 2 of 4 in *file-list*"} =
+             menu |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    acted = Router.dispatch(menu, ?Q, 0)
+
+    assert Enum.map(Quickfix.entries(acted.interaction.quickfix), &elem(&1, 0)) ==
+             Enum.slice(paths, 1, 2)
+
+    assert Buffer.cursor(buffer) == cursor
+    assert Buffer.content(buffer) == content
   end
 
   test "q closes only the current result pane and the shared list still accepts Enter", %{
@@ -198,7 +283,7 @@ defmodule MingaEditor.ResultListWorkflowTest do
     state
   end
 
-  defp result_pointer(state, buffer, events) do
+  defp result_pointer(state, buffer, events, button \\ :left) do
     window = state.workspace.windows.active
     version = Buffer.version(buffer)
 
@@ -219,7 +304,7 @@ defmodule MingaEditor.ResultListWorkflowTest do
           row_index: row,
           row_id: 22 + row,
           utf16_offset: 0,
-          button: :left,
+          button: button,
           mods: 0,
           event_type: type,
           click_count: 1,

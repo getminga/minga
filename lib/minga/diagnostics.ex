@@ -11,7 +11,7 @@ defmodule Minga.Diagnostics do
 
   ## Revisions
 
-  Every publication of a non-empty URI carries a fresh VM-unique positive revision from `:erlang.unique_integer/1`, so a revision never repeats across clears, republications of identical lists, or a restarted server. Revision `0` means the URI has no diagnostics. Clearing a URI deletes its row; no per-URI counter or tombstone survives. Consumers that retain derived state compare revisions with `changed_since/3` instead of copying an unchanged list.
+  Every retained publication, including an explicit empty checker report, carries a fresh VM-unique positive revision from `:erlang.unique_integer/1`. Revision `0` means no retained publication for the URI. Clearing the last source deletes its row; no per-URI counter or tombstone survives. Consumers that retain derived state compare revisions with `changed_since/3` instead of copying an unchanged list.
 
   Modeled on Neovim's `vim.diagnostic` and Emacs's `flymake`.
 
@@ -46,13 +46,13 @@ defmodule Minga.Diagnostics do
   alias Minga.Diagnostics.Diagnostic
   alias Minga.LSP.SyncServer
 
-  @typedoc "A diagnostic source identifier (e.g., `:expert`, `:mix_compile`)."
-  @type source :: atom()
+  @typedoc "A named producer, or a language server instance whose publications expire when its process exits."
+  @type source :: atom() | {atom(), pid()}
 
   @typedoc "A file URI string (e.g., `\"file:///path/to/file.ex\"`)."
   @type uri :: String.t()
 
-  @typedoc "A committed publication revision. `0` means no diagnostics."
+  @typedoc "A committed publication revision. `0` means no publication."
   @type revision :: non_neg_integer()
 
   @typedoc "Gutter sign per line: a severity, or `:diag_advisory` when only advisory diagnostics exist."
@@ -67,8 +67,14 @@ defmodule Minga.Diagnostics do
           table: :ets.table(),
           uri_index: :ets.table(),
           published: :ets.table(),
-          lines: :ets.table()
+          lines: :ets.table(),
+          monitors: %{pid() => {reference(), source()}}
         }
+
+  defguardp is_source(source)
+            when is_atom(source) or
+                   (is_tuple(source) and tuple_size(source) == 2 and is_atom(elem(source, 0)) and
+                      is_pid(elem(source, 1)))
 
   # ── Client API: Lifecycle ──────────────────────────────────────────────────
 
@@ -85,11 +91,12 @@ defmodule Minga.Diagnostics do
   Publishes diagnostics for a `{source, uri}` pair.
 
   Replaces all existing diagnostics for this source+URI combination.
+  An empty list clears a named producer's publication. For a process-owned checker (`{name, pid}`), it records a successful empty report until the document is closed, the source is cleared, or the process exits.
   Broadcasts `:diagnostics_updated` via `Minga.Events`.
   """
   @spec publish(GenServer.server(), source(), uri(), [Diagnostic.t()]) :: :ok
   def publish(server \\ __MODULE__, source, uri, diagnostics)
-      when is_atom(source) and is_binary(uri) and is_list(diagnostics) do
+      when is_source(source) and is_binary(uri) and is_list(diagnostics) do
     GenServer.call(server, {:publish, source, uri, diagnostics})
   end
 
@@ -100,7 +107,7 @@ defmodule Minga.Diagnostics do
   """
   @spec clear(GenServer.server(), source(), uri()) :: :ok
   def clear(server \\ __MODULE__, source, uri)
-      when is_atom(source) and is_binary(uri) do
+      when is_source(source) and is_binary(uri) do
     GenServer.call(server, {:clear, source, uri})
   end
 
@@ -110,7 +117,7 @@ defmodule Minga.Diagnostics do
   Broadcasts `:diagnostics_updated` for each affected URI.
   """
   @spec clear_source(GenServer.server(), source()) :: :ok
-  def clear_source(server \\ __MODULE__, source) when is_atom(source) do
+  def clear_source(server \\ __MODULE__, source) when is_source(source) do
     GenServer.call(server, {:clear_source, source})
   end
 
@@ -155,13 +162,20 @@ defmodule Minga.Diagnostics do
   @doc "Returns one committed revision and its merged URI list, read atomically from the same row."
   @spec snapshot(GenServer.server(), uri()) :: {revision(), [Diagnostic.t()]}
   def snapshot(server \\ __MODULE__, uri) when is_binary(uri) do
+    {revision, diagnostics, _sources} = report(server, uri)
+    {revision, diagnostics}
+  end
+
+  @doc "Returns one committed publication with its contributing sources, including explicit empty reports."
+  @spec report(GenServer.server(), uri()) :: {revision(), [Diagnostic.t()], [source()]}
+  def report(server \\ __MODULE__, uri) when is_binary(uri) do
     case server |> table_name() |> published_row(uri) do
-      nil -> {0, []}
-      {^uri, revision, diagnostics, _counts, _signs} -> {revision, diagnostics}
+      nil -> {0, [], []}
+      {^uri, revision, diagnostics, _counts, _signs, sources} -> {revision, diagnostics, sources}
     end
   end
 
-  @doc "Returns the committed revision for a URI without copying its diagnostics. `0` means none."
+  @doc "Returns the committed revision for a URI without copying its diagnostics. `0` means no publication."
   @spec revision(GenServer.server(), uri()) :: revision()
   def revision(server \\ __MODULE__, uri) when is_binary(uri) do
     {_uri_index, published, _lines} = server |> table_name() |> secondary_tables()
@@ -192,11 +206,15 @@ defmodule Minga.Diagnostics do
   defp changed_publication(nil, _uri, 0), do: :unchanged
   defp changed_publication(nil, _uri, _known), do: {:changed, 0, [], %{}}
 
-  defp changed_publication({_uri, known, _diagnostics, _counts, _signs}, _uri2, known),
+  defp changed_publication({_uri, known, _diagnostics, _counts, _signs, _sources}, _uri2, known),
     do: :unchanged
 
-  defp changed_publication({_uri, revision, diagnostics, _counts, signs}, _uri2, _known),
-    do: {:changed, revision, diagnostics, signs}
+  defp changed_publication(
+         {_uri, revision, diagnostics, _counts, signs, _sources},
+         _uri2,
+         _known
+       ),
+       do: {:changed, revision, diagnostics, signs}
 
   @doc "Counts diagnostics by severity."
   @spec severity_counts([Diagnostic.t()]) :: %{atom() => non_neg_integer()}
@@ -373,11 +391,11 @@ defmodule Minga.Diagnostics do
     # All tables are protected: this process is their only writer.
     table = :ets.new(tname, [:set, :protected, :named_table, read_concurrency: true])
 
-    # Secondary index: maps URI → list of sources that have diagnostics for it.
+    # Secondary index: maps URI to its publishing sources, including empty reports.
     # Enables O(1) URI lookups instead of scanning the entire table.
     uri_index = :ets.new(:"#{tname}_uri_idx", [:set, :protected, read_concurrency: true])
 
-    # Committed publications: {uri, revision, merged, counts, signs}.
+    # Committed publications: {uri, revision, merged, counts, signs, sources}.
     # Written once per change, before the change is broadcast.
     published = :ets.new(:"#{tname}_published", [:set, :protected, read_concurrency: true])
 
@@ -388,11 +406,13 @@ defmodule Minga.Diagnostics do
     # Store refs so readers can find the secondary tables from the main table name.
     :persistent_term.put({__MODULE__, tname}, {uri_index, published, lines})
 
-    {:ok, %{table: table, uri_index: uri_index, published: published, lines: lines}}
+    {:ok,
+     %{table: table, uri_index: uri_index, published: published, lines: lines, monitors: %{}}}
   end
 
   @impl GenServer
   def handle_call({:publish, source, uri, diagnostics}, _from, state) do
+    state = monitor_source(state, source)
     store_published_diagnostics(state, source, uri, diagnostics)
     commit_uri(state, uri)
     broadcast_diagnostics_updated(uri, source)
@@ -412,6 +432,34 @@ defmodule Minga.Diagnostics do
   end
 
   def handle_call({:clear_source, source}, _from, state) do
+    {:reply, :ok, remove_source(state, source)}
+  end
+
+  @impl GenServer
+  @spec handle_info(term(), state()) :: {:noreply, state()}
+  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
+    case Map.fetch(state.monitors, pid) do
+      {:ok, {^ref, source}} ->
+        {:noreply, remove_source(%{state | monitors: Map.delete(state.monitors, pid)}, source)}
+
+      _unrelated ->
+        {:noreply, state}
+    end
+  end
+
+  @spec monitor_source(state(), source()) :: state()
+  defp monitor_source(state, {name, pid} = source) when is_atom(name) and is_pid(pid) do
+    if Map.has_key?(state.monitors, pid) do
+      state
+    else
+      %{state | monitors: Map.put(state.monitors, pid, {Process.monitor(pid), source})}
+    end
+  end
+
+  defp monitor_source(state, source) when is_atom(source), do: state
+
+  @spec remove_source(state(), source()) :: state()
+  defp remove_source(state, source) do
     # Find all keys for this source, collect affected URIs, then delete
     affected_uris =
       :ets.foldl(
@@ -431,32 +479,34 @@ defmodule Minga.Diagnostics do
     end)
 
     Enum.each(affected_uris, &broadcast_diagnostics_updated(&1, source))
-    {:reply, :ok, state}
+    state
   end
 
   # ── Private ────────────────────────────────────────────────────────────────
 
   # Merges the URI's sources and replaces its committed row in one insert.
-  # An empty merge deletes the row, so revision 0 needs no tombstone. Line
-  # rows are replaced in one insert before the list row, and lines the new
-  # list no longer has are removed after it, all before the broadcast.
+  # Only removing the last source deletes the row, so an explicit empty report has a revision.
+  # Line rows are replaced before the publication and obsolete lines removed before broadcasting.
   @spec commit_uri(state(), uri()) :: :ok
   defp commit_uri(state, uri) do
     previous_lines = state.published |> :ets.lookup_element(uri, 5, %{}) |> Map.keys()
 
-    case merge_from_index(state.table, state.uri_index, uri) do
+    sources = :ets.lookup_element(state.uri_index, uri, 2, [])
+
+    case sources do
       [] ->
         :ets.delete(state.published, uri)
         delete_lines(state.lines, uri, previous_lines, %{})
 
-      merged ->
+      sources ->
+        merged = merge_from_index(state.table, uri, sources)
         revision = :erlang.unique_integer([:positive, :monotonic])
         by_line = by_line(merged)
         :ets.insert(state.lines, Enum.map(by_line, fn {line, diags} -> {{uri, line}, diags} end))
 
         :ets.insert(
           state.published,
-          {uri, revision, merged, counts(merged), gutter_signs(by_line)}
+          {uri, revision, merged, counts(merged), gutter_signs(by_line), sources}
         )
 
         delete_lines(state.lines, uri, previous_lines, by_line)
@@ -495,7 +545,7 @@ defmodule Minga.Diagnostics do
   end
 
   @spec store_published_diagnostics(state(), source(), uri(), [Diagnostic.t()]) :: :ok
-  defp store_published_diagnostics(state, source, uri, []) do
+  defp store_published_diagnostics(state, source, uri, []) when is_atom(source) do
     :ets.delete(state.table, {source, uri})
     update_uri_index(state.uri_index, uri, source, :remove)
   end
@@ -525,14 +575,8 @@ defmodule Minga.Diagnostics do
     :ets.lookup_element(published, uri, 3, [])
   end
 
-  @spec merge_from_index(:ets.table(), :ets.table(), uri()) :: [Diagnostic.t()]
-  defp merge_from_index(table, uri_index, uri) do
-    sources =
-      case :ets.lookup(uri_index, uri) do
-        [{^uri, src_list}] -> src_list
-        [] -> []
-      end
-
+  @spec merge_from_index(:ets.table(), uri(), [source()]) :: [Diagnostic.t()]
+  defp merge_from_index(table, uri, sources) do
     sources
     |> Enum.flat_map(fn source ->
       case :ets.lookup(table, {source, uri}) do
@@ -579,11 +623,15 @@ defmodule Minga.Diagnostics do
     if String.ends_with?(uri_prefix, "/"), do: uri_prefix, else: uri_prefix <> "/"
   end
 
-  # A committed row is never empty, so its counts are never all zero.
+  # Empty publications are check evidence, not a modeline or file tree diagnostic count.
   @spec count_tuple_from_table(:ets.table(), uri()) :: count_tuple() | nil
   defp count_tuple_from_table(table, uri) do
     {_uri_index, published, _lines} = secondary_tables(table)
-    :ets.lookup_element(published, uri, 4, nil)
+
+    case :ets.lookup_element(published, uri, 4, nil) do
+      {0, 0, 0, 0} -> nil
+      counts -> counts
+    end
   end
 
   @spec find_next([Diagnostic.t()], non_neg_integer()) :: Diagnostic.t() | nil
@@ -646,6 +694,9 @@ defmodule Minga.Diagnostics do
   end
 
   @spec broadcast_diagnostics_updated(uri(), source()) :: :ok
+  defp broadcast_diagnostics_updated(uri, {name, _pid}),
+    do: broadcast_diagnostics_updated(uri, name)
+
   defp broadcast_diagnostics_updated(uri, source) do
     Minga.Events.broadcast(
       :diagnostics_updated,

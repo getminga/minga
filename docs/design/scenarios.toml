@@ -1008,7 +1008,7 @@ notes = "Enter or row click already visits the exact diagnostic location from th
 [[scenario]]
 id = "code.diagnostics.none"
 journey = "code"
-title = "Diagnostics list with nothing to report"
+title = "Diagnostics list for an unchecked file"
 surfaces = ["drawer:diagnostics"]
 states = []
 frontends = ["macos", "tui"]
@@ -1019,6 +1019,24 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
+notes = "No language server applies. Install a language server is selected; j/k or arrows move to Show what ran, and Return or a row click activates the exact remedy. Neither row has a direct shortcut."
+
+[[scenario]]
+id = "code.diagnostics.clean"
+journey = "code"
+title = "Diagnostics list after an empty report from the current file's checker"
+surfaces = ["drawer:diagnostics"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
+transient = true
+reached_by = "open Diagnostics after the current file's checker publishes an empty report"
+exits = [
+  { key = "q", click = "close", to = "edit.plain" },
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+notes = "The headline reports the last actual empty publication and the reason names the file and checker. Restart language server is selected; r or Return activates it, j/k or arrows move to Show what ran, and each row is clickable."
 
 [[scenario]]
 id = "code.actions"
@@ -1183,21 +1201,54 @@ exits = [
   { key = "↩", click = "row", to = "edit.plain" },
   { key = "q", click = "close", to = "edit.plain" },
 ]
-notes = "Lives in the sidebar today; the Spine makes it a buffer (magit-style). SPC g g (Doom magit-status, free on main) opens it."
+notes = "Git Status uses the shared leading sidebar. SPC g g opens it when the extension is registered."
 
 [[scenario]]
 id = "git.status.clean"
 journey = "git"
-title = "Git status with a clean tree"
-surfaces = ["buffer:git_status"]
+title = "Git status with a synchronized clean tree"
+surfaces = ["sidebar:git_status"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch4_git_ext_queue_empty.dc.html", tui = "Batch4_git_ext_queue_empty.dc.html" }
 exits = [
-  { key = "l", click = "Show log row", to = "git.log" },
+  { key = "L", click = "Show log row", to = "git.log", note = "Only when the local history command is registered" },
+  { key = "B", click = "Blame line row", to = "git.blame", note = "Only when the local blame command is registered and a source file is available" },
   { key = "q", click = "close", to = "edit.plain" },
 ]
+notes = "The fixture registers the GitExtended history and blame command names, so the synchronized sidebar selects Show log and offers Blame line."
+
+[[scenario]]
+id = "git.status.clean_unavailable"
+journey = "git"
+title = "Git status with a synchronized tree and no inspection capability"
+surfaces = ["sidebar:git_status"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_git_ext_queue_empty.dc.html", tui = "Batch4_git_ext_queue_empty.dc.html" }
+reached_by = "Opening Git Status in a synchronized repository without registered local history or blame commands."
+exits = [
+  { key = "e", click = "Edit config row", to = "edit.plain" },
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "A status-only provider registers no history or blame commands. The sidebar names the limitation and offers Edit config."
+
+[[scenario]]
+id = "git.status.clean_ahead"
+journey = "git"
+title = "Git status with a clean tree ahead of upstream"
+surfaces = ["sidebar:git_status"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_git_ext_queue_empty.dc.html", tui = "Batch4_git_ext_queue_empty.dc.html" }
+reached_by = "Opening Git Status in a clean repository that is ahead of its upstream."
+exits = [
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "Two commits to push; Push, Pull and Fetch remain authored remote actions. The fixture does not execute them."
 
 [[scenario]]
 id = "git.why_line"
@@ -2783,8 +2834,24 @@ frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch7_act_picker.dc.html", tui = "Batch7_act_picker.dc.html" }
 exits = [
+  { key = "V j j g.", click = "drag three rows, then right-click the selection", to = "files.file_list.selection", note = "act on the selected rows" },
   { key = "g.", click = "right-click", to = "minga.act_menu", note = "acts on the row or the selection" },
   { key = "↩", click = "a row", to = "edit.plain" },
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "files.file_list.selection"
+journey = "files"
+title = "*file-list*: Act menu on three selected exported file paths"
+surfaces = ["buffer:file_list", "act_menu"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch7_act_picker.dc.html", tui = "Batch7_act_picker.dc.html" }
+exits = [
+  { key = "esc", click = "close", to = "files.file_list", note = "keeps the selected rows" },
+  { key = "↩", click = "Open 3 files", to = "edit.plain" },
+  { key = "Q", click = "Send 3 to quickfix", to = "search.quickfix" },
 ]

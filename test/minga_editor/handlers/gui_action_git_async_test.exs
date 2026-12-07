@@ -284,6 +284,31 @@ defmodule MingaEditor.Handlers.GuiActionGitAsyncTest do
                    @effect_timeout
   end
 
+  test "explicit remote keys dispatch on a synchronized clean tree",
+       %{state: state, git_root: root, scheduler: scheduler} do
+    {state, _id} = install_panel(state, root, [])
+    state = SidebarWorkflow.handle_git_status_action(state, "activate", :builtin)
+
+    Enum.reduce([{?l, :pull}, {?f, :fetch}, {?P, :push}], state, fn {key, operation}, state ->
+      assert {:handled, state} = GitStatus.handle_key(state, key, 0)
+
+      assert_receive {:effect_lifecycle,
+                      %Outcome{
+                        request: %Request{
+                          id: request_id,
+                          effect: %EventEffect{
+                            event: {:editor_action, :git_status_remote, {^root, ^operation}}
+                          }
+                        },
+                        value: :running
+                      }},
+                     @effect_timeout
+
+      {state, _outcome} = receive_result(state, scheduler, request_id)
+      state
+    end)
+  end
+
   test "switching repositories rejects every stale file action even when the same row exists",
        %{state: state, git_root: root, scheduler: scheduler} do
     path = "shared.ex"

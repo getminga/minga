@@ -6,18 +6,40 @@
 import SwiftUI
 
 public struct GitStatusHeaderView: View {
-    public init(state: GitStatusState, projectName: String, leadingPadding: CGFloat) {
+    public init(state: GitStatusState, projectName: String, leadingPadding: CGFloat, sendAction: ViewActionHandler<GitStatusView.Action>? = nil) {
         self.state = state
         self.projectName = projectName
         self.leadingPadding = leadingPadding
+        self.sendAction = sendAction
     }
     public let state: GitStatusState
     @Environment(\.themeColors) private var theme
 
     public let projectName: String
     public let leadingPadding: CGFloat
+    public let sendAction: ViewActionHandler<GitStatusView.Action>?
 
     public var body: some View {
+        let panelID = state.snapshot.panelID
+        HStack(spacing: Spacing.sm) {
+            repositoryHeader
+            if panelID != 0 {
+                Button {
+                    sendAction?(.executeCommand(name: "git_status_close:\(panelID)"))
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(Typography.font(.small))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(theme.treeFg)
+                .accessibilityLabel("Close Git Status")
+                .help("Close Git Status (q)")
+            }
+        }
+        .padding(.trailing, Spacing.md)
+    }
+
+    private var repositoryHeader: some View {
         ViewThatFits(in: .horizontal) {
             if hasStatusDetails {
                 HStack(spacing: Spacing.sm) {
@@ -41,7 +63,6 @@ public struct GitStatusHeaderView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, leadingPadding)
-        .padding(.trailing, Spacing.md)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabelText)
         .accessibilityValue(accessibilityStatusText)

@@ -38,6 +38,7 @@ defmodule Minga.LSP.ClientTest do
         show_message_request: Map.get(context, :show_message_request, false),
         report_cancellations: Map.get(context, :report_cancellations, false),
         position_encoding: Map.get(context, :position_encoding, "utf-8"),
+        empty_diagnostics: Map.get(context, :empty_diagnostics, false),
         settings: server_settings
       )
 
@@ -163,6 +164,35 @@ defmodule Minga.LSP.ClientTest do
                      @event_timeout
 
       assert Diagnostics.for_uri(diag_server, @uri) == []
+    end
+
+    @tag empty_diagnostics: true
+    test "an explicit zero report survives until close, and a late zero does not recreate it", %{
+      client: client,
+      diag_server: diag_server
+    } do
+      Minga.Events.subscribe(:diagnostics_updated)
+      assert Diagnostics.snapshot(diag_server, @uri) == {0, []}
+      Client.did_open(client, @uri, "elixir", "no findings")
+      assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}, @event_timeout
+      assert {revision, [], [{:mock_lsp, ^client}]} = Diagnostics.report(diag_server, @uri)
+      assert revision > 0
+
+      Client.did_close(client, @uri)
+
+      for _ <- 1..2 do
+        assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}, @event_timeout
+      end
+
+      assert Diagnostics.report(diag_server, @uri) == {0, [], []}
+
+      Client.did_open(client, @uri, "elixir", "no findings")
+      assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}, @event_timeout
+      assert {next, [], [{:mock_lsp, ^client}]} = Diagnostics.report(diag_server, @uri)
+      assert next > revision
+      Client.shutdown(client)
+      assert_receive {:minga_event, :diagnostics_updated, %{uri: @uri}}, @event_timeout
+      assert Diagnostics.report(diag_server, @uri) == {0, [], []}
     end
 
     @tag custom_client: true

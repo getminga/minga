@@ -317,3 +317,42 @@ func TestResidentSelectionAccessibilityUsesCommittedSourceRange(t *testing.T) {
 		t.Fatal("cleared resident selection remains accessible")
 	}
 }
+
+func TestNativePanePublishesResidentSelectionToAccessibleText(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	command := paneGeometryWindow()
+	window := &command.Window
+	window.ResidentRows = true
+	window.AccessibilityLabel = "*file-list* [RO]"
+	window.Rows = frametest.ShapeRows(1, frametest.PlainShape(4)...)
+	paths := []string{"lib/first.ex", "lib/猫.ex", "lib/retry_two.ex", "lib/last.ex"}
+	for i, path := range paths {
+		window.Rows[i].Text = path
+	}
+	window.Geometry.TotalLines, window.Geometry.TotalVisualRows = 4, 4
+	f := frontend{cellWidth: 8, rowHeight: 20, font: pango.FontDescriptionFromString("Monospace 12")}
+	commitPaneCandidate(t, &f, 1, 1, 0, command)
+	p := pane{
+		frontend: &f, view: newAccessibleEditor(),
+		window: f.scene.Windows[window.ID], rows: f.scene.Rows[window.ID],
+		semantics: &frame.ResidentSemantics{Selection: protocol.ResidentSelection{
+			Present: true, Type: 2, StartRow: 1, EndRow: 2,
+		}},
+	}
+	surface := cairo.CreateImageSurface(cairo.FormatARGB32, 160, 240)
+	cr := cairo.Create(surface)
+	p.draw(p.view, cr, 160, 240)
+	text, first, last := accessibleEditorContents(p.view)
+	want := "lib/first.ex\nlib/猫.ex\nlib/retry_two.ex\nlib/last.ex"
+	if text != want || first != len("lib/first.ex\n") || last != first+len([]rune("lib/猫.ex\nlib/retry_two.ex")) {
+		t.Fatalf("accessible text %q, selection %d:%d", text, first, last)
+	}
+	p.semantics.Selection.Present = false
+	p.draw(p.view, cr, 160, 240)
+	text, first, last = accessibleEditorContents(p.view)
+	if text != want || first != -1 || last != -1 {
+		t.Fatalf("cleared accessible selection: %q, %d:%d", text, first, last)
+	}
+}

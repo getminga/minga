@@ -7,24 +7,48 @@ defmodule MingaEditor.GitStatus.CleanTreeTest do
 
   defp steps(empty), do: Enum.map(empty.actions, &{&1.id, &1.key, &1.label})
 
-  test "an up-to-date clean tree says so and offers pull, then fetch, with the Done glyph" do
-    empty = CleanTree.empty_list(facts(0, 0), 0)
+  test "a synchronized tree selects available local inspections, never remote operations" do
+    empty =
+      CleanTree.empty_list(Map.put(facts(0, 0), :local_actions, [:git_log, :git_blame_line]), 0)
 
     assert empty.glyph == "●"
     assert empty.title == "Nothing to commit on main."
     assert empty.why == "Up to date with its upstream."
 
     assert steps(empty) == [
-             {"git_status_pull", "l", "Pull updates"},
-             {"git_status_fetch", "f", "Fetch updates"}
+             {"git_log", "L", "Show log"},
+             {"git_blame_line", "B", "Blame line"}
            ]
   end
 
-  test "the step that moves waiting commits comes first" do
-    assert [{"git_status_push", "P", _} | _] = steps(CleanTree.empty_list(facts(2, 0), 0))
+  test "missing and partial capabilities are reflected in the offered actions" do
+    empty = CleanTree.empty_list(facts(0, 0), 0)
+    assert empty.why == "Up to date with its upstream. Local history unavailable."
+    assert steps(empty) == [{"open_config", "e", "Edit config"}]
 
-    assert [{"git_status_pull", "l", _}, {"git_status_push", "P", _} | _] =
-             steps(CleanTree.empty_list(facts(1, 3), 0))
+    for {command, key, label} <- [
+          {:git_log, "L", "Show log"},
+          {:git_blame_line, "B", "Blame line"}
+        ] do
+      facts = Map.put(facts(0, 0), :local_actions, [command])
+      assert steps(CleanTree.empty_list(facts, 0)) == [{Atom.to_string(command), key, label}]
+    end
+  end
+
+  test "the step that moves waiting commits comes first" do
+    push = {"git_status_push", "P", "Push to remote"}
+    pull = {"git_status_pull", "l", "Pull updates"}
+    fetch = {"git_status_fetch", "f", "Fetch updates"}
+
+    for {ahead, behind, expected} <- [
+          {2, 0, [push, pull, fetch]},
+          {0, 3, [pull, fetch]},
+          {1, 3, [pull, push, fetch]}
+        ] do
+      empty = CleanTree.empty_list(Map.put(facts(ahead, behind), :local_actions, [:git_log]), 0)
+      assert steps(empty) == expected
+      assert empty.selected == 0
+    end
   end
 
   test "the why line counts the commits on each side" do

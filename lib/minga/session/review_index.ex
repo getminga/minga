@@ -13,6 +13,7 @@ defmodule Minga.Session.ReviewIndex do
 
   alias Minga.Events
   alias Minga.Session.ReviewIndex.ChangedEvent
+  alias Minga.Git.Metadata
   alias Minga.Session.Swap.Recovery
 
   @registry Minga.Session.ReviewIndex.Registry
@@ -78,6 +79,25 @@ defmodule Minga.Session.ReviewIndex do
          do: GenServer.call(index, :rebuild, :infinity)
   end
 
+  @doc "The project's root and its verified registered sibling checkouts."
+  @spec project_roots(String.t()) :: [String.t()]
+  def project_roots(root) when is_binary(root) do
+    case Metadata.registered_worktrees(root) do
+      {:ok, _common, roots} -> roots
+      :error -> [root]
+    end
+  end
+
+  @doc "Lists the union of review files in the registered checkouts of this project."
+  @spec project_files(String.t(), [option()]) :: [String.t()]
+  def project_files(root, opts \\ []) do
+    root
+    |> project_roots()
+    |> Enum.flat_map(&files(&1, opts))
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
   @doc """
   The files of the project at `root` with unreviewed Minga changes, as absolute paths in sorted order.
 
@@ -97,6 +117,19 @@ defmodule Minga.Session.ReviewIndex do
     case lookup(key(root), opts) do
       {_pid, table} -> safe_size(table)
       nil -> 0
+    end
+  end
+
+  @doc "Finds the most specific started review index containing a file, without filesystem or Git calls."
+  @spec root_for_path(String.t()) :: String.t() | nil
+  def root_for_path(path), do: if(Path.type(path) == :absolute, do: find_root(path))
+
+  @spec find_root(String.t()) :: String.t() | nil
+  defp find_root(path) do
+    case lookup(path, []) do
+      {_pid, _table} -> path
+      nil when path == "/" -> nil
+      nil -> find_root(Path.dirname(path))
     end
   end
 

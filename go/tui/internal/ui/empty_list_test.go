@@ -166,7 +166,12 @@ func TestCleanTreeKeepsCompleteActionsInNarrowAndWidePanels(t *testing.T) {
 		wantRows := []string{"l Pull updates", "f Fetch updates"}
 		wantIDs := []string{"git_status_pull", "git_status_fetch"}
 		if test.ahead == 0 {
-			empty.Actions = empty.Actions[1:]
+			empty.Actions = []generated.EmptyListAction{
+				{ID: "git_log", Key: "L", Label: "Show log"},
+				{ID: "git_blame_line", Key: "B", Label: "Blame line"},
+			}
+			wantRows = []string{"L Show log", "B Blame line"}
+			wantIDs = []string{"git_log", "git_blame_line"}
 		} else {
 			wantRows = append([]string{"P Push to remote"}, wantRows...)
 			wantIDs = append([]string{"git_status_push"}, wantIDs...)
@@ -182,7 +187,7 @@ func TestCleanTreeKeepsCompleteActionsInNarrowAndWidePanels(t *testing.T) {
 			var actionRows []string
 			for _, line := range text {
 				row := strings.TrimSpace(line)
-				if strings.HasPrefix(row, "P ") || strings.HasPrefix(row, "l ") || strings.HasPrefix(row, "f ") {
+				if strings.HasPrefix(row, "P ") || strings.HasPrefix(row, "l ") || strings.HasPrefix(row, "f ") || strings.HasPrefix(row, "L ") || strings.HasPrefix(row, "B ") {
 					actionRows = append(actionRows, row)
 				}
 			}

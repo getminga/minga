@@ -230,6 +230,8 @@ defmodule MingaEditor.Extension.GitStatusTest do
     :ok = Stub.set_root(file_path, ctx.tmp_dir)
     :ok = Stub.set_status(ctx.tmp_dir, [])
 
+    :ok = Stub.set_ahead_behind(ctx.tmp_dir, 2, 0)
+
     on_exit(fn ->
       Stub.clear(file_path)
       Stub.clear(ctx.tmp_dir)
@@ -248,12 +250,15 @@ defmodule MingaEditor.Extension.GitStatusTest do
     down = MingaEditor.Input.Router.route_key(opened, ?j, 0)
     assert SidebarWorkflow.git_status_tui_state(down).cursor_index == 1
 
+    last = MingaEditor.Input.Router.route_key(down, ?j, 0)
     # The cursor stays on the last step instead of running past it.
-    still = MingaEditor.Input.Router.route_key(down, ?j, 0)
-    assert SidebarWorkflow.git_status_tui_state(still).cursor_index == 1
+    still = MingaEditor.Input.Router.route_key(last, ?j, 0)
+    assert SidebarWorkflow.git_status_tui_state(still).cursor_index == 2
 
     up = MingaEditor.Input.Router.route_key(still, ?k, 0)
-    assert SidebarWorkflow.git_status_tui_state(up).cursor_index == 0
+    assert SidebarWorkflow.git_status_tui_state(up).cursor_index == 1
+    first = MingaEditor.Input.Router.route_key(up, ?k, 0)
+    assert SidebarWorkflow.git_status_tui_state(first).cursor_index == 0
 
     # Enter runs the highlighted step and `o` only opens files; both resolve through the panel's keys.
     assert {:command, :git_status_activate} =
@@ -261,5 +266,106 @@ defmodule MingaEditor.Extension.GitStatusTest do
 
     assert {:command, :git_status_open_file} =
              Minga.Keymap.Scope.resolve_key(:git_status, :normal, {?o, 0})
+  end
+
+  test "registered local inspection is shared by selection, keys and exact click targets", ctx do
+    alias Minga.Command.Registry
+    alias MingaEditor.Handlers.GuiActionHandler
+    alias MingaEditor.Input.Router
+
+    for command <- [:git_log, :git_blame_line] do
+      assert :ok =
+               Registry.register(
+                 Registry,
+                 ctx.source,
+                 command,
+                 Atom.to_string(command),
+                 fn state ->
+                   NoticeWorkflow.publish(state, Atom.to_string(command))
+                 end
+               )
+    end
+
+    on_exit(fn -> Registry.unregister_source(ctx.source) end)
+    file_path = Path.join(ctx.tmp_dir, "clean.txt")
+    File.write!(file_path, "committed text\n")
+    state = TestHelpers.base_state(sidebar_registry: ctx.table)
+    :ok = Buffer.open(state.workspace.buffers.active, file_path)
+
+    state =
+      MingaEditor.Handlers.BufferRegistry.monitor_buffer(state, state.workspace.buffers.active)
+
+    panel = Panel.new(%{git_root: ctx.tmp_dir, branch: "main", entries: []})
+    opened = SidebarWorkflow.replace_git_status(state, panel)
+    opened = SidebarWorkflow.handle_git_status_action(opened, "activate", :builtin)
+    id = SidebarWorkflow.git_status_panel(opened).id
+
+    buffer = state.workspace.buffers.active
+    :sys.suspend(buffer)
+
+    try do
+      assert SidebarWorkflow.clean_tree_facts(opened).local_actions == [:git_log, :git_blame_line]
+    after
+      :sys.resume(buffer)
+    end
+
+    pulled = Router.route_key(opened, ?l, 0)
+    assert SidebarWorkflow.git_status_panel(pulled).id == id
+    assert NoticeWorkflow.message(pulled) == "Git operation not scheduled: :scheduler_unavailable"
+
+    reopened = SidebarWorkflow.replace_git_status(opened, panel)
+    assert SidebarWorkflow.git_status_panel(reopened).id != id
+
+    assert GuiActionHandler.dispatch(
+             reopened,
+             {:execute_command, "git_status_clean_action:#{id}:git_log"}
+           ) == reopened
+
+    down = Router.route_key(reopened, ?j, 0)
+    blamed = Router.route_key(down, 13, 0)
+    assert NoticeWorkflow.message(blamed) == "git_blame_line"
+
+    for gesture <- [:shortcut, :enter, :click] do
+      offered =
+        state
+        |> SidebarWorkflow.replace_git_status(panel)
+        |> SidebarWorkflow.handle_git_status_action("activate", :builtin)
+
+      id = SidebarWorkflow.git_status_panel(offered).id
+
+      result =
+        case gesture do
+          :shortcut ->
+            Router.route_key(offered, ?L, 0)
+
+          :enter ->
+            Router.route_key(offered, 13, 0)
+
+          :click ->
+            GuiActionHandler.dispatch(
+              offered,
+              {:execute_command, "git_status_clean_action:#{id}:git_log"}
+            )
+        end
+
+      assert NoticeWorkflow.message(result) == "git_log"
+      assert result.workspace.keymap_scope == :editor
+      assert result.workspace.buffers.active == state.workspace.buffers.active
+      assert SidebarWorkflow.git_status_panel(result) == nil
+    end
+
+    dirty =
+      Panel.new(%{
+        git_root: ctx.tmp_dir,
+        branch: "main",
+        entries: [%Minga.Git.StatusEntry{path: "clean.txt", status: :modified, staged: false}]
+      })
+
+    offered =
+      state
+      |> SidebarWorkflow.replace_git_status(dirty)
+      |> SidebarWorkflow.handle_git_status_action("activate", :builtin)
+
+    assert NoticeWorkflow.message(Router.route_key(offered, ?L, 0)) == "git_log"
   end
 end

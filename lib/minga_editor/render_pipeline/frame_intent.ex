@@ -60,7 +60,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
                 diagnostics_drawer: nil,
                 quickfix_drawer: nil,
                 output_drawer: nil,
-                quit_prompt: nil
+                quit_prompt: nil,
+                git_clean_tree: nil
               ]
 
   @type t :: %__MODULE__{
@@ -84,6 +85,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           act_menu: Minga.RenderModel.UI.ActMenu.t() | :hidden,
           diff_views: map(),
           git_syncing: boolean(),
+          git_clean_tree: MingaEditor.GitStatus.CleanTree.facts() | nil,
           status_bar_data: term(),
           highlighting: MingaEditor.State.Highlighting.t(),
           semantic_tokens: %{pid() => MingaEditor.State.LSP.semantic_layer()},
@@ -132,6 +134,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       act_menu: act_menu(Runtime.state(state.shell_runtime)),
       diff_views: state.git.diff_views,
       git_syncing: EffectScheduler.active_activity?(state.effect_scheduler, :git_syncing),
+      git_clean_tree: MingaEditor.Shell.Traditional.SidebarWorkflow.clean_tree_facts(state),
       status_bar_data: safe_status_bar_data(state, file_identities, focus_owner),
       highlighting: state.parser.highlighting,
       semantic_tokens: state.lsp.semantic_tokens,

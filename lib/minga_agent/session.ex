@@ -192,6 +192,7 @@ defmodule MingaAgent.Session do
           recorded_folder: MingaAgent.WorkingFolder.t() | :undecided | :here,
           working_folder: MingaAgent.WorkingFolder.t() | nil,
           stored_working_folder: term(),
+          tool_worktree: MingaAgent.WorktreeScope.selection(),
           event_log_server: GenServer.server(),
           event_log_failure: event_log_failure() | nil,
           provider: ProviderLifecycle.t(),
@@ -1892,6 +1893,7 @@ defmodule MingaAgent.Session do
       recorded_folder: :here,
       working_folder: nil,
       stored_working_folder: nil,
+      tool_worktree: nil,
       event_log_server: Keyword.get(opts, :event_log_server, EventLog),
       event_log_failure: nil,
       provider: provider,
@@ -3322,6 +3324,39 @@ defmodule MingaAgent.Session do
     start_tool_invocation(state, invocation, worker)
   end
 
+  defp session_call(:tool_worktree, _from, state), do: {:reply, state.tool_worktree, state}
+
+  defp session_call(
+         {:select_tool_worktree, %Invocation{name: "set_worktree"} = invocation, path},
+         {worker, _},
+         state
+       )
+       when is_binary(path) do
+    with :ok <- live_admitted_invocation(state, invocation, worker),
+         {:ok, committed} <-
+           persist_session_transition(%{state | tool_worktree: {:selected, path}}) do
+      {:reply, :ok, committed}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp session_call({:reset_tool_worktree, request_id, path}, _from, state) do
+    case state do
+      %{
+        continuation: %{active_request: %Request{request_id: ^request_id}},
+        tool_worktree: {:selected, ^path}
+      } ->
+        case persist_session_transition(%{state | tool_worktree: {:reset, path}}) do
+          {:ok, committed} -> {:reply, :ok, committed}
+          {:error, reason} -> {:reply, {:error, reason}, state}
+        end
+
+      _changed ->
+        {:reply, :ok, state}
+    end
+  end
+
   defp session_call(
          {:plan_workspace_edit, %Invocation{} = invocation, paths},
          {worker, _tag},
@@ -4197,6 +4232,25 @@ defmodule MingaAgent.Session do
 
   @spec tool_policy(ToolSpec.t(), map(), map() | nil, atom(), list()) ::
           {:ok, :ready | :approval_required} | {:error, term()}
+  defp tool_policy(
+         %ToolSpec{source: :builtin, name: "set_worktree"},
+         _args,
+         permissions,
+         _approval,
+         _destructive
+       ) do
+    case Map.get(permissions || %{}, "set_worktree") do
+      permission when permission in [:deny, "deny"] ->
+        {:error, :permission_denied}
+
+      permission when permission in [nil, :allow, "allow", :ask, "ask"] ->
+        {:ok, :approval_required}
+
+      _invalid ->
+        {:error, :invalid_tool_permission}
+    end
+  end
+
   defp tool_policy(spec, args, permissions, approval, destructive) do
     case Map.get(permissions || %{}, spec.name) do
       permission when permission in [:deny, "deny"] -> {:error, :permission_denied}
@@ -4494,6 +4548,7 @@ defmodule MingaAgent.Session do
         recorded_folder: :here,
         working_folder: state.place,
         stored_working_folder: nil,
+        tool_worktree: nil,
         created_at: now
     }
 
@@ -9733,6 +9788,7 @@ defmodule MingaAgent.Session do
           state.provider.opts
           |> Keyword.put(:session_checklist?, true)
           |> Keyword.put(:session_jobs?, true)
+          |> Keyword.put(:session_worktree?, true)
           |> maybe_put_session_manager(manager)
 
         _provider ->
@@ -11650,7 +11706,8 @@ defmodule MingaAgent.Session do
         # The conversation's folder, never the place of the session that happens to show it.
         working_folder: state.working_folder,
         # A session whose provider declares no folder writes back the entry its record had.
-        stored_working_folder: state.stored_working_folder
+        stored_working_folder: state.stored_working_folder,
+        tool_worktree: state.tool_worktree
       }
 
       case draft_revision do
@@ -11975,7 +12032,8 @@ defmodule MingaAgent.Session do
               # Nothing of the conversation shown before, its folder least of all, carries over.
               recorded_folder: :here,
               working_folder: state.place,
-              stored_working_folder: nil
+              stored_working_folder: nil,
+              tool_worktree: nil
           }
 
           {:ok, restored} = install_loaded_session_state(state, staged, execution, now)
@@ -12193,6 +12251,7 @@ defmodule MingaAgent.Session do
         recorded_folder: recorded_folder(data),
         working_folder: conversation_folder(state, recorded_folder(data)),
         stored_working_folder: Map.get(data, :stored_working_folder),
+        tool_worktree: Map.get(data, :tool_worktree),
         credential_readiness: credential_readiness,
         credentials_configured: credentials_configured,
         model_selection: selection,
@@ -12442,6 +12501,7 @@ defmodule MingaAgent.Session do
         recorded_folder: staged.recorded_folder,
         working_folder: staged.working_folder,
         stored_working_folder: staged.stored_working_folder,
+        tool_worktree: staged.tool_worktree,
         credential_readiness: staged.credential_readiness,
         credentials_configured: staged.credentials_configured,
         model_selection: staged.model_selection,

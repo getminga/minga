@@ -16,23 +16,24 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
           {{Window.id(), pos_integer()}, pid(), non_neg_integer(), Diagnostics.uri() | nil,
            Diagnostics.revision()}
   @type remedy :: :lsp_restart | :lsp_info | :tool_manage
-  @type recovery :: {String.t(), [{remedy(), String.t()}], non_neg_integer()}
+  @type check :: :no_server | :awaiting_report | {:reported, String.t(), [atom()]}
+  @type recovery :: {String.t(), String.t(), [{remedy(), String.t()}], non_neg_integer()}
 
   @opaque t :: %__MODULE__{
             id: offer_id(),
             source: source(),
             rows: tuple(),
             row_indices: %{row_id() => non_neg_integer()},
-            checked?: boolean(),
+            check: check(),
             selected: non_neg_integer()
           }
 
-  @enforce_keys [:id, :source, :rows, :row_indices, :checked?]
-  defstruct [:id, :source, :rows, :row_indices, :checked?, selected: 0]
+  @enforce_keys [:id, :source, :rows, :row_indices, :check]
+  defstruct [:id, :source, :rows, :row_indices, :check, selected: 0]
 
   @doc "Offers a captured publication with rows in document order and an ID unique to the offer."
-  @spec new(offer_id(), source(), [DrawerModel.row()], boolean()) :: t()
-  def new(id, source, rows, checked? \\ false) do
+  @spec new(offer_id(), source(), [DrawerModel.row()], check()) :: t()
+  def new(id, source, rows, check \\ :no_server) do
     indices =
       Enum.reduce(rows, %{}, fn {row_id, _point, _severity, _message, _producer}, indices ->
         Map.put(indices, row_id, map_size(indices))
@@ -43,7 +44,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
       source: source,
       rows: List.to_tuple(rows),
       row_indices: indices,
-      checked?: checked?
+      check: check
     }
   end
 
@@ -60,12 +61,12 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
   def source(%__MODULE__{source: source}), do: source
 
   @doc "Whether the visible rows and empty-state explanation already describe this publication."
-  @spec current?(t(), Diagnostics.uri() | nil, Diagnostics.revision(), boolean()) :: boolean()
-  def current?(%__MODULE__{source: {_, _, _, uri, revision}} = drawer, uri, revision, checked?) do
-    tuple_size(drawer.rows) > 0 or drawer.checked? == checked?
+  @spec current?(t(), Diagnostics.uri() | nil, Diagnostics.revision(), check()) :: boolean()
+  def current?(%__MODULE__{source: {_, _, _, uri, revision}} = drawer, uri, revision, check) do
+    tuple_size(drawer.rows) > 0 or drawer.check == check
   end
 
-  def current?(%__MODULE__{}, _uri, _revision, _checked?), do: false
+  def current?(%__MODULE__{}, _uri, _revision, _check), do: false
 
   @doc "Moves selection one row and stops at the first or last row."
   @spec move(t(), :previous | :next) :: t()
@@ -89,17 +90,26 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
 
   @doc "The explanation and available actions when no diagnostics were offered."
   @spec recovery(t()) :: recovery() | nil
-  def recovery(%__MODULE__{rows: {}, checked?: true, selected: selected}) do
-    {"Its language server reports nothing.",
-     [{:lsp_restart, "Restart language server"}, {:lsp_info, "Show what ran"}], selected}
+  def recovery(%__MODULE__{rows: {}, check: {:reported, file, names}, selected: selected}) do
+    {"No problems reported.", "#{Enum.join(names, ", ")} reported no problems in #{file}.",
+     connected_remedies(), selected}
   end
 
-  def recovery(%__MODULE__{rows: {}, selected: selected}) do
-    {"No language server checks this file.",
+  def recovery(%__MODULE__{rows: {}, check: :awaiting_report, selected: selected}) do
+    {"This file is not checked.", "Waiting for a diagnostic report for this file.",
+     connected_remedies(), selected}
+  end
+
+  def recovery(%__MODULE__{rows: {}, check: :no_server, selected: selected}) do
+    {"This file is not checked.", "No language server checks this file.",
      [{:tool_manage, "Install a language server"}, {:lsp_info, "Show what ran"}], selected}
   end
 
   def recovery(%__MODULE__{}), do: nil
+
+  @spec connected_remedies() :: [{remedy(), String.t()}]
+  defp connected_remedies,
+    do: [{:lsp_restart, "Restart language server"}, {:lsp_info, "Show what ran"}]
 
   @doc "Resolves an explicit offered row to its captured source and byte position."
   @spec target(t(), offer_id(), row_id()) :: {:ok, source(), Diagnostic.position()} | :stale

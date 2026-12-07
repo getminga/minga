@@ -13,6 +13,7 @@ defmodule MingaEditor.State.Interaction do
   @type t :: %__MODULE__{
           editing_model: editing_model(),
           keymap_server: Minga.Keymap.server(),
+          command_registry: Minga.Command.Registry.server(),
           options_server: Minga.Config.Options.server(),
           project_server: GenServer.server(),
           file_tree_duplicate_backend: MingaEditor.Commands.FileTree.DuplicateBackend.t(),
@@ -29,6 +30,7 @@ defmodule MingaEditor.State.Interaction do
 
   defstruct editing_model: :vim,
             keymap_server: Minga.Keymap.Active,
+            command_registry: Minga.Command.Registry,
             options_server: Minga.Config.Options,
             project_server: Minga.Project,
             file_tree_duplicate_backend:
@@ -49,6 +51,7 @@ defmodule MingaEditor.State.Interaction do
     %__MODULE__{
       editing_model: Keyword.get(opts, :editing_model, :vim),
       keymap_server: Keyword.get(opts, :keymap_server, Minga.Keymap.Active),
+      command_registry: Keyword.get(opts, :command_registry, Minga.Command.Registry),
       options_server: Keyword.get(opts, :options_server, Minga.Config.Options),
       project_server: Keyword.get(opts, :project_server, Minga.Project),
       clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),

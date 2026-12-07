@@ -88,6 +88,39 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     assert text =~ "apps/web/settings/config.ex"
   end
 
+  @tag :tmp_dir
+  test "review labels use each worktree root without conflating identical relative files", %{
+    tmp_dir: dir
+  } do
+    main = Path.join(dir, "main")
+    sibling = Path.join(dir, "feature")
+    File.mkdir_p!(main)
+    File.mkdir_p!(sibling)
+    events = :"review_worktree_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    {:ok, index} = Minga.Session.ReviewIndex.ensure_started(sibling, events_registry: events)
+
+    on_exit(fn ->
+      DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, index)
+    end)
+
+    review =
+      TaskReview.new("task", "Fix both files")
+      |> TaskReview.describe("Fix both files", main, nil)
+      |> TaskReview.refresh(
+        [
+          offer(changed_buffer("main"), Path.join(main, "lib/code.ex")),
+          offer(changed_buffer("feature"), Path.join(sibling, "lib/code.ex"))
+        ],
+        []
+      )
+
+    text = Presentation.build(review).text
+    assert text =~ "lib/code.ex"
+    assert text =~ "feature:lib/code.ex"
+    refute text =~ sibling
+  end
+
   test "mixed review shows full paths, kept counts and the selected change" do
     kept = changed_buffer("fixed")
     assert {[{_, target, _, _}], _, _} = Buffer.task_review_entries(kept, "task")

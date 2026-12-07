@@ -224,7 +224,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
     frame = FrameIntent.from_editor_state(opened)
 
     assert frame.focus_owner.surface == :diagnostics
-    assert frame.diagnostics_drawer.empty.title == "No problems in this file."
+    assert frame.diagnostics_drawer.empty.title == "This file is not checked."
     assert frame.diagnostics_drawer.empty.why == "No language server checks this file."
 
     assert Enum.map(frame.diagnostics_drawer.empty.actions, &{&1.id, &1.key}) == [
@@ -234,6 +234,103 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflowTest do
 
     moved = DiagnosticsDrawerWorkflow.move(opened, :next)
     assert FrameIntent.from_editor_state(moved).diagnostics_drawer.empty.selected == 1
+  end
+
+  test "clean requires an empty report from each attached checker and expires on detach", ctx do
+    Diagnostics.clear(:diagnostics_drawer_test, ctx.uri)
+
+    checker =
+      start_supervised!(
+        {Task,
+         fn ->
+           receive do
+             :stop -> :ok
+           end
+         end},
+        id: :checker
+      )
+
+    other =
+      start_supervised!(
+        {Task,
+         fn ->
+           receive do
+             :stop -> :ok
+           end
+         end},
+        id: :other_checker
+      )
+
+    SyncServer.put_clients(ctx.buffer, [checker, other])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+
+    opened = DiagnosticsDrawerWorkflow.open(ctx.opened)
+    empty = FrameIntent.from_editor_state(opened).diagnostics_drawer.empty
+    assert empty.title == "This file is not checked."
+    assert empty.why == "Waiting for a diagnostic report for this file."
+    assert Enum.map(empty.actions, &{&1.id, &1.key}) == [{"lsp_restart", "r"}, {"lsp_info", ""}]
+
+    Diagnostics.publish({:expert, checker}, ctx.uri, [])
+    assert {:updated, partial} = DiagnosticsDrawerWorkflow.refresh(opened, ctx.uri)
+
+    assert FrameIntent.from_editor_state(partial).diagnostics_drawer.empty.title ==
+             "This file is not checked."
+
+    Diagnostics.publish({:credo, other}, ctx.uri, [])
+    assert {:updated, reported} = DiagnosticsDrawerWorkflow.refresh(partial, ctx.uri)
+    frame = FrameIntent.from_editor_state(reported)
+    drawer = frame.diagnostics_drawer
+    assert frame.status_bar_data.common.raw_diagnostic_counts == nil
+    assert frame.status_bar_data.common.status.diagnostics.counts == {0, 0, 0, 0}
+    assert drawer.empty.title == "No problems reported."
+    assert drawer.empty.why == "credo, expert reported no problems in current.ex."
+    assert drawer.empty.selected == 0
+
+    SyncServer.remove_buffer(ctx.buffer)
+    Diagnostics.clear({:expert, checker}, ctx.uri)
+    Diagnostics.clear({:credo, other}, ctx.uri)
+    assert {:updated, detached} = DiagnosticsDrawerWorkflow.refresh(reported, ctx.uri)
+
+    assert FrameIntent.from_editor_state(detached).diagnostics_drawer.empty.title ==
+             "This file is not checked."
+
+    assert DiagnosticsDrawerWorkflow.click(detached, drawer.offer, {:remedy, :lsp_restart}) ==
+             detached
+  end
+
+  test "empty remedies clamp and Return or click uses the offered action, while q restores the file caret",
+       ctx do
+    Diagnostics.clear(:diagnostics_drawer_test, ctx.uri)
+    :ok = Buffer.move_to(ctx.buffer, {2, 2})
+    opened = DiagnosticsDrawerWorkflow.open(ctx.opened)
+
+    selected = fn state ->
+      FrameIntent.from_editor_state(state).diagnostics_drawer.empty.selected
+    end
+
+    assert selected.(opened) == 0
+    assert selected.(Router.route_key(opened, ?k, 0)) == 0
+    moved = Router.route_key(opened, ?j, 0)
+    assert selected.(moved) == 1
+    assert selected.(Router.route_key(moved, 57_353, 0)) == 1
+    assert selected.(Router.route_key(moved, 57_352, 0)) == 0
+
+    offer = FrameIntent.from_editor_state(opened).diagnostics_drawer.offer
+    clicked = DiagnosticsDrawerWorkflow.click(opened, offer, {:remedy, :lsp_info})
+    returned = Router.route_key(moved, 13, 0)
+    refute DiagnosticsDrawerWorkflow.focused?(clicked)
+    refute DiagnosticsDrawerWorkflow.focused?(returned)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(clicked) ==
+             "No language server checks this file."
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(returned) ==
+             "No language server checks this file."
+
+    closed = Router.route_key(opened, ?q, 0)
+    assert FocusOwner.derive(closed).surface == :editor
+    assert Buffer.cursor(ctx.buffer) == {2, 2}
+    assert closed.workspace.buffers.active == ctx.buffer
   end
 
   test "an intervening edit cannot turn the old byte offset into a jump", ctx do

@@ -184,8 +184,43 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
         reach: "1 SPC SPC retry ⌃. E",
         recognize: &file_list?/1,
         checks: [
-          Check.new("the export leaves the picker and focuses a real buffer", fn model ->
-            assert_focus(model, :editor)
+          Check.new(
+            "the export leaves the picker and teaches selection on the actual result list",
+            fn model ->
+              assert_focus(model, :editor)
+
+              assert Enum.any?(Model.modeline_segments(model), fn segment ->
+                       segment.id == :result_list_hint and
+                         segment.text =~ "retry · 12 · Select rows: V then g."
+                     end)
+
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("files.file_list.selection",
+        start: [file_picker_inventory: for(index <- 1..12, do: "lib/retry_#{index}.ex")],
+        reach: "1 SPC SPC retry ⌃. E g g V j j g .",
+        recognize:
+          &match?(%Model{ui: %{act_menu: %{title: "Selection · 3 of 12 in *file-list*"}}}, &1),
+        checks: [
+          Check.new("the three selected file rows offer only supported actions", fn model ->
+            assert %{
+                     title: "Selection · 3 of 12 in *file-list*",
+                     lead: [%{label: "Open 3 files"}],
+                     rows: rows
+                   } =
+                     model.ui.act_menu
+
+            assert Enum.map(rows, & &1.label) == [
+                     "Open 3 in splits",
+                     "Ask Minga about 3 files",
+                     "Send 3 to quickfix",
+                     "Copy 3 paths"
+                   ]
+
+            assert_focus(model, :act_menu)
           end)
         ]
       ),

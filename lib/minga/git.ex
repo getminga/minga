@@ -102,6 +102,16 @@ defmodule Minga.Git do
   def root_for(nil), do: :not_git
   def root_for(path), do: impl().root_for(path)
 
+  @doc "Lists the repository's registered, non-bare Git worktrees."
+  @spec worktrees(String.t()) :: [String.t()]
+  def worktrees(root) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :worktrees, 1),
+      do: backend.worktrees(root),
+      else: []
+  end
+
   @doc """
   Reads the HEAD version of a file from git.
 

@@ -94,7 +94,8 @@ defmodule MingaEditor.RenderModel.UI.Builder do
           TraditionalState.git_status_panel(shell_state),
           ctx.intent.frame.git_syncing,
           ctx.git_toast,
-          TraditionalState.git_status_tui_state(shell_state)
+          TraditionalState.git_status_tui_state(shell_state),
+          ctx.intent.frame.git_clean_tree
         )
 
       _ ->

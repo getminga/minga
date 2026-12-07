@@ -400,7 +400,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   defp not_saved_reason(reason), do: "was not saved: #{inspect(reason)}"
 
   @spec index_files(Path.t() | nil) :: [String.t()]
-  defp index_files(root) when is_binary(root), do: ReviewIndex.files(root)
+  defp index_files(root) when is_binary(root), do: ReviewIndex.project_files(root)
   defp index_files(nil), do: []
 
   # The task stops before anything is saved or rejected, so it cannot write a file the reject has already passed.

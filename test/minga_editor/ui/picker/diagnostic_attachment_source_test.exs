@@ -92,6 +92,6 @@ defmodule MingaEditor.UI.Picker.DiagnosticAttachmentSourceTest do
         }
       ])
 
-    on_exit(fn -> Diagnostics.publish(:diagnostic_attachment_test, uri, []) end)
+    on_exit(fn -> Diagnostics.clear(:diagnostic_attachment_test, uri) end)
   end
 end

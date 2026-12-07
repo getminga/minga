@@ -24,13 +24,13 @@ defmodule MingaEditor.RenderModel.UI.DiagnosticsDrawerBuilder do
   @spec empty(Offer.recovery() | nil) :: EmptyList.t() | nil
   defp empty(nil), do: nil
 
-  defp empty({why, choices, selected}) do
+  defp empty({title, why, choices, selected}) do
     actions =
       Enum.map(choices, fn {command, label} ->
         key = if command == :lsp_restart, do: "r", else: ""
         %Action{id: Atom.to_string(command), label: label, key: key}
       end)
 
-    %EmptyList{title: "No problems in this file.", why: why, actions: actions, selected: selected}
+    %EmptyList{title: title, why: why, actions: actions, selected: selected}
   end
 end

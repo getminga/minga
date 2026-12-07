@@ -402,7 +402,10 @@ defmodule Minga.Frontend.Adapter.GUI.GitStatusEncoderTest do
   describe "a clean tree" do
     test "carries its empty-state anatomy, and any other tree an empty title" do
       empty =
-        MingaEditor.GitStatus.CleanTree.empty_list(%{branch: "main", ahead: 0, behind: 0}, 0)
+        MingaEditor.GitStatus.CleanTree.empty_list(
+          %{branch: "main", ahead: 0, behind: 0, local_actions: [:git_log, :git_blame_line]},
+          0
+        )
 
       clean = %GitStatus{repo_state: :normal, syncing: false, branch: "main", empty: empty}
       {cmd, _caches} = GitStatusEncoder.encode(clean, Caches.new())
@@ -413,8 +416,8 @@ defmodule Minga.Frontend.Adapter.GUI.GitStatusEncoderTest do
                why: "Up to date with its upstream.",
                selected: 0,
                actions: [
-                 {"git_status_pull", "l", "Pull updates"},
-                 {"git_status_fetch", "f", "Fetch updates"}
+                 {"git_log", "L", "Show log"},
+                 {"git_blame_line", "B", "Blame line"}
                ]
              } = decode_git_status(cmd).empty
 

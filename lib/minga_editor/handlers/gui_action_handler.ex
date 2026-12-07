@@ -658,16 +658,15 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, {:execute_command, "git_status_clean_action:" <> target}) do
-    with [panel_text, action] <- String.split(target, ":", parts: 2),
+    with %{shell_runtime: %{state: %{modal: :none}}} <- state,
+         [panel_text, action] <- String.split(target, ":", parts: 2),
          {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
          "git_status" <- SidebarWorkflow.active_id(state),
-         %GitStatusPanel{entries: []} = panel <- git_panel_target(state, panel_id),
+         %GitStatusPanel{entries: []} <- git_panel_target(state, panel_id),
+         %{} = facts <- SidebarWorkflow.clean_tree_facts(state),
          command when is_atom(command) and not is_nil(command) <-
-           Enum.find(
-             CleanTree.commands(Map.take(panel, [:branch, :ahead, :behind])),
-             &(Atom.to_string(&1) == action)
-           ) do
-      normalize_command_result(Commands.execute(state, command))
+           Enum.find(CleanTree.commands(facts), &(Atom.to_string(&1) == action)) do
+      normalize_command_result(Commands.GitStatus.run_step(state, command))
     else
       _stale -> state
     end
