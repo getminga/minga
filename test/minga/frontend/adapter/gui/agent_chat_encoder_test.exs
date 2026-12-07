@@ -335,11 +335,43 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
         body = AgentChatMessageCodec.encode_message_body({:approval_tool_call, approval})
 
         assert <<0x09, 0, 9::16, "edit_file", 6::16, "app.ex", 4::16, "tc-7", 9::16, "session-A",
-                 9::16, "request-B", ^byte::8, 2::16, 4::16, "-old", 4::16, "+new">> = body
+                 9::16, "request-B", ^byte::8, 2::16, 4::16, "-old", 4::16, "+new", 0::16, 0::16,
+                 0>> = body
 
         assert AgentChatMessageCodec.resident_entry_size({7, {:approval_tool_call, approval}}) ==
                  8 + byte_size(body)
       end
+    end
+
+    test "carries the access lines, the rule text and the card's actions after the preview" do
+      approval = %ApprovalView{
+        name: "shell",
+        summary: "Run `gh pr view 1`?",
+        tool_call_id: "tc-7",
+        session_id: "session-A",
+        request_id: "request-B",
+        preview_kind: :command,
+        preview_lines: ["$ gh pr view 1"],
+        access_lines: ["Network access", "Why: read the PR"],
+        rule_text: "`gh pr view` with network",
+        actions: [
+          %{key: "y", decision: :approve, label: "Approve once"},
+          %{key: "l", decision: :approve_rule_session, label: "Trust it"},
+          %{key: "a", decision: :approve_rule_project, label: "Always for this project"},
+          %{key: "n", decision: :reject, label: "Deny"},
+          %{key: "s", decision: :approve_session, label: "Session"},
+          %{key: "t", decision: :approve_turn, label: "Turn"}
+        ]
+      }
+
+      body = AgentChatMessageCodec.encode_message_body({:approval_tool_call, approval})
+
+      assert <<0x09, 0, 5::16, "shell", 19::16, "Run `gh pr view 1`?", 4::16, "tc-7", 9::16,
+               "session-A", 9::16, "request-B", 2, 1::16, 14::16, "$ gh pr view 1", 2::16, 14::16,
+               "Network access", 16::16, "Why: read the PR", 25::16, "`gh pr view` with network",
+               6, 1, "y", 1, 12::16, "Approve once", 1, "l", 5, 8::16, "Trust it", 1, "a", 6,
+               23::16, "Always for this project", 1, "n", 4, 4::16, "Deny", 1, "s", 2, 7::16,
+               "Session", 1, "t", 3, 4::16, "Turn">> = body
     end
 
     test "rejects each overflowing identity instead of truncating a control target" do

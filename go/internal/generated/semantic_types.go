@@ -94,11 +94,13 @@ const (
 type AgentApprovalDecision uint8
 
 const (
-	AgentApprovalDecisionUnknown        AgentApprovalDecision = 0
-	AgentApprovalDecisionApprove        AgentApprovalDecision = 1
-	AgentApprovalDecisionApproveSession AgentApprovalDecision = 2
-	AgentApprovalDecisionApproveTurn    AgentApprovalDecision = 3
-	AgentApprovalDecisionReject         AgentApprovalDecision = 4
+	AgentApprovalDecisionUnknown            AgentApprovalDecision = 0
+	AgentApprovalDecisionApprove            AgentApprovalDecision = 1
+	AgentApprovalDecisionApproveSession     AgentApprovalDecision = 2
+	AgentApprovalDecisionApproveTurn        AgentApprovalDecision = 3
+	AgentApprovalDecisionReject             AgentApprovalDecision = 4
+	AgentApprovalDecisionApproveRuleSession AgentApprovalDecision = 5
+	AgentApprovalDecisionApproveRuleProject AgentApprovalDecision = 6
 )
 
 // FrameRejectionReason is a generated enum (repr u8).
