@@ -25,7 +25,7 @@ Day-to-day guides for making Minga yours.
 
 Guides for leaving an agent to work while you do something else, with your rules still applied.
 
-- [Hooks](HOOKS.md): Run your own shell command at points in the agent's work. `PreToolUse`, `UserPromptSubmit` and `PreCompact` can veto, and the other events observe. The event table in that guide is the list of what runs today.
+- [Hooks](HOOKS.md): Run your own shell command at points in the agent's work. `PreToolUse`, `UserPromptSubmit`, `PreCompact` and `PreBranchSwitch` can veto, and the other events observe. The event table in that guide is the list of what runs today.
 - [Model Context Protocol (MCP)](MCP.md): Give the agent tools from MCP servers, with approval before destructive calls.
 - [Remote Agents](REMOTE_AGENTS.md): Keep agents running on a server with `minga --headless`, then attach over SSH from any machine.
 

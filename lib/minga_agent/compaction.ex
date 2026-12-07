@@ -57,6 +57,8 @@ defmodule MingaAgent.Compaction do
   @tool_result_max_chars 2_000
   @summary_max_tokens 8_192
 
+  @native_summary "The provider compacted the conversation history before this point. Its compacted context is replayed to models on the same provider."
+
   @summary_prefix "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
   @summary_suffix "\n</summary>"
 
@@ -267,7 +269,13 @@ defmodule MingaAgent.Compaction do
   Text, thinking, tool call names and arguments count their characters, and each image or other media part counts #{@image_chars} characters.
   """
   @spec estimate_tokens(Message.t()) :: non_neg_integer()
-  def estimate_tokens(%Message{} = message), do: chars_tokens(message_chars(message))
+  def estimate_tokens(%Message{} = message) do
+    # A provider compaction counts the visible history it replays, not its encrypted state.
+    case entry(message) do
+      %{"native" => true, "tokens_after" => tokens} when is_integer(tokens) -> tokens
+      _other -> chars_tokens(message_chars(message))
+    end
+  end
 
   @spec sum_tokens([Message.t()]) :: non_neg_integer()
   defp sum_tokens(messages), do: Enum.reduce(messages, 0, &(estimate_tokens(&1) + &2))
@@ -388,7 +396,7 @@ defmodule MingaAgent.Compaction do
     if to_summarize == [] and turn_prefix == [] do
       {:error, :nothing_to_compact}
     else
-      {read, modified} = file_lists(previous, to_summarize ++ turn_prefix)
+      {read, modified} = previous_file_lists(previous, to_summarize ++ turn_prefix)
 
       {:ok,
        %Preparation{
@@ -544,10 +552,16 @@ defmodule MingaAgent.Compaction do
 
   defp with_focus(prompt, nil), do: prompt
 
-  @spec request(String.t(), summarize_fn()) :: {:ok, String.t(), usage()} | {:error, term()}
-  defp request(prompt, summarize) do
+  @doc """
+  Sends one summary request: pi's summarization system prompt and `prompt` as the user message.
+
+  The trimmed text comes back, and an empty answer is an error.
+  """
+  @spec request(String.t(), summarize_fn(), pos_integer()) ::
+          {:ok, String.t(), usage()} | {:error, term()}
+  def request(prompt, summarize, max_tokens \\ @summary_max_tokens) do
     case summarize.([Context.system(@system_prompt), Context.user(prompt)],
-           max_tokens: @summary_max_tokens
+           max_tokens: max_tokens
          ) do
       {:ok, text, usage} when is_binary(text) ->
         if String.trim(text) == "",
@@ -586,10 +600,44 @@ defmodule MingaAgent.Compaction do
     Enum.concat(prep.system, [message | prep.kept])
   end
 
-  @doc "The compaction entry a summary message carries, or `nil` for any other message."
+  @doc """
+  Records the compaction entry on a provider compaction (omp's server-side compaction).
+
+  `message` is the provider's replacement history as one assistant response, and `retained_tokens` estimates the visible history it replays. The provider's payload is opaque, so the entry's summary is a lead-in plus the cumulative file lists, as omp stores it. The message is appended after the history it replaced: a model that cannot read it reads that history instead (`MingaAgent.Session.PortableHistory.view/2`).
+  """
+  @spec install_native(Preparation.t(), Message.t(), usage(), non_neg_integer()) :: Message.t()
+  def install_native(
+        %Preparation{} = prep,
+        %Message{role: :assistant, metadata: metadata} = message,
+        usage,
+        retained_tokens
+      )
+      when is_map(usage) and is_integer(retained_tokens) do
+    entry = %{
+      "summary" => @native_summary <> format_files(prep.read_files, prep.modified_files),
+      "native" => true,
+      "tokens_before" => prep.tokens_before,
+      "tokens_after" => retained_tokens,
+      "usage" => usage,
+      "read_files" => prep.read_files,
+      "modified_files" => prep.modified_files,
+      "kept_messages" => 0,
+      "from_hook" => false
+    }
+
+    %{message | metadata: Map.put(metadata || %{}, @entry_key, entry)}
+  end
+
+  @doc "The compaction entry a summary message or a provider compaction carries, or `nil` for any other message."
   @spec entry(Message.t()) :: entry() | nil
   def entry(%Message{role: :user, metadata: %{@entry_key => %{"summary" => _} = entry}}),
     do: entry
+
+  def entry(%Message{
+        role: :assistant,
+        metadata: %{@entry_key => %{"summary" => _, "native" => true} = entry}
+      }),
+      do: entry
 
   def entry(%Message{}), do: nil
 
@@ -704,18 +752,32 @@ defmodule MingaAgent.Compaction do
 
   # ── File tracking ────────────────────────────────────────────────────────────
 
-  @spec file_lists(entry() | nil, [Message.t()]) :: {[String.t()], [String.t()]}
-  defp file_lists(previous, messages) do
-    {read, modified} =
+  @spec previous_file_lists(entry() | nil, [Message.t()]) :: {[String.t()], [String.t()]}
+  defp previous_file_lists(previous, messages) do
+    seeds =
       if previous && previous["from_hook"] != true,
-        do:
-          {MapSet.new(previous["read_files"] || []), MapSet.new(previous["modified_files"] || [])},
-        else: {MapSet.new(), MapSet.new()}
+        do: [{previous["read_files"] || [], previous["modified_files"] || []}],
+        else: []
+
+    file_lists(seeds, messages)
+  end
+
+  @doc """
+  The cumulative read and modified file lists, as pi's `computeFileLists` builds them.
+
+  `seeds` are the lists recorded by earlier summaries, and the file tool calls in `messages` are added to them. A file that was modified is listed only as modified.
+  """
+  @spec file_lists([{[String.t()], [String.t()]}], [Message.t()]) :: {[String.t()], [String.t()]}
+  def file_lists(seeds, messages) when is_list(seeds) and is_list(messages) do
+    initial =
+      Enum.reduce(seeds, {MapSet.new(), MapSet.new()}, fn {read, modified}, {r, m} ->
+        {MapSet.union(r, MapSet.new(read)), MapSet.union(m, MapSet.new(modified))}
+      end)
 
     {read, modified} =
       for %Message{role: :assistant, tool_calls: [_ | _] = calls} <- messages,
           call <- calls,
-          reduce: {read, modified} do
+          reduce: initial do
         acc -> add_file_op(acc, call)
       end
 
@@ -738,8 +800,9 @@ defmodule MingaAgent.Compaction do
     end
   end
 
+  @doc "Formats the file lists that end a summary, as pi's `formatFileOperations` does."
   @spec format_files([String.t()], [String.t()]) :: String.t()
-  defp format_files(read, modified) do
+  def format_files(read, modified) do
     sections =
       [{"read-files", read}, {"modified-files", modified}]
       |> Enum.reject(fn {_tag, files} -> files == [] end)

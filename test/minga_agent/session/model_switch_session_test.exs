@@ -249,21 +249,27 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     calls = :atomics.new(1, [])
 
     fn model, messages, options ->
-      count = :atomics.add_get(calls, 1, 1)
-      send(owner, {:transport_request, count, model.id, messages})
-      send(owner, {:transport_options, count, options})
-
-      if Keyword.get(opts, :hold) == count do
-        receive do
-          :release_transport -> :ok
-        after
-          @timeout -> raise "test did not release Native transport"
-        end
-      end
-
-      call? = Keyword.get(opts, :tool_call?, true) and count == 1
-      stream_response(model, response_chunks(call?, count, []))
+      if server_compaction_request?(messages),
+        do: server_compaction_reply(owner, messages),
+        else: numbered_reply(owner, calls, opts, model, messages, options)
     end
+  end
+
+  defp numbered_reply(owner, calls, opts, model, messages, options) do
+    count = :atomics.add_get(calls, 1, 1)
+    send(owner, {:transport_request, count, model.id, messages})
+    send(owner, {:transport_options, count, options})
+
+    if Keyword.get(opts, :hold) == count do
+      receive do
+        :release_transport -> :ok
+      after
+        @timeout -> raise "test did not release Native transport"
+      end
+    end
+
+    call? = Keyword.get(opts, :tool_call?, true) and count == 1
+    stream_response(model, response_chunks(call?, count, []))
   end
 
   # Adds "openai:small-model", which has a 50,000-token window.

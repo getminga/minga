@@ -120,6 +120,20 @@ defmodule MingaAgent.Hooks.Dispatcher do
     dispatch(:pre_compact, hooks, payload_map, Keyword.put(opts, :veto_capable, true))
   end
 
+  @doc """
+  Runs all matching `PreBranchSwitch` hooks (veto-capable).
+
+  A veto cancels the move to another branch. When the user asked for a summary of the branch being left, the first module hook that returns `{:summary, text}` supplies it, and later hooks do not run.
+  """
+  @spec pre_branch_switch([Hook.t()], map()) ::
+          :ok | {:summary, String.t()} | {:error, Result.t()}
+  @spec pre_branch_switch([Hook.t()], map(), keyword()) ::
+          :ok | {:summary, String.t()} | {:error, Result.t()}
+  def pre_branch_switch(hooks, payload_map, opts \\ [])
+      when is_list(hooks) and is_map(payload_map) do
+    dispatch(:pre_branch_switch, hooks, payload_map, Keyword.put(opts, :veto_capable, true))
+  end
+
   @doc "Runs all matching `CompactFailed` hooks (notification-only)."
   @spec compact_failed([Hook.t()], map()) :: :ok
   @spec compact_failed([Hook.t()], map(), keyword()) :: :ok

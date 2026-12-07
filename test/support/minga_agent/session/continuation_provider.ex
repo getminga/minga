@@ -24,6 +24,12 @@ defmodule Minga.Test.SessionContinuationProvider do
           {:ok, MingaAgent.Compaction.summarize_fn()}
   def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
 
+  # `opts[:server_compaction]` is `{:ok, message}` or `{:error, reason}`; without it the route has no
+  # server compaction. Each request is reported as `{:server_compaction_request, messages}`.
+  @impl MingaAgent.Provider
+  @spec server_compactor(GenServer.server()) :: {:ok, function()} | {:error, :unsupported}
+  def server_compactor(pid), do: GenServer.call(pid, :server_compactor)
+
   @impl MingaAgent.Provider
   @spec continue(GenServer.server(), Request.t()) :: :ok
   def continue(pid, %Request{} = request), do: GenServer.call(pid, {:send_prompt, request})
@@ -58,6 +64,7 @@ defmodule Minga.Test.SessionContinuationProvider do
        requests: %{},
        model_result: Keyword.get(opts, :model_result, :ok),
        summary: Keyword.get(opts, :summary, "test summary"),
+       server_compaction: Keyword.get(opts, :server_compaction),
        # Scripted replies to successive prompts; once exhausted, every prompt is accepted.
        send_results: Keyword.get(opts, :send_results, []),
        system_prompt: Keyword.get(opts, :system_prompt)
@@ -78,6 +85,25 @@ defmodule Minga.Test.SessionContinuationProvider do
   @impl GenServer
   def handle_call({:set_model, _model}, _from, state),
     do: {:reply, state.model_result, state}
+
+  def handle_call(:server_compactor, _from, %{server_compaction: nil} = state),
+    do: {:reply, {:error, :unsupported}, state}
+
+  def handle_call(:server_compactor, _from, state) do
+    test_pid = state.test_pid
+    result = state.server_compaction
+
+    compact = fn messages ->
+      send(test_pid, {:server_compaction_request, messages})
+
+      case result do
+        {:ok, message} -> {:ok, message, 25, %{"input_tokens" => 40}}
+        {:error, _reason} = error -> error
+      end
+    end
+
+    {:reply, {:ok, compact}, state}
+  end
 
   def handle_call(:compaction_summarizer, _from, state) do
     test_pid = state.test_pid

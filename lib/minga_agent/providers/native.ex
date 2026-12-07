@@ -65,6 +65,7 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Providers.Native.LoopCtx
   alias MingaAgent.Providers.Native.OutputHydration
   alias MingaAgent.Providers.Native.ReqLLMAdapter
+  alias MingaAgent.Providers.Native.ServerCompaction
   alias MingaAgent.Providers.Native.SystemPrompt
   alias MingaAgent.Providers.Native.ToolResultBound
   alias MingaAgent.Providers.Native.UsageLimitSignal
@@ -229,6 +230,19 @@ defmodule MingaAgent.Providers.Native do
           {:ok, MingaAgent.Compaction.summarize_fn()} | {:error, term()}
   @impl MingaAgent.Provider
   def compaction_summarizer(pid), do: GenServer.call(pid, :compaction_summarizer)
+
+  @doc """
+  Returns the function that compacts the conversation on the provider's server, on routes that support it (`MingaAgent.Providers.Native.ServerCompaction`).
+
+  The function takes the stored history, converts it for this route as a turn does, and binds credentials and admission when it runs, so Session can run it in its own worker. Other routes answer `{:error, :unsupported}`.
+  """
+  @spec server_compactor(GenServer.server()) ::
+          {:ok,
+           ([ReqLLM.Message.t()] ->
+              {:ok, ReqLLM.Message.t(), non_neg_integer(), map()} | {:error, term()})}
+          | {:error, :unsupported}
+  @impl MingaAgent.Provider
+  def server_compactor(pid), do: GenServer.call(pid, :server_compactor)
 
   @impl MingaAgent.Provider
   @spec set_model(GenServer.server(), ModelSelection.t()) :: :ok | {:error, term()}
@@ -794,14 +808,6 @@ defmodule MingaAgent.Providers.Native do
   defp validate_file_capability(_selection, messages),
     do: ReqLLM.Provider.Defaults.validate_image_only_attachments(Context.new(messages))
 
-  @spec validate_readable_compaction(ModelSelection.t(), [ReqLLM.Message.t()]) ::
-          :ok | {:error, String.t()}
-  defp validate_readable_compaction(selection, messages) do
-    if PortableHistory.unreadable_compaction?(messages, selection),
-      do: {:error, PortableHistory.message(:unportable_compaction)},
-      else: :ok
-  end
-
   @spec validate_retained_history(Prefix.t(), [ReqLLM.Message.t()]) :: :ok | {:error, String.t()}
   defp validate_retained_history(%Prefix{identity: %{native_contract: :unknown}}, messages) do
     case PortableHistory.convert(messages, :retain) do
@@ -894,8 +900,7 @@ defmodule MingaAgent.Providers.Native do
     result =
       with :ok <- validate_tool_capability(preview.selection, preview.prefix.schemas),
            :ok <- validate_video_capability(preview.selection, messages),
-           :ok <- validate_file_capability(preview.selection, messages),
-           :ok <- validate_readable_compaction(preview.selection, messages) do
+           :ok <- validate_file_capability(preview.selection, messages) do
         validate_retained_history(preview.prefix, messages)
       end
 
@@ -1110,6 +1115,14 @@ defmodule MingaAgent.Providers.Native do
 
   def handle_call(:compaction_summarizer, _from, state),
     do: {:reply, {:ok, summary_client(state)}, state}
+
+  def handle_call(:server_compactor, _from, %{selection: %ModelSelection{} = selection} = state) do
+    if ServerCompaction.supported?(selection),
+      do: {:reply, {:ok, server_compaction_client(state)}, state},
+      else: {:reply, {:error, :unsupported}, state}
+  end
+
+  def handle_call(:server_compactor, _from, state), do: {:reply, {:error, :unsupported}, state}
 
   def handle_call({:set_model, %ModelSelection{}}, _from, %{prefix_preview: %{}} = state),
     do: {:reply, {:error, :prefix_transition_active}, state}
@@ -3366,7 +3379,53 @@ defmodule MingaAgent.Providers.Native do
 
   @spec summary_client(state()) :: Compaction.summarize_fn()
   defp summary_client(state) do
-    authentication = fn ->
+    ReqLLMAdapter.summary_client(
+      state.llm_client,
+      state.selection,
+      state.config,
+      request_authentication(state),
+      summary_request_opts(state)
+    )
+  end
+
+  # The stored history is converted for this route, as a turn converts it, and the route's
+  # tools are advertised so the request shares the turn's prefix.
+  @spec server_compaction_client(state()) :: ReqLLMAdapter.server_compact_fn()
+  defp server_compaction_client(state) do
+    selection = state.selection
+
+    tools =
+      case state.prefix_candidate do
+        %Prefix{} = prefix -> ReqLLMAdapter.advertised_tools(prefix)
+        :unknown -> []
+      end
+
+    compact =
+      ReqLLMAdapter.server_compaction_client(
+        state.llm_client,
+        selection,
+        state.config,
+        request_authentication(state),
+        tools,
+        summary_request_opts(state)
+      )
+
+    fn stored ->
+      messages =
+        stored
+        |> PortableHistory.for_model(selection)
+        |> Enum.map(&ReqLLMAdapter.request_message/1)
+
+      with {:ok, message, tokens, usage} <- compact.(messages) do
+        {:ok, PortableHistory.stamp(message, selection), tokens, usage}
+      end
+    end
+  end
+
+  # Credentials are bound when a side request runs, and refused when they changed since the turn.
+  @spec request_authentication(state()) :: (-> {:ok, keyword()} | {:error, term()})
+  defp request_authentication(state) do
+    fn ->
       with %Credentials.Binding{identity: expected} <- state.authentication,
            {:ok, binding} <-
              Credentials.bind_request(
@@ -3381,14 +3440,6 @@ defmodule MingaAgent.Providers.Native do
           {:error, {:portable_context_transition_required, :authentication_continuity_unknown}}
       end
     end
-
-    ReqLLMAdapter.summary_client(
-      state.llm_client,
-      state.selection,
-      state.config,
-      authentication,
-      summary_request_opts(state)
-    )
   end
 
   # A compaction summary is an isolated query: a contributed route gets a fresh `:summary` identity per request.
