@@ -37,6 +37,7 @@ defmodule MingaAgent.ToolApproval do
           args: map(),
           preview: preview(),
           offer: Offer.t(),
+          policy_generation: binary() | nil,
           reply_to: pid() | nil
         }
 
@@ -46,12 +47,13 @@ defmodule MingaAgent.ToolApproval do
             args: %{},
             preview: %Preview{kind: :args, summary: "", lines: []},
             offer: %Offer{},
+            policy_generation: nil,
             reply_to: nil
 
   @doc """
   Creates a pending approval with a structured preview card.
 
-  `:offer` is what the card offers (`MingaAgent.ToolApproval.Offer`); it defaults to the standard four decisions.
+  `:offer` is what the card offers (`MingaAgent.ToolApproval.Offer`); it defaults to the standard four decisions. `:policy_generation` is the sandbox policy generation a shell card was shown under (`MingaAgent.Tools.SandboxPolicy.generation/1`): an answer given after the sandbox settings changed is refused, and so is any trust it would grant.
   """
   @spec new(keyword()) :: t()
   def new(opts) do
@@ -64,6 +66,7 @@ defmodule MingaAgent.ToolApproval do
       args: args,
       preview: build_preview(name, args, Keyword.get(opts, :working_directory)),
       offer: Keyword.get_lazy(opts, :offer, &Offer.standard/0),
+      policy_generation: Keyword.get(opts, :policy_generation),
       reply_to: Keyword.get(opts, :reply_to)
     }
   end

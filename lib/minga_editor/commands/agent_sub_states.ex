@@ -481,6 +481,10 @@ defmodule MingaEditor.Commands.AgentSubStates do
   defp approval_failure_message(:decision_not_offered),
     do: "This approval does not offer that choice; no decision was applied"
 
+  defp approval_failure_message(:policy_changed),
+    do:
+      "The sandbox settings changed while this waited, so it was not run; the agent can ask again"
+
   defp approval_failure_message(reason) do
     Minga.Log.error(:agent, "[Agent] tool approval response failed: #{inspect(reason)}")
     "Tool approval failed: #{inspect(reason)}"

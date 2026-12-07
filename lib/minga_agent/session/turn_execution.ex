@@ -17,6 +17,7 @@ defmodule MingaAgent.Session.TurnExecution do
   alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
+  alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.SandboxPolicy.Access
 
   @typedoc "Execution mode, independent of whether a provider turn is active."
@@ -113,6 +114,7 @@ defmodule MingaAgent.Session.TurnExecution do
           mode: mode(),
           phase: phase(),
           trust_levels: %{String.t() => trust_scope()},
+          trust_generations: %{String.t() => SandboxPolicy.generation()},
           pending_auto_approvals: %{String.t() => trust_scope()},
           next_prompt_id: pos_integer(),
           steering_queue: [queued_input()],
@@ -125,6 +127,7 @@ defmodule MingaAgent.Session.TurnExecution do
   defstruct mode: :exec,
             phase: :idle,
             trust_levels: %{},
+            trust_generations: %{},
             pending_auto_approvals: %{},
             next_prompt_id: 1,
             steering_queue: [],
@@ -357,21 +360,32 @@ defmodule MingaAgent.Session.TurnExecution do
 
   def interrupt_question(%__MODULE__{}), do: :no_question
 
-  @doc "Resolves the matching pending approval and restores the active runtime phase."
-  @spec resolve_approval(t(), String.t(), approval_decision()) ::
+  @doc """
+  Resolves the matching pending approval and restores the active runtime phase.
+
+  `generation` is the current sandbox policy generation. A card shown under another generation is not resolved (`:policy_changed`) unless the answer is `:reject`: what it showed, and what it would grant, no longer describe the settings commands run under.
+  """
+  @spec resolve_approval(t(), String.t(), approval_decision(), SandboxPolicy.generation() | nil) ::
           {:ok, ToolApproval.t(), t()}
-          | {:error, :approval_not_found | :no_pending_approval | :decision_not_offered}
+          | {:error,
+             :approval_not_found | :no_pending_approval | :decision_not_offered | :policy_changed}
+  def resolve_approval(execution, approval_id, decision, generation \\ nil)
+
   def resolve_approval(
         %__MODULE__{
           phase: {:active, activity, %ToolApproval{} = approval, error}
         } = execution,
         approval_id,
-        decision
+        decision,
+        generation
       )
       when is_binary(approval_id) and is_atom(decision) do
     cond do
       approval.tool_call_id != approval_id ->
         {:error, :approval_not_found}
+
+      decision != :reject and approval.policy_generation not in [nil, generation] ->
+        {:error, :policy_changed}
 
       Offer.offered?(approval.offer, decision) ->
         resolve_matching_approval(execution, activity, approval, error, approval_id, decision)
@@ -381,7 +395,7 @@ defmodule MingaAgent.Session.TurnExecution do
     end
   end
 
-  def resolve_approval(%__MODULE__{}, _approval_id, _decision),
+  def resolve_approval(%__MODULE__{}, _approval_id, _decision, _generation),
     do: {:error, :no_pending_approval}
 
   @doc "Records a trusted approval, or rejects it outside an admitted turn."
@@ -1246,15 +1260,48 @@ defmodule MingaAgent.Session.TurnExecution do
   @spec put_trust(t(), String.t(), trust_scope()) :: t()
   def put_trust(%__MODULE__{} = execution, name, scope)
       when is_binary(name) and scope in [:session, :turn] do
-    %{execution | trust_levels: Map.put(execution.trust_levels, name, scope)}
+    %{
+      execution
+      | trust_levels: Map.put(execution.trust_levels, name, scope),
+        trust_generations: Map.delete(execution.trust_generations, name)
+    }
   end
 
   @doc "Removes one or all tool trust decisions."
   @spec revoke_trust(t(), String.t() | :all) :: t()
-  def revoke_trust(%__MODULE__{} = execution, :all), do: %{execution | trust_levels: %{}}
+  def revoke_trust(%__MODULE__{} = execution, :all),
+    do: %{execution | trust_levels: %{}, trust_generations: %{}}
 
-  def revoke_trust(%__MODULE__{} = execution, name) when is_binary(name),
-    do: %{execution | trust_levels: Map.delete(execution.trust_levels, name)}
+  def revoke_trust(%__MODULE__{} = execution, name) when is_binary(name) do
+    %{
+      execution
+      | trust_levels: Map.delete(execution.trust_levels, name),
+        trust_generations: Map.delete(execution.trust_generations, name)
+    }
+  end
+
+  @doc """
+  Drops every trust grant made under another sandbox policy generation: shell trust rules and exact-command shell trust. The next matching command asks again. Grants that record no generation are kept.
+  """
+  @spec expire_trust(t(), SandboxPolicy.generation()) :: t()
+  def expire_trust(%__MODULE__{} = execution, generation) when is_binary(generation) do
+    stale =
+      for {key, granted} <- execution.trust_generations, granted != generation, do: key
+
+    %{
+      execution
+      | trust_levels: Map.drop(execution.trust_levels, stale),
+        trust_generations: Map.drop(execution.trust_generations, stale)
+    }
+  end
+
+  @spec put_bound_trust(t(), String.t(), trust_scope(), SandboxPolicy.generation() | nil) :: t()
+  defp put_bound_trust(execution, key, scope, nil), do: put_trust(execution, key, scope)
+
+  defp put_bound_trust(execution, key, scope, generation) do
+    execution = put_trust(execution, key, scope)
+    %{execution | trust_generations: Map.put(execution.trust_generations, key, generation)}
+  end
 
   @doc "Returns all current tool trust decisions."
   @spec trust_levels(t()) :: %{String.t() => trust_scope()}
@@ -1390,17 +1437,29 @@ defmodule MingaAgent.Session.TurnExecution do
   end
 
   @spec maybe_put_decision_trust(t(), ToolApproval.t(), approval_decision()) :: t()
+  # A shell card's grants are bound to the sandbox policy generation it was shown under.
   defp maybe_put_decision_trust(execution, approval, :approve_session),
-    do: put_trust(execution, approval_trust_key(approval), :session)
+    do:
+      put_bound_trust(
+        execution,
+        approval_trust_key(approval),
+        :session,
+        approval.policy_generation
+      )
 
   defp maybe_put_decision_trust(execution, approval, :approve_turn),
-    do: put_trust(execution, approval_trust_key(approval), :turn)
+    do:
+      put_bound_trust(execution, approval_trust_key(approval), :turn, approval.policy_generation)
 
   # A rule is granted exactly as the card showed it. "Always for this project" also trusts it for this session:
   # the Session saves it to the project's rules file.
-  defp maybe_put_decision_trust(execution, %ToolApproval{offer: offer}, decision)
+  defp maybe_put_decision_trust(execution, %ToolApproval{offer: offer} = approval, decision)
        when decision in [:approve_rule_session, :approve_rule_project] do
-    Enum.reduce(offer.rules, execution, &put_trust(&2, Rule.to_key(&1), :session))
+    Enum.reduce(
+      offer.rules,
+      execution,
+      &put_bound_trust(&2, Rule.to_key(&1), :session, approval.policy_generation)
+    )
   end
 
   defp maybe_put_decision_trust(execution, _approval, _decision), do: execution

@@ -939,6 +939,7 @@ defmodule MingaAgent.Session do
           | :approval_not_found
           | :no_pending_approval
           | :decision_not_offered
+          | :policy_changed
   @typep approval_resolution :: {state(), ToolApproval.t(), approval_decision()}
   @typep approval_retirement ::
            {state(), ToolApproval.t(), approval_decision() | :approval_timeout | :interrupted}
@@ -7153,7 +7154,12 @@ defmodule MingaAgent.Session do
        ) do
     with :ok <- validate_approval_liveness(state, approval_id),
          {:ok, approval, execution} <-
-           TurnExecution.resolve_approval(state.turn_execution, approval_id, decision) do
+           TurnExecution.resolve_approval(
+             state.turn_execution,
+             approval_id,
+             decision,
+             policy_generation(state)
+           ) do
       state =
         {state, approval, decision}
         |> approve_prepared_invocation()
@@ -7174,6 +7180,9 @@ defmodule MingaAgent.Session do
       {:error, :decision_not_offered} ->
         {:reply, {:error, :decision_not_offered}, state}
 
+      {:error, :policy_changed} ->
+        {:reply, {:error, :policy_changed}, refuse_stale_policy_approval(state, target)}
+
       {:error, :no_pending_approval} ->
         Minga.Log.warning(:agent, "[Session] respond_to_approval called with no pending approval")
         {:reply, {:error, :no_pending_approval}, state}
@@ -7190,6 +7199,38 @@ defmodule MingaAgent.Session do
 
   defp handle_approval_response(%ApprovalTarget{}, _decision, state),
     do: {:reply, {:error, :stale_request}, state}
+
+  @policy_changed_message "Not run: the sandbox settings changed while this command waited for approval. " <>
+                            "Call shell again to be asked under the current settings."
+
+  # The card was shown under other sandbox settings, so neither its approval nor any trust it offered stands.
+  # The call is denied with a reason the model can act on; calling shell again shows a card for the current settings.
+  @spec refuse_stale_policy_approval(state(), approval_target()) :: state()
+  defp refuse_stale_policy_approval(state, %ApprovalTarget{tool_call_id: approval_id} = target) do
+    {:ok, approval, execution} =
+      TurnExecution.resolve_approval(state.turn_execution, approval_id, :reject)
+
+    {state, approval, :reject} = approve_prepared_invocation({state, approval, :reject})
+
+    send(
+      approval.reply_to,
+      {:tool_approval_response, approval.tool_call_id, {:reject, @policy_changed_message}}
+    )
+
+    state =
+      {state, approval, :reject}
+      |> record_approval_resolution()
+      |> maybe_append_approval_rejection()
+      |> append_system_message(
+        "The sandbox settings changed while #{approval.name} waited, so the card no longer applied.",
+        :info
+      )
+      |> notify_messages_changed()
+      |> broadcast({:approval_resolved, target, :reject})
+      |> announce_display_status(execution)
+
+    %{state | turn_execution: execution}
+  end
 
   @spec validate_approval_liveness(state(), String.t()) ::
           :ok | {:error, :approval_not_found}
@@ -8181,6 +8222,7 @@ defmodule MingaAgent.Session do
   defp handle_provider_event(%Event.ToolApproval{} = event, state) do
     case validate_approval_liveness(state, event.tool_call_id) do
       :ok ->
+        {state, generation} = expire_stale_shell_trust(state, event)
         {rule_context, offer} = approval_terms(state, event)
 
         case {TurnExecution.error(state.turn_execution),
@@ -8190,7 +8232,7 @@ defmodule MingaAgent.Session do
             broadcast(state, {:approval_rejected, event.tool_call_id, event.name, message})
 
           {nil, nil} ->
-            request_tool_approval(event, offer, forget_sandbox_denial(state, event))
+            request_tool_approval(event, {offer, generation}, forget_sandbox_denial(state, event))
 
           {nil, scope} ->
             auto_approve_tool(event, state, scope)
@@ -8463,7 +8505,11 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec request_tool_approval(Event.ToolApproval.t(), Offer.t(), state()) :: state()
+  @spec request_tool_approval(
+          Event.ToolApproval.t(),
+          {Offer.t(), SandboxPolicy.generation() | nil},
+          state()
+        ) :: state()
   defp request_tool_approval(
          event,
          _offer,
@@ -8477,7 +8523,7 @@ defmodule MingaAgent.Session do
     broadcast(state, {:approval_rejected, event.tool_call_id, event.name, message})
   end
 
-  defp request_tool_approval(event, offer, state) do
+  defp request_tool_approval(event, {offer, generation}, state) do
     approval =
       ToolApproval.new(
         tool_call_id: event.tool_call_id,
@@ -8485,7 +8531,8 @@ defmodule MingaAgent.Session do
         args: event.args,
         reply_to: event.reply_to,
         working_directory: event.working_directory,
-        offer: offer
+        offer: offer,
+        policy_generation: generation
       )
 
     case TurnExecution.request_approval(state.turn_execution, approval) do
@@ -8501,6 +8548,28 @@ defmodule MingaAgent.Session do
       :rejected ->
         reject_pending_approval(approval)
         state
+    end
+  end
+
+  # Shell trust is bound to the sandbox settings it was granted under (#5234 AC 6). Before a shell command is
+  # matched against trust, grants made under other settings are dropped, so it asks again. Project rules on disk
+  # stay, and are matched against the current settings on every use.
+  @spec expire_stale_shell_trust(state(), Event.ToolApproval.t()) ::
+          {state(), SandboxPolicy.generation() | nil}
+  defp expire_stale_shell_trust(state, %Event.ToolApproval{name: "shell"}) do
+    generation = policy_generation(state)
+    execution = TurnExecution.expire_trust(state.turn_execution, generation)
+    {%{state | turn_execution: execution}, generation}
+  end
+
+  defp expire_stale_shell_trust(state, _event), do: {state, nil}
+
+  # Settings that cannot be read match no earlier grant, so nothing granted under known settings is reused.
+  @spec policy_generation(state()) :: SandboxPolicy.generation()
+  defp policy_generation(state) do
+    case Options.read_versioned(state.tool_authority.options, SandboxPolicy.generation_options()) do
+      {:ok, values, _stamp} -> SandboxPolicy.generation(values)
+      {:error, _unavailable} -> :crypto.strong_rand_bytes(32)
     end
   end
 

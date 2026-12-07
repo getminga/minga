@@ -117,6 +117,20 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     credential_env_vars: :agent_sandbox_credential_env_vars
   }
 
+  # Every setting a command's confinement, or whether it may run unconfined, is derived from.
+  @generation_options Enum.sort(
+                        [
+                          :agent_sandbox_enabled,
+                          :agent_sandbox_fail_if_unavailable,
+                          :agent_allow_unsandboxed_commands,
+                          :agent_sandbox_allow_all_unix_sockets,
+                          :agent_sandbox_allow_local_binding
+                        ] ++ Map.values(@settings_keys)
+                      )
+
+  @typedoc "Names the sandbox settings a grant was made under. Two equal generations mean the same settings."
+  @type generation :: binary()
+
   @enforce_keys [:workspace]
   defstruct [
     :workspace,
@@ -225,6 +239,23 @@ defmodule MingaAgent.Tools.SandboxPolicy do
       | allow_network: policy.allow_network or network,
         allow_write: Enum.uniq(policy.allow_write ++ paths)
     }
+  end
+
+  @doc """
+  The options a policy generation is computed from: `:agent_sandbox_enabled`, `:agent_sandbox_fail_if_unavailable`, `:agent_allow_unsandboxed_commands` and every other setting the sandbox is derived from.
+  """
+  @spec generation_options() :: [atom(), ...]
+  def generation_options, do: @generation_options
+
+  @doc """
+  The policy generation for these option values (a map with the keys of `generation_options/0`; a missing key counts as unset).
+
+  A shell trust grant records the generation it was made under, and any change to these settings gives a different generation, so the grant no longer applies and the next matching command asks again.
+  """
+  @spec generation(map()) :: generation()
+  def generation(values) when is_map(values) do
+    settings = Enum.map(@generation_options, &{&1, Map.get(values, &1)})
+    :crypto.hash(:sha256, :erlang.term_to_binary(settings, [:deterministic]))
   end
 
   @doc """

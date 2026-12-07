@@ -192,6 +192,8 @@ A rule is a program and its subcommand (`git push`, `gh pr`, `cargo build`, `npm
 
 Minga offers no rule for a command it can't account for: one that uses `$`, backticks, redirection, a subshell, a background `&`, a glob or brace in the program or subcommand, or a runner such as `sudo`, `env`, `xargs` or `timeout`. That command gets the standard card, where **Always for this session** and **This turn** trust only that exact command.
 
+Trust for shell commands is tied to the sandbox settings it was granted under. When any of them changes mid-session (turning the sandbox on or off, `:agent_sandbox_fail_if_unavailable`, `:agent_allow_unsandboxed_commands`, `:agent_sandbox_allow_local_binding`, the Unix socket settings or any path list above), session rules and exact-command trust for shell are dropped, so the next matching command asks again, and a card still waiting is not run if you answer it: the agent is told to ask again. Rules saved for the project stay, and are checked against the current settings every time they are used.
+
 `/trust list` shows what is trusted, numbered, with the project's saved rules marked. `/trust revoke <number>` removes one, and `/trust clear` clears the session's trust but keeps the project's rules.
 
 ### Rules saved for a project

@@ -286,6 +286,103 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
     end
   end
 
+  describe "grants are bound to the sandbox settings they were made under" do
+    test "changing a sandbox setting drops a Trust like this grant, so the next matching command asks",
+         context do
+      session =
+        start_session(context,
+          tool_calls: [
+            shell("echo one", "call-1", network()),
+            shell("echo two", "call-2", network()),
+            shell("printf hold", "call-3", network()),
+            shell("echo three", "call-4", network())
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      first = await_card(session)
+      assert :ok = Session.respond_to_approval(session, first.target, :approve_rule_session)
+
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
+                     @timeout
+
+      # A card holds the turn while a sandbox setting changes; denying it is allowed under any settings.
+      hold = await_card(session)
+      assert hold.target.tool_call_id == "call-3"
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_sandbox_allow_local_binding, true)
+
+      assert :ok = Session.respond_to_approval(session, hold.target, :reject)
+
+      again = await_card(session)
+      assert again.target.tool_call_id == "call-4"
+      assert again.offer.rule_text == "`echo` with network"
+
+      rule = Rule.new(["echo"], %Access{network: true})
+      refute Map.has_key?(Session.list_tool_trust(session), Rule.to_key(rule))
+      assert :ok = Session.respond_to_approval(session, again.target, :reject)
+    end
+
+    test "changing a sandbox setting drops exact-command trust for shell", context do
+      command = "echo $HOME"
+
+      session =
+        start_session(context,
+          tool_calls: [
+            shell(command, "call-1", network()),
+            shell(command, "call-2", network()),
+            shell("printf hold", "call-3", network()),
+            shell(command, "call-4", network())
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "fetch")
+      first = await_card(session)
+      assert :ok = Session.respond_to_approval(session, first.target, :approve_session)
+
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
+                     @timeout
+
+      hold = await_card(session)
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_sandbox_deny_write, ["~/.cache"])
+
+      assert :ok = Session.respond_to_approval(session, hold.target, :reject)
+
+      again = await_card(session)
+      assert again.target.tool_call_id == "call-4"
+      assert :ok = Session.respond_to_approval(session, again.target, :reject)
+    end
+
+    test "a card answered after the settings changed is refused, and the command is not run",
+         context do
+      marker = Path.join(context.project, "ran.txt")
+
+      session =
+        start_session(context,
+          tool_calls: [shell("touch ran.txt", "prefix-call", network())]
+        )
+
+      assert :ok = Session.send_prompt(session, "run")
+      card = await_card(session)
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_allow_unsandboxed_commands, false)
+
+      assert {:error, :policy_changed} =
+               Session.respond_to_approval(session, card.target, :approve_rule_session)
+
+      await_done(session, "shell")
+      refute File.exists?(marker)
+      assert Session.list_tool_trust(session) == %{}
+
+      text = Enum.map_join(saved_tool_result(context, session).content, "", & &1.text)
+      assert text =~ "sandbox settings changed"
+    end
+  end
+
   describe "a command the sandbox denied" do
     test "tells the model how to ask, and the card for its rerun says the sandbox blocked it",
          context do
