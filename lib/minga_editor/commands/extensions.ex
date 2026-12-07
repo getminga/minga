@@ -29,8 +29,11 @@ defmodule MingaEditor.Commands.Extensions do
                            "### Local path extensions\n"
                          ])
 
+                       [loading_intro, _syntax_examples] =
+                         String.split(loading, "\n```elixir\n", parts: 2)
+
                        "# Optional extensions\n" <>
-                         optional <> "## Loading extensions\n" <> loading
+                         optional <> "## Loading extensions\n" <> loading_intro
                      )
 
   @spec browse_documented(state()) :: state()

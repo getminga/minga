@@ -32,6 +32,10 @@ defmodule MingaEditor.UI.Picker.ExtensionListSourceTest do
     assert content =~ "extension :minga_git_extended, git:"
     assert content =~ "## Loading extensions"
     assert content =~ "local paths, git repositories, and Hex packages"
+    refute content =~ "extension :minga_todo"
+    refute content =~ "extension :minga_snippets"
+    refute content =~ "extension :minga_tools"
+    refute content =~ "extension :minga_org,"
 
     send_keys_sync(ctx, "q")
     assert active_window_buffer(ctx) == ctx.buffer

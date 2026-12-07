@@ -1344,7 +1344,7 @@ end
 
 ### Loading extensions
 
-Extensions can be loaded from three sources: local paths, git repositories, and Hex packages. Declare them in your config file:
+Extensions can be loaded from three sources: local paths, git repositories, and Hex packages. Declare them in your config file.
 
 ```elixir
 # ~/.config/minga/config.exs
