@@ -52,7 +52,9 @@ defmodule MingaAgent.Tools.SubagentWorktreeHeavyTest do
     assert reason =~ "Commit or stash"
     assert reason =~ "HEAD"
     assert File.read!(Path.join(root, "README.md")) == "unsaved root\n"
-    assert worktree_paths(root) == [root]
+    # Git reports the resolved path, which differs from `root` when the temp dir
+    # sits behind a symlink, as it does on macOS.
+    assert worktree_paths(root) == git_lines(root, ["rev-parse", "--show-toplevel"])
   end
 
   test "worktree isolation does not auto-approve a gated native write", %{tmp_dir: dir} do
