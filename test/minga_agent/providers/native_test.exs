@@ -2158,7 +2158,8 @@ defmodule MingaAgent.Providers.NativeTest do
       file_changed = Enum.find(events, &match?(%Event.ToolFileChanged{}, &1))
       assert file_changed != nil
 
-      # The change names the file by its real path; on macOS the temp directory sits behind the /var -> /private/var link.
+      # The change names the file by its real path.
+      # On macOS the temp directory sits behind the /var -> /private/var link.
       assert file_changed.path == Path.join(File.cd!(dir, &File.cwd!/0), path)
       assert file_changed.before_content == "delete me"
       assert file_changed.after_content == :absent
