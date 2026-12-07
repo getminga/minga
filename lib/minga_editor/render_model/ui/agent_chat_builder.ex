@@ -88,7 +88,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     panel = agent_ui.panel
 
     projection = ctx.prompt.projection
-    prompt_text = Enum.join(projection.lines, "\n")
+    # Image markers are private-use characters; the semantic text carries their labels,
+    # as the composer draws them, so no frontend ever receives a marker.
+    prompt_text =
+      MingaAgent.DraftImages.labelled(
+        agent_ui.panel.draft_images,
+        Enum.join(projection.lines, "\n")
+      )
+
     {cursor_line, cursor_col} = projection.cursor
     visible_rows = projection.visible_rows
 
