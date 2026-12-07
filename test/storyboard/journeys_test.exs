@@ -34,7 +34,7 @@ defmodule Minga.Storyboard.JourneysTest do
       steps: [
         %{key: "SPC (pause)", to: "edit.whichkey.leader", press: nil},
         %{key: "esc", to: "edit.plain", press: nil},
-        %{key: "v", to: "edit.visual", press: nil},
+        %{key: "v l l l l", to: "edit.visual", press: nil},
         %{key: "esc", to: "edit.plain", press: nil}
       ]
     }

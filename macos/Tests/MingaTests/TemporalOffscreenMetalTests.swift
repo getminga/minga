@@ -2201,6 +2201,78 @@ struct TemporalOffscreenMetalTests {
         }
     }
 
+    @Test("gutter numbers match the source font's cell placement and baseline with spaced rows")
+    @MainActor
+    func gutterNumbersAlignWithSourceText() async throws {
+        guard let (device, queue) = requireDevice() else { return }
+        let scale: Float = 2
+        let cols: UInt16 = 24, rowCount: UInt16 = 3
+        let ink = Self.expectedColor(0xFFFFFF)
+
+        for fontSize in [CGFloat(13), 19] {
+            for spacing in [Float(1), 1.5] {
+                let fontManager = FontManager(name: "Menlo", size: fontSize, scale: CGFloat(scale))
+                let cellPx = Float(fontManager.cellWidth) * scale
+                let pitchPx = Float(fontManager.cellHeight) * spacing * scale
+                let width = Int(ceil(Float(cols) * cellPx + Float(CoreTextMetalRenderer.gutterPixelPaddingPt) * scale))
+                let height = Int(ceil(Float(rowCount) * pitchPx))
+                var frameState = FrameState(cols: cols, rows: rowCount)
+                frameState.defaultBg = Self.neutral
+                frameState.totalLineCount = UInt32(rowCount)
+                frameState.lineSpacing = spacing
+                frameState.gutterColors.fg = 0xFFFFFF
+                let theme = ThemeColors()
+                theme.editorFgRGB = 0xFFFFFF
+                let numbers = self.gutter(windowId: 1, cols: cols, rows: rowCount)
+                let rows = (0..<Int(rowCount)).map { row in
+                    GUIVisualRow(kind: .normal, rowId: UInt64(row + 1), bufLine: UInt32(row),
+                                 contentHash: UInt32(row + 1), text: String(row + 1), spans: [])
+                }
+                let content = try windowWithGutter(windowId: 1, rows: rows)
+                let waiter = PresentationWaiter()
+                var factories = nativeTestFactories()
+                factories.reportFailure = { waiter.fail($0) }
+                let renderer = try #require(makeRenderer(factories: factories, fontManager: fontManager))
+                let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
+                let drawable = ReadbackDrawable(texture: texture)
+                let outcome = await waiter.awaitOutcome {
+                    renderer.render(frameState: frameState, fontManager: fontManager, cursorBlinkVisible: false,
+                        windowContents: [1: content], windowGutters: [1: numbers], themeColors: theme,
+                        drawableProvider: { drawable }, viewportSize: CGSize(width: width, height: height),
+                        contentScale: scale, onPresented: { waiter.succeed($0) })
+                }
+                guard case .presented = outcome else {
+                    Issue.record("gutter frame did not present: \(outcome)")
+                    return
+                }
+                let image = try #require(await OffscreenReadback.read(texture: texture, queue: queue))
+                let marginPx = Float(CoreTextMetalRenderer.gutterLeftMarginPt) * scale
+                let numberX = marginPx + Float(numbers.lineNumberWidth - 2) * cellPx
+                let textX = Float(numbers.lineNumberWidth + numbers.signColWidth) * cellPx + Float(CoreTextMetalRenderer.gutterPixelPaddingPt) * scale
+                func inkBounds(at x: Float, row: Int) -> CGRect? {
+                    var bounds = CGRect.null
+                    for y in Int(floor(Float(row) * pitchPx))..<min(height, Int(ceil(Float(row + 1) * pitchPx))) {
+                        for column in max(0, Int(floor(x)) - 1)..<min(width, Int(ceil(x + cellPx)) + 1) {
+                            if image.pixel(x: column, y: y).rgbDistanceSquared(to: ink) < 0.05 {
+                                bounds = bounds.union(CGRect(x: column, y: y, width: 1, height: 1))
+                            }
+                        }
+                    }
+                    return bounds.isNull ? nil : bounds
+                }
+                // The non-current rows draw the identical digit in the same regular editor face, once in the gutter and once as source text.
+                for row in 1..<Int(rowCount) {
+                    let number = try #require(inkBounds(at: numberX, row: row))
+                    let text = try #require(inkBounds(at: textX, row: row))
+                    #expect(abs(number.minY - text.minY) <= 1 && abs(number.maxY - text.maxY) <= 1,
+                            "font \(fontSize), spacing \(spacing), row \(row): number \(number) and source \(text) have different baselines")
+                    #expect(abs(number.width - text.width) <= 1)
+                    #expect(abs((number.minX - CGFloat(numberX)) - (text.minX - CGFloat(textX))) <= 1)
+                }
+            }
+        }
+    }
+
     // MARK: 4. Cursor blink toggles only the cursor ROI.
 
     @Test("cursor blink toggles only the cursor region of interest")
