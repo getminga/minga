@@ -1455,7 +1455,9 @@ struct AgentChatViewTests {
         #expect(strings.contains("Network access"))
         #expect(strings.contains("Why: read the pull request"))
 
-        let buttons = body.findAll(ViewType.Button.self)
+        // Only the card's own controls: the composer below it has buttons of its own.
+        let card = try body.find(AgentApprovalCard.self)
+        let buttons = card.findAll(ViewType.Button.self)
         let titles = buttons.compactMap { try? $0.labelView().text().string() }
         // The labels are drawn verbatim, backticks included, in the BEAM's order.
         #expect(titles == ["[y] Approve once", "[l] Trust `gh pr view` with network for this session", "[a] Always for this project", "[n] Deny"])
