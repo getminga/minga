@@ -55,7 +55,7 @@ defmodule MingaAgent.ShellRules do
   @unclassifiable_programs MapSet.new(@runners ++ @state_builtins)
 
   @shells ~w(bash sh zsh)
-  @shell_dirs ["", "/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
+  @shell_dirs ["/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
   @script_flags ["-c", "-lc"]
   @max_wrapper_depth 3
 
