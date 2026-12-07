@@ -1917,6 +1917,9 @@ func fileTreeRowMuted(row protocol.FileTreeRow) bool {
 func (m Model) renderEmptyFolder(lines []string, empty generated.EmptyList, width int, height int) []string {
 	theme := m.palette()
 	colors := m.treeEmptyListColors()
+	hint := lipgloss.NewStyle().Background(theme.TreeSurface()).Foreground(theme.TreeMutedText())
+	close := m.zones.Mark(zoneIDFileTreeClose, hint.Render("q close"))
+	lines = append(lines, hint.Width(width).Render(gap(emptyStateInset)+close))
 	lines = append(lines, emptyListHeader(empty, width, colors, theme)...)
 	for index, row := range emptyListActions(empty, width, colors) {
 		lines = append(lines, m.zones.Mark(zoneIDEmptyListAction(index), row))

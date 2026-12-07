@@ -198,7 +198,7 @@ func TestCleanTreeKeepsCompleteActionsInNarrowAndWidePanels(t *testing.T) {
 	}
 }
 
-func TestEmptyFolderDrawsItsNextStepsInTheTreesOwnKeys(t *testing.T) {
+func TestFileTreeEmptyFolderDrawsItsNextStepsInTheTreesOwnKeys(t *testing.T) {
 	model := New(80, 24, nil)
 	empty := generated.EmptyList{
 		Title:   "notes/ is empty.",
@@ -206,10 +206,13 @@ func TestEmptyFolderDrawsItsNextStepsInTheTreesOwnKeys(t *testing.T) {
 		Actions: []generated.EmptyListAction{{ID: "tree_new_file", Key: "a", Label: "New file"}, {ID: "tree_new_folder", Key: "A", Label: "New folder"}},
 	}
 
-	text := strings.Join(stripLines(model.renderEmptyFolder(nil, empty, 40, 12)), "\n")
-	for _, want := range []string{"notes/ is empty.", "Make the first file or folder here.", "New file", "New folder"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("empty folder is missing %q:\n%s", want, text)
+	for _, width := range []int{20, 40} {
+		text := strings.Join(stripLines(model.renderEmptyFolder(nil, empty, width, 12)), "\n")
+		words := strings.Join(strings.Fields(text), " ")
+		for _, want := range []string{"q close", "notes/ is empty.", "Make the first file or folder here.", "a New file", "A New folder"} {
+			if !strings.Contains(words, want) {
+				t.Fatalf("width %d: empty folder is missing %q:\n%s", width, want, text)
+			}
 		}
 	}
 }

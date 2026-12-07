@@ -126,6 +126,30 @@ func TestPublishedSidebarCannotOpenFileBehindNewModal(t *testing.T) {
 	}
 }
 
+func TestFileTreeEmptyCloseAndCreationUsePublishedGeneration(t *testing.T) {
+	for _, size := range [][2]uint16{{80, 24}, {120, 40}} {
+		out := make(chan []byte, 16)
+		model := New(size[0], size[1], out)
+		model.chrome[generated.OPGuiFileTree] = protocol.ChromePayload{Tree: protocol.FileTree{
+			Visible: true, Status: 2, Generation: 7, Width: 20,
+			Empty: &generated.EmptyList{Title: "notes/ is empty.", Why: "Make the first file or folder here.",
+				Actions: []generated.EmptyListAction{{ID: "tree_new_file", Key: "a", Label: "New file"}, {ID: "tree_new_folder", Key: "A", Label: "New folder"}}},
+		}}
+		model = applyTo(t, model)
+		shown := model.View()
+		for _, target := range []struct{ zone, command string }{
+			{zoneIDFileTreeClose, "tree_close:7"},
+			{zoneIDEmptyListAction(0), "tree_empty_action:7:tree_new_file"},
+			{zoneIDEmptyListAction(1), "tree_empty_action:7:tree_new_folder"},
+		} {
+			click := clickAt(waitForZone(t, model, target.zone))
+			drainOutboundPackets(out)
+			model = updateSidebarPointer(model, shown, click)
+			assertSidebarPointerPackets(t, out, protocol.EncodeGUIExecuteCommand(target.command))
+		}
+	}
+}
+
 func sidebarHover(model Model) Model {
 	model.chrome[generated.OPGuiHoverPopup] = protocol.ChromePayload{Hover: protocol.HoverPopup{
 		Visible: true, Lines: []protocol.RichLine{{Segments: []protocol.RichSegment{{Text: "plain hover body"}}}},

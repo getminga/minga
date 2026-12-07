@@ -252,14 +252,23 @@ func TestNativeFileTreeEntryCommitOwner(t *testing.T) {
 	ui.update(&f, empty)
 	action := ui.emptyRows[0].Child().(*gtk.Button)
 	action.Emit("clicked")
-	if len(packets) != 6 || !bytes.Equal(packets[5], protocol.EncodeGUIExecuteCommand("tree_new_file")) {
+	if len(packets) != 6 || !bytes.Equal(packets[5], protocol.EncodeGUIExecuteCommand("tree_empty_action:8:tree_new_file")) {
 		t.Fatalf("authored empty action did not dispatch: %x", packets)
+	}
+	close, ok := ui.header.LastChild().(*gtk.Button)
+	if !ok || close.Label() != "q close" {
+		t.Fatal("empty tree must teach q in its native close button")
+	}
+	close.Emit("clicked")
+	if len(packets) != 7 || !bytes.Equal(packets[6], protocol.EncodeGUIExecuteCommand("tree_close:8")) {
+		t.Fatalf("header close did not use the presented generation: %x", packets)
 	}
 	loading := protocol.FileTree{Visible: true, Status: fileTreeLoading, Generation: 9}
 	f.scene.chrome[generated.OPGuiFileTree] = protocol.ChromePayload{Tree: loading}
 	ui.update(&f, loading)
 	action.Emit("clicked")
-	if len(packets) != 6 || ui.list.FirstChild() == nil || ui.list.FirstChild().(*gtk.ListBoxRow).Child().(*gtk.Label).Text() != "Loading files…" {
+	close.Emit("clicked")
+	if len(packets) != 7 || ui.list.FirstChild() == nil || ui.list.FirstChild().(*gtk.ListBoxRow).Child().(*gtk.Label).Text() != "Loading files…" {
 		t.Fatal("loading retained stale empty action or failed to present state")
 	}
 	failure := protocol.FileTree{Visible: true, Status: fileTreeError, Generation: 9, Error: "Folder unavailable"}

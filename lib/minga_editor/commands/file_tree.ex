@@ -52,9 +52,16 @@ defmodule MingaEditor.Commands.FileTree do
     file_tree = file_tree_state(state)
 
     case FileTreeState.tree(file_tree) do
-      nil -> open(state)
-      %FileTree{} when file_tree.visibility == :hidden -> show_tree(state)
-      %FileTree{} -> hide_tree(state)
+      nil ->
+        open(state)
+
+      %FileTree{} when file_tree.visibility == :hidden ->
+        show_tree(state)
+
+      %FileTree{} ->
+        if SidebarWorkflow.active_id(state) == "file_tree",
+          do: dismiss(state),
+          else: focus_visible_tree(state)
     end
   end
 
@@ -108,17 +115,19 @@ defmodule MingaEditor.Commands.FileTree do
     |> Layout.invalidate()
   end
 
-  # Hides the sidebar without tearing down the tree. The backing buffer keeps
-  # running and watched directories stay registered so the model stays fresh and
-  # ready to re-show instantly (#2626).
-  @spec hide_tree(state()) :: state()
-  defp hide_tree(state) do
-    scope = restore_scope(state)
-    state = update_file_tree(state, &FileTreeState.hide/1)
-    workspace = State.set_keymap_scope(state.workspace, scope)
-    state = %{state | workspace: workspace}
+  @doc "Dismisses the visible tree without retiring its resident data, selection or watchers."
+  @spec dismiss(state()) :: state()
+  def dismiss(%{workspace: %{file_tree: %FileTreeState{visibility: :hidden}}} = state),
+    do: state
 
-    state |> SidebarWorkflow.select(nil) |> Layout.invalidate()
+  def dismiss(state) do
+    state = state |> leave_focus() |> update_file_tree(&FileTreeState.hide/1)
+
+    if SidebarWorkflow.active_id(state) == "file_tree" do
+      state |> SidebarWorkflow.select(nil) |> Layout.invalidate()
+    else
+      state
+    end
   end
 
   @spec restore_scope(state()) :: atom()
@@ -757,13 +766,15 @@ defmodule MingaEditor.Commands.FileTree do
       _ -> :ok
     end
 
-    scope = restore_scope(state)
-
+    state = leave_focus(state)
     state = update_file_tree(state, &FileTreeState.close/1)
     state = FileTreeFreshness.synchronize_watchers(state)
-    workspace = State.set_keymap_scope(state.workspace, scope)
-    state = %{state | workspace: workspace}
-    SidebarWorkflow.select(state, nil)
+
+    if SidebarWorkflow.active_id(state) == "file_tree" do
+      state |> SidebarWorkflow.select(nil) |> Layout.invalidate()
+    else
+      state
+    end
   end
 
   # ── Private helpers ───────────────────────────────────────────────────────
@@ -1312,7 +1323,7 @@ defmodule MingaEditor.Commands.FileTree do
     execute: &toggle_help/1
   )
 
-  command(:tree_close, "Close file tree", requires_buffer: false, execute: &close/1)
+  command(:tree_close, "Close file tree", requires_buffer: false, execute: &dismiss/1)
 
   command(:tree_collapse_all, "Collapse all directories in tree",
     requires_buffer: false,

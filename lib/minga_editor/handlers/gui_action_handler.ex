@@ -38,6 +38,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.GitStatus.TUIState
   alias MingaEditor.UI.Prompt.GitDiscardConfirm
   alias MingaEditor.GuiSearchWorkflow
+  alias MingaEditor.FileTree.EmptyFolder
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Commands
   alias MingaEditor.Commands.BufferManagement
@@ -61,6 +62,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.Windows
@@ -616,6 +618,31 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          {section, ""} when section in 0..3 <- Integer.parse(section_text),
          %Git.StatusEntry{path: ^path} <- GitStatusPanel.entry(panel, panel_id, path, section) do
       Commands.Helpers.force_clipboard_sync(state, path)
+    else
+      _stale -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "tree_close:" <> target}) do
+    with {generation, ""} <- Integer.parse(target),
+         "file_tree" <- SidebarWorkflow.active_id(state),
+         ^generation <- FileTreeState.presentation_generation(state.workspace.file_tree) do
+      Commands.FileTree.dismiss(state)
+    else
+      _stale -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "tree_empty_action:" <> target}) do
+    file_tree = state.workspace.file_tree
+
+    with [generation_text, action] <- String.split(target, ":", parts: 2),
+         {generation, ""} <- Integer.parse(generation_text),
+         "file_tree" <- SidebarWorkflow.active_id(state),
+         ^generation <- FileTreeState.presentation_generation(file_tree),
+         :empty <- FileTreeState.status(file_tree),
+         {:ok, command} <- EmptyFolder.fetch_command(action) do
+      Commands.execute(state, command)
     else
       _stale -> state
     end

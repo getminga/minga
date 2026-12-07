@@ -32,6 +32,14 @@ defmodule MingaEditor.FileTree.EmptyFolder do
     command
   end
 
+  @doc "Resolves the exact command id echoed by a frontend's empty row."
+  @spec fetch_command(String.t()) :: {:ok, atom()} | :error
+  def fetch_command(id) do
+    Enum.find_value(@steps, :error, fn {command, _label, _key} ->
+      if Atom.to_string(command) == id, do: {:ok, command}
+    end)
+  end
+
   @spec folder_name(String.t() | nil) :: String.t()
   defp folder_name(nil), do: "This folder"
   defp folder_name(root), do: Path.basename(root) <> "/"

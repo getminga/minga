@@ -405,6 +405,24 @@ struct FileTreeViewTests {
         ])
     }
 
+    @Test("Empty file tree header teaches q and closes the presented generation")
+    @MainActor func emptyHeaderCloseUsesPresentedGeneration() throws {
+        let state = FileTreeState()
+        state.treeState = .empty
+        state.generation = 41
+        let spy = SpyEncoder()
+        let sut = FileTreeHeaderView(fileTreeState: state, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, branchName: "", leadingPadding: SidebarSizing.headerLeadingInset)
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let close = try #require(buttons.last { button in
+            (try? button.labelView().text().string()) == "q close"
+        })
+        try close.tap()
+        #expect(spy.actions == [.executeCommand(name: "tree_close:41")])
+    }
+
     @Test("Header accessibility summarizes project and branch context")
     @MainActor func headerAccessibilitySummarizesProjectAndBranchContext() throws {
         let state = FileTreeState()

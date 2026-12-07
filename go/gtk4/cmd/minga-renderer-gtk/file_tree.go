@@ -348,9 +348,13 @@ func (ui *fileTreeView) updateHeader(f *frontend, tree protocol.FileTree) {
 		ui.header.Append(menu)
 		nativeAccessibleName(menu, "File tree actions")
 	}
-	close := actionButton("×", "Close file tree", func() {
+	closeText := "×"
+	if tree.Status == fileTreeEmpty {
+		closeText = "q close"
+	}
+	close := actionButton(closeText, "Close file tree", func() {
 		if now, ok := ui.current(f); ok && now.Generation == generation {
-			f.send(protocol.EncodeGUIExecuteCommand("tree_close"))
+			f.send(protocol.EncodeGUIExecuteCommand(fmt.Sprintf("tree_close:%d", generation)))
 		}
 	})
 	ui.header.Append(close)
@@ -496,7 +500,7 @@ func (ui *fileTreeView) activateEmpty(f *frontend, row *gtk.ListBoxRow, generati
 	tree, live := ui.current(f)
 	if live && tree.Generation == generation && tree.Status == fileTreeEmpty && tree.Empty != nil &&
 		slices.Contains(ui.emptyRows, row) && slices.ContainsFunc(tree.Empty.Actions, func(a generated.EmptyListAction) bool { return a.ID == actionID }) {
-		f.send(protocol.EncodeGUIExecuteCommand(actionID))
+		f.send(protocol.EncodeGUIExecuteCommand(fmt.Sprintf("tree_empty_action:%d:%s", generation, actionID)))
 	}
 }
 

@@ -67,19 +67,22 @@ defmodule MingaEditor.Input.FileTreeNavTest do
       assert tree(state).cursor == 1
     end
 
-    test "q closes the file tree", %{tmp_dir: tmp_dir, sidebar_registry: table} do
-      state = make_state(tmp_dir, table)
-      {:handled, state} = handle_file_tree_key(state, ?q, 0)
-      assert tree(state) == nil
-      refute FileTreeState.focused?(ft(state))
-      assert state.workspace.keymap_scope == :editor
-    end
+    for {key, label} <- [{?q, "q"}, {27, "Escape"}] do
+      test "#{label} closes the file tree without losing its selected row", %{
+        tmp_dir: tmp_dir,
+        sidebar_registry: table
+      } do
+        state = make_state(tmp_dir, table)
+        {:handled, selected} = handle_file_tree_key(state, ?j, 0)
+        assert tree(selected).cursor == 1
 
-    test "Escape closes the file tree", %{tmp_dir: tmp_dir, sidebar_registry: table} do
-      state = make_state(tmp_dir, table)
-      {:handled, state} = handle_file_tree_key(state, 27, 0)
-      assert tree(state) == nil
-      assert state.workspace.keymap_scope == :editor
+        {:handled, closed} = handle_file_tree_key(selected, unquote(key), 0)
+        assert FileTreeState.status(ft(closed)) == :hidden
+        assert tree(closed) == tree(selected)
+        assert ft(closed).buffer == ft(selected).buffer
+        refute FileTreeState.focused?(ft(closed))
+        assert closed.workspace.keymap_scope == :editor
+      end
     end
 
     test "passthrough when tree not focused", %{tmp_dir: tmp_dir, sidebar_registry: table} do
