@@ -302,7 +302,8 @@ struct HoverSelectableDocument: NSViewRepresentable {
                 value.append(NSAttributedString(string: "\n", attributes: [.font: font(line.segments.last)]))
             }
             let range = NSRange(location: start, length: value.length - start)
-            if index == content.scrollOffset {
+            // A hover at its top needs no anchor: scrolling the unscrolled document would lay it out at the full width.
+            if content.scrollOffset > 0, index == content.scrollOffset {
                 anchorRange = NSRange(location: start, length: min(1, range.length))
             }
             guard range.length > 0 else { continue }
