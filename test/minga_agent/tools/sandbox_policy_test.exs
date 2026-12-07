@@ -188,7 +188,9 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       {:ok, policy} = SandboxPolicy.for_workspace(dir, home: home, settings: settings)
       h = SandboxPolicy.canonical_path(home)
 
-      assert policy.deny_read == [Path.join(h, ".ssh"), "/etc/secret", "/etc/other"]
+      # Paths are canonical, and on macOS /etc is a symlink to /private/etc.
+      etc = SandboxPolicy.canonical_path("/etc")
+      assert policy.deny_read == [Path.join(h, ".ssh"), "#{etc}/secret", "#{etc}/other"]
       assert policy.allow_read == [Path.join(h, ".ssh/known_hosts")]
 
       assert policy.allow_write == [
@@ -208,8 +210,9 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_deny_read, []) end)
 
       {:ok, policy} = SandboxPolicy.for_workspace(dir)
-      assert policy.deny_read == ["/etc/minga-test-denied"]
-      assert SandboxPolicy.scope(policy).hidden_paths == ["/etc/minga-test-denied"]
+      denied = SandboxPolicy.canonical_path("/etc/minga-test-denied")
+      assert policy.deny_read == [denied]
+      assert SandboxPolicy.scope(policy).hidden_paths == [denied]
     end
 
     test "protects shell startup files, Minga configuration and Git hooks inside the workspace",

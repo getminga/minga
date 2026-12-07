@@ -16,6 +16,10 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
 
   defp chunks(policy), do: Enum.chunk_every(args(policy), 3, 1, :discard)
 
+  # The backend binds the canonical source, so a policy built by hand needs canonical paths
+  # where the temporary directory sits behind a symlink, as macOS's does under /private/var.
+  defp canonical_tmp!, do: SandboxPolicy.canonical_path(Minga.Test.TempDir.create!())
+
   describe "build_args/1" do
     test "starts from the whole machine read-only, then mounts the workspace read-write" do
       policy = %SandboxPolicy{workspace: "/work/project"}
@@ -32,7 +36,7 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
     end
 
     test "binds only the policy's writable directories, and only when they exist" do
-      dir = Minga.Test.TempDir.create!()
+      dir = canonical_tmp!()
       missing = Path.join(dir, "missing")
 
       policy = %SandboxPolicy{
@@ -121,7 +125,7 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
     end
 
     test "keeps protected and deny_write paths read-only over a writable bind, and tolerates a missing one" do
-      dir = Minga.Test.TempDir.create!()
+      dir = canonical_tmp!()
 
       policy = %SandboxPolicy{
         workspace: dir,

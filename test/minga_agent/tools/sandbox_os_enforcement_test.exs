@@ -167,7 +167,8 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
       assert File.read!(Path.join(ctx.workspace, "vendor/lib.txt")) == "original"
       assert File.read!(Path.join(ctx.workspace, "other.txt")) == "fine\n"
-      assert output =~ "Read-only file system"
+      # Bubblewrap mounts the path read-only; sandbox-exec refuses the write.
+      assert output =~ ~r/Read-only file system|Operation not permitted/
     end
 
     test "only the per-user temp directory is writable outside the workspace", ctx do
