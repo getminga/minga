@@ -71,12 +71,61 @@ defmodule Minga.Storyboard.MingaStateTest do
     Session.stop(click)
   end
 
+  test "Reject all removes the two task edits and its created file but preserves the exact human bytes" do
+    entry = Registry.fetch!("minga.reject_all.confirm")
+
+    local_only =
+      Session.fixture_project()
+      |> Path.join(Session.default_file())
+      |> File.read!()
+      |> String.replace(
+        ~S'text: String.trim_trailing(text, "\n")',
+        ~S'text: String.trim_trailing(text, "\n") |> String.trim_trailing("\r")',
+        global: false
+      )
+
+    for action <- [:keyboard, :pointer] do
+      session = Registry.drive(entry)
+      created = Path.join(session.root, "lib/ledger/workspace/usage_limit.ex")
+
+      try do
+        assert File.read!(created) == "# Plan limit\n"
+        assert File.read!(session.file) != local_only
+        model = Session.model(session)
+
+        session =
+          case action do
+            :keyboard ->
+              Session.press(session, "y")
+
+            :pointer ->
+              Session.click(
+                session,
+                {:gui_action,
+                 %MingaEditor.Target{
+                   surface: :command_completion,
+                   intent: :accept,
+                   generation: model.ui.minibuffer.generation,
+                   item_id: "Yes"
+                 }}
+              )
+          end
+
+        refute :minibuffer in Session.model(session).surfaces
+        assert File.read!(session.file) == local_only
+        refute File.exists?(created)
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
   test "counted Keep all and Save then reject reach their distinct confirmation scenarios" do
     for {from, key, expected, prompt} <- [
           {"minga.review.buffer", "Y", "minga.review.keep_all.confirm",
            "Keep all 2 changes in 2 files? Kept changes stay marked until your next commit."},
           {"minga.whichkey", "u", "minga.reject_all.confirm",
-           "Save 1 file, then reject 3 changes in 2 files?"}
+           "Save 1 file, then reject 3 changes in 2 files from “Clarify the plan limit message”? Your edits stay."}
         ] do
       session = Registry.drive(from)
 

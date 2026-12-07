@@ -34,7 +34,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   # Minga's three pending changes sit on consecutive lines of the map `parse_rg_json_line/1` builds.
   @review_file Session.default_file()
-  @review_prompt "Reject all 3 changes in 1 file from task plan-limit? Your edits stay."
+  @review_prompt "Reject all 3 changes in 2 files from “Clarify the plan limit message”? Your edits stay."
   @review_task [id: "plan-limit", title: "Clarify the plan limit message"]
   @keep_prompt "Keep all 3 changes in 2 files? Kept changes stay marked until your next commit."
 
@@ -654,7 +654,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.reject_all.confirm",
-        start: [review_edits: review_edits(), save_review_edits?: true],
+        start: reject_all_start(),
         reach: "SPC a u",
         click_reach: [
           {:gui_action, {:execute_command, "which_key_open"}},
@@ -947,6 +947,20 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
+  @spec reject_all_start() :: keyword()
+  defp reject_all_start do
+    [first, second, human] = review_edits()
+
+    [
+      review_edits: [first, second, put_elem(human, 3, EditSource.user())],
+      review_created:
+        {"lib/ledger/workspace/usage_limit.ex", "# Plan limit\n",
+         EditSource.minga(@review_task[:id], "create")},
+      save_review_edits?: true,
+      review_task: [completed?: true] ++ @review_task
+    ]
+  end
+
   @spec attribution_hover?(Model.t()) :: boolean()
   defp attribution_hover?(model) do
     match?(["Minga · " <> _, "Unreviewed · " <> _, "Change" <> _], hover_text(model))
@@ -1071,7 +1085,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
        })
        when is_binary(prompt) do
     prompt == @review_prompt or
-      Regex.match?(~r/\ASave \d+ files?, then reject \d+ changes? in \d+ files?\?\z/, prompt)
+      Regex.match?(
+        ~r/\ASave \d+ files?, then reject \d+ changes? in \d+ files? from .+\? Your edits stay\.\z/,
+        prompt
+      )
   end
 
   defp reject_task_prompt?(%Model{}), do: false
