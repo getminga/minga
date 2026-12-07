@@ -599,7 +599,8 @@ func EncodeGUIAgentQueueAction(action generated.AgentQueueAction, workspaceID ui
 			return nil
 		}
 	case generated.AgentQueueActionPasteAfter, generated.AgentQueueActionPasteBefore:
-		if !valid(row) || !valid(removed) {
+		// With nothing waiting there is no row to place beside, so the row pair is absent.
+		if (!valid(row) && row != (AgentQueueRowRef{})) || !valid(removed) {
 			return nil
 		}
 	case generated.AgentQueueActionClose, generated.AgentQueueActionComposer:
@@ -650,10 +651,14 @@ func EncodeGUISubagentPeekAction(action SubagentPeekAction, window uint16, displ
 	return binary.BigEndian.AppendUint32(packet, column)
 }
 
-// EncodeGUIAgentOpenQuestion opens the exact question shown in the committed chat.
-func EncodeGUIAgentOpenQuestion(offer uint64) []byte {
-	packet := [10]byte{generated.OPGuiAction, generated.GUIActionAgentOpenQuestion}
+// EncodeGUIAgentQuestionAction targets an exact displayed offer and step.
+func EncodeGUIAgentQuestionAction(offer uint64, step, action, index int) []byte {
+	if offer == 0 || step < 0 || step > 4 || action < 0 || action > 8 || index < 0 || index > 8 {
+		return nil
+	}
+	packet := [13]byte{generated.OPGuiAction, generated.GUIActionAgentQuestionAction}
 	binary.BigEndian.PutUint64(packet[2:], offer)
+	packet[10], packet[11], packet[12] = byte(step), byte(action), byte(index)
 	return packet[:]
 }
 

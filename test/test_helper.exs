@@ -76,6 +76,24 @@ c_compiler_exclude =
     [:c_compiler]
   end
 
+# `:sandbox_os` tests run commands under the real OS sandbox backend (Bubblewrap or sandbox-exec) and probe actual
+# confinement.
+# Outside CI a host that cannot run the backend skips them with a notice.
+# In CI they must run, so they fail.
+sandbox_exclude =
+  case Minga.Test.SandboxProbe.status() do
+    :ready ->
+      []
+
+    {:unavailable, reason} ->
+      if System.get_env("CI") do
+        []
+      else
+        IO.puts("Skipping :sandbox_os tests: #{reason}")
+        [:sandbox_os]
+      end
+  end
+
 # The packaged native IPC helper exists only after the macOS Xcode app build.
 macos_ipc_exclude = if System.get_env("MINGA_IPC_HELPER"), do: [], else: [:macos_ipc_helper]
 
@@ -100,7 +118,7 @@ ExUnit.start(
       swift_exclude ++
       macos_ipc_exclude ++
       apple_inference_exclude ++
-      parser_exclude ++ c_compiler_exclude
+      parser_exclude ++ c_compiler_exclude ++ sandbox_exclude
 )
 
 # A test that leaves `:standard_error` unregistered makes a later write by Mix kill the VM with no test result (#4289).
@@ -134,6 +152,15 @@ Minga.Config.Options.set(:auto_save_delay_ms, 0)
 
 # Disable agent alerts for editors that read the global options. A test of the alert gives its editor its own options.
 Minga.Config.Options.set(:agent_notifications, false)
+
+# One credential-looking host variable for the whole suite,
+# so no test has to change the VM's environment to check that it is passed on or filtered.
+System.put_env("MINGA_TEST_HOST_API_KEY", "still-visible")
+
+# The sandbox is off by default.
+# The suite turns it on so every test that runs a command exercises the sandbox path (a passthrough backend stands in
+# for the OS one); tests of the off state set it back.
+Minga.Config.Options.set(:agent_sandbox_enabled, true)
 
 # Keep test fixture paths out of persisted project history.
 Minga.Config.Options.set(:persist_known_projects, false)

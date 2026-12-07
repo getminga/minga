@@ -33,6 +33,7 @@ defmodule MingaEditor.HoverPopup do
           optional(:presentation) => non_neg_integer(),
           optional(:terminal_caret_row) => non_neg_integer() | nil,
           optional(:review_offer) => Minga.Buffer.Process.review_target() | nil,
+          optional(:actions_key) => String.t(),
           trigger: :cursor | :pointer,
           tab: MingaEditor.State.Tab.id() | nil,
           window: MingaEditor.Window.id(),
@@ -155,7 +156,7 @@ defmodule MingaEditor.HoverPopup do
           pos_integer()
         ) :: {atom() | {:hover_link, pos_integer()}, list(), pos_integer()}
   defp modeline_row_action(parts, _kind, {:modeline, _} = destination, links, row, id)
-       when id <= 65_535 do
+       when id <= 65_532 do
     first = Enum.find_index(parts, &(String.trim(&1) != "")) || 0
     first_text = Enum.at(parts, first)
     byte = byte_size(first_text) - byte_size(String.trim_leading(first_text))
@@ -243,6 +244,9 @@ defmodule MingaEditor.HoverPopup do
   def focus(%__MODULE__{focused: false, compact_code_lines: [_ | _]} = popup),
     do: %{popup | focused: true, scroll_offset: 0, terminal_scroll_byte: 0, terminal: nil}
 
+  def focus(%__MODULE__{focused: false, code_source: source} = popup) when source != nil,
+    do: %{popup | focused: true, terminal: nil}
+
   def focus(%__MODULE__{} = popup), do: %{popup | focused: true}
 
   @doc "Moves selection to the next or previous link, bringing its line into view."
@@ -289,7 +293,7 @@ defmodule MingaEditor.HoverPopup do
         {links, row + 1}
       end)
 
-    links |> Enum.reverse() |> Enum.take(65_534) |> List.to_tuple()
+    links |> Enum.reverse() |> Enum.take(65_531) |> List.to_tuple()
   end
 
   @doc "Sets the action to execute when the popup's Open action is accepted."
@@ -339,6 +343,15 @@ defmodule MingaEditor.HoverPopup do
     if enter_runs_open?(popup), do: "↩", else: nil
   end
 
+  @doc "Whether a focused code offer contains copyable documentation or local facts."
+  @spec can_copy_document?(t()) :: boolean()
+  def can_copy_document?(%__MODULE__{pending_code: {_ref, {[], []}}}), do: false
+
+  def can_copy_document?(%__MODULE__{focused: true, code_source: source}) when source != nil,
+    do: true
+
+  def can_copy_document?(%__MODULE__{}), do: false
+
   @doc "Returns the complete displayed document as plain text, regardless of scroll."
   @spec copy_text(t()) :: String.t()
   def copy_text(%__MODULE__{pending_code: {_ref, {[], []}}}), do: ""
@@ -352,8 +365,16 @@ defmodule MingaEditor.HoverPopup do
   @doc "Fits the cached terminal document variant to the current width."
   @spec fit_terminal(t(), pos_integer()) :: t()
   def fit_terminal(%__MODULE__{} = popup, cols) do
+    minimum = if popup.focused and popup.code_source != nil, do: 44, else: 30
+
     terminal =
-      Terminal.prepare(popup.terminal, display_lines(popup), cols, tuple_size(popup.links))
+      Terminal.prepare(
+        popup.terminal,
+        display_lines(popup),
+        cols,
+        tuple_size(popup.links),
+        minimum
+      )
 
     %{popup | terminal: terminal}
   end

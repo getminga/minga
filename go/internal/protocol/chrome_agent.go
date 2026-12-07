@@ -18,7 +18,7 @@ func decodeAgentChat(payload []byte) (AgentChat, string, int) {
 		return AgentChat{Visible: true}, "", len(payload)
 	}
 	chat := AgentChat{}
-	var sawStopTarget, sawContinueTarget, sawPromptPresentation, sawQueueTarget bool
+	var sawStopTarget, sawContinueTarget, sawPromptPresentation, sawQueueTarget, sawQuestion bool
 	offset := 2
 	for i := 0; i < int(payload[1]); i++ {
 		sectionID := payload[offset]
@@ -56,13 +56,12 @@ func decodeAgentChat(payload []byte) (AgentChat, string, int) {
 				chat.DraftAttachmentOffer = binary.BigEndian.Uint64(section[1:])
 			}
 		case 0x0B:
-			if len(section) >= 10 {
-				offer := binary.BigEndian.Uint64(section)
-				if prompt, end, ok := readString16(section, 8); ok && end == len(section) && offer != 0 {
-					chat.QuestionOffer = offer
-					chat.QuestionPrompt = prompt
-				}
+			if sawQuestion {
+				chat.Question = nil
+			} else {
+				chat.Question = decodeQuestionCard(section)
 			}
+			sawQuestion = true
 		case 0x0C:
 			if sawStopTarget {
 				chat.StopTarget = AgentStopTarget{}

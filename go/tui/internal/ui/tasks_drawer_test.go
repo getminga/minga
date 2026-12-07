@@ -446,7 +446,7 @@ func TestEmptyTasksDrawerSaysWhatHappenedAndItsStepsRunTheirCommands(t *testing.
 
 	step := waitForZone(t, model, zoneIDTasksDrawerEmptyAction(1))
 	shown.OnMouse(clickAt(step))
-	if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUIExecuteCommand("agent_session_history")) {
+	if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUITasksDrawerAction("", "empty:agent_session_history", 0, false)) {
 		t.Fatalf("a next step runs its command, claimed=%v packet=%v", hit.claimed, hit.packet)
 	}
 }
@@ -569,6 +569,60 @@ func TestTasksDrawerColumnsAndPresentedActionsAtWideAndCompactWidths(t *testing.
 			if got := model.presentedClick.take(); !bytes.Equal(got.packet, protocol.EncodeGUITasksDrawerAction(rows[0].ID, action.Key, 51, true)) {
 				t.Fatalf("%d columns: action %q sent %x", width, action.Label, got.packet)
 			}
+		}
+	}
+}
+
+func TestTasksDrawerSelectedActivityWrapsAtPathBoundaries(t *testing.T) {
+	model := tasksDrawerModel(t, 1)
+	model.width, model.layout.drawer.Width = 80, 80
+	drawer := model.chrome[generated.OPGuiTasksDrawer]
+	const path = "lib/native/usage_limit/provider_retry_and_reset_times/retry_classifier.ex"
+	drawer.TasksDrawer.Rows = []generated.TasksDrawerRow{
+		{ID: "working", State: 1, Flags: tasks.Selected, Title: "Clarify the retry classifier",
+			Words: "Editing " + path + " · step 2 of 3", Age: "now",
+			Actions: []generated.TasksDrawerHint{{Key: "i", Label: "Inspect"}, {Key: "↩", Label: "Open"}}},
+	}
+	model.chrome[generated.OPGuiTasksDrawer] = drawer
+	text := ansi.Strip(model.View().Content)
+	for _, want := range []string{"retry_classifier.ex", "step 2 of 3", "i Inspect"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the activity split %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestTasksDrawerSelectedRetryIdentityAndCountsStayReadable(t *testing.T) {
+	for _, width := range []int{120, 80} {
+		model := tasksDrawerModel(t, 1)
+		model.width, model.layout.drawer.Width = width, width
+		drawer := model.chrome[generated.OPGuiTasksDrawer]
+		drawer.TasksDrawer.Counts = []generated.TasksDrawerCount{{State: 3, Count: 1}, {State: 4, Count: 1}}
+		const goal = "Refactor the picker sources so every source owns its own fetch"
+		drawer.TasksDrawer.Rows = []generated.TasksDrawerRow{
+			{ID: "waiting", State: 3, Flags: tasks.Selected, Title: goal,
+				Words: "Waiting · retry in 123 s · " + strings.Repeat("provider busy ", 20), Age: "now",
+				Actions: []generated.TasksDrawerHint{{Key: "r", Label: "Retry now"}}},
+			{ID: "stopped", State: 4, Title: "Rename the queue buffer", Words: "Stopped", Age: "2m",
+				Actions: []generated.TasksDrawerHint{{Key: "r", Label: "Continue"}, {Key: "o", Label: "Output"}}},
+		}
+		model.chrome[generated.OPGuiTasksDrawer] = drawer
+		view := model.View()
+		text := ansi.Strip(view.Content)
+		for _, want := range []string{goal, "1 Waiting", "1 Stopped", "retry in 123 s", "r Retry now", "r Continue"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%d columns: missing %q:\n%s", width, want, text)
+			}
+		}
+		view.OnMouse(clickAt(waitForZone(t, model, zoneIDTasksDrawerAction("waiting", "r"))))
+		if got := model.presentedClick.take(); !bytes.Equal(got.packet, protocol.EncodeGUITasksDrawerAction("waiting", "r", 0, false)) {
+			t.Fatalf("%d columns: retry hit %x", width, got.packet)
+		}
+		click := clickAt(waitForZone(t, model, zoneIDTasksDrawerRow("waiting")))
+		click.Button = tea.MouseRight
+		view.OnMouse(click)
+		if got := model.presentedClick.take(); !bytes.Equal(got.packet, protocol.EncodeGUIActMenuTasksTarget("waiting", 0)) {
+			t.Fatalf("%d columns: identity inspection hit %x", width, got.packet)
 		}
 	}
 }

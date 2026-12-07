@@ -244,22 +244,32 @@ func TestNativeFileTreeEntryCommitOwner(t *testing.T) {
 	if len(packets) != 5 || !bytes.Equal(packets[4], protocol.EncodeGUIFileTreeEditCancel()) {
 		t.Fatalf("replacement cancel = %x", packets)
 	}
-	empty := protocol.FileTree{Visible: true, Status: fileTreeEmpty, Generation: 8, Empty: &generated.EmptyList{
-		Title: "folder is empty", Why: "Make the first file", Actions: []generated.EmptyListAction{{ID: "tree_new_file", Label: "New file", Key: "a"}},
-	}}
+	empty := protocol.FileTree{Visible: true, Status: fileTreeEmpty, Generation: 8,
+		CloseHint: &generated.EmptyListAction{ID: "tree_close:8", Key: "x", Label: "leave"}, Empty: &generated.EmptyList{
+			Title: "folder is empty", Why: "Make the first file", Actions: []generated.EmptyListAction{{ID: "tree_new_file", Label: "New file", Key: "a"}},
+		}}
 	f.scene.chrome[generated.OPGuiFileTree] = protocol.ChromePayload{Tree: empty}
 	f.scene.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: fileTreeSurface}}
 	ui.update(&f, empty)
 	action := ui.emptyRows[0].Child().(*gtk.Button)
 	action.Emit("clicked")
-	if len(packets) != 6 || !bytes.Equal(packets[5], protocol.EncodeGUIExecuteCommand("tree_new_file")) {
+	if len(packets) != 6 || !bytes.Equal(packets[5], protocol.EncodeGUIExecuteCommand("tree_empty_action:8:tree_new_file")) {
 		t.Fatalf("authored empty action did not dispatch: %x", packets)
+	}
+	close, ok := ui.header.LastChild().(*gtk.Button)
+	if !ok || close.Label() != "x leave" {
+		t.Fatal("empty tree must display the authored exit in its native close button")
+	}
+	close.Emit("clicked")
+	if len(packets) != 7 || !bytes.Equal(packets[6], protocol.EncodeGUIExecuteCommand("tree_close:8")) {
+		t.Fatalf("header close did not use the presented generation: %x", packets)
 	}
 	loading := protocol.FileTree{Visible: true, Status: fileTreeLoading, Generation: 9}
 	f.scene.chrome[generated.OPGuiFileTree] = protocol.ChromePayload{Tree: loading}
 	ui.update(&f, loading)
 	action.Emit("clicked")
-	if len(packets) != 6 || ui.list.FirstChild() == nil || ui.list.FirstChild().(*gtk.ListBoxRow).Child().(*gtk.Label).Text() != "Loading files…" {
+	close.Emit("clicked")
+	if len(packets) != 7 || ui.list.FirstChild() == nil || ui.list.FirstChild().(*gtk.ListBoxRow).Child().(*gtk.Label).Text() != "Loading files…" {
 		t.Fatal("loading retained stale empty action or failed to present state")
 	}
 	failure := protocol.FileTree{Visible: true, Status: fileTreeError, Generation: 9, Error: "Folder unavailable"}

@@ -1424,6 +1424,64 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert Minga.Buffer.cursor(buffer) == {0, 0}
     end
 
+    test "focused copy and close are scoped to the offered document and keep the caret" do
+      state = file_buffer_state("hello\n")
+      buffer = state.workspace.buffers.active
+      Minga.Buffer.set_option(buffer, :clipboard, :none)
+      register_lsp_client(buffer, start_fake_lsp_client())
+      state = CodeHoverWorkflow.open_cursor(state)
+      assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
+
+      markdown = "First paragraph.\n\n[Local guide](http://localhost:8080/guide)"
+
+      {state, [:render_now]} =
+        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, %{"contents" => markdown}}})
+
+      assert {:handled, focused} = Hover.handle_key(state, ?K, 0)
+      popup = Runtime.state(focused.shell_runtime).hover_popup
+      offer = popup.offer_id
+      copied = GuiActionHandler.dispatch(focused, {:hover_open_action, offer, :copy})
+      assert {:handled, keyboard_copy} = Hover.handle_key(focused, ?y, 0)
+      assert MingaEditor.Editing.registers(copied) == MingaEditor.Editing.registers(keyboard_copy)
+
+      assert MingaEditor.State.Registers.get(MingaEditor.Editing.registers(copied), "") ==
+               {"First paragraph.\n\nLocal guide", :charwise}
+
+      replacement = CodeHoverWorkflow.open_cursor(copied)
+      assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
+
+      {replacement, [:render_now]} =
+        LspEventHandler.handle(
+          replacement,
+          {:lsp_response, ref, {:ok, %{"contents" => "Second doc"}}}
+        )
+
+      assert {:handled, replacement} = Hover.handle_key(replacement, ?K, 0)
+
+      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :copy}) ==
+               replacement
+
+      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :close}) ==
+               replacement
+
+      popup = Runtime.state(replacement.shell_runtime).hover_popup
+      current_offer = popup.offer_id
+      assert current_offer != offer
+
+      :ok = Minga.Buffer.insert_text(buffer, "changed ")
+      caret = Minga.Buffer.cursor(buffer)
+      refute CodeHoverWorkflow.source_live?(replacement, popup.code_source)
+
+      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :close}) ==
+               replacement
+
+      assert {:handled, keyboard_closed} = Hover.handle_key(replacement, ?q, 0)
+      closed = GuiActionHandler.dispatch(replacement, {:hover_open_action, current_offer, :close})
+      assert closed == keyboard_closed
+      assert Runtime.state(closed.shell_runtime).hover_popup == nil
+      assert Minga.Buffer.cursor(buffer) == caret
+    end
+
     test "a disconnected or replaced provider cannot discard focused local diagnostics or add stale docs" do
       for {client_change, response} <- [
             {:removed, {:error, :connection_closed}},

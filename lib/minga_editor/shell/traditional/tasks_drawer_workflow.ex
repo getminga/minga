@@ -310,7 +310,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
         %EditorState{
           shell_runtime: %{
             state: %{
-              modal: {:prompt, %{prompt_ui: %{handler: MingaEditor.UI.Prompt.TasksFilter}}}
+              modal: {:prompt, _}
             }
           }
         } = state,
@@ -321,6 +321,21 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
       do: state
 
   def click(%EditorState{} = state, "", "focus", _offer), do: focus(state)
+
+  def click(%EditorState{} = state, "", "empty:" <> id, _offer) do
+    case drawers(state) do
+      %Drawers{stack: [:tasks | _], view: :list, task_filter: "", pending: nil} ->
+        if row_ids(state) == [] do
+          command = Enum.find(TasksDrawerBuilder.empty_commands(), &(Atom.to_string(&1) == id))
+          run_empty_action(command, state)
+        else
+          state
+        end
+
+      _changed ->
+        state
+    end
+  end
 
   def click(%EditorState{} = state, "", "/", _offer) do
     if Drawers.showing?(drawers(state), :tasks) and not MingaEditor.PromptUI.open?(state),
@@ -346,6 +361,13 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   end
 
   def click(%EditorState{} = state, _row, _action, _offer), do: state
+
+  @spec run_empty_action(atom() | nil, EditorState.t()) :: EditorState.t()
+  defp run_empty_action(nil, state), do: state
+  defp run_empty_action(:agent_new_task, state), do: state |> focus() |> new_task()
+
+  defp run_empty_action(command, state),
+    do: state |> focus() |> MingaEditor.Commands.execute(command) |> command_state()
 
   @spec click_command(EditorState.t(), String.t(), command(), presented()) ::
           EditorState.t()
@@ -415,6 +437,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
       row -> open_act_menu(state, row, offer)
     end
   end
+
+  def open_act_menu(%EditorState{shell_runtime: %{state: %{modal: {:prompt, _}}}} = state, _, _),
+    do: state
 
   def open_act_menu(state, id, offer) do
     drawer = drawers(state)
@@ -568,13 +593,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   # A drawer with no tasks shows its empty state: j/k move between its next steps and ↩ runs the selected one.
   @spec empty_step(EditorState.t(), Drawers.t(), :tasks_next | :tasks_prev | :tasks_open) ::
           EditorState.t()
-  defp empty_step(state, %Drawers{empty_selected: index}, :tasks_open) do
-    case Enum.at(TasksDrawerBuilder.empty_commands(), index) do
-      nil -> state
-      :agent_new_task -> new_task(state)
-      command -> state |> MingaEditor.Commands.execute(command) |> command_state()
-    end
-  end
+  defp empty_step(state, %Drawers{empty_selected: index}, :tasks_open),
+    do: run_empty_action(Enum.at(TasksDrawerBuilder.empty_commands(), index), state)
 
   defp empty_step(state, %Drawers{empty_selected: index}, command) do
     delta = if command == :tasks_next, do: 1, else: -1
@@ -1063,7 +1083,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   @doc "Closes the drawer and opens the task's exact conversation split."
   @spec open_conversation(EditorState.t(), Entry.t()) :: EditorState.t()
-  def open_conversation(%EditorState{} = state, %Entry{pid: pid, task_id: task}) do
+  def open_conversation(%EditorState{} = state, %Entry{pid: pid, task_id: task} = entry) do
     case Conversations.fetch(state, task) do
       {:ok, %{session: session, remote_session: remote}}
       when session == pid or (is_nil(remote) and is_pid(pid) and node(pid) == node()) ->
@@ -1071,14 +1091,24 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
         |> close()
         |> update(&TraditionalState.blur_drawer/1)
         |> MingaEditor.Commands.Agent.open_session(task)
+        |> focus_question(entry)
 
       :error when is_binary(task) and is_pid(pid) and node(pid) == node() ->
-        state |> close() |> MingaEditor.Commands.Agent.open_session(task)
+        state |> close() |> MingaEditor.Commands.Agent.open_session(task) |> focus_question(entry)
 
       _unavailable ->
         NoticeWorkflow.publish(state, "That task's conversation is unavailable")
     end
   end
+
+  @spec focus_question(EditorState.t(), Entry.t()) :: EditorState.t()
+  defp focus_question(state, %Entry{task_id: task, question: {_, _}}) do
+    if Conversations.focused_id(state) == task,
+      do: MingaEditor.Commands.Agent.scope_unfocus_input(state),
+      else: state
+  end
+
+  defp focus_question(state, _entry), do: state
 
   # ── Helpers ──────────────────────────────────────────────────────────────
 

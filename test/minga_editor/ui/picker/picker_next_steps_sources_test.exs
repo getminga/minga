@@ -38,11 +38,11 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
           ProjectSearchSource.empty(%{
             query: "",
             total: 0,
-            context: %{project_query: query, project_search: {root, coverage}}
+            context: %{project_query: query, project_search: {root, coverage, 12}}
           })
 
-        assert empty.title == "No results for “limit_lable”.", query
-        assert empty.why == why, query
+        assert empty.title == "No results in 12 files for “limit_lable”.", query
+        assert empty.why == "#{why}\nKeep typing to change the query.\nRoot: #{root.path}", query
         assert rows(empty) == offered, query
         assert empty.typing?
       end
@@ -60,7 +60,7 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
           total: 0,
           context: %{
             project_query: "limit_lable -- -u -g *.ex",
-            project_search: {root, :with_ignored}
+            project_search: {root, :with_ignored, 14}
           }
         })
 
@@ -81,27 +81,31 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
           ProjectSearchSource.empty(%{
             query: "",
             total: 0,
-            context: %{project_query: query, project_search: {root, :all}}
+            context: %{project_query: query, project_search: {root, :all, 20}}
           })
 
-        assert empty.why == "Ignored and hidden files were included."
+        assert empty.why ==
+                 "Ignored and hidden files were included.\nKeep typing to change the query.\nRoot: #{root.path}"
+
         assert rows(empty) == [{"SPC s p", "Change the search"}]
-        assert steps(empty) == [{:edit, query}]
+        assert steps(empty) == [{:edit, query, root}]
       end
     end
 
-    test "a filter that hides every result keeps the prompt and says how many there were" do
+    @tag :tmp_dir
+    test "an unavailable scan count is not claimed as zero files", %{tmp_dir: dir} do
+      {:ok, root} = Root.directory(dir)
+
       empty =
         ProjectSearchSource.empty(%{
-          query: "zz ",
-          total: 3,
-          context: %{project_query: "limit -- -u"}
+          query: "limit",
+          total: 0,
+          context: %{project_query: "limit", project_search: {root, :all, nil}}
         })
 
-      assert empty.title == "No result matches “zz”."
-      assert empty.why == "3 results for “limit”; keep typing to filter them."
+      assert empty.title == "No results (file count unavailable) for “limit”."
       assert empty.typing?
-      assert steps(empty) == [{:edit, "limit -- -u"}]
+      assert steps(empty) == [{:edit, "limit", root}]
     end
 
     test "says nothing without the search it was opened for" do
@@ -139,6 +143,91 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
     end
   end
 
+  describe "the switcher's scope" do
+    setup do
+      dir = Minga.Test.TempDir.create!()
+      File.mkdir_p!(Path.join(dir, "lib"))
+      {:ok, root} = Root.directory(dir)
+      %{root: root}
+    end
+
+    test "a project scan names its count, what it skipped and its root", %{root: root} do
+      coverage = %{root: root, files: 1204, ignored: :skipped}
+      empty = SwitcherNextSteps.switcher_empty("chrome_stat_test", {:project, coverage}, "lib")
+
+      assert empty.why ==
+               "Searched 1,204 files in this project. Ignored files were skipped.\nRoot: #{root.path}"
+
+      assert steps(empty) == [
+               {:create, "lib/chrome_stat_test"},
+               {:search_project, "chrome_stat_test"},
+               {:search_ignored, "chrome_stat_test"}
+             ]
+    end
+
+    test "a typed folder is kept, and a scan with nothing to ignore offers no retry", %{
+      root: root
+    } do
+      coverage = %{root: root, files: 2, ignored: :all}
+      empty = SwitcherNextSteps.switcher_empty("test/x_test.exs", {:project, coverage}, "lib")
+
+      assert empty.why == "Searched 2 files in this project.\nRoot: #{root.path}"
+
+      assert rows(empty) == [
+               {"new file", "Create test/x_test.exs"},
+               {"SPC s p", "Search the project for test/x_test.exs"}
+             ]
+    end
+
+    test "before the project's file list is ready, only the listed files were searched", %{
+      root: root
+    } do
+      empty = SwitcherNextSteps.switcher_empty("zz", {:listed, 2, root, :project}, "")
+
+      assert empty.why ==
+               "Searched 2 listed files only; the project's file list is not ready.\nRoot: #{root.path}"
+
+      assert steps(empty) == [{:create, "zz"}, {:search_project, "zz"}]
+    end
+
+    test "a failed rescan says it could not search ignored files and why, and offers no retry", %{
+      root: root
+    } do
+      scope = {:failed, 2, root, :with_ignored, "Directory not found: #{root.path}"}
+      empty = SwitcherNextSteps.switcher_empty("zz", scope, "lib")
+
+      assert empty.why ==
+               "Could not search ignored files: Directory not found: #{root.path}\nSearched 2 listed files only.\nRoot: #{root.path}"
+
+      assert steps(empty) == [{:create, "lib/zz"}, {:search_project, "zz"}]
+    end
+
+    test "a failed inventory says it could not list the project's files", %{root: root} do
+      empty = SwitcherNextSteps.switcher_empty("zz", {:failed, 1, root, :inventory, "boom"}, "")
+
+      assert empty.why ==
+               "Could not list the project's files: boom\nSearched 1 listed file only.\nRoot: #{root.path}"
+    end
+
+    test "a path the project refuses gets no Create row", %{root: root} do
+      coverage = %{root: root, files: 2, ignored: :all}
+
+      for query <- ["/etc/passwd", "../outside.ex"] do
+        assert steps(SwitcherNextSteps.switcher_empty(query, {:project, coverage}, "")) ==
+                 [{:search_project, query}]
+      end
+    end
+
+    test "without a project it says only open buffers were searched and never offers a project" do
+      empty = SwitcherNextSteps.switcher_empty("zz", {:listed, 1, nil, :projectless})
+
+      assert empty.why ==
+               "Searched 1 open buffer only.\nNo directory workspace active. Open a folder or switch project."
+
+      assert steps(empty) == [{:command, :project_add}, {:command, :project_switch}]
+    end
+  end
+
   describe "diagnostics" do
     test "an empty list says no language server checks the file and offers to install one" do
       empty = Diagnostics.empty(%{query: "", total: 0, context: %{buffer: nil}})
@@ -163,13 +252,25 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
   end
 
   describe "extensions" do
-    test "with none installed, says what extensions are for and points at the config" do
+    test "with none installed, offers documented discovery before configuration" do
       empty = ExtensionListSource.empty(%{query: "", total: 0, context: nil})
 
       assert empty.title == "No extensions installed."
       assert empty.why == "Extensions add languages, tools and commands."
-      assert rows(empty) == [{"SPC f p", "Open your config"}]
+
+      assert rows(empty) == [
+               {"↩", "Browse documented extensions"},
+               {"SPC f p", "Open your config"}
+             ]
+
       refute empty.typing?
+    end
+
+    test "filtering installed extensions keeps the query and the config route" do
+      empty = ExtensionListSource.empty(%{query: "other", total: 1, context: nil})
+      assert empty.title == "No extension matches “other”."
+      assert empty.typing?
+      assert rows(empty) == [{"SPC f p", "Open your config"}]
     end
   end
 end

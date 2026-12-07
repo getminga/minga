@@ -272,7 +272,8 @@ defmodule MingaEditor.StatusBar.Data do
       | common: %{
           data.common
           | change_position: {ordinal, total},
-            change_target: {:task_review_selection, :task_review_next, target}
+            change_target: {:task_review_selection, :task_review_next, target},
+            change_key: "]h"
         }
     }
   end
@@ -376,6 +377,7 @@ defmodule MingaEditor.StatusBar.Data do
       plan_limit: plan_limit(state),
       needs_you_count: needs_you_count(state, agent_status),
       unreviewed_count: unreviewed_count(state, file_path),
+      minga_queued_count: minga_queued_count(ui, id),
       minga_id: id,
       minga_state: minga_state,
       minga_title: task_title(entry, ui),
@@ -385,6 +387,11 @@ defmodule MingaEditor.StatusBar.Data do
       minga_here?: minga_here?,
       change_position: change_position,
       change_target: change_target,
+      change_key:
+        if(change_target && match?(%EditorState{}, state),
+          do: MingaEditor.Shell.Traditional.InFileReview.source_key(state, :next_minga_change),
+          else: ""
+        ),
       failed_language_servers: failed_language_servers(state),
       config_problem: config_problem(state),
       keymap_server: keymap_server(state),
@@ -444,6 +451,15 @@ defmodule MingaEditor.StatusBar.Data do
     do: Entry.state(entry) || Minga.Design.Tokens.agent_status_state(status)
 
   defp minga_state(nil, _ui, status), do: Minga.Design.Tokens.agent_status_state(status)
+
+  @spec minga_queued_count(UIState.t() | nil, String.t() | nil) :: non_neg_integer()
+  defp minga_queued_count(
+         %UIState{queue: %QueueSurface{origin: {id, _, id}, contents: %{pending: pending}}},
+         id
+       ),
+       do: length(pending)
+
+  defp minga_queued_count(_ui, _id), do: 0
 
   @spec task_title(Entry.t() | nil, UIState.t() | nil) :: String.t() | nil
   defp task_title(%Entry{title: title}, _ui), do: title
@@ -1007,6 +1023,7 @@ defmodule MingaEditor.StatusBar.Data do
       plan_limit: common.plan_limit,
       needs_you_count: common.needs_you_count,
       unreviewed_count: common.unreviewed_count,
+      minga_queued_count: common.minga_queued_count,
       minga_id: common.minga_id,
       minga_state: common.minga_state,
       minga_title: common.minga_title,
@@ -1019,6 +1036,7 @@ defmodule MingaEditor.StatusBar.Data do
       minga_here?: common.minga_here?,
       change_position: common.change_position,
       change_target: common.change_target,
+      change_key: common.change_key,
       failed_language_servers: common.failed_language_servers,
       config_problem: common.config_problem,
       keymap_server: common.keymap_server,

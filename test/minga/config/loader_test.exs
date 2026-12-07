@@ -949,7 +949,8 @@ defmodule Minga.Config.LoaderTest do
 
         # The message names the folder that was opened, and judges the folder it really is.
         assert Loader.project_config_message(Loader.project_config(pid)) ==
-                 "Project config in #{root} not loaded: / is too broad and not under version control. " <>
+                 "Project config in #{Minga.Project.collapse_home(root)} not loaded: " <>
+                   "/ is too broad and not under version control. " <>
                    "Config loads from a project folder inside it, or once / is a Git repository."
       end
     end

@@ -300,6 +300,7 @@ public struct PickerOverlay: View {
             } else {
                 queryField
                     .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                    .anatomyPart("picker.query", text: state.query, font: .emphasis, monospaced: true, enabled: state.empty != nil)
             }
 
             if state.empty != nil {
@@ -825,10 +826,11 @@ private struct PickerItemRow: View {
         .background(selectionBackground)
         .anatomyPart("listRow.selection", enabled: isDrawer && isSelected)
         .overlay(alignment: .leading) {
-            if isDrawer && isSelected {
+            if (isDrawer || isNextStep) && isSelected {
                 RoundedRectangle(cornerRadius: Radius.accent)
                     .fill(theme.accent)
                     .frame(width: TasksDrawerMetrics.selectionEdgeWidth, height: itemHeight - Spacing.xs)
+                    .anatomyPart("emptyState.selectionEdge", enabled: isNextStep)
                     .padding(.leading, Spacing.xs)
             }
         }
@@ -901,6 +903,7 @@ private struct PickerItemRow: View {
                 .font(isNextStep ? Typography.monospacedSmall : Typography.font(.small, design: .monospaced))
                 .foregroundStyle(isNextStep ? theme.popupFg : theme.popupFg.opacity(0.3))
                 .anatomyPart("picker.stepAnnotation", text: item.annotation, font: .small, monospaced: true, enabled: isNextStep)
+                .fixedSize(horizontal: isNextStep, vertical: false)
                 .padding(.horizontal, Spacing.xs)
                 .padding(.vertical, Spacing.pixel)
                 .background {
@@ -909,7 +912,7 @@ private struct PickerItemRow: View {
                             .fill(theme.popupFg.opacity(0.06))
                     }
                 }
-                .layoutPriority(item.hasStatus ? 1 : 0)
+                .layoutPriority(item.hasStatus || isNextStep ? 1 : 0)
         }
     }
 

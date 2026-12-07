@@ -172,6 +172,8 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 
 In a file, the crossing in the gutter marks the start of a pending Minga change. Use `]h` or `[h` to move between changes, `ih` for the changed text itself, or `ah` for the surrounding lines. `:'<,'>Minga keep` keeps the changes touched by selected lines; `:%Minga reject` rejects pending changes across the file. A Keep leaves a dim mark until a later commit on the same branch includes that saved change. If a commit includes only part of an insertion, the rest stays marked.
 
+Hover over the pending source to see its available file keys. Inspect the modeline (`SPC h m` with the default Vim leader) for Keep, Reject, Next and Show Diff without moving the caret. Show Diff opens the Act menu on that change; choose Show diff there.
+
 **In a subagent peek**
 
 Click a **Started** row in the parent conversation to inspect that child. From the parent transcript, `Tab` cycles through visible Started rows and `↩` opens the selected one. In the peek, click a sibling glyph, the Brief header, Message this subagent or Close to use the same actions as the keys below. Return sends only while editing the child draft.
@@ -387,7 +389,7 @@ When Minga is working, `↩` in the Vim composer adds a next-turn message, as in
 | `q` | Leave the queue and restore its previous focus |
 | `esc` | Cancel a partial key sequence without closing the queue |
 
-Each row is one whole message. Removed messages stay out of the queue until you put them back. Minga keeps up to eight removed messages in memory and tells you when an older removal is gone for good. Removed messages do not survive closing Minga.
+Each row is one whole message. The selected one is marked at the start of its row and shows up to four lines of the message's preview, with its attachment count. The queue's header shows `p` and `P` only when there is a removed message that can go back beside the selection; with nothing waiting, `p` or a click on put back returns it to its empty queue. Removed messages stay out of the queue until you put them back. Minga keeps up to eight removed messages in memory and tells you when an older removal is gone for good. Removed messages do not survive closing Minga.
 
 ### In the changed-file view
 
@@ -463,9 +465,21 @@ See [Agent tool approval](CONFIGURATION.md#agent-tool-approval) to choose which 
 
 ### Answering a question
 
-When the agent pauses to ask which output to keep, choose **Answer question**. Choose a listed answer, choose **Type an answer…** to enter your own, or select **Cancel question** to resume the turn without an answer. `esc` closes the picker without answering. Your composer draft stays separate.
+When Minga pauses for a clarification, a card opens between the conversation and the composer. Read the entire question and each option's description, then click an option or choose it by number. When the composer has focus, `esc esc` returns to the card without changing your draft.
 
-If the question does not fit in one preview, choose **Next question page** or **Previous question page**. Paging changes only the preview, not the pending answer or the draft. Choose **Inspect choice** when a label is too long for the list, read its pages, then choose **Use choice**. **Back to question** returns without answering.
+| Keys | Action |
+|---|---|
+| `1` to `9` | Choose an option; for several questions, record the answer and move on |
+| `j` / `k`, `↓` / `↑` | Move between options and the typed answer |
+| `space` | Tick or untick the highlighted option in a multi-select question |
+| `↩` | Choose the highlighted option, confirm the ticks, keep a typed answer, or Submit |
+| `i` | Type your own answer |
+| `Tab` / `⇧Tab` | Move between questions and Submit |
+| `⌘↩` | Submit all answers on macOS |
+| `n` | Decline the question and continue the turn |
+| `esc` | Return to options when typing, or to the composer to answer later |
+
+The question stays pending until you answer or decline it. Several questions share one Submit control, and an unanswered step is reported as not answered. Anything you send from the composer while a question waits is queued until the question is resolved.
 
 An answer gives the agent information, not permission. If the agent later needs approval for a tool, it asks separately. See [Remote Agents](REMOTE_AGENTS.md#answer-a-remote-agent-question) for what happens across a disconnect or restart.
 

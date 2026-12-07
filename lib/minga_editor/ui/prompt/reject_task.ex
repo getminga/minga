@@ -9,7 +9,6 @@ defmodule MingaEditor.UI.Prompt.RejectTask do
 
   alias Minga.Buffer.UndoHistory
   alias Minga.Core.Plural
-  alias Minga.Core.Unicode
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.RejectWorkflow
   alias MingaEditor.State, as: EditorState
@@ -18,25 +17,46 @@ defmodule MingaEditor.UI.Prompt.RejectTask do
   @spec label() :: String.t()
   def label, do: "Reject all changes? Your edits stay."
 
-  @doc "Describes the observed task scope without promising that every file can be written."
+  @max_label_bytes 255
+
+  @doc "Describes the observed scope. An oversized title continues in the readonly prompt value so the wire label still names the scope and consequence."
+  @spec presentation(
+          UndoHistory.review_scope(),
+          String.t() | nil,
+          Minga.Buffer.TaskReject.scope(),
+          non_neg_integer()
+        ) :: keyword()
+  def presentation(task, title, scope, unsaved) do
+    question = label(task, title, scope, unsaved)
+
+    if byte_size(question) <= @max_label_bytes do
+      [label: question]
+    else
+      budget = @max_label_bytes - byte_size(label(task, "", scope, unsaved)) - byte_size("…")
+      excerpt = String.byte_slice(title, 0, budget) <> "…"
+      [label: label(task, excerpt, scope, unsaved), default: " Task: “#{title}”."]
+    end
+  end
+
   @spec label(
           UndoHistory.review_scope(),
           String.t() | nil,
           Minga.Buffer.TaskReject.scope(),
           non_neg_integer()
-        ) ::
-          String.t()
-  def label(task, title, %{complete?: false}, 0),
+        ) :: String.t()
+  defp label(task, title, %{complete?: false}, 0),
     do: "Reject all from #{task_name(task, title)}? Scope incomplete. Your edits stay."
 
-  def label(_task, _title, %{complete?: false}, unsaved),
-    do: "Save #{file_count(unsaved)} and reject all? Scope incomplete."
+  defp label(task, title, %{complete?: false}, unsaved),
+    do:
+      "Save #{file_count(unsaved)}, then reject all from #{task_name(task, title)}? Scope incomplete. Your edits stay."
 
-  def label(task, title, scope, 0),
+  defp label(task, title, scope, 0),
     do: "Reject all #{scope_words(scope)} from #{task_name(task, title)}? Your edits stay."
 
-  def label(_task, _title, scope, unsaved),
-    do: "Save #{file_count(unsaved)}, then reject #{scope_words(scope)}?"
+  defp label(task, title, scope, unsaved),
+    do:
+      "Save #{file_count(unsaved)}, then reject #{scope_words(scope)} from #{task_name(task, title)}? Your edits stay."
 
   @spec scope_words(Minga.Buffer.TaskReject.scope()) :: String.t()
   defp scope_words(%{changes: changes, files: 0}),
@@ -69,10 +89,7 @@ defmodule MingaEditor.UI.Prompt.RejectTask do
   defp task_name({:minga, :untasked}, _title), do: "Minga (no task)"
   defp task_name(task, nil), do: task_label(task)
 
-  defp task_name(_task, title) do
-    clipped = Unicode.truncate_display_width(title, 15)
-    "“#{clipped}#{if clipped != title, do: "…", else: ""}”"
-  end
+  defp task_name(_task, title), do: "“#{title}”"
 
   @spec unavailable(EditorState.t()) :: EditorState.t()
   defp unavailable(state),

@@ -207,7 +207,9 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
       assert {[%{label: "search the project", annotation: "SPC s p"}], _} = items(state)
 
       recovered = PickerUI.handle_key(state, 13, 0)
-      assert %{visible?: true, mode: :search_prompt, input: "limit_lable"} = minibuffer(recovered)
+
+      assert {:picker, %{picker_ui: %{picker: %{query: "limit_lable"}}}} =
+               recovered.shell_runtime.state.modal
 
       if unquote(current_offer) == :different do
         assert {"unrelated_query", _} =
@@ -237,8 +239,10 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
   test "the offered search shortcut opens the exact project query without an inspector" do
     state = search_notice(System.monotonic_time(:millisecond))
 
-    assert %{visible?: true, mode: :search_prompt, input: "limit_lable"} =
-             state |> keys(" sp") |> minibuffer()
+    recovered = keys(state, " sp")
+
+    assert {:picker, %{picker_ui: %{picker: %{query: "limit_lable"}}}} =
+             recovered.shell_runtime.state.modal
   end
 
   test "the offered Keep shortcut decides its exact blocker" do

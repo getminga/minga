@@ -129,7 +129,12 @@ version = "2.0.0"
 # protocol_version 85 replaces speculative native Space insertion/retraction with an ordered physical gesture and adds atomic committed text input.
 # protocol_version 86 adds terminal bell, desktop, and combined delivery kinds to the identity-bound agent_desktop_notification; native and withdrawal kinds retain their payload.
 # protocol_version 87 (#3431) carries the conversation's context usage in gui_agent_chat section 0x13: a short label and a detail line, both authored by the BEAM.
-protocol_version = 87
+# protocol_version 88 replaces the question picker offer with the inline question card and offer/step-bound actions (#5238).
+# protocol_version 89 (#5222) appends the empty file tree's actionable close hint after its empty_list.
+# protocol_version 90 (#5218) adds focused hover Copy, Close and link-navigation capability bits and reserves exact offer action IDs 65533–65535 for Focus, Copy and Close.
+# protocol_version 91 (#5226) routes Tasks empty-state actions by their committed command identity through tasks_drawer_action.
+# protocol_version 92 (#5224) carries the resolved source shortcut in gui_hover_action, empty when unbound or the caret is elsewhere.
+protocol_version = 92
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -992,7 +997,7 @@ framing = "len16"
 
 [[opcodes]]
 category = "gui_semantic"
-# Payload: valid(u8); when set, offer_id(u64) + flags(u8: Actions=0x01, Focus=0x02) + open_label(string16) + open_key(string16).
+# Payload: valid(u8); when set, offer_id(u64) + flags(u8: Actions=0x01, Focus=0x02, Copy=0x04, Close=0x08, Links=0x10) + open_label(string16) + open_key(string16) + actions_key(string16).
 name = "gui_hover_action"
 value = 0x96
 direction = "beam_to_frontend"
@@ -1415,7 +1420,7 @@ name = "git_pull_and_retry"
 value = 0x3C
 
 [[gui_actions]]
-# Payload: offer_id(u64) + action_id(u16); 0 = Open, 1 = Act menu, 2+ = documentation link.
+# Payload: offer_id(u64) + action_id(u16); 0 = Open, 1 = Act menu, 2–65532 = documentation link, 65533 = Focus, 65534 = Copy, 65535 = Close.
 name = "hover_open_action"
 value = 0x3F
 
@@ -1609,9 +1614,9 @@ value = 0x6A
 name = "agent_composer_submit"
 value = 0x6B
 
-# Opaque u64 offer for the current displayed Agent clarification.
+# Exact displayed question offer(u64), displayed step(u8), action(u8), index(u8).
 [[gui_actions]]
-name = "agent_open_question"
+name = "agent_question_action"
 value = 0x6C
 
 # session_id(string16) + request_id(string16) from the committed Stop control.
@@ -1643,6 +1648,7 @@ value = 0x70
 # Payload: flags(u8) + offer(u64). Bit 0 selects keyboard (codepoint(u32) + modifiers(u8))
 # rather than pointer (row_id(string8) + action(string8)). Bit 1 reports that the whole request
 # or Stop prompt was visible. Exact offer permits disclosure; only visible targets can be answered.
+# An empty-list pointer action carries an empty row_id and action "empty:" followed by the offered command ID.
 [[gui_actions]]
 name = "tasks_drawer_action"
 value = 0x71

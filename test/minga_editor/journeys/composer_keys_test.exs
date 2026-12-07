@@ -374,6 +374,98 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert Session.get_queued_messages(session) == {["steer"], ["later"]}
   end
 
+  @tag :rendered
+  test "clicking put back with nothing waiting restores only the exact removed message", %{
+    editor_ctx: ctx,
+    session: session
+  } do
+    send_keys_async(ctx, "start")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+    queue(ctx, "only")
+    send_keys_sync(ctx, "<Esc><Esc><SPC>aqq")
+    await_queue(ctx, ["only"], [])
+    send_keys_sync(ctx, "dd")
+
+    %{origin: origin, contents: %{removed: [removed]}} =
+      queue = await_queue(ctx, [], ["only"]).workspace.agent_ui.queue
+
+    assert QueueSurface.selected(queue) == nil
+    assert QueueSurface.restorable(queue) == removed
+
+    target = QueueSurface.control_origin(origin)
+    {id, revision} = removed.identity
+
+    for stale <- [{id, revision + 1}, {id + 100, revision}] do
+      send_gui_action(ctx, {:agent_queue_action, target, :paste_after, nil, stale})
+    end
+
+    send_gui_action(
+      ctx,
+      {:agent_queue_action, {elem(target, 0), "other"}, :paste_after, nil, removed.identity}
+    )
+
+    assert Session.get_queued_messages(session) == {[], []}
+    await_queue(ctx, [], ["only"])
+
+    send_gui_action(ctx, {:agent_queue_action, target, :paste_before, nil, removed.identity})
+    state = await_queue(ctx, ["only"], [])
+    assert Session.get_queued_messages(session) == {[], ["only"]}
+    assert FocusOwner.derive(state).surface == :queue
+    assert user_messages(session) == ["start"]
+  end
+
+  test "after a stop, put back before and after restore the exact message and q returns to the unchanged composer",
+       %{editor_ctx: ctx, session: session} do
+    send_keys_async(ctx, "go")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+    queue(ctx, "first")
+    queue(ctx, "second")
+    queue(ctx, "third")
+    send_keys_async(ctx, "draft")
+    send_key_sync(ctx, ?., @cmd)
+    assert Session.status(session) == :stopped
+    assert editor_state(ctx).workspace.agent_ui.panel.input_focused
+
+    send_keys_sync(ctx, "<Esc><SPC>aqq")
+    state = await_queue(ctx, ["first", "second", "third"], [])
+    assert FocusOwner.derive(state).surface == :queue
+    assert QueueSurface.restorable(state.workspace.agent_ui.queue) == nil
+
+    send_keys_sync(ctx, "jdd")
+
+    %{contents: %{removed: [removed]}} =
+      queue = await_queue(ctx, ["first", "third"], ["second"]).workspace.agent_ui.queue
+
+    assert QueueSurface.restorable(queue) == removed
+    assert %{preview: "third"} = QueueSurface.selected(queue)
+
+    send_keys_sync(ctx, "P")
+    state = await_queue(ctx, ["first", "second", "third"], [])
+    assert %{preview: "third"} = QueueSurface.selected(state.workspace.agent_ui.queue)
+
+    %{contents: %{pending: [_first, restored, _third]}} = state.workspace.agent_ui.queue
+    {id, revision} = removed.identity
+    assert restored.identity == {id, revision + 1}
+
+    send_keys_sync(ctx, "kkdd")
+    await_queue(ctx, ["second", "third"], ["first"])
+    send_keys_sync(ctx, "jp")
+    await_queue(ctx, ["second", "third", "first"], [])
+
+    assert Session.get_queued_messages(session) == {[], ["second", "third", "first"]}
+    assert Session.status(session) == :stopped
+    assert user_messages(session) == ["go"]
+
+    send_keys_sync(ctx, "q")
+    state = editor_state(ctx)
+    assert FocusOwner.derive(state).surface == :agent
+    assert state.workspace.agent_ui.panel.input_focused
+    assert prompt(ctx) == "draft"
+    assert Session.status(session) == :stopped
+  end
+
   for {label, stop} <- [{"SPC a s", "<Esc><Esc><SPC>as"}, {"Cmd+.", :cmd_period}] do
     @tag :rendered
     test "#{label} stops, keeps the queue and the draft, and the modeline says Minga stopped", %{
@@ -409,6 +501,12 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       send_key_sync(ctx, 13, @cmd)
       await_working(ctx)
       queue(ctx, "later")
+
+      assert %{workspace: %{agent_ui: %{queue: %{contents: %{pending: [queued]}}}}} =
+               await_queue(ctx, ["later"], [])
+
+      source_content = Minga.Buffer.content(ctx.buffer)
+      source_cursor = Minga.Buffer.cursor(ctx.buffer)
       send_keys_async(ctx, unquote(draft))
 
       %{stop_target: interrupted} = Session.editor_snapshot(session)
@@ -447,6 +545,13 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       assert user_messages(session) == ["go"]
       assert Session.get_queued_messages(session) == {[], ["later"]}
       assert prompt(ctx) == unquote(draft)
+
+      assert %{workspace: %{agent_ui: %{queue: %{contents: %{pending: [retained]}}}}} =
+               await_queue(ctx, ["later"], [])
+
+      assert retained.identity == queued.identity
+      assert Minga.Buffer.content(ctx.buffer) == source_content
+      assert Minga.Buffer.cursor(ctx.buffer) == source_cursor
 
       assert :ok = Session.stop_turn(session, resumed)
       assert {:error, :stale_turn} = Session.continue_stopped(session, interrupted)

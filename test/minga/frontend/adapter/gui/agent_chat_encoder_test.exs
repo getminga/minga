@@ -129,6 +129,40 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(%AgentChat{visible?: true}), 0x13) == nil
     end
 
+    test "question card encodes the whole option and removes the offer when resolved" do
+      option = %{
+        label: "Choose λ",
+        description: "A long description\nwith a second line.",
+        recommended: true,
+        checked: true
+      }
+
+      card = %Minga.RenderModel.UI.QuestionCard{
+        offer: 90_000_000_001,
+        focused: true,
+        steps: [{"Where", true}, {"When", false}],
+        prompt: "Where?",
+        multi_select: true,
+        options: [option],
+        highlight: 1,
+        typed: "é",
+        editing: true,
+        cursor: 1,
+        submit_label: "Submit"
+      }
+
+      model = %AgentChat{visible?: true, pending_question: card, prompt: "draft"}
+
+      assert <<90_000_000_001::64, 1, 0, 2, 5::16, "Where", 1, 4::16, "When", 0, 6::16, "Where?",
+               1, 1, 9::16, "Choose λ", 38::16, "A long description\nwith a second line.", 1, 1,
+               1, 2::16, "é", 1, 1::16, 6::16, "Submit", 0::16>> =
+               section!(encode(model), 0x0B)
+
+      {_, caches} = AgentChatEncoder.encode(model, Caches.new())
+      {resolved, _} = AgentChatEncoder.encode(%{model | pending_question: nil}, caches)
+      assert section!(resolved, 0x0B) == nil
+    end
+
     test "header carries the status byte" do
       for {status, byte} <- [
             {:idle, 0},

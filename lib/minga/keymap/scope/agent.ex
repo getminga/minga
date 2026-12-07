@@ -469,6 +469,7 @@ defmodule Minga.Keymap.Scope.Agent do
          {"set :chat_enter_sends, false", "Enter adds a new line in Insert and Alt+Enter queues"},
          {"Ctrl-c (Insert) / SPC a s (Normal) / Cmd+.", "Stop; the queue is kept"},
          {"Enter / Cmd+Enter", "Continue the stopped turn when offered; keep the draft"},
+         {"@ (Insert)", "Choose file context for the draft"},
          {"Up / Down", "History / cursor in the composer"}
        ]},
       {"Tool approval (composer unfocused)",

@@ -12,6 +12,7 @@ public struct FileTreeHeaderView: View {
         case newFolder(generation: UInt32, parentID: String)
         case refresh
         case collapseAll
+        case close(command: String)
     }
 
     public init(fileTreeState: FileTreeState, sendAction: ViewActionHandler<Action>?, branchName: String, leadingPadding: CGFloat) {
@@ -38,17 +39,35 @@ public struct FileTreeHeaderView: View {
     public var body: some View {
         // A narrow window presents the sidebar narrower (#3933). The row then drops the branch and moves New File into the overflow menu, and finally drops the project name, so every action stays reachable.
         // The full row qualifies whenever its labels can truncate to fit; the name-only row qualifies only when the whole name fits, so a name is never cut to one glyph.
-        ViewThatFits(in: .horizontal) {
-            headerRow(showSecondary: true, separateNewFile: true)
-                .minimumAsIdealWidth()
-            headerRow(showSecondary: false, separateNewFile: false)
+        HStack(spacing: Spacing.xs) {
+            ViewThatFits(in: .horizontal) {
+                headerRow(showSecondary: true, separateNewFile: true)
+                    .minimumAsIdealWidth()
+                headerRow(showSecondary: false, separateNewFile: false)
 
-            HStack(spacing: Spacing.xs) {
-                projectIcon
-                    .accessibilityLabel(projectName)
+                HStack(spacing: Spacing.xs) {
+                    projectIcon
+                        .accessibilityLabel(projectName)
 
-                hoverDimmed(overflowMenu(includesNewFile: true))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    hoverDimmed(overflowMenu(includesNewFile: true))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            if let hint = fileTreeState.closeHint {
+                Button {
+                    sendAction?(.close(command: hint.id))
+                } label: {
+                    Text(hint.key.isEmpty ? hint.label : "\(hint.key) \(hint.label)")
+                        .font(Typography.monospacedSmall)
+                        .foregroundStyle(theme.tabInactiveFg)
+                        .fixedSize()
+                        .frame(minHeight: SidebarSizing.headerHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(hint.key.isEmpty ? "Close file tree" : "Close file tree (\(hint.key))")
+                .accessibilityLabel("Close file tree")
+                .accessibilityHint(hint.key)
             }
         }
         .padding(.leading, leadingPadding)

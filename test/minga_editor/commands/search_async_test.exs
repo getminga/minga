@@ -122,5 +122,65 @@ defmodule MingaEditor.Commands.SearchAsyncTest do
                :picker
              )
     end
+
+    @tag :tmp_dir
+    test "query edits replace the offered scan and discard an older completion", %{tmp_dir: dir} do
+      alias Minga.Project.Root
+      alias MingaEditor.PickerUI
+      alias MingaEditor.UI.Picker.ProjectSearchSource
+
+      {:ok, root} = Root.directory(dir)
+      :ok = Minga.Test.ProjectSearchStub.set_results(dir, [], :visible, 4)
+      state = base_state(content: "scratch") |> with_scheduler()
+
+      {state, first_revision} =
+        PickerUI.open_loading(state, ProjectSearchSource, %{
+          project_query: "old",
+          project_root: root
+        })
+
+      {:picker, %{picker_ui: first}} = state.shell_runtime.state.modal
+      assert first.picker.query == "old"
+
+      assert {:ok, completed} =
+               PickerUI.apply_fetch_result(
+                 state,
+                 ProjectSearchSource,
+                 first_revision,
+                 "old",
+                 {:ok, [], [], %{project_search: {root, :visible, 4}}}
+               )
+
+      edited = PickerUI.replace_query(completed, first.query_generation, 1, "new -- -g *.txt")
+      {:picker, %{picker_ui: second}} = edited.shell_runtime.state.modal
+      assert second.picker.query == "new -- -g *.txt"
+      assert second.picker.filtered == []
+      assert second.picker.empty == nil
+      assert second.load_status == :loading
+
+      assert :stale =
+               PickerUI.apply_fetch_result(
+                 edited,
+                 ProjectSearchSource,
+                 first_revision,
+                 "old",
+                 {:ok, [], [], %{project_search: {root, :visible, 4}}}
+               )
+
+      assert {:ok, landed} =
+               PickerUI.apply_fetch_result(
+                 edited,
+                 ProjectSearchSource,
+                 second.fetch_revision,
+                 "new -- -g *.txt",
+                 {:ok, [], [], %{project_search: {root, :visible, 2}}}
+               )
+
+      {:picker, %{picker_ui: current}} = landed.shell_runtime.state.modal
+      assert current.picker.empty.title == "No results in 2 files for “new”."
+
+      assert [%{id: {:next_step, {:search, "new -- -g *.txt -u", ^root}}} | _] =
+               current.picker.filtered
+    end
   end
 end

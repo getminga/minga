@@ -441,7 +441,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
     else
       state =
         if FileTreeState.visible?(state.workspace.file_tree),
-          do: FileTree.close(state),
+          do: FileTree.dismiss(state),
           else: state
 
       state

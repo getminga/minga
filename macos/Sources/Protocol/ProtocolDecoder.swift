@@ -102,7 +102,7 @@ enum RenderCommand: Sendable {
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
     case guiTheme(slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)])
-    case guiFileTree(version: UInt8, treeFlags: UInt8, treeState: UInt8, generation: UInt32, selectedId: String, treeWidth: UInt16, rootPath: String, errorReason: String, entries: [Wire.FileTreeEntry], empty: Wire.EmptyList? = nil)
+    case guiFileTree(version: UInt8, treeFlags: UInt8, treeState: UInt8, generation: UInt32, selectedId: String, treeWidth: UInt16, rootPath: String, errorReason: String, entries: [Wire.FileTreeEntry], empty: Wire.EmptyList? = nil, closeHint: Wire.EmptyListAction? = nil)
     case guiFileTreeSelection(generation: UInt32, selectedId: String, focused: Bool)
     case guiObservatory(visible: Bool, nodeCount: UInt16, nodes: [Wire.ObservatoryNode])
     case guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: String, totalCount: UInt32, matchedCount: UInt32, incomplete: Bool, generation: UInt32)
@@ -950,7 +950,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             ))
         }
 
-        // An empty folder (tree_state 2, no rows) ends with its empty_list: what happened and the next steps.
+        // An empty folder carries its empty list and a separate actionable close hint.
         var empty: Wire.EmptyList? = nil
         if treeState == 2, entries.isEmpty, pos < payloadStart + payloadLen {
             guard let (decoded, next) = try? GeneratedProtocol.decodeEmptyList(data, pos, payloadStart + payloadLen) else {
@@ -962,9 +962,15 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             )
             pos = next
         }
+        var closeHint: Wire.EmptyListAction? = nil
+        if empty != nil, pos < payloadStart + payloadLen {
+            let (hint, next) = try GeneratedProtocol.decodeEmptyListAction(data, pos, payloadStart + payloadLen)
+            closeHint = Wire.EmptyListAction(id: hint.id, key: hint.key, label: hint.label)
+            pos = next
+        }
 
         guard pos == payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        return (.guiFileTree(version: version, treeFlags: treeFlags, treeState: treeState, generation: generation, selectedId: selectedId, treeWidth: treeWidth, rootPath: rootPath, errorReason: errorReason, entries: entries, empty: empty), 5 + payloadLen)
+        return (.guiFileTree(version: version, treeFlags: treeFlags, treeState: treeState, generation: generation, selectedId: selectedId, treeWidth: treeWidth, rootPath: rootPath, errorReason: errorReason, entries: entries, empty: empty, closeHint: closeHint), 5 + payloadLen)
 
     case .guiObservatory:
         guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
@@ -1773,13 +1779,69 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                 draftAttachmentOffer = try readU64(data, csStart + 1)
 
             case 0x0B:
-                guard csLen >= 10 else { throw ProtocolDecodeError.malformed }
+                let end = csStart + csLen
+                guard question == nil, csLen >= 11 else { throw ProtocolDecodeError.malformed }
                 let offer = try readU64(data, csStart)
-                let promptLength = Int(try readU16(data, csStart + 8))
-                guard offer != 0, promptLength > 0, csLen == 10 + promptLength,
-                      let prompt = try decodeUTF8(data[(csStart + 10)..<(csStart + csLen)])
-                else { throw ProtocolDecodeError.malformed }
-                question = AgentQuestionOffer(offer: offer, prompt: prompt)
+                let focused = data[csStart + 8] != 0
+                let step = data[csStart + 9]
+                let stepCount = Int(data[csStart + 10])
+                guard offer != 0, data[csStart + 8] <= 1, (1...4).contains(stepCount),
+                      Int(step) <= stepCount, stepCount != 1 || step == 0 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                var pos = csStart + 11
+                try FrameDecodeAccounting.reserve(.arrayEntries, stepCount)
+                var steps: [AgentQuestionOffer.Step] = []
+                steps.reserveCapacity(stepCount)
+                for _ in 0..<stepCount {
+                    let header = try readString16(data: data, pos: &pos, end: end)
+                    guard header.utf8.count <= 64, pos < end, data[pos] <= 1 else { throw ProtocolDecodeError.malformed }
+                    steps.append(.init(header: header, answered: data[pos] != 0))
+                    pos += 1
+                }
+                let prompt = try readString16(data: data, pos: &pos, end: end)
+                guard prompt.utf8.count <= 4096, end - pos >= 2, data[pos] <= 1 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                let multiSelect = data[pos] != 0
+                let optionCount = Int(data[pos + 1])
+                pos += 2
+                guard optionCount <= 8 else { throw ProtocolDecodeError.malformed }
+                try FrameDecodeAccounting.reserve(.arrayEntries, optionCount)
+                var options: [AgentQuestionOffer.Option] = []
+                options.reserveCapacity(optionCount)
+                for _ in 0..<optionCount {
+                    let label = try readString16(data: data, pos: &pos, end: end)
+                    let description = try readString16(data: data, pos: &pos, end: end)
+                    guard !label.isEmpty, label.utf8.count <= 256, description.utf8.count <= 4096,
+                          end - pos >= 2, data[pos] <= 1, data[pos + 1] <= 1 else {
+                        throw ProtocolDecodeError.malformed
+                    }
+                    options.append(.init(label: label, description: description,
+                                         recommended: data[pos] != 0, checked: data[pos + 1] != 0))
+                    pos += 2
+                }
+                guard pos < end else { throw ProtocolDecodeError.malformed }
+                let highlight = data[pos]
+                pos += 1
+                let typed = try readString16(data: data, pos: &pos, end: end)
+                guard typed.utf8.count <= 4096, end - pos >= 3, data[pos] <= 1 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                let editing = data[pos] != 0
+                let cursor = try readU16(data, pos + 1)
+                pos += 3
+                let submitLabel = try readString16(data: data, pos: &pos, end: end)
+                let queueNote = try readString16(data: data, pos: &pos, end: end)
+                guard pos == end, Int(highlight) <= optionCount,
+                      !editing || (focused && Int(highlight) == optionCount), Int(cursor) <= typed.unicodeScalars.count,
+                      submitLabel.utf8.count <= 128, queueNote.utf8.count <= 128 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                question = AgentQuestionOffer(offer: offer, focused: focused, step: step, steps: steps,
+                                              prompt: prompt, multiSelect: multiSelect, options: options,
+                                              highlight: highlight, typed: typed, editing: editing,
+                                              cursor: cursor, submitLabel: submitLabel, queueNote: queueNote)
 
             case 0x0C:
                 let end = csStart + csLen
@@ -2616,22 +2678,29 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             guard payloadLen == 1 else { throw ProtocolDecodeError.malformed }
             return (.guiHoverAction(.hidden), size)
         }
-        // valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16)
-        guard data[payloadStart] == 1, payloadLen >= 14 else { throw ProtocolDecodeError.malformed }
+        // valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16) + actions_key(string16)
+        guard data[payloadStart] == 1, payloadLen >= 16 else { throw ProtocolDecodeError.malformed }
         let offer = try readU64(data, payloadStart + 1)
         let flags = data[payloadStart + 9]
         let labelLength = Int(try readU16(data, payloadStart + 10))
-        guard offer != 0, flags <= 0x03, payloadLen >= 14 + labelLength else { throw ProtocolDecodeError.malformed }
+        guard offer != 0, flags <= 0x1f, payloadLen >= 16 + labelLength else { throw ProtocolDecodeError.malformed }
         let labelStart = payloadStart + 12
         let label = try decodeUTF8(data[labelStart..<(labelStart + labelLength)]) ?? ""
         let keyLengthStart = labelStart + labelLength
         let keyLength = Int(try readU16(data, keyLengthStart))
-        guard payloadLen == 14 + labelLength + keyLength else { throw ProtocolDecodeError.malformed }
+        guard payloadLen >= 16 + labelLength + keyLength else { throw ProtocolDecodeError.malformed }
         let keyStart = keyLengthStart + 2
         let key = try decodeUTF8(data[keyStart..<(keyStart + keyLength)]) ?? ""
+        let actionsKeyLengthStart = keyStart + keyLength
+        let actionsKeyLength = Int(try readU16(data, actionsKeyLengthStart))
+        guard payloadLen == 16 + labelLength + keyLength + actionsKeyLength else { throw ProtocolDecodeError.malformed }
+        let actionsKeyStart = actionsKeyLengthStart + 2
+        let actionsKey = try decodeUTF8(data[actionsKeyStart..<(actionsKeyStart + actionsKeyLength)]) ?? ""
         return (.guiHoverAction(.init(
             id: offer, showsActions: flags & 0x01 != 0, canFocusDocument: flags & 0x02 != 0,
-            openLabel: label, openKey: key
+            canCopyDocument: flags & 0x04 != 0, canCloseDocument: flags & 0x08 != 0,
+            hasDocumentLinks: flags & 0x10 != 0,
+            openLabel: label, openKey: key, actionsKey: actionsKey
         )), size)
 
     case .guiSignatureHelp:

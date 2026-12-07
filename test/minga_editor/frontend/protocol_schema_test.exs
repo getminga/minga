@@ -277,7 +277,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       scroll_to_visual_rank: 0x69,
       agent_read_retained_output: 0x6A,
       agent_composer_submit: 0x6B,
-      agent_open_question: 0x6C,
+      agent_question_action: 0x6C,
       agent_stop_turn: 0x6D,
       agent_composer_queue: 0x6E,
       agent_start_remedy: 0x6F,

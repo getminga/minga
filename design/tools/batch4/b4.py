@@ -131,19 +131,26 @@ write("Batch4_windows_narrow.dc.html",board("Batch 4: a narrow window",("1280 pt
 noticebar=f'<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#dcdce2;white-space:nowrap">{mode_pill()}{seg("project_search.ex")}<span style="margin-left:16px">No matches for “limit_lable” in this buffer · <span style="color:#b98cf0;font-family:ui-monospace,monospace">SPC s p</span> search the project</span><span style="flex:1"></span></div>'
 left=macwin(editor_area(code(9))+noticebar,title="project_search.ex",w=684,h=300)
 SROWS=[("Search ignored files too","-- -u"),("Search hidden files too","--hidden"),("Search all files","-- -uu")]
-pbody=pres("No results for “limit_lable” in 1,204 files.","Ignored and hidden files were skipped. Keep typing to change the query.",SROWS)
-pdr=drawer(("*search*","Search Project"),'<span style="color:#6cb8f5">limit_lable</span>',PHELP(),pbody,h=170)
-right=macwin(editor_area(code(3,dim=True))+pdr+modeline(file="*search*",right=None,pos="1:1"),w=684,h=300)
-mac=f'<div style="display:flex;gap:24px">{labeled("/ in a buffer","the closed prompt leaves an echo answer and the wider search",left)}{labeled("SPC s p","an empty drawer that says what was skipped",right)}</div>'
+pbody=pres("No results in 1,204 files for “limit_lable”.","Ignored and hidden files were skipped.<br>Keep typing to change the query.<br>Root: ~/code/minga",SROWS)
+pcard='<div style="position:absolute;top:14px;left:20px;right:20px;height:216px;background:#25262c;border:1px solid #42434a;border-radius:8px"><div style="height:30px;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid #42434a"><span style="color:#6cb8f5">Search project ›</span><span style="color:#dcdce2;font-family:monospace">limit_lable</span><span style="flex:1"></span>'+PHELP()+'</div><div style="position:absolute;top:30px;bottom:0;left:0;right:0">'+pbody+'</div></div>'
+right=macwin('<div style="flex:1;position:relative;overflow:hidden">'+editor_area(code(9,dim=True))+pcard+'</div>'+modeline(right=None),w=684,h=300)
+mac=f'<div style="display:flex;gap:24px">{labeled("/ in a buffer","the closed prompt leaves an echo answer and the wider search",left)}{labeled("SPC s p","an editable picker that says what was searched and skipped",right)}</div>'
 g1=tgrid(80,TH); tcode(g1,18,dim=False,width=80)
 tml(g1,18,"NORMAL",[("project_search.ex",G.TXT,"#25262c","b"),(" No matches for “lim…able” in this buffer",G.TXT,"#25262c"),("·",G.DIM,"#25262c"),("SPC s p",G.PURPLE,"#25262c","b")])
-g2=tgrid(62,TH); tcode(g2,8,dim=True,width=62)
-d=tbox(g2,0,9,62,[("*search*",G.SUB),("  Search Project  ",G.TXT,"b"),("limit_lable",G.BLUE)],TPHELP)
-tpres(d,"No results for “limit_lable” in 1,204 files.","Ignored and hidden files were skipped.",SROWS,r=1)
-blit(g2,d,9); tml(g2,18,"NORMAL",[(" *search* ",G.TXT,"#30313a","b")])
+g2=tgrid(62,TH); tcode(g2,15,dim=True,width=62)
+d=tbox(g2,0,11,58,[("Search project › ",G.SUB),("limit_lable",G.TXT,"b")],TPHELP)
+d.put(1,3,"No results in 1,204 files for “limit_lable”.",G.TXT,None,"b")
+d.put(2,3,"Ignored and hidden files were skipped.",G.DIM)
+d.put(3,3,"Keep typing to change the query.",G.DIM)
+d.put(4,3,"Root: ~/code/minga",G.DIM)
+for i,(label,note) in enumerate(SROWS):
+    rr=6+i
+    if i==0: d.bgrow(rr,1,d.w-2,"#2c3e57"); d.put(rr,2,"▌",G.BLUE,"#2c3e57")
+    d.put(rr,4,label,G.TXT); d.put(rr,d.w-3-len(note),note,G.SUB)
+blit(g2,d,4,2); tml(g2,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b")])
 write("Batch4_search_empty.dc.html",board("Batch 4: search with nothing found",("Search empty states","say what was searched and what was skipped, then offer the next wider search"),mac,"",tterms((g1,"TUI","/ in a buffer"),(g2,"","SPC s p")),
- [("buffer: SPC s p or click the offered key","search.project (same query)"),("buffer: ordinary editor keys","edit.plain; the prompt is already closed"),("project: ⌃J / ↓ then ↩ (or click)","search.project (rerun with the row's flag: ignored, hidden, or all files)"),("project: typing","search.project (keeps editing the query; flags after -- work as in Doom)"),("project: esc","edit.plain")],
- "The failed buffer search returns to Normal mode and answers in the existing modeline echo lane, separated from file identity. At wide widths the action reads SPC s p search the project; at narrow widths the complete key or Actions… remains, and clicking the answer shows its full text. Only the live project-search prompt owns typed keys and offers result rows."))
+ [("buffer: SPC s p or click the offered key","search.project (same query)"),("buffer: ordinary editor keys","edit.plain; the prompt is already closed"),("project: ↩ / ⌃J / ↓ then ↩ (or click)","search.project (rerun with the selected row's flag: ignored, hidden, or all files)"),("project: typing","search.project (keeps editing the query; flags after -- work as in Doom)"),("project: match","same picker with editable query and file:line results; ↩ or click opens a match"),("project: esc","edit.plain")],
+ "The failed buffer search returns to Normal mode and answers in the existing modeline echo lane, separated from file identity. At wide widths the action reads SPC s p search the project; at narrow widths the complete key or Actions… remains, and clicking the answer shows its full text. Only the live project-search picker owns typed keys, so its next steps are result rows you move to, never chords: ⌃A and ⌃H edit text in a prompt. Each row shows the ripgrep flag it adds, so the menu teaches the Doom syntax (limit_lable -- -uu)."))
 
 # ===== 3. code empties
 unchecked=("This file is not checked.","No language server checks this file.",[("","Install a language server"),("","Show what ran")])
@@ -170,8 +177,8 @@ write("Batch4_code_empty.dc.html",board("Batch 4: code intelligence with nothing
  "An empty report is not the same as no report. Diagnostics describes the current file and its checker, not a project-wide count. The first applicable remedy has a selected row; move to another row, then press Return or click it. Empty actions and references stay in the echo area."))
 
 # ===== 4a. files empties
-FROWS=[("Create lib/…/chrome_stat_test.ex","new file"),("Search the project for chrome_stat_test","SPC s p"),("Search ignored files too","-- -u")]
-sw=pres("Nothing matches “chrome_stat_test”.","Searched 1,204 files in this project.",FROWS)
+FROWS=[("Create lib/…/chrome_stat_test","new file"),("Search the project for chrome_stat_test","SPC s p"),("Search ignored files too","rescan")]
+sw=pres("Nothing matches “chrome_stat_test”.","Searched 1,204 files in this project. Ignored files were skipped.<br>Root: ~/code/minga",FROWS)
 swd=drawer(("*find-file*","Find file"),'<span style="color:#6cb8f5">chrome_stat_test</span>',f'{hint("↩","run")}{sp()}{hint("esc","close")}',sw,h=196)
 m1=minimac(editor_area(code(3,dim=True))+swd+mini_ml("*find-file*"),"chrome_state.ex","…/session")
 tr=f'<div style="display:flex;flex:1;min-height:0"><div style="width:236px;background:#23242a;border-right:1px solid rgba(255,255,255,0.07);position:relative">{es_tree()}</div><div style="flex:1"></div></div>'
@@ -184,13 +191,13 @@ def mini_t(title,head,desc,actions,bottom,glyph=None,tcol=None):
     tes(d,head,desc,actions,tcol=tcol,glyph=glyph,r=1)
     blit(g,d,3); tml(g,13,"NORMAL",[(f" {title[0][0]} ",G.TXT,"#30313a","b")]); return g
 t1=tgrid(42,14); _d=tbox(t1,0,9,42,[("*find-file*",G.SUB),("  chrome_stat_test",G.BLUE)],[("⌃J ⌃K",G.TXT),(" move  ",G.DIM),("↩",G.TXT),(" run",G.DIM)])
-tpres(_d,"Nothing matches.","Searched 1,204 files.",[("Create the file","new"),("Search the project","SPC s p"),("Search ignored too","-- -u")],r=1)
+tpres(_d,"Nothing matches.","Searched 1,204 files.",[("Create the file","new"),("Search the project","SPC s p"),("Search ignored too","rescan")],r=1)
 blit(t1,_d,3); tml(t1,13,"NORMAL",[(" *find-file* ",G.TXT,"#30313a","b")])
 t2=mini_t([("*file-tree*",G.SUB),("  new_project/",G.TXT,"b")],"new_project/ is empty.",None,[("a","New file"),("A","New folder")],[("q",G.TXT),(" close",G.DIM)])
 t3=mini_t([("*projects*",G.SUB),("  Switch Project",G.TXT,"b")],"No projects yet.","Minga remembers folders you open.",[("SPC p a","Add a folder"),("SPC f f","Open a file")],[("esc",G.TXT),(" close",G.DIM)])
 write("Batch4_files_empty.dc.html",board("Batch 4: files with nothing in them",("File empty states","each one names the single thing you probably wanted to do next"),mac,"",tterms((t1,"TUI","SPC ,"),(t2,"","SPC o p"),(t3,"","SPC p p")),
  [("switcher: ↩ on Create","edit.plain (a new file at the typed path, in the project's best-guess folder)"),("switcher: ↩ on Search the project","search.project (same text)"),("switcher: ↩ on Search ignored","files.switcher (searches ignored files too)"),("switcher: esc","edit.plain"),("tree: a / A","files.tree (new file / folder prompt)"),("tree: q","edit.plain"),("projects: SPC p a","start.project_switcher (after adding)"),("projects: SPC f f","files.switcher"),("projects: esc","edit.plain")],
- "The switcher prompt owns typed letters, so its next steps are rows you move to with ⌃J ⌃K and run with ↩, never chords. The tree is a special buffer, so a and A are bare keys there, like dired."))
+ "The switcher prompt owns typed letters, so its next steps are rows you move to with ⌃J ⌃K and run with ↩, never chords. Its why line names what it searched: the project's files under their root, with or without ignored files, or only the open buffers when there is no project; Create names the exact path, and the rescan row appears only when ignored files were skipped. The tree is a special buffer, so a and A are bare keys there, like dired."))
 
 # ===== 4b. git, extensions, queue
 def git_sidebar(desc, actions):
@@ -228,17 +235,19 @@ git_variants=[
     ("synchronized, inspection unavailable","Up to date with its upstream. Local history unavailable.",[("e","Edit config")]),
     ("clean, ahead","2 commits to push.",[("P","Push to remote"),("l","Pull updates"),("f","Fetch updates")]),
 ]
-ex=es("No extensions installed.","Extensions add languages, tools and commands.",[("SPC h e l","Browse extensions"),("SPC f p","Open your config")])
+ex=pres("No extensions installed.","Extensions add languages, tools and commands.",[("Browse documented extensions","↩"),("Open your config","SPC f p")])
 n2=minimac(editor_area("")+drawer(("*extensions*","Extensions"),'',f'{hint("q","close")}',ex,h=170)+mini_ml("*extensions*"),"*scratch*","")
 qu=es("Nothing queued.","Messages you queue while Minga works wait here.",[("↩","Back to the composer")])
 convo='<div style="flex:1;min-height:0;padding:10px 16px;font-size:12.5px;color:#c9c7c2"><div style="color:#b98cf0;font-size:11px;font-weight:600">Minga</div><div>Plan limit now shows in the modeline.</div></div>'
 n3=minimac(convo+drawer(("*minga-queue*","Queue"),'',f'{hint("q","close")}',qu,h=150,focus=True)+mini_ml("*minga-queue*"),"Show the plan limit…","conversation")
 mac=row3(*(labeled("SPC g g",title,git_sidebar(desc,actions)) for title,desc,actions in git_variants))+row3(labeled("SPC h e l","no extensions",n2),labeled("SPC a q q","an empty queue",n3))
 git_terms=tterms(*((git_terminal(desc,actions),"TUI",title) for title,desc,actions in git_variants))
-u2=mini_t([("*extensions*",G.SUB),("  Extensions",G.TXT,"b")],"No extensions installed.","Add languages, tools, commands.",[("SPC h e l","Browse extensions"),("SPC f p","Open your config")],[("q",G.TXT),(" close",G.DIM)])
+u2=tgrid(42,14); ebox=tbox(u2,0,9,42,[("*extensions*",G.SUB),("  Extensions",G.TXT,"b")],[("q",G.TXT),(" close",G.DIM)])
+tpres(ebox,"No extensions installed.","Add languages, tools, commands.",[("Browse documented extensions","↩"),("Open your config","SPC f p")],r=1)
+blit(u2,ebox,3); tml(u2,13,"NORMAL",[(" *extensions* ",G.TXT,"#30313a","b")])
 u3=mini_t([("*minga-queue*",G.SUB),("  Queue",G.TXT,"b")],"Nothing queued.","Queued messages wait here.",[("↩","Back to the composer")],[("q",G.TXT),(" close",G.DIM)])
 write("Batch4_git_ext_queue_empty.dc.html",board("Batch 4: git, extensions and the queue, empty",("Status empty states","calm, specific, and one key away from the obvious next step"),mac,"",git_terms+tterms((u2,"","SPC h e l"),(u3,"","SPC a q q")),
- [("git: L","git.log (when registered)"),("git: B","git.blame (when registered and a source is available)"),("git: e","edit.plain (config, when inspection is unavailable)"),("git: q","edit.plain"),("extensions: SPC h e l","settings.extensions (the catalogue)"),("extensions: SPC f p","edit.plain (your config)"),("extensions: q","edit.plain"),("queue: ↩ (preselected) or q","minga.conversation (focus back to the composer)")],
+ [("git: L","git.log (when registered)"),("git: B","git.blame (when registered and a source is available)"),("git: e","edit.plain (config, when inspection is unavailable)"),("git: q","edit.plain"),("extensions: ↩ on Browse (or click)","settings.extensions.discovery (offline Help)"),("extensions: ↩ on Open your config (or click)","edit.plain (your config)"),("extensions: q / esc","edit.plain"),("queue: ↩ (preselected) or q","minga.conversation (focus back to the composer)")],
  "A clean tree uses the Done shape because it is a finished, good state; nothing here uses amber or red. Git Status stays in the shared leading sidebar. Only the ahead variant offers remote actions. The queue's empty state teaches the one key that fills it."))
 
 # ===== 5. search.quickfix

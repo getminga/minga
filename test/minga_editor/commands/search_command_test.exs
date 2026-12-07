@@ -81,10 +81,12 @@ defmodule MingaEditor.Commands.SearchCommandTest do
 
     {:ok, %{execute: execute}} = Minga.Command.lookup(:search_project)
     prompted = execute.(state)
-    assert %Minga.Mode.SearchPromptState{input: "missing"} = prompted.workspace.editing.mode_state
 
-    again = execute.(prompted)
-    assert %Minga.Mode.SearchPromptState{input: ""} = again.workspace.editing.mode_state
+    assert {:picker, %{picker_ui: %{picker: %{query: "missing"}}}} =
+             prompted.shell_runtime.state.modal
+
+    again = execute.(MingaEditor.PickerUI.cancel(prompted))
+    assert {:picker, %{picker_ui: %{picker: %{query: ""}}}} = again.shell_runtime.state.modal
   end
 
   test "while typing, the prompt says when the query matches nothing in this buffer" do

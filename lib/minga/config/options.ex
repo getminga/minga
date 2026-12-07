@@ -77,6 +77,18 @@ defmodule Minga.Config.Options do
           | :agent_tool_approval
           | :agent_destructive_tools
           | :agent_tool_permissions
+          | :agent_sandbox_enabled
+          | :agent_sandbox_fail_if_unavailable
+          | :agent_sandbox_allow_all_unix_sockets
+          | :agent_sandbox_allow_local_binding
+          | :agent_sandbox_deny_read
+          | :agent_sandbox_allow_read
+          | :agent_sandbox_allow_write
+          | :agent_sandbox_deny_write
+          | :agent_sandbox_allow_mach_lookup
+          | :agent_sandbox_allow_unix_sockets
+          | :agent_sandbox_excluded_commands
+          | :agent_sandbox_credential_env_vars
           | :terminal_features
           | :agent_hooks
           | :agent_session_retention_days
@@ -317,6 +329,30 @@ defmodule Minga.Config.Options do
        "set_worktree"
      ], "Tool names treated as destructive for approval prompts."},
     {:agent_tool_permissions, :map_or_nil, nil, "Per-tool permission overrides for agent tools."},
+    {:agent_sandbox_enabled, :boolean, false,
+     "Run agent commands inside an OS sandbox (Claude Code's sandbox.enabled). Off runs them unconfined, as before."},
+    {:agent_sandbox_fail_if_unavailable, :boolean, false,
+     "With the sandbox on, refuse agent commands when it cannot start instead of warning once and running them unconfined through approval (Claude Code's sandbox.failIfUnavailable)."},
+    {:agent_sandbox_deny_read, :string_list, [],
+     "Paths sandboxed commands cannot read (Claude Code's sandbox.filesystem.denyRead). Prefixes: / absolute, ~/ home, ./ project."},
+    {:agent_sandbox_allow_read, :string_list, [],
+     "Paths re-allowed for reading inside a denied region (sandbox.filesystem.allowRead)."},
+    {:agent_sandbox_allow_write, :string_list, [],
+     "Extra paths sandboxed commands can write, beyond the project and the per-user temp directory (sandbox.filesystem.allowWrite)."},
+    {:agent_sandbox_deny_write, :string_list, [],
+     "Paths sandboxed commands cannot write even inside a writable directory (sandbox.filesystem.denyWrite)."},
+    {:agent_sandbox_allow_mach_lookup, :string_list, [],
+     "macOS only: extra XPC/Mach service names sandboxed commands may look up (sandbox.network.allowMachLookup). Linux ignores it."},
+    {:agent_sandbox_allow_unix_sockets, :string_list, [],
+     "Unix socket paths sandboxed commands may connect to, such as the Docker socket (sandbox.network.allowUnixSockets). Commands cannot reach any other Unix socket. macOS only: Linux cannot filter sockets by path, so it ignores this list."},
+    {:agent_sandbox_allow_all_unix_sockets, :boolean, false,
+     "Let sandboxed commands use every Unix socket (sandbox.network.allowAllUnixSockets). On Linux this is the only way to open any."},
+    {:agent_sandbox_allow_local_binding, :boolean, false,
+     "macOS only: let sandboxed commands listen on localhost ports while network access is off (sandbox.network.allowLocalBinding). They still cannot connect to anything on localhost. Mix's compile lock (Elixir 1.18+) needs it. Linux ignores it: each command gets a private loopback where listening already works."},
+    {:agent_sandbox_excluded_commands, :string_list, [],
+     "Command patterns that run outside the sandbox through the normal approval flow, such as \"docker *\" (sandbox.excludedCommands)."},
+    {:agent_sandbox_credential_env_vars, :string_list, [],
+     "Environment variable names removed from sandboxed commands (sandbox.credentials.envVars with mode deny)."},
     {:terminal_features,
      {:atom_map, [:true_color, :styled_underlines, :underline_color], [:on, :off]}, %{},
      "Terminal features forced on or off, for a terminal Minga detects wrongly. Applies when Minga starts. See `:checkhealth terminal`."},

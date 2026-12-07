@@ -18,6 +18,11 @@ static GBytes *minga_accessible_editor_contents(uintptr_t widget, int *first, in
     g_free(ranges);
     return iface->get_contents(text, 0, G_MAXUINT);
 }
+
+// gotk4 does not bind GTK's variadic accessibility test-property reader.
+static char *minga_accessible_label_mismatch(uintptr_t widget, const char *name) {
+	return gtk_test_accessible_check_property(GTK_ACCESSIBLE((void *)widget), GTK_ACCESSIBLE_PROPERTY_LABEL, name);
+}
 */
 import "C"
 
@@ -68,4 +73,16 @@ func fillLayoutRange(cr *cairo.Context, layout *pango.Layout, first, last int, x
 	C.minga_fill_layout_range(C.uintptr_t(cr.Native()), C.uintptr_t(layout.Object.Native()), C.int(first), C.int(last), C.double(x), C.double(y), C.double(height))
 	runtime.KeepAlive(cr)
 	runtime.KeepAlive(layout)
+}
+
+func nativeAccessibleLabelMatches(widget gtk.Widgetter, name string) bool {
+	expected := C.CString(name)
+	defer C.free(unsafe.Pointer(expected))
+	mismatch := C.minga_accessible_label_mismatch(C.uintptr_t(gtk.BaseWidget(widget).Object.Native()), expected)
+	runtime.KeepAlive(widget)
+	if mismatch == nil {
+		return true
+	}
+	C.g_free(C.gpointer(mismatch))
+	return false
 }

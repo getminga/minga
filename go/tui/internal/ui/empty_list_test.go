@@ -198,7 +198,7 @@ func TestCleanTreeKeepsCompleteActionsInNarrowAndWidePanels(t *testing.T) {
 	}
 }
 
-func TestEmptyFolderDrawsItsNextStepsInTheTreesOwnKeys(t *testing.T) {
+func TestFileTreeEmptyFolderDrawsItsNextStepsInTheTreesOwnKeys(t *testing.T) {
 	model := New(80, 24, nil)
 	empty := generated.EmptyList{
 		Title:   "notes/ is empty.",
@@ -206,10 +206,32 @@ func TestEmptyFolderDrawsItsNextStepsInTheTreesOwnKeys(t *testing.T) {
 		Actions: []generated.EmptyListAction{{ID: "tree_new_file", Key: "a", Label: "New file"}, {ID: "tree_new_folder", Key: "A", Label: "New folder"}},
 	}
 
-	text := strings.Join(stripLines(model.renderEmptyFolder(nil, empty, 40, 12)), "\n")
-	for _, want := range []string{"notes/ is empty.", "Make the first file or folder here.", "New file", "New folder"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("empty folder is missing %q:\n%s", want, text)
+	for _, width := range []int{20, 40} {
+		hint := &generated.EmptyListAction{ID: "tree_close:7", Key: "x", Label: "leave"}
+		rendered := model.renderEmptyFolder(nil, empty, hint, true, width, 12)
+		lines := stripLines(rendered)
+		if !strings.Contains(lines[len(lines)-1], "─ x leave ─") || strings.Contains(strings.Join(lines[:len(lines)-1], "\n"), "x leave") {
+			t.Fatalf("authored exit must be in the bottom border: %v", lines)
+		}
+		footer := rendered[len(rendered)-1]
+		canvas := lipgloss.NewCanvas(width, 1).Compose(lipgloss.NewLayer(footer))
+		key, label := canvas.CellAt(2, 0), canvas.CellAt(4, 0)
+		theme := model.palette()
+		if key == nil || label == nil || key.Content != "x" || label.Content != "l" ||
+			!sameColor(key.Style.Fg, theme.TreeText()) || !sameColor(label.Style.Fg, theme.TreeMutedText()) {
+			t.Fatalf("exit key and label must use primary and muted ink respectively: %v %v", key, label)
+		}
+		text := strings.Join(lines, "\n")
+		words := strings.Join(strings.Fields(text), " ")
+		for _, want := range []string{"x leave", "notes/ is empty.", "Make the first file or folder here.", "a New file", "A New folder"} {
+			if !strings.Contains(words, want) {
+				t.Fatalf("width %d: empty folder is missing %q:\n%s", width, want, text)
+			}
+		}
+		hint.Key = ""
+		unbound := stripLines(model.renderEmptyFolder(nil, empty, hint, true, width, 12))
+		if !strings.Contains(unbound[len(unbound)-1], "─ leave ─") {
+			t.Fatalf("unbound exit must retain its label without a key gap: %v", unbound)
 		}
 	}
 }

@@ -267,6 +267,7 @@ func decodeHoverPopup(payload []byte) (HoverPopup, string, int) {
 	hover.Lines = make([]RichLine, 0, count)
 	summary := make([]string, 0, count)
 	for i := 0; i < count && len(payload) >= offset+3; i++ {
+		kind := payload[offset]
 		offset++
 		segmentCount := int(u16(payload, offset))
 		offset += 2
@@ -274,6 +275,7 @@ func decodeHoverPopup(payload []byte) (HoverPopup, string, int) {
 		if !ok {
 			break
 		}
+		line.LineType = kind
 		hover.Lines = append(hover.Lines, line)
 		summary = append(summary, richLineText(line))
 		offset = next
@@ -286,7 +288,7 @@ func decodeHoverAction(payload []byte) (HoverAction, string, int) {
 		return HoverAction{}, "", len(payload)
 	}
 	size := 3 + int(u16(payload, 1))
-	if size < 17 || len(payload) < size || payload[3] != 1 || payload[12] > 0x03 {
+	if size < 19 || len(payload) < size || payload[3] != 1 || payload[12] > 0x1f {
 		return HoverAction{}, "", min(len(payload), size)
 	}
 	offer := binary.BigEndian.Uint64(payload[4:12])
@@ -295,10 +297,17 @@ func decodeHoverAction(payload []byte) (HoverAction, string, int) {
 		return HoverAction{}, "", size
 	}
 	key, end, ok := readString16(payload[:size], end)
+	if !ok {
+		return HoverAction{}, "", size
+	}
+	actionsKey, end, ok := readString16(payload[:size], end)
 	if !ok || end != size {
 		return HoverAction{}, "", size
 	}
-	return HoverAction{Offer: offer, Actions: payload[12]&0x01 != 0, OpenLabel: label, OpenKey: key}, label, size
+	flags := payload[12]
+	return HoverAction{Offer: offer, Actions: flags&1 != 0, FocusDocument: flags&2 != 0,
+		CopyDocument: flags&4 != 0, CloseDocument: flags&8 != 0, DocumentLinks: flags&16 != 0,
+		OpenLabel: label, OpenKey: key, ActionsKey: actionsKey}, label, size
 }
 
 func decodeSignatureHelp(payload []byte) (SignatureHelp, string, int) {

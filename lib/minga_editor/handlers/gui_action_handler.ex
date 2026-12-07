@@ -38,6 +38,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.GitStatus.TUIState
   alias MingaEditor.UI.Prompt.GitDiscardConfirm
   alias MingaEditor.GuiSearchWorkflow
+  alias MingaEditor.FileTree.EmptyFolder
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Commands
   alias MingaEditor.Commands.BufferManagement
@@ -61,6 +62,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.Windows
@@ -162,6 +164,17 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
+  def execute_modeline_target(
+        state,
+        {:in_file_review, action, window, buffer, version, review, point}
+      ) do
+    MingaEditor.Shell.Traditional.InFileReview.activate_presented(
+      state,
+      action,
+      {window, buffer, version, review, point}
+    )
+  end
+
   def execute_modeline_target(state, {:task_review_selection, command, target}) do
     TaskReviewWorkflow.activate_modeline_selection(state, command, target)
   end
@@ -247,8 +260,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         &AgentCommands.queue_displayed_prompt(&1, kind, target)
       )
 
-  defp dispatch_action(state, {:agent_open_question, offer}),
-    do: MingaEditor.UI.Picker.AgentQuestionSource.open(state, offer)
+  defp dispatch_action(state, {:agent_question_action, offer, step, action, index}),
+    do: MingaEditor.Agent.QuestionResponse.action(state, offer, step, action, index)
 
   # A click runs the remedy only while the active tab still offers it; a click
   # on a notice that has since changed does nothing.
@@ -616,6 +629,31 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          {section, ""} when section in 0..3 <- Integer.parse(section_text),
          %Git.StatusEntry{path: ^path} <- GitStatusPanel.entry(panel, panel_id, path, section) do
       Commands.Helpers.force_clipboard_sync(state, path)
+    else
+      _stale -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "tree_close:" <> target}) do
+    with {generation, ""} <- Integer.parse(target),
+         "file_tree" <- SidebarWorkflow.active_id(state),
+         ^generation <- FileTreeState.presentation_generation(state.workspace.file_tree) do
+      Commands.FileTree.dismiss(state)
+    else
+      _stale -> state
+    end
+  end
+
+  defp dispatch_action(state, {:execute_command, "tree_empty_action:" <> target}) do
+    file_tree = state.workspace.file_tree
+
+    with [generation_text, action] <- String.split(target, ":", parts: 2),
+         {generation, ""} <- Integer.parse(generation_text),
+         "file_tree" <- SidebarWorkflow.active_id(state),
+         ^generation <- FileTreeState.presentation_generation(file_tree),
+         :empty <- FileTreeState.status(file_tree),
+         {:ok, command} <- EmptyFolder.fetch_command(action) do
+      Commands.execute(state, command)
     else
       _stale -> state
     end

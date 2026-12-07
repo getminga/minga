@@ -27,6 +27,11 @@ defmodule MingaEditor.Shell.Traditional.Workflow do
   @doc "Installs the active Traditional agent presentation."
   @spec install_agent_ui(EditorState.t(), UIState.t()) :: EditorState.t()
   def install_agent_ui(%EditorState{} = state, %UIState{} = agent_ui) do
+    state =
+      if agent_ui.panel.input_focused,
+        do: transition_agent(state, &AgentState.leave_question_edit/1),
+        else: state
+
     state
     |> project_agent_ui(agent_ui)
     |> MingaEditor.Agent.DraftWorkflow.bind()

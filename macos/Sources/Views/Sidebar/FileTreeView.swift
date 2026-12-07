@@ -205,8 +205,9 @@ public struct FileTreeView: View {
 
     /// The empty-folder anatomy, left-aligned at the top of the tree: what happened, then the next steps as native rows.
     private func emptyFolder(_ empty: Wire.EmptyList) -> some View {
-        EmptyListPanel(empty: empty, textColor: theme.treeFg, accentColor: theme.accent, selectionColor: theme.treeSelectionBg) { action in
-            sendAction?(.executeCommand(name: action.id))
+        let generation = fileTreeState.generation
+        return EmptyListPanel(empty: empty, textColor: theme.treeFg, accentColor: theme.accent, selectionColor: theme.treeSelectionBg) { action in
+            sendAction?(.executeCommand(name: "tree_empty_action:\(generation):\(action.id)"))
         }
     }
 

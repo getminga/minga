@@ -61,20 +61,20 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSourceTest do
     test "a widening row runs against the authorized root that produced it", %{tmp_dir: dir} do
       {:ok, root} = Root.directory(dir)
       match = %{file: ".chosen", line: 2, col: 3, text: "needle"}
-      :ok = Minga.Test.ProjectSearchStub.set_results(dir, [match], :all)
+      :ok = Minga.Test.ProjectSearchStub.set_results(dir, [match], :all, 3)
 
       empty =
         ProjectSearchSource.empty(%{
           query: "",
           total: 0,
-          context: %{project_query: "needle", project_search: {root, :visible}}
+          context: %{project_query: "needle", project_search: {root, :visible, 1}}
         })
 
       row = Enum.find(empty.rows, &(&1.label == "Search all files"))
       state = ProjectSearchSource.on_select(row, base_state(content: "scratch"))
       expected = %{match | file: Path.join(root.path, ".chosen")}
 
-      assert {:ok, [%Item{id: ^expected}], %{project_search: {^root, :all}}} =
+      assert {:ok, [%Item{id: ^expected}], %{project_search: {^root, :all, 3}}} =
                ProjectSearchSource.async_fetch(Context.from_editor_state(state))
     end
   end

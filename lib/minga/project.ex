@@ -113,6 +113,43 @@ defmodule Minga.Project do
     GenServer.call(server, :snapshot)
   end
 
+  @doc """
+  Returns whether the cached inventory leaves out the files the workspace's ignore rules name (`.gitignore` and the like), so `list_files_with_ignored/2` would scan wider.
+  """
+  @spec inventory_skips_ignored?(GenServer.server()) :: boolean()
+  def inventory_skips_ignored?(server \\ __MODULE__) do
+    case GenServer.call(server, :file_finder) do
+      {module, %Root{} = root, _activation_id} ->
+        exports?(module, :skips_ignored?, 1) and module.skips_ignored?(root)
+
+      {_module, nil, nil} ->
+        false
+    end
+  end
+
+  @doc """
+  Lists the active workspace's files, including the ones its ignore rules name, without touching the cached inventory.
+
+  The scan runs in the caller with the same bounds as discovery, and only for the activation the caller read, so a project switch in between is an error rather than another project's files.
+  """
+  @spec list_files_with_ignored(GenServer.server(), WorkspaceSnapshot.activation_id()) ::
+          Minga.Project.FileFind.result()
+  def list_files_with_ignored(server, activation_id) do
+    case GenServer.call(server, :file_finder) do
+      {module, %Root{} = root, ^activation_id} ->
+        if exports?(module, :list_files, 2),
+          do: module.list_files(root, include_ignored: true),
+          else: {:error, "Ignored files cannot be listed here"}
+
+      {_module, _root, _activation_id} ->
+        {:error, "Directory workspace is no longer active"}
+    end
+  end
+
+  @spec exports?(module(), atom(), arity()) :: boolean()
+  defp exports?(module, function, arity),
+    do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
+
   @doc "Returns the active directory identity without copying its cached inventory."
   @spec workspace_identity(GenServer.server()) ::
           {String.t(), WorkspaceSnapshot.activation_id()} | nil
@@ -385,6 +422,12 @@ defmodule Minga.Project do
   def handle_call(:snapshot, _from, state) do
     {:reply, state.workspace, state}
   end
+
+  def handle_call(:file_finder, _from, %{workspace: nil} = state),
+    do: {:reply, {state.file_find_module, nil, nil}, state}
+
+  def handle_call(:file_finder, _from, %{workspace: workspace} = state),
+    do: {:reply, {state.file_find_module, workspace.root, workspace.activation_id}, state}
 
   def handle_call(
         :workspace_identity,

@@ -3774,7 +3774,7 @@ func TestPublishedHoverRoutesEachVisibleActionAndWrappedLink(t *testing.T) {
 			{Segments: []protocol.RichSegment{{Style: 1, Text: "Read "}, {Style: 14, LinkID: 2, Text: "Documentation"}}},
 			{Segments: []protocol.RichSegment{{Style: 14, LinkID: 2, Text: "continued"}}},
 		}}},
-		generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 51, Actions: true, OpenLabel: "Open documentation", OpenKey: "↩"}},
+		generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 51, Actions: true, OpenLabel: "Open documentation", OpenKey: "↩", ActionsKey: "g."}},
 	}
 	// The hover popup is registry-placed now (#2281): it renders at its BEAM
 	// placement rect and its hover-action zone is scanned from there.
@@ -3824,6 +3824,65 @@ func TestPublishedHoverRoutesEachVisibleActionAndWrappedLink(t *testing.T) {
 	_, _ = updateFromPublishedView(model, next, click)
 	if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIHoverOpenAction(51, 3)) {
 		t.Fatalf("newly published hover page did not route its link: %x", packets)
+	}
+}
+
+func TestPublishedHoverFocusedControls(t *testing.T) {
+	for _, links := range []bool{false, true} {
+		out := make(chan []byte, 16)
+		model := New(80, 24, out)
+		model.chrome = map[byte]protocol.ChromePayload{
+			generated.OPGuiHoverPopup: {Hover: protocol.HoverPopup{Visible: true, Focused: true, Lines: []protocol.RichLine{
+				{Segments: []protocol.RichSegment{{Text: "Documentation"}}},
+			}}},
+			generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 42, Actions: true, CopyDocument: true, CloseDocument: true, DocumentLinks: links}},
+		}
+		model.surfacePlacements = []generated.SurfacePlacement{
+			{SurfaceID: surfaceIDHoverPopup, Rect: generated.Rect{Row: 8, Col: 0, Width: 44, Height: 3}, Z: 290, HitKind: 8},
+		}
+		shown := model.View()
+		rendered := ansi.Strip(shown.Content)
+		if !strings.Contains(rendered, "Focused · j/k scroll") || !strings.Contains(rendered, "Copy y") || !strings.Contains(rendered, "Close q/Esc") || strings.Contains(rendered, "Tab/↩ link") != links {
+			t.Fatalf("focused hover guidance incorrect:\n%s", rendered)
+		}
+		for _, id := range []uint16{protocol.HoverActionCopy, protocol.HoverActionClose} {
+			zone := waitForZone(t, model, zoneIDHoverAction(42, id))
+			_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX, Y: zone.StartY}))
+			if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeGUIHoverOpenAction(42, id)) {
+				t.Fatalf("focused hover action %d sent %x", id, packets)
+			}
+		}
+	}
+}
+
+func TestPublishedHoverBodyClickFocusesOnlyWhenOffered(t *testing.T) {
+	for _, focus := range []bool{false, true} {
+		out := make(chan []byte, 16)
+		model := New(80, 24, out)
+		model.chrome = map[byte]protocol.ChromePayload{
+			generated.OPGuiHoverPopup: {Hover: protocol.HoverPopup{Visible: true, Lines: []protocol.RichLine{
+				{Segments: []protocol.RichSegment{{Text: "Documentation"}}},
+			}}},
+			generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 42, FocusDocument: focus}},
+		}
+		model.surfacePlacements = []generated.SurfacePlacement{
+			{SurfaceID: surfaceIDHoverPopup, Rect: generated.Rect{Row: 8, Col: 0, Width: 44, Height: 3}, Z: 290, HitKind: 8},
+		}
+		shown := model.View()
+		box, _ := model.surfaceScreenRect(surfaceIDHoverPopup)
+		for _, cell := range []tea.Mouse{
+			{Button: tea.MouseLeft, X: box.X + 2, Y: box.Y + 1},
+			{Button: tea.MouseLeft, X: box.X, Y: box.Y},
+		} {
+			_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(cell))
+			want := protocol.EncodeMouseEvent(int16(cell.Y-model.layout.grid.Y), int16(cell.X-model.layout.grid.X), 0, 0, protocol.MousePress, 1)
+			if focus {
+				want = protocol.EncodeGUIHoverOpenAction(42, protocol.HoverActionFocus)
+			}
+			if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], want) {
+				t.Fatalf("hover body click with FocusDocument=%v sent %x, want %x", focus, packets, want)
+			}
+		}
 	}
 }
 
@@ -4337,7 +4396,7 @@ func commandQuits(cmd tea.Cmd) bool {
 func TestHoverFooterShowsAccentLabelsWithDimmedShortcuts(t *testing.T) {
 	model := New(60, 16, nil)
 	style := model.panelStyle().Width(0)
-	footer, cells := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩"}, style, 56)
+	footer, cells := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩", ActionsKey: "g."}, style, 56)
 	if got := ansi.Strip(footer); got != "Open conversation ↩   Actions g." || cells != len([]rune(got)) {
 		t.Fatalf("footer = %q (%d cells)", got, cells)
 	}
@@ -4348,8 +4407,12 @@ func TestHoverFooterShowsAccentLabelsWithDimmedShortcuts(t *testing.T) {
 			t.Fatalf("footer %q lacks styled part %q", footer, part)
 		}
 	}
+	unbound, _ := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true}, style, 56)
+	if got := ansi.Strip(unbound); got != "Actions" {
+		t.Fatalf("unbound Actions should remain clickable without a shortcut, got %q", got)
+	}
 
-	narrow, _ := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩"}, style, 20)
+	narrow, _ := model.hoverFooter(protocol.HoverAction{Offer: 7, Actions: true, OpenLabel: "Open conversation", OpenKey: "↩", ActionsKey: "g."}, style, 20)
 	if got := ansi.Strip(narrow); got != "Open conversation ↩" {
 		t.Fatalf("narrow footer = %q, want only the item that fits whole", got)
 	}

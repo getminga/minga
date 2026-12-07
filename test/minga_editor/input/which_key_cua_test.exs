@@ -121,8 +121,11 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
              MingaEditor.StatusBar.Data.notice_actions(editor_state(ctx))
 
     send_gui_action(ctx, {:execute_command, action})
-    assert editor_mode(ctx) == :search_prompt
-    assert minibuffer(ctx) == "Search: texz"
+    assert FocusOwner.derive(editor_state(ctx)).surface == :picker
+
+    assert {:picker, %{picker_ui: %{picker: %{query: "texz"}}}} =
+             editor_state(ctx).shell_runtime.state.modal
+
     send_keys_sync(ctx, "<Esc>")
     assert buffer_cursor(ctx) == {0, 3}
     assert buffer_content(ctx) == "text"

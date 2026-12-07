@@ -27,7 +27,7 @@ func TestGUISendersUseOnlyRemainingActions(t *testing.T) {
 		"GUIActionAgentOpenTranscriptSource": false,
 		"GUIActionAgentComposerSubmit":       false,
 		"GUIActionAgentComposerQueue":        false,
-		"GUIActionAgentOpenQuestion":         false,
+		"GUIActionAgentQuestionAction":       false,
 		"GUIActionAgentStopTurn":             false,
 		"GUIActionAgentContinueTurn":         false,
 		"GUIActionAgentQueueAction":          false,

@@ -177,6 +177,34 @@ func TestReviewConfirmationShowsWholeKeepAllConsequenceAt80x24(t *testing.T) {
 	}
 }
 
+func TestReviewConfirmationWrapsLongTaskTitleAboveChoices(t *testing.T) {
+	for _, width := range []uint16{80, 120} {
+		model := New(width, 24, nil)
+		model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
+		mini := protocol.Minibuffer{Visible: true, Mode: reviewConfirmationMode, Generation: 74, CursorPos: 0xFFFF,
+			Prompt: "Reject all 3 changes in 2 files from “Clarify the plan limit message and explain the reset time…”? Your edits stay.",
+			Input:  " Task: “Clarify the plan limit message and explain the reset time when the workspace reaches the usage threshold without retrying the request or hiding the underlying reason”.",
+			Items:  []protocol.MinibufferCandidate{{ID: "Yes", Label: "Yes", Annotation: "y"}, {ID: "No", Label: "No", Annotation: "n / Esc"}},
+		}
+		shown := renderPromptChoiceFixture(&model, mini)
+		lines, complete := model.reviewQuestionLines(mini)
+		if !complete || strings.Join(strings.Fields(strings.Join(lines, " ")), " ") != strings.Join(strings.Fields(mini.Prompt+mini.Input), " ") {
+			t.Fatalf("%d columns cannot show the whole question", width)
+		}
+		last := -1
+		for _, line := range lines {
+			at := strings.Index(shown, line)
+			if at <= last {
+				t.Fatalf("question line %q missing or out of order:\n%s", line, shown)
+			}
+			last = at
+		}
+		if strings.Index(shown, "y Yes") <= last || model.reviewConfirm.keys.capture(tea.KeyPressMsg{Code: 'y', Text: "y"}) != (presentedReviewChoice{74, "Yes"}) {
+			t.Fatalf("complete question did not precede its active controls:\n%s", shown)
+		}
+	}
+}
+
 func TestReviewConfirmationCarriesOnlyTheQuestionAcquiredBeforeInput(t *testing.T) {
 	model := New(80, 24, nil)
 	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
@@ -197,7 +225,8 @@ func TestReviewConfirmationCarriesOnlyTheQuestionAcquiredBeforeInput(t *testing.
 	repeat.IsRepeat = true
 
 	mini.Generation++
-	mini.Prompt = strings.Repeat("Unseen", 40)
+	// A question taller than the entire viewport still must not authorize Yes.
+	mini.Prompt = strings.Repeat("Unseen ", 400)
 	if shown := renderPromptChoiceFixture(&model, mini); strings.Contains(shown, "y Yes") {
 		t.Fatalf("clipped question still shows Yes: %q", shown)
 	}

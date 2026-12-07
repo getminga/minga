@@ -131,6 +131,8 @@ defmodule MingaAgent.OAuth.Flow do
 
   The callback server binds `:port` and falls back to `:fallback_port` when the first port is already in use. Both default to the ports in `MingaAgent.OAuth.openai_config/0`.
 
+  Tests can supply `:start_server_fun`, which receives the Bandit options and defaults to `Bandit.start_link/1`.
+
   The caller is responsible for wrapping this in a Task if async
   execution is needed.
   """
@@ -294,7 +296,9 @@ defmodule MingaAgent.OAuth.Flow do
   end
 
   defp run_registered_flow(pkce, state, {port, fallback_port}, opts) do
-    case start_server(port, fallback_port) do
+    start_fun = Keyword.get(opts, :start_server_fun, &Bandit.start_link/1)
+
+    case start_server(port, fallback_port, start_fun) do
       {:ok, bandit_pid, port} ->
         try do
           url = OAuth.openai_authorize_url(pkce.challenge, state, port)
@@ -386,16 +390,16 @@ defmodule MingaAgent.OAuth.Flow do
     ArgumentError -> :ok
   end
 
-  defp start_server(port, fallback_port) do
-    case start_server_on_port(port) do
+  defp start_server(port, fallback_port, start_fun) do
+    case start_server_on_port(port, start_fun) do
       {:ok, pid} -> {:ok, pid, port}
-      {:error, :eaddrinuse} -> start_fallback_server(port, fallback_port)
+      {:error, :eaddrinuse} -> start_fallback_server(port, fallback_port, start_fun)
       {:error, {:start_failed, reason}} -> {:error, start_failed_message(port, reason)}
     end
   end
 
-  defp start_fallback_server(port, fallback_port) do
-    case start_server_on_port(fallback_port) do
+  defp start_fallback_server(port, fallback_port, start_fun) do
+    case start_server_on_port(fallback_port, start_fun) do
       {:ok, pid} ->
         {:ok, pid, fallback_port}
 
@@ -408,8 +412,8 @@ defmodule MingaAgent.OAuth.Flow do
     end
   end
 
-  defp start_server_on_port(port) do
-    case start_linked_server(port) do
+  defp start_server_on_port(port, start_fun) do
+    case start_linked_server(port, start_fun) do
       {:ok, pid} ->
         {:ok, pid}
 
@@ -428,12 +432,13 @@ defmodule MingaAgent.OAuth.Flow do
   # Trapping exits for the start alone makes OTP return `{:error, reason}` and consume the exit signal.
   # The flow can then fall back to the second port instead of crashing.
   # Another linked process's exit signal that arrives during the start is delivered again after the restore.
-  @spec start_linked_server(pos_integer()) :: Supervisor.on_start()
-  defp start_linked_server(port) do
+  @spec start_linked_server(pos_integer(), (keyword() -> Supervisor.on_start())) ::
+          Supervisor.on_start()
+  defp start_linked_server(port, start_fun) do
     trapping? = Process.flag(:trap_exit, true)
 
     try do
-      Bandit.start_link(
+      start_fun.(
         plug: MingaAgent.OAuth.CallbackHandler,
         port: port,
         ip: {127, 0, 0, 1},

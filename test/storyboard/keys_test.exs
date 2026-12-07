@@ -12,7 +12,9 @@ defmodule Minga.Storyboard.KeysTest do
     assert Keys.parse("esc") == {:ok, [{:key, 27, 0}]}
     assert Keys.parse("↩") == {:ok, [{:key, 13, 0}]}
     assert Keys.parse("⌃.") == {:ok, [{:key, ?., 0x02}]}
-    assert Keys.parse("⌃\\ ⌃N") == {:ok, [{:key, ?\\, 0x02}, {:key, ?N, 0x02}]}
+    assert Keys.parse("⌃\\ ⌃N") == {:ok, [{:key, ?\\, 0x02}, {:key, ?n, 0x02}]}
+    assert Keys.parse("⌃J ⌃Q") == {:ok, [{:key, ?j, 0x02}, {:key, ?q, 0x02}]}
+    assert Keys.parse("⌃⇧J") == {:ok, [{:key, ?J, 0x03}]}
     assert Keys.parse("]h") == {:ok, [{:key, ?], 0}, {:key, ?h, 0}]}
     assert Keys.parse("SPC (pause)") == {:ok, [{:key, 32, 0}, :pause]}
     assert Keys.parse("SPC /") == {:ok, [{:key, 32, 0}, {:key, ?/, 0}]}

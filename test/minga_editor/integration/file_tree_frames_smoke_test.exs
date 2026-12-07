@@ -73,12 +73,20 @@ defmodule MingaEditor.Integration.FileTreeFramesSmokeTest do
     assert frontend_tree(ctx).visible?
     send_keys_sync(ctx, "q")
     refute file_tree_open?(ctx)
+    refute frontend_tree(ctx).visible?
 
     delta = Path.join(dir, "delta.txt")
     File.write!(delta, "")
+    send(ctx.editor, {:file_changed_on_disk, delta})
+
+    wait_until_screen(ctx, fn ->
+      match?(%{visible?: false, rows: [_, _, _, _]}, frontend_tree(ctx))
+    end)
+
     send_keys_sync(ctx, "<Space>op")
     wait_until_screen(ctx, fn -> match?(%{rows: [_, _, _, _]}, frontend_tree(ctx)) end)
 
+    assert frontend_tree(ctx).visible?
     assert Enum.map(frontend_tree(ctx).rows, & &1.id) == [alpha, beta, delta, gamma]
   end
 

@@ -95,6 +95,35 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert is_binary(TasksDrawerEncoder.encode_command(diff))
   end
 
+  test "a pending clarification offers Answer rather than approval or save-wait actions" do
+    {:ok, question} = MingaAgent.Question.new("Which language should I use?", ["Elixir", "Rust"])
+
+    target = %MingaAgent.Question.Target{
+      session_id: "session",
+      request_id: "request",
+      checkpoint_id: "checkpoint",
+      tool_call_id: "call"
+    }
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(self(), 0, title: "Build the API")
+      |> Tasks.observe(self(), {:question_requested, target, question}, 1)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    [row_id] = TasksDrawerBuilder.row_ids(tasks)
+    list = TasksDrawerBuilder.build(tasks, Drawers.select(drawers, row_id), 1, true, nil)
+
+    assert [
+             %{
+               state: :needs_you,
+               actions: [{"↩", "Answer"}, {"x", "Stop"}],
+               detail: ["Which language should I use?"],
+               approval_offer: 0
+             }
+           ] = list.rows
+  end
+
   test "list and Diff retain the distinguishing suffix of a long, representable approval" do
     pid = spawn(fn -> :ok end)
     prefix = String.duplicate("common/", 80)
@@ -152,6 +181,40 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert actions == [{"↩", "Open conversation"}, {"x", "Stop"}]
     assert [{:needs_you, 1}] = drawer.counts
     assert is_binary(TasksDrawerEncoder.encode_command(drawer))
+  end
+
+  test "a long provider retry explanation cannot displace the actual countdown or state counts" do
+    waiting = self()
+    stopped = spawn(fn -> :ok end)
+    title = "Refactor the picker sources so every source owns its own fetch"
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(waiting, 0, title: title)
+      |> Tasks.observe(waiting, {:status_changed, :thinking}, 1)
+      |> Tasks.observe(
+        waiting,
+        {:retry_scheduled, 123_000, String.duplicate("provider overloaded ", 80)},
+        1
+      )
+      |> Tasks.follow(stopped, 0, title: "Rename the queue buffer")
+      |> Tasks.observe(stopped, {:status_changed, :thinking}, 1)
+      |> Tasks.observe(stopped, {:status_changed, :stopped}, 2)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+
+    id =
+      Enum.find(TasksDrawerBuilder.row_ids(tasks), fn id ->
+        TasksDrawerBuilder.entry_for(tasks, id).pid == waiting
+      end)
+
+    drawer = TasksDrawerBuilder.build(tasks, Drawers.select(drawers, id), 2_001, true, nil)
+
+    assert %{id: ^id, title: ^title, state: :waiting, words: words, actions: [{"r", "Retry now"}]} =
+             Minga.RenderModel.UI.TasksDrawer.selected(drawer)
+
+    assert words =~ "Waiting · retry in 121 s"
+    assert Map.new(drawer.counts) == %{waiting: 1, stopped: 1}
   end
 
   test "a provider failure far larger than a view line still builds and encodes" do

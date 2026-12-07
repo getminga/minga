@@ -16,11 +16,13 @@ package ui
 // They are explicitly skipped with their declared reason, never silently omitted.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -81,6 +83,8 @@ type conformanceStep struct {
 	LastAppliedFrameSeq uint32                    `json:"last_applied_frame_seq"`
 	Reason              byte                      `json:"reason"`
 	Disposition         byte                      `json:"disposition"`
+	Action              int                       `json:"action"`
+	Index               int                       `json:"index"`
 }
 
 type productionFixture struct {
@@ -130,6 +134,24 @@ type conformanceExpect struct {
 	WindowRows           map[string][]conformanceRow  `json:"window_rows"`
 	ContentEpochs        map[string]uint32            `json:"content_epochs"`
 	OutOfBand            *conformanceSideChannels     `json:"out_of_band"`
+	QuestionCard         *conformanceQuestionCard     `json:"question_card"`
+}
+
+// Same fields as protocol.QuestionCard, with the corpus's snake_case names.
+type conformanceQuestionCard struct {
+	Offer       uint64                    `json:"offer"`
+	Focused     bool                      `json:"focused"`
+	Step        int                       `json:"step"`
+	Steps       []protocol.QuestionStep   `json:"steps"`
+	Prompt      string                    `json:"prompt"`
+	MultiSelect bool                      `json:"multi_select"`
+	Options     []protocol.QuestionOption `json:"options"`
+	Highlight   int                       `json:"highlight"`
+	Typed       string                    `json:"typed"`
+	Editing     bool                      `json:"editing"`
+	Cursor      int                       `json:"cursor"`
+	SubmitLabel string                    `json:"submit_label"`
+	QueueNote   string                    `json:"queue_note"`
 }
 
 type conformanceFocusTarget struct {
@@ -276,6 +298,9 @@ func runConformanceTranscript(t *testing.T, transcript conformanceTranscript) {
 			lastStatus = applyRecoveryFrame(t, &model, out, i, step, pendingWheel)
 			pendingWheel = nil
 			assertConformanceFocus(t, &model, i, step.Expect)
+			if transcript.Category == "question" {
+				assertConformanceQuestion(t, &model, i, step)
+			}
 		case "frame_status":
 			assertRecoveryStatus(t, i, step, lastStatus)
 		case "resize":
@@ -305,6 +330,8 @@ func runConformanceTranscript(t *testing.T, transcript conformanceTranscript) {
 			applyConformanceTranscriptScroll(t, &model, i, step)
 		case "transcript_assert":
 			assertConformanceTranscriptPosition(t, &model, i, step)
+		case "question_action":
+			assertConformanceQuestionAction(t, &model, i, step)
 		default:
 			t.Fatalf("step %d: unknown kind %q", i, step.Kind)
 		}
@@ -329,6 +356,35 @@ func assertConformanceFocus(t *testing.T, model *Model, i int, expect *conforman
 	if int(owner.Responder) >= len(responders) || responders[owner.Responder] != want.Responder ||
 		owner.WindowID != want.WindowID || owner.Generation != want.Generation {
 		t.Fatalf("step %d: committed focus %+v, want %+v", i, owner, want)
+	}
+}
+
+func assertConformanceQuestion(t *testing.T, model *Model, i int, step conformanceStep) {
+	t.Helper()
+	chat, visible := model.agentChat()
+	if !visible {
+		t.Fatalf("step %d (%s): conversation disappeared", i, step.Note)
+	}
+	want := (*protocol.QuestionCard)(step.Expect.QuestionCard)
+	if !reflect.DeepEqual(chat.Question, want) {
+		t.Fatalf("step %d (%s): question card = %+v, want %+v", i, step.Note, chat.Question, want)
+	}
+}
+
+func assertConformanceQuestionAction(t *testing.T, model *Model, i int, step conformanceStep) {
+	t.Helper()
+	chat, visible := model.agentChat()
+	card := chat.Question
+	if !visible || card == nil {
+		t.Fatalf("step %d: no committed question for pointer action", i)
+	}
+	want, err := base64.StdEncoding.DecodeString(step.PayloadBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := protocol.EncodeGUIAgentQuestionAction(card.Offer, card.Step, step.Action, step.Index)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("step %d: question action bytes = %x, want %x", i, got, want)
 	}
 }
 

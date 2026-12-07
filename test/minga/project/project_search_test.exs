@@ -157,11 +157,11 @@ defmodule Minga.Project.ProjectSearchTest do
       case ProjectSearch.detect_strategy() do
         :rg ->
           assert {:ok, [%{file: "haystack.txt", line: 2, col: 7, text: "before NEEDLE after"}],
-                  false, :visible} = result
+                  false, :visible, 1} = result
 
         :grep ->
           assert {:ok, [%{file: "haystack.txt", line: 2, col: 0, text: "before NEEDLE after"}],
-                  false, :all} = result
+                  false, :all, nil} = result
 
         :none ->
           assert {:error, "No search tool available. Install `ripgrep` (rg) for best results."} =
@@ -174,8 +174,9 @@ defmodule Minga.Project.ProjectSearchTest do
       File.write!(Path.join(dir, "sample.txt"), "present\n")
 
       case ProjectSearch.search("not-present", directory!(dir)) do
-        {:ok, matches, false, _coverage} ->
+        {:ok, matches, false, _coverage, searched_files} ->
           assert matches == []
+          if ProjectSearch.detect_strategy() == :rg, do: assert(searched_files == 1)
 
         {:error, _} ->
           :ok
@@ -192,11 +193,12 @@ defmodule Minga.Project.ProjectSearchTest do
       File.write!(Path.join(dir, "haystack.txt"), lines <> "\n")
 
       case ProjectSearch.search("NEEDLE", directory!(dir)) do
-        {:ok, matches, truncated?, _coverage} ->
+        {:ok, matches, truncated?, _coverage, searched_files} ->
           # The cap is enforced while collecting: we never accumulate more than
           # the cap regardless of how many lines the subprocess could emit.
           assert truncated?
           assert Enum.count(matches) == ProjectSearch.max_results()
+          assert searched_files == nil
 
         {:error, _} ->
           :ok
@@ -219,12 +221,12 @@ defmodule Minga.Project.ProjectSearchTest do
         File.write!(Path.join(root, ".ignore"), "ignored.txt\n")
         root = directory!(root)
 
-        assert {:ok, matches, false, :visible} =
+        assert {:ok, matches, false, :visible, 1} =
                  ProjectSearch.search("primary -- -e secondary", root)
 
         assert Enum.map(matches, & &1.text) == ["primary", "secondary"]
 
-        assert {:ok, widened, false, :all} = ProjectSearch.search("primary -- -u -u", root)
+        assert {:ok, widened, false, :all, 4} = ProjectSearch.search("primary -- -u -u", root)
 
         assert widened |> Enum.map(& &1.file) |> Enum.sort() ==
                  [".hidden.txt", "ignored.txt", "visible.txt"]
@@ -234,6 +236,38 @@ defmodule Minga.Project.ProjectSearchTest do
 
         assert {:error, "Missing value for search option -g."} =
                  ProjectSearch.search("primary -- -g", root)
+      end
+    end
+
+    @tag :tmp_dir
+    test "completed scans count visited files, including nonmatches, and widening changes the exact scope",
+         %{tmp_dir: dir} do
+      if ProjectSearch.detect_strategy() == :rg do
+        File.write!(Path.join(dir, "visible.txt"), "visible term\n")
+        File.write!(Path.join(dir, "ignored.txt"), "needle\n")
+        File.write!(Path.join(dir, ".hidden.txt"), "needle\n")
+        File.write!(Path.join(dir, ".ignore"), "ignored.txt\n")
+        root = directory!(dir)
+
+        assert {:ok, [], false, :visible, 1} = ProjectSearch.search("needle", root)
+
+        assert {:ok, ignored, false, :with_ignored, 2} =
+                 ProjectSearch.search("needle -- -u", root)
+
+        assert Enum.map(ignored, & &1.file) == ["ignored.txt"]
+
+        assert {:ok, hidden, false, :with_hidden, 3} =
+                 ProjectSearch.search("needle -- --hidden", root)
+
+        assert Enum.map(hidden, & &1.file) == [".hidden.txt"]
+        assert {:ok, all, false, :all, 4} = ProjectSearch.search("needle -- -uu", root)
+        assert Enum.sort(Enum.map(all, & &1.file)) == [".hidden.txt", "ignored.txt"]
+
+        assert {:ok, [%{file: "visible.txt"}], false, :visible, 1} =
+                 ProjectSearch.search("visible term", root)
+
+        assert {:ok, [], false, :all, 1} =
+                 ProjectSearch.search("missing -- -uu -g visible.txt", root)
       end
     end
   end
