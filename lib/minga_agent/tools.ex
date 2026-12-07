@@ -102,6 +102,18 @@ defmodule MingaAgent.Tools do
     destructive?(name, args, configured_destructive_tools())
   end
 
+  @doc """
+  Returns true when the call starts or steers a child agent that may change files or run commands.
+
+  A general-purpose child can edit and run commands; scouts and reviewers only read. Plan mode refuses these calls, because the child would not be in plan mode itself.
+  """
+  @spec delegates_changes?(String.t(), map()) :: boolean()
+  def delegates_changes?("task", %{"tasks" => tasks}) when is_list(tasks),
+    do: Enum.any?(tasks, &(not (is_map(&1) and &1["agent"] in ["scout", "reviewer"])))
+
+  def delegates_changes?(name, _args) when name in ["task", "task_message"], do: true
+  def delegates_changes?(_name, _args), do: false
+
   @spec destructive?(String.t(), map(), [String.t()]) :: boolean()
   def destructive?("code_actions", args, _destructive_list) when is_map(args) do
     # code_actions is destructive only when applying an action
@@ -144,24 +156,27 @@ defmodule MingaAgent.Tools do
       job_status(),
       job_output(),
       job_cancel(),
-      subagent(),
-      git_status(),
-      git_diff(),
-      git_log(),
-      git_stage(),
-      git_commit(),
-      memory_read(),
-      lsp_diagnostics(),
-      lsp_definition(),
-      lsp_references(),
-      lsp_hover(),
-      lsp_document_symbols(),
-      lsp_workspace_symbols(),
-      lsp_rename(),
-      lsp_code_actions(),
-      describe_runtime(),
-      describe_tools()
-    ]
+      subagent()
+    ] ++
+      MingaAgent.Tools.ChildAgents.specs() ++
+      [
+        git_status(),
+        git_diff(),
+        git_log(),
+        git_stage(),
+        git_commit(),
+        memory_read(),
+        lsp_diagnostics(),
+        lsp_definition(),
+        lsp_references(),
+        lsp_hover(),
+        lsp_document_symbols(),
+        lsp_workspace_symbols(),
+        lsp_rename(),
+        lsp_code_actions(),
+        describe_runtime(),
+        describe_tools()
+      ]
   end
 
   @doc "Returns every canonical tool declaration. Options are accepted for source compatibility."

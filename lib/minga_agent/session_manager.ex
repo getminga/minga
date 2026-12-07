@@ -39,6 +39,7 @@ defmodule MingaAgent.SessionManager do
           foreground_subagent_limit: pos_integer(),
           foreground_timeout_ms: pos_integer() | :infinity,
           foreground_provider_opts: keyword(),
+          background_provider_opts: keyword(),
           identity_reservations: %{String.t() => identity_reservation_entry()},
           identity_reservations_by_owner: %{pid() => String.t()},
           next_id: pos_integer(),
@@ -261,7 +262,11 @@ defmodule MingaAgent.SessionManager do
     start_background_subagent(__MODULE__, parent_session_pid, task, opts)
   end
 
-  @doc "Starts a background sub-agent through the given manager."
+  @doc """
+  Starts a background sub-agent through the given manager.
+
+  With `deliver_prompt: false` the manager only starts the session, and the caller sends the task itself.
+  """
   @spec start_background_subagent(GenServer.server(), pid() | nil, String.t(), keyword()) ::
           {:ok, Handle.t()} | {:error, term()}
   def start_background_subagent(manager, parent_session_pid, task, opts)
@@ -485,6 +490,7 @@ defmodule MingaAgent.SessionManager do
        foreground_subagents: %{},
        foreground_worktree_opts: Keyword.get(opts, :foreground_worktree_opts, []),
        foreground_provider_opts: Keyword.get(opts, :foreground_provider_opts, []),
+       background_provider_opts: Keyword.get(opts, :background_provider_opts, []),
        foreground_subagent_limit:
          Keyword.get(opts, :foreground_subagent_limit, @foreground_subagent_limit),
        foreground_timeout_ms: Keyword.get(opts, :foreground_timeout_ms, :infinity),
@@ -1587,10 +1593,25 @@ defmodule MingaAgent.SessionManager do
     %{state | foreground_subagents: Map.put(state.foreground_subagents, id, child)}
   end
 
+  @spec deliver_background_task(state(), String.t(), String.t()) :: state()
+  defp deliver_background_task(state, session_id, task) do
+    delivery = %{reference: make_ref(), prompt: task, attempt: 0, phase: :pending}
+    entry = Map.fetch!(state.sessions, session_id)
+    send(self(), {:deliver_background_prompt, session_id, delivery.reference})
+    put_session_entry(state, session_id, %{entry | startup_delivery: delivery})
+  end
+
   @spec start_background_subagent_session(state(), pid() | nil, String.t(), keyword(), keyword()) ::
           {:reply, {:ok, Handle.t()} | {:error, term()}, state()}
   defp start_background_subagent_session(state, parent_session_pid, task, opts, session_opts) do
-    session_opts = Keyword.put(session_opts, :background_subagent, true)
+    session_opts =
+      session_opts
+      |> Keyword.put(:background_subagent, true)
+      |> Keyword.update(
+        :provider_opts,
+        state.background_provider_opts,
+        &Keyword.merge(&1, state.background_provider_opts)
+      )
 
     case start_managed_session(state, session_opts) do
       {:existing, _session_id, _pid, _state} ->
@@ -1613,20 +1634,12 @@ defmodule MingaAgent.SessionManager do
           | background_subagents: Map.put(new_state.background_subagents, session_id, handle)
         }
 
-        delivery = %{
-          reference: make_ref(),
-          prompt: task,
-          attempt: 0,
-          phase: :pending
-        }
-
-        entry = Map.fetch!(new_state.sessions, session_id)
-
         new_state =
-          put_session_entry(new_state, session_id, %{entry | startup_delivery: delivery})
+          if Keyword.get(opts, :deliver_prompt, true),
+            do: deliver_background_task(new_state, session_id, task),
+            else: new_state
 
         broadcast_background_subagent_started(handle)
-        send(self(), {:deliver_background_prompt, session_id, delivery.reference})
         {:reply, {:ok, handle}, new_state}
 
       {:error, reason} ->

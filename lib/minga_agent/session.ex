@@ -96,6 +96,8 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec, as: ToolSpec
+  alias MingaAgent.Session.ChildLedger.Record, as: ChildRecord
+  alias MingaAgent.Session.Children
   alias MingaAgent.Session.JobLedger
   alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaAgent.Session.JobNotice
@@ -198,7 +200,8 @@ defmodule MingaAgent.Session do
           job_owner_ref: reference() | nil,
           job_epoch: non_neg_integer(),
           job_ledger: JobLedger.t(),
-          job_admissions: %{reference() => JobRecord.id()}
+          job_admissions: %{reference() => JobRecord.id()},
+          children: Children.t()
         }
 
   @provider_stop_timeout_ms 1_000
@@ -958,6 +961,55 @@ defmodule MingaAgent.Session do
   def cancel_job(session, job_id) when is_binary(job_id) do
     GenServer.call(session, {:cancel_job, job_id})
   end
+
+  @doc """
+  Starts one background child agent per task and returns their records at once.
+
+  Each task is `%{agent: type, task: text}`; `context` is shared background given to every child. Children run in this session's working directory with its approvals, at most `MingaAgent.Session.ChildLedger.max_running/0` at a time; the rest wait for a slot. A child session cannot start children of its own. Each child's final answer reaches this session's agent as a host notice when it ends.
+  """
+  @spec spawn_children(GenServer.server(), String.t(), [
+          %{agent: MingaAgent.Subagent.AgentType.t(), task: String.t()},
+          ...
+        ]) ::
+          {:ok, [ChildRecord.t()]}
+          | {:error, :child_cannot_spawn | MingaAgent.Session.ChildLedger.limit_error()}
+  def spawn_children(session, context, [_ | _] = tasks) when is_binary(context) do
+    GenServer.call(session, {:spawn_children, context, tasks})
+  end
+
+  @doc "Returns every retained child agent of this session, oldest first."
+  @spec children(GenServer.server()) :: [ChildRecord.t()]
+  def children(session), do: GenServer.call(session, :children)
+
+  @doc "Returns one child agent's record without consuming its result."
+  @spec child(GenServer.server(), ChildRecord.id()) ::
+          {:ok, ChildRecord.t()} | {:error, :child_not_found}
+  def child(session, id) when is_binary(id), do: GenServer.call(session, {:child, id})
+
+  @doc """
+  Waits until the named children, or every unfinished child when `ids` is empty, have ended, or until `timeout_ms` passes.
+
+  Returns their records. The results of the children that ended are consumed, so they are not delivered again as a notice.
+  """
+  @spec await_children(GenServer.server(), [ChildRecord.id()], non_neg_integer()) ::
+          {:ok, Children.wait_result()} | {:error, {:child_not_found, ChildRecord.id()}}
+  def await_children(session, ids, timeout_ms)
+      when is_list(ids) and is_integer(timeout_ms) and timeout_ms >= 0 do
+    GenServer.call(session, {:await_children, ids, timeout_ms}, :infinity)
+  end
+
+  @doc "Sends a child agent a message: within its current request while it works, or as a new request once it ended."
+  @spec message_child(GenServer.server(), ChildRecord.id(), String.t()) ::
+          :ok
+          | {:error, :child_not_found | :child_starting | :child_busy | :child_session_gone}
+  def message_child(session, id, text) when is_binary(id) and is_binary(text) do
+    GenServer.call(session, {:message_child, id, text})
+  end
+
+  @doc "Stops a child agent's current request. Its session stays, so it can be sent a follow-up."
+  @spec stop_child(GenServer.server(), ChildRecord.id()) ::
+          :ok | {:error, :child_not_found | :already_ended}
+  def stop_child(session, id) when is_binary(id), do: GenServer.call(session, {:stop_child, id})
 
   @doc """
   Loads a previously saved session, replacing the current conversation history.
@@ -1865,7 +1917,8 @@ defmodule MingaAgent.Session do
       job_owner_ref: nil,
       job_epoch: 0,
       job_ledger: JobLedger.new(),
-      job_admissions: %{}
+      job_admissions: %{},
+      children: new_children(opts)
     }
 
     state = maybe_start_job_owner(state, Keyword.get(opts, :start_job_owner?, true))
@@ -2407,6 +2460,43 @@ defmodule MingaAgent.Session do
     do: {:reply, JobLedger.fetch(state.job_ledger, job_id), state}
 
   def handle_call(:jobs, _from, state), do: {:reply, JobLedger.list(state.job_ledger), state}
+
+  def handle_call({:spawn_children, _context, _tasks}, _from, state)
+      when state.background_subagent or state.foreground_subagent?,
+      do: {:reply, {:error, :child_cannot_spawn}, state}
+
+  def handle_call({:spawn_children, context, tasks}, _from, state) do
+    case Children.spawn(state.children, context, tasks, DateTime.utc_now()) do
+      {:ok, records, children} -> {:reply, {:ok, records}, %{state | children: children}}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call(:children, _from, state), do: {:reply, Children.list(state.children), state}
+
+  def handle_call({:child, id}, _from, state),
+    do: {:reply, Children.fetch(state.children, id), state}
+
+  def handle_call({:await_children, ids, timeout_ms}, from, state) do
+    case Children.await(state.children, from, ids, timeout_ms) do
+      {:reply, reply, children} -> {:reply, reply, %{state | children: children}}
+      {:noreply, children} -> {:noreply, %{state | children: children}}
+    end
+  end
+
+  def handle_call({:message_child, id, text}, _from, state) do
+    case Children.message(state.children, id, text, DateTime.utc_now()) do
+      {:ok, children} -> {:reply, :ok, %{state | children: children}}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:stop_child, id}, _from, state) do
+    case Children.stop(state.children, id, DateTime.utc_now()) do
+      {:ok, children} -> {:reply, :ok, wake_for_job_notices(%{state | children: children})}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
 
   def handle_call({:cancel_job, job_id}, _from, state) do
     case JobLedger.fetch(state.job_ledger, job_id) do
@@ -4904,6 +4994,21 @@ defmodule MingaAgent.Session do
 
   def handle_info({:job_unstarted, job_id}, state) do
     {:noreply, state |> settle_unstarted_job(job_id) |> wake_for_job_notices()}
+  end
+
+  def handle_info({:child_agent_event, id, runner, event}, state) when is_pid(runner) do
+    children = Children.event(state.children, id, runner, event, DateTime.utc_now())
+    {:noreply, wake_for_job_notices(%{state | children: children})}
+  end
+
+  def handle_info({:child_wait_timeout, key}, state) do
+    {:noreply, %{state | children: Children.wait_timed_out(state.children, key)}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state)
+      when is_map_key(state.children.refs, ref) do
+    children = Children.runner_down(state.children, ref, reason, DateTime.utc_now())
+    {:noreply, wake_for_job_notices(%{state | children: children})}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{job_admissions: admissions} = state)
@@ -7924,7 +8029,7 @@ defmodule MingaAgent.Session do
   # its next checkpoint dispatch instead.
   @spec wake_for_job_notices(state()) :: state()
   defp wake_for_job_notices(state) do
-    case JobLedger.pending_notices(state.job_ledger) do
+    case pending_notices(state) do
       [] ->
         state
 
@@ -7952,7 +8057,21 @@ defmodule MingaAgent.Session do
 
   defp notice_wake_ready?(_state), do: false
 
-  @spec start_job_notice_turn(state(), [JobRecord.t(), ...]) :: state()
+  # Child runners start their sessions through the manager that owns this session, or the default one.
+  @spec new_children(keyword()) :: Children.t()
+  defp new_children(opts) do
+    Children.new(
+      Keyword.get(opts, :child_runner_supervisor, MingaAgent.Subagent.RunnerSupervisor),
+      Keyword.get(opts, :session_manager) || SessionManager
+    )
+  end
+
+  # Every ended shell job and child agent whose result the agent has not received, jobs first.
+  @spec pending_notices(state()) :: [JobNotice.entry()]
+  defp pending_notices(state),
+    do: JobLedger.pending_notices(state.job_ledger) ++ Children.pending_notices(state.children)
+
+  @spec start_job_notice_turn(state(), [JobNotice.entry(), ...]) :: state()
   defp start_job_notice_turn(state, records) do
     {:ok, execution} = TurnExecution.begin_turn(state.turn_execution)
 
@@ -7987,6 +8106,7 @@ defmodule MingaAgent.Session do
       admitted
       | continuation: Continuation.cancel(admitted.continuation),
         job_ledger: prepared.job_ledger,
+        children: prepared.children,
         transcript: prepared.transcript
     }
 
@@ -8015,15 +8135,21 @@ defmodule MingaAgent.Session do
 
   # Marks the notices delivered and shows them as one system entry, in the state update that
   # freezes them into a dispatch or begins their host request, so they are saved together.
-  @spec deliver_job_notices(state(), [JobRecord.t()]) :: state()
+  @spec deliver_job_notices(state(), [JobNotice.entry()]) :: state()
   defp deliver_job_notices(state, []), do: state
 
   defp deliver_job_notices(state, records) do
-    ledger = JobLedger.mark_notices_delivered(state.job_ledger, Enum.map(records, & &1.id))
-    append_msg(%{state | job_ledger: ledger}, Message.system(JobNotice.display_text(records)))
+    ids = Enum.map(records, & &1.id)
+    ledger = JobLedger.mark_notices_delivered(state.job_ledger, ids)
+    children = Children.mark_delivered(state.children, ids)
+
+    append_msg(
+      %{state | job_ledger: ledger, children: children},
+      Message.system(JobNotice.display_text(records))
+    )
   end
 
-  @spec publish_job_notices(state(), [JobRecord.t()]) :: state()
+  @spec publish_job_notices(state(), [JobNotice.entry()]) :: state()
   defp publish_job_notices(state, []), do: state
 
   defp publish_job_notices(state, records) do
@@ -8035,7 +8161,7 @@ defmodule MingaAgent.Session do
     notify_messages_changed(state)
   end
 
-  @spec job_notice_message([JobRecord.t()]) :: ReqLLM.Message.t() | nil
+  @spec job_notice_message([JobNotice.entry()]) :: ReqLLM.Message.t() | nil
   defp job_notice_message([]), do: nil
   defp job_notice_message(records), do: JobNotice.message(records)
 
@@ -11605,13 +11731,13 @@ defmodule MingaAgent.Session do
   # Queued steering and pending job notices enter only the first dispatch after a checkpoint, which
   # freezes them once. A retry against the frozen checkpoint takes neither, so notices stay pending.
   @spec dispatch_inputs(state(), Dispatch.source()) ::
-          {[TurnExecution.content()], [JobRecord.t()], TurnExecution.t()}
+          {[TurnExecution.content()], [JobNotice.entry()], TurnExecution.t()}
   defp dispatch_inputs(
          %{continuation: %Continuation{tool_checkpoint: %{checkpoint_id: id, version: 1}}} = state,
          {:checkpoint, id}
        ) do
     {steering, execution} = TurnExecution.dequeue_steering(state.turn_execution)
-    {steering, JobLedger.pending_notices(state.job_ledger), execution}
+    {steering, pending_notices(state), execution}
   end
 
   defp dispatch_inputs(state, _source), do: {[], [], state.turn_execution}

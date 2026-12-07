@@ -300,6 +300,19 @@ defmodule MingaAgent.Tools.Subagent do
 
   # ── Session opts (shared by foreground and background) ─────────────────────
 
+  @doc """
+  Builds the session options for a background child that `MingaAgent.Subagent.Runner` drives.
+
+  The child inherits the parent's provider, model, thinking level, skills and working directory. Unlike this tool's own children, it asks for approval the way its parent does, because the editor follows it as a task that can show the request.
+  """
+  @spec child_session_opts(opts()) ::
+          {:ok, keyword()} | {:error, {:provider_resolution_failed, String.t()}}
+  def child_session_opts(opts) do
+    with {:ok, session_opts} <- session_opts(opts) do
+      {:ok, Keyword.delete(session_opts, :tool_approval_policy)}
+    end
+  end
+
   @spec session_opts(opts()) ::
           {:ok, keyword()} | {:error, {:provider_resolution_failed, String.t()}}
   defp session_opts(opts) do

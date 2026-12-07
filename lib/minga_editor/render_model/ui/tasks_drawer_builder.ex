@@ -300,6 +300,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     end)
   end
 
+  # A subagent row names its model after what it is doing, so siblings on different models are told apart.
+  @spec entry_words(Entry.t(), 0 | 1, integer()) :: String.t()
+  defp entry_words(%Entry{model: model} = entry, 1, now) when is_binary(model),
+    do: Enum.join(Enum.reject([Entry.words(entry, now), model], &(&1 == "")), " · ")
+
+  defp entry_words(entry, _depth, now), do: Entry.words(entry, now)
+
   @spec row(Tasks.node_t(), String.t(), boolean(), boolean(), integer()) :: Row.t()
   defp row(%{item: %Entry{} = entry, depth: depth}, id, selected?, last?, now) do
     state = Entry.state(entry)
@@ -310,7 +317,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       last?: last?,
       state: state,
       title: fit(Entry.title(entry)),
-      words: fit(Entry.words(entry, now)),
+      words: fit(entry_words(entry, depth, now)),
       age: age(now - entry.changed_at),
       detail: detail(state, entry, selected?),
       actions: actions(state, entry, selected?),

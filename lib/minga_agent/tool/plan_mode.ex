@@ -13,7 +13,7 @@ defmodule MingaAgent.Tool.PlanMode do
   @doc "Returns true when the tool call must be blocked in plan mode."
   @spec blocked?(String.t(), map()) :: boolean()
   def blocked?(name, args) when is_binary(name) and is_map(args) do
-    Tools.destructive?(name, args)
+    Tools.destructive?(name, args) or Tools.delegates_changes?(name, args)
   end
 
   @doc "Returns the user-facing refusal message for a blocked plan-mode tool call."

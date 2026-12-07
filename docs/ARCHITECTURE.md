@@ -1115,6 +1115,10 @@ Most editors are trying to retrofit agent support onto architectures that assume
 
 LSP communication, file indexing, git operations: these run as separate BEAM processes without blocking the editor. The BEAM's preemptive scheduler ensures no single process can starve another of CPU, even under heavy load. This is qualitatively different from async/await in single-threaded runtimes. However, the Editor GenServer is still a single sequential mailbox; a blocking call inside it stalls input until it returns. The Watchdog's stall sampler detects and reports these cases.
 
+### Child agents
+
+An agent hands work to background child agents with the `task` tool. The parent `MingaAgent.Session` records each child in its `MingaAgent.Session.ChildLedger`, which allows 32 running children and queues the rest. Each child is driven by a `MingaAgent.Subagent.Runner` under `MingaAgent.Subagent.RunnerSupervisor`. The runner starts the child's session through `MingaAgent.SessionManager` as a background subagent, so the tasks drawer lists it beneath its parent, and reports each final answer back to the parent. The parent delivers that answer to its agent the same way it delivers ended shell jobs: as a host notice at the next model call, or in a turn of its own when the agent is idle. A child session never gets the spawn tools and its Session refuses to spawn, so children are one level deep. When the parent exits, every runner stops its child's session.
+
 ---
 
 ## Semantic render and command path

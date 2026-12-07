@@ -48,6 +48,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           seq: non_neg_integer(),
           title: String.t() | nil,
           parent: pid() | nil,
+          model: String.t() | nil,
           status: status(),
           approval: PendingApproval.t() | nil,
           question: {term(), term()} | nil,
@@ -74,6 +75,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     task_id: nil,
     title: nil,
     parent: nil,
+    model: nil,
     status: :idle,
     approval: nil,
     question: nil,
@@ -133,6 +135,10 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   @doc "Records the task that started this one, for a background subagent."
   @spec adopt(t(), pid()) :: t()
   def adopt(%__MODULE__{} = entry, parent) when is_pid(parent), do: %{entry | parent: parent}
+
+  @doc "Records the model a background subagent runs on, so its row can name it."
+  @spec put_model(t(), String.t()) :: t()
+  def put_model(%__MODULE__{} = entry, model) when is_binary(model), do: %{entry | model: model}
 
   @doc """
   Applies one session event at wall-clock time `now`.

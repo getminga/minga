@@ -67,6 +67,7 @@ defmodule Minga.Application do
       │   ├── MingaAgent.SessionManager
       │   └── MingaAgent.ReactiveDiagnostics
       ├── MingaAgent.Supervisor (DynamicSupervisor, one_for_one)
+      ├── MingaAgent.Subagent.RunnerSupervisor (DynamicSupervisor, one_for_one; child agent runners)
       ├── Minga.Runtime.Supervisor (one_for_one, conditional)
       │   ├── MingaEditor.Watchdog          (independent leaf)
       │   ├── Minga.FileWatcher              (independent leaf)
@@ -169,7 +170,9 @@ defmodule Minga.Application do
         else
           [
             {Minga.Services.Supervisor, startup_directory: startup_workspace_directory()},
-            MingaAgent.Supervisor
+            MingaAgent.Supervisor,
+            {DynamicSupervisor,
+             name: MingaAgent.Subagent.RunnerSupervisor, strategy: :one_for_one}
           ]
         end
 

@@ -99,6 +99,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
   def follow_subagent(%EditorState{} = state, %Handle{} = handle) do
     opts = [session_id: handle.session_id, title: handle.task]
     opts = if handle.parent_pid, do: [{:parent, handle.parent_pid} | opts], else: opts
+    opts = if is_binary(handle.model), do: [{:model, handle.model} | opts], else: opts
     follow(state, handle.pid, opts)
   end
 

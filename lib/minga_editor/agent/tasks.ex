@@ -47,7 +47,7 @@ defmodule MingaEditor.Agent.Tasks do
   @doc """
   Starts following a session, or updates what is known about one already followed.
 
-  Options: `:title` (the task's goal; a task keeps its first goal) and `:parent` (the task that started it, for a background subagent).
+  Options: `:title` (the task's goal; a task keeps its first goal), `:parent` (the task that started it, for a background subagent) and `:model` (the model a background subagent runs on).
   """
   @spec follow(t(), pid(), integer(), keyword()) :: t()
   def follow(%__MODULE__{} = tasks, pid, now, opts \\ []) when is_pid(pid) do
@@ -58,6 +58,7 @@ defmodule MingaEditor.Agent.Tasks do
       |> maybe(Keyword.get(opts, :session_id), &Entry.bind_conversation/2)
       |> maybe(Keyword.get(opts, :title), &Entry.name/2)
       |> maybe(Keyword.get(opts, :parent), &Entry.adopt/2)
+      |> maybe(Keyword.get(opts, :model), &Entry.put_model/2)
 
     put(tasks, entry)
   end

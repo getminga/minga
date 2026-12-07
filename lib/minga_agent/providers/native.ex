@@ -161,7 +161,7 @@ defmodule MingaAgent.Providers.Native do
           mcp_errors: %{String.t() => String.t()},
           mcp_registry: MCPRegistry.t() | nil,
           read_only?: boolean(),
-          tool_allowlist: :all | [String.t()],
+          tool_allowlist: :all | [String.t()] | {:except, [String.t()]},
           inference_routes: GenServer.server()
         }
 
@@ -666,8 +666,13 @@ defmodule MingaAgent.Providers.Native do
 
   defp filter_base_tools_for_read_only(base_tools, false), do: base_tools
 
-  @spec filter_tool_allowlist([Tool.t()], :all | [String.t()]) :: [Tool.t()]
+  @spec filter_tool_allowlist([Tool.t()], :all | [String.t()] | {:except, [String.t()]}) ::
+          [Tool.t()]
   defp filter_tool_allowlist(tools, :all) when is_list(tools), do: tools
+
+  defp filter_tool_allowlist(tools, {:except, denied}) when is_list(tools) and is_list(denied) do
+    Enum.reject(tools, &(&1.name in denied))
+  end
 
   defp filter_tool_allowlist(tools, allowlist) when is_list(tools) and is_list(allowlist) do
     Enum.filter(tools, &(&1.name in allowlist))
