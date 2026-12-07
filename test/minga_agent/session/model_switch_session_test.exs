@@ -1,0 +1,285 @@
+defmodule MingaAgent.Session.ModelSwitchSessionTest do
+  @moduledoc "A native session switches models at any time and carries the conversation over."
+
+  use MingaAgent.Test.PrefixSessionCase, async: true
+
+  alias Minga.Config.Options
+  alias MingaAgent.Compaction
+  alias MingaAgent.EventLog
+  alias MingaAgent.Session
+  alias MingaAgent.Session.PortableHistory
+  alias MingaAgent.SessionStore
+  alias MingaAgent.Test.ModelSelectionFixture
+
+  @timeout 5_000
+
+  test "a switch mid-stream lets the request in flight finish on its model, then the task continues on the new model with nothing added",
+       context do
+    install_write_tool(context)
+    session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
+
+    assert :ok = Session.send_prompt(session, "write the file")
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}, @timeout
+
+    # The switch is accepted while the response streams and waits for the next model request.
+    assert :ok = Session.set_model(session, "openai:other-model")
+    assert Session.model_selection(session).route.model_id == "gpt-6.1-sol"
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, "Switching to " <> _rest, :info} -> true
+             _other -> false
+           end)
+
+    send_release(session)
+
+    # The tool round ran, then the next model request went to the new model, carrying the
+    # completed tool result and no new message.
+    assert_receive {:transport_request, 2, "other-model", resumed}, @timeout
+    assert [%ReqLLM.Message{role: :tool, tool_call_id: "prefix-call"}] = Enum.take(resumed, -1)
+    assert Enum.count(resumed, &(&1.role == :user)) == 1
+    await_finished(session)
+
+    assert Session.model_selection(session).route.model_id == "other-model"
+    assert File.read!(target(context)) == "written\n"
+
+    # Each response is recorded against the model that produced it.
+    assert {:ok, saved} =
+             SessionStore.load(Session.session_id(session), context.store_dir,
+               artifact_runtime: context.runtime
+             )
+
+    assert [first, second] =
+             for(
+               %ReqLLM.Message{role: :assistant} = message <- saved.continuation.messages,
+               do: PortableHistory.origin_of(message)["model"]
+             )
+
+    assert first =~ "gpt-6.1-sol"
+    assert second =~ "other-model"
+  end
+
+  test "a switch while the final response streams applies when that response finishes", context do
+    session =
+      start_session(context, provider_opts: [llm_client: client(hold: 1, tool_call?: false)])
+
+    assert :ok = Session.send_prompt(session, "answer")
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}, @timeout
+    assert :ok = Session.set_model(session, "openai:other-model")
+    assert Session.model_selection(session).route.model_id == "gpt-6.1-sol"
+
+    send_release(session)
+    await_idle(session)
+    assert Session.model_selection(session).route.model_id == "other-model"
+
+    assert :ok = Session.send_prompt(session, "next")
+    assert_receive {:transport_request, 2, "other-model", _messages}, @timeout
+    await_idle(session)
+  end
+
+  test "a cross-provider switch sends converted history while the stored history keeps its replay state",
+       context do
+    install_write_tool(context)
+    context = with_anthropic(context)
+    owner = self()
+    attempts = :atomics.new(1, [])
+
+    client = fn model, messages, options ->
+      count = :atomics.add_get(attempts, 1, 1)
+      send(owner, {:transport_request, count, messages, options})
+      call? = count == 1
+      stream_response(model, response_chunks(call?, count, opaque?: true))
+    end
+
+    session = start_session(context, provider_opts: [llm_client: client])
+    assert :ok = Session.send_prompt(session, "inspect the project")
+    await_done(session)
+    assert_receive {:transport_request, 1, _messages, _options}, @timeout
+    assert_receive {:transport_request, 2, _messages, _options}, @timeout
+
+    assert :ok = Session.set_model(session, "anthropic:target-model")
+    assert :ok = Session.send_prompt(session, "continue with Anthropic")
+    await_idle(session)
+    assert_receive {:transport_request, 3, sent, _options}, @timeout
+
+    assert Enum.any?(sent, &(&1.role == :tool and &1.tool_call_id == "prefix-call"))
+    assert Enum.all?(sent, &(&1.reasoning_details == nil))
+    refute Enum.any?(sent, fn message -> Enum.any?(message.content, &(&1.type == :thinking)) end)
+
+    assert {:ok, saved} =
+             SessionStore.load(Session.session_id(session), context.store_dir,
+               artifact_runtime: context.runtime
+             )
+
+    assert Enum.any?(saved.continuation.messages, &(&1.reasoning_details not in [nil, []]))
+  end
+
+  test "a switch to a smaller window compacts before the next request and shows the new usage",
+       context do
+    small =
+      ModelSelectionFixture.resolver_opts(model_id: "small-model")[:models]
+      |> Enum.map(&%{&1 | limits: %{"context" => 50_000, "input" => nil, "output" => 8_192}})
+
+    context = %{
+      context
+      | resolver_opts: Keyword.update!(context.resolver_opts, :models, &(&1 ++ small))
+    }
+
+    # Under 200,000 tokens the history fits; under 50,000 it is past the threshold.
+    assert {:ok, _} = Options.set(context.options_name, :agent_compaction_reserve_tokens, 49_950)
+    assert {:ok, _} = Options.set(context.options_name, :agent_compaction_keep_recent_tokens, 1)
+
+    session = start_session(context, provider_opts: [llm_client: client(tool_call?: false)])
+    assert :ok = Session.send_prompt(session, "first task")
+    await_idle(session)
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}, @timeout
+
+    assert :ok = Session.set_model(session, "openai:small-model")
+
+    assert_receive {:agent_event, ^session,
+                    {:context_usage, _tokens, 50_000, _reported, _method}},
+                   @timeout
+
+    # An editor send, which waits behind the compaction that makes room for it.
+    send_request = Session.request_composer_send(session, :prompt, "second task")
+
+    assert_receive {:transport_request, 2, "small-model", summary_request}, @timeout
+    assert hd(hd(summary_request).content).text =~ "context summarization assistant"
+
+    assert_receive {:transport_request, 3, "small-model", next}, @timeout
+    assert Enum.any?(next, &Compaction.entry/1)
+    assert Enum.take(next, -1) == [ReqLLM.Context.user("second task")]
+    assert {:reply, {:sent, _target}} = :gen_server.wait_response(send_request, @timeout)
+    await_finished(session)
+  end
+
+  test "resuming restores the switched model, records the change, and leaves the default for new sessions alone",
+       context do
+    session = start_session(context, tool_call?: false)
+    assert :ok = Session.send_prompt(session, "first")
+    await_idle(session)
+
+    assert :ok = Session.set_model(session, "openai:other-model")
+    record = Session.session_id(session)
+    assert :ok = stop_supervised!({:session, context.suffix})
+
+    assert {:ok, _} = Options.set(context.options_name, :agent_model, "openai:gpt-6.1-sol")
+    resumed = start_session(context, tool_call?: false)
+    assert Session.model_selection(resumed).route.model_id == "gpt-6.1-sol"
+    assert :ok = Session.load_session(resumed, record)
+    assert Session.model_selection(resumed).route.model_id == "other-model"
+    assert Options.get(context.options_name, :agent_model) == "openai:gpt-6.1-sol"
+
+    assert :ok = EventLog.await_idle(context.journal)
+    assert {:ok, db} = EventLog.open_read_connection(db_dir: Path.join(context.dir, "events"))
+    assert {:ok, events} = EventLog.events_after(db, record, 0, 1_000)
+
+    assert [%{payload: %{"model" => "other-model"}}] =
+             Enum.filter(events, &(&1.event_type == :model_changed))
+  end
+
+  test "a switch starts the model at its own thinking level, limited to the levels it supports",
+       context do
+    session = start_session(context, tool_call?: false)
+
+    overrides = %{"openai/other-model" => "xhigh"}
+
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_thinking_level_model_overrides, overrides)
+
+    assert :ok = Session.set_model(session, "openai:other-model")
+    # The fixture models stop at "high", so "xhigh" is limited to it.
+    assert Session.model_selection(session).policy.reasoning.effort == "high"
+
+    assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, "low")
+    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol")
+    assert Session.model_selection(session).policy.reasoning.effort == "low"
+  end
+
+  test "a model without usable credentials is refused and the current model stays", context do
+    session = start_session(context, tool_call?: false)
+    before = Session.model_selection(session)
+
+    # Signing out leaves no usable credential for any route, so cycling has nowhere to go.
+    File.rm!(Keyword.fetch!(context.credential_opts, :oauth_path))
+
+    assert {:error, _reason} = Session.cycle_model(session)
+    assert {:error, _reason} = Session.set_model(session, "openai:other-model")
+    assert Session.model_selection(session) == before
+  end
+
+  # A task that resumes after a yielded request saves a boundary for each request.
+  defp await_finished(session) do
+    assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}, @timeout
+    if Session.editor_snapshot(session).status != :idle, do: await_finished(session)
+  end
+
+  # The fixture transport waits in the provider's task for this message.
+  defp send_release(session) do
+    %{execution: %{task: task}} = :sys.get_state(Session.get_provider(session))
+    send(task.pid, :release_transport)
+  end
+
+  # Reports each model request with the model it went to. The request numbered `hold` waits
+  # for `send_release/1`; the first response calls the write tool unless `tool_call?: false`.
+  defp client(opts) do
+    owner = self()
+    calls = :atomics.new(1, [])
+
+    fn model, messages, _options ->
+      count = :atomics.add_get(calls, 1, 1)
+      send(owner, {:transport_request, count, model.id, messages})
+
+      if Keyword.get(opts, :hold) == count do
+        receive do
+          :release_transport -> :ok
+        after
+          @timeout -> raise "test did not release Native transport"
+        end
+      end
+
+      call? = Keyword.get(opts, :tool_call?, true) and count == 1
+      stream_response(model, response_chunks(call?, count, []))
+    end
+  end
+
+  defp with_anthropic(context) do
+    template = hd(context.resolver_opts[:models])
+
+    anthropic = %{
+      template
+      | id: "anthropic/target-model",
+        provider: :anthropic,
+        provider_model_id: "target-model",
+        execution: %{
+          text: %{
+            supported: true,
+            family: "anthropic_messages",
+            wire_protocol: "anthropic_messages",
+            transport: "http",
+            provider_model_id: "target-model",
+            base_url: "https://api.anthropic.com",
+            path: "/v1/messages"
+          }
+        }
+    }
+
+    resolver_opts =
+      context.resolver_opts
+      |> Keyword.update!(:models, &Enum.concat(&1, [anthropic]))
+      |> Keyword.update!(
+        :providers,
+        &Enum.concat(&1, [
+          %{id: :anthropic, runtime: %{"base_url" => "https://api.anthropic.com"}}
+        ])
+      )
+
+    credential_opts =
+      Keyword.update!(
+        context.credential_opts,
+        :env,
+        &Map.put(&1, "ANTHROPIC_API_KEY", "fixture-key")
+      )
+
+    %{context | resolver_opts: resolver_opts, credential_opts: credential_opts}
+  end
+end

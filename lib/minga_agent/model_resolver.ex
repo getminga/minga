@@ -65,6 +65,15 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
+  @doc """
+  Checks that the credential a selection names can be used now: its API key is still configured from the same source, its OAuth account is still signed in, or its contributed route still reports the same account.
+  """
+  @spec credential_usable(ModelSelection.t(), keyword()) :: :ok | {:error, resolution_error()}
+  def credential_usable(%ModelSelection{credential: credential}, opts \\ []) do
+    snapshot = Keyword.get_lazy(opts, :credential_snapshot, &Credentials.snapshot/0)
+    credential_available(credential, snapshot, opts)
+  end
+
   @doc "Validates persisted exact route data against its source without route substitution."
   @spec restore(map() | Stored.t() | ModelSelection.t(), keyword()) ::
           {:ok, ModelSelection.t()} | {:error, resolution_error()}

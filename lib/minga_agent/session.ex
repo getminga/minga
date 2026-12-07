@@ -228,7 +228,7 @@ defmodule MingaAgent.Session do
           model_discovery_opts: keyword() | nil,
           apple_selection_probe:
             {reference(), pid(), ConnectionTarget.t(), ModelResolver.intent()} | nil,
-          pending_model_change: ModelSelection.t() | String.t() | nil,
+          queued_model_selection: ModelSelection.t() | nil,
           pending_thinking_level: String.t() | {:default, String.t() | nil} | nil,
           background_subagent: boolean(),
           hooks_enabled?: boolean(),
@@ -1914,7 +1914,7 @@ defmodule MingaAgent.Session do
           do: discovery_context_opts(opts, provider_opts)
         ),
       apple_selection_probe: nil,
-      pending_model_change: nil,
+      queued_model_selection: nil,
       pending_thinking_level: if(model_selection, do: nil, else: initial_reasoning),
       background_subagent: Keyword.get(opts, :background_subagent, false),
       hooks_enabled?: Keyword.get(opts, :hooks_enabled?, true),
@@ -3108,10 +3108,8 @@ defmodule MingaAgent.Session do
 
     case next_model_candidate(candidates) do
       %ModelCandidate{selection: selection} ->
-        case apply_resolved_model_selection(state, selection) do
+        case switch_model(state, selection) do
           {:ok, state} ->
-            remember_model_defaults(state)
-
             reply = %{
               "model" => selection.route.display_name,
               "provider" => selection.route.model_provider,
@@ -5098,9 +5096,11 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec continue_provider_request(state(), TurnExecution.t() | nil, String.t()) ::
+  @spec continue_provider_request(state(), TurnExecution.t() | nil, String.t() | nil) ::
           {:reply, term(), state()}
   defp continue_provider_request(state, proposed_execution, content) do
+    state = apply_queued_model(state)
+
     authored_text =
       case continue_target(state) do
         {_session_id, request_id} -> request_authored_text(state, request_id)
@@ -5325,6 +5325,7 @@ defmodule MingaAgent.Session do
             |> broadcast_context_usage(state.continuation.messages)
             |> settle_task_turn(source_request, :done, nil)
             |> settle_subagent_handback(source_request)
+            |> apply_queued_model()
             |> finish_provider_turn(completing)
 
           {:accepted, {:error, _reason}} ->
@@ -6286,6 +6287,7 @@ defmodule MingaAgent.Session do
           TurnExecution.t()
         ) :: state()
   defp send_queued_turn(state, contents, authored_text, execution) do
+    state = apply_queued_model(state)
     combined = combine_queued_prompts(contents)
     {user_message, send_content} = build_user_message(combined)
 
@@ -6933,6 +6935,7 @@ defmodule MingaAgent.Session do
           prompt_reply()
         ) :: {:reply, term(), state()} | {:noreply, state()}
   defp begin_new_turn(input, state, execution, draft_revision, reply_to) do
+    state = apply_queued_model(state)
     wait = if reply_to, do: :defer, else: :wait
 
     case prepare_provider_request(state, wait) do
@@ -8023,6 +8026,7 @@ defmodule MingaAgent.Session do
 
   @spec start_job_notice_turn(state(), [JobRecord.t(), ...]) :: state()
   defp start_job_notice_turn(state, records) do
+    state = apply_queued_model(state)
     {:ok, execution} = TurnExecution.begin_turn(state.turn_execution)
 
     with {:ok, prepared} <- prepare_provider_request(state),
@@ -8944,18 +8948,10 @@ defmodule MingaAgent.Session do
   @spec stage_apple_model_selection(state(), ModelResolver.intent(), pid(), keyword()) ::
           {:reply, term(), state()}
   defp stage_apple_model_selection(state, intent, caller, opts) do
-    case model_change_allowed(state) do
-      :ok ->
-        ref = make_ref()
-        probe_opts = Keyword.take(opts, [:apple_availability_fn])
-        pending = {ref, caller, connection_target(state), intent}
-
-        {:reply, {:check_apple, ref, node(), probe_opts},
-         %{state | apple_selection_probe: pending}}
-
-      {:error, _reason} = error ->
-        {:reply, error, state}
-    end
+    ref = make_ref()
+    probe_opts = Keyword.take(opts, [:apple_availability_fn])
+    pending = {ref, caller, connection_target(state), intent}
+    {:reply, {:check_apple, ref, node(), probe_opts}, %{state | apple_selection_probe: pending}}
   end
 
   @spec finish_apple_model_selection(
@@ -8977,48 +8973,162 @@ defmodule MingaAgent.Session do
         apple_selection_readiness: {:ok, limit}
       )
 
-    with :ok <- model_change_allowed(state),
-         {:ok, %ModelSelection{route: %{request_provider: :apple}} = selection} <-
-           ModelResolver.resolve(intent, opts) do
-      apply_model_choice(state, selection)
-    else
-      {:error, reason} when is_atom(reason) -> {:reply, {:error, reason}, state}
-      {:error, reason} -> {:reply, {:error, ModelResolver.message(reason)}, state}
-      {:ok, _other} -> {:reply, {:error, :stale_target}, state}
+    case ModelResolver.resolve(intent, opts) do
+      {:ok, %ModelSelection{route: %{request_provider: :apple}} = selection} ->
+        apply_model_choice(state, selection)
+
+      {:ok, _other} ->
+        {:reply, {:error, :stale_target}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, ModelResolver.message(reason)}, state}
     end
   end
 
   @spec apply_model_choice(state(), ModelSelection.t()) ::
           {:reply, :ok | {:error, term()}, state()}
   defp apply_model_choice(state, selection) do
-    case ModelSwitch.validate(state.model_selection, selection, state.continuation) do
-      {:ok, _compatibility} ->
-        case apply_resolved_model_selection(state, selection) do
-          {:ok, state} ->
-            remember_model_defaults(state)
-            {:reply, :ok, state}
-
-          {:error, _reason} = error ->
-            {:reply, error, state}
-        end
-
-      {:error, :busy} ->
-        {:reply, {:error, :request_active}, state}
-
-      {:error, :budget_exceeded} ->
-        detail = ModelSwitch.budget_detail(selection, state.continuation)
-
-        message =
-          if detail,
-            do: ModelSwitch.budget_exceeded_message(detail),
-            else: "Conversation history exceeds the destination model's context window."
-
-        {:reply, {:error, message}, state}
-
-      {:error, {:capability_gap, gaps}} ->
-        {:reply, {:error, ModelSwitch.capability_gap_message(gaps)}, state}
+    case switch_model(state, selection) do
+      {:ok, state} -> {:reply, :ok, state}
+      {:error, _reason} = error -> {:reply, error, state}
     end
   end
+
+  # The one path for every model change: /model, the picker, a connection target and cycling.
+  # As pi's `setModel` does, it refuses a model without usable credentials, starts the model at
+  # its own thinking level, records the change with the session, and remembers the model for new
+  # conversations. A switch is accepted at any time and takes effect at the next model request:
+  # while a turn runs, the request in flight finishes on the model it started with and the switch
+  # waits for the request to end (`apply_queued_model/1`).
+  @spec switch_model(state(), ModelSelection.t()) :: {:ok, state()} | {:error, term()}
+  defp switch_model(state, %ModelSelection{} = selection) do
+    case ModelResolver.credential_usable(selection, model_resolution_opts(state)) do
+      :ok ->
+        selection = with_switch_thinking_level(state, selection)
+
+        if is_nil(compaction_blocker(state)),
+          do: commit_model_switch(%{state | queued_model_selection: nil}, selection),
+          else: {:ok, queue_model_switch(state, selection)}
+
+      {:error, reason} ->
+        {:error, ModelResolver.message(reason)}
+    end
+  end
+
+  @spec commit_model_switch(state(), ModelSelection.t()) :: {:ok, state()} | {:error, term()}
+  defp commit_model_switch(state, selection) do
+    previous = state.model_selection
+
+    with {:ok, switched} <- apply_resolved_model_selection(state, selection) do
+      remember_default_model(switched)
+
+      {:ok,
+       switched
+       |> record_model_change(previous)
+       |> broadcast_context_usage(switched.continuation.messages)}
+    end
+  end
+
+  # pi changes the model the next request uses, even mid-task. Here a turn's request owns its
+  # model, so the switch waits for that request to end: at the next tool round, the request yields
+  # and the turn continues on the new model; otherwise it applies when the request finishes.
+  @spec queue_model_switch(state(), ModelSelection.t()) :: state()
+  defp queue_model_switch(state, selection) do
+    state
+    |> Map.put(:queued_model_selection, selection)
+    |> append_system_message(
+      "Switching to #{selection.route.display_name} at the next model request.",
+      :info
+    )
+    |> notify_messages_changed()
+  end
+
+  # Applies a switch that waited for a request to end. One still blocked keeps waiting; one the
+  # new model cannot take is reported, and the conversation stays on the current model.
+  @spec apply_queued_model(state()) :: state()
+  defp apply_queued_model(%{queued_model_selection: nil} = state), do: state
+
+  defp apply_queued_model(%{queued_model_selection: selection} = state) do
+    case commit_model_switch(%{state | queued_model_selection: nil}, selection) do
+      {:ok, switched} ->
+        switched
+
+      {:error, reason}
+      when reason in [:request_active, :effect_reconciliation_required, :dispatch_active] ->
+        state
+
+      {:error, reason} ->
+        %{state | queued_model_selection: nil}
+        |> append_system_message(
+          "Could not switch to #{selection.route.display_name}: #{Redaction.format_error(reason)}",
+          :error
+        )
+        |> notify_messages_changed()
+    end
+  end
+
+  # pi's `_getThinkingLevelForModelSwitch`: the model's own level, then the default, then the
+  # level in use, limited to what the model supports.
+  @spec with_switch_thinking_level(state(), ModelSelection.t()) :: ModelSelection.t()
+  defp with_switch_thinking_level(state, %ModelSelection{route: route} = selection) do
+    options = state.tool_authority.options
+
+    model_level =
+      AgentConfig.model_thinking_level(options, "#{route.model_provider}/#{route.model_id}")
+
+    current =
+      case state.model_selection do
+        %ModelSelection{policy: %{reasoning: %{effort: effort}}} -> effort
+        nil -> nil
+      end
+
+    level =
+      ModelSwitch.thinking_level(
+        selection.policy.reasoning.options,
+        model_level,
+        AgentConfig.configured_thinking_level(options),
+        current
+      )
+
+    case level && ModelSelection.with_reasoning(selection, level) do
+      {:ok, leveled} -> leveled
+      _unchanged -> selection
+    end
+  end
+
+  # The session's model-change entry, like pi's `model_change` entry. The session record also
+  # saves the selection, so resuming the conversation restores it.
+  @spec record_model_change(state(), ModelSelection.t() | nil) :: state()
+  defp record_model_change(%{model_selection: selection} = state, selection), do: state
+
+  defp record_model_change(%{model_selection: %ModelSelection{} = selection} = state, _previous) do
+    _admission =
+      record_critical_event(state, :model_changed, %{
+        model_id: ModelSelection.id(selection),
+        provider: selection.route.model_provider,
+        model: selection.route.model_id,
+        route: selection.route.execution.wire_protocol,
+        thinking_level: selection.policy.reasoning.effort
+      })
+
+    state
+  end
+
+  defp record_model_change(state, _previous), do: state
+
+  # A model switch makes the model the default for new conversations. The thinking default
+  # changes only when the user picks a level, as pi's model persistence leaves it alone.
+  @spec remember_default_model(state()) :: :ok
+  defp remember_default_model(%{
+         model_defaults: {options, writer},
+         model_selection: %ModelSelection{} = selection
+       }) do
+    Minga.Config.Writer.persist_options(writer, options, %{
+      agent_model: ModelSelection.id(selection)
+    })
+  end
+
+  defp remember_default_model(_state), do: :ok
 
   @spec remember_model_defaults(state()) :: :ok
   defp remember_model_defaults(%{
@@ -10038,8 +10148,7 @@ defmodule MingaAgent.Session do
   defp refresh_credentials_from_snapshot(state, _snapshot, true) do
     state = install_credential_readiness(state, :configured)
     {state, result} = maybe_start_provider_result(state)
-    {state, model_result} = apply_pending_model_change(state)
-    {broadcast_credential_readiness(state), first_error(result, model_result)}
+    {broadcast_credential_readiness(state), result}
   end
 
   defp refresh_credentials_from_snapshot(state, _snapshot, false) do
@@ -10064,26 +10173,6 @@ defmodule MingaAgent.Session do
   defp broadcast_credential_readiness(state) do
     broadcast(state, {:credentials_status, state.credential_readiness})
   end
-
-  @spec apply_pending_model_change(state()) :: {state(), :ok | {:error, term()}}
-  defp apply_pending_model_change(%{pending_model_change: nil} = state), do: {state, :ok}
-
-  defp apply_pending_model_change(%{pending_model_change: model} = state) do
-    state = %{state | pending_model_change: nil}
-
-    case ProviderLifecycle.pid(state.provider) do
-      nil ->
-        {state, :ok}
-
-      provider ->
-        {state, dispatch_optional(state.provider.module, :set_model, [provider, model])}
-    end
-  end
-
-  @spec first_error(:ok | {:error, term()}, :ok | {:error, term()}) ::
-          :ok | {:error, term()}
-  defp first_error({:error, _reason} = error, _other), do: error
-  defp first_error(:ok, result), do: result
 
   @spec initial_model_selection(
           ProviderResolver.resolved(),
@@ -10342,7 +10431,7 @@ defmodule MingaAgent.Session do
   @spec commit_model_selection(state(), state(), ModelSelection.t(), route_admission()) ::
           {:ok, state()} | {:error, term()}
   defp commit_model_selection(state, previous, selection, admission) do
-    operation = {:model, selection, model_transition(previous.model_selection, selection)}
+    operation = {:model, selection, ModelSwitch.transition(previous.model_selection, selection)}
 
     with {:ok, committed, :ok} <- refresh_continuation_prefix(state, operation, :wait, admission) do
       {:ok,
@@ -10353,24 +10442,6 @@ defmodule MingaAgent.Session do
        |> publish_connection()}
     end
   end
-
-  @spec model_transition(ModelSelection.t() | nil, ModelSelection.t()) ::
-          :exact | {:handoff, :retain | :reject}
-  defp model_transition(%ModelSelection{route: route}, %ModelSelection{route: route}), do: :exact
-
-  defp model_transition(
-         %ModelSelection{
-           route: %{request_provider: provider, execution: %{base_url: endpoint}},
-           credential: credential
-         },
-         %ModelSelection{
-           route: %{request_provider: provider, execution: %{base_url: endpoint}},
-           credential: credential
-         }
-       ),
-       do: {:handoff, :retain}
-
-  defp model_transition(_previous, _selection), do: {:handoff, :reject}
 
   @spec install_model_selection(state(), ModelSelection.t()) :: state()
   defp install_model_selection(state, selection) do
@@ -11224,7 +11295,7 @@ defmodule MingaAgent.Session do
     do: {:error, :provider_prefix_transition_unavailable}
 
   @spec question_schema_enabled?(state(), Prefix.t() | :unknown, term()) :: boolean()
-  defp question_schema_enabled?(state, _selected, {:model, _selection, {:handoff, _policy}}),
+  defp question_schema_enabled?(state, _selected, {:model, _selection, :handoff}),
     do: SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle)
 
   defp question_schema_enabled?(
@@ -11368,34 +11439,27 @@ defmodule MingaAgent.Session do
 
   @spec transition_model_prefix(Continuation.t(), term(), Prefix.t()) ::
           {:ok, :applied | :unchanged, Continuation.t()} | {:error, term()}
-  defp transition_model_prefix(
-         continuation,
-         {:model, _selection, {:handoff, file_policy}},
-         prefix
-       ) do
+  defp transition_model_prefix(continuation, {:model, _selection, :handoff}, prefix) do
     case Continuation.change_prefix(continuation, prefix) do
-      {:ok, :unchanged, _continuation} = unchanged ->
-        unchanged
-
-      _handoff_required ->
-        case Continuation.change_model_prefix(continuation, prefix, file_policy) do
-          {:error, reason}
-          when reason in [
-                 :unportable_attachment,
-                 :unportable_compaction,
-                 :unportable_content,
-                 :incomplete_tool_exchange
-               ] ->
-            {:error, MingaAgent.Session.PortableHistory.message(reason)}
-
-          result ->
-            result
-        end
+      {:ok, :unchanged, _continuation} = unchanged -> unchanged
+      _handoff_required -> handoff_model_prefix(continuation, prefix)
     end
   end
 
   defp transition_model_prefix(continuation, _operation, prefix),
     do: Continuation.change_prefix(continuation, prefix)
+
+  @spec handoff_model_prefix(Continuation.t(), Prefix.t()) ::
+          {:ok, :applied, Continuation.t()} | {:error, term()}
+  defp handoff_model_prefix(continuation, prefix) do
+    case Continuation.change_model_prefix(continuation, prefix) do
+      {:error, :unportable_attachment} ->
+        {:error, MingaAgent.Session.PortableHistory.message(:unportable_attachment)}
+
+      result ->
+        result
+    end
+  end
 
   @spec prefix_transition_candidate(state(), term(), Continuation.t()) :: state()
   defp prefix_transition_candidate(state, {:model, selection, _changed?}, continuation) do
@@ -11559,7 +11623,7 @@ defmodule MingaAgent.Session do
   @spec begin_native_dispatch(state(), pid(), String.t(), Dispatch.source()) ::
           {:reply,
            {:ok, Dispatch.t(), [ReqLLM.Message.t()]}
-           | {:compact, [ReqLLM.Message.t()]}
+           | {:yield, [ReqLLM.Message.t()]}
            | {:error, term()}, state()}
   defp begin_native_dispatch(state, worker, request_id, source) do
     {steering, notices, execution} = dispatch_inputs(state, source)
@@ -11587,9 +11651,10 @@ defmodule MingaAgent.Session do
         |> publish_dispatched_steering(display)
         |> broadcast_context_usage(messages)
 
-      if round_compaction_due?(committed, source, messages),
-        do: {:reply, {:compact, messages}, committed},
-        else: {:reply, {:ok, dispatch, messages}, committed}
+      if round_compaction_due?(committed, source, messages) or
+           round_switch_due?(committed, source),
+         do: {:reply, {:yield, messages}, committed},
+         else: {:reply, {:ok, dispatch, messages}, committed}
     else
       {:error, reason} -> {:reply, {:error, {:request_admission_failed, reason}}, state}
     end
@@ -12273,7 +12338,7 @@ defmodule MingaAgent.Session do
         unresolved_route: unresolved_route,
         connection: Connection.resolved(state.connection, resolution_problem),
         turn_execution: execution,
-        pending_model_change: nil,
+        queued_model_selection: nil,
         pending_thinking_level: nil,
         created_at: loaded_at
     }
@@ -12522,7 +12587,7 @@ defmodule MingaAgent.Session do
         unresolved_route: staged.unresolved_route,
         turn_execution: execution,
         tool_authority: %{current.tool_authority | revision: make_ref(), invocations: %{}},
-        pending_model_change: nil,
+        queued_model_selection: nil,
         created_at: loaded_at
     }
 
@@ -13758,6 +13823,19 @@ defmodule MingaAgent.Session do
 
   defp round_compaction_due?(_state, _source, _messages), do: false
 
+  # A model switch waiting on a running task takes effect at the task's next model request: the
+  # request stops at its completed round, and the task resumes on the new model.
+  @spec round_switch_due?(state(), Dispatch.source()) :: boolean()
+  defp round_switch_due?(
+         %{queued_model_selection: %ModelSelection{}} = state,
+         {:checkpoint, _id}
+       ),
+       do:
+         is_pid(ProviderLifecycle.pid(state.provider)) and
+           function_exported?(state.provider.module, :continue, 2)
+
+  defp round_switch_due?(_state, _source), do: false
+
   # A round compaction that failed or had nothing to cut is tried again on the same history only
   # once the rounds since have added at least the kept span, so there is new history to summarize.
   @spec above_round_floor?(state(), non_neg_integer(), Compaction.Settings.t()) :: boolean()
@@ -13781,12 +13859,21 @@ defmodule MingaAgent.Session do
     }
 
   # The yielded request is complete and saved. Its turn goes idle without the Stop hook or a
-  # completion notice, keeps its queues and trust, and resumes when the compaction settles.
+  # completion notice and keeps its queues and trust. A waiting model switch applies first; the
+  # turn then resumes on that model, after a compaction when the history is over the threshold.
   @spec hold_for_round_compaction(state(), TurnExecution.t(), Request.t()) :: state()
   defp hold_for_round_compaction(state, completing, request) do
     {:ok, held} = TurnExecution.hold_completion(completing)
-    state = %{state | turn_execution: held}
+    switching? = not is_nil(state.queued_model_selection)
+    state = apply_queued_model(%{state | turn_execution: held})
 
+    if switching? and not auto_compaction_due?(state),
+      do: resume_held_turn(state, request, nil),
+      else: compact_held_turn(state, request)
+  end
+
+  @spec compact_held_turn(state(), Request.t()) :: state()
+  defp compact_held_turn(state, request) do
     case start_compaction(state, :auto, nil, nil, {:resume, request}) do
       {:ok, started} ->
         started
@@ -13807,14 +13894,19 @@ defmodule MingaAgent.Session do
   # The compaction settled, whether or not it succeeded: a failed one leaves the history as it
   # was, and an overflow from there is recovered once by the overflow path.
   @spec resume_after_round_compaction(state(), Request.t()) :: state()
-  defp resume_after_round_compaction(state, request) do
+  defp resume_after_round_compaction(state, request),
+    do: resume_held_turn(state, request, @round_resume_prompt)
+
+  # Resumes a held task with a new request. With no prompt it adds nothing and continues from the
+  # completed tool results, as pi's next request after a model switch does.
+  @spec resume_held_turn(state(), Request.t(), String.t() | nil) :: state()
+  defp resume_held_turn(state, request, prompt) do
     with {:ok, execution} <- TurnExecution.begin_turn(state.turn_execution),
-         {:reply, :ok, next} <-
-           continue_provider_request(state, execution, @round_resume_prompt) do
+         {:reply, :ok, next} <- continue_provider_request(state, execution, prompt) do
       follow_resumed_request(next, request)
     else
       {:reply, {:error, reason}, next} ->
-        message = "The task could not resume after compaction: #{Redaction.format_error(reason)}"
+        message = "The task could not resume: #{Redaction.format_error(reason)}"
 
         next
         |> settle_task_turn(request, :failed, message)
@@ -13822,7 +13914,7 @@ defmodule MingaAgent.Session do
         |> report_turn_error(message)
 
       {:error, reason} ->
-        message = "The task could not resume after compaction: #{inspect(reason)}"
+        message = "The task could not resume: #{inspect(reason)}"
         Minga.Log.warning(:agent, "[Agent.Session] #{message}")
 
         state
