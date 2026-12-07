@@ -16,9 +16,10 @@ const (
 )
 
 type transcriptCacheKey struct {
-	slot     uint64
-	revision uint64
-	chunk    int
+	slot         uint64
+	revision     uint64
+	chunk        int
+	retainedHint bool
 }
 
 type transcriptCacheEntry struct {
@@ -343,7 +344,8 @@ func (r *agentTranscriptRenderer) messageRows(m Model, entry *transcriptEntry, s
 	out := make([]string, 0, count)
 	for chunk := start / transcriptChunkRows; chunk <= (end-1)/transcriptChunkRows; chunk++ {
 		chunkStart := chunk * transcriptChunkRows
-		key := transcriptCacheKey{slot: entry.slot, revision: entry.revision, chunk: chunk}
+		key := transcriptCacheKey{slot: entry.slot, revision: entry.revision, chunk: chunk,
+			retainedHint: agentToolOffersRetainedOutput(entry.message) && m.retainedOutputKeyHint()}
 		rows, found := r.cached(key)
 		if !found {
 			chunkCount := min(transcriptChunkRows, entry.height-chunkStart)
