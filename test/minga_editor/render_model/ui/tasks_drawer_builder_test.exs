@@ -4,10 +4,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
   use ExUnit.Case, async: true
 
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
+  alias MingaAgent.ShellRules.Rule
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
+  alias MingaAgent.Tools.SandboxPolicy.Access
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
   alias MingaEditor.Shell.Traditional.Drawers
@@ -180,6 +183,46 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
                approval_offer: 0
              }
            ] = list.rows
+  end
+
+  test "a shell request shows what it needs and the card's own actions" do
+    pid = spawn(fn -> :ok end)
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+
+    offer =
+      Offer.shell(
+        access: %Access{network: true},
+        reason: "read the PR",
+        rules: {:ok, [Rule.new(["gh", "pr"], %Access{network: true})]},
+        project_root: "/work/project"
+      )
+
+    approval =
+      Public.new(
+        Target.new("session-1", "request-1", "call-1"),
+        "shell",
+        %{"command" => "gh pr view 3"},
+        Preview.new(:command, "Run `gh pr view 3`?", ["$ gh pr view 3"]),
+        offer
+      )
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(pid, 0, title: "Read the PR")
+      |> Tasks.observe(pid, {:approval_pending, approval}, 1)
+
+    [row] = TasksDrawerBuilder.row_ids(tasks)
+    drawer = TasksDrawerBuilder.build(tasks, Drawers.select(drawers, row), 1, true, nil)
+
+    assert [%{detail: [_request, "Network access", "Why: read the PR"], actions: actions}] =
+             drawer.rows
+
+    assert [
+             {"y", "Approve once"},
+             {"l", "Trust `gh pr` with network for this session"},
+             {"a", "Always for this project"},
+             {"n", "Deny"} | _request_actions
+           ] = actions
   end
 
   test "list and Diff retain the distinguishing suffix of a long, representable approval" do

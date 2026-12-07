@@ -411,13 +411,20 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         []
 
       request ->
+        # What a shell command needs beyond the sandbox's defaults is part of what is approved here.
         if request_fits?(entry),
-          do: [request],
+          do: [request | access_lines(entry)],
           else: ["Open the task to inspect its request."]
     end
   end
 
   defp detail(_state, _entry, _selected?), do: []
+
+  @spec access_lines(Entry.t()) :: [String.t()]
+  defp access_lines(%Entry{approval: %PendingApproval{approval: approval}}),
+    do: Enum.map(approval.offer.access_lines, &fit/1)
+
+  defp access_lines(_entry), do: []
 
   @spec request_fits?(Entry.t()) :: boolean()
   defp request_fits?(entry) do
