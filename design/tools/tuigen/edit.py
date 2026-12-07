@@ -50,6 +50,8 @@ for i,(n,parts,sign,auth) in enumerate(L):
     r=i+1
     cur=(n==240)
     x=code_line(g,r,n,parts,sign=sign,auth=auth,numcol=(TXT if cur else FAINT),bgline=(CUR if cur else None))
+    if n==236:
+        g.put(r,x,"▏",PURPLED); g.put(r,x+2," Minga ","#14151a",PURPLED,"b")
     if n==240:
         g.put(r,x," ",BG,BLUE)
         g.put(r,x+4,"elixir: undefined function limit_label/1",DIM,None,"i")
@@ -102,6 +104,7 @@ annot="""<h4>What renders what</h4>
 <div class="it"><span class="k">Cursor line</span> <code>Surface</code> tint across the row; its diagnostic as faint italic text after the code. Other lines stay clean.</div>
 <div class="it"><span class="k">Which-key</span> floats over the code as a layer (<code>lipgloss.NewLayer</code> on the <code>Canvas</code>, already used in go/tui) with a soft drop shadow: a dim <code>▌</code> edge on the right and <code>▀</code> edge below. One <code>lipgloss.RoundedBorder()</code> panel, <code>BorderForeground(PopupBorder)</code>, <code>Background(PopupSurface)</code>. Title and live counts in the top border, help in the bottom border. Rows single-spaced, columns sized to their longest entry with a 6-cell gap, group names dim above each column, no rules. The panel is only as tall as its longest group.</div>
 <div class="it"><span class="k">Working spinner</span> the ◐ in the modeline and which-key header is a <code>bubbles/spinner</code> with <code>Frames: ◐ ◓ ◑ ◒</code> at 8 fps; static ◐ when motion is reduced.</div>
+<div class="it"><span class="k">Minga chip</span> reverse video: purple background, dark text, <code>Padding(0,1)</code>.</div>
 <div class="it"><span class="k">Modeline</span> segments are styled blocks joined with one-cell gaps: mode pill (<code>ModeNormal</code>), needs-you chip, file, change, git, Minga, E/W chips, filetype, position. Change is the caret's actual pending change; Minga names the remembered or bound conversation, with reported plan progress only. More reveals the exact facts and actions. No powerline arrows.</div>
 <div class="it"><span class="k">Degradation</span> <code>colorprofile</code> maps tints to 256 and ANSI 16; shapes and words carry meaning when colour collapses.</div>"""
 open(OUT_DIR+"/V41TuiEdit.dc.html","w").write(page("TUI: editing and which-key",body,annot))

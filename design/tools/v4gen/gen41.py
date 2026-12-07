@@ -61,7 +61,7 @@ ladder = f'''
 </div>'''
 edit = HEAD.format(title="V4.1: editing, the modeline carries state") + titlebar() + f'''
 <div style="flex:1;padding-top:16px;font-family:{MONO};font-size:13px;color:#c9c7c2;position:relative">
-{code41(minga_line=None)}
+{code41()}
 </div>
 {ladder}
 ''' + mline(0) + TAIL
