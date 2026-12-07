@@ -348,7 +348,7 @@ defmodule Minga.Keymap.Scope.Agent do
   def insert_enter_command(true, {@enter, @ctrl}), do: :agent_queue_follow_up
   def insert_enter_command(false, {@enter, 0}), do: :agent_insert_newline
   def insert_enter_command(false, {@enter, @alt}), do: :agent_queue_follow_up
-  def insert_enter_command(enter_sends?, _key) when is_boolean(enter_sends?), do: nil
+  def insert_enter_command(_enter_sends?, _key), do: nil
 
   @spec bind_insert_enter_keys(Bindings.node_t(), boolean()) :: Bindings.node_t()
   defp bind_insert_enter_keys(trie, enter_sends?) do
