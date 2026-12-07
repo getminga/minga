@@ -83,7 +83,7 @@ defmodule Minga.Frontend.Adapter.GUI.TasksDrawerEncoder do
       rows: Enum.map(model.rows, &row/1),
       view: view_byte(model.view),
       view_title: model.view_title,
-      view_lines: Enum.map(model.view_lines, &%{text: &1}),
+      view_lines: Enum.map(model.view_lines, &%{text: &1, number: 0}),
       view_offset: model.view_offset,
       prompt: model.prompt,
       has_empty: if(model.empty, do: 1, else: 0),
@@ -116,7 +116,7 @@ defmodule Minga.Frontend.Adapter.GUI.TasksDrawerEncoder do
       title: row.title,
       words: row.words,
       age: row.age,
-      detail: Enum.map(row.detail, &%{text: &1}),
+      detail: Enum.map(row.detail, &%{text: &1, number: 0}),
       actions: Enum.map(row.actions, &hint/1),
       approval_offer: row.approval_offer
     }

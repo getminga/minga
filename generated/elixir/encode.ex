@@ -805,6 +805,7 @@ defmodule Minga.Protocol.Encode do
   defp encode_tasks_drawer_line(model, command, path) do
     [
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :text)),
+      (fn value -> validate_uint!(command, [:number | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :number)),
     ]
   end
 
