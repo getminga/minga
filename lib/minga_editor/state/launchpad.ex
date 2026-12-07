@@ -353,16 +353,7 @@ defmodule MingaEditor.State.Launchpad do
         git_facts(facts)
 
       :not_tracked ->
-        # A cold Home may have recent files but no open buffer or file tree yet.
-        # Let the existing repository service publish its status without waiting for Git on the editor.
-        if Process.whereis(Minga.Eval.TaskSupervisor) do
-          Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
-            case Minga.Git.root_for(root) do
-              {:ok, git_root} -> Minga.Git.Repo.ensure_started(git_root, root, registry)
-              :not_git -> :ok
-            end
-          end)
-        end
+        request_git_status(root, registry)
 
         nil
 
@@ -372,6 +363,28 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   defp git_of(_place, _root, _registry), do: nil
+
+  @spec request_git_status(String.t(), Minga.Events.registry()) :: :ok
+  defp request_git_status(root, registry) do
+    # A cold Home may have recent files but no open buffer or file tree yet.
+    # Let the existing repository service publish its status without waiting for Git on the editor.
+    if Process.whereis(Minga.Eval.TaskSupervisor) do
+      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+        ensure_git_repo(root, registry)
+      end)
+    end
+
+    :ok
+  end
+
+  @spec ensure_git_repo(String.t(), Minga.Events.registry()) ::
+          :ok | {:ok, pid()} | {:error, term()}
+  defp ensure_git_repo(root, registry) do
+    case Minga.Git.root_for(root) do
+      {:ok, git_root} -> Minga.Git.Repo.ensure_started(git_root, root, registry)
+      :not_git -> :ok
+    end
+  end
 
   @spec git_facts(map()) :: git()
   defp git_facts(%{branch: branch, entries: entries, last_commit_at: at}) do
