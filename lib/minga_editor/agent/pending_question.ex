@@ -113,59 +113,36 @@ defmodule MingaEditor.Agent.PendingQuestion do
   def key(%__MODULE__{editing: true} = pending, cp, mods, _now),
     do: editing_key(pending, cp, mods)
 
-  def key(pending, cp, mods, now) do
-    guarded? = now - pending.opened_at < @guard_ms
+  def key(pending, digit, 0, now) when digit in ?1..?9,
+    do: guarded(pending, now, 0, digit - ?1)
 
-    case {cp, mods} do
-      {digit, 0} when digit in ?1..?9 ->
-        guarded(pending, guarded?, 0, digit - ?1)
+  def key(pending, ?n, 0, now), do: guarded(pending, now, 3, 0)
+  def key(pending, 13, 0, now), do: guarded(pending, now, 8, 0)
+  def key(pending, 13, @cmd, now), do: guarded(pending, now, 2, 0)
 
-      {?n, 0} ->
-        guarded(pending, guarded?, 3, 0)
-
-      {13, 0} ->
-        guarded(pending, guarded?, 8, 0)
-
-      {13, @cmd} ->
-        guarded(pending, guarded?, 2, 0)
-
-      {?\s, 0} ->
-        if multi_select?(pending),
-          do: guarded(pending, guarded?, 0, current(pending).highlight),
-          else: :passthrough
-
-      {cp, 0} when cp == ?j or cp in @down ->
-        action(pending, 6, 0)
-
-      {cp, 0} when cp == ?k or cp in @up ->
-        action(pending, 5, 0)
-
-      {?i, 0} ->
-        action(pending, 7, 0)
-
-      {27, 0} ->
-        action(pending, 4, 0)
-
-      {9, 0} ->
-        move_step(pending, 1)
-
-      {9, @shift} ->
-        move_step(pending, -1)
-
-      # Global chords and command line remain available; unbound transcript keys do not.
-      {cp, 0} when cp in [?:, ?q] ->
-        :passthrough
-
-      {_, 0} ->
-        {:stay, pending}
-
-      _ ->
-        :passthrough
-    end
+  def key(pending, ?\s, 0, now) do
+    if multi_select?(pending),
+      do: guarded(pending, now, 0, current(pending).highlight),
+      else: :passthrough
   end
 
-  defp guarded(pending, true, _action, _index), do: {:stay, pending}
-  defp guarded(pending, false, code, index), do: action(pending, code, index)
+  def key(pending, cp, 0, _now) when cp == ?j or cp in @down, do: action(pending, 6, 0)
+  def key(pending, cp, 0, _now) when cp == ?k or cp in @up, do: action(pending, 5, 0)
+  def key(pending, ?i, 0, _now), do: action(pending, 7, 0)
+  def key(pending, 27, 0, _now), do: action(pending, 4, 0)
+  def key(pending, 9, 0, _now), do: move_step(pending, 1)
+  def key(pending, 9, @shift, _now), do: move_step(pending, -1)
+
+  # Global chords and command line remain available; unbound transcript keys do not.
+  def key(_pending, cp, 0, _now) when cp in [?:, ?q], do: :passthrough
+  def key(pending, _cp, 0, _now), do: {:stay, pending}
+  def key(_pending, _cp, _mods, _now), do: :passthrough
+
+  defp guarded(%__MODULE__{opened_at: opened_at} = pending, now, _action, _index)
+       when now - opened_at < @guard_ms,
+       do: {:stay, pending}
+
+  defp guarded(pending, _now, code, index), do: action(pending, code, index)
 
   @doc "Applies a semantic click or an already-admitted key, without an arrival-time guard."
   @spec action(t(), non_neg_integer(), non_neg_integer()) :: transition()
@@ -243,36 +220,40 @@ defmodule MingaEditor.Agent.PendingQuestion do
 
   defp choose(pending, index) do
     case item(pending) do
-      nil ->
+      nil -> {:stay, pending}
+      item -> choose_option(pending, item, index)
+    end
+  end
+
+  defp choose_option(pending, item, index) do
+    count = length(item.options)
+
+    cond do
+      index == count ->
+        type_answer(pending)
+
+      index < 0 or index >= count ->
         {:stay, pending}
 
-      item ->
-        cond do
-          index == length(item.options) ->
-            type_answer(pending)
+      item.multi_select ->
+        {:stay, update_current(%{pending | editing: false}, &toggle_choice(&1, index))}
 
-          index < 0 or index >= length(item.options) ->
-            {:stay, pending}
-
-          item.multi_select ->
-            {:stay,
-             update_current(%{pending | editing: false}, fn draft ->
-               choices =
-                 if index in draft.choices,
-                   do: List.delete(draft.choices, index),
-                   else: Enum.sort([index | draft.choices])
-
-               %{draft | choices: choices, highlight: index}
-             end)}
-
-          true ->
-            pending
-            |> update_current(fn draft ->
-              %{draft | choices: [index], text: "", cursor: 0, highlight: index}
-            end)
-            |> advance()
-        end
+      true ->
+        pending
+        |> update_current(fn draft ->
+          %{draft | choices: [index], text: "", cursor: 0, highlight: index}
+        end)
+        |> advance()
     end
+  end
+
+  defp toggle_choice(draft, index) do
+    choices =
+      if index in draft.choices,
+        do: List.delete(draft.choices, index),
+        else: Enum.sort([index | draft.choices])
+
+    %{draft | choices: choices, highlight: index}
   end
 
   defp confirm(pending) do
@@ -313,7 +294,7 @@ defmodule MingaEditor.Agent.PendingQuestion do
           }
       end)
 
-    if length(answers) == 1 and answers == [nil] do
+    if answers == [nil] do
       {:stay, pending}
     else
       {:submit, %{pending | editing: false, submitting: true}, {:answers, answers}}
@@ -417,26 +398,26 @@ defmodule MingaEditor.Agent.PendingQuestion do
         %{draft | cursor: clamp(draft.cursor + delta, String.length(draft.text))}
       end)
 
-  defp move_line(pending, delta) do
-    update_current(pending, fn draft ->
-      {before, _after_cursor} = String.split_at(draft.text, draft.cursor)
-      prefix_lines = String.split(before, "\n")
-      row = length(prefix_lines) - 1
-      col = String.length(List.last(prefix_lines))
-      lines = String.split(draft.text, "\n")
-      target = row + delta
+  defp move_line(pending, delta), do: update_current(pending, &move_draft_line(&1, delta))
 
-      if target >= 0 and target < length(lines) do
-        start =
-          lines
-          |> Enum.take(target)
-          |> Enum.reduce(0, fn line, total -> total + String.length(line) + 1 end)
+  defp move_draft_line(draft, delta) do
+    {before, _after_cursor} = String.split_at(draft.text, draft.cursor)
+    prefix_lines = String.split(before, "\n")
+    row = length(prefix_lines) - 1
+    col = String.length(List.last(prefix_lines))
+    lines = String.split(draft.text, "\n")
+    target = row + delta
 
-        %{draft | cursor: start + min(col, String.length(Enum.at(lines, target)))}
-      else
-        draft
-      end
-    end)
+    if target >= 0 and target < length(lines) do
+      start =
+        lines
+        |> Enum.take(target)
+        |> Enum.reduce(0, fn line, total -> total + String.length(line) + 1 end)
+
+      %{draft | cursor: start + min(col, String.length(Enum.at(lines, target)))}
+    else
+      draft
+    end
   end
 
   defp clamp(index, last), do: max(0, min(index, last))

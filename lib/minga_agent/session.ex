@@ -6768,19 +6768,18 @@ defmodule MingaAgent.Session do
       |> TurnExecution.withdrawn_inputs()
       |> Enum.map(fn {kind, entry} -> QueuedInputSummary.new(entry, kind) end)
 
-    pending = pending_input_summaries(execution)
-    contents = %{pending: pending, removed: removed}
-
-    case TurnExecution.pending_question(execution) do
-      %PendingQuestion{target: target, queue_from: first} ->
-        if Enum.any?(pending, fn %QueuedInputSummary{identity: {id, _}} -> id >= first end),
-          do: Map.put(contents, :queued_during_question, target),
-          else: contents
-
-      nil ->
-        contents
-    end
+    contents = %{pending: pending_input_summaries(execution), removed: removed}
+    mark_question_queue(contents, TurnExecution.pending_question(execution))
   end
+
+  @spec mark_question_queue(queue_contents(), PendingQuestion.t() | nil) :: queue_contents()
+  defp mark_question_queue(contents, %PendingQuestion{target: target, queue_from: first}) do
+    if Enum.any?(contents.pending, fn %QueuedInputSummary{identity: {id, _}} -> id >= first end),
+      do: Map.put(contents, :queued_during_question, target),
+      else: contents
+  end
+
+  defp mark_question_queue(contents, nil), do: contents
 
   @spec queued_input_text_result(state(), String.t(), term()) ::
           {:ok, String.t()} | {:error, term()}
