@@ -133,7 +133,8 @@ version = "2.0.0"
 # protocol_version 89 (#5222) appends the empty file tree's actionable close hint after its empty_list.
 # protocol_version 90 (#5218) adds focused hover Copy, Close and link-navigation capability bits and reserves exact offer action IDs 65533–65535 for Focus, Copy and Close.
 # protocol_version 91 (#5226) routes Tasks empty-state actions by their committed command identity through tasks_drawer_action.
-protocol_version = 91
+# protocol_version 92 (#5224) carries the resolved source shortcut in gui_hover_action, empty when unbound or the caret is elsewhere.
+protocol_version = 92
 description = "Minga port protocol opcode registry"
 
 # Directions:
