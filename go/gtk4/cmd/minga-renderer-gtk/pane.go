@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/diamondburned/gotk4/pkg/cairo"
+	"github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/diamondburned/gotk4/pkg/pango"
@@ -23,6 +24,9 @@ const themeGutterFoldFG = 0x62
 type pane struct {
 	frontend           *frontend
 	view               *gtk.DrawingArea
+	chip               *gtk.Button
+	chipTarget         string
+	chipPlacement      mingaChipPlacement
 	window             protocol.WindowContent
 	rows               frame.Rows
 	semantics          *frame.ResidentSemantics
@@ -49,6 +53,11 @@ type presentedPane struct {
 	cellWidth                                     int
 	authorshipRevision                            uint64
 	rows                                          []paintedRow
+}
+
+type mingaChipPlacement struct {
+	target, title       string
+	x, y, width, height int
 }
 
 type paintedRow struct {
@@ -78,6 +87,15 @@ func (f *frontend) newPane(id uint16) *pane {
 	p.view.SetFocusable(true)
 	p.view.SetOverflow(gtk.OverflowHidden)
 	p.view.SetDrawFunc(p.draw)
+	p.chip = gtk.NewButtonWithLabel("Minga")
+	p.chip.AddCSSClass("minga-cursor-chip")
+	p.chip.SetFocusOnClick(false)
+	p.chip.SetVisible(false)
+	p.chip.ConnectClicked(func() {
+		if p.chipTarget != "" {
+			f.send(protocol.EncodeGUIExecuteCommand(p.chipTarget))
+		}
+	})
 	click := gtk.NewGestureClick()
 	click.SetButton(0)
 	click.ConnectPressed(func(count int, x, y float64) {
@@ -248,6 +266,7 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 	}
 	hasAccessibilityCursor := w.AccessibilityCursorSet && w.AccessibilityCursorUTF16 != math.MaxUint32
 	var text strings.Builder
+	var chip mingaChipPlacement
 	caret, selectedStart, selectedEnd, textChars := 0, -1, -1, 0
 	for i, row := range rows {
 		index := indices[i]
@@ -335,11 +354,27 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 				}
 			}
 		}
+		right := float64(textX + textWidth)
+		labelEnd := p.drawTrailingAnnotations(cr, row, index, p.top+i, layout, x, y, cw, rh, right, fg)
+		if cursor := w.MingaCursor; cursor.Target != "" && cursor.RowID == row.ID {
+			caretX, _ := textCaret(layout, columns, int(cursor.Column), 1, cw)
+			caretX += x
+			labelX := max(x+float64(cursor.LabelColumn)*cw, labelEnd+cw)
+			chipWidth := 7 * f.cellWidth
+			if caretX >= float64(textX) && caretX < right {
+				ink := f.fixtureColor(byte(generated.ColorRoleMinga), fg)
+				fill(cr, ink, caretX, y+1, min(2, right-caretX), rh-2)
+				if labelX+float64(chipWidth) <= right {
+					chip = mingaChipPlacement{cursor.Target, cursor.Title, left + int(labelX), top + int(y), chipWidth, f.rowHeight}
+				}
+			}
+		}
 		cr.Restore()
 		textChars += utf8.RuneCountInString(row.Text)
 		shown.rows = append(shown.rows, paintedRow{row: row, index: index, layout: layout, columns: columns, fold: fold, twist: twist})
 	}
 	p.shown = shown
+	p.presentMingaChip(chip)
 	p.twistHoverPending = false
 	if p.token != 0 && len(rows) != 0 && p.activeToken != p.token {
 		// Activate before any input can name the newly displayed token.
@@ -353,6 +388,93 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 	}
 	updateAccessibleEditor(view, name, text.String(), caret, selectedStart, selectedEnd)
 	f.collectPresentations()
+}
+
+// Draw trailing text in presentation order and return the end of the occupied space.
+func (p *pane) drawTrailingAnnotations(cr *cairo.Context, row protocol.WindowRow, index, rank int, layout *pango.Layout, x, y, cw, rh, right float64, fg uint32) float64 {
+	end := x
+	measured := false
+	measureLineEnd := func() {
+		if !measured {
+			lineWidth, _ := layout.PixelSize()
+			end += float64(lineWidth)
+			measured = true
+		}
+	}
+	gutter := p.gutter
+	if gutter.Active && gutter.CursorDiagnostic != "" && row.BufferLine == uint32(p.rows.ShownLine(int(gutter.CursorLine))) &&
+		(row.Kind == protocol.WindowRowNormal || row.Kind == protocol.WindowRowFoldStart || row.Kind == protocol.WindowRowWrapContinuation) {
+		next, ok := p.rows.Get(p.rows.Hidden().IndexOf(rank + 1))
+		if !ok || next.Kind != protocol.WindowRowWrapContinuation || next.BufferLine != row.BufferLine {
+			measureLineEnd()
+			end = p.drawTrailingText(cr, gutter.CursorDiagnostic, end+2*cw, y, rh, right, fg, 0)
+		}
+	}
+	draw := func(kind byte, ink, bg uint32, text string) {
+		if kind == 2 || text == "" {
+			return
+		}
+		measureLineEnd()
+		if ink == 0 {
+			ink = fg
+		}
+		end = p.drawTrailingText(cr, text, end+cw, y, rh, right, ink, bg)
+	}
+	if p.semantics != nil {
+		for _, annotation := range p.semantics.RowAnnotations(uint32(index)) {
+			draw(annotation.Kind, annotation.FG, annotation.BG, annotation.Text)
+		}
+	} else {
+		for _, annotation := range p.window.Annotations {
+			if int(annotation.Row) == rank-p.anchor {
+				draw(annotation.Kind, annotation.FG, annotation.BG, annotation.Text)
+			}
+		}
+	}
+	if p.window.MingaCursor.Target != "" && p.window.MingaCursor.RowID == row.ID {
+		measureLineEnd()
+	}
+	return end
+}
+
+func (p *pane) drawTrailingText(cr *cairo.Context, text string, x, y, rh, right float64, fg, bg uint32) float64 {
+	if x >= right {
+		return x
+	}
+	layout := p.view.CreatePangoLayout(text)
+	layout.SetFontDescription(p.frontend.font)
+	layout.SetSingleParagraphMode(true)
+	width, _ := layout.PixelSize()
+	if bg != 0 {
+		fill(cr, bg, x, y, float64(width), rh)
+	}
+	setSource(cr, fg)
+	cr.MoveTo(x, y)
+	showLayout(cr, layout)
+	return x + float64(width)
+}
+
+// Publish a native button for the chip after GTK finishes painting the pane.
+// Its click retains the target belonging to the displayed button.
+func (p *pane) presentMingaChip(placement mingaChipPlacement) {
+	if p.chipPlacement == placement {
+		return
+	}
+	p.chipPlacement = placement
+	glib.IdleAdd(func() {
+		f := p.frontend
+		if p.chipPlacement != placement || f.panes[p.window.ID] != p {
+			return
+		}
+		p.chipTarget = placement.target
+		p.chip.SetVisible(placement.target != "")
+		if placement.target != "" {
+			p.chip.SetSizeRequest(placement.width, placement.height)
+			f.fixed.Move(p.chip, float64(placement.x), float64(placement.y))
+			nativeAccessibleName(p.chip, "Minga editing: "+placement.title)
+			p.chip.SetTooltipText(placement.title)
+		}
+	})
 }
 
 func (p *pane) selectionAt(index, rank, rowEnd int) (start, end int, ok bool) {

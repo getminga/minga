@@ -382,6 +382,9 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 		if semantics := m.residentSemanticsFor(window); semantics != nil {
 			key.semantic = residentRowDigest(semantics, uint32(sourceRowIndex))
 		}
+		if hasRow && row.ID == window.MingaCursor.RowID && window.MingaCursor.Target != "" {
+			cacheable = false
+		}
 		if m.foldMotion.animates(window.ID) && sourceRowIndex == m.foldMotion.header() {
 			// A fading header keeps its row's identity while its colours change every frame.
 			cacheable = false
@@ -425,7 +428,14 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 
 		var content string
 		if hasRow {
-			content = m.renderRowAt(window, row, sourceRowIndex, contentRowIndex, contentWidth, cursorline, cursorlineBG, hover, diagnostic)
+			var chipCol int
+			content, chipCol = m.renderRowWithMingaCursor(window, row, sourceRowIndex, contentRowIndex, contentWidth, cursorline, cursorlineBG, hover, diagnostic)
+			if gutterHits != nil && chipCol >= 0 {
+				*gutterHits = append(*gutterHits, gutterActHit{
+					x: x + gutterWidth + chipCol, y: y + rowIndex, glyph: mingaCursorLabel,
+					command: window.MingaCursor.Target,
+				})
+			}
 		} else {
 			content = m.renderTildeRow(contentWidth, cursorline, cursorlineBG)
 		}
@@ -830,6 +840,13 @@ func (m Model) renderRow(window protocol.WindowContent, row protocol.WindowRow, 
 }
 
 func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow, sourceRowIndex int, contentRowIndex int, width int, cursorline bool, cursorlineBG uint32, hover []protocol.DocumentHighlight, diagnostic string) string {
+	rendered, _ := m.renderRowWithMingaCursor(window, row, sourceRowIndex, contentRowIndex, width, cursorline, cursorlineBG, hover, diagnostic)
+	return rendered
+}
+
+const mingaCursorLabel = " Minga "
+
+func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row protocol.WindowRow, sourceRowIndex int, contentRowIndex int, width int, cursorline bool, cursorlineBG uint32, hover []protocol.DocumentHighlight, diagnostic string) (string, int) {
 	base := m.editorStyle().Width(width)
 	if cursorline && cursorlineBG != 0 {
 		base = base.Background(lipgloss.Color(fmt.Sprintf("#%06X", cursorlineBG)))
@@ -838,6 +855,9 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 	var builder strings.Builder
 	scrollLeft := m.presentationScrollEffectiveLeft(window)
 	scrollRight := scrollLeft + width
+	chip := window.MingaCursor
+	showChip := chip.Target != "" && chip.RowID == row.ID && int(chip.Column) >= scrollLeft && int(chip.Column) < scrollRight
+	chipInk := m.palette().Role(generated.ColorRoleMinga)
 	col := 0
 	graphemes := uniseg.NewGraphemes(row.Text)
 	for col < scrollRight && graphemes.Next() {
@@ -862,6 +882,11 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 		}
 		style = m.applyWindowOverlaysAt(style, window, sourceRowIndex, contentRowIndex, col)
 		style, text = m.applyIndentGuide(window, style, sourceRowIndex, contentRowIndex, col, text)
+		if showChip && int(chip.Column) >= col && int(chip.Column) < end {
+			// A terminal cannot draw a sub-cell caret on an occupied cell; keep
+			// its text and mark the exact grapheme in the Minga ink instead.
+			style = style.Underline(true).UnderlineColor(chipInk)
+		}
 		if col < scrollLeft || end > scrollRight {
 			// The terminal cannot draw part of a wide grapheme. Keep its
 			// visible cells blank, rather than shifting the following text.
@@ -890,6 +915,14 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 			builder.WriteString(m.styleForEditorSpan(span).Render(" "))
 		}
 	}
+	if showChip && int(chip.Column) >= col {
+		caret := int(chip.Column) - scrollLeft
+		gap := caret - xansi.StringWidth(builder.String())
+		if gap >= 0 {
+			builder.WriteString(strings.Repeat(" ", gap))
+			builder.WriteString(base.Width(0).Foreground(chipInk).Render("│"))
+		}
+	}
 	if col < scrollRight {
 		if diagnostic != "" && textEndVisible {
 			ink := base.Width(0).Italic(true)
@@ -899,7 +932,17 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 			builder.WriteString(annotation)
 		}
 	}
-	return base.Render(fitStyled(builder.String(), width))
+	labelCol := -1
+	if showChip {
+		used := xansi.StringWidth(builder.String())
+		start := max(int(chip.LabelColumn)-scrollLeft, used)
+		if start+len(mingaCursorLabel) <= width {
+			builder.WriteString(strings.Repeat(" ", start-used))
+			builder.WriteString(lipgloss.NewStyle().Foreground(m.editorBackground()).Background(chipInk).Padding(padding(spaceHairline, spaceSM)).Render("Minga"))
+			labelCol = start
+		}
+	}
+	return base.Render(fitStyled(builder.String(), width)), labelCol
 }
 
 func (m Model) reviewEdgeCursor(window protocol.WindowContent, sourceRowIndex, contentRowIndex, edge int) bool {

@@ -281,6 +281,12 @@ struct PresentedEditorGeometry: Sendable {
         let head: ReviewHead?
     }
 
+    struct MingaCursor: Sendable {
+        let windowID: UInt16
+        let label: CGRect
+        let cursor: GUIMingaCursor
+    }
+
     enum RibbonHit: Equatable {
         case mark
         case head(OutboundAction)
@@ -317,6 +323,7 @@ struct PresentedEditorGeometry: Sendable {
     var foldSummaries: [FoldSummary] = []
     /// Every closed fold capsule this frame drew at rest, in view points. A capsule in motion is left out, because hover ends with the slide.
     var foldCapsules: [CGRect] = []
+    var mingaCursors: [MingaCursor] = []
 
     /// The capsule under `point`, which takes the hover tint and the pointing hand, or nil.
     func foldCapsuleHit(at point: CGPoint) -> CGRect? {

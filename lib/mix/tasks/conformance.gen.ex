@@ -167,6 +167,7 @@ defmodule Mix.Tasks.Conformance.Gen do
       keyframe_decode(),
       rows_delta_ref_resolution(),
       structural_insert_preserves_identity(),
+      minga_edit_cursor(),
       resident_leading_virtual_rows(),
       wrapped_resident_fold_source_lines(),
       ref_miss_full_recovery(),
@@ -223,6 +224,82 @@ defmodule Mix.Tasks.Conformance.Gen do
           "anchor" => anchor(win),
           "cursor_row" => 0
         })
+      ]
+    )
+  end
+
+  @spec minga_edit_cursor() :: transcript()
+  defp minga_edit_cursor do
+    rows = [source_row(0, 0, "edited"), source_row(1, 1, "next")]
+    [first, second] = rows
+
+    cursor = %{
+      row_id: first.row_id,
+      column: 6,
+      label_column: 7,
+      title: "Refine lookup",
+      target: "open_minga_cursor:1:<0.1.0>:first"
+    }
+
+    next = %{
+      cursor
+      | row_id: second.row_id,
+        column: 4,
+        label_column: 5,
+        title: "Fix retry",
+        target: "open_minga_cursor:1:<0.1.0>:second"
+    }
+
+    win = %{window(window_id: 1, rows: rows, epoch: 1) | minga_cursor: cursor}
+    moved = %{win | minga_cursor: next, full_refresh: false}
+    cleared = %{moved | minga_cursor: nil}
+    {:ok, no_splices} = RowDelta.new(2, 2, [])
+    {a1, _} = WindowEncoder.encode_viewport_delta(moved, %{}, :replace)
+    {a2, _} = WindowEncoder.encode_rows_delta(cleared, no_splices, %{}, :replace)
+    {retained, _} = WindowEncoder.encode_rows_delta(moved, no_splices, %{}, :retain)
+
+    expect = fn
+      nil ->
+        %{
+          "minga_cursor" => %{
+            "row_id" => "0",
+            "column" => 0,
+            "label_column" => 0,
+            "title" => "",
+            "target" => ""
+          }
+        }
+
+      mark ->
+        %{
+          "minga_cursor" =>
+            Map.new(mark, fn {key, value} ->
+              {Atom.to_string(key), if(key == :row_id, do: Integer.to_string(value), else: value)}
+            end)
+        }
+    end
+
+    transcript(
+      "minga_edit_cursor",
+      "store",
+      %{swift: true, go: true},
+      "A pane's Minga cursor moves, retains its exact conversation in an omitted delta, and explicitly clears without replacing rows.",
+      [
+        frame(
+          @op_window_content,
+          "initial cursor",
+          WindowEncoder.encode_window_content(win),
+          expect.(cursor)
+        ),
+        frame(@op_viewport_delta, "next task and row", a1, expect.(next)),
+        frame(@op_rows_delta, "omission retains", retained, expect.(next)),
+        frame(
+          @op_overlay_delta,
+          "editor cursor move retains Minga",
+          WindowEncoder.encode_overlay_delta(moved),
+          expect.(next)
+        ),
+        frame(@op_rows_delta, "explicit clear", a2, expect.(nil))
       ]
     )
   end

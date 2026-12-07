@@ -9,6 +9,7 @@
 
 import MingaUI
 import AppKit
+import SwiftUI
 import os
 import Synchronization
 import MetalKit
@@ -288,6 +289,7 @@ final class EditorNSView: MTKView {
     /// Stable virtual accessibility elements keyed by core, pane, and buffer lifetime.
     private var accessibilityPaneCache: [EditorAccessibilityIdentity: EditorPaneAccessibilityElement] = [:]
     private var accessibilityFileLabelCache: [EditorAccessibilityIdentity: EditorFileLabelAccessibilityElement] = [:]
+    private var mingaCursorButtons: [UInt16: NSButton] = [:]
     private let accessibilityElementsSnapshot = AccessibilityElementsSnapshot()
     private var accessibilityProjections: [EditorAccessibilityProjection] = []
     private var accessibilityProjectionKey: AccessibilityProjectionKey?
@@ -924,6 +926,7 @@ final class EditorNSView: MTKView {
             clearFileLabelPointerState()
         }
         cancelIMECompositionIfTargetChanged()
+        updateMingaCursorButtons(geometry.mingaCursors, snapshot: snapshot)
         publishAccessibilityPresentationChanges()
         // A capsule the presented frame no longer draws there (opened at once, edited away) is no longer hovered.
         if let hovered = hoveredFoldCapsule, !geometry.foldCapsules.contains(hovered) { setFoldCapsuleHover(nil) }
@@ -4502,6 +4505,46 @@ final class EditorNSView: MTKView {
         setLinkCursorActive(false)
     }
 
+    private func updateMingaCursorButtons(_ marks: [PresentedEditorGeometry.MingaCursor], snapshot: CommittedEditorSnapshot) {
+        let shown = Set(marks.map(\.windowID))
+        for id in mingaCursorButtons.keys where !shown.contains(id) {
+            mingaCursorButtons.removeValue(forKey: id)?.removeFromSuperview()
+        }
+        // The chip draws Minga's design token role on the editor surface; before a theme arrives, use the system accent.
+        let ink = snapshot.themeColors.map { NSColor($0.roleColor(.minga)) } ?? .controlAccentColor
+        let label = snapshot.themeColors.map { NSColor($0.roleColor(.surface)) } ?? .textBackgroundColor
+        for mark in marks {
+            let button: NSButton
+            if let existing = mingaCursorButtons[mark.windowID] {
+                button = existing
+            } else {
+                button = NSButton(frame: mark.label)
+                button.isBordered = false
+                button.refusesFirstResponder = true
+                button.wantsLayer = true
+                button.layer?.cornerRadius = Radius.sm
+                button.target = self
+                button.action = #selector(openMingaCursor(_:))
+                addSubview(button)
+                mingaCursorButtons[mark.windowID] = button
+            }
+            button.frame = mark.label
+            button.layer?.backgroundColor = ink.cgColor
+            button.attributedTitle = NSAttributedString(string: "Minga", attributes: [
+                .font: NSFont.systemFont(ofSize: Typography.Step.small.rawValue),
+                .foregroundColor: label
+            ])
+            button.identifier = NSUserInterfaceItemIdentifier(mark.cursor.target)
+            button.toolTip = mark.cursor.title
+            button.setAccessibilityLabel("Minga editing: \(mark.cursor.title)")
+        }
+    }
+
+    @objc private func openMingaCursor(_ sender: NSButton) {
+        guard let target = sender.identifier?.rawValue else { return }
+        encoder.send(.executeCommand(name: target))
+    }
+
     private func hitRegion(at point: NSPoint, kind: GUIHitRegion.Kind) -> GUIHitRegion? {
         guard let snapshot = editorPresentationSnapshot else { return nil }
         let screenRow = Int(point.y / effectiveCellHeight)
@@ -4848,6 +4891,7 @@ extension EditorNSView {
             if let label = accessibilityFileLabelCache[pane.identity] { children.append(label) }
             children.append(pane)
         }
+        children.append(contentsOf: mingaCursorButtons.values.map { $0 as Any })
         return children
     }
 
@@ -5031,6 +5075,8 @@ extension EditorNSView {
     }
 
     private func invalidateAccessibilityConnection() {
+        for button in mingaCursorButtons.values { button.removeFromSuperview() }
+        mingaCursorButtons.removeAll()
         for element in accessibilityPaneCache.values {
             element.invalidate()
         }

@@ -203,6 +203,7 @@ defmodule MingaAgent.Session do
           credential_readiness: Credentials.readiness(),
           connection: Connection.t(),
           turn_execution: TurnExecution.t(),
+          cursor_turn: Admission.cursor_turn() | nil,
           request_authored_text: {String.t(), String.t()} | nil,
           stopped_request_id: String.t() | nil,
           admission: admission() | nil,
@@ -1883,6 +1884,7 @@ defmodule MingaAgent.Session do
       credential_readiness: credential_readiness,
       connection: Connection.new(resolution_problem),
       turn_execution: TurnExecution.new(),
+      cursor_turn: nil,
       request_authored_text: nil,
       stopped_request_id: nil,
       admission: nil,
@@ -3367,7 +3369,8 @@ defmodule MingaAgent.Session do
     case live_admitted_invocation(state, invocation, worker) do
       :ok ->
         id = invocation.call_id
-        admission = EffectAdmission.new(self(), id, owner, effect)
+        cursor_turn = state.cursor_turn || EffectAdmission.new_cursor_turn()
+        admission = EffectAdmission.new(self(), id, owner, effect, cursor_turn)
 
         effects =
           Map.get(state.live_effects, id, %LiveEffects{})
@@ -3377,7 +3380,11 @@ defmodule MingaAgent.Session do
         effects = LiveEffects.open(effects, admission)
 
         {:reply, {:ok, admission},
-         %{state | live_effects: Map.put(state.live_effects, id, effects)}}
+         %{
+           state
+           | live_effects: Map.put(state.live_effects, id, effects),
+             cursor_turn: cursor_turn
+         }}
 
       {:error, :stale_invocation} = error ->
         {:reply, error, state}
@@ -6142,12 +6149,26 @@ defmodule MingaAgent.Session do
     previous = TurnExecution.display_status(state.turn_execution)
     next = TurnExecution.display_status(execution)
 
+    state =
+      if TurnExecution.active?(state.turn_execution) and not TurnExecution.active?(execution) do
+        retire_edit_cursors(state)
+      else
+        state
+      end
+
     projected = %{state | turn_execution: execution}
 
     state
     |> announce_display_status_change(previous, next)
     |> broadcast({:stop_target_changed, active_turn_target(projected)})
     |> announce_continue_target(projected)
+  end
+
+  @spec retire_edit_cursors(state()) :: state()
+  defp retire_edit_cursors(state) do
+    EffectAdmission.retire_cursor_turn(state.cursor_turn)
+    Minga.Buffer.clear_minga_cursors(state.session_id)
+    %{state | cursor_turn: nil}
   end
 
   @spec announce_continue_target(state(), state()) :: state()
@@ -13214,6 +13235,8 @@ defmodule MingaAgent.Session do
   @impl GenServer
   @spec terminate(term(), state()) :: :ok
   def terminate(reason, state) do
+    retire_edit_cursors(state)
+
     record_critical_event(state, :session_stopped, %{
       reason: inspect(reason),
       status: TurnExecution.status(state.turn_execution)

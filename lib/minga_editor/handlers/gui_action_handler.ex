@@ -585,6 +585,21 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:execute_command, "toggle_agent_conversation:" <> id}),
     do: execute_modeline_target(state, {:toggle_agent_conversation, id})
 
+  defp dispatch_action(state, {:execute_command, "open_minga_cursor:" <> target}) do
+    with [window_text, owner, id] <- String.split(target, ":", parts: 3),
+         {window, ""} <- Integer.parse(window_text),
+         %Window{content: {:buffer, buffer}} <- Map.get(state.workspace.windows.map, window),
+         ^owner <- List.to_string(:erlang.pid_to_list(buffer)),
+         %{minga_cursor: {^id, _}} <- Minga.Buffer.render_snapshot(buffer, 0, 0),
+         {:ok, _entry} <- MingaEditor.State.Conversations.fetch(state, id) do
+      AgentCommands.open_session(state, id)
+    else
+      _stale -> state
+    end
+  catch
+    :exit, _gone -> state
+  end
+
   defp dispatch_action(state, {:execute_command, "next_minga_change_at:" <> target}) do
     with [window_text, owner, version_text, review_text, point_text] <-
            String.split(target, ":", parts: 5),

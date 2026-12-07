@@ -63,6 +63,7 @@ type chromeView struct {
 	questionColor                      uint32
 	treeColors                         [13]uint32
 	modelBG, modelFG, popupBG, popupFG uint32
+	cursorColors                       [2]uint32
 }
 
 func (f *frontend) nativeFooterHeight() int {
@@ -184,6 +185,7 @@ func (f *frontend) applyChromeTheme() {
 	popBG, popFG := f.fixtureColor(themePopupBG, bg), f.fixtureColor(themePopupFG, fg)
 	locations := [3]uint32{f.fixtureColor(byte(generated.ColorRoleFocus), fg), f.fixtureColor(byte(generated.ColorRoleFailure), fg), f.fixtureColor(byte(generated.ColorRoleWarning), fg)}
 	question := f.fixtureColor(byte(generated.ColorRoleNeedsYou), fg)
+	cursorColors := [2]uint32{f.fixtureColor(byte(generated.ColorRoleMinga), fg), f.fixtureColor(themeEditorBG, bg)}
 	var treeColors [13]uint32
 	for i := range treeColors {
 		fallback := popFG
@@ -195,13 +197,14 @@ func (f *frontend) applyChromeTheme() {
 	if ui.css == nil {
 		ui.css = gtk.NewCSSProvider()
 		gtk.StyleContextAddProviderForDisplay(f.window.Widget.Display(), ui.css, 600)
-	} else if ui.modelBG == bg && ui.modelFG == fg && ui.popupBG == popBG && ui.popupFG == popFG && ui.locationColors == locations && ui.treeColors == treeColors && ui.questionColor == question {
+	} else if ui.modelBG == bg && ui.modelFG == fg && ui.popupBG == popBG && ui.popupFG == popFG && ui.locationColors == locations && ui.treeColors == treeColors && ui.questionColor == question && ui.cursorColors == cursorColors {
 		return
 	}
 	ui.modelBG, ui.modelFG, ui.popupBG, ui.popupFG = bg, fg, popBG, popFG
 	ui.locationColors = locations
 	ui.questionColor = question
 	ui.treeColors = treeColors
+	ui.cursorColors = cursorColors
 	ui.css.LoadFromData(fmt.Sprintf(`.minga-modeline { background-color: #%06x; color: #%06x; box-shadow: inset 0 1px alpha(currentColor, 0.15); }
 .minga-popover { background-color: #%06x; color: #%06x; }
 .minga-card { border-radius: 8px; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.18); }
@@ -256,10 +259,11 @@ func (f *frontend) applyChromeTheme() {
 .minga-file-tree-list .tree-untracked { color: #%06x; }
 .minga-file-tree-list .tree-guides { color: #%06x; font-family: monospace; }
 .minga-file-tree-list button { padding: 2px 4px; border-radius: 4px; }
-.minga-file-tree-list entry { min-height: 0; padding: 2px 4px; }`, bg, fg, popBG, popFG, locations[0], locations[0], locations[0], question,
+.minga-file-tree-list entry { min-height: 0; padding: 2px 4px; }
+button.minga-cursor-chip { background: #%06x; color: #%06x; min-height: 0; min-width: 0; border: none; box-shadow: none; border-radius: 4px; padding: 0 6px; font-size: 11px; }`, bg, fg, popBG, popFG, locations[0], locations[0], locations[0], question,
 		locations[0], locations[0], locations[1], locations[2], locations[1], locations[2], locations[0],
 		treeColors[0], treeColors[1], treeColors[2], treeColors[11], treeColors[3], treeColors[4],
-		treeColors[5], treeColors[6], treeColors[7], treeColors[8], treeColors[9], treeColors[10], treeColors[12]))
+		treeColors[5], treeColors[6], treeColors[7], treeColors[8], treeColors[9], treeColors[10], treeColors[12], cursorColors[0], cursorColors[1]))
 }
 
 type sizedWidget interface {

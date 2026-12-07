@@ -876,6 +876,9 @@ A full 0x80 message is sent for the first frame, epoch changes, full refreshes, 
 | 0x0C | Accessibility | BEAM-owned pane generation, UTF-16 cursor and selection ranges, and label |
 | 0x0D | HiddenRows | range_count + ranges of store rows closed folds hide, only in an unwrapped resident store (protocol_version 66; see [Resident source lines](#resident-source-lines)) |
 | 0x0E | FileIdentity | Focus, modified state and display names for the pane title and split label (protocol version 69). |
+| 0x11 | MingaCursor | The task's current edit caret, trailing label placement, accessible task name and exact activation target (protocol version 93). |
+
+MingaCursor (`0x11`, on `0x80`, `0xA1` and `0xA2`): `row_id(8) + column(4) + label_column(4) + title(string16) + target(string16)`. Columns are display cells in the identified visual row, before horizontal scrolling. The caret is at `column`; the label starts no earlier than `label_column` and must not cover code or trailing annotations. Draw neither when the caret is outside the presented pane; omit the label if it cannot fit. `title` is the task's accessible name and `target` is the opaque existing `execute_command` action for its exact conversation. All-zero fields and empty strings clear the cursor; omission in a full window clears it, omission in a rows or viewport delta retains it. Cursor-only `0xA0` retains it.
 
 ```
 opcode(1) + payload_len(4) + section_count(1) + sections...

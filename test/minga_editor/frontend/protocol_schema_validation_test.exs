@@ -831,6 +831,13 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
       },
       review_source: %{path: "/project/lib/test.ex", ordinal: 2, total: 3},
       review_frame: %{title: "Review", footer: "y Keep", keys: "y", focused: true},
+      minga_cursor: %{
+        row_id: Row.stable_id(:normal, 1),
+        column: 5,
+        label_column: 7,
+        title: "limits",
+        target: "task-limits"
+      },
       accessibility_label: "test.ex [RO]",
       accessibility_generation: 73,
       accessibility_cursor: {2, 5},

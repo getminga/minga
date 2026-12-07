@@ -162,8 +162,7 @@ defmodule Minga.Extension.AgentAPI do
   - `{:minga_event, :agent_session_stopped, %MingaAgent.SessionManager.SessionStoppedEvent{session_id: id, pid: pid, reason: reason}}`
   - `{:minga_event, :agent_hook, %Minga.Events.AgentHookEvent{event: event, phase: phase, tool_name: name, ...}}`
 
-  Subscribe to `:buffer_changed` separately via `subscribe_edits/0` if you
-  need edit-level granularity (e.g., for ghost cursors tracking edit positions).
+  Subscribe to `:buffer_changed` separately via `subscribe_edits/0` if you need edit-level granularity.
 
   Note: `:agent_session_started` and `:agent_status_changed` events will be
   added incrementally as the internal event infrastructure expands. For now,

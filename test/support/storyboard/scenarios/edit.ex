@@ -133,6 +133,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
       ),
       Entry.built("edit.working",
         start: [
+          rendering: :enabled,
           minga: {:thinking, :in_file},
           tasks: [{"Add tests for the usage-limit classifier", :needs_you}],
           review_task: [id: "limits", title: "Update the usage limit"],
@@ -140,17 +141,17 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           review_edits: [
             Session.fixture_edit(
               @search,
-              380,
-              ~S'"#{label} timed out"',
-              ~S'"#{label} timed out after #{div(@search_timeout_ms, 1000)} s"',
-              EditSource.minga("limits", "guard")
-            ),
-            Session.fixture_edit(
-              @search,
               376,
               ~S'"#{label} exited with code #{status}"',
               ~S'"#{label} failed with exit code #{status}"',
               EditSource.minga("limits", "exit-status")
+            ),
+            Session.fixture_edit(
+              @search,
+              380,
+              ~S'"#{label} timed out"' <> "}",
+              ~S'"#{label} timed out after #{div(@search_timeout_ms, 1000)} s"' <> "}",
+              EditSource.minga("limits", "guard")
             ),
             Session.fixture_edit(@search, 37, "30_000", "20_000", :user)
           ],
@@ -198,7 +199,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
 
               model
             end
-          )
+          ),
+          Check.new("the real edit cursor names the working task", fn model ->
+            assert %{minga_cursor: %{title: "Update the usage limit", target: target}} =
+                     model.window
+
+            assert String.ends_with?(target, ":limits")
+            model
+          end)
         ]
       ),
       Entry.frontend("chrome.tooltip", "edit.working"),
