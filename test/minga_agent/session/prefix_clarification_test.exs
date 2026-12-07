@@ -182,7 +182,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         if count == 2 do
           response_chunks(true, count,
             tool_calls: [
-              {"subagent", %{"task" => "Fix", "model" => "missing:unknown"}, "failed-child"},
+              {"subagent", %{"task" => "Fix"}, "failed-child"},
               {"ask_user", %{"prompt" => "Which output?"}, "pending-question"}
             ]
           )
@@ -193,7 +193,14 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       stream_response(model, chunks)
     end
 
-    session = start_session(context, questions?: true, provider_opts: [llm_client: client])
+    # Without a manager the real subagent tool fails before any child or model route can start.
+    session =
+      start_session(context,
+        questions?: true,
+        provider_opts: [llm_client: client],
+        session_opts: [session_manager: nil]
+      )
+
     assert :ok = Session.send_prompt(session, "Clarify first")
     await_idle(session)
     record = Session.session_id(session)
@@ -213,6 +220,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       checkpointed.tool_checkpoint.calls
 
     assert failure.metadata.is_error
+    assert Enum.map_join(failure.content, "", & &1.text) =~ "subagent_owner_unavailable"
 
     session =
       if recovery == :reload_checkpoint do
@@ -220,6 +228,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         assert :ok = stop_supervised!({:session, context.suffix})
         restored = start_session(context, questions?: true, provider_opts: [llm_client: client])
         assert :ok = Session.load_session(restored, record)
+        assert Session.source_project_root(restored) == context.project
         restored
       else
         assert :ok = Session.stop_turn(session, Session.editor_snapshot(session).stop_target)
