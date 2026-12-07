@@ -62,8 +62,9 @@ defmodule MingaEditor.Mouse do
   alias Minga.Mode.VisualState
 
   # TUI scrolls 3 lines per wheel tick (standard terminal behavior).
-  # GUI scrolls 1 line/col per event because the frontend accumulates pixel
-  # deltas and emits one event per cell boundary crossed.
+  # GUI scrolls 1 line/col per wheel press because the native frontend already
+  # converts its platform delta (trackpad pixels or accelerated wheel lines) into
+  # line counts, sending a scroll batch or one press per line.
   @gui_scroll_lines 1
   @gui_scroll_cols 1
   @scroll_cols 6
@@ -2292,9 +2293,9 @@ defmodule MingaEditor.Mouse do
     }
   end
 
-  # GUI frontends accumulate pixel deltas and emit one scroll event per
-  # line height crossed, so each event = 1 line. TUI frontends send one
-  # event per wheel tick, so each event = 3 lines for usable speed.
+  # GUI frontends convert platform deltas to line counts and send one wheel
+  # press per line, so each press = 1 line. TUI frontends send one event per
+  # wheel tick, so each event = 3 lines for usable speed.
   @spec scroll_lines(state()) :: pos_integer()
   defp scroll_lines(%{frontend: %{capabilities: %Capabilities{frontend_type: :native_gui}}}),
     do: @gui_scroll_lines

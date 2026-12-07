@@ -3610,53 +3610,74 @@ final class EditorNSView: MTKView {
             .windowId
     }
 
-    /// Discrete mouse wheel: one event per click, no accumulation.
+    /// Discrete mouse wheel. AppKit reports a notched wheel's `scrollingDeltaY` in lines, already
+    /// scaled by the system scroll speed and wheel acceleration, and NSScrollView moves that many
+    /// lines. Minga does the same so a slow notch moves about one line and a fast spin moves many.
     private func handleDiscreteScroll(event: NSEvent, row: Int16, col: Int16, mods: UInt8) {
         if scrollTargetWindowId == nil {
             trackpadGesture = nil
         }
-        if event.scrollingDeltaY > 0 {
-            if encoder.send(.mouse(row: row, column: col, button: MOUSE_SCROLL_UP, modifiers: mods, eventType: MOUSE_PRESS, clickCount: 1)).wasAccepted {
-                seedDiscreteScrollAnimation(row: row, col: col, lineDelta: -1)
-            }
-        } else if event.scrollingDeltaY < 0 {
-            if encoder.send(.mouse(row: row, column: col, button: MOUSE_SCROLL_DOWN, modifiers: mods, eventType: MOUSE_PRESS, clickCount: 1)).wasAccepted {
-                seedDiscreteScrollAnimation(row: row, col: col, lineDelta: 1)
+        // AppKit's positive deltaY scrolls up; Minga's positive line delta scrolls down.
+        let lineDelta = -Self.discreteWheelLines(event.scrollingDeltaY)
+        if lineDelta != 0 {
+            if let windowID = smoothScrollTargetWindowId(row: row, col: col) {
+                let wire = Int16(clamping: lineDelta)
+                if encoder.send(.scrollBatch(windowID: windowID, deltaLines: wire, direction: wire > 0 ? 0 : 1)).wasAccepted {
+                    seedDiscreteScrollAnimation(row: row, col: col, lineDelta: Int(wire))
+                }
+            } else {
+                let button = lineDelta > 0 ? MOUSE_SCROLL_DOWN : MOUSE_SCROLL_UP
+                for _ in 0..<min(abs(lineDelta), Self.maxDiscreteWheelLines) {
+                    sendWheelMouse(button, row: row, col: col, mods: mods)
+                }
             }
         }
-        guard event.scrollingDeltaX != 0 else { return }
+        let columnDelta = Self.discreteWheelLines(event.scrollingDeltaX)
+        guard columnDelta != 0 else { return }
         if let windowID = smoothScrollTargetWindowId(row: row, col: col) {
             guard let content = dispatcher.committedEditorSnapshot?.content(for: windowID),
                   let scroll = content.scrollPresentation, scroll.canPanHorizontally, !scroll.isWrapped else { return }
             scrollHorizontalAnimator.cancel()
             scrollAccumulator.snapHorizontal()
-            let deltaX = event.scrollingDeltaX > 0 ? cellWidth : -cellWidth
-            applyHorizontalWheelDelta(deltaX, content: content, scroll: scroll)
+            applyHorizontalWheelDelta(CGFloat(columnDelta) * cellWidth, content: content, scroll: scroll)
         } else {
-            let button = event.scrollingDeltaX > 0 ? MOUSE_SCROLL_LEFT : MOUSE_SCROLL_RIGHT
-            sendWheelMouse(button, row: row, col: col, mods: mods)
+            let button = columnDelta > 0 ? MOUSE_SCROLL_LEFT : MOUSE_SCROLL_RIGHT
+            for _ in 0..<min(abs(columnDelta), Self.maxDiscreteWheelLines) {
+                sendWheelMouse(button, row: row, col: col, mods: mods)
+            }
         }
     }
 
-    /// Whether a discrete tick may seed a predicted line, given the boundary availability for the
-    /// target pane. A tick INTO a document edge (scroll up at the top, scroll down at the bottom)
-    /// seeds a line the BEAM can never commit: the eased residual decays to zero while
-    /// `scrollUnconfirmedLines` sticks at ±1, parking content one cell off-grid until the next
-    /// authoritative reset. Suppress the local prediction there; the scroll intent still sends, so
-    /// an at-boundary tick simply does nothing visually, matching reality. `before`/`after` mirror
-    /// `presentationScrollBoundaryAvailability`: `before` is content above (needed to scroll up,
-    /// `lineDelta < 0`), `after` is content below (needed to scroll down, `lineDelta > 0`).
-    nonisolated static func discreteTickSeedsPrediction(lineDelta: Int, boundaryBefore: Int, boundaryAfter: Int) -> Bool {
-        if lineDelta < 0 { return boundaryBefore > 0 }
-        if lineDelta > 0 { return boundaryAfter > 0 }
-        return false
+    /// Caps the per-event fallback for surfaces that take one wheel press per line.
+    nonisolated static let maxDiscreteWheelLines = 64
+
+    /// Lines (or columns) one notched-wheel event moves, signed like the AppKit delta. A notch always
+    /// moves at least one line, so a slow fractional notch is never swallowed; larger accelerated
+    /// deltas round to the nearest whole line.
+    nonisolated static func discreteWheelLines(_ delta: CGFloat) -> Int {
+        guard delta != 0, delta.isFinite else { return 0 }
+        let lines = max(1, Int(min(abs(delta), 32767).rounded(.toNearestOrAwayFromZero)))
+        return delta > 0 ? lines : -lines
+    }
+
+    /// How many lines of a discrete wheel event may be predicted locally in an unwrapped pane.
+    /// `before`/`after` come from `presentationScrollBoundaryAvailability`, which reports 0 or 1
+    /// (whether any content lies above or below), so the prediction is at most one line: the
+    /// first line eases on the frame the event arrives, and any further accelerated lines arrive
+    /// with the committed frame. A line into a document edge is never predicted, because the BEAM
+    /// can never commit it and the residual would park content off-grid. The scroll intent always
+    /// sends in full.
+    nonisolated static func discreteTickPrediction(lineDelta: Int, boundaryBefore: Int, boundaryAfter: Int) -> Int {
+        if lineDelta < 0 { return -min(-lineDelta, max(boundaryBefore, 0)) }
+        if lineDelta > 0 { return min(lineDelta, max(boundaryAfter, 0)) }
+        return 0
     }
 
     /// AC3: eases a discrete-wheel line motion locally on the same frame it arrives instead of
-    /// teleporting at round-trip latency. The GUI scrolls exactly one line per wheel event
-    /// (`@gui_scroll_lines`), so a `lineDelta` of ±1 is seeded as a predicted unconfirmed line;
-    /// the draw loop reconciles it against the committed anchor and decays the residual to the
-    /// grid. The scroll intent already sent above is unchanged: the BEAM sees an identical report.
+    /// teleporting at round-trip latency. The predictable lines (wrapped panes measure them with
+    /// `wrappedScrollPrediction`; unwrapped panes predict at most one) are seeded as unconfirmed
+    /// lines; the draw loop reconciles them against the committed anchor and decays the residual to
+    /// the grid. The scroll intent already sent above is unchanged.
     private func seedDiscreteScrollAnimation(row: Int16, col: Int16, lineDelta: Int) {
         guard scrollAnimateEnabled, !isSelectionDragActive else { return }
         // Never fight a live trackpad gesture; discrete and precise input are mutually exclusive.
@@ -3683,10 +3704,10 @@ final class EditorNSView: MTKView {
             let boundary = Self.presentationScrollBoundaryAvailability(
                 for: windowContent, scrollPresentation: windowContent?.scrollPresentation
             )
-            guard Self.discreteTickSeedsPrediction(
+            reachable = Self.discreteTickPrediction(
                 lineDelta: lineDelta, boundaryBefore: boundary.before, boundaryAfter: boundary.after
-            ) else { return }
-            reachable = lineDelta
+            )
+            guard reachable != 0 else { return }
         }
 
         // A discrete tick supersedes an elastic rebound. Clear it before seeding the settle so a
