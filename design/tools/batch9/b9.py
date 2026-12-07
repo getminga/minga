@@ -31,8 +31,8 @@ Q = [
     dict(head="Where", multi=True,
          text="Where else should the limit show, besides the modeline? Choose any.",
          opts=[("Tasks drawer row", "“Waiting · plan limit, resets 14:30” on the waiting task’s row, where you already look for why a task stopped.", True),
-               ("Conversation", "A one-line notice under the last step, with Retry once the limit resets."),
                ("Desktop notification", "Only while Minga is in the background and a task was waiting on the limit, so you hear about it without watching the window.", True),
+               ("Conversation", "A one-line notice under the last step, with Retry once the limit resets."),
                ("Echo area", "One line when the limit is first hit, then it clears.")]),
     dict(head="Retry", multi=False,
          text="Should Minga retry on its own once the limit resets?",
@@ -75,7 +75,7 @@ def field_thumb(scroll):
     if not scroll: return ""
     return f'<span style="position:absolute;right:2px;top:{12 + scroll // 3}px;width:3px;height:44px;border-radius:2px;background:#7a7c85"></span>'
 
-REC_STYLE = "text"  # "text" (A) or "pill" (B); see the comparison board
+REC_STYLE = "pill"  # macOS uses the pill (B), chosen on the comparison board; the TUI keeps dim text
 
 def rec_label(label, rec, style):
     """The label with its Recommended tag. The tag's first word is glued to the label's last word so a wrap never leaves it alone on a line."""
@@ -206,20 +206,24 @@ write("Batch9_minga_question.dc.html", page("Batch 9: Minga asks a question", la
 
 # ================================================================ board 2: macOS states
 PH = 700
+W4 = 330
 # a. multi-select, one question
-card_multi = m_card(1, hl=2, checked=(0, 2), hints=[("1–4", "tick"), ("space", "tick"), ("i", "type"), ("esc", "later")], submit=button("Send 2 ↩", primary=True))
-fa = m_pane(card_multi, width=440, border=False)
+mhints = [("1–4", "tick"), ("space", "tick"), ("i", "type"), ("esc", "later")]
+card_multi = m_card(1, hl=0, checked=(0, 1), hints=mhints, submit=button("Send recommended ↩", primary=True))
+fa = m_pane(card_multi, width=W4, border=False)
+card_multi2 = m_card(1, hl=2, checked=(0, 1, 2), hints=mhints, submit=button("Send 3 ↩", primary=True))
+fa2 = m_pane(card_multi2, width=W4, border=False)
 # b. four questions, one answered, on question 3 (question 2 skipped with Tab)
 card_steps = m_card(2, steps=["done", "todo", "cur", "todo"], hl=0, hints=[("1–2", "choose"), ("Tab ⇧Tab", "question"), ("i", "type"), ("esc", "later")], submit=button("Submit · 1 of 4 answered"))
-fb = m_pane(card_steps, width=440, border=False)
+fb = m_pane(card_steps, width=W4, border=False)
 # c. typed answer focused, last question, three answered
 card_typed = m_card(3, steps=["done", "done", "done", "cur"], field="Add it now, and also cover a 429 without a body", field_focus=True, hints=[("↩", "keep"), ("esc", "options"), ("⌘↩", "submit")], submit=button("Submit · 3 of 4 answered"))
-fc = m_pane(card_typed, width=440, border=False)
+fc = m_pane(card_typed, width=W4, border=False)
 def frame(lab, sub, inner, w=440, h=PH):
     return f'<div style="flex:none;width:{w}px"><div class="lab"><b>{lab}</b>  {sub}</div><div style="width:{w}px;height:{h}px;border-radius:10px;overflow:hidden;border:1px solid #2e3038;display:flex;flex-direction:column;background:#1e1f24;color:#ecebe8;font-size:13px">{inner}</div></div>'
-row1 = f'''<div style="display:flex;gap:24px">{frame("Multi-select", "space or the number ticks; Send names the count", fa)}{frame("Four questions, one answered", "question 2 skipped with Tab, still ○", fb)}{frame("Typing an answer", "↩ keeps it, esc goes back to the options", fc)}</div>'''
-write("Batch9_minga_question_states.dc.html", page("Batch 9: question card states (macOS)", row1 + f'''<div class="nt" style="display:flex;gap:28px"><div style="width:440px"><h4>Multi-select</h4><p>A checkbox sits between the number and the label. The number or space ticks; ↩ (or Send) sends with one question and moves to the next question with several. Send names how many are ticked. A typed answer is sent with the ticks.</p></div>
-<div style="width:440px"><h4>Several questions</h4><p>One card. The step strip names each question by its short header: ✓ answered, ○ not yet, the current one highlighted; click a step to go there. “3 of 4” is the position, Submit counts the answers. Submit always sends; a question left unanswered is sent as not answered, so Minga can ask again.</p></div>
+row1 = f'''<div style="display:flex;gap:24px">{frame("Multi-select, opening", "recommended start ticked", fa, w=W4)}{frame("Multi-select, after a change", "Send switches to the count", fa2, w=W4)}{frame("Four questions, one answered", "question 2 skipped, still ○", fb, w=W4)}{frame("Typing an answer", "↩ keeps it, esc goes back", fc, w=W4)}</div>'''
+write("Batch9_minga_question_states.dc.html", page("Batch 9: question card states (macOS)", row1 + f'''<div class="nt" style="display:flex;gap:28px"><div style="width:560px"><h4>Multi-select</h4><p>A checkbox sits between the number and the label. The number or space ticks; ↩ (or Send) sends with one question and moves to the next question with several. Recommended options are listed first and start ticked, and Send reads “Send recommended” until you tick or untick anything; from then on it names the count (“Send 3”). Nothing is sent until you press it. A typed answer is sent with the ticks.</p></div>
+<div style="width:400px"><h4>Several questions</h4><p>One card. The step strip names each question by its short header: ✓ answered, ○ not yet, the current one highlighted; click a step to go there. “3 of 4” is the position, Submit counts the answers. Submit always sends; a question left unanswered is sent as not answered, so Minga can ask again.</p></div>
 <div style="flex:1"><h4>The typed answer</h4><p>Always the last row, numbered after the options. In a single-choice question a typed answer replaces the chosen option. The field grows with its text and never scrolls sideways.</p></div></div>''', h=900))
 
 # ================================================================ board 3: macOS narrow pane
@@ -346,7 +350,7 @@ CW = 66; LW = TW1 - CW
 tc = G.Grid(LW, TH1 - 2); tcode(tc, 15, minga="unreviewed", dim=False, width=LW - 1)
 g.blit(tc, 0, 0)
 bot = [("1-4 space", G.TXT), (" tick  ", G.DIM), ("↩", G.TXT), (" next  ", G.DIM), ("Tab", G.TXT), (" question  ", G.DIM), ("i", G.TXT), (" type  ", G.DIM), ("esc", G.TXT), (" later", G.DIM)]
-card = t_card(CW - 2, 1, steps=["done", "cur", "todo", "todo"], hl=2, checked=(0, 2), bottom=bot, submit=(" Submit · 1 of 4 answered ", False))
+card = t_card(CW - 2, 1, steps=["done", "cur", "todo", "todo"], hl=0, checked=(0, 1), bottom=bot, submit=(" Submit · 1 of 4 answered ", False))
 conv = t_conv(CW, TH1 - 2, card, TRANS, title_w=40)
 g.blit(conv, 0, LW)
 t_modeline(g, TH1 - 2, TW1)
@@ -496,10 +500,10 @@ def rec_cell(style, w):
 def rec_row(lab, style):
     return f'<div style="display:flex;gap:24px;align-items:flex-start"><div style="width:120px;flex:none" class="nt"><h4>{lab}</h4></div>{rec_cell(style, 640)}{rec_cell(style, 340)}</div>'
 
-cmp_note = '''<div class="nt" style="display:flex;gap:28px"><div style="width:560px"><h4>What both share</h4><p>Minga marks at most one option of a single-choice question as recommended; it is listed first and highlighted when the card opens, so ↩ or 1 takes it, and nothing is chosen or sent for you. The tag says only “Recommended”; the description carries Minga’s reason. The tag is glued to the label’s last word, so when the label wraps they move to the next line together and the tag is never alone on a line.</p></div>
+cmp_note = '''<div class="nt" style="margin-bottom:4px"><h4 style="color:#7fbf7a">Decision: B, the pill, on macOS; A, dim text, in the TUI</h4><p>The owner chose the pill for macOS. The TUI keeps dim text, because a tinted chip can vanish in 16 colours. This board stays as the record of the choice.</p></div><div class="nt" style="display:flex;gap:28px"><div style="width:560px"><h4>What both share</h4><p>Minga marks at most one option of a single-choice question as recommended; it is listed first and highlighted when the card opens, so ↩ or 1 takes it, and nothing is chosen or sent for you. The tag says only “Recommended”; the description carries Minga’s reason. The tag is glued to the label’s last word, so when the label wraps they move to the next line together and the tag is never alone on a line.</p></div>
 <div style="flex:1"><h4>Reading the two</h4><p>A is plain secondary text, regular weight: nothing new to draw, and it reads as a quiet aside to the bold label. B is a small rounded chip on a faint surface fill with a hairline from the quiet border role; it sits on the label’s baseline without raising the row, with regular-weight text inside.</p></div></div>'''
 write("Batch9_minga_question_recommended.dc.html", page("Batch 9: the Recommended tag, text against pill (macOS)",
-      '<div class="lab"><b>Recommended tag</b>  normal pane width (left) and 340 pt (right); the label wraps at 340 pt</div>' + rec_row("A · text", "text") + rec_row("B · pill", "pill") + cmp_note, h=1230))
+      '<div class="lab"><b>Recommended tag</b>  normal pane width (left) and 340 pt (right); the label wraps at 340 pt</div>' + rec_row("A · text", "text") + rec_row("B · pill", "pill") + cmp_note, h=1300))
 
 def tui_rec(style):
     global T_REC_STYLE
