@@ -1146,9 +1146,15 @@ func (m Model) renderAgentApprovalMessage(msg protocol.AgentChatMessage, width i
 		lines = append(lines, m.renderApprovalCardLine(preview, innerWidth, border, innerBG))
 	}
 
+	// What the call needs beyond the sandbox's defaults, and why, as the BEAM wrote it.
+	for _, row := range approvalAccessRows(msg, approvalPreviewWidth(width)) {
+		access := lipgloss.NewStyle().Foreground(p.AgentText()).Background(innerBG).Render(gap(spaceXL) + row)
+		lines = append(lines, m.renderApprovalCardLine(access, innerWidth, border, innerBG))
+	}
+
 	// These are backend shortcuts, not local composer bindings. Mouse controls
 	// echo the immutable target captured in this message's rendered zone.
-	for _, actions := range m.renderAgentApprovalActions(msg, innerWidth-1, innerBG) {
+	for _, actions := range m.renderAgentApprovalActions(msg, approvalActionWidth(width), innerBG) {
 		lines = append(lines, m.renderApprovalCardLine(actions, innerWidth, border, innerBG))
 	}
 
@@ -1191,6 +1197,28 @@ func approvalPreviewRows(msg protocol.AgentChatMessage, width int) []string {
 		}
 	}
 	return rows
+}
+
+// approvalAccessRows are the card's access lines, each wrapped to the card: they are part of what is approved, so none is cut.
+func approvalAccessRows(msg protocol.AgentChatMessage, width int) []string {
+	var rows []string
+	for _, line := range msg.ApprovalAccessLines {
+		rows = append(rows, wrapText(sanitizeTerminalText(line), width)...)
+	}
+	return rows
+}
+
+// approvalActionWidth is the width the action rows of an approval card of the given outer width may fill.
+func approvalActionWidth(width int) int {
+	return max(width-2, 1) - 1
+}
+
+// approvalActionRowCount is how many rows the card's controls take at the given outer width.
+func approvalActionRowCount(msg protocol.AgentChatMessage, width int) int {
+	if msg.Status != 0 || !msg.ApprovalTarget.Valid() || len(msg.ApprovalActions) == 0 {
+		return 1
+	}
+	return len(approvalActionRows(msg.ApprovalActions, approvalActionWidth(width)))
 }
 
 func (m Model) renderApprovalCardLine(content string, innerWidth int, border lipgloss.Style, innerBG color.Color) string {

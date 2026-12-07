@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
 )
@@ -185,45 +186,54 @@ func (m Model) agentDisplayedControlPacket(msg tea.MouseMsg) ([]byte, bool) {
 	return nil, false
 }
 
-func (m Model) renderAgentApprovalActions(message protocol.AgentChatMessage, width int, background color.Color) [2]string {
+func (m Model) renderAgentApprovalActions(message protocol.AgentChatMessage, width int, background color.Color) []string {
 	muted := lipgloss.NewStyle().Foreground(m.palette().Muted()).Background(background)
 	if message.Status != 0 {
-		return [2]string{muted.Render("Waiting for approval update"), ""}
+		return []string{muted.Render("Waiting for approval update")}
 	}
-	if !message.ApprovalTarget.Valid() {
-		return [2]string{muted.Render("Approval unavailable"), ""}
+	if !message.ApprovalTarget.Valid() || len(message.ApprovalActions) == 0 {
+		return []string{muted.Render("Approval unavailable")}
 	}
-	rows := [2][2]struct {
-		label, compact string
-		decision       generated.AgentApprovalDecision
-	}{
-		{{"[y] Approve", "[y] Yes", generated.AgentApprovalDecisionApprove}, {"[n] Reject", "[n] No", generated.AgentApprovalDecisionReject}},
-		{{"[a] Approve session", "[a] Session", generated.AgentApprovalDecisionApproveSession}, {"[t] Approve turn", "[t] Turn", generated.AgentApprovalDecisionApproveTurn}},
-	}
-	var lines [2]string
+	rows := approvalActionRows(message.ApprovalActions, width)
+	lines := make([]string, len(rows))
 	for rowIndex, row := range rows {
-		compact := lipgloss.Width(row[0].label)+decisionBarHalfGap.cols()+lipgloss.Width(row[1].label) > width
-		used := 0
-		for index, action := range row {
+		for index, placed := range row {
 			if index != 0 {
 				lines[rowIndex] += muted.Render(gap(decisionBarHalfGap))
-				used += decisionBarHalfGap.cols()
 			}
-			label := action.label
-			if compact {
-				label = action.compact
-			}
-			if width < 20 {
-				label = label[:3]
-			}
-			rendered := muted.Render(label)
-			// Never leave an invisible or partially clipped action clickable.
-			if used+lipgloss.Width(label) <= width {
-				rendered = m.zones.markCachedTranscriptControl(zoneIDAgentApproval(message.ApprovalTarget, action.decision), rendered)
-			}
+			// The label is cut to the row before it is drawn, so the whole control is visible and clickable.
+			rendered := m.zones.markCachedTranscriptControl(zoneIDAgentApproval(message.ApprovalTarget, placed.decision), muted.Render(placed.label))
 			lines[rowIndex] += rendered
-			used += lipgloss.Width(label)
 		}
 	}
 	return lines
+}
+
+// placedApprovalAction is one control as drawn: its decision and its label, already fitted to the row.
+type placedApprovalAction struct {
+	decision generated.AgentApprovalDecision
+	label    string
+}
+
+// approvalActionRows lays the card's BEAM-authored actions out in their order, as "[key] label",
+// filling each row before starting the next. A label wider than the card is cut to fit a row of its own.
+func approvalActionRows(actions []protocol.AgentApprovalAction, width int) [][]placedApprovalAction {
+	width = max(width, 3)
+	var rows [][]placedApprovalAction
+	used := 0
+	for _, action := range actions {
+		label := "[" + action.Key + "] " + sanitizeTerminalText(action.Label)
+		if lipgloss.Width(label) > width {
+			label = ansi.Truncate(label, width, "…")
+		}
+		needed := lipgloss.Width(label)
+		if len(rows) > 0 && used+decisionBarHalfGap.cols()+needed <= width {
+			rows[len(rows)-1] = append(rows[len(rows)-1], placedApprovalAction{action.Decision, label})
+			used += decisionBarHalfGap.cols() + needed
+			continue
+		}
+		rows = append(rows, []placedApprovalAction{{action.Decision, label}})
+		used = needed
+	}
+	return rows
 }

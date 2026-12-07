@@ -127,7 +127,7 @@ func chromeFrameScenarios() []chromeFrameScenario {
 	failedTool.Status = 2
 	failedTool.Step = "Could not read lib/minga.ex"
 	failedTool.State = 5
-	approval := protocol.AgentChatMessage{ID: 8, Kind: agentKindApprovalTool, Name: "write_file", Summary: "Write lib/minga.ex?", PreviewLines: []string{"+ defmodule Minga do", "+ end"}, ApprovalTarget: approvalControlTarget("A")}
+	approval := protocol.AgentChatMessage{ID: 8, Kind: agentKindApprovalTool, Name: "write_file", Summary: "Write lib/minga.ex?", PreviewLines: []string{"+ defmodule Minga do", "+ end"}, ApprovalTarget: approvalControlTarget("A"), ApprovalActions: standardApprovalActions()}
 	return []chromeFrameScenario{
 		{"git_status_panel", func(m Model) []string {
 			git := protocol.GitStatus{Branch: "main", Entries: []protocol.GitStatusEntry{{Section: 0, Path: "lib/a.ex"}, {Section: 1, Path: "lib/b.ex"}, {Section: 2, Path: "new.txt"}}}
