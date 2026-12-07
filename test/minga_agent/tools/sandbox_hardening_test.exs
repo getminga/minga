@@ -239,6 +239,7 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
 
       {:ok, some} =
         SandboxPolicy.for_workspace(dir,
+          platform: :linux,
           settings: Map.put(settings, :allow_unix_sockets, ["/run/docker.sock"])
         )
 
@@ -256,6 +257,9 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
   end
 
   describe "SandboxDenial.annotate/4" do
+    # An available backend on every host, so the check is about the text, not whether Bubblewrap runs here.
+    @confined [backend: Minga.Test.PassthroughSandboxBackend, enabled: true]
+
     setup do
       %{policy: %SandboxPolicy{workspace: "/work"}}
     end
@@ -263,15 +267,15 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
     test "appends the notice when a confined tool's failure shows a blocked write", %{
       policy: policy
     } do
-      assert SandboxDenial.annotate(policy, 1, "cp: Read-only file system", backend: Bubblewrap) =~
+      assert SandboxDenial.annotate(policy, 1, "cp: Read-only file system", @confined) =~
                "[sandbox:"
     end
 
     test "leaves an ordinary failure, a success and a missing policy alone", %{policy: policy} do
-      assert SandboxDenial.annotate(policy, 1, "no such thing", backend: Bubblewrap) ==
+      assert SandboxDenial.annotate(policy, 1, "no such thing", @confined) ==
                "no such thing"
 
-      assert SandboxDenial.annotate(policy, 0, "Read-only file system", backend: Bubblewrap) ==
+      assert SandboxDenial.annotate(policy, 0, "Read-only file system", @confined) ==
                "Read-only file system"
 
       assert SandboxDenial.annotate(nil, 1, "Read-only file system") == "Read-only file system"

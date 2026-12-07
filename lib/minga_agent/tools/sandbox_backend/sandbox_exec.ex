@@ -8,7 +8,10 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
     2. look up a short list of system services (user and group lookups, notifications, logging) plus the policy's `allow_mach_lookup` names (Claude Code's `allowMachLookup`). Every other service is refused, which keeps a command from asking LaunchServices, Apple Events, launchd or the keychain to act for it outside the sandbox,
     3. read every file and directory, then refuse the policy's `deny_read` paths and re-allow its `allow_read` paths (in SBPL the last matching rule wins),
     4. write the workspace when the policy allows, the per-user temporary directory (which the command sees as `TMPDIR`), the writable devices, and `allow_write` and explicit bind paths,
-    5. the policy's protected and `deny_write` paths made unwritable over the top, whether or not they exist yet.
+    5. the policy's protected and `deny_write` paths made unwritable over the top, whether or not they exist yet,
+    6. the pinned paths (each repository's `.git`), every directory above a protected, `deny_write` or pinned path, and every read-denied path inside a writable directory kept in place: they cannot be renamed, deleted or replaced, because Seatbelt matches the path a file is reached by and a renamed parent would carry the file out from under its rule.
+
+  Two things need no rule of their own, and the macOS tests check both. A hard link to a protected or read-denied file is refused, because `link` needs read and write access to its source. Pushing keystrokes into the terminal Minga was started from (`TIOCSTI`) is refused, because Seatbelt checks that `ioctl` as the `hid-control` operation, which `(deny default)` refuses; the profile repeats the deny last so no later rule can open it.
 
   Unlike Bubblewrap, `sandbox-exec` cannot replace a denied path with an empty one, so a denied read fails with "Operation not permitted" rather than "No such file or directory". Network access, including DNS through `mDNSResponder`, is refused unless the policy allows it.
 
@@ -18,6 +21,7 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
   @behaviour MingaAgent.Tools.SandboxBackend
 
   alias MingaAgent.Tools.SandboxPolicy
+  alias MingaAgent.Tools.SandboxTemp
 
   @sandbox_exec_path "/usr/bin/sandbox-exec"
 
@@ -47,17 +51,11 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
     end
   end
 
-  # The per-user temporary directory persists between commands, and the system's periodic cleanup of temporary files removes it once it is unused.
+  # The per-user temporary directory persists between commands, and the system's periodic cleanup of temporary files
+  # removes it once it is unused. `SandboxTemp` refuses one that someone else created or replaced with a symlink.
   @spec ensure_scratch(SandboxPolicy.t()) :: :ok | {:error, term()}
-  defp ensure_scratch(%SandboxPolicy{scratch_paths: paths}) do
-    Enum.reduce_while(paths, :ok, fn path, :ok ->
-      with :ok <- File.mkdir_p(path), :ok <- File.chmod(path, 0o700) do
-        {:cont, :ok}
-      else
-        {:error, reason} -> {:halt, {:error, {:scratch_dir, path, reason}}}
-      end
-    end)
-  end
+  defp ensure_scratch(%SandboxPolicy{scratch_paths: paths, home: home}),
+    do: SandboxTemp.ensure_all(paths, home)
 
   # `env -i` drops every inherited variable, then the policy's environment is set, so excluded credentials never reach the command.
   @spec env_assignments(SandboxPolicy.t()) :: [String.t()]
@@ -89,7 +87,11 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
       device_write_clause(policy.device_paths),
       protect_clause(Enum.uniq(policy.protected_paths ++ policy.deny_write)),
       network_clause(policy.allow_network),
-      unix_socket_clause(policy.allow_unix_sockets)
+      unix_socket_clause(policy.allow_unix_sockets),
+      keep_in_place_clause(policy),
+      keep_hidden_in_place_clause(policy),
+      # Seatbelt checks `TIOCSTI` (typing into the terminal) as `hid-control`; `(deny default)` refuses it already.
+      "(deny hid-control)"
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n")
@@ -135,19 +137,103 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
     "(allow network* system-socket)\n" <> services_clause(@network_services)
   end
 
-  # A command may connect to the Unix sockets the policy names (Claude Code's `allowUnixSockets`) and nothing else.
+  # A command may connect to or create the Unix sockets the policy names (Claude Code's `allowUnixSockets`) and no
+  # others. A listed directory covers the sockets inside it, as in Claude Code's runtime.
   @spec unix_socket_clause([String.t()]) :: String.t()
   defp unix_socket_clause([]), do: ""
 
   defp unix_socket_clause(paths) do
+    filters = Enum.map(paths, &"(subpath #{sbpl_quote(SandboxPolicy.canonical_path(&1))})")
+
     "(allow network-outbound" <>
-      Enum.map_join(
-        paths,
-        "",
-        &" (remote unix-socket (path-literal #{sbpl_quote(SandboxPolicy.canonical_path(&1))}))"
-      ) <>
-      ")"
+      Enum.map_join(filters, "", &" (remote unix-socket #{&1})") <>
+      ")\n(allow network-bind" <> Enum.map_join(filters, "", &" (local unix-socket #{&1})") <> ")"
   end
+
+  # A rule matches the path a file is reached by, so `mv .git .git.bak` or renaming the directory that holds a protected
+  # path would carry it out from under its rule. The pinned paths and every directory above a protected, `deny_write`
+  # or pinned path cannot be renamed, deleted or created; `literal` names only the directory itself, so files beside it
+  # can still be renamed and deleted. The protected paths themselves are already covered by their `file-write*` deny.
+  # Claude Code's runtime does the same.
+  @spec keep_in_place_clause(SandboxPolicy.t()) :: String.t()
+  defp keep_in_place_clause(%SandboxPolicy{} = policy) do
+    locked = canonical(policy.protected_paths ++ policy.deny_write ++ policy.pinned_paths)
+    literals = Enum.uniq(canonical(policy.pinned_paths) ++ Enum.flat_map(locked, &ancestors/1))
+
+    case literals do
+      [] -> ""
+      _ -> "(deny file-write-unlink file-write-create#{literal_filters(literals)})"
+    end
+  end
+
+  # A read-denied path inside a writable directory could be renamed (`mv secrets s2 && cat s2/key`) and then read
+  # under its new name, so neither it nor a directory above it can be renamed or deleted, except for any `allow_read`
+  # or writable path inside it. Creating a missing parent stays allowed: a new file there is still read-denied.
+  @spec keep_hidden_in_place_clause(SandboxPolicy.t()) :: String.t()
+  defp keep_hidden_in_place_clause(%SandboxPolicy{} = policy) do
+    roots = write_roots(policy)
+    openings = canonical(policy.allow_read) ++ roots
+
+    case hidden_in_write_roots(policy) do
+      [] ->
+        ""
+
+      hidden ->
+        parents = hidden |> Enum.flat_map(&ancestors/1) |> Enum.uniq()
+
+        "(deny file-write-unlink" <>
+          Enum.map_join(
+            hidden,
+            "",
+            &hidden_filter(&1, Enum.filter(openings, fn o -> inside?(o, &1) end))
+          ) <>
+          literal_filters(parents) <> ")"
+    end
+  end
+
+  @spec hidden_filter(String.t(), [String.t()]) :: String.t()
+  defp hidden_filter(path, []), do: " (subpath #{sbpl_quote(path)})"
+
+  defp hidden_filter(path, openings) do
+    " (require-all (subpath #{sbpl_quote(path)})" <>
+      Enum.map_join(openings, "", &" (require-not (subpath #{sbpl_quote(&1)}))") <> ")"
+  end
+
+  # Read-denied paths a command could otherwise rename: the ones at or below a writable directory.
+  @spec hidden_in_write_roots(SandboxPolicy.t()) :: [String.t()]
+  defp hidden_in_write_roots(%SandboxPolicy{} = policy) do
+    roots = write_roots(policy)
+
+    policy.deny_read
+    |> canonical()
+    |> Enum.filter(fn path -> Enum.any?(roots, &(path == &1 or inside?(path, &1))) end)
+  end
+
+  @spec write_roots(SandboxPolicy.t()) :: [String.t()]
+  defp write_roots(policy) do
+    policy
+    |> SandboxPolicy.write_binds()
+    |> Enum.map(fn {source, _dest} -> source end)
+    |> canonical()
+  end
+
+  # Every directory above `path`, up to but not including `/`.
+  @spec ancestors(String.t()) :: [String.t()]
+  defp ancestors(path) do
+    case Path.dirname(path) do
+      "/" -> []
+      parent -> [parent | ancestors(parent)]
+    end
+  end
+
+  @spec inside?(String.t(), String.t()) :: boolean()
+  defp inside?(path, root), do: String.starts_with?(path, root <> "/")
+
+  @spec canonical([String.t()]) :: [String.t()]
+  defp canonical(paths), do: paths |> Enum.map(&SandboxPolicy.canonical_path/1) |> Enum.uniq()
+
+  @spec literal_filters([String.t()]) :: String.t()
+  defp literal_filters(paths), do: Enum.map_join(paths, "", &" (literal #{sbpl_quote(&1)})")
 
   @spec filters([String.t()]) :: String.t()
   defp filters(paths) do

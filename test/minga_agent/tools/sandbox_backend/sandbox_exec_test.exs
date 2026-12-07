@@ -37,7 +37,7 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
   end
 
   describe "build_profile/1 Unix sockets" do
-    test "allows nothing by default, and only the listed paths when the policy names them" do
+    test "allows nothing by default, and only the listed paths (or sockets inside them) when the policy names them" do
       none = SandboxExec.build_profile(%SandboxPolicy{workspace: "/Users/dev/project"})
       refute none =~ "unix-socket"
 
@@ -50,7 +50,9 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
       socket = SandboxPolicy.canonical_path("/var/run/docker.sock")
 
       assert listed =~
-               ~s|(allow network-outbound (remote unix-socket (path-literal "#{socket}")))|
+               ~s|(allow network-outbound (remote unix-socket (subpath "#{socket}")))|
+
+      assert listed =~ ~s|(allow network-bind (local unix-socket (subpath "#{socket}")))|
     end
   end
 
@@ -187,6 +189,55 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
       [before_protect, _after] = String.split(profile, protect)
       assert before_protect =~ ~s|(subpath "/Users/dev/project")|
       assert before_protect =~ ~s|(subpath "/Users/dev/cache")|
+    end
+
+    test "keeps .git and every directory above a protected or deny_write path in place, after every allow" do
+      policy =
+        mac_policy(
+          protected_paths: ["/Users/dev/project/vendor/lib/.git/hooks"],
+          deny_write: ["/Users/dev/project/conf/app.toml"],
+          pinned_paths: ["/Users/dev/project/.git"]
+        )
+
+      profile = SandboxExec.build_profile(policy)
+
+      [rule] = Regex.run(~r/\(deny file-write-unlink file-write-create[^\n]*\)/, profile)
+
+      for path <- ~w(
+            /Users/dev/project/.git /Users/dev/project/vendor/lib/.git /Users/dev/project/vendor/lib
+            /Users/dev/project/vendor /Users/dev/project/conf /Users/dev/project /Users/dev /Users
+          ) do
+        assert rule =~ ~s|(literal "#{path}")|, path
+      end
+
+      # Only the directories themselves: files beside them can still be renamed and deleted.
+      refute rule =~ "subpath"
+      refute rule =~ ~s|(literal "/")|
+      [_before, after_rule] = String.split(profile, rule)
+      refute after_rule =~ "(allow"
+    end
+
+    test "keeps a read-denied path inside a writable directory in place, except what is re-opened inside it" do
+      policy =
+        mac_policy(
+          deny_read: ["/Users/dev/project/secrets", "/Users/dev/.ssh"],
+          allow_read: ["/Users/dev/project/secrets/public"]
+        )
+
+      profile = SandboxExec.build_profile(policy)
+
+      assert profile =~
+               ~s|(deny file-write-unlink (require-all (subpath "/Users/dev/project/secrets") (require-not (subpath "/Users/dev/project/secrets/public"))) (literal "/Users/dev/project")|
+
+      # Outside every writable directory nothing can be renamed anyway.
+      refute profile =~ ~s|file-write-unlink (subpath "/Users/dev/.ssh")|
+    end
+
+    test "nothing to keep in place adds no rule, and hid-control (TIOCSTI) is denied last" do
+      profile = SandboxExec.build_profile(mac_policy())
+
+      refute profile =~ "file-write-unlink"
+      assert String.ends_with?(profile, "\n(deny hid-control)")
     end
 
     test "a read-only workspace is not writable" do

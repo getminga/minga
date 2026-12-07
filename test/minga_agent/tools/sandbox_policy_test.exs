@@ -267,7 +267,7 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       refute common in scope.write_paths
       assert Path.join(common, "hooks") in scope.read_only_paths
       assert Path.join(common, "config") in scope.read_only_paths
-      assert Path.join(work, ".git") in scope.read_only_paths
+      assert Path.join(SandboxPolicy.canonical_path(work), ".git") in scope.read_only_paths
     end
 
     test "a read-only workspace does not gain write access through its Git directory", %{dir: dir} do

@@ -57,7 +57,7 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
       assert MapSet.new(mounts.writable -- scope.pinned_paths) ==
                MapSet.new(present(scope.write_paths))
 
-      assert MapSet.new(mounts.writable) >= MapSet.new(present(scope.pinned_paths))
+      assert MapSet.subset?(MapSet.new(present(scope.pinned_paths)), MapSet.new(mounts.writable))
       assert MapSet.new(mounts.hidden) == MapSet.new(present(scope.hidden_paths))
       assert MapSet.new(mounts.reallowed) == MapSet.new(present(scope.reallowed_paths))
       assert MapSet.new(mounts.read_only_over) == MapSet.new(scope.read_only_paths)
@@ -92,6 +92,12 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
       assert MapSet.new(allowed.hidden) == MapSet.new(canonical(scope.hidden_paths))
       assert MapSet.new(allowed.reallowed) == MapSet.new(canonical(scope.reallowed_paths))
       assert MapSet.new(allowed.read_only) == MapSet.new(canonical(scope.read_only_paths))
+      assert scope.pinned_paths != []
+
+      assert MapSet.subset?(
+               MapSet.new(canonical(scope.pinned_paths)),
+               MapSet.new(allowed.in_place)
+             )
     end
 
     test "the temp directory and the platform devices come from the policy", ctx do
@@ -154,7 +160,8 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
       writable: collect.("(allow file-write"),
       hidden: collect.("(deny file-read*"),
       reallowed: collect.("(allow file-read* ("),
-      read_only: collect.("(deny file-write*")
+      read_only: collect.("(deny file-write*"),
+      in_place: collect.("(deny file-write-unlink")
     }
   end
 
