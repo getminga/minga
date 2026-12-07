@@ -156,6 +156,8 @@ type FileTree struct {
 	Rows       []FileTreeRow
 	// Empty is the empty-folder anatomy (status 2): what happened and the next steps, which run their command on click.
 	Empty *generated.EmptyList
+	// CloseHint is the empty folder's non-row exit, including its exact offered command.
+	CloseHint *generated.EmptyListAction
 }
 
 type FileTreeRow struct {

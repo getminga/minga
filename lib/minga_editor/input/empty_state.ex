@@ -26,6 +26,10 @@ defmodule MingaEditor.Input.EmptyState do
   @impl true
   @spec handle_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
+  # Home stays visible behind the tree; its keys belong to the focused tree, not Home.
+  def handle_key(%{workspace: %{keymap_scope: :file_tree}} = state, _cp, _mods),
+    do: {:passthrough, state}
+
   def handle_key(%{workspace: %{launchpad: %Launchpad{} = home}} = state, cp, mods) do
     # Only on the home in plain Normal mode.
     # The command line, leader sequences and other modes belong to later handlers.

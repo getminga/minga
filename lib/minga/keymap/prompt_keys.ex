@@ -170,8 +170,9 @@ defmodule Minga.Keymap.PromptKeys do
         do: {Enum.join(keys, " "), word}
   end
 
+  @doc "Chooses the preferred display key from a command's resolved single-key bindings."
   @spec hint_key([Bindings.key()], boolean()) :: String.t() | nil
-  defp hint_key(keys, list_keys?) do
+  def hint_key(keys, list_keys?) do
     keys
     |> Enum.min_by(&{hint_rank(&1, list_keys?), &1}, fn -> nil end)
     |> hint_label()

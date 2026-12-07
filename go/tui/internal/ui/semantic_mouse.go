@@ -16,6 +16,7 @@ import (
 
 const (
 	zonePrefixFileTreeRow      = "file-tree:row:"
+	zoneIDFileTreeClose        = "file-tree:close"
 	zonePrefixModelineSegment  = "modeline:segment:"
 	zonePrefixNoticeAction     = "notice:action:"
 	zoneIDNoticeDetails        = "notice:details"
@@ -924,10 +925,14 @@ func (m Model) presentedSidebarHandler(layers []*lipgloss.Layer) (func(tea.Mouse
 			} else if slot, ok := strings.CutPrefix(id, zonePrefixEmptyListAction); ok && len(tree.Rows) == 0 && tree.Empty != nil {
 				index, err := strconv.Atoi(slot)
 				if err == nil && index >= 0 && index < len(tree.Empty.Actions) {
-					hit := emptyAction{hitBox, tree.Empty.Actions[index].ID}
+					hit := emptyAction{hitBox, fmt.Sprintf("tree_empty_action:%d:%s", tree.Generation, tree.Empty.Actions[index].ID)}
 					actions = append(actions, hit)
 					stamp ^= maphash.Comparable(sidebarHitSeed, hit)
 				}
+			} else if id == zoneIDFileTreeClose && tree.CloseHint != nil {
+				hit := emptyAction{hitBox, tree.CloseHint.ID}
+				actions = append(actions, hit)
+				stamp ^= maphash.Comparable(sidebarHitSeed, hit)
 			}
 		}
 	}

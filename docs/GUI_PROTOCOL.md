@@ -152,9 +152,9 @@ Legacy note: early GUI prototypes used the low 0x70 chrome range and inferred hi
 opcode(1) + payload_len(4) + payload(payload_len)
 
 Payload v4:
-  version(1) + tree_flags(1) + tree_state(1) + generation(4) + selected_id_len(2) + selected_id(selected_id_len) + root_len(2) + root(root_len) + tree_width(2) + row_count(2) + error_reason_len(2) + error_reason(error_reason_len) + rows... + empty_list?
+  version(1) + tree_flags(1) + tree_state(1) + generation(4) + selected_id_len(2) + selected_id(selected_id_len) + root_len(2) + root(root_len) + tree_width(2) + row_count(2) + error_reason_len(2) + error_reason(error_reason_len) + rows... + empty_list? + close_hint?
 
-`empty_list` (see gui_picker) follows the rows only when `tree_state` is 2 (empty) and there are no rows. It says the folder is empty and offers its next steps in the tree's own keys: New file (`a`) and New folder (`A`). While the tree has focus, j/k move `selected` and ↩ runs it; a click sends `execute_command` (0x16) with the action's id.
+`empty_list` (see gui_picker) follows the rows only when `tree_state` is 2 (empty) and there are no rows. It says the folder is empty and offers its next steps in the tree's own keys: New file (`a`) and New folder (`A`). While the tree has focus, j/k move `selected` and ↩ runs it; a click sends `execute_command` (0x16) with the generation and action id as `tree_empty_action:<generation>:<id>`. The empty list can be followed by `close_hint`, an `empty_list_action` (id, key, label). The renderer displays this in the header or border, outside the selectable rows, and echoes the offered command id (including generation) through `execute_command` on click. It does not change the selected creation row.
 
 Payload v3 omitted `generation`. Payload v2 also omitted the per-row `editing_token`. Payload v1 omitted `tree_state` and `error_reason`. Frontends should derive v1 state from `visible` and `empty`, but all new BEAM payloads use v4.
 

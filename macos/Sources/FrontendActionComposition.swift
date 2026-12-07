@@ -195,6 +195,7 @@ nonisolated public enum FrontendActionComposition {
         case .newFolder(let generation, let parentID): .semanticItemActivate(surface: .fileTree, intent: 8, generation: generation, itemID: Data(parentID.utf8))
         case .refresh: .fileTreeRefresh
         case .collapseAll: .fileTreeCollapseAll
+        case .close(let command): .executeCommand(name: command)
         }
     }
 

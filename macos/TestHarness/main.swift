@@ -119,7 +119,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         let slotArray = slots.map { ["slot": Int($0.slotId), "r": Int($0.r), "g": Int($0.g), "b": Int($0.b)] }
         return ["type": "gui_theme", "slots": slotArray]
 
-    case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, let empty):
+    case .guiFileTree(let version, let treeFlags, let treeState, let generation, let selectedId, let treeWidth, let rootPath, let errorReason, let entries, let empty, let closeHint):
         let entryArray = entries.map { e -> [String: Any] in
             ["id": e.id, "path": e.path, "name": e.name, "relative_path": e.relPath, "depth": Int(e.depth),
              "is_dir": e.isDir, "is_expanded": e.isExpanded, "is_selected": e.isSelected, "is_focused": e.isFocused,
@@ -128,6 +128,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         }
         var result: [String: Any] = ["type": "gui_file_tree", "version": Int(version), "tree_flags": Int(treeFlags), "tree_state": Int(treeState), "generation": Int(generation), "selected_id": selectedId, "tree_width": Int(treeWidth), "root_path": rootPath, "error_reason": errorReason, "entries": entryArray]
         if let empty { result["empty"] = emptyListJSON(empty) }
+        if let closeHint { result["close_hint"] = ["id": closeHint.id, "key": closeHint.key, "label": closeHint.label] }
         return result
 
     case .guiGitStatus(let repoState, _, let ahead, let behind, let branchName, let entries, _, _, _, _, _, let panelID, _, let empty):

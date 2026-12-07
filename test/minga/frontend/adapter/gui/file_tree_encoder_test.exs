@@ -96,6 +96,24 @@ defmodule Minga.Frontend.Adapter.GUI.FileTreeEncoderTest do
     end
   end
 
+  test "re-emits an empty tree when its separate close hint changes" do
+    alias Minga.RenderModel.UI.EmptyList
+
+    tree = %FileTree{
+      generation: 7,
+      status: :empty,
+      empty: %EmptyList{title: "Empty folder"},
+      close_hint: %EmptyList.Action{id: "tree_close:7", key: "q", label: "close"}
+    }
+
+    {_, caches} = FileTreeEncoder.encode(tree, Caches.new())
+    {nil, caches} = FileTreeEncoder.encode(tree, caches)
+    changed = %{tree | close_hint: %{tree.close_hint | key: "x"}}
+    {command, _} = FileTreeEncoder.encode(changed, caches)
+    assert <<@op_gui_file_tree, len::32, payload::binary-size(len)>> = command
+    assert String.ends_with?(payload, <<12, "tree_close:7", 1::16, "x", 5::16, "close">>)
+  end
+
   describe "encode/2 - ready tree selection path" do
     test "encodes full tree bytes from the canonical render model" do
       model = %FileTree{

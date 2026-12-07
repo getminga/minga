@@ -130,7 +130,8 @@ version = "2.0.0"
 # protocol_version 86 adds terminal bell, desktop, and combined delivery kinds to the identity-bound agent_desktop_notification; native and withdrawal kinds retain their payload.
 # protocol_version 87 (#3431) carries the conversation's context usage in gui_agent_chat section 0x13: a short label and a detail line, both authored by the BEAM.
 # protocol_version 88 replaces the question picker offer with the inline question card and offer/step-bound actions (#5238).
-protocol_version = 88
+# protocol_version 89 (#5222) appends the empty file tree's actionable close hint after its empty_list.
+protocol_version = 89
 description = "Minga port protocol opcode registry"
 
 # Directions:

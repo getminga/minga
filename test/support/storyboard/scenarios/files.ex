@@ -113,8 +113,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
             end
           ),
           Check.new(
-            "the tree keeps the keyboard, so j and k move the steps",
-            &assert_focus(&1, :file_tree)
+            "the tree keeps the keyboard and the first creation step is selected",
+            fn model ->
+              assert model.ui.file_tree.empty.selected == 0
+
+              assert model.ui.file_tree.close_hint == %Minga.RenderModel.UI.EmptyList.Action{
+                       id: "tree_close:#{model.ui.file_tree.generation}",
+                       key: "q",
+                       label: "close"
+                     }
+
+              assert_focus(model, :file_tree)
+            end
           )
         ]
       ),

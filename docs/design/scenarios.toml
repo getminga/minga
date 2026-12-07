@@ -2311,8 +2311,9 @@ boards = { macos = "Batch4_files_empty.dc.html", tui = "Batch4_files_empty.dc.ht
 exits = [
   { key = "a", click = "New file row", to = "files.tree", note = "new file prompt (dired convention)" },
   { key = "A", click = "New folder row", to = "files.tree", note = "new folder prompt" },
-  { key = "q", click = "close", to = "edit.plain" },
+  { key = "q", click = "Close file tree", to = "edit.plain" },
 ]
+notes = "The empty folder teaches q close in its header or border, outside the two selectable creation rows. Closing restores the source pane or Home that was focused before opening the tree."
 
 [[scenario]]
 id = "files.messages"
