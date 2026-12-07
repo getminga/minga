@@ -212,11 +212,8 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     try do
       send_keys_sync(ctx, "see ")
 
-      wait_until(
-        ctx,
-        fn state ->
-          match?({:saving, _, _, _, _}, state.workspace.agent_ui.draft_save.request)
-        end, message: "expected the typed text to be saving")
+      saving? = &match?({:saving, _, _, _, _}, &1.workspace.agent_ui.draft_save.request)
+      wait_until(ctx, saving?, message: "expected the typed text to be saving")
 
       paste(ctx, write_png(dir, "late.png"))
 
