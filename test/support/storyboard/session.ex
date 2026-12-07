@@ -102,7 +102,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:initial_file` starts with the fixture file already open, as when launching with a file argument. `:log_messages` delivers typed events on the editor's private registry before the first input.
 
-  `:place` says where `minga` was started: `:project` (default, the project home), `:folder` (a directory without project markers) or `:outside` (no project; the home lists the project as a recent project). `:restored` (default false) gives the project a saved session that shows the file in a vertical split, so the start is `minga .` picking up where you left off.
+  `:place` says where `minga` was started: `:project` (default, the project home), `:folder` (a directory without project markers) or `:outside` (no project; the home lists the project as a recent project). `:no_projects` with `place: :outside` is a profile that has never opened a project: the home lists no recent projects and the editor's private project service knows none. `:restored` (default false) gives the project a saved session that shows the file in a vertical split, so the start is `minga .` picking up where you left off.
 
   Every session runs the real tree-sitter parser, and `settle/1` returns only once an open file's highlights are applied, so parser-dependent keys (structural motions, text objects, folds) behave as in the app and every frame is highlighted. The parser is the suite's shared one (`shared_parser/0`) unless `:parser_manager` names another running `Minga.Parser.Pool` or `Minga.Parser.Worker`.
 
@@ -212,7 +212,7 @@ defmodule Minga.Test.Storyboard.Session do
         empty: not initial_file?,
         file_path: if(initial_file?, do: file),
         project_root: if(place == :outside, do: nil, else: root),
-        home: home_opts(place, root, file_name),
+        home: home_opts(place, root, file_name, Keyword.get(opts, :no_projects, false)),
         width: Keyword.get(opts, :width, 120),
         height: Keyword.get(opts, :height, 36),
         rendering: Keyword.get(opts, :rendering, :disabled),
@@ -1276,8 +1276,17 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # The project home's reads are fixed so every machine shows the same home: the start file is recent file 1.
-  @spec home_opts(:project | :folder | :outside, Path.t(), String.t()) :: keyword()
-  defp home_opts(:project, _root, file_name),
+  @spec home_opts(:project | :folder | :outside, Path.t(), String.t(), boolean()) :: keyword()
+  defp home_opts(:outside, _root, _file_name, true),
+    do: [
+      place: :outside,
+      recents: [],
+      git: nil,
+      launch_directory: System.user_home!(),
+      project_visits: []
+    ]
+
+  defp home_opts(:project, _root, file_name, _no_projects?),
     do: [
       place: :project,
       recents: [file_name | @recent_files -- [file_name]],
@@ -1285,10 +1294,10 @@ defmodule Minga.Test.Storyboard.Session do
       projects: []
     ]
 
-  defp home_opts(:folder, _root, _file_name),
+  defp home_opts(:folder, _root, _file_name, _no_projects?),
     do: [place: :folder, recents: [], git: nil, projects: []]
 
-  defp home_opts(:outside, root, _file_name) do
+  defp home_opts(:outside, root, _file_name, false) do
     {:ok, root} = Minga.Project.Root.canonical_path(root)
     previous = Path.join(Path.dirname(root), Path.basename(root) <> "-previous")
     older = Path.join(Path.dirname(root), Path.basename(root) <> "-older")

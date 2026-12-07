@@ -41,11 +41,11 @@ defmodule Minga.Keymap.PromptKeysTest do
   end
 
   describe "picker_hints/3" do
-    test "the hints follow what the list can do, in the keys a list or a prompt prefers" do
+    test "the hints follow what the list can do, in the keys a list or a prompt prefers, and close names esc" do
       for {rows?, list_keys?, expected} <- [
-            {false, true, [{"q", "close"}]},
+            {false, true, [{"esc", "close"}]},
             {false, false, [{"esc", "close"}]},
-            {true, true, [{"j k", "move"}, {"↩", "run"}, {"q", "close"}]},
+            {true, true, [{"j k", "move"}, {"↩", "run"}, {"esc", "close"}]},
             {true, false, [{"⌃J ⌃K", "move"}, {"↩", "run"}, {"esc", "close"}]}
           ] do
         keys_for = &default_picker_keys(list_keys?, &1)
@@ -63,6 +63,22 @@ defmodule Minga.Keymap.PromptKeysTest do
 
       assert PromptKeys.picker_hints(true, true, &Map.fetch!(rebound, &1)) ==
                [{"n p", "move"}, {"↩", "run"}, {"x", "close"}]
+    end
+
+    test "a list that closes on q and esc teaches esc, and a close rebound away from esc shows its key" do
+      list = %{
+        picker_next: [{?j, 0}],
+        picker_prev: [{?k, 0}],
+        picker_select: [{13, 0}],
+        picker_cancel: [{?q, 0}, {27, 0}]
+      }
+
+      assert PromptKeys.picker_hints(true, true, &Map.fetch!(list, &1)) ==
+               [{"j k", "move"}, {"↩", "run"}, {"esc", "close"}]
+
+      only_q = Map.put(list, :picker_cancel, [{?q, 0}])
+
+      assert PromptKeys.picker_hints(false, true, &Map.fetch!(only_q, &1)) == [{"q", "close"}]
     end
 
     test "a key held with another modifier names it and yields to a plain or control key" do
