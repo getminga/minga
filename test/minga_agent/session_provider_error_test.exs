@@ -258,7 +258,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
       assert :ok = Session.send_prompt(session, oversized, :infinity)
       message = await_failed_turn(session)
 
-      assert message =~ "compaction cannot shrink a single item"
+      assert message =~ "Compaction cannot shrink a single item"
       assert message =~ "The saved history was retained"
       refute_received {:loopback_connection, ^listener}
 

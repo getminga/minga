@@ -3416,7 +3416,7 @@ fields = [
 ]
 
 # How full the conversation's context is. `label` is the short form the chat shows
-# ("31% context · 62k/200k · 4k estimated"); `detail` separates the provider-reported
+# ("62k / 200k context · 31%", with a leading "~" when nothing reported is current); `detail` separates the provider-reported
 # tokens from the estimated ones and names the compaction threshold. Omitted while
 # the conversation has no context yet.
 [[sections]]

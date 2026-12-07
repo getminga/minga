@@ -236,6 +236,7 @@ defmodule MingaAgent.Session do
           hook_task_supervisor: GenServer.server(),
           compaction: compaction_run() | nil,
           compaction_skip_revision: non_neg_integer() | nil,
+          round_compaction_floor: {non_neg_integer(), non_neg_integer()} | nil,
           overflow_recovery: nil | :pending | :retried | :exhausted,
           session_store_dir: String.t() | nil,
           session_manager: pid() | nil,
@@ -1922,6 +1923,7 @@ defmodule MingaAgent.Session do
       hook_task_supervisor: Keyword.get(opts, :hook_task_supervisor, Minga.Eval.TaskSupervisor),
       compaction: nil,
       compaction_skip_revision: nil,
+      round_compaction_floor: nil,
       overflow_recovery: nil,
       session_store_dir: Keyword.get(opts, :session_store_dir),
       session_manager: Keyword.get(opts, :session_manager),
@@ -5882,7 +5884,7 @@ defmodule MingaAgent.Session do
 
         case compact_before_queue(state, completing) do
           {:ok, compacting} -> compacting
-          :send -> send_queued_turn(state, contents, authored_text, execution)
+          {:send, state} -> send_queued_turn(state, contents, authored_text, execution)
         end
     end
   end
@@ -8007,6 +8009,10 @@ defmodule MingaAgent.Session do
 
   defp notice_wake_ready?(%{provider: provider}) when ProviderLifecycle.is_detached(provider),
     do: false
+
+  # A held turn waits for its compaction to resume or release it; notices wait with it and are
+  # delivered when the compaction settles.
+  defp notice_wake_ready?(%{compaction: %{}}), do: false
 
   defp notice_wake_ready?(
          %{continuation: %Continuation{active_request: nil, tool_checkpoint: nil}} = state
@@ -13469,7 +13475,7 @@ defmodule MingaAgent.Session do
       GenServer.reply(from, {:error, admission_replaced_message()})
     end)
 
-    {:noreply, %{state | compaction: nil}}
+    {:noreply, stop_held_turn(%{state | compaction: nil}, run.then)}
   end
 
   defp finish_compaction(%{compaction: run} = state, result) do
@@ -13478,13 +13484,23 @@ defmodule MingaAgent.Session do
 
     state =
       case {outcome, run.then} do
-        {{:ok, _summary}, :retry} -> retry_after_overflow(state)
-        {_outcome, {:resume, request}} -> resume_after_round_compaction(state, request)
-        {_outcome, :release_queue} -> release_held_queue(state)
-        _no_retry -> state
+        {{:ok, _summary}, :retry} ->
+          retry_after_overflow(state)
+
+        {{:ok, _summary}, {:resume, request}} ->
+          resume_after_round_compaction(state, request)
+
+        {{:error, _message}, {:resume, request}} ->
+          state |> put_round_compaction_floor() |> resume_after_round_compaction(request)
+
+        {_outcome, :release_queue} ->
+          release_held_queue(state)
+
+        _no_retry ->
+          state
       end
 
-    replay_deferred_calls(state, Enum.reverse(run.deferred))
+    state |> wake_for_job_notices() |> replay_deferred_calls(Enum.reverse(run.deferred))
   end
 
   @spec install_compaction(state(), compaction_run(), term()) ::
@@ -13729,27 +13745,40 @@ defmodule MingaAgent.Session do
   # continuation request resumes the work. At most one automatic compaction is tried per history
   # revision, so a compaction that fails or has nothing to cut does not stop every later round.
   @spec round_compaction_due?(state(), Dispatch.source(), [ReqLLM.Message.t()]) :: boolean()
-  defp round_compaction_due?(
-         %{continuation: %Continuation{revision: revision}, compaction_skip_revision: revision},
-         _source,
-         _messages
-       ),
-       do: false
-
   defp round_compaction_due?(state, {:checkpoint, _id}, messages) do
     settings = compaction_settings(state)
+    tokens = context_estimate(state, messages).tokens
 
     is_nil(state.compaction) and is_pid(ProviderLifecycle.pid(state.provider)) and
       function_exported?(state.provider.module, :continue, 2) and
       not MingaAgent.WorkingFolder.read_only?(state.working_folder) and
-      Compaction.should_compact?(
-        context_estimate(state, messages).tokens,
-        context_window(state),
-        settings
-      )
+      above_round_floor?(state, tokens, settings) and
+      Compaction.should_compact?(tokens, context_window(state), settings)
   end
 
   defp round_compaction_due?(_state, _source, _messages), do: false
+
+  # A round compaction that failed or had nothing to cut is tried again on the same history only
+  # once the rounds since have added at least the kept span, so there is new history to summarize.
+  @spec above_round_floor?(state(), non_neg_integer(), Compaction.Settings.t()) :: boolean()
+  defp above_round_floor?(
+         %{
+           continuation: %Continuation{revision: revision},
+           round_compaction_floor: {revision, floor}
+         },
+         tokens,
+         settings
+       ),
+       do: tokens >= floor + settings.keep_recent_tokens
+
+  defp above_round_floor?(_state, _tokens, _settings), do: true
+
+  @spec put_round_compaction_floor(state()) :: state()
+  defp put_round_compaction_floor(state),
+    do: %{
+      state
+      | round_compaction_floor: {state.continuation.revision, context_estimate(state)}
+    }
 
   # The yielded request is complete and saved. Its turn goes idle without the Stop hook or a
   # completion notice, keeps its queues and trust, and resumes when the compaction settles.
@@ -13770,6 +13799,7 @@ defmodule MingaAgent.Session do
 
         unchanged
         |> Map.put(:compaction_skip_revision, unchanged.continuation.revision)
+        |> put_round_compaction_floor()
         |> resume_after_round_compaction(request)
     end
   end
@@ -13791,8 +13821,13 @@ defmodule MingaAgent.Session do
         |> fail_subagent_handback(message)
         |> report_turn_error(message)
 
-      {:error, _turn_active} ->
+      {:error, reason} ->
+        message = "The task could not resume after compaction: #{inspect(reason)}"
+        Minga.Log.warning(:agent, "[Agent.Session] #{message}")
+
         state
+        |> settle_task_turn(request, :failed, message)
+        |> fail_subagent_handback(message)
     end
   end
 
@@ -13826,7 +13861,7 @@ defmodule MingaAgent.Session do
 
   # A finished turn with prompts queued behind it compacts first when the next request would
   # pass the threshold; the queue is sent when the compaction settles.
-  @spec compact_before_queue(state(), TurnExecution.t()) :: {:ok, state()} | :send
+  @spec compact_before_queue(state(), TurnExecution.t()) :: {:ok, state()} | {:send, state()}
   defp compact_before_queue(state, completing) do
     with {:ok, held} <- TurnExecution.hold_completion(completing),
          held_state = %{state | turn_execution: held},
@@ -13834,7 +13869,17 @@ defmodule MingaAgent.Session do
          {:ok, started} <- start_compaction(held_state, :auto, nil, nil, :release_queue) do
       {:ok, announce_turn_status(started, held)}
     else
-      _send_now -> :send
+      # Not tried again on this history, as the prompt-time trigger does.
+      {:error, reason, _unchanged} ->
+        Minga.Log.info(
+          :agent,
+          "[Agent.Session] compaction before a queued prompt skipped: #{reason}"
+        )
+
+        {:send, %{state | compaction_skip_revision: state.continuation.revision}}
+
+      _send_now ->
+        {:send, state}
     end
   end
 

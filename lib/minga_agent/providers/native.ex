@@ -4280,10 +4280,17 @@ defmodule MingaAgent.Providers.Native do
 
   defp format_error(
          {:request_admission_refused,
-          {:item_exceeded, %{item: item, reserve: reserve, context: context, input: input}}}
-       ),
-       do:
-         "One message or tool result in this request, with the instructions and tools, is about #{format_tokens(item)} tokens. With #{format_tokens(reserve)} reserved for the response that is more than this model's #{format_tokens(context || input)}-token limit, and compaction cannot shrink a single item. Shorten that input or choose a model with a larger context window. The saved history was retained."
+          {:item_exceeded, %{item: item, reserve: reserve, limit: limit, input: input}}}
+       ) do
+    # The input limit counts the request alone; the context limit also holds the response.
+    fit =
+      if limit == input,
+        do: "more than this model's #{format_tokens(limit)}-token input limit",
+        else:
+          "with #{format_tokens(reserve)} reserved for the response, more than this model's #{format_tokens(limit)}-token context window"
+
+    "One message or tool result in this request, with the instructions and tools, is about #{format_tokens(item)} tokens, #{fit}. Compaction cannot shrink a single item, so shorten that input or choose a model with a larger context window. The saved history was retained."
+  end
 
   defp format_error({:request_admission_refused, reason})
        when reason in [:input_limit_exceeded, :context_reservation_exceeded],

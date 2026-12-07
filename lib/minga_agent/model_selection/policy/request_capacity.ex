@@ -48,7 +48,8 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
           item: non_neg_integer(),
           reserve: non_neg_integer(),
           context: pos_integer() | nil,
-          input: pos_integer() | nil
+          input: pos_integer() | nil,
+          limit: pos_integer()
         }
 
   @typedoc "Provider-counted tokens behind a context refusal. `history` is retained history plus the new input."
@@ -129,7 +130,9 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
             item: smallest,
             reserve: max(limits.request_output, encoded(cap)),
             context: context,
-            input: limits.input
+            input: limits.input,
+            # The limit the item actually passes, so the refusal names the right number.
+            limit: if(reason == :input_limit_exceeded, do: limits.input, else: context)
           }}}
 
       result ->

@@ -5,9 +5,31 @@ defmodule MingaAgent.Session.ContextReservationTest do
 
   alias Minga.Config.Options
   alias MingaAgent.Compaction
+  alias MingaAgent.ProjectView
+  alias MingaAgent.WorkingFolder
   alias MingaAgent.Session
+  alias MingaAgent.Session.JobNotice
+  alias MingaAgent.Tools.JobOwner
 
   @timeout 5_000
+
+  # Runs background jobs in the BEAM, so these tests start no OS processes.
+  defmodule InstantBackend do
+    @moduledoc false
+    @behaviour MingaAgent.Tools.ProcessBackend
+
+    @impl true
+    def find(_pattern, _path, _opts, _exec_opts), do: {:error, "unsupported"}
+
+    @impl true
+    def grep(_pattern, _path, _opts, _exec_opts), do: {:error, "unsupported"}
+
+    @impl true
+    def shell(command, _cwd, _timeout_secs, opts) do
+      Keyword.fetch!(opts, :on_exit_status).(0)
+      {:ok, "ran #{command}"}
+    end
+  end
 
   test "a tool round that passes the threshold stops, compacts, and resumes without rerunning the tool",
        context do
@@ -34,6 +56,33 @@ defmodule MingaAgent.Session.ContextReservationTest do
     # The tool ran once.
     assert File.read!(Path.join(context.project, "effect.txt")) == "written\n"
     refute_received {:transport_request, 4, _messages, _options}
+  end
+
+  test "a task that compacts between rounds settles once, as done, when the resumed request ends",
+       context do
+    install_write_tool(context)
+    File.write!(Path.join(context.project, "mix.exs"), "")
+    launch = context.project |> WorkingFolder.at() |> WorkingFolder.pin_launch()
+    {:ok, view} = ProjectView.direct(context.project, launch_folder: launch)
+
+    session =
+      start_session(context,
+        provider_opts: [project_view: view, working_folder: WorkingFolder.at(context.project)]
+      )
+
+    leave_no_room(context, session)
+
+    call = Session.request_task_prompt(session, "write the file", "handle", launch)
+    assert {:reply, :ok} = :gen_server.receive_response(call, @timeout)
+    assert_receive {:task_turn_accepted, ^session, "handle", id}, @timeout
+    assert_receive {:transport_request, 3, _resumed, _options}, @timeout
+
+    assert_receive {:task_turn_completed, ^session, "handle", ^id,
+                    {:done, text, _tools, _checks, _}},
+                   @timeout
+
+    assert text =~ "finished"
+    refute_receive {:task_turn_completed, ^session, "handle", _id, _result}, 200
   end
 
   test "a compaction between tool rounds that fails still resumes once, on the history as it was",
@@ -76,6 +125,40 @@ defmodule MingaAgent.Session.ContextReservationTest do
     assert File.read!(Path.join(context.project, "effect.txt")) == "written\n"
   end
 
+  test "a background job that ends during a compaction between rounds waits until the task has resumed",
+       context do
+    install_write_tool(context)
+    session = start_session(context, hold_transport: 2)
+    leave_no_room(context, session)
+
+    assert :ok = Session.send_prompt(session, "write the file")
+    assert_receive {:transport_request, 2, _summary_request, _options}, @timeout
+
+    # The job settles while the turn is held: no host turn may start on it.
+    :ok = :sys.install(session, {:job_settlement, &observe_job_settlement/3, self()})
+    spec = %{command: "make build", cwd: context.project, background?: true, timeout_secs: 30}
+    {:ok, record, owner} = Session.admit_job(session, spec)
+
+    assert :ok =
+             JobOwner.start_background(owner, record, process_backend: __MODULE__.InstantBackend)
+
+    assert_receive {:job_settling, ^session, _job_id}, @timeout
+    :sys.get_state(session)
+    refute_received {:transport_request, 3, _messages, _options}
+
+    %{compaction: %{task: summary_task}} = :sys.get_state(session)
+    send(summary_task.pid, :release_transport)
+
+    # The compaction is installed and the task resumes; the notice is delivered once afterwards.
+    assert_receive {:transport_request, 3, resumed, _options}, @timeout
+    assert Enum.any?(resumed, &Compaction.entry/1)
+    assert hd(List.last(resumed).content).text =~ "Continue the work from where it stopped"
+
+    assert_receive {:transport_request, 4, notified, _options}, @timeout
+    assert Enum.count(notified, &JobNotice.notice?/1) == 1
+    assert Enum.any?(notified, &Compaction.entry/1)
+  end
+
   test "a prompt queued behind a turn is sent after the conversation is compacted", context do
     session = start_session(context, tool_call?: false, hold_transport: 1)
     leave_no_room(context, session)
@@ -93,6 +176,13 @@ defmodule MingaAgent.Session.ContextReservationTest do
     assert hd(List.last(queued).content).text == "the queued task"
     await_finished(session)
   end
+
+  defp observe_job_settlement(test_pid, {:in, {:job_settled, id, _epoch, _, _, _}}, _state) do
+    send(test_pid, {:job_settling, self(), id})
+    test_pid
+  end
+
+  defp observe_job_settlement(test_pid, _event, _state), do: test_pid
 
   # The fixture transport waits in the provider's task for this message.
   defp send_release(session) do
