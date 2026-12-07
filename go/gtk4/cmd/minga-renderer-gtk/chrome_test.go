@@ -9,6 +9,20 @@ import (
 	"github.com/getminga/minga/go/internal/protocol"
 )
 
+func TestHomeItemTextPreservesIdentityAndAction(t *testing.T) {
+	for _, tt := range []struct {
+		item protocol.EmptyStateItem
+		want string
+	}{
+		{protocol.EmptyStateItem{JumpKey: "2", Icon: "◆", Label: "root.ex", Detail: "lib/workspace", Meta: "2 h ago"}, "2 · ◆ · root.ex · lib/workspace · 2 h ago"},
+		{protocol.EmptyStateItem{Chord: "SPC o p", Label: "File tree"}, "SPC o p · File tree"},
+		{protocol.EmptyStateItem{State: "needs_you", Label: "Update notes", Detail: "Needs you"}, "◉ · Update notes · Needs you"},
+	} {
+		if got := homeItemText(tt.item); got != tt.want {
+			t.Fatalf("home row = %q, want %q", got, tt.want)
+		}
+	}
+}
 func TestPickerFullPayloadSupersedesNarrowSelection(t *testing.T) {
 	var f frontend
 	full := func(selected uint16, revision uint32) protocol.ChromePayload {

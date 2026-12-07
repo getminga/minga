@@ -923,22 +923,77 @@ func (f *frontend) showHome(home protocol.EmptyState) {
 	panel := gtk.NewBox(gtk.OrientationVertical, chromeGap)
 	panel.AddCSSClass("minga-popover")
 	inset(panel)
-	panel.Append(label(home.Title))
-	panel.Append(label(controlText(home.Path, home.Status, home.Note)))
+	title := label(controlText(home.Title, home.Path))
+	title.AddCSSClass("heading")
+	title.SetTooltipText(home.Path)
+	panel.Append(title)
+	for _, text := range []string{home.Status, home.Note} {
+		if text != "" {
+			line := label(text)
+			line.SetTooltipText(text)
+			panel.Append(line)
+		}
+	}
 	for _, section := range home.Sections {
-		panel.Append(label(section.Title))
+		heading := label(section.Title)
+		heading.AddCSSClass("muted")
+		panel.Append(heading)
 		if len(section.Items) == 0 && section.Empty != "" {
 			panel.Append(label(section.Empty))
+			continue
 		}
+		list := gtk.NewListBox()
+		list.AddCSSClass("minga-output-list")
+		list.SetFocusable(false)
+		list.SetSelectionMode(gtk.SelectionSingle)
+		var selected *gtk.ListBoxRow
 		for _, item := range section.Items {
-			panel.Append(actionButton(controlText(item.Label, item.Detail, item.Meta), controlText(item.JumpKey, item.Chord), func() {
+			text := homeItemText(item)
+			button := actionButton(text, text, func() {
 				if f.scene.chrome[generated.OPGuiEmptyState].EmptyState.Visible {
 					f.send(protocol.EncodeGUIEmptyStateActivate(item.ID))
 				}
-			}))
+			})
+			button.SetFocusable(false)
+			button.SetHExpand(true)
+			if rowLabel, ok := button.Child().(*gtk.Label); ok {
+				rowLabel.SetXAlign(0)
+				rowLabel.SetSingleLineMode(true)
+				rowLabel.SetEllipsize(pango.EllipsizeEnd)
+			}
+			row := gtk.NewListBoxRow()
+			row.SetFocusable(false)
+			row.SetSelectable(item.ID == home.FocusedID)
+			row.SetActivatable(false)
+			row.SetChild(button)
+			row.SetSizeRequest(-1, listingRowHeight)
+			nativeAccessibleName(row, text)
+			list.Append(row)
+			if item.ID == home.FocusedID {
+				selected = row
+				row.AddCSSClass("selected")
+			}
+		}
+		if selected != nil {
+			list.SelectRow(selected)
+		}
+		panel.Append(list)
+	}
+	scroll := gtk.NewScrolledWindow()
+	scroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
+	scroll.SetChild(panel)
+	f.place(scroll, 0, 0, f.width, f.height-f.nativeFooterHeight())
+}
+
+func homeItemText(item protocol.EmptyStateItem) string {
+	key := controlText(item.JumpKey, item.Chord)
+	for _, state := range generated.SpineStates {
+		if state.Token().ID == item.State {
+			key = state.Token().Glyph
+			break
 		}
 	}
-	f.place(panel, 0, 0, f.width-2*chromeInset, f.height-f.nativeFooterHeight())
+	return controlText(key, strings.TrimSpace(item.Icon), item.Label, item.Detail, item.Meta)
 }
 
 func (f *frontend) placement(id uint16) (protocol.Rect, bool) {

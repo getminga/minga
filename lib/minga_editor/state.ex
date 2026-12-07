@@ -706,7 +706,11 @@ defmodule MingaEditor.State do
 
   @spec home_opts(t()) :: keyword()
   defp home_opts(%__MODULE__{} = state) do
-    [project_root: SessionState.project_root(state.workspace)]
+    [
+      project_root: SessionState.project_root(state.workspace),
+      project_server: state.interaction.project_server,
+      events_registry: state.extension_surfaces.events_registry
+    ]
   end
 
   @doc "Restores a tab context and installs synthesized defaults for a brand-new tab."

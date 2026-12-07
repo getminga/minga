@@ -124,7 +124,7 @@ exits = [
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
 ]
-notes = "*home*: project name and path, branch and change count, Recent in this project (1 to 9), this project's Minga tasks with state glyphs, next actions as an action list. The modeline names Home without filetype or source coordinates. A resting view: q does nothing. SPC p h returns here from anywhere."
+notes = "*home*: a local project with recorded file visits, a changed file on main, and an associated working task; project name and path, branch and change count, Recent in this project (1 to 9), this project's Minga tasks with state glyphs, next actions as an action list. The modeline names Home without filetype or source coordinates. A resting view: q does nothing. SPC p h returns here from anywhere."
 
 [[scenario]]
 id = "start.open_dir.restored"

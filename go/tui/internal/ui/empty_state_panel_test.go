@@ -120,6 +120,34 @@ func TestRenderEmptyStateFitsNarrowWidth(t *testing.T) {
 	}
 }
 
+func TestRenderEmptyStateCompactKeepsFullSelectedDestination(t *testing.T) {
+	state := returningUserEmptyState()
+	state.Sections[0].Items[0].Detail = "lib/" + strings.Repeat("directory/", 9) + "distinct-parent"
+	state.Sections[0].Items[0].Meta = "2 h ago"
+	state.FocusedID = "recent-1"
+	for _, width := range []uint16{80, 120} {
+		model := modelWithEmptyState(width, 24, state)
+		view := ansi.Strip(model.content())
+		for _, want := range []string{"startup.ex", "distinct-parent", "2 h ago", "SPC SPC", "File tree"} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("width %d lost %q:\n%s", width, want, view)
+			}
+		}
+	}
+}
+
+func TestEmptyStateMouseActivatesLateFocusedRowAtCompactHeight(t *testing.T) {
+	state := returningUserEmptyState()
+	state.FocusedID = "action-toggle_file_tree"
+	model := modelWithEmptyState(80, 8, state)
+	_ = model.View()
+	zone := waitForZone(t, model, zoneIDEmptyStateItem(state.FocusedID))
+	packet, ok := model.semanticMousePacket(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX + 1, Y: zone.StartY}))
+	if !ok || !bytes.Equal(packet, protocol.EncodeGUIEmptyStateActivate(state.FocusedID)) {
+		t.Fatalf("focused row must be visible and clickable, ok=%v packet=%v", ok, packet)
+	}
+}
+
 func TestEmptyStateLocalFocusEchoOnJ(t *testing.T) {
 	out := make(chan []byte, 4)
 	model := New(80, 30, out)

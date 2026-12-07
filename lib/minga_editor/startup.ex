@@ -350,7 +350,8 @@ defmodule MingaEditor.Startup do
   defp startup_launchpad(nil, opts) do
     # `:home` overrides the home's reads, so tests and the storyboard factory start from a known home.
     MingaEditor.State.Launchpad.new(
-      Keyword.take(opts, [:project_root]) ++ Keyword.get(opts, :home, [])
+      Keyword.take(opts, [:project_root, :project_server, :events_registry]) ++
+        Keyword.get(opts, :home, [])
     )
   end
 

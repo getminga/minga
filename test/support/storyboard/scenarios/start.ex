@@ -28,6 +28,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             &assert_header(&1, "Minga", "No project here.")
           ),
           Check.new("recent projects are numbered from 1", &assert_numbered(&1, :projects)),
+          Check.new("the recent project is preselected", &assert_focused(&1, "project-1")),
           Check.new(
             "the next actions are Switch project, Find a file and Add a project, with their keys",
             &assert_actions(&1, [
@@ -41,6 +42,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
       ),
       Entry.built("start.open_dir.home",
         reach: "",
+        start: [home_fixture: true],
         recognize: &home_view?(&1, :project),
         click_reach: [],
         checks: [
@@ -49,6 +51,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             "recent files in the project are numbered from 1",
             &assert_numbered(&1, :recent)
           ),
+          Check.new("the repository and recent visit facts are present", fn model ->
+            assert_status(model, ~r/^main · 1 changed$/)
+            assert Enum.all?(section(model, :recent).items, &(&1.meta == "just now"))
+            model
+          end),
+          Check.new("the associated local task follows the recents", fn model ->
+            assert [%{label: "Update the project notes", state: :working}] =
+                     section(model, :tasks).items
+
+            assert Enum.map(model.ui.empty_state.sections, & &1.id) == [:recent, :tasks, :next]
+            model
+          end),
           Check.new(
             "the next actions with their keys, the first one a file search",
             &assert_actions(&1, [

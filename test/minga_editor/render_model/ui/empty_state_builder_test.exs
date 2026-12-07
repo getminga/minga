@@ -68,6 +68,25 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     assert Enum.map(recent.items, & &1.jump_key) == ["1", "2"]
   end
 
+  test "recent metadata comes from actual visit times, not invented for unknown visits" do
+    now = System.os_time(:second)
+
+    model =
+      EmptyStateBuilder.build(
+        ctx(
+          home(
+            recent_visits: [{"lib/a.ex", now - 7_500}, {"test/a.ex", nil}],
+            recents: ["lib/a.ex", "test/a.ex"]
+          )
+        )
+      )
+
+    assert Enum.map(section(model, :recent).items, &{&1.label, &1.detail, &1.meta}) == [
+             {"a.ex", "lib", "2 h ago"},
+             {"a.ex", "test", ""}
+           ]
+  end
+
   test "the project's next actions carry their live leader keys" do
     model = EmptyStateBuilder.build(ctx(home([])))
 
@@ -102,6 +121,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
 
     assert model.title == "Minga"
     assert model.status == "No project here."
+    assert model.path == "~"
     assert section(model, :recent) == nil
 
     projects = section(model, :projects)

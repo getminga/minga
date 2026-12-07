@@ -64,8 +64,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           visible?: true,
           focused_id: home.focused_id,
           title: title(home),
-          # Outside a project there is no path to show; the status line says so.
-          path: if(home.root, do: display_path(home.root), else: ""),
+          path: display_path(home.root),
           status: status,
           note: note,
           sections: sections(home, tasks(ctx, home), keymap_server(ctx))
@@ -133,7 +132,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   end
 
   @spec recent_section(Launchpad.t()) :: Section.t()
-  defp recent_section(%Launchpad{place: place, recents: recents}) do
+  defp recent_section(%Launchpad{place: place, recents: recents, recent_visits: visits}) do
     title = if place == :folder, do: "Recent in this folder", else: "Recent in this project"
 
     items =
@@ -147,6 +146,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           kind: :recent_file,
           label: Path.basename(path),
           detail: directory(path),
+          meta: visit_age(Map.get(visits, path)),
           jump_key: Integer.to_string(i),
           icon: icon,
           icon_color: color
@@ -154,6 +154,21 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       end)
 
     %Section{id: :recent, title: title, empty: "Nothing opened here yet.", items: items}
+  end
+
+  @spec visit_age(non_neg_integer() | nil) :: String.t()
+  defp visit_age(nil), do: ""
+
+  defp visit_age(at) do
+    seconds = max(System.os_time(:second) - at, 0)
+
+    cond do
+      seconds < 60 -> "just now"
+      seconds < 3_600 -> "#{div(seconds, 60)} min ago"
+      seconds < 86_400 -> "#{div(seconds, 3_600)} h ago"
+      seconds < 172_800 -> "yesterday"
+      true -> "#{div(seconds, 86_400)} d ago"
+    end
   end
 
   @spec project_section(Launchpad.t()) :: Section.t()

@@ -26,6 +26,7 @@ defmodule MingaEditor.State.Launchpad do
           canonical_root: String.t() | nil,
           git: git() | nil,
           recents: [String.t()],
+          recent_visits: %{String.t() => non_neg_integer() | nil},
           projects: [String.t()],
           focused_id: String.t() | nil,
           pending_g?: boolean(),
@@ -37,6 +38,7 @@ defmodule MingaEditor.State.Launchpad do
             canonical_root: nil,
             git: nil,
             recents: [],
+            recent_visits: %{},
             projects: [],
             focused_id: nil,
             pending_g?: false,
@@ -45,21 +47,36 @@ defmodule MingaEditor.State.Launchpad do
   @doc """
   Builds the home by snapshotting project, git and recent data.
 
-  Options: `:project_root` (nil outside a project). Tests can override every read: `:place`, `:recents` (paths relative to the root), `:projects` (roots) and `:git`.
+  Options: `:project_root` (nil outside a project), `:project_server` and `:events_registry`. Tests can override every read: `:place`, `:recents` (paths relative to the root), `:recent_visits` (paths and visit times), `:projects` (roots) and `:git`.
   """
   @spec new(keyword()) :: t()
   def new(opts \\ []) do
     root = Keyword.get(opts, :project_root)
     place = Keyword.get_lazy(opts, :place, fn -> place_of(root) end)
-    recents = Keyword.get_lazy(opts, :recents, fn -> recents_of(place) end)
-    projects = Keyword.get_lazy(opts, :projects, fn -> projects_of(place) end)
+    server = Keyword.get(opts, :project_server, Minga.Project)
+
+    visits =
+      Keyword.get_lazy(opts, :recent_visits, fn ->
+        if Keyword.has_key?(opts, :recents), do: [], else: recent_visits_of(place, server)
+      end)
+
+    recents = Keyword.get_lazy(opts, :recents, fn -> Enum.map(visits, &elem(&1, 0)) end)
+    projects = Keyword.get_lazy(opts, :projects, fn -> projects_of(place, server) end)
 
     home = %__MODULE__{
       place: place,
       root: root,
       canonical_root: if(root, do: canonical(root)),
-      git: Keyword.get_lazy(opts, :git, fn -> git_of(place, root) end),
+      git:
+        Keyword.get_lazy(opts, :git, fn ->
+          git_of(
+            place,
+            root,
+            Keyword.get(opts, :events_registry, Minga.Events.default_registry())
+          )
+        end),
       recents: Enum.take(recents, @max_rows),
+      recent_visits: visits |> Enum.take(@max_rows) |> Map.new(),
       projects: Enum.take(projects, @max_rows)
     }
 
@@ -309,34 +326,46 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec git_of(place(), String.t() | nil) :: git() | nil
-  defp git_of(:outside, _root), do: nil
-
-  defp git_of(_place, root) do
+  @spec git_of(place(), String.t() | nil, Minga.Events.registry()) :: git() | nil
+  defp git_of(:project, root, registry) do
     case Minga.Git.Repo.cached_status_for_path(root) do
       {:ok, %{branch: branch, entries: entries}} when is_binary(branch) ->
         %{branch: branch, changed: length(entries)}
 
-      _other ->
+      :not_tracked ->
+        # A cold Home may have recent files but no open buffer or file tree yet.
+        # Let the existing repository service publish its status without waiting for Git on the editor.
+        Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+          case Minga.Git.root_for(root) do
+            {:ok, git_root} -> Minga.Git.Repo.ensure_started(git_root, root, registry)
+            :not_git -> :ok
+          end
+        end)
+
+        nil
+
+      _pending ->
         nil
     end
   end
 
-  @spec recents_of(place()) :: [String.t()]
-  defp recents_of(:outside), do: []
+  defp git_of(_place, _root, _registry), do: nil
 
-  defp recents_of(_place) do
-    Minga.Project.recent_files()
+  @spec recent_visits_of(place(), GenServer.server()) :: [{String.t(), non_neg_integer() | nil}]
+  defp recent_visits_of(:outside, _server), do: []
+
+  defp recent_visits_of(_place, server) do
+    Minga.Project.recent_visits(server)
   catch
     :exit, _ -> []
   end
 
-  @spec projects_of(place()) :: [String.t()]
-  defp projects_of(:outside) do
-    Minga.Project.known_projects()
+  @spec projects_of(place(), GenServer.server()) :: [String.t()]
+  defp projects_of(:outside, server) do
+    Minga.Project.known_projects(server)
   catch
     :exit, _ -> []
   end
 
-  defp projects_of(_place), do: []
+  defp projects_of(_place, _server), do: []
 end
