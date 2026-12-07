@@ -43,6 +43,8 @@ func TestChordsMatchThePhysicalKeyNotTheShiftedKeysym(t *testing.T) {
 		{"no Latin layout keeps the old lowercase fallback", gdk.KEY_Cyrillic_ES, ctrlShift,
 			[]keymapEntry{{0, 0, gdk.KEY_Cyrillic_es}, {0, 1, gdk.KEY_Cyrillic_ES}}, 'с', ctrlShift},
 		{"unknown key keeps the old lowercase fallback", gdk.KEY_greater, ctrlShift, nil, '>', ctrlShift},
+		{"German ⌃AltGr+9 stays ⌃]", gdk.KEY_bracketright, protocol.ModCtrl,
+			[]keymapEntry{{0, 0, gdk.KEY_9}, {0, 1, gdk.KEY_parenright}, {0, 2, gdk.KEY_bracketright}}, ']', protocol.ModCtrl},
 		{"keypad keys keep their Num Lock level", gdk.KEY_KP_1, protocol.ModCtrl,
 			[]keymapEntry{{0, 0, gdk.KEY_KP_End}, {0, 1, gdk.KEY_KP_1}}, '1', protocol.ModCtrl},
 	} {
@@ -172,14 +174,24 @@ func TestWindowFrameFollowsTheDesktop(t *testing.T) {
 			t.Fatalf("serverSideFrame(%q) = %v, want %v", desktop, got, want)
 		}
 	}
-	if !headerBarShown(0) || !headerBarShown(gdk.ToplevelStateMaximized) {
-		t.Fatal("a floating or maximized window lost its header bar")
-	}
-	leftHalf := gdk.ToplevelStateTiled | gdk.ToplevelStateTopTiled | gdk.ToplevelStateBottomTiled | gdk.ToplevelStateLeftTiled
-	if !headerBarShown(leftHalf) {
-		t.Fatal("GNOME edge snapping hid the header bar")
-	}
-	if headerBarShown(leftHalf | gdk.ToplevelStateRightTiled) {
-		t.Fatal("a window tiled on every edge kept its header bar")
+	allEdges := gdk.ToplevelStateTiled | tiledEdges
+	leftHalf := allEdges &^ gdk.ToplevelStateRightTiled
+	for _, tc := range []struct {
+		desktop string
+		state   gdk.ToplevelState
+		want    bool
+	}{
+		{"Hyprland", 0, true},
+		{"Hyprland", leftHalf, true},
+		{"Hyprland", allEdges, false},
+		{"sway", allEdges, false},
+		{"Hyprland", allEdges | gdk.ToplevelStateMaximized, true},
+		{"ubuntu:GNOME", allEdges | gdk.ToplevelStateMaximized, true},
+		{"GNOME", allEdges, true},
+		{"GNOME", leftHalf, true},
+	} {
+		if got := headerBarShown(tc.desktop, tc.state); got != tc.want {
+			t.Fatalf("headerBarShown(%q, %v) = %v, want %v", tc.desktop, tc.state, got, tc.want)
+		}
 	}
 }

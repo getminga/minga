@@ -318,7 +318,7 @@ func (f *frontend) installInput() {
 			f.clipboardPaste()
 			return true
 		}
-		unicodeChord := mods == protocol.ModCtrl|protocol.ModShift && (keyval == gdk.KEY_u || keyval == gdk.KEY_U)
+		unicodeChord := mods == protocol.ModCtrl|protocol.ModShift && (key == gdk.KEY_u || key == gdk.KEY_U)
 		// Committed modal keys are not text. A running preedit can still consume Return to finish composition.
 		textKey := plain && keyval != gdk.KEY_Escape && keyval != gdk.KEY_Return && keyval != gdk.KEY_KP_Enter
 		if i.im != nil && (i.composing || f.acceptsText() && (textKey || unicodeChord)) {
@@ -549,6 +549,7 @@ func (f *frontend) keymapEntries(hardwareCode uint) []keymapEntry {
 // (level 0) keyval in the active layout, and when that layout is not Latin,
 // the unshifted keyval in the first Latin layout. Shift stays a modifier.
 // Keypad keys keep their keyval because Num Lock, not Shift, picks their level.
+// AltGr symbols keep their keyval too.
 func chordKeyval(keyval uint, entries []keymapEntry) uint {
 	if keyval >= gdk.KEY_KP_Space && keyval <= gdk.KEY_KP_Equal {
 		return keyval
@@ -559,6 +560,11 @@ func chordKeyval(keyval uint, entries []keymapEntry) uint {
 		if entry.keyval == keyval && (active < 0 || entry.level < entries[active].level) {
 			active = n
 		}
+	}
+	// AltGr (level 2 and up) is not a chord modifier GTK reports, so a
+	// Ctrl+AltGr symbol keeps the symbol AltGr chose.
+	if active >= 0 && entries[active].level >= 2 {
+		return keyval
 	}
 	if active >= 0 {
 		if base, ok := levelZero(entries, entries[active].group); ok && latinKeyval(base) {
