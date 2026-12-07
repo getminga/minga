@@ -291,11 +291,11 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       comp = state.workspace.agent_ui.panel.mention_completion
       assert PromptBuffer.input_text(state.workspace.agent_ui) == "@lib/"
       assert comp.prefix == "lib/"
-      assert "lib/foo.ex" in comp.candidates
+      # The folder itself is not offered again, so plain Enter picks a file inside it.
+      assert comp.candidates == ["lib/test.ex", "lib/foo.ex"]
 
-      {:handled, state} = walk_surface_handlers(state, ?f, 0)
       {:handled, state} = walk_surface_handlers(state, 13, 0)
-      assert PromptBuffer.input_text(state.workspace.agent_ui) == "@lib/foo.ex "
+      assert PromptBuffer.input_text(state.workspace.agent_ui) == "@lib/test.ex "
       assert state.workspace.agent_ui.panel.mention_completion == nil
     end
 

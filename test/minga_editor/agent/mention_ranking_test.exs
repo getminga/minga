@@ -79,7 +79,7 @@ defmodule MingaEditor.Agent.MentionRankingTest do
       {rows, _total} = rank("agent/view")
       assert "macos/Sources/Views/Agent/AgentPromptView.swift" in rows
 
-      {rows, _total} = rank("lib/minga/")
+      {rows, _total} = rank("lib/min")
       assert hd(rows) == "lib/minga/"
       assert "lib/minga/view.ex" in rows
     end
@@ -111,6 +111,20 @@ defmodule MingaEditor.Agent.MentionRankingTest do
                "macos/Sources/Views/Agent/AgentPromptView.swift",
                "lib/minga/agent.ex"
              ]
+    end
+
+    test "a folder the conversation mentioned ranks with the touched files, with or without its slash" do
+      assert {["lib/minga/", "test/minga/"], 2} = rank("minga")
+
+      for mentioned <- ["test/minga", "test/minga/"] do
+        assert {["test/minga/", "lib/minga/"], 2} = rank("minga", %Signals{touched: [mentioned]})
+      end
+    end
+
+    test "a query naming a folder exactly offers what is inside it, not the folder again" do
+      {rows, _total} = rank("lib/minga/")
+      refute "lib/minga/" in rows
+      assert hd(rows) == "lib/minga/agent.ex"
     end
 
     test "searches every entry and counts every match beyond the limit" do

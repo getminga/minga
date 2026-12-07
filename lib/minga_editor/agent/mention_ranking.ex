@@ -15,7 +15,7 @@ defmodule MingaEditor.Agent.MentionRanking do
     @moduledoc """
     Why a file might be the one you mean, gathered from editor state when the completion opens.
 
-    `open` and `touched` are ordered most relevant first. `edited` is the subset of `touched` this conversation changed, `changed` the files with uncommitted Git changes, and `frecency` Find file's scores. All paths are project-relative.
+    `open` and `touched` are ordered most relevant first. `edited` is the subset of `touched` this conversation changed, `changed` the files with uncommitted Git changes, and `frecency` Find file's scores. All paths are project-relative; a folder may be named with or without its trailing `/`.
     """
 
     @type path :: String.t()
@@ -134,7 +134,11 @@ defmodule MingaEditor.Agent.MentionRanking do
   defp name_tier({kind, _path, name, _lower_path}, query),
     do: strong_only(kind, Scorer.match_tier(name, query))
 
+  # A query that names a folder exactly (`lib/` after drilling in) offers what is
+  # inside it, not the folder again, so Enter picks a row inside.
   @spec path_tier(Index.entry(), String.t()) :: Scorer.match_tier() | nil
+  defp path_tier({:folder, _path, _name, same}, same), do: nil
+
   defp path_tier({kind, _path, _name, lower_path}, query),
     do: strong_only(kind, Scorer.match_tier(lower_path, query))
 
@@ -156,14 +160,19 @@ defmodule MingaEditor.Agent.MentionRanking do
       paths
       |> Enum.with_index()
       |> Enum.reduce(acc, fn {path, position}, acc ->
-        Map.put(acc, path, {group, if(group == 2, do: 0, else: position)})
+        Map.put(acc, signal_key(path), {group, if(group == 2, do: 0, else: position)})
       end)
     end)
   end
 
+  # Signals name a folder with or without its trailing `/` (a typed `@design/boards`
+  # or a completed `@design/boards/`); index folders always end in `/`. Both meet here.
+  @spec signal_key(String.t()) :: String.t()
+  defp signal_key(path), do: String.trim_trailing(path, "/")
+
   @spec sort_key(Index.entry(), Scorer.match_tier(), map(), Signals.t()) :: tuple()
   defp sort_key({_kind, path, _name, _lower}, tier, groups, signals) do
-    {group, position} = Map.get(groups, path, {3, 0})
+    {group, position} = Map.get(groups, signal_key(path), {3, 0})
     {tier, group, position, -Map.get(signals.frecency, path, 0), path}
   end
 
