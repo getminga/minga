@@ -110,6 +110,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:conversation` starts a real Agent session before the first key. It takes `messages:`, `notices:`, `prompt:`, `turn:` (`:idle`, `:working`, `:stopped` or `:completed`), and `queue:` (follow-up messages queued while Minga works). Its held fixture provider finishes only when explicitly released. By default the fixture returns to the file before the first key, so `SPC a v` opens the seeded conversation. Set `open?: true` when the scenario begins inside that conversation.
 
+  Supply `questions: [question_arguments, ...]` within `:conversation` to have a real Native turn invoke `ask_user` through offline inference. Use `open?: true` so the card remains in the conversation.
+
   `:agent_provider_module` chooses a fixture provider without opening a conversation first, for flows that start their own task.
 
   `:new_task?` sets up an offline Native session with a resolved model and a held first response, so tasks with captured context can admit their durable draft and remain working.
@@ -678,6 +680,7 @@ defmodule Minga.Test.Storyboard.Session do
           draft: String.t(),
           peek?: boolean(),
           verified_source?: boolean(),
+          questions: [map()],
           open?: boolean(),
           review_edits: (String.t() -> [review_edit()]) | nil
         ]
@@ -692,6 +695,12 @@ defmodule Minga.Test.Storyboard.Session do
 
       conversation[:verified_source?] ->
         native_conversation_fixture(root, Minga.Test.Storyboard.TranscriptSourceProvider)
+
+      is_list(conversation[:questions]) ->
+        provider = Minga.Test.Storyboard.QuestionProvider
+
+        {opts, children} = native_fixture(provider.opts(conversation[:questions]))
+        {[agent_task_clock: provider.task_clock()] ++ opts, children}
 
       true ->
         {[
@@ -810,6 +819,7 @@ defmodule Minga.Test.Storyboard.Session do
         draft: "",
         peek?: false,
         verified_source?: false,
+        questions: nil,
         open?: false,
         review_edits: nil
       )
@@ -847,6 +857,10 @@ defmodule Minga.Test.Storyboard.Session do
 
         conversation[:verified_source?] ->
           run_verified_source_turn(ctx, session, conversation)
+          nil
+
+        is_list(conversation[:questions]) ->
+          run_question_turn(ctx, session, conversation)
           nil
 
         true ->
@@ -1444,6 +1458,48 @@ defmodule Minga.Test.Storyboard.Session do
               __STACKTRACE__
   end
 
+  @spec run_question_turn(EditorCase.editor_ctx(), pid(), conversation()) :: :ok
+  defp run_question_turn(ctx, session, conversation) do
+    :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt])
+
+    EditorCase.wait_until(
+      ctx,
+      fn state ->
+        agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+        case agent.pending_question do
+          %MingaEditor.Agent.PendingQuestion{session: ^session} ->
+            true
+
+          _other ->
+            false
+        end
+      end,
+      max_attempts: 500,
+      message: "expected the real Native ask_user invocation to reach the question card"
+    )
+
+    # Exercise intentional answers without waiting for the real-time key guard.
+    :sys.replace_state(ctx.editor, fn state ->
+      alias MingaEditor.State.Agent, as: AgentState
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+      %{target: target, question: question} = agent.pending_question
+
+      agent =
+        agent
+        |> AgentState.retire_question(session, target)
+        |> AgentState.project_question(
+          session,
+          {target, question},
+          System.monotonic_time(:millisecond) - 300
+        )
+
+      Workflow.install_agent_state(state, agent)
+    end)
+
+    :ok
+  end
+
   @spec run_turn(EditorCase.editor_ctx(), pid(), conversation()) :: :ok
   defp run_turn(ctx, session, conversation) do
     case conversation[:turn] do
@@ -1740,9 +1796,11 @@ defmodule Minga.Test.Storyboard.Session do
     # refresh even when a subsequent scheduler query reports its lane idle.
     :sys.replace_state(editor, fn state ->
       scheduler = state.effect_scheduler
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
 
       pending? =
-        TaskReviewWorkflow.pending?(state) or
+        match?(%MingaEditor.Agent.PendingQuestion{submitting: true}, agent.pending_question) or
+          TaskReviewWorkflow.pending?(state) or
           EffectScheduler.active?(scheduler, ActMenuReviewDiff) or
           EffectScheduler.active?(scheduler, RejectWorkflow) or
           EffectScheduler.active?(scheduler, MatchEffect)

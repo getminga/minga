@@ -2542,6 +2542,83 @@ struct GUIAgentChatDecoderTests {
         return data
     }
 
+    @Test("Question card carries all step, option, selection and typed draft facts beside the composer")
+    func decodeQuestionCard() throws {
+        var question = Data([1, 2, 3, 4, 5, 6, 7, 8, 1, 1, 2])
+        appendString16(&question, "Reset")
+        question.append(1)
+        appendString16(&question, "Where")
+        question.append(0)
+        appendString16(&question, "Where else should Minga show the limit?")
+        question.append(contentsOf: [1, 2])
+        appendString16(&question, "Tasks drawer")
+        appendString16(&question, "Explain the waiting task's reset time.")
+        question.append(contentsOf: [1, 1])
+        appendString16(&question, "Conversation")
+        appendString16(&question, "Show a notice in the transcript.")
+        question.append(contentsOf: [0, 0, 2])
+        appendString16(&question, "👩🏽‍💻 Café")
+        question.append(1)
+        appendU16(&question, 2)
+        appendString16(&question, "Submit · 1 of 2 answered")
+        appendString16(&question, "Queued until you answer Minga’s question")
+        var data = buildChatData(status: 5, prompt: "unfinished composer")
+        data.append(contentsOf: buildSectionData(0x0B, question))
+        data[1] += 1
+        let (command, size) = try decodeCommand(data: data, offset: 0)
+        guard case .guiAgentChat(_, _, _, _, let draft, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _, _) = command else {
+            Issue.record("Expected agent chat")
+            return
+        }
+        #expect(size == data.count)
+        #expect(draft == "unfinished composer")
+        #expect(card == AgentQuestionOffer(
+            offer: 0x0102_0304_0506_0708, focused: true, step: 1,
+            steps: [.init(header: "Reset", answered: true), .init(header: "Where", answered: false)],
+            prompt: "Where else should Minga show the limit?", multiSelect: true,
+            options: [
+                .init(label: "Tasks drawer", description: "Explain the waiting task's reset time.", recommended: true, checked: true),
+                .init(label: "Conversation", description: "Show a notice in the transcript.", recommended: false, checked: false)
+            ],
+            highlight: 2, typed: "👩🏽‍💻 Café", editing: true, cursor: 2,
+            submitLabel: "Submit · 1 of 2 answered", queueNote: "Queued until you answer Minga’s question"
+        ))
+
+        // A question's length cannot consume bytes in its following section.
+        var truncated = buildChatData()
+        truncated.append(contentsOf: buildSectionData(0x0B, Data(question.dropLast())))
+        truncated.append(contentsOf: buildSectionData(0x09, Data([0])))
+        truncated[1] += 2
+        #expect(throws: (any Error).self) { try decodeCommand(data: truncated, offset: 0) }
+    }
+
+    @Test("Question submission step has no option or typed row")
+    func decodeQuestionSubmitStep() throws {
+        var question = Data([0, 0, 0, 0, 0, 0, 0, 5, 1, 2, 2])
+        appendString16(&question, "First")
+        question.append(1)
+        appendString16(&question, "Second")
+        question.append(0)
+        appendString16(&question, "")
+        question.append(contentsOf: [0, 0, 0])
+        appendString16(&question, "")
+        question.append(contentsOf: [0, 0, 0])
+        appendString16(&question, "Submit · 1 of 2 answered")
+        appendString16(&question, "")
+        var data = buildChatData(status: 5)
+        data.append(contentsOf: buildSectionData(0x0B, question))
+        data[1] += 1
+        let (command, _) = try decodeCommand(data: data, offset: 0)
+        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _, _) = command else {
+            Issue.record("Expected agent chat")
+            return
+        }
+        #expect(card?.step == 2)
+        #expect(card?.steps.map(\.answered) == [true, false])
+        #expect(card?.options.isEmpty == true)
+        #expect(card?.submitLabel == "Submit · 1 of 2 answered")
+    }
+
 
 
     @Test("Decode gui_agent_chat hidden")

@@ -168,7 +168,7 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case agentComposerQueue(generation: UInt64, offer: UInt64, followUp: Bool, target: AgentQueueTarget)
     case agentQueueAction(Wire.AgentQueue.Action, origin: Wire.AgentQueue.Origin, row: Wire.AgentQueue.RowIdentity?, removed: Wire.AgentQueue.RowIdentity?)
     case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
-    case agentOpenQuestion(offer: UInt64)
+    case agentQuestionAction(offer: UInt64, step: UInt8, action: AgentQuestionOffer.Action, index: UInt8)
     case agentStopTurn(AgentStopTarget)
     case agentContinueTurn(AgentStopTarget)
     /// Runs the remedy the displayed failed Agent start offers; the BEAM ignores it once the tab no longer offers it.

@@ -119,6 +119,14 @@ defmodule Minga.Test.Storyboard.Explorer do
             end
           end)
 
+        %Model{ui: %{agent_chat: %{pending_question: %Minga.RenderModel.UI.QuestionCard{}}}} ->
+          with_session(replay, fn fresh ->
+            case fresh |> Session.press("esc esc") |> escape("q", 1) do
+              :ok -> :ok
+              {:error, signature} -> {:stranded, "esc esc q left #{signature}"}
+            end
+          end)
+
         %Model{} ->
           {:stranded, "esc ×3 left #{by_esc}; q ×3 left #{by_q}"}
       end

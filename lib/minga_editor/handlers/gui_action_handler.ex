@@ -247,8 +247,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         &AgentCommands.queue_displayed_prompt(&1, kind, target)
       )
 
-  defp dispatch_action(state, {:agent_open_question, offer}),
-    do: MingaEditor.UI.Picker.AgentQuestionSource.open(state, offer)
+  defp dispatch_action(state, {:agent_question_action, offer, step, action, index}),
+    do: MingaEditor.Agent.QuestionResponse.action(state, offer, step, action, index)
 
   # A click runs the remedy only while the active tab still offers it; a click
   # on a notice that has since changed does nothing.

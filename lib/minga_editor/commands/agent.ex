@@ -40,6 +40,7 @@ defmodule MingaEditor.Commands.Agent do
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.Agent.QuestionResponse
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
@@ -518,6 +519,7 @@ defmodule MingaEditor.Commands.Agent do
       ) do
     {state, answer} = MingaEditor.Agent.SessionFollowUp.composer_answered(state, request, answer)
     {outcome, notice} = composer_send_outcome(send, answer)
+    outcome = question_queue_outcome(state, request, outcome, answer)
 
     state
     |> show_started_turn(request.session, answer)
@@ -599,6 +601,21 @@ defmodule MingaEditor.Commands.Agent do
 
   defp composer_send_outcome(_send, other),
     do: {:kept, "Agent error: #{inspect(other)}"}
+
+  @spec question_queue_outcome(
+          state(),
+          TurnRequest.t(),
+          DraftWorkflow.send_answer(),
+          TurnRequest.answer()
+        ) ::
+          DraftWorkflow.send_answer()
+  defp question_queue_outcome(state, request, outcome, {:queued, :steering}) do
+    if request.session == Conversations.session(state) and QuestionResponse.waiting?(state),
+      do: {:sent, "Queued until you answer Minga's question"},
+      else: outcome
+  end
+
+  defp question_queue_outcome(_state, _request, outcome, _answer), do: outcome
 
   @spec prompt_refusal(term()) :: String.t()
   defp prompt_refusal(:provider_not_ready), do: provider_starting_status()
@@ -716,7 +733,10 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   @spec delivery_kind(state(), :steering | :follow_up) :: :send_now | :steering | :follow_up
-  defp delivery_kind(%{frontend: %{composer_send_now?: true}}, _kind), do: :send_now
+  defp delivery_kind(%{frontend: %{composer_send_now?: true}} = state, kind) do
+    if QuestionResponse.waiting?(state), do: kind, else: :send_now
+  end
+
   defp delivery_kind(_state, kind), do: kind
 
   @doc """
@@ -776,8 +796,11 @@ defmodule MingaEditor.Commands.Agent do
           | {:attached, DraftSave.target(), [MingaAgent.DraftAttachment.identity()]},
           DraftSave.press()
         ) :: state()
-  defp deliver_held_input(state, :send_now, content, submission, {_source, raw, _marker}),
-    do: deliver_unqueued_composer(state, :send_now, content, submission, raw)
+  defp deliver_held_input(state, :send_now, content, submission, {_source, raw, _marker} = press) do
+    if QuestionResponse.waiting?(state),
+      do: deliver_held_input(state, :steering, content, submission, press),
+      else: deliver_unqueued_composer(state, :send_now, content, submission, raw)
+  end
 
   defp deliver_held_input(state, kind, content, submission, press) do
     if MingaEditor.Agent.SessionFollowUp.first_task_open?(state, state.last_conversation) do
@@ -798,22 +821,20 @@ defmodule MingaEditor.Commands.Agent do
           | {:remote, DraftSave.target()}
           | {:attached, DraftSave.target(), [MingaAgent.DraftAttachment.identity()]}
         ) :: state()
-  defp deliver_composer_input(
-         %{frontend: %{composer_send_now?: true}} = state,
-         _kind,
-         content,
-         submission
-       ),
-       do: deliver_unqueued_composer(state, :send_now, content, submission, :all)
 
   defp deliver_composer_input(state, kind, content, submission) do
-    if MingaEditor.Agent.SessionFollowUp.first_task_open?(state, state.last_conversation) do
-      deliver_first_task_composer(state, kind, content, submission, :all)
-    else
-      case DraftWorkflow.queue(state, kind, content) do
-        {:saved, updated} -> updated
-        :ordinary -> deliver_unqueued_composer(state, kind, content, submission, :all)
-      end
+    cond do
+      delivery_kind(state, kind) == :send_now ->
+        deliver_unqueued_composer(state, :send_now, content, submission, :all)
+
+      MingaEditor.Agent.SessionFollowUp.first_task_open?(state, state.last_conversation) ->
+        deliver_first_task_composer(state, kind, content, submission, :all)
+
+      true ->
+        case DraftWorkflow.queue(state, kind, content) do
+          {:saved, updated} -> updated
+          :ordinary -> deliver_unqueued_composer(state, kind, content, submission, :all)
+        end
     end
   end
 
@@ -2375,7 +2396,7 @@ defmodule MingaEditor.Commands.Agent do
         name: :agent_answer_question,
         description: "Answer Agent question",
         requires_buffer: false,
-        execute: &MingaEditor.UI.Picker.AgentQuestionSource.open/1
+        execute: &MingaEditor.Agent.QuestionResponse.focus/1
       },
       %Minga.Command{
         name: :agent_retry_start,

@@ -623,13 +623,34 @@ defmodule Minga.Integration.GUIProtocolTest do
       offer = 90_000_000_001
       question = String.duplicate("é", 2_048)
       plain = encode_gui_agent_chat(draft)
-      pending = encode_gui_agent_chat(Map.put(draft, :pending_question, {offer, question}))
 
-      assert byte_size(pending) - byte_size(plain) == 4_109
+      card = %Minga.RenderModel.UI.QuestionCard{
+        offer: offer,
+        steps: [{"Question", false}],
+        prompt: question,
+        options: [
+          %{
+            label: "Use it",
+            description: "The full explanation",
+            recommended: true,
+            checked: false
+          }
+        ]
+      }
+
+      pending = encode_gui_agent_chat(Map.put(draft, :pending_question, card))
 
       assert %{
                "question_offer" => ^offer,
                "question_prompt" => ^question,
+               "question_options" => [
+                 %{
+                   "label" => "Use it",
+                   "description" => "The full explanation",
+                   "recommended" => true,
+                   "checked" => false
+                 }
+               ],
                "prompt" => "Keep this draft"
              } =
                round_trip(harness, pending, "gui_agent_chat")

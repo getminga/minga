@@ -1542,6 +1542,7 @@ defmodule MingaAgent.Session do
 
   @typedoc "A conversation's queue as its user sees it: what waits to be sent, and what they removed and can still put back (newest first)."
   @type queue_contents :: %{
+          optional(:queued_during_question) => QuestionTarget.t(),
           pending: [QueuedInputSummary.t()],
           removed: [QueuedInputSummary.t()]
         }
@@ -4011,11 +4012,7 @@ defmodule MingaAgent.Session do
          true <-
            SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle) or
              {:error, :no_question_driver},
-         {:ok, question} <-
-           Question.new(
-             invocation.arguments["prompt"],
-             Map.get(invocation.arguments, "choices", [])
-           ) do
+         {:ok, question} <- Question.from_arguments(invocation.arguments) do
       target = %QuestionTarget{
         session_id: state.session_id,
         request_id: invocation.request_id,
@@ -4023,11 +4020,14 @@ defmodule MingaAgent.Session do
         tool_call_id: invocation.call_id
       }
 
+      {next_input, _, _, _} = TurnExecution.pending_inputs(state.turn_execution)
+
       install_pending_question(state, %PendingQuestion{
         question: question,
         target: target,
         reply_to: from,
-        monitor: Process.monitor(worker)
+        monitor: Process.monitor(worker),
+        queue_from: next_input
       })
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -4103,6 +4103,7 @@ defmodule MingaAgent.Session do
   @spec question_resolution(Question.outcome()) :: :question_answered | :question_cancelled
   defp question_resolution({:answered, _answer}), do: :question_answered
   defp question_resolution(:cancelled), do: :question_cancelled
+  defp question_resolution(:declined), do: :question_cancelled
 
   @spec interrupt_question(state()) :: state()
   defp interrupt_question(state) do
@@ -6824,8 +6825,18 @@ defmodule MingaAgent.Session do
       |> TurnExecution.withdrawn_inputs()
       |> Enum.map(fn {kind, entry} -> QueuedInputSummary.new(entry, kind) end)
 
-    %{pending: pending_input_summaries(execution), removed: removed}
+    contents = %{pending: pending_input_summaries(execution), removed: removed}
+    mark_question_queue(contents, TurnExecution.pending_question(execution))
   end
+
+  @spec mark_question_queue(queue_contents(), PendingQuestion.t() | nil) :: queue_contents()
+  defp mark_question_queue(contents, %PendingQuestion{target: target, queue_from: first}) do
+    if Enum.any?(contents.pending, fn %QueuedInputSummary{identity: {id, _}} -> id >= first end),
+      do: Map.put(contents, :queued_during_question, target),
+      else: contents
+  end
+
+  defp mark_question_queue(contents, nil), do: contents
 
   @spec queued_input_text_result(state(), String.t(), term()) ::
           {:ok, String.t()} | {:error, term()}

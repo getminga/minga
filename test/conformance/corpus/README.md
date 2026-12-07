@@ -34,6 +34,7 @@ test/conformance/corpus/
   store/*.json         # store-lifecycle transcripts (AC1)
   input/*.json         # input-resolution transcripts (AC2)
   chat/*.json          # resident agent-transcript transcripts (0x86, #2654)
+  question/*.json      # committed clarification card and outbound action parity (#5238)
   focus/*.json         # ten native lifecycle (#3512) and seven shared owner (#3518) transcripts
   recovery/*.json      # real renderer rejection, timeout, resize and local-input sequences (#3516)
 ```
@@ -43,6 +44,7 @@ test/conformance/corpus/
 | `store` | Resident window lifecycle and production render boundaries | Runs | Runs |
 | `input` | Pointer normalization and local scroll reconciliation | Runs | Runs supported seams; index declares skips |
 | `chat` | Resident agent transcript updates and reading position | Runs | Runs |
+| `question` | Full clarification card updates, offer-bound actions and dismissal | Runs | Runs |
 | `focus` (native-only) | Committed keyboard owner through native lifecycle events (#3512) | Runs against AppKit harness | Explicit skip for each of nine named entries |
 | `focus` (shared) | BEAM-derived owner through real encoded frame transactions (#3518) | Pure resolver plus separate production ContentView replay | Runs all seven entries against committed component resolution |
 | `recovery` | Real renderer rejection, targeted replacement, timeout, resize, and local input (#3516) | Runs through production transactions | Runs through production transactions |
@@ -53,7 +55,7 @@ test/conformance/corpus/
 {
   "version": 1,
   "transcripts": [
-    { "name": "...", "category": "store|input|chat|focus|recovery", "file": "store/....json",
+    { "name": "...", "category": "store|input|chat|question|focus|recovery", "file": "store/....json",
       "swift": true, "go": true|false, "go_skip_reason": null | "..." }
   ]
 }
@@ -169,6 +171,12 @@ There are three chat step kinds:
    ```
 
 Both frontends run every chat transcript; there are no `go_skip` entries in this family. The per-frontend `swift`/`go` selectors capture the honest asymmetry between the two offset models (SwiftUI id stability vs. a store-owned top-anchored offset), while the shared `transcript_frame.expect.transcript` is what makes the resident-store parity executable. `expect_top_offset` and `expect_pin_transition` are optional (an unpinned-only or pin-only assertion omits the irrelevant key). Pin transition names are `scrolled_away`, `returned`, or absent (no edge).
+
+### Question card steps (#5238)
+
+The `question/` family encodes the question card through `AgentChatEncoder` as part of real begin/commit transactions. Both clients assert the committed `expect.question_card`, including complete option labels and descriptions, ordered step and selection facts, focus, typed text and its caret. A `null` card expectation requires dismissal while the conversation stays visible.
+
+Between frames, `question_action` steps carry the numeric `action` and `index` of a semantic pointer intent. The clients encode the intent with the offer and step taken from their committed card and compare the exact bytes to `payload_base64`, which the generator verifies using the real BEAM input decoder. Hit testing and keyboard dispatch are covered independently in the frontend and Editor tests.
 
 ### Focus steps (native keyboard ownership, 0xAA, #3512)
 

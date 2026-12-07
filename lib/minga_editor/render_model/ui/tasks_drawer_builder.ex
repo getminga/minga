@@ -393,6 +393,10 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   end
 
   defp actions(:needs_you, %Entry{approval: %PendingApproval{}}, false), do: []
+
+  defp actions(:needs_you, %Entry{question: {_, _}}, _selected?),
+    do: [{"↩", "Answer"}, {"x", "Stop"}]
+
   defp actions(:needs_you, %Entry{approval: nil}, _selected?), do: @save_wait_actions
   defp actions(state, _entry, _selected?), do: Map.get(@state_actions, state, [])
 

@@ -35,6 +35,24 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
     end
   end
 
+  test "question actions carry the displayed offer, step and row" do
+    offer = 90_000_000_001
+
+    assert {:ok, {:agent_question_action, ^offer, 2, 0, 3}} =
+             ProtocolGUI.decode_gui_action(0x6C, <<offer::64, 2, 0, 3>>)
+
+    for invalid <- [
+          <<offer::64>>,
+          <<0::64, 2, 0, 3>>,
+          <<offer::64, 5, 0, 3>>,
+          <<offer::64, 2, 9, 3>>,
+          <<offer::64, 2, 0, 9>>,
+          <<offer::64, 2, 0, 3, 0>>
+        ] do
+      assert :error == ProtocolGUI.decode_gui_action(0x6C, invalid)
+    end
+  end
+
   test "retained output read requires the exact displayed offer and a nonzero tool identity" do
     offer = <<1::128>>
 

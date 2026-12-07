@@ -59,6 +59,7 @@ type chromeView struct {
 	modelineWidth                      int
 	css                                *gtk.CSSProvider
 	locationColors                     [3]uint32
+	questionColor                      uint32
 	treeColors                         [13]uint32
 	modelBG, modelFG, popupBG, popupFG uint32
 }
@@ -80,6 +81,7 @@ func (f *frontend) switcherHeight() int {
 }
 func (f *frontend) publishChrome() {
 	ui := &f.chromeView
+	f.applyChromeTheme()
 	f.showConversation()
 	if ui.lastWidth == f.width && ui.lastHeight == f.height && ui.modelineWidth == f.modelineWidth && ui.modelineOwner == f.scene.inputTarget() && reflect.DeepEqual(ui.previous, f.scene.chrome) {
 		f.showOutput()
@@ -140,7 +142,6 @@ func (f *frontend) publishChrome() {
 	if !keepWhichKey {
 		ui.whichKey = nil
 	}
-	f.applyChromeTheme()
 	if home := f.scene.chrome[generated.OPGuiEmptyState].EmptyState; home.Visible {
 		f.showHome(home)
 	}
@@ -181,6 +182,7 @@ func (f *frontend) applyChromeTheme() {
 	bg, fg := f.fixtureColor(themeModelineBG, 0x242424), f.fixtureColor(themeModelineFG, 0xe5e5e5)
 	popBG, popFG := f.fixtureColor(themePopupBG, bg), f.fixtureColor(themePopupFG, fg)
 	locations := [3]uint32{f.fixtureColor(byte(generated.ColorRoleFocus), fg), f.fixtureColor(byte(generated.ColorRoleFailure), fg), f.fixtureColor(byte(generated.ColorRoleWarning), fg)}
+	question := f.fixtureColor(byte(generated.ColorRoleNeedsYou), fg)
 	var treeColors [13]uint32
 	for i := range treeColors {
 		fallback := popFG
@@ -192,11 +194,12 @@ func (f *frontend) applyChromeTheme() {
 	if ui.css == nil {
 		ui.css = gtk.NewCSSProvider()
 		gtk.StyleContextAddProviderForDisplay(f.window.Widget.Display(), ui.css, 600)
-	} else if ui.modelBG == bg && ui.modelFG == fg && ui.popupBG == popBG && ui.popupFG == popFG && ui.locationColors == locations && ui.treeColors == treeColors {
+	} else if ui.modelBG == bg && ui.modelFG == fg && ui.popupBG == popBG && ui.popupFG == popFG && ui.locationColors == locations && ui.treeColors == treeColors && ui.questionColor == question {
 		return
 	}
 	ui.modelBG, ui.modelFG, ui.popupBG, ui.popupFG = bg, fg, popBG, popFG
 	ui.locationColors = locations
+	ui.questionColor = question
 	ui.treeColors = treeColors
 	ui.css.LoadFromData(fmt.Sprintf(`.minga-modeline { background-color: #%06x; color: #%06x; box-shadow: inset 0 1px alpha(currentColor, 0.15); }
 .minga-popover { background-color: #%06x; color: #%06x; }
@@ -217,6 +220,11 @@ func (f *frontend) applyChromeTheme() {
 .minga-output-list { background: transparent; color: inherit; }
 .minga-output-list row { padding: 0; }
 .minga-output-list row.selected { color: inherit; }
+.minga-question-card { border-radius: 8px; box-shadow: inset 0 0 0 1px #%06x; padding: 8px; }
+.minga-question-card .question-prompt { font-size: 110%%; }
+.minga-question-card button.question-option { padding: 3px 6px; }
+.minga-question-card button.question-typed { border: 1px solid alpha(currentColor, 0.23); padding: 2px 4px; }
+.minga-question-card box.selected { border-radius: 6px; }
 .minga-locations { border-top: 1px solid alpha(currentColor, 0.35); }
 .minga-locations.focused { border-top-color: #%06x; }
 .minga-location-list { background: transparent; color: inherit; }
@@ -242,7 +250,7 @@ func (f *frontend) applyChromeTheme() {
 .minga-file-tree-list .tree-untracked { color: #%06x; }
 .minga-file-tree-list .tree-guides { color: #%06x; font-family: monospace; }
 .minga-file-tree-list button { padding: 2px 4px; border-radius: 4px; }
-.minga-file-tree-list entry { min-height: 0; padding: 2px 4px; }`, bg, fg, popBG, popFG,
+.minga-file-tree-list entry { min-height: 0; padding: 2px 4px; }`, bg, fg, popBG, popFG, question,
 		locations[0], locations[0], locations[1], locations[2], locations[1], locations[2], locations[0],
 		treeColors[0], treeColors[1], treeColors[2], treeColors[11], treeColors[3], treeColors[4],
 		treeColors[5], treeColors[6], treeColors[7], treeColors[8], treeColors[9], treeColors[10], treeColors[12]))

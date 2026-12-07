@@ -2512,7 +2512,16 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp report(state, {:queued, kind}) do
     message =
-      if kind == :steering, do: "Steering saved in the queue.", else: "Queued for the next turn."
+      cond do
+        kind == :steering and MingaEditor.Agent.QuestionResponse.waiting?(state) ->
+          "Queued until you answer Minga's question"
+
+        kind == :steering ->
+          "Steering saved in the queue."
+
+        true ->
+          "Queued for the next turn."
+      end
 
     state |> NoticeWorkflow.publish(message) |> MingaEditor.schedule_render(16)
   end

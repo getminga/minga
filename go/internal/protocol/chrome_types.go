@@ -534,8 +534,7 @@ type AgentChat struct {
 	DraftAttachmentOffer uint64
 	QueueTarget          AgentQueueTarget
 	PromptPresentation   uint64
-	QuestionOffer        uint64
-	QuestionPrompt       string
+	Question             *QuestionCard
 	StopTarget           AgentStopTarget
 	ContinueTarget       AgentStopTarget
 	Pending              string
@@ -548,6 +547,35 @@ type AgentChat struct {
 	// conversation has any context.
 	ContextLabel  string
 	ContextDetail string
+}
+
+// QuestionCard is the committed question card. Step == len(Steps) is Submit.
+type QuestionCard struct {
+	Offer       uint64
+	Focused     bool
+	Step        int
+	Steps       []QuestionStep
+	Prompt      string
+	MultiSelect bool
+	Options     []QuestionOption
+	Highlight   int
+	Typed       string
+	Editing     bool
+	Cursor      int
+	SubmitLabel string
+	QueueNote   string
+}
+
+type QuestionStep struct {
+	Header   string
+	Answered bool
+}
+
+type QuestionOption struct {
+	Label       string
+	Description string
+	Recommended bool
+	Checked     bool
 }
 
 type AgentChatMessage struct {

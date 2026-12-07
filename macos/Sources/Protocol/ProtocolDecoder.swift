@@ -1773,13 +1773,69 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                 draftAttachmentOffer = try readU64(data, csStart + 1)
 
             case 0x0B:
-                guard csLen >= 10 else { throw ProtocolDecodeError.malformed }
+                let end = csStart + csLen
+                guard question == nil, csLen >= 11 else { throw ProtocolDecodeError.malformed }
                 let offer = try readU64(data, csStart)
-                let promptLength = Int(try readU16(data, csStart + 8))
-                guard offer != 0, promptLength > 0, csLen == 10 + promptLength,
-                      let prompt = try decodeUTF8(data[(csStart + 10)..<(csStart + csLen)])
-                else { throw ProtocolDecodeError.malformed }
-                question = AgentQuestionOffer(offer: offer, prompt: prompt)
+                let focused = data[csStart + 8] != 0
+                let step = data[csStart + 9]
+                let stepCount = Int(data[csStart + 10])
+                guard offer != 0, data[csStart + 8] <= 1, (1...4).contains(stepCount),
+                      Int(step) <= stepCount, stepCount != 1 || step == 0 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                var pos = csStart + 11
+                try FrameDecodeAccounting.reserve(.arrayEntries, stepCount)
+                var steps: [AgentQuestionOffer.Step] = []
+                steps.reserveCapacity(stepCount)
+                for _ in 0..<stepCount {
+                    let header = try readString16(data: data, pos: &pos, end: end)
+                    guard header.utf8.count <= 64, pos < end, data[pos] <= 1 else { throw ProtocolDecodeError.malformed }
+                    steps.append(.init(header: header, answered: data[pos] != 0))
+                    pos += 1
+                }
+                let prompt = try readString16(data: data, pos: &pos, end: end)
+                guard prompt.utf8.count <= 4096, end - pos >= 2, data[pos] <= 1 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                let multiSelect = data[pos] != 0
+                let optionCount = Int(data[pos + 1])
+                pos += 2
+                guard optionCount <= 8 else { throw ProtocolDecodeError.malformed }
+                try FrameDecodeAccounting.reserve(.arrayEntries, optionCount)
+                var options: [AgentQuestionOffer.Option] = []
+                options.reserveCapacity(optionCount)
+                for _ in 0..<optionCount {
+                    let label = try readString16(data: data, pos: &pos, end: end)
+                    let description = try readString16(data: data, pos: &pos, end: end)
+                    guard !label.isEmpty, label.utf8.count <= 256, description.utf8.count <= 4096,
+                          end - pos >= 2, data[pos] <= 1, data[pos + 1] <= 1 else {
+                        throw ProtocolDecodeError.malformed
+                    }
+                    options.append(.init(label: label, description: description,
+                                         recommended: data[pos] != 0, checked: data[pos + 1] != 0))
+                    pos += 2
+                }
+                guard pos < end else { throw ProtocolDecodeError.malformed }
+                let highlight = data[pos]
+                pos += 1
+                let typed = try readString16(data: data, pos: &pos, end: end)
+                guard typed.utf8.count <= 4096, end - pos >= 3, data[pos] <= 1 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                let editing = data[pos] != 0
+                let cursor = try readU16(data, pos + 1)
+                pos += 3
+                let submitLabel = try readString16(data: data, pos: &pos, end: end)
+                let queueNote = try readString16(data: data, pos: &pos, end: end)
+                guard pos == end, Int(highlight) <= optionCount,
+                      !editing || (focused && Int(highlight) == optionCount), Int(cursor) <= typed.unicodeScalars.count,
+                      submitLabel.utf8.count <= 128, queueNote.utf8.count <= 128 else {
+                    throw ProtocolDecodeError.malformed
+                }
+                question = AgentQuestionOffer(offer: offer, focused: focused, step: step, steps: steps,
+                                              prompt: prompt, multiSelect: multiSelect, options: options,
+                                              highlight: highlight, typed: typed, editing: editing,
+                                              cursor: cursor, submitLabel: submitLabel, queueNote: queueNote)
 
             case 0x0C:
                 let end = csStart + csLen

@@ -69,10 +69,17 @@ func (m *Model) reconcileAgentQueue(next generated.GuiAgentQueueFields) {
 // In a short conversation the editor still gets at least a draft row and its
 // controls. A tall draft can't consume the queue's last usable slot either.
 func (m Model) agentComposerBudget(chat protocol.AgentChat, budget int) int {
-	if chat.Lifecycle == protocol.AgentChatConversation && m.agentQueue().Visible != 0 && budget > 2 {
-		return max(budget-2, 2)
+	if chat.Lifecycle != protocol.AgentChatConversation {
+		return budget
 	}
-	return budget
+	reserve := 0
+	if m.agentQueue().Visible != 0 {
+		reserve += 2
+	}
+	if chat.Question != nil {
+		reserve += questionMinRows
+	}
+	return min(budget, max(budget-reserve, 2))
 }
 
 func (m *Model) refreshAgentQueueViewport() {
@@ -88,6 +95,15 @@ func (m *Model) refreshAgentQueueViewport() {
 	budget := limit - agentPanelHeaderRows(limit)
 	composer := agentComposerAllocation(chat, width, m.agentComposerBudget(chat, budget))
 	available := min(budget-composer.height, max(budget/2, 2))
+	if chat.Question != nil {
+		// A focused queue must remain usable even when the pane is so short
+		// that both surfaces cannot retain their usual minimum.
+		minimum := 0
+		if queue.Focused != 0 {
+			minimum = 2
+		}
+		available = min(available, max(budget-composer.height-questionMinRows, minimum))
+	}
 	if available <= 0 {
 		m.queueViewport = agentQueueViewport{}
 		return

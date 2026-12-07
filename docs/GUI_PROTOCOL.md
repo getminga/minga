@@ -566,7 +566,7 @@ Each section uses `section_id(1) + section_len(2) + payload(section_len)`. Secti
 | 0x08 | Thinking | `level_len(2) + level`, where level is `off`, `low`, `medium`, or `high` |
 | 0x09 | InputFocused | `input_focused(1)` |
 | 0x0A | DraftAttachments | `count(1) + offer(8)`. The offer is opaque and binds the exact composer and attachment set, including an empty set. Absence means no offer and zero attachments. |
-| 0x0B | PendingQuestion | `offer(8) + prompt(string16)`. The offer is nonzero and identifies this exact clarification. Absence clears the control. The UTF-8 prompt is at most 4,096 bytes. |
+| 0x0B | PendingQuestion | Inline question card (see below). Absence clears the card. |
 | 0x0C | StopTarget | `session_id(string16) + request_id(string16)`. Both IDs are nonempty. Absence clears the target and disables the displayed Stop control. |
 | 0x0D | PromptPresentation | `generation(8)`. The nonzero ID names the retained prompt displayed by both frontends and binds its workspace, saved conversation, source buffer and content revision. Absence means no pointer Send target. |
 | 0x0E | QueueTarget | `session_id(string16) + request_id(string16) + sequence(8)`. The target names one insertion position of the active saved-session queue. Absence disables Steer and Queue Next. |
@@ -575,6 +575,18 @@ Each section uses `section_id(1) + section_len(2) + payload(section_len)`. Secti
 | 0x11 | ContinueTarget | `session_id(string16) + request_id(string16)`. Both IDs are nonempty. Presence enables Continue in place of Send, even for an empty composer. Absence clears the target. |
 | 0x12 | ConversationTitle | `title(string16)`. The exact conversation's title. Absent while the conversation has none. |
 | 0x13 | ContextUsage | `label(string16) + detail(string16)`. How full the conversation's context is, authored by the BEAM. `label` is the short form, for example "62k / 200k context · 31%", with a leading "~" when no provider-reported usage is current, or "~900 context · limit unknown" when the model's window is unknown. `detail` separates the provider-reported tokens from the estimated ones. Frontends show `label` in the chat chrome and `detail` as its help or accessibility value, and never compute usage themselves. Absent before the conversation has any context. `/context` shows the full breakdown, including the compaction threshold. |
+
+Question card section `0x0B` (protocol version 88):
+
+```
+offer(u64) + focused(u8) + step(u8) + step_count(u8)
+  repeated step_count: header(string16) + answered(u8)
+prompt(string16) + multi_select(u8) + option_count(u8)
+  repeated option_count: label(string16) + description(string16) + recommended(u8) + checked(u8)
+highlight(u8) + typed(string16) + editing(u8) + cursor(u16) + submit_label(string16) + queue_note(string16)
+```
+
+The nonzero offer identifies the exact request. Steps and rows are zero-based: `step == step_count` names Submit for several questions; `highlight == option_count` names the typed answer. All booleans are 0 or 1. The full current question and options are resident; headers and answered flags describe every step. There are one to four steps and up to eight options; the typed answer is always available. The cursor is a grapheme offset in the typed answer. The BEAM authors the selection, checked flags, focus, editing state, and Submit label; frontends wrap and scroll the presented card. The header, step strip, actions and composer remain visible while the body scrolls. An invalid or duplicate card section must not grant an answer target.
 
 The Prompt section's `vim_mode` uses the status bar's mode values (0=normal, 1=insert, 2=visual, 3=command, 4=operator_pending, 5=search, 6=replace), because both indicators show the same editing mode. Frontends decode both bytes with one mapping.
 
@@ -1424,7 +1436,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x69 | scroll_to_visual_rank | window_id(2) + presentation_id(8) + rank(4) | Scroll the named wrapped resident pane to a visual row without moving its cursor or focus. The BEAM ignores stale presentations. |
 | 0x6A | agent_read_retained_output | message_id(4) + retained_output_offer(16) | Read the capture offered by this tool occurrence. Echo the opaque offer from its committed message. Unrelated transcript updates leave the offer valid. A changed result, workspace, or conversation makes it stale. |
 | 0x6B | agent_composer_submit | prompt_generation(8) + attachment_offer(8) | Send the displayed draft now. Echo the committed prompt generation and attachment offer, or zero when no attachment offer was shown. A changed workspace, conversation, draft, attachment set or active turn refuses the action without clearing the draft or queuing it. |
-| 0x6C | agent_open_question | offer(8) | Open the shared answer picker for the displayed clarification. The BEAM rejects a stale offer without answering a newer question. |
+| 0x6C | agent_question_action | offer(8) + step(1) + action(1) + index(1) | Act on the exact displayed question card and step. Actions: 0 choose row (index, including typed row), 1 visit step (index), 2 submit, 3 decline, 4 later, 5 previous row, 6 next row, 7 type, 8 confirm. Other actions use index 0. The BEAM rejects stale offers and steps. |
 | 0x6D | agent_stop_turn | session_id(string16) + request_id(string16) | Stop only the active request identified by the committed Stop control. A stale or repeated action must not recall prompts from, or stop, a replacement turn. |
 | 0x6E | agent_composer_queue | `prompt_generation(8) + attachment_offer(8) + kind(1) + session_id(string16) + request_id(string16) + sequence(8)` | Queue the displayed draft for the exact active turn. Kind `0` steers; kind `1` queues a follow-up. Echo the committed prompt, attachment, and queue identities from the same frame. A stale action does not send, queue, or clear the draft. |
 | 0x6F | agent_start_remedy | `remedy(1)` | Run the remedy the displayed failed start offers: `1` retry, `2` set up provider. The BEAM runs it only while the active Agent tab still offers that remedy, so a click on a stale notice does nothing. |

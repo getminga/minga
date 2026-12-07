@@ -38,7 +38,7 @@ public struct AgentChatView: View {
         case composerQueue(generation: UInt64, offer: UInt64, followUp: Bool, target: AgentQueueTarget)
         case queue(AgentQueueRequest)
         case subagentPeek(Wire.SubagentPeek.Action, windowID: UInt16, displayed: String, target: String, row: UInt32, column: UInt32)
-        case openQuestion(offer: UInt64)
+        case question(AgentQuestionRequest)
         case stopTurn(AgentStopTarget)
         case continueTurn(AgentStopTarget)
         /// Runs the remedy a failed start offers, as sent by the BEAM.
@@ -88,22 +88,6 @@ public struct AgentChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { Color.clear.anatomyPart("conversation.transcript").accessibilityHidden(true).allowsHitTesting(false) }
 
-            if state.lifecycle == .conversation, let question = state.question {
-                HStack(spacing: Spacing.md) {
-                    Text(question.prompt)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Answer question") {
-                        sendAction?(.openQuestion(offer: question.offer))
-                    }
-                    .fixedSize()
-                }
-                .padding(.horizontal, Spacing.lg)
-                .padding(.vertical, Spacing.sm)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { questionHeight = $0 }
-                .onDisappear { questionHeight = 0 }
-            }
-
             if let queue {
                 // Leave the composer its own allocation, then share the rest with the transcript.
                 let spareHeight = max(0, availableHeight - headerHeight - questionHeight - composerHeight)
@@ -113,6 +97,17 @@ public struct AgentChatView: View {
                 )
                 .id(queue.origin)
                 .layoutPriority(1)
+            }
+
+            if state.lifecycle == .conversation, let question = state.question {
+                AgentQuestionCard(
+                    question: question,
+                    sendAction: childAction { .question($0) }
+                )
+                .id(question.offer)
+                .layoutPriority(2)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { questionHeight = $0 }
+                .onDisappear { questionHeight = 0 }
             }
 
             // Prompt (completion popup + input capsule)
@@ -126,7 +121,7 @@ public struct AgentChatView: View {
                     case .attachments: .executeCommand(name: "agent_draft_attachments")
                     }
                 }, maximumHeight: max(0, availableHeight - headerHeight))
-                .layoutPriority(queue == nil ? 0 : 2)
+                .layoutPriority(state.question != nil ? 3 : (queue == nil ? 0 : 2))
                 .background { Color.clear.anatomyPart("conversation.composer").accessibilityHidden(true).allowsHitTesting(false) }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }

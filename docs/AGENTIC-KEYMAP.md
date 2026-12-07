@@ -463,9 +463,21 @@ See [Agent tool approval](CONFIGURATION.md#agent-tool-approval) to choose which 
 
 ### Answering a question
 
-When the agent pauses to ask which output to keep, choose **Answer question**. Choose a listed answer, choose **Type an answer…** to enter your own, or select **Cancel question** to resume the turn without an answer. `esc` closes the picker without answering. Your composer draft stays separate.
+When Minga pauses for a clarification, a card opens between the conversation and the composer. Read the entire question and each option's description, then click an option or choose it by number. When the composer has focus, `esc esc` returns to the card without changing your draft.
 
-If the question does not fit in one preview, choose **Next question page** or **Previous question page**. Paging changes only the preview, not the pending answer or the draft. Choose **Inspect choice** when a label is too long for the list, read its pages, then choose **Use choice**. **Back to question** returns without answering.
+| Keys | Action |
+|---|---|
+| `1` to `9` | Choose an option; for several questions, record the answer and move on |
+| `j` / `k`, `↓` / `↑` | Move between options and the typed answer |
+| `space` | Tick or untick the highlighted option in a multi-select question |
+| `↩` | Choose the highlighted option, confirm the ticks, keep a typed answer, or Submit |
+| `i` | Type your own answer |
+| `Tab` / `⇧Tab` | Move between questions and Submit |
+| `⌘↩` | Submit all answers on macOS |
+| `n` | Decline the question and continue the turn |
+| `esc` | Return to options when typing, or to the composer to answer later |
+
+The question stays pending until you answer or decline it. Several questions share one Submit control, and an unanswered step is reported as not answered. Anything you send from the composer while a question waits is queued until the question is resolved.
 
 An answer gives the agent information, not permission. If the agent later needs approval for a tool, it asks separately. See [Remote Agents](REMOTE_AGENTS.md#answer-a-remote-agent-question) for what happens across a disconnect or restart.
 

@@ -290,7 +290,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             }
             guard valid, windowID != 0 else { return .invalidPayload("Subagent peek requires a displayed target") }
             return firstOversizedString(in: [displayed, target], limit: Int(UInt16.max))
-        case .agentOpenQuestion(let offer):
+        case .agentQuestionAction(let offer, _, _, _):
             return offer == 0 ? .invalidPayload("Agent question requires a displayed offer") : nil
         case .agentStopTurn(let target), .agentContinueTurn(let target):
             guard !target.sessionID.isEmpty, !target.requestID.isEmpty else {
@@ -594,11 +594,14 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             writeU32(&buf, offset, row)
             writeU32(&buf, offset + 4, column)
             writeFrame(buf)
-        case .agentOpenQuestion(let offer):
-            var buf = Data(count: 10)
+        case .agentQuestionAction(let offer, let step, let action, let index):
+            var buf = Data(count: 13)
             buf[0] = OP_GUI_ACTION
-            buf[1] = GUI_ACTION_AGENT_OPEN_QUESTION
+            buf[1] = GUI_ACTION_AGENT_QUESTION_ACTION
             writeU64(&buf, 2, offer)
+            buf[10] = step
+            buf[11] = action.rawValue
+            buf[12] = index
             writeFrame(buf)
         case .agentStartRemedy(let kind):
             writeFrame(Data([OP_GUI_ACTION, GUI_ACTION_AGENT_START_REMEDY, kind.rawValue]))

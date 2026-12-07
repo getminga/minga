@@ -34,7 +34,8 @@ nonisolated public enum FrontendActionComposition {
             .agentQueueAction(request.action, origin: request.origin, row: request.row, removed: request.removed)
         case .subagentPeek(let action, let windowID, let displayed, let target, let row, let column):
             .subagentPeek(action, windowID: windowID, displayed: displayed, target: target, row: row, column: column)
-        case .openQuestion(let offer): .agentOpenQuestion(offer: offer)
+        case .question(let request):
+            .agentQuestionAction(offer: request.offer, step: request.step, action: request.action, index: request.index)
         case .stopTurn(let target): .agentStopTurn(target)
         case .continueTurn(let target): .agentContinueTurn(target)
         case .startRemedy(let kind): .agentStartRemedy(kind)
