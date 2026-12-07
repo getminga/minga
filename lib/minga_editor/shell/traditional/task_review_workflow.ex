@@ -831,26 +831,34 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         {:ok, review_window} = Windows.fetch(state.workspace.windows, window)
 
         if Minga.Editing.mode(state) == :normal and
-             match?(%{surface: :editor}, FocusOwner.derive(state)) do
-          cond do
-            Input.key_sequence_pending?(state) or Input.CUA.TUISpaceLeader.pending?(state) or
-                state.shell_runtime.state.whichkey.node != nil ->
-              # The frontend can capture a key before the frame acknowledging the preceding key arrives.
-              Input.Router.route_key(state, decision_key(command), 0)
-
-            action_available?(review, view, review_window.fold_map, {:command, command}) ->
-              activate_decision(state, command)
-
-            true ->
-              state
-          end
-        else
-          state
-        end
+             match?(%{surface: :editor}, FocusOwner.derive(state)),
+           do: decide_editor_key(state, review, view, review_window, command),
+           else: state
 
       _ ->
         state
     end
+  end
+
+  @spec decide_editor_key(State.t(), TaskReview.t(), map(), Window.t(), atom()) :: State.t()
+  defp decide_editor_key(state, review, view, review_window, command) do
+    cond do
+      sequence_pending?(state) ->
+        # The frontend can capture a key before the frame acknowledging the preceding key arrives.
+        Input.Router.route_key(state, decision_key(command), 0)
+
+      action_available?(review, view, review_window.fold_map, {:command, command}) ->
+        activate_decision(state, command)
+
+      true ->
+        state
+    end
+  end
+
+  @spec sequence_pending?(State.t()) :: boolean()
+  defp sequence_pending?(state) do
+    Input.key_sequence_pending?(state) or Input.CUA.TUISpaceLeader.pending?(state) or
+      state.shell_runtime.state.whichkey.node != nil
   end
 
   @spec decision_key(atom()) :: non_neg_integer()
