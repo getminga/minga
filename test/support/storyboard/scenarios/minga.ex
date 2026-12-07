@@ -119,9 +119,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp question_focused?(%Model{}), do: false
 
-  @spec queue_scene([String.t()], [Check.t()]) :: keyword()
-  defp queue_scene(rows, checks) do
+  @spec queue_scene([String.t()], [Check.t()], keyword()) :: keyword()
+  defp queue_scene(rows, checks, opts \\ []) do
     turn = if rows == [], do: :idle, else: :working
+    removed? = Keyword.get(opts, :removed, false)
 
     conversation =
       Keyword.merge(conversation(:working),
@@ -131,11 +132,20 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         draft: "Include a note about retries."
       )
 
+    open = {:gui_action, {:execute_command, "agent_queued_inputs"}}
+
+    {reach, click_reach} =
+      if removed? do
+        {"esc esc SPC a q q j d d", [open, {:queue_row, List.last(rows)}, {:queue_hint, :remove}]}
+      else
+        {"esc esc SPC a q q", [open]}
+      end
+
     [
       start: [conversation: conversation],
-      reach: "esc esc SPC a q q",
-      click_reach: [{:gui_action, {:execute_command, "agent_queued_inputs"}}],
-      recognize: &queue_ready?(&1, rows),
+      reach: reach,
+      click_reach: click_reach,
+      recognize: &queue_ready?(&1, rows, removed?),
       checks: [
         Check.new("the queue owns focus and names itself in the modeline", &queue_focus/1)
         | checks
@@ -143,14 +153,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
-  @spec queue_ready?(Model.t(), [String.t()]) :: boolean()
-  defp queue_ready?(%Model{ui: %{agent_queue: %{focused?: true, empty: empty}}}, []),
+  @spec queue_ready?(Model.t(), [String.t()], boolean()) :: boolean()
+  defp queue_ready?(%Model{ui: %{agent_queue: %{focused?: true, empty: empty}}}, [], _removed?),
     do: not is_nil(empty)
 
-  defp queue_ready?(%Model{ui: %{agent_queue: %{focused?: true, pending: pending}}}, [_ | _]),
-    do: pending != []
+  defp queue_ready?(
+         %Model{ui: %{agent_queue: %{focused?: true, pending: [_ | _], removed: removed}}},
+         [_ | _],
+         removed?
+       ),
+       do: match?([_ | _], removed) == removed?
 
-  defp queue_ready?(%Model{}, _rows), do: false
+  defp queue_ready?(%Model{}, _rows, _removed?), do: false
 
   @spec queue_focus(Model.t()) :: Model.t()
   defp queue_focus(%Model{} = model) do
@@ -170,8 +184,36 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     assert Enum.map(queue.pending, & &1.preview) == @queue_rows
     assert [%{id: first}, %{id: second}] = queue.pending
     assert first != second and queue.selected_id == first
-    assert {"dd", "remove", :remove} in queue.hints
-    assert {"↩", "edit", :edit} in queue.hints
+
+    # Nothing has been removed, so nothing can be put back and no paste is promised.
+    assert queue.removed == [] and queue.removed_note == ""
+
+    assert queue.hints == [
+             {"dd", "remove", :remove},
+             {"↩", "edit", :edit},
+             {"q", "close", :close}
+           ]
+
+    model
+  end
+
+  @spec removed_row(Model.t()) :: Model.t()
+  defp removed_row(%Model{ui: %{agent_queue: queue}} = model) do
+    [waiting, removed] = @queue_rows
+    assert queue.summary == "1 queued"
+    assert [%{id: selected, preview: ^waiting}] = queue.pending
+    assert queue.selected_id == selected
+    assert [%{preview: ^removed, attachment_count: 0}] = queue.removed
+    assert queue.removed_note == "Removed, not sent. Up to eight, until you close Minga."
+
+    assert queue.hints == [
+             {"dd", "remove", :remove},
+             {"p", "put back after", :paste_after},
+             {"P", "put back before", :paste_before},
+             {"↩", "edit", :edit},
+             {"q", "close", :close}
+           ]
+
     model
   end
 
@@ -864,6 +906,19 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         queue_scene(@queue_rows, [
           Check.new("two messages wait in order and the first is selected", &queued_rows/1)
         ])
+      ),
+      Entry.built(
+        "minga.queue.removed",
+        queue_scene(
+          @queue_rows,
+          [
+            Check.new(
+              "the removed message is struck out below and can go back beside the selection",
+              &removed_row/1
+            )
+          ],
+          removed: true
+        )
       ),
       Entry.built(
         "minga.queue.empty",

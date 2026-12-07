@@ -3,7 +3,7 @@ defmodule MingaEditor.Agent.QueueSurface do
 
   alias Minga.Keymap.Bindings
   alias MingaAgent.Session
-  alias MingaAgent.Session.QueuedInputSummary
+  alias MingaAgent.Session.{QueuedInputSummary, TurnExecution}
   alias MingaEditor.Agent.PromptInput
 
   @type return_focus :: :composer | :transcript
@@ -138,6 +138,48 @@ defmodule MingaEditor.Agent.QueueSurface do
   end
 
   def select(%__MODULE__{}, _identity), do: :stale_row
+
+  @doc """
+  The removed message `p` and `P` put back at the current selection: the newest removal, when it can go there.
+
+  The hints and the keys share this rule, so a put-back action is offered exactly when it can run.
+  """
+  @spec restorable(t()) :: QueuedInputSummary.t() | nil
+  def restorable(%__MODULE__{contents: %{removed: [newest | _]}} = surface) do
+    case restore_position(surface, :after, selected(surface), newest) do
+      {:ok, _position} -> newest
+      {:error, :different_queue} -> nil
+    end
+  end
+
+  def restorable(%__MODULE__{}), do: nil
+
+  @doc "Where a removed message goes beside a row. It returns to the queue it left, or into an empty queue of its kind."
+  @spec restore_position(
+          t(),
+          :before | :after,
+          QueuedInputSummary.t() | nil,
+          QueuedInputSummary.t()
+        ) :: {:ok, TurnExecution.restore_position()} | {:error, :different_queue}
+  def restore_position(_surface, side, %QueuedInputSummary{kind: kind, identity: identity}, %{
+        kind: kind
+      }),
+      do: {:ok, {side, identity}}
+
+  def restore_position(_surface, _side, nil, %QueuedInputSummary{}),
+    do: {:ok, {:empty_queue, nil}}
+
+  def restore_position(%__MODULE__{} = surface, _side, %QueuedInputSummary{} = row, entry) do
+    pending = pending(surface)
+
+    if Enum.any?(pending, &(&1.kind == entry.kind)),
+      do: {:error, :different_queue},
+      else: {:ok, {:empty_queue, row.identity}}
+  end
+
+  @spec pending(t()) :: [QueuedInputSummary.t()]
+  defp pending(%__MODULE__{contents: %{pending: pending}}), do: pending
+  defp pending(%__MODULE__{}), do: []
 
   @doc "Moves through pending rows without wrapping. The removed list is not an input queue."
   @spec move(t(), :previous | :next) :: t()

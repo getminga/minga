@@ -1548,11 +1548,28 @@ boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
 list = true
 empty_state = "minga.queue.empty"
 exits = [
-  { key = "dd", click = "remove", to = "minga.queue" },
+  { key = "dd", click = "remove", to = "minga.queue.removed" },
   { key = "↩", click = "edit", to = "minga.conversation" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret."
+notes = "The queue scrolls within its own block directly above the composer. A narrow split keeps the composer and its controls visible above the modeline. The queue's name follows the mode and any needs-you segment; it does not show a source caret. The selected message is marked at the start of its row and wraps its preview and attachment count over up to four lines. Nothing has been removed, so the header offers no put-back keys."
+
+[[scenario]]
+id = "minga.queue.removed"
+journey = "minga"
+title = "*minga-queue* after removing a message that can go back"
+surfaces = ["split:conversation", "buffer:queue", "composer"]
+states = ["working"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+reached_by = "Removing the second of two queued messages with dd, or clicking it and then remove."
+exits = [
+  { key = "p", click = "put back after", to = "minga.queue" },
+  { key = "P", click = "put back before", to = "minga.queue" },
+  { key = "q", click = "close", to = "minga.conversation" },
+]
+notes = "The removed message stays below the waiting one, struck out under \"Removed, not sent.\" The header teaches dd remove, p put back after, P put back before, ↩ edit and q close, because the newest removal can go back beside the selected message. Put back acts on the exact removed revision and the drawn selection, so a removal that changed in the meantime is left alone."
 
 [[scenario]]
 id = "minga.subagent.peek"

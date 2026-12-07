@@ -137,12 +137,16 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
     row = <<0x1_0000_0000::64, 2::64>>
     removed = <<3::64, 1::64>>
     absent = <<0::128>>
+    # With nothing waiting, put back names only the removed message.
+    absent_row = absent
 
     for {opcode, action, row_bytes, source_bytes, shown, source} <- [
           {0, :select, row, absent, {0x1_0000_0000, 2}, nil},
           {1, :remove, row, absent, {0x1_0000_0000, 2}, nil},
           {2, :paste_after, row, removed, {0x1_0000_0000, 2}, {3, 1}},
           {3, :paste_before, row, removed, {0x1_0000_0000, 2}, {3, 1}},
+          {2, :paste_after, absent_row, removed, nil, {3, 1}},
+          {3, :paste_before, absent_row, removed, nil, {3, 1}},
           {4, :edit, row, absent, {0x1_0000_0000, 2}, nil},
           {5, :close, absent, absent, nil, nil},
           {6, :composer, absent, absent, nil, nil}
@@ -155,6 +159,13 @@ defmodule MingaEditor.Frontend.GUIAgentChatProtocolTest do
 
     for payload <- [
           <<2, target::binary, row::binary, absent::binary>>,
+          <<3, target::binary, absent::binary, absent::binary>>,
+          <<2, target::binary, 23::64, 0::64, removed::binary>>,
+          <<0, target::binary, absent::binary, absent::binary>>,
+          <<1, target::binary, absent::binary, absent::binary>>,
+          <<4, target::binary, absent::binary, absent::binary>>,
+          <<1, target::binary, absent::binary, removed::binary>>,
+          <<4, target::binary, absent::binary, removed::binary>>,
           <<1, target::binary, 23::64, 0::64, absent::binary>>,
           <<5, target::binary, row::binary, absent::binary>>,
           <<0, target::binary, row::binary>>,

@@ -385,9 +385,11 @@ func storyboardAgentQueueParts(model Model, grid cellGrid) []storyboardPart {
 	}
 	for offset := range v.bodyRows() {
 		index, y := model.queueScroll.first+offset, v.box.Y+len(v.header)+offset
+		line := v.line(index)
 		var row generated.AgentQueueRow
-		switch {
-		case len(v.empty) != 0:
+		preview := ""
+		switch line.kind {
+		case agentQueueLineEmpty:
 			if i := index - v.emptyActions; i >= 0 {
 				action := queue.Empty.Actions[i]
 				end := add("empty.actionKey", action.Key, y, v.box.X, right, false)
@@ -398,16 +400,24 @@ func storyboardAgentQueueParts(model Model, grid cellGrid) []storyboardPart {
 				add("empty.why", queue.Empty.Why, y, v.box.X, right, false)
 			}
 			continue
-		case index < len(queue.Pending):
-			row = queue.Pending[index]
-		case index < len(queue.Pending)+len(v.note):
-			add("queue.removedNote", v.note[index-len(queue.Pending)], y, v.box.X, right, false)
+		case agentQueueLinePending:
+			row, preview = queue.Pending[line.index], queue.Pending[line.index].Preview
+			if line.index == v.selected {
+				preview = v.selectedText[line.part]
+				if line.part > 0 {
+					add("queue.rowPreview", preview, y, v.box.X, right, false)
+					continue
+				}
+			}
+		case agentQueueLineNote:
+			add("queue.removedNote", v.note[line.index], y, v.box.X, right, false)
 			continue
 		default:
-			row = queue.Removed[index-len(queue.Pending)-len(v.note)]
+			row = queue.Removed[line.index]
+			preview = row.Preview
 		}
 		end := add("queue.rowLabel", row.Label, y, v.box.X, right, false)
-		add("queue.rowPreview", row.Preview, y, end, right, false)
+		add("queue.rowPreview", preview, y, end, right, false)
 	}
 	return parts
 }

@@ -181,6 +181,18 @@ func TestAgentQueueNoSelectedHintEmptyAndAtomicHide(t *testing.T) {
 	}
 	model = assertQueueClick(t, out, model, shown, hint.StartX, hint.StartY, "")
 
+	// With nothing waiting, put back names only the removed message.
+	waiting := queue.Pending
+	queue.Pending, queue.SelectedID, queue.Summary = nil, 0, "Nothing queued"
+	model = commitQueueTestModel(t, model, queue)
+	shown = model.View()
+	hint = model.zones.Get(agentQueueHintZone(0))
+	if hint == nil {
+		t.Fatal("put back hint was not visible with nothing waiting")
+	}
+	model = assertQueueClick(t, out, model, shown, hint.StartX, hint.StartY, queueActionTestHex(2, 0, 0, queue.Removed[0].ID, queue.Removed[0].Revision))
+	queue.Pending = waiting
+
 	queue.Pending, queue.Removed, queue.RemovedNote = nil, nil, ""
 	queue.Summary = "Queue"
 	queue.Hints = queue.Hints[1:]
@@ -314,6 +326,61 @@ func TestAgentQueueStoryboardPartsMatchPaintedRows(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("did not find %s in %+v", name, parts)
+		}
+	}
+}
+
+func TestAgentQueueSelectedRowWrapsItsPreviewBehindAMarker(t *testing.T) {
+	model := residentModel(t, 12)
+	out := make(chan []byte, 64)
+	model.out = out
+	queue := queueTestFixture()
+	long := "Then run the session tests, fix what fails, and explain each retry in the changelog entry."
+	queue.Pending[0].Preview = long
+	queue.Focused, queue.SelectedID = 1, queue.Pending[0].ID
+	queue.Hints = []generated.AgentQueueHint{{Action: 1, Key: "dd", Label: "remove"}, {Action: 5, Key: "q", Label: "close"}}
+	model = commitQueueTestModel(t, model, queue, focusOwnerCommand(0, 15))
+	v := model.queueViewport
+	if v.selected != 0 || len(v.selectedText) < 2 {
+		t.Fatalf("the selected message did not wrap: %+v", v)
+	}
+	if got := strings.Join(strings.Fields(strings.Join(v.selectedText, " ")), " "); got != long+" · 2 attachments" {
+		t.Fatalf("selected text %q is not the selected preview and its attachments", got)
+	}
+	lines := strings.Split(renderedBody(model), "\n")
+	top := v.box.Y + len(v.header)
+	first := ansi.Cut(lines[top], v.box.X, v.box.X+v.box.Width)
+	if !strings.HasPrefix(first, agentQueueSelectedMarker+"1 ") || strings.Contains(first, "…") {
+		t.Fatalf("selected row lacks its marker or is cut off: %q", first)
+	}
+	next := ansi.Cut(lines[top+len(v.selectedText)], v.box.X, v.box.X+v.box.Width)
+	if !strings.HasPrefix(next, " 2 Second to send") || strings.Contains(next, agentQueueSelectedMarker) {
+		t.Fatalf("the following row is not an ordinary unmarked row: %q", next)
+	}
+
+	// Every line of the wrapped message selects that message; the line after it selects the next one.
+	shown := model.View()
+	selected, second := queue.Pending[0], queue.Pending[1]
+	model = assertQueueClick(t, out, model, shown, v.box.X+3, top+len(v.selectedText)-1, queueActionTestHex(0, selected.ID, selected.Revision, 0, 0))
+	assertQueueClick(t, out, model, shown, v.box.X+3, top+len(v.selectedText), queueActionTestHex(0, second.ID, second.Revision, 0, 0))
+
+	// Without focus the row is one line again, and nothing is marked.
+	queue.Focused = 0
+	model = commitQueueTestModel(t, model, queue, focusOwnerCommand(0, 2))
+	if model.queueViewport.selected != -1 || strings.Contains(renderedBody(model), agentQueueSelectedMarker+"1") {
+		t.Fatal("an unfocused queue still expanded or marked a row")
+	}
+}
+
+func TestAgentQueueSelectedMessageStaysWithinItsLineBudget(t *testing.T) {
+	row := generated.AgentQueueRow{Label: "1", Preview: strings.Repeat("word ", 60)}
+	lines := agentQueueSelectedText(row, 24)
+	if len(lines) != agentQueueSelectedMaxLines || !strings.HasSuffix(lines[len(lines)-1], "d…") {
+		t.Fatalf("a long message was not capped with an ellipsis: %q", lines)
+	}
+	for _, line := range lines {
+		if width := ansi.StringWidth(line); width > 24-4 {
+			t.Fatalf("wrapped line %q is %d cells wide", line, width)
 		}
 	}
 }

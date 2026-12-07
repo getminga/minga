@@ -274,7 +274,7 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
         case .agentQueueAction(let action, let origin, let row, let removed):
             let validTargets: Bool = switch action {
             case .select, .remove, .edit: row?.isValid == true && removed == nil
-            case .pasteAfter, .pasteBefore: row?.isValid == true && removed?.isValid == true
+            case .pasteAfter, .pasteBefore: row?.isValid != false && removed?.isValid == true
             case .close, .composer: row == nil && removed == nil
             }
             guard validTargets, !origin.recordID.isEmpty else {

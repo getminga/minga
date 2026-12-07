@@ -1408,6 +1408,11 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
        when action in [2, 3] and id > 0 and revision > 0 and removed > 0 and removed_revision > 0,
        do: {:ok, if(action == 2, do: :paste_after, else: :paste_before), row, source}
 
+  # With nothing waiting there is no row to place beside, so put back names only the removed message.
+  defp decode_queue_intent(action, {0, 0}, {removed, removed_revision} = source)
+       when action in [2, 3] and removed > 0 and removed_revision > 0,
+       do: {:ok, if(action == 2, do: :paste_after, else: :paste_before), nil, source}
+
   defp decode_queue_intent(5, {0, 0}, {0, 0}), do: {:ok, :close, nil, nil}
   defp decode_queue_intent(6, {0, 0}, {0, 0}), do: {:ok, :composer, nil, nil}
   defp decode_queue_intent(_, _, _), do: :error
