@@ -1739,20 +1739,24 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                     let compAnchorLine = try readU16(data, csStart + 3)
                     let compAnchorCol = try readU16(data, csStart + 5)
                     let compCount = Int(data[csStart + 7])
-                    var candidates: [(name: String, description: String)] = []
+                    let csEnd = csStart + csLen
                     var cp = csStart + 8
-                    for _ in 0..<compCount {
-                        guard cp + 2 <= csStart + csLen else { break }
-                        let nLen = Int(try readU16(data, cp)); cp += 2
-                        guard cp + nLen + 2 <= csStart + csLen else { break }
-                        let name = try decodeUTF8(data[cp..<(cp + nLen)]) ?? ""; cp += nLen
-                        let dLen = Int(try readU16(data, cp)); cp += 2
-                        guard cp + dLen <= csStart + csLen else { break }
-                        let desc = try decodeUTF8(data[cp..<(cp + dLen)]) ?? ""; cp += dLen
-                        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-                        candidates.append((name: name, description: desc))
+                    // Each field is a string16; a truncated section ends the list where it breaks.
+                    func field() throws -> String? {
+                        guard cp + 2 <= csEnd else { return nil }
+                        let len = Int(try readU16(data, cp))
+                        guard cp + 2 + len <= csEnd else { return nil }
+                        defer { cp += 2 + len }
+                        return try decodeUTF8(data[(cp + 2)..<(cp + 2 + len)]) ?? ""
                     }
-                    promptCompletion = Wire.PromptCompletion(type: compType, selected: compSelected, anchorLine: compAnchorLine, anchorCol: compAnchorCol, candidates: candidates)
+                    var candidates: [Wire.PromptCompletion.Candidate] = []
+                    for _ in 0..<compCount {
+                        guard let name = try field(), let detail = try field(), let id = try field(), let tag = try field() else { break }
+                        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
+                        candidates.append(Wire.PromptCompletion.Candidate(name: name, detail: detail, id: id, tag: tag))
+                    }
+                    let note = candidates.count == compCount ? (try field() ?? "") : ""
+                    promptCompletion = Wire.PromptCompletion(type: compType, selected: compSelected, anchorLine: compAnchorLine, anchorCol: compAnchorCol, candidates: candidates, note: note)
                 }
 
             case 0x04: // Pending: same format as before (has_pending(1) [name_len(2) name summary_len(2) summary])

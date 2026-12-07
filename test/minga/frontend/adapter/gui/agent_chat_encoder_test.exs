@@ -244,8 +244,16 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
   end
 
   describe "prompt completion section" do
-    test "encodes slash candidates with names and descriptions" do
-      candidates = for i <- 1..25, do: {"candidate-#{i}.", "desc #{i}"}
+    test "encodes each candidate's name, detail, id and tag, then the note" do
+      candidates = [
+        %PromptCompletion.Candidate{
+          id: "macos/Sources/Views/Agent/AgentPromptView.swift",
+          name: "AgentPromptView.swift",
+          detail: "macos/Sources/Views/Agent",
+          tag: "open"
+        },
+        %PromptCompletion.Candidate{id: "help", name: "/help", detail: "Show help"}
+      ]
 
       binary =
         encode(%AgentChat{
@@ -253,33 +261,34 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
           prompt_completion: %PromptCompletion{
             type: :slash,
             candidates: candidates,
-            selected: 3,
+            selected: 1,
             anchor_line: 1,
-            anchor_col: 2
+            anchor_col: 2,
+            note: "+40 more"
           }
         })
 
-      <<1::8, type::8, selected::8, anchor_line::16, anchor_col::16, count::8, _rest::binary>> =
-        section!(binary, 0x07)
+      <<1::8, 1::8, 1::8, 1::16, 2::16, 2::8, rows::binary>> = section!(binary, 0x07)
 
-      assert type == 1
-      assert selected == 3
-      assert anchor_line == 1
-      assert anchor_col == 2
-      assert count == 25
+      assert decode_rows(rows, 2) == {
+               [
+                 {"AgentPromptView.swift", "macos/Sources/Views/Agent",
+                  "macos/Sources/Views/Agent/AgentPromptView.swift", "open"},
+                 {"/help", "Show help", "help", ""}
+               ],
+               "+40 more"
+             }
     end
 
-    test "encodes bare-name mention candidates with empty descriptions" do
+    test "a bare @ with nothing likely is visible with only its note" do
       binary =
         encode(%AgentChat{
           visible?: true,
-          prompt_completion: %PromptCompletion{type: :mention, candidates: ["alpha", "beta"]}
+          prompt_completion: %PromptCompletion{type: :mention, note: "Type to search files"}
         })
 
-      <<1::8, 0::8, 0::8, 0::16, 0::16, 2::8, nlen::16, name::binary-size(nlen), 0::16,
-        _rest::binary>> = section!(binary, 0x07)
-
-      assert name == "alpha"
+      assert section!(binary, 0x07) ==
+               <<1, 0, 0, 0::16, 0::16, 0, 20::16, "Type to search files">>
     end
 
     test "empty candidates encode as not visible" do
@@ -295,6 +304,17 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
     test "nil completion encodes as not visible" do
       assert section!(encode(%AgentChat{visible?: true}), 0x07) == <<0::8>>
     end
+  end
+
+  defp decode_rows(<<len::16, note::binary-size(len)>>, 0), do: {[], note}
+
+  defp decode_rows(
+         <<nlen::16, name::binary-size(nlen), dlen::16, detail::binary-size(dlen), ilen::16,
+           id::binary-size(ilen), tlen::16, tag::binary-size(tlen), rest::binary>>,
+         count
+       ) do
+    {rows, note} = decode_rows(rest, count - 1)
+    {[{name, detail, id, tag} | rows], note}
   end
 
   describe "pending approval section" do

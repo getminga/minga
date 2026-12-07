@@ -18,6 +18,23 @@ defmodule MingaAgent.Tools.DirectoryListing do
     |> format_visible_entries()
   end
 
+  @doc """
+  Lists the entries of the directory at `path` that its ignore rules keep, folders first with a trailing `/`, at most `limit` of them.
+
+  Returns the lines and how many entries the limit left out.
+  """
+  @spec top_level(String.t(), [String.t()], pos_integer()) :: {[String.t()], non_neg_integer()}
+  def top_level(path, entries, limit) when is_binary(path) and is_list(entries) and limit > 0 do
+    {visible, hidden} =
+      path
+      |> PathIgnore.filter_listing(entries, &Function.identity/1)
+      |> Enum.map(&filesystem_entry(path, &1))
+      |> sort_entries()
+      |> Enum.split(limit)
+
+    {Enum.map(visible, &format_entry/1), Enum.count(hidden)}
+  end
+
   @doc "Formats already-typed entries using bounded agent-friendly defaults."
   @spec format_entries([entry()]) :: String.t()
   def format_entries(entries) when is_list(entries) do

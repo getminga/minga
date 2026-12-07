@@ -24,6 +24,7 @@ nonisolated public enum SemanticItemSurface: UInt8, Equatable, Sendable {
     case commandCompletion = 4
     case timeline = 5
     case review = 6
+    case agentPromptCompletion = 7
 }
 
 /// Exact presented chrome targets that can request a BEAM-owned menu.

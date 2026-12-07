@@ -152,24 +152,26 @@ func (m Model) agentPanelHeight() int {
 
 func (m Model) renderAgentMainColumn(chat protocol.AgentChat, width int, budget int, empty bool) []string {
 	composer := m.renderAgentComposerWithLimit(chat, width, m.agentComposerBudget(chat, budget))
-	// Completion takes rows from the transcript, never from the composer or
-	// queue. Those surfaces retain their reported fit and pointer geometry.
-	available := budget - len(composer) - m.queueViewport.box.Height
-	note := m.questionQueueNote(chat.Question, width, available)
-	available -= len(note)
-	completion := m.renderAgentPromptCompletion(chat.Completion, width, questionCompletionBudget(chat, available))
+	// The completion popup floats: it is painted over the rows directly above
+	// the queue and composer and takes no rows from anything, so the transcript,
+	// question, queue and composer keep their size, position and fit.
+	above := budget - len(composer) - m.queueViewport.box.Height
+	completion := m.renderAgentPromptCompletion(chat.Completion, width, above)
 	if chat.Lifecycle != protocol.AgentChatConversation {
-		transcriptBudget := budget - len(composer) - len(completion)
+		transcriptBudget := budget - len(composer)
 		lines := m.renderAgentLifecycleNotice(chat, width, transcriptBudget)
 		lines = append(lines, m.renderAgentResidentTranscript(transcriptBudget-len(lines), width)...)
 		for len(lines) < transcriptBudget {
 			lines = append(lines, m.renderAgentBlankLine(width))
 		}
-		return append(append(lines, completion...), composer...)
+		return append(overlayBottom(lines, completion), composer...)
 	}
+	available := above
+	note := m.questionQueueNote(chat.Question, width, available)
+	available -= len(note)
 	lines := make([]string, 0, budget)
-	card := m.layoutQuestion(chat.Question, width, available-len(completion))
-	_, statusHeight, contentBudget, messageBudget := agentMainColumnBudgets(chat, len(composer), budget-m.queueViewport.box.Height-len(completion)-len(card.rows)-len(note))
+	card := m.layoutQuestion(chat.Question, width, available)
+	_, statusHeight, contentBudget, messageBudget := agentMainColumnBudgets(chat, len(composer), budget-m.queueViewport.box.Height-len(card.rows)-len(note))
 	messageCount := m.transcript.len()
 	sparse := chat.Question == nil && messageCount <= 1 && chat.Pending == "" && strings.TrimSpace(chat.Prompt) == ""
 	if chat.Pending != "" && len(lines) < contentBudget {
@@ -199,10 +201,21 @@ func (m Model) renderAgentMainColumn(chat protocol.AgentChat, width int, budget 
 		lines = append(lines, row.text)
 	}
 	lines = append(lines, note...)
-	lines = append(lines, completion...)
+	lines = overlayBottom(lines, completion)
 	lines = m.appendAgentQueue(lines)
 	lines = append(lines, composer...)
 	return takeLines(lines, budget)
+}
+
+// overlayBottom paints popup over the last rows of lines without changing how
+// many rows there are.
+func overlayBottom(lines, popup []string) []string {
+	if len(popup) == 0 {
+		return lines
+	}
+	start := max(len(lines)-len(popup), 0)
+	out := append([]string(nil), lines[:start]...)
+	return append(out, popup[len(popup)-(len(lines)-start):]...)
 }
 
 // renderAgentLifecycleNotice draws a non-conversation chat: a glyph and
@@ -289,14 +302,13 @@ func (m Model) agentTranscriptPageSize() int {
 	available := mainBudget - composerRows - m.queueViewport.box.Height
 	note := m.questionQueueNote(chat.Question, mainWidth, available)
 	available -= len(note)
-	completionRows := agentPromptCompletionRows(chat.Completion, questionCompletionBudget(chat, available))
 	if chat.Lifecycle != protocol.AgentChatConversation {
-		transcriptBudget := mainBudget - composerRows - completionRows
+		transcriptBudget := mainBudget - composerRows
 		notice := m.renderAgentLifecycleNotice(chat, mainWidth, transcriptBudget)
 		return max(transcriptBudget-len(notice), 1)
 	}
-	card := m.layoutQuestion(chat.Question, mainWidth, available-completionRows)
-	_, _, _, messageBudget := agentMainColumnBudgets(chat, composerRows, mainBudget-m.queueViewport.box.Height-completionRows-len(card.rows)-len(note))
+	card := m.layoutQuestion(chat.Question, mainWidth, available)
+	_, _, _, messageBudget := agentMainColumnBudgets(chat, composerRows, mainBudget-m.queueViewport.box.Height-len(card.rows)-len(note))
 	return max(messageBudget, 1)
 }
 

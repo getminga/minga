@@ -45,6 +45,8 @@ public struct AgentChatView: View {
         case startRemedy(AgentStartRemedy.Kind)
         case chatScrolledAwayFromBottom
         case chatReturnedToBottom
+        /// Accepts the composer completion row the BEAM named with this id, as Enter does.
+        case acceptPromptCompletion(id: String)
     }
 
     public init(
@@ -119,6 +121,7 @@ public struct AgentChatView: View {
                     case .abort(let target): .stopTurn(target)
                     case .resume(let target): .continueTurn(target)
                     case .attachments: .executeCommand(name: "agent_draft_attachments")
+                    case .acceptCompletion(let id): .acceptPromptCompletion(id: id)
                     }
                 }, maximumHeight: max(0, availableHeight - headerHeight))
                 .layoutPriority(state.question != nil ? 3 : (queue == nil ? 0 : 2))

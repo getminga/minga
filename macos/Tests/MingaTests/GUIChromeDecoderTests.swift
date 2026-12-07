@@ -2671,6 +2671,9 @@ struct GUIAgentChatDecoderTests {
         completion.append(1)
         appendString16(&completion, "write")
         appendString16(&completion, "run command")
+        appendString16(&completion, "write-id")
+        appendString16(&completion, "open")
+        appendString16(&completion, "+3 more")
         var data = buildChatData(status: 1, model: "claude", thinkingLevel: "high", prompt: "fix",
                                  promptLineCount: 4, promptCursorLine: 2, promptCursorCol: 5,
                                  promptVimMode: 1, promptVisibleRows: 3,
@@ -2707,7 +2710,8 @@ struct GUIAgentChatDecoderTests {
         #expect(promptCompletion?.anchorLine == 3)
         #expect(promptCompletion?.anchorCol == 7)
         #expect(promptCompletion?.candidates.first?.name == "write")
-        #expect(promptCompletion?.candidates.first?.description == "run command")
+        #expect(promptCompletion?.candidates.first == Wire.PromptCompletion.Candidate(name: "write", detail: "run command", id: "write-id", tag: "open"))
+        #expect(promptCompletion?.note == "+3 more")
     }
 
     @Test("A failed start decodes its reason, remedy, label, key hint, headline and draft note")

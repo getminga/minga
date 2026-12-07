@@ -149,6 +149,8 @@ defmodule Minga.Test.Storyboard.Session do
   A session that creates a reviewed file always gets a private project, even when the renderer supplies a fixed root.
 
   `:paste_draft?` is for text-grid checks only: paste the fixture composer's draft instead of sending one key per character.
+
+  `:project_inventory` scans the fixture project with the real file finder, as the app does, and waits until its file list is installed, for scenes that rank project files.
   """
   @spec start(keyword()) :: t()
   def start(opts \\ []) do
@@ -231,7 +233,7 @@ defmodule Minga.Test.Storyboard.Session do
     {command_opts, command_children} = git_command_registry(Keyword.get(opts, :git_status))
 
     {project_opts, project_children} =
-      if private_edit? or opts[:home_fixture] == true do
+      if private_edit? or opts[:home_fixture] == true or opts[:project_inventory] == true do
         isolated_project(root, Minga.Project.FileFind)
       else
         project_opts(
@@ -327,6 +329,7 @@ defmodule Minga.Test.Storyboard.Session do
     |> seed_lsp_replies(Keyword.get(opts, :lsp_replies))
     |> seed_recovery_problem(Keyword.get(opts, :recovery_problem))
     |> seed_file_picker(project_opts[:project_server], inventory)
+    |> await_project_inventory(project_opts[:project_server], opts[:project_inventory])
     |> seed_log_messages(Keyword.get(opts, :log_messages, []))
     |> open_start_file(Keyword.get(opts, :open, false))
   end
@@ -1000,6 +1003,25 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   @spec seed_file_picker(t(), pid() | nil, [String.t()] | nil) :: t()
+  # `project_inventory: true` scans the fixture project for real, as the app does, and waits for the file list.
+  @spec await_project_inventory(t(), GenServer.server() | nil, boolean() | nil) :: t()
+  defp await_project_inventory(session, project, true) do
+    EditorCase.wait_until(
+      session.ctx,
+      fn _state ->
+        match?(
+          %Minga.Project.WorkspaceSnapshot{rebuilding?: false, files: [_ | _]},
+          Minga.Project.snapshot(project)
+        )
+      end,
+      message: "expected the fixture project's file inventory"
+    )
+
+    session
+  end
+
+  defp await_project_inventory(session, _project, _no), do: session
+
   defp seed_file_picker(session, _project, nil), do: session
 
   defp seed_file_picker(%__MODULE__{ctx: ctx, root: root} = session, project, paths) do

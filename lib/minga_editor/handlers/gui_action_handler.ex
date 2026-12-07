@@ -1303,6 +1303,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     |> MingaEditor.KeyDispatch.refresh_command_completion()
   end
 
+  defp apply_semantic_target(state, %Target{}, :accept, {:agent_prompt_completion, index}),
+    do: AgentSubStates.accept_completion_at(state, index)
+
   defp apply_semantic_target(state, %Target{}, :navigate, {:timeline_entry, path, entry}),
     do: Commands.EditTimeline.navigate_to_entry(state, path, entry)
 

@@ -31,7 +31,14 @@ defmodule MingaEditor.Target do
           item_id: binary()
         }
 
-  @type surface :: :completion | :picker | :file_tree | :command_completion | :timeline | :review
+  @type surface ::
+          :completion
+          | :picker
+          | :file_tree
+          | :command_completion
+          | :timeline
+          | :review
+          | :agent_prompt_completion
   @type target ::
           {:tab, Tab.id()}
           | {:window, Window.id(), non_neg_integer()}
@@ -50,6 +57,7 @@ defmodule MingaEditor.Target do
           | {:quit_prompt, QuitPrompt.choice()}
           | {:timeline_entry, String.t(), EditTimeline.Entry.t()}
           | {:timeline_file, non_neg_integer(), String.t()}
+          | {:agent_prompt_completion, non_neg_integer()}
 
   @spec resolve(EditorState.t(), target()) :: {:ok, resolved()} | {:error, reason()}
   def resolve(state, {:tab, id}) do
@@ -203,6 +211,21 @@ defmodule MingaEditor.Target do
       found = Enum.find_value(timeline.entries, &find_timeline_entry(&1, id))
 
       if found, do: {:ok, found}, else: {:error, :not_found}
+    end
+  end
+
+  # The composer's completion has no source generation: a click names the
+  # candidate it inserts, which must still be offered to the focused composer.
+  def resolve(state, %__MODULE__{surface: :agent_prompt_completion, generation: 0, item_id: id}) do
+    case state.workspace.agent_ui.panel do
+      %{input_focused: true, mention_completion: %{candidates: candidates}} ->
+        case Enum.find_index(candidates, &(&1 == id)) do
+          nil -> {:error, :not_found}
+          index -> {:ok, {:agent_prompt_completion, index}}
+        end
+
+      _no_completion ->
+        {:error, :not_found}
     end
   end
 

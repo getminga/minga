@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/getminga/minga/go/internal/generated"
@@ -25,7 +27,10 @@ func decodedPromptCompletion(t *testing.T, kind, selected byte, candidatePrefix 
 			description = "OpenAI with a long description\nmore details"
 		}
 		section = appendString(section, description)
+		section = appendString(section, fmt.Sprintf("id-%02d", i))
+		section = appendString(section, "")
 	}
+	section = appendString(section, "")
 	packet := binary.BigEndian.AppendUint16([]byte{generated.OPGuiAgentChat, 1, 0x07}, uint16(len(section)))
 	cmd, err := protocol.DecodeCommand(append(packet, section...))
 	if err != nil {
@@ -57,6 +62,7 @@ func TestAgentPromptCompletionRendersCommittedSelectionAboveComposer(t *testing.
 				model = commitPrompt(t, model, chat, prompt, 800)
 			}
 			queueBox := model.queueViewport.box
+			pageSize := model.agentTranscriptPageSize()
 			before, _ := model.agentPromptPlacement()
 			beforeView := model.View()
 			beforeFit := model.agent.lastPromptFit
@@ -77,6 +83,9 @@ func TestAgentPromptCompletionRendersCommittedSelectionAboveComposer(t *testing.
 				menuBottom := composerTop - queueBox.Height
 				if model.queueViewport.box != queueBox {
 					t.Fatalf("completion changed queue geometry: %+v -> %+v", queueBox, model.queueViewport.box)
+				}
+				if model.agentTranscriptPageSize() != pageSize {
+					t.Fatalf("completion changed the transcript page: %d -> %d", pageSize, model.agentTranscriptPageSize())
 				}
 				for row := menuBottom; row <= controls+placement.border; row++ {
 					if lines[row] != oldLines[row] {
@@ -123,5 +132,81 @@ func TestAgentPromptCompletionRendersCommittedSelectionAboveComposer(t *testing.
 				t.Fatal("dismissed completion left candidate text on screen")
 			}
 		})
+	}
+}
+
+func mentionCompletionFixture() protocol.AgentPromptCompletion {
+	return protocol.AgentPromptCompletion{
+		Visible: true,
+		Candidates: []protocol.AgentPromptCandidate{
+			{Name: "AgentPromptView.swift", Description: "macos/Sources/Views/Agent/Composer/Popups", ID: "macos/Sources/Views/Agent/Composer/Popups/AgentPromptView.swift", Tag: "open"},
+			{Name: "agent/", Description: "lib/minga", ID: "lib/minga/agent/"},
+		},
+		Note: "+12 more",
+	}
+}
+
+func TestAgentPromptMentionRowLeadsWithTheNameAndShortensTheDirectoryInTheMiddle(t *testing.T) {
+	model := New(48, 12, make(chan []byte, 8))
+	line := ansi.Strip(model.renderAgentPromptCandidate(mentionCompletionFixture().Candidates[0], true, false, 48))
+	name := strings.Index(line, "AgentPromptView.swift")
+	if name < 0 || name > 3 {
+		t.Fatalf("file name does not lead the row: %q", line)
+	}
+	if !strings.Contains(line, "macos/") || !strings.Contains(line, "…") || !strings.Contains(line, "Popups") {
+		t.Fatalf("directory was not shortened in the middle: %q", line)
+	}
+	if !strings.HasSuffix(strings.TrimRight(line, " "), "open") || ansi.StringWidth(line) != 48 {
+		t.Fatalf("tag is not right-aligned within the row: %q", line)
+	}
+
+	narrow := ansi.Strip(model.renderAgentPromptCandidate(mentionCompletionFixture().Candidates[0], true, false, 26))
+	if !strings.Contains(narrow, "AgentPromptView.swift") || strings.Contains(narrow, "open") {
+		t.Fatalf("a narrow row must drop the directory and tag before the name: %q", narrow)
+	}
+}
+
+func TestAgentPromptCompletionFloatsOverTheTranscriptAndAcceptsClicks(t *testing.T) {
+	out := make(chan []byte, 64)
+	model := New(60, 24, out)
+	chat := protocol.AgentChat{Visible: true, Prompt: "@", PromptVisibleRows: 1, PromptVimMode: 1, InputFocused: true}
+	prompt := decodedPromptCommand(t, promptRows("@"), 0, 1, 0, 0, protocol.Selection{})
+	model = commitPrompt(t, model, chat, prompt, 800)
+	closed := strings.Split(ansi.Strip(model.View().Content), "\n")
+
+	chat.Completion = mentionCompletionFixture()
+	model = commitPrompt(t, model, chat, prompt, 800)
+	shown := model.View()
+	open := strings.Split(ansi.Strip(shown.Content), "\n")
+	if len(open) != len(closed) {
+		t.Fatalf("completion changed the frame height: %d -> %d", len(closed), len(open))
+	}
+	box := model.agentPromptCompletionBox()
+	if box.Height != 3 || !strings.Contains(open[box.Y+box.Height-1], "+12 more") {
+		t.Fatalf("popup is not two rows and its note above the composer: %+v\n%s", box, strings.Join(open, "\n"))
+	}
+	for row := range open {
+		if (row < box.Y || row >= box.Y+box.Height) && open[row] != closed[row] {
+			t.Fatalf("completion moved row %d outside its own rows: %q -> %q", row, closed[row], open[row])
+		}
+	}
+
+	drainOutboundPackets(out)
+	zone := model.zones.Get(agentPromptCompletionZoneID("lib/minga/agent/"))
+	if zone == nil {
+		t.Fatal("completion row has no click zone")
+	}
+	updated, _ := updateFromPublishedView(model, shown, tea.MouseClickMsg{X: zone.StartX + 1, Y: zone.StartY, Button: tea.MouseLeft})
+	_ = updated
+	want := protocol.EncodeGUISemanticItemActivate(7, 1, 0, []byte("lib/minga/agent/"))
+	packets := drainOutboundPackets(out)
+	found := false
+	for _, packet := range packets {
+		if bytes.Equal(packet, want) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("click did not accept the row: %x", packets)
 	}
 }
