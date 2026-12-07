@@ -84,7 +84,13 @@ defmodule MingaAgent.Session.ContextReservationTest do
                    @timeout
 
     assert text =~ "finished"
-    refute_receive {:task_turn_completed, ^session, "handle", _id, _result}, 200
+
+    # The turn has ended, so once the provider and then the session have handled everything sent to them,
+    # nothing is left that could settle the task a second time.
+    assert Session.editor_snapshot(session).status == :idle
+    :sys.get_state(Session.get_provider(session))
+    :sys.get_state(session)
+    refute_received {:task_turn_completed, ^session, "handle", _id, _result}
   end
 
   test "a compaction between tool rounds that fails still resumes once, on the history as it was",
@@ -123,7 +129,10 @@ defmodule MingaAgent.Session.ContextReservationTest do
              _other -> false
            end)
 
-    refute_receive {:transport_request, 3, _messages, _options}, 200
+    # Stop settles the held turn before it returns, so the session is idle and has asked for no resumed request.
+    assert Session.editor_snapshot(session).status == :idle
+    :sys.get_state(Session.get_provider(session))
+    refute_received {:transport_request, 3, _messages, _options}
     assert File.read!(Path.join(context.project, "effect.txt")) == "written\n"
   end
 
