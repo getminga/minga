@@ -159,13 +159,26 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	left := m.renderModelineCluster(fitted.left)
 	right := pending + m.renderModelineCluster(fitted.right) + more
 	available := max(m.width-2*inset-lipgloss.Width(left)-lipgloss.Width(right), 0)
-	leadingGap := echoGap
-	room := max(available-2*leadingGap, 0)
+	leadingGap, trailingGap := echoGap, echoGap
+	if left == "" {
+		leadingGap = 0
+	}
+	if right == "" {
+		trailingGap = 0
+	}
+	room := max(available-leadingGap-trailingGap, 0)
+	// Plain echo text can use the trailing boundary's extra cell before clipping.
+	// Keep the leading boundary distinct from the persistent facts.
+	if !hoverCue && noticeMinimum == 0 && lipgloss.Width(message) > room {
+		trailingGap = min(trailingGap, modelineSegmentGap.cols())
+		room = max(available-leadingGap-trailingGap, 0)
+	}
 	// Keep the original minimum recovery route even when wider boundaries
 	// cannot coexist with the protected facts and More.
 	if noticeMinimum > 0 && room < ansi.StringWidth(noticeDetailsLabel) {
-		leadingGap = modelineSegmentGap.cols()
-		room = max(available-2*leadingGap, 0)
+		leadingGap = min(leadingGap, modelineSegmentGap.cols())
+		trailingGap = min(trailingGap, modelineSegmentGap.cols())
+		room = max(available-leadingGap-trailingGap, 0)
 	}
 	if lipgloss.Width(message) > room {
 		if hoverCue {
