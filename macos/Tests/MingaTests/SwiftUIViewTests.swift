@@ -1459,9 +1459,11 @@ struct AgentChatViewTests {
         let card = try body.find(AgentApprovalCard.self)
         let buttons = card.findAll(ViewType.Button.self)
         let titles = buttons.compactMap { try? $0.labelView().text().string() }
-        // The labels are drawn verbatim, backticks included, in the BEAM's order.
-        #expect(titles == ["[y] Approve once", "[l] Trust `gh pr view` with network for this session", "[a] Always for this project", "[n] Deny"])
-        for button in buttons { try button.tap() }
+        // The labels are drawn verbatim, backticks included, in the BEAM's order. The card offers them as a row and as a
+        // column (`ViewThatFits`), and the inspector sees both, so each layout must carry the same four, in that order.
+        let expected = ["[y] Approve once", "[l] Trust `gh pr view` with network for this session", "[a] Always for this project", "[n] Deny"]
+        #expect(titles == expected + expected)
+        for button in buttons.prefix(expected.count) { try button.tap() }
 
         #expect(spy.actions == [
             .agentToolApproval(sessionId: "session-a", requestId: "request-a", toolCallId: "call-1", decision: .approve),
