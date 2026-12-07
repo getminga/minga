@@ -341,6 +341,27 @@ defmodule MingaAgent.Session.PortableHistory do
     do:
       "This conversation has an incomplete tool exchange. Reconcile the outstanding tool results before changing models."
 
+  @doc """
+  Converts the history `reader` reads (`view/2`) for a route without an exact replay contract.
+
+  A provider compaction `reader` can read is passed through as stored, with the items it replays; every other message is converted as `convert/2` converts it. A provider compaction `reader` cannot read is not in its view, so it never refuses the history: the reader gets the newest portable summary and the raw history after it instead.
+  """
+  @spec convert_for_reader([Message.t()], ModelSelection.t(), file_policy()) ::
+          {:ok, [Message.t()]} | {:error, error()}
+  def convert_for_reader(messages, %ModelSelection{} = reader, file_policy) do
+    viewed = view(messages, reader)
+
+    case Enum.split_while(viewed, &(not native_compaction?(&1))) do
+      {portable, []} ->
+        with {:ok, converted, _counts} <- convert(portable, file_policy), do: {:ok, converted}
+
+      {before, [compaction | rest]} ->
+        with {:ok, before, _counts} <- convert(before, file_policy),
+             {:ok, rest, _counts} <- convert(rest, file_policy),
+             do: {:ok, before ++ [compaction | rest]}
+    end
+  end
+
   @doc "Converts history and maps each old message boundary to its converted message count."
   @spec convert([Message.t()], file_policy()) ::
           {:ok, [Message.t()], counts()} | {:error, error()}

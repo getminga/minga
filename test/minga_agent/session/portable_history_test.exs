@@ -278,6 +278,26 @@ defmodule MingaAgent.Session.PortableHistoryTest do
       assert PortableHistory.view(history, ctx.anthropic) == [hd(history), between, last]
     end
 
+    test "a route without exact replay converts what it reads and replays a compaction it can read",
+         ctx do
+      ask = Context.user("fix the parser")
+      answer = PortableHistory.stamp(Context.assistant("fixed"), ctx.codex)
+      compacted = provider_compaction(ctx.codex)
+      later = Context.user("now the tests")
+      history = [ask, answer, compacted, later]
+
+      # The same route keeps the payload and its replay items exactly as stored.
+      assert {:ok, [^compacted, ^later]} =
+               PortableHistory.convert_for_reader(history, ctx.codex, :retain)
+
+      # Another provider is not refused: it reads the raw history without the payload.
+      assert {:ok, [^ask, converted, ^later]} =
+               PortableHistory.convert_for_reader(history, ctx.anthropic, :retain)
+
+      assert converted.content == answer.content
+      refute PortableHistory.native_compaction?(converted)
+    end
+
     test "a tool loop continued on a new model cannot keep thinking on", ctx do
       call = ToolCall.new("call-1", "read_file", ~s({"path":"a.txt"}))
       result = Context.tool_result_message("read_file", call.id, "contents", %{is_error: false})

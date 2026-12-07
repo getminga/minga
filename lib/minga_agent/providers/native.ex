@@ -808,15 +808,22 @@ defmodule MingaAgent.Providers.Native do
   defp validate_file_capability(_selection, messages),
     do: ReqLLM.Provider.Defaults.validate_image_only_attachments(Context.new(messages))
 
-  @spec validate_retained_history(Prefix.t(), [ReqLLM.Message.t()]) :: :ok | {:error, String.t()}
-  defp validate_retained_history(%Prefix{identity: %{native_contract: :unknown}}, messages) do
-    case PortableHistory.convert(messages, :retain) do
-      {:ok, _portable, _counts} -> :ok
+  # Only the history the new model reads must convert: a provider compaction it cannot read is
+  # left out, and it reads the portable summary and raw history kept beside it instead.
+  @spec validate_retained_history(Prefix.t(), ModelSelection.t(), [ReqLLM.Message.t()]) ::
+          :ok | {:error, String.t()}
+  defp validate_retained_history(
+         %Prefix{identity: %{native_contract: :unknown}},
+         selection,
+         messages
+       ) do
+    case PortableHistory.convert_for_reader(messages, selection, :retain) do
+      {:ok, _portable} -> :ok
       {:error, reason} -> {:error, PortableHistory.message(reason)}
     end
   end
 
-  defp validate_retained_history(_prefix, _messages), do: :ok
+  defp validate_retained_history(_prefix, _selection, _messages), do: :ok
 
   @impl GenServer
   def handle_call({:send_prompt, %Request{} = request}, _from, state) do
@@ -901,7 +908,7 @@ defmodule MingaAgent.Providers.Native do
       with :ok <- validate_tool_capability(preview.selection, preview.prefix.schemas),
            :ok <- validate_video_capability(preview.selection, messages),
            :ok <- validate_file_capability(preview.selection, messages) do
-        validate_retained_history(preview.prefix, messages)
+        validate_retained_history(preview.prefix, preview.selection, messages)
       end
 
     {:reply, result, state}
@@ -1198,7 +1205,8 @@ defmodule MingaAgent.Providers.Native do
       provider_pid: self(),
       request: request,
       generation: ExecutionState.next_generation(state.execution),
-      history_projection: portable_request_history(request, state.prefix_candidate),
+      history_projection:
+        portable_request_history(request, state.prefix_candidate, state.selection),
       session_pid: state.subscriber,
       selection: state.selection,
       config: state.config,
@@ -2016,20 +2024,28 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec portable_request_history(Request.t(), Prefix.t() | :unknown) ::
+  # The retained history is replaced by what this route reads of it, converted; a provider
+  # compaction it can read is replayed as stored.
+  @spec portable_request_history(Request.t(), Prefix.t() | :unknown, ModelSelection.t()) ::
           :unchanged | {:ok, non_neg_integer(), [ReqLLM.Message.t()]} | {:error, term()}
-  defp portable_request_history(%Request{messages: messages}, %Prefix{
-         identity: %{native_contract: :unknown}
-       }) do
+  defp portable_request_history(
+         %Request{messages: messages},
+         %Prefix{identity: %{native_contract: :unknown}},
+         selection
+       ) do
     retained_count = length(messages) - length(request_input(messages))
 
-    case PortableHistory.convert(Enum.take(messages, retained_count), :retain) do
-      {:ok, portable, _counts} -> {:ok, retained_count, portable}
+    case PortableHistory.convert_for_reader(
+           Enum.take(messages, retained_count),
+           selection,
+           :retain
+         ) do
+      {:ok, portable} -> {:ok, retained_count, portable}
       {:error, reason} -> {:error, {:portable_history_incompatible, reason}}
     end
   end
 
-  defp portable_request_history(_request, _current_prefix), do: :unchanged
+  defp portable_request_history(_request, _current_prefix, _selection), do: :unchanged
 
   # What the request adds to the retained history: the new prompt, or, for a request that resumes
   # a task from completed tool results, the tool round it continues.
