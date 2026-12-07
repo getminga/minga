@@ -50,17 +50,6 @@ defmodule MingaAgent.FileMention do
 
   @max_candidates 50
   @max_file_size 256 * 1024
-  @max_image_size 5 * 1024 * 1024
-
-  @image_extensions ~w(.png .jpg .jpeg .gif .webp)
-
-  @image_media_types %{
-    ".png" => "image/png",
-    ".jpg" => "image/jpeg",
-    ".jpeg" => "image/jpeg",
-    ".gif" => "image/gif",
-    ".webp" => "image/webp"
-  }
 
   # ── Extraction ──────────────────────────────────────────────────────────────
 
@@ -201,10 +190,7 @@ defmodule MingaAgent.FileMention do
 
   @doc "Returns true if the path has an image file extension."
   @spec image_path?(String.t()) :: boolean()
-  def image_path?(path) do
-    ext = path |> Path.extname() |> String.downcase()
-    ext in @image_extensions
-  end
+  def image_path?(path), do: MingaAgent.ImageInput.image_path?(path)
 
   @spec resolve_all([mention()], String.t(), Root.t()) ::
           {:ok, String.t()} | {:ok, [ContentPart.t()]} | {:error, String.t()}
@@ -332,27 +318,22 @@ defmodule MingaAgent.FileMention do
   @spec read_image_safe(String.t()) ::
           {:ok, {:image, binary(), String.t(), non_neg_integer()}} | {:error, String.t()}
   defp read_image_safe(path) do
-    ext = path |> Path.extname() |> String.downcase()
-    media_type = Map.get(@image_media_types, ext, "image/png")
+    case MingaAgent.ImageInput.read(path) do
+      {:ok, image} ->
+        {:ok, {:image, image.bytes, image.media_type, image.byte_size}}
 
-    case File.stat(path) do
-      {:ok, %{type: :regular, size: size}} when size > @max_image_size ->
-        {:error, "image too large (#{div(size, 1024)}KB, max #{div(@max_image_size, 1024)}KB)"}
+      {:error, {:too_large, size}} ->
+        max = MingaAgent.ImageInput.max_bytes()
+        {:error, "image too large (#{div(size, 1024)}KB, max #{div(max, 1024)}KB)"}
 
-      {:ok, %{type: :regular, size: size}} ->
-        case File.read(path) do
-          {:ok, data} -> {:ok, {:image, data, media_type, size}}
-          {:error, reason} -> {:error, "#{reason}"}
-        end
+      {:error, :unsupported} ->
+        {:error, "not a PNG, JPEG, GIF or WebP image"}
 
-      {:ok, %{type: type}} ->
-        {:error, "not a regular file (#{type})"}
-
-      {:error, :enoent} ->
+      {:error, :not_found} ->
         {:error, "file not found"}
 
-      {:error, reason} ->
-        {:error, "#{reason}"}
+      {:error, {:unreadable, reason}} ->
+        {:error, reason}
     end
   end
 
