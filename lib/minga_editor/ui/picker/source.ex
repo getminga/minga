@@ -170,7 +170,8 @@ defmodule MingaEditor.UI.Picker.Source do
   @type fetch_meta :: %{
           optional(:status) => String.t(),
           optional(:project_search) =>
-            {Minga.Project.Root.t(), Minga.Project.ProjectSearch.coverage()},
+            {Minga.Project.Root.t(), Minga.Project.ProjectSearch.coverage(),
+             Minga.Project.ProjectSearch.searched_files()},
           optional(:model_discovery) => {pid(), MingaAgent.ModelDiscovery.token()},
           optional(:remote_model_revision) => {pid(), pos_integer() | nil},
           optional(:extension_page) => MingaEditor.UI.Picker.PublicSource.page()

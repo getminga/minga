@@ -37,7 +37,7 @@ type chromeView struct {
 	pickerBody, pickerPreview          *gtk.Box
 	pickerPanel, pickerRows            *gtk.Box
 	pickerHeading, pickerQuery         *gtk.Label
-	pickerDetail                       *gtk.Label
+	pickerDetail, pickerHints          *gtk.Label
 	pickerGeneration                   uint32
 	output                             *outputView
 	tasks                              *tasksView
@@ -166,7 +166,7 @@ func (f *frontend) publishChrome() {
 			f.removeModal(ui.pickerRoot)
 			ui.pickerRoot, ui.pickerBackdrop = nil, nil
 			ui.pickerPanel, ui.pickerBody, ui.pickerRows, ui.pickerPreview = nil, nil, nil, nil
-			ui.pickerHeading, ui.pickerQuery, ui.pickerDetail = nil, nil, nil
+			ui.pickerHeading, ui.pickerQuery, ui.pickerDetail, ui.pickerHints = nil, nil, nil, nil
 		}
 		ui.fit = protocol.PickerFit{}
 	}
@@ -216,6 +216,9 @@ func (f *frontend) applyChromeTheme() {
 .minga-popover .muted { opacity: 0.72; }
 .minga-popover .picker-status { background-color: alpha(currentColor, 0.12); border-radius: 4px; padding: 0 5px; }
 .minga-popover .picker-preview { box-shadow: inset 0 0 0 1px alpha(currentColor, 0.15); }
+.minga-picker-steps { background: transparent; color: inherit; }
+.minga-picker-steps row { padding: 0; color: inherit; border-left: 3px solid transparent; }
+.minga-picker-steps row:selected { color: inherit; background-color: alpha(currentColor, 0.19); border-left-color: #%06x; }
 .minga-output button { min-height: 0; padding-top: 2px; padding-bottom: 2px; }
 .minga-output-list { background: transparent; color: inherit; }
 .minga-output-list row { padding: 0; }
@@ -250,7 +253,7 @@ func (f *frontend) applyChromeTheme() {
 .minga-file-tree-list .tree-untracked { color: #%06x; }
 .minga-file-tree-list .tree-guides { color: #%06x; font-family: monospace; }
 .minga-file-tree-list button { padding: 2px 4px; border-radius: 4px; }
-.minga-file-tree-list entry { min-height: 0; padding: 2px 4px; }`, bg, fg, popBG, popFG, question,
+.minga-file-tree-list entry { min-height: 0; padding: 2px 4px; }`, bg, fg, popBG, popFG, locations[0], question,
 		locations[0], locations[0], locations[1], locations[2], locations[1], locations[2], locations[0],
 		treeColors[0], treeColors[1], treeColors[2], treeColors[11], treeColors[3], treeColors[4],
 		treeColors[5], treeColors[6], treeColors[7], treeColors[8], treeColors[9], treeColors[10], treeColors[12]))
@@ -550,8 +553,15 @@ func (f *frontend) mountPicker() {
 	ui.pickerHeading.AddCSSClass("heading")
 	// Query and IM preedit are presentation only. Edits go to the BEAM.
 	ui.pickerQuery.SetFocusable(true)
+	ui.pickerQuery.SetEllipsize(pango.EllipsizeStart)
+	ui.pickerDetail.SetSingleLineMode(false)
+	ui.pickerDetail.SetWrap(true)
+	ui.pickerDetail.SetWrapMode(pango.WrapWordChar)
+	ui.pickerDetail.SetEllipsize(pango.EllipsizeNone)
+	ui.pickerDetail.SetMaxWidthChars(72)
 	for _, line := range []*gtk.Label{ui.pickerHeading, ui.pickerQuery, ui.pickerDetail} {
 		line.SetMarginStart(chromeInset)
+		line.SetMarginEnd(chromeInset)
 		ui.pickerPanel.Append(line)
 	}
 	ui.pickerBody = gtk.NewBox(gtk.OrientationHorizontal, 0)
@@ -563,6 +573,12 @@ func (f *frontend) mountPicker() {
 	ui.pickerBody.Append(ui.pickerRows)
 	ui.pickerBody.Append(ui.pickerPreview)
 	ui.pickerPanel.Append(ui.pickerBody)
+	ui.pickerHints = label("")
+	ui.pickerHints.AddCSSClass("muted")
+	ui.pickerHints.SetXAlign(1)
+	ui.pickerHints.SetMarginStart(chromeInset)
+	ui.pickerHints.SetMarginEnd(chromeInset)
+	ui.pickerPanel.Append(ui.pickerHints)
 	wheel := gtk.NewEventControllerScroll(gtk.EventControllerScrollBothAxes | gtk.EventControllerScrollDiscrete)
 	wheel.ConnectScroll(func(_, dy float64) bool {
 		f.scrollPicker(int(dy), wireModifiers(wheel.CurrentEventState()))
@@ -669,15 +685,32 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	ui.pickerQuery.SetVisible(!picker.ListKeys)
 	detail := picker.LoadError
 	if picker.Empty != nil {
-		detail = controlText(picker.Empty.Title, picker.Empty.Why)
+		detail = picker.Empty.Title
+		if picker.Empty.Why != "" {
+			detail += "\n" + picker.Empty.Why
+		}
 	}
 	ui.pickerDetail.SetLabel(detail)
 	ui.pickerDetail.SetVisible(detail != "")
-	_, headingHeight, _, _ := ui.pickerHeading.Measure(gtk.OrientationVertical, -1)
-	_, queryHeight, _, _ := ui.pickerQuery.Measure(gtk.OrientationVertical, -1)
-	_, detailHeight, _, _ := ui.pickerDetail.Measure(gtk.OrientationVertical, -1)
-	rowHeight := max(listingRowHeight, headingHeight, queryHeight, detailHeight)
-	topHeight := headingHeight + queryHeight + detailHeight
+	var hints []string
+	if picker.Empty != nil {
+		for _, hint := range picker.Hints {
+			hints = append(hints, hint.Keys+" "+hint.Word)
+		}
+	}
+	ui.pickerHints.SetLabel(controlText(hints...))
+	ui.pickerHints.SetVisible(len(hints) != 0)
+	width := min(680, w)
+	if picker.Presentation == protocol.PickerSwitcher {
+		width = f.width
+	}
+	contentWidth := max(width-2*chromeInset, 1)
+	_, headingHeight, _, _ := ui.pickerHeading.Measure(gtk.OrientationVertical, contentWidth)
+	_, queryHeight, _, _ := ui.pickerQuery.Measure(gtk.OrientationVertical, contentWidth)
+	_, detailHeight, _, _ := ui.pickerDetail.Measure(gtk.OrientationVertical, contentWidth)
+	_, hintsHeight, _, _ := ui.pickerHints.Measure(gtk.OrientationVertical, contentWidth)
+	rowHeight := max(listingRowHeight, headingHeight, queryHeight)
+	topHeight := headingHeight + queryHeight + detailHeight + hintsHeight
 	bottom := max(0, f.height-f.nativeFooterHeight())
 	available := h
 	if picker.Presentation == protocol.PickerSwitcher {
@@ -692,10 +725,6 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 			topHeight -= headingHeight
 		}
 	}
-	width := min(680, w)
-	if picker.Presentation == protocol.PickerSwitcher {
-		width = f.width
-	}
 	budget := min(maxPickerRows, max(0, available-topHeight)/rowHeight)
 	preview := f.scene.chrome[generated.OPGuiPickerPreview].Preview
 	budget, previewRows, split := pickerPreviewFit(picker, preview, width, budget)
@@ -705,20 +734,53 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	for child := ui.pickerRows.FirstChild(); child != nil; child = ui.pickerRows.FirstChild() {
 		ui.pickerRows.Remove(child)
 	}
+	var steps *gtk.ListBox
+	if picker.Empty != nil {
+		steps = gtk.NewListBox()
+		steps.AddCSSClass("minga-picker-steps")
+		steps.SetSelectionMode(gtk.SelectionSingle)
+		steps.SetFocusOnClick(false)
+		nativeAccessibleName(steps, picker.Title+" choices")
+		ui.pickerRows.Append(steps)
+	}
 	for index := start; index < end; index++ {
 		item := picker.Items[index]
 		id := item.ActivationID
+		var header *gtk.Box
 		if headers {
 			group, subgroup := pickerHeaders(picker.Items, index, start)
-			appendPickerHeader(ui.pickerRows, group, "heading", rowHeight, chromeInset)
-			appendPickerHeader(ui.pickerRows, subgroup, "muted", rowHeight, chromeInset*2)
+			parent := ui.pickerRows
+			if steps != nil && (group != "" || subgroup != "") {
+				header = gtk.NewBox(gtk.OrientationVertical, 0)
+				parent = header
+			}
+			appendPickerHeader(parent, group, "heading", rowHeight, chromeInset)
+			appendPickerHeader(parent, subgroup, "muted", rowHeight, chromeInset*2)
 		}
 		button := gtk.NewButton()
-		button.SetChild(f.pickerItemLabels(item))
+		button.SetChild(f.pickerItemLabels(item, picker.Empty != nil))
 		button.SetFocusOnClick(false)
 		button.SetTooltipText(item.Annotation)
 		button.ConnectClicked(func() { f.activatePickerItem(generation, revision, id) })
 		button.SetSizeRequest(-1, rowHeight)
+		if steps != nil {
+			name := controlText(item.Label, item.Description, item.Annotation)
+			nativeAccessibleName(button, name)
+			entry := gtk.NewListBoxRow()
+			entry.SetActivatable(false)
+			entry.SetFocusable(false)
+			entry.SetFocusOnClick(false)
+			entry.SetChild(button)
+			nativeAccessibleName(entry, name)
+			steps.Append(entry)
+			if header != nil {
+				entry.SetHeader(header)
+			}
+			if index == selected {
+				steps.SelectRow(entry)
+			}
+			continue
+		}
 		if index == selected {
 			button.AddCSSClass("selected")
 		}
@@ -750,7 +812,7 @@ func (f *frontend) activatePickerItem(generation, revision, id uint32) {
 	}
 }
 
-func (f *frontend) pickerItemLabels(item protocol.PickerItem) *gtk.Box {
+func (f *frontend) pickerItemLabels(item protocol.PickerItem, nextStep bool) *gtk.Box {
 	row := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
 	name := label(item.Label)
 	if item.Active {
@@ -774,6 +836,9 @@ func (f *frontend) pickerItemLabels(item protocol.PickerItem) *gtk.Box {
 		annotation := label(item.Annotation)
 		annotation.SetXAlign(1)
 		annotation.SetMaxWidthChars(16)
+		if nextStep {
+			annotation.SetEllipsize(pango.EllipsizeNone)
+		}
 		annotation.AddCSSClass("muted")
 		row.Append(annotation)
 	}

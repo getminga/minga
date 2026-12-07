@@ -176,6 +176,23 @@ defmodule Minga.Test.Storyboard.Session do
     Enum.each(Keyword.get(opts, :empty_dirs, []), &File.mkdir_p!(Path.join(root, &1)))
     inventory = Keyword.get(opts, :file_picker_inventory)
 
+    for {relative, text} <- Keyword.get(opts, :project_search_files, []) do
+      path = Path.join(root, relative)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+    end
+
+    case opts[:project_search_result] do
+      {matches, coverage, count} ->
+        :ok = Minga.Test.ProjectSearchStub.set_results(root, matches, coverage, count)
+
+      results when is_map(results) ->
+        :ok = Minga.Test.ProjectSearchStub.set_query_results(root, results)
+
+      nil ->
+        :ok
+    end
+
     child_id = make_ref()
     parser = Keyword.get_lazy(opts, :parser_manager, &shared_parser!/0)
 

@@ -22,7 +22,8 @@ defmodule Minga.Keymap.Scope.Picker do
     do:
       PromptKeys.picker_trie(
         split: Keyword.get(context, :picker_split, false),
-        pin: Keyword.get(context, :picker_pin, false)
+        pin: Keyword.get(context, :picker_pin, false),
+        complete: Keyword.get(context, :picker_complete, true)
       )
 
   def keymap(:normal, _context), do: PromptKeys.picker_list_trie()

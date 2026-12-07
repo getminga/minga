@@ -217,5 +217,8 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
   defp fetch_identity(WorkspaceSymbolSource, %Context{} = context),
     do: WorkspaceSymbolSource.fetch_identity(context)
 
+  defp fetch_identity(MingaEditor.UI.Picker.ProjectSearchSource, %Context{} = context),
+    do: MingaEditor.UI.Picker.ProjectSearchSource.fetch_identity(context)
+
   defp fetch_identity(_source, %Context{}), do: nil
 end
