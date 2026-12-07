@@ -73,6 +73,77 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     end
   end
 
+  test "the notice action projection does not read the source buffer while rendering" do
+    session = Registry.drive("code.actions.none", rendering: :enabled)
+
+    try do
+      buffer = active_window_buffer(session.ctx)
+      state = editor_state(session.ctx)
+      [action] = Session.model(session).ui.status_bar.data.message_actions
+
+      :ok = :sys.suspend(buffer)
+
+      try do
+        assert Data.notice_actions(state) == [action]
+      after
+        :ok = :sys.resume(buffer)
+      end
+    after
+      Session.stop(session)
+    end
+  end
+
+  test "cursor-moving scroll retires direct offers and rejects inspected offers" do
+    for scenario <- ["code.actions.none", "code.references.none"],
+        path <- [:direct, :inspected] do
+      session = Registry.drive(scenario, rendering: :enabled)
+
+      try do
+        buffer = active_window_buffer(session.ctx)
+        [action] = Session.model(session).ui.status_bar.data.message_actions
+        original = Buffer.cursor(buffer)
+
+        session =
+          if path == :inspected do
+            opened =
+              Session.click(
+                session,
+                {:gui_action, {:execute_command, "notice_details:" <> action.id}}
+              )
+
+            assert Session.model(opened).ui.picker.visible?
+            opened
+          else
+            session
+          end
+
+        session = Session.click(session, {:gui_action, {:execute_command, "half_page_down"}})
+        cursor = Buffer.cursor(buffer)
+        refute cursor == original
+        assert Session.model(session).ui.status_bar.data.message_actions == []
+
+        session =
+          case path do
+            :direct ->
+              Session.click(session, {:gui_action, {:execute_command, action.id}})
+
+            :inspected ->
+              assert Session.model(session).ui.picker.visible?
+              Session.press(session, "↩")
+          end
+
+        assert Buffer.cursor(buffer) == cursor
+        refute_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition", _}
+
+        assert editor_state(session.ctx).shell_runtime.state
+               |> MingaEditor.Shell.Traditional.State.inline_asks()
+               |> MingaEditor.State.InlineAsk.active(buffer) == nil
+      after
+        Session.stop(session)
+      end
+    end
+  end
+
   test "old empty reference and action offers cannot run after moving the source cursor" do
     for scenario <- ["code.actions.none", "code.references.none"], move <- [:key, :pointer] do
       session = Registry.drive(scenario, rendering: :enabled)

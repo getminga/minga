@@ -122,9 +122,9 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
 
   def source_current?(
         %{workspace: %{buffers: %{active: buffer}}} = state,
-        {buffer, version, cursor, tab_id}
+        {buffer, version, cursor, _tab_id} = source
       ) do
-    if active_tab_id(state) == tab_id do
+    if source_identity_current?(state, source) do
       context = Buffer.cursor_context(buffer)
       context.version == version and CursorContext.position(context) == cursor
     else
@@ -135,6 +135,43 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   end
 
   def source_current?(_state, _source), do: false
+
+  @doc "Checks only the source identity already held by the editor, without reading the buffer."
+  @spec source_identity_current?(EditorState.t() | map(), Notice.action_source() | nil) ::
+          boolean()
+  def source_identity_current?(_state, nil), do: true
+
+  def source_identity_current?(
+        %{workspace: %{buffers: %{active: buffer}}} = state,
+        {buffer, _version, _cursor, tab_id}
+      ),
+      do: active_tab_id(state) == tab_id
+
+  def source_identity_current?(_state, _source), do: false
+
+  @doc "Retires a sourced notice after an input action changes its buffer, cursor or tab."
+  @spec reconcile_source(EditorState.t()) :: EditorState.t()
+  def reconcile_source(
+        %{shell_runtime: %{state: %{notice: %Notice{action_source: source}}}} = state
+      )
+      when not is_nil(source) do
+    if source_current?(state, source), do: state, else: dismiss(state)
+  end
+
+  def reconcile_source(state), do: state
+
+  @doc "Retires a notice when a buffer change advances past its captured revision."
+  @spec source_edited(EditorState.t(), pid(), non_neg_integer() | nil) :: EditorState.t()
+  def source_edited(
+        %{shell_runtime: %{state: %{notice: %Notice{action_source: {buffer, shown, _, _}}}}} =
+          state,
+        buffer,
+        version
+      )
+      when is_integer(version) and version > shown,
+      do: dismiss(state)
+
+  def source_edited(state, _buffer, _version), do: state
 
   @spec active_tab_id(EditorState.t()) :: MingaEditor.State.Tab.id() | nil
   defp active_tab_id(state) do

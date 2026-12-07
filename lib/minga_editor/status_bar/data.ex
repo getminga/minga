@@ -561,7 +561,7 @@ defmodule MingaEditor.StatusBar.Data do
   def notice_actions(
         %{shell_runtime: %{state: %{notice: %Notice{actions: [_ | _]} = notice}}} = state
       ) do
-    if NoticeWorkflow.source_current?(state, notice.action_source) do
+    if NoticeWorkflow.source_identity_current?(state, notice.action_source) do
       keymap = keymap_server(state)
       hints? = key_hints?(state)
 

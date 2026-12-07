@@ -13,6 +13,12 @@ defmodule MingaEditor.State.TabSwitchTest do
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias MingaEditor.Handlers.LspEventHandler
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
+  alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.StatusBar.Data
+  alias MingaEditor.UI.Picker.NoticeSource
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Feedback
@@ -362,6 +368,36 @@ defmodule MingaEditor.State.TabSwitchTest do
       tb = new_state.shell_runtime.state.tab_bar
       tab1 = TabBar.get(tb, 1)
       assert tab1.context.buffers.active == buf1
+    end
+
+    test "a tab-bar switch invalidates direct and inspected recovery even on the same buffer" do
+      {state, buf, _other} = state_with_two_file_tabs()
+      tb = state.shell_runtime.state.tab_bar
+      target = Enum.find(tb.tabs, &(&1.id != tb.active_id))
+      tb = TabBar.update_context(tb, target.id, Context.snapshot(state.workspace))
+      shell = TraditionalState.install_tab_bar(Runtime.state(state.shell_runtime), tb)
+
+      state = %{
+        state
+        | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell)
+      }
+
+      source = NoticeWorkflow.current_source(state)
+      actions = EmptyStateBuilder.next_steps([{:goto_definition, "go to definition"}])
+      state = NoticeWorkflow.publish(state, "No references here", actions, source)
+      [action] = Data.notice_actions(state)
+      assert NoticeWorkflow.presented_action(state, action.id)
+      assert {:ok, captured, inspected} = NoticeWorkflow.capture_presented(state, action.id)
+      %{rows: [item]} = NoticeSource.empty(%{context: captured, query: "", total: 0})
+
+      for original <- [state, inspected] do
+        {switched, {:switched, _}} = EditorState.switch_tab(original, target.id)
+        assert switched.workspace.buffers.active == buf
+        assert Data.notice_actions(switched) == []
+        assert NoticeWorkflow.presented_action(switched, action.id) == nil
+        assert NoticeWorkflow.open_inspection(switched, captured) == :stale
+        assert NoticeSource.on_select(item, switched) == switched
+      end
     end
 
     test "a tab switch shows the parser's fold ranges of the buffer it shows at once, without a parse" do
