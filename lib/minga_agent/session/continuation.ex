@@ -350,58 +350,60 @@ defmodule MingaAgent.Session.Continuation do
 
   defp transition_reason(_epoch_id, _candidate), do: :native_identity_changed
 
-  @doc "Hands completed active history to a new model without provider-private replay state."
-  @spec change_model_prefix(t(), Prefix.t(), PortableHistory.file_policy()) ::
-          {:ok, :applied, t()} | {:error, term()}
-  def change_model_prefix(continuation, candidate, file_policy \\ :reject)
+  @doc """
+  Hands completed history to a new model's prefix.
 
-  def change_model_prefix(%__MODULE__{active_request: %Request{}}, %Prefix{}, _file_policy),
+  Only the instructions change. The messages stay exactly as stored, because each request converts them for the model that receives it (`MingaAgent.Session.PortableHistory.for_model/2`).
+  """
+  @spec change_model_prefix(t(), Prefix.t()) ::
+          {:ok, :applied, t()} | {:error, :unportable_attachment | term()}
+  def change_model_prefix(%__MODULE__{active_request: %Request{}}, %Prefix{}),
     do: {:error, :request_active}
 
-  def change_model_prefix(%__MODULE__{tool_checkpoint: %{}}, %Prefix{}, _file_policy),
+  def change_model_prefix(%__MODULE__{tool_checkpoint: %{}}, %Prefix{}),
     do: {:error, :effect_reconciliation_required}
 
-  def change_model_prefix(%__MODULE__{} = continuation, %Prefix{} = candidate, file_policy) do
-    file_policy = authenticated_file_policy(continuation, candidate, file_policy)
-
-    with {:ok, messages, counts} <- PortableHistory.convert(continuation.messages, file_policy) do
-      {messages, offset} = replace_model_instructions(messages, candidate.instructions)
-
-      boundaries =
-        Enum.map(continuation.boundaries, fn boundary ->
-          %{
-            boundary
-            | message_count: Map.fetch!(counts, boundary.message_count) + offset,
-              epoch_id: candidate.epoch_id
-          }
-        end)
-
-      updated = %{
-        continuation
-        | messages: messages,
-          boundaries: boundaries,
-          revision: continuation.revision + 1,
-          prefixes: PrefixStore.select(continuation.prefixes, candidate)
-      }
-
-      {:ok, :applied, prune_prefixes(updated)}
-    end
+  def change_model_prefix(%__MODULE__{} = continuation, %Prefix{} = candidate) do
+    if PortableHistory.provider_file_reference?(continuation.messages) and
+         not same_authentication?(continuation, candidate),
+       do: {:error, :unportable_attachment},
+       else: {:ok, :applied, hand_over_prefix(continuation, candidate)}
   end
 
-  @spec authenticated_file_policy(t(), Prefix.t(), PortableHistory.file_policy()) ::
-          PortableHistory.file_policy()
-  defp authenticated_file_policy(
-         continuation,
-         %Prefix{identity: %{authentication: authentication}},
-         :retain
-       ) do
-    case PrefixStore.resolve(continuation.prefixes, continuation.prefixes.selected) do
-      %Prefix{identity: %{authentication: ^authentication}} -> :retain
-      _different_namespace -> :reject
-    end
+  # A provider-owned file is readable only under the account that uploaded it.
+  @spec same_authentication?(t(), Prefix.t()) :: boolean()
+  defp same_authentication?(continuation, %Prefix{identity: %{authentication: authentication}}) do
+    match?(
+      %Prefix{identity: %{authentication: ^authentication}},
+      PrefixStore.resolve(continuation.prefixes, continuation.prefixes.selected)
+    )
   end
 
-  defp authenticated_file_policy(_continuation, _candidate, _policy), do: :reject
+  defp same_authentication?(_continuation, _candidate), do: false
+
+  @spec hand_over_prefix(t(), Prefix.t()) :: t()
+  defp hand_over_prefix(continuation, candidate) do
+    {messages, offset} = replace_model_instructions(continuation.messages, candidate.instructions)
+
+    boundaries =
+      Enum.map(continuation.boundaries, fn boundary ->
+        %{
+          boundary
+          | message_count: boundary.message_count + offset,
+            epoch_id: candidate.epoch_id
+        }
+      end)
+
+    updated = %{
+      continuation
+      | messages: messages,
+        boundaries: boundaries,
+        revision: continuation.revision + 1,
+        prefixes: PrefixStore.select(continuation.prefixes, candidate)
+    }
+
+    prune_prefixes(updated)
+  end
 
   @spec replace_model_instructions([Message.t()], String.t()) :: {[Message.t()], 0 | 1}
   defp replace_model_instructions([%Message{role: :system} | rest], instructions),
@@ -410,8 +412,12 @@ defmodule MingaAgent.Session.Continuation do
   defp replace_model_instructions(messages, instructions),
     do: {[Context.system(instructions) | messages], 1}
 
-  @doc "Begins one request by appending the exact user content to the last completed boundary."
-  @spec begin_request(t(), String.t(), pos_integer(), String.t() | [ContentPart.t()]) ::
+  @doc """
+  Begins one request by appending the exact user content to the last completed boundary.
+
+  With `nil` content the request adds nothing and continues from the completed tool results that end the history.
+  """
+  @spec begin_request(t(), String.t(), pos_integer(), String.t() | [ContentPart.t()] | nil) ::
           {:ok, Request.t(), t()}
           | {:error,
              :request_active
@@ -423,6 +429,18 @@ defmodule MingaAgent.Session.Continuation do
 
   def begin_request(%__MODULE__{active_request: %Request{}}, _request_id, _turn_id, _content),
     do: {:error, :request_active}
+
+  # A request with no new input carries on from completed tool results, as the next request of a
+  # task does when it resumes on a newly selected model.
+  def begin_request(%__MODULE__{messages: messages} = continuation, request_id, turn_id, nil) do
+    if ends_with_tool_results?(messages) do
+      prefix = PrefixStore.resolve(continuation.prefixes, continuation.prefixes.selected)
+      request = Request.new(request_id, turn_id, continuation.revision, messages, prefix)
+      {:ok, request, %{continuation | active_request: request}}
+    else
+      {:error, :invalid_message}
+    end
+  end
 
   def begin_request(%__MODULE__{} = continuation, request_id, turn_id, content) do
     user_message = Context.user(content)
@@ -915,9 +933,7 @@ defmodule MingaAgent.Session.Continuation do
 
   defp validate_active_request(%Request{} = request, revision, messages, checkpoint) do
     request_prefix? =
-      request.conversation_revision == revision and
-        length(request.messages) > length(messages) and
-        Enum.take(request.messages, length(messages)) == messages
+      request.conversation_revision == revision and extends_history?(request.messages, messages)
 
     checkpoint_matches? =
       is_nil(checkpoint) or
@@ -936,6 +952,17 @@ defmodule MingaAgent.Session.Continuation do
 
   defp validate_active_request(_request, _revision, _messages, _checkpoint),
     do: {:error, :invalid_active_request}
+
+  # A request adds input to the history, except one that resumes from completed tool results.
+  @spec extends_history?([Message.t()], [Message.t()]) :: boolean()
+  defp extends_history?(request_messages, messages) do
+    Enum.take(request_messages, length(messages)) == messages and
+      (length(request_messages) > length(messages) or ends_with_tool_results?(messages))
+  end
+
+  @spec ends_with_tool_results?([Message.t()]) :: boolean()
+  defp ends_with_tool_results?(messages),
+    do: match?([%Message{role: :tool}], Enum.take(messages, -1))
 
   @doc "Builds an explicitly lossy portable history from an old display-only record."
   @spec import_legacy([DisplayMessage.t()]) :: t()

@@ -317,6 +317,27 @@ defmodule MingaAgent.Config do
   end
 
   @doc """
+  Returns the thinking level configured for one model, keyed by `"provider/model"` in `:agent_thinking_level_model_overrides`, or nil when it has none.
+
+  A switch to that model starts at this level, as pi's per-model thinking setting does.
+  """
+  @spec model_thinking_level(Minga.Config.Options.server(), String.t()) :: String.t() | nil
+  def model_thinking_level(options_server, model_key) when is_binary(model_key) do
+    case get(options_server, :agent_thinking_level_model_overrides, nil) do
+      %{} = overrides -> thinking_level_value(Map.get(overrides, model_key))
+      _unset -> nil
+    end
+  end
+
+  @spec thinking_level_value(term()) :: String.t() | nil
+  defp thinking_level_value(level) when is_binary(level) and level != "", do: level
+
+  defp thinking_level_value(level) when is_atom(level) and not is_nil(level),
+    do: Atom.to_string(level)
+
+  defp thinking_level_value(_unset), do: nil
+
+  @doc """
   Returns the configured provider, falling back to `:auto`.
 
   Safe to call before Config is running (catches exits).

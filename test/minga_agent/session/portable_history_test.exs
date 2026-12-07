@@ -2,6 +2,7 @@ defmodule MingaAgent.Session.PortableHistoryTest do
   use ExUnit.Case, async: true
 
   alias MingaAgent.Session.PortableHistory
+  alias MingaAgent.Test.ModelSelectionFixture
   alias ReqLLM.Context
   alias ReqLLM.Message
   alias ReqLLM.Message.ContentPart
@@ -95,6 +96,186 @@ defmodule MingaAgent.Session.PortableHistoryTest do
           [%{assistant | tool_calls: [call, call]}, result]
         ] do
       assert {:error, :incomplete_tool_exchange} = PortableHistory.convert(messages)
+    end
+  end
+
+  describe "for_model/2, the per-request conversion" do
+    setup do
+      %{
+        codex:
+          ModelSelectionFixture.selection(
+            request_provider: :openai_codex,
+            model_id: "gpt-6.1-sol"
+          ),
+        anthropic:
+          ModelSelectionFixture.selection(request_provider: :anthropic, model_id: "claude")
+      }
+    end
+
+    test "a response from another model loses its thinking, signatures and provider blocks",
+         ctx do
+      call = ToolCall.new("call|fc_item/+=", "read_file", ~s({"path":"a.txt"}))
+      signed_call = ToolCall.put_metadata(call, %{thought_signature: "private"})
+
+      response =
+        %Message{
+          role: :assistant,
+          content: [
+            ContentPart.thinking("private reasoning", %{signature: "private"}),
+            %ContentPart{type: :provider_block, data: %{"type" => "reasoning"}},
+            ContentPart.text("I will read it.", %{response_item: "private"})
+          ],
+          tool_calls: [signed_call],
+          reasoning_details: [%{signature: "private"}],
+          metadata: %{response_id: "private"}
+        }
+        |> PortableHistory.stamp(ctx.codex)
+
+      result = Context.tool_result_message("read_file", call.id, "contents", %{is_error: false})
+      history = [Context.system("instructions"), Context.user("read a.txt"), response, result]
+
+      # The model that wrote the response gets it back exactly as stored.
+      assert PortableHistory.for_model(history, ctx.codex) == history
+
+      assert [system, user, converted, converted_result] =
+               PortableHistory.for_model(history, ctx.anthropic)
+
+      assert {system, user} == {Context.system("instructions"), Context.user("read a.txt")}
+      assert converted.content == [ContentPart.text("I will read it.")]
+      assert converted.reasoning_details == nil
+      assert converted.metadata == %{}
+      refute inspect(converted) =~ "private"
+
+      assert [%ToolCall{id: id} = normalized] = converted.tool_calls
+      assert id == "call_fc_item___"
+      assert ToolCall.name(normalized) == "read_file"
+      assert converted_result.tool_call_id == id
+      assert converted_result.content == result.content
+    end
+
+    test "a response saved before responses were stamped is treated as another model's", ctx do
+      legacy = %Message{
+        role: :assistant,
+        content: [ContentPart.thinking("old", %{signature: "old"}), ContentPart.text("done")]
+      }
+
+      assert [%Message{content: [%ContentPart{type: :text, text: "done"}]}] =
+               PortableHistory.for_model([legacy], ctx.codex)
+    end
+
+    test "a tool call with no result gets a synthetic error result before the conversation goes on",
+         ctx do
+      call = ToolCall.new("orphan", "shell", ~s({"command":"ls"}))
+      answered = ToolCall.new("answered", "shell", ~s({"command":"pwd"}))
+
+      response =
+        PortableHistory.stamp(
+          %Message{role: :assistant, content: [], tool_calls: [call, answered]},
+          ctx.anthropic
+        )
+
+      result = Context.tool_result_message("shell", "answered", "/tmp", %{is_error: false})
+      notice = Context.system("held while the calls are open")
+
+      converted =
+        PortableHistory.for_model([response, notice, result, Context.user("next")], ctx.anthropic)
+
+      assert [^response, ^result, synthetic, ^notice, user] = converted
+      assert synthetic.role == :tool
+      assert synthetic.tool_call_id == "orphan"
+      assert synthetic.metadata == %{is_error: true}
+      assert [%ContentPart{text: "No result provided"}] = synthetic.content
+      assert user == Context.user("next")
+
+      # Calls still open at the end of the history are closed too.
+      assert [^response, closed_orphan, closed_answered] =
+               PortableHistory.for_model([response], ctx.anthropic)
+
+      assert {closed_orphan.tool_call_id, closed_answered.tool_call_id} == {"orphan", "answered"}
+    end
+
+    test "a call the provider ran itself gets no synthetic result", ctx do
+      native =
+        "web"
+        |> ToolCall.new("web_search", ~s({"query":"minga"}))
+        |> ToolCall.put_metadata(%{provider_native: :anthropic})
+
+      response =
+        PortableHistory.stamp(
+          %Message{
+            role: :assistant,
+            content: [ContentPart.text("found it")],
+            tool_calls: [native]
+          },
+          ctx.anthropic
+        )
+
+      history = [response, Context.user("next")]
+      assert PortableHistory.for_model(history, ctx.anthropic) == history
+    end
+
+    test "a model without image input sees one placeholder for each run of images" do
+      text_only =
+        ModelSelectionFixture.selection(
+          model_id: "text-only",
+          capabilities: %{tools: true, images: false, streaming: true}
+        )
+
+      image = ContentPart.image(<<137, 80, 78, 71>>, "image/png")
+
+      user = Context.user([ContentPart.text("look"), image, image, ContentPart.text("and")])
+
+      assert [%Message{content: content}] = PortableHistory.for_model([user], text_only)
+
+      assert Enum.map(content, & &1.text) == [
+               "look",
+               "(image omitted: model does not support images)",
+               "and"
+             ]
+    end
+
+    test "only another model's native compaction payload is unreadable", ctx do
+      compacted =
+        PortableHistory.stamp(
+          %Message{
+            role: :assistant,
+            content: [%ContentPart{type: :provider_block, data: %{"type" => "compaction"}}]
+          },
+          ctx.codex
+        )
+
+      refute PortableHistory.unreadable_compaction?([compacted], ctx.codex)
+      assert PortableHistory.unreadable_compaction?([compacted], ctx.anthropic)
+    end
+
+    test "a tool loop continued on a new model cannot keep thinking on", ctx do
+      call = ToolCall.new("call-1", "read_file", ~s({"path":"a.txt"}))
+      result = Context.tool_result_message("read_file", call.id, "contents", %{is_error: false})
+
+      response =
+        PortableHistory.stamp(
+          %Message{
+            role: :assistant,
+            content: [ContentPart.thinking("plan", %{signature: "signed"})],
+            tool_calls: [call]
+          },
+          ctx.codex
+        )
+
+      history = [Context.user("read a.txt"), response, result]
+
+      # The model that started the loop keeps its thinking block, so it can continue with thinking.
+      assert PortableHistory.thinking_continuable?(PortableHistory.for_model(history, ctx.codex))
+
+      # Another model gets the loop without that block, so its next request runs without thinking.
+      refute PortableHistory.thinking_continuable?(
+               PortableHistory.for_model(history, ctx.anthropic)
+             )
+
+      # Once a new prompt follows the finished loop, thinking is allowed again.
+      assert PortableHistory.thinking_continuable?(
+               PortableHistory.for_model(history ++ [Context.user("next")], ctx.anthropic)
+             )
     end
   end
 end

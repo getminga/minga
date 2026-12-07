@@ -72,6 +72,7 @@ defmodule Minga.Config.Options do
           | :agent_provider
           | :agent_model
           | :agent_thinking_level
+          | :agent_thinking_level_model_overrides
           | :agent_model_favorites
           | :agent_tool_approval
           | :agent_destructive_tools
@@ -298,6 +299,8 @@ defmodule Minga.Config.Options do
     {:agent_model, :string_or_nil, nil, "Default model used by new agent sessions."},
     {:agent_thinking_level, :string_or_nil, nil,
      "Default thinking level used by new agent sessions."},
+    {:agent_thinking_level_model_overrides, :map_or_nil, nil,
+     "Per-model thinking levels keyed by \"provider/model\"; switching to that model starts at its level."},
     {:agent_model_favorites, :string_list, [],
      "Stable model-route ids or legacy provider:model ids pinned to the top of the picker."},
     {:agent_tool_approval, {:enum, [:destructive, :all, :none]}, :destructive,

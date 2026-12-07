@@ -31,7 +31,8 @@ defmodule MingaAgent.EventLog.Taxonomy do
     :error,
     :context_usage,
     :turn_limit_reached,
-    :driver_changed
+    :driver_changed,
+    :model_changed
   ]
 
   @event_type_map Map.new(@events, fn atom -> {Atom.to_string(atom), atom} end)
