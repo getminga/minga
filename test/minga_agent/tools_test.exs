@@ -143,23 +143,6 @@ defmodule MingaAgent.ToolsTest do
       assert write["properties"]["mode"]["enum"] == ["create", "replace"]
       assert specs["delete_file"].parameter_schema["required"] == ["path", "expected_revision"]
     end
-
-    test "subagent accepts background and model input without backend selection", %{
-      tmp_dir: dir
-    } do
-      subagent = Tools.all(project_root: dir) |> Enum.find(&(&1.name == "subagent"))
-      schema = subagent.parameter_schema
-
-      assert schema["required"] == ["task"]
-      assert Map.has_key?(schema["properties"], "task")
-
-      # Background flag
-      assert schema["properties"]["background"]["type"] == "boolean"
-      refute "background" in schema["required"]
-
-      assert Map.has_key?(schema["properties"], "model")
-      refute Map.has_key?(schema["properties"], "provider")
-    end
   end
 
   describe "destructive?/1" do

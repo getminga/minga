@@ -167,7 +167,7 @@ defmodule MingaAgent.Providers.Native do
           mcp_errors: %{String.t() => String.t()},
           mcp_registry: MCPRegistry.t() | nil,
           read_only?: boolean(),
-          tool_allowlist: :all | [String.t()],
+          tool_allowlist: :all | [String.t()] | {:except, [String.t()]},
           inference_routes: GenServer.server()
         }
 
@@ -685,8 +685,13 @@ defmodule MingaAgent.Providers.Native do
 
   defp filter_base_tools_for_read_only(base_tools, false), do: base_tools
 
-  @spec filter_tool_allowlist([Tool.t()], :all | [String.t()]) :: [Tool.t()]
+  @spec filter_tool_allowlist([Tool.t()], :all | [String.t()] | {:except, [String.t()]}) ::
+          [Tool.t()]
   defp filter_tool_allowlist(tools, :all) when is_list(tools), do: tools
+
+  defp filter_tool_allowlist(tools, {:except, denied}) when is_list(tools) and is_list(denied) do
+    Enum.reject(tools, &(&1.name in denied))
+  end
 
   defp filter_tool_allowlist(tools, allowlist) when is_list(tools) and is_list(allowlist) do
     Enum.filter(tools, &(&1.name in allowlist))
@@ -2800,7 +2805,7 @@ defmodule MingaAgent.Providers.Native do
 
         execution = execute_with_approval(lctx, tool_call, tool_context, signal_execution)
 
-        if tool_call.name in ["shell", "job_status", "job_cancel", "subagent"] do
+        if tool_call.name in ["shell", "job_status", "job_cancel", "task_wait"] do
           GenServer.call(lctx.provider_pid, :invalidate_worktree_scope)
         end
 
@@ -2891,7 +2896,7 @@ defmodule MingaAgent.Providers.Native do
         case persist_tool_execution_result(lctx, completion, 3) do
           :ok ->
             emit_receipt_preview(lctx, tool_call, Map.get(result, :mutation))
-            emit_tool_end(lctx, checkpoint_id, tool_call, result)
+            emit_tool_end(lctx, tool_call, result)
             result
 
           {:error, {:tool_outcome_call_failed, _reason} = reason} ->
@@ -2947,12 +2952,11 @@ defmodule MingaAgent.Providers.Native do
       {:error, {:tool_outcome_call_failed, reason}}
   end
 
-  @spec emit_tool_end(loop_ctx(), String.t(), map(), tool_execution_result()) :: :ok
-  defp emit_tool_end(lctx, checkpoint_id, tool_call, result) do
+  @spec emit_tool_end(loop_ctx(), map(), tool_execution_result()) :: :ok
+  defp emit_tool_end(lctx, tool_call, result) do
     emit(lctx, %Event.ToolEnd{
       tool_call_id: tool_call.id,
       name: tool_call.name,
-      invocation_key: subagent_invocation_key(lctx, checkpoint_id, tool_call),
       result: result.result_text,
       output: result.output,
       outcome: result.outcome,
@@ -2960,12 +2964,6 @@ defmodule MingaAgent.Providers.Native do
       is_error: result.outcome != :complete
     })
   end
-
-  @spec subagent_invocation_key(loop_ctx(), String.t(), map()) :: Invocation.key() | nil
-  defp subagent_invocation_key(lctx, checkpoint_id, %{name: "subagent", id: id}),
-    do: Invocation.key(lctx.request.request_id, checkpoint_id, to_string(id))
-
-  defp subagent_invocation_key(_lctx, _checkpoint_id, _tool_call), do: nil
 
   @spec tool_result_message(tool_execution_result()) :: ReqLLM.Message.t()
   defp tool_result_message(%{

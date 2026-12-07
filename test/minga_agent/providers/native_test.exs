@@ -1286,7 +1286,6 @@ defmodule MingaAgent.Providers.NativeTest do
       assert [first_end | _] = tool_ends
       assert first_end.result =~ "file contents"
       assert first_end.is_error == false
-      assert first_end.invocation_key == nil
       assert %MingaAgent.Tool.Output{reference: reference} = first_end.output
       assert reference.bytes == byte_size("file contents")
 

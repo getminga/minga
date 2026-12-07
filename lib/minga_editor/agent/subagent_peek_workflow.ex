@@ -1,8 +1,6 @@
 defmodule MingaEditor.Agent.SubagentPeekWorkflow do
-  @moduledoc "Opens, retargets and closes the right split for an exact foreground invocation."
+  @moduledoc "Opens, retargets and closes the right split for an exact child agent a `task` call started."
 
-  alias MingaAgent.SessionManager
-  alias MingaAgent.Tool.Invocation
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.Agent.PromptInput
   alias MingaEditor.Agent.SubagentPeekComposer
@@ -46,7 +44,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
   end
 
   @doc "Inspects an exact child from the current conversation, or refuses if its split cannot open."
-  @spec inspect_current(State.t(), SessionManager.foreground_identity()) ::
+  @spec inspect_current(State.t(), Subagent.identity()) ::
           {:ok, State.t()} | {:error, :unavailable}
   def inspect_current(%State{} = state, identity) do
     case parent_window(state.workspace.windows) do
@@ -89,8 +87,8 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
   def click(state, action, parent, displayed, target, {0, 0})
       when action in [:started, :started_key] and byte_size(displayed) <= 20 do
     with {task, subagents} <- current_task(state, parent),
-         {_, _, _} = key <- identify(subagents, task, target) do
-      activate_started(state, action, parent, {task, key}, displayed)
+         id when is_binary(id) <- identify(subagents, task, target) do
+      activate_started(state, action, parent, {task, id}, displayed)
     else
       _stale -> state
     end
@@ -125,7 +123,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
           State.t(),
           :started | :started_key,
           Window.id(),
-          SessionManager.foreground_identity(),
+          Subagent.identity(),
           binary()
         ) :: State.t()
   defp activate_started(state, :started, parent, identity, ""),
@@ -158,11 +156,10 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
     end
   end
 
-  @spec identify([Subagent.t()], String.t(), binary()) :: Invocation.key() | nil
+  @spec identify([Subagent.t()], String.t(), binary()) :: String.t() | nil
   defp identify(subagents, task, target) do
-    Enum.find_value(subagents, fn
-      %Subagent{invocation_key: nil} -> nil
-      %Subagent{invocation_key: key} -> if Subagent.action_token({task, key}) == target, do: key
+    Enum.find_value(subagents, fn %Subagent{id: id} ->
+      if Subagent.action_token({task, id}) == target, do: id
     end)
   end
 
@@ -220,7 +217,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
 
   defp click_peek(state, _action, _target, _parent, _subs, _token, _position), do: state
 
-  @doc "Opens the most recent fan-out from this parent, starting at its first sibling."
+  @doc "Opens the children of this parent's latest `task` call, starting at the first."
   @spec open_latest(State.t(), Window.id()) :: State.t()
   def open_latest(%State{} = state, parent_window) do
     case latest_child(state, parent_window) do
@@ -229,26 +226,25 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
     end
   end
 
-  @spec latest_child(State.t(), Window.id()) :: SessionManager.foreground_identity() | nil
+  @spec latest_child(State.t(), Window.id()) :: Subagent.identity() | nil
   defp latest_child(state, parent) do
     with {parent_task, subagents} <- current_task(state, parent),
-         {_, _, _} = key <- latest_invocation(subagents),
-         [%{invocation_key: first} | _] <- Tasks.Subagent.siblings(subagents, key) do
+         [[%Subagent{id: first} | _] | _] <- Enum.reverse(Subagent.calls(subagents)) do
       {parent_task, first}
     else
       _unavailable -> nil
     end
   end
 
-  @doc "Opens a Started row's exact child beside the named, still-present parent window."
-  @spec open(State.t(), Window.id(), SessionManager.foreground_identity()) :: State.t()
-  def open(%State{} = state, parent_window, {parent_task, key} = identity) do
+  @doc "Opens an exact child beside the named, still-present parent window."
+  @spec open(State.t(), Window.id(), Subagent.identity()) :: State.t()
+  def open(%State{} = state, parent_window, {parent_task, child} = identity) do
     windows = state.workspace.windows
 
     with {:ok, %Window{content: {:agent_chat, _id}} = parent} <-
            Windows.fetch(windows, parent_window),
          {^parent_task, subagents} <- current_task(state, parent_window) do
-      if Enum.any?(subagents, &(&1.invocation_key == key)) do
+      if Enum.any?(subagents, &(&1.id == child)) do
         show(state, windows, parent, {parent_window, identity})
       else
         state
@@ -258,14 +254,13 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
     end
   end
 
-  @doc "Moves one sibling, staying at either end of the current fan-out."
+  @doc "Moves one sibling, staying at either end of the children its `task` call started."
   @spec step(State.t(), :previous | :next) :: State.t()
   def step(%State{} = state, direction) do
     with %Window{content: {:subagent_peek, {parent, {task, key}}}} <-
            Windows.active_struct(state.workspace.windows),
          {^task, subagents} <- current_task(state, parent),
-         %{invocation_key: next} <-
-           neighbor(Tasks.Subagent.siblings(subagents, key), key, direction) do
+         %Subagent{id: next} <- neighbor(Subagent.siblings(subagents, key), key, direction) do
       open(state, parent, {task, next})
     else
       _unavailable -> state
@@ -374,7 +369,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
     end
   end
 
-  @spec release_peek(State.t(), SessionManager.foreground_identity()) :: State.t()
+  @spec release_peek(State.t(), Subagent.identity()) :: State.t()
   defp release_peek(
          %State{agent_connection: %{peek_session: %{identity: identity}}} = state,
          identity
@@ -392,14 +387,14 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
     end)
   end
 
-  @spec current_task(State.t(), Window.id()) :: {String.t(), [Tasks.Subagent.t()]} | nil
+  @spec current_task(State.t(), Window.id()) :: {String.t(), [Subagent.t()]} | nil
   defp current_task(state, parent) do
     case Conversations.window_id(state.workspace.windows, parent) do
       id when is_binary(id) ->
         with {:ok, %Conversation{session: session}} when is_pid(session) <-
                Conversations.fetch(state, id),
              {:ok, entry} <- Tasks.fetch(state.agent_connection.tasks, session, id) do
-          {id, entry.subagents}
+          {id, Tasks.subagents(state.agent_connection.tasks, entry)}
         else
           _unavailable -> nil
         end
@@ -409,13 +404,13 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
     end
   end
 
-  @spec current_task(State.t()) :: {String.t(), [Tasks.Subagent.t()]} | nil
+  @spec current_task(State.t()) :: {String.t(), [Subagent.t()]} | nil
   defp current_task(
          %State{workspace: %{agent_ui: %{chat_lifecycle: {:conversation, pid}} = ui}} = state
        ) do
     with task_id when is_binary(task_id) <- UIState.task_id(ui),
          {:ok, entry} <- Tasks.fetch(state.agent_connection.tasks, pid, task_id) do
-      {task_id, entry.subagents}
+      {task_id, Tasks.subagents(state.agent_connection.tasks, entry)}
     else
       _unavailable -> nil
     end
@@ -423,27 +418,13 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
 
   defp current_task(%State{}), do: nil
 
-  @spec latest_invocation([Tasks.Subagent.t()]) :: Invocation.key() | nil
-  defp latest_invocation(subagents) do
-    Enum.reduce(subagents, nil, fn
-      %{invocation_key: nil}, previous -> previous
-      %{invocation_key: key}, _previous -> key
-    end)
-  end
-
-  @spec neighbor([Tasks.Subagent.t()], Invocation.key(), :previous | :next) ::
-          Tasks.Subagent.t() | nil
+  @spec neighbor([Subagent.t()], String.t(), :previous | :next) :: Subagent.t() | nil
   defp neighbor(subagents, key, direction), do: neighbor(subagents, key, direction, nil)
 
-  @spec neighbor(
-          [Tasks.Subagent.t()],
-          Invocation.key(),
-          :previous | :next,
-          Tasks.Subagent.t() | nil
-        ) ::
-          Tasks.Subagent.t() | nil
-  defp neighbor([%{invocation_key: key} | _], key, :previous, previous), do: previous
-  defp neighbor([%{invocation_key: key} | rest], key, :next, _previous), do: List.first(rest)
+  @spec neighbor([Subagent.t()], String.t(), :previous | :next, Subagent.t() | nil) ::
+          Subagent.t() | nil
+  defp neighbor([%{id: id} | _], id, :previous, previous), do: previous
+  defp neighbor([%{id: id} | rest], id, :next, _previous), do: List.first(rest)
 
   defp neighbor([item | rest], key, direction, _previous),
     do: neighbor(rest, key, direction, item)
@@ -480,7 +461,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflow do
           Windows.t(),
           Window.id(),
           Window.id(),
-          SessionManager.foreground_identity()
+          Subagent.identity()
         ) ::
           State.t()
   defp install(state, windows, peek_id, parent_id, identity) do

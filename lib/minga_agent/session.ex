@@ -103,6 +103,8 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec, as: ToolSpec
+  alias MingaAgent.Session.ChildLedger.Record, as: ChildRecord
+  alias MingaAgent.Session.Children
   alias MingaAgent.Session.JobLedger
   alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaAgent.Session.JobNotice
@@ -217,11 +219,6 @@ defmodule MingaAgent.Session do
           stopped_request_id: String.t() | nil,
           admission: admission() | nil,
           task_turn: TaskTurn.t() | nil,
-          subagent_handback:
-            {pid(), reference(), String.t() | nil}
-            | {pid(), reference(), String.t() | :dispatching | nil, [binary()]}
-            | nil,
-          foreground_subagent?: boolean(),
           transcript: Transcript.t(),
           continuation: Continuation.t(),
           checklist: Checklist.t(),
@@ -260,7 +257,8 @@ defmodule MingaAgent.Session do
           job_owner_ref: reference() | nil,
           job_epoch: non_neg_integer(),
           job_ledger: JobLedger.t(),
-          job_admissions: %{reference() => JobRecord.id()}
+          job_admissions: %{reference() => JobRecord.id()},
+          children: Children.t()
         }
 
   @provider_stop_timeout_ms 1_000
@@ -533,13 +531,6 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :subagent_context, 15_000)
   end
 
-  @doc "Returns the provider context of this worker's live admitted subagent call."
-  @spec admitted_subagent_context(GenServer.server(), String.t(), Invocation.t()) ::
-          {:ok, subagent_context()} | {:error, term()}
-  def admitted_subagent_context(session, task_id, %Invocation{} = invocation) do
-    GenServer.call(session, {:admitted_subagent_context, task_id, invocation}, 15_000)
-  end
-
   @doc "Records the ordered file plan before any file is applied."
   @spec plan_workspace_edit(GenServer.server(), Invocation.t(), [String.t()]) ::
           :ok | {:error, :stale_invocation}
@@ -552,24 +543,6 @@ defmodule MingaAgent.Session do
           {:ok, Admission.t()} | {:error, :stale_invocation}
   def register_live_effect(session, %Invocation{} = invocation, owner, effect) do
     GenServer.call(session, {:register_live_effect, invocation, owner, effect}, :infinity)
-  end
-
-  @doc "Runs one foreground child only for the caller's live admitted invocation."
-  @spec run_admitted_subagent(
-          GenServer.server(),
-          String.t(),
-          Invocation.t(),
-          String.t(),
-          keyword(),
-          keyword()
-        ) ::
-          {:ok, String.t(), MingaAgent.Subagent.Worktree.t() | nil} | {:error, term()}
-  def run_admitted_subagent(session, task_id, invocation, brief, session_opts, opts) do
-    GenServer.call(
-      session,
-      {:run_admitted_subagent, task_id, invocation, brief, session_opts, opts},
-      :infinity
-    )
   end
 
   @doc "Returns the conversation messages."
@@ -1020,6 +993,59 @@ defmodule MingaAgent.Session do
   def cancel_job(session, job_id) when is_binary(job_id) do
     GenServer.call(session, {:cancel_job, job_id})
   end
+
+  @doc """
+  Starts one background child agent per task and returns their records at once.
+
+  Each task is `%{agent: type, task: text}`, optionally with `call`, the `task` tool call that started it; `context` is shared background given to every child. Children run in this session's working directory with its approvals, at most `MingaAgent.Session.ChildLedger.max_running/0` at a time; the rest wait for a slot. A child session cannot start children of its own. Each child's final answer reaches this session's agent as a host notice when it ends.
+  """
+  @spec spawn_children(GenServer.server(), String.t(), [
+          %{
+            required(:agent) => MingaAgent.Subagent.AgentType.t(),
+            required(:task) => String.t(),
+            optional(:call) => MingaAgent.Tool.Invocation.key() | nil
+          },
+          ...
+        ]) ::
+          {:ok, [ChildRecord.t()]}
+          | {:error, :child_cannot_spawn | MingaAgent.Session.ChildLedger.limit_error()}
+  def spawn_children(session, context, [_ | _] = tasks) when is_binary(context) do
+    GenServer.call(session, {:spawn_children, context, tasks})
+  end
+
+  @doc "Returns every retained child agent of this session, oldest first."
+  @spec children(GenServer.server()) :: [ChildRecord.t()]
+  def children(session), do: GenServer.call(session, :children)
+
+  @doc "Returns one child agent's record without consuming its result."
+  @spec child(GenServer.server(), ChildRecord.id()) ::
+          {:ok, ChildRecord.t()} | {:error, :child_not_found}
+  def child(session, id) when is_binary(id), do: GenServer.call(session, {:child, id})
+
+  @doc """
+  Waits until the named children, or every unfinished child when `ids` is empty, have ended, or until `timeout_ms` passes.
+
+  Returns their records. The results of the children that ended are consumed, so they are not delivered again as a notice.
+  """
+  @spec await_children(GenServer.server(), [ChildRecord.id()], non_neg_integer()) ::
+          {:ok, Children.wait_result()} | {:error, {:child_not_found, ChildRecord.id()}}
+  def await_children(session, ids, timeout_ms)
+      when is_list(ids) and is_integer(timeout_ms) and timeout_ms >= 0 do
+    GenServer.call(session, {:await_children, ids, timeout_ms}, :infinity)
+  end
+
+  @doc "Sends a child agent a message: within its current request while it works, or as a new request once it ended."
+  @spec message_child(GenServer.server(), ChildRecord.id(), String.t()) ::
+          :ok
+          | {:error, :child_not_found | :child_starting | :child_busy | :child_session_gone}
+  def message_child(session, id, text) when is_binary(id) and is_binary(text) do
+    GenServer.call(session, {:message_child, id, text})
+  end
+
+  @doc "Stops a child agent's current request. Its session stays, so it can be sent a follow-up."
+  @spec stop_child(GenServer.server(), ChildRecord.id()) ::
+          :ok | {:error, :child_not_found | :already_ended}
+  def stop_child(session, id) when is_binary(id), do: GenServer.call(session, {:stop_child, id})
 
   @doc """
   Loads a previously saved session, replacing the current conversation history.
@@ -1932,8 +1958,6 @@ defmodule MingaAgent.Session do
       stopped_request_id: nil,
       admission: nil,
       task_turn: nil,
-      subagent_handback: Keyword.get(opts, :subagent_handback),
-      foreground_subagent?: Keyword.get(opts, :foreground_subagent?, false),
       transcript:
         Transcript.new(
           [Message.system(initial_system_message(timestamp, Keyword.get(opts, :startup_notice)))],
@@ -1985,7 +2009,8 @@ defmodule MingaAgent.Session do
       job_owner_ref: nil,
       job_epoch: 0,
       job_ledger: JobLedger.new(),
-      job_admissions: %{}
+      job_admissions: %{},
+      children: new_children(opts)
     }
 
     state = maybe_start_job_owner(state, Keyword.get(opts, :start_job_owner?, true))
@@ -2179,10 +2204,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp session_call({:send_prompt, content}, _from, %{subagent_handback: {_, _, nil}} = state) do
-    handle_prompt({content, nil}, :steering, state)
-  end
-
   defp session_call({:send_prompt, content}, _from, state) do
     handle_prompt(prompt_input(content), :steering, state)
   end
@@ -2227,41 +2248,10 @@ defmodule MingaAgent.Session do
   defp session_call(
          {:send_prompt_for_id, session_id, content},
          _from,
-         %{session_id: session_id, foreground_subagent?: true, session_manager: manager} = state
-       ) do
-    case SessionManager.authorize_foreground_prompt(manager, session_id) do
-      :ok -> handle_prompt(prompt_input(content), :steering, state)
-      {:error, _reason} = error -> {:reply, error, state}
-    end
-  end
-
-  defp session_call(
-         {:send_prompt_for_id, session_id, content},
-         _from,
          %{session_id: session_id} = state
        ) do
     handle_prompt(prompt_input(content), :steering, state)
   end
-
-  defp session_call(
-         {:start_foreground_brief, id, ref, content},
-         _from,
-         %{session_id: id, subagent_handback: {manager, ref, nil, []}} = state
-       ) do
-    state = %{state | subagent_handback: {manager, ref, :dispatching, []}}
-
-    case handle_prompt({content, nil}, :steering, state) do
-      {:reply, {:error, reason}, next}
-      when reason in [:provider_not_ready, :credentials_pending] ->
-        {:reply, {:error, reason}, %{next | subagent_handback: {manager, ref, nil, []}}}
-
-      outcome ->
-        outcome
-    end
-  end
-
-  defp session_call({:start_foreground_brief, _id, _ref, _content}, _from, state),
-    do: {:reply, {:error, :stale_subagent_brief}, state}
 
   defp session_call({:send_attached_prompt, record_id, shown, content}, {caller, _tag}, state)
        when node(caller) == node() do
@@ -2542,6 +2532,43 @@ defmodule MingaAgent.Session do
 
   defp session_call(:jobs, _from, state), do: {:reply, JobLedger.list(state.job_ledger), state}
 
+  defp session_call({:spawn_children, _context, _tasks}, _from, state)
+       when state.background_subagent,
+       do: {:reply, {:error, :child_cannot_spawn}, state}
+
+  defp session_call({:spawn_children, context, tasks}, _from, state) do
+    case Children.spawn(state.children, context, tasks, DateTime.utc_now()) do
+      {:ok, records, children} -> {:reply, {:ok, records}, %{state | children: children}}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp session_call(:children, _from, state), do: {:reply, Children.list(state.children), state}
+
+  defp session_call({:child, id}, _from, state),
+    do: {:reply, Children.fetch(state.children, id), state}
+
+  defp session_call({:await_children, ids, timeout_ms}, from, state) do
+    case Children.await(state.children, from, ids, timeout_ms) do
+      {:reply, reply, children} -> {:reply, reply, %{state | children: children}}
+      {:noreply, children} -> {:noreply, %{state | children: children}}
+    end
+  end
+
+  defp session_call({:message_child, id, text}, _from, state) do
+    case Children.message(state.children, id, text, DateTime.utc_now()) do
+      {:ok, children} -> {:reply, :ok, %{state | children: children}}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp session_call({:stop_child, id}, _from, state) do
+    case Children.stop(state.children, id, DateTime.utc_now()) do
+      {:ok, children} -> {:reply, :ok, wake_for_job_notices(%{state | children: children})}
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
   defp session_call({:cancel_job, job_id}, _from, state) do
     case JobLedger.fetch(state.job_ledger, job_id) do
       {:ok, %JobRecord{status: :running}} -> {:reply, cancel_owned_job(state, job_id), state}
@@ -2561,9 +2588,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp session_call({:load_session, _id, _origin}, _from, %{foreground_subagent?: true} = state),
-    do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
-
   defp session_call({:load_session, _id, origin_id}, _from, state)
        when is_binary(origin_id) and origin_id != state.session_id,
        do: {:reply, {:error, :stale_session}, state}
@@ -2580,13 +2604,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp session_call(
-         {:import_legacy_session, _id, _origin},
-         _from,
-         %{foreground_subagent?: true} = state
-       ),
-       do: {:reply, {:error, :foreground_subagent_identity_fixed}, state}
-
   defp session_call({:import_legacy_session, _id, origin_id}, _from, state)
        when is_binary(origin_id) and origin_id != state.session_id,
        do: {:reply, {:error, :stale_session}, state}
@@ -2601,7 +2618,7 @@ defmodule MingaAgent.Session do
   defp session_call(
          {:copy_legacy_session, id, origin},
          {caller, _},
-         %{session_id: origin, foreground_subagent?: false} = state
+         %{session_id: origin} = state
        )
        when node(caller) == node() and is_binary(id) and is_binary(origin) do
     result =
@@ -3430,51 +3447,6 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp session_call(
-         {:admitted_subagent_context, task_id, %Invocation{name: "subagent"} = invocation},
-         {worker, _tag},
-         %{session_id: task_id, session_manager: manager} = state
-       )
-       when is_pid(manager) do
-    case live_admitted_invocation(state, invocation, worker) do
-      :ok -> {:reply, {:ok, build_subagent_context(state)}, state}
-      {:error, _reason} = error -> {:reply, error, state}
-    end
-  end
-
-  defp session_call({:admitted_subagent_context, _task_id, _invocation}, _from, state),
-    do: {:reply, {:error, :subagent_owner_unavailable}, state}
-
-  defp session_call(
-         {:run_admitted_subagent, task_id, %Invocation{name: "subagent"} = invocation, brief,
-          session_opts, opts},
-         {worker, _} = worker_from,
-         %{session_id: task_id, session_manager: manager} = state
-       )
-       when is_pid(manager) do
-    with :ok <- live_admitted_invocation(state, invocation, worker),
-         :ok <-
-           SessionManager.admit_foreground_subagent(
-             manager,
-             {task_id, Invocation.key(invocation)},
-             worker_from,
-             brief,
-             session_opts,
-             opts
-           ) do
-      {:noreply, state}
-    else
-      {:error, _reason} = error -> {:reply, error, state}
-    end
-  end
-
-  defp session_call(
-         {:run_admitted_subagent, _task_id, _invocation, _brief, _session_opts, _opts},
-         _from,
-         state
-       ),
-       do: {:reply, {:error, :subagent_owner_unavailable}, state}
-
   defp session_call({:checklist_invocation, %Invocation{} = invocation}, {worker, _}, state) do
     reply_to_checklist_invocation(state, invocation, worker)
   end
@@ -3579,7 +3551,7 @@ defmodule MingaAgent.Session do
          changes,
          {request_id, _, tool_call_id} = identity,
          result_message,
-         worker
+         _worker
        ) do
     source = completed_effect_source(state.continuation, changes, identity, result_message)
 
@@ -3596,8 +3568,6 @@ defmodule MingaAgent.Session do
       {:ok, committed} ->
         committed =
           retire_completed_approval(committed, request_id, tool_call_id, result_message, :saved)
-
-        acknowledge_foreground_report(committed, identity, worker)
 
         entries =
           Map.delete(
@@ -3646,24 +3616,6 @@ defmodule MingaAgent.Session do
   end
 
   defp completed_effect_source(_continuation, _changes, _identity, _result), do: nil
-
-  @spec acknowledge_foreground_report(state(), Invocation.key(), pid()) :: :ok
-  defp acknowledge_foreground_report(%{session_manager: manager} = state, identity, worker)
-       when is_pid(manager) do
-    case Map.get(state.tool_authority.invocations, identity) do
-      %{invocation: %Invocation{name: "subagent"}, worker: ^worker} ->
-        SessionManager.acknowledge_foreground_report(
-          manager,
-          {state.session_id, identity},
-          worker
-        )
-
-      _ ->
-        :ok
-    end
-  end
-
-  defp acknowledge_foreground_report(_state, _identity, _worker), do: :ok
 
   @spec retain_file_change([FileChange.t()], FileChange.identity(), FileChange.t() | nil) ::
           {:ok, [FileChange.t()]} | {:error, :file_change_identity_conflict}
@@ -5533,6 +5485,22 @@ defmodule MingaAgent.Session do
     {:noreply, state |> settle_unstarted_job(job_id) |> wake_for_job_notices()}
   end
 
+  def handle_info({:child_agent_event, id, runner, event}, state) when is_pid(runner) do
+    children = Children.event(state.children, id, runner, event, DateTime.utc_now())
+    state = announce_child_settled(%{state | children: children}, id, runner, event)
+    {:noreply, wake_for_job_notices(state)}
+  end
+
+  def handle_info({:child_wait_timeout, key}, state) do
+    {:noreply, %{state | children: Children.wait_timed_out(state.children, key)}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state)
+      when is_map_key(state.children.refs, ref) do
+    children = Children.runner_down(state.children, ref, reason, DateTime.utc_now())
+    {:noreply, wake_for_job_notices(%{state | children: children})}
+  end
+
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{job_admissions: admissions} = state)
       when is_map_key(admissions, ref) do
     {job_id, admissions} = Map.pop!(admissions, ref)
@@ -5752,7 +5720,6 @@ defmodule MingaAgent.Session do
       |> cancel_compaction()
       |> interrupt_live_effects(cause)
       |> settle_active_task_turn(:stopped, "The task was #{cause}.")
-      |> fail_subagent_handback("Subagent's initial request was #{cause}.")
       |> remember_stopped_request(cause)
       |> cancel_admission(interrupted_admission(state.admission, cause))
       |> cancel_waiting_tool(source_execution)
@@ -5891,7 +5858,6 @@ defmodule MingaAgent.Session do
             %{state | overflow_recovery: nil}
             |> broadcast_context_usage(state.continuation.messages)
             |> settle_task_turn(source_request, :done, nil)
-            |> settle_subagent_handback(source_request)
             |> apply_queued_model()
             |> finish_provider_turn(completing)
 
@@ -5942,47 +5908,11 @@ defmodule MingaAgent.Session do
 
   defp settle_task_turn(state, _request, _status, _message), do: state
 
-  @spec settle_subagent_handback(state(), Request.t() | nil) :: state()
-  defp settle_subagent_handback(
-         %{subagent_handback: {manager, ref, request_id, deltas}} = state,
-         %Request{request_id: request_id}
-       ) do
-    text = deltas |> Enum.reverse() |> IO.iodata_to_binary()
-    send(manager, {:foreground_subagent_handback, state.session_id, self(), ref, {:ok, text}})
-    %{state | subagent_handback: nil}
-  end
-
-  defp settle_subagent_handback(
-         %{subagent_handback: {recipient, ref, request_id}} = state,
-         %Request{request_id: request_id}
-       ) do
-    send(recipient, {:subagent_handback, self(), ref})
-    %{state | subagent_handback: nil}
-  end
-
-  defp settle_subagent_handback(state, _request), do: state
-
-  @spec fail_subagent_handback(state(), String.t()) :: state()
-  defp fail_subagent_handback(
-         %{subagent_handback: {manager, ref, _request_id, _}} = state,
-         message
-       ) do
-    send(
-      manager,
-      {:foreground_subagent_handback, state.session_id, self(), ref, {:error, message}}
-    )
-
-    %{state | subagent_handback: nil}
-  end
-
-  defp fail_subagent_handback(state, _message), do: state
-
   @spec fail_completed_turn(state(), TurnExecution.t(), String.t()) :: state()
   defp fail_completed_turn(state, completing, message) do
     execution = TurnExecution.fail(completing, message)
 
     state
-    |> fail_subagent_handback(message)
     |> mark_unsaved_active_tools()
     |> notify_hooks(:error, message)
     |> announce_turn_status(execution)
@@ -5999,7 +5929,6 @@ defmodule MingaAgent.Session do
     execution = TurnExecution.fail(completing, message)
 
     state
-    |> fail_subagent_handback(message)
     |> mark_unsaved_active_tools()
     |> announce_turn_status(execution)
     |> notify_messages_changed()
@@ -6489,7 +6418,6 @@ defmodule MingaAgent.Session do
     state =
       state
       |> settle_active_task_turn(:failed, message)
-      |> fail_subagent_handback(message)
       |> interrupt_execution_approval(source_execution)
       |> interrupt_question()
       |> abort_active_tools(source_execution, true)
@@ -6729,8 +6657,9 @@ defmodule MingaAgent.Session do
       |> ToolCall.new(event.name, event.args, event.invocation_key)
       |> ToolCall.set_auto_approved_scope(scope)
 
+    # A `task` call names the transcript row it draws, so the editor can open the children it starts from that row.
     event =
-      if event.name == "subagent" and event.invocation_key,
+      if event.name == "task" and event.invocation_key,
         do: %{event | entry_id: state.transcript.next_id},
         else: event
 
@@ -7061,10 +6990,6 @@ defmodule MingaAgent.Session do
   defp handle_prompt(content, kind, state, draft_revision \\ :preserve, reply_to \\ nil)
 
   @typep prompt_reply :: GenServer.from() | {GenServer.from(), TaskTurn.target()} | nil
-
-  defp handle_prompt(_content, _kind, %{subagent_handback: {_, _, nil, _}} = state, _draft, _to) do
-    {:reply, {:error, :subagent_initial_request_active}, state}
-  end
 
   defp handle_prompt(_content, _kind, %{credential_readiness: :checking} = state, _draft, _to) do
     {:reply, {:error, :credentials_pending}, state}
@@ -7732,7 +7657,6 @@ defmodule MingaAgent.Session do
           |> record_user_message_event(user_message)
           |> announce_first_goal(first_goal)
           |> notify_messages_changed()
-          |> bind_subagent_handback(request)
           |> bind_task_turn(request, target)
 
         dispatch_new_turn_request(admitted, request, execution, target)
@@ -7759,23 +7683,6 @@ defmodule MingaAgent.Session do
        do: {:reply, reply, settle_task_turn(state, request, :failed, format_error(reason))}
 
   defp settle_task_dispatch_failure(reply, _request), do: reply
-
-  @spec bind_subagent_handback(state(), Request.t()) :: state()
-  defp bind_subagent_handback(
-         %{subagent_handback: {manager, ref, :dispatching, deltas}} = state,
-         %Request{request_id: request_id}
-       ) do
-    %{state | subagent_handback: {manager, ref, request_id, deltas}}
-  end
-
-  defp bind_subagent_handback(
-         %{subagent_handback: {recipient, ref, nil}} = state,
-         %Request{request_id: request_id}
-       ) do
-    %{state | subagent_handback: {recipient, ref, request_id}}
-  end
-
-  defp bind_subagent_handback(state, _request), do: state
 
   # The first prompt of an untitled conversation is its goal; the tasks drawer names the task by it.
   @spec first_goal(state(), Message.t()) :: String.t() | nil
@@ -7881,17 +7788,6 @@ defmodule MingaAgent.Session do
 
   # ── Event handling ──────────────────────────────────────────────────────────
 
-  @spec retain_subagent_delta(state(), binary()) :: state()
-  defp retain_subagent_delta(
-         %{subagent_handback: {manager, ref, request_id, deltas}} = state,
-         delta
-       )
-       when is_binary(request_id) do
-    %{state | subagent_handback: {manager, ref, request_id, [delta | deltas]}}
-  end
-
-  defp retain_subagent_delta(state, _delta), do: state
-
   @spec retain_task_delta(state(), binary()) :: state()
   defp retain_task_delta(%{task_turn: %TaskTurn{} = task} = state, delta),
     do: %{state | task_turn: TaskTurn.append(task, delta)}
@@ -7921,7 +7817,6 @@ defmodule MingaAgent.Session do
 
   defp handle_provider_event(%Event.TextDelta{delta: delta}, state) do
     state
-    |> retain_subagent_delta(delta)
     |> retain_task_delta(delta)
     |> Map.update!(:transcript, &Transcript.append_stream_tail(&1, :assistant, [delta]))
     |> broadcast({:text_delta, delta})
@@ -8583,7 +8478,7 @@ defmodule MingaAgent.Session do
   # its next checkpoint dispatch instead.
   @spec wake_for_job_notices(state()) :: state()
   defp wake_for_job_notices(state) do
-    case JobLedger.pending_notices(state.job_ledger) do
+    case pending_notices(state) do
       [] ->
         state
 
@@ -8615,7 +8510,21 @@ defmodule MingaAgent.Session do
 
   defp notice_wake_ready?(_state), do: false
 
-  @spec start_job_notice_turn(state(), [JobRecord.t(), ...]) :: state()
+  # Child runners start their sessions through the manager that owns this session, or the default one.
+  @spec new_children(keyword()) :: Children.t()
+  defp new_children(opts) do
+    Children.new(
+      Keyword.get(opts, :child_runner_supervisor, MingaAgent.Subagent.RunnerSupervisor),
+      Keyword.get(opts, :session_manager) || SessionManager
+    )
+  end
+
+  # Every ended shell job and child agent whose result the agent has not received, jobs first.
+  @spec pending_notices(state()) :: [JobNotice.entry()]
+  defp pending_notices(state),
+    do: JobLedger.pending_notices(state.job_ledger) ++ Children.pending_notices(state.children)
+
+  @spec start_job_notice_turn(state(), [JobNotice.entry(), ...]) :: state()
   defp start_job_notice_turn(state, records) do
     state = apply_queued_model(state)
     {:ok, execution} = TurnExecution.begin_turn(state.turn_execution)
@@ -8651,6 +8560,7 @@ defmodule MingaAgent.Session do
       admitted
       | continuation: Continuation.cancel(admitted.continuation),
         job_ledger: prepared.job_ledger,
+        children: prepared.children,
         transcript: prepared.transcript
     }
 
@@ -8679,15 +8589,21 @@ defmodule MingaAgent.Session do
 
   # Marks the notices delivered and shows them as one system entry, in the state update that
   # freezes them into a dispatch or begins their host request, so they are saved together.
-  @spec deliver_job_notices(state(), [JobRecord.t()]) :: state()
+  @spec deliver_job_notices(state(), [JobNotice.entry()]) :: state()
   defp deliver_job_notices(state, []), do: state
 
   defp deliver_job_notices(state, records) do
-    ledger = JobLedger.mark_notices_delivered(state.job_ledger, Enum.map(records, & &1.id))
-    append_msg(%{state | job_ledger: ledger}, Message.system(JobNotice.display_text(records)))
+    ids = Enum.map(records, & &1.id)
+    ledger = JobLedger.mark_notices_delivered(state.job_ledger, ids)
+    children = Children.mark_delivered(state.children, ids)
+
+    append_msg(
+      %{state | job_ledger: ledger, children: children},
+      Message.system(JobNotice.display_text(records))
+    )
   end
 
-  @spec publish_job_notices(state(), [JobRecord.t()]) :: state()
+  @spec publish_job_notices(state(), [JobNotice.entry()]) :: state()
   defp publish_job_notices(state, []), do: state
 
   defp publish_job_notices(state, records) do
@@ -8699,7 +8615,7 @@ defmodule MingaAgent.Session do
     notify_messages_changed(state)
   end
 
-  @spec job_notice_message([JobRecord.t()]) :: ReqLLM.Message.t() | nil
+  @spec job_notice_message([JobNotice.entry()]) :: ReqLLM.Message.t() | nil
   defp job_notice_message([]), do: nil
   defp job_notice_message(records), do: JobNotice.message(records)
 
@@ -9821,6 +9737,21 @@ defmodule MingaAgent.Session do
   end
 
   defp connection_projection_current?(_state, nil), do: false
+
+  # Tells the editor a child's request ended, with its final answer, once the ledger has taken the report.
+  @spec announce_child_settled(state(), ChildRecord.id(), pid(), term()) :: state()
+  defp announce_child_settled(state, id, runner, {:settled, _outcome, text}) do
+    case Children.fetch(state.children, id) do
+      {:ok, %ChildRecord{runner: ^runner, session_id: session_id, status: {:ended, outcome}}}
+      when is_binary(session_id) ->
+        broadcast(state, {:child_agent_settled, session_id, outcome, text})
+
+      _stale_or_unattached ->
+        state
+    end
+  end
+
+  defp announce_child_settled(state, _id, _runner, _event), do: state
 
   @spec broadcast(state(), term()) :: state()
   defp broadcast(state, event) do
@@ -11259,9 +11190,6 @@ defmodule MingaAgent.Session do
 
   @spec attach_provider_process(state(), pid()) :: state()
   defp attach_provider_process(state, pid) do
-    # Register before unlinking, so a stop during attachment still drains the provider.
-    if state.foreground_subagent?, do: notify_provider_attachment(state, pid)
-
     Process.unlink(pid)
     monitor_ref = Process.monitor(pid)
 
@@ -11282,9 +11210,7 @@ defmodule MingaAgent.Session do
 
   @spec finish_provider_attachment(state()) :: state()
   defp finish_provider_attachment(state) do
-    if not state.foreground_subagent? do
-      notify_provider_attachment(state, ProviderLifecycle.pid(state.provider))
-    end
+    notify_provider_attachment(state, ProviderLifecycle.pid(state.provider))
 
     state = clear_provider_start_error(state)
     state = %{state | connection: Connection.provider_recovered(state.connection)}
@@ -12292,13 +12218,13 @@ defmodule MingaAgent.Session do
   # Queued steering and pending job notices enter only the first dispatch after a checkpoint, which
   # freezes them once. A retry against the frozen checkpoint takes neither, so notices stay pending.
   @spec dispatch_inputs(state(), Dispatch.source()) ::
-          {[TurnExecution.content()], [JobRecord.t()], TurnExecution.t()}
+          {[TurnExecution.content()], [JobNotice.entry()], TurnExecution.t()}
   defp dispatch_inputs(
          %{continuation: %Continuation{tool_checkpoint: %{checkpoint_id: id, version: 1}}} = state,
          {:checkpoint, id}
        ) do
     {steering, execution} = TurnExecution.dequeue_steering(state.turn_execution)
-    {steering, JobLedger.pending_notices(state.job_ledger), execution}
+    {steering, pending_notices(state), execution}
   end
 
   defp dispatch_inputs(state, _source), do: {[], [], state.turn_execution}
@@ -13859,7 +13785,6 @@ defmodule MingaAgent.Session do
   defp turn_start({:send_prompt, _content}), do: :immediate
   defp turn_start({:send_idle_composer, _record, _content}), do: :immediate
   defp turn_start({:send_prompt_for_id, _id, _content}), do: :immediate
-  defp turn_start({:start_foreground_brief, _id, _ref, _content}), do: :immediate
   defp turn_start({:send_attached_prompt, _record, _shown, _content}), do: :immediate
   defp turn_start({:send_follow_up, _content}), do: :immediate
   defp turn_start({:continue_stopped_as, _authority, _target}), do: :immediate
@@ -14407,7 +14332,6 @@ defmodule MingaAgent.Session do
 
     state
     |> settle_task_turn(request, :stopped, message)
-    |> fail_subagent_handback(message)
   end
 
   defp stop_held_turn(state, _then), do: state
@@ -14629,7 +14553,6 @@ defmodule MingaAgent.Session do
 
         next
         |> settle_task_turn(request, :failed, message)
-        |> fail_subagent_handback(message)
         |> report_turn_error(message)
 
       {:error, reason} ->
@@ -14638,7 +14561,6 @@ defmodule MingaAgent.Session do
 
         state
         |> settle_task_turn(request, :failed, message)
-        |> fail_subagent_handback(message)
     end
   end
 
@@ -14658,14 +14580,7 @@ defmodule MingaAgent.Session do
           other
       end
 
-    handback =
-      case state.subagent_handback do
-        {manager, ref, ^yielded, deltas} -> {manager, ref, resumed, deltas}
-        {recipient, ref, ^yielded} -> {recipient, ref, resumed}
-        other -> other
-      end
-
-    %{state | task_turn: task_turn, subagent_handback: handback}
+    %{state | task_turn: task_turn}
   end
 
   defp follow_resumed_request(state, _request), do: state

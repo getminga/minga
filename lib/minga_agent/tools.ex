@@ -64,7 +64,6 @@ defmodule MingaAgent.Tools do
   alias MingaAgent.Tools.OutputCapture
   alias MingaAgent.Tools.ReadFile
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
-  alias MingaAgent.Tools.Subagent
   alias Minga.Config
 
   @typedoc "Options passed to `all/1`."
@@ -106,6 +105,18 @@ defmodule MingaAgent.Tools do
   def destructive?(name, args) when is_map(args) do
     destructive?(name, args, configured_destructive_tools())
   end
+
+  @doc """
+  Returns true when the call starts or steers a child agent that may change files or run commands.
+
+  A general-purpose child can edit and run commands; scouts and reviewers only read. Plan mode refuses these calls, because the child would not be in plan mode itself.
+  """
+  @spec delegates_changes?(String.t(), map()) :: boolean()
+  def delegates_changes?("task", %{"tasks" => tasks}) when is_list(tasks),
+    do: Enum.any?(tasks, &(not (is_map(&1) and &1["agent"] in ["scout", "reviewer"])))
+
+  def delegates_changes?(name, _args) when name in ["task", "task_message"], do: true
+  def delegates_changes?(_name, _args), do: false
 
   @spec destructive?(String.t(), map(), [String.t()]) :: boolean()
   def destructive?("code_actions", args, _destructive_list) when is_map(args) do
@@ -150,25 +161,27 @@ defmodule MingaAgent.Tools do
       set_worktree(),
       job_status(),
       job_output(),
-      job_cancel(),
-      subagent(),
-      git_status(),
-      git_diff(),
-      git_log(),
-      git_stage(),
-      git_commit(),
-      memory_read(),
-      lsp_diagnostics(),
-      lsp_definition(),
-      lsp_references(),
-      lsp_hover(),
-      lsp_document_symbols(),
-      lsp_workspace_symbols(),
-      lsp_rename(),
-      lsp_code_actions(),
-      describe_runtime(),
-      describe_tools()
-    ]
+      job_cancel()
+    ] ++
+      MingaAgent.Tools.ChildAgents.specs() ++
+      [
+        git_status(),
+        git_diff(),
+        git_log(),
+        git_stage(),
+        git_commit(),
+        memory_read(),
+        lsp_diagnostics(),
+        lsp_definition(),
+        lsp_references(),
+        lsp_hover(),
+        lsp_document_symbols(),
+        lsp_workspace_symbols(),
+        lsp_rename(),
+        lsp_code_actions(),
+        describe_runtime(),
+        describe_tools()
+      ]
   end
 
   @doc "Returns every canonical tool declaration. Options are accepted for source compatibility."
@@ -1200,67 +1213,6 @@ defmodule MingaAgent.Tools do
         preview
       ],
       "\n"
-    )
-  end
-
-  @spec subagent() :: Spec.t()
-  defp subagent do
-    Spec.new!(
-      name: "subagent",
-      description: """
-      Spawn a child agent to work on a subtask. By default this is foreground:
-      the parent waits and receives the result of the child's first request.
-      Pass background: true for long-running independent work. Background mode
-      returns immediately with a stable session handle, keeps the child chat
-      available, and reports completion or failure through normal agent notifications.
-      """,
-      parameter_schema: %{
-        "type" => "object",
-        "properties" => %{
-          "task" => %{
-            "type" => "string",
-            "description" => "Description of the task for the subagent to complete"
-          },
-          "model" => %{
-            "type" => "string",
-            "description" =>
-              "Model to use for the subagent (e.g., \"anthropic:claude-sonnet-4-20250514\"). Defaults to the parent's model."
-          },
-          "background" => %{
-            "type" => "boolean",
-            "description" =>
-              "When true, return immediately with a stable child session handle instead of waiting for the final response. Defaults to false."
-          },
-          "isolation" => %{
-            "type" => "string",
-            "enum" => ["worktree"],
-            "description" =>
-              "When set to worktree, use a fresh Git worktree for the child. Clean, unchanged worktrees are removed when the child stops."
-          }
-        },
-        "required" => ["task"]
-      },
-      source: :builtin,
-      category: :agent,
-      approval_level: :auto,
-      capabilities: [:spawn_agent],
-      context_requirements: [:tool_context],
-      build: fn context ->
-        root = context.project_root
-        parent_session = Map.get(context.metadata, :parent_session)
-
-        fn args ->
-          Subagent.execute(args["task"],
-            project_root: root,
-            model: args["model"],
-            background: args["background"] == true,
-            isolation: args["isolation"],
-            parent_session: parent_session,
-            session_invocation: context.session_invocation,
-            parent_task_id: context.session_id
-          )
-        end
-      end
     )
   end
 

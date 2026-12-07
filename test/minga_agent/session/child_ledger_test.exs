@@ -1,0 +1,132 @@
+defmodule MingaAgent.Session.ChildLedgerTest do
+  use ExUnit.Case, async: true
+
+  alias MingaAgent.Session.ChildLedger
+  alias MingaAgent.Session.ChildLedger.Record
+  alias MingaAgent.Session.JobNotice
+
+  @now ~U[2026-12-06 12:00:00Z]
+
+  defp specs(count),
+    do: for(n <- 1..count, do: %{agent: :task, task: "task #{n}", context: "ctx"})
+
+  defp runner, do: spawn(fn -> :ok end)
+
+  test "at most 32 children run at once; the rest wait for a slot in admission order" do
+    {:ok, records, ledger} = ChildLedger.admit(ChildLedger.new(), specs(34), @now)
+    assert Enum.all?(records, &(&1.status == :queued))
+
+    {_started, ledger} = ChildLedger.start_ready(ledger)
+    assert ChildLedger.running_count(ledger) == 32
+    assert {:ok, %Record{status: :queued}} = ChildLedger.fetch(ledger, "agent-33")
+
+    pid = runner()
+    ledger = ChildLedger.bind_runner(ledger, "agent-1", pid)
+    ledger = ChildLedger.settle(ledger, "agent-1", pid, :completed, "done", @now)
+    {[{%Record{id: "agent-33"}, nil}], ledger} = ChildLedger.start_ready(ledger)
+    assert {:ok, %Record{status: :queued}} = ChildLedger.fetch(ledger, "agent-34")
+  end
+
+  test "a settle from another runner is ignored, and one end takes effect per request" do
+    {:ok, _records, ledger} = ChildLedger.admit(ChildLedger.new(), specs(1), @now)
+    {_started, ledger} = ChildLedger.start_ready(ledger)
+    pid = runner()
+    ledger = ChildLedger.bind_runner(ledger, "agent-1", pid)
+
+    ledger = ChildLedger.settle(ledger, "agent-1", runner(), :completed, "forged", @now)
+    assert {:ok, %Record{status: :running}} = ChildLedger.fetch(ledger, "agent-1")
+
+    ledger = ChildLedger.settle(ledger, "agent-1", pid, :cancelled, "partial", @now)
+    ledger = ChildLedger.settle(ledger, "agent-1", pid, :completed, "late", @now)
+
+    assert {:ok, %Record{status: {:ended, :cancelled}, output: "partial", notice: :pending}} =
+             ChildLedger.fetch(ledger, "agent-1")
+  end
+
+  test "an ended child with a session takes a follow-up; one whose runner is gone does not" do
+    {:ok, _records, ledger} = ChildLedger.admit(ChildLedger.new(), specs(2), @now)
+    {_started, ledger} = ChildLedger.start_ready(ledger)
+    [first, second] = [runner(), runner()]
+
+    ledger =
+      ledger
+      |> ChildLedger.bind_runner("agent-1", first)
+      |> ChildLedger.bind_runner("agent-2", second)
+
+    assert {:error, :child_busy} = ChildLedger.follow_up(ledger, "agent-1", "more")
+
+    ledger = ChildLedger.settle(ledger, "agent-1", first, :cancelled, "stopped", @now)
+    assert {:ok, followed} = ChildLedger.follow_up(ledger, "agent-1", "more")
+
+    assert {[{%Record{id: "agent-1", runner: ^first}, "more"}], _} =
+             ChildLedger.start_ready(followed)
+
+    ledger = ChildLedger.runner_down(ledger, second, :killed, @now)
+
+    assert {:ok,
+            %Record{
+              status: {:ended, :failed},
+              runner: nil,
+              output: "The child agent stopped" <> _
+            }} =
+             ChildLedger.fetch(ledger, "agent-2")
+
+    assert {:error, :child_session_gone} = ChildLedger.follow_up(ledger, "agent-2", "more")
+  end
+
+  test "a queued child can be cancelled before it starts" do
+    {:ok, _records, ledger} = ChildLedger.admit(ChildLedger.new(), specs(1), @now)
+    assert {:ok, ledger} = ChildLedger.cancel_queued(ledger, "agent-1", @now)
+
+    assert [%Record{id: "agent-1", status: {:ended, :cancelled}}] =
+             ChildLedger.pending_notices(ledger)
+
+    assert {:error, :not_queued} = ChildLedger.cancel_queued(ledger, "agent-1", @now)
+  end
+
+  test "admission evicts only ended, delivered children without a session" do
+    {:ok, _records, ledger} = ChildLedger.admit(ChildLedger.new(), specs(128), @now)
+    assert {:error, {:child_limit, :retained, 128}} = ChildLedger.admit(ledger, specs(1), @now)
+
+    {:ok, ledger} = ChildLedger.cancel_queued(ledger, "agent-1", @now)
+    assert {:error, {:child_limit, :retained, 128}} = ChildLedger.admit(ledger, specs(1), @now)
+
+    ledger = ChildLedger.mark_notices_delivered(ledger, ["agent-1"])
+    assert {:ok, [%Record{id: "agent-129"}], ledger} = ChildLedger.admit(ledger, specs(1), @now)
+    assert {:error, :child_not_found} = ChildLedger.fetch(ledger, "agent-1")
+  end
+
+  test "a notice carries the final answer, cut to 5,000 lines with a pointer to the rest" do
+    {:ok, _records, ledger} = ChildLedger.admit(ChildLedger.new(), specs(1), @now)
+    {_started, ledger} = ChildLedger.start_ready(ledger)
+    pid = runner()
+    ledger = ChildLedger.bind_runner(ledger, "agent-1", pid)
+    answer = Enum.map_join(1..6_000, "\n", &"line #{&1}")
+    ledger = ChildLedger.settle(ledger, "agent-1", pid, :completed, answer, @now)
+
+    [record] = ChildLedger.pending_notices(ledger)
+    %{content: [%{text: text}], metadata: %{job_ids: ["agent-1"]}} = JobNotice.message([record])
+    assert :ok = JobNotice.validate(JobNotice.message([record]))
+    assert text =~ "Agent agent-1 (task: task 1) finished. Its final answer:\nline 1\n"
+    assert text =~ "line 5000\n[Answer truncated"
+    refute text =~ "line 5001"
+    assert text =~ ~s|task_inspect("agent-1")|
+  end
+
+  test "a notice cuts an answer over 500,000 bytes" do
+    record = %Record{
+      id: "agent-7",
+      agent: :scout,
+      task: "look",
+      context: "",
+      started_at: @now,
+      status: {:ended, :completed},
+      output: String.duplicate("é", 300_000)
+    }
+
+    answer = JobNotice.child_answer(record)
+    assert byte_size(answer) < 500_200
+    assert String.valid?(answer)
+    assert answer =~ "[Answer truncated"
+  end
+end

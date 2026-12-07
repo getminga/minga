@@ -2,7 +2,7 @@ defmodule MingaAgent.Subagent.Handle do
   @moduledoc """
   Stable runtime handle for a background sub-agent session.
 
-  The handle is owned by `MingaAgent.SessionManager` and projected by editor shells for status and navigation. The public, stable identifier is `session_id`; `pid` is kept for in-process routing only.
+  The handle is owned by `MingaAgent.SessionManager` and projected by editor shells for status and navigation. The public, stable identifier is `session_id`; `pid` is kept for in-process routing only. A child started by the `task` tool also names that tool call (`call`), so its siblings are the children the same call started, and the id its parent knows it by (`child_id`), which `task_message` takes.
   """
 
   @enforce_keys [:session_id, :pid, :task, :started_at]
@@ -13,6 +13,8 @@ defmodule MingaAgent.Subagent.Handle do
     :parent_pid,
     :task,
     :model,
+    :call,
+    :child_id,
     :started_at
   ]
 
@@ -23,6 +25,8 @@ defmodule MingaAgent.Subagent.Handle do
           parent_pid: pid() | nil,
           task: String.t(),
           model: String.t() | nil,
+          call: MingaAgent.Tool.Invocation.key() | nil,
+          child_id: String.t() | nil,
           started_at: DateTime.t()
         }
 
@@ -36,6 +40,8 @@ defmodule MingaAgent.Subagent.Handle do
       parent_pid: Keyword.get(opts, :parent_pid),
       task: Keyword.fetch!(opts, :task),
       model: Keyword.get(opts, :model),
+      call: Keyword.get(opts, :call),
+      child_id: Keyword.get(opts, :child_id),
       started_at: Keyword.get(opts, :started_at, DateTime.utc_now())
     }
   end

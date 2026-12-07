@@ -359,7 +359,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         if count == 2 do
           response_chunks(true, count,
             tool_calls: [
-              {"subagent", %{"task" => "Fix"}, "failed-child"},
+              {"task_stop", %{"id" => "missing-child"}, "failed-child"},
               {"ask_user", %{"prompt" => "Which output?"}, "pending-question"}
             ]
           )
@@ -370,7 +370,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       stream_response(model, chunks)
     end
 
-    # Without a manager the real subagent tool fails before any child or model route can start.
+    # Stopping a child that does not exist fails before any child or model route can start.
     session =
       start_session(context,
         questions?: true,
@@ -386,7 +386,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     assert :ok = Session.continue(session)
 
     assert_receive {:agent_event, ^session,
-                    {:tool_ended, %MingaAgent.Event.ToolEnd{name: "subagent", is_error: true}}},
+                    {:tool_ended, %MingaAgent.Event.ToolEnd{name: "task_stop", is_error: true}}},
                    @timeout
 
     assert_receive {:agent_event, ^session, {:question_requested, _, _}}, @timeout
@@ -397,7 +397,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       checkpointed.tool_checkpoint.calls
 
     assert failure.metadata.is_error
-    assert Enum.map_join(failure.content, "", & &1.text) =~ "subagent_owner_unavailable"
+    assert Enum.map_join(failure.content, "", & &1.text) =~ "Child agent not found: missing-child"
 
     session =
       if recovery == :reload_checkpoint do

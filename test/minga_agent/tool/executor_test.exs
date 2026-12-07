@@ -397,6 +397,29 @@ defmodule MingaAgent.Tool.ExecutorTest do
       refute_receive {:called, "write_file", _}, 20
     end
 
+    test "refuses starting or steering a child that can change files, and allows read-only children" do
+      alias MingaAgent.Tool.PlanMode
+
+      assert PlanMode.blocked?("task", %{"context" => "", "tasks" => [%{"task" => "fix it"}]})
+
+      assert PlanMode.blocked?("task", %{
+               "tasks" => [
+                 %{"task" => "look", "agent" => "scout"},
+                 %{"task" => "edit", "agent" => "task"}
+               ]
+             })
+
+      refute PlanMode.blocked?("task", %{
+               "tasks" => [
+                 %{"task" => "look", "agent" => "scout"},
+                 %{"task" => "check", "agent" => "reviewer"}
+               ]
+             })
+
+      assert PlanMode.blocked?("task_message", %{"id" => "agent-1", "message" => "go"})
+      refute PlanMode.blocked?("task_inspect", %{"id" => "agent-1"})
+    end
+
     test "allows read-only and search tools", %{table: table} do
       parent = self()
 

@@ -141,7 +141,7 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 |------|--------|
 | `SPC a a` | Open the [tasks drawer](#in-the-tasks-drawer), or close it when it has the keyboard |
 | `SPC a v` | Open the conversation beside your file, or close the focused conversation. From a source jump, reopen the same conversation and its unsent draft |
-| `SPC a i` | Inspect the latest batch of subagents beside its parent conversation |
+| `SPC a i` | Inspect the subagents of the conversation's latest `task` call beside it |
 | `SPC a n` | New task: start beside what you are doing, with any Visual selection captured as context |
 | `SPC a S n` | New, empty agent session in the conversation |
 | `SPC a S f` | Choose a folder-blocked tool step and open a new conversation with the original request as an unsent draft |
@@ -176,13 +176,13 @@ Hover over the pending source to see its available file keys. Inspect the modeli
 
 **In a subagent peek**
 
-Click a **Started** row in the parent conversation to inspect that child. From the parent transcript, `Tab` cycles through visible Started rows and `↩` opens the selected one. In the peek, click a sibling glyph, the Brief header, Message this subagent or Close to use the same actions as the keys below. Return sends only while editing the child draft.
+Each `task` call in the parent conversation draws one **Started** row ("Started 4 subagents"); click it to inspect the first subagent that call started. From the parent transcript, `Tab` cycles through visible Started rows and `↩` opens the selected one. In the peek, click a sibling glyph, the Brief header, Message this subagent or Close to use the same actions as the keys below. Return sends only while editing the child draft.
 
 | Keys | Action |
 |------|--------|
-| `]]` / `[[` | Inspect the next or previous sibling without opening another pane |
+| `]]` / `[[` | Inspect the next or previous subagent the same `task` call started, without opening another pane |
 | `za` | Fold or unfold the parent's brief |
-| `i` | Write to this subagent |
+| `i` | Write to this subagent. Your message reaches it the way the parent's `task_message` does: within its current request while it works, or as a follow-up once it is done |
 | `↩` | Send from the child composer |
 | `⌥↩` | Add a line to the child draft |
 | `Esc` | Leave the child composer without discarding its draft |
@@ -507,9 +507,9 @@ You are here after `SPC a a`, or after clicking the modeline's needs-you segment
 | `c` | New task: type its goal, use `@` to add, inspect or remove captured context, then Enter to start or Escape to cancel |
 | `r` | Retry a waiting, failed or stopped task |
 | `o` | Show the task's recent tool results in `*minga-output*` |
-| `i` | Inspect the task: open its conversation |
+| `i` | Inspect the task: open its conversation. On a subagent, open the subagent peek beside its parent's conversation |
 | `x` | Stop the task's turn, after asking; `y` stops it, `n` keeps it running |
-| `↩` | Open the task's conversation, or its pending reviews when it is done |
+| `↩` | Open the task's conversation, or its pending reviews when it is done. On a subagent, open the subagent's own full conversation |
 | `esc` | Step back from a diff or output, clear the filter, then close the drawer |
 | `q` | Step back from a diff or output, then close the drawer |
 | `⌃G` | Give the keyboard back to the window and keep the drawer on screen |

@@ -388,12 +388,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ],
         recognize: &child_selected?/1,
         checks: [
-          Check.new("the second foreground child offers its own Inspect action", fn model ->
+          Check.new("the second child offers Inspect and its own conversation", fn model ->
             drawer = model.ui.tasks_drawer
             assert drawer.focused?
 
-            assert %{depth: 1, title: @selected_child, actions: [{"i", "Inspect"}]} =
-                     Minga.RenderModel.UI.TasksDrawer.selected(drawer)
+            assert %{
+                     depth: 1,
+                     title: @selected_child,
+                     actions: [{"i", "Inspect"}, {"↩", "Open conversation"}]
+                   } = Minga.RenderModel.UI.TasksDrawer.selected(drawer)
 
             assert Enum.any?(drawer.rows, &(&1.title == "Editorial and Jargon Roaster"))
             model
@@ -989,7 +992,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.subagent.peek",
         start: [conversation: @peek_conversation],
         reach: "esc esc SPC a i",
-        click_reach: [{:subagent_started, "Started Editorial and Jargon Roaster"}],
+        click_reach: [{:subagent_started, "Started 4 subagents"}],
         recognize: &Model.open?(&1, :subagent_peek),
         checks: [
           Check.new("the report stays beside its parent with the brief folded", fn model ->

@@ -6,11 +6,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   The drawer shows its list, or one task's request diff (`=`) or output (`o`); `q` and `esc` step back from a view to the list, and from the list close the drawer. Stopping a task (`x`) asks first. Opening the drawer from a notification arms it: single-letter actions are ignored for 300 ms, so a letter typed in a file cannot answer an approval.
 
-  Inspect opens a task's conversation or a foreground child beside its own conversation. Review opens today's pending reviews until the review buffer (#4051) replaces it.
+  Inspect opens a task's conversation, or a child agent in the peek beside its parent's conversation. Review opens today's pending reviews until the review buffer (#4051) replaces it.
   """
 
   alias MingaAgent.Session
-  alias MingaAgent.SessionManager
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.ErrorWords
@@ -60,7 +59,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           | :tasks_next_reference
           | :tasks_prev_reference
 
-  @type child_inspect :: {String.t(), pid(), SessionManager.foreground_identity()}
+  @type child_inspect :: {String.t(), pid(), MingaEditor.Agent.Tasks.Subagent.identity()}
   @type presented :: {non_neg_integer(), boolean()}
 
   @arming_ms 300
@@ -990,6 +989,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   defp open_row(state, row) do
     case TasksDrawerBuilder.owner_for(state.agent_connection.tasks, row) do
+      # A child agent's row opens its full conversation; its parent reviews the changes.
+      %Entry{spawn: %{child_id: child}} = entry when is_binary(child) ->
+        open_conversation(state, entry)
+
       %Entry{} = entry ->
         if Entry.state(entry) == :done and entry == entry(state, row),
           do: review(state, entry),
@@ -1010,7 +1013,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   end
 
   @spec inspect_child(EditorState.t(), child_inspect()) :: EditorState.t()
-  defp inspect_child(state, {_row, session, {id, _invocation}} = target) do
+  defp inspect_child(state, {_row, session, {id, _child}} = target) do
     case Conversations.fetch(state, id) do
       {:ok, %{session: ^session}} ->
         next = state |> Conversations.open_in_split(id) |> focus()
@@ -1043,7 +1046,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   @spec open_selected_child(
           EditorState.t(),
-          SessionManager.foreground_identity(),
+          MingaEditor.Agent.Tasks.Subagent.identity(),
           :ready | :unavailable
         ) :: EditorState.t()
   defp open_selected_child(state, child, :ready) do

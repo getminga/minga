@@ -1,13 +1,19 @@
 defmodule MingaEditor.Agent.SubagentPeekComposer do
-  @moduledoc "Keeps each child's draft and correlates sends without touching the parent composer."
+  @moduledoc """
+  Keeps each child's draft and correlates sends without touching the parent composer.
+
+  A message goes to the child through its parent's session, the way the parent's `task_message` tool sends one: within the child's current request while it works, or as a follow-up once it ended.
+  """
 
   alias Minga.Buffer.Document
-  alias MingaAgent.SessionManager
+  alias MingaAgent.Session
+  alias MingaEditor.Agent.Tasks
+  alias MingaEditor.Agent.Tasks.Subagent
   alias MingaEditor.State
   alias MingaEditor.State.Windows
   alias MingaEditor.Window
 
-  @type target :: {Window.id(), SessionManager.foreground_identity()}
+  @type target :: {Window.id(), Subagent.identity()}
   @type edit ::
           {:insert, String.t()}
           | :backspace
@@ -21,7 +27,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
          }
   @type t :: %__MODULE__{
           focused: target() | nil,
-          drafts: %{SessionManager.foreground_identity() => draft()}
+          drafts: %{Subagent.identity() => draft()}
         }
 
   defstruct focused: nil, drafts: %{}
@@ -62,9 +68,9 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     end
   end
 
-  @spec parent_conversation?(Windows.t(), Window.id(), SessionManager.foreground_identity()) ::
+  @spec parent_conversation?(Windows.t(), Window.id(), Subagent.identity()) ::
           boolean()
-  defp parent_conversation?(windows, parent, {conversation_id, _invocation}) do
+  defp parent_conversation?(windows, parent, {conversation_id, _child}) do
     case Windows.fetch(windows, parent) do
       {:ok, %Window{content: {:agent_chat, ^conversation_id}}} -> true
       _not_parent -> false
@@ -81,7 +87,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
   end
 
   @doc "Returns the draft, cursor and admission notice for this child."
-  @spec presentation(t(), SessionManager.foreground_identity()) ::
+  @spec presentation(t(), Subagent.identity()) ::
           {String.t(), Document.position(), boolean(), String.t() | nil}
   def presentation(%__MODULE__{} = composer, identity) do
     case Map.fetch(composer.drafts, identity) do
@@ -105,7 +111,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     end
   end
 
-  @doc "Sends this exact draft to its owning child, rechecking authority in SessionManager."
+  @doc "Sends this exact draft to its owning child through the parent's session."
   @spec submit(State.t(), target()) :: State.t()
   def submit(state, {_, identity} = target) do
     if focused(state) == target do
@@ -119,7 +125,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
   end
 
   @doc "A send receipts the exact snapshot, not whatever text is currently in the active pane."
-  @spec sent(State.t(), SessionManager.foreground_identity(), reference(), term()) :: State.t()
+  @spec sent(State.t(), Subagent.identity(), reference(), term()) :: State.t()
   def sent(state, identity, token, result) do
     case Map.get(state.agent_connection.peek_composer.drafts, identity) do
       %{submission: {^token, submitted}} = draft ->
@@ -130,7 +136,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     end
   end
 
-  @spec draft(State.t(), SessionManager.foreground_identity()) :: draft()
+  @spec draft(State.t(), Subagent.identity()) :: draft()
   defp draft(state, identity) do
     case Map.fetch(state.agent_connection.peek_composer.drafts, identity) do
       {:ok, draft} -> draft
@@ -138,7 +144,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     end
   end
 
-  @spec replace_draft(State.t(), SessionManager.foreground_identity(), draft()) :: State.t()
+  @spec replace_draft(State.t(), Subagent.identity(), draft()) :: State.t()
   defp replace_draft(state, identity, draft) do
     composer = state.agent_connection.peek_composer
 
@@ -155,7 +161,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
   defp edit_document(document, {:move_to, position}), do: Document.move_to(document, position)
   defp edit_document(document, {:move, direction}), do: Document.move(document, direction)
 
-  @spec send_draft(State.t(), SessionManager.foreground_identity(), draft()) :: State.t()
+  @spec send_draft(State.t(), Subagent.identity(), draft()) :: State.t()
   defp send_draft(state, identity, draft) do
     text = Document.content(draft.text)
 
@@ -164,10 +170,10 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     else
       token = make_ref()
       editor = self()
-      manager = state.agent_connection.session_manager
+      parent = Tasks.parent_session(state.agent_connection.tasks, identity)
 
       work = fn ->
-        send(editor, {:subagent_peek_sent, identity, token, deliver(manager, identity, text)})
+        send(editor, {:subagent_peek_sent, identity, token, deliver(parent, identity, text)})
       end
 
       case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
@@ -180,16 +186,17 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     end
   end
 
-  @spec deliver(GenServer.server(), SessionManager.foreground_identity(), String.t()) :: term()
-  defp deliver(manager, identity, content) do
-    SessionManager.send_foreground_subagent_prompt(manager, identity, content)
+  @spec deliver(pid() | nil, Subagent.identity(), String.t()) :: term()
+  defp deliver(nil, _identity, _content), do: {:error, :subagent_unavailable}
+
+  defp deliver(parent, {_parent_task, child_id}, content) do
+    Session.message_child(parent, child_id, content)
   catch
-    :exit, reason -> {:error, {:exit, reason}}
+    :exit, _reason -> {:error, :subagent_unavailable}
   end
 
   @spec finish(draft(), String.t(), term()) :: draft()
-  defp finish(%{text: text} = draft, submitted, result)
-       when result in [:ok, {:queued, :steering}] do
+  defp finish(%{text: text} = draft, submitted, :ok) do
     if Document.content(text) == submitted do
       %{draft | text: Document.new(), submission: nil, notice: nil}
     else
@@ -205,15 +212,15 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
     do: %{draft | submission: nil, notice: refusal(reason)}
 
   @spec refusal(term()) :: String.t()
-  defp refusal(:subagent_initial_request_active),
-    do: "The subagent is still working on its brief. Draft kept."
+  defp refusal(:child_starting),
+    do: "The subagent is still starting. Draft kept."
+
+  defp refusal(:child_busy),
+    do: "The subagent is busy. Draft kept."
 
   defp refusal(reason)
-       when reason in [:subagent_stopped, :subagent_unavailable, :session_id_changed],
+       when reason in [:subagent_unavailable, :child_not_found, :child_session_gone],
        do: "This subagent is no longer available. Draft kept."
-
-  defp refusal(:subagent_send_indeterminate),
-    do: "Delivery unconfirmed. Check the subagent conversation before sending again. Draft kept."
 
   defp refusal(reason), do: "Could not message this subagent: #{inspect(reason)}. Draft kept."
 end

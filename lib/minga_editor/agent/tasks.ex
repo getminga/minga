@@ -12,9 +12,9 @@ defmodule MingaEditor.Agent.Tasks do
   alias MingaEditor.Agent.Tasks.Starting
   alias MingaEditor.Agent.Tasks.Subagent
 
-  @typedoc "A row of the task tree: a task, or a foreground subagent beneath one."
+  @typedoc "A row of the task tree: a task, or a child agent beneath one."
   @type node_t :: %{
-          required(:item) => Entry.t() | Subagent.t() | Starting.t(),
+          required(:item) => Entry.t() | Starting.t(),
           required(:depth) => non_neg_integer(),
           required(:parent) => pid() | nil,
           required(:parent_seq) => non_neg_integer() | nil,
@@ -47,7 +47,7 @@ defmodule MingaEditor.Agent.Tasks do
   @doc """
   Starts following a session, or updates what is known about one already followed.
 
-  Options: `:title` (the task's goal; a task keeps its first goal) and `:parent` (the task that started it, for a background subagent).
+  Options: `:title` (the task's goal; a task keeps its first goal), `:parent` (the task that started it, for a child agent), `:model` (the model a child agent runs on) and `:spawn` (how its parent's `task` call started it, `t:Entry.spawn/0`).
   """
   @spec follow(t(), pid(), integer(), keyword()) :: t()
   def follow(%__MODULE__{} = tasks, pid, now, opts \\ []) when is_pid(pid) do
@@ -58,8 +58,24 @@ defmodule MingaEditor.Agent.Tasks do
       |> maybe(Keyword.get(opts, :session_id), &Entry.bind_conversation/2)
       |> maybe(Keyword.get(opts, :title), &Entry.name/2)
       |> maybe(Keyword.get(opts, :parent), &Entry.adopt/2)
+      |> maybe(Keyword.get(opts, :model), &Entry.put_model/2)
+      |> maybe(spawn_in(tasks, opts), &Entry.put_spawn/2)
 
     put(tasks, entry)
+  end
+
+  # A child belongs to the parent record it started in; a new record on that session does not inherit it.
+  @spec spawn_in(t(), keyword()) :: Entry.spawn() | nil
+  defp spawn_in(%__MODULE__{entries: entries}, opts) do
+    with %{} = spawn <- Keyword.get(opts, :spawn) do
+      parent_task =
+        case Map.fetch(entries, Keyword.get(opts, :parent)) do
+          {:ok, %Entry{task_id: task}} -> task
+          :error -> nil
+        end
+
+      Map.put(spawn, :parent_task, parent_task)
+    end
   end
 
   @doc """
@@ -68,6 +84,20 @@ defmodule MingaEditor.Agent.Tasks do
   A session the editor subscribes to says so first (`{:credentials_status, _}` and `{:connection_changed, _}` are sent to every new subscriber), and that starts following it. Any other event from a session not followed is ignored, so a late event from a session that already stopped, or from a dismissed inline session, cannot bring a task back.
   """
   @spec observe(t(), pid(), term(), integer()) :: t()
+  # A parent reports its child's final answer; the child's own entry shows it.
+  def observe(
+        %__MODULE__{} = tasks,
+        parent,
+        {:child_agent_settled, session_id, _outcome, text},
+        _now
+      )
+      when is_pid(parent) and is_binary(session_id) and is_binary(text) do
+    case child_entry(tasks, parent, session_id) do
+      %Entry{} = child -> put(tasks, Entry.settle_child(child, text))
+      nil -> tasks
+    end
+  end
+
   def observe(%__MODULE__{entries: entries} = tasks, pid, event, now) when is_pid(pid) do
     case Map.fetch(entries, pid) do
       {:ok, entry} -> observe_bound(tasks, entry, Entry.observe(entry, event, now))
@@ -295,7 +325,7 @@ defmodule MingaEditor.Agent.Tasks do
   def attention_node?(%{item: %Starting{} = start}), do: Starting.state(start) == :failed
   def attention_node?(node), do: node_state(node) == :needs_you
 
-  @doc "How many tasks and subagents show each state, for the drawer header."
+  @doc "How many tasks and child agents show each state, for the drawer header."
   @spec counts(t()) :: %{Entry.state() => pos_integer()}
   def counts(%__MODULE__{} = tasks) do
     tasks
@@ -308,7 +338,7 @@ defmodule MingaEditor.Agent.Tasks do
   @doc """
   The tasks as a tree, flattened in display order.
 
-  Top-level tasks come needs-you first, then working, waiting, stopped, failed and done, the most recently changed first within a state. Each task is followed by its subagents, foreground subagents before background ones, at depth 1. A session without a goal yet (`Entry.goal?/1`) is not shown.
+  Top-level tasks come needs-you first, then working, waiting, stopped, failed and done, the most recently changed first within a state. Each task is followed by its child agents, oldest first, at depth 1. A session without a goal yet (`Entry.goal?/1`) is not shown.
   """
   @spec tree(t()) :: [node_t()]
   def tree(%__MODULE__{starting: starting} = tasks) do
@@ -348,10 +378,11 @@ defmodule MingaEditor.Agent.Tasks do
     do: Map.filter(entries, fn {_pid, entry} -> Entry.goal?(entry) end)
 
   @spec subagent_nodes(Entry.t(), %{(pid() | nil) => [Entry.t()]}) :: [node_t()]
-  defp subagent_nodes(%Entry{pid: pid, seq: seq, task_id: task, subagents: foreground}, children) do
-    background = children |> Map.get(pid, []) |> Enum.sort_by(& &1.seq)
-
-    Enum.map(foreground ++ background, fn item ->
+  defp subagent_nodes(%Entry{pid: pid, seq: seq, task_id: task}, children) do
+    children
+    |> Map.get(pid, [])
+    |> Enum.sort_by(&admission/1)
+    |> Enum.map(fn item ->
       %{item: item, depth: 1, parent: pid, parent_seq: seq, parent_task_id: task}
     end)
   end
@@ -359,7 +390,6 @@ defmodule MingaEditor.Agent.Tasks do
   @spec node_state(node_t()) :: Entry.state() | nil
   defp node_state(%{item: %Entry{} = entry}), do: Entry.state(entry)
   defp node_state(%{item: %Starting{} = start}), do: Starting.state(start)
-  defp node_state(%{item: %Subagent{state: state}}), do: state
 
   @spec root?(Entry.t(), %{pid() => Entry.t()}) :: boolean()
   defp root?(%Entry{parent: nil}, _entries), do: true
@@ -378,6 +408,68 @@ defmodule MingaEditor.Agent.Tasks do
       {:ok, entry} -> {tasks, entry}
       :error -> {%{tasks | next_seq: seq + 1}, Entry.new(pid, seq, now)}
     end
+  end
+
+  @doc """
+  The child agents a parent task started with `task`, oldest first, as the subagent peek shows them.
+  """
+  @spec subagents(t(), Entry.t()) :: [Subagent.t()]
+  def subagents(%__MODULE__{entries: entries}, %Entry{pid: parent, task_id: task} = parent_entry) do
+    entries
+    |> Map.values()
+    |> Enum.filter(
+      &match?(
+        %Entry{parent: ^parent, spawn: %{child_id: id, parent_task: ^task}} when is_binary(id),
+        &1
+      )
+    )
+    |> Enum.sort_by(&admission/1)
+    |> Enum.map(&Subagent.from_entry(&1, parent_entry))
+  end
+
+  # Children start concurrently, so the editor may hear of them in any order.
+  # The parent's ledger numbers ids in admission order ("agent-1", "agent-2", ...), so shorter ids come first.
+  # A child without a ledger id keeps the order the editor followed it in.
+  @spec admission(Entry.t()) :: {non_neg_integer(), String.t(), non_neg_integer()}
+  defp admission(%Entry{spawn: %{child_id: id}, seq: seq}) when is_binary(id),
+    do: {byte_size(id), id, seq}
+
+  defp admission(%Entry{seq: seq}), do: {0, "", seq}
+
+  @doc "The child agent the subagent peek names, while its parent task and the child are both followed."
+  @spec subagent(t(), Subagent.identity()) :: Subagent.t() | nil
+  def subagent(%__MODULE__{entries: entries} = tasks, {parent_task, child_id})
+      when is_binary(parent_task) and is_binary(child_id) do
+    with %Entry{} = parent <-
+           Enum.find_value(entries, fn
+             {_pid, %Entry{task_id: ^parent_task} = entry} -> entry
+             _other -> nil
+           end) do
+      tasks |> subagents(parent) |> Enum.find(&(&1.id == child_id))
+    end
+  end
+
+  @doc "The session of the parent task that started the child the peek names, while it still has that child."
+  @spec parent_session(t(), Subagent.identity()) :: pid() | nil
+  def parent_session(%__MODULE__{entries: entries} = tasks, {parent_task, _child} = identity) do
+    case subagent(tasks, identity) do
+      %Subagent{} ->
+        Enum.find_value(entries, fn
+          {pid, %Entry{task_id: ^parent_task}} -> pid
+          _other -> nil
+        end)
+
+      nil ->
+        nil
+    end
+  end
+
+  @spec child_entry(t(), pid(), String.t()) :: Entry.t() | nil
+  defp child_entry(%__MODULE__{entries: entries}, parent, session_id) do
+    Enum.find_value(entries, fn
+      {_pid, %Entry{parent: ^parent, spawn: %{session_id: ^session_id}} = child} -> child
+      _other -> nil
+    end)
   end
 
   @spec put(t(), Entry.t()) :: t()

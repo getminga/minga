@@ -1,7 +1,6 @@
 defmodule Minga.Test.Storyboard.SubagentPeekProvider do
   @moduledoc false
 
-  alias MingaAgent.Event.ToolStart
   alias MingaAgent.Test.ModelSelectionFixture
   alias ReqLLM.StreamChunk
   alias ReqLLM.StreamResponse.MetadataHandle
@@ -21,7 +20,7 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
     ended_at = started_at + elapsed_ms
 
     fn
-      {:tool_started, %ToolStart{name: "subagent"}} -> started_at
+      {:subagent_started, _handle} -> started_at
       _sample -> ended_at
     end
   end
@@ -58,32 +57,44 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
     last = List.last(messages).role
 
     cond do
-      String.starts_with?(prompt, "Review the marketing site") -> respond_as_parent(model, last)
-      String.starts_with?(prompt, hd(@subagents)) -> respond_as_reviewer(model, last)
-      Enum.any?(tl(@subagents), &String.starts_with?(prompt, &1)) -> hold_next_report()
-      true -> stream(model, [StreamChunk.text("Follow-up received by this subagent.")], :stop)
+      String.starts_with?(prompt, "Review the marketing site") ->
+        respond_as_parent(model, last)
+
+      String.starts_with?(prompt, "Host notice") ->
+        stream(model, [StreamChunk.text("Noted.")], :stop)
+
+      briefed?(prompt, hd(@subagents)) ->
+        respond_as_reviewer(model, last)
+
+      Enum.any?(tl(@subagents), &briefed?(prompt, &1)) ->
+        hold_next_report()
+
+      true ->
+        stream(model, [StreamChunk.text("Follow-up received by this subagent.")], :stop)
     end
   end
 
+  # A child's first prompt carries its task under the Task heading.
+  @spec briefed?(String.t(), String.t()) :: boolean()
+  defp briefed?(prompt, title), do: String.contains?(prompt, "## Task\n\n" <> title)
+
   @spec respond_as_parent(LLMDB.Model.t(), atom()) :: {:ok, ReqLLM.StreamResponse.t()}
   defp respond_as_parent(model, :user) do
-    calls =
-      for {title, index} <- Enum.with_index(@subagents, 1) do
-        StreamChunk.tool_call("subagent", %{"task" => title <> "\n" <> @brief}, %{
-          id: "site-review-#{index}"
-        })
-      end
+    tasks = for title <- @subagents, do: %{"task" => title}
+
+    call =
+      StreamChunk.tool_call("task", %{"context" => @brief, "tasks" => tasks}, %{id: "site-review"})
 
     opening =
       StreamChunk.text(
         "I will check facts, fairness, jargon and what a skeptical reader needs to see."
       )
 
-    stream(model, [opening | calls], :tool_use)
+    stream(model, [opening, call], :tool_use)
   end
 
-  defp respond_as_parent(model, _role),
-    do: stream(model, [StreamChunk.text("Review complete.")], :stop)
+  # The parent keeps working while its children run, so the scenario's turn stays the seeded working one.
+  defp respond_as_parent(_model, _role), do: hold_next_report()
 
   @spec respond_as_reviewer(LLMDB.Model.t(), atom()) :: {:ok, ReqLLM.StreamResponse.t()}
   defp respond_as_reviewer(model, :user) do
@@ -97,7 +108,7 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
 
   defp respond_as_reviewer(model, _role), do: stream(model, [StreamChunk.text(@report)], :stop)
 
-  # The Native provider owns and cancels this fetch when the fixture stops its parent. Keeping the next report pending makes the first real handback observable.
+  # The Native provider owns and cancels this fetch when the fixture stops its session. Keeping the parent's next step and the other reports pending makes the first real report observable.
   @spec hold_next_report() :: {:error, term()}
   defp hold_next_report do
     receive do

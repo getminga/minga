@@ -15,7 +15,6 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias MingaEditor.Agent.TaskOutput
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.Tasks.Starting
-  alias MingaEditor.Agent.Tasks.Subagent
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.Drawers
 
@@ -29,6 +28,9 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   ]
 
   @save_wait_actions [{"↩", "Open conversation"}, {"x", "Stop"}]
+
+  # A child agent's row inspects it beside its parent's conversation, or opens its own conversation.
+  @child_actions [{"i", "Inspect"}, {"↩", "Open conversation"}]
 
   # Each state offers its one relevant action (docs/design/surfaces.md, "Tasks").
   @state_actions %{
@@ -151,7 +153,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   def current_view(_tasks, :list), do: :list
 
-  @doc "The task a row belongs to: the row's own task, or a foreground subagent's parent task."
+  @doc "The task a row belongs to."
   @spec owner_for(Tasks.t(), String.t() | nil) :: Entry.t() | nil
   def owner_for(%Tasks{} = tasks, row_id) when is_binary(row_id) do
     Enum.find_value(Tasks.tree(tasks), fn node ->
@@ -164,28 +166,22 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @spec owner(Tasks.t(), Tasks.node_t()) :: Entry.t() | nil
   defp owner(_tasks, %{item: %Entry{} = entry}), do: entry
 
-  defp owner(tasks, %{item: %Subagent{}, parent: parent}) do
-    case Tasks.fetch(tasks, parent) do
-      {:ok, entry} -> entry
-      :error -> nil
-    end
-  end
-
   defp owner(_tasks, %{item: %Starting{}}), do: nil
 
-  @doc "Resolves an Inspect action without dropping a foreground child's invocation."
+  @doc "Resolves an Inspect action: a child agent opens in the peek beside its parent, any other task opens its conversation."
   @spec inspect_target(Tasks.t(), String.t() | nil) ::
-          Entry.t() | {pid(), MingaAgent.SessionManager.foreground_identity()} | nil
+          Entry.t() | {pid(), MingaEditor.Agent.Tasks.Subagent.identity()} | nil
   def inspect_target(%Tasks{}, nil), do: nil
 
   def inspect_target(%Tasks{} = tasks, row_id) when is_binary(row_id) do
     case Enum.find(Tasks.tree(tasks), &(row_id(&1) == row_id)) do
+      # The child names the parent record it was started in, so an older record's child never resolves to a newer one's.
+      %{item: %Entry{spawn: %{child_id: child, parent_task: task}}, parent: parent}
+      when is_binary(child) and is_binary(task) ->
+        {parent, {task, child}}
+
       %{item: %Entry{} = entry} ->
         entry
-
-      %{item: %Subagent{invocation_key: {_, _, _} = key}, parent: parent, parent_task_id: task}
-      when is_binary(task) ->
-        {parent, {task, key}}
 
       _missing ->
         nil
@@ -214,15 +210,6 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   def row_id(%{item: %Entry{seq: seq}}), do: "t#{seq}"
   def row_id(%{item: %Starting{id: id}}) when is_binary(id), do: "failed-conversation:" <> id
   def row_id(%{item: %Starting{seq: seq}}), do: "t#{seq}"
-
-  def row_id(%{item: %Subagent{invocation_key: key}, parent_seq: seq, parent_task_id: task})
-      when is_integer(seq) and not is_nil(key) do
-    digest = :crypto.hash(:sha256, :erlang.term_to_binary({task, key}))
-    "t#{seq}.i.#{Base.url_encode64(digest, padding: false)}"
-  end
-
-  def row_id(%{item: %Subagent{id: id}, parent_seq: seq}) when is_integer(seq),
-    do: "t#{seq}.#{id}"
 
   @doc "The row ids in display order, for moving the selection."
   @spec row_ids(Tasks.t()) :: [String.t()]
@@ -276,9 +263,6 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         query
       )
 
-  defp matches?(%{item: %Subagent{} = child}, query),
-    do: matches_text?([child.title, child.brief, state_text(child.state)], query)
-
   @spec state_text(Entry.state() | nil) :: String.t()
   defp state_text(nil), do: "Starting"
   defp state_text(state), do: Tokens.state_word(state)
@@ -305,6 +289,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     end)
   end
 
+  # A subagent row names its model after what it is doing, so siblings on different models are told apart.
+  @spec entry_words(Entry.t(), 0 | 1, integer()) :: String.t()
+  defp entry_words(%Entry{model: model} = entry, 1, now) when is_binary(model),
+    do: Enum.join(Enum.reject([Entry.words(entry, now), model], &(&1 == "")), " · ")
+
+  defp entry_words(entry, _depth, now), do: Entry.words(entry, now)
+
   @spec row(Tasks.node_t(), String.t(), boolean(), boolean(), integer()) :: Row.t()
   defp row(%{item: %Entry{} = entry, depth: depth}, id, selected?, last?, now) do
     state = Entry.state(entry)
@@ -315,7 +306,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       last?: last?,
       state: state,
       title: fit(Entry.title(entry)),
-      words: fit(Entry.words(entry, now)),
+      words: fit(entry_words(entry, depth, now)),
       age: age(now - entry.changed_at),
       detail: detail(state, entry, selected?),
       actions: actions(state, entry, selected?),
@@ -336,31 +327,6 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       selected?: selected?
     }
   end
-
-  defp row(
-         %{item: %Subagent{} = subagent, depth: depth, parent_task_id: task},
-         id,
-         selected?,
-         last?,
-         now
-       ) do
-    %Row{
-      id: id,
-      depth: depth,
-      last?: last?,
-      state: subagent.state,
-      title: fit(subagent.title),
-      words: Tokens.state_word(subagent.state),
-      age: age(now - subagent.changed_at),
-      actions: child_actions(task, subagent.invocation_key),
-      selected?: selected?
-    }
-  end
-
-  @spec child_actions(String.t() | nil, MingaAgent.Tool.Invocation.key() | nil) ::
-          [TasksDrawer.hint()]
-  defp child_actions(task, {_, _, _}) when is_binary(task), do: [{"i", "Inspect"}]
-  defp child_actions(_task, _key), do: []
 
   # The needs-you row expands, while selected, to show what it is asking.
   @spec detail(Entry.state() | nil, Entry.t(), boolean()) :: [String.t()]
@@ -398,6 +364,10 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     do: [{"↩", "Answer"}, {"x", "Stop"}]
 
   defp actions(:needs_you, %Entry{approval: nil}, _selected?), do: @save_wait_actions
+
+  defp actions(_state, %Entry{spawn: %{child_id: child}}, _selected?) when is_binary(child),
+    do: @child_actions
+
   defp actions(state, _entry, _selected?), do: Map.get(@state_actions, state, [])
 
   @spec counts(Tasks.t()) :: [TasksDrawer.count()]

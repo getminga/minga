@@ -195,7 +195,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
     opened = GuiActionHandler.dispatch(state, action)
     assert PromptBuffer.input_text(opened.workspace.agent_ui) == "parent draft日本"
 
-    key = {"request", "batch", "child"}
+    key = "child-1"
     {:ok, %Window{viewport: viewport}} = Windows.fetch(state.workspace.windows, 1)
     peek = Window.new_subagent_peek(2, {1, {state.last_conversation, key}}, viewport)
     {:ok, tree} = MingaEditor.WindowTree.split(state.workspace.windows.tree, 1, :vertical, 2)
