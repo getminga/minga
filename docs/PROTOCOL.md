@@ -1103,6 +1103,8 @@ Total size: 4 + msg_len bytes.
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `PROTOCOL_VERSION` (Zig parser). Bump it whenever the wire contract changes incompatibly.
 
+Version 91 (#5226) routes Tasks empty-state clicks through `tasks_drawer_action` with the presented command identity, so a stale click cannot run after the drawer changes or a prompt takes focus.
+
 Version 90 adds offer-scoped hover Copy, Close and Focus action IDs and the focused hover's Copy, Close and Links capability flags.
 
 Version 89 appends the empty File Tree's actionable close hint after its empty list in `gui_file_tree` (0x93).
