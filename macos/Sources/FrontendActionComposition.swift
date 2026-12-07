@@ -101,7 +101,6 @@ nonisolated public enum FrontendActionComposition {
         case .rowAction(let rowID, let action, let offer, let targetVisible):
             .tasksDrawerAction(rowID: rowID, action: action, offer: offer, targetVisible: targetVisible)
         case .openActMenu(let rowID, let offer): .actMenuTarget(.tasksDrawer(rowID: rowID, offer: offer))
-        case .runCommand(let name): .executeCommand(name: name)
         }
     }
 

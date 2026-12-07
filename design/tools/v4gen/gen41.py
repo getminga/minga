@@ -23,7 +23,7 @@ def errbar(): return f'<span style="display:inline-block;width:3px;height:11px;b
 def warnbar(): return '<span style="display:inline-block;width:3px;height:11px;border-radius:1.5px;box-shadow:inset 0 0 0 1.2px #d8c08a;box-sizing:border-box"></span>'
 def needs(href="V41Tasks.dc.html"):
     return seg(f'<a href="{href}" style="display:flex;align-items:center;gap:6px;color:{A}">{st("Needs you",13)}<span>Needs you</span></a>')
-def mline(level=0, mode="NORMAL", file="chrome_state.ex", dirty=True, change=True, pending=None, minga_here=True):
+def mline(level=0, mode="NORMAL", file="chrome_state.ex", dirty=True, change=True, pending=None, minga_here=True, minga_segment=True):
     # level 0 full, 1 drop filetype+position, 2 also git + minga words
     parts=[pill(mode)]
     if pending:
@@ -37,8 +37,9 @@ def mline(level=0, mode="NORMAL", file="chrome_state.ex", dirty=True, change=Tru
     if level<2:
         branch='<svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="2" fill="none" stroke="#8f8d88" stroke-width="1.5"/><circle cx="4" cy="12.5" r="2" fill="none" stroke="#8f8d88" stroke-width="1.5"/><circle cx="12" cy="5.5" r="2" fill="none" stroke="#8f8d88" stroke-width="1.5"/><path d="M4 5.5 L4 10.5 M12 7.5 C12 10 4 9 4 10.5" fill="none" stroke="#8f8d88" stroke-width="1.5"/></svg>'
         parts.append(seg(f'{branch}<span>main</span><span style="color:#8f8d88">+11</span>')); parts.append(sep())
-        words = '<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">here</span>' if minga_here else '<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">editing chrome_state.ex</span>'
-        parts.append(seg(f'{st("Working",13)}{words}<span style="color:#8f8d88">2/3</span>')); parts.append(sep())
+        if minga_segment:
+            words = '<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">here</span>' if minga_here else '<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">editing chrome_state.ex</span>'
+            parts.append(seg(f'{st("Working",13)}{words}<span style="color:#8f8d88">2/3</span>')); parts.append(sep())
     else:
         parts.append(seg(f'{st("Working",13)}<span style="color:#8f8d88">2/3</span>')); parts.append(sep())
     parts.append(seg(f'{errbar()}<span style="color:{R}">1</span><span style="width:6px"></span>{warnbar()}<span style="color:#c9c7c2">1</span>'))
@@ -135,7 +136,8 @@ drawer=f'''
     <span style="font-weight:700">Minga Tasks</span>
     <span style="display:inline-flex;align-items:center;gap:5px;color:{A}">{st("Needs you",12)}1</span>
     <span style="display:inline-flex;align-items:center;gap:5px;color:#b98cf0">{st("Working",12)}1</span>
-    <span style="display:inline-flex;align-items:center;gap:5px;color:{G}">{st("Waiting",12)}1</span>
+    <span style="display:inline-flex;align-items:center;gap:5px;color:{G}">{st("Waiting",12)}1 Waiting</span>
+    <span style="display:inline-flex;align-items:center;gap:5px;color:{G}">{st("Stopped",12)}1 Stopped</span>
     <span style="display:inline-flex;align-items:center;gap:5px;color:{R}">{st("Failed",12)}1</span>
     <span style="display:inline-flex;align-items:center;gap:5px;color:{D}">{st("Done",12)}1</span>
     <span style="flex:1"></span>
@@ -148,11 +150,11 @@ drawer=f'''
         <span style="color:{A};min-width:300px">Needs you · wants to create a file</span><span style="flex:1"></span><span style="color:#8f8d88;width:44px;text-align:right">2m</span>
       </div>
       <div style="margin-left:50px;color:#c9c7c2;line-height:20px">Create <span style="font-family:{MONO};font-size:12.5px;color:#ecebe8">test/minga_agent/usage_limit_test.exs</span> <span style="color:{D}">+86</span></div>
-      <div style="margin-left:50px;color:#8f8d88;line-height:20px;font-style:italic">"Table tests for the classifier, including the recorded Pro response."</div>
       <div style="margin:10px 0 0 50px">{act("y","Approve once","#6cb8f5","#ecebe8")}{act("a","Always for this session")}{act("t","This turn")}{act("n","Deny",R)}{act("=","Show diff")}{act("↩","Open conversation")}</div>
     </div>
     {row("Working","Show the plan limit instead of “rate limited”","Editing chrome_state.ex · step 2 of 3","#b98cf0","4m",act("i","Inspect",W,"#8f8d88")+act("↩","Open",W,"#8f8d88"))}
     {row("Waiting","Refactor the picker sources","Waiting · rate limited, retry in 40 s",G,"9m",act("r","Retry now",W,"#8f8d88"))}
+    {row("Stopped","Rename the queue buffer","Stopped",G,"now",act("r","Continue",W,"#8f8d88"))}
     {row("Failed","Run the session test suite","Failed · test run crashed",R,"11m",act("o","Output",W,"#8f8d88")+act("r","Retry",W,"#8f8d88"))}
     {row("Done","Update the agent docs for the Spine","Done · 2 files to review",D,"12m",act("↩","Review",W,"#8f8d88"))}
   </div>
@@ -162,7 +164,7 @@ tasks = HEAD.format(title="V4.1: Minga tasks drawer") + titlebar() + f'''
 {code41(n=15, you_line=None, minga_line=236)}
 </div>
 {drawer}
-''' + mline(0, file="*minga-tasks*", dirty=False, change=False, minga_here=False) + TAIL
+''' + mline(0, file="*minga-tasks*", dirty=False, change=False, minga_here=False, minga_segment=False) + TAIL
 open(OUT+"V41Tasks.dc.html","w").write(tasks)
 
 # ---------- V41Keys

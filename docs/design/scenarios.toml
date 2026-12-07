@@ -1414,7 +1414,7 @@ id = "minga.tasks.needs_you"
 journey = "minga"
 title = "Tasks drawer with one task that needs you"
 surfaces = ["editor", "drawer:tasks", "modeline"]
-states = ["needs_you", "working", "waiting", "failed", "done"]
+states = ["needs_you", "working", "waiting", "stopped", "failed", "done"]
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html", mouse = "Mouse_Video_ModePill.dc.html", mouse_tui = "Mouse_Video_TUI.dc.html" }
@@ -1436,7 +1436,7 @@ exits = [
   { key = "q", click = "drawer close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click (drawer close); esc is the keyboard twin" },
 ]
-notes = "Rows show one action each by state: r Retry on waiting and failed rows, o Output, i Inspect, ↩ Review on done rows; those exits are listed on minga.tasks.list, where such a row is selected. Closing returns to the file the drawer opened over. This standalone scenario starts in plain editing; the approval journey starts while Minga edits the file. Empty state: see minga.tasks.empty."
+notes = "Needs-you is first, with the real local edit approval and its full target path; no invented quoted reason. The nested subagent roster is intentional. Waiting and Stopped share their mark and have distinct count labels. Closing returns to the source file. See minga.tasks.empty and minga.tasks.list for the other row actions."
 
 [[scenario]]
 id = "minga.tasks.waiting_for_save"
@@ -1610,13 +1610,14 @@ exits = [
   { key = "q", click = "drawer close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
 ]
+notes = "A long selected waiting goal and a stopped task exercise title priority, the complete retry countdown and distinct state counts in the compact drawer. The state and row-local actions remain attached to the committed task identity."
 
 [[scenario]]
 id = "minga.tasks.working"
 journey = "minga"
 title = "Tasks drawer with a working task focused (after answering an approval, or right after starting a task)"
 surfaces = ["editor", "drawer:tasks", "modeline"]
-states = ["working"]
+states = ["working", "waiting", "stopped", "failed", "done"]
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html", new_task = "Batch1_minga_task_new_started.dc.html" }
@@ -1628,6 +1629,7 @@ exits = [
   { key = "q (while Minga edits this file)", click = "drawer close while Minga edits this file", to = "edit.working" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
 ]
+notes = "The fixture approves a real local edit whose Native tool worker is held in a pre-tool hook. The selected task's own activity and checklist report Editing and step 2 of 3, not a guessed step or an activity copied to the modeline. A task with no observed activity says Thinking."
 
 [[scenario]]
 id = "minga.tasks.child_selected"
@@ -1658,7 +1660,8 @@ status = "designed"
 boards = { macos = "Batch1_minga_tasks_empty.dc.html", tui = "Batch1_minga_tasks_empty.dc.html" }
 transient = true
 exits = [
-  { key = "c", click = "New task", to = "minga.task.new" },
+  { key = "c or ↩ on New task", click = "New task", to = "minga.task.new" },
+  { key = "j ↩", click = "Resume an earlier session", to = "minga.session_resume" },
   { key = "q", click = "drawer close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
 ]

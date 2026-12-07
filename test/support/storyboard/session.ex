@@ -156,18 +156,21 @@ defmodule Minga.Test.Storyboard.Session do
     content = Keyword.get(opts, :content)
     file_name = Keyword.get(opts, :file_name, @default_file)
     cursor = Keyword.get_lazy(opts, :cursor, fn -> start_cursor(opts) end)
-    verified_source? = get_in(opts, [:conversation, :verified_source?]) == true
+
+    private_edit? =
+      get_in(opts, [:conversation, :verified_source?]) == true or
+        get_in(opts, [:conversation, :tasks_approval?]) == true
 
     root =
       make_project(
         opts[:root],
         file_name,
         content,
-        opts[:review_created] != nil or verified_source? or opts[:home_fixture] == true
+        opts[:review_created] != nil or private_edit? or opts[:home_fixture] == true
       )
 
     root =
-      if verified_source? do
+      if private_edit? do
         # Use the same canonical private project as the real mutation owner on Darwin.
         {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
         canonical_root
@@ -229,7 +232,7 @@ defmodule Minga.Test.Storyboard.Session do
     {command_opts, command_children} = git_command_registry(Keyword.get(opts, :git_status))
 
     {project_opts, project_children} =
-      if verified_source? or opts[:home_fixture] == true do
+      if private_edit? or opts[:home_fixture] == true do
         isolated_project(root, Minga.Project.FileFind)
       else
         project_opts(
@@ -701,6 +704,7 @@ defmodule Minga.Test.Storyboard.Session do
           draft: String.t(),
           peek?: boolean(),
           verified_source?: boolean(),
+          tasks_approval?: boolean(),
           questions: [map()],
           open?: boolean(),
           review_edits: (String.t() -> [review_edit()]) | nil
@@ -716,6 +720,9 @@ defmodule Minga.Test.Storyboard.Session do
 
       conversation[:verified_source?] ->
         native_conversation_fixture(root, Minga.Test.Storyboard.TranscriptSourceProvider)
+
+      conversation[:tasks_approval?] ->
+        native_conversation_fixture(root, Minga.Test.Storyboard.TasksActivityProvider)
 
       is_list(conversation[:questions]) ->
         provider = Minga.Test.Storyboard.QuestionProvider
@@ -841,6 +848,7 @@ defmodule Minga.Test.Storyboard.Session do
         draft: "",
         peek?: false,
         verified_source?: false,
+        tasks_approval?: false,
         questions: nil,
         open?: false,
         review_edits: nil
@@ -890,7 +898,7 @@ defmodule Minga.Test.Storyboard.Session do
           nil
       end
 
-    await_transcript!(ctx, session)
+    unless conversation[:tasks_approval?], do: await_transcript!(ctx, session)
     seed_conversation_review(ctx, file, session, conversation[:review_edits])
 
     if conversation[:open?] do
@@ -908,6 +916,8 @@ defmodule Minga.Test.Storyboard.Session do
         message: "expected the storyboard conversation's split to close before the first key"
       )
     end
+
+    if conversation[:tasks_approval?], do: run_tasks_approval_turn(ctx, session, conversation)
 
     peek_parent
   end
@@ -1519,6 +1529,47 @@ defmodule Minga.Test.Storyboard.Session do
       Workflow.install_agent_state(state, agent)
     end)
 
+    :ok
+  end
+
+  @spec run_tasks_approval_turn(EditorCase.editor_ctx(), pid(), conversation()) :: :ok
+  defp run_tasks_approval_turn(ctx, session, conversation) do
+    # Admit a real background task from a different remembered conversation through the Tasks owner.
+    source = MingaAgent.Session.session_id(session)
+    ^source = EditorCase.editor_state(ctx).last_conversation
+    goal = conversation[:prompt]
+
+    :sys.replace_state(ctx.editor, fn state ->
+      {next, _row, _conversation} =
+        TaskWorkflow.admit(state, goal, model: UIState.model_selection(state.workspace.agent_ui))
+
+      next
+    end)
+
+    state =
+      EditorCase.wait_until(
+        ctx,
+        fn state ->
+          Enum.any?(Tasks.tree(state.agent_connection.tasks), fn
+            %{
+              item: %TaskEntry{
+                title: ^goal,
+                pid: pid,
+                approval: %MingaEditor.Agent.PendingApproval{}
+              }
+            } ->
+              pid != session
+
+            _other ->
+              false
+          end)
+        end,
+        max_attempts: 500,
+        message: "expected the new background task to ask for edit approval"
+      )
+
+    ^source = state.last_conversation
+    %{surface: :editor} = MingaEditor.FocusOwner.derive(state)
     :ok
   end
 

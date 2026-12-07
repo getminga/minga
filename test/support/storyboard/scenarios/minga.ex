@@ -308,10 +308,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   end
 
   # Oldest first: a done task, a failed test run, a rate-limited task and a stopped task.
+  @waiting_goal "Refactor the picker sources so every source owns its own fetch"
   @settled_tasks [
     {"Update the agent docs for the Spine", :done},
     {"Run the session test suite", :failed},
-    {"Refactor the picker sources", :waiting},
+    {@waiting_goal, :waiting},
     {"Rename the queue buffer", :stopped}
   ]
 
@@ -326,6 +327,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                       subagents: ["Fact-check the reset times", "Read the usage-limit fixtures"]}},
                     {"Add tests for the usage-limit classifier", :needs_you}
                   ]
+
+  @activity_goal "Clarify the retry classifier and keep the reset time visible in the modeline"
+  @activity_conversation [tasks_approval?: true, prompt: @activity_goal]
 
   @doc "Every `minga` entry."
   @spec entries() :: [Entry.t()]
@@ -397,8 +401,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.tasks.needs_you",
-        start: [tasks: @asking_tasks],
-        reach: "1 SPC a a",
+        start: [tasks: Enum.drop(@asking_tasks, -1), conversation: @activity_conversation],
+        reach: "SPC a a",
         recognize: &(tasks_selected?(&1, :needs_you) and not tasks_waiting_for_save?(&1)),
         checks: [
           Check.new(
@@ -409,6 +413,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             "the needs-you row shows its request and y a t n",
             &assert_tasks_selected(&1, :needs_you)
           ),
+          Check.new("the real local approval names the entire edit target", fn model ->
+            selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
+            assert selected.title == @activity_goal
+            assert selected.words =~ "wants to edit a file"
+
+            assert Enum.any?(
+                     selected.detail,
+                     &String.contains?(&1, "provider_retry_and_reset_times/retry_classifier.ex")
+                   )
+
+            model
+          end),
           Check.new("subagents sit beneath their task as a tree", &assert_tasks_tree/1),
           Check.new("the header counts each state", &assert_tasks_counts/1),
           Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
@@ -506,16 +522,41 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             "the drawer has the keyboard and every row its state",
             &assert_tasks_drawer/1
           ),
-          Check.new("the header counts each state", &assert_tasks_counts/1)
+          Check.new("the header counts each state", &assert_tasks_counts/1),
+          Check.new(
+            "the selected waiting task retains its identity and complete retry time",
+            fn model ->
+              selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
+              assert selected.title == @waiting_goal
+              assert selected.words =~ ~r/retry in \d+ s/
+              model
+            end
+          )
         ]
       ),
       Entry.built("minga.tasks.working",
-        start: [tasks: [{"Add tests for the usage-limit classifier", :needs_you}]],
-        reach: "1 SPC a a y",
+        start: [tasks: @settled_tasks, conversation: @activity_conversation],
+        reach: "SPC a a y",
         recognize: &tasks_selected?(&1, :working),
         checks: [
           Check.new("the drawer keeps the keyboard", &assert_tasks_drawer/1),
-          Check.new("the answered task is working again", &assert_tasks_selected(&1, :working))
+          Check.new("the answered task is working again", &assert_tasks_selected(&1, :working)),
+          Check.new(
+            "the approved edit and real checklist belong to the selected task",
+            fn model ->
+              selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
+              assert selected.title == @activity_goal
+              assert selected.words =~ "Editing"
+              assert selected.words =~ "step 2 of 3"
+
+              assert Enum.any?(
+                       model.ui.tasks_drawer.rows,
+                       &(&1.title == @waiting_goal and &1.state == :waiting)
+                     )
+
+              model
+            end
+          )
         ]
       ),
       Entry.built("minga.tasks.empty",
@@ -554,7 +595,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("the task stays selected without the drawer's keyboard hints", fn model ->
             assert %{visible?: true, focused?: false, hints: []} = drawer = model.ui.tasks_drawer
 
-            assert %{title: "Refactor the picker sources"} =
+            assert %{title: @waiting_goal} =
                      Minga.RenderModel.UI.TasksDrawer.selected(drawer)
 
             model

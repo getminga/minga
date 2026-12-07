@@ -132,7 +132,8 @@ version = "2.0.0"
 # protocol_version 88 replaces the question picker offer with the inline question card and offer/step-bound actions (#5238).
 # protocol_version 89 (#5222) appends the empty file tree's actionable close hint after its empty_list.
 # protocol_version 90 (#5218) adds focused hover Copy, Close and link-navigation capability bits and reserves exact offer action IDs 65533–65535 for Focus, Copy and Close.
-protocol_version = 90
+# protocol_version 91 (#5226) routes Tasks empty-state actions by their committed command identity through tasks_drawer_action.
+protocol_version = 91
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1646,6 +1647,7 @@ value = 0x70
 # Payload: flags(u8) + offer(u64). Bit 0 selects keyboard (codepoint(u32) + modifiers(u8))
 # rather than pointer (row_id(string8) + action(string8)). Bit 1 reports that the whole request
 # or Stop prompt was visible. Exact offer permits disclosure; only visible targets can be answered.
+# An empty-list pointer action carries an empty row_id and action "empty:" followed by the offered command ID.
 [[gui_actions]]
 name = "tasks_drawer_action"
 value = 0x71

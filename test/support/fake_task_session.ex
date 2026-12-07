@@ -53,9 +53,12 @@ defmodule Minga.Test.FakeTaskSession do
       Target.new("fake-#{inspect(pid)}", "request-1", "call-1"),
       "write_file",
       %{"path" => "test/minga_agent/usage_limit_test.exs"},
-      Preview.new(:diff, "Create test/minga_agent/usage_limit_test.exs +86", [
-        "+ defmodule MingaAgent.UsageLimitTest do"
-      ])
+      Preview.new(
+        :diff,
+        "Create test/minga_agent/usage_limit_test.exs +86",
+        ["+ defmodule MingaAgent.UsageLimitTest do"],
+        creates_file?: true
+      )
     )
   end
 

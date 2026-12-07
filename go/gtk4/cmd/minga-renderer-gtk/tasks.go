@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 
 	"github.com/diamondburned/gotk4/pkg/cairo"
@@ -104,7 +105,8 @@ func (f *frontend) showTasks() {
 		f.overlays.Put(ui.panel, 0, float64(max(0, f.height-f.nativeFooterHeight())))
 	}
 	palette := f.tasksColors()
-	compact := f.width < 850
+	// Shared, bounded metadata columns leave room for a wrapped goal at 800px. Stack only when the title column would become too narrow.
+	compact := f.width < 640
 	if !reflect.DeepEqual(drawer, ui.model) || palette != ui.palette || compact != ui.compact {
 		ui.update(f, drawer, palette, compact)
 	}
@@ -250,8 +252,14 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 		}
 		l := label("")
 		l.SetEllipsize(pango.EllipsizeNone)
-		l.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span> %d", palette.states[count.State], markup(state.Token().Glyph), count.Count))
-		l.SetTooltipText(fmt.Sprintf("%d %s", count.Count, state.Token().Word))
+		name := fmt.Sprintf("%d %s", count.Count, state.Token().Word)
+		visible := fmt.Sprintf("%d", count.Count)
+		if state == generated.StateWaiting || state == generated.StateStopped {
+			visible = name
+		}
+		l.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span> %s", palette.states[count.State], markup(state.Token().Glyph), markup(visible)))
+		l.SetTooltipText(name)
+		nativeAccessibleName(l, name)
 		ui.header.Append(l)
 	}
 	clearTasksBox(ui.hints)
@@ -284,8 +292,13 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 	case drawer.HasEmpty != 0:
 		ui.showEmpty(f, drawer.Empty, old.HasEmpty != 0 && old.Empty.Selected != drawer.Empty.Selected)
 	default:
+		columns := tasksRowColumns{
+			words:   gtk.NewSizeGroup(gtk.SizeGroupHorizontal),
+			age:     gtk.NewSizeGroup(gtk.SizeGroupHorizontal),
+			actions: gtk.NewSizeGroup(gtk.SizeGroupHorizontal),
+		}
 		for _, row := range drawer.Rows {
-			entry := ui.makeRow(f, row)
+			entry := ui.makeRow(f, row, columns)
 			ui.body.Append(entry)
 			if reveal && row.Flags&tasks.Selected != 0 {
 				ui.reveal = &entry.Widget
@@ -382,7 +395,7 @@ func tasksHintAction(drawer generated.GuiTasksDrawerFields, key string) func(tas
 		}
 		if key == "↩" && drawer.HasEmpty != 0 && int(drawer.Empty.Selected) < len(drawer.Empty.Actions) {
 			id := drawer.Empty.Actions[drawer.Empty.Selected].ID
-			return func(tasks.Presentation) []byte { return protocol.EncodeGUIExecuteCommand(id) }
+			return func(tasks.Presentation) []byte { return protocol.EncodeGUITasksDrawerAction("", "empty:"+id, 0, false) }
 		}
 		for _, row := range drawer.Rows {
 			if row.Flags&tasks.Selected != 0 {
@@ -446,7 +459,12 @@ func (ui *tasksView) colorLabel(text string, color uint32) *gtk.Label {
 	return l
 }
 
-func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box {
+// Native size groups align metadata and controls across all rows without letting a long activity consume the goal column.
+type tasksRowColumns struct {
+	words, age, actions *gtk.SizeGroup
+}
+
+func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow, columns tasksRowColumns) *gtk.Box {
 	target := tasks.RowTarget{ID: row.ID, Offer: row.ApprovalOffer}
 	selected := row.Flags&tasks.Selected != 0
 	expanded := tasks.Expanded(row)
@@ -486,17 +504,37 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 		content.Append(ui.colorLabel(state.Token().Glyph, ui.palette.states[row.State]))
 	}
 	title := label(row.Title)
+	if selected {
+		title = tasksWrappedLabel(row.Title)
+	}
 	title.SetHExpand(true)
 	title.AddCSSClass("heading")
+	title.SetTooltipText(row.Title)
 	content.Append(title)
 	if !ui.compact {
 		words := label(row.Words)
-		words.SetWidthChars(20)
-		words.SetHExpand(true)
+		if selected || (validState && state == generated.StateWaiting) {
+			words = tasksWrappedLabel(row.Words)
+		}
+		words.SetWidthChars(28)
+		words.SetMaxWidthChars(28)
+		words.SetHExpand(false)
+		columns.words.AddWidget(words)
 		content.Append(words)
-		content.Append(label(row.Age))
+		age := label(row.Age)
+		age.SetEllipsize(pango.EllipsizeNone)
+		age.SetXAlign(1)
+		columns.age.AddWidget(age)
+		content.Append(age)
 	}
 	pick.SetChild(content)
+	title.SetMnemonicWidget(pick)
+	name := controlText(row.Title, row.Words, row.Age)
+	if validState {
+		name = controlText(row.Title, state.Token().Word, row.Words, row.Age)
+	}
+	pick.ConnectMap(func() { nativeAccessibleName(pick, name) })
+	tasksAccessibleSelection(pick, selected)
 	line.Append(pick)
 	action := func(hint generated.TasksDrawerHint) *gtk.Button {
 		button := tasksActionButton("", hint.Label, func() {
@@ -505,12 +543,18 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 		if l, ok := button.Child().(*gtk.Label); ok {
 			l.SetMarkup("<span font_family=\"monospace\" weight=\"semibold\">" + markup(hint.Key) + "</span> " + markup(hint.Label))
 		}
+		button.ConnectMap(func() { nativeAccessibleName(button, hint.Key+" "+hint.Label) })
 		return button
 	}
-	if !expanded && !ui.compact {
-		for _, hint := range row.Actions {
-			line.Append(action(hint))
+	if !ui.compact {
+		group := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+		if !expanded {
+			for _, hint := range row.Actions {
+				group.Append(action(hint))
+			}
 		}
+		columns.actions.AddWidget(group)
+		line.Append(group)
 	}
 	entry.Append(line)
 	if ui.compact {
@@ -557,6 +601,16 @@ func (ui *tasksView) makeRow(f *frontend, row generated.TasksDrawerRow) *gtk.Box
 	return frame
 }
 
+func tasksAccessibleSelection(button *gtk.Button, selected bool) {
+	var flag int32
+	if selected {
+		flag = 1
+	}
+	value := coreglib.NewValue(flag)
+	button.Accessible.UpdateState([]gtk.AccessibleState{gtk.AccessibleStateSelected}, []coreglib.Value{*value})
+	runtime.KeepAlive(value)
+}
+
 func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList, reveal bool) {
 	for i, text := range []string{strings.TrimSpace(empty.Glyph + " " + empty.Title), empty.Why} {
 		l := tasksWrappedLabel(text)
@@ -579,7 +633,7 @@ func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList, reveal bo
 		// Keys share the natural width of the widest key, not padding in a
 		// proportional label. Keep the complete row as the click target.
 		button := tasksActionButton("", action.Label, func() {
-			f.send(protocol.EncodeGUIExecuteCommand(action.ID))
+			f.send(protocol.EncodeGUITasksDrawerAction("", "empty:"+action.ID, 0, false))
 		})
 		content := gtk.NewBox(gtk.OrientationHorizontal, chromeInset)
 		key := label("")
@@ -587,8 +641,12 @@ func (ui *tasksView) showEmpty(f *frontend, empty generated.EmptyList, reveal bo
 		key.SetMarkup("<span font_family=\"monospace\">" + markup(action.Key) + "</span>")
 		keys.AddWidget(key)
 		content.Append(key)
-		content.Append(tasksWrappedLabel(action.Label))
+		actionLabel := tasksWrappedLabel(action.Label)
+		actionLabel.SetMnemonicWidget(button)
+		content.Append(actionLabel)
 		button.SetChild(content)
+		button.ConnectMap(func() { nativeAccessibleName(button, action.Label) })
+		tasksAccessibleSelection(button, i == int(empty.Selected))
 		if i == int(empty.Selected) {
 			button.AddCSSClass("selected")
 			if reveal {

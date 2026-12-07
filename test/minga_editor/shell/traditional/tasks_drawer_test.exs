@@ -37,6 +37,33 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     {:ok, ctx: ctx}
   end
 
+  test "a real background task hands approval to its own edit without taking the remembered conversation" do
+    entry = Minga.Test.Storyboard.Registry.fetch!("minga.tasks.working")
+    fixture = StoryboardSession.start(entry.start)
+    before = editor_state(fixture.ctx)
+    source = Conversations.session(before)
+    window = before.workspace.windows.active
+
+    fixture = StoryboardSession.press(fixture, "SPC a a")
+    approval = TasksDrawer.selected(StoryboardSession.model(fixture).ui.tasks_drawer)
+    assert approval.state == :needs_you
+    assert Enum.any?(approval.detail, &String.contains?(&1, "retry_classifier.ex"))
+    fixture = StoryboardSession.press(fixture, "y") |> StoryboardSession.settle()
+    working = TasksDrawer.selected(StoryboardSession.model(fixture).ui.tasks_drawer)
+    assert working.id == approval.id
+    assert working.title == approval.title
+    assert working.state == :working
+    assert working.words =~ "Editing"
+    assert working.words =~ "step 2 of 3"
+    assert Conversations.session(editor_state(fixture.ctx)) == source
+
+    fixture = StoryboardSession.press(fixture, "q") |> StoryboardSession.settle()
+    after_close = editor_state(fixture.ctx)
+    assert Conversations.session(after_close) == source
+    assert after_close.workspace.windows.active == window
+    assert MingaEditor.FocusOwner.derive(after_close).surface == :editor
+  end
+
   test "SPC a a opens the drawer with the keyboard, needs-you first, and closes it again", %{
     ctx: ctx
   } do
@@ -486,7 +513,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
         second,
         "write_file",
         %{"path" => "replacement.txt"},
-        Preview.new(:diff, "Create replacement.txt +1", ["+ only the replacement"])
+        Preview.new(:diff, "Create replacement.txt +1", ["+ only the replacement"],
+          creates_file?: true
+        )
       )
 
     send(ctx.editor, {:agent_event, asking, {:approval_pending, approval}})
@@ -622,6 +651,22 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert StoryboardSession.model(session(ctx)).minibuffer_prompt =~ "New task ›"
   end
 
+  test "empty pointer routes use the presented command and become inert when a task appears", %{
+    ctx: ctx
+  } do
+    send_keys_sync(ctx, "<Space>aa")
+    send_keys_sync(ctx, "j")
+    assert drawer(ctx).empty.selected == 1
+    drawer_click(ctx, "", "empty:agent_new_task")
+    assert minibuffer(ctx) =~ "New task ›"
+    send_keys_sync(ctx, "<Esc>")
+    FakeTaskSession.start(ctx.editor, "New background task", :working)
+    assert drawer(ctx).empty == nil
+    drawer_click(ctx, "", "empty:agent_new_task")
+    refute minibuffer(ctx) =~ "New task ›"
+    assert TasksDrawer.selected(drawer(ctx)).title == "New background task"
+  end
+
   test "Return runs New task after the last selected task disappears", %{ctx: ctx} do
     task = FakeTaskSession.start(ctx.editor, "Review docs", :done)
     send_keys_sync(ctx, "<Space>aa")
@@ -724,8 +769,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     end
 
     test "New task gets the keyboard and cancel restores the selected task and hints", %{ctx: ctx} do
-      FakeTaskSession.start(ctx.editor, "Add tests", :needs_you)
-      FakeTaskSession.start(ctx.editor, "Update the docs", :needs_you)
+      FakeTaskSession.start(ctx.editor, "Add tests", :needs_you, observer: self())
+      FakeTaskSession.start(ctx.editor, "Update the docs", :needs_you, observer: self())
       send_keys_sync(ctx, "<Space>aa")
       initial_id = TasksDrawer.selected(drawer(ctx)).id
       send_keys_sync(ctx, "j")
@@ -739,6 +784,14 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       assert minibuffer(ctx) =~ "New task › y"
       assert %TasksDrawer{visible?: true, focused?: false, hints: []} = pending = drawer(ctx)
       assert %{id: ^id, state: :needs_you} = TasksDrawer.selected(pending)
+      row = TasksDrawer.selected(pending)
+      drawer_click(ctx, row.id, "y", row.approval_offer)
+      drawer_click(ctx, initial_id, "select")
+      drawer_click(ctx, "", "q")
+      send_gui_action(ctx, {:act_menu_target, {:task, row.id, row.approval_offer}})
+      assert minibuffer(ctx) =~ "New task › y"
+      assert TasksDrawer.selected(drawer(ctx)).id == id
+      refute_received {:fake_task_answered, _, _, _}
 
       send_keys_sync(ctx, "<Esc>")
 
@@ -1044,7 +1097,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
           second,
           "write_file",
           %{"path" => "second.txt"},
-          Preview.new(:diff, "Create second.txt +1", ["+ only R2"])
+          Preview.new(:diff, "Create second.txt +1", ["+ only R2"], creates_file?: true)
         )
 
       delayed =
