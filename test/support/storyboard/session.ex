@@ -123,7 +123,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:review_task` binds the fixture's task identity and title. Its `:open?` option opens the review with the real leader keys and waits for the generated buffer before another key acts on it.
 
-  `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
+  `:diagnostics` publishes diagnostic records as `{relative_path, [diagnostic]}` pairs, for the start file and any other project file. `{:connected_empty, server_name}` attaches an isolated checker to the current file and publishes an explicit empty report. `:hover_source` supplies an isolated language-server hover response for the same file. The scenario still drives the editor's real input and render paths.
 
   `:recovery_problem` supplies a config failure or language server exit to the private editor before input. The focused live checks exercise the external loader and server separately.
 
@@ -397,8 +397,33 @@ defmodule Minga.Test.Storyboard.Session do
   defp open_start_file(session, true),
     do: if(file_open?(session), do: settle(session), else: open_file(session))
 
-  @spec seed_diagnostics(t(), [{Path.t(), [Minga.Diagnostics.Diagnostic.t()]}]) :: t()
+  @spec seed_diagnostics(
+          t(),
+          [{Path.t(), [Minga.Diagnostics.Diagnostic.t()]}] | {:connected_empty, atom()}
+        ) :: t()
   defp seed_diagnostics(session, []), do: session
+
+  defp seed_diagnostics(session, {:connected_empty, name}) do
+    session = if file_open?(session), do: session, else: open_file(session)
+    buffer = EditorCase.active_window_buffer(session.ctx)
+    uri = Minga.LSP.SyncServer.path_to_uri(session.file)
+    child = {:storyboard_diagnostics_checker, make_ref()}
+
+    client =
+      ExUnit.Callbacks.start_supervised!({Task, fn -> diagnostic_checker(name, session.root) end},
+        id: child
+      )
+
+    Minga.LSP.SyncServer.put_clients(buffer, [client])
+    Minga.Diagnostics.publish({name, client}, uri, [])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Minga.LSP.SyncServer.remove_buffer(buffer)
+      Minga.Diagnostics.clear({name, client}, uri)
+    end)
+
+    %{session | children: [child | session.children]}
+  end
 
   defp seed_diagnostics(session, diagnostics) do
     session = if file_open?(session), do: session, else: open_file(session)
@@ -413,6 +438,19 @@ defmodule Minga.Test.Storyboard.Session do
     end
 
     session
+  end
+
+  @spec diagnostic_checker(atom(), Path.t()) :: no_return()
+  defp diagnostic_checker(name, root) do
+    receive do
+      {:"$gen_call", from, :server_key} -> GenServer.reply(from, {name, root})
+      {:"$gen_call", from, :status} -> GenServer.reply(from, :ready)
+      {:"$gen_call", from, :server_name} -> GenServer.reply(from, name)
+      {:"$gen_call", from, :encoding} -> GenServer.reply(from, :utf16)
+      _notification -> :ok
+    end
+
+    diagnostic_checker(name, root)
   end
 
   @doc """

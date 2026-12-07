@@ -52,6 +52,7 @@ struct EmptyListActions: View {
     let accentColor: Color
     let selectionColor: Color
     var selectedTextColor: Color? = nil
+    var showsSelectionEdge = false
     let activate: (Wire.EmptyListAction) -> Void
 
     @State private var hoveredID: String?
@@ -83,12 +84,22 @@ struct EmptyListActions: View {
                     .padding(.trailing, EmptyStateMetrics.trailingInset)
                     .frame(height: EmptyStateMetrics.actionPitch)
                     .background(rowBackground(selected: selected, hovered: hoveredID == action.id))
+                    .overlay(alignment: .leading) {
+                        if showsSelectionEdge && selected {
+                            Rectangle()
+                                .fill(selectedInk ?? accentColor)
+                                .frame(width: TasksDrawerMetrics.selectionEdgeWidth)
+                                .anatomyPart("emptyState.actionSelection", text: action.label)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { hoveredID = $0 ? action.id : nil }
-                .accessibilityLabel(Text("\(action.label), \(action.key)"))
+                .accessibilityLabel(Text(action.key.isEmpty ? action.label : "\(action.label), \(action.key)"))
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                .id(index)
             }
         }
     }

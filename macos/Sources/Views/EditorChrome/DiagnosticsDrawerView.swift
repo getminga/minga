@@ -136,13 +136,13 @@ public struct DiagnosticsDrawerView: View {
             .padding(.bottom, EmptyStateMetrics.whyToActions)
         EmptyListActions(
             empty: empty, textColor: theme.editorFg, accentColor: theme.editorFg,
-            selectionColor: theme.treeSelectionBg.opacity(0.4), selectedTextColor: theme.editorFg
+            selectionColor: theme.treeSelectionBg.opacity(0.4), selectedTextColor: theme.editorFg,
+            showsSelectionEdge: true
         ) { action in
             if let remedy = Wire.DiagnosticRecovery(rawValue: action.id) {
                 sendAction?(.remedy(offer: offer, action: remedy))
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func severity(_ severity: UInt8) -> (String, Color) {

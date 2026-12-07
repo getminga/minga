@@ -1008,7 +1008,7 @@ notes = "Enter or row click already visits the exact diagnostic location from th
 [[scenario]]
 id = "code.diagnostics.none"
 journey = "code"
-title = "Diagnostics list with nothing to report"
+title = "Diagnostics list for an unchecked file"
 surfaces = ["drawer:diagnostics"]
 states = []
 frontends = ["macos", "tui"]
@@ -1019,6 +1019,24 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
+notes = "No language server applies. Install a language server is selected; j/k or arrows move to Show what ran, and Return or a row click activates the exact remedy. Neither row has a direct shortcut."
+
+[[scenario]]
+id = "code.diagnostics.clean"
+journey = "code"
+title = "Diagnostics list after an empty report from the current file's checker"
+surfaces = ["drawer:diagnostics"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_code_empty.dc.html", tui = "Batch4_code_empty.dc.html" }
+transient = true
+reached_by = "open Diagnostics after the current file's checker publishes an empty report"
+exits = [
+  { key = "q", click = "close", to = "edit.plain" },
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+notes = "The headline reports the last actual empty publication and the reason names the file and checker. Restart language server is selected; r or Return activates it, j/k or arrows move to Show what ran, and each row is clickable."
 
 [[scenario]]
 id = "code.actions"
