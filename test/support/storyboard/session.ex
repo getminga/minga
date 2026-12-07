@@ -2061,6 +2061,7 @@ defmodule Minga.Test.Storyboard.Session do
         :editor when codepoint in [?y, ?n, ?Y] and mods in [0, 1] ->
           # A Review decision needs a presented offer, but a pending key sequence owns its continuation.
           if MingaEditor.Input.key_sequence_pending?(state) or
+               MingaEditor.Input.CUA.TUISpaceLeader.pending?(state) or
                state.shell_runtime.state.whichkey.node != nil do
             nil
           else

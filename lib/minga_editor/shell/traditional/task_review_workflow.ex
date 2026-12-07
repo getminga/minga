@@ -26,6 +26,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.FoldMap
   alias MingaEditor.FocusOwner
   alias MingaEditor.Handlers.BufferRegistry
+  alias MingaEditor.Input
   alias MingaEditor.Layout
   alias MingaEditor.Mouse.Target.Text, as: TextTarget
   alias MingaEditor.PromptUI
@@ -813,7 +814,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @doc "Applies a decision key only to the offer actually shown in the focused Review."
+  @doc "Routes a captured decision key to a pending sequence, or applies it to the exact displayed Review offer."
   @spec decide_presented(State.t(), Window.id(), pos_integer(), pos_integer(), atom()) ::
           State.t()
   def decide_presented(state, window, generation, offer, command)
@@ -830,15 +831,33 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         {:ok, review_window} = Windows.fetch(state.workspace.windows, window)
 
         if Minga.Editing.mode(state) == :normal and
-             match?(%{surface: :editor}, FocusOwner.derive(state)) and
-             action_available?(review, view, review_window.fold_map, {:command, command}),
-           do: activate_decision(state, command),
-           else: state
+             match?(%{surface: :editor}, FocusOwner.derive(state)) do
+          cond do
+            Input.key_sequence_pending?(state) or Input.CUA.TUISpaceLeader.pending?(state) or
+                state.shell_runtime.state.whichkey.node != nil ->
+              # The frontend can capture a key before the frame acknowledging the preceding key arrives.
+              Input.Router.route_key(state, decision_key(command), 0)
+
+            action_available?(review, view, review_window.fold_map, {:command, command}) ->
+              activate_decision(state, command)
+
+            true ->
+              state
+          end
+        else
+          state
+        end
 
       _ ->
         state
     end
   end
+
+  @spec decision_key(atom()) :: non_neg_integer()
+  defp decision_key(:task_review_keep), do: ?y
+  defp decision_key(:task_review_reject), do: ?n
+  defp decision_key(:task_review_keep_all), do: ?Y
+  defp decision_key(:task_review_diff), do: ?=
 
   @doc "Rejects a decision command not accompanied by an exact semantic offer."
   @spec unwitnessed_decision(State.t()) :: State.t()
