@@ -101,47 +101,71 @@ struct DiscreteTickEasingTests {
     }
 }
 
-@Suite("Discrete-tick boundary gate suppresses uncommittable predictions")
+@Suite("Discrete-wheel prediction is clamped to committable lines")
 struct DiscreteTickBoundaryGateTests {
 
     // Direction convention mirrors `presentationScrollBoundaryAvailability` and the seed:
     // scroll up is `lineDelta < 0` and needs content `before` (above); scroll down is
-    // `lineDelta > 0` and needs content `after` (below). GUI ticks are exactly one line
-    // (`@gui_scroll_lines = 1`), so a tick is always ±1 and one available line is enough.
+    // `lineDelta > 0` and needs content `after` (below). Unwrapped availability is a 0/1 flag.
 
-    @Test("a tick into the top boundary seeds nothing")
+    @Test("a wheel event into the top boundary predicts nothing")
     func topBoundarySuppressed() {
-        // At the very top: no content before. A scroll-up tick can't be committed, so no seed.
-        #expect(EditorNSView.discreteTickSeedsPrediction(lineDelta: -1, boundaryBefore: 0, boundaryAfter: 1) == false)
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: -1, boundaryBefore: 0, boundaryAfter: 1) == 0)
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: -5, boundaryBefore: 0, boundaryAfter: 1) == 0)
     }
 
-    @Test("a tick into the bottom boundary seeds nothing")
+    @Test("a wheel event into the bottom boundary predicts nothing")
     func bottomBoundarySuppressed() {
-        // At the very bottom: no content after. A scroll-down tick can't be committed, so no seed.
-        #expect(EditorNSView.discreteTickSeedsPrediction(lineDelta: 1, boundaryBefore: 1, boundaryAfter: 0) == false)
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: 1, boundaryBefore: 1, boundaryAfter: 0) == 0)
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: 5, boundaryBefore: 1, boundaryAfter: 0) == 0)
     }
 
-    @Test("a mid-document tick seeds normally in both directions")
+    @Test("a mid-document wheel event predicts one line in either direction")
     func midDocumentSeeds() {
-        // Content on both sides: either direction commits, so both seed.
-        #expect(EditorNSView.discreteTickSeedsPrediction(lineDelta: -1, boundaryBefore: 1, boundaryAfter: 1) == true)
-        #expect(EditorNSView.discreteTickSeedsPrediction(lineDelta: 1, boundaryBefore: 1, boundaryAfter: 1) == true)
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: -1, boundaryBefore: 1, boundaryAfter: 1) == -1)
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: 1, boundaryBefore: 1, boundaryAfter: 1) == 1)
     }
 
-    @Test("a tick away from a boundary still seeds")
+    @Test("an accelerated wheel event predicts one line and leaves the rest to the committed frame")
+    func acceleratedEventPredictsOneLine() {
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: -8, boundaryBefore: 1, boundaryAfter: 1) == -1)
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: 8, boundaryBefore: 1, boundaryAfter: 1) == 1)
+    }
+
+    @Test("a wheel event away from a boundary still predicts")
     func awayFromBoundarySeeds() {
-        // Parked at the top (no content before): scrolling DOWN is still valid and must seed.
-        #expect(EditorNSView.discreteTickSeedsPrediction(lineDelta: 1, boundaryBefore: 0, boundaryAfter: 1) == true)
-        // Parked at the bottom (no content after): scrolling UP is still valid and must seed.
-        #expect(EditorNSView.discreteTickSeedsPrediction(lineDelta: -1, boundaryBefore: 1, boundaryAfter: 0) == true)
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: 2, boundaryBefore: 0, boundaryAfter: 1) == 1)
+        #expect(EditorNSView.discreteTickPrediction(lineDelta: -2, boundaryBefore: 1, boundaryAfter: 0) == -1)
+    }
+}
+
+@Suite("Notched wheel deltas become whole lines like NSScrollView")
+struct DiscreteWheelLinesTests {
+
+    @Test("no delta moves nothing")
+    func zeroDelta() {
+        #expect(EditorNSView.discreteWheelLines(0) == 0)
+        #expect(EditorNSView.discreteWheelLines(.nan) == 0)
     }
 
-    @Test("exactly one available line satisfies a one-line tick (no partial-availability underflow)")
-    func partialAvailabilityIsExactForOneLineTick() {
-        // A GUI tick is one line, so a boundary "one line away" (availability = 1) commits exactly:
-        // the tick seeds. There is no multi-line discrete tick that could overshoot a 1-line margin.
-        #expect(EditorNSView.discreteTickSeedsPrediction(lineDelta: -1, boundaryBefore: 1, boundaryAfter: 0) == true)
-        #expect(EditorNSView.discreteTickSeedsPrediction(lineDelta: 1, boundaryBefore: 0, boundaryAfter: 1) == true)
+    @Test("a slow fractional notch still moves one line, keeping its sign")
+    func slowNotchMovesOneLine() {
+        #expect(EditorNSView.discreteWheelLines(0.1) == 1)
+        #expect(EditorNSView.discreteWheelLines(-0.4) == -1)
+        #expect(EditorNSView.discreteWheelLines(1) == 1)
+    }
+
+    @Test("an accelerated delta moves the rounded number of lines")
+    func acceleratedDeltaScales() {
+        #expect(EditorNSView.discreteWheelLines(2.4) == 2)
+        #expect(EditorNSView.discreteWheelLines(2.5) == 3)
+        #expect(EditorNSView.discreteWheelLines(-12.6) == -13)
+    }
+
+    @Test("an extreme delta clamps to the wire range")
+    func extremeDeltaClamps() {
+        #expect(EditorNSView.discreteWheelLines(1e9) == 32767)
+        #expect(EditorNSView.discreteWheelLines(-1e9) == -32767)
     }
 }
 
