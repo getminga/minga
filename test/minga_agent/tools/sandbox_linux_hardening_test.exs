@@ -1,0 +1,413 @@
+defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
+  # Starts real Bubblewrap processes, Git and a Unix socket listener.
+  use ExUnit.Case, async: false
+
+  alias MingaAgent.Tools.GitSandbox
+  alias MingaAgent.Tools.SandboxBackend.Bubblewrap
+  alias MingaAgent.Tools.SandboxGit
+  alias MingaAgent.Tools.SandboxPolicy
+  alias MingaAgent.Tools.Shell
+
+  # The Linux backend's answers to the ways out of a read-write workspace: a rewritten `.git`, protected paths that do not exist yet, a renamed `.git`, Unix sockets and the order of the read rules. Skipped off Linux and where Bubblewrap cannot run.
+  @moduletag :sandbox_os
+  @moduletag timeout: 120_000
+  @moduletag skip: if(:os.type() == {:unix, :linux}, do: false, else: "Bubblewrap is Linux only")
+
+  setup do
+    base = Minga.Test.TempDir.create!() |> SandboxPolicy.canonical_path()
+    workspace = Path.join(base, "project")
+    File.mkdir_p!(workspace)
+    %{base: base, workspace: workspace}
+  end
+
+  defp settings(overrides) do
+    Map.merge(
+      %{
+        deny_read: [],
+        allow_read: [],
+        allow_write: [],
+        deny_write: [],
+        allow_mach_lookup: [],
+        allow_unix_sockets: [],
+        excluded_commands: [],
+        credential_env_vars: []
+      },
+      Map.new(overrides)
+    )
+  end
+
+  defp policy!(workspace, overrides \\ %{}) do
+    {:ok, policy} = SandboxPolicy.for_workspace(workspace, settings: settings(overrides))
+    policy
+  end
+
+  defp run(command, workspace, policy) do
+    {:ok, output} =
+      Shell.execute(command, workspace, 20, sandbox: policy, sandbox_backend: Bubblewrap)
+
+    output
+  end
+
+  defp git!(dir, args) do
+    {output, 0} =
+      System.cmd(
+        "git",
+        ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
+          args,
+        cd: dir,
+        env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_SYSTEM", "/dev/null"}],
+        stderr_to_stdout: true
+      )
+
+    output
+  end
+
+  defp init_repo!(dir) do
+    git!(dir, ["init", "-q", "."])
+    File.write!(Path.join(dir, "a.txt"), "one\n")
+    git!(dir, ["add", "a.txt"])
+    git!(dir, ["commit", "-q", "-m", "first"])
+  end
+
+  describe "a .git that points somewhere else" do
+    test "a .git file written by a command does not widen the next command's writes", ctx do
+      outside = Path.join(ctx.base, "outside")
+      File.mkdir_p!(outside)
+      policy = policy!(ctx.workspace)
+
+      run("echo 'gitdir: /' > .git", ctx.workspace, policy)
+      assert File.read!(Path.join(ctx.workspace, ".git")) == "gitdir: /\n"
+
+      next = policy!(ctx.workspace)
+      refute Enum.any?(SandboxPolicy.write_binds(next), fn {source, _} -> source == "/" end)
+      assert Path.join(ctx.workspace, ".git") in next.protected_paths
+
+      output =
+        run("echo escaped > #{outside}/file.txt; echo x > .git; echo rc=$?", ctx.workspace, next)
+
+      refute File.exists?(Path.join(outside, "file.txt"))
+      assert output =~ "Read-only file system"
+      assert File.read!(Path.join(ctx.workspace, ".git")) == "gitdir: /\n"
+    end
+
+    test "a linked worktree's .git file cannot be rewritten to reach another repository", ctx do
+      main = Path.join(ctx.base, "main")
+      File.mkdir_p!(main)
+      init_repo!(main)
+      git!(main, ["worktree", "add", "-q", "../feature", "-b", "feature"])
+      work = Path.join(ctx.base, "feature")
+      victim = Path.join(ctx.base, "victim")
+      File.mkdir_p!(victim)
+
+      policy = policy!(work)
+      before = File.read!(Path.join(work, ".git"))
+
+      output = run("echo 'gitdir: #{victim}' > .git; echo rc=$?", work, policy)
+
+      assert output =~ "Read-only file system"
+      assert File.read!(Path.join(work, ".git")) == before
+    end
+
+    test "a forged worktree layout is refused as a source of write access", ctx do
+      fake = Path.join(ctx.workspace, "fake")
+      File.mkdir_p!(Path.join(fake, "worktrees/x"))
+      File.write!(Path.join(fake, "worktrees/x/commondir"), "../..\n")
+      File.write!(Path.join(ctx.workspace, ".git"), "gitdir: #{fake}/worktrees/x\n")
+      SandboxGit.forget(ctx.workspace)
+
+      policy = policy!(ctx.workspace)
+
+      assert policy.extra_rw_binds == []
+      assert Path.join(ctx.workspace, ".git") in policy.protected_paths
+    end
+  end
+
+  describe "protected paths that do not exist yet" do
+    test "a command cannot create them, and no placeholder is left behind", ctx do
+      policy = policy!(ctx.workspace)
+
+      output =
+        run(
+          "echo '{}' > .minga.exs; echo a=$?; mkdir -p .minga && echo '{}' > .minga/mcp.json; echo b=$?; echo x > .bashrc; echo c=$?; echo ok > fine.txt",
+          ctx.workspace,
+          policy
+        )
+
+      assert output =~ "a=1"
+      assert output =~ "b=1"
+      assert output =~ "c=1"
+      assert File.read!(Path.join(ctx.workspace, "fine.txt")) == "ok\n"
+
+      for name <- [".minga.exs", ".minga", ".bashrc"] do
+        refute File.exists?(Path.join(ctx.workspace, name)), name
+      end
+    end
+
+    test "git add -A still works while they are mounted, and stages nothing for them", ctx do
+      init_repo!(ctx.workspace)
+      File.write!(Path.join(ctx.workspace, "new.txt"), "x\n")
+      policy = policy!(ctx.workspace)
+
+      output = run("git add -A && git status --short", ctx.workspace, policy)
+
+      assert output =~ "A  new.txt"
+      refute output =~ ".bashrc"
+      refute output =~ ".minga"
+    end
+
+    test "a deny_write path that does not exist cannot be created", ctx do
+      policy = policy!(ctx.workspace, %{deny_write: [Path.join(ctx.workspace, "vendor/lock")]})
+      File.mkdir_p!(Path.join(ctx.workspace, "vendor"))
+
+      output = run("echo x > vendor/lock; echo rc=$?", ctx.workspace, policy)
+
+      assert output =~ "rc=1"
+      refute File.exists?(Path.join(ctx.workspace, "vendor/lock"))
+    end
+
+    test "a second command running at the same time keeps the protection until both end", ctx do
+      policy = policy!(ctx.workspace)
+
+      slow =
+        Task.async(fn ->
+          run("sleep 1; echo x > .minga.exs; echo slow=$?", ctx.workspace, policy)
+        end)
+
+      Process.sleep(300)
+      assert run("true", ctx.workspace, policy) == ""
+      assert Task.await(slow, 20_000) =~ "slow=1"
+      refute File.exists?(Path.join(ctx.workspace, ".minga.exs"))
+    end
+  end
+
+  describe ".git cannot be renamed or replaced" do
+    setup ctx do
+      init_repo!(ctx.workspace)
+      %{policy: policy!(ctx.workspace)}
+    end
+
+    test "mv, rm and a symlink swap all fail, and hooks stay protected", ctx do
+      output =
+        run(
+          "mv .git .git.old; echo mv=$?; rmdir .git; echo rmdir=$?; ln -s /tmp .git.link; mv -T .git.link .git; echo swap=$?; mkdir -p .git/hooks; echo x > .git/hooks/pre-commit; echo hook=$?",
+          ctx.workspace,
+          ctx.policy
+        )
+
+      for check <- ~w(mv rmdir swap hook), do: assert(output =~ "#{check}=1", check)
+      assert File.dir?(Path.join(ctx.workspace, ".git"))
+      refute File.exists?(Path.join(ctx.workspace, ".git.old"))
+      refute File.exists?(Path.join(ctx.workspace, ".git/hooks/pre-commit"))
+    end
+
+    test "git itself still works", ctx do
+      File.write!(Path.join(ctx.workspace, "b.txt"), "two\n")
+
+      assert run("git add b.txt && git status --short", ctx.workspace, ctx.policy) =~ "A  b.txt"
+    end
+
+    test "config is read-only", ctx do
+      output =
+        run("git config core.fsmonitor 'touch /tmp/x'; echo rc=$?", ctx.workspace, ctx.policy)
+
+      assert output =~ "rc=" and not (output =~ "rc=0")
+      refute File.read!(Path.join(ctx.workspace, ".git/config")) =~ "fsmonitor"
+    end
+  end
+
+  describe "other Git directories" do
+    test "a nested repository's hooks and config, and a submodule's, are read-only", ctx do
+      init_repo!(ctx.workspace)
+      nested = Path.join(ctx.workspace, "vendor/lib")
+      File.mkdir_p!(nested)
+      init_repo!(nested)
+      module_dir = Path.join(ctx.workspace, ".git/modules/sub")
+      File.mkdir_p!(Path.join(module_dir, "objects"))
+      File.mkdir_p!(Path.join(module_dir, "hooks"))
+      File.write!(Path.join(module_dir, "HEAD"), "ref: refs/heads/main\n")
+      File.write!(Path.join(module_dir, "config"), "[core]\n")
+
+      policy = policy!(ctx.workspace)
+
+      output =
+        run(
+          "echo x > vendor/lib/.git/hooks/pre-commit; echo n1=$?; echo x >> vendor/lib/.git/config; echo n2=$?; mv vendor/lib/.git vendor/lib/.git.old; echo n3=$?; echo x > .git/modules/sub/hooks/post-commit; echo s1=$?; echo x >> .git/modules/sub/config; echo s2=$?",
+          ctx.workspace,
+          policy
+        )
+
+      for check <- ~w(n1 n2 n3 s1 s2), do: assert(output =~ "#{check}=1", check)
+    end
+
+    test ".gitmodules, .vscode, .idea and .ripgreprc cannot be created or changed", ctx do
+      policy = policy!(ctx.workspace)
+
+      output =
+        run(
+          "echo x > .gitmodules; echo a=$?; mkdir .vscode; echo b=$?; mkdir .idea; echo c=$?; echo x > .ripgreprc; echo d=$?",
+          ctx.workspace,
+          policy
+        )
+
+      for check <- ~w(a b c d), do: assert(output =~ "#{check}=1", check)
+    end
+
+    test "a linked worktree can commit but cannot touch the main repository's hooks or config",
+         ctx do
+      main = Path.join(ctx.base, "main")
+      File.mkdir_p!(main)
+      init_repo!(main)
+      git!(main, ["worktree", "add", "-q", "../feature", "-b", "feature"])
+      work = Path.join(ctx.base, "feature")
+      File.write!(Path.join(work, "c.txt"), "three\n")
+      policy = policy!(work)
+
+      output =
+        run(
+          "export GIT_CONFIG_GLOBAL=/dev/null; git add c.txt && git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -qm second && echo committed; echo x > #{main}/.git/hooks/pre-commit; echo hook=$?; echo x >> #{main}/.git/config; echo cfg=$?; echo x > #{main}/.git/HEAD; echo head=$?; echo x > #{main}/a.txt; echo tree=$?",
+          work,
+          policy
+        )
+
+      assert output =~ "committed"
+      assert output =~ "hook=1"
+      assert output =~ "cfg=1"
+      assert output =~ "head=1"
+      assert output =~ "tree=1"
+      assert git!(main, ["log", "--oneline", "feature"]) =~ "second"
+    end
+  end
+
+  describe "Unix sockets" do
+    setup ctx do
+      path = Path.join(ctx.base, "daemon.sock")
+
+      {:ok, listener} =
+        :gen_tcp.listen(0, [:binary, active: false, ifaddr: {:local, String.to_charlist(path)}])
+
+      on_exit(fn -> :gen_tcp.close(listener) end)
+      %{socket: path, listener: listener, python: System.find_executable("python3")}
+    end
+
+    @connect "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); print('con'+'nected')"
+
+    test "a confined command cannot connect to a socket outside the workspace", ctx do
+      if ctx.python do
+        output =
+          run(
+            "#{ctx.python} -c \"#{@connect}\" #{ctx.socket} 2>&1; echo rc=$?",
+            ctx.workspace,
+            policy!(ctx.workspace)
+          )
+
+        refute output =~ "connected"
+        assert output =~ "rc=1"
+        assert {:error, :timeout} = :gen_tcp.accept(ctx.listener, 200)
+      end
+    end
+
+    test "a listed socket can be reached, and an unlisted one still cannot", ctx do
+      if ctx.python do
+        allowed = policy!(ctx.workspace, %{allow_unix_sockets: [ctx.socket]})
+
+        output =
+          run(
+            "#{ctx.python} -c \"#{@connect}\" #{ctx.socket} 2>&1; echo rc=$?",
+            ctx.workspace,
+            allowed
+          )
+
+        assert output =~ "connected"
+        assert {:ok, _client} = :gen_tcp.accept(ctx.listener, 2_000)
+      end
+    end
+
+    test "socketpair, pipes and a new user namespace are not what is blocked", ctx do
+      if ctx.python do
+        output =
+          run(
+            "#{ctx.python} -c \"import socket; a,b=socket.socketpair(); a.send(b'hi'); print(b.recv(2))\"; echo rc=$?; unshare -U true 2>&1; echo userns=$?",
+            ctx.workspace,
+            policy!(ctx.workspace)
+          )
+
+        assert output =~ "b'hi'"
+        assert output =~ "rc=0"
+        refute output =~ "userns=0"
+      end
+    end
+  end
+
+  describe "read rules and writes together" do
+    test "denying a parent of the workspace and re-allowing the workspace keeps writes", ctx do
+      extra = Path.join(ctx.base, "cache")
+      File.mkdir_p!(extra)
+      File.write!(Path.join(ctx.base, "private.txt"), "sekrit-content")
+
+      policy =
+        policy!(ctx.workspace, %{
+          deny_read: [ctx.base],
+          allow_read: [ctx.workspace],
+          allow_write: [extra]
+        })
+
+      output =
+        run(
+          "echo built > out.txt; echo a=$?; echo x > #{extra}/c.txt; echo b=$?; cat #{ctx.base}/private.txt 2>&1; echo c=$?",
+          ctx.workspace,
+          policy
+        )
+
+      assert output =~ "a=0"
+      assert output =~ "b=0"
+      refute output =~ "sekrit-content"
+      assert File.read!(Path.join(ctx.workspace, "out.txt")) == "built\n"
+      assert File.read!(Path.join(extra, "c.txt")) == "x\n"
+    end
+
+    test "a denied file inside the writable workspace stays hidden", ctx do
+      File.write!(Path.join(ctx.workspace, ".env"), "TOKEN=1")
+
+      policy =
+        policy!(ctx.workspace, %{deny_read: [ctx.base], allow_read: [ctx.workspace]})
+
+      denied = policy!(ctx.workspace, %{deny_read: [Path.join(ctx.workspace, ".env")]})
+
+      refute run("cat .env", ctx.workspace, denied) =~ "TOKEN"
+      assert run("cat .env", ctx.workspace, policy) =~ "TOKEN"
+    end
+  end
+
+  describe "failures that name the sandbox" do
+    test "a Git tool's failed hook says the sandbox blocked it", ctx do
+      init_repo!(ctx.workspace)
+      File.write!(Path.join(ctx.workspace, "d.txt"), "x\n")
+      outside = Path.join(ctx.base, "outside")
+      File.mkdir_p!(outside)
+      File.chmod!(outside, 0o755)
+
+      hook = Path.join(ctx.workspace, ".git/hooks/pre-commit")
+      File.mkdir_p!(Path.dirname(hook))
+      File.write!(hook, "#!/bin/sh\necho x > #{outside}/from-hook.txt\n")
+      File.chmod!(hook, 0o755)
+
+      File.write!(
+        Path.join(ctx.base, ".gitconfig"),
+        "[user]\n\tname = T\n\temail = t@example.com\n"
+      )
+
+      git_root = ctx.workspace
+      opts = [sandbox_backend: Bubblewrap, home: ctx.base, xdg_config_home: nil]
+
+      result =
+        GitSandbox.run(git_root, :read_write, opts, fn ->
+          Minga.Git.System.stage(git_root, ["d.txt"])
+          Minga.Git.System.commit(git_root, "from hook")
+        end)
+
+      assert {:error, message} = result
+      assert message =~ "[sandbox:"
+      refute File.exists?(Path.join(outside, "from-hook.txt"))
+    end
+  end
+end

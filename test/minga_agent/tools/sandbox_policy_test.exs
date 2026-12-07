@@ -119,9 +119,24 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       allow_write: [],
       deny_write: [],
       allow_mach_lookup: [],
+      allow_unix_sockets: [],
       excluded_commands: [],
       credential_env_vars: []
     }
+  end
+
+  defp git!(dir, args) do
+    {output, 0} =
+      System.cmd(
+        "git",
+        ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
+          args,
+        cd: dir,
+        env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_SYSTEM", "/dev/null"}],
+        stderr_to_stdout: true
+      )
+
+    output
   end
 
   describe "for_workspace/2" do
@@ -154,7 +169,7 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       assert scope.hidden_paths == []
       assert scope.write_paths == [policy.workspace | policy.scratch_paths] ++ policy.device_paths
       assert [temp] = policy.scratch_paths
-      assert Path.basename(temp) =~ ~r/^minga-agent-\d+$/
+      assert Path.basename(temp) =~ ~r/^minga-agent(-\d+)?$/
     end
 
     test "a read-only workspace grants no workspace write path", %{dir: dir} do
@@ -234,24 +249,25 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       assert Path.join(git, "config") in policy.protected_paths
     end
 
-    test "a linked worktree gets its common Git directory as an explicit writable path, with hooks protected",
+    test "a linked worktree is granted only what Git writes in the main repository, with hooks and config protected",
          %{dir: dir} do
-      common = Path.join(dir, "main/.git")
-      linked = Path.join(common, "worktrees/feature")
+      main = Path.join(dir, "main")
+      File.mkdir_p!(main)
+      git!(main, ["init", "-q", "."])
+      git!(main, ["commit", "-q", "--allow-empty", "-m", "first"])
+      git!(main, ["worktree", "add", "-q", "../feature", "-b", "feature"])
       work = Path.join(dir, "feature")
-      File.mkdir_p!(Path.join(common, "hooks"))
-      File.mkdir_p!(linked)
-      File.mkdir_p!(work)
-      File.write!(Path.join(linked, "commondir"), "../..\n")
-      File.write!(Path.join(work, ".git"), "gitdir: #{linked}\n")
 
-      {:ok, policy} = SandboxPolicy.for_workspace(work)
+      {:ok, policy} = SandboxPolicy.for_workspace(work, settings: no_settings())
       scope = SandboxPolicy.scope(policy)
-      canonical_common = SandboxPolicy.canonical_path(common)
+      common = SandboxPolicy.canonical_path(Path.join(main, ".git"))
 
-      assert canonical_common in scope.write_paths
-      assert Path.join(canonical_common, "hooks") in scope.read_only_paths
-      assert Path.join(canonical_common, "config") in scope.read_only_paths
+      for name <- ~w(objects refs logs), do: assert(Path.join(common, name) in scope.write_paths)
+      assert Path.join([common, "worktrees", "feature"]) in scope.write_paths
+      refute common in scope.write_paths
+      assert Path.join(common, "hooks") in scope.read_only_paths
+      assert Path.join(common, "config") in scope.read_only_paths
+      assert Path.join(work, ".git") in scope.read_only_paths
     end
 
     test "a read-only workspace does not gain write access through its Git directory", %{dir: dir} do

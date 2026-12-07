@@ -4,13 +4,13 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
   alias MingaAgent.Tools.SandboxBackend.SandboxExec
   alias MingaAgent.Tools.SandboxPolicy
 
-  describe "wrap_command/2" do
+  describe "wrap_argv/2" do
     test "produces a sandbox-exec invocation with inline profile" do
       policy = %SandboxPolicy{workspace: "/Users/dev/project"}
-      assert {:ok, wrapped} = SandboxExec.wrap_command(policy, "make build")
+      assert {:ok, argv} = SandboxExec.wrap_argv(policy, ["/bin/sh", "-c", "make build"])
 
-      assert wrapped =~ "'/usr/bin/sandbox-exec' '-p'"
-      assert wrapped =~ "'/bin/sh' '-c' 'make build'"
+      assert ["/usr/bin/sandbox-exec", "-p" | _rest] = argv
+      assert Enum.take(argv, -3) == ["/bin/sh", "-c", "make build"]
     end
 
     test "clears the inherited environment" do
@@ -24,17 +24,33 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
 
     test "grants no network by default, so the deny-default profile refuses it" do
       policy = %SandboxPolicy{workspace: "/Users/dev/project"}
-      {:ok, wrapped} = SandboxExec.wrap_command(policy, "echo hi")
+      profile = SandboxExec.build_profile(policy)
 
-      assert wrapped =~ "(deny default)"
-      refute wrapped =~ "allow network"
+      assert profile =~ "(deny default)"
+      refute profile =~ "allow network"
     end
 
     test "grants network when the policy allows it" do
       policy = %SandboxPolicy{workspace: "/Users/dev/project", allow_network: true}
-      {:ok, wrapped} = SandboxExec.wrap_command(policy, "curl example.com")
+      assert SandboxExec.build_profile(policy) =~ "(allow network* system-socket)"
+    end
+  end
 
-      assert wrapped =~ "(allow network* system-socket)"
+  describe "build_profile/1 Unix sockets" do
+    test "allows nothing by default, and only the listed paths when the policy names them" do
+      none = SandboxExec.build_profile(%SandboxPolicy{workspace: "/Users/dev/project"})
+      refute none =~ "unix-socket"
+
+      listed =
+        SandboxExec.build_profile(%SandboxPolicy{
+          workspace: "/Users/dev/project",
+          allow_unix_sockets: ["/var/run/docker.sock"]
+        })
+
+      socket = SandboxPolicy.canonical_path("/var/run/docker.sock")
+
+      assert listed =~
+               ~s|(allow network-outbound (remote unix-socket (path-literal "#{socket}")))|
     end
   end
 

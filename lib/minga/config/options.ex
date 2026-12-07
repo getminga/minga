@@ -82,6 +82,7 @@ defmodule Minga.Config.Options do
           | :agent_sandbox_allow_write
           | :agent_sandbox_deny_write
           | :agent_sandbox_allow_mach_lookup
+          | :agent_sandbox_allow_unix_sockets
           | :agent_sandbox_excluded_commands
           | :agent_sandbox_credential_env_vars
           | :terminal_features
@@ -334,6 +335,8 @@ defmodule Minga.Config.Options do
      "Paths sandboxed commands cannot write even inside a writable directory (sandbox.filesystem.denyWrite)."},
     {:agent_sandbox_allow_mach_lookup, :string_list, [],
      "macOS only: extra XPC/Mach service names sandboxed commands may look up (sandbox.network.allowMachLookup). Linux ignores it."},
+    {:agent_sandbox_allow_unix_sockets, :string_list, [],
+     "Unix socket paths sandboxed commands may connect to, such as the Docker socket (sandbox.network.allowUnixSockets). Commands cannot reach any other Unix socket. On Linux a seccomp filter cannot tell sockets apart by path, so any entry lifts the filter for every Unix socket."},
     {:agent_sandbox_excluded_commands, :string_list, [],
      "Command patterns that run outside the sandbox through the normal approval flow, such as \"docker *\" (sandbox.excludedCommands)."},
     {:agent_sandbox_credential_env_vars, :string_list, [],

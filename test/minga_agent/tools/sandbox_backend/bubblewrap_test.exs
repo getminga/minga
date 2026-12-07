@@ -124,23 +124,103 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
       refute index_of(args, "--setenv", "MINGA_BWRAP_TEST_API_KEY")
     end
 
-    test "keeps protected and deny_write paths read-only over a writable bind, and tolerates a missing one" do
+    test "binds an existing protected or deny_write path read-only over a writable bind" do
+      dir = canonical_tmp!()
+      File.mkdir_p!(Path.join(dir, ".git/hooks"))
+      File.mkdir_p!(Path.join(dir, "vendor"))
+      hooks = Path.join(dir, ".git/hooks")
+      vendor = Path.join(dir, "vendor")
+
+      policy = %SandboxPolicy{workspace: dir, protected_paths: [hooks], deny_write: [vendor]}
+      chunks = chunks(policy)
+
+      assert ["--ro-bind-try", hooks, hooks] in chunks
+      assert ["--ro-bind-try", vendor, vendor] in chunks
+
+      assert Enum.find_index(chunks, &match?(["--bind", ^dir, ^dir], &1)) <
+               Enum.find_index(chunks, &match?(["--ro-bind-try", _, _], &1))
+    end
+
+    test "a protected path that does not exist is mounted as an empty read-only directory, so it cannot be created" do
+      dir = canonical_tmp!()
+      missing_file = Path.join(dir, ".minga.exs")
+      missing_dir = Path.join(dir, ".minga")
+      beyond = Path.join(dir, "no-such-dir/.bashrc")
+
+      policy = %SandboxPolicy{
+        workspace: dir,
+        protected_paths: [missing_file, missing_dir, beyond]
+      }
+
+      chunks = chunks(policy)
+
+      for path <- [missing_file, missing_dir] do
+        assert ["--tmpfs", path, "--remount-ro"] in chunks
+        assert Enum.any?(chunks, &match?(["--remount-ro", ^path, _], &1))
+      end
+
+      refute Enum.member?(args(policy), beyond)
+      assert Bubblewrap.placeholders(policy) == Enum.sort([missing_file, missing_dir])
+    end
+
+    test "nothing is mounted for a missing protected path in a workspace the command cannot write" do
       dir = canonical_tmp!()
 
       policy = %SandboxPolicy{
         workspace: dir,
-        protected_paths: [Path.join(dir, ".git/hooks")],
-        deny_write: [Path.join(dir, "vendor")]
+        workspace_access: :read_only,
+        protected_paths: [Path.join(dir, ".minga.exs")]
+      }
+
+      assert Bubblewrap.placeholders(policy) == []
+    end
+
+    test "a pinned directory is bound onto itself after the writable mounts, so it cannot be renamed" do
+      dir = canonical_tmp!()
+      File.mkdir_p!(Path.join(dir, ".git"))
+      git = Path.join(dir, ".git")
+
+      chunks = chunks(%SandboxPolicy{workspace: dir, pinned_paths: [git]})
+
+      assert Enum.find_index(chunks, &(&1 == ["--bind", dir, dir])) <
+               Enum.find_index(chunks, &(&1 == ["--bind", git, git]))
+    end
+
+    test "a writable directory inside a denied region is bound again after the read rules" do
+      base = canonical_tmp!()
+      workspace = Path.join(base, "project")
+      extra = Path.join(base, "cache")
+      File.mkdir_p!(workspace)
+      File.mkdir_p!(extra)
+
+      policy = %SandboxPolicy{
+        workspace: workspace,
+        deny_read: [base],
+        allow_read: [workspace],
+        allow_write: [extra]
       }
 
       chunks = chunks(policy)
-      hooks = Path.join(dir, ".git/hooks")
+      hide = Enum.find_index(chunks, &match?(["--tmpfs", ^base, _], &1))
+      allow = Enum.find_index(chunks, &(&1 == ["--ro-bind", workspace, workspace]))
 
-      assert ["--ro-bind-try", hooks, hooks] in chunks
-      assert ["--ro-bind-try", Path.join(dir, "vendor"), Path.join(dir, "vendor")] in chunks
+      binds =
+        for {["--bind", ^workspace, ^workspace], index} <- Enum.with_index(chunks), do: index
 
-      assert Enum.find_index(chunks, &match?(["--bind", ^dir, ^dir], &1)) <
-               Enum.find_index(chunks, &match?(["--ro-bind-try", _, _], &1))
+      assert hide != nil
+      assert allow > hide
+      assert Enum.max(binds) > allow
+      assert Enum.any?(chunks, &(&1 == ["--bind", extra, extra]))
+    end
+
+    test "loads the Unix socket filter unless the network is on or a socket is allowed" do
+      assert "--seccomp" in args(%SandboxPolicy{workspace: "/work/project"})
+      refute "--seccomp" in args(%SandboxPolicy{workspace: "/work/project", allow_network: true})
+
+      refute "--seccomp" in args(%SandboxPolicy{
+               workspace: "/work/project",
+               allow_unix_sockets: ["/var/run/docker.sock"]
+             })
     end
 
     test "ignores allow_mach_lookup, which is a macOS setting" do
@@ -173,17 +253,17 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
     end
   end
 
-  describe "wrap_command/2" do
-    test "shell-escapes every argument, including paths with quotes and the command itself" do
+  describe "paths and commands with quotes" do
+    test "stay single argv elements, so nothing needs shell escaping" do
       if Bubblewrap.available?() do
         workspace = Path.join(Minga.Test.TempDir.create!(), "it's here")
         File.mkdir_p!(workspace)
         policy = %SandboxPolicy{workspace: workspace}
 
-        assert {:ok, wrapped} = Bubblewrap.wrap_command(policy, "echo 'hello world'")
+        assert {:ok, argv} = Bubblewrap.wrap_argv(policy, ["/bin/sh", "-c", "echo 'hello world'"])
 
-        assert wrapped =~ "/it'\\''s here'"
-        assert wrapped =~ "'/bin/sh' '-c' 'echo '\\''hello world'\\'''"
+        assert workspace in argv
+        assert Enum.take(argv, -3) == ["/bin/sh", "-c", "echo 'hello world'"]
       end
     end
   end

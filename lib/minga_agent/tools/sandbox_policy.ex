@@ -6,8 +6,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
 
     * **Read** most of the machine, credential files included (Claude Code: "read access to the entire computer, except certain denied directories. This default still allows reading credential files"). `deny_read` withholds paths and `allow_read` re-allows a path inside a denied region.
     * **Write** only the `workspace` (when `workspace_access` is `:read_write`), the per-user temporary directory (`scratch_paths`, which `TMPDIR` points at), the devices in `device_paths`, and paths added with `allow_write` or an explicit `extra_rw_binds` entry.
-    * **Never write** `protected_paths` (Git hooks and config, shell startup files, `.minga.exs`, `.minga/`) or `deny_write` paths, even inside a writable directory.
-    * **Network** is off unless `allow_network` is true.
+    * **Never write** `protected_paths` (Git hooks and config, including submodules and nested repositories, shell startup files, `.gitmodules`, `.vscode/`, `.idea/`, `.ripgreprc`, `.minga.exs`, `.minga/`) or `deny_write` paths, even inside a writable directory, and whether or not they exist yet. `pinned_paths` (each repository's `.git`) cannot be renamed or replaced, so a protected path cannot be walked around.
+    * **Network** is off unless `allow_network` is true. With it off, a command also cannot connect to a Unix socket (a daemon such as D-Bus or Docker) unless the socket is in `allow_unix_sockets`.
     * **Environment** is the host environment minus names that look like credentials (Codex's `shell_environment_policy` default excludes names containing KEY, SECRET or TOKEN) and minus `env_deny`, then `env`.
     * **`allow_mach_lookup`** names extra macOS services a command may look up (Claude Code's `allowMachLookup`); Linux ignores it.
     * **`excluded_commands`** are command patterns that run outside the sandbox, through the normal approval flow (Claude Code's `excludedCommands`).
@@ -18,6 +18,9 @@ defmodule MingaAgent.Tools.SandboxPolicy do
 
   Path settings accept `/absolute`, `~/home-relative` and `./workspace-relative` forms (Claude Code's prefixes; a bare relative path means the workspace). A trailing `/**` means the directory. Other wildcards are not supported and the entry is ignored.
   """
+
+  alias MingaAgent.Tools.SandboxGit
+  alias MingaAgent.Tools.SandboxTemp
 
   @type workspace_access :: :read_write | :read_only
   @type bind :: {source :: String.t(), destination :: String.t()}
@@ -36,6 +39,9 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           deny_write: [String.t()],
           extra_rw_binds: [bind()],
           protected_paths: [String.t()],
+          pinned_paths: [String.t()],
+          allow_unix_sockets: [String.t()],
+          platform: platform(),
           scratch_paths: [String.t()],
           device_paths: [String.t()],
           allow_mach_lookup: [String.t()],
@@ -51,8 +57,10 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           reallowed_paths: [String.t()],
           write_paths: [String.t()],
           read_only_paths: [String.t()],
+          pinned_paths: [String.t()],
           scratch_paths: [String.t()],
           network: boolean(),
+          unix_sockets: :blocked | :any | {:paths, [String.t()]},
           env_names: [String.t()]
         }
 
@@ -62,18 +70,23 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           allow_write: [String.t()],
           deny_write: [String.t()],
           allow_mach_lookup: [String.t()],
+          allow_unix_sockets: [String.t()],
           excluded_commands: [String.t()],
           credential_env_vars: [String.t()]
         }
 
-  # Codex's default `shell_environment_policy` excludes variables whose names contain these words, case-insensitively. `GIT_CONFIG_KEY_n` is Git's own configuration channel, not a credential, and dropping one half of a `GIT_CONFIG_COUNT` group makes Git fail, so those names are never matched by pattern.
+  # Codex's default `shell_environment_policy` excludes variables whose names contain these words, case-insensitively. `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` are Git's own configuration channel, not credentials, and dropping one half of a group makes Git fail, so exactly those names are never matched by pattern.
   @default_env_excludes ~w(KEY SECRET TOKEN)
+  @git_config_env ~r/\AGIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+)\z/
 
-  # Claude Code keeps these write-protected inside a writable working directory: shell startup files, `.gitconfig`, and `hooks` and `config` inside `.git`. Minga adds its own configuration, which is code that runs with the user's access.
+  # Names no pattern catches that still hand a command a way into something else. `RELEASE_COOKIE` is the Erlang distribution cookie of a Minga release, which gives full control of the node.
+  @default_env_deny ~w(RELEASE_COOKIE)
+
+  # Claude Code keeps these write-protected inside a writable working directory: shell startup files, `.gitconfig`, `.gitmodules`, editor and tool configuration, and `hooks` and `config` inside `.git`. Minga adds its own configuration, which is code that runs with the user's access.
   @protected_workspace_files ~w(
     .bashrc .bash_profile .bash_login .bash_logout .profile
     .zshrc .zshenv .zprofile .zlogin .zlogout
-    .gitconfig .minga.exs .minga
+    .gitconfig .gitmodules .ripgreprc .minga.exs .minga .vscode .idea
   )
 
   @macos_device_paths ~w(/dev/null /dev/zero /dev/tty /dev/dtracehelper /dev/fd)
@@ -84,6 +97,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     allow_write: :agent_sandbox_allow_write,
     deny_write: :agent_sandbox_deny_write,
     allow_mach_lookup: :agent_sandbox_allow_mach_lookup,
+    allow_unix_sockets: :agent_sandbox_allow_unix_sockets,
     excluded_commands: :agent_sandbox_excluded_commands,
     credential_env_vars: :agent_sandbox_credential_env_vars
   }
@@ -95,7 +109,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     workspace_access: :read_write,
     allow_network: false,
     env: [],
-    env_deny: [],
+    env_deny: @default_env_deny,
     env_exclude_patterns: @default_env_excludes,
     deny_read: [],
     allow_read: [],
@@ -103,6 +117,9 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     deny_write: [],
     extra_rw_binds: [],
     protected_paths: [],
+    pinned_paths: [],
+    allow_unix_sockets: [],
+    platform: :linux,
     scratch_paths: [],
     device_paths: [],
     allow_mach_lookup: [],
@@ -133,24 +150,34 @@ defmodule MingaAgent.Tools.SandboxPolicy do
       settings = Keyword.get_lazy(opts, :settings, &configured_settings/0)
       resolve = &resolve_paths(&1, home, canonical)
 
+      read_write? = Keyword.get(opts, :workspace_access, :read_write) == :read_write
+
+      git =
+        if read_write?,
+          do: SandboxGit.layout(canonical, home, @protected_workspace_files),
+          else: SandboxGit.empty()
+
       {:ok,
        %__MODULE__{
          workspace: canonical,
          home: home,
+         platform: platform,
          workspace_access: Keyword.get(opts, :workspace_access, :read_write),
          env: Keyword.get(opts, :env, []),
-         env_deny: settings.credential_env_vars,
+         env_deny: @default_env_deny ++ settings.credential_env_vars,
          deny_read: resolve.(settings.deny_read),
          allow_read: resolve.(settings.allow_read),
          allow_write: resolve.(settings.allow_write),
          deny_write: resolve.(settings.deny_write),
          allow_mach_lookup: settings.allow_mach_lookup,
+         allow_unix_sockets: resolve.(Map.get(settings, :allow_unix_sockets, [])),
          excluded_commands: settings.excluded_commands,
-         protected_paths: protected_paths(canonical),
+         protected_paths: Enum.uniq(root_protected(canonical) ++ git.protected),
+         pinned_paths: git.pinned,
+         extra_rw_binds: git.rw_binds,
          scratch_paths: [temp_dir(home)],
          device_paths: device_paths(platform)
-       }
-       |> put_git_common_dir()}
+       }}
     else
       {:error, {:invalid_workspace, workspace}}
     end
@@ -178,14 +205,27 @@ defmodule MingaAgent.Tools.SandboxPolicy do
       workspace_access: policy.workspace_access,
       read_paths: ["/"],
       hidden_paths: policy.deny_read,
-      reallowed_paths: policy.allow_read,
+      reallowed_paths:
+        Enum.filter(
+          policy.allow_read,
+          &Enum.any?(policy.deny_read, fn hidden -> within?(&1, hidden) end)
+        ),
       write_paths: Enum.uniq(write_paths),
       read_only_paths: Enum.uniq(policy.protected_paths ++ policy.deny_write),
+      pinned_paths: policy.pinned_paths,
       scratch_paths: policy.scratch_paths,
       network: policy.allow_network,
+      unix_sockets: unix_sockets(policy),
       env_names: policy |> child_env() |> Enum.map(fn {name, _value} -> name end) |> Enum.uniq()
     }
   end
+
+  # Linux enforces this with a seccomp filter on `socket(AF_UNIX, ...)`, which cannot look at a path, so any allowed socket lifts the filter for all of them. macOS names the paths.
+  @spec unix_sockets(t()) :: :blocked | :any | {:paths, [String.t()]}
+  defp unix_sockets(%__MODULE__{allow_network: true}), do: :any
+  defp unix_sockets(%__MODULE__{allow_unix_sockets: []}), do: :blocked
+  defp unix_sockets(%__MODULE__{platform: :macos, allow_unix_sockets: paths}), do: {:paths, paths}
+  defp unix_sockets(%__MODULE__{}), do: :any
 
   @doc """
   The environment a command starts with, as `{name, value}` pairs in the order they apply (later wins).
@@ -213,7 +253,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     upper = String.upcase(name)
 
     name in policy.env_deny or
-      (not String.starts_with?(name, "GIT_CONFIG_") and
+      (not Regex.match?(@git_config_env, name) and
          Enum.any?(policy.env_exclude_patterns, &String.contains?(upper, String.upcase(&1))))
   end
 
@@ -291,6 +331,9 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     end
   end
 
+  @spec within?(String.t(), String.t()) :: boolean()
+  defp within?(path, root), do: path == root or String.starts_with?(path, root <> "/")
+
   # ── Settings ──────────────────────────────────────────────────────────────
 
   @spec configured_settings() :: settings()
@@ -344,19 +387,9 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     end
   end
 
-  # Claude Code: writes go to "the per-user temp directory that `$TMPDIR` points to", not the whole of `/tmp`. Minga uses one directory per user under the system temporary directory and points `TMPDIR` at it.
+  # Claude Code: writes go to "the per-user temp directory that `$TMPDIR` points to", not the whole of `/tmp`. Minga uses one directory per user and points `TMPDIR` at it: under `$XDG_RUNTIME_DIR` when that is set (a directory only the user can enter), otherwise under the system temporary directory. `SandboxTemp.ensure/2` refuses a directory someone else could have planted.
   @spec temp_dir(String.t() | nil) :: String.t()
-  defp temp_dir(home) do
-    uid =
-      with home when is_binary(home) <- home,
-           {:ok, %File.Stat{uid: uid}} <- File.stat(home) do
-        uid
-      else
-        _other -> 0
-      end
-
-    Path.join(canonical_path(System.tmp_dir!()), "minga-agent-#{uid}")
-  end
+  defp temp_dir(home), do: SandboxTemp.path(home)
 
   @spec device_paths(platform()) :: [String.t()]
   defp device_paths(:linux), do: ["/dev"]
@@ -370,84 +403,10 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   defp canonical_or_nil(nil), do: nil
   defp canonical_or_nil(path), do: canonical_path(path)
 
-  @spec covered?(String.t(), [String.t()]) :: boolean()
-  defp covered?(path, roots) do
-    Enum.any?(roots, fn root -> path == root or String.starts_with?(path, root <> "/") end)
-  end
-
   # ── Protected paths ───────────────────────────────────────────────────────
 
-  # Git hooks and config, the shell startup files, and Minga's own configuration run code or change settings the next time the user's own (unconfined) tools touch the workspace, so a confined command may read them but never change them.
-  @spec protected_paths(String.t()) :: [String.t()]
-  defp protected_paths(workspace) do
-    git_protected_paths(workspace) ++
-      Enum.map(@protected_workspace_files, &Path.join(workspace, &1))
-  end
-
-  @spec git_protected_paths(String.t()) :: [String.t()]
-  defp git_protected_paths(workspace) do
-    case git_dir(workspace) do
-      {:ok, git_dir, common_dir} ->
-        Enum.uniq([
-          Path.join(common_dir, "hooks"),
-          Path.join(common_dir, "config"),
-          Path.join(git_dir, "config.worktree")
-        ])
-
-      :none ->
-        []
-    end
-  end
-
-  # A linked Git worktree keeps objects and refs in the main repository. Committing from it needs that directory to be writable, which is a real widening, so it is added explicitly and shows up in `scope/1`.
-  @spec put_git_common_dir(t()) :: t()
-  defp put_git_common_dir(%__MODULE__{workspace_access: :read_only} = policy), do: policy
-
-  defp put_git_common_dir(%__MODULE__{} = policy) do
-    case git_dir(policy.workspace) do
-      {:ok, _git_dir, common_dir} when common_dir != "" ->
-        if covered?(common_dir, [policy.workspace]) do
-          policy
-        else
-          %{policy | extra_rw_binds: policy.extra_rw_binds ++ [{common_dir, common_dir}]}
-        end
-
-      _other ->
-        policy
-    end
-  end
-
-  @spec git_dir(String.t()) :: {:ok, String.t(), String.t()} | :none
-  defp git_dir(workspace) do
-    dot_git = Path.join(workspace, ".git")
-
-    cond do
-      File.dir?(dot_git) ->
-        {:ok, canonical_path(dot_git), canonical_path(dot_git)}
-
-      File.regular?(dot_git) ->
-        linked_git_dir(workspace, dot_git)
-
-      true ->
-        :none
-    end
-  end
-
-  @spec linked_git_dir(String.t(), String.t()) :: {:ok, String.t(), String.t()} | :none
-  defp linked_git_dir(workspace, dot_git) do
-    with {:ok, contents} <- File.read(dot_git),
-         "gitdir: " <> target <- String.trim(contents) do
-      git_dir = target |> String.trim() |> Path.expand(workspace) |> canonical_path()
-
-      common_dir =
-        case File.read(Path.join(git_dir, "commondir")) do
-          {:ok, relative} -> relative |> String.trim() |> Path.expand(git_dir) |> canonical_path()
-          {:error, _reason} -> git_dir
-        end
-
-      {:ok, git_dir, common_dir}
-    else
-      _other -> :none
-    end
-  end
+  # Shell startup files, editor and tool settings, and Minga's own configuration run code or change settings the next time the user's own (unconfined) tools touch the workspace, so a confined command may read them but never change them, even when they do not exist yet. Git's hooks and config come from `SandboxGit`.
+  @spec root_protected(String.t()) :: [String.t()]
+  defp root_protected(workspace),
+    do: Enum.map(@protected_workspace_files, &Path.join(workspace, &1))
 end

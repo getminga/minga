@@ -30,14 +30,21 @@ Subagents and background jobs go through the same code path as a foreground comm
 | | Default |
 |---|---|
 | Read | Most of the machine, credential files included (`~/.ssh`, `~/.aws` and so on). This is Claude Code's and Codex's default. Use `:agent_sandbox_deny_read` to withhold paths |
-| Write | The project directory and a per-user temporary directory that `TMPDIR` points to (`minga-agent-<uid>` under the system temporary folder). Nothing else, including the rest of `/tmp` and your home directory. Extra paths come from `:agent_sandbox_allow_write` |
-| Never written | Inside the project: `.git/hooks`, `.git/config`, shell startup files (`.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`, `.zlogout`), `.gitconfig`, `.minga.exs` and `.minga/`. Add more with `:agent_sandbox_deny_write` |
+| Write | The project directory and a per-user temporary directory that `TMPDIR` points to (`$XDG_RUNTIME_DIR/minga-agent` when that is set, otherwise `minga-agent-<uid>` under the system temporary folder; Minga creates it with mode 0700 and refuses one that is not a real directory you own). Nothing else, including the rest of `/tmp` and your home directory. Extra paths come from `:agent_sandbox_allow_write` |
+| Never written | Inside the project: `.git/hooks` and `.git/config` (also in every submodule and nested repository), shell startup files (`.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`, `.zlogout`), `.gitconfig`, `.gitmodules`, `.ripgreprc`, `.vscode/`, `.idea/`, `.minga.exs` and `.minga/`. Add more with `:agent_sandbox_deny_write` |
 | Network | None. DNS lookups and connections to `localhost` fail too |
-| Environment | Your environment, minus any variable whose name contains `KEY`, `SECRET` or `TOKEN` (any case) and minus the names in `:agent_sandbox_credential_env_vars`, plus `PAGER`, `GIT_PAGER` and `TERM` set for readable output |
+| Unix sockets | None. A command can't connect to D-Bus, Docker, X11 or any other socket file. `:agent_sandbox_allow_unix_sockets` lists the ones it may |
+| Environment | Your environment, minus any variable whose name contains `KEY`, `SECRET` or `TOKEN` (any case) and minus the names in `:agent_sandbox_credential_env_vars`, with `RELEASE_COOKIE` removed as well. The `shell` tool also sets `PAGER`, `GIT_PAGER` and `TERM` for readable output |
 
-The protected files are the ones where a write today becomes code that runs with your full access later: a hook, a shell startup file, your Minga configuration. On Linux a protected file that does not exist yet is not protected, so a command can still create it. On macOS the protection also covers files that don't exist yet.
+The protected files are the ones where a write today becomes code that runs with your full access later: a hook, a shell startup file, your Minga configuration. They stay protected when they do not exist yet, so a command can't create a `.minga.exs` or a `.minga/mcp.json` either.
+
+On Linux that is done by mounting an empty read-only directory where the file would go, which makes Bubblewrap create an empty directory in your project for the length of the command. Minga removes it when the last command in that project ends. It is a directory, not a file, so `git add -A` and `git status` ignore it (Git refuses a device file but skips an empty directory). If Minga is killed in the middle of a command you may find an empty `.minga.exs/` or `.bashrc/`; delete it. A protected path inside a directory that does not exist yet (such as `.git/hooks` before `.git` exists) is not mounted; it gets its protection once the directory exists.
+
+`.git` itself can't be renamed, deleted or replaced, because that would let a command move the protected `hooks` and `config` aside and put its own in their place. On Linux each repository's `.git` is a mount point; macOS denies the rename in the profile.
 
 On Linux a path you deny for reading is replaced by an empty directory or file, so the command sees an empty listing or "No such file or directory". On macOS the sandbox can't hide a file, only refuse it, so the command sees "Operation not permitted".
+
+On Linux a Unix socket is refused by a seccomp filter on `socket(AF_UNIX, ...)` (the same approach as Claude Code's sandbox runtime), also for `AF_VSOCK`, and `io_uring` is refused so it can't be used to go around the filter. `socketpair()` and pipes still work, but a program that makes its own Unix socket fails with "Operation not permitted" (for example Python's `multiprocessing.Pool`, `tmux` and some language servers). The sandbox notice mentions Unix sockets, and `:agent_sandbox_allow_unix_sockets` is the way out. The filter can't tell sockets apart by path, so on Linux any entry in `:agent_sandbox_allow_unix_sockets` switches the filter off for every socket; macOS allows only the listed paths. With the network allowed there is no filter. A command also can't create another user namespace, where the installed Bubblewrap supports `--disable-userns` (0.8.0 or later, not the setuid build), so it can't rearrange its own mounts.
 
 On macOS the command can't ask other parts of the system to act for it either. It can't reach the keychain, the clipboard or LaunchServices (so `open` fails), and `launchctl` can't start a job, because any of those would run outside the sandbox. `:agent_sandbox_allow_mach_lookup` adds specific services when a tool needs one; Linux ignores it.
 
@@ -56,6 +63,7 @@ All of these go in your `config.exs` with `set`. Paths use Claude Code's prefixe
 | `:agent_sandbox_allow_write` | Extra paths a command can write |
 | `:agent_sandbox_deny_write` | Paths a command can't write even inside a writable directory |
 | `:agent_sandbox_allow_mach_lookup` | macOS only: extra system services a command may look up |
+| `:agent_sandbox_allow_unix_sockets` | Unix socket paths a command may connect to (on Linux, any entry lifts the Unix socket filter) |
 | `:agent_sandbox_excluded_commands` | Commands that run outside the sandbox, through approval |
 | `:agent_sandbox_credential_env_vars` | Environment variable names to remove from commands |
 
@@ -81,15 +89,17 @@ Signing uses your own configuration directly, exactly as in your terminal. Your 
 
 A command can run `git status`, `git add` and `git commit` in the project. Two parts of `.git` are read-only to it: `hooks/` and `config`. Both run code the next time Git runs outside the sandbox, so a command that could edit them would be planting something that runs with your full access. The cost is that `git config` and `git remote add` fail inside the sandbox. Run those yourself.
 
-If the project is a linked Git worktree, its objects and refs live in the main repository's `.git` directory. That directory is writable too, so commits from a worktree work. It is the only access the sandbox grants because of where a project lives, and it is listed in the scope the sandbox reports.
+If the project is a linked Git worktree, its objects and refs live in the main repository's `.git` directory. A commit from the worktree needs to write only `objects`, `refs`, `logs`, `packed-refs` and its own `worktrees/<name>` directory, so those are writable and the rest of the main repository (`hooks`, `config`, `HEAD`, the other worktrees) is not. These are the only paths the sandbox grants because of where a project lives, and they are listed in the scope the sandbox reports.
+
+Minga works out where a repository's Git data lives by running `git rev-parse` outside the sandbox, not by reading `.git` in the project, because a command can rewrite that file. It remembers the answer for the session. A `.git` file that names `/`, your home directory or a parent of the project, or a linked worktree that its main repository doesn't list, grants nothing, and the `.git` file itself stays read-only. So `echo 'gitdir: /' > .git` can't turn into write access to the whole disk. A repository that a command creates mid-session (`git init`) gets its protection on the next command.
 
 ## What you see when something is blocked
 
-A command that fails because of the sandbox ends with a line like this:
+A command that fails because of the sandbox ends with a line like this. The same notice is added to the error of a failed `find` or `grep`, and of a Git tool whose command or hook was blocked:
 
 ```
 [exit code: 1]
-[sandbox: this command exited nonzero and its output shows "Read-only file system". It may have tried to write outside the project and its temporary directory, or to read a path your sandbox settings deny, which the sandbox does not allow. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]
+[sandbox: this command exited nonzero and its output shows "Read-only file system". It may have tried to write outside the project and its temporary directory, to read a path your sandbox settings deny, or to open a Unix socket, which the sandbox does not allow. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]
 ```
 
 Read that last sentence literally. If a command created three files and then hit a denial, the three files are still there. Minga doesn't undo them, and it never says it did.
@@ -100,7 +110,7 @@ If the sandbox starts but fails to build for one command, that command is not ru
 
 ## When the sandbox is unavailable
 
-"Unavailable" means Minga cannot confine a command on this machine. Minga finds out by running one real confined command the first time it needs a sandbox, and remembers the answer until you restart. A sandbox binary that exists but cannot start a sandbox (a container without user namespaces, an app that is itself sandboxed) counts as unavailable. A sandbox that works is never skipped.
+"Unavailable" means Minga cannot confine a command on this machine. Minga finds out by running one real confined command when it starts (or at the first command, when the sandbox is switched on later), and remembers the answer until you restart. Until that first check has finished, a command that would run unconfined asks for approval and nothing is announced. A sandbox binary that exists but cannot start a sandbox (a container without user namespaces, an app that is itself sandboxed) counts as unavailable. A sandbox that works is never skipped.
 
 By default Minga then follows Claude Code: it tells you once per session, in the agent panel and in `*Messages*`, that agent commands are running without the sandbox, and it runs each command unconfined through the normal approval flow. Every command that starts a process asks first, including the read-only ones (`grep`, `find`, `git_status`, `git_log`, `git_diff`) that would not normally ask, because nothing is limiting what they can touch. A per-tool permission rule you wrote (`"allow"`) still covers that tool, and `:agent_tool_approval` set to `:none` still means no prompts. Unconfined commands get the same environment as sandboxed ones, with credential-looking variable names removed. This only applies while `:agent_sandbox_enabled` is on; with it off there is no sandbox to be unavailable.
 

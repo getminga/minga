@@ -17,7 +17,6 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
 
   @behaviour MingaAgent.Tools.SandboxBackend
 
-  alias MingaAgent.Tools.SandboxBackend
   alias MingaAgent.Tools.SandboxPolicy
 
   @sandbox_exec_path "/usr/bin/sandbox-exec"
@@ -45,14 +44,6 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
       {:ok,
        [@sandbox_exec_path, "-p", build_profile(policy), "/usr/bin/env", "-i"] ++
          env_assignments(policy) ++ argv}
-    end
-  end
-
-  @impl true
-  @spec wrap_command(SandboxPolicy.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def wrap_command(%SandboxPolicy{} = policy, command) when is_binary(command) do
-    with {:ok, argv} <- wrap_argv(policy, ["/bin/sh", "-c", command]) do
-      {:ok, SandboxBackend.shell_join(argv)}
     end
   end
 
@@ -97,7 +88,8 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
       write_clause(Enum.map(SandboxPolicy.write_binds(policy), fn {source, _dest} -> source end)),
       device_write_clause(policy.device_paths),
       protect_clause(Enum.uniq(policy.protected_paths ++ policy.deny_write)),
-      network_clause(policy.allow_network)
+      network_clause(policy.allow_network),
+      unix_socket_clause(policy.allow_unix_sockets)
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n")
@@ -141,6 +133,20 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExec do
 
   defp network_clause(true) do
     "(allow network* system-socket)\n" <> services_clause(@network_services)
+  end
+
+  # A command may connect to the Unix sockets the policy names (Claude Code's `allowUnixSockets`) and nothing else.
+  @spec unix_socket_clause([String.t()]) :: String.t()
+  defp unix_socket_clause([]), do: ""
+
+  defp unix_socket_clause(paths) do
+    "(allow network-outbound" <>
+      Enum.map_join(
+        paths,
+        "",
+        &" (remote unix-socket (path-literal #{sbpl_quote(SandboxPolicy.canonical_path(&1))}))"
+      ) <>
+      ")"
   end
 
   @spec filters([String.t()]) :: String.t()

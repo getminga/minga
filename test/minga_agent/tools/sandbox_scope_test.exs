@@ -30,6 +30,7 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
       allow_write: [ctx.extra_rw],
       deny_write: [Path.join(ctx.workspace, "vendor")],
       allow_mach_lookup: [],
+      allow_unix_sockets: [],
       excluded_commands: [],
       credential_env_vars: []
     }
@@ -52,7 +53,11 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
 
       assert scope.read_paths == ["/"]
       assert mounts.readable_root == ["/"]
-      assert MapSet.new(mounts.writable) == MapSet.new(present(scope.write_paths))
+
+      assert MapSet.new(mounts.writable -- scope.pinned_paths) ==
+               MapSet.new(present(scope.write_paths))
+
+      assert MapSet.new(mounts.writable) >= MapSet.new(present(scope.pinned_paths))
       assert MapSet.new(mounts.hidden) == MapSet.new(present(scope.hidden_paths))
       assert MapSet.new(mounts.reallowed) == MapSet.new(present(scope.reallowed_paths))
       assert MapSet.new(mounts.read_only_over) == MapSet.new(scope.read_only_paths)
@@ -114,7 +119,7 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
         end),
       hidden:
         Enum.flat_map(triples, fn
-          ["--tmpfs", dst, _next] -> [dst]
+          ["--tmpfs", dst, next] when next != "--remount-ro" -> [dst]
           ["--ro-bind", "/dev/null", dst] -> [dst]
           _other -> []
         end),
@@ -124,7 +129,9 @@ defmodule MingaAgent.Tools.SandboxScopeTest do
           src == dst and src != "/" and src != "/dev/null",
           do: dst
         ),
-      read_only_over: for(["--ro-bind-try", _src, dst] <- triples, do: dst)
+      read_only_over:
+        for(["--ro-bind-try", _src, dst] <- triples, do: dst) ++
+          for(["--remount-ro", dst, _next] <- triples, do: dst)
     }
   end
 
