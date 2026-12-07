@@ -404,10 +404,23 @@ defmodule MingaEditor.StatusBar.DataTest do
         MingaEditor.State.Launchpad.new(place: :outside, projects: [])
       )
 
+    home_data = Data.from_state(buffer_state)
+
     assert %Data{
              common: %Common{status: %SemanticStatusData{file: %StatusFile{name: "*home*"}}},
              content: %StatusBuffer{}
-           } = Data.from_state(buffer_state)
+           } = home_data
+
+    theme = MingaEditor.UI.Theme.get!(:doom_one)
+
+    %{left: home_left, right: home_right} =
+      Data.with_modeline_segments(home_data, theme).common.status.modeline_segments
+
+    home_ids = Enum.map(home_left ++ home_right, & &1.id)
+    assert :mode in home_ids
+    assert :filename in home_ids
+    refute :filetype in home_ids
+    refute :position in home_ids
 
     agent_data = Data.from_state(with_agent_chat_window(buffer_state))
 
@@ -424,8 +437,6 @@ defmodule MingaEditor.StatusBar.DataTest do
     assert agent_data.common.raw_diagnostic_counts == nil
     assert agent_data.common.status.diagnostics.counts == {0, 0, 0, 0}
     assert Data.to_modeline_data(agent_data).diagnostic_counts == nil
-
-    theme = MingaEditor.UI.Theme.get!(:doom_one)
 
     %{left: left, right: right} =
       Data.with_modeline_segments(agent_data, theme).common.status.modeline_segments

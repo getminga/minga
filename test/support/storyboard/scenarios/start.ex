@@ -59,7 +59,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             ])
           ),
           Check.new("the first row is preselected", &assert_focused(&1, "recent-1")),
-          Check.new("the modeline names the home", &assert_buffer_name/1)
+          Check.new("the modeline names Home without source coordinates", fn model ->
+            ids = Enum.map(Model.modeline_segments(model), & &1.id)
+            assert :mode in ids
+            refute :filetype in ids
+            refute :position in ids
+            assert_buffer_name(model)
+          end)
         ]
       ),
       Entry.built("start.open_dir.restored",

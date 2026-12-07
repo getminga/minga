@@ -168,7 +168,7 @@ defmodule MingaEditor.StatusBar.Data do
     common = build_common_data(state, buf, filename)
 
     %__MODULE__{
-      common: %{common | compact_file_name: compact},
+      common: %{common | compact_file_name: compact, source_caret?: is_pid(buf)},
       content: %StatusBuffer{}
     }
   end
@@ -968,6 +968,7 @@ defmodule MingaEditor.StatusBar.Data do
       minga_title: common.minga_title,
       minga_detail: common.minga_detail,
       conversation_focus?: common.conversation_focus?,
+      source_caret?: common.source_caret?,
       review: common.review,
       minga_progress: common.minga_progress,
       minga_file: common.minga_file,

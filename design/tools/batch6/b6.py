@@ -35,7 +35,8 @@ def head(name,path,line):
 def home_ml(file="*home*",minga=None,needs=False,right=None):
     ny=f'<span style="display:flex;align-items:center;gap:6px;padding:0 10px;color:#f2b544">{B.st("Needs you",12)}1 needs you</span>' if needs else ""
     m=seg(minga) if minga else ""
-    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e">{mode_pill("NORMAL")}{ny}{seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span>')}{seg('<span style="color:#8f8d88">main</span><span style="color:#8f8d88">+11</span>') if right!="nogit" else ""}{m}<span style="flex:1"></span>{seg('<span style="font-family:ui-monospace,monospace;font-size:11.5px">1:1</span>',"padding-right:14px")}</div>'''
+    position=seg('<span style="font-family:ui-monospace,monospace;font-size:11.5px">1:1</span>',"padding-right:14px") if file!="*home*" else ""
+    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e">{mode_pill("NORMAL")}{ny}{seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span>')}{seg('<span style="color:#8f8d88">main</span><span style="color:#8f8d88">+11</span>') if right!="nogit" else ""}{m}<span style="flex:1"></span>{position}</div>'''
 WORKING=seg_state("Working","Minga editing retry.ex 2/3","#b98cf0")
 
 # shell snippet shown beside the TUI frame
@@ -69,7 +70,7 @@ def tui_home(title_name,path,line,sections,actions,needs=False,minga=None,file="
     parts.append((f" {file} ",G.TXT,"#30313a","b"))
     if git: parts.append((" main +11 ",G.SUB,"#25262c"))
     if minga: parts.append((minga,G.PURPLE,"#25262c"))
-    tmode(g,grid_h-2,"NORMAL",parts," 1:1 ")
+    tmode(g,grid_h-2,"NORMAL",parts,"" if file=="*home*" else " 1:1 ")
     return g
 
 # ===== 1. start.open_dir.home
@@ -85,7 +86,7 @@ g=tui_home("minga","~/code/minga","main · 11 changed · last commit 2 h ago",
    ("Minga tasks",[[("◉ ",G.AMBER),("Add tests for the usage-limit classifier  ",G.CODE),("Needs you",G.AMBER)],[("● ",G.GREEN),("Update the agent docs for the Spine  ",G.CODE),("Done · 2 files to review",G.GREEN)]])],
   [("SPC SPC","Find a file"),("SPC a n","New task"),("SPC o p","File tree"),("SPC p p","Switch project")],needs=True)
 tui=f'<div style="display:flex;gap:16px;align-items:flex-start">{tterm(g,"TUI","the same home buffer, launched in ~/code/minga")}</div>'
-note=f'<div style="margin-bottom:10px">{shell_snip("~/code/minga","minga .")}</div><code>minga</code> with no arguments inside a project means <code>minga .</code>. Shown when this project has no saved session; with one, Minga restores it instead. 1 to 9 open a recent file; j/k and ↩ work on any row. The home buffer is a resting view: nothing to close, SPC p h always brings it back.'
+note=f'<div style="margin-bottom:10px">{shell_snip("~/code/minga","minga .")}</div><code>minga</code> with no arguments inside a project means <code>minga .</code>. Shown when this project has no saved session; with one, Minga restores it instead. 1 to 9 open a recent file; j/k and ↩ work on any row. Home has no source caret or filetype, so its modeline names *home* and applicable status only. The home buffer is a resting view: nothing to close, SPC p h always brings it back.'
 write("Batch6_start_open_dir_home.dc.html",board("Batch 6: opening a project directory",("minga .  ·  first open, no saved session","the folder becomes the project root and Minga shows its home: where you were, what Minga is doing, what to do next"),mac,"",tui,
  [("1 to 9","edit.plain (that recent file)"),("↩ on a file row","edit.plain"),("↩ on a task row","minga.conversation (that task)"),("SPC SPC","files.project_find"),("SPC a n","minga.task.new"),("SPC o p","files.tree"),("SPC p p","start.project_switcher"),("SPC p h","start.open_dir.home (from anywhere, later)")],note))
 

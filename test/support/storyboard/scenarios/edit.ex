@@ -108,7 +108,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           minga: {:thinking, :in_file},
           tasks: [{"Add tests for the usage-limit classifier", :needs_you}],
           review_task: [id: "limits", title: "Update the usage limit"],
-          # Minga says how long the scan ran below the cursor; you shortened the timeout above it.
+          # Two actual Minga changes in this source, and a human timeout edit.
           review_edits: [
             Session.fixture_edit(
               @search,
@@ -117,27 +117,60 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
               ~S'"#{label} timed out after #{div(@search_timeout_ms, 1000)} s"',
               EditSource.minga("limits", "guard")
             ),
+            Session.fixture_edit(
+              @search,
+              376,
+              ~S'"#{label} exited with code #{status}"',
+              ~S'"#{label} failed with exit code #{status}"',
+              EditSource.minga("limits", "exit-status")
+            ),
             Session.fixture_edit(@search, 37, "30_000", "20_000", :user)
+          ],
+          modeline_context: [
+            companion:
+              {"lib/ledger/search/companion.ex", "defmodule Ledger.Search.Companion do\nend\n"},
+            todos: [
+              %TodoItem{id: "1", description: "Inspect retry handling", status: :done},
+              %TodoItem{
+                id: "2",
+                description: "Update search error messages",
+                status: :in_progress
+              },
+              %TodoItem{id: "3", description: "Run the tests", status: :pending}
+            ]
           ]
         ],
-        reach: "z z",
+        # The source location is inside this fixture's first edit, but outside the separate review journey's edits.
+        reach: "esc 3 7 7 G 0 2 7 l z z",
         recognize: &working?/1,
         checks: [
           Check.new(
             "the editor keeps the keyboard while Minga works",
             &assert_focus(&1, :editor)
           ),
-          Check.new("Minga is working in this file", fn model ->
-            assert Enum.any?(Model.modeline_segments(model), fn segment ->
-                     segment.id == :minga and segment.text == "Minga here"
-                   end)
+          Check.new(
+            "the modeline names the exact task, reported plan and current change",
+            fn model ->
+              facts = Map.new(Model.modeline_segments(model), &{&1.id, &1})
 
-            model
-          end),
-          Check.new("review position is absent outside a pending change", fn model ->
-            refute Enum.any?(Model.modeline_segments(model), &(&1.id == :change))
-            model
-          end)
+              assert %{target: :agent_tasks, compact: "1"} = facts.needs_you
+
+              assert %{text: "change 1/2", target: {:next_minga_change, _, _, _, _, _}} =
+                       facts.change
+
+              assert %{
+                       text: "Minga here 2/3",
+                       state: :working,
+                       target: {:toggle_agent_conversation, "limits"},
+                       label: label
+                     } = facts.minga
+
+              assert label =~ "Task: Update the usage limit"
+              assert label =~ "step 2 of 3"
+
+              model
+            end
+          )
         ]
       ),
       Entry.frontend("chrome.tooltip", "edit.working"),
@@ -314,7 +347,28 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
 
     home?(model) and
       Enum.any?(segments, &match?(%{id: :minga, state: :working}, &1)) and
-      not Enum.any?(segments, &(&1.id == :change))
+      working_change?(segments)
+  end
+
+  # The authored working fixture rests on the first change; navigating to its next change is the in-file Review scenario.
+  # Other journeys can still rest outside a change without this fixture's task or reported plan.
+  @spec working_change?([map()]) :: boolean()
+  defp working_change?(segments) do
+    case Enum.find(segments, &(&1.id == :change)) do
+      nil ->
+        true
+
+      %{text: "change 1/2"} ->
+        Enum.any?(segments, fn segment ->
+          match?(
+            %{id: :minga, compact: "2/3", target: {:toggle_agent_conversation, "limits"}},
+            segment
+          )
+        end)
+
+      _other ->
+        false
+    end
   end
 
   @doc "True for the resting home view: Normal mode, nothing transient, nothing pending, the editor focused, and no notice naming next steps."
