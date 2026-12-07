@@ -59,9 +59,7 @@ defmodule MingaEditor.Commands.FileTree do
         show_tree(state)
 
       %FileTree{} ->
-        if SidebarWorkflow.active_id(state) == "file_tree",
-          do: dismiss(state),
-          else: focus_visible_tree(state)
+        dismiss(state)
     end
   end
 
@@ -123,11 +121,12 @@ defmodule MingaEditor.Commands.FileTree do
   def dismiss(state) do
     state = state |> leave_focus() |> update_file_tree(&FileTreeState.hide/1)
 
-    if SidebarWorkflow.active_id(state) == "file_tree" do
-      state |> SidebarWorkflow.select(nil) |> Layout.invalidate()
-    else
-      state
-    end
+    state =
+      if SidebarWorkflow.active_id(state) == "file_tree",
+        do: SidebarWorkflow.select(state, nil),
+        else: state
+
+    Layout.invalidate(state)
   end
 
   @spec restore_scope(state()) :: atom()
@@ -770,11 +769,12 @@ defmodule MingaEditor.Commands.FileTree do
     state = update_file_tree(state, &FileTreeState.close/1)
     state = FileTreeFreshness.synchronize_watchers(state)
 
-    if SidebarWorkflow.active_id(state) == "file_tree" do
-      state |> SidebarWorkflow.select(nil) |> Layout.invalidate()
-    else
-      state
-    end
+    state =
+      if SidebarWorkflow.active_id(state) == "file_tree",
+        do: SidebarWorkflow.select(state, nil),
+        else: state
+
+    Layout.invalidate(state)
   end
 
   # ── Private helpers ───────────────────────────────────────────────────────
