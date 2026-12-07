@@ -89,7 +89,6 @@ public struct HoverPopupOverlay: View {
                 }
             }
                 .frame(maxWidth: maxWidth, alignment: .leading)
-                .fixedSize(horizontal: !content.focused && content.lines.count <= 3, vertical: false)
                 .background(
                     RoundedRectangle(cornerRadius: Radius.lg)
                         .fill(theme.popupBg)

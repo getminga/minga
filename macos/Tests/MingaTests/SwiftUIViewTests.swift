@@ -443,21 +443,6 @@ struct SemanticPopupViewTests {
         #expect((50..<160).contains(size.height))
     }
 
-    @Test("A short attribution card fits its text and footer rather than the documentation width")
-    @MainActor func shortAttributionFits() {
-        let state = HoverPopupState()
-        state.update(visible: true, anchorRow: 1, anchorCol: 3, focused: false, scrollOffset: 0, rawLines: [
-            "Minga · Clarify the plan limit message", "Unreviewed · just now", "Changes 1, 2 of 2 in file · 2 lines written",
-        ].map { line in
-            Wire.HoverLine(lineType: .text, segments: [Wire.HoverSegment(style: .plain, fgColor: nil, flags: 0, text: line)])
-        }, openAction: .init(id: 45, showsActions: true, openLabel: "Open conversation", openKey: "↩"))
-        let hover = HoverPopupOverlay(state: state, maxWidth: 480, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .frame(maxHeight: 300)
-        let size = NSHostingView(rootView: hover).fittingSize
-        #expect((220..<400).contains(size.width))
-    }
-
     @Test("Hover lays out trailing rules and wraps long lines at its width cap")
     @MainActor func styledHoverExtent() {
         let state = HoverPopupState()
