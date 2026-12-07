@@ -73,15 +73,25 @@ defmodule MingaEditor.ResultListWorkflow do
           |> leave_selection()
           |> BufferRegistry.register_buffer(buffer, name)
           |> publish_locations(list, buffer)
-          |> NoticeWorkflow.publish(
-            "#{ResultList.size(list)} results · #{ResultList.origin(list)}"
-          )
+          |> announce_export(list)
 
         {next, :ok}
 
       {:error, _reason} ->
         message = "Could not open #{name}"
         {NoticeWorkflow.publish(state, message), {:error, message}}
+    end
+  end
+
+  @spec announce_export(State.t(), ResultList.t()) :: State.t()
+  defp announce_export(state, list) do
+    if ResultList.kind(list) == :files and ResultList.size(list) > 0 do
+      state
+    else
+      NoticeWorkflow.publish(
+        state,
+        "#{ResultList.size(list)} results · #{ResultList.origin(list)}"
+      )
     end
   end
 
@@ -111,6 +121,20 @@ defmodule MingaEditor.ResultListWorkflow do
       {window, buffer, version, list}
     else
       _not_a_list -> nil
+    end
+  end
+
+  @doc "The lasting source and selection cue for a displayed exported file list."
+  @spec discovery(State.t(), pid()) :: String.t() | nil
+  def discovery(state, buffer) do
+    case BufferLifecycle.result_list(state.buffer_lifecycle, buffer) do
+      {_, list} ->
+        if ResultList.kind(list) == :files and ResultList.size(list) > 0 do
+          "#{ResultList.origin(list)} · #{ResultList.size(list)} · Select rows: V then g."
+        end
+
+      nil ->
+        nil
     end
   end
 

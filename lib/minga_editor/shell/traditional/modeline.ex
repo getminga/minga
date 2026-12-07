@@ -41,6 +41,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:safe_mode) => boolean(),
           :file_name => String.t(),
           optional(:compact_file_name) => String.t() | nil,
+          optional(:result_list_hint) => String.t() | nil,
           :filetype => atom(),
           optional(:queue_focused?) => boolean(),
           :dirty_marker => String.t(),
@@ -533,9 +534,25 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         label: if(unsaved?, do: "#{name}, unsaved", else: name)
       }
 
-      [with_leader_key(segment, ctx, @file_keys)]
+      [with_leader_key(segment, ctx, @file_keys) | result_list_hint(ctx)]
     end
   end
+
+  @spec result_list_hint(context()) :: [Segment.t()]
+  defp result_list_hint(%{data: %{result_list_hint: hint}} = ctx) when is_binary(hint) do
+    [
+      %Segment{
+        id: :result_list_hint,
+        text: hint,
+        fg: ctx.info_fg,
+        bg: ctx.bar_bg,
+        drop: @never,
+        label: hint
+      }
+    ]
+  end
+
+  defp result_list_hint(_ctx), do: []
 
   # The position among Minga's changes in this file, while the cursor is inside one.
   # A displayed observation authorizes the same motion as ]h, from that cursor.
