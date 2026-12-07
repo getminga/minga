@@ -437,11 +437,6 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp dispatch_lsp_response(:inlay_hint, state, result),
     do: LspActions.handle_inlay_hint_response(state, result)
 
-  defp dispatch_lsp_response(kind, state, _result) do
-    Minga.Log.debug(:lsp, "Unhandled LSP response kind: #{inspect(kind)}")
-    state
-  end
-
   defp dispatch_current_response(:code_lens, state, result, origin),
     do: LspActions.handle_code_lens_response(state, result, origin)
 

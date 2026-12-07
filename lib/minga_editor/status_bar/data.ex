@@ -566,11 +566,7 @@ defmodule MingaEditor.StatusBar.Data do
       hints? = key_hints?(state)
 
       Enum.map(notice.actions, fn action ->
-        key =
-          if hints?,
-            do: notice_action_key(action, keymap),
-            else: ""
-
+        key = notice_action_key(action, keymap, hints?)
         %{action | id: Notice.action_target(notice, action), key: key}
       end)
     else
@@ -579,6 +575,11 @@ defmodule MingaEditor.StatusBar.Data do
   end
 
   def notice_actions(_state), do: []
+
+  @spec notice_action_key(Minga.RenderModel.UI.EmptyList.Action.t(), term(), boolean()) ::
+          String.t()
+  defp notice_action_key(action, keymap, true), do: notice_action_key(action, keymap)
+  defp notice_action_key(_action, _keymap, false), do: ""
 
   # The blocked Review notice names a captured decision, not the ordinary
   # cursor-based command whose leader sequence enters that decision.

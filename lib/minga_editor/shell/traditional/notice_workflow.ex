@@ -152,9 +152,9 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   @doc "Retires a sourced notice after an input action changes its buffer, cursor or tab."
   @spec reconcile_source(EditorState.t()) :: EditorState.t()
   def reconcile_source(
-        %{shell_runtime: %{state: %{notice: %Notice{action_source: source}}}} = state
-      )
-      when not is_nil(source) do
+        %{shell_runtime: %{state: %{notice: %Notice{action_source: {_, _, _, _} = source}}}} =
+          state
+      ) do
     if source_current?(state, source), do: state, else: dismiss(state)
   end
 
