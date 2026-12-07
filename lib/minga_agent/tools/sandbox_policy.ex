@@ -11,6 +11,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     * **Environment** is the host environment minus names that look like credentials (Codex's `shell_environment_policy` default excludes names containing KEY, SECRET or TOKEN) and minus `env_deny`, then `env`.
     * **`allow_mach_lookup`** names extra macOS services a command may look up (Claude Code's `allowMachLookup`); Linux ignores it.
     * **`excluded_commands`** are command patterns that run outside the sandbox, through the normal approval flow (Claude Code's `excludedCommands`).
+    * **`unconfined`** runs this one command outside the sandbox, after it asked for that and was approved (Claude Code's `dangerouslyDisableSandbox`). `widen/2` sets it, and the network and write paths a command asks for, from a `SandboxPolicy.Access`.
 
   Build the default policy with `for_workspace/2`, which also reads the `:agent_sandbox_*` options. Backend modules translate the struct into OS-specific confinement; this module owns no process state and spawns nothing.
 
@@ -20,6 +21,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   """
 
   alias MingaAgent.Tools.SandboxGit
+  alias MingaAgent.Tools.SandboxPolicy.Access
   alias MingaAgent.Tools.SandboxTemp
 
   @type workspace_access :: :read_write | :read_only
@@ -48,6 +50,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           device_paths: [String.t()],
           allow_mach_lookup: [String.t()],
           excluded_commands: [String.t()],
+          unconfined: boolean(),
           home: String.t() | nil,
           host_env: %{String.t() => String.t()} | nil
         }
@@ -138,7 +141,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     scratch_paths: [],
     device_paths: [],
     allow_mach_lookup: [],
-    excluded_commands: []
+    excluded_commands: [],
+    unconfined: false
   ]
 
   @doc """
@@ -203,6 +207,38 @@ defmodule MingaAgent.Tools.SandboxPolicy do
       {:error, {:invalid_workspace, workspace}}
     end
   end
+
+  @doc """
+  Widens the policy for one command to the access it asked for and was granted.
+
+  Network turns `allow_network` on, write paths join `allow_write` (they are normalized first, with the sandbox settings' prefixes), and unconfined makes the command run outside the sandbox. The defaults leave the policy unchanged. Protected paths and `deny_write` stay read-only whatever is asked, as in Claude Code, where `allowWrite` cannot reopen a denied path.
+  """
+  @spec widen(t(), Access.t()) :: t()
+  def widen(%__MODULE__{} = policy, %Access{unconfined: true}), do: %{policy | unconfined: true}
+
+  def widen(%__MODULE__{} = policy, %Access{} = access) do
+    %Access{network: network, write_paths: paths} =
+      Access.normalize(access, policy.workspace, policy.home)
+
+    %{
+      policy
+      | allow_network: policy.allow_network or network,
+        allow_write: Enum.uniq(policy.allow_write ++ paths)
+    }
+  end
+
+  @doc "True when `command` runs outside the sandbox under this policy: it asked to run unconfined and was approved, or it matches `excluded_commands`."
+  @spec runs_unconfined?(t(), String.t()) :: boolean()
+  def runs_unconfined?(%__MODULE__{unconfined: true}, _command), do: true
+  def runs_unconfined?(%__MODULE__{} = policy, command), do: excluded_command?(policy, command)
+
+  @doc """
+  Resolves path settings the way every `:agent_sandbox_*` path option is resolved: `/absolute`, `~/home`, `./workspace` or a bare workspace-relative path, a trailing `/**` for the directory, through symlinks. Entries with other wildcards are dropped.
+  """
+  @spec resolve_setting_paths([String.t()], String.t() | nil, String.t()) :: [String.t()]
+  def resolve_setting_paths(entries, home, workspace)
+      when is_list(entries) and is_binary(workspace),
+      do: resolve_paths(entries, home, workspace)
 
   @doc "Every directory the policy lets a command write: the workspace when writable, explicit binds, `allow_write` paths and the per-user temporary directory, as `{source, destination}` pairs."
   @spec write_binds(t()) :: [bind()]
