@@ -247,7 +247,14 @@ defmodule MingaAgent.RemoteAPI do
           :ok | {:error, term()}
   def approve(session_id, token, client_pid, %MingaAgent.ToolApproval.Target{} = target, decision)
       when is_binary(session_id) and is_binary(token) and is_pid(client_pid) and
-             decision in [:approve, :approve_session, :approve_turn, :approve_rule_session, :approve_rule_project, :reject] do
+             decision in [
+               :approve,
+               :approve_session,
+               :approve_turn,
+               :approve_rule_session,
+               :approve_rule_project,
+               :reject
+             ] do
     with :ok <- authorize(session_id, token),
          {:ok, pid} <- SessionManager.get_session(session_id) do
       Session.respond_to_approval_as(pid, client_pid, target, decision)

@@ -91,16 +91,12 @@ defmodule MingaAgent.ShellRules do
     end
   end
 
-  @doc "The rules in words, for a card: \"`gh pr view` with network\", or several joined with \"and\"."
+  @doc ~S'The rules in words, for a card: "`gh pr view` with network", or several joined with "and".'
   @spec describe([Rule.t(), ...], String.t() | nil) :: String.t()
   def describe([%Rule{access: access} | _] = rules, home \\ nil) do
     names = Enum.map(rules, &("`" <> Enum.join(&1.prefix, " ") <> "`"))
 
-    joined =
-      case names do
-        [one] -> one
-        many -> Enum.join(Enum.drop(many, -1), ", ") <> " and " <> List.last(many)
-      end
+    joined = join_words(names)
 
     case Access.describe(access, home) do
       "" -> joined
@@ -322,4 +318,9 @@ defmodule MingaAgent.ShellRules do
   @spec push([token()], {iodata(), boolean()} | nil) :: [token()]
   defp push(acc, nil), do: acc
   defp push(acc, {word, glob?}), do: [{:word, {IO.iodata_to_binary(word), glob?}} | acc]
+
+  @spec join_words([String.t(), ...]) :: String.t()
+  defp join_words([one]), do: one
+  defp join_words([one, two]), do: one <> " and " <> two
+  defp join_words([one | rest]), do: one <> ", " <> join_words(rest)
 end

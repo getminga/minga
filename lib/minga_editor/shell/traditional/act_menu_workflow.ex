@@ -1271,7 +1271,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @spec approval_group(atom()) :: String.t()
   defp approval_group(decision) when decision in [:approve, :reject], do: "This request"
-  defp approval_group(decision) when decision in [:approve_session, :approve_turn], do: "This tool"
+
+  defp approval_group(decision) when decision in [:approve_session, :approve_turn],
+    do: "This tool"
+
   defp approval_group(_rule_decision), do: "Commands like this"
 
   @spec approval_effect(atom()) :: String.t()
@@ -1279,6 +1282,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp approval_effect(:reject), do: "Does not run this tool call"
   defp approval_effect(:approve_turn), do: "Allows future calls in this turn"
   defp approval_effect(:approve_session), do: "Allows future calls in this session"
-  defp approval_effect(:approve_rule_session), do: "Runs commands like this without asking until the session ends"
-  defp approval_effect(:approve_rule_project), do: "Runs commands like this without asking in every session in this project"
+
+  defp approval_effect(:approve_rule_session),
+    do: "Runs commands like this without asking until the session ends"
+
+  defp approval_effect(:approve_rule_project),
+    do: "Runs commands like this without asking in every session in this project"
 end

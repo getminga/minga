@@ -54,7 +54,7 @@ defmodule MingaAgent.ShellRules.Rule do
   @doc "Reads a rule from plain data. Anything malformed is `:error`, never a wider rule."
   @spec from_map(map()) :: {:ok, t()} | :error
   def from_map(%{"prefix" => [_ | _] = prefix} = map) do
-    with true <- Enum.all?(prefix, &(is_binary(&1) and &1 != "")),
+    with {:ok, prefix} <- words(prefix),
          {:ok, network} <- boolean(map, "network"),
          {:ok, unconfined} <- boolean(map, "unconfined"),
          {:ok, paths} <- absolute_paths(map) do
@@ -70,6 +70,11 @@ defmodule MingaAgent.ShellRules.Rule do
   end
 
   def from_map(_map), do: :error
+
+  @spec words([term()]) :: {:ok, [String.t(), ...]} | :error
+  defp words(prefix) do
+    if Enum.all?(prefix, &(is_binary(&1) and &1 != "")), do: {:ok, prefix}, else: :error
+  end
 
   @doc ~S'The rule in words for a card or a list, for example "`gh pr view` with network".'
   @spec describe(t(), String.t() | nil) :: String.t()

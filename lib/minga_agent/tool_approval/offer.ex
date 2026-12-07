@@ -119,17 +119,18 @@ defmodule MingaAgent.ToolApproval.Offer do
   defp rule_offer(rules, lines, project_root, home) do
     text = ShellRules.describe(rules, home)
 
-    project =
+    deny = action("n", :reject, "Deny")
+
+    closing =
       if project_root,
-        do: [action("a", :approve_rule_project, "Always for this project")],
-        else: []
+        do: [action("a", :approve_rule_project, "Always for this project"), deny],
+        else: [deny]
 
     %__MODULE__{
-      actions:
-        [
-          action("y", :approve, "Approve once"),
-          action("l", :approve_rule_session, "Trust #{text} for this session")
-        ] ++ project ++ [action("n", :reject, "Deny")],
+      actions: [
+        action("y", :approve, "Approve once"),
+        action("l", :approve_rule_session, "Trust #{text} for this session") | closing
+      ],
       access_lines: lines,
       rule_text: text,
       rules: rules,

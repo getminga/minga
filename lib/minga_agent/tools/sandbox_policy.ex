@@ -218,13 +218,21 @@ defmodule MingaAgent.Tools.SandboxPolicy do
 
   def widen(%__MODULE__{} = policy, %Access{} = access) do
     %Access{network: network, write_paths: paths} =
-      Access.normalize(access, policy.workspace, policy.home)
+      normalize_access(access, policy.workspace, policy.home)
 
     %{
       policy
       | allow_network: policy.allow_network or network,
         allow_write: Enum.uniq(policy.allow_write ++ paths)
     }
+  end
+
+  @doc """
+  Resolves an access's `write_paths` against `workspace` and `home` the way the `:agent_sandbox_*` path settings are resolved (`resolve_setting_paths/3`), so a card, a rule and the policy all name the same paths.
+  """
+  @spec normalize_access(Access.t(), String.t(), String.t() | nil) :: Access.t()
+  def normalize_access(%Access{} = access, workspace, home) when is_binary(workspace) do
+    Access.with_resolved_paths(access, resolve_setting_paths(access.write_paths, home, workspace))
   end
 
   @doc """

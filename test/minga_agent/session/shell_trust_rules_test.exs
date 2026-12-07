@@ -72,7 +72,9 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
   describe "a command that needs more" do
     test "asks with a card that names the access, the reason and the exact rule", context do
       session =
-        start_session(context, tool_calls: [shell("echo one | head -1", "prefix-call", network())])
+        start_session(context,
+          tool_calls: [shell("echo one | head -1", "prefix-call", network())]
+        )
 
       assert :ok = Session.send_prompt(session, "fetch")
       approval = await_card(session)
@@ -88,7 +90,8 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       await_done(session, "shell")
     end
 
-    test "Trust like this lets the next command of that kind run unasked, and only that kind", context do
+    test "Trust like this lets the next command of that kind run unasked, and only that kind",
+         context do
       session =
         start_session(context,
           tool_calls: [
@@ -156,7 +159,8 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       assert :ok = Session.respond_to_approval(session, approval.target, :reject)
     end
 
-    test "Always for this project saves the rule, and a saved rule covers later commands", context do
+    test "Always for this project saves the rule, and a saved rule covers later commands",
+         context do
       session =
         start_session(context,
           tool_calls: [

@@ -4497,7 +4497,7 @@ defmodule MingaAgent.Session do
        when is_binary(command) do
     with {:ok, values, _stamp} <-
            Options.read_versioned(state.tool_authority.options, @authorization_options),
-         true <- Map.get(values, :agent_sandbox_enabled) == true,
+         :sandboxed <- sandbox_setting(values),
          {:ok, {requested, reason}} <- Access.from_args(args) do
       shell_approval_terms(state, event, command, {requested, reason}, values)
     else
@@ -4506,6 +4506,10 @@ defmodule MingaAgent.Session do
   end
 
   defp approval_terms(_state, _event), do: {nil, Offer.standard()}
+
+  @spec sandbox_setting(map()) :: :sandboxed | :off
+  defp sandbox_setting(%{agent_sandbox_enabled: true}), do: :sandboxed
+  defp sandbox_setting(_values), do: :off
 
   @spec shell_approval_terms(
           state(),
@@ -4523,7 +4527,7 @@ defmodule MingaAgent.Session do
     access =
       if cause,
         do: Access.unconfined(),
-        else: Access.normalize(requested, workspace, home)
+        else: SandboxPolicy.normalize_access(requested, workspace, home)
 
     if Access.default?(access) do
       # Nothing beyond the sandbox's defaults: it asks only because a setting says so (approval `:all`,
@@ -4556,17 +4560,14 @@ defmodule MingaAgent.Session do
       project_root = if ProjectRules.savable?(root), do: root
 
       offer =
-        Offer.shell(
-          offer_opts ++
-            [
-              rules: ShellRules.uncovered_rules(command, access, trusted),
-              project_root: project_root
-            ]
-        )
+        Offer.shell([
+          {:rules, ShellRules.uncovered_rules(command, access, trusted)},
+          {:project_root, project_root} | offer_opts
+        ])
 
       {%{access: access, project_rules: project_rules}, offer}
     else
-      {nil, Offer.shell(offer_opts ++ [rules: :not_applicable])}
+      {nil, Offer.shell([{:rules, :not_applicable} | offer_opts])}
     end
   end
 

@@ -213,6 +213,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
         )
 
       assert :ok = Session.send_prompt(session, "run it")
+
       # A redirection keeps the call sandboxed, and a sandboxed command that asks for nothing beyond the
       # defaults runs without asking: the sandbox, not an approval, confines it.
       await_done(session, "shell")

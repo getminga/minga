@@ -357,7 +357,14 @@ defmodule MingaEditor.Remote.SessionClient do
         client_pid \\ self()
       )
       when is_pid(remote_pid) and
-             decision in [:approve, :approve_session, :approve_turn, :approve_rule_session, :approve_rule_project, :reject] and
+             decision in [
+               :approve,
+               :approve_session,
+               :approve_turn,
+               :approve_rule_session,
+               :approve_rule_project,
+               :reject
+             ] and
              is_pid(client_pid) do
     with {:ok, session_id, token} <- credentials_for_pid(remote_pid) do
       erpc(

@@ -88,7 +88,9 @@ defmodule MingaAgent.ProjectRulesTest do
   end
 
   test "encode and decode are inverses, including quotes in paths" do
-    assert {:ok, [@network, @writes]} = ProjectRules.decode(ProjectRules.encode([@network, @writes]))
+    assert {:ok, [@network, @writes]} =
+             ProjectRules.decode(ProjectRules.encode([@network, @writes]))
+
     assert {:ok, []} = ProjectRules.decode(ProjectRules.encode([]))
   end
 
@@ -100,9 +102,13 @@ defmodule MingaAgent.ProjectRulesTest do
     {:ok, _} = ProjectRules.add(root, [@writes])
 
     exclude = File.read!(Path.join([root, ".git", "info", "exclude"]))
-    assert exclude |> String.split("\n") |> Enum.count(&(&1 == "/.minga/permissions.local.toml")) == 1
 
-    {status, 0} = System.cmd("git", ["-C", root, "status", "--porcelain", "--untracked-files=all"])
+    assert exclude |> String.split("\n") |> Enum.count(&(&1 == "/.minga/permissions.local.toml")) ==
+             1
+
+    {status, 0} =
+      System.cmd("git", ["-C", root, "status", "--porcelain", "--untracked-files=all"])
+
     refute status =~ "permissions.local.toml"
   end
 end

@@ -54,7 +54,8 @@ defmodule MingaEditor.Agent.SlashCommand do
     %Command{name: "model", description: "Set the model: /model <name>"},
     %Command{
       name: "trust",
-      description: "Manage tool trust and command rules: /trust list|revoke <number or tool>|clear"
+      description:
+        "Manage tool trust and command rules: /trust list|revoke <number or tool>|clear"
     },
     %Command{name: "mcp", description: "Show configured MCP servers and lazy status"},
     %Command{name: "help", description: "Show available slash commands"},

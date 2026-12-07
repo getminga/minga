@@ -55,19 +55,13 @@ defmodule MingaAgent.Tools.SandboxPolicy.Access do
   def default?(%__MODULE__{}), do: false
 
   @doc """
-  Resolves `write_paths` against `workspace` and `home` with the sandbox settings' prefixes, through symlinks, sorted and without duplicates. Unconfined access keeps no paths and no network flag, because it already allows both.
+  The access with `write_paths` replaced by `resolved`, the paths `MingaAgent.Tools.SandboxPolicy.normalize_access/3` resolved, sorted and without duplicates. Unconfined access keeps no paths and no network flag, because it already allows both.
   """
-  @spec normalize(t(), String.t(), String.t() | nil) :: t()
-  def normalize(%__MODULE__{unconfined: true}, _workspace, _home), do: unconfined()
+  @spec with_resolved_paths(t(), [String.t()]) :: t()
+  def with_resolved_paths(%__MODULE__{unconfined: true}, _resolved), do: unconfined()
 
-  def normalize(%__MODULE__{} = access, workspace, home) when is_binary(workspace) do
-    paths =
-      access.write_paths
-      |> MingaAgent.Tools.SandboxPolicy.resolve_setting_paths(home, workspace)
-      |> Enum.sort()
-
-    %{access | write_paths: paths}
-  end
+  def with_resolved_paths(%__MODULE__{} = access, resolved) when is_list(resolved),
+    do: %{access | write_paths: resolved |> Enum.uniq() |> Enum.sort()}
 
   @doc """
   True when `granted` allows everything `requested` asks for.
@@ -193,5 +187,6 @@ defmodule MingaAgent.Tools.SandboxPolicy.Access do
 
   @spec join_words([String.t()]) :: String.t()
   defp join_words([one]), do: one
-  defp join_words(words), do: Enum.join(Enum.drop(words, -1), ", ") <> " and " <> List.last(words)
+  defp join_words([one, two]), do: one <> " and " <> two
+  defp join_words([one | rest]), do: one <> ", " <> join_words(rest)
 end

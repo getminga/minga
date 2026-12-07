@@ -216,8 +216,8 @@ defmodule MingaAgent.ShellRulesTest do
               length: length(stages) - 1
             )
         ) do
-      Enum.zip_with([stages, separators ++ [""]], fn [stage, sep] -> stage <> sep end)
-      |> Enum.join()
+      [first | rest] = stages
+      Enum.join([first | Enum.zip_with(separators, rest, &(&1 <> &2))])
     end
   end
 
