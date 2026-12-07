@@ -1750,7 +1750,7 @@ surfaces = ["split:conversation", "card:question", "composer", "modeline"]
 states = ["needs_you"]
 frontends = ["macos", "tui"]
 status = "existing-only"
-boards = { macos = "Batch9_minga_question.dc.html", tui = "Batch9_minga_question_tui.dc.html", states = "Batch9_minga_question_states.dc.html", narrow = "Batch9_minga_question_narrow.dc.html", tui_compact = "Batch9_minga_question_tui_compact.dc.html" }
+boards = { macos = "Batch9_minga_question.dc.html", tui = "Batch9_minga_question_tui.dc.html", states = "Batch9_minga_question_states.dc.html", narrow = "Batch9_minga_question_narrow.dc.html", tui_compact = "Batch9_minga_question_tui_compact.dc.html", long = "Batch9_minga_question_long.dc.html", long_tui = "Batch9_minga_question_long_tui.dc.html" }
 reached_by = "Minga asks a question"
 transient = true
 exits = [

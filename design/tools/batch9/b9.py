@@ -59,7 +59,9 @@ def m_option(n, label, desc, sel=False, multi=False, checked=False, chosen=False
 <span style="width:{keyw}px;flex:none;font-family:{MONO};font-size:12px;font-weight:700;color:{kc};line-height:18px">{n}</span>{box}
 <span style="flex:1;min-width:0"><span style="display:block;font-size:13px;font-weight:600;color:#ecebe8;line-height:18px">{label}{tick}</span><span style="display:block;font-size:12px;color:#a5a39e;line-height:17px">{desc}</span></span></div>'''
 
-def m_field(n, text=None, focus=False, keyw=22, multi=False):
+FIELD_MAX_LINES = 6  # a typed answer grows to six lines, then the field scrolls inside itself
+
+def m_field(n, text=None, focus=False, keyw=22, multi=False, scroll=0):
     bc = "#5b9bd5" if focus else "#3a3b43"
     caret = f'<span style="display:inline-block;width:2px;height:15px;background:{ACC};vertical-align:-3px;margin-left:1px"></span>' if focus else ""
     body = f'<span style="color:#ecebe8">{text}</span>{caret}' if text else f'<span style="color:#7a7c85">Type an answer…</span>{caret}'
@@ -67,13 +69,17 @@ def m_field(n, text=None, focus=False, keyw=22, multi=False):
     bg = f"background:{SEL};box-shadow:inset 3px 0 0 {ACC};" if focus else ""
     return f'''<div style="display:flex;align-items:flex-start;border-radius:5px;padding:4px 10px;{bg}">
 <span style="width:{keyw}px;flex:none;font-family:{MONO};font-size:12px;font-weight:700;color:{ACC if focus else KEY};line-height:26px">{n}</span>{pad}
-<span style="flex:1;min-width:0;min-height:18px;padding:4px 8px;border-radius:6px;border:1px solid {bc};background:#1b1c21;font-size:13px;line-height:18px">{body}</span></div>'''
+<span style="flex:1;min-width:0;min-height:18px;max-height:{FIELD_MAX_LINES * 18}px;overflow:hidden;position:relative;padding:4px 8px;border-radius:6px;border:1px solid {bc};background:#1b1c21;font-size:13px;line-height:18px"><span style="display:block;margin-top:-{scroll}px">{body}</span>{field_thumb(scroll)}</span></div>'''
+
+def field_thumb(scroll):
+    if not scroll: return ""
+    return f'<span style="position:absolute;right:2px;top:{12 + scroll // 3}px;width:3px;height:44px;border-radius:2px;background:#7a7c85"></span>'
 
 def chip(label, state):
     if state == "done":
         return f'<span style="display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:4px;color:#7fbf7a;font-size:11.5px"><span>✓</span><span style="color:#c9c7c2">{label}</span></span>'
     if state == "cur":
-        return f'<span style="display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:4px;background:{SEL};color:#ecebe8;font-weight:600;font-size:11.5px;box-shadow:inset 0 -2px 0 {ACC}">{label}</span>'
+        return f'<span style="display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:4px;background:{SEL};color:#ecebe8;font-size:11.5px;box-shadow:inset 0 -2px 0 {ACC}">{label}</span>'
     return f'<span style="display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:4px;color:#8f8d88;font-size:11.5px"><span>○</span><span>{label}</span></span>'
 
 def mhint(k_, l_): return f'<span style="display:inline-flex;gap:4px;white-space:nowrap"><span style="font-family:{MONO};color:#c9c7c2">{k_}</span><span style="color:#7a7c85">{l_}</span></span>'
@@ -86,14 +92,14 @@ def button(label, primary=False, focus=False):
     ring = f"box-shadow:0 0 0 2px #1e1f24,0 0 0 4px {ACC};" if focus else ""
     return f'<span style="display:inline-flex;align-items:center;height:22px;padding:0 10px;border-radius:6px;font-size:12px;white-space:nowrap;{st}{ring}">{label}</span>'
 
-def m_card(qi, steps=None, hl=0, checked=(), chosen=None, field=None, field_focus=False, hints=None, submit=None, single_text=None):
+def m_card(qi, steps=None, hl=0, checked=(), chosen=None, field=None, field_focus=False, hints=None, submit=None, single_text=None, field_scroll=0):
     """One card. steps: list of 'done'/'cur'/'todo' for a multi-question ask, None for one question."""
-    q = Q[qi]
+    q = Q[qi] if isinstance(qi, int) else qi
     n_opts = len(q["opts"])
     rows = []
     for i, (lab, desc) in enumerate(q["opts"]):
         rows.append(m_option(i + 1, lab, desc, sel=(hl == i and not field_focus), multi=q["multi"], checked=(i in checked), chosen=(chosen == i)))
-    rows.append(m_field(n_opts + 1, field, field_focus, multi=q["multi"]))
+    rows.append(m_field(n_opts + 1, field, field_focus, multi=q["multi"], scroll=field_scroll))
     right = ""
     strip = ""
     if steps:
@@ -107,7 +113,7 @@ def m_card(qi, steps=None, hl=0, checked=(), chosen=None, field=None, field_focu
     sub = submit or ""
     return f'''<div style="flex:none;margin:0 14px 10px;border:1px solid {AMB};border-radius:8px;background:#23242a;padding:12px 12px 10px">
 {head}{strip}
-<div style="margin:10px 0 10px;font-size:13px;line-height:19px;font-weight:600;color:#ecebe8">{q["text"]}</div>
+<div style="margin:10px 0 10px;font-size:14px;line-height:20px;font-weight:400;color:#ecebe8">{q["text"]}</div>
 <div style="display:flex;flex-direction:column;gap:2px;margin:0 -6px">{"".join(rows)}</div>
 <div style="margin-top:10px;padding-top:8px;border-top:1px solid #33343c;display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;font-size:11.5px">{hint_html}<span style="flex:1"></span>{sub}</div></div>'''
 
@@ -213,11 +219,11 @@ write("Batch9_minga_question_narrow.dc.html", page("Batch 9: question card in a 
 
 # ================================================================ TUI helpers
 def wrap(t, w): return textwrap.wrap(t, w)
-TSEL = "#24303d"; FIELD = "#2a2b32"
+TSEL = "#24303d"; FIELD = "#2a2b32"; T_FIELD_MAX = 6
 
-def t_card(W, qi, steps=None, hl=0, checked=(), field=None, field_focus=False, bottom=None, submit=None, decline=True):
+def t_card(W, qi, steps=None, hl=0, checked=(), field=None, field_focus=False, bottom=None, submit=None, decline=True, bottom_right=None):
     """Return a Grid for the card, sized to fit its content at width W."""
-    q = Q[qi]; inner = W - 4; keyc = 4
+    q = Q[qi] if isinstance(qi, int) else qi; inner = W - 4; keyc = 4
     multi = q["multi"]; boxw = 4 if multi else 0
     lines = []  # list of (kind, payload)
     if steps:
@@ -226,34 +232,36 @@ def t_card(W, qi, steps=None, hl=0, checked=(), field=None, field_focus=False, b
     for l_ in wrap(q["text"], inner): lines.append(("q", l_))
     lines.append(("blank", None))
     for i, (lab, desc) in enumerate(q["opts"]):
-        lines.append(("opt", (i, lab)))
+        for k_, l_ in enumerate(wrap(lab, inner - keyc - boxw)): lines.append(("opt", (i, l_, k_ == 0)))
         for d_ in wrap(desc, inner - keyc - boxw): lines.append(("desc", (i, d_)))
     ftxt = field or ""
     fl = wrap(ftxt, inner - keyc - boxw - 2) if ftxt else [""]
+    fscroll = len(fl) > T_FIELD_MAX  # past six rows the field scrolls; the caret's row stays in view
+    if fscroll: fl = fl[-T_FIELD_MAX:]
     for j, f_ in enumerate(fl): lines.append(("field", (j, f_, j == len(fl) - 1)))
     if submit or decline:
         lines.append(("blank", None)); lines.append(("foot", None))
     h = len(lines) + 2
     g = G.Grid(W, h, bg=G.BG)
     right = [(f"{steps.index('cur') + 1} of {len(steps)}", G.SUB)] if steps else None
-    g.box(0, 0, h, W, AMB, G.BG, title=[("◉ ", AMB), ("Minga asks", AMB, "b"), (f" · {q['head']}", G.DIM)], right=right, bottom=bottom)
+    g.box(0, 0, h, W, AMB, G.BG, title=[("◉ ", AMB), ("Minga asks", AMB, "b"), (f" · {q['head']}", G.DIM)], right=right, bottom=bottom, bottom_right=bottom_right)
     for r, (kind, p) in enumerate(lines, start=1):
         if kind == "steps":
             x = 2
             for i, s in enumerate(steps):
                 lab = Q[i]["head"]
                 if s == "done": x = g.segs(r, x, [("✓ ", G.GREEN), (lab, G.SUB)])
-                elif s == "cur": x = g.segs(r, x, [(f" {lab} ", G.TXT, SEL, "b")])
+                elif s == "cur": x = g.segs(r, x, [(f" {lab} ", G.TXT, SEL)])
                 else: x = g.segs(r, x, [("○ ", G.DIM), (lab, G.DIM)])
                 x += 2
         elif kind == "q":
-            g.put(r, 2, p, G.TXT, None, "b")
+            g.put(r, 2, p, G.TXT)
         elif kind == "opt":
-            i, lab = p
+            i, lab, first = p
             on = (hl == i and not field_focus)
             if on: g.bgrow(r, 1, W - 2, TSEL); g.put(r, 1, "▌", ACC, TSEL)
-            g.put(r, 2, f"{i + 1}", ACC if on else KEY, TSEL if on else None, "b")
-            if multi: g.put(r, 2 + keyc, "[x]" if i in checked else "[ ]", ACC if i in checked else G.SUB, TSEL if on else None)
+            if first: g.put(r, 2, f"{i + 1}", ACC if on else KEY, TSEL if on else None, "b")
+            if multi and first: g.put(r, 2 + keyc, "[x]" if i in checked else "[ ]", ACC if i in checked else G.SUB, TSEL if on else None)
             g.put(r, 2 + keyc + boxw, lab, G.TXT, TSEL if on else None, "b")
         elif kind == "desc":
             i, d_ = p
@@ -268,6 +276,7 @@ def t_card(W, qi, steps=None, hl=0, checked=(), field=None, field_focus=False, b
             if j == 0: g.put(r, 2, f"{n}", ACC if field_focus else KEY, rb, "b")
             fx = 2 + keyc + boxw
             g.bgrow(r, fx, inner - keyc - boxw, FIELD)
+            if fscroll: g.put(r, fx + inner - keyc - boxw - 1, "┃" if j >= T_FIELD_MAX - 3 else " ", G.DIM, FIELD)
             if ftxt:
                 e = g.put(r, fx + 1, f_, G.TXT, FIELD)
                 if last and field_focus: g.put(r, e, " ", None, ACC)
@@ -353,3 +362,96 @@ tb = G.term(gb.html(), "TUI · 80×24, typing", "i focuses the field; ↩ sends 
 note2 = f'''<div class="nt" style="display:flex;gap:28px"><div style="width:580px"><h4>At 80 columns</h4><p>The conversation is the whole window at this size, so the card is as wide as the terminal less the pane border. Descriptions wrap under the label; nothing is cut.</p><p>When rows run short the transcript gives up rows first; the card scrolls inside its border only when it alone is taller than the space above the composer, and the composer always stays.</p><p>The footer row with Don’t answer drops at this height; <code>n</code> stays in the bottom border, so the action keeps its key and the click moves to the border hint.</p></div>
 <div style="flex:1"><h4>The typed answer</h4><p>The field grows a row per wrapped line. The bottom border switches to the field’s keys: <code>↩</code> sends (one question) or keeps (several), <code>esc</code> goes back to the options and keeps the text, <code>⌃U</code> clears, as in every prompt.</p><p>In a single-choice question a typed answer replaces the chosen option. With a terminal that cannot send <code>⌘</code>, Submit is reached with Tab after the last question and run with <code>↩</code>.</p></div></div>'''
 write("Batch9_minga_question_tui_compact.dc.html", page("Batch 9: question card (TUI 80x24)", f'<div style="display:flex;gap:24px">{ta}{tb}</div>' + note2, h=640))
+
+# ================================================================ board 6 and 7: long text (stress)
+LONG_ANSWER = ("Clock time, but say “tomorrow 09:00” when the reset falls after midnight, because a bare 09:00 reads like this morning. "
+               "If the provider sends no reset timestamp, fall back to the countdown rather than showing nothing. "
+               "Round the countdown to whole minutes and stop updating it under a minute, so the modeline does not flicker. "
+               "Put the exact timestamp with seconds in the tooltip for anyone who needs it.")
+QL = dict(head="Where", multi=True,
+          text="Where else should the limit show, besides the modeline? Choose any.",
+          opts=[("Keep the modeline segment short and move the full reset details into its tooltip", "The segment says “Plan limit”; hovering it or SPC h m shows the plan, the reset time and the window."),
+                ("Tasks drawer row", "“Waiting · plan limit, resets 14:30” on the waiting task’s row."),
+                ("Desktop notification", "Only while Minga is in the background and a task was waiting on the limit.")])
+QO = dict(head="Reset time", multi=False,
+          text="The provider’s 429 response for a plan limit carries three facts that can disagree: a reset timestamp, a retry-after window in seconds, and the plan’s name. Today the modeline only says rate limited, which hides all three. Before I change the segment, the retry code and the tasks drawer row, I need to know which fact you trust when they disagree, and whether the plan’s name belongs in the modeline at all or only in the tooltip and the drawer.",
+          opts=[("Trust the reset timestamp", "Show the clock time from the provider’s reset field in your time zone. If retry-after disagrees by more than five minutes, log it and keep the timestamp."),
+                ("Trust retry-after", "Count down from the retry-after window, which is what the retry code already waits on, so the modeline and the actual retry can never drift apart."),
+                ("Show whichever is later", "Compare both and show the later reset, so Minga never promises a time that turns out too early; the tooltip names which source won and why."),
+                ("Ask me each time", "When the two facts disagree by more than five minutes, Minga stops and asks you, as it does now, and remembers nothing between sessions.")])
+
+def m_card_scrolled(q, steps, hl, offset, hints, submit, thumb=(18, 38)):
+    """A card taller than its space: header and step strip pinned on top, keys and Submit pinned below, the question and options scroll between."""
+    rows = [m_option(i + 1, lab, desc, sel=(hl == i)) for i, (lab, desc) in enumerate(q["opts"])]
+    rows.append(m_field(len(q["opts"]) + 1))
+    cur = steps.index("cur") + 1
+    head = f'''<div style="display:flex;align-items:center;gap:6px;height:20px">{B.st("Needs you",13)}<span style="font-size:12px;font-weight:600;color:{AMB}">Minga asks</span><span style="color:#8f8d88;font-size:12px">· {q["head"]}</span><span style="flex:1"></span><span style="color:#a5a39e;font-size:12px;white-space:nowrap">{cur} of {len(steps)}</span></div>'''
+    strip = '<div style="display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 0 -8px">' + "".join(chip(Q[i]["head"], s) for i, s in enumerate(steps)) + "</div>"
+    hint_html = "".join(mhint(k_, l_) for k_, l_ in hints)
+    fade = lambda side: f'<div style="position:absolute;left:0;right:0;{side}:0;height:28px;background:linear-gradient(to {"bottom" if side == "top" else "top"},#23242a,transparent);pointer-events:none"></div>'
+    bar = f'<div style="position:absolute;right:0;top:{thumb[0]}%;height:{thumb[1]}%;width:4px;border-radius:2px;background:#7a7c85"></div>'
+    return f'''<div style="flex:1;min-height:0;display:flex;flex-direction:column;margin:10px 14px 10px;border:1px solid {AMB};border-radius:8px;background:#23242a;padding:12px 12px 10px">
+<div style="flex:none;padding-bottom:8px;border-bottom:1px solid #33343c">{head}{strip}</div>
+<div style="flex:1;min-height:0;overflow:hidden;position:relative"><div style="margin-top:-{offset}px;padding-top:10px">
+<div style="margin:0 0 10px;font-size:14px;line-height:20px;color:#ecebe8">{q["text"]}</div>
+<div style="display:flex;flex-direction:column;gap:2px;margin:0 -6px">{"".join(rows)}</div></div>{fade("top")}{fade("bottom")}{bar}</div>
+<div style="flex:none;padding-top:8px;border-top:1px solid #33343c;display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;font-size:11.5px">{hint_html}<span style="flex:1"></span>{submit}</div></div>'''
+
+def m_pane_scrolled(card, width):
+    hdr = f'<div style="height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;white-space:nowrap;overflow:hidden">{B.st("Needs you",12)}<span style="font-weight:600;overflow:hidden;text-overflow:ellipsis">Show the plan limit instead of “rate limited”</span><span style="color:#8f8d88">4 min</span></div>'
+    return f'<div style="width:{width}px;flex:1;display:flex;flex-direction:column;background:#1e1f24;min-height:0">{hdr}{card}{m_composer()}</div>'
+
+LH = 640
+long_hints = [("1–3", "tick"), ("space", "tick"), ("i", "type"), ("↩", "keep"), ("esc", "options")]
+la = m_pane(m_card(QL, hl=0, checked=(0,), field=LONG_ANSWER, field_focus=True, hints=long_hints, submit=button("Send 1 ↩", primary=True)), width=620, border=False)
+lb = m_pane(m_card(QL, hl=0, checked=(0,), field=LONG_ANSWER, field_focus=True, hints=long_hints, submit=button("Send 1 ↩", primary=True), field_scroll=108), width=340, border=False)
+scroll_hints = [("1–4", "choose"), ("j k", "move"), ("Tab", "question"), ("i", "type"), ("esc", "later")]
+sub = button("Submit · 0 of 4 answered")
+oa = m_pane_scrolled(m_card_scrolled(QO, ["cur", "todo", "todo", "todo"], 2, 90, scroll_hints, sub, thumb=(22, 62)), 620)
+ob = m_pane_scrolled(m_card_scrolled(QO, ["cur", "todo", "todo", "todo"], 2, 330, scroll_hints, sub, thumb=(42, 34)), 340)
+r1 = f'<div style="display:flex;gap:24px">{frame("Normal pane", "a four-sentence answer grows the field; a 14-word label wraps", la, w=620, h=LH)}{frame("340 pt pane", "past six lines the field scrolls", lb, w=340, h=LH)}'
+r1 += '''<div class="nt" style="flex:1;padding-top:24px"><h4>Long typed answers</h4><p>The field grows a line at a time with the answer, up to six lines. Past six it stops growing and scrolls inside itself, with a thin scroll bar, keeping the caret’s line in view. Six lines is enough to read a paragraph back without one answer pushing the options out of the card.</p><h4 style="margin-top:12px">Long labels</h4><p>A label wraps with a hanging indent: every line starts at the label’s left edge, never under the number. The number and the checkbox sit on the first line’s baseline, so the column of numbers stays a clean scan line. The description follows under the last label line, at the same indent.</p></div></div>'''
+r2 = f'<div style="display:flex;gap:24px">{frame("Card taller than the pane", "the transcript has yielded every row; option 3 is kept in view", oa, w=620, h=520)}{frame("340 pt pane", "scrolled further for option 3", ob, w=340, h=520)}'
+r2 += '''<div class="nt" style="flex:1;padding-top:24px"><h4>When the card does not fit</h4><p>The transcript yields first, down to no rows; then the card fills the space between the pane header and the composer and scrolls inside its border. The composer always stays.</p><p><b style="color:#e6e4df">Pinned on top:</b> “Minga asks”, the question’s header, the position and the step strip. They say what is being asked and which question you are on, and the strip is how you move.</p><p><b style="color:#e6e4df">Pinned below:</b> the key hints and Submit. A transient surface shows every action with its key, and Submit must stay reachable without scrolling.</p><p><b style="color:#e6e4df">Scrolling:</b> the question and the options. Moving with j k or a number keeps the highlighted option fully in view, scrolling the question off the top if it must. The scroll cue is a fade at each edge with more content and a thin scroll bar at the right, shown for as long as the card overflows. The wheel or trackpad over the card scrolls it.</p></div></div>'''
+write("Batch9_minga_question_long.dc.html", page("Batch 9: question card with long text (macOS)", r1 + r2, h=1250))
+
+# TUI 80x24: long answer, wrapped label, overflow
+def t_frame(card):
+    g = G.Grid(TW2, TH2)
+    g.blit(t_conv(TW2, TH2 - 2, card, TRANS, title_w=46), 0, 0)
+    t_modeline(g, TH2 - 2, TW2)
+    return g
+
+fbot = [("↩", G.TXT), (" send  ", G.DIM), ("esc", G.TXT), (" options  ", G.DIM), ("⌃U", G.TXT), (" clear", G.DIM)]
+ga = t_frame(t_card(TW2 - 2, 2, field=LONG_ANSWER, field_focus=True, bottom=fbot, decline=False))
+lbot = [("1-3 space", G.TXT), (" tick  ", G.DIM), ("↩", G.TXT), (" send  ", G.DIM), ("i", G.TXT), (" type  ", G.DIM), ("n", G.TXT), (" don’t answer  ", G.DIM), ("esc", G.TXT), (" later", G.DIM)]
+gb = t_frame(t_card(TW2 - 2, QL, hl=0, checked=(0,), bottom=lbot, decline=False))
+
+def t_card_scrolled(W, q, steps, hl, offset, maxh, bottom):
+    full = t_card(W, q, steps=steps, hl=hl, bottom=bottom, submit=(" Submit · 0 of 4 answered ", False), decline=False)
+    top, bot = 3, 2  # pinned: top border and step strip (with its gap); Submit row and bottom border
+    region = full.h - top - bot - 1  # the blank row above Submit scrolls with the content
+    avail = maxh - top - bot
+    below = region - offset - avail
+    full = t_card(W, q, steps=steps, hl=hl, bottom=bottom, submit=(" Submit · 0 of 4 answered ", False), decline=False, bottom_right=[(f"↓ {below} more", G.DIM)] if below > 0 else None)
+    g = G.Grid(W, maxh, bg=G.BG)
+    for y in range(top): g.c[y] = [list(c) for c in full.c[y]]
+    for y in range(avail): g.c[top + y] = [list(c) for c in full.c[top + offset + y]]
+    for y in range(bot): g.c[maxh - bot + y] = [list(c) for c in full.c[full.h - bot + y]]
+    g.put(top - 1, 0, "├", AMB); g.put(top - 1, W - 1, "┤", AMB)
+    for x in range(1, W - 1): g.put(top - 1, x, "─", "#3a3b43")
+    t0 = top + round(offset / region * avail); tl = max(1, round(avail / region * avail))
+    for y in range(t0, min(t0 + tl, top + avail)): g.put(y, W - 1, "┃", AMB)
+    if offset: g.put(top, W - 3, "↑", G.DIM)
+    return g
+
+obot = [("1-4", G.TXT), (" choose  ", G.DIM), ("j/k", G.TXT), (" move  ", G.DIM), ("Tab", G.TXT), (" question  ", G.DIM), ("esc", G.TXT), (" later", G.DIM)]
+gc = t_frame(t_card_scrolled(TW2 - 2, QO, ["cur", "todo", "todo", "todo"], 2, 8, TH2 - 2 - 4 - 1, obot))
+ta = G.term(ga.html(), "TUI · 80×24, long answer", "the field stops at six rows and scrolls; the caret row stays in view")
+tb = G.term(gb.html(), "TUI · 80×24, long label", "the label wraps under itself; number and [x] stay on the first row")
+tc = G.term(gc.html(), "TUI · 80×24, card taller than the space", "transcript gone; strip and keys pinned; option 3 kept in view")
+note = '''<div class="nt" style="flex:1;padding-top:22px"><h4>Long text in the terminal</h4>
+<p><b style="color:#e6e4df">Typed answer:</b> the field grows a row per wrapped line up to six rows, then scrolls inside itself; a dim <code>┃</code> at its right edge shows where you are, and the caret’s row stays in view.</p>
+<p><b style="color:#e6e4df">Wrapped label:</b> continuation rows start at the label’s column. The number and <code>[x]</code> appear only on the first row, so the key column reads as one number per option.</p>
+<p><b style="color:#e6e4df">Card taller than the space:</b> the transcript yields every row, then the card fills the space above the composer. The top border, the step strip and a quiet rule are pinned on top; the Submit row and the bottom border with the keys are pinned below. Between them the question and options scroll. The cue is a thumb (<code>┃</code>) in the card’s right border, an <code>↑</code> when content is above, and “↓ N more” in the bottom border when content is below. The highlighted option is always fully in view.</p></div>'''
+write("Batch9_minga_question_long_tui.dc.html", page("Batch 9: question card with long text (TUI 80x24)", f'<div style="display:flex;gap:24px">{ta}{tb}</div><div style="display:flex;gap:24px;align-items:flex-start">{tc}{note}</div>', h=880))
