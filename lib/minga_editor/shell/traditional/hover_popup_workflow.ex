@@ -237,19 +237,11 @@ defmodule MingaEditor.Shell.Traditional.HoverPopupWorkflow do
       do: copy(state)
 
   def activate_offer(
-        %{
-          shell_runtime: %{
-            state: %ShellState{
-              hover_popup: %HoverPopup{offer_id: offer, focused: true, code_source: source}
-            }
-          }
-        } = state,
+        %{shell_runtime: %{state: %ShellState{hover_popup: %HoverPopup{offer_id: offer}}}} = state,
         offer,
         :close
-      )
-      when source != nil do
-    if CodeHoverWorkflow.source_live?(state, source), do: dismiss(state), else: state
-  end
+      ),
+      do: dismiss(state)
 
   def activate_offer(
         %{shell_runtime: %{state: %ShellState{hover_popup: %HoverPopup{offer_id: offer} = popup}}} =

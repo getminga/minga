@@ -1464,10 +1464,22 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :close}) ==
                replacement
 
-      current_offer = Runtime.state(replacement.shell_runtime).hover_popup.offer_id
+      popup = Runtime.state(replacement.shell_runtime).hover_popup
+      current_offer = popup.offer_id
+      assert current_offer != offer
+
+      :ok = Minga.Buffer.insert_text(buffer, "changed ")
+      caret = Minga.Buffer.cursor(buffer)
+      refute CodeHoverWorkflow.source_live?(replacement, popup.code_source)
+
+      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :close}) ==
+               replacement
+
+      assert {:handled, keyboard_closed} = Hover.handle_key(replacement, ?q, 0)
       closed = GuiActionHandler.dispatch(replacement, {:hover_open_action, current_offer, :close})
+      assert closed == keyboard_closed
       assert Runtime.state(closed.shell_runtime).hover_popup == nil
-      assert Minga.Buffer.cursor(buffer) == {0, 0}
+      assert Minga.Buffer.cursor(buffer) == caret
     end
 
     test "a disconnected or replaced provider cannot discard focused local diagnostics or add stale docs" do

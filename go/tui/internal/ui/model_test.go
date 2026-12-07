@@ -3855,6 +3855,37 @@ func TestPublishedHoverFocusedControls(t *testing.T) {
 	}
 }
 
+func TestPublishedHoverBodyClickFocusesOnlyWhenOffered(t *testing.T) {
+	for _, focus := range []bool{false, true} {
+		out := make(chan []byte, 16)
+		model := New(80, 24, out)
+		model.chrome = map[byte]protocol.ChromePayload{
+			generated.OPGuiHoverPopup: {Hover: protocol.HoverPopup{Visible: true, Lines: []protocol.RichLine{
+				{Segments: []protocol.RichSegment{{Text: "Documentation"}}},
+			}}},
+			generated.OPGuiHoverAction: {HoverAction: protocol.HoverAction{Offer: 42, FocusDocument: focus}},
+		}
+		model.surfacePlacements = []generated.SurfacePlacement{
+			{SurfaceID: surfaceIDHoverPopup, Rect: generated.Rect{Row: 8, Col: 0, Width: 44, Height: 3}, Z: 290, HitKind: 8},
+		}
+		shown := model.View()
+		box, _ := model.surfaceScreenRect(surfaceIDHoverPopup)
+		for _, cell := range []tea.Mouse{
+			{Button: tea.MouseLeft, X: box.X + 2, Y: box.Y + 1},
+			{Button: tea.MouseLeft, X: box.X, Y: box.Y},
+		} {
+			_, _ = updateFromPublishedView(model, shown, tea.MouseClickMsg(cell))
+			want := protocol.EncodeMouseEvent(int16(cell.Y-model.layout.grid.Y), int16(cell.X-model.layout.grid.X), 0, 0, protocol.MousePress, 1)
+			if focus {
+				want = protocol.EncodeGUIHoverOpenAction(42, protocol.HoverActionFocus)
+			}
+			if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], want) {
+				t.Fatalf("hover body click with FocusDocument=%v sent %x, want %x", focus, packets, want)
+			}
+		}
+	}
+}
+
 func TestInlineOnlyHoverPaintsAndRoutesAtTinySize(t *testing.T) {
 	for _, height := range []uint16{1, 2} {
 		out := make(chan []byte, 4)
