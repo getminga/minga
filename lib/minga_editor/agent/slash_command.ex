@@ -83,6 +83,11 @@ defmodule MingaEditor.Agent.SlashCommand do
         "Compact conversation context: summarize older turns, keep recent ones. /compact <instructions> focuses the summary"
     },
     %Command{
+      name: "context",
+      description:
+        "Show how full the context is: reported and estimated tokens against the model's window"
+    },
+    %Command{
       name: "clear-chat",
       description: "Hide older messages from the chat display"
     },
@@ -446,6 +451,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp dispatch(state, "system-prompt", _args, _config_dir), do: {:ok, do_system_prompt(state)}
   defp dispatch(state, "budget", args, _config_dir), do: do_budget(state, args)
   defp dispatch(state, "compact", args, _config_dir), do: do_compact(state, args)
+  defp dispatch(state, "context", _args, _config_dir), do: do_context(state)
 
   defp dispatch(state, "clear-chat", _args, _config_dir),
     do: {:ok, AgentCommands.clear_chat_display(state)}
@@ -1222,6 +1228,67 @@ defmodule MingaEditor.Agent.SlashCommand do
   catch
     :exit, _reason -> {:error, "The agent session did not answer."}
   end
+
+  @spec do_context(state()) :: {:ok, state()} | {:error, String.t()}
+  defp do_context(state) do
+    session = MingaEditor.State.Conversations.session(state)
+
+    if is_pid(session) do
+      # minga:allow-blocking — Editor, user-run slash command; the Session answers from its own state
+      {:ok, emit_system_message(state, context_report(Session.context_usage(session)))}
+    else
+      {:error, "No active agent session"}
+    end
+  catch
+    :exit, _reason -> {:error, "The agent session did not answer."}
+  end
+
+  @doc "The breakdown `/context` shows: the total against the window, its reported and estimated parts, and the compaction threshold."
+  @spec context_report(Session.context_usage()) :: String.t()
+  def context_report(usage) do
+    total =
+      case usage.context_window do
+        nil ->
+          "Context: #{delimit(usage.tokens)} tokens. This model's context limit is unknown, so automatic compaction cannot run."
+
+        window ->
+          "Context: #{delimit(usage.tokens)} of #{delimit(window)} tokens (#{div(usage.tokens * 100, window)}%)."
+      end
+
+    parts =
+      if usage.reported? do
+        "#{delimit(usage.reported_tokens)} reported by the provider for the last response, plus #{delimit(usage.estimated_tokens)} estimated for #{plural(usage.estimated_messages, "newer message")}."
+      else
+        "All #{delimit(usage.tokens)} are estimated (characters / 4) across #{plural(usage.messages, "message")}, because no provider-reported usage is current."
+      end
+
+    threshold =
+      case {usage.compacts_above, usage.auto_compaction?} do
+        {nil, _enabled} ->
+          nil
+
+        {above, true} ->
+          "Compacts automatically above #{delimit(above)} tokens (#{delimit(usage.reserve_tokens)} reserved for the response)."
+
+        {above, false} ->
+          "Automatic compaction is off; /compact would make room above #{delimit(above)} tokens."
+      end
+
+    [total, parts, threshold] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+  end
+
+  @spec delimit(non_neg_integer()) :: String.t()
+  defp delimit(n) do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
+  end
+
+  @spec plural(non_neg_integer(), String.t()) :: String.t()
+  defp plural(1, noun), do: "1 #{noun}"
+  defp plural(n, noun), do: "#{n} #{noun}s"
 
   @spec do_memory(state(), String.t(), String.t() | nil) :: {:ok, state()} | {:error, String.t()}
   defp do_memory(state, "", config_dir),

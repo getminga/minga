@@ -336,7 +336,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         if let empty = queue.empty { result["empty"] = emptyListJSON(empty) }
         return result
 
-    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title):
+    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage):
         let phase: String
         let reason: String
         var startRemedy: AgentStartRemedy? = nil
@@ -358,6 +358,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "lifecycle_headline": lifecycle.notice?.headline ?? "",
             "lifecycle_note": lifecycle.notice?.note ?? "",
             "title": title,
+            "context_label": contextUsage?.label ?? "",
+            "context_detail": contextUsage?.detail ?? "",
             "model": model,
             "thinking_level": thinkingLevel,
             "prompt": prompt,

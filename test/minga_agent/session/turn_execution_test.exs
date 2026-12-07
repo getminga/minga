@@ -673,6 +673,32 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     assert TurnExecution.phase(idle) == :idle
   end
 
+  test "a held completion keeps its queue and trust until the compaction releases it" do
+    waiting = state(:exec, :approval_waiting)
+    waiting = TurnExecution.put_trust(waiting, "read_file", :turn)
+    {:queued, queued} = TurnExecution.admit_prompt(waiting, :follow_up, "next")
+    {:ok, completing} = TurnExecution.begin_completion(queued)
+
+    assert {:ok, held} = TurnExecution.hold_completion(completing)
+    assert TurnExecution.phase(held) == :idle
+    assert TurnExecution.queues(held) == {[], ["next"]}
+    assert TurnExecution.trust_levels(held) == %{"read_file" => :turn}
+
+    assert {:send_next, ["next"], starting} = TurnExecution.release_queue(held)
+    assert TurnExecution.phase(starting) == :starting
+    assert TurnExecution.trust_levels(starting) == %{}
+    assert TurnExecution.queues(starting) == {[], []}
+  end
+
+  test "only completion can be held, and only an idle turn releases its queue" do
+    for mode <- @modes, phase <- @phases -- [:completion] do
+      assert {:error, :invalid_phase} = TurnExecution.hold_completion(state(mode, phase))
+    end
+
+    assert {:error, :invalid_phase} =
+             TurnExecution.release_queue(state(:exec, :approval_waiting))
+  end
+
   test "only an admitted turn can enter completion and only completion can finish" do
     for mode <- @modes, phase <- @phases do
       source = state(mode, phase)

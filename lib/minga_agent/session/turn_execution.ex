@@ -1177,6 +1177,35 @@ defmodule MingaAgent.Session.TurnExecution do
   def finish_completion(%__MODULE__{}),
     do: {:error, :invalid_phase}
 
+  @doc """
+  Ends a turn's completion without starting its queued prompts, so a compaction can run before the conversation goes on.
+
+  The turn goes idle and keeps both queues and its turn trust: a turn that resumes after the compaction keeps what it was trusted with, and `release_queue/1` starts the queued prompts once the compaction settles.
+  """
+  @spec hold_completion(t()) :: {:ok, t()} | {:error, :invalid_phase}
+  def hold_completion(%__MODULE__{phase: {:active, :completion, nil, _error}} = execution),
+    do: {:ok, %{execution | phase: :idle, pending_auto_approvals: %{}}}
+
+  def hold_completion(%__MODULE__{}), do: {:error, :invalid_phase}
+
+  @doc "Starts the prompts an idle turn holds in its queues, as `finish_completion/1` would have, and clears its turn trust."
+  @spec release_queue(t()) ::
+          {:idle, t()} | {:send_next, [content(), ...], t()} | {:error, :invalid_phase}
+  def release_queue(%__MODULE__{phase: :idle} = execution) do
+    {steering, follow_up} = queues(execution)
+
+    execution
+    |> Map.merge(%{
+      trust_levels: drop_turn_trust(execution.trust_levels),
+      pending_auto_approvals: %{},
+      steering_queue: [],
+      follow_up_queue: []
+    })
+    |> finish_completion_result(steering ++ follow_up)
+  end
+
+  def release_queue(%__MODULE__{}), do: {:error, :invalid_phase}
+
   @doc "Returns a failed queued-send transition to idle without restoring consumed entries."
   @spec queued_send_failed(t()) :: {:ok, t()} | {:error, :invalid_phase}
   def queued_send_failed(%__MODULE__{phase: {:active, :starting, nil, _error}} = execution),

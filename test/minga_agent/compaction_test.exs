@@ -62,7 +62,7 @@ defmodule MingaAgent.CompactionTest do
     test "the estimate counts the instructions as well as the messages" do
       messages = [Context.user("hello")]
 
-      assert Compaction.estimate_context_tokens(messages, [@padding]) >
+      assert Compaction.estimate_context_tokens(messages, instructions: [@padding]) >
                Compaction.estimate_context_tokens(messages)
     end
 
@@ -80,6 +80,108 @@ defmodule MingaAgent.CompactionTest do
 
       refute Compaction.overflow?(%{status: 429, response_body: "rate limited"})
       refute Compaction.overflow?(:timeout)
+    end
+  end
+
+  describe "context estimate (pi's estimateContextTokens)" do
+    defp reported(text, tokens, epoch \\ "epoch-1"),
+      do: Compaction.put_usage(Context.assistant(text), tokens, epoch)
+
+    test "a message is characters / 4, rounded up, with an image at 4,800 characters" do
+      assert Compaction.estimate_tokens(Context.user("12345")) == 2
+      assert Compaction.estimate_tokens(Context.user(String.duplicate("a", 400))) == 100
+
+      image = ReqLLM.Message.ContentPart.image(<<1, 2, 3>>, "image/png")
+
+      with_image = %ReqLLM.Message{
+        role: :user,
+        content: [ReqLLM.Message.ContentPart.text("abcd"), image]
+      }
+
+      assert Compaction.estimate_tokens(with_image) == div(4 + 4_800, 4)
+
+      call = ReqLLM.ToolCall.new("c1", "read_file", ~s({"path":"a.ex"}))
+
+      assert Compaction.estimate_tokens(Context.assistant("", tool_calls: [call])) ==
+               div(String.length("read_file") + String.length(~s({"path":"a.ex"})) + 3, 4)
+    end
+
+    test "uses the last reported total plus an estimate of every newer message" do
+      messages = [
+        Context.user("first"),
+        reported("old answer", 900),
+        Context.user("second"),
+        reported("answer", 5_000),
+        Context.user(String.duplicate("a", 400)),
+        Context.user(String.duplicate("b", 40))
+      ]
+
+      estimate = Compaction.estimate_context(messages, epoch: "epoch-1", instructions: [@padding])
+
+      assert estimate.usage_tokens == 5_000
+      assert estimate.last_usage_index == 3
+      assert estimate.trailing_tokens == 110
+      assert estimate.tokens == 5_110
+    end
+
+    test "without reported usage the whole context and the instructions are estimated" do
+      messages = [
+        Context.user(String.duplicate("a", 400)),
+        Context.assistant(String.duplicate("b", 400))
+      ]
+
+      estimate = Compaction.estimate_context(messages, instructions: [String.duplicate("c", 40)])
+
+      assert %{tokens: 210, usage_tokens: 0, trailing_tokens: 210, last_usage_index: nil} =
+               estimate
+    end
+
+    test "usage reported before a later compaction is not trusted" do
+      history = [
+        Context.user("task #{@padding}"),
+        reported("done", 50_000),
+        Context.user("more #{@padding}"),
+        Context.assistant("ok")
+      ]
+
+      {:ok, prep} = Compaction.prepare(history, settings(50))
+      compacted = Compaction.install(prep, "summary", %{})
+
+      estimate = Compaction.estimate_context(compacted, epoch: "epoch-1")
+      assert estimate.last_usage_index == nil
+      assert estimate.tokens < 1_000
+
+      # A response after the compaction is trusted again.
+      later = compacted ++ [Context.user("next"), reported("fresh", 3_000)]
+
+      assert %{usage_tokens: 3_000, trailing_tokens: 0} =
+               Compaction.estimate_context(later, epoch: "epoch-1")
+    end
+
+    test "usage kept as it was across a compaction is not trusted" do
+      kept_with_usage = [
+        Context.user("old #{@padding}"),
+        Context.assistant("old #{@padding}"),
+        Context.user("keep"),
+        reported("kept answer", 40_000)
+      ]
+
+      {:ok, prep} = Compaction.prepare(kept_with_usage, settings(5))
+      assert List.last(prep.kept).metadata["minga_usage"]
+
+      compacted = Compaction.install(prep, "summary", %{})
+      assert Compaction.estimate_context(compacted, epoch: "epoch-1").last_usage_index == nil
+    end
+
+    test "usage recorded under another prompt prefix, after a model or instruction change, is not trusted" do
+      messages = [Context.user("hi"), reported("answer", 7_000, "epoch-1")]
+
+      assert Compaction.estimate_context(messages, epoch: "epoch-1").usage_tokens == 7_000
+      assert Compaction.estimate_context(messages, epoch: "epoch-2").last_usage_index == nil
+    end
+
+    test "zero usage is not recorded, as pi skips all-zero usage" do
+      assert Compaction.put_usage(Context.assistant("x"), 0, "e").metadata == %{}
     end
   end
 
@@ -102,7 +204,7 @@ defmodule MingaAgent.CompactionTest do
           tool_round("c2", "read_file", %{"path" => "b.ex"}, @padding) ++
           [Context.assistant("done")]
 
-      for keep <- [1, 50, 120, 200] do
+      for keep <- [1, 50, 120, 180] do
         assert {:ok, prep} = Compaction.prepare(messages, settings(keep))
         assert [%ReqLLM.Message{role: role} | _] = prep.kept
         assert role in [:user, :assistant]

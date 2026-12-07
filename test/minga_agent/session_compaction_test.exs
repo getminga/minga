@@ -89,6 +89,35 @@ defmodule MingaAgent.SessionCompactionTest do
     :sys.get_state(session)
     refute_received {:summary_request, _messages}
     refute_received {:continuation_request, _request}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, "The conversation still does not fit" <> rest, :error} ->
+               rest =~ "Completed tool results are kept"
+
+             _other ->
+               false
+           end)
+  end
+
+  test "the hosted gate's single-item refusal is not an overflow, so it is not compacted" do
+    refute Compaction.overflow?({:request_admission_refused, {:item_exceeded, %{}}})
+  end
+
+  test "context_usage/1 reports the reported and estimated parts against the window", ctx do
+    session = start_session(ctx)
+    run_turn(session, "task #{@padding}", "done #{@padding}")
+
+    usage = Session.context_usage(session)
+    assert usage.context_window == nil
+    assert usage.compacts_above == nil
+    assert usage.reported? == false
+    assert usage.tokens == usage.estimated_tokens
+    assert usage.messages == 2
+
+    with_context_window(session, 1_200, ctx.options)
+    usage = Session.context_usage(session)
+    assert usage.context_window == 1_200
+    assert usage.compacts_above == 1_000
   end
 
   test "a failed overflow compaction appends nothing and does not retry", ctx do
@@ -197,6 +226,18 @@ defmodule MingaAgent.SessionCompactionTest do
     :sys.get_state(session)
     assert continuation_messages(session) == fresh
     refute Enum.any?(continuation_messages(session), &Compaction.entry/1)
+  end
+
+  # Gives the test session a known context window and a 200-token reserve.
+  defp with_context_window(session, window, options) do
+    {:ok, 200} = Minga.Config.Options.set(options, :agent_compaction_reserve_tokens, 200)
+
+    selection =
+      MingaAgent.Test.ModelSelectionFixture.selection(
+        limits: %{context: window, input: nil, output: 1_000, request_output: 1_000}
+      )
+
+    :sys.replace_state(session, &%{&1 | model_selection: selection})
   end
 
   defp start_session(ctx, provider_opts \\ []) do

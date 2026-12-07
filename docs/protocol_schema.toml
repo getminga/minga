@@ -128,7 +128,8 @@ version = "2.0.0"
 # protocol_version 84 (#4809) appends picker presentation (0 popup, 1 switcher drawer) and adds the switcher's action hints section.
 # protocol_version 85 replaces speculative native Space insertion/retraction with an ordered physical gesture and adds atomic committed text input.
 # protocol_version 86 adds terminal bell, desktop, and combined delivery kinds to the identity-bound agent_desktop_notification; native and withdrawal kinds retain their payload.
-protocol_version = 86
+# protocol_version 87 (#3431) carries the conversation's context usage in gui_agent_chat section 0x13: a short label and a detail line, both authored by the BEAM.
+protocol_version = 87
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -3412,6 +3413,19 @@ id = 0x12
 name = "conversation_title"
 fields = [
   { name = "title", type = "string16" },
+]
+
+# How full the conversation's context is. `label` is the short form the chat shows
+# ("62k / 200k context · 31%", with a leading "~" when nothing reported is current); `detail` separates the provider-reported
+# tokens from the estimated ones and names the compaction threshold. Omitted while
+# the conversation has no context yet.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x13
+name = "context_usage"
+fields = [
+  { name = "label", type = "string16" },
+  { name = "detail", type = "string16" },
 ]
 
 # gui_picker_preview (0x7D) sections

@@ -613,10 +613,31 @@ defmodule MingaEditor.Agent.UIState do
   def dismiss_help(%__MODULE__{panel: panel} = state),
     do: %{state | panel: %{panel | help_visible: false}}
 
-  @doc "Records the attached conversation's latest context estimate."
-  @spec record_context_estimate(t(), non_neg_integer()) :: t()
-  def record_context_estimate(%__MODULE__{panel: panel} = state, estimated_tokens),
-    do: %{state | panel: %{panel | context_estimate: estimated_tokens}}
+  @doc """
+  Records the attached conversation's latest context usage: the total, the part the provider
+  reported (nil when all of it is estimated), and the model's window (nil when unknown).
+  """
+  @spec record_context_estimate(
+          t(),
+          non_neg_integer(),
+          non_neg_integer() | nil,
+          pos_integer() | nil
+        ) :: t()
+  def record_context_estimate(
+        %__MODULE__{panel: panel} = state,
+        tokens,
+        reported \\ nil,
+        window \\ nil
+      ),
+      do: %{
+        state
+        | panel: %{
+            panel
+            | context_estimate: tokens,
+              context_reported: reported,
+              context_window: window
+          }
+      }
 
   @doc "Starts a transcript search, saving the current scroll position."
   @spec start_search(t(), non_neg_integer()) :: t()

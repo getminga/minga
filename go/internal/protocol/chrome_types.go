@@ -543,6 +543,11 @@ type AgentChat struct {
 	// ComposerHints are the focused composer's key hints, authored by the BEAM
 	// (0x78 section 0x10). Absent while the composer does not have focus.
 	ComposerHints []generated.ComposerHint
+	// ContextLabel and ContextDetail say how full the conversation's context is,
+	// authored by the BEAM (0x78 section 0x13). Both are empty before the
+	// conversation has any context.
+	ContextLabel  string
+	ContextDetail string
 }
 
 type AgentChatMessage struct {

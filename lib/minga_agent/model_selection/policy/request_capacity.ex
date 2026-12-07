@@ -13,11 +13,14 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
   How the prepared input was sized.
 
   A `{:provider_count, total, prefix}` measurement also carries the provider's count of the fixed prefix (instructions and tool declarations) within the total, so a refusal can say which part does not fit.
+
+  An `{:upper_bound, total, smallest}` measurement is a hosted request body: `total` bounds the whole body, and `smallest` estimates the request compaction could leave, which is everything outside the conversation plus its single largest message. Only `smallest` is checked, so the request is refused up front only when one item cannot fit even after compaction; a whole conversation that is too long is compacted before the request (`MingaAgent.Compaction`) or recovered from the provider's overflow error.
   """
   @type input_measurement ::
           {:provider_count, non_neg_integer()}
           | {:provider_count, non_neg_integer(), non_neg_integer()}
           | {:upper_bound, non_neg_integer()}
+          | {:upper_bound, non_neg_integer(), non_neg_integer()}
           | {:estimate, non_neg_integer()}
           | {:unavailable, atom()}
           | {:failed, acquisition_error()}
@@ -40,6 +43,15 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
   @enforce_keys [:limits, :input, :output_cap, :decision]
   defstruct @enforce_keys ++ [observed_context: nil]
 
+  @typedoc "The estimated smallest request behind an item refusal: everything outside the conversation plus its largest message."
+  @type item_overflow :: %{
+          item: non_neg_integer(),
+          reserve: non_neg_integer(),
+          context: pos_integer() | nil,
+          input: pos_integer() | nil,
+          limit: pos_integer()
+        }
+
   @typedoc "Provider-counted tokens behind a context refusal. `history` is retained history plus the new input."
   @type overflow :: %{
           prefix: non_neg_integer(),
@@ -59,6 +71,7 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
           | :context_reservation_exceeded
           | {:fixed_prefix_exceeded, overflow()}
           | {:history_exceeded, overflow()}
+          | {:item_exceeded, item_overflow()}
 
   @doc "Reports exact count provenance, reserve, encoded cap, and any uncertainty or refusal."
   @spec assess(Limits.t(), input_measurement(), output_cap(), pos_integer() | nil) :: t()
@@ -104,6 +117,26 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
     with :ok <- check_input(limits.input, context, tokens),
          :ok <- check_output(limits, cap) do
       check_context(context, limits.request_output, tokens, cap)
+    end
+  end
+
+  defp check(%Limits{} = limits, {:upper_bound, total, smallest}, cap, context)
+       when is_integer(total) and is_integer(smallest) and smallest >= 0 do
+    case check(limits, {:upper_bound, smallest}, cap, context) do
+      {:error, reason} when reason in [:input_limit_exceeded, :context_reservation_exceeded] ->
+        {:error,
+         {:item_exceeded,
+          %{
+            item: smallest,
+            reserve: max(limits.request_output, encoded(cap)),
+            context: context,
+            input: limits.input,
+            # The limit the item actually passes, so the refusal names the right number.
+            limit: if(reason == :input_limit_exceeded, do: limits.input, else: context)
+          }}}
+
+      result ->
+        result
     end
   end
 

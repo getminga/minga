@@ -486,6 +486,46 @@ defmodule MingaAgent.Session.ContinuationTest do
     assert Continuation.interrupt_request(restored).messages == request.messages
   end
 
+  describe "a yielded outcome" do
+    test "is accepted only as the exact frozen dispatch source, and records the completed tool results" do
+      {request, checkpoint_id, completed, source, saved} = completed_checkpoint()
+      steering = Context.user("Keep the existing output")
+
+      assert {:ok, exact, frozen} =
+               Continuation.freeze_dispatch_source(completed, checkpoint_id, [steering], nil)
+
+      assert exact == source ++ [saved, steering]
+
+      assert {:error, :invalid_checkpoint_progression} =
+               Continuation.complete(frozen, Outcome.yielded(request, Enum.drop(exact, -1)), 2)
+
+      assert {:error, :invalid_checkpoint_progression} =
+               Continuation.complete(
+                 frozen,
+                 Outcome.yielded(request, exact ++ [Context.assistant("more")]),
+                 2
+               )
+
+      assert {:ok, yielded} = Continuation.complete(frozen, Outcome.yielded(request, exact), 2)
+      assert yielded.messages == exact
+      assert yielded.active_request == nil
+    end
+
+    test "is refused before a tool round has been frozen" do
+      {request, _checkpoint_id, completed, source, saved} = completed_checkpoint()
+
+      assert {:error, :invalid_checkpoint_progression} =
+               Continuation.complete(completed, Outcome.yielded(request, source ++ [saved]), 2)
+    end
+
+    test "is refused without any tool round" do
+      {:ok, request, active} = Continuation.begin_request(Continuation.new(), "r", 1, "hello")
+
+      assert {:error, :invalid_checkpoint_progression} =
+               Continuation.complete(active, Outcome.yielded(request, request.messages), 2)
+    end
+  end
+
   test "stale and duplicate outcomes cannot replace a newer boundary" do
     continuation = Continuation.new()
 

@@ -4,6 +4,8 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
 
   The gate runs inside ReqLLM's per-request `on_finch_request` hook, which receives the `Finch.Request` after the provider has encoded the body and bound authentication, and before anything is sent. So the bytes it measures and digests are the bytes that go out: instructions, tool schemas, options, messages, tool calls and results, attachments and replay content, in the route's own wire format. A refused request raises `MingaAgent.Providers.Native.HostedAdmission.RefusedError`; ReqLLM turns that into a build failure without opening a connection, and `normalize_error/1` turns it back into `{:request_admission_refused, reason}`.
 
+  The measurement carries two figures. The whole body is bounded at 2 bytes per token and kept as evidence. The admission decision uses the smallest request compaction could leave: everything outside the conversation (instructions, tool schemas, options and system messages) plus the single largest conversation item, estimated at pi's 4 characters per token. So a request is refused before it is sent only when one item cannot fit even after compaction. A conversation that has simply grown too long is compacted by Session before the request, and an overflow the estimate misses comes back from the provider as an error that Session recovers with one compaction and one retry.
+
   The output cap is read from the same body. A route whose transport deliberately strips the cap (Codex) is assessed as `:unenforced`, so the evidence never claims the policy reserve is enforced.
 
   Images are not measured by their encoded bytes on routes whose provider documents a per-image maximum: each image counts that maximum instead. Other providers keep the byte measure.
@@ -26,6 +28,18 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
 
   # Wire shapes of an image content part: Anthropic, OpenAI Chat Completions, OpenAI Responses.
   @image_part_types ["image", "image_url", "input_image"]
+
+  # Where each wire format keeps its conversation: Anthropic and OpenAI Chat Completions
+  # (`messages`), OpenAI Responses (`input`) and Gemini (`contents`).
+  @conversation_keys ["messages", "input", "contents"]
+
+  # Roles whose items are instructions, not history that compaction can summarize.
+  @fixed_roles ["system", "developer"]
+
+  # pi's estimate: 4 characters per token, and an image at 4,800 characters when the provider
+  # documents no per-image maximum.
+  @estimate_bytes_per_token 4
+  @estimated_image_tokens 1_200
 
   # Finch defines no `t/0`, and it is not in the PLT, so the hook's types stay local.
   @typedoc "The prepared request ReqLLM hands the `on_finch_request` hook."
@@ -131,7 +145,10 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
 
     case JSON.decode(binary) do
       {:ok, %{} = decoded} ->
-        {digest, {:upper_bound, tokens(binary, decoded, provider)}, output_cap(decoded, provider)}
+        measurement =
+          {:upper_bound, tokens(binary, decoded, provider), smallest_request(decoded, provider)}
+
+        {digest, measurement, output_cap(decoded, provider)}
 
       _invalid ->
         {digest, {:failed, :invalid_request_body}, :omitted}
@@ -152,6 +169,46 @@ defmodule MingaAgent.Providers.Native.HostedAdmission do
         upper_bound_tokens(binary)
     end
   end
+
+  @doc """
+  Estimates the smallest request compaction could leave from a decoded body: everything outside the conversation, plus the largest single conversation item.
+
+  Instructions (`system` and `developer` items) stay with the fixed part, since compaction never removes them. Text is estimated at #{@estimate_bytes_per_token} bytes of JSON per token, and each image counts its provider's documented maximum or #{@estimated_image_tokens} tokens.
+  """
+  @spec smallest_request(map(), Route.request_provider()) :: non_neg_integer()
+  def smallest_request(decoded, provider) when is_map(decoded) do
+    {fixed, items} = split_conversation(decoded)
+    largest = items |> Enum.map(&estimate_tokens(&1, provider)) |> Enum.max(fn -> 0 end)
+    estimate_tokens(fixed, provider) + largest
+  end
+
+  @spec split_conversation(map()) :: {term(), [term()]}
+  defp split_conversation(decoded) do
+    case Enum.find(@conversation_keys, &is_list(Map.get(decoded, &1))) do
+      nil ->
+        {decoded, []}
+
+      key ->
+        {instructions, items} = Enum.split_with(Map.fetch!(decoded, key), &fixed_item?/1)
+        {Map.put(decoded, key, instructions), items}
+    end
+  end
+
+  @spec fixed_item?(term()) :: boolean()
+  defp fixed_item?(%{"role" => role}) when role in @fixed_roles, do: true
+  defp fixed_item?(_item), do: false
+
+  @spec estimate_tokens(term(), Route.request_provider()) :: non_neg_integer()
+  defp estimate_tokens(term, provider) do
+    {stripped, images} = strip_images(term, 0)
+    bytes = byte_size(JSON.encode!(stripped))
+
+    div(bytes + @estimate_bytes_per_token - 1, @estimate_bytes_per_token) +
+      images * image_tokens(provider)
+  end
+
+  @spec image_tokens(Route.request_provider()) :: pos_integer()
+  defp image_tokens(provider), do: Map.get(@image_token_bounds, provider, @estimated_image_tokens)
 
   @spec strip_images(term(), non_neg_integer()) :: {term(), non_neg_integer()}
   defp strip_images(%{"type" => type}, count) when type in @image_part_types,

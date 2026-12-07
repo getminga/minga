@@ -279,6 +279,39 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     refute {:user, "hidden"} in Enum.map(summaries, fn {_id, type, text} -> {type, text} end)
   end
 
+  describe "context usage" do
+    defp usage(panel_fields) do
+      session = fake_session_pid()
+      panel = Map.merge(synced_panel([{:assistant, "hi"}]), panel_fields)
+      context(session, panel) |> AgentChatBuilder.build() |> Map.fetch!(:context_usage)
+    end
+
+    test "shows the total against the window and separates reported from estimated tokens" do
+      assert {"62k / 200k context · 31%",
+              "58,000 reported by the provider + 4,400 estimated tokens of a 200,000-token window"} =
+               usage(%{
+                 context_estimate: 62_400,
+                 context_reported: 58_000,
+                 context_window: 200_000
+               })
+    end
+
+    test "marks a total with no reported part as estimated" do
+      assert {"~1.5k / 8k context · 18%", "1,500 estimated tokens of a 8,000-token window"} =
+               usage(%{context_estimate: 1_500, context_reported: nil, context_window: 8_000})
+    end
+
+    test "keeps an unknown model limit unknown instead of inventing a window" do
+      assert {"~900 context · limit unknown",
+              "900 estimated tokens; this model's context limit is unknown"} =
+               usage(%{context_estimate: 900, context_reported: nil, context_window: nil})
+    end
+
+    test "is absent before the conversation has any context" do
+      assert usage(%{context_estimate: 0}) == nil
+    end
+  end
+
   test "build/1 carries the composer input focus for transcript scroll gating (#2654)" do
     session = fake_session_pid()
     panel = synced_panel([{:assistant, "hi"}])

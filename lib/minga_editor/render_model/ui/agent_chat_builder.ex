@@ -99,6 +99,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
+      context_usage: context_usage(panel),
       lifecycle: presentation,
       lifecycle_headline: lifecycle_headline(lifecycle),
       draft_note: draft_note(lifecycle, visible_rows, ctx.intent.frame.editing_model),
@@ -125,6 +126,68 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       resident_truncated?: resident_truncated?,
       transcript_epoch: transcript_epoch
     }
+  end
+
+  # How full the context is: the short label the chat shows and the detail that separates the
+  # provider-reported tokens from the estimated ones. An unknown window stays unknown.
+  @spec context_usage(Panel.t()) :: AgentChat.context_usage() | nil
+  defp context_usage(%{context_estimate: 0}), do: nil
+
+  defp context_usage(%{
+         context_estimate: tokens,
+         context_reported: reported,
+         context_window: window
+       }) do
+    estimated = tokens - (reported || 0)
+    total = if(is_nil(reported), do: "~", else: "") <> compact_tokens(tokens)
+
+    label =
+      case window do
+        nil -> total <> " context · limit unknown"
+        window -> "#{total} / #{compact_tokens(window)} context · #{div(tokens * 100, window)}%"
+      end
+
+    parts =
+      case reported do
+        nil ->
+          "#{delimit(tokens)} estimated tokens"
+
+        reported ->
+          "#{delimit(reported)} reported by the provider + #{delimit(estimated)} estimated tokens"
+      end
+
+    detail =
+      case window do
+        nil -> parts <> "; this model's context limit is unknown"
+        window -> parts <> " of a #{delimit(window)}-token window"
+      end
+
+    {label, detail}
+  end
+
+  @spec compact_tokens(non_neg_integer()) :: String.t()
+  defp compact_tokens(n) when n >= 1_000_000, do: trim_decimal(n / 1_000_000) <> "M"
+  defp compact_tokens(n) when n >= 1_000, do: trim_decimal(n / 1_000) <> "k"
+  defp compact_tokens(n), do: Integer.to_string(n)
+
+  @spec trim_decimal(float()) :: String.t()
+  defp trim_decimal(value) when value >= 10, do: Integer.to_string(trunc(value))
+
+  defp trim_decimal(value) do
+    rounded = Float.floor(value * 10) / 10
+
+    if rounded == trunc(rounded),
+      do: Integer.to_string(trunc(rounded)),
+      else: Float.to_string(rounded)
+  end
+
+  @spec delimit(non_neg_integer()) :: String.t()
+  defp delimit(n) do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
   end
 
   # The resident root was admitted with this attempt's intent. Enumerating its

@@ -473,7 +473,11 @@ defmodule MingaAgent.Session.Continuation do
 
   def accepts?(%__MODULE__{}, _request_id), do: false
 
-  @doc "Applies an exact matching outcome once and records its display boundary."
+  @doc """
+  Applies an exact matching outcome once and records its display boundary.
+
+  A yielded outcome (`MingaAgent.Session.Outcome.yielded/2`) is accepted only when it is exactly the frozen dispatch source of the active request's completed tool checkpoint, so the boundary ends after the tool results and no completed tool runs again.
+  """
   @spec complete(t(), Outcome.t(), pos_integer()) ::
           {:ok, t()}
           | {:error,
@@ -497,7 +501,12 @@ defmodule MingaAgent.Session.Continuation do
 
       with :ok <- validate_messages(outcome.messages),
            :ok <- validate_initial_request_prefix(outcome.messages, request.messages),
-           :ok <- validate_outcome_checkpoint(continuation.tool_checkpoint, outcome.messages) do
+           :ok <-
+             validate_outcome_checkpoint(
+               continuation.tool_checkpoint,
+               outcome.messages,
+               outcome.yielded?
+             ) do
         boundary = %{
           transcript_id: transcript_id,
           message_count: Enum.count(outcome.messages),
@@ -1728,16 +1737,24 @@ defmodule MingaAgent.Session.Continuation do
       else: {:error, :invalid_checkpoint_progression}
   end
 
-  @spec validate_outcome_checkpoint(tool_checkpoint() | nil, [Message.t()]) ::
+  # A yielded outcome stops exactly at a completed checkpoint's frozen dispatch source; any other
+  # outcome must extend that source with the model's response.
+  @spec validate_outcome_checkpoint(tool_checkpoint() | nil, [Message.t()], boolean()) ::
           :ok | {:error, :unresolved_tool_checkpoint | :invalid_checkpoint_progression}
-  defp validate_outcome_checkpoint(nil, _messages), do: :ok
+  defp validate_outcome_checkpoint(nil, _messages, false), do: :ok
 
-  defp validate_outcome_checkpoint(checkpoint, messages) do
+  defp validate_outcome_checkpoint(nil, _messages, true),
+    do: {:error, :invalid_checkpoint_progression}
+
+  defp validate_outcome_checkpoint(checkpoint, messages, yielded?) do
     with {:ok, results} <- checkpoint_result_messages(checkpoint.calls) do
-      validate_message_prefix(
-        messages,
-        checkpoint.messages ++ results ++ frozen_inputs(checkpoint)
-      )
+      source = checkpoint.messages ++ results ++ frozen_inputs(checkpoint)
+
+      cond do
+        not yielded? -> validate_message_prefix(messages, source)
+        Map.has_key?(checkpoint, :steering) and messages == source -> :ok
+        true -> {:error, :invalid_checkpoint_progression}
+      end
     end
   end
 

@@ -211,6 +211,57 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     end
   end
 
+  describe "/context" do
+    @usage %{
+      tokens: 62_400,
+      reported_tokens: 58_000,
+      estimated_tokens: 4_400,
+      reported?: true,
+      messages: 12,
+      estimated_messages: 2,
+      context_window: 200_000,
+      reserve_tokens: 16_384,
+      auto_compaction?: true,
+      compacts_above: 183_616
+    }
+
+    test "is a listed command" do
+      assert "context" in Enum.map(SlashCommand.commands(), & &1.name)
+    end
+
+    test "breaks the total into reported and estimated tokens and names the compaction threshold" do
+      assert SlashCommand.context_report(@usage) ==
+               Enum.join(
+                 [
+                   "Context: 62,400 of 200,000 tokens (31%).",
+                   "58,000 reported by the provider for the last response, plus 4,400 estimated for 2 newer messages.",
+                   "Compacts automatically above 183,616 tokens (16,384 reserved for the response)."
+                 ],
+                 "\n"
+               )
+    end
+
+    test "says when every token is estimated" do
+      report =
+        SlashCommand.context_report(%{
+          @usage
+          | reported?: false,
+            reported_tokens: 0,
+            estimated_tokens: 62_400
+        })
+
+      assert report =~ "All 62,400 are estimated (characters / 4) across 12 messages"
+    end
+
+    test "keeps an unknown model limit unknown" do
+      report =
+        SlashCommand.context_report(%{@usage | context_window: nil, compacts_above: nil})
+
+      assert report =~ "This model's context limit is unknown"
+      refute report =~ "Compacts automatically"
+    end
+  end
+
   describe "completions/1" do
     test "returns all commands for empty prefix" do
       all = SlashCommand.completions("")

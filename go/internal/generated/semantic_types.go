@@ -1042,6 +1042,11 @@ type GuiAgentChatConversationTitle struct {
 	Title string
 }
 
+type GuiAgentChatContextUsage struct {
+	Label  string
+	Detail string
+}
+
 type GuiPickerPreviewHeader struct {
 	Visible uint8
 	Kind    uint8

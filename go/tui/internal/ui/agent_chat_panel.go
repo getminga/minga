@@ -315,6 +315,12 @@ func (m Model) renderAgentTranscriptSummary(chat protocol.AgentChat, width int) 
 		}
 		summary += "thinking " + chat.ThinkingLevel
 	}
+	if chat.ContextLabel != "" {
+		if summary != "" {
+			summary += " · "
+		}
+		summary += chat.ContextLabel
+	}
 	return lipgloss.NewStyle().Foreground(p.Muted()).Background(p.AgentPanel()).Width(width).Render(fit(" "+summary, width))
 }
 

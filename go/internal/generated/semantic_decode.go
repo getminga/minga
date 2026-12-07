@@ -2006,6 +2006,22 @@ func DecodeGuiAgentChatConversationTitle(data []byte, offset int, windowEnd int)
 	}, pos, nil
 }
 
+func DecodeGuiAgentChatContextUsage(data []byte, offset int, windowEnd int) (GuiAgentChatContextUsage, int, error) {
+	pos := offset
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GuiAgentChatContextUsage{}, offset, err
+	}
+	detail, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GuiAgentChatContextUsage{}, offset, err
+	}
+	return GuiAgentChatContextUsage{
+		Label:  label,
+		Detail: detail,
+	}, pos, nil
+}
+
 // Section decoders for gui_gutter
 
 func DecodeGuiGutterWindow(data []byte, offset int, windowEnd int) (GuiGutterWindow, int, error) {

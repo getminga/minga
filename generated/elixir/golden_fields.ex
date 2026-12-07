@@ -8,6 +8,7 @@ defmodule Minga.Protocol.GoldenFields do
   @units %{
     "GuiActMenuFields" => [{"visible", "Visible", :scalar}, {"offer_id", "OfferID", :scalar}, {"role", "Role", :scalar}, {"bound_keys", "BoundKeys", :scalar}, {"anchor_row", "AnchorRow", :scalar}, {"anchor_column", "AnchorColumn", :scalar}, {"selected", "Selected", :scalar}, {"title", "Title", :string}, {"query", "Query", :string}, {"lead", "Lead", {:array, {:struct, [{"id", "ID", :scalar}, {"key", "Key", :string}, {"label", "Label", :string}, {"hint", "Hint", :string}, {"detail", "Detail", :string}, {"section", "Section", :string}, {"destructive", "Destructive", :scalar}]}}}, {"rows", "Rows", {:array, {:struct, [{"id", "ID", :scalar}, {"key", "Key", :string}, {"label", "Label", :string}, {"hint", "Hint", :string}, {"detail", "Detail", :string}, {"section", "Section", :string}, {"destructive", "Destructive", :scalar}]}}}],
     "GuiAgentChatComposerHints" => [{"hints", "Hints", {:array, {:struct, [{"keys", "Keys", :string}, {"action", "Action", :string}]}}}],
+    "GuiAgentChatContextUsage" => [{"label", "Label", :string}, {"detail", "Detail", :string}],
     "GuiAgentChatContinueTarget" => [{"session_id", "SessionID", :string}, {"request_id", "RequestID", :string}],
     "GuiAgentChatConversationTitle" => [{"title", "Title", :string}],
     "GuiAgentChatDraftAttachments" => [{"count", "Count", :scalar}, {"offer", "Offer", :scalar}],

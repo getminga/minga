@@ -117,6 +117,18 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(encode(%AgentChat{visible?: true}), 0x10) == nil
     end
 
+    test "context usage section carries the BEAM's label and detail, and is omitted before any context" do
+      usage = {"62k / 200k context · 31%", "58,000 reported by the provider + 4,000 estimated"}
+
+      payload = section!(encode(%AgentChat{visible?: true, context_usage: usage}), 0x13)
+      {label, detail} = usage
+
+      assert payload ==
+               <<byte_size(label)::16, label::binary, byte_size(detail)::16, detail::binary>>
+
+      assert section!(encode(%AgentChat{visible?: true}), 0x13) == nil
+    end
+
     test "header carries the status byte" do
       for {status, byte} <- [
             {:idle, 0},
