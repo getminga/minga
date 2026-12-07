@@ -177,7 +177,7 @@ func (f *frontend) showHover() {
 			addAction(protocol.HoverActionClose, "Close", "q/Esc")
 		}
 		if action.Actions {
-			addAction(1, "Actions", "g.")
+			addAction(1, "Actions", action.ActionsKey)
 		}
 	}
 	_, naturalWidth, _, _ := body.Measure(gtk.OrientationHorizontal, -1)

@@ -1696,12 +1696,12 @@ Fields:
 Optional action metadata for the visible hover. The content stays in `gui_hover_popup` (0x81). This sidecar carries the exact offer identity and tells either frontend what to show in its footer.
 
 ```
-opcode(1) + payload_len(2) + valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16)
+opcode(1) + payload_len(2) + valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16) + actions_key(string16)
 ```
 
-When `valid` is `0`, the payload is only `valid(1)` and the frontend clears the footer. When `valid` is `1`, flag `0x01` offers **Actions** (`g.`), `0x02` offers **Focus** (`K`), `0x04` offers **Copy** (`y`), `0x08` offers **Close** (`q` or Escape), and `0x10` indicates that Tab and Return navigate actual documentation links. Focus is omitted once focused or when there is no fuller document.
+When `valid` is `0`, the payload is only `valid(1)` and the frontend clears the footer. When `valid` is `1`, flag `0x01` offers **Actions** (opens the act menu), `0x02` offers **Focus** (`K`), `0x04` offers **Copy** (`y`), `0x08` offers **Close** (`q` or Escape), and `0x10` indicates that Tab and Return navigate actual documentation links. Focus is omitted once focused or when there is no fuller document.
 
-`open_label` and `open_key` are the direct Open action's verb and shortcut, sent as empty strings when absent. Frontends display them as sent. Footer actions and inline links send the drawn offer ID and action ID. **Focus** may also use `hover_focus` (0x7E). The BEAM refuses activations for a different offer and resolves IDs to validated documentation URLs or captured typed modeline targets. An inline-only document sends a valid offer with flags zero and empty footer strings. Wrapped fragments of one fact carry the same ID; each fact is one keyboard stop. Neither URL nor command destinations are sent to clients.
+`open_label` and `open_key` are the direct Open action's verb and shortcut, sent as empty strings when absent. `actions_key` names the active source binding for Actions, or is empty when unbound or when the caret is not at the hovered position. Frontends display them as sent. Footer actions and inline links send the drawn offer ID and action ID: `0` for Open, `1` for Actions, or the link's ID. **Focus** may also use `hover_focus` (0x7E). The BEAM refuses activations for a different offer and resolves IDs to validated documentation URLs or captured typed modeline targets. An inline-only document sends a valid offer with flags zero and empty footer strings. Wrapped fragments of one fact carry the same ID; each fact is one keyboard stop. Neither URL nor command destinations are sent to clients.
 
 Hover segment styles `14` (link) and `15` (selected link) insert `link_action_id(2)` before the segment's text. Link IDs range from `2` to `65532`.
 

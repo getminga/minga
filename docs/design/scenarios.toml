@@ -1491,12 +1491,13 @@ status = "designed"
 boards = { macos = "V41Review.dc.html", tui = "V41TuiReview.dc.html" }
 home = true
 exits = [
-  { key = "SPC a y", click = "twist head › Keep", to = "edit.working" },
-  { key = "SPC a d", click = "twist head › Reject", to = "edit.working" },
-  { key = "]h", click = "", to = "minga.review.in_file" },
+  { key = "SPC a y", click = "twist head › Keep or Inspect modeline › Keep", to = "edit.working" },
+  { key = "SPC a d", click = "twist head › Reject or Inspect modeline › Reject", to = "edit.working" },
+  { key = "]h", click = "change position or Inspect modeline › Next", to = "minga.review.in_file" },
+  { key = "g.", click = "twist head or Inspect modeline › Show Diff", to = "minga.act_menu" },
   { key = "any motion out of the change", click = "click elsewhere", to = "edit.working" },
 ]
-notes = "]h has no click path; the twist head of the next change is the click equivalent. ]h replaces ]e (ADR-0006)."
+notes = "The source attribution hover teaches the bound file actions; Inspect modeline offers the same current-change actions without moving the caret. The resting modeline names only the change position."
 
 [[scenario]]
 id = "minga.conversation"
@@ -2893,17 +2894,17 @@ notes = "The three selected lines contain two separate pending Minga changes and
 [[scenario]]
 id = "minga.review.diff_inline"
 journey = "minga"
-title = "Inline diff of Minga's change in the file (= from the act menu or the review buffer)"
-surfaces = ["editor"]
+title = "Expanded signed diff beneath the selected Review change"
+surfaces = ["split:review", "editor", "gutter", "modeline"]
 states = ["unreviewed"]
 frontends = ["macos", "tui"]
 status = "designed"
-boards = { macos = "Batch7_act_change.dc.html", tui = "Batch7_act_change.dc.html" }
+boards = { macos = "V41Review.dc.html", tui = "V41TuiReview.dc.html" }
 exits = [
   { key = "=", click = "Hide diff", to = "minga.review.buffer" },
   { key = "esc", click = "", to = "minga.review.buffer", keyboard_only = "Hide diff is the pointer action for dismissing the inline preview" },
 ]
-notes = "Task Review expands the diff inline. In narrow TUI splits, ? More reveals the full Hide diff hint and other offered actions without moving the selected change. The Act menu shows a focused preview over the file; Esc closes it and returns to the same pending change."
+notes = "The Review boards fix the split and selected row; docs/design/keys.md specifies = toggles the inline diff and Esc dismisses it. Task Review expands the diff inline. In narrow TUI splits, ? More reveals the full Hide diff hint and other offered actions without moving the selected change. The Act menu shows a focused preview over the file; Esc closes it and returns to the same pending change."
 
 [[scenario]]
 id = "files.file_list"

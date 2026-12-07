@@ -87,6 +87,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:minga_here?) => boolean(),
           optional(:change_position) => {pos_integer(), pos_integer()} | nil,
           optional(:change_target) => Segment.review_target() | nil,
+          optional(:change_key) => String.t(),
           optional(:failed_language_servers) => [String.t()],
           optional(:config_problem) => String.t() | nil,
           optional(:keymap_server) => Minga.Keymap.server(),
@@ -562,6 +563,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   defp change_segment(ctx) do
     case Map.get(ctx.data, :change_position) do
       {index, total} ->
+        target = Map.get(ctx.data, :change_target)
+
         [
           %Segment{
             id: :change,
@@ -569,9 +572,9 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
             fg: Theme.role_color(ctx.theme, :minga),
             bg: ctx.bar_bg,
             drop: @never,
-            target: Map.get(ctx.data, :change_target),
-            key: "]h",
-            label: change_label(Map.get(ctx.data, :change_target), index, total)
+            target: target,
+            key: Map.get(ctx.data, :change_key, ""),
+            label: change_label(ctx, target, index, total)
           }
         ]
 
@@ -580,11 +583,21 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     end
   end
 
-  @spec change_label(Segment.review_target() | nil, pos_integer(), pos_integer()) :: String.t()
-  defp change_label({:task_review_selection, :task_review_next, _}, index, total),
+  @spec change_label(context(), Segment.review_target() | nil, pos_integer(), pos_integer()) ::
+          String.t()
+  defp change_label(_ctx, {:task_review_selection, :task_review_next, _}, index, total),
     do: "Next change (Minga's change #{index} of #{total})"
 
-  defp change_label(_target, index, total), do: "Minga's change #{index} of #{total}"
+  defp change_label(ctx, {:next_minga_change, _, _, _, _, _}, index, total) do
+    label = "Minga's change #{index} of #{total} · Inspect modeline for actions"
+
+    case Minga.Keymap.leader_keys_for(ctx.keymap_server, :inspect_modeline) do
+      keys when is_list(keys) -> String.trim(label <> " " <> key_hint(ctx, keys))
+      nil -> label
+    end
+  end
+
+  defp change_label(_ctx, _target, index, total), do: "Minga's change #{index} of #{total}"
 
   @spec git_segment(context()) :: [Segment.t()]
   defp git_segment(ctx) do

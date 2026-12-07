@@ -152,10 +152,10 @@ public struct HoverPopupOverlay: View {
                 .accessibilityHint("Return to the editor. Shortcut: q or Escape")
             }
             if offer.showsActions {
-                HoverFooterAction(label: "Actions", shortcut: "g.", part: "hover.actions", theme: theme) {
+                HoverFooterAction(label: "Actions", shortcut: offer.actionsKey, part: "hover.actions", theme: theme) {
                     sendAction?(.activate(offer: offer.id, action: 1))
                 }
-                .accessibilityHint("Shortcut: g then period")
+                .accessibilityHint(offer.actionsKey.isEmpty ? "" : "Shortcut: \(offer.actionsKey)")
             }
         }
         .padding(.horizontal, Spacing.lg)

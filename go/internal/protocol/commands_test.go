@@ -1760,17 +1760,18 @@ func TestDecodeTransientOverlayChrome(t *testing.T) {
 	// The native Focus bit must not hide the terminal's existing actions.
 	actionPayload := append([]byte{1, 0, 0, 0, 0, 0, 0, 0, 42, 0x03}, string16("Open docs")...)
 	actionPayload = append(actionPayload, string16("↩")...)
+	actionPayload = append(actionPayload, string16("g.")...)
 	action := append([]byte{generated.OPGuiHoverAction, 0, byte(len(actionPayload))}, actionPayload...)
 	command, err = DecodeCommand(action)
 	if err != nil {
 		t.Fatalf("DecodeCommand hover action returned error: %v", err)
 	}
-	if command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, FocusDocument: true, OpenLabel: "Open docs", OpenKey: "↩"}) {
+	if command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, FocusDocument: true, OpenLabel: "Open docs", OpenKey: "↩", ActionsKey: "g."}) {
 		t.Fatalf("hover action decoded incorrectly: %+v", command.Chrome.HoverAction)
 	}
 	action[12] = 0x1d
 	command, err = DecodeCommand(action)
-	if err != nil || command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, CopyDocument: true, CloseDocument: true, DocumentLinks: true, OpenLabel: "Open docs", OpenKey: "↩"}) {
+	if err != nil || command.Chrome.HoverAction != (HoverAction{Offer: 42, Actions: true, CopyDocument: true, CloseDocument: true, DocumentLinks: true, OpenLabel: "Open docs", OpenKey: "↩", ActionsKey: "g."}) {
 		t.Fatalf("focused hover capabilities decoded incorrectly: %+v, %v", command.Chrome.HoverAction, err)
 	}
 

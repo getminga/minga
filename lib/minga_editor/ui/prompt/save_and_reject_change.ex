@@ -26,7 +26,7 @@ defmodule MingaEditor.UI.Prompt.SaveAndRejectChange do
 
   @impl true
   @spec on_submit(String.t(), EditorState.t(), map() | nil) :: EditorState.t()
-  def on_submit(_text, state, %{buffer: _buffer, request: _request} = context),
+  def on_submit(_text, state, %{offer: _offer} = context),
     do: RejectWorkflow.confirm_change(state, context)
 
   def on_submit(text, state, _context), do: on_submit(text, state)

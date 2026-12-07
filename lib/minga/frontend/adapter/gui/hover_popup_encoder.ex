@@ -90,6 +90,7 @@ defmodule Minga.Frontend.Adapter.GUI.HoverPopupEncoder do
       |> Writer.uint8(:flags, flags)
       |> Writer.string16(:open_label, model.open_label || "")
       |> Writer.string16(:open_key, open_key(model))
+      |> Writer.string16(:actions_key, if(model.actions?, do: model.actions_key, else: ""))
       |> Writer.finish()
 
     :gui_hover_action

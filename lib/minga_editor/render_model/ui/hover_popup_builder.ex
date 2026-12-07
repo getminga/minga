@@ -35,6 +35,8 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilder do
           do: popup.offer_id
         ),
       actions?: popup.code_source != nil,
+      actions_key:
+        if(popup.code_source, do: Map.get(popup.code_source, :actions_key, ""), else: ""),
       focus_document?: EditorHoverPopup.can_focus_document?(popup),
       copy_document?: EditorHoverPopup.can_copy_document?(popup),
       close_document?: popup.focused and popup.code_source != nil,

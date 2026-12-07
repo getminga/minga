@@ -342,7 +342,7 @@ func (m Model) hoverFooter(action protocol.HoverAction, style lipgloss.Style, wi
 		item(protocol.HoverActionClose, "Close", "q/Esc")
 	}
 	if action.Actions {
-		item(1, "Actions", "g.")
+		item(1, "Actions", action.ActionsKey)
 	}
 	return footer, cells
 }

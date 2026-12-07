@@ -168,6 +168,7 @@ defmodule Minga.Buffer.Process do
           UndoHistory.review_selection()
           | {:lines, review_lines(), :current | non_neg_integer()}
           | {:cursor, pos_integer()}
+          | {:presented_cursor, non_neg_integer(), pos_integer(), non_neg_integer()}
           | {:presented_ribbon, Minga.Buffer.RendererConsume.review_lease(), ReviewRibbon.head()}
           | {:visual, :char | :line, Document.position(), Document.position(), non_neg_integer()}
   @type review_selection_error :: :invalid_range | :stale_selection
@@ -1931,6 +1932,19 @@ defmodule Minga.Buffer.Process do
           {:ok, task_reject_offer(), UndoHistory.task(), pos_integer()} | :empty
   def prepare_task_reject(server, selection, durable? \\ false),
     do: GenServer.call(server, {:prepare_task_reject, selection, durable?})
+
+  @doc "Captures the exact pending selection so a confirmed save can reissue its units."
+  @spec prepare_selection_reject(
+          GenServer.server(),
+          review_selection() | {:offer, review_target()}
+        ) ::
+          {:ok, task_reject_offer(), pos_integer()} | :empty | {:error, review_selection_error()}
+  def prepare_selection_reject(server, selection),
+    do: GenServer.call(server, {:prepare_selection_reject, selection})
+
+  @doc "The single-buffer decision target of a captured or reissued Reject offer."
+  @spec selection_reject_target(task_reject_offer()) :: review_target()
+  def selection_reject_target(%{buffer: buffer, target: target}), do: {buffer, target}
 
   @doc "Checks a live Reject offer without reselecting or changing the buffer."
   @spec task_reject_current?(GenServer.server(), task_reject_offer()) :: boolean()
@@ -4114,6 +4128,28 @@ defmodule Minga.Buffer.Process do
       with {:ok, target} <- UndoHistory.prepare_review(state.undo_history, selection) do
         {task, count} = UndoHistory.review_summary(target)
         {:ok, task_reject_offer(state, target, durable?), task, count}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:prepare_selection_reject, {:offer, {owner, target}}}, _from, state) do
+    reply =
+      if owner == self() and UndoHistory.current_review_offer?(state.undo_history, target) do
+        {_scope, count} = UndoHistory.review_summary(target)
+        {:ok, task_reject_offer(state, target, false), count}
+      else
+        {:error, :stale_selection}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:prepare_selection_reject, selection}, _from, state) do
+    reply =
+      with {:ok, {_, target}, _scope, count} <-
+             prepare_review_offer(state, selection, :target_only) do
+        {:ok, task_reject_offer(state, target, false), count}
       end
 
     {:reply, reply, state}
@@ -9875,6 +9911,16 @@ defmodule Minga.Buffer.Process do
   defp prepare_review_selection(state, {:cursor, count}) do
     document = state.document
     ReviewRibbon.prepare(state.undo_history, document, Document.cursor_offset(document), count)
+  end
+
+  defp prepare_review_selection(state, {:presented_cursor, version, revision, point}) do
+    if BufState.version(state) == version and
+         UndoHistory.review_revision(state.undo_history) == revision and
+         Document.cursor_offset(state.document) == point do
+      prepare_review_selection(state, {:cursor, 1})
+    else
+      {:error, :stale_selection}
+    end
   end
 
   defp prepare_review_selection(state, {:presented_ribbon, lease, head}) do

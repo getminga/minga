@@ -301,6 +301,7 @@ type HoverAction struct {
 	DocumentLinks bool
 	OpenLabel     string
 	OpenKey       string
+	ActionsKey    string
 }
 
 const (

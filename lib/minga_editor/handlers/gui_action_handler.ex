@@ -164,6 +164,17 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
+  def execute_modeline_target(
+        state,
+        {:in_file_review, action, window, buffer, version, review, point}
+      ) do
+    MingaEditor.Shell.Traditional.InFileReview.activate_presented(
+      state,
+      action,
+      {window, buffer, version, review, point}
+    )
+  end
+
   def execute_modeline_target(state, {:task_review_selection, command, target}) do
     TaskReviewWorkflow.activate_modeline_selection(state, command, target)
   end
