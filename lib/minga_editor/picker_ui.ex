@@ -696,9 +696,7 @@ defmodule MingaEditor.PickerUI do
     end
   end
 
-  # The language server filters workspace symbols, so every query edit starts a new fetch for that query.
-  # The local match query stays empty so the picker never hides a row the server returned.
-  # Starting the fetch stops the superseded one, and the query tags the fetch so a late result is stale.
+  # Project search and the language server filter their own results, so every edit starts a new fetch. The local match query stays empty so the picker never hides a row the producer returned. Starting a fetch stops the superseded one, and the query tags the fetch so a late result is stale.
   @spec requery_server_filtered(state(), PickerState.t(), String.t(), non_neg_integer()) ::
           state()
   defp requery_server_filtered(
@@ -1038,14 +1036,6 @@ defmodule MingaEditor.PickerUI do
          :picker_complete
        ),
        do: state
-
-  # A project search's query is the regex sent to ripgrep, not a fuzzy filter or candidate completion.
-  defp run_command(
-         state,
-         %PickerState{source: ProjectSearchSource, picker: picker},
-         :picker_complete
-       ),
-       do: update_picker(state, &PickerState.complete_query(&1, picker))
 
   defp run_command(state, %PickerState{picker: %Picker{}, source: source} = ps, :picker_complete) do
     if Source.completes?(source),

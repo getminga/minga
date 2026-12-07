@@ -746,10 +746,16 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	for index := start; index < end; index++ {
 		item := picker.Items[index]
 		id := item.ActivationID
+		var header *gtk.Box
 		if headers {
 			group, subgroup := pickerHeaders(picker.Items, index, start)
-			appendPickerHeader(ui.pickerRows, group, "heading", rowHeight, chromeInset)
-			appendPickerHeader(ui.pickerRows, subgroup, "muted", rowHeight, chromeInset*2)
+			parent := ui.pickerRows
+			if steps != nil && (group != "" || subgroup != "") {
+				header = gtk.NewBox(gtk.OrientationVertical, 0)
+				parent = header
+			}
+			appendPickerHeader(parent, group, "heading", rowHeight, chromeInset)
+			appendPickerHeader(parent, subgroup, "muted", rowHeight, chromeInset*2)
 		}
 		button := gtk.NewButton()
 		button.SetChild(f.pickerItemLabels(item, picker.Empty != nil))
@@ -767,6 +773,9 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 			entry.SetChild(button)
 			nativeAccessibleName(entry, name)
 			steps.Append(entry)
+			if header != nil {
+				entry.SetHeader(header)
+			}
 			if index == selected {
 				steps.SelectRow(entry)
 			}

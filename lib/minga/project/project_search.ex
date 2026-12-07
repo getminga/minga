@@ -5,13 +5,7 @@ defmodule Minga.Project.ProjectSearch do
   Shells out to the fastest available tool and parses its output, line by line,
   into a flat list of match results.
 
-  The subprocess is driven through an Erlang `Port` in `{:line, _}` mode so output
-  is collected and parsed incrementally. The result cap is enforced *while*
-  collecting: once #{10_000} matches have been gathered the port is closed, which
-  terminates the still-running scan instead of letting it walk the whole tree and
-  buffer megabytes of output we would only throw away. This keeps memory and time
-  bounded on large repositories, where `rg`/`grep` can otherwise emit far more than
-  the cap.
+  The subprocess runs in an Erlang `Port` in `{:line, _}` mode so output is collected and parsed incrementally. An unlinked scan process owns the Port and monitors the calling fetch task. If the task is superseded or closes, the scan kills the external process before closing its Port. It also kills the scan as soon as 10,000 matches are gathered or the search times out, instead of leaving the tool to walk the whole tree.
 
   This is line collection, not a streaming JSON Port protocol; structured streaming
   of `rg --json` results into the picker as they arrive is a separate follow-up.
@@ -347,12 +341,38 @@ defmodule Minga.Project.ProjectSearch do
 
   # ── Capped, incremental subprocess collection ──────────────────────────────
 
-  # Spawns the tool through a Port in line mode and parses output as it arrives,
-  # accumulating matches until the cap is hit. Reaching the cap closes the port,
-  # which terminates the still-running scan — the cap is enforced *while*
-  # collecting, not after the full output has been buffered.
+  # The effect scheduler brutally kills superseded fetch tasks. The Port owner must survive that task long enough to terminate its OS child.
   @spec run_capped(String.t(), [String.t()], String.t(), parser(), String.t()) :: tool_result()
   defp run_capped(executable, args, root, parser, label) do
+    owner = self()
+
+    {worker, ref} =
+      spawn_monitor(fn ->
+        owner_ref = Process.monitor(owner)
+
+        result =
+          receive do
+            {:DOWN, ^owner_ref, :process, ^owner, _reason} -> {:error, "#{label} canceled"}
+          after
+            0 -> run_port(executable, args, root, parser, label, owner_ref)
+          end
+
+        send(owner, {:project_search_done, self(), result})
+      end)
+
+    receive do
+      {:project_search_done, ^worker, result} ->
+        Process.demonitor(ref, [:flush])
+        result
+
+      {:DOWN, ^ref, :process, ^worker, reason} ->
+        {:error, "#{label} failed: #{inspect(reason)}"}
+    end
+  end
+
+  @spec run_port(String.t(), [String.t()], String.t(), parser(), String.t(), reference()) ::
+          tool_result()
+  defp run_port(executable, args, root, parser, label, owner_ref) do
     port =
       Port.open({:spawn_executable, executable}, [
         :binary,
@@ -363,14 +383,20 @@ defmodule Minga.Project.ProjectSearch do
         {:line, 65_536}
       ])
 
-    collect(port, parser, [], 0, "", label, nil)
+    try do
+      collect(port, parser, [], 0, "", label, nil, owner_ref)
+    rescue
+      e ->
+        terminate_port(port)
+        {:error, "#{label} failed: #{Exception.message(e)}"}
+    end
   rescue
     e -> {:error, "#{label} failed: #{Exception.message(e)}"}
   end
 
   # Drains the port. `acc` holds matches newest-first, `count` tracks how many we
   # have, and `partial` buffers the tail of an over-long line that the port split
-  # across `:line` fragments. On the cap, close the port and stop.
+  # across `:line` fragments. On the cap or owner death, terminate the OS process.
   @spec collect(
           port(),
           parser(),
@@ -378,23 +404,24 @@ defmodule Minga.Project.ProjectSearch do
           non_neg_integer(),
           String.t(),
           String.t(),
-          searched_files()
+          searched_files(),
+          reference()
         ) ::
           tool_result()
-  defp collect(port, _parser, acc, count, _partial, _label, _searched)
+  defp collect(port, _parser, acc, count, _partial, _label, _searched, _owner_ref)
        when count >= @max_results do
-    close_port(port)
+    terminate_port(port)
     {:ok, Enum.reverse(acc), true, nil}
   end
 
-  defp collect(port, parser, acc, count, partial, label, searched) do
+  defp collect(port, parser, acc, count, partial, label, searched, owner_ref) do
     receive do
       {^port, {:data, {:eol, chunk}}} ->
         {acc, count, searched} = accumulate(parser, partial <> chunk, acc, count, searched)
-        collect(port, parser, acc, count, "", label, searched)
+        collect(port, parser, acc, count, "", label, searched, owner_ref)
 
       {^port, {:data, {:noeol, chunk}}} ->
-        collect(port, parser, acc, count, partial <> chunk, label, searched)
+        collect(port, parser, acc, count, partial <> chunk, label, searched, owner_ref)
 
       {^port, {:exit_status, status}} when status in [0, 1] ->
         {acc, _count, searched} = accumulate(parser, partial, acc, count, searched)
@@ -402,9 +429,13 @@ defmodule Minga.Project.ProjectSearch do
 
       {^port, {:exit_status, status}} ->
         {:error, "#{label} exited with code #{status}"}
+
+      {:DOWN, ^owner_ref, :process, _owner, _reason} ->
+        terminate_port(port)
+        {:error, "#{label} canceled"}
     after
       @search_timeout_ms ->
-        close_port(port)
+        terminate_port(port)
         {:error, "#{label} timed out"}
     end
   end
@@ -418,6 +449,24 @@ defmodule Minga.Project.ProjectSearch do
       {:ok, match} -> {[match | acc], count + 1, searched}
       {:searched_files, files} -> {acc, count, files}
       :skip -> {acc, count, searched}
+    end
+  end
+
+  # Closing stdin is not cancellation: neither rg nor grep needs to read it during a recursive scan. Signal the direct child while its Port still owns it, and wait for its exit status.
+  @spec terminate_port(port()) :: :ok
+  defp terminate_port(port) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, pid} ->
+        _ = System.cmd("/bin/kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
+
+        receive do
+          {^port, {:exit_status, _status}} -> :ok
+        after
+          1_000 -> close_port(port)
+        end
+
+      nil ->
+        :ok
     end
   end
 

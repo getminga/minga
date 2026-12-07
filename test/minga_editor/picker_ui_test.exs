@@ -834,6 +834,107 @@ defmodule MingaEditor.PickerUITest do
     end
   end
 
+  test "Tab completes ordinary picker candidates but is not bound in project search" do
+    state = TestHelpers.base_state(content: "x")
+    keymap = state.interaction.keymap_server
+    file = %PickerState{source: FileSource, picker: Picker.new([])}
+
+    search = %PickerState{
+      source: MingaEditor.UI.Picker.ProjectSearchSource,
+      picker: Picker.new([])
+    }
+
+    assert PickerState.resolve_key(file, {9, 0}, keymap) == {:command, :picker_complete}
+    assert PickerState.resolve_key(search, {9, 0}, keymap) == :not_found
+    assert {{9, 0}, :picker_complete} in PickerState.single_key_bindings(file, keymap)
+    refute {{9, 0}, :picker_complete} in PickerState.single_key_bindings(search, keymap)
+  end
+
+  for tool <- ["rg", "grep"] do
+    @tag :tmp_dir
+    test "editing and canceling project search terminate a quiet #{tool} process", %{tmp_dir: dir} do
+      tool = unquote(tool)
+      bin = Path.join(dir, "bin")
+      File.mkdir!(bin)
+      executable = Path.join(bin, tool)
+
+      File.write!(executable, """
+      #!/bin/sh
+      for arg do
+        case "$arg" in
+          old-scan|new-scan) printf '%s\\n' "$$" > "$arg.pid" ;;
+        esac
+      done
+      exec /bin/sleep 30
+      """)
+
+      File.chmod!(executable, 0o755)
+      previous_path = System.get_env("PATH")
+      System.put_env("PATH", bin)
+
+      on_exit(fn ->
+        if previous_path,
+          do: System.put_env("PATH", previous_path),
+          else: System.delete_env("PATH")
+
+        # Reap any fixture left behind if an assertion fails.
+        for marker <- Path.wildcard(Path.join(dir, "*-scan.pid")) do
+          pid = marker |> File.read!() |> String.trim()
+          System.cmd("/bin/kill", ["-KILL", pid], stderr_to_stdout: true)
+        end
+      end)
+
+      source = MingaEditor.UI.Picker.ProjectSearchSource
+      {:ok, root} = Root.directory(dir)
+      state = state_with_scheduler("scratch")
+      state = PickerUI.open(state, source, %{project_query: "old-scan", project_root: root})
+      {:picker, %{picker_ui: first}} = state.shell_runtime.state.modal
+      old_pid = await_scan_pid(Path.join(dir, "old-scan.pid"))
+      assert scan_alive?(old_pid)
+
+      edited = PickerUI.replace_query(state, first.query_generation, 1, "new-scan")
+      new_pid = await_scan_pid(Path.join(dir, "new-scan.pid"))
+      assert scan_alive?(new_pid)
+      assert await_scan(fn -> not scan_alive?(old_pid) end)
+
+      closed = PickerUI.cancel(edited)
+      assert closed.shell_runtime.state.modal == :none
+      assert await_scan(fn -> not scan_alive?(new_pid) end)
+      File.rm!(Path.join(dir, "old-scan.pid"))
+      File.rm!(Path.join(dir, "new-scan.pid"))
+    end
+  end
+
+  defp await_scan_pid(marker) do
+    assert await_scan(fn ->
+             case File.read(marker) do
+               {:ok, text} -> String.trim(text) != ""
+               _ -> false
+             end
+           end)
+
+    marker |> File.read!() |> String.trim()
+  end
+
+  defp scan_alive?(pid) do
+    {_output, status} = System.cmd("/bin/kill", ["-0", pid], stderr_to_stdout: true)
+    status == 0
+  end
+
+  defp await_scan(fun, attempts \\ 200)
+  defp await_scan(_fun, 0), do: false
+
+  defp await_scan(fun, attempts) do
+    if fun.() do
+      true
+    else
+      receive do
+      after
+        10 -> await_scan(fun, attempts - 1)
+      end
+    end
+  end
+
   describe "source delete action" do
     test "plain d remains query input for a generic picker that exposes delete actions" do
       picker =
