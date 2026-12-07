@@ -48,9 +48,15 @@ defmodule Minga.Project.ProjectSearch do
   @typedoc "Which file classes the scan included, before any explicit glob or type filters."
   @type coverage :: :visible | :with_ignored | :with_hidden | :all
 
-  @typedoc "Search result, including the actual tool's coverage."
-  @type result :: {:ok, [match()], truncated :: boolean(), coverage()} | {:error, String.t()}
-  @typep tool_result :: {:ok, [match()], truncated :: boolean()} | {:error, String.t()}
+  @typedoc "The number of files searched, unknown for a capped scan or a tool without scan statistics."
+  @type searched_files :: non_neg_integer() | nil
+
+  @typedoc "Search result, including the actual tool's coverage and completed scan count."
+  @type result ::
+          {:ok, [match()], truncated :: boolean(), coverage(), searched_files()}
+          | {:error, String.t()}
+  @typep tool_result ::
+           {:ok, [match()], truncated :: boolean(), searched_files()} | {:error, String.t()}
 
   @typedoc "Search strategy."
   @type strategy :: :rg | :grep | :none
@@ -58,7 +64,7 @@ defmodule Minga.Project.ProjectSearch do
   @doc """
   Searches for `query` under an explicitly authorized directory root.
 
-  Returns `{:ok, matches, truncated?, coverage}` on success. `truncated?` is true if results were capped at #{@max_results}. Coverage records whether the scan included ignored and hidden files.
+  Returns `{:ok, matches, truncated?, coverage, searched_files}` on success. `truncated?` is true if results were capped at #{@max_results}. Coverage records whether the scan included ignored and hidden files. The count comes from ripgrep's final search statistics, or is `nil` when the scan was capped or the fallback tool has no statistics.
 
   Returns `{:error, message}` if the query is empty, the options are invalid, or no search tool can run the search.
   """
@@ -124,13 +130,15 @@ defmodule Minga.Project.ProjectSearch do
     case select_executable() do
       {:rg, executable} ->
         with {:ok, coverage} <- rg_coverage(flags, 0, false, false),
-             {:ok, matches, truncated?} <- search_with_rg(executable, pattern, flags, root) do
-          {:ok, matches, truncated?, coverage}
+             {:ok, matches, truncated?, searched_files} <-
+               search_with_rg(executable, pattern, flags, root) do
+          {:ok, matches, truncated?, coverage, searched_files}
         end
 
       {:grep, executable} when flags == [] ->
-        with {:ok, matches, truncated?} <- search_with_grep(executable, pattern, root) do
-          {:ok, matches, truncated?, :all}
+        with {:ok, matches, truncated?, searched_files} <-
+               search_with_grep(executable, pattern, root) do
+          {:ok, matches, truncated?, :all, searched_files}
         end
 
       {:grep, _executable} ->
@@ -242,6 +250,15 @@ defmodule Minga.Project.ProjectSearch do
   """
   @spec parse_rg_json_line(String.t()) :: {:ok, match()} | :skip
   def parse_rg_json_line(line) do
+    case parse_rg_event(line) do
+      {:searched_files, _count} -> :skip
+      result -> result
+    end
+  end
+
+  @spec parse_rg_event(String.t()) ::
+          {:ok, match()} | {:searched_files, non_neg_integer()} | :skip
+  defp parse_rg_event(line) do
     case JSON.decode(line) do
       {:ok, %{"type" => "match", "data" => data}} ->
         file = get_in(data, ["path", "text"]) || ""
@@ -261,6 +278,10 @@ defmodule Minga.Project.ProjectSearch do
            col: col,
            text: String.trim_trailing(text, "\n")
          }}
+
+      {:ok, %{"type" => "summary", "data" => %{"stats" => %{"searches" => count}}}}
+      when is_integer(count) and count >= 0 ->
+        {:searched_files, count}
 
       _ ->
         :skip
@@ -304,7 +325,7 @@ defmodule Minga.Project.ProjectSearch do
   end
 
   @typedoc "Line-parser used to turn a single tool output line into a match or skip."
-  @type parser :: (String.t() -> {:ok, match()} | :skip)
+  @type parser :: (String.t() -> {:ok, match()} | {:searched_files, non_neg_integer()} | :skip)
 
   # ── Ripgrep ──────────────────────────────────────────────────────────────
 
@@ -313,7 +334,7 @@ defmodule Minga.Project.ProjectSearch do
     args =
       ["--no-config", "--json", "--line-number", "--column", "-e", query] ++ flags ++ ["--", "."]
 
-    run_capped(executable, args, root, &parse_rg_json_line/1, "ripgrep")
+    run_capped(executable, args, root, &parse_rg_event/1, "ripgrep")
   end
 
   # ── Grep fallback ────────────────────────────────────────────────────────
@@ -342,7 +363,7 @@ defmodule Minga.Project.ProjectSearch do
         {:line, 65_536}
       ])
 
-    collect(port, parser, [], 0, "", label)
+    collect(port, parser, [], 0, "", label, nil)
   rescue
     e -> {:error, "#{label} failed: #{Exception.message(e)}"}
   end
@@ -350,25 +371,34 @@ defmodule Minga.Project.ProjectSearch do
   # Drains the port. `acc` holds matches newest-first, `count` tracks how many we
   # have, and `partial` buffers the tail of an over-long line that the port split
   # across `:line` fragments. On the cap, close the port and stop.
-  @spec collect(port(), parser(), [match()], non_neg_integer(), String.t(), String.t()) ::
+  @spec collect(
+          port(),
+          parser(),
+          [match()],
+          non_neg_integer(),
+          String.t(),
+          String.t(),
+          searched_files()
+        ) ::
           tool_result()
-  defp collect(port, _parser, acc, count, _partial, _label) when count >= @max_results do
+  defp collect(port, _parser, acc, count, _partial, _label, _searched)
+       when count >= @max_results do
     close_port(port)
-    {:ok, Enum.reverse(acc), true}
+    {:ok, Enum.reverse(acc), true, nil}
   end
 
-  defp collect(port, parser, acc, count, partial, label) do
+  defp collect(port, parser, acc, count, partial, label, searched) do
     receive do
       {^port, {:data, {:eol, chunk}}} ->
-        {acc, count} = accumulate(parser, partial <> chunk, acc, count)
-        collect(port, parser, acc, count, "", label)
+        {acc, count, searched} = accumulate(parser, partial <> chunk, acc, count, searched)
+        collect(port, parser, acc, count, "", label, searched)
 
       {^port, {:data, {:noeol, chunk}}} ->
-        collect(port, parser, acc, count, partial <> chunk, label)
+        collect(port, parser, acc, count, partial <> chunk, label, searched)
 
       {^port, {:exit_status, status}} when status in [0, 1] ->
-        {acc, _count} = accumulate(parser, partial, acc, count)
-        {:ok, Enum.reverse(acc), false}
+        {acc, _count, searched} = accumulate(parser, partial, acc, count, searched)
+        {:ok, Enum.reverse(acc), false, searched}
 
       {^port, {:exit_status, status}} ->
         {:error, "#{label} exited with code #{status}"}
@@ -379,14 +409,15 @@ defmodule Minga.Project.ProjectSearch do
     end
   end
 
-  @spec accumulate(parser(), String.t(), [match()], non_neg_integer()) ::
-          {[match()], non_neg_integer()}
-  defp accumulate(_parser, "", acc, count), do: {acc, count}
+  @spec accumulate(parser(), String.t(), [match()], non_neg_integer(), searched_files()) ::
+          {[match()], non_neg_integer(), searched_files()}
+  defp accumulate(_parser, "", acc, count, searched), do: {acc, count, searched}
 
-  defp accumulate(parser, line, acc, count) do
+  defp accumulate(parser, line, acc, count, searched) do
     case parser.(line) do
-      {:ok, match} -> {[match | acc], count + 1}
-      :skip -> {acc, count}
+      {:ok, match} -> {[match | acc], count + 1, searched}
+      {:searched_files, files} -> {acc, count, files}
+      :skip -> {acc, count, searched}
     end
   end
 

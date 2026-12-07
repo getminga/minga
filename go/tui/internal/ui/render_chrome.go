@@ -994,15 +994,23 @@ func (m Model) renderCompletionItemRow(item protocol.CompletionItem, selected bo
 }
 
 func (m Model) renderPicker(picker protocol.Picker, preview protocol.PickerPreview) []string {
-	title := picker.Title
-	if picker.Query != "" {
-		title += gap(promptLabelToQuery) + picker.Query
-	}
+	title := sanitizeTerminalText(picker.Title)
+	suffix := ""
 	if picker.LoadStatus == 1 {
-		title += gap(spaceXL) + m.feedback.spinner() + " loading"
+		suffix = gap(spaceXL) + m.feedback.spinner() + " loading"
 	} else if picker.LoadStatus == 2 && picker.LoadError != "" {
-		title += gap(spaceXL) + picker.LoadError
+		suffix = gap(spaceXL) + sanitizeTerminalText(picker.LoadError)
 	}
+	if query := sanitizeTerminalText(picker.ModePrefix + picker.Query); query != "" {
+		lead := title + gap(promptLabelToQuery)
+		room := max(m.width-displayWidth(" "+lead+suffix), 1)
+		// The prompt edits at the end in the terminal. Keep the typed end visible, even when the pattern is wider than the popup.
+		if overflow := displayWidth(query) - room; overflow > 0 {
+			query = ansi.TruncateLeft(query, overflow+displayWidth("…"), "…")
+		}
+		title = lead + query
+	}
+	title += suffix
 
 	layout := m.pickerLayout(picker, preview)
 	if layout.sidePreview {

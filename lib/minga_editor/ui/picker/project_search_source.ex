@@ -5,7 +5,7 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   The scan runs off the editor input path: this source is async, so
   `PickerUI.open/3` shows the picker immediately with a "Searching…" indicator
   and `async_fetch/1` runs `Minga.Project.ProjectSearch.search/2` in a background
-  task. The query is read from the stashed `search.project_query`. Each match is
+  task. The query and authorized root are captured together in the picker context. Each match is
   embedded directly in its `Item.id`, so selecting a result resolves the file and
   position without a separate cached-results lookup. When the in-process result
   cap is hit, the fetch reports a truncated status.
@@ -50,18 +50,24 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   @impl true
   @spec async_fetch(Context.t()) ::
           {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
-  def async_fetch(%Context{search: %{project_query: query}} = ctx)
-      when is_binary(query) and query != "" do
-    root =
-      case ctx.picker_ui do
-        %{context: %{project_query: ^query, project_root: root}} -> root
-        _ -> Project.workspace_root(ctx.project_server)
-      end
+  def async_fetch(%Context{picker_ui: %{context: %{project_query: query, project_root: root}}}),
+    do: fetch_query(query, root)
 
-    search_project(query, root)
-  end
+  def async_fetch(%Context{search: %{project_query: query}} = ctx)
+      when is_binary(query) and query != "",
+      do: fetch_query(query, Project.workspace_root(ctx.project_server))
 
   def async_fetch(_ctx), do: {:ok, [], %{}}
+
+  @spec fetch_query(String.t(), Root.t() | nil) ::
+          {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
+  defp fetch_query("", _root), do: {:ok, [], %{}}
+  defp fetch_query(query, root), do: search_project(query, root)
+
+  @doc "The query captured for this fetch, not the last search in the workspace."
+  @spec fetch_identity(Context.t()) :: String.t() | nil
+  def fetch_identity(%Context{picker_ui: %{context: %{project_query: query}}}), do: query
+  def fetch_identity(%Context{}), do: nil
 
   @spec search_project(String.t(), Root.t() | nil) ::
           {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
@@ -69,8 +75,8 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
 
   defp search_project(query, %Root{path: path} = root) do
     case search_module().search(query, root) do
-      {:ok, matches, truncated?, coverage} ->
-        {:ok, build_items(matches, path), fetch_meta(truncated?, root, coverage)}
+      {:ok, matches, truncated?, coverage, searched_files} ->
+        {:ok, build_items(matches, path), fetch_meta(truncated?, root, coverage, searched_files)}
 
       {:error, message} ->
         {:error, message}
@@ -85,34 +91,20 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   """
   @impl true
   @spec empty(Empty.request()) :: Empty.t() | nil
-  # Results came back, but the filter matches none of them: say so and keep the prompt.
-  def empty(%{context: %{project_query: query}, query: filter, total: total})
-      when is_binary(query) and query != "" and total > 0 do
-    {pattern, _flags} = ProjectSearch.parse_query(query)
-
-    %Empty{
-      title: "No result matches #{Empty.quoted(String.trim(filter))}.",
-      why: "#{result_count(total)} for #{Empty.quoted(pattern)}; keep typing to filter them.",
-      rows: [
-        Empty.row(
-          {:edit, query},
-          "Change the search",
-          Minga.Keymap.Active.leader_key(:search_project)
-        )
-      ]
-    }
-  end
-
-  def empty(%{context: %{project_query: query, project_search: {root, coverage}}})
+  def empty(%{context: %{project_query: query, project_search: {root, coverage, searched_files}}})
       when is_binary(query) and query != "" do
     {pattern, flags} = ProjectSearch.parse_query(query)
     {why, widen} = wider_searches(coverage)
 
     %Empty{
-      title: "No results for #{Empty.quoted(pattern)}.",
-      why: why,
+      title: "No results#{searched_count(searched_files)} for #{Empty.quoted(pattern)}.",
+      why: "#{why}\nKeep typing to change the query.\nRoot: #{root.path}",
       rows: next_steps(widen, pattern, flags, query, root)
     }
+  end
+
+  def empty(%{context: %{project_query: "", project_root: %Root{path: path}}}) do
+    %Empty{title: "Search project", why: "Type a query to search.\nRoot: #{path}", rows: []}
   end
 
   def empty(_request), do: nil
@@ -177,10 +169,19 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
 
   def on_select(_item, state), do: state
 
+  @doc "Captures the authorized root and query together when starting project search."
+  @spec query_context(MingaEditor.State.t(), String.t()) :: map()
+  def query_context(state, query),
+    do: %{
+      project_query: query,
+      project_root: Project.workspace_root(state.interaction.project_server)
+    }
+
   @doc "Opens project search in the active, explicitly authorized directory workspace."
   @spec search(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
   def search(state, query) when is_binary(query) do
-    search(state, query, Project.workspace_root(state.interaction.project_server))
+    %{project_root: root} = query_context(state, query)
+    search(state, query, root)
   end
 
   @spec search(MingaEditor.State.t(), String.t(), Root.t() | nil) :: MingaEditor.State.t()
@@ -218,19 +219,22 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
     end)
   end
 
-  @spec result_count(pos_integer()) :: String.t()
-  defp result_count(1), do: "1 result"
-  defp result_count(total), do: "#{total} results"
+  @spec searched_count(ProjectSearch.searched_files()) :: String.t()
+  defp searched_count(nil), do: " (file count unavailable)"
+  defp searched_count(1), do: " in 1 file"
+  defp searched_count(count), do: " in #{count} files"
 
   # Tests swap the search for a stub, so a storyboard scenario never spawns ripgrep while tests run concurrently.
   @spec search_module() :: module()
   defp search_module, do: Application.get_env(:minga, :project_search_module, ProjectSearch)
 
-  @spec fetch_meta(boolean(), Root.t(), ProjectSearch.coverage()) :: Source.fetch_meta()
-  defp fetch_meta(true, root, coverage),
-    do: %{status: @truncated_status, project_search: {root, coverage}}
+  @spec fetch_meta(boolean(), Root.t(), ProjectSearch.coverage(), ProjectSearch.searched_files()) ::
+          Source.fetch_meta()
+  defp fetch_meta(true, root, coverage, searched_files),
+    do: %{status: @truncated_status, project_search: {root, coverage, searched_files}}
 
-  defp fetch_meta(false, root, coverage), do: %{project_search: {root, coverage}}
+  defp fetch_meta(false, root, coverage, searched_files),
+    do: %{project_search: {root, coverage, searched_files}}
 
   @spec open_match(map(), ProjectSearch.match()) :: map()
   defp open_match(state, match) do

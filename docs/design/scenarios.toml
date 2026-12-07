@@ -774,7 +774,8 @@ title = "SPC s p: search project"
 surfaces = ["picker"]
 states = []
 frontends = ["macos", "tui"]
-status = "existing-only"
+status = "designed"
+boards = { macos = "Batch4_search_empty.dc.html", tui = "Batch4_search_empty.dc.html" }
 transient = true
 list = true
 empty_state = "search.project.no_results"
@@ -795,8 +796,9 @@ status = "designed"
 boards = { macos = "Batch4_search_empty.dc.html", tui = "Batch4_search_empty.dc.html" }
 transient = true
 exits = [
-  { key = "⌃J ↩", click = "Search ignored files too row", to = "search.project", note = "rerun with -- -u; a result row, not a chord, so typing keeps editing the query" },
-  { key = "⌃J ⌃J ↩", click = "Search hidden files too row", to = "search.project", note = "rerun with --hidden" },
+  { key = "↩", click = "Search ignored files too row", to = "search.project", note = "run the preselected row with -- -u; typing keeps editing the query" },
+  { key = "⌃J ↩", click = "Search hidden files too row", to = "search.project", note = "rerun with --hidden" },
+  { key = "⌃J ⌃J ↩", click = "Search all files row", to = "search.project", note = "rerun with -- -uu" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
 

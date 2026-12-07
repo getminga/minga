@@ -273,7 +273,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     send_keys_sync(ctx, "<Space>sp")
     send_keys_async(ctx, "needle")
     send_key_sync(ctx, 13)
-    wait_for_matches(ctx, "", 1)
+    wait_for_matches(ctx, "needle", 1)
 
     :ok = Buffer.move_to(buffer, {0, 0})
     :ok = Buffer.insert_text(buffer, "inserted\n")
@@ -309,7 +309,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     send_keys_sync(ctx, "<Space>sp")
     send_keys_async(ctx, "needle")
     send_key_sync(ctx, 13)
-    wait_for_matches(ctx, "", 1)
+    wait_for_matches(ctx, "needle", 1)
     send_key_sync(ctx, ?q, 0x02)
 
     state = await_quickfix_drawer(ctx)
@@ -337,7 +337,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     send_keys_sync(ctx, "ll<Space>sp")
     send_keys_sync(ctx, "needle")
     send_key_sync(ctx, 13)
-    wait_for_matches(ctx, "", 2)
+    wait_for_matches(ctx, "needle", 2)
     send_key_sync(ctx, ?q, 0x02)
     await_quickfix_drawer(ctx)
 
@@ -363,7 +363,7 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     assert Buffer.cursor(ctx.buffer) == {0, 2}
 
     send_key_sync(ctx, 13)
-    picker = wait_for_matches(ctx, "", 1)
+    picker = wait_for_matches(ctx, "othermark", 1)
     assert FocusOwner.derive(picker).surface == :picker
     assert picker.workspace.search.project_query == "othermark"
     assert picker.interaction.quickfix == old

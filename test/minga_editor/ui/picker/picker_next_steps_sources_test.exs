@@ -38,11 +38,11 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
           ProjectSearchSource.empty(%{
             query: "",
             total: 0,
-            context: %{project_query: query, project_search: {root, coverage}}
+            context: %{project_query: query, project_search: {root, coverage, 12}}
           })
 
-        assert empty.title == "No results for “limit_lable”.", query
-        assert empty.why == why, query
+        assert empty.title == "No results in 12 files for “limit_lable”.", query
+        assert empty.why == "#{why}\nKeep typing to change the query.\nRoot: #{root.path}", query
         assert rows(empty) == offered, query
         assert empty.typing?
       end
@@ -60,7 +60,7 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
           total: 0,
           context: %{
             project_query: "limit_lable -- -u -g *.ex",
-            project_search: {root, :with_ignored}
+            project_search: {root, :with_ignored, 14}
           }
         })
 
@@ -81,27 +81,31 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
           ProjectSearchSource.empty(%{
             query: "",
             total: 0,
-            context: %{project_query: query, project_search: {root, :all}}
+            context: %{project_query: query, project_search: {root, :all, 20}}
           })
 
-        assert empty.why == "Ignored and hidden files were included."
+        assert empty.why ==
+                 "Ignored and hidden files were included.\nKeep typing to change the query.\nRoot: #{root.path}"
+
         assert rows(empty) == [{"SPC s p", "Change the search"}]
         assert steps(empty) == [{:edit, query}]
       end
     end
 
-    test "a filter that hides every result keeps the prompt and says how many there were" do
+    @tag :tmp_dir
+    test "an unavailable scan count is not claimed as zero files", %{tmp_dir: dir} do
+      {:ok, root} = Root.directory(dir)
+
       empty =
         ProjectSearchSource.empty(%{
-          query: "zz ",
-          total: 3,
-          context: %{project_query: "limit -- -u"}
+          query: "limit",
+          total: 0,
+          context: %{project_query: "limit", project_search: {root, :all, nil}}
         })
 
-      assert empty.title == "No result matches “zz”."
-      assert empty.why == "3 results for “limit”; keep typing to filter them."
+      assert empty.title == "No results (file count unavailable) for “limit”."
       assert empty.typing?
-      assert steps(empty) == [{:edit, "limit -- -u"}]
+      assert steps(empty) == [{:edit, "limit"}]
     end
 
     test "says nothing without the search it was opened for" do

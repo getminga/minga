@@ -493,3 +493,44 @@ func TestLongProjectSearchLeavesEveryNextStepVisibleOnAShortTerminal(t *testing.
 		t.Fatalf("the picker should report its three visible next steps, got %+v, present=%v", fit, ok)
 	}
 }
+
+func TestLongProjectSearchKeepsQueryCountScopeAndFlagsAtBothWidths(t *testing.T) {
+	for _, size := range [][2]uint16{{80, 24}, {120, 40}} {
+		model, _ := fitPicker(t, size[0], size[1], 3, 3)
+		payload := model.chrome[generated.OPGuiPicker]
+		picker := &payload.Picker
+		picker.Title = "Search project"
+		picker.Query = "limit_lable"
+		picker.Empty = &generated.EmptyList{
+			Title: "No results in 9 files for “limit_lable”.",
+			Why:   "Ignored and hidden files were skipped.\nKeep typing to change the query.\nRoot: /project",
+		}
+		labels := []string{"Search ignored files too", "Search hidden files too", "Search all files"}
+		flags := []string{"-- -u", "--hidden", "-- -uu"}
+		for i := range labels {
+			picker.Items[i].Label = labels[i]
+			picker.Items[i].Annotation = flags[i]
+		}
+		model.chrome[generated.OPGuiPicker] = payload
+		text := ansi.Strip(model.View().Content)
+		for _, want := range []string{"Search project limit_lable", "No results in 9 files", "Ignored and hidden files were skipped.", "Keep typing to change the query.", "Root: /project"} {
+			if !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
+				t.Fatalf("%v: missing %q:\n%s", size, want, text)
+			}
+		}
+		for i, label := range labels {
+			found := false
+			for _, line := range strings.Split(text, "\n") {
+				if strings.Contains(line, label) && strings.Contains(line, flags[i]) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("%v: action %q %q not visible on one line:\n%s", size, label, flags[i], text)
+			}
+		}
+		if fit, ok := model.pickerFit(); !ok || fit.Rows != 3 {
+			t.Fatalf("%v: wrong fit %+v", size, fit)
+		}
+	}
+}

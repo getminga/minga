@@ -20,17 +20,17 @@ defmodule Minga.Test.ProjectSearchStub do
     :ok
   end
 
-  @doc "Answers every search under `root` from memory with the given matches and file coverage."
+  @doc "Answers every search under `root` from memory with the given matches, coverage and completed scan count."
   @spec set_results(
           String.t(),
-          [Minga.Project.ProjectSearch.match()],
-          Minga.Project.ProjectSearch.coverage()
-        ) ::
-          :ok
-  def set_results(root, matches, coverage \\ :visible)
+          [ProjectSearch.match()],
+          ProjectSearch.coverage(),
+          ProjectSearch.searched_files()
+        ) :: :ok
+  def set_results(root, matches, coverage \\ :visible, searched_files \\ nil)
       when is_binary(root) and is_list(matches) do
     {:ok, path} = Root.canonical_path(root)
-    :ets.insert(@table, {path, matches, coverage})
+    :ets.insert(@table, {path, matches, coverage, searched_files})
     :ok
   end
 
@@ -38,8 +38,10 @@ defmodule Minga.Test.ProjectSearchStub do
   @spec search(String.t(), Root.t()) :: ProjectSearch.result()
   def search(query, %Root{path: path} = root) do
     case :ets.lookup(@table, path) do
-      [{_root, matches, coverage}] ->
-        if query == "", do: {:error, "Empty search query"}, else: {:ok, matches, false, coverage}
+      [{_root, matches, coverage, searched_files}] ->
+        if query == "",
+          do: {:error, "Empty search query"},
+          else: {:ok, matches, false, coverage, searched_files}
 
       [] ->
         ProjectSearch.search(query, root)

@@ -32,7 +32,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
         ]
       ),
       Entry.built("search.project.no_results",
-        start: [directory_workspace: true],
+        start: [directory_workspace: true, project_search_result: {[], :visible, 9}],
         reach: "1 SPC s p limit_lable ↩",
         recognize: &Model.empty_picker?(&1, ~r/search project/i, ~r/^No results/),
         checks: [
@@ -40,8 +40,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
             "no results say what was skipped and offer wider searches as rows",
             fn model ->
               assert_empty_state(model,
-                title: "No results for “limit_lable”.",
-                description: "Ignored and hidden files were skipped.",
+                title: "No results in 9 files for “limit_lable”.",
                 actions: [
                   {"-- -u", "Search ignored files too"},
                   {"--hidden", "Search hidden files too"},
@@ -53,7 +52,43 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
           Check.new(
             "the prompt keeps the keyboard, so typing edits the query",
             &assert_focus(&1, :picker)
-          )
+          ),
+          Check.new("the editable query, scope and guidance are in the offered model", fn model ->
+            assert model.ui.picker.query == "limit_lable"
+
+            assert model.ui.picker.empty.why =~
+                     "Ignored and hidden files were skipped.\nKeep typing to change the query."
+
+            assert model.ui.picker.empty.why =~ "Root: /"
+            refute model.ui.picker.list_keys?
+            model
+          end)
+        ]
+      ),
+      Entry.built("search.project",
+        start: [
+          directory_workspace: true,
+          project_search_result:
+            {[
+               %{
+                 file: "lib/ledger/search/project_search.ex",
+                 line: 244,
+                 col: 6,
+                 text: "def parse_rg_json_line(line) do"
+               }
+             ], :visible, 9}
+        ],
+        reach: "1 SPC s p parse_rg_json_line ↩",
+        recognize: fn model ->
+          picker = model.ui.picker
+          picker.visible? and picker.title =~ ~r/search project/i and picker.filtered_count > 0
+        end,
+        checks: [
+          Check.new("ordinary matches keep the editable project search query", fn model ->
+            assert model.ui.picker.query == "parse_rg_json_line"
+            assert model.ui.picker.filtered_count == 1
+            assert_focus(model, :picker)
+          end)
         ]
       ),
       Entry.built("search.quickfix",
