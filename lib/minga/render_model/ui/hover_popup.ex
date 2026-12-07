@@ -15,6 +15,9 @@ defmodule Minga.RenderModel.UI.HoverPopup do
           offer_id: pos_integer() | nil,
           actions?: boolean(),
           focus_document?: boolean(),
+          copy_document?: boolean(),
+          close_document?: boolean(),
+          document_links?: boolean(),
           open_label: String.t() | nil,
           open_key: String.t() | nil
         }
@@ -28,6 +31,9 @@ defmodule Minga.RenderModel.UI.HoverPopup do
             offer_id: nil,
             actions?: false,
             focus_document?: false,
+            copy_document?: false,
+            close_document?: false,
+            document_links?: false,
             open_label: nil,
             open_key: nil
 end

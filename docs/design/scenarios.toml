@@ -2753,8 +2753,8 @@ transient = true
 exits = [
   { key = "j / k, ⌃D / ⌃U", click = "scroll", to = "code.hover.focused" },
   { key = "TAB ↩", click = "a link", to = "edit.plain", note = "opens the selected documentation link and returns editor focus" },
-  { key = "y", click = "", to = "code.hover.focused", keyboard_only = "copies the docs" },
-  { key = "q", click = "", to = "edit.plain", keyboard_only = "esc does the same" },
+  { key = "y", click = "Copy", to = "code.hover.focused", note = "copies the complete document" },
+  { key = "q", click = "Close", to = "edit.plain", note = "esc does the same" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
 
@@ -2773,6 +2773,7 @@ exits = [
   { key = "↩", click = "Open conversation", to = "minga.conversation" },
   { key = "esc", click = "move the pointer away", to = "minga.review.in_file" },
 ]
+notes = "The short attribution card fits its authored text and actions rather than taking the maximum documentation width."
 
 [[scenario]]
 id = "chrome.tooltip"

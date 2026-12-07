@@ -1473,7 +1473,7 @@ Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` 
 
 Git Status Copy Path sends `execute_command("copy_git_path:<panel_id>:<section>:<path>")`. The first two fields are decimal integers and the remainder is the exact offered path, which may contain colons. The editor verifies the row against the installed panel before copying through the same general clipboard owner.
 
-`hover_focus` requires a nonzero offer ID and no trailing bytes. The BEAM ignores it if the offer has been replaced or its source is no longer current. `hover_open_action` is unchanged: action `0` opens the target, `1` opens the Act menu, and `2` or higher activates the named documentation link.
+`hover_focus` requires a nonzero offer ID and no trailing bytes. The BEAM ignores it if the offer has been replaced or its source is no longer current. `hover_open_action` action `0` opens the target, `1` opens the Act menu, `2` through `65532` activate the named documentation link, and `65533`, `65534`, `65535` focus, copy, and close the exact document respectively.
 
 `semantic_item_activate` surfaces are `1 = completion`, `2 = picker`, `3 = file_tree`, `4 = command_completion`, `5 = timeline`, and `6 = review`. Completion and command-completion intent `1` accepts the item. Picker intents are `1 = activate item`, `2 = activate action`, and `3 = dismiss`. Dismissal sends the visible picker's activation generation and an empty item ID. A stale dismissal cannot close a replacement picker. File-tree intents are `1 = primary`, `2 = toggle`, `3 = open in split`, `4 = delete`, `5 = rename`, `6 = duplicate`, `7 = new file`, and `8 = new folder`. Creation names the parent entry; an empty ID means the project root, not the cursor entry. Timeline intent `1` navigates to the named entry; intent `2` reviews the exact offered full file path. Review intents are `1 = back to chat` and `2 = review latest`. Review uses the opaque item ID and generation from status section 0x10, bound to the shell registration, workspace/session, tab, pane incarnation and selected source. Refresh is offered only while stale.
 
@@ -1699,11 +1699,11 @@ Optional action metadata for the visible hover. The content stays in `gui_hover_
 opcode(1) + payload_len(2) + valid(1) + offer_id(8) + flags(1) + open_label(string16) + open_key(string16)
 ```
 
-When `valid` is `0`, the payload is only `valid(1)` and the frontend clears the footer. When `valid` is `1`, flag `0x01` offers **Actions** (`g.`, opens the act menu), and flag `0x02` offers macOS **Focus** (`K`, reveals the rest of the documentation). The BEAM omits `0x02` if the hover is already focused or has no fuller document. Go ignores `0x02` and retains its existing document click.
+When `valid` is `0`, the payload is only `valid(1)` and the frontend clears the footer. When `valid` is `1`, flag `0x01` offers **Actions** (`g.`), `0x02` offers **Focus** (`K`), `0x04` offers **Copy** (`y`), `0x08` offers **Close** (`q` or Escape), and `0x10` indicates that Tab and Return navigate actual documentation links. Focus is omitted once focused or when there is no fuller document.
 
-`open_label` and `open_key` are the direct Open action's verb and shortcut, sent as empty strings when absent. Frontends display them as sent. Open, Actions, and inline links send the drawn offer ID and action ID: `0` for Open, `1` for Actions, or the link's ID. **Focus** sends only the drawn offer ID through `hover_focus` (0x7E). The BEAM refuses activations for a different offer and resolves IDs to validated documentation URLs or captured typed modeline targets. An inline-only document sends a valid offer with flags zero and empty footer strings. Wrapped fragments of one fact carry the same ID; each fact is one keyboard stop. Neither URL nor command destinations are sent to clients.
+`open_label` and `open_key` are the direct Open action's verb and shortcut, sent as empty strings when absent. Frontends display them as sent. Footer actions and inline links send the drawn offer ID and action ID. **Focus** may also use `hover_focus` (0x7E). The BEAM refuses activations for a different offer and resolves IDs to validated documentation URLs or captured typed modeline targets. An inline-only document sends a valid offer with flags zero and empty footer strings. Wrapped fragments of one fact carry the same ID; each fact is one keyboard stop. Neither URL nor command destinations are sent to clients.
 
-Hover segment styles `14` (link) and `15` (selected link) insert `link_action_id(2)` before the segment's text. Link IDs start at `2`.
+Hover segment styles `14` (link) and `15` (selected link) insert `link_action_id(2)` before the segment's text. Link IDs range from `2` to `65532`.
 
 ### 0xAA: gui_focus_owner
 

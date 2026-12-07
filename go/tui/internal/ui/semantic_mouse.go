@@ -1114,6 +1114,15 @@ func (m Model) presentedHoverHandler() (func(tea.MouseClickMsg), uint64) {
 	if action.Actions {
 		appendHit(1, m.zones.Get(zoneIDHoverAction(action.Offer, 1)))
 	}
+	if action.FocusDocument {
+		appendHit(protocol.HoverActionFocus, m.zones.Get(zoneIDHoverAction(action.Offer, protocol.HoverActionFocus)))
+	}
+	if action.CopyDocument {
+		appendHit(protocol.HoverActionCopy, m.zones.Get(zoneIDHoverAction(action.Offer, protocol.HoverActionCopy)))
+	}
+	if action.CloseDocument {
+		appendHit(protocol.HoverActionClose, m.zones.Get(zoneIDHoverAction(action.Offer, protocol.HoverActionClose)))
+	}
 	hover, _ := m.hoverPopup()
 	offset := min(int(hover.ScrollOffset), len(hover.Lines))
 	for row, line := range hover.Lines[offset:] {
@@ -1123,12 +1132,16 @@ func (m Model) presentedHoverHandler() (func(tea.MouseClickMsg), uint64) {
 			}
 		}
 	}
-	if len(hits) == 0 {
+	box, _ := m.surfaceScreenRect(surfaceIDHoverPopup)
+	if len(hits) == 0 && !action.FocusDocument {
 		return nil, 0
 	}
 	var stamp maphash.Hash
 	stamp.SetSeed(hoverHitSeed)
 	maphash.WriteComparable(&stamp, action.Offer)
+	if action.FocusDocument {
+		maphash.WriteComparable(&stamp, box)
+	}
 	for _, hit := range hits {
 		maphash.WriteComparable(&stamp, hit)
 	}
@@ -1140,6 +1153,10 @@ func (m Model) presentedHoverHandler() (func(tea.MouseClickMsg), uint64) {
 				claim.packet = protocol.EncodeGUIHoverOpenAction(offer, hit.action)
 				return
 			}
+		}
+		if action.FocusDocument && box.Contains(click.X, click.Y) {
+			claim.claimed = true
+			claim.packet = protocol.EncodeGUIHoverOpenAction(offer, protocol.HoverActionFocus)
 		}
 	}, stamp.Sum64()
 }

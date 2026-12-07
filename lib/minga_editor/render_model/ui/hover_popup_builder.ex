@@ -36,6 +36,9 @@ defmodule MingaEditor.RenderModel.UI.HoverPopupBuilder do
         ),
       actions?: popup.code_source != nil,
       focus_document?: EditorHoverPopup.can_focus_document?(popup),
+      copy_document?: EditorHoverPopup.can_copy_document?(popup),
+      close_document?: popup.focused and popup.code_source != nil,
+      document_links?: popup.focused and popup.code_source != nil and tuple_size(popup.links) > 0,
       open_label: EditorHoverPopup.open_action_label(popup.open_action),
       open_key: EditorHoverPopup.open_action_key(popup)
     }

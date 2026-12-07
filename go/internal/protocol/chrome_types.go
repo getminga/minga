@@ -293,11 +293,21 @@ type HoverPopup struct {
 // HoverAction is the footer of the visible hover offer. OpenLabel is the Open action's verb and OpenKey the key
 // that runs it, empty when no key does.
 type HoverAction struct {
-	Offer     uint64
-	Actions   bool
-	OpenLabel string
-	OpenKey   string
+	Offer         uint64
+	Actions       bool
+	FocusDocument bool
+	CopyDocument  bool
+	CloseDocument bool
+	DocumentLinks bool
+	OpenLabel     string
+	OpenKey       string
 }
+
+const (
+	HoverActionFocus uint16 = 65533
+	HoverActionCopy  uint16 = 65534
+	HoverActionClose uint16 = 65535
+)
 
 type SignatureHelp struct {
 	Visible         bool
@@ -873,6 +883,7 @@ type EmptyStateItem struct {
 }
 
 type RichLine struct {
+	LineType byte
 	Segments []RichSegment
 }
 
