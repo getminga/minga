@@ -96,6 +96,27 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     assert prompt(ctx) == ""
   end
 
+  test "a known image type Minga cannot send inserts nothing and says why", %{
+    editor_ctx: ctx,
+    dir: dir
+  } do
+    bmp = Path.join(dir, "notes.bmp")
+    File.write!(bmp, "BM......")
+    good = write_png(dir, "fine.png")
+
+    paste(ctx, "#{good} #{bmp}")
+
+    wait_until(ctx, fn _state -> minibuffer(ctx) =~ "Not attached" end,
+      message: "expected the refusal notice"
+    )
+
+    assert minibuffer(ctx) =~ "Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image"
+    # One line per file, in paste order.
+    assert_logged(:warning, "Not attached: #{good}, because another file in the same paste")
+    assert_logged(:warning, "Not attached: #{bmp} isn't a PNG, JPEG, GIF or WebP image")
+    assert prompt(ctx) == ""
+  end
+
   test "a path that names no file stays ordinary pasted text", %{editor_ctx: ctx, dir: dir} do
     missing = Path.join(dir, "missing.png")
     paste(ctx, missing)
@@ -199,6 +220,63 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     ui = editor_state(ctx).workspace.agent_ui
     remembered = PromptBuffer.save_to_history(ui).panel.prompt_history
     assert remembered == ["see [Image 1] "]
+  end
+
+  test "a saved draft restores its markers and images", %{editor_ctx: ctx, dir: dir} do
+    send_keys_sync(ctx, "see ")
+    paste(ctx, write_png(dir, "a.png"))
+    await_markers(ctx, 1)
+
+    ui = editor_state(ctx).workspace.agent_ui
+    assert {:ok, draft} = PromptBuffer.draft_snapshot(ui, [])
+    assert {:ok, encoded} = MingaAgent.DraftSnapshot.encode(draft)
+    assert {:ok, decoded} = MingaAgent.DraftSnapshot.decode(encoded)
+
+    fresh = %UIState{}
+    assert {:ok, restored} = PromptBuffer.restore_draft(fresh, decoded)
+    text = PromptBuffer.input_text(restored)
+    assert text == prompt(ctx)
+    assert DraftImages.labelled(restored.panel.draft_images, text) == "see [Image 1] "
+
+    # The next image in the restored draft is Image 2, never a reused number.
+    assert DraftImages.upcoming_numbers(restored.panel.draft_images, 1) == [2]
+  end
+
+  test "a queued message keeps its images and shows their labels", %{
+    editor_ctx: ctx,
+    session: session,
+    dir: dir
+  } do
+    set_images(ctx, session, true)
+    :ok = Session.send_prompt(session, "start")
+    await_working(ctx)
+
+    send_keys_sync(ctx, "later ")
+    paste(ctx, write_png(dir, "a.png"))
+    await_markers(ctx, 1)
+    send_key_sync(ctx, 13, 0)
+
+    wait_until(ctx, fn _state -> match?({[], [_]}, Session.get_queued_messages(session)) end,
+      max_attempts: 500,
+      interval_ms: 20,
+      message: "expected the follow-up to be queued"
+    )
+
+    assert {[], [[label, image, _space]]} = Session.get_queued_messages(session)
+    assert %ReqLLM.Message.ContentPart{type: :text, text: "later [Image 1]"} = label
+    assert %ReqLLM.Message.ContentPart{type: :image, media_type: "image/png"} = image
+
+    Minga.Test.SessionSlowMockProvider.proceed(provider(session))
+
+    wait_until(
+      ctx,
+      fn _state ->
+        Enum.any?(Session.messages(session), &match?({:user, "later [Image 1] ", [_]}, &1))
+      end,
+      max_attempts: 500,
+      interval_ms: 20,
+      message: "expected the queued message to be sent with its image"
+    )
   end
 
   describe "sending" do
@@ -323,6 +401,23 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
 
     MingaEditor.State.Conversations.session(state)
   end
+
+  defp await_working(ctx) do
+    wait_until(
+      ctx,
+      fn state ->
+        agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+        agent.runtime.status in [:thinking, :tool_executing] and agent.queue_target != nil and
+          match?(%{request: {:ready, _, _}}, state.workspace.agent_ui.draft_save)
+      end,
+      max_attempts: 200,
+      message: "expected Minga to be working with a saved composer"
+    )
+  end
+
+  defp provider(session),
+    do: :sys.get_state(session).provider |> MingaAgent.Session.ProviderLifecycle.pid()
 
   defp configure_model(%{editor: editor}) do
     :sys.replace_state(editor, fn state ->
