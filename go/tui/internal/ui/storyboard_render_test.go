@@ -139,6 +139,7 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 	const hint = "1 task needs you · SPC a a"
 	view := model.View()
 	resting := view.Content
+	restingFooter := ansi.Strip(model.footerLines()[0])
 	if strings.Contains(ansi.Strip(resting), hint) {
 		t.Fatal("the modeline hint was visible before pointer motion")
 	}
@@ -174,6 +175,11 @@ func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 			updated, _ = dwell.Update(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0}))
 			if updated.(Model).View().Content != resting {
 				t.Fatal("leaving the modeline did not restore the resting frame")
+			}
+			updated, _ = dwell.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEsc}))
+			cleared := updated.(Model)
+			if after := ansi.Strip(cleared.footerLines()[0]); cleared.modelineHover.valid || after != restingFooter {
+				t.Fatalf("Escape did not restore the resting modeline:\nbefore %q\nafter  %q", restingFooter, after)
 			}
 			return dwell
 		}

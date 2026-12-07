@@ -458,6 +458,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case presentedTaskReviewMore:
 		m.navigateTaskReviewMore(msg)
 	case tea.KeyPressMsg:
+		if msg.Code == tea.KeyEsc && msg.Mod == 0 {
+			m.modelineHover = modelineHover{}
+		}
 		component, _ := m.focusedComponent()
 		if component == "agent_queue" || component == "act_menu" {
 			if packet, ok := keyPacket(msg, m.latency.Stamp()); ok {
