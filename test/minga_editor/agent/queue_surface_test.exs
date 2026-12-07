@@ -139,6 +139,38 @@ defmodule MingaEditor.Agent.QueueSurfaceTest do
     end
   end
 
+  test "put back is offered only for the newest removal that can go beside the selection" do
+    origin = {1, self(), "saved"}
+    open = %QueueSurface{} |> QueueSurface.bind(origin) |> QueueSurface.open(:composer)
+    steer = %{row(1) | kind: :steering}
+    later = row(2)
+    newest = row(3)
+    older = %{row(4) | kind: :steering}
+
+    for {pending, removed, offered, position} <- [
+          {[later], [], nil, nil},
+          {[later], [newest, older], newest, {:after, {2, 1}}},
+          {[], [newest], newest, {:empty_queue, nil}},
+          {[steer], [newest], newest, {:empty_queue, {1, 1}}},
+          {[steer, later], [newest], nil, {:error, :different_queue}}
+        ] do
+      queue = QueueSurface.refresh(open, origin, %{pending: pending, removed: removed})
+      assert QueueSurface.restorable(queue) == offered
+
+      case {removed, position} do
+        {_, nil} ->
+          :ok
+
+        {[entry | _], {:error, reason}} ->
+          assert QueueSurface.restore_position(queue, :after, steer, entry) == {:error, reason}
+
+        {[entry | _], position} ->
+          assert QueueSurface.restore_position(queue, :after, QueueSurface.selected(queue), entry) ==
+                   {:ok, position}
+      end
+    end
+  end
+
   defp refresh(queue, origin, pending),
     do: QueueSurface.refresh(queue, origin, %{pending: pending, removed: []})
 

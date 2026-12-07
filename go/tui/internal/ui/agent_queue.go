@@ -14,6 +14,12 @@ import (
 
 const queueReturnToComposer = "queue_return_to_composer"
 
+// The selected message wraps so it can be recognised before it is removed or put back. A longer message ends in an ellipsis.
+const agentQueueSelectedMaxLines = 4
+
+// agentQueueSelectedMarker leads the selected message's first line, so the selection survives without colour.
+const agentQueueSelectedMarker = "›"
+
 // The BEAM owns the selected row. These are only local presentation facts.
 type agentQueueScroll struct {
 	first       int
@@ -30,10 +36,65 @@ type agentQueueViewport struct {
 	empty        []string
 	emptyActions int // first action's index in empty
 	items        int
+	pending      int
+	selected     int      // pending index of the expanded selected row, or -1
+	selectedText []string // the selected message and its attachments, one entry per line
 }
 
 func (v agentQueueViewport) bodyRows() int {
 	return v.box.Height - len(v.header)
+}
+
+type agentQueueLineKind uint8
+
+const (
+	agentQueueLinePending agentQueueLineKind = iota
+	agentQueueLineNote
+	agentQueueLineRemoved
+	agentQueueLineEmpty
+)
+
+// agentQueueLine names what one body line shows: the item's index in its list, and which of its lines this is.
+type agentQueueLine struct {
+	kind  agentQueueLineKind
+	index int
+	part  int
+}
+
+// extra is how many lines the expanded selected row adds beyond its first.
+func (v agentQueueViewport) extra() int {
+	if v.selected < 0 {
+		return 0
+	}
+	return max(len(v.selectedText)-1, 0)
+}
+
+// selectedLines is the body line range of the selected row, or -1, -1.
+func (v agentQueueViewport) selectedLines() (int, int) {
+	if v.selected < 0 {
+		return -1, -1
+	}
+	return v.selected, v.selected + v.extra()
+}
+
+func (v agentQueueViewport) line(index int) agentQueueLine {
+	if len(v.empty) != 0 {
+		return agentQueueLine{kind: agentQueueLineEmpty, index: index}
+	}
+	first, last := v.selectedLines()
+	switch {
+	case first >= 0 && index >= first && index <= last:
+		return agentQueueLine{kind: agentQueueLinePending, index: v.selected, part: index - first}
+	case first >= 0 && index > last && index < v.pending+v.extra():
+		return agentQueueLine{kind: agentQueueLinePending, index: index - v.extra()}
+	case index < v.pending+v.extra():
+		return agentQueueLine{kind: agentQueueLinePending, index: index}
+	}
+	index -= v.pending + v.extra()
+	if index < len(v.note) {
+		return agentQueueLine{kind: agentQueueLineNote, index: index}
+	}
+	return agentQueueLine{kind: agentQueueLineRemoved, index: index - len(v.note)}
 }
 
 func (m Model) agentQueue() generated.GuiAgentQueueFields {
@@ -123,7 +184,9 @@ func (m *Model) refreshAgentQueueViewport() {
 	rows := v.bodyRows()
 	first := m.queueScroll.first
 	if rows > 0 && (m.queueScroll.reveal || oldRows != rows) {
-		if index := agentQueueSelected(queue); index >= 0 {
+		if top, bottom := v.selectedLines(); top >= 0 {
+			first = clampInt(first, min(bottom-rows+1, top), top)
+		} else if index := agentQueueSelected(queue); index >= 0 {
 			first = clampInt(first, index-rows+1, index)
 		}
 		m.queueScroll.reveal = false
@@ -136,12 +199,16 @@ func (m *Model) refreshAgentQueueViewport() {
 }
 
 func (m Model) layoutAgentQueue(queue generated.GuiAgentQueueFields, width, available int) agentQueueViewport {
-	v := agentQueueViewport{box: uiRect{Width: width}, maxRows: available}
+	v := agentQueueViewport{box: uiRect{Width: width}, maxRows: available, pending: len(queue.Pending), selected: -1}
 	if queue.RemovedNote != "" {
 		room := max(width-2*agentQueueInset.cols(), 1)
 		v.note = wrapText(sanitizeTerminalText(queue.RemovedNote), room)
 	}
-	v.items = len(queue.Pending) + len(v.note) + len(queue.Removed)
+	if index := agentQueueSelected(queue); index >= 0 && queue.Focused != 0 {
+		v.selected = index
+		v.selectedText = agentQueueSelectedText(queue.Pending[index], width)
+	}
+	v.items = len(queue.Pending) + v.extra() + len(v.note) + len(queue.Removed)
 	if v.items == 0 && strings.TrimSpace(queue.Empty.Title) != "" {
 		p := m.palette()
 		colors := emptyListColors{
@@ -222,32 +289,95 @@ func (m Model) appendAgentQueue(lines []string) []string {
 	note := textBody.style(p).Inherit(base).Foreground(p.Text())
 	component, _ := m.focusedComponent()
 	for index := m.queueScroll.first; index < m.queueScroll.first+v.bodyRows(); index++ {
-		switch {
-		case len(v.empty) != 0:
+		line := v.line(index)
+		switch line.kind {
+		case agentQueueLineEmpty:
 			lines = append(lines, fitStyled(v.empty[index], v.box.Width))
-		case index < len(queue.Pending):
-			row := queue.Pending[index]
-			selected := row.ID == queue.SelectedID && queue.Focused != 0 && component == "agent_queue"
-			lines = append(lines, renderAgentQueueRow(row, v.box.Width, selected, false, p))
-		case index < len(queue.Pending)+len(v.note):
-			text := gap(agentQueueInset) + v.note[index-len(queue.Pending)]
+		case agentQueueLinePending:
+			row := queue.Pending[line.index]
+			if line.index == v.selected {
+				highlighted := queue.Focused != 0 && component == "agent_queue"
+				lines = append(lines, renderAgentQueueSelectedLine(row, v.selectedText[line.part], line.part, v.box.Width, highlighted, p))
+				continue
+			}
+			lines = append(lines, renderAgentQueueRow(row, v.box.Width, false, p))
+		case agentQueueLineNote:
+			text := gap(agentQueueInset) + v.note[line.index]
 			lines = append(lines, note.Render(fitStyled(text, v.box.Width)))
 		default:
-			row := queue.Removed[index-len(queue.Pending)-len(v.note)]
-			lines = append(lines, renderAgentQueueRow(row, v.box.Width, false, true, p))
+			lines = append(lines, renderAgentQueueRow(queue.Removed[line.index], v.box.Width, true, p))
 		}
 	}
 	return lines
 }
 
-func renderAgentQueueRow(row generated.AgentQueueRow, width int, selected, removed bool, p palette) string {
+// agentQueueRowLead is the inset, label and gap before a row's text, as plain cells.
+func agentQueueRowLead(row generated.AgentQueueRow, width int) (inset, lead int) {
+	inset = agentQueueInset.cols()
+	if width <= inset {
+		inset = 0
+	}
+	return inset, inset + lipgloss.Width(sanitizeTerminalText(row.Label)) + agentQueueHintGap.cols()
+}
+
+// agentQueueAttachments names a message's attachments in words, so they read as part of the message.
+func agentQueueAttachments(count uint16) string {
+	switch count {
+	case 0:
+		return ""
+	case 1:
+		return "1 attachment"
+	default:
+		return strconv.Itoa(int(count)) + " attachments"
+	}
+}
+
+// agentQueueSelectedText wraps the selected message and its attachments under the row's text column.
+func agentQueueSelectedText(row generated.AgentQueueRow, width int) []string {
+	inset, lead := agentQueueRowLead(row, width)
+	room := max(width-lead-inset, 1)
+	text := sanitizeTerminalText(row.Preview)
+	if attachments := agentQueueAttachments(row.AttachmentCount); attachments != "" {
+		text += " · " + attachments
+	}
+	lines := wrapText(text, room)
+	if len(lines) > agentQueueSelectedMaxLines {
+		lines = lines[:agentQueueSelectedMaxLines]
+		last := strings.TrimRight(lines[len(lines)-1], " ")
+		if ansi.StringWidth(last) < room {
+			last += "…"
+		} else {
+			last = ansi.Truncate(last, room, "…")
+		}
+		lines[len(lines)-1] = last
+	}
+	return lines
+}
+
+// renderAgentQueueSelectedLine draws one line of the selected message across the whole row, with the marker on its first line.
+func renderAgentQueueSelectedLine(row generated.AgentQueueRow, text string, part, width int, highlighted bool, p palette) string {
 	base := lipgloss.NewStyle().Background(p.SurfaceAlt()).ColorWhitespace(true)
 	ink := p.Text()
-	if selected {
+	if highlighted {
 		base = base.Background(ink)
 		ink = p.SurfaceAlt()
 	}
 	label := textBody.style(p).Inherit(base).Foreground(ink)
+	inset, lead := agentQueueRowLead(row, width)
+	prefix := strings.Repeat(" ", lead)
+	if part == 0 {
+		marker := ""
+		if markerWidth := lipgloss.Width(agentQueueSelectedMarker); inset >= markerWidth {
+			marker = agentQueueSelectedMarker + strings.Repeat(" ", inset-markerWidth)
+		}
+		prefix = marker + sanitizeTerminalText(row.Label) + gap(agentQueueHintGap)
+	}
+	return base.Render(fitStyled(label.Render(prefix+text), width))
+}
+
+func renderAgentQueueRow(row generated.AgentQueueRow, width int, removed bool, p palette) string {
+	base := lipgloss.NewStyle().Background(p.SurfaceAlt()).ColorWhitespace(true)
+	label := textBody.style(p).Inherit(base).Foreground(p.Text())
 	text := label.Strikethrough(removed)
 	inset := gap(agentQueueInset)
 	if width <= lipgloss.Width(inset) {
@@ -333,9 +463,10 @@ func (m Model) presentedAgentQueueHandler(layers []*lipgloss.Layer) func(tea.Mou
 		}
 		if offset := click.Y - v.box.Y - len(v.header); offset >= 0 {
 			index := first + offset
-			if index < len(queue.Pending) {
-				claim.packet = encode(generated.AgentQueueActionSelect, agentQueueRowRef(queue.Pending[index]), protocol.AgentQueueRowRef{})
-			} else if i := index - v.emptyActions; len(v.empty) != 0 && i >= 0 && i < len(queue.Empty.Actions) && queue.Empty.Actions[i].ID == queueReturnToComposer {
+			line := v.line(index)
+			if line.kind == agentQueueLinePending && line.index < len(queue.Pending) {
+				claim.packet = encode(generated.AgentQueueActionSelect, agentQueueRowRef(queue.Pending[line.index]), protocol.AgentQueueRowRef{})
+			} else if i := index - v.emptyActions; line.kind == agentQueueLineEmpty && i >= 0 && i < len(queue.Empty.Actions) && queue.Empty.Actions[i].ID == queueReturnToComposer {
 				claim.packet = encode(generated.AgentQueueActionComposer, protocol.AgentQueueRowRef{}, protocol.AgentQueueRowRef{})
 			}
 		}

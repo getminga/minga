@@ -286,31 +286,14 @@ defmodule MingaEditor.Agent.QueueWorkflow do
           QueuedInputSummary.t() | nil,
           QueuedInputSummary.t()
         ) :: State.t()
-  defp paste_from(state, %{origin: origin, contents: %{pending: pending}}, side, row, entry) do
-    case pasting_position(entry.kind, pending, side, row) do
+  defp paste_from(state, %{origin: origin} = queue, side, row, entry) do
+    case QueueSurface.restore_position(queue, side, row, entry) do
       {:ok, position} ->
         change(state, origin, {:place_queued_input, entry.identity, {:removed, position}})
 
       {:error, reason} ->
         refuse(state, reason)
     end
-  end
-
-  @spec pasting_position(
-          TurnExecution.prompt_kind(),
-          [QueuedInputSummary.t()],
-          :before | :after,
-          QueuedInputSummary.t() | nil
-        ) :: {:ok, TurnExecution.restore_position()} | {:error, :different_queue}
-  defp pasting_position(kind, _pending, side, %QueuedInputSummary{kind: kind, identity: identity}),
-       do: {:ok, {side, identity}}
-
-  defp pasting_position(_kind, _pending, _side, nil), do: {:ok, {:empty_queue, nil}}
-
-  defp pasting_position(kind, pending, _side, %QueuedInputSummary{identity: identity}) do
-    if Enum.any?(pending, &(&1.kind == kind)),
-      do: {:error, :different_queue},
-      else: {:ok, {:empty_queue, identity}}
   end
 
   @spec edit_message(State.t(), origin(), QueuedInputSummary.identity()) :: State.t()

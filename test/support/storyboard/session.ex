@@ -21,6 +21,7 @@ defmodule Minga.Test.Storyboard.Session do
   alias Minga.Test.StubServer
   alias Minga.Test.TempDir
   alias MingaEditor.Agent.{Activity, UIState}
+  alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry, as: TaskEntry
@@ -92,6 +93,8 @@ defmodule Minga.Test.Storyboard.Session do
           | {:subagent_started, String.t()}
           | {:tasks_row, String.t(), String.t()}
           | {:picker_item, String.t()}
+          | {:queue_row, String.t()}
+          | {:queue_hint, Minga.RenderModel.UI.Queue.action()}
 
   @doc """
   Starts a headless editor at the factory's cold start.
@@ -1831,7 +1834,8 @@ defmodule Minga.Test.Storyboard.Session do
           TaskReviewWorkflow.pending?(state) or
           EffectScheduler.active?(scheduler, ActMenuReviewDiff) or
           EffectScheduler.active?(scheduler, RejectWorkflow) or
-          EffectScheduler.active?(scheduler, MatchEffect)
+          EffectScheduler.active?(scheduler, MatchEffect) or
+          EffectScheduler.active?(scheduler, QueueWorkflow)
 
       send(owner, {ref, pending?})
       state
@@ -1948,6 +1952,52 @@ defmodule Minga.Test.Storyboard.Session do
       nil ->
         raise ExUnit.AssertionError, message: "No offered picker row #{inspect(label)}"
     end
+  end
+
+  # A queue row or hint click carries the conversation and the row revisions the frontend drew, as the TUI and macOS do.
+  def click(%__MODULE__{} = session, {:queue_row, preview}) do
+    queue = displayed_queue!(session)
+
+    case Enum.find(queue.pending, &(&1.preview == preview)) do
+      %{id: id, revision: revision} ->
+        click(session, queue_action(queue, :select, {id, revision}, nil))
+
+      nil ->
+        raise ExUnit.AssertionError, message: "No displayed queued row #{inspect(preview)}"
+    end
+  end
+
+  def click(%__MODULE__{} = session, {:queue_hint, action}) do
+    queue = displayed_queue!(session)
+
+    unless List.keymember?(queue.hints, action, 2) do
+      raise ExUnit.AssertionError, message: "No displayed queue hint for #{inspect(action)}"
+    end
+
+    selected =
+      Enum.find_value(queue.pending, fn row ->
+        if row.id == queue.selected_id, do: {row.id, row.revision}
+      end)
+
+    removed =
+      case queue.removed do
+        [%{id: id, revision: revision} | _] -> {id, revision}
+        [] -> nil
+      end
+
+    action_click =
+      case action do
+        :close ->
+          queue_action(queue, :close, nil, nil)
+
+        paste when paste in [:paste_after, :paste_before] ->
+          queue_action(queue, paste, selected, removed)
+
+        row_action ->
+          queue_action(queue, row_action, selected, nil)
+      end
+
+    click(session, action_click)
   end
 
   def click(%__MODULE__{} = session, {:tasks_row, title, action}) do
@@ -2787,4 +2837,18 @@ defmodule Minga.Test.Storyboard.Session do
     File.write!(temporary, content)
     File.rename!(temporary, path)
   end
+
+  @spec displayed_queue!(t()) :: Minga.RenderModel.UI.Queue.t()
+  defp displayed_queue!(session) do
+    case model(session) do
+      %Model{ui: %{agent_queue: %{visible?: true} = queue}} -> queue
+      _hidden -> raise ExUnit.AssertionError, message: "The queue is not displayed"
+    end
+  end
+
+  @spec queue_action(Minga.RenderModel.UI.Queue.t(), atom(), term(), term()) :: click()
+  defp queue_action(queue, action, row, removed),
+    do:
+      {:gui_action,
+       {:agent_queue_action, {queue.workspace_id, queue.record_id}, action, row, removed}}
 end

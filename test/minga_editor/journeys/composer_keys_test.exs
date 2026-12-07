@@ -374,6 +374,57 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert Session.get_queued_messages(session) == {["steer"], ["later"]}
   end
 
+  test "after a stop, put back before and after restore the exact message and q returns to the unchanged composer",
+       %{editor_ctx: ctx, session: session} do
+    send_keys_async(ctx, "go")
+    send_key_sync(ctx, 13, @cmd)
+    await_working(ctx)
+    queue(ctx, "first")
+    queue(ctx, "second")
+    queue(ctx, "third")
+    send_keys_async(ctx, "draft")
+    send_key_sync(ctx, ?., @cmd)
+    assert Session.status(session) == :stopped
+    assert editor_state(ctx).workspace.agent_ui.panel.input_focused
+
+    send_keys_sync(ctx, "<Esc><SPC>aqq")
+    state = await_queue(ctx, ["first", "second", "third"], [])
+    assert FocusOwner.derive(state).surface == :queue
+    assert QueueSurface.restorable(state.workspace.agent_ui.queue) == nil
+
+    send_keys_sync(ctx, "jdd")
+
+    %{contents: %{removed: [removed]}} =
+      queue = await_queue(ctx, ["first", "third"], ["second"]).workspace.agent_ui.queue
+
+    assert QueueSurface.restorable(queue) == removed
+    assert %{preview: "third"} = QueueSurface.selected(queue)
+
+    send_keys_sync(ctx, "P")
+    state = await_queue(ctx, ["first", "second", "third"], [])
+    assert %{preview: "third"} = QueueSurface.selected(state.workspace.agent_ui.queue)
+
+    %{contents: %{pending: [_first, restored, _third]}} = state.workspace.agent_ui.queue
+    {id, revision} = removed.identity
+    assert restored.identity == {id, revision + 1}
+
+    send_keys_sync(ctx, "kkdd")
+    await_queue(ctx, ["second", "third"], ["first"])
+    send_keys_sync(ctx, "jp")
+    await_queue(ctx, ["second", "third", "first"], [])
+
+    assert Session.get_queued_messages(session) == {[], ["second", "third", "first"]}
+    assert Session.status(session) == :stopped
+    assert user_messages(session) == ["go"]
+
+    send_keys_sync(ctx, "q")
+    state = editor_state(ctx)
+    assert FocusOwner.derive(state).surface == :agent
+    assert state.workspace.agent_ui.panel.input_focused
+    assert prompt(ctx) == "draft"
+    assert Session.status(session) == :stopped
+  end
+
   for {label, stop} <- [{"SPC a s", "<Esc><Esc><SPC>as"}, {"Cmd+.", :cmd_period}] do
     @tag :rendered
     test "#{label} stops, keeps the queue and the draft, and the modeline says Minga stopped", %{
