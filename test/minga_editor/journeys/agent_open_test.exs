@@ -72,7 +72,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   test "submitting the New task goal opens the named conversation beside source", %{tmp_dir: dir} do
     ctx = open_editor(dir)
 
-    send_keys_sync(ctx, "<SPC>anRead README")
+    send_keys_sync(ctx, "<SPC>atRead README")
     submit_new_task(ctx)
 
     assert %{visible?: true, lifecycle: :conversation, title: "Read README"} =
@@ -83,7 +83,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     tmp_dir: dir
   } do
     ctx = open_editor(dir)
-    send_keys_sync(ctx, "<SPC>an")
+    send_keys_sync(ctx, "<SPC>at")
 
     assert MingaEditor.MinibufferData.from_state(editor_state(ctx)).context ==
              "No context attached"
@@ -93,7 +93,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     send_keys_sync(ctx, "<Esc>")
 
     Buffer.insert_text(ctx.buffer, String.duplicate("x", 32_769))
-    send_keys_sync(ctx, "0V<SPC>anExplain")
+    send_keys_sync(ctx, "0V<SPC>atExplain")
     assert MingaEditor.MinibufferData.from_state(editor_state(ctx)).context =~ "exceeds 32 KiB"
     submit_new_task(ctx)
 
@@ -109,7 +109,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     ctx = open_editor(dir)
     secret_tail = "private captured tail"
     Buffer.insert_text(ctx.buffer, String.duplicate("x", 600) <> secret_tail)
-    send_keys_sync(ctx, "0V<SPC>anExplain")
+    send_keys_sync(ctx, "0V<SPC>atExplain")
     {:prompt, %{prompt_ui: before}} = editor_state(ctx).shell_runtime.state.modal
     assert [{_, {_, _, _, captured}}] = before.context.offers
     assert captured =~ secret_tail
@@ -147,7 +147,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert {:ok, snapshot} = MingaEditor.Agent.SelectionAttachment.capture(before)
     assert elem(snapshot, 3) == "UNSAVED"
 
-    send_keys_sync(ctx, "<SPC>anExplain")
+    send_keys_sync(ctx, "<SPC>atExplain")
     opened = editor_state(ctx)
     {:prompt, %{prompt_ui: prompt}} = opened.shell_runtime.state.modal
     assert prompt.text == "Explain"
@@ -176,7 +176,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   test "New Task inspection uses captured bytes, and removal and old offers cannot change a reopened prompt",
        %{tmp_dir: dir} do
     ctx = open_editor(dir)
-    send_keys_sync(ctx, "iUNSAVED<Esc>0vllllll<SPC>anExplain")
+    send_keys_sync(ctx, "iUNSAVED<Esc>0vllllll<SPC>atExplain")
     {:prompt, %{prompt_ui: original}} = editor_state(ctx).shell_runtime.state.modal
     [{first, snapshot}] = original.context.offers
     opening = original.context.opening
@@ -222,7 +222,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert removed.context.offers == [{first, snapshot}]
     assert removed.generation != attached.generation
 
-    send_keys_sync(ctx, "<Esc><SPC>an")
+    send_keys_sync(ctx, "<Esc><SPC>at")
     reopened = editor_state(ctx)
     assert MingaEditor.UI.Prompt.NewTask.attach(reopened, opening, snapshot) == reopened
     assert MingaEditor.PromptUI.activate(reopened, removed.generation, "Start") == reopened
@@ -233,7 +233,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   test "New task shows each admitted snapshot as a chip and Start sends only the ones still shown",
        %{tmp_dir: dir} do
     ctx = open_editor(dir)
-    send_keys_sync(ctx, "iUNSAVED<Esc>0vllllll<SPC>anExplain@")
+    send_keys_sync(ctx, "iUNSAVED<Esc>0vllllll<SPC>atExplain@")
     choose_attachment(ctx, &(&1.label == "Attach current buffer"))
 
     {:prompt, %{prompt_ui: attached}} = editor_state(ctx).shell_runtime.state.modal
@@ -305,7 +305,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     ctx = open_editor(dir, project_server: project)
 
     Buffer.insert_text(ctx.buffer, String.duplicate("x", 100) <> selection_tail)
-    send_keys_sync(ctx, "0V<SPC>anExplain@")
+    send_keys_sync(ctx, "0V<SPC>atExplain@")
     await_picker_fetch(ctx)
     state = editor_state(ctx)
     assert {:picker, payload} = state.shell_runtime.state.modal
@@ -389,7 +389,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     ctx = open_editor(dir)
     marker = "PRIVATE_ACTIVE_SCHEDULER_ATTACHMENT_TAIL"
     Buffer.insert_text(ctx.buffer, String.duplicate("x", 100) <> marker)
-    send_keys_sync(ctx, "0V<SPC>anExplain@")
+    send_keys_sync(ctx, "0V<SPC>atExplain@")
     await_picker_fetch(ctx)
     state = editor_state(ctx)
     picker = modal_picker!(ctx).picker_ui
@@ -568,7 +568,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
   test "Sessions opens the selected live conversation and its exact draft", %{tmp_dir: dir} do
     ctx = open_editor(dir)
-    send_keys_sync(ctx, "<SPC>anAlpha goal")
+    send_keys_sync(ctx, "<SPC>atAlpha goal")
     submit_new_task(ctx)
     await_conversation(ctx, title: "Alpha goal")
     send_keys_sync(ctx, "iarrival draft<Esc>")
@@ -577,7 +577,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     record = Conversations.focused_id(alpha)
     session = Conversations.session(alpha)
 
-    send_keys_sync(ctx, "<Esc>q<SPC>anBeta goal")
+    send_keys_sync(ctx, "<Esc>q<SPC>atBeta goal")
     submit_new_task(ctx)
     await_conversation(ctx, title: "Beta goal")
     send_keys_sync(ctx, "isecond draft<Esc>")

@@ -68,6 +68,30 @@ struct TaskReviewPaneTests {
         #expect(row.byteRange(columns: 2..<4) == 3..<6)
     }
 
+    @Test("A Review pane on the last grid row or column reaches the surface edge at the spaced row pitch",
+          arguments: [
+              // #5308: the old bottom drawer, rows 23 to 32 across all 150 columns.
+              (GUICellRect(row: 23, col: 0, width: 150, height: 10), true),
+              // The sidebar beside the file: column 0, from the top row down to the modeline.
+              (GUICellRect(row: 0, col: 0, width: 60, height: 33), false),
+          ])
+    func lastRowAndColumnReachSurfaceEdge(rect: GUICellRect, lastColumn: Bool) throws {
+        // A 150 x 33 grid at line spacing 1.2. Projecting the cell rect at the unspaced cell height left a pane
+        // rows short of the modeline, and the fitted grid's width left it columns short of the right edge.
+        let placement = ConversationPaneGeometry(cellWidth: 7.8, rowPitch: 19.2, columns: 150, rows: 33,
+                                                 verticalSeparators: [.init(col: 60, startRow: 0, endRow: 32)])
+        let viewport = CGSize(width: 1200, height: 633.5)
+        let document = try #require(Wire.TaskReviewDocument(update: update(), previous: nil))
+        let pane = TaskReviewPane(document: document, content: try windowContent(anchor: 0, rect: rect))
+
+        let frame = try #require(pane.frame(in: placement, viewport: viewport, displayScale: 2))
+
+        #expect(frame.minX == 0)
+        #expect(frame.minY == CGFloat(rect.row) * 19.2)
+        #expect(frame.maxX == (lastColumn ? viewport.width : CGFloat(rect.width) * 7.8))
+        #expect(abs(frame.maxY - viewport.height) < 0.001)
+    }
+
     @Test("Uncommitted and rejected Review replacements do not leak into the mounted pane")
     func atomicCommit() throws {
         let gui = GUIState()
@@ -246,7 +270,7 @@ struct TaskReviewPaneTests {
             ])
         }
         let show = action(3, key: "SPC a a", label: " Show tasks", primary: true)
-        let create = action(4, key: "SPC a n", label: " New task", primary: false)
+        let create = action(4, key: "SPC a t", label: " New task", primary: false)
         let why = "Minga’s changes appear here when a task finishes or asks you to look."
         let nodes = [
             Node(id: "header", parentID: "", kind: .header, line: 0xFFFFFFF0, flags: 0, fields: [
@@ -272,7 +296,7 @@ struct TaskReviewPaneTests {
         // nonzero offer identity despite having no selected change.
         let review = Wire.TaskReview(windowID: 7, generation: 1, offer: 101,
             selectedLine: nil, closedGroups: [], replaceNodes: true, nodes: nodes)
-        let texts = ["  Nothing to review.", "  " + why, "", "SPC a a Show tasks", "SPC a n New task"]
+        let texts = ["  Nothing to review.", "  " + why, "", "SPC a a Show tasks", "SPC a t New task"]
         let content = try windowContent(anchor: 0, resident: true, texts: texts, cursorVisible: false)
         let count = UInt32(texts.count)
         func semantics(row: UInt32, revision: UInt32, eligible: Bool = true) -> GUIResidentSemanticsUpdate {
@@ -331,7 +355,7 @@ struct TaskReviewPaneTests {
         #expect(paneFrame.height == 160)
         #expect(header.height == TaskReviewFit.rowPitch)
         let selected = try #require(parts.first { $0.name == "review.emptySelection" })
-        for (node, key, label) in [(show, "SPC a a", " Show tasks"), (create, "SPC a n", " New task")] {
+        for (node, key, label) in [(show, "SPC a a", " Show tasks"), (create, "SPC a t", " New task")] {
             let keyPart = try #require(parts.first { $0.text == key })
             let labelPart = try #require(parts.first { $0.text == label })
             #expect(keyPart.frame.width > 0 && labelPart.frame.width > 0)
@@ -433,11 +457,11 @@ struct TaskReviewPaneTests {
 
     private func windowContent(anchor: UInt32, hidden: HiddenRowRanges = .empty, resident: Bool = false,
                                texts: [String] = ["aé中", "@@ 1", "lib/b.ex"],
-                               cursorVisible: Bool = true) throws -> GUIWindowContent {
-        let rect = GUICellRect(row: 0, col: 0, width: 30, height: 12)
+                               cursorVisible: Bool = true,
+                               rect: GUICellRect = GUICellRect(row: 0, col: 0, width: 30, height: 12)) throws -> GUIWindowContent {
         let count = UInt32(texts.count)
         let geometry = GUIPaneGeometry(windowId: 7, totalRect: rect, contentRect: rect, textRect: rect,
-            gutterRect: .init(row: 0, col: 0, width: 0, height: 12), clipRect: rect,
+            gutterRect: .init(row: rect.row, col: rect.col, width: 0, height: rect.height), clipRect: rect,
             viewport: .init(top: anchor, left: 0, rows: UInt16(count), cols: 30, totalLines: count, visualRowOffset: 0, totalVisualRows: count),
             gutterMetrics: .init(lineNumberWidth: 0, signColWidth: 0), hitRegions: [])
         let scroll = GUIScrollPresentation(windowId: 7, resetRequired: false, anchorTop: anchor, anchorLeft: 0,

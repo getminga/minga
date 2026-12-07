@@ -576,7 +576,7 @@ func TestDecodeWhichKeyChromeDoesNotSwallowFollowingCommands(t *testing.T) {
 	packet = append(packet, string16("")...)
 	packet = append(packet, string16("SPC")...)
 	packet = append(packet, string8("a")...)
-	packet = append(packet, string16("Minga")...)
+	packet = append(packet, string16("Agent")...)
 	packet = append(packet, string16("SPC a")...)
 	packet = append(packet, string16("· 1 needs you")...)
 	packet = append(packet, WhichKeyCountNeedsYou)
@@ -605,7 +605,7 @@ func TestDecodeWhichKeyChromeDoesNotSwallowFollowingCommands(t *testing.T) {
 	if !which.Visible || which.Path != "SPC a" || which.Count != "· 1 needs you" || which.CountTone != WhichKeyCountNeedsYou || len(which.Breadcrumb) != 2 || len(which.Hints) != 1 || len(which.Entries) != 1 {
 		t.Fatalf("which-key decoded incorrectly: %+v", which)
 	}
-	if crumb := which.Breadcrumb[1]; crumb.Key != "a" || crumb.Label != "Minga" || crumb.Path != "SPC a" {
+	if crumb := which.Breadcrumb[1]; crumb.Key != "a" || crumb.Label != "Agent" || crumb.Path != "SPC a" {
 		t.Fatalf("which-key crumb decoded incorrectly: %+v", crumb)
 	}
 	if got := which.Entries[0]; got.Kind != 1 || got.Key != "q" || got.Codepoint != 'q' || got.Label != "Queue ›" || got.Section != "Conversation" || got.Count != "· 2 errors" || got.CountTone != WhichKeyCountError || got.PlatformKey != "⌘." {

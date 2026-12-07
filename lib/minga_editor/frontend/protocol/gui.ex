@@ -1422,6 +1422,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp decode_approval_decision(2), do: {:ok, :approve_session}
   defp decode_approval_decision(3), do: {:ok, :approve_turn}
   defp decode_approval_decision(4), do: {:ok, :reject}
+  defp decode_approval_decision(5), do: {:ok, :approve_rule_session}
+  defp decode_approval_decision(6), do: {:ok, :approve_rule_project}
   defp decode_approval_decision(_unknown), do: :error
 
   @spec decode_semantic_surface(non_neg_integer()) :: {:ok, atom()} | :error
@@ -1431,6 +1433,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp decode_semantic_surface(4), do: {:ok, :command_completion}
   defp decode_semantic_surface(5), do: {:ok, :timeline}
   defp decode_semantic_surface(6), do: {:ok, :review}
+  defp decode_semantic_surface(7), do: {:ok, :agent_prompt_completion}
   defp decode_semantic_surface(_surface), do: :error
 
   @spec decode_semantic_intent(atom(), non_neg_integer()) :: {:ok, atom()} | :error
@@ -1452,6 +1455,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp decode_semantic_intent(:review, 2), do: {:ok, :review_file}
   defp decode_semantic_intent(:review, 3), do: {:ok, :keep_mine}
   defp decode_semantic_intent(:review, 4), do: {:ok, :use_agent_version}
+  defp decode_semantic_intent(:agent_prompt_completion, 1), do: {:ok, :accept}
   defp decode_semantic_intent(_surface, _intent), do: :error
 
   @spec decode_file_dialog_result(

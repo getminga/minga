@@ -193,7 +193,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     test "the notice headline is the lifecycle's own and the draft note names the bound new-session key" do
       session = fake_session_pid()
       request = StartRequest.default()
-      saved = "Your draft is saved. SPC a S n starts a new session."
+      saved = "Your draft is saved. SPC a n starts a new session."
 
       for editing_model <- [:vim, :cua],
           {lifecycle, headline, note} <- [
@@ -304,6 +304,106 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
            ] = summaries
 
     refute {:user, "hidden"} in Enum.map(summaries, fn {_id, type, text} -> {type, text} end)
+  end
+
+  describe "prompt completion" do
+    defp completion(comp) do
+      session = fake_session_pid()
+      panel = %{synced_panel([]) | mention_completion: comp}
+      context(session, panel) |> AgentChatBuilder.build() |> Map.fetch!(:prompt_completion)
+    end
+
+    defp mention(paths, selected),
+      do: %{
+        prefix: "",
+        all_files: paths,
+        candidates: paths,
+        selected: selected,
+        anchor_line: 0,
+        anchor_col: 0
+      }
+
+    test "a file mention sends at most eight rows that keep the selection in view" do
+      paths = for i <- 1..20, do: "lib/dir_#{i}/file_#{i}.ex"
+
+      first = completion(mention(paths, 0))
+      assert Enum.count(first.candidates) == 8
+      assert first.selected == 0
+      assert hd(first.candidates).id == "lib/dir_1/file_1.ex"
+
+      moved = completion(mention(paths, 12))
+      assert Enum.count(moved.candidates) == 8
+      assert Enum.at(moved.candidates, moved.selected).id == "lib/dir_13/file_13.ex"
+      assert moved.selected == 7
+    end
+
+    test "a file row leads with the file name and follows with its directory" do
+      [nested, root] =
+        completion(mention(["macos/Sources/Views/Agent/AgentPromptView.swift", "mix.exs"], 0)).candidates
+
+      assert nested.name == "AgentPromptView.swift"
+      assert nested.detail == "macos/Sources/Views/Agent"
+      assert nested.id == "macos/Sources/Views/Agent/AgentPromptView.swift"
+      assert {root.name, root.detail, root.id} == {"mix.exs", "", "mix.exs"}
+    end
+
+    test "rows carry why they ranked, folders end in a slash, and a cut-off list says how many more" do
+      alias MingaEditor.Agent.MentionCompletion
+      alias MingaEditor.Agent.MentionRanking.Signals
+
+      files = for i <- 1..30, do: "lib/f#{i}.ex"
+
+      signals = %Signals{
+        open: ["lib/f1.ex"],
+        touched: ["lib/f2.ex"],
+        edited: MapSet.new(["lib/f2.ex"]),
+        changed: MapSet.new(["lib/f3.ex"])
+      }
+
+      model =
+        files
+        |> MentionCompletion.new(signals, 0, 0)
+        |> MentionCompletion.update_prefix("f")
+        |> completion()
+
+      assert Enum.count(model.candidates) == 8
+      assert model.note == "+22 more"
+      tags = Map.new(model.candidates, &{&1.id, &1.tag})
+      assert {tags["lib/f1.ex"], tags["lib/f2.ex"], tags["lib/f3.ex"]} == {"open", "edited", "M"}
+
+      folder =
+        files
+        |> MentionCompletion.new(signals, 0, 0)
+        |> MentionCompletion.update_prefix("lib")
+        |> completion()
+
+      assert [%{id: "lib/", name: "lib/", detail: ""}] = folder.candidates
+      assert folder.note == ""
+    end
+
+    test "a bare @ with nothing likely says to type" do
+      alias MingaEditor.Agent.MentionCompletion
+      alias MingaEditor.Agent.MentionRanking.Signals
+
+      model = ["lib/a.ex"] |> MentionCompletion.new(%Signals{}, 0, 0) |> completion()
+      assert model.candidates == []
+      assert model.note == "Type to search files"
+    end
+
+    test "slash rows show the label and description and insert the command" do
+      inserts = for i <- 1..12, do: "cmd#{i}"
+
+      comp =
+        inserts
+        |> mention(10)
+        |> Map.put(:slash_candidates, Enum.map(inserts, &{"/" <> &1, "Run " <> &1}))
+
+      model = completion(comp)
+      assert model.type == :slash
+      assert Enum.count(model.candidates) == 8
+      selected = Enum.at(model.candidates, model.selected)
+      assert {selected.id, selected.name, selected.detail} == {"cmd11", "/cmd11", "Run cmd11"}
+    end
   end
 
   describe "context usage" do

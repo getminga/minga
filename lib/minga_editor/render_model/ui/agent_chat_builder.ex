@@ -27,6 +27,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias Minga.RenderModel.UI.AgentChat
   alias Minga.RenderModel.UI.AgentChat.ApprovalView
   alias Minga.RenderModel.UI.AgentChat.PromptCompletion
+  alias MingaEditor.Agent.MentionCompletion
   alias Minga.RenderModel.UI.AgentChat.StartRemedy
   alias Minga.Keymap.Scope.Agent, as: AgentScope
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
@@ -568,34 +569,75 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec build_prompt_completion(MingaEditor.Agent.UIState.Panel.t()) :: PromptCompletion.t() | nil
   defp build_prompt_completion(%{mention_completion: %{candidates: candidates} = comp})
        when is_list(candidates) and candidates != [] do
-    {type, formatted_candidates} =
-      case comp[:slash_candidates] do
-        slash when is_list(slash) and slash != [] ->
-          {:slash, slash}
+    {type, rows} = completion_rows(comp)
 
-        _ ->
-          {:mention, candidates}
-      end
-
-    # The model inventory can exceed the wire count and available composer height.
-    # Keep a small moving window while the BEAM retains every searchable candidate.
-    start = if Map.has_key?(comp, :model_lookup), do: max(comp.selected - 7, 0), else: 0
-
-    formatted_candidates =
-      if Map.has_key?(comp, :model_lookup),
-        do: Enum.slice(formatted_candidates, start, 8),
-        else: formatted_candidates
+    # The BEAM keeps every candidate; the frontends get a moving window of at
+    # most `PromptCompletion.max_rows/0` rows that keeps the selection in view.
+    limit = PromptCompletion.max_rows()
+    start = max(comp.selected - (limit - 1), 0)
+    shown = Enum.slice(rows, start, limit)
 
     %PromptCompletion{
       type: type,
-      candidates: formatted_candidates,
+      candidates: shown,
       selected: comp.selected - start,
       anchor_line: comp.anchor_line,
-      anchor_col: comp.anchor_col
+      anchor_col: comp.anchor_col,
+      note: more_note(Map.get(comp, :total, 0) - Enum.count(shown))
+    }
+  end
+
+  # A bare `@` with no open, conversation or uncommitted files says how to go on.
+  defp build_prompt_completion(%{mention_completion: %{index: _, prefix: ""} = comp}) do
+    %PromptCompletion{
+      type: :mention,
+      anchor_line: comp.anchor_line,
+      anchor_col: comp.anchor_col,
+      note: "Type to search files"
     }
   end
 
   defp build_prompt_completion(_panel), do: nil
+
+  @spec more_note(integer()) :: String.t()
+  defp more_note(more) when more > 0, do: "+#{more} more"
+  defp more_note(_none), do: ""
+
+  # Slash rows insert `candidates` and show `slash_candidates`, index for index.
+  # A file row leads with the file name and follows with its directory.
+  @spec completion_rows(map()) :: {:mention | :slash, [PromptCompletion.Candidate.t()]}
+  defp completion_rows(%{slash_candidates: [_ | _] = labels, candidates: inserts}) do
+    rows =
+      Enum.zip_with(inserts, labels, fn insert, {label, description} ->
+        %PromptCompletion.Candidate{id: insert, name: label, detail: description}
+      end)
+
+    {:slash, rows}
+  end
+
+  defp completion_rows(%{candidates: paths} = comp),
+    do: {:mention, Enum.map(paths, &mention_row(&1, MentionCompletion.tag(comp, &1)))}
+
+  @spec mention_row(String.t(), MingaEditor.Agent.MentionRanking.tag()) ::
+          PromptCompletion.Candidate.t()
+  defp mention_row(id, tag) do
+    path = String.trim_trailing(id, "/")
+    name = if path == id, do: Path.basename(path), else: Path.basename(path) <> "/"
+    directory = Path.dirname(path)
+
+    %PromptCompletion.Candidate{
+      id: id,
+      name: name,
+      detail: if(directory == ".", do: "", else: directory),
+      tag: tag_word(tag)
+    }
+  end
+
+  @spec tag_word(MingaEditor.Agent.MentionRanking.tag()) :: String.t()
+  defp tag_word(:open), do: "open"
+  defp tag_word(:edited), do: "edited"
+  defp tag_word(:changed), do: "M"
+  defp tag_word(nil), do: ""
 
   @spec maybe_style_message(TranscriptProjection.Index.item(), approval() | nil) ::
           {pos_integer(), term()}
@@ -754,7 +796,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       # The card's headline: the question in the decision's words, from the admitted call.
       summary: ToolStep.question(approval.name, approval.args),
       preview_kind: preview.kind,
-      preview_lines: preview.lines
+      preview_lines: preview.lines,
+      access_lines: approval.offer.access_lines,
+      rule_text: approval.offer.rule_text,
+      actions: approval.offer.actions
     }
   end
 

@@ -92,6 +92,7 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Tools
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
   alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.WorkingFolder
   alias MingaAgent.WorktreeScope
   alias Minga.Config
@@ -3025,7 +3026,10 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
+  # A command that asked to run without the sandbox does not need one, so a missing sandbox is no reason to refuse it.
   @spec sandbox_refusal(map()) :: String.t() | nil
+  defp sandbox_refusal(%{name: "shell", arguments: %{"unconfined" => true}}), do: nil
+
   defp sandbox_refusal(%{name: name} = tool_call) do
     if Tools.command_backed?(name),
       do: SandboxResolver.refusal_before_approval(shell_command(tool_call))
@@ -3070,6 +3074,9 @@ defmodule MingaAgent.Providers.Native do
 
       {:ok, :approval_required} ->
         request_approval(lctx, tool_call, invocation, tool_context, signal_execution)
+
+      {:refused, :unsandboxed_commands_disabled} ->
+        {SandboxPolicy.unsandboxed_refusal(), :denied, nil, false, nil}
 
       {:refused, reason} ->
         {"Tool refused: #{inspect(reason)}", :denied, nil, false, nil}

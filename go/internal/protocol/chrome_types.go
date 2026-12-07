@@ -509,18 +509,28 @@ type AgentLifecycleNotice struct {
 	Note     string
 }
 
-// AgentPromptCompletion is the BEAM's slash or mention suggestion list.
+// AgentPromptCompletion is the BEAM's slash or mention suggestion list: at
+// most 8 rows around the selection, then an optional quiet note ("+N more" or
+// "Type to search files"). A visible completion may have no rows when its note
+// says why.
 type AgentPromptCompletion struct {
+	Visible    bool
 	Type       byte
 	Selected   byte
 	AnchorLine uint16
 	AnchorCol  uint16
 	Candidates []AgentPromptCandidate
+	Note       string
 }
 
+// AgentPromptCandidate is one completion row. Name leads, Description follows
+// in the secondary colour (a file's directory or a command's description), Tag
+// sits on the right ("open", "edited" or "M"), and ID is what a click sends back.
 type AgentPromptCandidate struct {
 	Name        string
 	Description string
+	ID          string
+	Tag         string
 }
 
 type AgentChat struct {
@@ -609,6 +619,12 @@ type AgentChatMessage struct {
 	PreviewKind       byte
 	PreviewLines      []string
 	ApprovalTarget    AgentApprovalTarget
+	// ApprovalAccessLines say what an approval needs beyond the sandbox's defaults,
+	// ApprovalRuleText names the rule a rule decision grants, and ApprovalActions
+	// are the card's controls in display order. All three are drawn as sent.
+	ApprovalAccessLines []string
+	ApprovalRuleText    string
+	ApprovalActions     []AgentApprovalAction
 	// Step is the tool call's one-line sentence and State its shared state
 	// byte (generated.SpineStateFromWire), both authored by the BEAM.
 	Step  string

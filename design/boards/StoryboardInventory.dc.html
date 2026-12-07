@@ -13,10 +13,10 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 
 </style>
 </helmet>
-<div style="width:1440px;min-height:5366px;box-sizing:border-box;background:#232634;color:#C6D0F5;font-family:-apple-system,'SF Pro Text',system-ui,sans-serif;font-size:13px;border-radius:12px;overflow:hidden;padding:28px 32px">
+<div style="width:1440px;min-height:5774px;box-sizing:border-box;background:#232634;color:#C6D0F5;font-family:-apple-system,'SF Pro Text',system-ui,sans-serif;font-size:13px;border-radius:12px;overflow:hidden;padding:28px 32px">
 <div style="font-size:22px;font-weight:700">Storyboard inventory</div>
-<div style="color:#838BA7;margin:6px 0 14px">Every screen and state on macOS and in the TUI, from docs/design/scenarios.toml. 166 scenarios.</div>
-<div style="margin-bottom:18px"><span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#A6D189"></span>Designed <span style="color:#838BA7">82</span></span> <span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#838BA7"></span>Existing only <span style="color:#838BA7">74</span></span> <span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#EF9F76"></span>Missing <span style="color:#838BA7">0</span></span> <span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#8CAAEE"></span>Deferred <span style="color:#838BA7">2</span></span> <span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#626880"></span>Removed <span style="color:#838BA7">8</span></span></div>
+<div style="color:#838BA7;margin:6px 0 14px">Every screen and state on macOS and in the TUI, from docs/design/scenarios.toml. 180 scenarios.</div>
+<div style="margin-bottom:18px"><span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#A6D189"></span>Designed <span style="color:#838BA7">95</span></span> <span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#838BA7"></span>Existing only <span style="color:#838BA7">75</span></span> <span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#EF9F76"></span>Missing <span style="color:#838BA7">0</span></span> <span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#8CAAEE"></span>Deferred <span style="color:#838BA7">2</span></span> <span style="display:inline-flex;align-items:center;gap:6px;margin-right:18px"><span style="width:10px;height:10px;border-radius:2px;background:#626880"></span>Removed <span style="color:#838BA7">8</span></span></div>
 <div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Start and open</span><span style="color:#838BA7;font-size:12px">8 designed · 2 existing only · 1 deferred</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
@@ -74,7 +74,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">start.quit.farewell</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch2_start_quit_farewell · TUI: Batch2_start_quit_farewell</div>
 </div></div>
-<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Edit and navigate</span><span style="color:#838BA7;font-size:12px">9 designed · 18 existing only</span></div>
+<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Edit and navigate</span><span style="color:#838BA7;font-size:12px">11 designed · 18 existing only</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Editing while Minga works in the same file</div>
@@ -112,8 +112,18 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: V41WhichKey · TUI: V41TuiEdit · Mouse: Mouse_Video_ModePill · Mouse (TUI): Mouse_Video_TUI</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
-<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Visual selection</div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Visual selection extending across five characters</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">edit.visual</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_act_selection · TUI: Batch7_act_selection</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Visual selection of one character</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">edit.visual.single</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_act_selection · TUI: Batch7_act_selection</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">V-LINE selection extending across three source lines</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">edit.visual.line</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_act_selection · TUI: Batch7_act_selection</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
@@ -211,7 +221,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">chrome.tooltip</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_hover_minga_and_chrome · TUI: Batch7_hover_minga_and_chrome</div>
 </div></div>
-<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Search</span><span style="color:#838BA7;font-size:12px">3 designed · 8 existing only</span></div>
+<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Search</span><span style="color:#838BA7;font-size:12px">4 designed · 7 existing only</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">/ search in buffer</div>
@@ -222,11 +232,11 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Buffer search with no match</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">search.buffer.no_results</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_search_empty · TUI: Batch4_search_empty</div>
-</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
-<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">SPC s p: search project</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">search.project</div>
-
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_search_empty · TUI: Batch4_search_empty</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Project search with no results</div>
@@ -268,7 +278,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">search.buffer.previous_offscreen</div>
 
 </div></div>
-<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Code intelligence</span><span style="color:#838BA7;font-size:12px">7 designed · 11 existing only</span></div>
+<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Code intelligence</span><span style="color:#838BA7;font-size:12px">10 designed · 11 existing only</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Errors and warnings in a file, cursor on the error</div>
@@ -301,8 +311,13 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
-<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Diagnostics list with nothing to report</div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Diagnostics list for an unchecked file</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">code.diagnostics.none</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_code_empty · TUI: Batch4_code_empty</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Diagnostics list after an empty report from the current file's checker</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">code.diagnostics.clean</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_code_empty · TUI: Batch4_code_empty</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
@@ -313,6 +328,11 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">No code actions here</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">code.actions.none</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_code_empty · TUI: Batch4_code_empty</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Code actions without a language server</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">code.actions.no_server</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_code_empty · TUI: Batch4_code_empty</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
@@ -328,6 +348,11 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">No references to the word</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">code.references.none</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_code_empty · TUI: Batch4_code_empty</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">References without a language server</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">code.references.no_server</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_code_empty · TUI: Batch4_code_empty</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
@@ -360,7 +385,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">code.hover.focused</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_hover_code · TUI: Batch7_hover_code</div>
 </div></div>
-<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Git</span><span style="color:#838BA7;font-size:12px">1 designed · 7 existing only · 1 deferred</span></div>
+<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Git</span><span style="color:#838BA7;font-size:12px">3 designed · 7 existing only · 1 deferred</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Git status</div>
@@ -368,8 +393,18 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
-<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Git status with a clean tree</div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Git status with a synchronized clean tree</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">git.status.clean</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_git_ext_queue_empty · TUI: Batch4_git_ext_queue_empty</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Git status with a synchronized tree and no inspection capability</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">git.status.clean_unavailable</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_git_ext_queue_empty · TUI: Batch4_git_ext_queue_empty</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Git status with a clean tree ahead of upstream</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">git.status.clean_ahead</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_git_ext_queue_empty · TUI: Batch4_git_ext_queue_empty</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
@@ -407,7 +442,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">git.log</div>
 
 </div></div>
-<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Minga</span><span style="color:#838BA7;font-size:12px">32 designed · 10 existing only · 2 removed</span></div>
+<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Minga</span><span style="color:#838BA7;font-size:12px">36 designed · 11 existing only · 2 removed</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">SPC a and a pause: which-key for Minga</div>
@@ -440,6 +475,16 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: V41Talk · TUI: V41TuiTalkOpen</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Typing @ in the composer offers the files you likely mean</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.conversation.mention</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: V41Talk · TUI: V41TuiTalkOpen</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">A new conversation opened from the project home fills the window</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.conversation.whole_window</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: V41Talk · TUI: V41TuiTalkOpen</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Completed verified edit offers its exact local filename</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.conversation.source_link</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: V41Talk · TUI: V41TuiTalkOpen</div>
@@ -447,6 +492,11 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">*minga-queue* with two queued messages</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.queue</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: V41Talk · TUI: V41TuiTalkOpen</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">*minga-queue* after removing a message that can go back</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.queue.removed</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: V41Talk · TUI: V41TuiTalkOpen</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
@@ -490,9 +540,19 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: V41Tasks · TUI: V41TuiTasks · empty: Batch1_minga_tasks_empty</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
-<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">New task ›: the minibuffer prompt for a new task (c in the tasks drawer, or SPC a n)</div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">New task ›: the minibuffer prompt for a new task (c in the tasks drawer, or SPC a t)</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.task.new</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch1_minga_task_new · TUI: Batch1_minga_task_new</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">New task › with nothing attached (c in the tasks drawer without a selection)</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.task.new.empty</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch1_minga_task_new · TUI: Batch1_minga_task_new</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Choose or inspect context for the new task</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.task.new.context</div>
+
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Show diff of what an approval would change</div>
@@ -520,7 +580,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch1_minga_review_empty · TUI: Batch1_minga_review_empty</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
-<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Reject all 3 changes? y/n</div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Reject all 3 changes in 2 files? y/n</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.reject_all.confirm</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch1_minga_review_confirms · TUI: Batch1_minga_review_confirms</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
@@ -615,7 +675,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_act_change · TUI: Batch7_act_change · Mouse: Mouse_Video_ActMenu_Chips · Reference: ActMenu_DirectionA</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
-<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Act menu after typing: only matching actions, the top one highlighted</div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Act menu after typing: multiple matching actions, captured conversation selected</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.act_menu.filtered</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_act_change · TUI: Batch7_act_change · Reference: ActMenu_DirectionA</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
@@ -625,9 +685,9 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_act_selection · TUI: Batch7_act_selection · Reference: ActMenu_DirectionA</div>
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
-<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Inline diff of Minga's change in the file (= from the act menu or the review buffer)</div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Expanded signed diff beneath the selected Review change</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">minga.review.diff_inline</div>
-<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_act_change · TUI: Batch7_act_change</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: V41Review · TUI: V41TuiReview</div>
 </div></div>
 <div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Terminal</span><span style="color:#838BA7;font-size:12px">9 designed</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
@@ -676,7 +736,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">terminal.plain</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch3_terminal_plain · TUI: Batch3_terminal_plain</div>
 </div></div>
-<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Files and buffers</span><span style="color:#838BA7;font-size:12px">6 designed · 4 existing only · 1 removed</span></div>
+<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Files and buffers</span><span style="color:#838BA7;font-size:12px">7 designed · 4 existing only · 1 removed</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">SPC , find file with pinned, changed and recent</div>
@@ -732,6 +792,11 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">*file-list*: picker results exported to a buffer, Vim selection picks a subset</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">files.file_list</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_act_picker · TUI: Batch7_act_picker</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #A6D189;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#A6D189;text-transform:none">Designed</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">*file-list*: Act menu on three selected exported file paths</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">files.file_list.selection</div>
+<div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch7_act_picker · TUI: Batch7_act_picker</div>
 </div></div>
 <div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Windows and drawers</span><span style="color:#838BA7;font-size:12px">3 designed · 1 existing only · 5 removed</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
@@ -780,7 +845,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">removed.breadcrumb</div>
 
 </div></div>
-<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Settings and help</span><span style="color:#838BA7;font-size:12px">1 designed · 9 existing only</span></div>
+<div style="display:flex;align-items:baseline;gap:12px;margin:18px 0 8px"><span style="font-size:15px;font-weight:700">Settings and help</span><span style="color:#838BA7;font-size:12px">1 designed · 10 existing only</span></div>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Settings window</div>
@@ -816,6 +881,11 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">No extensions installed</div>
 <div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">settings.extensions.none</div>
 <div style="color:#A6D189;font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">macOS: Batch4_git_ext_queue_empty · TUI: Batch4_git_ext_queue_empty</div>
+</div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
+<div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">Documented optional extensions (offline Help)</div>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,monospace;font-size:10.5px;color:#626880;margin-top:2px">settings.extensions.discovery</div>
+
 </div><div style="height:92px;box-sizing:border-box;background:#292C3C;border-radius:8px;border-left:3px solid #838BA7;padding:9px 12px;overflow:hidden">
 <div style="display:flex;align-items:center;gap:8px"><span style="font-size:10.5px;font-weight:600;color:#838BA7;text-transform:none">Existing only</span><span style="flex:1"></span><span style="font-size:10.5px;color:#626880">macOS · TUI</span></div>
 <div style="color:#C6D0F5;font-weight:600;font-size:12.5px;line-height:16px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">An extension's own overlay</div>
@@ -871,7 +941,7 @@ a{color:#C6D0F5;text-decoration:none}a:hover{color:#C6D0F5}
 </div></div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":5366}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":5774}}'>
 class Component extends DCLogic {
   renderVals() {
     return {};

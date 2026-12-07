@@ -136,7 +136,9 @@ version = "2.0.0"
 # protocol_version 92 (#5224) carries the resolved source shortcut in gui_hover_action, empty when unbound or the caret is elsewhere.
 # protocol_version 93 (#5235) adds the pane-local Minga edit cursor and its exact conversation activation.
 # protocol_version 94 (#5227) appends a file line number (u32, 0 for none) to tasks_drawer_line, so the Tasks approval diff shows each added and removed line's number.
-protocol_version = 94
+# protocol_version 95 (#5234) appends access lines, rule text and the card's actions to approval_tool_call messages, and adds the approve_rule_session and approve_rule_project approval decisions.
+# protocol_version 96 (#5294) appends an id and tag to each gui_agent_chat prompt completion candidate and a note after them, caps the list at 8 rows, and adds semantic_item_activate surface 7 for clicking one.
+protocol_version = 96
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1575,7 +1577,8 @@ value = 0x64
 # Activates one exact item from a frontend-local presentation. Payload:
 # surface(u8) + intent(u8) + generation(u32) + item_id(string16). `item_id` is
 # opaque bytes authored by the owning BEAM surface; frontends only echo it.
-# Surfaces: 1 completion, 2 picker, 3 file_tree, 4 command_completion, 5 timeline, 6 review.
+# Surfaces: 1 completion, 2 picker, 3 file_tree, 4 command_completion, 5 timeline, 6 review, 7 agent_prompt_completion.
+# Agent prompt completion intent 1 accepts the candidate whose id is item_id, as Enter does; its generation is 0.
 # File-tree intents 7/8 create a file/folder under the named parent (empty = root).
 # Command-completion intent 1 accepts a candidate; timeline intent 1 navigates to an entry ID and intent 2 reviews the full offered file path.
 # Review intents: 1 back to chat, 2 review latest, 3 keep the human version, 4 use the Agent version. Intents 3/4 require an exact current conflict offer.
@@ -1903,6 +1906,8 @@ values = [
   { name = "approve_session", value = 2 },
   { name = "approve_turn", value = 3 },
   { name = "reject", value = 4 },
+  { name = "approve_rule_session", value = 5 },
+  { name = "approve_rule_project", value = 6 },
 ]
 
 [[enums]]

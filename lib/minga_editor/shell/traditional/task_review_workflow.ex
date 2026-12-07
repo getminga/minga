@@ -50,7 +50,6 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @buffer_name "*minga-review*"
   @terminal_review_width 52
   @native_review_width 60
-  @empty_review_rows 10
 
   @type frame_labels :: {title :: String.t(), footer :: String.t(), keys :: String.t()}
 
@@ -2218,7 +2217,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     {id, windows} = Windows.allocate_id(state.workspace.windows)
     viewport = state.frontend.terminal_viewport
 
-    with {:ok, tree} <- review_split(state, windows.tree, anchor, id, empty_review?(review)),
+    with {:ok, tree} <- review_split(state, windows.tree, anchor, id),
          {:ok, buffer} <- start_buffer(state) do
       windows =
         windows
@@ -2236,12 +2235,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec review_split(State.t(), WindowTree.t(), Window.id(), Window.id(), boolean()) ::
+  # Review always opens in the sidebar before its file, whether or not it has anything to review.
+  @spec review_split(State.t(), WindowTree.t(), Window.id(), Window.id()) ::
           {:ok, WindowTree.t()} | :error
-  defp review_split(_state, tree, _anchor, id, true),
-    do: {:ok, WindowTree.bottom(tree, id, @empty_review_rows)}
-
-  defp review_split(state, tree, anchor, id, false),
+  defp review_split(state, tree, anchor, id),
     do:
       WindowTree.split(tree, anchor, :vertical, id, :before, {:capped_half, review_width(state)})
 
@@ -2256,27 +2253,23 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp empty_review?(%TaskReview{pending: [], unavailable: [], decisions: []}), do: true
   defp empty_review?(%TaskReview{}), do: false
 
-  @spec fit_review_split(State.t(), Window.id(), Window.id(), TaskReview.t()) :: State.t()
-  defp fit_review_split(state, parent, id, review) do
-    empty? = empty_review?(review)
-
+  @spec fit_review_split(State.t(), Window.id(), Window.id()) :: State.t()
+  defp fit_review_split(state, parent, id) do
     case presentation(state) do
-      {%TaskReview{} = prior, {_, ^id, old_parent, _, _}} ->
-        if empty? != empty_review?(prior) or (not empty? and old_parent != parent),
-          do: move_review_split(state, parent, id, empty?),
-          else: state
+      {%TaskReview{}, {_, ^id, old_parent, _, _}} when old_parent != parent ->
+        move_review_split(state, parent, id)
 
       _other ->
         state
     end
   end
 
-  @spec move_review_split(State.t(), Window.id(), Window.id(), boolean()) :: State.t()
-  defp move_review_split(state, parent, id, empty?) do
+  @spec move_review_split(State.t(), Window.id(), Window.id()) :: State.t()
+  defp move_review_split(state, parent, id) do
     windows = state.workspace.windows
 
     with {:ok, siblings} <- WindowTree.close(windows.tree, id),
-         {:ok, tree} <- review_split(state, siblings, parent, id, empty?) do
+         {:ok, tree} <- review_split(state, siblings, parent, id) do
       workspace = SessionState.set_windows(state.workspace, Windows.set_tree(windows, tree))
       Layout.invalidate(%{state | workspace: workspace})
     else
@@ -2311,7 +2304,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           {ReviewPresentation.node_id(), non_neg_integer()} | nil
         ) :: State.t()
   defp display(state, {buffer, window, parent, _, _} = pane, review, focus \\ true, anchor \\ nil) do
-    state = fit_review_split(state, parent, window, review)
+    state = fit_review_split(state, parent, window)
     {:ok, review_window} = Windows.fetch(state.workspace.windows, window)
 
     {prior, prior_view, prior_source, prior_version} =

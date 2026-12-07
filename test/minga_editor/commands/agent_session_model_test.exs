@@ -57,7 +57,7 @@ defmodule MingaEditor.Commands.AgentSessionModelTest do
     stop_started(state)
   end
 
-  test "SPC a n's New task runs on the model of the conversation in front, like c" do
+  test "SPC a t's New task runs on the model of the conversation in front, like c" do
     selection = ModelSelectionFixture.selection()
     state = editor_state()
 

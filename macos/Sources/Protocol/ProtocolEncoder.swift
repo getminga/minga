@@ -537,6 +537,8 @@ final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable {
             case .approveSession: .approveSession
             case .approveTurn: .approveTurn
             case .reject: .reject
+            case .approveRuleSession: .approveRuleSession
+            case .approveRuleProject: .approveRuleProject
             }
             var buf = Data([OP_GUI_ACTION, GUI_ACTION_AGENT_TOOL_APPROVAL])
             appendString16(&buf, sessionId)

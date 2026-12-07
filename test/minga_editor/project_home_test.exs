@@ -414,23 +414,144 @@ defmodule MingaEditor.ProjectHomeTest do
   test "a task started from the home with files behind it returns to the home", ctx do
     editor = home_with_two_files(ctx)
 
-    send_keys_sync(editor, "<Space>aSn")
+    send_keys_sync(editor, "<Space>an")
     assert is_binary(Conversations.focused_id(editor_state(editor)))
-    send_keys_sync(editor, "q")
+    send_keys_sync(editor, "<Esc><Esc>q")
 
     assert showing_home?(editor)
     assert [_] = file_tab_ids(editor)
   end
 
+  describe "a conversation opened from the home" do
+    test "SPC a n fills the window with a new conversation and q returns to the home", ctx do
+      editor = open_home(ctx)
+      home = editor_state(editor).workspace.windows.active
+
+      send_keys_sync(editor, "<Space>an")
+      state = editor_state(editor)
+      id = Conversations.focused_id(state)
+      assert is_binary(id)
+      assert [{^id, _window}] = panes(state)
+      assert state.workspace.agent_ui.panel.input_focused
+      assert editor_mode(editor) == :insert
+
+      send_keys_sync(editor, "<Esc><Esc>q")
+
+      # The home comes back in the window it was opened from, with focus in it.
+      assert showing_home?(editor)
+      assert [{:empty, %{id: ^home}}] = panes(editor_state(editor))
+      assert editor_state(editor).workspace.windows.active == home
+      assert editor_state(editor).workspace.keymap_scope == :editor
+    end
+
+    test "SPC a v fills the window, and SPC a v or the close button closes it to the home", ctx do
+      editor = open_home(ctx, rendering: :enabled)
+
+      send_keys_sync(editor, "<Space>av")
+      id = Conversations.focused_id(editor_state(editor))
+      assert [{^id, _window}] = panes(editor_state(editor))
+
+      send_keys_sync(editor, "<Esc><Esc><Space>av")
+      assert showing_home?(editor)
+      assert [{:empty, _window}] = panes(editor_state(editor))
+
+      send_keys_sync(editor, "<Space>av")
+      assert [{^id, _window}] = panes(editor_state(editor))
+      send_gui_action(editor, {:execute_command, "agent_close"})
+
+      assert showing_home?(editor)
+      assert [{:empty, _window}] = panes(editor_state(editor))
+    end
+
+    test "with a popup focused, SPC a n replaces the whole-window conversation with a new one",
+         ctx do
+      editor = open_home(ctx)
+      send_keys_sync(editor, "<Space>an")
+      first = Conversations.focused_id(editor_state(editor))
+
+      # A help-style popup opens beside the conversation and takes focus, so the conversation is the only
+      # ordinary pane left when the next one starts.
+      table = :"project_home_popup_#{:erlang.unique_integer([:positive])}"
+      Minga.Popup.Registry.init(table)
+
+      Minga.Popup.Registry.register(
+        Minga.Popup.Rule.new("*Help*", side: :bottom, focus: true),
+        table
+      )
+
+      help = start_supervised!({Minga.Buffer.Process, content: "help"})
+
+      :sys.replace_state(editor.editor, fn state ->
+        {:ok, state} =
+          MingaEditor.UI.Popup.Lifecycle.open_popup(state, "*Help*", help, registry: table)
+
+        state
+      end)
+
+      assert %{popup_meta: %{}} =
+               MingaEditor.State.Windows.active_struct(editor_state(editor).workspace.windows)
+
+      send_keys_sync(editor, "<Space>an")
+
+      state = editor_state(editor)
+      second = Conversations.focused_id(state)
+      assert is_binary(second) and second != first
+      assert [{^second, _chat}, {{:buffer, ^help}, _popup}] = panes(state)
+      assert state.workspace.agent_ui.panel.input_focused
+    end
+
+    test "a file opened from it shows beside the conversation, which stays open", ctx do
+      editor = open_home(ctx)
+      home = editor_state(editor).workspace.windows.active
+      send_keys_sync(editor, "<Space>an")
+      id = Conversations.focused_id(editor_state(editor))
+      path = Path.join(ctx.root, "lib/a.ex")
+
+      # The action runs in the Editor process, as the project file picker runs it.
+      :sys.replace_state(
+        editor.editor,
+        &MingaEditor.Handlers.BufferRegistry.open_file_by_path(&1, path)
+      )
+
+      state = editor_state(editor)
+      assert [{{:buffer, buffer}, %{id: ^home}}, {^id, _chat}] = panes(state)
+      assert Minga.Buffer.file_path(buffer) == path
+      assert state.workspace.windows.active == home
+      refute showing_home?(editor)
+
+      # Back to the conversation, then closing it leaves the file in front.
+      send_keys_sync(editor, "<Space>av")
+      assert Conversations.focused_id(editor_state(editor)) == id
+      send_keys_sync(editor, "<Esc><Esc>q")
+
+      assert [{{:buffer, ^buffer}, _source}] = panes(editor_state(editor))
+    end
+  end
+
+  # The panes in the window tree, left to right: a conversation by its id, any other window by its content.
+  defp panes(state) do
+    windows = state.workspace.windows
+
+    for id <- MingaEditor.WindowTree.leaves(windows.tree) do
+      window = Map.fetch!(windows.map, id)
+
+      case window.content do
+        {:agent_chat, conversation} -> {conversation, window}
+        {:empty, :semantic} -> {:empty, window}
+        content -> {content, window}
+      end
+    end
+  end
+
   defp start_task_and_return_home(ctx) do
     editor = open_home(ctx, agent_session_manager: self())
-    send_keys_sync(editor, "<Space>aSn")
+    send_keys_sync(editor, "<Space>an")
     id = Conversations.focused_id(editor_state(editor))
     assert is_binary(id)
     assert_receive {:"$gen_call", from, {:start_session, opts}}
     assert Keyword.fetch!(opts, :session_id) == id
 
-    send_keys_sync(editor, "q")
+    send_keys_sync(editor, "<Esc><Esc>q")
     assert showing_home?(editor)
     assert editor_state(editor).workspace.keymap_scope == :editor
 

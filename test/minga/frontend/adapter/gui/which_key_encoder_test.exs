@@ -13,7 +13,7 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyEncoderTest do
       path: "SPC a",
       breadcrumb: [
         %{key: "SPC", label: "", path: "SPC"},
-        %{key: "a", label: "Minga", path: "SPC a"}
+        %{key: "a", label: "Agent", path: "SPC a"}
       ],
       count: %{text: "· 1 needs you", tone: :needs_you},
       hints: [%{key: "⌫", label: "back"}],
@@ -57,7 +57,7 @@ defmodule Minga.Frontend.Adapter.GUI.WhichKeyEncoderTest do
 
     assert cmd ==
              <<@op_gui_which_key, 1::8, 5::16, "SPC a", 2::8, 3::8, "SPC", 0::16, 3::16, "SPC",
-               1::8, "a", 5::16, "Minga", 5::16, "SPC a", byte_size(count)::16, count::binary,
+               1::8, "a", 5::16, "Agent", 5::16, "SPC a", byte_size(count)::16, count::binary,
                1::8, 1::8, byte_size(back)::8, back::binary, 4::16, "back", 2::16, 0::8, 1::8,
                "s", ?s::32, 0::8, 4::16, "Stop", 5::16, "Tasks", 0::16, 0::8,
                byte_size(cmd_dot)::8, cmd_dot::binary, 1::8, 1::8, "q", ?q::32, 0::8,

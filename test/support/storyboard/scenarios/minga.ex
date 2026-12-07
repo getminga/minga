@@ -110,6 +110,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   defp conversation?(%Model{}, _turn), do: false
 
+  @spec mention_open?(Model.t()) :: boolean()
+  defp mention_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :mention}}}}), do: true
+  defp mention_open?(%Model{}), do: false
+
+  @spec whole_window_conversation?(Model.t()) :: boolean()
+  defp whole_window_conversation?(%Model{ui: %{split_separators: %{verticals: []}}} = model),
+    do: Model.open?(model, :agent_chat) and not Model.open?(model, :subagent_peek)
+
+  defp whole_window_conversation?(%Model{}), do: false
+
   @spec question_focused?(Model.t()) :: boolean()
   defp question_focused?(%Model{
          focus: %{surface: :agent},
@@ -395,7 +405,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   ]
 
   @new_task_start [tasks: @settled_tasks, new_task?: true]
-  @new_task_reach "1 v l l SPC a n f i x"
+  @new_task_reach "1 v l l SPC a t f i x"
 
   # The settled tasks, one fanned out into subagents, and one asking to create a file.
   @asking_tasks @settled_tasks ++
@@ -1047,7 +1057,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert %{nodes: nodes, selected_line: nil} = model.ui.task_review
               assert [show, new] = Enum.filter(nodes, &(&1.kind == :empty_action))
               assert Enum.any?(show.fields, &(&1.text == "SPC a a"))
-              assert Enum.any?(new.fields, &(&1.text == "SPC a n"))
+              assert Enum.any?(new.fields, &(&1.text == "SPC a t"))
 
               assert Enum.any?(
                        show.fields,
@@ -1201,6 +1211,62 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert_mode(model, :normal)
             end
           )
+        ]
+      ),
+      # Before minga.conversation: the same conversation with the @ popup open.
+      Entry.built("minga.conversation.mention",
+        start: [conversation: turn_scene(:working), project_inventory: true],
+        reach: "esc A SPC @",
+        recognize: &(mention_open?(&1) and conversation?(&1, :working)),
+        checks: [
+          Check.new(
+            "a bare @ offers the open file and this conversation's files, at most eight, each saying why",
+            fn model ->
+              completion = model.ui.agent_chat.prompt_completion
+              assert completion.type == :mention
+              assert completion.candidates != []
+              assert Enum.count(completion.candidates) <= 8
+              assert hd(completion.candidates).tag == "open"
+              assert Enum.all?(completion.candidates, &(&1.tag in ["open", "edited", "M"]))
+              assert Enum.all?(completion.candidates, &(&1.name == Path.basename(&1.id)))
+              model
+            end
+          ),
+          Check.new("the popup leaves the composer as it was", fn model ->
+            assert model.ui.agent_chat.prompt_visible_rows == 1
+            assert model.ui.agent_chat.input_focused
+            assert_mode(model, :insert)
+          end)
+        ]
+      ),
+      Entry.built("minga.conversation.whole_window",
+        start: [agent_provider_module: Minga.Test.SessionSlowMockProvider],
+        reach: "SPC a n",
+        # Mode pill, then Agent › New conversation.
+        click_reach: [
+          {:gui_action, {:execute_command, "which_key_open"}},
+          {:gui_action, {:which_key_press, "SPC", ?a, 0}},
+          {:gui_action, {:which_key_press, "SPC a", ?n, 0}}
+        ],
+        recognize: &whole_window_conversation?/1,
+        checks: [
+          Check.new("the conversation fills the window, with no empty pane beside it", fn model ->
+            assert model.ui.agent_chat.visible?
+            assert model.ui.split_separators.verticals == []
+            refute Model.open?(model, :empty_state)
+            model
+          end),
+          Check.new("the composer has the keyboard", fn model ->
+            assert model.ui.agent_chat.input_focused
+
+            model
+            |> assert_focus(:agent)
+            |> assert_mode(:insert)
+          end),
+          Check.new("the modeline shows no missing-file placeholder", fn model ->
+            refute Enum.any?(Model.modeline_segments(model), &(&1.text == "[no file]"))
+            model
+          end)
         ]
       ),
       Entry.built("minga.conversation",

@@ -1458,12 +1458,15 @@ defmodule MingaEditor.Commands.Agent do
 
   def ensure_agent_session(state), do: state
 
-  @doc "Starts a new empty conversation without submitting a prompt."
+  @doc "Starts a new empty conversation without submitting a prompt, with its composer focused for typing."
   @spec new_agent_session(state()) :: state()
   def new_agent_session(state) do
-    state
-    |> AgentSession.start_conversation([])
-    |> MingaEditor.Handlers.Notifications.dismiss_conversation_read_only()
+    started =
+      state
+      |> AgentSession.start_conversation([])
+      |> MingaEditor.Handlers.Notifications.dismiss_conversation_read_only()
+
+    if is_binary(Conversations.focused_id(started)), do: scope_focus_input(started), else: started
   end
 
   @doc "Stops the current agent session process."
@@ -2134,6 +2137,12 @@ defmodule MingaEditor.Commands.Agent do
   @spec scope_trust_tool_turn(state()) :: state()
   def scope_trust_tool_turn(state), do: AgentSubStates.trust_tool_turn(state)
 
+  @spec scope_trust_rule_session(state()) :: state()
+  def scope_trust_rule_session(state), do: AgentSubStates.trust_rule_session(state)
+
+  @spec scope_trust_rule_project(state()) :: state()
+  def scope_trust_rule_project(state), do: AgentSubStates.trust_rule_project(state)
+
   @spec scope_deny_tool(state()) :: state()
   def scope_deny_tool(state), do: AgentSubStates.deny_tool(state)
 
@@ -2360,6 +2369,10 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_approve_tool, "Approve agent tool", :scope_approve_tool},
     {:agent_trust_tool_session, "Trust agent tool for session", :scope_trust_tool_session},
     {:agent_trust_tool_turn, "Trust agent tool for turn", :scope_trust_tool_turn},
+    {:agent_trust_rule_session, "Trust this kind of agent command for session",
+     :scope_trust_rule_session},
+    {:agent_trust_rule_project, "Always trust this kind of agent command in this project",
+     :scope_trust_rule_project},
     {:agent_deny_tool, "Deny agent tool", :scope_deny_tool}
   ]
 

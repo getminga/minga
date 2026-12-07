@@ -26,16 +26,17 @@ func whichKeyFixture() protocol.WhichKey {
 		Path:    "SPC a",
 		Breadcrumb: []generated.WhichKeyCrumb{
 			{Key: "SPC", Path: "SPC"},
-			{Key: "a", Label: "Minga", Path: "SPC a"},
+			{Key: "a", Label: "Agent", Path: "SPC a"},
 		},
 		Count:     "· 1 needs you",
 		CountTone: protocol.WhichKeyCountNeedsYou,
 		Hints:     []generated.WhichKeyHint{{Key: "⌫", Label: "back"}, {Key: "esc", Label: "close"}},
 		Entries: []generated.WhichKeyEntry{
 			needsYou(entry("Tasks", "a", "Tasks", 0, "· 1 needs you")),
-			entry("Tasks", "n", "New task", 0, ""),
+			entry("Tasks", "t", "New task", 0, ""),
 			entry("Tasks", "i", "Inspect subagent", 0, ""),
 			entry("Tasks", "s", "Stop", 0, ""),
+			entry("Conversation", "n", "New conversation", 0, ""),
 			entry("Conversation", "v", "Conversation split", 0, ""),
 			entry("Conversation", "?", "Ask about this", 0, ""),
 			entry("Conversation", "e", "Rewrite selection", 0, ""),
@@ -87,7 +88,7 @@ func TestWhichKeyPanelIsFullWidthAboveTheModelineWithoutAShadow(t *testing.T) {
 func TestWhichKeyBordersCarryTheBreadcrumbAndHints(t *testing.T) {
 	model := whichKeyModel(120, 40)
 	lines := strings.Split(ansi.Strip(model.renderFloatingWhichKey(whichKeyFixture())), "\n")
-	if top := lines[0]; !strings.HasPrefix(top, "╭ SPC › a Minga · 1 needs you ─") || !strings.HasSuffix(top, "╮") {
+	if top := lines[0]; !strings.HasPrefix(top, "╭ SPC › a Agent · 1 needs you ─") || !strings.HasSuffix(top, "╮") {
 		t.Fatalf("top border should carry the breadcrumb and the group count: %q", top)
 	}
 	// One leading edge: the breadcrumb starts in the column where section names start.
@@ -110,19 +111,19 @@ func TestWhichKeySectionsFormColumnsFilledTopToBottom(t *testing.T) {
 	}
 	// Column-major: the first entry row reads across the sections' first entries.
 	first := lines[2]
-	for _, want := range []string{"a Tasks · 1 needs you", "v Conversation split", "r Review task changes · 2", "x Context ›"} {
+	for _, want := range []string{"a Tasks · 1 needs you", "n New conversation", "r Review task changes · 2", "x Context ›"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("first row should start each section: want %q in %q", want, first)
 		}
 	}
-	if !strings.Contains(lines[3], "n New task") {
+	if !strings.Contains(lines[3], "t New task") {
 		t.Fatalf("Tasks should continue down its column: %q", lines[3])
 	}
 	// The column gap is the panel token, with no rule between columns.
 	if strings.Count(first, "│") != 2 {
 		t.Fatalf("columns are separated by space, not a rule: %q", first)
 	}
-	gapText := "1 needs you" + strings.Repeat(" ", whichKeyColumnGap.cols()) + "v"
+	gapText := "1 needs you" + strings.Repeat(" ", whichKeyColumnGap.cols()) + "n"
 	if !strings.Contains(first, gapText) {
 		t.Fatalf("columns should sit %d columns apart after the widest entry: %q", whichKeyColumnGap.cols(), first)
 	}
@@ -276,7 +277,7 @@ func TestWhichKeyCountsDrawInTheRoleTheirToneNames(t *testing.T) {
 func TestWhichKeyBreadcrumbTitleIsBold(t *testing.T) {
 	model := whichKeyModel(120, 24)
 	border, _, _ := strings.Cut(model.renderFloatingWhichKey(whichKeyFixture()), "\n")
-	title := lipgloss.NewStyle().Bold(true).Foreground(model.palette().PopupText()).Background(model.palette().PopupSurface()).Render("Minga")
+	title := lipgloss.NewStyle().Bold(true).Foreground(model.palette().PopupText()).Background(model.palette().PopupSurface()).Render("Agent")
 	if !strings.Contains(border, strings.TrimSuffix(title, "\x1b[m")) {
 		t.Fatalf("the open group's name should be bold: %q", border)
 	}
@@ -324,7 +325,7 @@ func TestWhichKeyClicksPressRowsAndClimbTheBreadcrumb(t *testing.T) {
 	if packet, ok := click(x, y); !ok || string(packet) != string(protocol.EncodeGUIWhichKeyBack("SPC")) {
 		t.Fatalf("SPC crumb click = %v %q", ok, packet)
 	}
-	x, y = find("a Minga")
+	x, y = find("a Agent")
 	if packet, ok := click(x+3, y); !ok || packet != nil {
 		t.Fatalf("the open group's crumb is swallowed without a packet, got %v %q", ok, packet)
 	}

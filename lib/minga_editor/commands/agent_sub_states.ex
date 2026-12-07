@@ -7,10 +7,12 @@ defmodule MingaEditor.Commands.AgentSubStates do
   """
 
   alias MingaEditor.Agent.PendingApproval
-  alias MingaAgent.FileMention
   alias MingaAgent.Session
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
+  alias MingaEditor.Agent.MentionCompletion
+  alias MingaEditor.Agent.MentionRanking
+  alias MingaEditor.Agent.MentionSignals
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.SlashModelCompletion
   alias MingaEditor.Agent.UIState
@@ -77,24 +79,24 @@ defmodule MingaEditor.Commands.AgentSubStates do
   def handle_mention_key(state, cp, 0) when cp in [57_352, 0xF700, 0x415B1B],
     do:
       update_panel(state, fn p ->
-        %{p | mention_completion: FileMention.select_prev(p.mention_completion)}
+        %{p | mention_completion: MentionCompletion.select_prev(p.mention_completion)}
       end)
 
   def handle_mention_key(state, cp, 0) when cp in [57_353, 0xF701, 0x425B1B],
     do:
       update_panel(state, fn p ->
-        %{p | mention_completion: FileMention.select_next(p.mention_completion)}
+        %{p | mention_completion: MentionCompletion.select_next(p.mention_completion)}
       end)
 
   def handle_mention_key(state, 9, mods) do
     if band(mods, 0x01) != 0 do
       update_panel(state, fn p ->
-        comp = FileMention.select_prev(p.mention_completion)
+        comp = MentionCompletion.select_prev(p.mention_completion)
         %{p | mention_completion: comp}
       end)
     else
       update_panel(state, fn p ->
-        comp = FileMention.select_next(p.mention_completion)
+        comp = MentionCompletion.select_next(p.mention_completion)
         %{p | mention_completion: comp}
       end)
     end
@@ -143,6 +145,20 @@ defmodule MingaEditor.Commands.AgentSubStates do
   end
 
   def handle_mention_key(state, _cp, _mods), do: state
+
+  @doc """
+  Accepts the completion candidate at `index`, as Enter does with it selected.
+
+  A click on a completion row arrives here once `MingaEditor.Target` has found the row among the offered candidates.
+  """
+  @spec accept_completion_at(state(), non_neg_integer()) :: state()
+  def accept_completion_at(state, index) when is_integer(index) and index >= 0 do
+    state
+    |> update_panel(fn p ->
+      %{p | mention_completion: %{p.mention_completion | selected: index}}
+    end)
+    |> handle_mention_key(13, 0)
+  end
 
   @doc "Triggers @-mention file completion if at word boundary."
   @spec trigger_mention(state()) :: state()
@@ -373,6 +389,34 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @spec deny_tool(state()) :: state()
   def deny_tool(state), do: respond_to_displayed_approval(state, :reject)
 
+  @doc "Trusts the displayed shell card's rule for the rest of the session (**Trust like this**)."
+  @spec trust_rule_session(state()) :: state()
+  def trust_rule_session(state), do: respond_to_displayed_approval(state, :approve_rule_session)
+
+  @doc "Trusts the displayed shell card's rule in every later session in this project (**Always for this project**)."
+  @spec trust_rule_project(state()) :: state()
+  def trust_rule_project(state), do: respond_to_displayed_approval(state, :approve_rule_project)
+
+  @doc """
+  The decision the displayed approval card answers `key` with, from the actions the Session offered, or nil when the card offers nothing on that key (or no card is displayed).
+  """
+  @spec displayed_decision(state(), String.t()) :: Session.approval_decision() | nil
+  def displayed_decision(state, key) when is_binary(key) do
+    agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+    case agent.pending_approval do
+      %PendingApproval{approval: %PublicApproval{offer: offer}} ->
+        MingaAgent.ToolApproval.Offer.decision_for_key(offer, key)
+
+      nil ->
+        nil
+    end
+  end
+
+  @doc "Answers the displayed approval card with `decision`."
+  @spec respond_to_displayed(state(), Session.approval_decision()) :: state()
+  def respond_to_displayed(state, decision), do: respond_to_displayed_approval(state, decision)
+
   @doc "Resolves the displayed target through its original Session attachment."
   @spec respond_to_tool_approval(state(), ApprovalTarget.t(), Session.approval_decision()) ::
           state()
@@ -450,6 +494,13 @@ defmodule MingaEditor.Commands.AgentSubStates do
   defp approval_failure_message(:not_driver),
     do: "Only the attached driver can resolve this tool approval"
 
+  defp approval_failure_message(:decision_not_offered),
+    do: "This approval does not offer that choice; no decision was applied"
+
+  defp approval_failure_message(:policy_changed),
+    do:
+      "The sandbox settings changed while this waited, so it was not run; the agent can ask again"
+
   defp approval_failure_message(reason) do
     Minga.Log.error(:agent, "[Agent] tool approval response failed: #{inspect(reason)}")
     "Tool approval failed: #{inspect(reason)}"
@@ -481,7 +532,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
       new_prefix = String.slice(comp.prefix, 0..-2//1)
 
       update_panel(state, fn p ->
-        %{p | mention_completion: FileMention.update_prefix(comp, new_prefix)}
+        %{p | mention_completion: MentionCompletion.update_prefix(comp, new_prefix)}
       end)
     end
   end
@@ -668,7 +719,6 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
     %{
       prefix: input,
-      all_files: [],
       candidates: insertions,
       selected: selected,
       anchor_line: line,
@@ -792,7 +842,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
     new_prefix = comp.prefix <> char
 
     update_panel(state, fn p ->
-      %{p | mention_completion: FileMention.update_prefix(comp, new_prefix)}
+      %{p | mention_completion: MentionCompletion.update_prefix(comp, new_prefix)}
     end)
   end
 
@@ -806,21 +856,44 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   @spec start_mention_completion(state()) :: state()
   defp start_mention_completion(state) do
-    files = list_project_files()
+    {files, signals} = mention_sources(state)
     {line, col} = MingaEditor.Agent.PromptBuffer.input_cursor(state.workspace.agent_ui.panel)
-    completion = FileMention.new_completion(files, line, col - 1)
+    completion = MentionCompletion.new(files, signals, line, col - 1)
     update_panel(state, fn p -> %{p | mention_completion: completion} end)
   end
 
+  # The project's files and the ranking signals, read from one workspace snapshot.
+  @spec mention_sources(state()) :: {[String.t()], MentionRanking.Signals.t()}
+  defp mention_sources(state) do
+    case project_snapshot(state.interaction.project_server) do
+      %Minga.Project.WorkspaceSnapshot{root: %{path: root}, files: files} ->
+        {files, MentionSignals.gather(state, root)}
+
+      _no_workspace ->
+        {[], %MentionRanking.Signals{}}
+    end
+  end
+
+  @spec project_snapshot(GenServer.server()) :: Minga.Project.WorkspaceSnapshot.t() | nil
+  defp project_snapshot(project) do
+    Minga.Project.snapshot(project)
+  catch
+    :exit, _ -> nil
+  end
+
+  # Accepting a file inserts `@path ` and closes the completion. Accepting a
+  # folder inserts `@path/` with no space and keeps completing inside it.
   @spec accept_mention_completion(state()) :: state()
   defp accept_mention_completion(state) do
     comp = state.workspace.agent_ui.panel.mention_completion
 
-    case FileMention.selected_path(comp) do
+    case MentionCompletion.selected_path(comp) do
       nil ->
         update_panel(state, fn p -> %{p | mention_completion: nil} end)
 
       path ->
+        folder? = MentionRanking.folder?(path)
+        inserted = if folder?, do: path, else: path <> " "
         panel = state.workspace.agent_ui.panel
         {line, _col} = MingaEditor.Agent.PromptBuffer.input_cursor(panel)
         lines = MingaEditor.Agent.PromptBuffer.input_lines(panel)
@@ -836,24 +909,16 @@ defmodule MingaEditor.Commands.AgentSubStates do
             String.length(current)
           )
 
-        new_line = before <> "@" <> path <> " " <> after_prefix
-        new_col = anchor_col + 1 + String.length(path) + 1
+        new_line = before <> "@" <> inserted <> after_prefix
+        new_col = anchor_col + 1 + String.length(inserted)
         new_lines = List.replace_at(lines, line, new_line)
         new_content = Enum.join(new_lines, "\n")
 
         state = sync_mention_to_buffer(state, new_content, line, new_col)
-        update_panel(state, fn p -> %{p | mention_completion: nil} end)
+
+        next = if folder?, do: MentionCompletion.update_prefix(comp, path)
+        update_panel(state, fn p -> %{p | mention_completion: next} end)
     end
-  end
-
-  @spec list_project_files() :: [String.t()]
-  defp list_project_files, do: cached_project_files()
-
-  @spec cached_project_files() :: [String.t()]
-  defp cached_project_files do
-    Minga.Project.files()
-  catch
-    :exit, _ -> []
   end
 
   @spec scroll_to_current_match(state()) :: state()

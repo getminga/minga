@@ -429,20 +429,8 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   defp open_chrome(state, {:approval, target}) do
     case AgentState.approval_for(ShellState.agent(state.shell_runtime.state), target) do
-      {:ok, _binding} ->
-        lead = [
-          {"This request", "y", "Approve once", "y", "Runs this tool call once", false,
-           {:approval, :approve}},
-          {"This request", "n", "Deny", "n", "Does not run this tool call", true,
-           {:approval, :reject}}
-        ]
-
-        rows = [
-          {"This tool", "t", "Trust this turn", "t", "Allows future calls in this turn", true,
-           {:approval, :approve_turn}},
-          {"This tool", "a", "Trust this session", "a", "Allows future calls in this session",
-           true, {:approval, :approve_session}}
-        ]
+      {:ok, %{approval: %{offer: offer}}} ->
+        {lead, rows} = approval_choices(offer, :approval)
 
         replace(
           state,
@@ -1264,4 +1252,40 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @spec stale(State.t()) :: State.t()
   defp stale(state),
     do: NoticeWorkflow.publish(state, "The target changed. Open the act menu again.")
+
+  @doc """
+  The act menu rows for an approval card, from the decisions its offer shows: approve once and deny lead, and the trust choices follow, each with the key the card shows and what it allows. `tag` wraps each decision for the menu that runs it.
+  """
+  @spec approval_choices(MingaAgent.ToolApproval.Offer.t(), atom()) :: {[tuple()], [tuple()]}
+  def approval_choices(%MingaAgent.ToolApproval.Offer{actions: actions}, tag) do
+    {lead, trust} = Enum.split_with(actions, &(&1.decision in [:approve, :reject]))
+
+    {Enum.map(lead, &approval_choice(&1, tag)), Enum.map(trust, &approval_choice(&1, tag))}
+  end
+
+  @spec approval_choice(map(), atom()) :: tuple()
+  defp approval_choice(%{key: key, decision: decision, label: label}, tag) do
+    {approval_group(decision), key, label, key, approval_effect(decision), decision != :approve,
+     {tag, decision}}
+  end
+
+  @spec approval_group(atom()) :: String.t()
+  defp approval_group(decision) when decision in [:approve, :reject], do: "This request"
+
+  defp approval_group(decision) when decision in [:approve_session, :approve_turn],
+    do: "This tool"
+
+  defp approval_group(_rule_decision), do: "Commands like this"
+
+  @spec approval_effect(atom()) :: String.t()
+  defp approval_effect(:approve), do: "Runs this tool call once"
+  defp approval_effect(:reject), do: "Does not run this tool call"
+  defp approval_effect(:approve_turn), do: "Allows future calls in this turn"
+  defp approval_effect(:approve_session), do: "Allows future calls in this session"
+
+  defp approval_effect(:approve_rule_session),
+    do: "Runs commands like this without asking until the session ends"
+
+  defp approval_effect(:approve_rule_project),
+    do: "Runs commands like this without asking in every session in this project"
 end

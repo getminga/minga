@@ -654,9 +654,41 @@ defmodule MingaEditor.Agent.SlashCommandTest do
 
       {:ok, state} = SlashCommand.execute(mock_state(session: session), "/trust list")
 
-      assert state.shell_runtime.state.notice.message =~ "Trusted tools:"
+      assert state.shell_runtime.state.notice.message =~ "Trusted:"
       messages = Session.messages(session)
-      assert Enum.any?(messages, &match?({:system, "Trusted tools:" <> _, :info}, &1))
+      assert Enum.any?(messages, &match?({:system, "Trusted:" <> _, :info}, &1))
+    end
+
+    test "/trust lists command rules by what they trust and revokes one by its number", %{
+      tmp_dir: dir
+    } do
+      session = start_session(dir)
+
+      rule =
+        MingaAgent.ShellRules.Rule.new(
+          ["gh", "pr", "view"],
+          %MingaAgent.Tools.SandboxPolicy.Access{network: true}
+        )
+
+      :ok = Session.set_tool_trust(session, MingaAgent.ShellRules.Rule.to_key(rule), :session)
+      :ok = Session.set_tool_trust(session, "write_file", :turn)
+
+      {:ok, _state} = SlashCommand.execute(mock_state(session: session), "/trust list")
+
+      assert [listing] =
+               for(
+                 {:system, "Trusted:" <> _ = text, :info} <- Session.messages(session),
+                 do: text
+               )
+
+      assert listing =~ "1. commands like `gh pr view` with network (session)"
+      assert listing =~ "2. write_file (turn)"
+
+      {:ok, _state} = SlashCommand.execute(mock_state(session: session), "/trust revoke 1")
+      assert Session.list_tool_trust(session) == %{"write_file" => :turn}
+
+      assert {:error, "No trust entry 5. /trust list shows the numbers."} =
+               SlashCommand.execute(mock_state(session: session), "/trust revoke 5")
     end
 
     test "/trust revoke removes one trusted tool", %{tmp_dir: dir} do
@@ -677,7 +709,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
 
       {:ok, state} = SlashCommand.execute(mock_state(session: session), "/trust clear")
 
-      assert state.shell_runtime.state.notice.message == "All tool trust cleared"
+      assert state.shell_runtime.state.notice.message =~ "All session trust cleared."
       assert Session.list_tool_trust(session) == %{}
     end
 
@@ -687,7 +719,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     end
 
     test "/trust usage errors clearly", %{tmp_dir: dir} do
-      assert {:error, "Usage: /trust list|revoke <tool-name>|clear"} =
+      assert {:error, "Usage: /trust list|revoke <number or tool-name>|clear"} =
                SlashCommand.execute(mock_state(session: start_session(dir)), "/trust revoke")
     end
 

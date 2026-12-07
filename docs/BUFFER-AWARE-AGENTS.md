@@ -12,7 +12,7 @@ Review marks survive a restart, even for files you have not opened yet. When the
 
 ## What a file tool can see
 
-Commands, builds and tests run in the project and read what is on disk. A file tool can read an unsaved buffer, but a shell command cannot see those edits until you save. Shell commands are ordinary programs: the wait for a safe save applies to Minga's file tools, not to a program you let the agent run. Tasks in the same project also share its files and build directories; one task's checks can see a write from another before you review it.
+Commands, builds and tests run in the project and read what is on disk. A file tool can read an unsaved buffer, but a shell command cannot see those edits until you save. Shell commands are ordinary programs: the wait for a safe save applies to Minga's file tools, not to a program you let the agent run. A file a shell command changes gets no review marks; an open buffer takes the new text as an untracked change. With the [agent command sandbox](AGENT-COMMAND-SANDBOX.md) on, such a command can run without asking, which is why the agent is told to edit through its file tools. Tasks in the same project also share its files and build directories; one task's checks can see a write from another before you review it.
 
 ## How a write stays safe
 

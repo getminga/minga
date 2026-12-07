@@ -181,11 +181,20 @@ func TestWindowFrameFollowsTheDesktop(t *testing.T) {
 		state   gdk.ToplevelState
 		want    bool
 	}{
-		{"Hyprland", 0, true},
-		{"Hyprland", leftHalf, true},
+		{"Hyprland", 0, false},
+		{"Hyprland", leftHalf, false},
+		{"Hyprland", gdk.ToplevelStateTiled, false},
+		{"X-Generic:hyprland", 0, false},
+		{"sway", 0, false},
+		{"i3", 0, false},
+		{"river", 0, false},
+		{"niri", 0, false},
+		{"", leftHalf, false},
+		{"", gdk.ToplevelStateTiled, false},
+		{"", 0, true},
 		{"Hyprland", allEdges, false},
 		{"sway", allEdges, false},
-		{"Hyprland", allEdges | gdk.ToplevelStateMaximized, true},
+		{"Hyprland", allEdges | gdk.ToplevelStateMaximized, false},
 		{"ubuntu:GNOME", allEdges | gdk.ToplevelStateMaximized, true},
 		{"GNOME", allEdges, true},
 		{"GNOME", leftHalf, true},

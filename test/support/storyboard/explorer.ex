@@ -100,7 +100,7 @@ defmodule Minga.Test.Storyboard.Explorer do
   end
 
   @doc """
-  Checks the way out from the session's current state: at most three presses return to a resting view with focus in the starting window. Escape can leave an input field before `q` closes its surface.
+  Checks the way out from the session's current state: at most three presses return to a resting view with focus in the starting window. Escape can leave an input field before `q` closes its surface. An open composer completion popup takes one Escape of its own first, as an open question card does.
 
   `replay` rebuilds the same state for each alternative, since an attempt consumes it; the replayed sessions are stopped afterwards. The caller owns `session`, and may pass its current `model` to save building it again.
   """
@@ -116,6 +116,20 @@ defmodule Minga.Test.Storyboard.Explorer do
             case fresh |> Session.press("esc") |> escape("q", 2) do
               :ok -> :ok
               {:error, signature} -> {:stranded, "esc q q left #{signature}"}
+            end
+          end)
+
+        # Escape first closes the composer's completion popup and keeps Insert mode, as slash
+        # completion relies on, so the composer's own way out follows that one extra press.
+        %Model{
+          ui: %{
+            agent_chat: %{prompt_completion: %Minga.RenderModel.UI.AgentChat.PromptCompletion{}}
+          }
+        } ->
+          with_session(replay, fn fresh ->
+            case fresh |> Session.press("esc") |> escape("esc", 3) do
+              :ok -> :ok
+              {:error, signature} -> {:stranded, "esc then esc ×3 left #{signature}"}
             end
           end)
 

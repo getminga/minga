@@ -19,6 +19,31 @@ func approvalControlTarget(suffix string) protocol.AgentApprovalTarget {
 	return protocol.AgentApprovalTarget{SessionID: "session:" + suffix + " +/%", RequestID: "request:" + suffix, ToolCallID: "tool:" + suffix}
 }
 
+// standardApprovalActions are the controls the BEAM sends for a standard card.
+func standardApprovalActions() []protocol.AgentApprovalAction {
+	return []protocol.AgentApprovalAction{
+		{Key: "y", Decision: generated.AgentApprovalDecisionApprove, Label: "Approve once"},
+		{Key: "a", Decision: generated.AgentApprovalDecisionApproveSession, Label: "Always for this session"},
+		{Key: "t", Decision: generated.AgentApprovalDecisionApproveTurn, Label: "This turn"},
+		{Key: "n", Decision: generated.AgentApprovalDecisionReject, Label: "Deny"},
+	}
+}
+
+// appendStandardApprovalOffer appends a standard card's offer to a 0x09 body: no access lines, no rule, the four actions.
+func appendStandardApprovalOffer(body []byte) []byte {
+	body = append(body, 0, 0, 0, 0)
+	actions := standardApprovalActions()
+	body = append(body, byte(len(actions)))
+	for _, action := range actions {
+		body = append(body, byte(len(action.Key)))
+		body = append(body, action.Key...)
+		body = append(body, byte(action.Decision))
+		body = binary.BigEndian.AppendUint16(body, uint16(len(action.Label)))
+		body = append(body, action.Label...)
+	}
+	return body
+}
+
 // Decode the changed kind0x09 body inside the real resident transcript frame.
 func decodedApprovalControlTranscript(t *testing.T, target protocol.AgentApprovalTarget, status byte) protocol.Command {
 	t.Helper()
@@ -31,6 +56,7 @@ func decodedApprovalControlTranscript(t *testing.T, target protocol.AgentApprova
 	preview := "echo safe"
 	body = binary.BigEndian.AppendUint16(body, uint16(len(preview)))
 	body = append(body, preview...)
+	body = appendStandardApprovalOffer(body)
 	payload := []byte{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}
 	payload = binary.BigEndian.AppendUint32(payload, 41)
 	payload = binary.BigEndian.AppendUint32(payload, uint32(len(body)))
@@ -137,9 +163,9 @@ func TestRenderedAgentNamedControlsUseSemanticSGRAcrossResize(t *testing.T) {
 						{"model", zoneIDAgentModel, protocol.EncodeGUIExecuteCommand("agent_pick_model")},
 						{"Help", zoneIDAgentHeaderHelp, protocol.EncodeGUIExecuteCommand("agent_toggle_help")},
 						{"[y] Approve", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApprove)},
-						{"[n] Reject", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionReject)},
-						{"[a] Approve session", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApproveSession)},
-						{"[t] Approve turn", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApproveTurn)},
+						{"[n] Deny", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionReject)},
+						{"[a] Always for this session", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApproveSession)},
+						{"[t] This turn", "", protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApproveTurn)},
 					} {
 						var x, y int
 						if control.zone != "" {
@@ -193,10 +219,10 @@ func TestApprovalKeyboardShortcutsRemainAuthoritativeAndComposerText(t *testing.
 
 func TestDisplayedApprovalKeepsIdentityWhenResidentMessageIsReplaced(t *testing.T) {
 	model, out := newAgentControlModel(t, true)
-	x, y := renderedComposerControl(t, model, "[a] Approve session")
+	x, y := renderedComposerControl(t, model, "[a] Always for this session")
 	// The terminal still displays A. Reuse the same resident ID for B before
 	// another View, as a session/turn switch can do. Input must not look up B.
-	model.transcript.apply(protocol.AgentTranscript{Present: true, Mode: 0, Epoch: 2, Messages: []protocol.AgentChatMessage{{ID: 41, Kind: agentKindApprovalTool, Name: "shell", ApprovalTarget: approvalControlTarget("B")}}})
+	model.transcript.apply(protocol.AgentTranscript{Present: true, Mode: 0, Epoch: 2, Messages: []protocol.AgentChatMessage{{ID: 41, Kind: agentKindApprovalTool, Name: "shell", ApprovalTarget: approvalControlTarget("B"), ApprovalActions: standardApprovalActions()}}})
 	chat, _ := model.agentChat()
 	chat.Pending = "a newer approval in session B"
 	model.chrome[generated.OPGuiAgentChat] = protocol.ChromePayload{Opcode: generated.OPGuiAgentChat, AgentChat: chat}
@@ -208,7 +234,7 @@ func TestDisplayedApprovalKeepsIdentityWhenResidentMessageIsReplaced(t *testing.
 		t.Fatalf("old displayed approval was retargeted: %x, want %x", packets, want)
 	}
 	// After repaint, the new displayed control carries B, not the cache's A.
-	x, y = renderedComposerControl(t, model, "[a] Approve session")
+	x, y = renderedComposerControl(t, model, "[a] Always for this session")
 	model = driveAgentControlSGR(t, model, x, y, 'M', true)
 	packets = drainOutboundPackets(out)
 	want = protocol.EncodeGUIAgentToolApproval(approvalControlTarget("B"), generated.AgentApprovalDecisionApproveSession)
@@ -249,7 +275,7 @@ func TestApprovalScrollClippingRemovesOldHitTargets(t *testing.T) {
 	model.transcript.scrollBy(-10000)
 	updated, _ = model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	model = updated.(Model)
-	x, y = renderedComposerControl(t, model, "[t] Approve turn")
+	x, y = renderedComposerControl(t, model, "[t] This turn")
 	drainOutboundPackets(out)
 	model = driveAgentControlSGR(t, model, x, y, 'M', true)
 	want := protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), generated.AgentApprovalDecisionApproveTurn)
@@ -257,7 +283,7 @@ func TestApprovalScrollClippingRemovesOldHitTargets(t *testing.T) {
 	// Shrinking the aperture must not keep zones for clipped transcript rows.
 	updated, _ = model.Update(tea.WindowSizeMsg{Width: 60, Height: 5})
 	model = updated.(Model)
-	if strings.Contains(agentControlCanvasText(model), "[t] Approve turn") {
+	if strings.Contains(agentControlCanvasText(model), "[t] This turn") {
 		t.Fatal("tiny composer aperture still displays an approval")
 	}
 	drainOutboundPackets(out)
@@ -266,7 +292,7 @@ func TestApprovalScrollClippingRemovesOldHitTargets(t *testing.T) {
 }
 
 func TestAgentControlsDoNotClickThroughNoninteractiveOverlay(t *testing.T) {
-	for _, label := range []string{"anthropic / claude", "Help", "[n] Reject"} {
+	for _, label := range []string{"anthropic / claude", "Help", "[n] Deny"} {
 		t.Run(label, func(t *testing.T) {
 			model, out := newAgentControlModel(t, true)
 			x, y := renderedComposerControl(t, model, label)
@@ -330,7 +356,7 @@ func TestApprovalDisabledAndWaitingPresentationsHaveNoActions(t *testing.T) {
 
 func TestApprovalZoneRejectsUnknownDecisionAndMalformedIdentity(t *testing.T) {
 	target := approvalControlTarget("A")
-	for _, decision := range []generated.AgentApprovalDecision{generated.AgentApprovalDecisionUnknown, 5, 255} {
+	for _, decision := range []generated.AgentApprovalDecision{generated.AgentApprovalDecisionUnknown, 7, 255} {
 		if packet := agentApprovalZonePacket(zoneIDAgentApproval(target, decision)); packet != nil {
 			t.Fatalf("unknown zone decision %d became an operation: %x", decision, packet)
 		}
@@ -342,25 +368,26 @@ func TestApprovalZoneRejectsUnknownDecisionAndMalformedIdentity(t *testing.T) {
 	}
 }
 
-func TestNarrowApprovalOnlyOffersFullyVisibleDecisions(t *testing.T) {
+func TestNarrowApprovalCutsLabelsButKeepsEveryDecisionWholeAndClickable(t *testing.T) {
 	model, out := newAgentControlModel(t, true)
 	updated, _ := model.Update(tea.WindowSizeMsg{Width: 10, Height: 24})
 	model = updated.(Model)
-	text := agentControlCanvasText(model)
-	if strings.Contains(text, "[n]") || strings.Contains(text, "[t]") {
-		t.Fatalf("narrow fixture unexpectedly shows the second action column: %q", text)
-	}
 	for _, control := range []struct {
 		label    string
 		decision generated.AgentApprovalDecision
-	}{{"[y]", generated.AgentApprovalDecisionApprove}, {"[a]", generated.AgentApprovalDecisionApproveSession}} {
+	}{
+		{"[y]", generated.AgentApprovalDecisionApprove},
+		{"[a]", generated.AgentApprovalDecisionApproveSession},
+		{"[t]", generated.AgentApprovalDecisionApproveTurn},
+		{"[n]", generated.AgentApprovalDecisionReject},
+	} {
 		x, y := renderedComposerControl(t, model, control.label)
 		drainOutboundPackets(out)
 		model = driveAgentControlSGR(t, model, x, y, 'M', true)
 		want := protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), control.decision)
 		assertPacketCount(t, drainOutboundPackets(out), want, 1)
-		// The adjacent clipped column/border must not retain an invisible action.
-		model = driveAgentControlSGR(t, model, min(x+5, model.width-1), y, 'M', false)
+		// The card's border beside a cut label must not carry an action.
+		model = driveAgentControlSGR(t, model, min(x+6, model.width-1), y, 'M', false)
 		assertNoAgentNamedOperation(t, drainOutboundPackets(out))
 	}
 }
@@ -418,5 +445,40 @@ func TestApprovalReplacementRetainsTargetOccurrencesAndResourceTotals(t *testing
 	}
 	if transcript.payloadBytes != expected {
 		t.Fatalf("approval identity bytes=%d, want %d", transcript.payloadBytes, expected)
+	}
+}
+
+func TestShellRuleCardDrawsTheAccessAndSendsTheRuleDecisions(t *testing.T) {
+	model, out := newAgentControlModel(t, true)
+	command := decodedApprovalControlTranscript(t, approvalControlTarget("A"), 0)
+	message := &command.Chrome.AgentTranscript.Messages[0]
+	message.ApprovalAccessLines = []string{"Network access", "Why: read the PR"}
+	message.ApprovalRuleText = "`gh pr` with network"
+	message.ApprovalActions = []protocol.AgentApprovalAction{
+		{Key: "y", Decision: generated.AgentApprovalDecisionApprove, Label: "Approve once"},
+		{Key: "l", Decision: generated.AgentApprovalDecisionApproveRuleSession, Label: "Trust `gh pr` with network for this session"},
+		{Key: "a", Decision: generated.AgentApprovalDecisionApproveRuleProject, Label: "Always for this project"},
+		{Key: "n", Decision: generated.AgentApprovalDecisionReject, Label: "Deny"},
+	}
+	model = commitAgentControlTranscript(t, model, command)
+
+	text := agentControlCanvasText(model)
+	for _, want := range []string{"Network access", "Why: read the PR"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("access line %q not drawn: %q", want, text)
+		}
+	}
+	for _, control := range []struct {
+		label    string
+		decision generated.AgentApprovalDecision
+	}{
+		{"[l] Trust `gh pr` with network", generated.AgentApprovalDecisionApproveRuleSession},
+		{"[a] Always for this project", generated.AgentApprovalDecisionApproveRuleProject},
+	} {
+		x, y := renderedComposerControl(t, model, control.label)
+		drainOutboundPackets(out)
+		model = driveAgentControlSGR(t, model, x, y, 'M', false)
+		want := protocol.EncodeGUIAgentToolApproval(approvalControlTarget("A"), control.decision)
+		assertPacketCount(t, drainOutboundPackets(out), want, 1)
 	}
 }

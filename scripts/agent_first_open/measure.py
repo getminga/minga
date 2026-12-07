@@ -21,8 +21,8 @@ Endpoints, all measured from the moment the final key-down was posted:
 
 Scenarios (one launch each):
 
-* n-immediate: SPC a S n (new session) as soon as the first frame is presented, then later opens.
-* n-later: SPC a S n after --later-delay seconds, then later opens.
+* n-immediate: SPC a n (new conversation) as soon as the first frame is presented, then later opens.
+* n-later: SPC a n after --later-delay seconds, then later opens.
 * a-immediate / a-later: the same with SPC a v (the agent view).
 """
 
@@ -42,7 +42,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 FIXTURE_TEXT = "Shipping Agent open timing fixture\n"
-OPEN_KEYS = {"n": ["space", "a", "S", "n"], "a": ["space", "a", "v"]}
+OPEN_KEYS = {"n": ["space", "a", "n"], "a": ["space", "a", "v"]}
 
 
 def realtime_minus_uptime_ns():

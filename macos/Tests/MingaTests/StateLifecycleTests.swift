@@ -164,7 +164,7 @@ struct FloatPopupStateLifecycleTests {
 struct WhichKeyStateLifecycleTests {
     private static let model = Wire.WhichKey(
         visible: true, path: "SPC a",
-        breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Minga", path: "SPC a")],
+        breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
         count: "· 1",
         entries: [
             .init(kind: 0, key: "a", label: "Agent view", section: "Tasks"),
@@ -180,7 +180,7 @@ struct WhichKeyStateLifecycleTests {
 
         #expect(state.visible == true)
         #expect(state.path == "SPC a")
-        #expect(state.breadcrumb.map(\.label) == ["", "Minga"])
+        #expect(state.breadcrumb.map(\.label) == ["", "Agent"])
         #expect(state.sections.map(\.title) == ["Tasks", "Conversation", "More"])
         #expect(state.sections[0].entries.map(\.key) == ["a", "n"])
         #expect(state.sections[1].entries[0].isGroup == true)
@@ -583,7 +583,7 @@ struct AgentChatTranscriptTests {
             Wire.ChatMessage(beamId: 5, content: .thinking(text: "t", collapsed: true)),
             Wire.ChatMessage(beamId: 6, content: .toolCall(name: "read", summary: "s", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 2, result: "r", previewKind: 3, previewLines: ["lib.ex"])),
             Wire.ChatMessage(beamId: 7, content: .styledToolCall(name: "run", summary: "s2", status: 2, isError: true, collapsed: false, autoApprovedScope: 2, durationMs: 3, resultLines: [[run]], previewKind: 1, previewLines: ["-old", "+new"])),
-            Wire.ChatMessage(beamId: 8, content: .approvalToolCall(name: "edit", summary: "needs ok", toolCallId: "tc", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["mix test"])),
+            Wire.ChatMessage(beamId: 8, content: .approvalToolCall(name: "edit", summary: "needs ok", toolCallId: "tc", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["mix test"], offer: Wire.ApprovalOffer(accessLines: ["Network access", "Why: fetch"], ruleText: "`gh pr view` with network", actions: [.init(key: "y", decision: .approve, label: "Approve once"), .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session")]))),
             Wire.ChatMessage(beamId: 9, content: .system(text: "sys", isError: true)),
             Wire.ChatMessage(beamId: 10, content: .usage(input: 1, output: 2, cacheRead: 3, cacheWrite: 4, costMicros: 5))
         ]
@@ -603,8 +603,9 @@ struct AgentChatTranscriptTests {
         guard case .styledToolCall(7, "run", "s2", 2, true, false, 2, 3, let resultLines, 1, let styledPreview, nil, nil, _) = state.messages[6] else { Issue.record("expected styled tool"); return }
         #expect(resultLines[0][0].underline)
         #expect(styledPreview == ["-old", "+new"])
-        guard case .approvalToolCall(8, "edit", "needs ok", "tc", "session-a", "request-a", 2, let approvalPreview) = state.messages[7] else { Issue.record("expected approval"); return }
+        guard case .approvalToolCall(8, "edit", "needs ok", "tc", "session-a", "request-a", 2, let approvalPreview, let approvalOffer) = state.messages[7] else { Issue.record("expected approval"); return }
         #expect(approvalPreview == ["mix test"])
+        #expect(approvalOffer == Wire.ApprovalOffer(accessLines: ["Network access", "Why: fetch"], ruleText: "`gh pr view` with network", actions: [.init(key: "y", decision: .approve, label: "Approve once"), .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session")]))
         guard case .system(9, "sys", true) = state.messages[8] else { Issue.record("expected system"); return }
         guard case .usage(10, 1, 2, 3, 4, 5) = state.messages[9] else { Issue.record("expected usage"); return }
     }
@@ -830,7 +831,7 @@ struct AgentChatTranscriptTests {
         let stopped = Wire.ToolStep(text: "Stopped: no working folder.", state: 4, folderRecovery: recovery)
         messages.append(Wire.ChatMessage(beamId: baseId + 8, content: .toolCall(name: "read", summary: "", status: 4, isError: true, collapsed: true, autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: [], step: stopped)))
         messages.append(Wire.ChatMessage(beamId: baseId + 9, content: .styledToolCall(name: "edit", summary: "styled", status: 1, isError: false, collapsed: false, autoApprovedScope: 2, durationMs: 3, resultLines: lines, previewKind: 2, previewLines: ["-old", "+new"], step: .init(text: "Edited", state: 6)), retainedOutputOffer: offer, sourceOffer: source))
-        messages.append(Wire.ChatMessage(beamId: baseId + 10, content: .approvalToolCall(name: "edit", summary: "needs approval", toolCallId: "tc-1", sessionId: "session-ä", requestId: "request-1", previewKind: 2, previewLines: ["mix test", ""])))
+        messages.append(Wire.ChatMessage(beamId: baseId + 10, content: .approvalToolCall(name: "edit", summary: "needs approval", toolCallId: "tc-1", sessionId: "session-ä", requestId: "request-1", previewKind: 2, previewLines: ["mix test", ""], offer: Wire.ApprovalOffer(accessLines: ["Write ~/Downloads", "Why: save the report ✓"], ruleText: "`curl` with network", actions: [.init(key: "y", decision: .approve, label: "Approve once"), .init(key: "a", decision: .approveRuleProject, label: "Always for this project")]))))
         messages.append(Wire.ChatMessage(beamId: baseId + 11, content: .system(text: "Session resumed ⚠️", isError: false)))
         messages.append(Wire.ChatMessage(beamId: baseId + 12, content: .system(text: "Provider error", isError: true)))
         messages.append(Wire.ChatMessage(beamId: baseId + 13, content: .usage(input: 1, output: 2, cacheRead: 3, cacheWrite: 4, costMicros: 5)))

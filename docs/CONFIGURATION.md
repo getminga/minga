@@ -345,7 +345,7 @@ set :agent_destructive_tools, ["write_file", "edit_file", "delete_file", "shell"
 set :agent_destructive_tools, []
 ```
 
-Approval never changes what a command can access. With `:agent_sandbox_enabled` on, every command the agent runs is confined by an operating-system sandbox (no network, writes only to the project and a temp directory), whatever the approval mode. The sandbox is off by default. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
+Approval never changes what a command can access. With `:agent_sandbox_enabled` on, every command the agent runs is confined by an operating-system sandbox (no network, writes only to the project and a temp directory), whatever the approval mode. The sandbox is off by default. With it on, a shell command that stays inside the sandbox runs without asking, and one that needs network, an extra write path or to run without the sandbox asks with a card that names the access and offers to trust that kind of command. `:agent_allow_unsandboxed_commands` (default `true`) set to `false` refuses every request to run without the sandbox. See [Agent command sandbox](AGENT-COMMAND-SANDBOX.md).
 
 The two options are orthogonal. `:agent_tool_approval` controls *whether* to prompt. `:agent_destructive_tools` controls *which tools* count as destructive when the mode is `:destructive`.
 
@@ -407,7 +407,7 @@ Minga always opens in the editor, at a project, so the place you land depends on
 | `minga foo.ex` | The file, open in its project |
 | `minga` outside any project | The home with your recent projects, numbered |
 
-The agent is a key away from any of these: `SPC a n` starts a task, and the home lists the project's tasks.
+The agent is a key away from any of these: `SPC a n` starts a conversation, `SPC a t` starts a task, and the home lists the project's tasks.
 
 ### Migrating from `:startup_view`
 

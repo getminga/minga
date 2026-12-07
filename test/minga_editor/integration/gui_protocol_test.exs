@@ -208,7 +208,19 @@ defmodule Minga.Integration.GUIProtocolTest do
       request_id: request_id,
       tool_call_id: tool_call_id,
       preview_kind: :diff,
-      preview_lines: ["file: lib/équipe.ex", "-ancien café", "+新しい 🛠"]
+      preview_lines: ["file: lib/équipe.ex", "-ancien café", "+新しい 🛠"],
+      access_lines: ["Network access", "Why: fetch the PR"],
+      rule_text: "`gh pr view` with network",
+      actions: [
+        %{key: "y", decision: :approve, label: "Approve once"},
+        %{
+          key: "l",
+          decision: :approve_rule_session,
+          label: "Trust `gh pr view` with network for this session"
+        },
+        %{key: "a", decision: :approve_rule_project, label: "Always for this project"},
+        %{key: "n", decision: :reject, label: "Deny"}
+      ]
     }
 
     model = %AgentChat{
@@ -239,7 +251,23 @@ defmodule Minga.Integration.GUIProtocolTest do
                "session_id" => session_id,
                "request_id" => request_id,
                "preview_kind" => 1,
-               "preview_lines" => ["file: lib/équipe.ex", "-ancien café", "+新しい 🛠"]
+               "preview_lines" => ["file: lib/équipe.ex", "-ancien café", "+新しい 🛠"],
+               "access_lines" => ["Network access", "Why: fetch the PR"],
+               "rule_text" => "`gh pr view` with network",
+               "actions" => [
+                 %{"key" => "y", "decision" => "approve", "label" => "Approve once"},
+                 %{
+                   "key" => "l",
+                   "decision" => "approve_rule_session",
+                   "label" => "Trust `gh pr view` with network for this session"
+                 },
+                 %{
+                   "key" => "a",
+                   "decision" => "approve_rule_project",
+                   "label" => "Always for this project"
+                 },
+                 %{"key" => "n", "decision" => "reject", "label" => "Deny"}
+               ]
              }
            ]
   end
@@ -1430,7 +1458,7 @@ defmodule Minga.Integration.GUIProtocolTest do
         path: "SPC a",
         breadcrumb: [
           %{key: "SPC", label: "", path: "SPC"},
-          %{key: "a", label: "Minga", path: "SPC a"}
+          %{key: "a", label: "Agent", path: "SPC a"}
         ],
         count: %{text: "· 1 needs you", tone: :needs_you},
         hints: [%{key: "⌫", label: "back"}, %{key: "esc", label: "close"}],
@@ -1469,7 +1497,7 @@ defmodule Minga.Integration.GUIProtocolTest do
 
       assert decoded["breadcrumb"] == [
                %{"key" => "SPC", "label" => "", "path" => "SPC"},
-               %{"key" => "a", "label" => "Minga", "path" => "SPC a"}
+               %{"key" => "a", "label" => "Agent", "path" => "SPC a"}
              ]
 
       assert decoded["hints"] == [

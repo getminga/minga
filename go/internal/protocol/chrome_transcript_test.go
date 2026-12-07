@@ -161,6 +161,7 @@ func TestDecodeAgentTranscriptRetainedBodyFields(t *testing.T) {
 	approval = append(approval, 2)
 	approval = append(approval, []byte{0, 1}...)
 	approval = append(approval, string16("mix test")...)
+	approval = append(approval, 0, 0, 0, 0, 0)
 
 	usage := []byte{0x06}
 	usage = append(usage, u32Bytes(10)...)

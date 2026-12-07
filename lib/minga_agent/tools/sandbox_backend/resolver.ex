@@ -49,7 +49,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   @doc """
   Wraps a shell command string in one step.
 
-  A command matching the policy's `excluded_commands` is wrapped for unconfined execution.
+  A command matching the policy's `excluded_commands`, or one whose policy was widened to run unconfined after approval, is wrapped for unconfined execution.
   """
   @spec wrap(SandboxPolicy.t(), String.t(), [option()]) :: wrap_result()
   def wrap(%SandboxPolicy{} = policy, command, opts \\ []) when is_binary(command) do
@@ -57,7 +57,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
       not enabled?(opts) ->
         {:ok, command}
 
-      SandboxPolicy.excluded_command?(policy, command) ->
+      SandboxPolicy.runs_unconfined?(policy, command) ->
         with {:ok, argv} <- unconfined_argv(policy, ["/bin/sh", "-c", command]) do
           {:ok, SandboxBackend.shell_join(argv)}
         end
@@ -219,7 +219,7 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   """
   @spec confined?(SandboxPolicy.t(), String.t(), [option()]) :: boolean()
   def confined?(%SandboxPolicy{} = policy, command, opts \\ []) do
-    sandboxed?(opts) and not SandboxPolicy.excluded_command?(policy, command)
+    sandboxed?(opts) and not SandboxPolicy.runs_unconfined?(policy, command)
   end
 
   @doc "True when the sandbox is on and a backend is available, so a command that is not excluded really runs confined."

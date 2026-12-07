@@ -60,7 +60,7 @@ One rule everywhere, so nothing traps you:
 
 ## Drawers
 
-Lists open in a bottom drawer: the tasks list, the review, diagnostics, the switcher and the terminal. A drawer is a real split of the window, not an overlay that hides code.
+Lists open in a bottom drawer: the tasks list, diagnostics, the switcher and the terminal. The review is not a drawer: it opens in a sidebar beside the file. A drawer is a real split of the window, not an overlay that hides code.
 
 - 1 pt divider with a 5 pt hit area; height remembered per kind of buffer; double-click the divider to reset to 40%.
 - The header carries the title and the drawer's key hints. There is no second hint line above the modeline.
@@ -137,7 +137,7 @@ Mockups and storyboards draw at the app's real default metrics, so they never pr
 
 - Each row: the state glyph, the task's goal as its title, state words ("Editing chrome_state.ex · step 2 of 3", "Waiting · rate limited, retry in 40 s"), and its age.
 - The header counts each state.
-- The row that needs you expands to show the request ("Create test/minga_agent/usage_limit_test.exs +86") and its actions as text: "`y` Approve once  `a` Always for this session  `t` This turn  `n` Deny  `=` Show diff  `↩` Open conversation".
+- The row that needs you expands to show the request ("Create test/minga_agent/usage_limit_test.exs +86") and its actions as text: "`y` Approve once  `a` Always for this session  `t` This turn  `n` Deny  `=` Show diff  `↩` Open conversation". A shell command that needs more than the sandbox's defaults shows what it needs under the request ("Network access", "Why: read the PR") and, when Minga can name its rule, "`y` Approve once  `l` Trust `gh pr` with network for this session  `a` Always for this project  `n` Deny"; the actions are the card's own, as the BEAM sends them.
 - `=` (or Show diff) opens the request as `*minga-approval*` (board `Batch2_minga_approval_diff`): "◉ Needs you · " and the goal, the operation on the exact path with its exact size ("wants to create test/minga_agent/usage_limit_test.exs +21"), the scope ("new file · 21 lines"), then every changed line of the preview with its file line number, scrollable with `j`/`k` and `]h`/`[h`. The question names the operation and the exact path ("Create test/minga_agent/usage_limit_test.exs?") and stays pinned in the needs-you colour while you read. `y`, `a`, `t`, `n` and their pointer targets answer that exact request once; reading, scrolling or selecting answers nothing, and `esc` or `q` returns to the list.
 - A task whose edit waits for you to save the file it edits (ADR-0012, decision 4) needs you too, and says why: "Needs you · Waiting for you to save lib/ledger.ex". It asks nothing to answer, so its actions are "`↩` Open conversation  `x` Stop". It continues on its own when the file saves (auto-save or `:w`), and Stop drops the waiting edit at once.
 - Every other row shows its one relevant action: `r` Retry on waiting and failed rows, `r` Continue on stopped rows, `o` Output, `i` Inspect, `↩` Review on done rows. After needs-you, rows follow the state order: working, waiting, stopped, failed, done.
@@ -145,7 +145,7 @@ Mockups and storyboards draw at the app's real default metrics, so they never pr
 - The shell jobs and services a task's session runs show beneath it in the same tree, after its subagents, while they run. A job is titled by its command's first line and says "Job · job-3"; a service is titled by its name and says whether it is ready ("Service · starting · job-4", "Service · ready · job-4", "Service · not ready · job-4"). Each offers `x` Stop, which stops that job at once (TERM to its process group, KILL a second later) and leaves the task working. Jobs are rows, not tasks, so the header counts leave them out.
 - Filter: `/` or the Filter control opens the same minibuffer prompt. Enter applies the query to goals, files and state words, keeping a matching subagent beneath its parent. The header counts still describe all tasks. Escape or Clear filter restores the full tree; an empty result explains this action.
 - Empty state: "No one's at the table yet." with one primary next action, preselected: `c` New task; a second step where the board shows one, `SPC a S h` Resume an earlier session. `q` or `esc` returns focus to the window you came from.
-- New task: `c` in the drawer (or `SPC a n`) opens a "New task ›" minibuffer prompt (`n` is Deny on a needs-you row). The goal you type becomes the task's title; the selection is attached as context, `@` adds more, `↩` starts it, `esc` cancels. The goal comes first and holds the only caret; under it, each attached snapshot is an `@file kind "preview"` chip (or "No context attached"), then the controls `@ Add context`, `Start`, `Cancel`. While the goal has the keyboard the modeline reads `INSERT` and `New task`, not the covered file, and the Tasks drawer keeps its selected row without its keys.
+- New task: `c` in the drawer (or `SPC a t`) opens a "New task ›" minibuffer prompt (`n` is Deny on a needs-you row). The goal you type becomes the task's title; the selection is attached as context, `@` adds more, `↩` starts it, `esc` cancels. The goal comes first and holds the only caret; under it, each attached snapshot is an `@file kind "preview"` chip (or "No context attached"), then the controls `@ Add context`, `Start`, `Cancel`. While the goal has the keyboard the modeline reads `INSERT` and `New task`, not the covered file, and the Tasks drawer keeps its selected row without its keys.
 
 ## Review
 
@@ -153,7 +153,7 @@ Two ways to review, for two situations.
 
 **In the file**, while you are working. The twist marks each change. `]h` moves between changes, `vah` selects one, `SPC a y` keeps and `SPC a d` rejects at the cursor or across a selection, `.` repeats, and `:'<,'>Minga keep` works on ranges. The modeline shows "change 1/2" while the cursor is inside a change. Clicking the twist head, `g.`, or a right-click opens the act menu: Keep, Reject, Show Diff, Open Conversation. If an unreviewed change still has an error, keeping it asks for confirmation.
 
-**In `*minga-review*`**, when Minga is done and you want to go through everything. `SPC a r` opens it beside the file:
+**In `*minga-review*`**, when Minga is done and you want to go through everything. `SPC a r` opens it in a sidebar beside the file, the same place whether or not there is anything to review, so it never moves when work arrives or the last change is decided:
 
 - The task with its state and summary ("Done 3 min ago · 3 files · +40 −12").
 - "Unreviewed" and "Kept" sections as a tree of files and changes, each change described in words ("@@ 231 replaced 1 line with 3").
@@ -164,7 +164,7 @@ Two ways to review, for two situations.
 
 ## Conversation and composer
 
-`SPC a v` opens the conversation as a split buffer, and `SPC a v` again or `q` in Normal mode outside the composer closes it. Messages are calm: a speaker label in its role colour ("You" in the you role, "Minga" in the minga role, see [themes](themes.md)) above plain text, no bubbles. Tool steps are one sentence each with a state glyph ("Read native.ex and found where 429s are classified", "Test run failed · 1 failure"). The header identifies the conversation and its model and provides its controls. The modeline reports Minga's state.
+`SPC a v` opens the conversation as a split buffer beside the file in front, and `SPC a v` again or `q` in Normal mode outside the composer closes it. With no file in front, such as on the project home, the conversation takes that window's place and fills it rather than leaving an empty pane beside it, and closing it brings the home back. A file opened from a conversation that fills the window opens in a new pane on its left, so the conversation stays beside it, the way the agent panel stays open in Zed and VS Code when you open a file from it. Messages are calm: a speaker label in its role colour ("You" in the you role, "Minga" in the minga role, see [themes](themes.md)) above plain text, no bubbles. Tool steps are one sentence each with a state glyph ("Read native.ex and found where 429s are classified", "Test run failed · 1 failure"). The header identifies the conversation and its model and provides its controls. The modeline reports Minga's state.
 
 An underlined filename beside a completed edit opens that exact local project file in the editor. From transcript Normal mode, `gf` offers the same verified steps, with directories and step context to distinguish repeated filenames. `SPC a v` returns to the conversation and its draft. A filename link is not a line-number link, and an assistant's Markdown local URL is not an editor action. The TUI sends the same in-app action as macOS rather than handing a local URL to the terminal.
 

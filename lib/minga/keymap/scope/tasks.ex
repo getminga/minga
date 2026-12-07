@@ -54,7 +54,8 @@ defmodule Minga.Keymap.Scope.Tasks do
          {"j / k", "Move"},
          {"/", "Filter tasks"},
          {"y", "Approve once"},
-         {"a", "Always for this session"},
+         {"a", "Always: for this session, or for this project on a command rule"},
+         {"l", "Trust commands like this for the session"},
          {"t", "This turn"},
          {"n", "Deny"},
          {"=", "Show the request's diff"},
@@ -88,8 +89,9 @@ defmodule Minga.Keymap.Scope.Tasks do
     |> Bindings.bind([{@arrow_up_mac, 0}], :tasks_prev, "Previous task")
     |> Bindings.bind(~k(/), :tasks_filter, "Filter tasks")
     |> Bindings.bind(~k(y), :tasks_approve, "Approve once")
-    |> Bindings.bind(~k(a), :tasks_approve_session, "Always for this session")
+    |> Bindings.bind(~k(a), :tasks_approve_session, "Always (this session, or this project)")
     |> Bindings.bind(~k(t), :tasks_approve_turn, "This turn")
+    |> Bindings.bind(~k(l), :tasks_approve_rule, "Trust commands like this")
     |> Bindings.bind(~k(n), :tasks_deny, "Deny")
     |> Bindings.bind(~k(=), :tasks_show_diff, "Show diff")
     |> Bindings.bind(~k(c), :tasks_new, "New task")

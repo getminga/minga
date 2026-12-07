@@ -2,7 +2,7 @@ defmodule MingaEditor.Commands.Tasks do
   @moduledoc """
   Commands for the Tasks drawer and the task Review pane.
 
-  `SPC a a` and a click on the modeline's needs-you segment run `:agent_tasks`; `SPC a n` runs `:agent_new_task`, the drawer's `c`. The drawer's own keys live in the `:tasks` keymap scope and run through `MingaEditor.Input.TasksDrawer`.
+  `SPC a a` and a click on the modeline's needs-you segment run `:agent_tasks`; `SPC a t` runs `:agent_new_task`, the drawer's `c`. The drawer's own keys live in the `:tasks` keymap scope and run through `MingaEditor.Input.TasksDrawer`.
   """
 
   use MingaEditor.Commands.Provider

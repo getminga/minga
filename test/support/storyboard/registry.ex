@@ -123,7 +123,9 @@ defmodule Minga.Test.Storyboard.Registry do
       ctx,
       fn state ->
         model = Session.model(session, state)
-        entry.recognize.(model) and seeded_turn_ready?(model, turn)
+
+        entry.recognize.(model) and seeded_turn_ready?(model, turn) and
+          not conversation_starting?(model)
       end,
       max_attempts: 250,
       interval_ms: 20,
@@ -132,6 +134,11 @@ defmodule Minga.Test.Storyboard.Registry do
 
     session
   end
+
+  # A conversation still starting animates its headline, so the frame is not the scenario's resting picture yet.
+  @spec conversation_starting?(Model.t()) :: boolean()
+  defp conversation_starting?(%Model{ui: %{agent_chat: %{lifecycle: :starting}}}), do: true
+  defp conversation_starting?(%Model{}), do: false
 
   @spec seeded_turn_ready?(Model.t(), :working | :stopped | :idle | :completed | nil) :: boolean()
   defp seeded_turn_ready?(%Model{}, nil), do: true

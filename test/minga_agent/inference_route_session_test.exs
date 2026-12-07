@@ -117,7 +117,15 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     assert request.credential == Credential.new(%{})
     assert is_binary(request.system)
     assert [%Message{role: :user, content: [{:text, "hi"}]}] = request.messages
-    assert [%{name: "fixture_echo", input_schema: %{"type" => "object"}}] = request.tools
+    # Routes such as the Claude subscription bridge read each tool's description from here.
+    assert [
+             %{
+               name: "fixture_echo",
+               description: "Echoes a fixed value",
+               input_schema: %{"type" => "object"}
+             }
+           ] = request.tools
+
     assert request.options.reasoning == "off"
     assert is_integer(request.options.max_output_tokens)
 

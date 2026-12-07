@@ -281,20 +281,21 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {[], nil, {1, 1, _}} = Buffer.task_review_entries(buffer, @task)
   end
 
-  test "a captured Reject key continues the pending New task leader without deciding the change",
+  test "a captured Reject key continues the pending New conversation leader without deciding the change",
        %{state: state, buffer: buffer} do
     change(buffer, @first, "a")
     {state, _, _, _} = open_review(state)
     action = key_action(state, :task_review_reject)
 
-    prompted =
+    started =
       state
       |> Router.route_key(?\s, 0)
       |> Router.route_key(?a, 0)
       |> GuiActionHandler.dispatch(action)
 
-    assert PromptUI.open?(prompted)
-    assert {"New task › ", "", 0} = PromptUI.render_data(prompted)
+    refute PromptUI.open?(started)
+    assert is_binary(Conversations.focused_id(started))
+    refute Conversations.focused_id(started) == Conversations.focused_id(state)
     assert Buffer.content(buffer) == @first
     assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
   end
@@ -317,14 +318,15 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     refute MingaEditor.Input.CUA.TUISpaceLeader.pending?(continued)
     assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
 
-    prompted =
+    started =
       continued
       |> Router.route_key(?\s, 0)
       |> Router.route_key(?a, 0)
       |> GuiActionHandler.dispatch(action)
 
-    assert PromptUI.open?(prompted)
-    assert {"New task › ", "", 0} = PromptUI.render_data(prompted)
+    refute PromptUI.open?(started)
+    assert is_binary(Conversations.focused_id(started))
+    refute Conversations.focused_id(started) == Conversations.focused_id(continued)
     assert Buffer.content(buffer) == @first
     assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
   end
@@ -431,6 +433,39 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {reconnected, ^review, _, _} = open_review(connect(refreshed))
     {model, _} = TaskReviewWorkflow.focused(reconnected)
     assert {^first, _, {0, 0}, _, _} = TaskReview.selected(model)
+  end
+
+  test "an empty Review opens in the sidebar before its file and stays there as work arrives and is decided",
+       %{state: state, buffer: buffer} do
+    {state, review, window, source} = open_review(state)
+    assert Buffer.content(review) =~ "Nothing to review."
+
+    assert {:split, :vertical, {:leaf, ^window}, {:leaf, ^source}, _} =
+             state.workspace.windows.tree
+
+    tree = state.workspace.windows.tree
+
+    change(buffer, @first, "one")
+
+    arrived =
+      state
+      |> TaskReviewWorkflow.timeline_edited()
+      |> finish(:refresh)
+      |> settle()
+
+    refute Buffer.content(review) =~ "Nothing to review."
+    assert arrived.workspace.windows.tree == tree
+
+    decided =
+      arrived
+      |> TaskReviewWorkflow.navigate(:next)
+      |> settle()
+      |> decision(:task_review_keep)
+      |> finish(:decide)
+      |> settle()
+
+    assert {[], _, _} = Buffer.task_review_entries(buffer, @task)
+    assert decided.workspace.windows.tree == tree
   end
 
   test "closing invalidates an admitted reopen even when focus returns to the same file", %{

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import MingaUI
+import MingaProtocol
 
 /// Hosts isolated native tests and the approval geometry fixture without production startup.
 @main
@@ -45,6 +46,12 @@ private final class MingaTestHostDelegate: NSObject, NSApplicationDelegate {
             name: "shell", summary: "git diff --cached",
             toolCallId: "tool-a", sessionId: "session-a", requestId: "request-a",
             previewKind: 2, previewLines: ["git diff --cached"],
+            offer: Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: [
+                Wire.ApprovalAction(key: "y", decision: .approve, label: "Approve once"),
+                Wire.ApprovalAction(key: "a", decision: .approveSession, label: "Always for this session"),
+                Wire.ApprovalAction(key: "t", decision: .approveTurn, label: "This turn"),
+                Wire.ApprovalAction(key: "n", decision: .reject, label: "Deny"),
+            ]),
             sendAction: { [weak self] action in
                 self?.fixtureWindow?.title = "Approval Geometry: \(String(describing: action))"
             }

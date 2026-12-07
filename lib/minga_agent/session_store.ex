@@ -2169,8 +2169,26 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
+  # Every boundary save lands here, and the directory is almost always already private. A raw stat answers that
+  # with one system call in this process. File.mkdir_p and File.chmod go through the VM's single file server,
+  # twice for every component of the path, so a busy VM made each save queue behind every other file operation.
   @spec ensure_private_dir(String.t()) :: :ok | {:error, term()}
   defp ensure_private_dir(dir) do
+    case :file.read_file_info(dir, [:raw]) do
+      {:ok, info} -> ensure_private_dir(dir, File.Stat.from_record(info))
+      {:error, _reason} -> create_private_dir(dir)
+    end
+  end
+
+  @spec ensure_private_dir(String.t(), File.Stat.t()) :: :ok | {:error, term()}
+  defp ensure_private_dir(_dir, %File.Stat{type: :directory, mode: mode})
+       when Bitwise.band(mode, 0o7777) == 0o700,
+       do: :ok
+
+  defp ensure_private_dir(dir, %File.Stat{}), do: create_private_dir(dir)
+
+  @spec create_private_dir(String.t()) :: :ok | {:error, term()}
+  defp create_private_dir(dir) do
     case File.mkdir_p(dir) do
       :ok -> File.chmod(dir, 0o700)
       {:error, _reason} = error -> error

@@ -224,21 +224,26 @@ func decodeAgentCompletion(section []byte) AgentPromptCompletion {
 	count := int(section[7])
 	offset := 8
 	completion := AgentPromptCompletion{
-		Type: section[1], Selected: section[2],
+		Visible: true,
+		Type:    section[1], Selected: section[2],
 		AnchorLine: u16(section, 3), AnchorCol: u16(section, 5),
 		Candidates: make([]AgentPromptCandidate, 0, count),
 	}
 	for range count {
-		name, next, ok := readString16(section, offset)
-		if !ok {
-			break
+		var fields [4]string
+		next := offset
+		for i := range fields {
+			field, after, ok := readString16(section, next)
+			if !ok {
+				return completion
+			}
+			fields[i], next = field, after
 		}
-		desc, next, ok := readString16(section, next)
-		if !ok {
-			break
-		}
-		completion.Candidates = append(completion.Candidates, AgentPromptCandidate{Name: name, Description: desc})
+		completion.Candidates = append(completion.Candidates, AgentPromptCandidate{Name: fields[0], Description: fields[1], ID: fields[2], Tag: fields[3]})
 		offset = next
+	}
+	if note, _, ok := readString16(section, offset); ok {
+		completion.Note = note
 	}
 	return completion
 }
@@ -466,8 +471,13 @@ func decodeToolPreview(msg AgentChatMessage, body []byte, offset int) (AgentChat
 	if len(body) == offset {
 		return msg, true
 	}
+	msg, offset, ok := decodePreviewLines(msg, body, offset)
+	return msg, ok && offset == len(body)
+}
+
+func decodePreviewLines(msg AgentChatMessage, body []byte, offset int) (AgentChatMessage, int, bool) {
 	if len(body) < offset+3 {
-		return msg, false
+		return msg, offset, false
 	}
 	msg.PreviewKind = body[offset]
 	lineCount := int(u16(body, offset+1))
@@ -476,12 +486,12 @@ func decodeToolPreview(msg AgentChatMessage, body []byte, offset int) (AgentChat
 	for i := 0; i < lineCount; i++ {
 		line, next, ok := readString16(body, offset)
 		if !ok {
-			return msg, false
+			return msg, offset, false
 		}
 		msg.PreviewLines = append(msg.PreviewLines, line)
 		offset = next
 	}
-	return msg, offset == len(body)
+	return msg, offset, true
 }
 
 func decodeApprovalMessage(msg AgentChatMessage, body []byte, offset int) (AgentChatMessage, bool) {
@@ -518,7 +528,51 @@ func decodeApprovalMessage(msg AgentChatMessage, body []byte, offset int) (Agent
 		return msg, false
 	}
 	msg.Text = strings.TrimSpace(name + " " + summary)
-	return decodeToolPreview(msg, body, next)
+	msg, next, ok = decodePreviewLines(msg, body, next)
+	if !ok {
+		return msg, false
+	}
+	return decodeApprovalOffer(msg, body, next)
+}
+
+// decodeApprovalOffer reads what the card asks for and its controls, all authored by the BEAM.
+func decodeApprovalOffer(msg AgentChatMessage, body []byte, offset int) (AgentChatMessage, bool) {
+	if len(body) < offset+2 {
+		return msg, false
+	}
+	lineCount := int(u16(body, offset))
+	offset += 2
+	msg.ApprovalAccessLines = make([]string, 0, lineCount)
+	for i := 0; i < lineCount; i++ {
+		line, next, ok := readString16(body, offset)
+		if !ok {
+			return msg, false
+		}
+		msg.ApprovalAccessLines = append(msg.ApprovalAccessLines, line)
+		offset = next
+	}
+	ruleText, offset, ok := readString16(body, offset)
+	if !ok || len(body) < offset+1 {
+		return msg, false
+	}
+	msg.ApprovalRuleText = ruleText
+	actionCount := int(body[offset])
+	offset++
+	msg.ApprovalActions = make([]AgentApprovalAction, 0, actionCount)
+	for i := 0; i < actionCount; i++ {
+		key, next, ok := readString8(body, offset)
+		if !ok || len(body) < next+1 {
+			return msg, false
+		}
+		decision := generated.AgentApprovalDecision(body[next])
+		label, next, ok := readString16(body, next+1)
+		if !ok || !ValidApprovalDecision(decision) || key == "" {
+			return msg, false
+		}
+		msg.ApprovalActions = append(msg.ApprovalActions, AgentApprovalAction{Key: key, Decision: decision, Label: label})
+		offset = next
+	}
+	return msg, offset == len(body)
 }
 
 func decodeStyledLines(body []byte, offset int) ([]AgentStyledLine, int, bool) {

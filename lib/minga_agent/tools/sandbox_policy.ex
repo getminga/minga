@@ -11,6 +11,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     * **Environment** is the host environment minus names that look like credentials (Codex's `shell_environment_policy` default excludes names containing KEY, SECRET or TOKEN) and minus `env_deny`, then `env`.
     * **`allow_mach_lookup`** names extra macOS services a command may look up (Claude Code's `allowMachLookup`); Linux ignores it.
     * **`excluded_commands`** are command patterns that run outside the sandbox, through the normal approval flow (Claude Code's `excludedCommands`).
+    * **`unconfined`** runs this one command outside the sandbox, after it asked for that and was approved (Claude Code's `dangerouslyDisableSandbox`). `widen/2` sets it, and the network and write paths a command asks for, from a `SandboxPolicy.Access`.
 
   Build the default policy with `for_workspace/2`, which also reads the `:agent_sandbox_*` options. Backend modules translate the struct into OS-specific confinement; this module owns no process state and spawns nothing.
 
@@ -20,6 +21,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   """
 
   alias MingaAgent.Tools.SandboxGit
+  alias MingaAgent.Tools.SandboxPolicy.Access
   alias MingaAgent.Tools.SandboxTemp
 
   @type workspace_access :: :read_write | :read_only
@@ -48,6 +50,7 @@ defmodule MingaAgent.Tools.SandboxPolicy do
           device_paths: [String.t()],
           allow_mach_lookup: [String.t()],
           excluded_commands: [String.t()],
+          unconfined: boolean(),
           home: String.t() | nil,
           host_env: %{String.t() => String.t()} | nil
         }
@@ -114,6 +117,20 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     credential_env_vars: :agent_sandbox_credential_env_vars
   }
 
+  # Every setting a command's confinement, or whether it may run unconfined, is derived from.
+  @generation_options Enum.sort(
+                        [
+                          :agent_sandbox_enabled,
+                          :agent_sandbox_fail_if_unavailable,
+                          :agent_allow_unsandboxed_commands,
+                          :agent_sandbox_allow_all_unix_sockets,
+                          :agent_sandbox_allow_local_binding
+                        ] ++ Map.values(@settings_keys)
+                      )
+
+  @typedoc "Names the sandbox settings a grant was made under. Two equal generations mean the same settings."
+  @type generation :: binary()
+
   @enforce_keys [:workspace]
   defstruct [
     :workspace,
@@ -138,7 +155,8 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     scratch_paths: [],
     device_paths: [],
     allow_mach_lookup: [],
-    excluded_commands: []
+    excluded_commands: [],
+    unconfined: false
   ]
 
   @doc """
@@ -203,6 +221,72 @@ defmodule MingaAgent.Tools.SandboxPolicy do
       {:error, {:invalid_workspace, workspace}}
     end
   end
+
+  @doc """
+  Widens the policy for one command to the access it asked for and was granted.
+
+  Network turns `allow_network` on, write paths join `allow_write` (they are normalized first, with the sandbox settings' prefixes), and unconfined makes the command run outside the sandbox. The defaults leave the policy unchanged. Protected paths and `deny_write` stay read-only whatever is asked, as in Claude Code, where `allowWrite` cannot reopen a denied path.
+  """
+  @spec widen(t(), Access.t()) :: t()
+  def widen(%__MODULE__{} = policy, %Access{unconfined: true}), do: %{policy | unconfined: true}
+
+  def widen(%__MODULE__{} = policy, %Access{} = access) do
+    %Access{network: network, write_paths: paths} =
+      normalize_access(access, policy.workspace, policy.home)
+
+    %{
+      policy
+      | allow_network: policy.allow_network or network,
+        allow_write: Enum.uniq(policy.allow_write ++ paths)
+    }
+  end
+
+  @doc """
+  The options a policy generation is computed from: `:agent_sandbox_enabled`, `:agent_sandbox_fail_if_unavailable`, `:agent_allow_unsandboxed_commands` and every other setting the sandbox is derived from.
+  """
+  @spec generation_options() :: [atom(), ...]
+  def generation_options, do: @generation_options
+
+  @doc """
+  The policy generation for these option values (a map with the keys of `generation_options/0`; a missing key counts as unset).
+
+  A shell trust grant records the generation it was made under, and any change to these settings gives a different generation, so the grant no longer applies and the next matching command asks again.
+  """
+  @spec generation(map()) :: generation()
+  def generation(values) when is_map(values) do
+    settings = Enum.map(@generation_options, &{&1, Map.get(values, &1)})
+    :crypto.hash(:sha256, :erlang.term_to_binary(settings, [:deterministic]))
+  end
+
+  @doc """
+  Resolves an access's `write_paths` against `workspace` and `home` the way the `:agent_sandbox_*` path settings are resolved (`resolve_setting_paths/3`), so a card, a rule and the policy all name the same paths.
+  """
+  @spec normalize_access(Access.t(), String.t(), String.t() | nil) :: Access.t()
+  def normalize_access(%Access{} = access, workspace, home) when is_binary(workspace) do
+    Access.with_resolved_paths(access, resolve_setting_paths(access.write_paths, home, workspace))
+  end
+
+  @doc """
+  The refusal for a command that asked to run without the sandbox while `:agent_allow_unsandboxed_commands` is off (Claude Code's `allowUnsandboxedCommands: false`). It tells the model to work within the sandbox.
+  """
+  @spec unsandboxed_refusal() :: String.t()
+  def unsandboxed_refusal do
+    "Command not run: running commands without the sandbox is turned off (agent_allow_unsandboxed_commands is false). " <>
+      "Work within the sandbox: ask for network: true or write_paths if the command needs them, or use Minga's file tools."
+  end
+
+  @doc "True when `command` runs outside the sandbox under this policy: it asked to run unconfined and was approved, or it matches `excluded_commands`."
+  @spec runs_unconfined?(t(), String.t()) :: boolean()
+  def runs_unconfined?(%__MODULE__{unconfined: true}, _command), do: true
+  def runs_unconfined?(%__MODULE__{} = policy, command), do: excluded_command?(policy, command)
+
+  @doc """
+  Resolves path settings the way every `:agent_sandbox_*` path option is resolved: `/absolute`, `~/home`, `./workspace` or a bare workspace-relative path, a trailing `/**` for the directory, through symlinks. Entries with other wildcards are dropped.
+  """
+  @spec resolve_setting_paths([String.t()], String.t() | nil, String.t()) :: [String.t()]
+  def resolve_setting_paths(entries, home, workspace)
+      when is_list(entries) and is_binary(workspace),
+      do: resolve_paths(entries, home, workspace)
 
   @doc "Every directory the policy lets a command write: the workspace when writable, explicit binds, `allow_write` paths and the per-user temporary directory, as `{source, destination}` pairs."
   @spec write_binds(t()) :: [bind()]

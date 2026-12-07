@@ -89,6 +89,8 @@ defmodule Minga.Protocol.Encode do
   def encode_agent_approval_decision(:approve_session), do: 2
   def encode_agent_approval_decision(:approve_turn), do: 3
   def encode_agent_approval_decision(:reject), do: 4
+  def encode_agent_approval_decision(:approve_rule_session), do: 5
+  def encode_agent_approval_decision(:approve_rule_project), do: 6
   def encode_agent_approval_decision(_), do: 0
 
   @spec encode_frame_rejection_reason(atom()) :: non_neg_integer()

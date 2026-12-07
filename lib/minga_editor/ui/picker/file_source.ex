@@ -10,7 +10,6 @@ defmodule MingaEditor.UI.Picker.FileSource do
 
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
-  alias Minga.Git
   alias Minga.Language
   alias Minga.Log
   alias Minga.Language.Devicon
@@ -22,6 +21,7 @@ defmodule MingaEditor.UI.Picker.FileSource do
   alias MingaEditor.UI.Picker.FindFileSession
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.ProjectFileCandidate
+  alias MingaEditor.UI.Picker.ProjectFileSignals
   alias MingaEditor.UI.Picker.Source
   alias MingaEditor.UI.Picker.SwitcherNextSteps
 
@@ -202,8 +202,8 @@ defmodule MingaEditor.UI.Picker.FileSource do
          project,
          selection
        ) do
-    frecency_map = build_frecency_map(project)
-    git_status_map = build_git_status_map(root.path)
+    frecency_map = ProjectFileSignals.frecency(project)
+    git_status_map = ProjectFileSignals.git_status(root.path)
     score_map = build_score_map(frecency_map, git_status_map)
 
     items =
@@ -481,28 +481,6 @@ defmodule MingaEditor.UI.Picker.FileSource do
     Minga.Project.record_file_for_root(state.interaction.project_server, root, path)
   catch
     :exit, _ -> :ok
-  end
-
-  # Rank against the same project that supplied the inventory.
-  @spec build_frecency_map(GenServer.server()) :: %{String.t() => non_neg_integer()}
-  defp build_frecency_map(project) do
-    Minga.Project.frecency_scores(project)
-  catch
-    :exit, _ -> %{}
-  end
-
-  # Build a map of relative_path → git status atom from Git.Repo.
-  @spec build_git_status_map(String.t()) :: %{String.t() => atom()}
-  defp build_git_status_map(root) do
-    with {:ok, git_root} <- Minga.Git.root_for(root),
-         repo_pid when is_pid(repo_pid) <- Git.lookup_repo(git_root) do
-      Git.Repo.status(repo_pid)
-      |> Enum.into(%{}, fn entry -> {entry.path, entry.status} end)
-    else
-      _ -> %{}
-    end
-  catch
-    :exit, _ -> %{}
   end
 
   # Each distinct Git status path adds five to its existing frecency score.

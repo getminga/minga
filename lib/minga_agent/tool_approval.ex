@@ -9,6 +9,7 @@ defmodule MingaAgent.ToolApproval do
   """
 
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
@@ -35,6 +36,8 @@ defmodule MingaAgent.ToolApproval do
           name: String.t(),
           args: map(),
           preview: preview(),
+          offer: Offer.t(),
+          policy_generation: binary() | nil,
           reply_to: pid() | nil
         }
 
@@ -43,9 +46,15 @@ defmodule MingaAgent.ToolApproval do
             name: nil,
             args: %{},
             preview: %Preview{kind: :args, summary: "", lines: []},
+            offer: %Offer{},
+            policy_generation: nil,
             reply_to: nil
 
-  @doc "Creates a pending approval with a structured preview card."
+  @doc """
+  Creates a pending approval with a structured preview card.
+
+  `:offer` is what the card offers (`MingaAgent.ToolApproval.Offer`); it defaults to the standard four decisions. `:policy_generation` is the sandbox policy generation a shell card was shown under (`MingaAgent.Tools.SandboxPolicy.generation/1`): an answer given after the sandbox settings changed is refused, and so is any trust it would grant.
+  """
   @spec new(keyword()) :: t()
   def new(opts) do
     name = Keyword.fetch!(opts, :name)
@@ -56,6 +65,8 @@ defmodule MingaAgent.ToolApproval do
       name: name,
       args: args,
       preview: build_preview(name, args, Keyword.get(opts, :working_directory)),
+      offer: Keyword.get_lazy(opts, :offer, &Offer.standard/0),
+      policy_generation: Keyword.get(opts, :policy_generation),
       reply_to: Keyword.get(opts, :reply_to)
     }
   end
@@ -66,7 +77,7 @@ defmodule MingaAgent.ToolApproval do
         %__MODULE__{tool_call_id: tool_call_id} = approval,
         %Target{tool_call_id: tool_call_id} = target
       ) do
-    Public.new(target, approval.name, approval.args, approval.preview)
+    Public.new(target, approval.name, approval.args, approval.preview, approval.offer)
   end
 
   @doc """

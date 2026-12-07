@@ -1,15 +1,15 @@
 import SwiftUI
+import MingaProtocol
 
+/// The card that asks to approve one tool call. The BEAM authors everything on it: the question, the preview, what the call needs (`offer.accessLines`) and the controls (`offer.actions`). The card draws them as sent and never decides which controls exist; keys typed while it has focus go to the BEAM, which resolves them against the same offer.
 public struct AgentApprovalCard: View {
     public enum Action: Equatable, Sendable {
-        case approve(sessionId: String, requestId: String, toolCallId: String)
-        case trustSession(sessionId: String, requestId: String, toolCallId: String)
-        case trustTurn(sessionId: String, requestId: String, toolCallId: String)
-        case deny(sessionId: String, requestId: String, toolCallId: String)
+        /// A control on the card was clicked: send its BEAM-authored decision for the displayed approval.
+        case decide(sessionId: String, requestId: String, toolCallId: String, decision: AgentApprovalDecision)
         case openActMenu(sessionId: String, requestId: String, toolCallId: String)
     }
 
-    public init(name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String], sendAction: ViewActionHandler<Action>?) {
+    public init(name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String], offer: Wire.ApprovalOffer, sendAction: ViewActionHandler<Action>?) {
         self.name = name
         self.summary = summary
         self.sessionId = sessionId
@@ -17,6 +17,7 @@ public struct AgentApprovalCard: View {
         self.toolCallId = toolCallId
         self.previewKind = previewKind
         self.previewLines = previewLines
+        self.offer = offer
         self.sendAction = sendAction
     }
     public let name: String
@@ -26,6 +27,7 @@ public struct AgentApprovalCard: View {
     public let toolCallId: String
     public let previewKind: UInt8
     public let previewLines: [String]
+    public let offer: Wire.ApprovalOffer
     @Environment(\.themeColors) private var theme
     public let sendAction: ViewActionHandler<Action>?
 
@@ -39,7 +41,13 @@ public struct AgentApprovalCard: View {
                 approvalPreviewLines(visiblePreviewLines)
             }
 
-            approvalButtons
+            if !offer.accessLines.isEmpty {
+                approvalAccessLines(offer.accessLines)
+            }
+
+            if !offer.actions.isEmpty {
+                approvalButtons
+            }
         }
         .padding(Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -97,6 +105,22 @@ public struct AgentApprovalCard: View {
         return theme.agentTextFg.opacity(0.65)
     }
 
+    // MARK: - Access lines
+
+    /// What the call needs beyond the sandbox's defaults, and why, as the BEAM wrote it. Each line wraps and is never cut: it is part of what is approved.
+    private func approvalAccessLines(_ lines: [String]) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.hairline) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(Typography.font(.caption))
+                    .foregroundStyle(theme.agentTextFg)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     // MARK: - Buttons
 
     private var approvalButtons: some View {
@@ -121,27 +145,26 @@ public struct AgentApprovalCard: View {
         }
     }
 
+    /// The offer's controls in the BEAM's order, each drawn as `[key] label` and sending its own decision. The first is the card's primary control.
     @ViewBuilder
     private var approvalButtonContent: some View {
-        Button("Approve (y)") {
-            sendAction?(.approve(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId))
+        ForEach(Array(offer.actions.enumerated()), id: \.offset) { index, action in
+            approvalButton(action, prominent: index == 0)
         }
-        .buttonStyle(.borderedProminent)
+    }
 
-        Button("Trust for session (a)") {
-            sendAction?(.trustSession(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId))
+    @ViewBuilder
+    private func approvalButton(_ action: Wire.ApprovalAction, prominent: Bool) -> some View {
+        // A String title is drawn verbatim; a literal would be read as a localized, Markdown-styled key and restyle the BEAM's backticks.
+        let title: String = "[\(action.key)] \(action.label)"
+        let button = Button(title) {
+            sendAction?(.decide(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId, decision: action.decision))
         }
-        .buttonStyle(.bordered)
-
-        Button("Trust for this turn (t)") {
-            sendAction?(.trustTurn(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId))
+        if prominent {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button.buttonStyle(.bordered)
         }
-        .buttonStyle(.bordered)
-
-        Button("Deny (n)") {
-            sendAction?(.deny(sessionId: sessionId, requestId: requestId, toolCallId: toolCallId))
-        }
-        .buttonStyle(.bordered)
     }
 
     // MARK: - Card chrome

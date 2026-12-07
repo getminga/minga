@@ -1739,20 +1739,24 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                     let compAnchorLine = try readU16(data, csStart + 3)
                     let compAnchorCol = try readU16(data, csStart + 5)
                     let compCount = Int(data[csStart + 7])
-                    var candidates: [(name: String, description: String)] = []
+                    let csEnd = csStart + csLen
                     var cp = csStart + 8
-                    for _ in 0..<compCount {
-                        guard cp + 2 <= csStart + csLen else { break }
-                        let nLen = Int(try readU16(data, cp)); cp += 2
-                        guard cp + nLen + 2 <= csStart + csLen else { break }
-                        let name = try decodeUTF8(data[cp..<(cp + nLen)]) ?? ""; cp += nLen
-                        let dLen = Int(try readU16(data, cp)); cp += 2
-                        guard cp + dLen <= csStart + csLen else { break }
-                        let desc = try decodeUTF8(data[cp..<(cp + dLen)]) ?? ""; cp += dLen
-                        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
-                        candidates.append((name: name, description: desc))
+                    // Each field is a string16; a truncated section ends the list where it breaks.
+                    func field() throws -> String? {
+                        guard cp + 2 <= csEnd else { return nil }
+                        let len = Int(try readU16(data, cp))
+                        guard cp + 2 + len <= csEnd else { return nil }
+                        defer { cp += 2 + len }
+                        return try decodeUTF8(data[(cp + 2)..<(cp + 2 + len)]) ?? ""
                     }
-                    promptCompletion = Wire.PromptCompletion(type: compType, selected: compSelected, anchorLine: compAnchorLine, anchorCol: compAnchorCol, candidates: candidates)
+                    var candidates: [Wire.PromptCompletion.Candidate] = []
+                    for _ in 0..<compCount {
+                        guard let name = try field(), let detail = try field(), let id = try field(), let tag = try field() else { break }
+                        try FrameDecodeAccounting.reserve(.arrayEntries, 1)
+                        candidates.append(Wire.PromptCompletion.Candidate(name: name, detail: detail, id: id, tag: tag))
+                    }
+                    let note = candidates.count == compCount ? (try field() ?? "") : ""
+                    promptCompletion = Wire.PromptCompletion(type: compType, selected: compSelected, anchorLine: compAnchorLine, anchorCol: compAnchorCol, candidates: candidates, note: note)
                 }
 
             case 0x04: // Pending: same format as before (has_pending(1) [name_len(2) name summary_len(2) summary])
@@ -5035,10 +5039,54 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
             previewLines.append(line)
             approvalPos += 2 + lineLen
         }
-        return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .approvalToolCall(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines)), nextOffset: approvalPos)]
+        let offer = try decodeApprovalOffer(data: data, pos: &approvalPos, end: end)
+        return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .approvalToolCall(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer)), nextOffset: approvalPos)]
 
     default:
         throw ProtocolDecodeError.malformed
+    }
+}
+
+/// Reads what an approval card asks for and its controls, all authored by the BEAM: access lines, the rule text, then each action's key, decision byte and label.
+/// A missing key or a decision byte the protocol does not define is malformed, so the card never shows a control that sends nothing the BEAM accepts.
+private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int) throws -> Wire.ApprovalOffer {
+    guard end >= pos + 2 else { throw ProtocolDecodeError.malformed }
+    let accessCount = Int(try readU16(data, pos))
+    pos += 2
+    var accessLines: [String] = []
+    try FrameDecodeAccounting.reserve(.arrayEntries, accessCount)
+    accessLines.reserveCapacity(accessCount)
+    for _ in 0..<accessCount {
+        accessLines.append(try readRequiredString16(data: data, pos: &pos, end: end))
+    }
+    let ruleText = try readRequiredString16(data: data, pos: &pos, end: end)
+    guard end >= pos + 1 else { throw ProtocolDecodeError.malformed }
+    let actionCount = Int(data[pos])
+    pos += 1
+    var actions: [Wire.ApprovalAction] = []
+    try FrameDecodeAccounting.reserve(.arrayEntries, actionCount)
+    actions.reserveCapacity(actionCount)
+    for _ in 0..<actionCount {
+        let key = try readString8(data: data, pos: &pos, end: end)
+        guard !key.isEmpty, end >= pos + 1 else { throw ProtocolDecodeError.malformed }
+        let decision = try approvalDecision(wire: data[pos])
+        pos += 1
+        let label = try readRequiredString16(data: data, pos: &pos, end: end)
+        actions.append(Wire.ApprovalAction(key: key, decision: decision, label: label))
+    }
+    return Wire.ApprovalOffer(accessLines: accessLines, ruleText: ruleText, actions: actions)
+}
+
+/// The semantic decision for a wire `agent_approval_decision` byte; 0 and unknown values are malformed.
+private func approvalDecision(wire byte: UInt8) throws -> AgentApprovalDecision {
+    switch GeneratedProtocol.AgentApprovalDecision(rawValue: byte) {
+    case .approve: .approve
+    case .approveSession: .approveSession
+    case .approveTurn: .approveTurn
+    case .reject: .reject
+    case .approveRuleSession: .approveRuleSession
+    case .approveRuleProject: .approveRuleProject
+    default: throw ProtocolDecodeError.malformed
     }
 }
 

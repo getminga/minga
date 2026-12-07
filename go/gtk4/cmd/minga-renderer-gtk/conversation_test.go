@@ -151,20 +151,26 @@ func TestConversationStyledSpansDoNotInterpretLocalURLs(t *testing.T) {
 }
 
 func TestConversationApprovalDoesNotRetargetDisplayedDecision(t *testing.T) {
-	msg := protocol.AgentChatMessage{Kind: 9, Status: 0, ApprovalTarget: protocol.AgentApprovalTarget{
+	offered := []protocol.AgentApprovalAction{
+		{Key: "y", Decision: generated.AgentApprovalDecisionApprove, Label: "Approve once"},
+		{Key: "l", Decision: generated.AgentApprovalDecisionApproveRuleSession, Label: "Trust `gh pr` with network for this session"},
+		{Key: "a", Decision: generated.AgentApprovalDecisionApproveRuleProject, Label: "Always for this project"},
+		{Key: "n", Decision: generated.AgentApprovalDecisionReject, Label: "Deny"},
+	}
+	msg := protocol.AgentChatMessage{Kind: 9, Status: 0, ApprovalActions: offered, ApprovalTarget: protocol.AgentApprovalTarget{
 		SessionID: "session-old", RequestID: "request-old", ToolCallID: "tool-old",
 	}}
 	actions := conversationApprovalActions(msg)
-	if len(actions) != 4 {
+	if len(actions) != len(offered) {
 		t.Fatalf("approval actions: %#v", actions)
 	}
 	oldTarget := msg.ApprovalTarget
 	msg.ApprovalTarget.RequestID = "request-new"
-	for i, decision := range []generated.AgentApprovalDecision{
-		generated.AgentApprovalDecisionApprove, generated.AgentApprovalDecisionReject,
-		generated.AgentApprovalDecisionApproveSession, generated.AgentApprovalDecisionApproveTurn,
-	} {
-		if !bytes.Equal(actions[i].packet, protocol.EncodeGUIAgentToolApproval(oldTarget, decision)) {
+	for i, action := range offered {
+		if actions[i].label != action.Label || actions[i].hint != action.Key {
+			t.Fatalf("action %d is not drawn as the BEAM sent it: %#v", i, actions[i])
+		}
+		if !bytes.Equal(actions[i].packet, protocol.EncodeGUIAgentToolApproval(oldTarget, action.Decision)) {
 			t.Fatal("a displayed approval controls a replacement request")
 		}
 	}

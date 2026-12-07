@@ -250,7 +250,7 @@ minga .</code></pre>
               <span class="step-badge">03</span>
               <div>
                 <h3>Approve the edit</h3>
-                <p>Before the agent changes the file, Minga shows an approval card. Use the card's buttons. To use keys, press <kbd>esc</kbd> twice to leave the composer, then <kbd>y</kbd> to approve this one call or <kbd>n</kbd> to deny it. <kbd>a</kbd> trusts the tool for the rest of the session, and <kbd>t</kbd> for the rest of the turn.</p>
+                <p>Before the agent changes the file, Minga shows an approval card. Use the card's buttons. To use keys, press <kbd>esc</kbd> twice to leave the composer, then <kbd>y</kbd> to approve this one call or <kbd>n</kbd> to deny it. <kbd>a</kbd> trusts the tool for the rest of the session, and <kbd>t</kbd> for the rest of the turn. With the agent command sandbox on, shell commands that stay inside it run without a card; one that needs network or a write outside the project asks, names what it needs, and offers <kbd>l</kbd> to trust that kind of command for the session or <kbd>a</kbd> to trust it always in this project.</p>
               </div>
             </li>
           </ol>
@@ -294,7 +294,7 @@ minga .</code></pre>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a a</kbd></span>
-              <span class="spec-detail"><strong>Tasks drawer.</strong> Every task Minga is working on, needs-you first, with the shell jobs and services each task runs beneath it; <kbd>x</kbd> on one stops it. Filter with <kbd>/</kbd>, clear the filter with <kbd>Esc</kbd>, answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd> or <kbd>n</kbd>, start a task with <kbd>c</kbd>, close with <kbd>q</kbd>. On a failed task, press <kbd>o</kbd> to read the retained output, <kbd>↩</kbd> to visit the offered source location, or <kbd>f</kbd> to ask Minga about that result in its unsent draft.</span>
+              <span class="spec-detail"><strong>Tasks drawer.</strong> Every task Minga is working on, needs-you first, with the shell jobs and services each task runs beneath it; <kbd>x</kbd> on one stops it. Filter with <kbd>/</kbd>, clear the filter with <kbd>Esc</kbd>, answer an approval with <kbd>y</kbd>, <kbd>a</kbd>, <kbd>t</kbd>, <kbd>l</kbd> or <kbd>n</kbd> as its card offers, start a task with <kbd>c</kbd>, close with <kbd>q</kbd>. On a failed task, press <kbd>o</kbd> to read the retained output, <kbd>↩</kbd> to visit the offered source location, or <kbd>f</kbd> to ask Minga about that result in its unsent draft.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key"><kbd>SPC a r</kbd></span>

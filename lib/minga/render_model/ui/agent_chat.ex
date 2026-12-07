@@ -257,25 +257,51 @@ defmodule Minga.RenderModel.UI.AgentChat do
     @moduledoc """
     Prompt completion popup state for @-mention or /slash completion.
 
-    `candidates` are either `{name, description}` tuples or bare name strings.
+    `candidates` is the visible window of at most `max_rows/0` rows around the selection; the editor keeps the full candidate list. `selected` indexes into this window.
+
+    `note` is one quiet line under the rows, empty for none: "+N more" when matches were left out, or "Type to search files" when a bare `@` has nothing likely to offer.
     """
 
-    @type candidate :: {String.t(), String.t()} | String.t()
+    defmodule Candidate do
+      @moduledoc """
+      One completion row: `id` is what accepting the row inserts and what a click sends back, `name` leads the row, and `detail` follows it in the secondary colour. `tag` is a quiet word on the right that says why the row ranked (`open`, `edited` or `M`), empty for none.
+
+      A file mention's `name` is the file name and its `detail` the project-relative directory (empty at the project root); a folder's `name` ends in `/`. A slash command's `detail` is its description.
+      """
+
+      @enforce_keys [:id, :name]
+      defstruct id: "", name: "", detail: "", tag: ""
+
+      @type t :: %__MODULE__{
+              id: String.t(),
+              name: String.t(),
+              detail: String.t(),
+              tag: String.t()
+            }
+    end
+
+    @max_rows 8
 
     @type t :: %__MODULE__{
             type: :mention | :slash,
-            candidates: [candidate()],
+            candidates: [Candidate.t()],
             selected: non_neg_integer(),
             # nil-tolerated by the GUI encoder's `anchor_line || 0` fallback.
             anchor_line: non_neg_integer() | nil,
-            anchor_col: non_neg_integer() | nil
+            anchor_col: non_neg_integer() | nil,
+            note: String.t()
           }
 
     defstruct type: :mention,
+              note: "",
               candidates: [],
               selected: 0,
               anchor_line: 0,
               anchor_col: 0
+
+    @doc "The most rows the popup shows at once, on every frontend."
+    @spec max_rows() :: pos_integer()
+    def max_rows, do: @max_rows
   end
 
   defmodule ToolCallView do
@@ -345,10 +371,24 @@ defmodule Minga.RenderModel.UI.AgentChat do
     encoder serializes these resolved fields without touching any agent struct.
 
     `summary` is the card's headline: the question it asks, in the decision's own words ("Write notes.txt?", "Run `mix test`?"), from `Minga.RenderModel.UI.AgentChat.ToolStep.question/2`. Frontends draw it as the card's title and never show `name`, the tool's raw name, to the user.
+
+    `access_lines` say what the call needs beyond the sandbox's defaults ("Network access", "Write ~/Downloads", "Runs without the sandbox: ..."), with the model's reason as a "Why: ..." line. `rule_text` is the trust rule a rule decision grants ("`gh pr view` with network"), empty when the card offers none. `actions` are the card's controls in order, each with the key that answers it, its decision and its words. Frontends draw all three exactly as sent and never derive an action, a key, the access or the rule.
     """
 
     @typedoc "Resolved preview kind for an approval card."
     @type preview_kind :: :diff | :command | :target | :args
+
+    @typedoc "An approval decision a card action sends."
+    @type decision ::
+            :approve
+            | :approve_session
+            | :approve_turn
+            | :approve_rule_session
+            | :approve_rule_project
+            | :reject
+
+    @typedoc "One control on the card."
+    @type action :: %{key: String.t(), decision: decision(), label: String.t()}
 
     @type t :: %__MODULE__{
             name: String.t(),
@@ -357,7 +397,10 @@ defmodule Minga.RenderModel.UI.AgentChat do
             request_id: String.t(),
             summary: String.t(),
             preview_kind: preview_kind(),
-            preview_lines: [String.t()]
+            preview_lines: [String.t()],
+            access_lines: [String.t()],
+            rule_text: String.t(),
+            actions: [action()]
           }
 
     @enforce_keys [:tool_call_id, :session_id, :request_id]
@@ -367,7 +410,10 @@ defmodule Minga.RenderModel.UI.AgentChat do
               request_id: nil,
               summary: "",
               preview_kind: :args,
-              preview_lines: []
+              preview_lines: [],
+              access_lines: [],
+              rule_text: "",
+              actions: []
   end
 
   defmodule Usage do

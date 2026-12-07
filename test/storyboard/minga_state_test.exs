@@ -42,6 +42,29 @@ defmodule Minga.Storyboard.MingaStateTest do
     assert {minga.text, minga.state} == {"Minga", :needs_you}
   end
 
+  test "@ in the composer opens the likely files and the conversation keeps its layout" do
+    entry = Registry.fetch!("minga.conversation.mention")
+    session = Registry.drive(entry)
+    model = Session.model(session)
+    assert Registry.classify(model) == entry.id
+
+    for check <- entry.checks do
+      assert Check.run(check, model) == :ok, check.name
+    end
+
+    closed = session |> Session.press("esc") |> Session.model()
+    assert closed.ui.agent_chat.prompt_completion == nil
+
+    # Escape closes only the popup: the draft, mode and every other conversation fact stay.
+    # The prompt presentation is a fresh identity for the next frame, not layout.
+    unchanged =
+      &Map.drop(Map.from_struct(&1.ui.agent_chat), [:prompt_completion, :prompt_presentation])
+
+    assert unchanged.(closed) == unchanged.(model)
+
+    Session.stop(session)
+  end
+
   test "Reject all names the task and choices through both reach paths" do
     entry = Registry.fetch!("minga.reject_all.confirm")
     keyboard = Registry.drive(entry)
@@ -200,7 +223,7 @@ defmodule Minga.Storyboard.MingaStateTest do
           {"↩", :tasks_drawer},
           {"j ↩", :minibuffer},
           {"SPC a a", :tasks_drawer},
-          {"SPC a n", :minibuffer}
+          {"SPC a t", :minibuffer}
         ] do
       session = Registry.drive("minga.review.empty")
 

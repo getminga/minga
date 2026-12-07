@@ -20,16 +20,25 @@ func serverSideFrame(currentDesktop string) bool {
 const tiledEdges = gdk.ToplevelStateTopTiled | gdk.ToplevelStateRightTiled |
 	gdk.ToplevelStateBottomTiled | gdk.ToplevelStateLeftTiled
 
-// headerBarShown hides the header bar while a tiling window manager owns the
-// window, which then draws the border and the gaps. A tiling manager tiles all
-// four edges of a window it does not call maximized. GNOME always keeps the
-// header bar: Mutter can report a maximized or snapped window as tiled on
-// every edge, and the header bar holds GNOME's only close button.
+// framelessDesktop leaves decorations to tiling compositors, including when a window floats or is maximized. Their tiled-edge reports are not a reliable way to decide whether Minga should install its own frame.
+func framelessDesktop(currentDesktop string) bool {
+	for _, desktop := range []string{"Hyprland", "sway", "i3", "river", "niri"} {
+		if desktopIs(currentDesktop, desktop) {
+			return true
+		}
+	}
+	return false
+}
+
+// headerBarShown preserves GNOME's window controls and hides the fallback header when another desktop reports tiling, even on only some edges.
 func headerBarShown(currentDesktop string, state gdk.ToplevelState) bool {
+	if framelessDesktop(currentDesktop) {
+		return false
+	}
 	if desktopIs(currentDesktop, "GNOME") || state&gdk.ToplevelStateMaximized != 0 {
 		return true
 	}
-	return state&tiledEdges != tiledEdges
+	return state&(gdk.ToplevelStateTiled|tiledEdges) == 0
 }
 
 func desktopIs(currentDesktop, name string) bool {
@@ -42,6 +51,10 @@ func desktopIs(currentDesktop, name string) bool {
 }
 
 func (f *frontend) installWindowFrame(currentDesktop string) {
+	if framelessDesktop(currentDesktop) {
+		f.window.SetDecorated(false)
+		return
+	}
 	if serverSideFrame(currentDesktop) {
 		return
 	}

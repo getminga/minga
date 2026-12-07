@@ -53,7 +53,7 @@ defmodule MingaEditor.Agent.UIState.Panel do
           context_window: pos_integer() | nil,
           search: search_state() | nil,
           transcript: TranscriptProjection.t(),
-          mention_completion: MingaAgent.FileMention.completion() | nil,
+          mention_completion: MingaEditor.Agent.MentionCompletion.t() | nil,
           pasted_blocks: [paste_block()],
           draft_images: MingaAgent.DraftImages.t(),
           image_attaches: %{reference() => MingaEditor.Agent.ImageAttach.pending()},

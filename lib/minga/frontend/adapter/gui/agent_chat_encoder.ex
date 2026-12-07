@@ -328,13 +328,14 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   # ── Prompt completion ──
 
   # Wire format: visible(u8) [type(u8) selected(u8) anchor_line(u16) anchor_col(u16)
-  #   candidate_count(u8) [name_len(u16) name(utf8) desc_len(u16) desc(utf8)]*]
-  # type: 0=mention, 1=slash
+  #   candidate_count(u8) [name(string16) detail(string16) id(string16) tag(string16)]* note(string16)]
+  # type: 0=mention, 1=slash. At most PromptCompletion.max_rows/0 candidates; a
+  # visible completion may have none when its note says why.
   @spec encode_prompt_completion(PromptCompletion.t() | nil) :: binary()
   defp encode_prompt_completion(nil), do: <<0::8>>
 
   defp encode_prompt_completion(%PromptCompletion{candidates: candidates} = comp)
-       when is_list(candidates) and candidates != [] do
+       when is_list(candidates) and (candidates != [] or comp.note != "") do
     candidate_bins = Enum.map(candidates, &encode_completion_candidate/1)
 
     Writer.new(@command)
@@ -345,23 +346,19 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
     |> Writer.uint16(:completion_anchor_col, comp.anchor_col || 0)
     |> Writer.uint8(:completion_candidate_count, Enum.count(candidates))
     |> Writer.append(candidate_bins)
+    |> Writer.string16(:completion_note, comp.note)
     |> Writer.finish()
   end
 
   defp encode_prompt_completion(_), do: <<0::8>>
 
-  @spec encode_completion_candidate(PromptCompletion.candidate()) :: binary()
-  defp encode_completion_candidate({name, description}) do
+  @spec encode_completion_candidate(PromptCompletion.Candidate.t()) :: binary()
+  defp encode_completion_candidate(%PromptCompletion.Candidate{} = candidate) do
     Writer.new(@command)
-    |> Writer.string16(:completion_candidate_name, name)
-    |> Writer.string16(:completion_candidate_description, description)
-    |> Writer.finish()
-  end
-
-  defp encode_completion_candidate(name) when is_binary(name) do
-    Writer.new(@command)
-    |> Writer.string16(:completion_candidate_name, name)
-    |> Writer.string16(:completion_candidate_description, "")
+    |> Writer.string16(:completion_candidate_name, candidate.name)
+    |> Writer.string16(:completion_candidate_description, candidate.detail)
+    |> Writer.string16(:completion_candidate_id, candidate.id)
+    |> Writer.string16(:completion_candidate_tag, candidate.tag)
     |> Writer.finish()
   end
 

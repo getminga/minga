@@ -152,24 +152,26 @@ func (m Model) agentPanelHeight() int {
 
 func (m Model) renderAgentMainColumn(chat protocol.AgentChat, width int, budget int, empty bool) []string {
 	composer := m.renderAgentComposerWithLimit(chat, width, m.agentComposerBudget(chat, budget))
-	// Completion takes rows from the transcript, never from the composer or
-	// queue. Those surfaces retain their reported fit and pointer geometry.
-	available := budget - len(composer) - m.queueViewport.box.Height
-	note := m.questionQueueNote(chat.Question, width, available)
-	available -= len(note)
-	completion := m.renderAgentPromptCompletion(chat.Completion, width, questionCompletionBudget(chat, available))
+	// The completion popup floats: it is painted over the rows directly above
+	// the queue and composer and takes no rows from anything, so the transcript,
+	// question, queue and composer keep their size, position and fit.
+	above := budget - len(composer) - m.queueViewport.box.Height
+	completion := m.renderAgentPromptCompletion(chat.Completion, width, above)
 	if chat.Lifecycle != protocol.AgentChatConversation {
-		transcriptBudget := budget - len(composer) - len(completion)
+		transcriptBudget := budget - len(composer)
 		lines := m.renderAgentLifecycleNotice(chat, width, transcriptBudget)
 		lines = append(lines, m.renderAgentResidentTranscript(transcriptBudget-len(lines), width)...)
 		for len(lines) < transcriptBudget {
 			lines = append(lines, m.renderAgentBlankLine(width))
 		}
-		return append(append(lines, completion...), composer...)
+		return append(overlayBottom(lines, completion), composer...)
 	}
+	available := above
+	note := m.questionQueueNote(chat.Question, width, available)
+	available -= len(note)
 	lines := make([]string, 0, budget)
-	card := m.layoutQuestion(chat.Question, width, available-len(completion))
-	_, statusHeight, contentBudget, messageBudget := agentMainColumnBudgets(chat, len(composer), budget-m.queueViewport.box.Height-len(completion)-len(card.rows)-len(note))
+	card := m.layoutQuestion(chat.Question, width, available)
+	_, statusHeight, contentBudget, messageBudget := agentMainColumnBudgets(chat, len(composer), budget-m.queueViewport.box.Height-len(card.rows)-len(note))
 	messageCount := m.transcript.len()
 	sparse := chat.Question == nil && messageCount <= 1 && chat.Pending == "" && strings.TrimSpace(chat.Prompt) == ""
 	if chat.Pending != "" && len(lines) < contentBudget {
@@ -199,10 +201,21 @@ func (m Model) renderAgentMainColumn(chat protocol.AgentChat, width int, budget 
 		lines = append(lines, row.text)
 	}
 	lines = append(lines, note...)
-	lines = append(lines, completion...)
+	lines = overlayBottom(lines, completion)
 	lines = m.appendAgentQueue(lines)
 	lines = append(lines, composer...)
 	return takeLines(lines, budget)
+}
+
+// overlayBottom paints popup over the last rows of lines without changing how
+// many rows there are.
+func overlayBottom(lines, popup []string) []string {
+	if len(popup) == 0 {
+		return lines
+	}
+	start := max(len(lines)-len(popup), 0)
+	out := append([]string(nil), lines[:start]...)
+	return append(out, popup[len(popup)-(len(lines)-start):]...)
 }
 
 // renderAgentLifecycleNotice draws a non-conversation chat: a glyph and
@@ -289,14 +302,13 @@ func (m Model) agentTranscriptPageSize() int {
 	available := mainBudget - composerRows - m.queueViewport.box.Height
 	note := m.questionQueueNote(chat.Question, mainWidth, available)
 	available -= len(note)
-	completionRows := agentPromptCompletionRows(chat.Completion, questionCompletionBudget(chat, available))
 	if chat.Lifecycle != protocol.AgentChatConversation {
-		transcriptBudget := mainBudget - composerRows - completionRows
+		transcriptBudget := mainBudget - composerRows
 		notice := m.renderAgentLifecycleNotice(chat, mainWidth, transcriptBudget)
 		return max(transcriptBudget-len(notice), 1)
 	}
-	card := m.layoutQuestion(chat.Question, mainWidth, available-completionRows)
-	_, _, _, messageBudget := agentMainColumnBudgets(chat, composerRows, mainBudget-m.queueViewport.box.Height-completionRows-len(card.rows)-len(note))
+	card := m.layoutQuestion(chat.Question, mainWidth, available)
+	_, _, _, messageBudget := agentMainColumnBudgets(chat, composerRows, mainBudget-m.queueViewport.box.Height-len(card.rows)-len(note))
 	return max(messageBudget, 1)
 }
 
@@ -1146,9 +1158,15 @@ func (m Model) renderAgentApprovalMessage(msg protocol.AgentChatMessage, width i
 		lines = append(lines, m.renderApprovalCardLine(preview, innerWidth, border, innerBG))
 	}
 
+	// What the call needs beyond the sandbox's defaults, and why, as the BEAM wrote it.
+	for _, row := range approvalAccessRows(msg, approvalPreviewWidth(width)) {
+		access := lipgloss.NewStyle().Foreground(p.AgentText()).Background(innerBG).Render(gap(spaceXL) + row)
+		lines = append(lines, m.renderApprovalCardLine(access, innerWidth, border, innerBG))
+	}
+
 	// These are backend shortcuts, not local composer bindings. Mouse controls
 	// echo the immutable target captured in this message's rendered zone.
-	for _, actions := range m.renderAgentApprovalActions(msg, innerWidth-1, innerBG) {
+	for _, actions := range m.renderAgentApprovalActions(msg, approvalActionWidth(width), innerBG) {
 		lines = append(lines, m.renderApprovalCardLine(actions, innerWidth, border, innerBG))
 	}
 
@@ -1191,6 +1209,28 @@ func approvalPreviewRows(msg protocol.AgentChatMessage, width int) []string {
 		}
 	}
 	return rows
+}
+
+// approvalAccessRows are the card's access lines, each wrapped to the card: they are part of what is approved, so none is cut.
+func approvalAccessRows(msg protocol.AgentChatMessage, width int) []string {
+	var rows []string
+	for _, line := range msg.ApprovalAccessLines {
+		rows = append(rows, wrapText(sanitizeTerminalText(line), width)...)
+	}
+	return rows
+}
+
+// approvalActionWidth is the width the action rows of an approval card of the given outer width may fill.
+func approvalActionWidth(width int) int {
+	return max(width-2, 1) - 1
+}
+
+// approvalActionRowCount is how many rows the card's controls take at the given outer width.
+func approvalActionRowCount(msg protocol.AgentChatMessage, width int) int {
+	if msg.Status != 0 || !msg.ApprovalTarget.Valid() || len(msg.ApprovalActions) == 0 {
+		return 1
+	}
+	return len(approvalActionRows(msg.ApprovalActions, approvalActionWidth(width)))
 }
 
 func (m Model) renderApprovalCardLine(content string, innerWidth int, border lipgloss.Style, innerBG color.Color) string {

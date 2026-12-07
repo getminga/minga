@@ -30,6 +30,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Conversations
+  alias MingaAgent.ToolApproval.Offer
 
   @typedoc "How an approval is answered."
   @type decision :: TaskWorkflow.decision()
@@ -42,6 +43,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           | :tasks_approve
           | :tasks_approve_session
           | :tasks_approve_turn
+          | :tasks_approve_rule
           | :tasks_deny
           | :tasks_show_diff
           | :tasks_new
@@ -64,11 +66,14 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   @arming_ms 300
 
+  # A decision key answers with whatever the request's card offers on that key: `a` is "always for this session"
+  # on a standard card and "always for this project" on a shell rule card, and `l` exists only on a rule card.
   @decisions %{
-    tasks_approve: :approve,
-    tasks_approve_session: :approve_session,
-    tasks_approve_turn: :approve_turn,
-    tasks_deny: :reject
+    tasks_approve: "y",
+    tasks_approve_session: "a",
+    tasks_approve_turn: "t",
+    tasks_approve_rule: "l",
+    tasks_deny: "n"
   }
 
   defguardp request_action?(command)
@@ -79,6 +84,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     "y" => :tasks_approve,
     "a" => :tasks_approve_session,
     "t" => :tasks_approve_turn,
+    "l" => :tasks_approve_rule,
     "n" => :tasks_deny,
     "=" => :tasks_show_diff,
     "r" => :tasks_retry,
@@ -98,6 +104,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     :tasks_approve,
     :tasks_approve_session,
     :tasks_approve_turn,
+    :tasks_approve_rule,
     :tasks_deny,
     :tasks_show_diff,
     :tasks_new,
@@ -485,22 +492,13 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   defp open_row_offer(state, %{detail: [request]} = row, %Entry{
          pid: pid,
-         approval: %PendingApproval{approval: %{target: target}, offer: offer}
+         approval: %PendingApproval{
+           approval: %{target: target, offer: approval_offer},
+           offer: offer
+         }
        }) do
-    lead = [
-      {"This request", "y", "Approve once", "y", "Runs this tool call once", false,
-       {:task_approval, :approve}},
-      {"This request", "n", "Deny", "n", "Does not run this tool call", true,
-       {:task_approval, :reject}}
-    ]
-
-    choices = [
-      {"This task", "=", "Show diff", "=", "", false, {:task, "="}},
-      {"This request", "t", "Trust this turn", "t", "Allows future calls in this turn", true,
-       {:task_approval, :approve_turn}},
-      {"This request", "a", "Trust this session", "a", "Allows future calls in this session",
-       true, {:task_approval, :approve_session}}
-    ]
+    {lead, trust} = ActMenuWorkflow.approval_choices(approval_offer, :task_approval)
+    choices = [{"This task", "=", "Show diff", "=", "", false, {:task, "="}} | trust]
 
     menu =
       ActMenu.new(request, :minga, nil, {:task, row.id, {pid, target, offer}}, lead, choices)
@@ -681,14 +679,20 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   defp perform_approval_action(
          state,
-         %Entry{pid: pid, approval: %{approval: %{target: target}}},
+         %Entry{pid: pid, approval: %{approval: %{target: target, offer: offer}}},
          _,
          command,
          _
        ) do
-    state
-    |> TaskWorkflow.answer_presented(pid, target, Map.fetch!(@decisions, command))
-    |> refresh_view()
+    case Offer.decision_for_key(offer, Map.fetch!(@decisions, command)) do
+      nil ->
+        state
+
+      decision ->
+        state
+        |> TaskWorkflow.answer_presented(pid, target, decision)
+        |> refresh_view()
+    end
   end
 
   # Reconcile against what the builder presents, without carrying input
