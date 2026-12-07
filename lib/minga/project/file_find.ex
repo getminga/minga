@@ -23,6 +23,7 @@ defmodule Minga.Project.FileFind do
           {:timeout, pos_integer()}
           | {:max_output_bytes, pos_integer()}
           | {:max_file_count, pos_integer()}
+          | {:include_ignored, boolean()}
 
   @default_timeout_ms 30_000
 
@@ -48,7 +49,8 @@ defmodule Minga.Project.FileFind do
 
   def start(%Root{} = root, owner, opts) when is_pid(owner) and is_list(opts) do
     with {:ok, path} <- inventory_path(root),
-         {:ok, command, strategy} <- command(select_executable(path), path) do
+         {:ok, command, strategy} <-
+           command(select_executable(path), path, Keyword.get(opts, :include_ignored, false)) do
       worker_opts = Keyword.take(opts, [:max_output_bytes, :max_file_count])
 
       Worker.start(
@@ -76,10 +78,27 @@ defmodule Minga.Project.FileFind do
     end
   end
 
+  @doc """
+  Returns whether discovery under `root` leaves out the files its ignore rules name (`.gitignore` and the like).
+
+  `git ls-files` and `fd` honor them, so `start/3` with `include_ignored: true` is a wider scan; `find` already lists ignored files.
+  """
+  @spec skips_ignored?(Root.t()) :: boolean()
+  def skips_ignored?(%Root{} = root) do
+    case inventory_path(root) do
+      {:ok, path} -> detect_strategy(path) in [:git, :fd]
+      {:error, _reason} -> false
+    end
+  end
+
   @spec fd_args([String.t()]) :: [String.t()]
-  def fd_args(exclude_list) do
+  def fd_args(exclude_list), do: fd_args(exclude_list, false)
+
+  @spec fd_args([String.t()], boolean()) :: [String.t()]
+  defp fd_args(exclude_list, include_ignored?) do
     exclude_args = Enum.flat_map(exclude_list, &["--exclude", &1])
-    ["--type", "f", "--hidden"] ++ Enum.concat(exclude_args, ["."])
+    ignored = if include_ignored?, do: ["--no-ignore"], else: []
+    ["--type", "f", "--hidden"] ++ ignored ++ Enum.concat(exclude_args, ["."])
   end
 
   @doc false
@@ -121,24 +140,27 @@ defmodule Minga.Project.FileFind do
   @spec inventory_path(Root.t()) :: {:ok, String.t()} | {:error, Root.error()}
   defp inventory_path(root), do: Root.inventory_path(root)
 
-  @spec command(selection(), String.t()) ::
+  # Without `--exclude-standard`, `--others` also lists the untracked files the ignore rules name.
+  # The configured excludes still apply to every strategy.
+  @spec command(selection(), String.t(), boolean()) ::
           {:ok, Worker.command(), strategy()} | {:error, String.t()}
-  defp command({:git, executable}, root) do
-    args = ["ls-files", "--cached", "--others", "--exclude-standard"]
+  defp command({:git, executable}, root, include_ignored?) do
+    standard = if include_ignored?, do: [], else: ["--exclude-standard"]
+    args = ["ls-files", "--cached", "--others"] ++ standard
     {:ok, {executable, args, root}, :git}
   end
 
-  defp command({:fd, executable}, root) do
-    {:ok, {executable, fd_args(excludes()), root}, :fd}
+  defp command({:fd, executable}, root, include_ignored?) do
+    {:ok, {executable, fd_args(excludes(), include_ignored?), root}, :fd}
   end
 
-  defp command({:find, executable}, root) do
+  defp command({:find, executable}, root, _include_ignored?) do
     exclude_args = Enum.flat_map(excludes(), &["-not", "-path", "*/#{&1}/*", "-not", "-name", &1])
     args = [".", "-type", "f"] ++ exclude_args
     {:ok, {executable, args, root}, :find}
   end
 
-  defp command(:none, _root) do
+  defp command(:none, _root, _include_ignored?) do
     {:error, "No file-finding tool available. Install `fd` or `git` for best results."}
   end
 

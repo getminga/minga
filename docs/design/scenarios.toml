@@ -2265,7 +2265,9 @@ status = "designed"
 boards = { macos = "Batch4_files_empty.dc.html", tui = "Batch4_files_empty.dc.html" }
 transient = true
 exits = [
-  { key = "↩", click = "Create row", to = "edit.plain", note = "the first result row creates the typed file; no chord while typing" },
+  { key = "↩", click = "Create row", to = "edit.plain", note = "the first result row creates the file at the path it names; no chord while typing" },
+  { key = "⌃J ↩", click = "Search the project row", to = "search.project", note = "project search for the same text" },
+  { key = "⌃J ⌃J ↩", click = "Search ignored files too row", to = "files.switcher", note = "rescans with ignored files, so the ignored match is listed" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
 

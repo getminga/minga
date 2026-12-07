@@ -2,6 +2,7 @@ defmodule MingaEditor.FindFileWorkflow do
   @moduledoc "General Find file entry workflows: `SPC f f` (project search and filesystem browsing) and the `SPC ,` switcher."
 
   alias Minga.Project
+  alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
   alias MingaEditor.PickerUI
   alias MingaEditor.State
@@ -37,22 +38,68 @@ defmodule MingaEditor.FindFileWorkflow do
   Opens the `SPC ,` switcher: the pinned, changed and recent files, then the rest of the project.
 
   The project's pins are read first, so the Pinned section is there on the first frame. Outside a project the switcher lists only its sections.
+
+  Options: `:query` starts with that query typed, and `include_ignored: true` lists the project's files with the ones its ignore rules name, the switcher's "Search ignored files too" retry.
   """
-  @spec open_switcher(State.t()) :: State.t()
-  def open_switcher(%State{} = state) do
+  @spec open_switcher(State.t(), keyword()) :: State.t()
+  def open_switcher(%State{} = state, opts \\ []) do
     state = MingaEditor.PinWorkflow.ensure_loaded(state)
+    retry = switcher_retry(opts)
 
     case project_snapshot(state.interaction.project_server) do
-      {:ok, %WorkspaceSnapshot{} = workspace} ->
+      {:ok, %WorkspaceSnapshot{root: root} = workspace} ->
         session = FindFileSession.new(File.cwd!(), Path.expand("~"), workspace)
-        PickerUI.open(state, SwitcherSource, FindFileSession.project_context(session))
+
+        context =
+          session
+          |> FindFileSession.project_context()
+          |> Map.put(:create_folder, create_folder(state, root))
+          |> Map.merge(retry)
+
+        PickerUI.open(state, SwitcherSource, context)
 
       {:ok, nil} ->
-        PickerUI.open(state, SwitcherSource)
+        PickerUI.open(state, SwitcherSource, Map.take(retry, [:initial_query]))
 
       {:error, reason} ->
-        PickerUI.open(state, SwitcherSource, %{project_error: project_error(reason)})
+        context =
+          Map.put(Map.take(retry, [:initial_query]), :project_error, project_error(reason))
+
+        PickerUI.open(state, SwitcherSource, context)
     end
+  end
+
+  @spec switcher_retry(keyword()) :: map()
+  defp switcher_retry(opts) do
+    query = if query = opts[:query], do: %{initial_query: query}, else: %{}
+    if opts[:include_ignored] == true, do: Map.put(query, :include_ignored, true), else: query
+  end
+
+  # Create puts a bare name beside the open file (the board's "best-guess folder"), else in the root.
+  @spec create_folder(State.t(), Root.t()) :: String.t()
+  defp create_folder(state, %Root{path: root}) do
+    with pid when is_pid(pid) <- state.workspace.buffers.active,
+         path when is_binary(path) <- buffer_path(pid),
+         {:ok, dir} <- Root.canonical_path(Path.dirname(path)),
+         {:ok, root} <- Root.canonical_path(root) do
+      folder_within(dir, root)
+    else
+      _no_file -> ""
+    end
+  end
+
+  @spec folder_within(String.t(), String.t()) :: String.t()
+  defp folder_within(root, root), do: ""
+
+  defp folder_within(dir, root) do
+    if String.starts_with?(dir, root <> "/"), do: Path.relative_to(dir, root), else: ""
+  end
+
+  @spec buffer_path(pid()) :: String.t() | nil
+  defp buffer_path(pid) do
+    Minga.Buffer.file_path(pid)
+  catch
+    :exit, _ -> nil
   end
 
   @spec project_snapshot(GenServer.server()) ::

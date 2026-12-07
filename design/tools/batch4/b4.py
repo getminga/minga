@@ -177,8 +177,8 @@ write("Batch4_code_empty.dc.html",board("Batch 4: code intelligence with nothing
  "An empty report is not the same as no report. Diagnostics describes the current file and its checker, not a project-wide count. The first applicable remedy has a selected row; move to another row, then press Return or click it. Empty actions and references stay in the echo area."))
 
 # ===== 4a. files empties
-FROWS=[("Create lib/…/chrome_stat_test.ex","new file"),("Search the project for chrome_stat_test","SPC s p"),("Search ignored files too","-- -u")]
-sw=pres("Nothing matches “chrome_stat_test”.","Searched 1,204 files in this project.",FROWS)
+FROWS=[("Create lib/…/chrome_stat_test","new file"),("Search the project for chrome_stat_test","SPC s p"),("Search ignored files too","rescan")]
+sw=pres("Nothing matches “chrome_stat_test”.","Searched 1,204 files in this project. Ignored files were skipped.<br>Root: ~/code/minga",FROWS)
 swd=drawer(("*find-file*","Find file"),'<span style="color:#6cb8f5">chrome_stat_test</span>',f'{hint("↩","run")}{sp()}{hint("esc","close")}',sw,h=196)
 m1=minimac(editor_area(code(3,dim=True))+swd+mini_ml("*find-file*"),"chrome_state.ex","…/session")
 tr=f'<div style="display:flex;flex:1;min-height:0"><div style="width:236px;background:#23242a;border-right:1px solid rgba(255,255,255,0.07);position:relative">{es_tree()}</div><div style="flex:1"></div></div>'
@@ -191,13 +191,13 @@ def mini_t(title,head,desc,actions,bottom,glyph=None,tcol=None):
     tes(d,head,desc,actions,tcol=tcol,glyph=glyph,r=1)
     blit(g,d,3); tml(g,13,"NORMAL",[(f" {title[0][0]} ",G.TXT,"#30313a","b")]); return g
 t1=tgrid(42,14); _d=tbox(t1,0,9,42,[("*find-file*",G.SUB),("  chrome_stat_test",G.BLUE)],[("⌃J ⌃K",G.TXT),(" move  ",G.DIM),("↩",G.TXT),(" run",G.DIM)])
-tpres(_d,"Nothing matches.","Searched 1,204 files.",[("Create the file","new"),("Search the project","SPC s p"),("Search ignored too","-- -u")],r=1)
+tpres(_d,"Nothing matches.","Searched 1,204 files.",[("Create the file","new"),("Search the project","SPC s p"),("Search ignored too","rescan")],r=1)
 blit(t1,_d,3); tml(t1,13,"NORMAL",[(" *find-file* ",G.TXT,"#30313a","b")])
 t2=mini_t([("*file-tree*",G.SUB),("  new_project/",G.TXT,"b")],"new_project/ is empty.",None,[("a","New file"),("A","New folder")],[("q",G.TXT),(" close",G.DIM)])
 t3=mini_t([("*projects*",G.SUB),("  Switch Project",G.TXT,"b")],"No projects yet.","Minga remembers folders you open.",[("SPC p a","Add a folder"),("SPC f f","Open a file")],[("esc",G.TXT),(" close",G.DIM)])
 write("Batch4_files_empty.dc.html",board("Batch 4: files with nothing in them",("File empty states","each one names the single thing you probably wanted to do next"),mac,"",tterms((t1,"TUI","SPC ,"),(t2,"","SPC o p"),(t3,"","SPC p p")),
  [("switcher: ↩ on Create","edit.plain (a new file at the typed path, in the project's best-guess folder)"),("switcher: ↩ on Search the project","search.project (same text)"),("switcher: ↩ on Search ignored","files.switcher (searches ignored files too)"),("switcher: esc","edit.plain"),("tree: a / A","files.tree (new file / folder prompt)"),("tree: q","edit.plain"),("projects: SPC p a","start.project_switcher (after adding)"),("projects: SPC f f","files.switcher"),("projects: esc","edit.plain")],
- "The switcher prompt owns typed letters, so its next steps are rows you move to with ⌃J ⌃K and run with ↩, never chords. The tree is a special buffer, so a and A are bare keys there, like dired."))
+ "The switcher prompt owns typed letters, so its next steps are rows you move to with ⌃J ⌃K and run with ↩, never chords. Its why line names what it searched: the project's files under their root, with or without ignored files, or only the open buffers when there is no project; Create names the exact path, and the rescan row appears only when ignored files were skipped. The tree is a special buffer, so a and A are bare keys there, like dired."))
 
 # ===== 4b. git, extensions, queue
 def git_sidebar(desc, actions):

@@ -198,6 +198,33 @@ defmodule Minga.Project.FileFindTest do
       assert FileFind.list_files(directory_root!(tmp_dir)) ==
                {:ok, [".gitignore", "README.md", "lib/app.ex", "lib/sub/deep.ex"]}
     end
+
+    test "a wider scan at a repository root adds the ignored files and keeps the configured excludes",
+         %{tmp_dir: tmp_dir, options_server: options_server} do
+      {_, 0} = System.cmd("git", ["init"], cd: tmp_dir, stderr_to_stdout: true)
+      File.write!(Path.join(tmp_dir, ".gitignore"), "draft.txt\ngenerated/\n")
+      File.write!(Path.join(tmp_dir, "draft.txt"), "")
+      File.mkdir_p!(Path.join(tmp_dir, "generated/vendor"))
+      File.write!(Path.join(tmp_dir, "generated/out.ex"), "")
+      File.write!(Path.join(tmp_dir, "generated/vendor/dep.ex"), "")
+      Minga.Config.Options.set(options_server, :file_find_excludes, ["vendor"])
+      root = directory_root!(tmp_dir)
+
+      assert FileFind.skips_ignored?(root)
+
+      assert FileFind.list_files(root, include_ignored: true) ==
+               {:ok,
+                [
+                  ".gitignore",
+                  "README.md",
+                  "draft.txt",
+                  "generated/out.ex",
+                  "lib/app.ex",
+                  "lib/sub/deep.ex"
+                ]}
+
+      refute "draft.txt" in elem(FileFind.list_files(root), 1)
+    end
   end
 
   describe "Root.directory/2 and Root.inventory_path/1" do

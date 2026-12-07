@@ -1120,7 +1120,7 @@ func (m Model) pickerEmptyHeaderInRows(picker protocol.Picker, rows int, width i
 		titleRoom -= ansi.StringWidth(empty.Glyph) + emptyStateGlyphToTitle.cols()
 	}
 	empty.Title = truncateAtWord(empty.Title, max(titleRoom, 1))
-	empty.Why = truncateAtWord(empty.Why, room)
+	empty.Why = fitLines(empty.Why, room)
 	header = emptyListHeader(empty, width, colors, theme)
 	if len(header) > budget {
 		header = header[emptyStateInset.rows():]

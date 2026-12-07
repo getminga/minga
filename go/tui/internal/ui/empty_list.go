@@ -83,6 +83,50 @@ func truncateAtWord(text string, width int) string {
 	return clipped
 }
 
+// fitLines fits each line of a multi-line explanation on one row, so a short terminal keeps every line rather than the first.
+func fitLines(text string, width int) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = fitLine(line, width)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// minTailCols is the least room worth giving a long final token, such as a path, before cutting the line at a word instead.
+const minTailCols = 8
+
+// fitLine cuts one line to width. When only a long final token (a path) overflows, it keeps the words before it
+// and cuts the token from the left, so its end stays visible: "Root: …/code/project". Otherwise it cuts at a word.
+func fitLine(line string, width int) string {
+	if ansi.StringWidth(line) <= width {
+		return line
+	}
+	if space := strings.LastIndexFunc(line, unicode.IsSpace); space >= 0 {
+		head, tail := line[:space+1], line[space+1:]
+		if room := width - ansi.StringWidth(head); tail != "" && room >= minTailCols {
+			return head + truncateLeft(tail, room)
+		}
+	} else if width >= minTailCols {
+		return truncateLeft(line, width)
+	}
+	return truncateAtWord(line, width)
+}
+
+// truncateLeft keeps the end of text within width, marking the cut with an ellipsis.
+// A path is cut at a separator, so no folder name is split: "…/code/ledger".
+func truncateLeft(text string, width int) string {
+	const ellipsis = "…"
+	over := ansi.StringWidth(text) - width
+	if over <= 0 {
+		return text
+	}
+	kept := ansi.TruncateLeft(text, over+ansi.StringWidth(ellipsis), "")
+	if slash := strings.Index(kept, "/"); slash > 0 && slash < len(kept)-1 {
+		kept = kept[slash:]
+	}
+	return ellipsis + kept
+}
+
 // Draw a known state glyph in its state role and any other glyph in the title colour.
 func emptyStateGlyphColor(glyph string, title color.Color, p palette) color.Color {
 	for _, state := range generated.SpineStates {

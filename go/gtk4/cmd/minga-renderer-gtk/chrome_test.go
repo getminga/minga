@@ -451,3 +451,68 @@ func TestMinibufferKeepsSelectedSuggestionVisible(t *testing.T) {
 		}
 	}
 }
+
+func TestPickerSwitcherNoMatchKeepsScopeAndSteps(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	root := "/home/me/code/ledger"
+	why := "Searched 1,204 files in this project. Ignored files were skipped.\nRoot: " + root
+	names := []string{
+		"Create lib/ledger/search/chrome_stat_test · new file",
+		"Search the project for chrome_stat_test · SPC s p",
+		"Search ignored files too · rescan",
+	}
+	for _, size := range [][2]int{{1200, 800}, {800, 540}} {
+		var packets [][]byte
+		f := frontend{
+			root:       gtk.NewOverlay(),
+			modalLayer: gtk.NewFixed(),
+			width:      size[0],
+			height:     size[1],
+			backdrop:   gtk.NewDrawingArea(),
+			send:       func(packet []byte) bool { packets = append(packets, packet); return true },
+		}
+		// The docked drawer is placed from the editor's drawing area.
+		f.root.SetChild(f.backdrop)
+		f.root.Allocate(f.width, f.height, -1, nil)
+		picker := protocol.Picker{
+			Visible: true, Generation: 3, ListRevision: 5, Selected: 0,
+			Presentation: protocol.PickerSwitcher,
+			Title:        "Find file", Query: "chrome_stat_test",
+			Empty: &generated.EmptyList{Title: "Nothing matches “chrome_stat_test”.", Why: why},
+			Items: []protocol.PickerItem{
+				{ActivationID: 21, Label: "Create lib/ledger/search/chrome_stat_test", Annotation: "new file"},
+				{ActivationID: 22, Label: "Search the project for chrome_stat_test", Annotation: "SPC s p"},
+				{ActivationID: 23, Label: "Search ignored files too", Annotation: "rescan"},
+			},
+		}
+		f.scene.chrome = map[byte]protocol.ChromePayload{
+			generated.OPGuiPicker:     {Picker: picker},
+			generated.OPGuiFocusOwner: {FocusOwner: generated.GuiFocusOwnerFields{Surface: pickerFocusSurface, Generation: picker.Generation}},
+		}
+		f.showPicker(picker)
+		if detail := f.chromeView.pickerDetail; !detail.IsVisible() || detail.Text() != picker.Empty.Title+"\n"+why {
+			t.Fatalf("%v: the drawer must show what was searched and its root, got %q", size, detail.Text())
+		}
+		list, ok := f.chromeView.pickerRows.FirstChild().(*gtk.ListBox)
+		if !ok {
+			t.Fatalf("%v: next steps are not a native list", size)
+		}
+		for index, name := range names {
+			row := list.RowAtIndex(index)
+			if row == nil || !nativeAccessibleLabelMatches(row, name) {
+				t.Fatalf("%v: row %d is missing or lost its accessible name %q", size, index, name)
+			}
+		}
+		if list.RowAtIndex(len(names)) != nil || list.SelectedRow() == nil || list.SelectedRow().Index() != 0 {
+			t.Fatalf("%v: Create must be the selected first step of exactly three", size)
+		}
+		packets = nil
+		list.RowAtIndex(2).Child().(*gtk.Button).Emit("clicked")
+		want := protocol.EncodeGUISemanticItemActivate(2, 1, picker.Generation, pickerID(23))
+		if len(packets) != 1 || !bytes.Equal(packets[0], want) {
+			t.Fatalf("%v: clicking the rescan row must activate its own identity: %x", size, packets)
+		}
+	}
+}

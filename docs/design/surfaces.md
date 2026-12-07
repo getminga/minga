@@ -77,7 +77,7 @@ While a prompt has focus (find file, project search, new task, rename, the comma
 - The project search picker keeps its query editable after a scan and reruns it as you type. An empty result names the completed scan's file count, the authorized root and what coverage excluded, then tells you to keep typing. If the search tool cannot report a file count, say so instead of guessing.
 - **Only widen what was skipped.** A search that included ignored files offers to include hidden files, not to repeat the same scan under another name. If both were included, the result offers to edit the search. The `grep` fallback includes both and requires `rg` for queries with options.
 - **Search and Create use the open directory workspace.** A file-only session does not authorize a recursive search. Create accepts paths relative to the workspace and refuses paths that would leave it, including through a symlink.
-- **No match in the switcher** offers "Create the file" and "Search the project for it" as rows.
+- **No match in the switcher** says what it searched (the project's file count and root, and whether ignored files were skipped, or only the open buffers when there is no project) and offers Create with the exact path, "Search the project for it" and, when ignored files were skipped, "Search ignored files too" as rows.
 - **No extensions installed** offers "Browse documented extensions" first, which opens the shipped configuration documentation in read-only Help, and "Open your config" second. Browse is a row action, not the `SPC h e l` installed-list chord.
 
 ## Hover
