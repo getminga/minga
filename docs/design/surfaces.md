@@ -60,7 +60,7 @@ One rule everywhere, so nothing traps you:
 
 ## Drawers
 
-Lists open in a bottom drawer: the tasks list, the review, diagnostics, the switcher and the terminal. A drawer is a real split of the window, not an overlay that hides code.
+Lists open in a bottom drawer: the tasks list, diagnostics, the switcher and the terminal. The review is not a drawer: it opens in a sidebar beside the file. A drawer is a real split of the window, not an overlay that hides code.
 
 - 1 pt divider with a 5 pt hit area; height remembered per kind of buffer; double-click the divider to reset to 40%.
 - The header carries the title and the drawer's key hints. There is no second hint line above the modeline.
@@ -153,7 +153,7 @@ Two ways to review, for two situations.
 
 **In the file**, while you are working. The twist marks each change. `]h` moves between changes, `vah` selects one, `SPC a y` keeps and `SPC a d` rejects at the cursor or across a selection, `.` repeats, and `:'<,'>Minga keep` works on ranges. The modeline shows "change 1/2" while the cursor is inside a change. Clicking the twist head, `g.`, or a right-click opens the act menu: Keep, Reject, Show Diff, Open Conversation. If an unreviewed change still has an error, keeping it asks for confirmation.
 
-**In `*minga-review*`**, when Minga is done and you want to go through everything. `SPC a r` opens it beside the file:
+**In `*minga-review*`**, when Minga is done and you want to go through everything. `SPC a r` opens it in a sidebar beside the file, the same place whether or not there is anything to review, so it never moves when work arrives or the last change is decided:
 
 - The task with its state and summary ("Done 3 min ago · 3 files · +40 −12").
 - "Unreviewed" and "Kept" sections as a tree of files and changes, each change described in words ("@@ 231 replaced 1 line with 3").

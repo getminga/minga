@@ -34,6 +34,14 @@ public struct TaskReviewPane: Identifiable, Equatable {
         self.residentCursor = residentCursor
     }
 
+    /// The pane's native bounds on the editor surface, or nil before the BEAM places it.
+    /// The committed cell rect is projected at the spaced row pitch, and a pane on the last grid row or column
+    /// takes the native remainder after the fitted grid, so placement and pointer hits agree with the Metal panes.
+    public func frame(in geometry: ConversationPaneGeometry, viewport: CGSize, displayScale: CGFloat) -> CGRect? {
+        guard let rect = content.paneGeometry?.totalRect else { return nil }
+        return geometry.frame(for: rect, viewport: viewport, displayScale: displayScale)
+    }
+
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.content.renderIdentity == rhs.content.renderIdentity && lhs.document == rhs.document &&
             lhs.residentCursor == rhs.residentCursor

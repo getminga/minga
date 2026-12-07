@@ -3936,12 +3936,13 @@ final class EditorNSView: MTKView {
         }
     }
 
+    /// Hit-tests the same native bounds the Review pane is placed in, including the remainder after the fitted grid.
     private func reviewPane(at point: NSPoint) -> TaskReviewPane? {
-        dispatcher.guiState.taskReviewPaneState.panes.first { pane in
-            guard let rect = pane.content.paneGeometry?.totalRect else { return false }
-            return CGRect(x: CGFloat(rect.col) * cellWidth, y: CGFloat(rect.row) * effectiveCellHeight,
-                          width: CGFloat(rect.width) * cellWidth, height: CGFloat(rect.height) * effectiveCellHeight)
-                .contains(point)
+        let gui = dispatcher.guiState
+        guard let placement = gui.agentChatState.conversationPaneGeometry else { return nil }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0
+        return gui.taskReviewPaneState.panes.first { pane in
+            pane.frame(in: placement, viewport: bounds.size, displayScale: scale)?.contains(point) ?? false
         }
     }
 

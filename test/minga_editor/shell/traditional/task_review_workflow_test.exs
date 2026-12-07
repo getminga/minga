@@ -433,6 +433,39 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {^first, _, {0, 0}, _, _} = TaskReview.selected(model)
   end
 
+  test "an empty Review opens in the sidebar before its file and stays there as work arrives and is decided",
+       %{state: state, buffer: buffer} do
+    {state, review, window, source} = open_review(state)
+    assert Buffer.content(review) =~ "Nothing to review."
+
+    assert {:split, :vertical, {:leaf, ^window}, {:leaf, ^source}, _} =
+             state.workspace.windows.tree
+
+    tree = state.workspace.windows.tree
+
+    change(buffer, @first, "one")
+
+    arrived =
+      state
+      |> TaskReviewWorkflow.timeline_edited()
+      |> finish(:refresh)
+      |> settle()
+
+    refute Buffer.content(review) =~ "Nothing to review."
+    assert arrived.workspace.windows.tree == tree
+
+    decided =
+      arrived
+      |> TaskReviewWorkflow.navigate(:next)
+      |> settle()
+      |> decision(:task_review_keep)
+      |> finish(:decide)
+      |> settle()
+
+    assert {[], _, _} = Buffer.task_review_entries(buffer, @task)
+    assert decided.workspace.windows.tree == tree
+  end
+
   test "closing invalidates an admitted reopen even when focus returns to the same file", %{
     state: state,
     buffer: buffer
