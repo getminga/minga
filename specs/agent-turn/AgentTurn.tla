@@ -3,7 +3,8 @@
 (*
 Action              | Elixir owner (paths relative to lib/minga_agent/)
 --------------------+--------------------------------------------------
-Send, Continue      | session.ex:6527 admit_prompt, :6515 continue_turn, :5073 continue_provider_request, :9467 admit_provider_request, :9539 commit_admitted_request, :9560 request_turn_id; session/continuation.ex:427 begin_request; session/turn_execution.ex:282 begin_turn
+Send, Continue      | session.ex:6527 admit_prompt, :5195 continue_target, :5207 resume_stopped_request, :6515 continue_turn, :5073 continue_provider_request, :9467 admit_provider_request, :9539 commit_admitted_request, :9560 request_turn_id; session/continuation.ex:427 begin_request; session/turn_execution.ex:282 begin_turn
+OverflowRetry       | session.ex:13532 note_overflow, :5424 apply_provider_outcome, :5300 complete_provider_turn, :13539 recover_overflow, :13371 finish_compaction, :13572 retry_after_overflow, :13579 dispatch_overflow_retry, :5073 continue_provider_request, :9560 request_turn_id
 ProviderResponse    | session.ex:5267 complete_provider_turn, :5434 apply_provider_outcome, :5465 boundary_transcript_id; session/continuation.ex:489 complete
 ToolGroup           | session.ex:3257 session_call(:checkpoint_tool_group); session/continuation.ex:957 checkpoint_tool_group
 EffectStart         | session.ex:3380 session_call(:admit_tool_effect); session/continuation.ex:1161 admit_tool_effect; session/turn_execution.ex:399 tool_started
@@ -13,18 +14,21 @@ QuestionPending     | session.ex:3979 install_pending_question; session/turn_exe
 QuestionAnswer      | session.ex:4004 respond_to_question, :4021 deliver_question_answer; session/turn_execution.ex:327 resolve_question
 Stop                | session.ex:5149 abort_turn, :9578 cancel_provider_request, :4045 interrupt_question; session/continuation.ex:531 interrupt_request; session/turn_execution.ex:1105 stop
 Reconcile           | session.ex:5511 finish_interrupted_checkpoint_reconciliation; session/continuation.ex:1375 reconcile_interrupted
-Compact             | session.ex:13386 install_compaction; session/continuation.ex:676 replace_messages
+Compact             | session.ex:13386 install_compaction; compaction.ex:409 install; session/continuation.ex:676 replace_messages
 BranchAt            | session.ex:3190-3212 branch_at calls, :4369 reply_to_branch_at; session/transcript.ex:567 branch_at; session/continuation.ex:604 branch_at
 SwitchBranch        | session.ex:3218-3244 switch_branch calls, :4416 reply_to_switch_branch; session/transcript.ex:593 switch_branch; session/continuation.ex:643 switch_branch
 Reload, Restore     | session.ex:2493 load_recoverable, :12514-12569 reconcile_loaded_checkpoint; session_store.ex:1573 load_recoverable
 Save, SaveStopped, FailSave | session.ex:4998 save_session, :5711 persist_completed_boundary, :5725 persist_boundary_candidate, :11440 recover_durable_retry, :11467 commit_effect_snapshot; session/persistence.ex:63 saved, :70 failed; session_store.ex:145 save, :495 commit_conversation, :1090 encode_record, :1408 validate_record_facts, :2391 ContinuationCodec.decode
+Effect admission/storage FailSave | session.ex:3688 record_tool_storage_failure, :3709 admit_tool_effect_capture, :3813 start_tool_invocation; :5484 reconcile_interrupted_checkpoint (entry.failure skips reconciliation), :6538 admit_prompt (rejects Send)
 Quiesce             | idle Session awaiting another user input (finite-world terminal state)
 
 Only counts of canonical model messages are needed for ordering. Display IDs are positions, with gaps abstracted away: one user entry on Send, one further entry for a tool group or final response. A Stop notice is another display entry. Each request adds one model user prompt; the group adds an assistant tool-call message and one result per call. A single group per request can contain one ordinary effect, one question, or a failed subagent and a question in that order. The request and its group are durable before dispatch/effects. The pending question/answer delivery is runtime state; a reload does not deliver an answer or replay a call. No payload, provider identity, concurrent tool groups, queue, prefix epoch or artifact semantics are modeled.
 
 A branch stores the original message count and exact boundaries, plus the last user/display positions. The allocator's high-water mark remains monotone across branches. The extra user field on a boundary is ghost data for restoring the last visible user position. These abstractions retain the distinction between display and model history, including equal boundary IDs, empty compaction and reuse of earlier turn IDs.
 
-Bounds count request admissions (including Continue), maintenance operations (compact, branch and switch), voluntary reloads and transient boundary write failures. One final admission is reserved for progress after Stop; it can finish normally or be recovered by reload. The bound excludes Stop on that last request, not any earlier Stop, including after an answer or with an admitted effect. A blocked reconciliation can always be reloaded even after the voluntary reload budget is spent. The model assumes a writable conversation, a working provider which supports Continue, and eventual successful storage (one transient failure in the main config).
+User Continue requires a stopped request. OverflowRetry abstracts the successful provider-error, interruption/reconciliation, compaction and retry path as one transition, consuming both a maintenance operation and a request admission. It does not follow a successful provider response or an ordinary save failure. The retried field is ghost runtime data; the retry cannot itself trigger another overflow retry. Normal compaction installs at least a summary message; the zero-count Compact case deliberately also exercises the replace_messages/2 API contract for an empty replacement.
+
+Bounds count request admissions (including Continue), maintenance operations (compact, branch and switch), voluntary reloads and transient write failures. One final admission is reserved for progress after Stop; it can finish normally or be recovered by reload. The bound excludes ordinary Stop on that last request, not any earlier Stop, including after an answer or with an admitted effect. Stop after an effect storage failure always leads to a retained checkpoint that can be reloaded, even after the voluntary reload budget is spent. The model assumes a writable conversation, a working provider which supports Continue, and eventual successful storage (one transient failure in the main config).
 *)
 EXTENDS Naturals, Sequences
 
@@ -36,7 +40,7 @@ vars == <<live, disk, phase, nextId, requests, maintenance, reloads, failures, b
 
 NoBranch == [exists |-> FALSE, n |-> 0, bounds |-> <<>>, user |-> 0, tail |-> 0]
 Empty == [n |-> 0, rev |-> 0, bounds |-> <<>>, user |-> 0, tail |-> 0,
-          req |-> 0, cpN |-> 0, kind |-> "none", effect |-> "none", question |-> "none",
+          req |-> 0, cpN |-> 0, kind |-> "none", effect |-> "none", question |-> "none", retried |-> FALSE,
           branch |-> NoBranch]
 
 Init == /\ live = Empty
@@ -78,7 +82,7 @@ Commit(c, p) ==
     ELSE /\ badSave' = TRUE /\ UNCHANGED <<live, disk, phase>>
 
 ClearRequest(c) == [c EXCEPT !.req = 0, !.cpN = 0, !.kind = "none",
-                            !.effect = "none", !.question = "none"]
+                            !.effect = "none", !.question = "none", !.retried = FALSE]
 AppendBoundary(c, n, id, user) ==
     [c EXCEPT !.n = n, !.rev = @ + 1,
               !.bounds = Append(@, Boundary(id, n, c.rev + 1, user))]
@@ -93,6 +97,7 @@ Send == /\ CanStart
         /\ UNCHANGED <<maintenance, reloads, failures>>
 
 Continue == /\ CanStart
+            /\ phase = "stopped"
             /\ live.user > 0
             /\ Commit([live EXCEPT !.req = live.user], "running")
             /\ requests' = requests + 1
@@ -154,19 +159,24 @@ ReusedTurn(c) == c.req > 0 /\ Len(c.bounds) > 0 /\ c.req <= Last(c.bounds).id
 Interrupt(c) ==
     IF c.req = 0 THEN c
     ELSE LET n == c.n + 1
-         IN [c EXCEPT !.n = n, !.rev = @ + 1, !.req = 0,
+         IN [c EXCEPT !.n = n, !.rev = @ + 1, !.req = 0, !.retried = FALSE,
                      !.bounds = IF PreserveEarlierBoundary /\ ReusedTurn(c)
                                 THEN @ ELSE Append(@, Boundary(c.req, n, c.rev + 1, c.user))]
 
-Stop == /\ phase \in {"running", "question", "answered"}
-        /\ requests < MaxRequests
-        /\ IF live.cpN = 0
-           THEN /\ live' = [Interrupt(live) EXCEPT !.tail = nextId]
-                /\ phase' = "stopped"
-                /\ nextId' = nextId + 1
-           ELSE /\ live' = Interrupt(live)
-                /\ phase' = "stopping"
-                /\ UNCHANGED nextId
+Stop == /\ phase \in {"running", "question", "answered", "effectFailed"}
+        /\ requests < MaxRequests \/ phase = "effectFailed"
+        /\ CASE phase = "effectFailed" ->
+                   /\ live' = [Interrupt(live) EXCEPT !.tail = nextId]
+                   /\ phase' = "blocked"
+                   /\ nextId' = nextId + 1
+             [] live.cpN = 0 ->
+                   /\ live' = [Interrupt(live) EXCEPT !.tail = nextId]
+                   /\ phase' = "stopped"
+                   /\ nextId' = nextId + 1
+             [] OTHER ->
+                   /\ live' = Interrupt(live)
+                   /\ phase' = "stopping"
+                   /\ UNCHANGED nextId
         /\ UNCHANGED <<disk, requests, maintenance, reloads, failures, badSave>>
 
 \* Reconciliation uses the checkpoint's model messages, not the interrupted prompt count, and appends one result for every call (completed, indeterminate or not executed).
@@ -189,14 +199,20 @@ Save == /\ phase \in {"finishing", "saveFailed"}
         /\ Commit(live, "idle")
         /\ UNCHANGED <<nextId, requests, maintenance, reloads, failures>>
 
-\* One transient failure: the prior durable snapshot survives. If a stopped effect group cannot be reconciled, send/Continue must reject it until a reload safely settles the checkpoint (session.ex:5531-5541, :6538-6539; continuation.ex:421).
+\* One transient failure: the prior durable snapshot survives. Effect admission or tool storage failure records entry.failure, so Stop skips reconciliation entirely and cannot clear the checkpoint. Neither Send nor Continue can run until reload. A reconciliation save failure also blocks, but reports an explicit reload message.
+EffectAdmissionOrStorage ==
+    \/ /\ phase = "running"
+       /\ live.effect \in {"pending", "admitted"} \/ live.question \in {"pending", "admitted"}
+    \/ /\ phase = "answered" /\ live.question = "admitted"
+
 FailSave ==
     /\ failures < MaxFailures
-    /\ phase \in {"finishing", "stopping"} \/ (phase = "stopped" /\ live # disk)
+    /\ phase \in {"finishing", "stopping"} \/ (phase = "stopped" /\ live # disk) \/ EffectAdmissionOrStorage
     /\ CASE phase = "finishing" -> /\ phase' = "saveFailed" /\ UNCHANGED <<live, nextId>>
          [] phase = "stopping" -> /\ live' = [live EXCEPT !.tail = nextId]
                                   /\ nextId' = nextId + 1
                                   /\ phase' = "blocked"
+         [] EffectAdmissionOrStorage -> /\ phase' = "effectFailed" /\ UNCHANGED <<live, nextId>>
          [] OTHER -> UNCHANGED <<live, nextId, phase>>
     /\ failures' = failures + 1
     /\ UNCHANGED <<disk, requests, maintenance, reloads, badSave>>
@@ -208,14 +224,29 @@ SaveStopped == /\ phase = "stopped" /\ live # disk
 
 CanMaintain == Inactive /\ live.req = 0 /\ live.cpN = 0 /\ maintenance < MaxMaintenance
 
+Compacted(c, n) ==
+    LET bounds == IF Len(c.bounds) = 0 \/ (n = 0 /\ DropEmptyBoundary)
+                  THEN <<>> ELSE <<Boundary(Last(c.bounds).id, n, c.rev + 1, Last(c.bounds).user)>>
+    IN [c EXCEPT !.n = n, !.bounds = bounds, !.rev = @ + 1]
+
 Compact ==
     /\ CanMaintain /\ live.n > 0
-    /\ \E n \in 0..1:
-           LET bounds == IF Len(live.bounds) = 0 \/ (n = 0 /\ DropEmptyBoundary)
-                         THEN <<>> ELSE <<Boundary(Last(live.bounds).id, n, live.rev + 1, Last(live.bounds).user)>>
-           IN Commit([live EXCEPT !.n = n, !.bounds = bounds, !.rev = @ + 1], phase)
+    /\ \E n \in 0..1: Commit(Compacted(live, n), phase)
     /\ maintenance' = maintenance + 1
     /\ UNCHANGED <<nextId, requests, reloads, failures>>
+
+\* Successful overflow recovery after a provider error (not a successful ProviderResponse). An interrupted request is persisted and any completed tool group reconciled before compaction installs a nonempty context and dispatches Continue.
+OverflowRetry ==
+    /\ phase = "running" /\ EffectsDone(live) /\ ~live.retried
+    /\ live.n > 0 /\ requests < MaxRequests /\ maintenance < MaxMaintenance
+    /\ LET interrupted == Interrupt(live)
+           settled == IF live.cpN = 0 THEN interrupted ELSE Reconciled(interrupted)
+       IN IF Valid(interrupted) /\ Valid(settled)
+          THEN Commit([Compacted(settled, 1) EXCEPT !.req = live.user, !.retried = TRUE], "running")
+          ELSE /\ badSave' = TRUE /\ UNCHANGED <<live, disk, phase>>
+    /\ requests' = requests + 1
+    /\ maintenance' = maintenance + 1
+    /\ UNCHANGED <<nextId, reloads, failures>>
 
 BranchAt ==
     /\ CanMaintain /\ ~live.branch.exists
@@ -253,13 +284,17 @@ Restore ==
 Ready == (phase = "running" /\ live.cpN = 0) \/ (phase = "idle" /\ live.req = 0 /\ live.cpN = 0)
 Quiesce == /\ phase = "idle" /\ UNCHANGED vars
 
-Next == Send \/ Continue \/ ProviderResponse \/ ToolGroup \/ EffectStart \/ EffectFinish
-        \/ SubagentStartFailure \/ QuestionPending \/ QuestionAnswer \/ Stop \/ Reconcile \/ Save \/ FailSave
-        \/ SaveStopped \/ Compact \/ BranchAt \/ SwitchBranch \/ Reload \/ Restore \/ Quiesce
+NonStop == Send \/ Continue \/ OverflowRetry \/ ProviderResponse \/ ToolGroup \/ EffectStart \/ EffectFinish
+           \/ SubagentStartFailure \/ QuestionPending \/ QuestionAnswer \/ Reconcile \/ Save \/ FailSave
+           \/ SaveStopped \/ Compact \/ BranchAt \/ SwitchBranch \/ Reload \/ Restore \/ Quiesce
+Next == NonStop \/ Stop
 
-\* Weak fairness of Send or Continue is required after Stop. Provider/tool replies, question answers and successful save retries must also eventually arrive when continuously enabled; an interrupted checkpoint whose save failed requires the user to reload (not another model dispatch). These are explicit environment assumptions, not a claim that an unavailable backend or a user who refuses to answer can make progress.
+\* A witness for the historical bug with the second admitted request stopped while a question is waiting. Restrict only the bug witness, never the must-pass spec.
+QuestionTraceNext == NonStop \/ ((requests # 2 \/ phase = "question") /\ Stop)
+
+\* Weak fairness of Send or Continue is required after Stop. Provider/tool replies, question answers and successful save retries must also eventually arrive when continuously enabled; after an effect storage failure the user eventually stops or reloads, and an interrupted checkpoint whose save failed requires reload (not another model dispatch). These are explicit environment assumptions, not a claim that an unavailable backend or a user who refuses to answer can make progress.
 Resume == Send \/ Continue
-Advance == ProviderResponse \/ EffectStart \/ EffectFinish \/ SubagentStartFailure \/ QuestionPending \/ QuestionAnswer \/ Reconcile \/ Save \/ SaveStopped \/ Restore
+Advance == ProviderResponse \/ EffectStart \/ EffectFinish \/ SubagentStartFailure \/ QuestionPending \/ QuestionAnswer \/ Reconcile \/ Save \/ SaveStopped \/ Restore \/ (phase = "effectFailed" /\ Stop)
 Recover == /\ phase = "blocked" /\ Reload
 Spec == Init /\ [][Next]_vars /\ WF_vars(Resume) /\ WF_vars(Advance) /\ WF_vars(Recover)
 
