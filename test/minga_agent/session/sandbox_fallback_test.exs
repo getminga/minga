@@ -12,6 +12,10 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
 
   @timeout 5_000
 
+  setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
   setup context do
     Minga.Events.subscribe(:log_message)
 

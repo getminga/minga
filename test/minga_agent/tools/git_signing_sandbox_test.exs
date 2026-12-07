@@ -11,6 +11,10 @@ defmodule MingaAgent.Tools.GitSigningSandboxTest do
   @moduletag timeout: 120_000
 
   setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup do
     Minga.Test.RealGit.use!()
 
     home = Minga.Test.TempDir.create!() |> MingaAgent.Tools.SandboxPolicy.canonical_path()

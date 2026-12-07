@@ -15,6 +15,10 @@ defmodule MingaAgent.Tools.OutputLimitTest do
     OutputLimit.collect_command(cmd, args, Keyword.put_new(opts, :sandbox, policy))
   end
 
+  setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
   test "UTF-8 preview keeps the valid prefix before invalid or split binary bytes" do
     assert OutputLimit.utf8_prefix("a€b", 3) == "a"
     assert OutputLimit.utf8_prefix("a€b", 4) == "a€"

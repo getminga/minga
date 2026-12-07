@@ -15,6 +15,10 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
                if(:os.type() == {:unix, :darwin}, do: false, else: "sandbox-exec is macOS only")
 
   setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup do
     base = Minga.Test.TempDir.create!() |> SandboxPolicy.canonical_path()
     workspace = Path.join(base, "project")
     File.mkdir_p!(workspace)
@@ -91,7 +95,7 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
           ctx.policy
         )
 
-      for check <- ~w(mv rm swap hook), do: assert(output =~ "#{check}=1", check)
+      for check <- ~w(mv rm swap hook), do: assert(output =~ failed(check), check)
       assert File.dir?(Path.join(ctx.workspace, ".git"))
       assert File.read!(hook) == "#!/bin/sh\n"
       assert File.read!(Path.join(ctx.workspace, ".git/config")) =~ "[core]"
@@ -107,8 +111,8 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
           ctx.policy
         )
 
-      assert output =~ "minga=1"
-      assert output =~ "vscode=1"
+      assert output =~ failed("minga")
+      assert output =~ failed("vscode")
       refute File.exists?(Path.join(ctx.workspace, ".minga"))
       refute File.exists?(Path.join(ctx.workspace, ".vscode"))
     end
@@ -128,7 +132,7 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
           policy
         )
 
-      for check <- ~w(vendor lib workspace), do: assert(output =~ "#{check}=1", check)
+      for check <- ~w(vendor lib workspace), do: assert(output =~ failed(check), check)
       assert File.dir?(Path.join(nested, ".git"))
       assert File.exists?(Path.join(nested, ".git/config"))
     end
@@ -139,7 +143,7 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
 
       output = run("mv conf conf2; echo rc=$?", ctx.workspace, policy)
 
-      assert output =~ "rc=1"
+      assert output =~ failed("rc")
       assert File.dir?(Path.join(ctx.workspace, "conf"))
     end
 
@@ -369,7 +373,7 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
           ctx.policy
         )
 
-      for check <- ~w(dir file rm), do: assert(output =~ "#{check}=1", check)
+      for check <- ~w(dir file rm), do: assert(output =~ failed(check), check)
       refute output =~ "hunter2"
       assert File.read!(Path.join(ctx.workspace, "secrets/key")) == "hunter2"
     end
@@ -394,8 +398,8 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
           policy
         )
 
-      assert output =~ "config=1"
-      assert output =~ "hidden=1"
+      assert output =~ failed("config")
+      assert output =~ failed("hidden")
       assert output =~ "plain=0"
       refute output =~ "hunter2"
       refute File.read!(Path.join(ctx.workspace, ".git/config")) =~ "\nx\n"
@@ -434,7 +438,7 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
         )
 
       assert output =~ "connect: Operation not permitted"
-      assert output =~ "rc=1"
+      assert output =~ failed("rc")
       assert {:error, :timeout} = :gen_tcp.accept(ctx.listener, 200)
     end
 
@@ -579,4 +583,7 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
       assert output =~ "hi"
     end
   end
+
+  # A step that printed a nonzero status. The shell picks the number: dash exits 2 for a refused redirect, bash 1.
+  defp failed(name), do: ~r/(^|\s)#{name}=[1-9]/
 end

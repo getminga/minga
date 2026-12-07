@@ -9,6 +9,10 @@ defmodule MingaAgent.Tools.ShellSandboxRefusalTest do
   @moduletag :heavy
 
   setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup do
     dir = Minga.Test.TempDir.create!()
     %{dir: dir, marker: Path.join(dir, "ran")}
   end

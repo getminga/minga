@@ -50,6 +50,10 @@ defmodule MingaAgent.Tools.SandboxFallbackTest do
   end
 
   setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup do
     on_exit(fn ->
       PassthroughSandboxBackend.reset()
       Availability.reset(UnusableBackend)

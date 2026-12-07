@@ -11,6 +11,10 @@ defmodule MingaAgent.Tools.GitSandboxTest do
   @moduletag timeout: 120_000
 
   setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup do
     Minga.Test.RealGit.use!()
 
     # An empty home keeps the host's own Git configuration (and its signing setup) out of these tests.

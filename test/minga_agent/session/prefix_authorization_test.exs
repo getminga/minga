@@ -27,6 +27,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   @source {:extension, :prefix_authority_fixture}
 
   setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup do
     Advice.reset()
     on_exit(&Advice.reset/0)
     :ok

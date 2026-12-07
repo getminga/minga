@@ -18,6 +18,10 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
   @moduletag skip: if(:os.type() == {:unix, :linux}, do: false, else: "Bubblewrap is Linux only")
 
   setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup do
     base = Minga.Test.TempDir.create!() |> SandboxPolicy.canonical_path()
     workspace = Path.join(base, "project")
     File.mkdir_p!(workspace)
@@ -45,9 +49,9 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
     policy
   end
 
-  defp run(command, workspace, policy) do
+  defp run(command, workspace, policy, seconds \\ 20) do
     {:ok, output} =
-      Shell.execute(command, workspace, 20, sandbox: policy, sandbox_backend: Bubblewrap)
+      Shell.execute(command, workspace, seconds, sandbox: policy, sandbox_backend: Bubblewrap)
 
     output
   end
@@ -180,9 +184,9 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           policy
         )
 
-      assert output =~ "a=1"
-      assert output =~ "b=1"
-      assert output =~ "c=1"
+      assert output =~ failed("a")
+      assert output =~ failed("b")
+      assert output =~ failed("c")
       assert File.read!(Path.join(ctx.workspace, "fine.txt")) == "ok\n"
 
       for name <- [".minga.exs", ".minga", ".bashrc"] do
@@ -208,7 +212,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
       output = run("echo x > vendor/lock; echo rc=$?", ctx.workspace, policy)
 
-      assert output =~ "rc=1"
+      assert output =~ failed("rc")
       refute File.exists?(Path.join(ctx.workspace, "vendor/lock"))
     end
 
@@ -222,7 +226,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
       Process.sleep(300)
       assert run("true", ctx.workspace, policy) == ""
-      assert Task.await(slow, 20_000) =~ "slow=1"
+      assert Task.await(slow, 20_000) =~ failed("slow")
       refute File.exists?(Path.join(ctx.workspace, ".minga.exs"))
     end
   end
@@ -241,7 +245,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           ctx.policy
         )
 
-      for check <- ~w(mv rmdir swap hook), do: assert(output =~ "#{check}=1", check)
+      for check <- ~w(mv rmdir swap hook), do: assert(output =~ failed(check), check)
       assert File.dir?(Path.join(ctx.workspace, ".git"))
       refute File.exists?(Path.join(ctx.workspace, ".git.old"))
       refute File.exists?(Path.join(ctx.workspace, ".git/hooks/pre-commit"))
@@ -290,7 +294,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       assert File.dir?(config), "removed while the second command was still running"
       File.write!(go, "")
 
-      assert Task.await(second, 20_000) =~ "rc=1"
+      assert Task.await(second, 20_000) =~ failed("rc")
       assert SandboxPlaceholders.sweep() == []
       refute File.exists?(config)
     end
@@ -336,7 +340,10 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       assert config in SandboxPlaceholders.sweep()
       File.write!(Path.join(ctx.workspace, "go"), "")
       assert_receive {^port, {:data, output}}, 5_000
-      assert output =~ "Read-only file system" or output =~ "rc=1" or output =~ "Is a directory"
+
+      assert output =~ "Read-only file system" or output =~ failed("rc") or
+               output =~ "Is a directory"
+
       assert_receive {^port, {:exit_status, 0}}, 5_000
 
       wait_until(fn -> not File.exists?(config) end)
@@ -433,10 +440,12 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           "echo x > repo250/.git/hooks/pre-commit; echo hook=$?; echo x >> repo1/.git/config; echo cfg=$?; " <>
             "echo x > repo99/.git/commondir; echo dir=$?; mv repo7 moved; echo mv=$?; echo ok > fine && echo fine",
           ctx.workspace,
-          policy
+          policy,
+          # Thousands of mounts take Bubblewrap a while to set up, much longer inside a container.
+          90
         )
 
-      for check <- ~w(hook cfg dir mv), do: assert(output =~ "#{check}=1", check)
+      for check <- ~w(hook cfg dir mv), do: assert(output =~ failed(check), check)
       assert output =~ "fine"
       assert SandboxPlaceholders.sweep() == []
       refute File.exists?(Path.join(ctx.workspace, "repo99/.git/commondir"))
@@ -470,7 +479,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           policy!(ctx.workspace)
         )
 
-      assert output =~ "rc=1"
+      assert output =~ failed("rc")
       assert output =~ "status-ok"
       SandboxPlaceholders.sweep()
       refute File.exists?(commondir)
@@ -493,8 +502,8 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
             policy!(dir)
           )
 
-        assert output =~ "c=1"
-        assert output =~ "g=1"
+        assert output =~ failed("c")
+        assert output =~ failed("g")
       end
 
       assert before ==
@@ -516,8 +525,8 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           ctx.policy
         )
 
-      assert output =~ "minga=1"
-      assert output =~ "vscode=1"
+      assert output =~ failed("minga")
+      assert output =~ failed("vscode")
       refute File.exists?(Path.join(ctx.workspace, ".minga"))
       refute File.exists?(Path.join(ctx.workspace, ".vscode"))
     end
@@ -537,7 +546,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           policy
         )
 
-      for check <- ~w(vendor lib workspace), do: assert(output =~ "#{check}=1", check)
+      for check <- ~w(vendor lib workspace), do: assert(output =~ failed(check), check)
       assert File.exists?(Path.join(nested, ".git/config"))
     end
 
@@ -562,7 +571,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
       output = run("mv conf conf2; echo rc=$?", ctx.workspace, policy)
 
-      assert output =~ "rc=1"
+      assert output =~ failed("rc")
       assert File.dir?(Path.join(ctx.workspace, "conf"))
     end
 
@@ -576,8 +585,8 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           policy
         )
 
-      assert output =~ "mk=1"
-      assert output =~ "mv=1"
+      assert output =~ failed("mk")
+      assert output =~ failed("mv")
       refute File.exists?(Path.join(ctx.workspace, "conf"))
     end
 
@@ -615,7 +624,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
             policy!(ctx.workspace, %{deny_read: [denied]})
           )
 
-        for check <- ~w(outer dir file rm), do: assert(output =~ "#{check}=1", check)
+        for check <- ~w(outer dir file rm), do: assert(output =~ failed(check), check)
         refute output =~ "hunter2"
         assert File.read!(ctx.key) == "hunter2"
       end
@@ -640,6 +649,8 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       File.write!(Path.join(module_dir, "HEAD"), "ref: refs/heads/main\n")
       File.write!(Path.join(module_dir, "config"), "[core]\n")
 
+      configs = [Path.join(nested, ".git/config"), Path.join(module_dir, "config")]
+      before = Enum.map(configs, &File.read!/1)
       policy = policy!(ctx.workspace)
 
       output =
@@ -649,7 +660,11 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           policy
         )
 
-      for check <- ~w(n1 n2 n3 s1 s2), do: assert(output =~ "#{check}=1", check)
+      for check <- ~w(n1 n2 n3 s1 s2), do: assert(output =~ failed(check), check)
+      assert Enum.map(configs, &File.read!/1) == before
+      refute File.exists?(Path.join(nested, ".git/hooks/pre-commit"))
+      refute File.exists?(Path.join(module_dir, "hooks/post-commit"))
+      refute File.exists?(Path.join(nested, ".git.old"))
     end
 
     test ".gitmodules, .vscode, .idea and .ripgreprc cannot be created or changed", ctx do
@@ -662,7 +677,10 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           policy
         )
 
-      for check <- ~w(a b c d), do: assert(output =~ "#{check}=1", check)
+      for check <- ~w(a b c d), do: assert(output =~ failed(check), check)
+
+      for name <- ~w(.gitmodules .vscode .idea .ripgreprc),
+          do: refute(File.exists?(Path.join(ctx.workspace, name)), name)
     end
 
     test "a linked worktree runs Git's ref maintenance but cannot touch hooks, config or redirects",
@@ -693,6 +711,9 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
       git = "git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false"
 
+      contents = fn -> Enum.map(denied, &File.read(Path.join(common, &1))) end
+      before = contents.()
+
       output =
         run(
           "export GIT_CONFIG_GLOBAL=/dev/null; git add c.txt && #{git} commit -qm second && echo committed; git branch -d old && echo deleted; git pack-refs --all && echo packed; #{git} -c gc.auto=1 -c gc.autoDetach=false gc --auto && echo collected; #{writes}; echo x > #{main}/a.txt; echo tree=$?",
@@ -714,7 +735,9 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
         assert output =~ "w#{index}=", name
       end
 
-      assert output =~ "tree=1"
+      assert output =~ failed("tree")
+      assert contents.() == before
+      assert File.read!(Path.join(main, "a.txt")) == "one\n"
       assert git!(main, ["log", "--oneline", "feature"]) =~ "second"
       refute git!(main, ["branch", "--list", "old"]) =~ "old"
     end
@@ -743,7 +766,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
           )
 
         refute output =~ "connected"
-        assert output =~ "rc=1"
+        assert output =~ failed("rc")
         assert {:error, :timeout} = :gen_tcp.accept(ctx.listener, 200)
       end
     end
@@ -851,4 +874,7 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       refute File.exists?(Path.join(outside, "from-hook.txt"))
     end
   end
+
+  # A step that printed a nonzero status. The shell picks the number: dash exits 2 for a refused redirect, bash 1.
+  defp failed(name), do: ~r/(^|\s)#{name}=[1-9]/
 end

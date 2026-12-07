@@ -39,6 +39,10 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   end
 
   setup do
+    Minga.Test.SandboxEnabled.use!()
+  end
+
+  setup do
     workspace = Minga.Test.TempDir.create!()
     outside = Minga.Test.TempDir.create!()
     File.write!(Path.join(outside, "secret.txt"), @secret)
