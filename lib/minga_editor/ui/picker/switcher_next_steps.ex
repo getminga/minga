@@ -2,7 +2,9 @@ defmodule MingaEditor.UI.Picker.SwitcherNextSteps do
   @moduledoc """
   The next steps the switcher (`SPC ,`) and the file pickers offer when a query matches nothing. Without a directory workspace, offer to open one rather than create a file or search an unavailable project.
 
-  The prompt owns every typed key, so these are result rows reached with `⌃J` / `⌃K`, never chords. In a project, Create is first, so `↩` on a query with no match creates the file (`docs/design/keys.md`, "File switcher").
+  The switcher says exactly what it searched: the project's files under its root, with or without the files the ignore rules name, or only the open buffers when there is no project file list. It never counts open buffers as project files.
+
+  The prompt owns every typed key, so these are result rows reached with `⌃J` / `⌃K`, never chords. In a project, Create is first, so `↩` on a query with no match creates the file (`docs/design/keys.md`, "File switcher"). Its label names the project-relative path it creates, or says Open when a file is already there.
   """
 
   alias Minga.Project
@@ -16,34 +18,140 @@ defmodule MingaEditor.UI.Picker.SwitcherNextSteps do
   @type step ::
           {:create, relative_path :: String.t()}
           | {:search_project, String.t()}
+          | {:search_ignored, String.t()}
           | {:command, :project_add | :project_switch}
 
   @type availability :: :project | :projectless | {:unavailable, String.t()}
+
+  @typedoc """
+  Which project files a switcher scan covered: the inventory, which leaves out the files the ignore rules name (`:skipped`), a wider scan that includes them (`:included`), or an inventory with no ignore rules to apply (`:all`).
+  """
+  @type ignored :: :skipped | :included | :all
+
+  @typedoc "What a switcher fetch searched in a project: its root, how many files and which ones."
+  @type coverage :: %{root: Root.t(), files: non_neg_integer(), ignored: ignored()}
+
+  @typedoc """
+  What the switcher searched when nothing matched: a project's files, or only the listed buffers (`count`) because the project's file list is not ready, there is no project, or the project service failed.
+  """
+  @type scope ::
+          {:project, coverage()}
+          | {:listed, non_neg_integer(), Root.t() | nil, availability()}
 
   @doc "Guidance when a project has not been opened."
   @spec no_project_message() :: String.t()
   def no_project_message, do: "No directory workspace active. Open a folder or switch project."
 
   @doc """
-  The offer for a query that matched nothing, or `nil` for an empty query. `searched` says what was searched, such as `"3 open buffers"`.
+  The offer for a query that matched nothing, or `nil` for an empty query. `searched` says what was searched, such as `"3 files in this project"`.
   """
   @spec empty(String.t(), String.t(), availability()) :: Empty.t() | nil
   def empty(query, searched, availability \\ :project)
       when is_binary(query) and is_binary(searched) do
+    with_name(query, fn name ->
+      {guidance, rows} = next_steps(name, availability)
+      why = "Searched #{searched}."
+
+      %Empty{
+        title: "Nothing matches #{Empty.quoted(name)}.",
+        why: if(guidance, do: why <> " " <> guidance, else: why),
+        rows: rows
+      }
+    end)
+  end
+
+  @doc """
+  The switcher's offer for a query that matched nothing, or `nil` for an empty query.
+
+  The why line names the scope the switcher searched (`scope/0`) and the project root. `folder` is the project-relative folder Create puts a bare name in, `""` for the root.
+  """
+  @spec switcher_empty(String.t(), scope(), String.t()) :: Empty.t() | nil
+  def switcher_empty(query, scope, folder \\ "") when is_binary(query) and is_binary(folder) do
+    with_name(query, fn name ->
+      %Empty{
+        title: "Nothing matches #{Empty.quoted(name)}.",
+        why: searched(scope),
+        rows: switcher_rows(name, scope, folder)
+      }
+    end)
+  end
+
+  @spec with_name(String.t(), (String.t() -> Empty.t())) :: Empty.t() | nil
+  defp with_name(query, offer) do
     case String.trim(query) do
-      "" ->
-        nil
-
-      name ->
-        {guidance, rows} = next_steps(name, availability)
-        why = "Searched #{searched}."
-
-        %Empty{
-          title: "Nothing matches #{Empty.quoted(name)}.",
-          why: if(guidance, do: why <> " " <> guidance, else: why),
-          rows: rows
-        }
+      "" -> nil
+      name -> offer.(name)
     end
+  end
+
+  @spec searched(scope()) :: String.t()
+  defp searched({:project, %{root: root, files: files, ignored: ignored}}),
+    do:
+      "Searched #{count(files, "file")} in this project#{ignored_coverage(ignored)}\nRoot: #{root.path}"
+
+  defp searched({:listed, listed, %Root{path: path}, :project}),
+    do:
+      "Searched #{count(listed, "listed file")} only; the project's file list is not ready.\nRoot: #{path}"
+
+  defp searched({:listed, listed, _root, :projectless}),
+    do: "Searched #{count(listed, "open buffer")} only.\n" <> no_project_message()
+
+  defp searched({:listed, listed, _root, {:unavailable, message}}),
+    do: "Searched #{count(listed, "open buffer")} only.\n" <> message
+
+  @spec ignored_coverage(ignored()) :: String.t()
+  defp ignored_coverage(:skipped), do: ". Ignored files were skipped."
+  defp ignored_coverage(:included), do: ", ignored files included."
+  defp ignored_coverage(:all), do: "."
+
+  @spec switcher_rows(String.t(), scope(), String.t()) :: [Item.t()]
+  defp switcher_rows(name, {:project, %{root: root, ignored: ignored}}, folder) do
+    [create_row(name, root, folder), search_row(name)] ++ ignored_rows(name, ignored)
+  end
+
+  defp switcher_rows(name, {:listed, _listed, %Root{} = root, :project}, folder),
+    do: [create_row(name, root, folder), search_row(name)]
+
+  defp switcher_rows(name, {:listed, _listed, _root, availability}, _folder) do
+    {_guidance, rows} = next_steps(name, availability)
+    rows
+  end
+
+  @spec ignored_rows(String.t(), ignored()) :: [Item.t()]
+  defp ignored_rows(name, :skipped),
+    do: [Empty.row({:search_ignored, name}, "Search ignored files too", "rescan")]
+
+  defp ignored_rows(_name, _ignored), do: []
+
+  # The row names the path it acts on. A file already there is opened, never replaced, so the row says Open.
+  @spec create_row(String.t(), Root.t(), String.t()) :: Item.t()
+  defp create_row(name, root, folder) do
+    relative = create_path(name, folder)
+
+    case Root.resolve_destination(root, relative) do
+      {:ok, path} ->
+        if File.regular?(path),
+          do: Empty.row({:create, relative}, "Open #{relative}", "existing file"),
+          else: Empty.row({:create, relative}, "Create #{relative}", "new file")
+
+      {:error, _reason} ->
+        Empty.row({:create, relative}, "Create #{relative}", "new file")
+    end
+  end
+
+  # A typed folder is the user's; a bare name goes in the best-guess folder.
+  @spec create_path(String.t(), String.t()) :: String.t()
+  defp create_path(name, folder) do
+    if String.contains?(name, "/") or folder == "", do: name, else: Path.join(folder, name)
+  end
+
+  @spec search_row(String.t()) :: Item.t()
+  defp search_row(name) do
+    Empty.row(
+      {:search_project, name},
+      "Search the project for #{name}",
+      Minga.Keymap.Active.leader_key(:search_project)
+    )
   end
 
   @spec next_steps(String.t(), availability()) :: {String.t() | nil, [Item.t()]}
@@ -51,11 +159,7 @@ defmodule MingaEditor.UI.Picker.SwitcherNextSteps do
     {nil,
      [
        Empty.row({:create, name}, "Create #{name}", "new file"),
-       Empty.row(
-         {:search_project, name},
-         "Search the project for #{name}",
-         Minga.Keymap.Active.leader_key(:search_project)
-       )
+       search_row(name)
      ]}
   end
 
@@ -69,10 +173,21 @@ defmodule MingaEditor.UI.Picker.SwitcherNextSteps do
 
   defp next_steps(_name, {:unavailable, message}), do: {message, []}
 
-  @doc "Counts a noun for the why line: `1 open buffer`, `3 open buffers`."
+  @doc "Counts a noun for the why line: `1 open buffer`, `3 open buffers`, `1,204 files`."
   @spec count(non_neg_integer(), String.t()) :: String.t()
   def count(1, noun), do: "1 #{noun}"
-  def count(n, noun) when is_integer(n) and n >= 0, do: "#{n} #{noun}s"
+  def count(n, noun) when is_integer(n) and n >= 0, do: "#{delimit(n)} #{noun}s"
+
+  @spec delimit(non_neg_integer()) :: String.t()
+  defp delimit(n) do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.graphemes()
+    |> Enum.chunk_every(3)
+    |> Enum.map_join(",", &Enum.join/1)
+    |> String.reverse()
+  end
 
   @doc "Runs a next step after the picker closes."
   @spec run(Item.t(), MingaEditor.State.t()) :: MingaEditor.State.t()
@@ -80,6 +195,9 @@ defmodule MingaEditor.UI.Picker.SwitcherNextSteps do
 
   def run(%Item{id: {:next_step, {:search_project, query}}}, state),
     do: ProjectSearchSource.search(state, query)
+
+  def run(%Item{id: {:next_step, {:search_ignored, query}}}, state),
+    do: MingaEditor.FindFileWorkflow.open_switcher(state, query: query, include_ignored: true)
 
   def run(%Item{id: {:next_step, {:command, _command}}} = item, state),
     do: Empty.run_command(item, state)

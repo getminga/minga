@@ -58,13 +58,18 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
   Lists the sections and the project's files.
 
   The sections never depend on the project inventory: while it is loading, or when the editor has no project, the pinned, changed and recent rows are still listed.
+
+  A fetch that read the project's files reports what it covered as `:file_scope` (the root, the file count and whether ignored files were in it), so a query that matches nothing can say exactly what was searched. The "Search ignored files too" retry opens the switcher with `include_ignored: true`, which lists the project's files with the ones its ignore rules name instead of the cached inventory.
   """
   @impl true
   @spec async_fetch(Context.t()) :: {:ok, [Item.t()], map()} | {:error, String.t()}
   def async_fetch(%Context{} = ctx) do
     case fetch_project_files(ctx) do
-      {:ok, files, meta} -> {:ok, rows(ctx, files), meta}
-      {:error, message} -> sections_or_error(rows(ctx, []), message)
+      {:ok, files, meta} ->
+        {:ok, rows(ctx, files), Map.put(meta, :file_scope, coverage(ctx, files))}
+
+      {:error, message} ->
+        sections_or_error(rows(ctx, []), message)
     end
   end
 
@@ -94,6 +99,11 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
 
   # Without a project the switcher lists only its sections, so it never asks for the project's files.
   @spec fetch_project_files(Context.t()) :: {:ok, [Item.t()], map()} | {:error, String.t()}
+  defp fetch_project_files(
+         %Context{picker_ui: %{context: %{find_file_session: _, include_ignored: true}}} = ctx
+       ),
+       do: FileSource.async_fetch_with_ignored(ctx)
+
   defp fetch_project_files(%Context{picker_ui: %{context: %{find_file_session: _session}}} = ctx),
     do: FileSource.async_fetch(ctx)
 
@@ -103,6 +113,28 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
 
   defp fetch_project_files(%Context{}),
     do: {:error, SwitcherNextSteps.no_project_message()}
+
+  @spec coverage(Context.t(), [Item.t()]) :: SwitcherNextSteps.coverage()
+  defp coverage(
+         %Context{picker_ui: %{context: %{find_file_session: session} = context}} = ctx,
+         files
+       ) do
+    ignored =
+      cond do
+        Map.get(context, :include_ignored) == true -> :included
+        skips_ignored?(ctx.project_server) -> :skipped
+        true -> :all
+      end
+
+    %{root: session.project_root, files: length(files), ignored: ignored}
+  end
+
+  @spec skips_ignored?(GenServer.server()) :: boolean()
+  defp skips_ignored?(project) do
+    Minga.Project.inventory_skips_ignored?(project)
+  catch
+    :exit, _ -> false
+  end
 
   # Rows of the sections alone carry no activation; `current_fetch?/3` checks them against the switcher's project.
   @spec sections_or_error([Item.t()], String.t()) ::
@@ -221,22 +253,33 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
 
   @impl true
   @spec empty(Empty.request()) :: Empty.t() | nil
-  def empty(%{query: query, total: total, context: %{find_file_session: _session}}),
-    do: SwitcherNextSteps.empty(query, SwitcherNextSteps.count(total, "file"))
+  def empty(%{query: query, context: %{file_scope: coverage} = context}),
+    do: SwitcherNextSteps.switcher_empty(query, {:project, coverage}, create_folder(context))
 
-  def empty(%{query: query, total: total, context: %{project_error: message}}),
+  def empty(%{query: query, total: total, context: %{find_file_session: session} = context}),
     do:
-      SwitcherNextSteps.empty(
+      SwitcherNextSteps.switcher_empty(
         query,
-        SwitcherNextSteps.count(total, "file"),
-        {:unavailable, message}
+        {:listed, total, session.project_root, :project},
+        create_folder(context)
       )
 
-  def empty(%{query: query, total: total}),
-    do: SwitcherNextSteps.empty(query, SwitcherNextSteps.count(total, "file"), :projectless)
+  def empty(%{query: query, total: total, context: %{project_error: message}}),
+    do: SwitcherNextSteps.switcher_empty(query, {:listed, total, nil, {:unavailable, message}})
 
+  def empty(%{query: query, total: total}),
+    do: SwitcherNextSteps.switcher_empty(query, {:listed, total, nil, :projectless})
+
+  @spec create_folder(map()) :: String.t()
+  defp create_folder(%{create_folder: folder}) when is_binary(folder), do: folder
+  defp create_folder(_context), do: ""
+
+  # The rescan reopens the switcher over the same drawer, so the drawer keeps its focus for Escape to restore.
   @impl true
   @spec on_select(Item.t(), term()) :: term()
+  def on_select(%Item{id: {:next_step, {:search_ignored, _query}}} = item, state),
+    do: SwitcherNextSteps.run(item, state)
+
   def on_select(%Item{} = item, state), do: select(item, focus_source(state))
 
   @spec select(Item.t(), term()) :: term()

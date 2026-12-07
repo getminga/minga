@@ -143,6 +143,63 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
     end
   end
 
+  describe "the switcher's scope" do
+    setup do
+      dir = Minga.Test.TempDir.create!()
+      File.mkdir_p!(Path.join(dir, "lib"))
+      {:ok, root} = Root.directory(dir)
+      %{root: root}
+    end
+
+    test "a project scan names its count, what it skipped and its root", %{root: root} do
+      coverage = %{root: root, files: 1204, ignored: :skipped}
+      empty = SwitcherNextSteps.switcher_empty("chrome_stat_test", {:project, coverage}, "lib")
+
+      assert empty.why ==
+               "Searched 1,204 files in this project. Ignored files were skipped.\nRoot: #{root.path}"
+
+      assert steps(empty) == [
+               {:create, "lib/chrome_stat_test"},
+               {:search_project, "chrome_stat_test"},
+               {:search_ignored, "chrome_stat_test"}
+             ]
+    end
+
+    test "a typed folder is kept, and a scan with nothing to ignore offers no retry", %{
+      root: root
+    } do
+      coverage = %{root: root, files: 2, ignored: :all}
+      empty = SwitcherNextSteps.switcher_empty("test/x_test.exs", {:project, coverage}, "lib")
+
+      assert empty.why == "Searched 2 files in this project.\nRoot: #{root.path}"
+
+      assert rows(empty) == [
+               {"new file", "Create test/x_test.exs"},
+               {"SPC s p", "Search the project for test/x_test.exs"}
+             ]
+    end
+
+    test "before the project's file list is ready, only the listed files were searched", %{
+      root: root
+    } do
+      empty = SwitcherNextSteps.switcher_empty("zz", {:listed, 2, root, :project}, "")
+
+      assert empty.why ==
+               "Searched 2 listed files only; the project's file list is not ready.\nRoot: #{root.path}"
+
+      assert steps(empty) == [{:create, "zz"}, {:search_project, "zz"}]
+    end
+
+    test "without a project it says only open buffers were searched and never offers a project" do
+      empty = SwitcherNextSteps.switcher_empty("zz", {:listed, 1, nil, :projectless})
+
+      assert empty.why ==
+               "Searched 1 open buffer only.\nNo directory workspace active. Open a folder or switch project."
+
+      assert steps(empty) == [{:command, :project_add}, {:command, :project_switch}]
+    end
+  end
+
   describe "diagnostics" do
     test "an empty list says no language server checks the file and offers to install one" do
       empty = Diagnostics.empty(%{query: "", total: 0, context: %{buffer: nil}})

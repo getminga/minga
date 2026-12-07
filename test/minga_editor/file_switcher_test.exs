@@ -12,6 +12,7 @@ defmodule MingaEditor.FileSwitcherTest do
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Shell.Traditional.Drawers
+  alias MingaEditor.UI.Picker.SwitcherSections
 
   setup do
     dir = Minga.Test.TempDir.create!()
@@ -88,6 +89,16 @@ defmodule MingaEditor.FileSwitcherTest do
     for %{id: {:file, path}, group: group, annotation: annotation} <- picker_state(editor).items,
         group != "Files",
         do: {group, Path.basename(path), annotation}
+  end
+
+  # Activates a row the way a native frontend's click does: by the generation and id it was offered with.
+  defp click_row(editor, label) do
+    offer = modal_picker!(editor).picker_ui.activation_offer
+
+    {id, _index, _item} =
+      Enum.find(offer.items, fn {_id, _index, item} -> item.label == label end)
+
+    send_gui_action(editor, {:picker_item_activate, offer.generation, id})
   end
 
   defp active_path(editor),
@@ -320,8 +331,129 @@ defmodule MingaEditor.FileSwitcherTest do
 
     assert Enum.map(model.items, & &1.label) == [
              "Create no-such-file.txt",
-             "Search the project for no-such-file.txt"
+             "Search the project for no-such-file.txt",
+             "Search ignored files too"
            ]
+  end
+
+  describe "a rooted no-match" do
+    setup ctx do
+      editor = open_project(ctx, rendering: :enabled)
+      # Written after the inventory, as a file the ignore rules leave out of it.
+      ignored = path(ctx, "generated/chrome_stat_test.ex")
+      File.mkdir_p!(Path.dirname(ignored))
+      File.write!(ignored, "ignored\n")
+      open_file(editor, path(ctx, "lib/a.ex"))
+      open_switcher(editor)
+      send_keys_sync(editor, "chrome_stat_test")
+      %{editor: editor, ignored: ignored}
+    end
+
+    test "names the root, the files it covered and a create path beside the open file", ctx do
+      model = PickerBuilder.build(Context.from_editor_state(editor_state(ctx.editor)))
+      assert picker_state(ctx.editor).query == "chrome_stat_test"
+      assert model.empty.title == "Nothing matches “chrome_stat_test”."
+
+      assert model.empty.why ==
+               "Searched 3 files in this project. Ignored files were skipped.\nRoot: #{ctx.root}"
+
+      assert Enum.map(model.items, &{&1.label, &1.annotation}) == [
+               {"Create lib/chrome_stat_test", "new file"},
+               {"Search the project for chrome_stat_test", "SPC s p"},
+               {"Search ignored files too", "rescan"}
+             ]
+    end
+
+    test "↩ on Create makes the file at the path the row names", ctx do
+      send_keys_sync(ctx.editor, "<CR>")
+      created = path(ctx, "lib/chrome_stat_test")
+      assert File.regular?(created)
+      assert active_path(ctx.editor) == created
+      refute File.exists?(path(ctx, "chrome_stat_test"))
+    end
+
+    test "clicking Create makes the same file", ctx do
+      click_row(ctx.editor, "Create lib/chrome_stat_test")
+      assert active_path(ctx.editor) == path(ctx, "lib/chrome_stat_test")
+    end
+
+    test "clicking Search the project searches for the query", ctx do
+      click_row(ctx.editor, "Search the project for chrome_stat_test")
+      await_picker_fetch(ctx.editor)
+
+      assert %{source: MingaEditor.UI.Picker.ProjectSearchSource, context: context} =
+               modal_picker!(ctx.editor).picker_ui
+
+      assert context.project_query == "chrome_stat_test"
+    end
+
+    test "⌃J ⌃J ↩ searches ignored files too and finds the ignored file", ctx do
+      send_keys_sync(ctx.editor, "<C-j><C-j><CR>")
+      await_picker_fetch(ctx.editor)
+      assert picker_state(ctx.editor).query == "chrome_stat_test"
+
+      assert [%{id: candidate}] = picker_state(ctx.editor).filtered
+      assert SwitcherSections.candidate_path(candidate) == ctx.ignored
+
+      send_keys_sync(ctx.editor, "<CR>")
+      assert active_path(ctx.editor) == ctx.ignored
+    end
+
+    test "after the wider scan a miss says ignored files were included and offers no retry",
+         ctx do
+      click_row(ctx.editor, "Search ignored files too")
+      await_picker_fetch(ctx.editor)
+      send_keys_sync(ctx.editor, "_nope")
+      model = PickerBuilder.build(Context.from_editor_state(editor_state(ctx.editor)))
+      assert model.empty.why =~ ~r/^Searched 4 files in this project, ignored files included\./
+      assert model.empty.why =~ "Root: #{ctx.root}"
+
+      assert Enum.map(model.items, & &1.label) == [
+               "Create lib/chrome_stat_test_nope",
+               "Search the project for chrome_stat_test_nope"
+             ]
+    end
+
+    test "Create says Open when the named file already exists", ctx do
+      File.write!(path(ctx, "lib/chrome_stat_test"), "already here\n")
+      send_keys_sync(ctx.editor, "<BS>t")
+      model = PickerBuilder.build(Context.from_editor_state(editor_state(ctx.editor)))
+      assert hd(model.items).label == "Open lib/chrome_stat_test"
+      assert hd(model.items).annotation == "existing file"
+      send_keys_sync(ctx.editor, "<CR>")
+      assert File.read!(path(ctx, "lib/chrome_stat_test")) == "already here\n"
+      assert active_path(ctx.editor) == path(ctx, "lib/chrome_stat_test")
+    end
+  end
+
+  test "Esc from a no-match switcher restores the covered drawer and its selection", ctx do
+    editor = open_project(ctx, rendering: :enabled)
+    open_file(editor, path(ctx, "lib/a.ex"))
+    send_keys_sync(editor, "<Space>cx")
+    send_keys_sync(editor, "j")
+    drawer = editor_state(editor).shell_runtime.state.diagnostics_drawer
+
+    open_switcher(editor)
+    send_keys_sync(editor, "no-such-file")
+    assert PickerBuilder.build(Context.from_editor_state(editor_state(editor))).empty != nil
+    send_keys_sync(editor, "<Esc>")
+
+    restored = editor_state(editor)
+    assert Drawers.focused?(restored.shell_runtime.state.drawers, :diagnostics)
+    assert restored.shell_runtime.state.diagnostics_drawer == drawer
+    refute picker_open?(editor)
+
+    # The ignored-files rescan reopens the switcher over the same drawer, so Esc still restores it.
+    open_switcher(editor)
+    send_keys_sync(editor, "no-such-file<C-j><C-j><CR>")
+    await_picker_fetch(editor)
+    assert Drawers.top(editor_state(editor).shell_runtime.state.drawers) == :switcher
+    send_keys_sync(editor, "<Esc>")
+
+    rescanned = editor_state(editor)
+    assert Drawers.focused?(rescanned.shell_runtime.state.drawers, :diagnostics)
+    assert rescanned.shell_runtime.state.diagnostics_drawer == drawer
+    refute picker_open?(editor)
   end
 
   test "a standalone file stays available and an unmatched query offers to open a project", ctx do

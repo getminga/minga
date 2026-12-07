@@ -6,6 +6,15 @@ defmodule Minga.Project.SlowFileFind do
     {:ok, spawn(fn -> wait_for_control(owner, Process.monitor(owner)) end)}
   end
 
+  @doc "Like a repository's discovery, the controlled inventory leaves out ignored files."
+  @spec skips_ignored?(Minga.Project.Root.t()) :: boolean()
+  def skips_ignored?(_root), do: true
+
+  @doc "The wider scan for ignored files reads the fixture directory itself, as `Minga.Project.FileFind` does."
+  @spec list_files(Minga.Project.Root.t(), [Minga.Project.FileFind.option()]) ::
+          Minga.Project.FileFind.result()
+  def list_files(root, opts), do: Minga.Project.FileFind.list_files(root, opts)
+
   @doc "Completes a controlled discovery with the exact result."
   @spec complete(pid(), Minga.Project.FileFind.result()) :: :ok
   def complete(pid, result) when is_pid(pid) do

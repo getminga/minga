@@ -362,6 +362,19 @@ defmodule MingaEditor.PickerUI do
     |> PickerState.complete_fetch(Picker.put_candidates(ps.picker, items, candidates))
   end
 
+  # The switcher's scope belongs to the fetch that read it: a fetch without project files drops it.
+  defp commit_fetch(%PickerState{source: SwitcherSource} = ps, items, candidates, meta) do
+    context =
+      case meta do
+        %{file_scope: scope} -> Map.put(ps.context || %{}, :file_scope, scope)
+        _sections_only -> Map.delete(ps.context || %{}, :file_scope)
+      end
+
+    ps
+    |> PickerState.put_context(context)
+    |> PickerState.complete_fetch(Picker.put_candidates(ps.picker, items, candidates))
+  end
+
   defp commit_fetch(ps, items, candidates, _meta) do
     PickerState.complete_fetch(ps, Picker.put_candidates(ps.picker, items, candidates))
   end
