@@ -227,6 +227,69 @@ defmodule MingaAgent.SessionProviderErrorTest do
     end
   end
 
+  describe "hosted request admission" do
+    test "an oversized next-round request is refused before transport and keeps the completed tool result" do
+      dir = Minga.Test.TempDir.create!()
+      File.write!(Path.join(dir, "test.txt"), "file contents")
+      {listener, port} = loopback_listener()
+
+      # The prompt alone measures over the fixture model's 200k-token context once it is encoded.
+      oversized = String.duplicate("word ", 100_000)
+
+      session =
+        start_failing_native_session(dir, fn
+          0, _model, _messages, _opts ->
+            build_stream_response([
+              ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+                id: "tc_read",
+                index: 0
+              }),
+              ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+            ])
+
+          _next_round, model, messages, opts ->
+            # The real ReqLLM build and Minga's on_finch_request gate; transport would reach the listener.
+            opts = Keyword.merge(opts, base_url: "http://127.0.0.1:#{port}", api_key: "sk-test")
+            ReqLLM.stream_text(model, messages, opts)
+        end)
+
+      assert :ok = Session.set_tool_trust(session, "read_file", :turn)
+      assert :ok = Session.send_prompt(session, oversized, :infinity)
+      message = await_failed_turn(session)
+
+      assert message =~ "does not fit this model"
+      assert message =~ "The saved history was retained"
+      refute_received {:loopback_connection, ^listener}
+
+      # The completed tool result was durably accepted before the refused call and is still in the conversation.
+      assert [result] =
+               for(
+                 {:tool_call, %{id: "tc_read"} = call} <- Session.messages(session),
+                 do: call.result
+               )
+
+      assert result =~ "file contents"
+    end
+  end
+
+  # Reports any connection, so a test can prove a refused request was never sent.
+  @spec loopback_listener() :: {port(), :inet.port_number()}
+  defp loopback_listener do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listener)
+    test = self()
+
+    spawn_link(fn ->
+      case :gen_tcp.accept(listener) do
+        {:ok, _socket} -> send(test, {:loopback_connection, listener})
+        {:error, _closed} -> :ok
+      end
+    end)
+
+    on_exit(fn -> :gen_tcp.close(listener) end)
+    {listener, port}
+  end
+
   describe "subscription usage limits" do
     # The 429 ChatGPT Pro returned on 2026-11-23 when its weekly limit was reached, as ReqLLM reports
     # it. Only the reset moves, so the limit is still in force whenever this test runs.
@@ -759,10 +822,14 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
     {:ok, artifact_runtime} = MingaAgent.ArtifactSupervisor.runtime(artifact_opts)
 
-    llm_client = fn _model, _messages, _opts ->
+    llm_client = fn model, messages, opts ->
       count = :counters.get(call_count, 1)
       :counters.add(call_count, 1, 1)
-      respond.(count)
+
+      # A four-argument responder also receives the prepared SDK call, so it can run the real ReqLLM build.
+      if is_function(respond, 4),
+        do: respond.(count, model, messages, opts),
+        else: respond.(count)
     end
 
     session =

@@ -21,7 +21,12 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
           | {:estimate, non_neg_integer()}
           | {:unavailable, atom()}
           | {:failed, acquisition_error()}
-  @type output_cap :: {:encoded, pos_integer()} | :omitted
+  @typedoc """
+  The output cap the transport actually sends.
+
+  `{:encoded, cap}` is a cap present in the prepared request. `:omitted` means the request carries no cap, so admission cannot reserve output and refuses whenever a limit depends on it. `:unenforced` means the route's transport deliberately sends no cap and the provider applies its own: shared context is checked against the policy reserve, and the evidence records that nothing enforces that reserve.
+  """
+  @type output_cap :: {:encoded, pos_integer()} | :omitted | :unenforced
 
   @typedoc "Secret-free evidence and disposition for a single prepared request."
   @type t :: %__MODULE__{
@@ -118,7 +123,7 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
 
   @spec encoded(output_cap()) :: non_neg_integer()
   defp encoded({:encoded, cap}), do: cap
-  defp encoded(:omitted), do: 0
+  defp encoded(cap) when cap in [:omitted, :unenforced], do: 0
 
   @spec overflow(non_neg_integer(), non_neg_integer(), pos_integer(), pos_integer()) ::
           {:fixed_prefix_exceeded | :history_exceeded, overflow()}
@@ -154,6 +159,12 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacity do
           :ok | {:error, :missing_output_cap | :context_reservation_exceeded}
   defp check_context(nil, _reserve, _tokens, _cap), do: :ok
   defp check_context(_context, _reserve, _tokens, :omitted), do: {:error, :missing_output_cap}
+
+  defp check_context(context, reserve, tokens, :unenforced) do
+    if tokens + reserve <= context,
+      do: :ok,
+      else: {:error, :context_reservation_exceeded}
+  end
 
   defp check_context(context, reserve, tokens, {:encoded, cap}) do
     if tokens + max(reserve, cap) <= context,

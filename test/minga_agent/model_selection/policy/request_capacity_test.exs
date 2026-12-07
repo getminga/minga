@@ -41,6 +41,16 @@ defmodule MingaAgent.ModelSelection.Policy.RequestCapacityTest do
     assert :ok = RequestCapacity.check(input_only, {:upper_bound, 100}, :omitted)
   end
 
+  test "an unenforced cap reserves the policy output in shared context and records that it is not enforced" do
+    shared = limits(context: 100, output: 50, request_output: 30)
+
+    assert %{output_cap: :unenforced, decision: :ok} =
+             RequestCapacity.assess(shared, {:upper_bound, 70}, :unenforced)
+
+    assert {:error, :context_reservation_exceeded} =
+             RequestCapacity.check(shared, {:upper_bound, 71}, :unenforced)
+  end
+
   test "the live provider ceiling fills unknown capacity but cannot raise configured capacity" do
     unknown = limits([])
     restricted = limits(context: 80)
