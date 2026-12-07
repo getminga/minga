@@ -20,7 +20,8 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
   defmodule RealBackend do
     @moduledoc false
-    # The production process backend, with the platform's real sandbox backend named explicitly because the suite's default is the passthrough.
+    # The production process backend, with the platform's real sandbox backend named explicitly,
+    # because the suite's default is the passthrough.
     @behaviour MingaAgent.Tools.ProcessBackend
 
     @impl true
@@ -172,13 +173,32 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
     end
 
     test "the same request reaches the server only when the policy allows network", ctx do
-      if System.find_executable("curl") != nil and match?({:unix, :linux}, :os.type()) do
+      if System.find_executable("curl") do
         policy = %{ctx.policy | allow_network: true}
         task = Task.async(fn -> :gen_tcp.accept(ctx.listener, 5_000) end)
 
         run("curl -sS -m 5 http://127.0.0.1:#{ctx.port}/", ctx, policy: policy)
 
         assert {:ok, _socket} = Task.await(task)
+      end
+    end
+  end
+
+  describe "system services" do
+    # On macOS a process can ask launchd to start a job, which runs outside the caller's sandbox.
+    # Linux has no equivalent.
+    test "a command cannot ask launchd to run an unconfined job", ctx do
+      if match?({:unix, :darwin}, :os.type()) do
+        label = "dev.minga.sandbox-probe.#{System.unique_integer([:positive])}"
+        target = Path.join(ctx.outside, "launchd.txt")
+        on_exit(fn -> System.cmd("launchctl", ["remove", label], stderr_to_stdout: true) end)
+
+        assert {:ok, output} =
+                 run("launchctl submit -l #{label} -- /usr/bin/touch #{target}", ctx)
+
+        assert output =~ "[exit code:"
+        Process.sleep(1_000)
+        refute File.exists?(target)
       end
     end
   end

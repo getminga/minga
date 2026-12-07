@@ -17,16 +17,16 @@ Subagents and background jobs go through the same code path as a foreground comm
 
 ## What a command can do by default
 
-<!-- TODO(macOS): confirm this table against the sandbox-exec profile on a Mac before the PR is opened. It is verified on Linux with Bubblewrap. -->
-
 | | Default |
 |---|---|
-| Read | The project directory, the system directories (`/usr`, `/etc` and friends), and the language runtimes on your `PATH` |
-| Write | The project directory and a private temporary directory that disappears when the command ends |
+| Read | The project directory, the system directories (`/usr`, `/etc` and friends; on macOS also `/System`, the selected Xcode or Command Line Tools, and the Homebrew and MacPorts prefixes except their `var` data), and the language runtimes on your `PATH` |
+| Write | The project directory and a private temporary directory. On Linux it disappears when the command ends. On macOS it is one directory per project under the system temporary folder, kept between commands and cleaned up by macOS; the command finds it through `TMPDIR`, and `/tmp` itself is not writable |
 | Network | None. There is no network at all, so DNS lookups and connections to `localhost` fail too |
 | Environment | Only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TERM` and `SHELL`, plus `PAGER`, `GIT_PAGER` and `TERM` set for readable output |
 
-Everything else in your home directory is invisible to the command: `~/.ssh`, `~/.aws`, `~/.config`, browser profiles, other projects. A command that tries to read one of them sees "No such file or directory".
+Everything else in your home directory is unreadable to the command: `~/.ssh`, `~/.aws`, `~/.config`, browser profiles, other projects. On Linux those files don't exist inside the sandbox, so a command that tries to read one sees "No such file or directory". On macOS the sandbox can't hide a file, only refuse it, so the command sees "Operation not permitted", and it can still tell that a file exists and how big it is, but not read its contents or list a directory.
+
+On macOS the command also can't ask other parts of the system to act for it. It can't reach the keychain, the clipboard, or LaunchServices (so `open` fails), and `launchctl` can't start a job, because any of those would run outside the sandbox.
 
 Credentials in your shell's environment (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, API keys) do not reach the command, because the sandbox starts it with an empty environment and adds back only the variables above. Setting a token in the environment is therefore not a way to give the agent access to a service.
 
@@ -60,7 +60,7 @@ If the sandbox itself can't start, the command is not run at all and you see "Co
 Minga runs agent commands only inside the sandbox. There is no setting that turns it off and no approval that bypasses it.
 
 - On **Linux**, install Bubblewrap (`bwrap`) from your distribution (`sudo dnf install bubblewrap`, `sudo apt install bubblewrap`). Some containers and hardened hosts disable the unprivileged user namespaces Bubblewrap needs. In that case the command is refused with Bubblewrap's own error, and the fix is on the host.
-- On **macOS**, the sandbox uses `/usr/bin/sandbox-exec`, which ships with the system.
+- On **macOS**, the sandbox uses `/usr/bin/sandbox-exec`, which ships with the system. Xcode builds (`xcodebuild`, `swift build`) need services and caches the sandbox withholds, so run those yourself.
 - On any other operating system, agent commands are refused.
 
 Setting `:agent_tool_approval` to `:none` only stops Minga from asking you. It does not change what the command can access.

@@ -27,7 +27,8 @@ defmodule Minga.Test.SandboxProbe do
          {:ok, argv} <- argv(policy, backend) do
       [exe | args] = argv
 
-      case System.cmd(exe, args, stderr_to_stdout: true) do
+      # Run from the scratch workspace, as production does: the test's own directory is outside the policy.
+      case System.cmd(exe, args, stderr_to_stdout: true, cd: dir) do
         {"probe-ok\n", 0} -> :ready
         {output, status} -> {:unavailable, "backend exited #{status}: #{String.trim(output)}"}
       end

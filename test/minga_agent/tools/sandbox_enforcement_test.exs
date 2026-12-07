@@ -77,11 +77,15 @@ defmodule MingaAgent.Tools.SandboxEnforcementTest do
   describe "command wrapping preserves the original command" do
     test "bwrap wraps without mangling the command" do
       policy = %SandboxPolicy{workspace: "/home/user/project"}
-      {:ok, wrapped} = Bubblewrap.wrap_command(policy, "gcc -o hello hello.c && ./hello")
 
-      # The original command should appear inside single quotes at the end
-      assert wrapped =~ "gcc -o hello hello.c && ./hello"
-      assert wrapped =~ "'--' '/bin/sh' '-c' 'gcc -o hello hello.c && ./hello'"
+      # `wrap_command/2` resolves the `bwrap` executable, so it refuses on a host without one (macOS).
+      case Bubblewrap.wrap_command(policy, "gcc -o hello hello.c && ./hello") do
+        {:ok, wrapped} ->
+          assert wrapped =~ "'--' '/bin/sh' '-c' 'gcc -o hello hello.c && ./hello'"
+
+        {:error, :backend_unavailable} ->
+          refute Bubblewrap.available?()
+      end
     end
 
     test "sandbox-exec wraps without mangling the command" do
