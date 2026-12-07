@@ -9,6 +9,11 @@ defmodule MingaAgent.Tools.Shell.Operation do
   group. If the hook runner does not exit within `@cancel_wait_ms` after the
   cancel signal, the BEAM escalates to an OS-level SIGKILL on the hook runner
   process itself.
+
+  This module starts whatever arguments it is given and does not confine them.
+  Its only production caller is `Shell.OutputReader`, which receives a command
+  that `MingaAgent.Tools.Shell` has already wrapped in the sandbox backend. Do
+  not call it with a model-directed command.
   """
 
   @cancel_wait_ms 1_000

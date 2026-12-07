@@ -304,8 +304,8 @@ defmodule Minga.Git.System do
           {:ok, [Minga.Git.log_entry()]} | {:error, String.t()}
   defp read_log(git_root, count, skip, revision, path) do
     format = "%H%x1f%h%x1f%an%x1f%cr%x1f%s"
-    args = ["log", "--format=#{format}", "-n", "#{count}", "--skip=#{skip}", revision, "--"]
-    args = if path, do: args ++ [path], else: args
+    options = ["log", "--format=#{format}", "-n", "#{count}", "--skip=#{skip}", revision]
+    args = Enum.concat(options, ["--" | List.wrap(path)])
 
     case git_cmd(args, cd: git_root, stderr_to_stdout: true) do
       {output, 0} ->
@@ -347,20 +347,24 @@ defmodule Minga.Git.System do
     args = if Keyword.get(opts, :amend, false), do: Enum.concat(args, ["--amend"]), else: args
 
     case git_cmd(args, cd: git_root, stderr_to_stdout: true) do
-      {output, 0} ->
-        short_hash =
-          case Regex.run(~r"\[[\w/.-]+ ([a-f0-9]+)\]", output) do
-            [_, hash] -> hash
-            _ -> "unknown"
-          end
-
-        {:ok, short_hash}
+      {_output, 0} ->
+        # Ask git for the new HEAD instead of parsing the summary line, whose shape varies:
+        # "[main (root-commit) abc1234]" on a first commit, "[detached HEAD abc1234]" off a branch.
+        {:ok, committed_short_hash(git_root)}
 
       {output, _} ->
         {:error, "git commit failed: #{String.trim(output)}"}
     end
   rescue
     e in [ErlangError, ArgumentError] -> {:error, "git commit error: #{Exception.message(e)}"}
+  end
+
+  @spec committed_short_hash(String.t()) :: String.t()
+  defp committed_short_hash(git_root) do
+    case git_cmd(["rev-parse", "--short", "HEAD"], cd: git_root, stderr_to_stdout: true) do
+      {hash, 0} -> String.trim(hash)
+      {_output, _status} -> "unknown"
+    end
   end
 
   @impl true
@@ -1009,10 +1013,30 @@ defmodule Minga.Git.System do
 
     case System.find_executable("git") do
       nil -> {"git executable not found", 127}
-      executable -> run_cmd_with_timeout(executable, args, cmd_opts, timeout_ms)
+      executable -> run_confined(executable, args, cmd_opts, timeout_ms)
     end
   rescue
     e in [ErlangError, ArgumentError] -> {Exception.message(e), 1}
+  end
+
+  # An agent-invoked call (see `Minga.Git.confined/2`) has its argument vector rewritten to run under the sandbox.
+  # A refusal runs nothing.
+  @spec run_confined(String.t(), [String.t()], keyword(), pos_integer()) ::
+          {String.t(), non_neg_integer()}
+  defp run_confined(executable, args, opts, timeout_ms) do
+    case Process.get(:minga_git_confinement) do
+      nil ->
+        run_cmd_with_timeout(executable, args, opts, timeout_ms)
+
+      confinement ->
+        case confinement.([executable | args]) do
+          {:ok, [confined_executable | confined_args]} ->
+            run_cmd_with_timeout(confined_executable, confined_args, opts, timeout_ms)
+
+          {:error, message} ->
+            {message, 126}
+        end
+    end
   end
 
   @spec run_cmd_with_timeout(String.t(), [String.t()], keyword(), pos_integer()) ::

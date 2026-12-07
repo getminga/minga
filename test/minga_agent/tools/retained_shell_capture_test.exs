@@ -13,7 +13,7 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
   alias MingaAgent.Tools.FetchOutput
   alias MingaAgent.Tools.OutputLimit
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemBackend
-  alias MingaAgent.Tools.Shell
+  alias Minga.Test.ShellHarness, as: Shell
 
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
@@ -175,7 +175,9 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
                command,
                root,
                @gated_producer_secs,
-               capture_opts(ctx) ++ clock_opts ++ [on_output: fn _ -> expire_capture(clock) end]
+               Keyword.put(capture_opts(ctx) ++ clock_opts, :on_output, fn _ ->
+                 expire_capture(clock)
+               end)
              )
 
     assert output.view == "before timeout \t\n\n[command timed out]"
@@ -367,7 +369,7 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
       end)
 
     assert queued_bytes <= 65_537
-    assert length(messages) <= 4
+    assert Enum.count_until(messages, 5) <= 4
     refute File.exists?(Path.join(root, "producer-finished"))
     send(store, :release_append)
 
@@ -397,13 +399,12 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
           "printf 'early\\n'; while [ ! -f release-output ]; do sleep 0.01; done; printf 'late\\n'",
           root,
           @gated_producer_secs,
-          capture_opts(ctx) ++
-            [
-              on_output: fn chunk ->
-                send(parent, {:chunk, chunk})
-                :ok
-              end
-            ]
+          Keyword.merge(capture_opts(ctx),
+            on_output: fn chunk ->
+              send(parent, {:chunk, chunk})
+              :ok
+            end
+          )
         )
       end)
 
@@ -428,13 +429,12 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
           "printf 'before eof\\n'; exec 1>&- 2>&-; while [ ! -f release-exit ]; do sleep 0.01; done; exit 42",
           root,
           @gated_producer_secs,
-          capture_opts(ctx) ++
-            [
-              on_output: fn chunk ->
-                send(parent, {:chunk, chunk})
-                :ok
-              end
-            ]
+          Keyword.merge(capture_opts(ctx),
+            on_output: fn chunk ->
+              send(parent, {:chunk, chunk})
+              :ok
+            end
+          )
         )
       end)
 
@@ -460,7 +460,7 @@ defmodule MingaAgent.Tools.RetainedShellCaptureTest do
                  "touch producer-ran",
                  root,
                  5,
-                 capture_opts(ctx) ++ [helper_path: helper]
+                 Keyword.put(capture_opts(ctx), :helper_path, helper)
                )
 
       assert output.reference.bytes == 0

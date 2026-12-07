@@ -2,7 +2,7 @@ defmodule MingaAgent.Tools.ShellTest do
   # Spawns shell OS processes, which must not run async.
   use ExUnit.Case, async: false
 
-  alias MingaAgent.Tools.Shell
+  alias Minga.Test.ShellHarness, as: Shell
   alias MingaAgent.Tools.OutputLimit
 
   @collector_debounce_ms 200
@@ -121,7 +121,7 @@ defmodule MingaAgent.Tools.ShellTest do
 
     {worker, monitor} =
       spawn_monitor(fn ->
-        assert {:ok, port} = Shell.Operation.open([command], dir, [])
+        assert {:ok, port} = MingaAgent.Tools.Shell.Operation.open([command], dir, [])
 
         receive do
           {^port, {:data, "armed\n"}} ->
@@ -145,9 +145,11 @@ defmodule MingaAgent.Tools.ShellTest do
     replacement_command =
       "while [ ! -f release-replacement ]; do sleep 0.05; done; printf replacement"
 
-    assert {:ok, replacement} = Shell.Operation.open([replacement_command], dir, [])
-    assert :ok = Shell.Operation.cancel(old_port)
-    assert :ok = Shell.Operation.cancel(old_port)
+    assert {:ok, replacement} =
+             MingaAgent.Tools.Shell.Operation.open([replacement_command], dir, [])
+
+    assert :ok = MingaAgent.Tools.Shell.Operation.cancel(old_port)
+    assert :ok = MingaAgent.Tools.Shell.Operation.cancel(old_port)
     File.write!(Path.join(dir, "release-replacement"), "")
     assert_receive {^replacement, {:data, "replacement"}}, 1_000
     assert_receive {^replacement, {:exit_status, 0}}, 1_000
@@ -537,9 +539,15 @@ defmodule MingaAgent.Tools.ShellTest do
       assert String.trim(output) == "3"
     end
 
-    test "disables pager via environment", %{tmp_dir: dir} do
+    test "disables the pager with the sandbox off", %{tmp_dir: dir} do
+      # The suite turns the sandbox on; this is about the path without it.
+      {:ok, false} = Minga.Config.Options.set(:agent_sandbox_enabled, false)
+      on_exit(fn -> Minga.Config.Options.set(:agent_sandbox_enabled, true) end)
+      refute MingaAgent.Tools.SandboxBackend.Resolver.enabled?()
+
       # git log would normally open a pager, but our env sets PAGER=cat
-      assert {:ok, _} = Shell.execute("echo $PAGER", dir, 5)
+      assert {:ok, output} = Shell.execute(~S|echo "$PAGER $GIT_PAGER $TERM"|, dir, 5)
+      assert String.trim(output) == "cat cat dumb"
     end
   end
 end
