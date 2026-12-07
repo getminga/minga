@@ -222,6 +222,8 @@ defmodule MingaEditor.State.LaunchpadTest do
     Minga.Git.Stub.set_branch(dir, "main")
     entry = %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
     Minga.Git.Stub.set_status(dir, [entry])
+    at = System.system_time(:second) - 7_500
+    Minga.Git.Stub.set_head_commit(dir, String.duplicate("1", 40), "Fixture commit", at)
 
     on_exit(fn ->
       if pid = Minga.Git.Repo.lookup(dir) do
@@ -244,10 +246,15 @@ defmodule MingaEditor.State.LaunchpadTest do
                     %Minga.Events.GitStatusEvent{
                       git_root: ^dir,
                       branch: "main",
-                      entries: [^entry]
+                      entries: [^entry],
+                      last_commit_at: ^at
                     } = event}
 
-    assert Launchpad.accept_git(launchpad, event).git == %{branch: "main", changed: 1}
+    expected = %{branch: "main", changed: 1, last_commit_at: at}
+    assert Launchpad.accept_git(launchpad, event).git == expected
+
+    assert Launchpad.new(project_root: dir, place: :project, recents: [], projects: []).git ==
+             expected
   end
 
   describe "accept_git/2" do

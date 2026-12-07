@@ -19,7 +19,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
       Entry.built("start.empty",
         reach: "",
         # The recent project has a saved session, so opening it picks up where you left off.
-        start: [place: :outside, restored: true],
+        start: [place: :outside, restored: true, home_fixture: :outside],
         recognize: &home_view?(&1, :outside),
         click_reach: [],
         checks: [
@@ -28,6 +28,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             &assert_header(&1, "Minga", "No project here.")
           ),
           Check.new("recent projects are numbered from 1", &assert_numbered(&1, :projects)),
+          Check.new("project rows name actual visit ages and associated work", fn model ->
+            assert [%{meta: "today · ◐ 1 working"}, %{meta: "yesterday"}, %{meta: "3 d ago"}] =
+                     section(model, :projects).items
+
+            model
+          end),
           Check.new("the recent project is preselected", &assert_focused(&1, "project-1")),
           Check.new(
             "the next actions are Switch project, Find a file and Add a project, with their keys",
@@ -52,8 +58,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             &assert_numbered(&1, :recent)
           ),
           Check.new("the repository and recent visit facts are present", fn model ->
-            assert_status(model, ~r/^main · 1 changed$/)
-            assert Enum.all?(section(model, :recent).items, &(&1.meta == "just now"))
+            assert_status(model, ~r/^main · 1 changed · last commit 2 h ago$/)
+
+            assert Enum.all?(
+                     section(model, :recent).items,
+                     &Regex.match?(
+                       ~r/^(just now|\d+ min ago|\d+ h ago|yesterday|\d+ d ago)$/,
+                       &1.meta
+                     )
+                   )
+
             model
           end),
           Check.new("the associated local task follows the recents", fn model ->

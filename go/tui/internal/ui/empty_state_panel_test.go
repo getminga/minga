@@ -134,6 +134,24 @@ func TestRenderEmptyStateCompactKeepsFullSelectedDestination(t *testing.T) {
 			}
 		}
 	}
+
+	// The selection begins at column zero and wrapped details align to the label,
+	// not to the key or the panel inset.
+	model := modelWithEmptyState(80, 24, state)
+	lines := strings.Split(ansi.Strip(model.content()), "\n")
+	for i, line := range lines {
+		if idx := strings.Index(line, "startup.ex"); idx >= 0 {
+			if !strings.HasPrefix(line, "▌") {
+				t.Fatalf("selected row lacks leading edge: %q", line)
+			}
+			labelColumn := ansi.StringWidth(line[:idx])
+			if got := len(lines[i+1]) - len(strings.TrimLeft(lines[i+1], " ")); got != labelColumn {
+				t.Fatalf("continuation starts at %d, want label column %d: %q", got, labelColumn, lines[i+1])
+			}
+			return
+		}
+	}
+	t.Fatal("selected recent file not rendered")
 }
 
 func TestEmptyStateMouseActivatesLateFocusedRowAtCompactHeight(t *testing.T) {

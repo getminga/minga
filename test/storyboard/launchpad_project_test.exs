@@ -55,7 +55,7 @@ defmodule Minga.Storyboard.LaunchpadProjectTest do
         session = Session.press(session, "SPC p h")
         home = Session.model(session).ui.empty_state
         task = Enum.find(home.sections, &(&1.id == :tasks)).items |> hd()
-        for _ <- 1..length(recent.items), do: Session.press(session, "j")
+        session = Enum.reduce(recent.items, session, fn _, acc -> Session.press(acc, "j") end)
         assert Session.model(session).ui.empty_state.focused_id == task.id
         session = Session.press(session, "↩")
         state = EditorCase.editor_state(session.ctx)

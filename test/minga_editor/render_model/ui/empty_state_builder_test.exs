@@ -52,13 +52,13 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
   end
 
   test "a project home names the project, its git state and its recent files, numbered" do
-    git = %{branch: "main", changed: 11}
+    git = %{branch: "main", changed: 11, last_commit_at: System.os_time(:second) - 7_500}
     model = EmptyStateBuilder.build(ctx(home(git: git, recents: ["lib/a.ex", "README.md"])))
 
     assert model.visible?
     assert model.title == "minga"
     assert model.path == "/work/minga"
-    assert model.status == "main · 11 changed"
+    assert model.status == "main · 11 changed · last commit 2 h ago"
     assert model.focused_id == "recent-1"
 
     recent = section(model, :recent)
@@ -116,12 +116,22 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
   end
 
   test "outside a project the home lists recent projects, numbered" do
-    lp = home(project_root: nil, place: :outside, projects: ["/work/minga", "/work/notes"])
+    now = System.os_time(:second)
+
+    lp =
+      home(
+        project_root: nil,
+        place: :outside,
+        launch_directory: "/work/loose",
+        projects: ["/work/minga", "/work/notes"],
+        project_visits: [{"/work/minga", now}, {"/work/notes", now - 90_000}]
+      )
+
     model = EmptyStateBuilder.build(ctx(lp))
 
     assert model.title == "Minga"
     assert model.status == "No project here."
-    assert model.path == "~"
+    assert model.path == "/work/loose"
     assert section(model, :recent) == nil
 
     projects = section(model, :projects)
@@ -130,6 +140,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
              {"1", "minga", :project},
              {"2", "notes", :project}
            ]
+
+    assert Enum.map(projects.items, & &1.meta) == ["today", "yesterday"]
 
     assert Enum.map(section(model, :next).items, & &1.label) == [
              "Switch project",

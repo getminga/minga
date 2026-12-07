@@ -64,7 +64,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           visible?: true,
           focused_id: home.focused_id,
           title: title(home),
-          path: display_path(home.root),
+          path: display_path(home.root || home.launch_directory),
           status: status,
           note: note,
           sections: sections(home, tasks(ctx, home), keymap_server(ctx))
@@ -82,8 +82,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   def buffer_name, do: "*home*"
 
   @doc "A path as the home shows it: under the home directory it starts with `~`, as a shell prompt shows it."
-  @spec display_path(String.t() | nil) :: String.t()
-  def display_path(nil), do: "~"
+  @spec display_path(String.t()) :: String.t()
 
   def display_path(path) when is_binary(path) do
     home = System.user_home() || ""
@@ -110,16 +109,17 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
   defp header_lines(%Launchpad{place: :project, git: nil}), do: {"", ""}
 
-  defp header_lines(%Launchpad{place: :project, git: %{branch: branch, changed: 0}}),
-    do: {branch, ""}
-
-  defp header_lines(%Launchpad{place: :project, git: %{branch: branch, changed: changed}}),
-    do: {"#{branch} · #{changed} changed", ""}
+  defp header_lines(%Launchpad{place: :project, git: %{branch: branch, changed: changed} = git}) do
+    change = if changed > 0, do: "#{changed} changed", else: ""
+    age = visit_age(Map.get(git, :last_commit_at))
+    commit = if age != "", do: "last commit " <> age, else: ""
+    {join_meta([branch, change, commit]), ""}
+  end
 
   @spec sections(Launchpad.t(), [Launchpad.task()], GenServer.server()) :: [Section.t()]
   defp sections(%Launchpad{place: :outside} = home, tasks, keymap) do
     Enum.reject(
-      [project_section(home), task_section(tasks), next_section(home, keymap)],
+      [project_section(home, tasks), task_section(tasks), next_section(home, keymap)],
       &is_nil/1
     )
   end
@@ -171,8 +171,13 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     end
   end
 
-  @spec project_section(Launchpad.t()) :: Section.t()
-  defp project_section(%Launchpad{projects: projects} = home) do
+  @spec project_section(Launchpad.t(), [Launchpad.task()]) :: Section.t()
+  defp project_section(%Launchpad{projects: projects, project_visits: visits} = home, tasks) do
+    working =
+      for {_id, entry, root} <- tasks, is_binary(root), Entry.state(entry) == :working, do: root
+
+    counts = Enum.frequencies(working)
+
     items =
       projects
       |> Enum.with_index(1)
@@ -182,13 +187,40 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           kind: :project,
           label: Path.basename(root),
           detail: display_path(root),
-          meta: if(Launchpad.waiting?(home, root), do: "unsaved text to recover", else: ""),
+          meta:
+            join_meta([
+              project_age(Map.get(visits, root)),
+              working_meta(Map.get(counts, root, 0)),
+              if(Launchpad.waiting?(home, root), do: "unsaved text to recover", else: "")
+            ]),
           jump_key: Integer.to_string(i)
         }
       end)
 
     %Section{id: :projects, title: "Recent projects", empty: "No projects yet.", items: items}
   end
+
+  @spec project_age(non_neg_integer() | nil) :: String.t()
+  defp project_age(nil), do: ""
+
+  defp project_age(at) do
+    days = div(max(System.os_time(:second) - at, 0), 86_400)
+
+    case days do
+      0 -> "today"
+      1 -> "yesterday"
+      _ -> "#{days} d ago"
+    end
+  end
+
+  @spec working_meta(non_neg_integer()) :: String.t()
+  defp working_meta(0), do: ""
+
+  defp working_meta(count),
+    do: "#{Minga.Design.Tokens.state(:working).tui_glyph} #{count} working"
+
+  @spec join_meta([String.t()]) :: String.t()
+  defp join_meta(parts), do: parts |> Enum.reject(&(&1 == "")) |> Enum.join(" · ")
 
   # Minga's tasks, as the shared task model names and states them, so the home, the drawer and the modeline agree.
   @spec task_section([Launchpad.task()]) :: Section.t() | nil
@@ -198,7 +230,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     now = System.os_time(:millisecond)
 
     items =
-      Enum.map(tasks, fn {id, %Entry{} = entry} ->
+      Enum.map(tasks, fn {id, %Entry{} = entry, _root} ->
         %Item{
           id: Launchpad.task_id(id),
           kind: :task,

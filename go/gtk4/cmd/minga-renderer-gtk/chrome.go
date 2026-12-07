@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/diamondburned/gotk4/pkg/core/glib"
+	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/diamondburned/gotk4/pkg/pango"
 	"github.com/getminga/minga/go/internal/generated"
@@ -934,6 +935,7 @@ func (f *frontend) showHome(home protocol.EmptyState) {
 			panel.Append(line)
 		}
 	}
+	var selectedRow *gtk.ListBoxRow
 	for _, section := range home.Sections {
 		heading := label(section.Title)
 		heading.AddCSSClass("muted")
@@ -976,6 +978,7 @@ func (f *frontend) showHome(home protocol.EmptyState) {
 		}
 		if selected != nil {
 			list.SelectRow(selected)
+			selectedRow = selected
 		}
 		panel.Append(list)
 	}
@@ -983,6 +986,19 @@ func (f *frontend) showHome(home protocol.EmptyState) {
 	scroll.SetPolicy(gtk.PolicyNever, gtk.PolicyAutomatic)
 	scroll.SetChild(panel)
 	f.place(scroll, 0, 0, f.width, f.height-f.nativeFooterHeight())
+	if selectedRow != nil {
+		// The adjustment and row bounds only become meaningful after allocation.
+		scroll.AddTickCallback(func(_ gtk.Widgetter, _ gdk.FrameClocker) bool {
+			adj := scroll.VAdjustment()
+			bounds, ok := selectedRow.ComputeBounds(panel)
+			if !ok || adj.PageSize() <= 0 || bounds.Height() <= 0 {
+				return true
+			}
+			top, bottom := float64(bounds.Y()), float64(bounds.Y()+bounds.Height())
+			adj.SetValue(max(min(adj.Value(), top), bottom-adj.PageSize()))
+			return false
+		})
+	}
 }
 
 func homeItemText(item protocol.EmptyStateItem) string {

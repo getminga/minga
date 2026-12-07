@@ -32,6 +32,7 @@ defmodule Minga.Project do
 
   defstruct workspace: nil,
             known_projects: [],
+            project_visits: %{},
             recent_files: %{},
             frecency_events: %{},
             command_frecency: %{},
@@ -58,6 +59,7 @@ defmodule Minga.Project do
   @type t :: %__MODULE__{
           workspace: WorkspaceSnapshot.t() | nil,
           known_projects: [String.t()],
+          project_visits: %{String.t() => non_neg_integer()},
           recent_files: recent_files_map(),
           frecency_events: frecency_events_map(),
           command_frecency: command_frecency_map(),
@@ -145,6 +147,10 @@ defmodule Minga.Project do
   def known_projects(server \\ __MODULE__) do
     GenServer.call(server, :known_projects)
   end
+
+  @doc "Known projects with their last recorded visit, newest first. Legacy entries have no visit time."
+  @spec recent_projects(GenServer.server()) :: [{String.t(), non_neg_integer() | nil}]
+  def recent_projects(server \\ __MODULE__), do: GenServer.call(server, :recent_projects)
 
   @doc """
   Synchronously installs an authorized directory workspace and starts discovery.
@@ -328,12 +334,14 @@ defmodule Minga.Project do
     end
 
     known = if persist_known_projects?(), do: load_known_projects(), else: []
+    project_visits = if persist_known_projects?(), do: load_project_visits(known), else: %{}
     recent = if persist_recent_files?(), do: load_recent_files(), else: %{}
     frecency = if persist_recent_files?(), do: load_frecency_events(), else: %{}
     command_frecency = Keyword.get_lazy(opts, :command_frecency, &load_command_frecency/0)
 
     state = %__MODULE__{
       known_projects: known,
+      project_visits: project_visits,
       recent_files: recent,
       frecency_events: frecency,
       command_frecency: command_frecency,
@@ -393,6 +401,11 @@ defmodule Minga.Project do
 
   def handle_call(:known_projects, _from, state) do
     {:reply, state.known_projects, state}
+  end
+
+  def handle_call(:recent_projects, _from, state) do
+    visits = Enum.map(state.known_projects, &{&1, Map.get(state.project_visits, &1)})
+    {:reply, visits, state}
   end
 
   def handle_call(:recent_files, _from, %{workspace: nil} = state) do
@@ -526,8 +539,14 @@ defmodule Minga.Project do
   def handle_cast({:remove, root_path}, state) do
     expanded = Path.expand(root_path)
     new_known = Enum.reject(state.known_projects, &(&1 == expanded))
-    if persist_known_projects?(), do: persist_known_projects(new_known)
-    {:noreply, %{state | known_projects: new_known}}
+    visits = Map.delete(state.project_visits, expanded)
+
+    if persist_known_projects?() do
+      persist_known_projects(new_known)
+      persist_project_visits(visits)
+    end
+
+    {:noreply, %{state | known_projects: new_known, project_visits: visits}}
   end
 
   @impl true
@@ -727,10 +746,16 @@ defmodule Minga.Project do
 
   @spec add_to_known(t(), String.t()) :: t()
   defp add_to_known(state, root) do
-    if persistable_known_project?(root) and root not in state.known_projects do
-      new_known = [root | state.known_projects]
-      if persist_known_projects?(), do: persist_known_projects(new_known)
-      %{state | known_projects: new_known}
+    if persistable_known_project?(root) do
+      new_known = [root | Enum.reject(state.known_projects, &(&1 == root))]
+      visits = Map.put(state.project_visits, root, System.system_time(:second))
+
+      if persist_known_projects?() do
+        persist_known_projects(new_known)
+        persist_project_visits(visits)
+      end
+
+      %{state | known_projects: new_known, project_visits: visits}
     else
       state
     end
@@ -851,6 +876,36 @@ defmodule Minga.Project do
       {:error, _} ->
         []
     end
+  end
+
+  @spec load_project_visits([String.t()]) :: %{String.t() => non_neg_integer()}
+  defp load_project_visits(known) do
+    case File.read(known_projects_path() <> ".visits") do
+      {:ok, content} ->
+        roots = MapSet.new(known)
+
+        for line <- String.split(content, "\n", trim: true),
+            [timestamp, root] <- [String.split(line, "\t", parts: 2)],
+            {at, ""} when at >= 0 <- [Integer.parse(timestamp)],
+            MapSet.member?(roots, root),
+            into: %{},
+            do: {root, at}
+
+      {:error, _} ->
+        %{}
+    end
+  end
+
+  @spec persist_project_visits(%{String.t() => non_neg_integer()}) :: :ok
+  defp persist_project_visits(visits) do
+    path = known_projects_path() <> ".visits"
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, Enum.map(visits, fn {root, at} -> "#{at}\t#{root}\n" end))
+    :ok
+  rescue
+    e ->
+      Minga.Log.warning(:editor, "Failed to persist project visits: #{Exception.message(e)}")
+      :ok
   end
 
   @spec persistable_known_project?(String.t()) :: boolean()

@@ -167,7 +167,7 @@ func homeState(name string) (generated.SpineState, bool) {
 
 // homeRow draws one row: the key column in the accent colour (a task's glyph
 // in its state colour), the label, then muted detail and meta. The focused row
-// is a full-width selection bar whose key is a reverse-video chip.
+// has a full-width selection background and a leading edge in the row colour.
 func (m Model) homeRow(item protocol.EmptyStateItem, keyWidth int, width int, focused bool) string {
 	p := m.palette()
 	var rowBg color.Color = m.editorBackground()
@@ -191,17 +191,16 @@ func (m Model) homeRow(item protocol.EmptyStateItem, keyWidth int, width int, fo
 
 	key := homeKey(item)
 	keyCell := lipgloss.NewStyle().Foreground(keyColor).Background(rowBg).Bold(true).Render(key)
-	// The focused key is a reverse-video chip on the selection bar.
-	if focused && key != "" {
-		keyCell = lipgloss.NewStyle().Reverse(true).Bold(true).Render(key)
-	}
 	keyPad := base.Render(strings.Repeat(" ", max(keyWidth-lipgloss.Width(key), 0)))
-
-	row := base.Render(gap(homeInset)) + keyCell + keyPad + base.Render(gap(homeKeyToLabel))
-	if item.Kind == emptyStateKindRecentFile && strings.TrimSpace(item.Icon) != "" {
-		row += m.emptyIcon(item, rowBg, text, focused) + base.Render(" ")
+	edge := base.Render(" ")
+	if focused {
+		edge = base.Foreground(keyColor).Render("▌")
 	}
-	row += base.Bold(focused).Render(item.Label)
+	prefix := edge + base.Render(strings.Repeat(" ", max(homeInset.cols()-lipgloss.Width(edge), 0))) + keyCell + keyPad + base.Render(gap(homeKeyToLabel))
+	if item.Kind == emptyStateKindRecentFile && strings.TrimSpace(item.Icon) != "" {
+		prefix += m.emptyIcon(item, rowBg, text, focused) + base.Render(" ")
+	}
+	row := base.Bold(focused).Render(item.Label)
 
 	if item.Detail != "" {
 		detailColor := muted
@@ -216,8 +215,14 @@ func (m Model) homeRow(item protocol.EmptyStateItem, keyWidth int, width int, fo
 
 	// Wrap rather than discard a destination's distinguishing path or state.
 	// The entire marked row (including continuations) activates the same ID.
-	wrapped := strings.Split(ansi.Wrap(row, max(width-homeInset.cols(), 1), "/"), "\n")
+	labelColumn := lipgloss.Width(prefix)
+	wrapped := strings.Split(ansi.Wrap(row, max(width-labelColumn-spaceLG.cols(), 1), "/"), "\n")
 	for i, line := range wrapped {
+		if i == 0 {
+			line = prefix + line
+		} else {
+			line = base.Render(strings.Repeat(" ", labelColumn)) + line
+		}
 		wrapped[i] = padExactWith(line, width, base)
 	}
 	return m.zones.Mark(zoneIDEmptyStateItem(item.ID), strings.Join(wrapped, "\n"))

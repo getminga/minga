@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
+	"github.com/diamondburned/gotk4/pkg/core/glib"
+	"github.com/diamondburned/gotk4/pkg/gio/v2"
+	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/getminga/minga/go/internal/frame"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
@@ -21,6 +25,57 @@ func TestHomeItemTextPreservesIdentityAndAction(t *testing.T) {
 		if got := homeItemText(tt.item); got != tt.want {
 			t.Fatalf("home row = %q, want %q", got, tt.want)
 		}
+	}
+}
+
+func TestHomeRevealsSelectedRowBelowCompactViewport(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	app := gtk.NewApplication("dev.mingacode.HomeSelectionTest", gio.ApplicationNonUnique)
+	completed := false
+	app.ConnectActivate(func() {
+		window := gtk.NewApplicationWindow(app)
+		window.SetDefaultSize(800, 540)
+		f := &frontend{overlays: gtk.NewFixed(), width: 800, height: 480}
+		window.SetChild(f.overlays)
+		items := make([]protocol.EmptyStateItem, 40)
+		for i := range items {
+			items[i] = protocol.EmptyStateItem{ID: fmt.Sprintf("task-%d", i), Label: fmt.Sprintf("Task %d", i)}
+		}
+		home := protocol.EmptyState{Visible: true, Title: "Home", FocusedID: items[0].ID, Sections: []protocol.EmptyStateSection{{Title: "Tasks", Items: items}}}
+		f.showHome(home)
+		window.Present()
+		changed := false
+		glib.TimeoutAdd(20, func() bool {
+			scroll := f.chromeView.widgets[0].(*gtk.ScrolledWindow)
+			adj := scroll.VAdjustment()
+			if adj.PageSize() <= 0 || adj.Upper() <= adj.PageSize() {
+				return true
+			}
+			if !changed {
+				f.overlays.Remove(scroll)
+				f.chromeView.widgets = nil
+				home.FocusedID = items[len(items)-1].ID
+				f.showHome(home)
+				changed = true
+				return true
+			}
+			if adj.Value() <= 0 {
+				return true
+			}
+			if adj.Value()+adj.PageSize() < adj.Upper()-float64(listingRowHeight) {
+				t.Errorf("last row remains outside viewport: value=%v page=%v upper=%v", adj.Value(), adj.PageSize(), adj.Upper())
+			}
+			completed = true
+			app.Quit()
+			return false
+		})
+		glib.TimeoutAdd(2000, func() bool { app.Quit(); return false })
+	})
+	app.Run([]string{"home-selection-test"})
+	if !completed {
+		t.Fatal("selected row was not revealed after compact Home rebuilt")
 	}
 }
 func TestPickerFullPayloadSupersedesNarrowSelection(t *testing.T) {
