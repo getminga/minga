@@ -9744,24 +9744,8 @@ defmodule Minga.Buffer.Process do
   defp prepare_review_offer(state, {:visual, kind, anchor, cursor, version}, detail) do
     if version == BufState.version(state) do
       case visual_review_bounds(state.document, kind, anchor, cursor) do
-        {first, stop, include_eof?} = bounds ->
-          result =
-            case detail do
-              :with_extent when state.read_only ->
-                :empty
-
-              :with_extent ->
-                UndoHistory.prepare_whole_review_range(
-                  state.undo_history,
-                  first,
-                  stop,
-                  include_eof?
-                )
-
-              :target_only ->
-                UndoHistory.prepare_review_range(state.undo_history, first, stop, include_eof?)
-            end
-
+        {_, _, _} = bounds ->
+          result = prepare_visual_review(state, bounds, detail)
           review_offer(state, result, detail, bounds)
 
         {:error, :invalid_range} = error ->
@@ -9777,6 +9761,19 @@ defmodule Minga.Buffer.Process do
   defp prepare_review_offer(state, selection, detail) do
     review_offer(state, prepare_review_selection(state, selection), detail, nil)
   end
+
+  @spec prepare_visual_review(
+          state(),
+          {non_neg_integer(), non_neg_integer(), boolean()},
+          :target_only | :with_extent
+        ) :: {:ok, UndoHistory.review_target()} | :empty
+  defp prepare_visual_review(%{read_only: true}, _bounds, :with_extent), do: :empty
+
+  defp prepare_visual_review(state, {first, stop, include_eof?}, :with_extent),
+    do: UndoHistory.prepare_whole_review_range(state.undo_history, first, stop, include_eof?)
+
+  defp prepare_visual_review(state, {first, stop, include_eof?}, :target_only),
+    do: UndoHistory.prepare_review_range(state.undo_history, first, stop, include_eof?)
 
   @spec review_offer(
           state(),

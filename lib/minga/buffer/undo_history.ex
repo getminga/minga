@@ -2262,19 +2262,8 @@ defmodule Minga.Buffer.UndoHistory do
       {:ok, {_revision, units}} ->
         units =
           Enum.filter(units, fn {_task, groups} ->
-            case Provenance.keep_sites(history.provenance, groups) do
-              [] ->
-                false
-
-              sites ->
-                Enum.all?(sites, fn
-                  {point, point} ->
-                    point >= first and (point < stop or (include_eof? and point == stop))
-
-                  {start, finish} ->
-                    start >= first and finish <= stop
-                end)
-            end
+            sites = Provenance.keep_sites(history.provenance, groups)
+            review_sites_contained?(sites, first, stop, include_eof?)
           end)
 
         review_target(history, units)
@@ -2282,6 +2271,24 @@ defmodule Minga.Buffer.UndoHistory do
       :empty ->
         :empty
     end
+  end
+
+  @spec review_sites_contained?(
+          [Provenance.byte_range()],
+          non_neg_integer(),
+          non_neg_integer(),
+          boolean()
+        ) :: boolean()
+  defp review_sites_contained?([], _first, _stop, _include_eof?), do: false
+
+  defp review_sites_contained?(sites, first, stop, include_eof?) do
+    Enum.all?(sites, fn
+      {point, point} ->
+        point >= first and (point < stop or (include_eof? and point == stop))
+
+      {start, finish} ->
+        start >= first and finish <= stop
+    end)
   end
 
   @doc "Checks whether two pending unit representatives belong to the same task."
