@@ -39,7 +39,7 @@ struct AgentPromptCompletionPopup: View {
         .background(
             RoundedRectangle(cornerRadius: Radius.lg)
                 .fill(theme.popupBg)
-                .shadow(color: .black.opacity(0.25), radius: 10, y: -2)
+                .shadow(radius: 10, y: -2)
         )
         .overlay(
             RoundedRectangle(cornerRadius: Radius.lg)

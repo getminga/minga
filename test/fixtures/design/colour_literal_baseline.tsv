@@ -61,7 +61,6 @@ macos/Sources/Views/Sidebar/FileTreeState.swift	let warm = Color(red: 0.95, gree
 go/tui/internal/ui/model.go	Background(lipgloss.Color("#1f2335")).
 go/tui/internal/ui/model.go	Foreground(lipgloss.Color("#7aa2f7")).
 # Literals below already existed on main when the pattern learned .white, .black, .gray, Color(white:, NSColor(white: and leading-dot named colours such as `return .red`; they were newly detected, not newly written.
-macos/Sources/Views/Agent/AgentPromptView.swift	.shadow(color: .black.opacity(0.2), radius: 8, y: -4)
 macos/Sources/Views/Extensions/ExtensionOverlayView.swift	.foregroundStyle(.white)
 macos/Sources/Views/Overlays/CompletionOverlay.swift	.shadow(color: .black.opacity(0.4), radius: 12, y: overlayContext.shadowYOffset)
 macos/Sources/Views/Overlays/FloatPopupOverlay.swift	.shadow(color: .black.opacity(0.5), radius: 16, y: 4)
