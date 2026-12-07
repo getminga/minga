@@ -241,15 +241,16 @@ defmodule MingaAgent.Question do
   @spec collect([term()], (term() -> {:ok, term()} | {:error, reason})) ::
           {:ok, [term()]} | {:error, reason}
         when reason: term()
-  defp collect(values, validate) do
-    Enum.reduce_while(values, {:ok, []}, fn value, {:ok, acc} ->
-      case validate.(value) do
-        {:ok, validated} -> {:cont, {:ok, [validated | acc]}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+  defp collect(values, validate), do: collect(values, validate, [])
+
+  @spec collect([term()], (term() -> {:ok, term()} | {:error, reason}), [term()]) ::
+          {:ok, [term()]} | {:error, reason}
+        when reason: term()
+  defp collect([], _validate, acc), do: {:ok, Enum.reverse(acc)}
+
+  defp collect([value | rest], validate, acc) do
+    case validate.(value) do
+      {:ok, validated} -> collect(rest, validate, [validated | acc])
       {:error, _reason} = error -> error
     end
   end
