@@ -47,7 +47,7 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
       File.write!(Path.join(context.project, "x.ex"), "a\n")
 
       session =
-        start_session(context, tool_calls: [shell("sed -i 's/a/b/' x.ex", "prefix-call")])
+        start_session(context, tool_calls: [shell("perl -pi -e 's/a/b/' x.ex", "prefix-call")])
 
       assert :ok = Session.send_prompt(session, "edit")
       await_done(session, "shell")
