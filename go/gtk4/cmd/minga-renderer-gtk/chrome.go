@@ -693,7 +693,7 @@ func (f *frontend) showPicker(picker protocol.Picker) {
 	ui.pickerDetail.SetLabel(detail)
 	ui.pickerDetail.SetVisible(detail != "")
 	var hints []string
-	if picker.Empty != nil {
+	if picker.ListKeys || picker.Empty != nil {
 		for _, hint := range picker.Hints {
 			hints = append(hints, hint.Keys+" "+hint.Word)
 		}

@@ -469,6 +469,37 @@ func TestPickerFitCountsTheNextStepRowsUnderTheEmptyHeader(t *testing.T) {
 	}
 }
 
+func TestPickerFitDocumentedExtensionsUsesOnlyItsRecoveryRows(t *testing.T) {
+	for _, size := range []struct{ width, height uint16 }{{80, 24}, {120, 40}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			model, _ := fitPicker(t, size.width, size.height, 2, 7)
+			payload := model.chrome[generated.OPGuiPicker]
+			picker := &payload.Picker
+			picker.Title = "Extensions"
+			picker.ListKeys = true
+			picker.Empty = &generated.EmptyList{Title: "No extensions installed.", Why: "Extensions add languages, tools and commands."}
+			picker.Items[0].Label, picker.Items[0].Annotation = "Browse documented extensions", "↩"
+			picker.Items[1].Label, picker.Items[1].Annotation = "Open your config", "SPC f p"
+			model.chrome[generated.OPGuiPicker] = payload
+			popup := model.pickerPopupModel()
+			lines := stripLines(popup.renderPicker(*picker, protocol.PickerPreview{}))
+			text := strings.Join(lines, "\n")
+			for _, want := range []string{picker.Empty.Title, picker.Empty.Why, "Browse documented extensions", "↩", "Open your config", "SPC f p"} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("missing %q:\n%s", want, text)
+				}
+			}
+			// The action rows sit immediately above the help row, without a padded result viewport.
+			if !strings.Contains(lines[len(lines)-2], "Open your config") {
+				t.Fatalf("empty movement space between recovery actions and help:\n%s", text)
+			}
+			if fit, ok := model.pickerFit(); !ok || fit.Rows != 2 {
+				t.Fatalf("fit must count both recovery rows: %+v, present=%v", fit, ok)
+			}
+		})
+	}
+}
+
 func TestLongProjectSearchLeavesEveryNextStepVisibleOnAShortTerminal(t *testing.T) {
 	model, _ := fitPicker(t, 80, 24, 3, 3)
 	payload := model.chrome[generated.OPGuiPicker]
