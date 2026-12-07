@@ -1789,6 +1789,7 @@ defmodule MingaAgent.Providers.Native do
              auth_opts
            ),
          context = Context.new(canonical_messages),
+         stream_opts = thinking_opts(lctx.selection, messages, stream_opts),
          stream_opts = prepared_stream_opts(lctx, attempt, stream_opts),
          :ok <- admission_transport(lctx.selection.request_model, stream_opts),
          {:ok, stream_response} <-
@@ -1804,6 +1805,21 @@ defmodule MingaAgent.Providers.Native do
       other -> other
     end
   end
+
+  # A task that switched to an Anthropic model between tool rounds continues a tool loop whose
+  # assistant message lost its thinking; the API accepts that request only without thinking.
+  @spec thinking_opts(ModelSelection.t(), [ReqLLM.Message.t()], keyword()) :: keyword()
+  defp thinking_opts(
+         %ModelSelection{route: %{execution: %{wire_protocol: "anthropic_messages"}}},
+         messages,
+         opts
+       ) do
+    if PortableHistory.thinking_continuable?(messages),
+      do: opts,
+      else: Keyword.delete(opts, :reasoning_effort)
+  end
+
+  defp thinking_opts(_selection, _messages, opts), do: opts
 
   @spec begin_native_dispatch(loop_ctx(), Dispatch.source()) ::
           {:ok, Dispatch.t(), [ReqLLM.Message.t()]}
@@ -1928,7 +1944,7 @@ defmodule MingaAgent.Providers.Native do
   defp portable_request_history(%Request{messages: messages}, %Prefix{
          identity: %{native_contract: :unknown}
        }) do
-    retained_count = length(messages) - 1
+    retained_count = length(messages) - length(request_input(messages))
 
     case PortableHistory.convert(Enum.take(messages, retained_count), :retain) do
       {:ok, portable, _counts} -> {:ok, retained_count, portable}
@@ -1937,6 +1953,18 @@ defmodule MingaAgent.Providers.Native do
   end
 
   defp portable_request_history(_request, _current_prefix), do: :unchanged
+
+  # What the request adds to the retained history: the new prompt, or, for a request that resumes
+  # a task from completed tool results, the tool round it continues.
+  @spec request_input([ReqLLM.Message.t()]) :: [ReqLLM.Message.t()]
+  defp request_input(messages) do
+    case Enum.split_while(Enum.reverse(messages), &(&1.role == :tool)) do
+      {[], [input | _]} -> [input]
+      {[], []} -> []
+      {results, [%ReqLLM.Message{role: :assistant} = call | _]} -> Enum.reverse([call | results])
+      {results, _rest} -> Enum.reverse(results)
+    end
+  end
 
   @spec project_request_history(term(), [ReqLLM.Message.t()]) ::
           {:ok, [ReqLLM.Message.t()]} | {:error, term()}

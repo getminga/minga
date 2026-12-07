@@ -76,6 +76,36 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     await_idle(session)
   end
 
+  test "a task that moves to an Anthropic model between tool rounds continues that loop without thinking",
+       context do
+    install_write_tool(context)
+    context = with_anthropic(context)
+
+    overrides = %{"anthropic/target-model" => "high"}
+
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_thinking_level_model_overrides, overrides)
+
+    session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
+    assert :ok = Session.send_prompt(session, "write the file")
+    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}, @timeout
+    assert :ok = Session.set_model(session, "anthropic:target-model")
+    send_release(session)
+
+    # The loop's assistant message came from another model and lost its thinking block, which
+    # Anthropic requires when thinking is on, so this one request goes without thinking.
+    assert_receive {:transport_request, 2, "target-model", _messages}, @timeout
+    assert_receive {:transport_options, 2, resumed}, @timeout
+    refute Keyword.has_key?(resumed, :reasoning_effort)
+    await_finished(session)
+
+    # The next prompt starts a new loop, so thinking is back on.
+    assert :ok = Session.send_prompt(session, "and again")
+    assert_receive {:transport_options, 3, next}, @timeout
+    assert Keyword.has_key?(next, :reasoning_effort)
+    await_idle(session)
+  end
+
   test "a cross-provider switch sends converted history while the stored history keeps its replay state",
        context do
     install_write_tool(context)
@@ -115,14 +145,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
   test "a switch to a smaller window compacts before the next request and shows the new usage",
        context do
-    small =
-      ModelSelectionFixture.resolver_opts(model_id: "small-model")[:models]
-      |> Enum.map(&%{&1 | limits: %{"context" => 50_000, "input" => nil, "output" => 8_192}})
-
-    context = %{
-      context
-      | resolver_opts: Keyword.update!(context.resolver_opts, :models, &(&1 ++ small))
-    }
+    context = with_small_model(context)
 
     # Under 200,000 tokens the history fits; under 50,000 it is past the threshold.
     assert {:ok, _} = Options.set(context.options_name, :agent_compaction_reserve_tokens, 49_950)
@@ -225,9 +248,10 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     owner = self()
     calls = :atomics.new(1, [])
 
-    fn model, messages, _options ->
+    fn model, messages, options ->
       count = :atomics.add_get(calls, 1, 1)
       send(owner, {:transport_request, count, model.id, messages})
+      send(owner, {:transport_options, count, options})
 
       if Keyword.get(opts, :hold) == count do
         receive do
@@ -240,6 +264,18 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       call? = Keyword.get(opts, :tool_call?, true) and count == 1
       stream_response(model, response_chunks(call?, count, []))
     end
+  end
+
+  # Adds "openai:small-model", which has a 50,000-token window.
+  defp with_small_model(context) do
+    small =
+      ModelSelectionFixture.resolver_opts(model_id: "small-model")[:models]
+      |> Enum.map(&%{&1 | limits: %{"context" => 50_000, "input" => nil, "output" => 8_192}})
+
+    %{
+      context
+      | resolver_opts: Keyword.update!(context.resolver_opts, :models, &Enum.concat(&1, small))
+    }
   end
 
   defp with_anthropic(context) do

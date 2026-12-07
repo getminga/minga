@@ -84,6 +84,25 @@ defmodule MingaAgent.Session.PortableHistory do
     end)
   end
 
+  @doc """
+  Whether a converted history can continue with thinking turned on.
+
+  Anthropic requires the assistant message of an unfinished tool loop (one the request continues from its tool results) to start with its thinking block. `for_model/2` drops another model's thinking, so a task that switched models between tool rounds cannot meet that rule; its next request runs without thinking, as the API advises.
+  """
+  @spec thinking_continuable?([Message.t()]) :: boolean()
+  def thinking_continuable?(messages) when is_list(messages) do
+    case Enum.reverse(messages) do
+      [%Message{role: :tool} | _] = reversed ->
+        match?(
+          [%Message{role: :assistant, content: [%ContentPart{type: :thinking} | _]} | _],
+          Enum.drop_while(reversed, &match?(%Message{role: :tool}, &1))
+        )
+
+      _not_in_a_tool_loop ->
+        true
+    end
+  end
+
   @doc "Whether history holds a provider-owned file reference without its bytes, readable only under the account that uploaded it."
   @spec provider_file_reference?([Message.t()]) :: boolean()
   def provider_file_reference?(messages) do
@@ -156,12 +175,15 @@ defmodule MingaAgent.Session.PortableHistory do
     {omit_empty_assistant(converted), renamed}
   end
 
+  @spec server_side_call?(ToolCall.t()) :: boolean()
+  defp server_side_call?(call), do: ToolCall.builtin?(call) or ToolCall.provider_native?(call)
+
   @spec foreign_calls([ToolCall.t()] | nil, renamed()) :: {[ToolCall.t()] | nil, renamed()}
   defp foreign_calls(nil, renamed), do: {nil, renamed}
 
   defp foreign_calls(calls, renamed) do
     calls
-    |> Enum.reject(&(ToolCall.builtin?(&1) or ToolCall.provider_native?(&1)))
+    |> Enum.reject(&server_side_call?/1)
     |> Enum.map_reduce(renamed, fn call, renamed ->
       id = normalize_tool_call_id(call.id)
       renamed = if id == call.id, do: renamed, else: Map.put(renamed, call.id, id)
@@ -232,9 +254,11 @@ defmodule MingaAgent.Session.PortableHistory do
     reversed |> close_pending(pending, held) |> Enum.reverse()
   end
 
+  # A server-side call is answered inside the response, so it never waits for a tool result.
   @spec open_calls(Message.t()) :: [open_call()]
-  defp open_calls(%Message{role: :assistant, tool_calls: [_ | _] = calls}),
-    do: Enum.map(calls, &{&1.id, ToolCall.name(&1)})
+  defp open_calls(%Message{role: :assistant, tool_calls: [_ | _] = calls}) do
+    for call <- calls, not server_side_call?(call), do: {call.id, ToolCall.name(call)}
+  end
 
   defp open_calls(_message), do: []
 

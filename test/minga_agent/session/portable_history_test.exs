@@ -194,6 +194,26 @@ defmodule MingaAgent.Session.PortableHistoryTest do
       assert {closed_orphan.tool_call_id, closed_answered.tool_call_id} == {"orphan", "answered"}
     end
 
+    test "a call the provider ran itself gets no synthetic result", ctx do
+      native =
+        "web"
+        |> ToolCall.new("web_search", ~s({"query":"minga"}))
+        |> ToolCall.put_metadata(%{provider_native: :anthropic})
+
+      response =
+        PortableHistory.stamp(
+          %Message{
+            role: :assistant,
+            content: [ContentPart.text("found it")],
+            tool_calls: [native]
+          },
+          ctx.anthropic
+        )
+
+      history = [response, Context.user("next")]
+      assert PortableHistory.for_model(history, ctx.anthropic) == history
+    end
+
     test "a model without image input sees one placeholder for each run of images" do
       text_only =
         ModelSelectionFixture.selection(
@@ -226,6 +246,36 @@ defmodule MingaAgent.Session.PortableHistoryTest do
 
       refute PortableHistory.unreadable_compaction?([compacted], ctx.codex)
       assert PortableHistory.unreadable_compaction?([compacted], ctx.anthropic)
+    end
+
+    test "a tool loop continued on a new model cannot keep thinking on", ctx do
+      call = ToolCall.new("call-1", "read_file", ~s({"path":"a.txt"}))
+      result = Context.tool_result_message("read_file", call.id, "contents", %{is_error: false})
+
+      response =
+        PortableHistory.stamp(
+          %Message{
+            role: :assistant,
+            content: [ContentPart.thinking("plan", %{signature: "signed"})],
+            tool_calls: [call]
+          },
+          ctx.codex
+        )
+
+      history = [Context.user("read a.txt"), response, result]
+
+      # The model that started the loop keeps its thinking block, so it can continue with thinking.
+      assert PortableHistory.thinking_continuable?(PortableHistory.for_model(history, ctx.codex))
+
+      # Another model gets the loop without that block, so its next request runs without thinking.
+      refute PortableHistory.thinking_continuable?(
+               PortableHistory.for_model(history, ctx.anthropic)
+             )
+
+      # Once a new prompt follows the finished loop, thinking is allowed again.
+      assert PortableHistory.thinking_continuable?(
+               PortableHistory.for_model(history ++ [Context.user("next")], ctx.anthropic)
+             )
     end
   end
 end

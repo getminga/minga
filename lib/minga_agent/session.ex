@@ -13893,7 +13893,19 @@ defmodule MingaAgent.Session do
 
   # The compaction settled, whether or not it succeeded: a failed one leaves the history as it
   # was, and an overflow from there is recovered once by the overflow path.
+  # A switch made while it ran applies now, and the history is measured against the new window.
   @spec resume_after_round_compaction(state(), Request.t()) :: state()
+  defp resume_after_round_compaction(
+         %{queued_model_selection: %ModelSelection{}} = state,
+         request
+       ) do
+    state = apply_queued_model(state)
+
+    if is_nil(state.queued_model_selection) and auto_compaction_due?(state),
+      do: compact_held_turn(state, request),
+      else: resume_held_turn(state, request, @round_resume_prompt)
+  end
+
   defp resume_after_round_compaction(state, request),
     do: resume_held_turn(state, request, @round_resume_prompt)
 
