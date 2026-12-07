@@ -102,7 +102,7 @@ enum RenderCommand: Sendable {
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
     case guiTheme(slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)])
-    case guiFileTree(version: UInt8, treeFlags: UInt8, treeState: UInt8, generation: UInt32, selectedId: String, treeWidth: UInt16, rootPath: String, errorReason: String, entries: [Wire.FileTreeEntry], empty: Wire.EmptyList? = nil)
+    case guiFileTree(version: UInt8, treeFlags: UInt8, treeState: UInt8, generation: UInt32, selectedId: String, treeWidth: UInt16, rootPath: String, errorReason: String, entries: [Wire.FileTreeEntry], empty: Wire.EmptyList? = nil, closeHint: Wire.EmptyListAction? = nil)
     case guiFileTreeSelection(generation: UInt32, selectedId: String, focused: Bool)
     case guiObservatory(visible: Bool, nodeCount: UInt16, nodes: [Wire.ObservatoryNode])
     case guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: String, totalCount: UInt32, matchedCount: UInt32, incomplete: Bool, generation: UInt32)
@@ -950,7 +950,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             ))
         }
 
-        // An empty folder (tree_state 2, no rows) ends with its empty_list: what happened and the next steps.
+        // An empty folder carries its empty list and a separate actionable close hint.
         var empty: Wire.EmptyList? = nil
         if treeState == 2, entries.isEmpty, pos < payloadStart + payloadLen {
             guard let (decoded, next) = try? GeneratedProtocol.decodeEmptyList(data, pos, payloadStart + payloadLen) else {
@@ -962,9 +962,15 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             )
             pos = next
         }
+        var closeHint: Wire.EmptyListAction? = nil
+        if empty != nil, pos < payloadStart + payloadLen {
+            let (hint, next) = try GeneratedProtocol.decodeEmptyListAction(data, pos, payloadStart + payloadLen)
+            closeHint = Wire.EmptyListAction(id: hint.id, key: hint.key, label: hint.label)
+            pos = next
+        }
 
         guard pos == payloadStart + payloadLen else { throw ProtocolDecodeError.malformed }
-        return (.guiFileTree(version: version, treeFlags: treeFlags, treeState: treeState, generation: generation, selectedId: selectedId, treeWidth: treeWidth, rootPath: rootPath, errorReason: errorReason, entries: entries, empty: empty), 5 + payloadLen)
+        return (.guiFileTree(version: version, treeFlags: treeFlags, treeState: treeState, generation: generation, selectedId: selectedId, treeWidth: treeWidth, rootPath: rootPath, errorReason: errorReason, entries: entries, empty: empty, closeHint: closeHint), 5 + payloadLen)
 
     case .guiObservatory:
         guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }

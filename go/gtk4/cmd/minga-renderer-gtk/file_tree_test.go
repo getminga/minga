@@ -244,9 +244,10 @@ func TestNativeFileTreeEntryCommitOwner(t *testing.T) {
 	if len(packets) != 5 || !bytes.Equal(packets[4], protocol.EncodeGUIFileTreeEditCancel()) {
 		t.Fatalf("replacement cancel = %x", packets)
 	}
-	empty := protocol.FileTree{Visible: true, Status: fileTreeEmpty, Generation: 8, Empty: &generated.EmptyList{
-		Title: "folder is empty", Why: "Make the first file", Actions: []generated.EmptyListAction{{ID: "tree_new_file", Label: "New file", Key: "a"}},
-	}}
+	empty := protocol.FileTree{Visible: true, Status: fileTreeEmpty, Generation: 8,
+		CloseHint: &generated.EmptyListAction{ID: "tree_close:8", Key: "x", Label: "leave"}, Empty: &generated.EmptyList{
+			Title: "folder is empty", Why: "Make the first file", Actions: []generated.EmptyListAction{{ID: "tree_new_file", Label: "New file", Key: "a"}},
+		}}
 	f.scene.chrome[generated.OPGuiFileTree] = protocol.ChromePayload{Tree: empty}
 	f.scene.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: fileTreeSurface}}
 	ui.update(&f, empty)
@@ -256,8 +257,8 @@ func TestNativeFileTreeEntryCommitOwner(t *testing.T) {
 		t.Fatalf("authored empty action did not dispatch: %x", packets)
 	}
 	close, ok := ui.header.LastChild().(*gtk.Button)
-	if !ok || close.Label() != "q close" {
-		t.Fatal("empty tree must teach q in its native close button")
+	if !ok || close.Label() != "x leave" {
+		t.Fatal("empty tree must display the authored exit in its native close button")
 	}
 	close.Emit("clicked")
 	if len(packets) != 7 || !bytes.Equal(packets[6], protocol.EncodeGUIExecuteCommand("tree_close:8")) {

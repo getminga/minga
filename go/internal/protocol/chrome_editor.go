@@ -121,10 +121,15 @@ func decodeFileTree(payload []byte) (FileTree, string, int) {
 		tree.Error = errorReason
 		tree.Rows = decodeFileTreeRows(body, next, rowCount)
 	}
-	// An empty folder's payload ends with its empty_list after the (zero) rows.
+	// An empty folder carries its empty list followed by a separate close hint.
 	if ok && status == 2 && rowCount == 0 && len(body) > next {
-		if empty, _, err := generated.DecodeEmptyList(body, next, len(body)); err == nil {
+		if empty, end, err := generated.DecodeEmptyList(body, next, len(body)); err == nil {
 			tree.Empty = &empty
+			if end < len(body) {
+				if hint, next, err := generated.DecodeEmptyListAction(body, end, len(body)); err == nil && next == len(body) {
+					tree.CloseHint = &hint
+				}
+			}
 		}
 	}
 	statusText := map[byte]string{0: "hidden", 1: "loading", 2: "empty", 3: "ready", 4: "error"}[status]

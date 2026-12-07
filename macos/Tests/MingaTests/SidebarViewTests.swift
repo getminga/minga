@@ -405,11 +405,12 @@ struct FileTreeViewTests {
         ])
     }
 
-    @Test("Empty file tree header teaches q and closes the presented generation")
+    @Test("Empty file tree header renders the offered key and sends the offered close command")
     @MainActor func emptyHeaderCloseUsesPresentedGeneration() throws {
         let state = FileTreeState()
         state.treeState = .empty
         state.generation = 41
+        state.closeHint = .init(id: "tree_close:41", key: "x", label: "leave")
         let spy = SpyEncoder()
         let sut = FileTreeHeaderView(fileTreeState: state, sendAction: { action in
             _ = spy.send(FrontendActionComposition.outbound(action))
@@ -417,7 +418,7 @@ struct FileTreeViewTests {
             .environment(\.themeColors, ThemeColors())
         let buttons = try sut.inspect().findAll(ViewType.Button.self)
         let close = try #require(buttons.last { button in
-            (try? button.labelView().text().string()) == "q close"
+            (try? button.labelView().text().string()) == "x leave"
         })
         try close.tap()
         #expect(spy.actions == [.executeCommand(name: "tree_close:41")])

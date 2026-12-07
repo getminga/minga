@@ -929,8 +929,8 @@ func (m Model) presentedSidebarHandler(layers []*lipgloss.Layer) (func(tea.Mouse
 					actions = append(actions, hit)
 					stamp ^= maphash.Comparable(sidebarHitSeed, hit)
 				}
-			} else if id == zoneIDFileTreeClose && tree.Empty != nil {
-				hit := emptyAction{hitBox, fmt.Sprintf("tree_close:%d", tree.Generation)}
+			} else if id == zoneIDFileTreeClose && tree.CloseHint != nil {
+				hit := emptyAction{hitBox, tree.CloseHint.ID}
 				actions = append(actions, hit)
 				stamp ^= maphash.Comparable(sidebarHitSeed, hit)
 			}

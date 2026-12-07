@@ -12,7 +12,7 @@ public struct FileTreeHeaderView: View {
         case newFolder(generation: UInt32, parentID: String)
         case refresh
         case collapseAll
-        case close(generation: UInt32)
+        case close(command: String)
     }
 
     public init(fileTreeState: FileTreeState, sendAction: ViewActionHandler<Action>?, branchName: String, leadingPadding: CGFloat) {
@@ -53,12 +53,11 @@ public struct FileTreeHeaderView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
-            if fileTreeState.treeState == .empty {
-                let generation = fileTreeState.generation
+            if let hint = fileTreeState.closeHint {
                 Button {
-                    sendAction?(.close(generation: generation))
+                    sendAction?(.close(command: hint.id))
                 } label: {
-                    Text("q close")
+                    Text("\(hint.key) \(hint.label)")
                         .font(Typography.monospacedSmall)
                         .foregroundStyle(theme.tabInactiveFg)
                         .fixedSize()
@@ -66,9 +65,9 @@ public struct FileTreeHeaderView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Close file tree (q)")
+                .help("Close file tree (\(hint.key))")
                 .accessibilityLabel("Close file tree")
-                .accessibilityHint("q")
+                .accessibilityHint(hint.key)
             }
         }
         .padding(.leading, leadingPadding)

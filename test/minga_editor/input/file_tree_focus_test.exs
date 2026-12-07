@@ -164,11 +164,16 @@ defmodule MingaEditor.Input.FileTreeFocusTest do
     selected = FileTreeState.resident_tree(tree).cursor
     generation = FileTreeState.presentation_generation(tree)
 
-    :sys.replace_state(ctx.editor, fn state ->
-      state
-      |> SidebarWorkflow.replace_git_status(MingaEditor.GitStatus.Panel.new(%{entries: []}))
-      |> SidebarWorkflow.handle_git_status_action("activate", :builtin)
+    source = {:extension, ctx.sidebar_registry}
+    :ok = Minga.Extension.CodeLease.activate_source(source, [__MODULE__])
+
+    on_exit(fn ->
+      {:ok, token} = Minga.Extension.CodeLease.quiesce_source(source)
+      Minga.Extension.CodeLease.complete_unload(token)
     end)
+
+    :ok = MingaEditor.Extension.Sidebar.register_git_status(ctx.sidebar_registry, source)
+    send_keys_sync(ctx, "<SPC>osGit Status<CR>")
 
     switched = editor_state(ctx)
     assert SidebarWorkflow.active_id(switched) == "git_status"

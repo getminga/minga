@@ -1282,7 +1282,11 @@ func (m Model) withSelectedSidebar(mainLines []string) ([]string, *gitStatusHits
 		}
 		sep := lipgloss.NewStyle().Foreground(sepColor).Background(theme.TreeSurface()).Render("│")
 		for i := range panel {
-			panel[i] = replaceVisibleCell(panel[i], totalWidth-1, sep) + lineAt(mainLines, i)
+			edge := sep
+			if tree.CloseHint != nil && i == len(panel)-1 {
+				edge = lipgloss.NewStyle().Foreground(sepColor).Background(theme.TreeSurface()).Render("┘")
+			}
+			panel[i] = replaceVisibleCell(panel[i], totalWidth-1, edge) + lineAt(mainLines, i)
 		}
 		return panel, nil
 	}
@@ -1726,7 +1730,7 @@ func (m Model) renderFileTree(tree protocol.FileTree, width int, height int, ski
 
 	contentStyle := lipgloss.NewStyle().Foreground(theme.TreeText()).Background(theme.TreeSurface()).Width(contentWidth)
 	if totalRows == 0 && tree.Empty != nil {
-		return m.renderEmptyFolder(lines, *tree.Empty, width, height)
+		return m.renderEmptyFolder(lines, *tree.Empty, tree.CloseHint, tree.Focused, width, height)
 	}
 	if totalRows == 0 {
 		if status := fileTreeStatusText(tree); status != "" && len(lines) < height {
@@ -1914,21 +1918,37 @@ func fileTreeRowMuted(row protocol.FileTreeRow) bool {
 }
 
 // renderEmptyFolder draws the empty-folder anatomy below the tree header and marks each next step as a click zone.
-func (m Model) renderEmptyFolder(lines []string, empty generated.EmptyList, width int, height int) []string {
+func (m Model) renderEmptyFolder(lines []string, empty generated.EmptyList, closeHint *generated.EmptyListAction, focused bool, width int, height int) []string {
 	theme := m.palette()
 	colors := m.treeEmptyListColors()
-	hint := lipgloss.NewStyle().Background(theme.TreeSurface()).Foreground(theme.TreeMutedText())
-	close := m.zones.Mark(zoneIDFileTreeClose, hint.Render("q close"))
-	lines = append(lines, hint.Width(width).Render(gap(emptyStateInset)+close))
 	lines = append(lines, emptyListHeader(empty, width, colors, theme)...)
 	for index, row := range emptyListActions(empty, width, colors) {
 		lines = append(lines, m.zones.Mark(zoneIDEmptyListAction(index), row))
 	}
 	blank := lipgloss.NewStyle().Background(theme.TreeSurface()).Width(width).Render("")
-	for len(lines) < height {
+	bodyHeight := height
+	if closeHint != nil && height > 0 {
+		bodyHeight--
+	}
+	lines = takeLines(lines, bodyHeight)
+	for len(lines) < bodyHeight {
 		lines = append(lines, blank)
 	}
-	return takeLines(lines, height)
+	if closeHint != nil && height > 0 {
+		borderColor := theme.TreeSeparator()
+		if focused {
+			borderColor = theme.FocusBorder(borderColor)
+		}
+		border := lipgloss.NewStyle().Foreground(borderColor).Background(theme.TreeSurface())
+		lead := border.Render("─" + gap(spaceXS))
+		label := closeHint.Key + gap(spaceXS) + closeHint.Label
+		room := max(width-lipgloss.Width(lead)-spaceXS.cols()-1, 0)
+		hint := border.Foreground(theme.TreeMutedText()).Render(xansi.Truncate(label, room, ""))
+		hint = m.zones.Mark(zoneIDFileTreeClose, hint)
+		trail := border.Render(" " + strings.Repeat("─", max(width-lipgloss.Width(lead)-lipgloss.Width(hint)-1, 0)))
+		lines = append(lines, border.Width(width).Render(lead+hint+trail))
+	}
+	return lines
 }
 
 func fileTreeStatusText(tree protocol.FileTree) string {

@@ -207,9 +207,14 @@ func TestFileTreeEmptyFolderDrawsItsNextStepsInTheTreesOwnKeys(t *testing.T) {
 	}
 
 	for _, width := range []int{20, 40} {
-		text := strings.Join(stripLines(model.renderEmptyFolder(nil, empty, width, 12)), "\n")
+		hint := &generated.EmptyListAction{ID: "tree_close:7", Key: "x", Label: "leave"}
+		lines := stripLines(model.renderEmptyFolder(nil, empty, hint, true, width, 12))
+		if !strings.Contains(lines[len(lines)-1], "─ x leave ─") || strings.Contains(strings.Join(lines[:len(lines)-1], "\n"), "x leave") {
+			t.Fatalf("authored exit must be in the bottom border: %v", lines)
+		}
+		text := strings.Join(lines, "\n")
 		words := strings.Join(strings.Fields(text), " ")
-		for _, want := range []string{"q close", "notes/ is empty.", "Make the first file or folder here.", "a New file", "A New folder"} {
+		for _, want := range []string{"x leave", "notes/ is empty.", "Make the first file or folder here.", "a New file", "A New folder"} {
 			if !strings.Contains(words, want) {
 				t.Fatalf("width %d: empty folder is missing %q:\n%s", width, want, text)
 			}

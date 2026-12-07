@@ -132,6 +132,7 @@ func TestFileTreeEmptyCloseAndCreationUsePublishedGeneration(t *testing.T) {
 		model := New(size[0], size[1], out)
 		model.chrome[generated.OPGuiFileTree] = protocol.ChromePayload{Tree: protocol.FileTree{
 			Visible: true, Status: 2, Generation: 7, Width: 20,
+			CloseHint: &generated.EmptyListAction{ID: "tree_close:7", Key: "x", Label: "leave"},
 			Empty: &generated.EmptyList{Title: "notes/ is empty.", Why: "Make the first file or folder here.",
 				Actions: []generated.EmptyListAction{{ID: "tree_new_file", Key: "a", Label: "New file"}, {ID: "tree_new_folder", Key: "A", Label: "New folder"}}},
 		}}

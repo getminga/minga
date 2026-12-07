@@ -59,7 +59,8 @@ extension PreviewRegistry {
                     .init(id: "tree_new_file", key: "a", label: "New file"),
                     .init(id: "tree_new_folder", key: "A", label: "New folder")
                 ]
-            )
+            ),
+            closeHint: .init(id: "tree_close:0", key: "q", label: "close")
         )
 
         return VStack(spacing: 0) {

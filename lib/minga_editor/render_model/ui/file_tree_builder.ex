@@ -7,6 +7,7 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
   alias Minga.LSP.SyncServer
   alias Minga.Project.FileTree
   alias Minga.RenderModel.UI.FileTree, as: FileTreeModel
+  alias Minga.RenderModel.UI.EmptyList.Action
   alias Minga.RenderModel.UI.FileTree.Editing, as: FileTreeEditingModel
   alias Minga.RenderModel.UI.FileTree.Flags, as: FileTreeFlagsModel
   alias Minga.RenderModel.UI.FileTree.Row, as: FileTreeRowModel
@@ -95,7 +96,12 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
       build_state(file_tree, :loading)
       | status: :empty,
         root_path: root,
-        empty: EmptyFolder.empty_list(root, FileTreeState.empty_selected(file_tree))
+        empty: EmptyFolder.empty_list(root, FileTreeState.empty_selected(file_tree)),
+        close_hint: %Action{
+          id: "tree_close:#{FileTreeState.presentation_generation(file_tree)}",
+          key: "q",
+          label: "close"
+        }
     }
   end
 

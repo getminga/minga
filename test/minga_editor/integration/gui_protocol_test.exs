@@ -1782,7 +1782,7 @@ defmodule Minga.Integration.GUIProtocolTest do
   end
 
   describe "empty lists in panels" do
-    test "an empty folder round-trips its next steps after its rows", %{harness: harness} do
+    test "an empty folder round-trips its next steps and separate close hint", %{harness: harness} do
       empty = %EmptyList{
         glyph: "",
         title: "notes/ is empty.",
@@ -1802,7 +1802,8 @@ defmodule Minga.Integration.GUIProtocolTest do
           status: :empty,
           focused?: true,
           rows: [],
-          empty: empty
+          empty: empty,
+          close_hint: %EmptyList.Action{id: "tree_close:3", key: "q", label: "close"}
         })
 
       decoded = round_trip(harness, command, "gui_file_tree")
@@ -1819,6 +1820,8 @@ defmodule Minga.Integration.GUIProtocolTest do
                  %{"id" => "tree_new_folder", "key" => "A", "label" => "New folder"}
                ]
              }
+
+      assert decoded["close_hint"] == %{"id" => "tree_close:3", "key" => "q", "label" => "close"}
     end
 
     test "a clean tree round-trips its next steps, and a tree with changes carries none", %{

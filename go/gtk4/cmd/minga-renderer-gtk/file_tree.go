@@ -348,13 +348,14 @@ func (ui *fileTreeView) updateHeader(f *frontend, tree protocol.FileTree) {
 		ui.header.Append(menu)
 		nativeAccessibleName(menu, "File tree actions")
 	}
-	closeText := "×"
-	if tree.Status == fileTreeEmpty {
-		closeText = "q close"
+	closeText, command := "×", fmt.Sprintf("tree_close:%d", generation)
+	if hint := tree.CloseHint; hint != nil {
+		closeText, command = strings.TrimSpace(hint.Key+" "+hint.Label), hint.ID
 	}
 	close := actionButton(closeText, "Close file tree", func() {
-		if now, ok := ui.current(f); ok && now.Generation == generation {
-			f.send(protocol.EncodeGUIExecuteCommand(fmt.Sprintf("tree_close:%d", generation)))
+		if now, ok := ui.current(f); ok && now.Generation == generation &&
+			reflect.DeepEqual(now.CloseHint, tree.CloseHint) {
+			f.send(protocol.EncodeGUIExecuteCommand(command))
 		}
 	})
 	ui.header.Append(close)
@@ -397,7 +398,7 @@ func (ui *fileTreeView) update(f *frontend, tree protocol.FileTree) {
 	ui.model = tree
 	ui.updating = true
 	defer func() { ui.updating = false }()
-	if old.Generation != tree.Generation || old.Status != tree.Status || old.Root != tree.Root || ui.title.Text() == "" {
+	if old.Generation != tree.Generation || old.Status != tree.Status || old.Root != tree.Root || !reflect.DeepEqual(old.CloseHint, tree.CloseHint) || ui.title.Text() == "" {
 		ui.updateHeader(f, tree)
 	}
 	if tree.Focused {
