@@ -7,7 +7,10 @@ defmodule MingaEditor.Agent.TaskOutput do
   alias MingaEditor.State.Conversation
 
   @type location :: {String.t(), String.t(), pos_integer(), String.t()}
-  @type row :: {String.t(), [list(String.t())]}
+  @type row :: {String.t(), [location()]}
+  @type position :: {non_neg_integer(), non_neg_integer()}
+  @type width :: pos_integer() | nil
+  @typep scope :: {String.t(), String.t() | nil} | nil
   @type offer :: %{
           identity: pos_integer(),
           location: location() | nil,
@@ -16,7 +19,8 @@ defmodule MingaEditor.Agent.TaskOutput do
         }
   @offer_bit 1 <<< 63
   @file_line ~r/([\w.\/-]+\.\w+):(\d+)/u
-  @line_width 70
+  # Two border cells and the two document insets in tasksDrawerViewLines.
+  @terminal_insets 4
   @max_line_bytes 16_384
   @max_rows 65_535
 
@@ -26,27 +30,66 @@ defmodule MingaEditor.Agent.TaskOutput do
     entry |> sections() |> Enum.map_join("\n", &elem(&1, 0))
   end
 
-  @doc "Readable rows, with presentation-only wrapping and original reference candidates."
-  @spec rows(Entry.t()) :: [row()]
-  def rows(entry) do
-    rows = Enum.flat_map(sections(entry), &section_rows/1)
+  @doc "Terminal scrolling advances one authored row at a time, while native scroll views can wrap and scroll within a label."
+  @spec width(MingaEditor.State.Frontend.t()) :: width()
+  def width(%{capabilities: %{frontend_type: :tui}, terminal_viewport: %{cols: cols}}),
+    do: max(cols - @terminal_insets, 1)
 
-    if length(rows) <= @max_rows, do: rows, else: fit_wire_rows(rows)
+  def width(_frontend), do: nil
+
+  @doc "Reading rows and their validated references, shared by the frame and key dispatch."
+  @spec rows(Entry.t(), Conversation.t() | nil, width()) :: [row()]
+  def rows(entry, conversation \\ nil, width \\ nil) do
+    scope = local_scope(entry, conversation)
+
+    key =
+      {entry.pid, entry.seq, entry.task_id, entry.outputs, entry.failure, entry.output_omitted?,
+       scope}
+
+    # One cached record per editor process, bounded by the active drawer. Width changes
+    # reflow the captured lines without touching disk or changing the source evidence.
+    case Process.get(__MODULE__) do
+      {^key, _raw, ^width, rows} ->
+        rows
+
+      {^key, raw, _old_width, _rows} ->
+        cache_rows(key, raw, width)
+
+      _ ->
+        source = source_root(scope)
+        raw = Enum.flat_map(sections(entry), &section_rows(&1, source))
+        cache_rows(key, raw, width)
+    end
   end
 
-  @spec section_rows({String.t(), boolean()}) :: [row()]
-  defp section_rows({text, references?}) do
-    text |> String.split("\n") |> Enum.flat_map(&line_rows(&1, references?))
+  @spec cache_rows(term(), [row()], width()) :: [row()]
+  defp cache_rows(key, raw, width) do
+    rows =
+      Enum.flat_map(raw, fn {line, refs} ->
+        [first | rest] = wrap(line, width)
+        [{first, refs} | Enum.map(rest, &{&1, []})]
+      end)
+
+    rows = if length(rows) <= @max_rows, do: rows, else: fit_wire_rows(rows)
+    Process.put(__MODULE__, {key, raw, width, rows})
+    rows
   end
 
-  @spec line_rows(String.t(), boolean()) :: [row()]
-  defp line_rows(line, references?) do
-    candidates =
-      if references?, do: Regex.scan(@file_line, line, capture: :all_but_first), else: []
-
-    [first | rest] = wrap(line)
-    [{first, candidates} | Enum.map(rest, &{&1, []})]
+  @spec section_rows({String.t(), boolean()}, Root.t() | nil) :: [row()]
+  defp section_rows({text, references?}, source) do
+    source = if references?, do: source
+    Enum.map(String.split(text, "\n"), &{&1, resolve_references(&1, source)})
   end
+
+  @spec resolve_references(String.t(), Root.t() | nil) :: [location()]
+  defp resolve_references(line, %Root{} = source) do
+    for candidate <- Regex.scan(@file_line, line, capture: :all_but_first),
+        location = resolve(source, candidate),
+        not is_nil(location),
+        do: location
+  end
+
+  defp resolve_references(_line, nil), do: []
 
   # The wire uses a u16 row count. A result made almost entirely of blank
   # lines can exceed that count even within the byte retention limit. Keep
@@ -65,17 +108,19 @@ defmodule MingaEditor.Agent.TaskOutput do
       rows
     else
       {shown, remaining} = Enum.split(rows, @max_rows - 1)
+      # The bounded prefix gets one final summary row, not repeated appends.
+      # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
       shown ++ [{"… #{length(remaining)} more reading rows in the conversation", []}]
     end
   end
 
   @doc "A recovery offer names the exact record and selected location, not the active project or list row."
-  @spec offer(Entry.t(), non_neg_integer(), Conversation.t() | nil, [row()] | nil) :: offer()
-  def offer(entry, offset, conversation, rows \\ nil) do
-    rows = rows || rows(entry)
+  @spec offer(Entry.t(), position(), Conversation.t() | nil, [row()]) :: offer()
+  def offer(entry, {offset, ordinal}, conversation, rows) do
     offset = min(offset, max(length(rows) - 1, 0))
     scope = local_scope(entry, conversation)
-    location = location(rows, offset, scope)
+    selected = Enum.find(references(rows), fn {position, _} -> position >= {offset, ordinal} end)
+    location = if selected, do: elem(selected, 1)
     status = Entry.state(entry)
     retry? = node(entry.pid) == node() and status in [:failed, :waiting, :stopped]
     ask? = status == :failed and not is_nil(scope)
@@ -85,7 +130,7 @@ defmodule MingaEditor.Agent.TaskOutput do
         :sha256,
         :erlang.term_to_binary(
           {entry.pid, entry.seq, entry.task_id, entry.changed_at, entry.outputs, entry.failure,
-           scope, offset, location, status}
+           scope, offset, ordinal, location, status}
         )
       )
 
@@ -98,33 +143,38 @@ defmodule MingaEditor.Agent.TaskOutput do
   def output_offer?(identity), do: (identity &&& @offer_bit) != 0
 
   @doc "The next or previous valid local reference relative to the currently offered location."
-  @spec jump(Entry.t(), non_neg_integer(), Conversation.t() | nil, :next | :previous) ::
-          non_neg_integer() | nil
-  def jump(entry, offset, conversation, direction) do
-    with {_id, root} when is_binary(root) <- local_scope(entry, conversation),
-         {:ok, source} <- Root.directory(root) do
-      indices = reference_indices(rows(entry), source)
+  @spec jump([row()], position(), :next | :previous) :: position() | nil
+  def jump(rows, position, direction) do
+    positions = Stream.map(references(rows), &elem(&1, 0))
 
-      case direction do
-        :next ->
-          current = Enum.find(indices, &(&1 >= offset))
-          Enum.find(indices, &(current && &1 > current))
+    case direction do
+      :next ->
+        case positions |> Stream.drop_while(&(&1 < position)) |> Enum.take(2) do
+          [_, next | _] -> next
+          _ -> nil
+        end
 
-        :previous ->
-          indices |> Enum.take_while(&(&1 < offset)) |> List.last()
-      end
-    else
-      _ -> nil
+      :previous ->
+        positions |> Stream.take_while(&(&1 < position)) |> Enum.reduce(nil, fn ref, _ -> ref end)
     end
   end
 
-  @spec reference_indices([row()], Root.t()) :: [non_neg_integer()]
-  defp reference_indices(rows, source) do
+  @spec references([row()]) :: Enumerable.t()
+  defp references(rows) do
     rows
-    |> Enum.with_index()
-    |> Enum.flat_map(fn {{_line, refs}, index} ->
-      if Enum.any?(refs, &resolve(source, &1)), do: [index], else: []
+    |> Stream.with_index()
+    |> Stream.flat_map(fn {{_line, refs}, index} ->
+      Enum.with_index(refs, fn location, ordinal -> {{index, ordinal}, location} end)
     end)
+  end
+
+  @doc "Revalidates the exact captured path and line at activation, not during reading or scrolling."
+  @spec valid_location?(Entry.t(), Conversation.t() | nil, location()) :: boolean()
+  def valid_location?(entry, conversation, {path, _, line, _} = location) do
+    case source_root(local_scope(entry, conversation)) do
+      nil -> false
+      root -> resolve(root, [path, Integer.to_string(line)]) == location
+    end
   end
 
   @spec sections(Entry.t()) :: [{String.t(), boolean()}]
@@ -147,30 +197,30 @@ defmodule MingaEditor.Agent.TaskOutput do
     if result == [], do: [{"Nothing has run yet.", false}], else: result
   end
 
-  @spec wrap(String.t()) :: [String.t()]
-  defp wrap(line) do
-    if Minga.Core.Unicode.display_width(line) <= @line_width and
-         byte_size(line) <= @max_line_bytes do
+  @spec wrap(String.t(), width()) :: [String.t()]
+  defp wrap(line, width) do
+    if byte_size(line) <= @max_line_bytes and
+         (is_nil(width) or Minga.Core.Unicode.display_width(line) <= width) do
       [line]
     else
       {rows, current, _width, _bytes} =
-        Enum.reduce(String.codepoints(line), {[], [], 0, 0}, &append_codepoint/2)
+        Enum.reduce(String.graphemes(line), {[], [], 0, 0}, &append_grapheme(&1, &2, width))
 
       Enum.reverse([IO.iodata_to_binary(Enum.reverse(current)) | rows])
     end
   end
 
   @typep wrapping :: {[String.t()], [String.t()], non_neg_integer(), non_neg_integer()}
-  @spec append_codepoint(String.t(), wrapping()) :: wrapping()
-  defp append_codepoint(cp, {rows, current, width, bytes}) do
-    next_width = Minga.Core.Unicode.grapheme_width(cp)
-    next_bytes = byte_size(cp)
+  @spec append_grapheme(String.t(), wrapping(), width()) :: wrapping()
+  defp append_grapheme(grapheme, {rows, current, width, bytes}, limit) do
+    next_width = Minga.Core.Unicode.grapheme_width(grapheme)
+    next_bytes = byte_size(grapheme)
 
-    if (width + next_width > @line_width or bytes + next_bytes > @max_line_bytes) and
+    if ((not is_nil(limit) and width + next_width > limit) or bytes + next_bytes > @max_line_bytes) and
          current != [] do
-      {[IO.iodata_to_binary(Enum.reverse(current)) | rows], [cp], next_width, next_bytes}
+      {[IO.iodata_to_binary(Enum.reverse(current)) | rows], [grapheme], next_width, next_bytes}
     else
-      {rows, [cp | current], width + next_width, bytes + next_bytes}
+      {rows, [grapheme | current], width + next_width, bytes + next_bytes}
     end
   end
 
@@ -185,21 +235,15 @@ defmodule MingaEditor.Agent.TaskOutput do
 
   defp local_scope(_entry, _conversation), do: nil
 
-  @spec location([row()], non_neg_integer(), {String.t(), String.t() | nil} | nil) ::
-          location() | nil
-  defp location(rows, offset, {_id, root}) when is_binary(root) do
+  @spec source_root(scope()) :: Root.t() | nil
+  defp source_root({_id, root}) when is_binary(root) do
     case Root.directory(root) do
-      {:ok, source} ->
-        rows
-        |> Enum.drop(offset)
-        |> Enum.find_value(fn {_line, refs} -> Enum.find_value(refs, &resolve(source, &1)) end)
-
-      _ ->
-        nil
+      {:ok, source} -> source
+      _ -> nil
     end
   end
 
-  defp location(_rows, _offset, _scope), do: nil
+  defp source_root(_scope), do: nil
 
   @spec resolve(Root.t(), [String.t()]) :: location() | nil
   defp resolve(root, [path, line]) do

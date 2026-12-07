@@ -2,7 +2,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @moduledoc """
   Builds the tasks drawer's semantic model (`Minga.RenderModel.UI.TasksDrawer`) from the editor's tasks and the drawer's presentation state.
 
-  Pure: the caller supplies the tasks, drawer state, covered title and frame time.
+  The caller supplies the tasks, drawer state, covered title and frame time. TaskOutput shares the active record's captured source evidence with input dispatch.
   """
 
   alias Minga.Design.Tokens
@@ -76,7 +76,15 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @max_line_bytes 16_384
 
   @doc "Builds the drawer with the frame's effective keyboard focus and covered title."
-  @spec build(Tasks.t(), Drawers.t(), integer(), boolean(), String.t() | nil, map()) ::
+  @spec build(
+          Tasks.t(),
+          Drawers.t(),
+          integer(),
+          boolean(),
+          String.t() | nil,
+          map(),
+          TaskOutput.width()
+        ) ::
           TasksDrawer.t()
   def build(
         %Tasks{} = tasks,
@@ -84,7 +92,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         now,
         focused?,
         covered_title,
-        conversations \\ %{}
+        conversations \\ %{},
+        width \\ nil
       )
       when is_integer(now) do
     if Drawers.showing?(drawers, :tasks) do
@@ -103,7 +112,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         prompt: prompt(tasks, drawers.pending),
         empty: empty
       }
-      |> with_view(tasks, view, drawers.offset, now, conversations)
+      |> with_view(tasks, view, {drawers.offset, drawers.reference}, now, conversations, width)
       |> with_key_offer(drawers.pending)
     else
       TasksDrawer.hidden()
@@ -440,19 +449,28 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     end
   end
 
-  @spec with_view(TasksDrawer.t(), Tasks.t(), Drawers.view(), non_neg_integer(), integer(), map()) ::
+  @spec with_view(
+          TasksDrawer.t(),
+          Tasks.t(),
+          Drawers.view(),
+          TaskOutput.position(),
+          integer(),
+          map(),
+          TaskOutput.width()
+        ) ::
           TasksDrawer.t()
-  defp with_view(drawer, tasks, {:diff, row, offer}, offset, now, _conversations) do
+  defp with_view(drawer, tasks, {:diff, row, offer}, {offset, _}, now, _conversations, _width) do
     entry = entry_for(tasks, row)
     set_view(%{drawer | key_offer: offer}, :diff, entry, diff_lines(entry), offset, now)
   end
 
-  defp with_view(drawer, tasks, {:output, row}, offset, now, conversations) do
+  defp with_view(drawer, tasks, {:output, row}, {offset, reference}, now, conversations, width) do
     entry = entry_for(tasks, row)
-    rows = TaskOutput.rows(entry)
+    conversation = Map.get(conversations, entry.task_id)
+    rows = TaskOutput.rows(entry, conversation, width)
     lines = Enum.map(rows, &elem(&1, 0))
     offset = min(offset, max(length(lines) - 1, 0))
-    offer = TaskOutput.offer(entry, offset, Map.get(conversations, entry.task_id), rows)
+    offer = TaskOutput.offer(entry, {offset, reference}, conversation, rows)
     state = Entry.state(entry)
 
     location =
@@ -463,7 +481,9 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
     summary = if state == :failed, do: "◆ Failed", else: Entry.words(entry, now)
     summary = "#{summary} · #{fit(Entry.title(entry))}"
-    summary = if offer.ask?, do: summary, else: "#{summary} · Ask unavailable"
+
+    summary =
+      if state == :failed and not offer.ask?, do: "#{summary} · Ask unavailable", else: summary
 
     actions =
       for {true, action} <- [
@@ -473,7 +493,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
           ],
           do: action
 
-    hints = if drawer.focused?, do: actions ++ [{"j/k", "scroll"}, {"q", "Back"}], else: []
+    navigation = if drawer.focused?, do: [{"j/k", "scroll"}, {"q", "Back"}], else: [{"q", "Back"}]
+    hints = actions ++ navigation
 
     %{
       drawer
@@ -489,7 +510,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     }
   end
 
-  defp with_view(drawer, _tasks, :list, _offset, _now, _conversations), do: drawer
+  defp with_view(drawer, _tasks, :list, _position, _now, _conversations, _width), do: drawer
 
   @spec set_view(
           TasksDrawer.t(),
@@ -511,6 +532,8 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   end
 
   @spec with_key_offer(TasksDrawer.t(), Drawers.pending_stop() | nil) :: TasksDrawer.t()
+  defp with_key_offer(%TasksDrawer{view: :output} = drawer, _pending), do: drawer
+
   defp with_key_offer(%TasksDrawer{focused?: false} = drawer, _pending),
     do: %{drawer | key_offer: 0}
 

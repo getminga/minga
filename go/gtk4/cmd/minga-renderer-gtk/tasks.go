@@ -321,16 +321,21 @@ func tasksHintAction(drawer generated.GuiTasksDrawerFields, key string) func(tas
 			if hint.Key == "j/k" && (key == "j" || key == "k") {
 				offer := drawer.KeyOffer
 				return func(p tasks.Presentation) []byte {
-					if offer == 0 || p.KeyOffer != offer {
+					if offer == 0 || p.OutputOffer != offer {
 						return nil
 					}
 					return p.Key(rune(key[0]), 0, false)
 				}
 			}
-			if hint.Key == key && (key == "r" || key == "f" || key == "↩" || key == "q") {
+			if hint.Key == "q" && key == "q" {
+				return func(tasks.Presentation) []byte {
+					return protocol.EncodeGUITasksDrawerAction("", key, drawer.KeyOffer, false)
+				}
+			}
+			if hint.Key == key && (key == "r" || key == "f" || key == "↩") {
 				offer := drawer.KeyOffer
 				return func(p tasks.Presentation) []byte {
-					if offer == 0 || p.KeyOffer != offer {
+					if offer == 0 || p.OutputOffer != offer {
 						return nil
 					}
 					return protocol.EncodeGUITasksDrawerAction("", key, offer, false)

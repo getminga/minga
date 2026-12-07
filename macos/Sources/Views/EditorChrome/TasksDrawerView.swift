@@ -229,7 +229,7 @@ public struct TasksDrawerView: View {
             }
             countGroups(drawer, spacing: compact ? Spacing.sm : Spacing.xl)
             Spacer(minLength: Spacing.xl)
-            if drawer.focused {
+            if drawer.focused || drawer.view == .output {
                 hints(drawer, compact: compact)
             }
         }

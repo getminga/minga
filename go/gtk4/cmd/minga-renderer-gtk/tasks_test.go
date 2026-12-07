@@ -167,13 +167,25 @@ func TestTasksOutputRecoveryNamesThePaintedOffer(t *testing.T) {
 		Hints: []generated.TasksDrawerHint{{Key: "r", Label: "Retry"}, {Key: "f", Label: "Ask Minga to fix"}, {Key: "↩", Label: "Open file:line"}, {Key: "q", Label: "Back"}},
 	}
 	painted := tasks.Present(drawer, false)
-	for _, key := range []string{"r", "f", "↩", "q"} {
+	for _, key := range []string{"r", "f", "↩"} {
 		action := tasksHintAction(drawer, key)
-		if action == nil || !bytes.Equal(action(painted), protocol.EncodeGUITasksDrawerAction("", key, 81, false)) {
+		want := protocol.EncodeGUITasksDrawerAction("", key, 81, false)
+		if action == nil || !bytes.Equal(action(painted), want) {
 			t.Fatalf("%q lost the offered output action", key)
 		}
-		if got := action(tasks.Presentation{KeyOffer: 82}); got != nil {
+		if got := action(tasks.Presentation{OutputOffer: 82}); got != nil {
 			t.Fatalf("%q acquired a replacement output: %x", key, got)
+		}
+		drawer.Focused = 0
+		if got := action(tasks.Present(drawer, false)); !bytes.Equal(got, want) {
+			t.Fatalf("%q lost its pointer action when the drawer was unfocused: %x", key, got)
+		}
+		drawer.Focused = 1
+	}
+	back := tasksHintAction(drawer, "q")
+	for _, presentation := range []tasks.Presentation{painted, {OutputOffer: 82}, {}} {
+		if back == nil || !bytes.Equal(back(presentation), protocol.EncodeGUITasksDrawerAction("", "q", 81, false)) {
+			t.Fatal("Back must work even without the painted offer")
 		}
 	}
 	drawer.Hints = []generated.TasksDrawerHint{{Key: "q", Label: "Back"}}

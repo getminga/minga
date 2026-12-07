@@ -11,6 +11,7 @@ defmodule MingaEditor.Input.TasksDrawer do
   alias Minga.Keymap
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
   alias MingaEditor.State, as: EditorState
 
@@ -56,7 +57,8 @@ defmodule MingaEditor.Input.TasksDrawer do
           {:prefix, Keymap.Bindings.node_t()} | {:command, atom()} | :not_found
   defp resolve(state, nil, key) do
     Keymap.resolve_scoped_key(:tasks, Editing.binding_state(state), key,
-      keymap_server: state.interaction.keymap_server
+      keymap_server: state.interaction.keymap_server,
+      tasks_view: TraditionalState.drawers(state.shell_runtime.state).view
     )
   end
 

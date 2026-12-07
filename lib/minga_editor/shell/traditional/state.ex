@@ -513,10 +513,10 @@ defmodule MingaEditor.Shell.Traditional.State do
   def show_drawer_view(%__MODULE__{} = state, view),
     do: %{state | drawers: Drawers.show(state.drawers, view)}
 
-  @doc "Scrolls the tasks drawer's diff or output view."
-  @spec scroll_drawer(t(), non_neg_integer()) :: t()
-  def scroll_drawer(%__MODULE__{} = state, offset),
-    do: %{state | drawers: Drawers.scroll(state.drawers, offset)}
+  @doc "Scrolls the tasks drawer's diff or output view, optionally selecting a reference on that row."
+  @spec scroll_drawer(t(), non_neg_integer(), non_neg_integer()) :: t()
+  def scroll_drawer(%__MODULE__{} = state, offset, reference \\ 0),
+    do: %{state | drawers: Drawers.scroll(state.drawers, offset, reference)}
 
   @doc "Asks the tasks drawer to confirm stopping a row's task, or clears the question."
   @spec confirm_drawer_stop(t(), {String.t(), {String.t(), String.t()}} | nil) :: t()

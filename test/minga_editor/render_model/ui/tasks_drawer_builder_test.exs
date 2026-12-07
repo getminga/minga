@@ -218,6 +218,26 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert MingaEditor.Agent.TaskOutput.text(entry) =~ retained
   end
 
+  test "native output keeps logical lines and terminal output wraps at its reported width without splitting graphemes" do
+    alias MingaEditor.Agent.TaskOutput
+    alias MingaEditor.Agent.Tasks.Entry
+
+    grapheme = "e\u0301"
+    result = String.duplicate(grapheme, 81)
+    entry = Entry.new(self(), 1, 0)
+    entry = Entry.observe(entry, {:error, result}, 1)
+
+    assert [{"Failure:", []}, {^result, []}] = TaskOutput.rows(entry)
+
+    for width <- [76, 116] do
+      [{"Failure:", []} | rows] = TaskOutput.rows(entry, nil, width)
+      lines = Enum.map(rows, &elem(&1, 0))
+      assert Enum.join(lines) == result
+      assert Enum.all?(lines, &(String.length(&1) <= width))
+      assert Enum.flat_map(lines, &String.graphemes/1) == String.graphemes(result)
+    end
+  end
+
   test "five newline-heavy retained results still encode with each final text intact" do
     pid = self()
     tasks = Tasks.follow(Tasks.new(), pid, 0, title: "Run checks")

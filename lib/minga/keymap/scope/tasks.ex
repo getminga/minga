@@ -2,7 +2,7 @@ defmodule Minga.Keymap.Scope.Tasks do
   @moduledoc """
   Keymap scope for `*minga-tasks*`, the tasks drawer.
 
-  The drawer is a special buffer: nothing in it takes typed text, so single letters act (design rule 3). `j` / `k` and the arrows move, `y` `a` `t` `n` answer the selected task's approval the way the conversation does and `=` shows what it would change, `c` starts a new task, `r` retries, `o` shows output, `i` inspects, `x` stops after asking, `↩` opens the conversation, and `q` or `esc` steps back, then closes. `n` is deny, so a new task is `c`. Leader sequences still reach `SPC`.
+  The drawer is a special buffer: nothing in it takes typed text, so single letters act (design rule 3). `j` / `k` and the arrows move or scroll, `y` `a` `t` `n` answer the selected task's approval the way the conversation does and `=` shows what it would change, `c` starts a new task, `r` retries, `o` shows output, `i` inspects, `x` stops after asking, `↩` opens the conversation, and `q` or `esc` steps back, then closes. In output, `]]` / `[[` move between file:line references, `↩` opens the offered location, and `f` drafts a fix for the captured failure. `n` is deny, so a new task is `c`. Leader sequences still reach `SPC`.
 
   `MingaEditor.Input.TasksDrawer` resolves keys here while the drawer has the keyboard, so user overrides for `{:tasks, :normal}` apply.
   """
@@ -26,7 +26,19 @@ defmodule Minga.Keymap.Scope.Tasks do
   @impl true
   @spec keymap(Minga.Keymap.Scope.vim_state(), Minga.Keymap.Scope.context()) ::
           Bindings.node_t()
-  def keymap(state, _context) when state in [:normal, :cua], do: trie()
+  def keymap(state, context) when state in [:normal, :cua] do
+    case Keyword.get(context, :tasks_view) do
+      {:output, _} ->
+        trie()
+        |> Bindings.bind(~k(f), :tasks_ask_fix, "Ask Minga to fix")
+        |> Bindings.bind(~k(] ]), :tasks_next_reference, "Next reference")
+        |> Bindings.bind(~k([ [), :tasks_prev_reference, "Previous reference")
+
+      _ ->
+        trie()
+    end
+  end
+
   def keymap(_state, _context), do: Bindings.new()
 
   @impl true
@@ -48,13 +60,19 @@ defmodule Minga.Keymap.Scope.Tasks do
          {"=", "Show the request's diff"},
          {"c", "New task"},
          {"r", "Retry"},
-         {"f", "Ask Minga to fix the failed task"},
          {"o", "Output"},
          {"i", "Inspect"},
          {"x", "Stop, after asking"},
          {"↩", "Open the conversation, or review a done task"},
          {"]h / [h", "Next / previous change in a diff"},
          {"q / esc", "Back, then close"}
+       ]},
+      {"Task output",
+       [
+         {"j / k", "Scroll"},
+         {"]] / [[", "Next / previous file:line reference"},
+         {"↩", "Open offered file:line"},
+         {"f", "Ask Minga to fix the failed task"}
        ]}
     ]
   end
@@ -76,15 +94,12 @@ defmodule Minga.Keymap.Scope.Tasks do
     |> Bindings.bind(~k(=), :tasks_show_diff, "Show diff")
     |> Bindings.bind(~k(c), :tasks_new, "New task")
     |> Bindings.bind(~k(r), :tasks_retry, "Retry")
-    |> Bindings.bind(~k(f), :tasks_ask_fix, "Ask Minga to fix")
     |> Bindings.bind(~k(o), :tasks_output, "Output")
     |> Bindings.bind(~k(i), :tasks_inspect, "Inspect")
     |> Bindings.bind(~k(x), :tasks_stop, "Stop")
     |> Bindings.bind(~k(RET), :tasks_open, "Open")
     |> Bindings.bind(~k(g .), :tasks_act_menu, "Act on the selected task")
     |> Bindings.bind(~k(] h), :tasks_next_change, "Next change")
-    |> Bindings.bind(~k(] ]), :tasks_next_reference, "Next failure")
-    |> Bindings.bind(~k([ [), :tasks_prev_reference, "Previous failure")
     |> Bindings.bind(~k([ h), :tasks_prev_change, "Previous change")
     |> Bindings.bind(~k(q), :tasks_back, "Back or close")
     |> Bindings.bind(~k(ESC), :tasks_clear_filter, "Clear filter or go back")
