@@ -263,6 +263,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :last_input_seq,
                :layout,
                :line_spacing,
+               :minga_tasks,
                :notifications,
                :output_drawer,
                :port_manager,

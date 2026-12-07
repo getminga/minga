@@ -401,6 +401,20 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_pane_minga_cursor(map()) :: iodata()
+  def encode_pane_minga_cursor(model), do: encode_pane_minga_cursor(model, :pane_minga_cursor, [])
+
+  @spec encode_pane_minga_cursor(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_pane_minga_cursor(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:row_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :row_id)),
+      (fn value -> validate_uint!(command, [:column | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :column)),
+      (fn value -> validate_uint!(command, [:label_column | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :label_column)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:title | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :title)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:target | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :target)),
+    ]
+  end
+
   @spec encode_hit_region(map()) :: iodata()
   def encode_hit_region(model), do: encode_hit_region(model, :hit_region, [])
 
@@ -1149,6 +1163,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_gui_window_content_minga_cursor(map()) :: iodata()
+  def encode_gui_window_content_minga_cursor(model), do: encode_gui_window_content_minga_cursor(model, :gui_window_content, [:minga_cursor])
+
+  @spec encode_gui_window_content_minga_cursor(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_window_content_minga_cursor(model, command, path) do
+    [
+      encode_pane_minga_cursor(Map.fetch!(model, :cursor), command, [:cursor | path]),
+    ]
+  end
+
   @spec encode_gui_status_bar_identity(map()) :: iodata()
   def encode_gui_status_bar_identity(model), do: encode_gui_status_bar_identity(model, :gui_status_bar, [:identity])
 
@@ -1541,6 +1565,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_gui_window_viewport_delta_minga_cursor(map()) :: iodata()
+  def encode_gui_window_viewport_delta_minga_cursor(model), do: encode_gui_window_viewport_delta_minga_cursor(model, :gui_window_viewport_delta, [:minga_cursor])
+
+  @spec encode_gui_window_viewport_delta_minga_cursor(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_window_viewport_delta_minga_cursor(model, command, path) do
+    [
+      encode_pane_minga_cursor(Map.fetch!(model, :cursor), command, [:cursor | path]),
+    ]
+  end
+
   @spec encode_gui_window_rows_delta_header(map()) :: iodata()
   def encode_gui_window_rows_delta_header(model), do: encode_gui_window_rows_delta_header(model, :gui_window_rows_delta, [:header])
 
@@ -1618,6 +1652,16 @@ defmodule Minga.Protocol.Encode do
   defp encode_gui_window_rows_delta_review_frame(model, command, path) do
     [
       encode_pane_review_frame(Map.fetch!(model, :frame), command, [:frame | path]),
+    ]
+  end
+
+  @spec encode_gui_window_rows_delta_minga_cursor(map()) :: iodata()
+  def encode_gui_window_rows_delta_minga_cursor(model), do: encode_gui_window_rows_delta_minga_cursor(model, :gui_window_rows_delta, [:minga_cursor])
+
+  @spec encode_gui_window_rows_delta_minga_cursor(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_window_rows_delta_minga_cursor(model, command, path) do
+    [
+      encode_pane_minga_cursor(Map.fetch!(model, :cursor), command, [:cursor | path]),
     ]
   end
 

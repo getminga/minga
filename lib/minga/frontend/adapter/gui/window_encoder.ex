@@ -121,6 +121,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   @section_wc_file_identity 0x0E
   @section_wc_review_source 0x0F
   @section_wc_review_frame 0x10
+  @section_wc_minga_cursor 0x11
 
   @section_gutter_window 0x01
   @section_gutter_config 0x02
@@ -798,7 +799,29 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   defp pane_label_sections(window, update, command) do
     file_identity_sections(window, update, command) ++
       review_source_sections(window.review_source, update, command) ++
-      review_frame_sections(window.review_frame, update, command)
+      review_frame_sections(window.review_frame, update, command) ++
+      minga_cursor_sections(window.minga_cursor, update, command)
+  end
+
+  @spec minga_cursor_sections(RenderWindow.minga_cursor() | nil, file_identity_update(), atom()) ::
+          [binary()]
+  defp minga_cursor_sections(nil, :if_present, _command), do: []
+
+  defp minga_cursor_sections(nil, :replace, command),
+    do: [encode_section(command, @section_wc_minga_cursor, <<0::64, 0::32, 0::32, 0::16, 0::16>>)]
+
+  defp minga_cursor_sections(cursor, _update, command) do
+    payload =
+      command
+      |> Writer.new()
+      |> Writer.uint64(:minga_cursor_row, cursor.row_id)
+      |> Writer.uint32(:minga_cursor_column, cursor.column)
+      |> Writer.uint32(:minga_cursor_label_column, cursor.label_column)
+      |> Writer.string16(:minga_cursor_title, cursor.title)
+      |> Writer.string16(:minga_cursor_target, cursor.target)
+      |> Writer.finish()
+
+    [encode_section(command, @section_wc_minga_cursor, payload)]
   end
 
   @spec review_source_sections(RenderWindow.review_source() | nil, file_identity_update(), atom()) ::

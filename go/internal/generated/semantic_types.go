@@ -378,6 +378,14 @@ type PaneReviewFrame struct {
 	Keys   string
 }
 
+type PaneMingaCursor struct {
+	RowID       uint64
+	Column      uint32
+	LabelColumn uint32
+	Title       string
+	Target      string
+}
+
 type HitRegion struct {
 	Kind uint8
 	Rect Rect
@@ -780,6 +788,10 @@ type GuiWindowContentReviewFrame struct {
 	Frame PaneReviewFrame
 }
 
+type GuiWindowContentMingaCursor struct {
+	Cursor PaneMingaCursor
+}
+
 type GuiStatusBarIdentity struct {
 	ContentKind uint8
 	Mode        uint8
@@ -932,6 +944,10 @@ type GuiWindowViewportDeltaReviewFrame struct {
 	Frame PaneReviewFrame
 }
 
+type GuiWindowViewportDeltaMingaCursor struct {
+	Cursor PaneMingaCursor
+}
+
 type GuiWindowRowsDeltaHeader struct {
 	WindowID     uint16
 	ContentEpoch uint32
@@ -960,6 +976,10 @@ type GuiWindowRowsDeltaReviewSource struct {
 
 type GuiWindowRowsDeltaReviewFrame struct {
 	Frame PaneReviewFrame
+}
+
+type GuiWindowRowsDeltaMingaCursor struct {
+	Cursor PaneMingaCursor
 }
 
 type GuiPickerHeader struct {

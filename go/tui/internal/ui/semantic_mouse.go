@@ -758,6 +758,7 @@ type gutterActHit struct {
 	head     protocol.AuthoredGutterRegion
 	foldLine uint32
 	authored bool
+	command  string // An exact presented Minga cursor conversation target.
 }
 
 type actMenuTargetKind uint8
@@ -838,8 +839,14 @@ func (m Model) presentedActMenuTargetHandler(layers []*lipgloss.Layer, gutter []
 			}
 		}
 		for _, hit := range gutter {
-			if hit.x != click.X || hit.y != click.Y {
+			if click.X < hit.x || click.X >= hit.x+displayWidth(hit.glyph) || hit.y != click.Y {
 				continue
+			}
+			if hit.command != "" {
+				if click.Button == tea.MouseLeft {
+					return protocol.EncodeGUIExecuteCommand(hit.command), true
+				}
+				return nil, true
 			}
 			if hit.head.Unit != 0 {
 				col, row := grid.Translate(click.X, click.Y)

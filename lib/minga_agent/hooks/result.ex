@@ -3,8 +3,9 @@ defmodule MingaAgent.Hooks.Result do
   Structured result returned by agent hook runners.
 
   `:allow` means execution may continue. `:veto` means the hook blocked the
-  tool call and the tool callback must not run. An allowing `PreCompact` module
-  hook may also carry `summary`, the text to use instead of a model summary.
+  tool call and the tool callback must not run. An allowing `PreCompact` or
+  `PreBranchSwitch` module hook may also carry `summary`, the text to use
+  instead of a model summary.
   """
 
   alias MingaAgent.Hooks.Hook

@@ -3,6 +3,40 @@ defmodule MingaAgent.SessionLifecycleTest do
 
   alias MingaAgent.Session.SubscriberLifecycle
 
+  @tag :tmp_dir
+  test "a finished or stopped turn retires its live file cursor", %{tmp_dir: dir} do
+    for outcome <- [:finish, :stop] do
+      session = start_slow_turn()
+      task = Session.session_id(session)
+      path = Path.join(dir, "#{outcome}.txt")
+      File.write!(path, "before")
+
+      buffer =
+        start_supervised!({Minga.Buffer.Process, file_path: path, swap_dir: dir}, id: make_ref())
+
+      assert {:ok, _version} =
+               Minga.Buffer.Process.replace_content_if_version(
+                 buffer,
+                 Minga.Buffer.version(buffer),
+                 "after",
+                 Minga.Buffer.EditSource.minga(task, "step")
+               )
+
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {task, {0, 5}}
+
+      case outcome do
+        :finish ->
+          finish_slow_turn(session)
+
+        :stop ->
+          %{stop_target: target} = Session.editor_snapshot(session)
+          assert :ok = Session.stop_turn(session, target)
+      end
+
+      refute Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor
+    end
+  end
+
   describe "initial state" do
     test "starts idle with a system message and zero usage" do
       session = start_subscribed_session()

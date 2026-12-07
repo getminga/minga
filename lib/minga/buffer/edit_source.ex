@@ -2,8 +2,7 @@ defmodule Minga.Buffer.EditSource do
   @moduledoc """
   Identifies who made an edit to a buffer.
 
-  The rich source type flows through events, ghost cursors, and the edit
-  timeline. The undo history uses a simpler source; use `to_undo_source/1`
+  The rich source type flows through events, live edit cursors, and the edit timeline. The undo history uses a simpler source; use `to_undo_source/1`
   to bridge. A Minga author key (`Minga.Buffer.Author.key/0`) is the same
   value in both, so the task and step that made an edit reach the buffer's
   edit record unchanged.
@@ -41,7 +40,7 @@ defmodule Minga.Buffer.EditSource do
 
   @undo_atoms [:user, :agent, :lsp, :formatter, :save_transform, :recovery]
 
-  @typedoc "Rich edit source for events, ghost cursors, and edit timeline."
+  @typedoc "Rich edit source for events, live edit cursors, and edit timeline."
   @type t ::
           :user
           | {:agent, session_id :: pid(), tool_call_id :: String.t()}

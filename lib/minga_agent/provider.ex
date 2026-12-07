@@ -90,6 +90,17 @@ defmodule MingaAgent.Provider do
                ([ReqLLM.Message.t()], keyword() -> {:ok, String.t(), map()} | {:error, term()})}
               | {:error, term()}
 
+  @doc """
+  Returns the function that compacts the conversation on the provider's server, when the current route supports it.
+
+  The function takes the stored model history and returns the provider's replacement history as one assistant message, the estimated tokens of the visible history it replays, and the request's usage. Session tries it before the portable summary and falls back to the summary when it fails. A provider without this callback, or a route without server compaction, compacts with the summary alone.
+  """
+  @callback server_compactor(provider()) ::
+              {:ok,
+               ([ReqLLM.Message.t()] ->
+                  {:ok, ReqLLM.Message.t(), non_neg_integer(), map()} | {:error, term()})}
+              | {:error, :unsupported}
+
   @doc "Returns the current session state (model info, streaming status, etc.)."
   @callback get_state(provider()) :: {:ok, session_state()} | {:error, term()}
 
@@ -136,6 +147,7 @@ defmodule MingaAgent.Provider do
     cycle_model: 1,
     set_model: 2,
     continue: 2,
-    compaction_summarizer: 1
+    compaction_summarizer: 1,
+    server_compactor: 1
   ]
 end

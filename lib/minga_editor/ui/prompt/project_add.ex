@@ -1,6 +1,6 @@
 defmodule MingaEditor.UI.Prompt.ProjectAdd do
   @moduledoc """
-  Prompt handler for adding a directory to the known-projects list.
+  Prompt handler for adding a directory to the known-projects list of the editor's project service, the list the project switcher shows.
 
   Opens a text input defaulting to the current working directory. Supports
   shell-style Tab completion for directory paths and `~` expansion.
@@ -27,7 +27,7 @@ defmodule MingaEditor.UI.Prompt.ProjectAdd do
       path = trimmed |> Project.expand_home() |> Path.expand()
 
       if File.dir?(path) do
-        Project.add(path)
+        Project.add(state.interaction.project_server, path)
         NoticeWorkflow.publish(state, "Added project: #{path}")
       else
         NoticeWorkflow.publish(state, "Not a directory: #{path}")

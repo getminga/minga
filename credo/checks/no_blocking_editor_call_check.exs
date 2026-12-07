@@ -49,6 +49,7 @@ defmodule Minga.Credo.NoBlockingEditorCallCheck do
   @session_reads [
     :artifact_store,
     :boundary_for,
+    :branch_leaving,
     :changed_file_counts,
     :check_inference_route,
     :discover_available_models,

@@ -2,8 +2,7 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
   @moduledoc """
   Picker source for switching between known projects.
 
-  Lists all known projects from `Minga.Project`. Selecting a project switches
-  the current project root and then opens the file finder scoped to that root.
+  Lists the projects known to the editor's own project service (`Minga.Project`, through the picker context's `project_server`), so an empty list means that profile has never opened a project. Selecting a project activates it on the same service and then opens the file finder scoped to its root.
   """
 
   @behaviour MingaEditor.UI.Picker.Source
@@ -29,8 +28,8 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(_ctx) do
-    Project.known_projects()
+  def candidates(%Context{project_server: server}) do
+    Project.known_projects(server)
     |> Enum.map(fn root ->
       label = Path.basename(root)
       %Item{id: root, label: label, description: root}
@@ -80,7 +79,7 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
 
   @spec activate_project(Root.t(), term()) :: term()
   defp activate_project(%Root{} = root, state) do
-    case Project.activate(Project, root) do
+    case Project.activate(state.interaction.project_server, root) do
       {:ok, %WorkspaceSnapshot{root: installed_root}} ->
         state
         |> FileTreeFreshness.update_project_root(installed_root.path)

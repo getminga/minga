@@ -242,7 +242,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Navigation do
       Entry.built("code.diagnostics.offscreen",
         start: [rendering: :enabled, diagnostics: diagnostics()],
         reach: "] e ] e ] e",
-        recognize: &(Edit.home?(&1) and cursor_line?(&1, 380)),
+        recognize: &offscreen_diagnostic?/1,
         checks: [
           Check.new(
             "] e to a diagnostic below the window brings its line into view",
@@ -252,6 +252,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Navigation do
       )
     ]
   end
+
+  @spec offscreen_diagnostic?(Model.t()) :: boolean()
+  defp offscreen_diagnostic?(
+         %Model{ui: %{status_bar: %{data: %{diagnostics: %{counts: {1, 1, 1, 0}}}}}} = model
+       ),
+       do: Edit.plain?(model) and cursor_line?(model, 380)
+
+  defp offscreen_diagnostic?(%Model{}), do: false
 
   @spec files_entries() :: [Entry.t()]
   defp files_entries do

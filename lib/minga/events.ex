@@ -528,7 +528,6 @@ defmodule Minga.Events do
           | :extension_updates_available
           | :extension_restart_required
           | :extension_deferred_batch_complete
-          | :ghost_cursor_removed
           | :project_rebuild_failed
 
   @typedoc "Typed event payloads. Each topic has a specific struct."

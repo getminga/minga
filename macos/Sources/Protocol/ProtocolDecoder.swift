@@ -2370,6 +2370,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         var wcHiddenRows: HiddenRowRanges?
         var wcFileIdentity: GUIFileIdentityUpdate?
         var wcReviewSource: GUIReviewSourceUpdate?
+        var wcMingaCursor: GUIMingaCursorUpdate?
 
         for _ in 0..<wcSectionCount {
             guard wcPayloadEnd >= wcPos + 5 else { throw ProtocolDecodeError.malformed }
@@ -2417,6 +2418,10 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                 let (source, next) = try GeneratedProtocol.decodePaneReviewSource(data, wcSStart, end)
                 wcReviewSource = try decodeReviewSource(source, next: next, start: wcSStart, end: end)
 
+            case 0x11:
+                guard wcMingaCursor == nil else { throw ProtocolDecodeError.malformed }
+                wcMingaCursor = try decodeMingaCursor(data, start: wcSStart, end: wcSStart + wcSLen)
+
             default: break
             }
 
@@ -2454,6 +2459,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             hiddenRows: wcHiddenRows ?? .empty,
             fileIdentity: wcFileIdentity?.identity,
             reviewSource: wcReviewSource?.source,
+            mingaCursor: wcMingaCursor?.cursor,
             residentLimit: FrameDecodeAccounting.residentLimit
         )
         return (.guiWindowContent(data: content), 1 + 4 + wcPayloadLen)
@@ -4139,6 +4145,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
     var hiddenRows: HiddenRowRanges?
     var fileIdentity: GUIFileIdentityUpdate?
     var reviewSource: GUIReviewSourceUpdate?
+    var mingaCursor: GUIMingaCursorUpdate?
 
     for _ in 0..<sectionCount {
         let section = try readSection32(data, at: pos, containingEnd: data.endIndex)
@@ -4198,6 +4205,10 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
             let (source, next) = try GeneratedProtocol.decodePaneReviewSource(data, sectionStart, sectionEnd)
             reviewSource = try decodeReviewSource(source, next: next, start: sectionStart, end: sectionEnd)
 
+        case 0x11:
+            guard mingaCursor == nil else { throw ProtocolDecodeError.malformed }
+            mingaCursor = try decodeMingaCursor(data, start: sectionStart, end: sectionEnd)
+
         default:
             break
         }
@@ -4225,7 +4236,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
             accessibilityCursor: overlays.accessibilityCursor,
             accessibilitySelectionRanges: overlays.accessibilitySelectionRanges,
             hiddenRows: hiddenRows,
-            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource
+            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: mingaCursor
         )
     } else {
         delta = GUIWindowRowsDelta(
@@ -4242,7 +4253,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
             accessibilityCursor: overlays.accessibilityCursor,
             accessibilitySelectionRanges: overlays.accessibilitySelectionRanges,
             hiddenRows: hiddenRows,
-            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource
+            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: mingaCursor
         )
     }
 
@@ -4275,6 +4286,20 @@ private func decodeReviewSource(_ value: GeneratedProtocol.PaneReviewSource, nex
         throw ProtocolDecodeError.malformed
     }
     return .set(GUIReviewSource(ordinal: value.ordinal, total: value.total, path: value.path))
+}
+
+private func decodeMingaCursor(_ data: Data, start: Int, end: Int) throws -> GUIMingaCursorUpdate {
+    let (value, next) = try GeneratedProtocol.decodePaneMingaCursor(data, start, end)
+    guard next == end, end - start == 20 + value.title.utf8.count + value.target.utf8.count else {
+        throw ProtocolDecodeError.malformed
+    }
+    if value.rowID == 0, value.column == 0, value.labelColumn == 0, value.title.isEmpty, value.target.isEmpty {
+        return .clear
+    }
+    guard value.rowID != 0, value.labelColumn > value.column, !value.title.isEmpty, !value.target.isEmpty else {
+        throw ProtocolDecodeError.malformed
+    }
+    return .set(GUIMingaCursor(rowID: value.rowID, column: value.column, labelColumn: value.labelColumn, title: value.title, target: value.target))
 }
 
 /// Checks a decoded section `0x0D`: the section must hold exactly its ranges, and the list must satisfy the rules `HiddenRowRanges` checks. The bounds that need the final store are checked by the frame transaction.

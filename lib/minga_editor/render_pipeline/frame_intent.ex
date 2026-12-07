@@ -55,6 +55,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
               [
                 home_tasks: [],
                 conversation_title: nil,
+                minga_tasks: %{},
                 transcript_source_scope: nil,
                 tasks_drawer: nil,
                 diagnostics_drawer: nil,
@@ -103,6 +104,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           chat_enter_sends: boolean(),
           ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
+          minga_tasks: %{String.t() => String.t()},
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
           diagnostics_drawer: Minga.RenderModel.UI.DiagnosticsDrawer.t() | nil,
@@ -153,6 +155,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       presentation_target: MingaEditor.PresentationTarget.from_editor_state(state),
       home_tasks: home_tasks(state),
       conversation_title: conversation_title(state),
+      minga_tasks: minga_tasks(state),
       transcript_source_scope: TranscriptSourceTarget.scope(state),
       tasks_drawer: tasks_drawer,
       diagnostics_drawer: diagnostics_drawer(state, focus_owner.surface == :diagnostics),
@@ -184,6 +187,17 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
        do: MingaEditor.Agent.Tasks.title_for(connection.tasks, id)
 
   defp conversation_title(%EditorState{}), do: nil
+
+  @spec minga_tasks(EditorState.t()) :: %{String.t() => String.t()}
+  defp minga_tasks(state) do
+    alias MingaEditor.Agent.Tasks.Entry
+
+    for {_pid, %Entry{task_id: id} = entry} <- state.agent_connection.tasks.entries,
+        is_binary(id),
+        Entry.state(entry) in [:working, :waiting, :needs_you],
+        into: %{},
+        do: {id, Entry.title(entry)}
+  end
 
   @spec act_menu(term()) :: Minga.RenderModel.UI.ActMenu.t() | :hidden
   defp act_menu(%ShellState{act_menu: menu, modal: modal}) when menu != nil do

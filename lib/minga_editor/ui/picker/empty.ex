@@ -6,7 +6,7 @@ defmodule MingaEditor.UI.Picker.Empty do
 
   Row keys are resolved from the live keymap (`Minga.Keymap.Active.leader_key/2`), so a row never teaches a key the user has rebound.
 
-  `typing?` says whether typing still means something. A source with no candidates at all sets it to `false`: there is nothing to filter, so the picker becomes a list (`j` / `k` move, `↩` runs, `q` closes; see `Minga.Keymap.Scope.Picker`).
+  `typing?` says whether typing still means something. A source with no candidates at all sets it to `false`: there is nothing to filter, so the picker becomes a list (`j` / `k` move, `↩` runs, `esc` closes and `q` is a list alias; see `Minga.Keymap.Scope.Picker`).
   """
 
   alias Minga.Keymap.Active

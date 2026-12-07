@@ -421,10 +421,75 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     end
 
     test "/switch refused while a turn runs reports words, never the raw term" do
-      session = refusing_session({:switch_branch, 1}, :request_active)
+      session =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:branch_leaving, {:branch, 1}}} ->
+              GenServer.reply(from, {:ok, 0})
+          end
+
+          receive do
+            {:"$gen_call", from, {:switch_branch, 1, []}} ->
+              GenServer.reply(from, {:error, :request_active})
+          end
+        end)
 
       assert {:error, "Could not switch: request active"} =
                SlashCommand.execute(mock_state(session: session), "/switch 1")
+    end
+
+    test "/switch offers to summarize the branch it leaves, and the choice moves with it" do
+      parent = self()
+
+      session =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:branch_leaving, {:branch, 2}}} ->
+              GenServer.reply(from, {:ok, 3})
+          end
+
+          receive do
+            {:"$gen_call", from, request} ->
+              send(parent, {:moved, request})
+              GenServer.reply(from, {:ok, :started})
+          end
+        end)
+
+      assert {:ok, state} = SlashCommand.execute(mock_state(session: session), "/switch 2")
+      assert {:picker, %{picker_ui: picker_ui}} = state.shell_runtime.state.modal
+      assert picker_ui.source == MingaEditor.UI.Picker.BranchSummarySource
+
+      context = MingaEditor.UI.Picker.Context.from_editor_state(state)
+
+      assert [summarize, skip] = MingaEditor.UI.Picker.BranchSummarySource.candidates(context)
+      assert summarize.label == "Summarize and switch to branch 2"
+      assert skip.label == "Switch to branch 2 without a summary"
+
+      MingaEditor.UI.Picker.BranchSummarySource.on_select(summarize, state)
+      assert_received {:moved, {:switch_branch, 2, [summarize: true]}}
+    end
+
+    test "/branch with text after the turn summarizes with that focus without asking" do
+      parent = self()
+
+      session =
+        spawn_link(fn ->
+          receive do
+            {:"$gen_call", from, {:branch_leaving, _target}} -> GenServer.reply(from, {:ok, 4})
+          end
+
+          receive do
+            {:"$gen_call", from, request} ->
+              send(parent, {:moved, request})
+              GenServer.reply(from, {:ok, :started})
+          end
+        end)
+
+      assert {:ok, _state} =
+               SlashCommand.execute(mock_state(session: session), "/branch 3 the parser work")
+
+      assert_received {:moved,
+                       {:branch_at, 3, [summarize: true, instructions: "the parser work"]}}
     end
 
     test "/stop aborts agent (no-op without session)" do

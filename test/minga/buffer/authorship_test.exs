@@ -54,6 +54,98 @@ defmodule Minga.Buffer.AuthorshipTest do
              )
   end
 
+  test "Minga's edit cursor follows attributed edits, not human edits, and clears with review" do
+    for decision <- [:keep, :reject] do
+      buffer = start("old\ntext")
+      replace_at(buffer, {0, 0}, 3, "first", @minga)
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {0, 5}}
+      replace_at(buffer, {1, 0}, 4, "second", step("task-1", "call-2"))
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {1, 6}}
+      replace_at(buffer, {0, 5}, 0, "!")
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {1, 6}}
+      assert {:ok, target, @task, _} = Minga.Buffer.prepare_review(buffer, {:task, @task})
+      result = Minga.Buffer.decide_review(buffer, target, decision)
+      assert result == :ok or match?({:ok, [_ | _]}, result)
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == nil
+    end
+  end
+
+  test "the live edit cursor tracks preceding human edits, undo and redo, and disappears with its text" do
+    buffer = start("above\nold\nbelow")
+    replace_at(buffer, {1, 0}, 3, "edited", @minga)
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {1, 6}}
+
+    replace_at(buffer, {0, 0}, 0, "new\n")
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {2, 6}}
+    replace_at(buffer, {2, 0}, 0, "prefix ")
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {2, 13}}
+
+    assert :ok = BufferProcess.undo(buffer)
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {2, 6}}
+    assert :ok = BufferProcess.undo(buffer)
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {1, 6}}
+    assert :ok = BufferProcess.redo(buffer)
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {2, 6}}
+
+    replace_at(buffer, {2, 0}, 6, "")
+    refute Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor
+  end
+
+  test "undoing a human edit made before Minga's latest edit carries the live cursor back" do
+    buffer = start("above\nold")
+    replace_at(buffer, {0, 0}, 0, "prefix\n")
+    replace_at(buffer, {2, 0}, 3, "edited", @minga)
+
+    assert :ok = BufferProcess.undo(buffer)
+    assert BufferProcess.content(buffer) == "above\nedited"
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {1, 6}}
+    assert :ok = BufferProcess.redo(buffer)
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {2, 6}}
+  end
+
+  test "partial review maps the last edit instead of jumping to the reviewed step" do
+    for decision <- [:keep, :reject] do
+      buffer = start("above\nmiddle\nold")
+      replace_at(buffer, {0, 0}, 0, "inserted\n", @minga)
+      replace_at(buffer, {3, 0}, 3, "edited", step("task-1", "call-2"))
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {3, 6}}
+      assert :ok = BufferProcess.move_to(buffer, {0, 0})
+      assert {:ok, target, @task, 1} = Minga.Buffer.prepare_review(buffer, {:cursor, 1})
+
+      case decision do
+        :keep ->
+          assert :ok = Minga.Buffer.decide_review(buffer, target, :keep)
+          assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {3, 6}}
+
+        :reject ->
+          assert {:ok, [_]} = Minga.Buffer.decide_review(buffer, target, :reject)
+          assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {2, 6}}
+      end
+    end
+  end
+
+  test "large Minga replacements retain the actual changed endpoint even without a text delta" do
+    for {inserted, endpoint} <- [
+          {String.duplicate("x", 262_145), {0, 262_145}},
+          {String.duplicate("x", 262_145) <> "\n", {1, 0}}
+        ] do
+      buffer = start("tail")
+      minga_replace(buffer, inserted <> "tail")
+      assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", endpoint}
+    end
+  end
+
+  test "a large whole-document edit carries the cursor through a line insertion and removal" do
+    buffer = start("above\nold")
+    replace_at(buffer, {1, 0}, 3, "edited", @minga)
+    prefix = String.duplicate("x", 262_145) <> "\n"
+    minga_replace(buffer, prefix <> "above\nedited", EditSource.user())
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {2, 6}}
+
+    minga_replace(buffer, "above\nedited", EditSource.user())
+    assert Minga.Buffer.render_snapshot(buffer, 0, 0).minga_cursor == {"task-1", {1, 6}}
+  end
+
   test "a prepared decision cannot affect another buffer or a newer revision" do
     first = start("before\nlocal\n")
     second = start("before\nlocal\n")
