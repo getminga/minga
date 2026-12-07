@@ -77,6 +77,9 @@
         },
         "tasks_drawer+minibuffer:2": {
           "rows": 28
+        },
+        "tasks_drawer+new_task": {
+          "rows": 29
         }
       }
     },

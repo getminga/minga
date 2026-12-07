@@ -112,6 +112,46 @@ defmodule MingaEditor.MinibufferDataTest do
       assert result.total_candidates == 2
     end
 
+    test "New task shows each admitted snapshot as a chip and reserves its bordered footer" do
+      snapshots = [
+        {:selection, "/p/lib/a.ex", "a.ex", "def a, do: :ok"},
+        {:buffer, "/p/notes.md", "notes.md", String.duplicate("n", 40)}
+      ]
+
+      state =
+        PromptUI.open(TestHelpers.base_state(), MingaEditor.UI.Prompt.NewTask,
+          kind: :new_task,
+          default: "Explain",
+          context: %{
+            opening: make_ref(),
+            offers: Enum.map(snapshots, &{make_ref(), &1}),
+            error: nil,
+            background: true
+          }
+        )
+
+      input = Input.from_editor_state(state)
+      result = MinibufferData.from_state(input)
+
+      assert result.prompt == "New task › "
+      assert result.input == "Explain"
+
+      assert result.context ==
+               ~s(@a.ex selection "def a, do: :ok"  @notes.md buffer "#{String.duplicate("n", 32)}"…)
+
+      assert Enum.map(result.candidates, &{&1.label, &1.annotation}) == [
+               {"Start", "↩"},
+               {"Cancel", "esc"},
+               {"@ Add context", ""}
+             ]
+
+      # Goal, chips and the key border sit above the modeline; a very short grid keeps one row.
+      assert MinibufferData.terminal_footer_rows(input, 24) == 5
+      assert MinibufferData.terminal_footer_rows(state, 24) == 5
+      assert MinibufferData.terminal_footer_rows(input, 5) == 2
+      assert MinibufferData.terminal_footer_rows(state, 5) == 2
+    end
+
     test "renders only masked graphemes from a live sensitive prompt" do
       state =
         TestHelpers.base_state()

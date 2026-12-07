@@ -18,6 +18,7 @@ const (
 	chromeGap            = 6
 	modelineHeight       = 28
 	minibufferHeight     = 34
+	newTaskHeight        = 2 * minibufferHeight
 	listingRowHeight     = 28
 	maxPickerRows        = 14
 	pickerSurfaceID      = 14
@@ -47,6 +48,7 @@ type chromeView struct {
 	actMenu                            *actMenuView
 	completion                         *completionView
 	preedit                            *gtk.Label
+	newTask                            *gtk.Box
 	modeline                           *gtk.Box
 	modelineOwner                      inputTarget
 	hover                              *gtk.Box
@@ -128,6 +130,7 @@ func (f *frontend) publishChrome() {
 	}
 	ui.widgets = kept
 	ui.preedit = nil
+	ui.newTask = nil
 	if !keepModeline {
 		if ui.modeline != nil {
 			f.modelineLayer.Remove(ui.modeline)
@@ -321,21 +324,13 @@ func (f *frontend) showMinibuffer(mini protocol.Minibuffer) {
 		f.showReviewConfirmation(mini)
 		return
 	}
+	if newTaskPrompt(mini) {
+		f.showNewTask(mini)
+		return
+	}
 	bar := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
 	bar.AddCSSClass("minga-popover")
-	text := label(mini.Prompt + mini.Input)
-	if mini.CursorPos != 0xffff {
-		runes := []rune(mini.Input)
-		cursor := min(int(mini.CursorPos), len(runes))
-		text.SetMarkup(markup(mini.Prompt+string(runes[:cursor])) + "<u>│</u>" + markup(string(runes[cursor:])))
-	}
-	text.SetHExpand(true)
-	text.SetMarginStart(chromeInset)
-	bar.Append(text)
-	if f.owner().Responder != pickerQueryResponder {
-		f.chromeView.preedit = label(f.input.preedit)
-		bar.Append(f.chromeView.preedit)
-	}
+	f.appendMiniInput(bar, mini)
 	if mini.Context != "" {
 		bar.Append(label(mini.Context))
 	}
@@ -363,6 +358,67 @@ func (f *frontend) showMinibuffer(mini protocol.Minibuffer) {
 		list.Append(button)
 	}
 	f.place(list, 0, max(0, y-fit*listingRowHeight), min(520, f.width), fit*listingRowHeight)
+}
+
+// appendMiniInput draws the committed question and input with its one caret, then the live preedit.
+func (f *frontend) appendMiniInput(bar *gtk.Box, mini protocol.Minibuffer) *gtk.Label {
+	text := label(mini.Prompt + mini.Input)
+	if mini.CursorPos != 0xffff {
+		runes := []rune(mini.Input)
+		cursor := min(int(mini.CursorPos), len(runes))
+		text.SetMarkup(markup(mini.Prompt+string(runes[:cursor])) + "<u>│</u>" + markup(string(runes[cursor:])))
+	}
+	text.SetHExpand(true)
+	text.SetMarginStart(chromeInset)
+	bar.Append(text)
+	if f.owner().Responder != pickerQueryResponder {
+		f.chromeView.preedit = label(f.input.preedit)
+		bar.Append(f.chromeView.preedit)
+	}
+	return text
+}
+
+// newTaskPrompt recognizes the New task offer by its exact first action.
+func newTaskPrompt(mini protocol.Minibuffer) bool {
+	return mini.Visible && mini.Mode == 10 && len(mini.Items) > 0 && mini.Items[0].ID == "Start"
+}
+
+// newTaskControlOrder is the board's reading order for the New task controls.
+var newTaskControlOrder = []string{"Context", "Start", "Cancel"}
+
+// showNewTask puts the goal first, then the attached context and its controls on the row below.
+func (f *frontend) showNewTask(mini protocol.Minibuffer) {
+	panel := gtk.NewBox(gtk.OrientationVertical, 0)
+	panel.AddCSSClass("minga-popover")
+	goal := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+	goal.SetSizeRequest(-1, minibufferHeight)
+	goal.SetMarginEnd(chromeInset)
+	field := f.appendMiniInput(goal, mini)
+	nativeAccessibleName(field, mini.Prompt+mini.Input)
+	panel.Append(goal)
+	controls := gtk.NewBox(gtk.OrientationHorizontal, chromeGap)
+	controls.SetSizeRequest(-1, minibufferHeight)
+	inset(controls)
+	context := label(mini.Context)
+	context.SetHExpand(true)
+	context.AddCSSClass("muted")
+	context.SetTooltipText(mini.Context)
+	nativeAccessibleName(context, "Attached context: "+mini.Context)
+	controls.Append(context)
+	for _, id := range newTaskControlOrder {
+		for _, item := range mini.Items {
+			if item.ID != id {
+				continue
+			}
+			// Key first, as the board writes it: "↩ Start", "esc Cancel".
+			button := actionButton(strings.TrimSpace(item.Annotation+" "+item.Label), item.Description, func() { f.activateMiniItem(mini.Generation, item.ID) })
+			button.AddCSSClass("minga-choice")
+			controls.Append(button)
+		}
+	}
+	panel.Append(controls)
+	f.chromeView.newTask = panel
+	f.place(panel, 0, max(0, f.height-newTaskHeight), f.width, newTaskHeight)
 }
 
 func minibufferStart(count, selected, fit int) int {

@@ -218,21 +218,23 @@ defmodule MingaEditor.State.Prompt do
 
   def render_snapshot(%__MODULE__{context: nil} = prompt), do: prompt
   def render_snapshot(%__MODULE__{} = prompt), do: %{prompt | context: nil}
-  @doc "Returns only the bounded display preview, never the captured snapshots."
+
+  @doc """
+  Returns only the bounded display preview, never the captured snapshots.
+
+  Each admitted snapshot is one `@file kind "preview"` chip, named by its file, in the order Start sends them, so the prompt shows exactly what the task will receive.
+  """
   @spec task_context_summary(map()) :: String.t()
   def task_context_summary(%{summary: summary}), do: summary
   def task_context_summary(%{offers: [], error: nil}), do: "No context attached"
   def task_context_summary(%{offers: [], error: error}), do: String.byte_slice(error, 0, 512)
 
   def task_context_summary(%{offers: offers}) do
-    prefix = if length(offers) > 1, do: "#{length(offers)} snapshots · ", else: ""
-
-    offers
-    |> Enum.reduce_while(prefix, fn {_, {kind, _source, label, text}}, acc ->
-      preview = String.byte_slice(text, 0, 80)
+    Enum.reduce_while(offers, "", fn {_, {kind, _source, label, text}}, acc ->
+      preview = String.slice(text, 0, 32)
       suffix = if byte_size(preview) < byte_size(text), do: "…", else: ""
-      separator = if acc == prefix, do: "", else: " · "
-      next = acc <> separator <> "#{label}: #{inspect(preview)}#{suffix} (#{kind} snapshot)"
+      separator = if acc == "", do: "", else: "  "
+      next = acc <> separator <> "@#{label} #{kind} #{inspect(preview)}#{suffix}"
       if byte_size(next) >= 512, do: {:halt, String.byte_slice(next, 0, 512)}, else: {:cont, next}
     end)
   end

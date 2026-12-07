@@ -26,8 +26,8 @@ func (m Model) footerRows() int {
 		if m.framedReviewConfirmation(mini) {
 			return 4
 		}
-		if newTaskPrompt(mini) && m.height >= 5 {
-			return 4
+		if m.framedNewTask(mini) {
+			return 5
 		}
 		return 2
 	}
@@ -79,7 +79,7 @@ func (m Model) footerLines() []string {
 		if m.framedReviewConfirmation(mini) {
 			return append(m.renderReviewConfirmation(mini), lines...)
 		}
-		if newTaskPrompt(mini) && m.height >= 5 {
+		if m.framedNewTask(mini) {
 			return append(m.renderNewTaskPrompt(mini), lines...)
 		}
 		lines = append(lines, m.renderMinibuffer(mini))

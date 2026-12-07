@@ -1078,6 +1078,9 @@ func (m Model) View() tea.View {
 	if m.outputDrawerFocused() {
 		return view
 	}
+	if m.newTaskOwnsCaret() {
+		return view // The goal paints the only caret; the covered source keeps none.
+	}
 	if _, focused := m.focusedSubagentPeek(); focused {
 		return view
 	}

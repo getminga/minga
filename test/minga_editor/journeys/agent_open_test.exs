@@ -230,6 +230,43 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert editor_state(ctx).conversations == %{}
   end
 
+  test "New task shows each admitted snapshot as a chip and Start sends only the ones still shown",
+       %{tmp_dir: dir} do
+    ctx = open_editor(dir)
+    send_keys_sync(ctx, "iUNSAVED<Esc>0vllllll<SPC>anExplain@")
+    choose_attachment(ctx, &(&1.label == "Attach current buffer"))
+
+    {:prompt, %{prompt_ui: attached}} = editor_state(ctx).shell_runtime.state.modal
+
+    assert [{selection, {:selection, _, _, "UNSAVED"}}, {buffer, {:buffer, _, _, buffer_text}}] =
+             attached.context.offers
+
+    shown = MingaEditor.MinibufferData.from_state(editor_state(ctx))
+
+    assert shown.context ==
+             ~s(@journey.txt selection "UNSAVED"  @journey.txt buffer #{inspect(String.slice(buffer_text, 0, 32))}…)
+
+    opening = attached.context.opening
+    send_keys_sync(ctx, "@")
+    await_picker_fetch(ctx)
+    choose_attachment(ctx, &match?({:page, {:new_task, ^opening}, {^buffer, 0, []}}, &1.id))
+    choose_attachment(ctx, &match?({:confirm_remove, _, ^buffer}, &1.id))
+    choose_attachment(ctx, &match?({:remove, _, ^buffer}, &1.id))
+
+    {:prompt, %{prompt_ui: removed}} = editor_state(ctx).shell_runtime.state.modal
+    assert removed.text == "Explain"
+    assert [{^selection, selection_snapshot}] = removed.context.offers
+
+    assert MingaEditor.MinibufferData.from_state(editor_state(ctx)).context ==
+             ~s(@journey.txt selection "UNSAVED")
+
+    submit_new_task(ctx)
+    await_conversation(ctx, title: "Explain")
+    # Start hands the session exactly the snapshots the chips showed, not the removed one.
+    assert [%{work: {:attached_task, "Explain", _, [^selection_snapshot]}}] =
+             Map.values(editor_state(ctx).agent_connection.session_follow_ups)
+  end
+
   test "New Task chooser, file and diagnostic destinations keep captured bytes out of renderer and crash status",
        %{tmp_dir: dir} do
     alias Minga.Diagnostics
