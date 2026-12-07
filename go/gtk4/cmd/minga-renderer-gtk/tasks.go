@@ -17,9 +17,6 @@ import (
 	"github.com/getminga/minga/go/internal/tasks"
 )
 
-// stateWireNeedsYou is the design-token wire byte of Needs you, which indexes tasksPalette.states.
-const stateWireNeedsYou = 2
-
 const (
 	tasksHeaderHeight  = 2 * listingRowHeight
 	tasksSelectionEdge = 3
@@ -74,15 +71,16 @@ type tasksView struct {
 }
 
 type tasksPalette struct {
-	states                [7]uint32
-	added, deleted, muted uint32
+	states                          [7]uint32
+	needsYou, added, deleted, muted uint32
 }
 
 func (f *frontend) tasksColors() tasksPalette {
 	fg := f.fixtureColor(themePopupFG, 0xe5e5e5)
 	p := tasksPalette{
 		added: f.fixtureColor(themeGitAdded, fg), deleted: f.fixtureColor(themeGitDeleted, fg),
-		muted: f.fixtureColor(byte(generated.ColorRoleTextMuted), fg),
+		muted:    f.fixtureColor(byte(generated.ColorRoleTextMuted), fg),
+		needsYou: f.fixtureColor(byte(generated.StateNeedsYou.Token().Role), fg),
 	}
 	for wire := byte(1); wire <= 6; wire++ {
 		state, _ := generated.SpineStateFromWire(wire)
@@ -326,7 +324,7 @@ func (ui *tasksView) update(f *frontend, drawer generated.GuiTasksDrawerFields, 
 		prompt := tasksWrappedLabel(drawer.Prompt)
 		prompt.AddCSSClass("heading")
 		// The question takes the needs-you colour role, as on the board and the other frontends.
-		prompt.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", palette.states[stateWireNeedsYou], markup(drawer.Prompt)))
+		prompt.SetMarkup(fmt.Sprintf("<span foreground=\"#%06x\">%s</span>", palette.needsYou, markup(drawer.Prompt)))
 		prompt.SetMarginStart(chromeInset)
 		prompt.SetMarginEnd(chromeInset)
 		ui.promptViewport.SetChild(prompt)
@@ -715,21 +713,13 @@ func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
 		if text == "" {
 			text = " "
 		}
-		gutter := ""
-		if numberWidth > 0 {
-			number := ""
-			if line.Number != 0 {
-				number = strconv.FormatUint(uint64(line.Number), 10)
-			}
-			gutter = fmt.Sprintf("<span foreground=\"#%06x\">%s</span> ", ui.palette.muted, markup(fmt.Sprintf("%*s", numberWidth, number)))
-		}
-		l := label(text)
-		if drawer.View != tasks.DiffView {
-			l = tasksWrappedLabel(text)
+		l := tasksWrappedLabel(text)
+		if drawer.View == tasks.DiffView {
+			// A changed line is code, so it breaks at any character and never hides its tail behind an ellipsis.
+			l.SetWrapMode(pango.WrapChar)
+		} else {
 			l.SetSelectable(true)
 		}
-		l.SetMarginStart(chromeInset)
-		l.SetMarginEnd(chromeInset)
 		color := ""
 		if drawer.View == tasks.DiffView {
 			switch {
@@ -741,11 +731,31 @@ func (ui *tasksView) showDocument(drawer generated.GuiTasksDrawerFields) {
 				l.AddCSSClass("muted")
 			}
 		}
-		l.SetMarkup("<span font_family=\"monospace\">" + gutter + "<span" + color + ">" + markup(text) + "</span></span>")
+		l.SetMarkup("<span font_family=\"monospace\"" + color + ">" + markup(text) + "</span>")
 		if line.Number != 0 {
 			nativeAccessibleName(l, fmt.Sprintf("line %d %s", line.Number, text))
 		}
-		ui.body.Append(l)
+		if numberWidth == 0 {
+			l.SetMarginStart(chromeInset)
+			l.SetMarginEnd(chromeInset)
+			ui.body.Append(l)
+			continue
+		}
+		// The number sits in its own column, so a wrapped line continues under a blank gutter.
+		number := ""
+		if line.Number != 0 {
+			number = strconv.FormatUint(uint64(line.Number), 10)
+		}
+		gutter := label("")
+		gutter.SetEllipsize(pango.EllipsizeNone)
+		gutter.SetVAlign(gtk.AlignStart)
+		gutter.SetMarkup(fmt.Sprintf("<span font_family=\"monospace\" foreground=\"#%06x\">%s </span>", ui.palette.muted, markup(fmt.Sprintf("%*s", numberWidth, number))))
+		row := gtk.NewBox(gtk.OrientationHorizontal, 0)
+		row.SetMarginStart(chromeInset)
+		row.SetMarginEnd(chromeInset)
+		row.Append(gutter)
+		row.Append(l)
+		ui.body.Append(row)
 	}
 }
 

@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"testing"
 
+	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/getminga/minga/go/internal/generated"
 	"github.com/getminga/minga/go/internal/protocol"
@@ -270,5 +272,62 @@ func TestTasksDiffHeaderRequiresExactPaintedOffer(t *testing.T) {
 		if tasksHintAction(drawer, key) != nil {
 			t.Fatalf("pending Stop prompt cannot offer %q", key)
 		}
+	}
+}
+
+// A changed line wider than the compact drawer wraps under a blank gutter; none of it is ellipsized or scrolled out of the clip.
+func TestNativeTasksApprovalDiffWrapsWideLines(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	long := "+    assert {:error, :usage_limit_reached} = UsageLimit.check(session, provider: :anthropic, window: :five_hours, now: now)"
+	app := gtk.NewApplication("dev.mingacode.TasksDiffWrapTest", gio.ApplicationNonUnique)
+	completed := false
+	app.ConnectActivate(func() {
+		f := newFrontend(app, func([]byte) bool { return true }, app.Quit)
+		f.scene.chrome = map[byte]protocol.ChromePayload{generated.OPGuiTasksDrawer: {TasksDrawer: generated.GuiTasksDrawerFields{
+			Visible: 1, Focused: 1, View: tasks.DiffView, KeyOffer: 7,
+			ViewTitle: "◉ Needs you · Fix usage limits\nwants to create test/usage_limit_test.exs +1 -0\nnew file · 1 lines",
+			ViewLines: []generated.TasksDrawerLine{{Text: "+defmodule UsageLimitTest do", Number: 7}, {Text: long, Number: 8}},
+			Counts:    []generated.TasksDrawerCount{{State: 2, Count: 1}},
+			Prompt:    "Create test/usage_limit_test.exs?",
+		}}}
+		modelinePresentAt(f, 480)
+		var text *gtk.Label
+		modelineAfterFrame(t, app, f, "compact approval diff", func() bool {
+			ui := f.chromeView.tasks
+			if ui == nil || !ui.panel.Mapped() || f.width > 480 {
+				return false
+			}
+			text = nil
+			for row := ui.body.FirstChild(); row != nil; row = gtk.BaseWidget(row).NextSibling() {
+				for child := gtk.BaseWidget(row).FirstChild(); child != nil; child = gtk.BaseWidget(child).NextSibling() {
+					if l, ok := child.(*gtk.Label); ok && l.Text() == long {
+						text = l
+					}
+				}
+			}
+			return text != nil && text.Mapped()
+		}, func() {
+			defer app.Quit()
+			completed = true
+			ui := f.chromeView.tasks
+			if text.Layout().IsEllipsized() || text.Layout().LineCount() < 2 {
+				t.Fatalf("a %d-column line must wrap whole at %d px; ellipsized %v, %d lines", len(long), f.width, text.Layout().IsEllipsized(), text.Layout().LineCount())
+			}
+			bounds, ok := text.ComputeBounds(ui.scroll)
+			x, _ := text.LayoutOffsets()
+			width, height := text.Layout().PixelSize()
+			if !ok || bounds.X()+float32(x) < 0 || bounds.X()+float32(x+width) > float32(ui.scroll.Width()) {
+				t.Fatalf("wrapped line %v+%d wide %d leaves the %d px clip", bounds, x, width, ui.scroll.Width())
+			}
+			gutter, ok := gtk.BaseWidget(text).PrevSibling().(*gtk.Label)
+			if !ok || strings.TrimSpace(gutter.Text()) != "8" || gutter.Layout().LineCount() != 1 || height <= gutter.Height() {
+				t.Fatal("the number must stay one row in its own column, so continuation rows sit under a blank gutter")
+			}
+		})
+	})
+	if code := app.Run(nil); code != 0 || !completed {
+		t.Fatalf("native fixture exit %d, completed %v", code, completed)
 	}
 }

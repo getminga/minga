@@ -320,15 +320,32 @@ func (m Model) tasksDrawerViewLines(drawer generated.GuiTasksDrawerFields, width
 				style = base.Foreground(p.Muted())
 			}
 		}
-		gutter := ""
+		if drawer.View != tasks.DiffView {
+			lines = append(lines, padTo(inset+style.Render(clipText(text, budget)), width, base))
+			continue
+		}
+		// A diff line is the decision's evidence, so it wraps onto continuation rows under a blank gutter rather
+		// than being cut where a cut line would look complete.
+		gutter, blank := "", ""
 		if numberWidth > 0 {
 			number := ""
 			if line.Number != 0 {
 				number = strconv.FormatUint(uint64(line.Number), 10)
 			}
 			gutter = muted.Render(strings.Repeat(" ", numberWidth-len(number))+number) + base.Render(" ")
+			blank = base.Render(strings.Repeat(" ", lipgloss.Width(gutter)))
 		}
-		lines = append(lines, padTo(inset+gutter+style.Render(clipText(text, max(budget-lipgloss.Width(gutter), 1))), width, base))
+		room := max(budget-lipgloss.Width(gutter), 1)
+		for index, part := range strings.Split(ansi.Hardwrap(text, room, true), "\n") {
+			if len(lines) >= height {
+				break
+			}
+			lead := gutter
+			if index > 0 {
+				lead = blank
+			}
+			lines = append(lines, padTo(inset+lead+style.Render(part), width, base))
+		}
 	}
 	return lines
 }

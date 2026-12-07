@@ -779,3 +779,30 @@ func TestTasksApprovalQuestionTooTallForTheDrawerAuthorizesNoKeys(t *testing.T) 
 		t.Fatal("a question cut short by the drawer must not witness a decision")
 	}
 }
+
+// A diff line wider than the compact drawer wraps under a blank gutter, so every character of the evidence is on screen.
+func TestTasksApprovalDiffWrapsLinesWiderThanTheCompactDrawer(t *testing.T) {
+	model := New(80, 24, nil)
+	long := `+      error = %{status: 429, body: %{"error" => %{"type" => "usage_limit_reached"}}} # END`
+	drawer := generated.GuiTasksDrawerFields{
+		Visible: 1, Focused: 1, View: tasks.DiffView, KeyOffer: 3, ViewTitle: "◉ Needs you · Add tests",
+		ViewLines: []generated.TasksDrawerLine{{Text: long, Number: 8}, {Text: "+    end", Number: 9}},
+		Prompt:    "Create a_test.exs?",
+	}
+	lines := model.tasksDrawerViewLines(drawer, 78, 10)
+	var text []string
+	for _, line := range lines {
+		stripped := ansi.Strip(line)
+		if ansi.StringWidth(stripped) != 78 {
+			t.Fatalf("every row fills the drawer: %q", stripped)
+		}
+		text = append(text, stripped)
+	}
+	if !strings.HasPrefix(text[1], " 8 +") || !strings.HasPrefix(text[2], "   ") || strings.TrimSpace(text[2]) == "" || !strings.HasPrefix(text[3], " 9 +") {
+		t.Fatalf("a wrapped line continues under a blank gutter before the next numbered line:\n%s", strings.Join(text, "\n"))
+	}
+	shown := strings.TrimRight(text[1][len(" 8 "):], " ") + strings.TrimSpace(text[2])
+	if shown != long {
+		t.Fatalf("every character of the wide line is on screen: %q", shown)
+	}
+}
