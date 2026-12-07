@@ -515,7 +515,6 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   @typep action_context ::
            {RetainedOutputTarget.scope() | nil, TranscriptSourceTarget.scope() | nil, String.t()}
-           | nil
   @spec to_core_message({pos_integer(), term()}, action_context()) :: {pos_integer(), term()}
   defp to_core_message({id, {:tool_call, %ToolCall{} = tc}}, scope),
     do: {id, {:tool_call, tool_call_view(tc, scope, id)}}
@@ -543,7 +542,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   @spec tool_call_view(ToolCall.t(), action_context(), pos_integer()) :: ToolCallView.t()
   defp tool_call_view(%ToolCall{} = tc, context, id) do
-    {scope, source_scope, hint} = context || {nil, nil, ""}
+    {scope, source_scope, hint} = context
     recovery = MingaEditor.Agent.FolderRecovery.offer(scope, id, tc)
     preview = tc.preview || ToolApproval.build_transcript_preview(tc.name, tc.args)
     status = tool_call_status(tc)
