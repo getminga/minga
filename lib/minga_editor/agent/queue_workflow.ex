@@ -549,6 +549,10 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   defp refusal(:draft_attachments_changed),
     do: "Draft attachments changed. Reload the saved attachments before recalling the message."
 
+  defp refusal(:queued_images_not_recallable),
+    do:
+      "This message has images, which can't come back into the composer. It remains queued and sends with them."
+
   defp refusal(:queue_content_not_recallable),
     do: "This message cannot be moved into the composer. It remains queued."
 

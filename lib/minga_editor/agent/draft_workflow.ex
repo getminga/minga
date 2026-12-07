@@ -508,16 +508,43 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp capture_images(
          state,
          %UIState{
-           draft_save: %DraftSave{target: target, buffer: buffer} = save,
+           draft_save: %DraftSave{buffer: buffer},
            panel: %{prompt_buffer: buffer}
          } = ui,
          owner,
          images,
          %{buffer: buffer} = attempt
        ) do
+    case UIState.reserve_draft_images(ui, length(images)) do
+      {object_ids, reserved} ->
+        request_images(state, reserved, owner, images, attempt, object_ids)
+
+      :exhausted ->
+        {{:images_not_attached, files(images), :exhausted}, ui}
+    end
+  end
+
+  defp capture_images(_state, ui, _owner, images, _attempt),
+    do: {{:images_not_attached, files(images), :not_ready}, ui}
+
+  @spec request_images(
+          State.t(),
+          UIState.t(),
+          Conversation.id(),
+          [MingaAgent.ImageInput.image(), ...],
+          ImageAttach.attempt(),
+          [MingaAgent.DraftImages.object_id()]
+        ) :: {term(), UIState.t()}
+  defp request_images(
+         state,
+         %UIState{draft_save: %DraftSave{target: target, buffer: buffer} = save} = ui,
+         owner,
+         images,
+         attempt,
+         object_ids
+       ) do
     ref = make_ref()
     marker = Buffer.inspection_marker(buffer)
-    {object_ids, ui} = UIState.reserve_draft_images(ui, length(images))
     numbers = MingaAgent.DraftImages.upcoming_numbers(ui.panel.draft_images, length(images))
 
     entries =
@@ -554,16 +581,20 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     else
       # Another write of this draft is in flight, such as the save after typing: the
       # images wait for it rather than being refused, since a drop often follows typing.
-      :pending -> {:unchanged, UIState.hold_image_attach(ui, ImageAttach.held(attempt, images))}
-      {:error, :private_input} -> {{:images_not_attached, files, :private}, ui}
-      _not_ready -> {{:images_not_attached, files, :not_ready}, ui}
+      :pending ->
+        if DraftSave.busy?(save),
+          do: {:unchanged, UIState.hold_image_attach(ui, ImageAttach.held(attempt, images))},
+          else: {{:images_not_attached, files, :not_ready}, ui}
+
+      {:error, :private_input} ->
+        {{:images_not_attached, files, :private}, ui}
+
+      _not_ready ->
+        {{:images_not_attached, files, :not_ready}, ui}
     end
   catch
     :exit, _reason -> {{:images_not_attached, files(images), :not_ready}, ui}
   end
-
-  defp capture_images(_state, ui, _owner, images, _attempt),
-    do: {{:images_not_attached, files(images), :not_ready}, ui}
 
   @doc "Removes only the identified captured revision from the still-bound composer."
   @spec remove_attachment(
@@ -1704,15 +1735,18 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     end)
   end
 
-  # Held image attaches run again once the draft is ready, in order; one that finds
-  # the draft busy again is held again behind the others.
+  # Held image attaches run again once no write of the draft is out, in order. One
+  # that finds the draft busy again is held again; one that finds it unable to take
+  # attachments (blocked, say) is refused and recorded like any other refusal.
   @spec release_held_images({term(), UIState.t()}) :: {term(), UIState.t()}
-  defp release_held_images(
-         {outcome, %UIState{draft_save: %DraftSave{request: {:ready, _, _}}} = ui}
-       ) do
-    {held, ui} = UIState.take_held_image_attaches(ui)
-    for {attempt, results} <- held, do: send(self(), {:composer_images_read, attempt, results})
-    {outcome, ui}
+  defp release_held_images({outcome, %UIState{draft_save: %DraftSave{} = save} = ui} = result) do
+    if DraftSave.busy?(save) do
+      result
+    else
+      {held, ui} = UIState.take_held_image_attaches(ui)
+      for {attempt, results} <- held, do: send(self(), {:composer_images_read, attempt, results})
+      {outcome, ui}
+    end
   end
 
   defp release_held_images(result), do: result

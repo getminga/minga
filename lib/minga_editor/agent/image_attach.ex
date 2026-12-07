@@ -386,7 +386,10 @@ defmodule MingaEditor.Agent.ImageAttach do
   end
 
   @doc "Writes the `*Messages*` lines for files that could not be stored and returns the modeline notice."
-  @spec record_not_attached([%{path: String.t()}, ...], :not_saved | :private | :not_ready) ::
+  @spec record_not_attached(
+          [%{path: String.t()}, ...],
+          :not_saved | :private | :not_ready | :exhausted
+        ) ::
           String.t()
   def record_not_attached(files, reason) do
     why = not_attached_reason(reason)
@@ -401,9 +404,12 @@ defmodule MingaEditor.Agent.ImageAttach do
     end
   end
 
-  @spec not_attached_reason(:not_saved | :private | :not_ready) :: String.t()
+  @spec not_attached_reason(:not_saved | :private | :not_ready | :exhausted) :: String.t()
   defp not_attached_reason(:not_saved), do: "the draft could not be saved. Try again"
   defp not_attached_reason(:private), do: "images cannot be attached to credential input"
+
+  defp not_attached_reason(:exhausted),
+    do: "this conversation has attached as many images as it can. Start a new conversation"
 
   defp not_attached_reason(:not_ready),
     do: "the composer is not ready to save attachments. Try again in a moment"

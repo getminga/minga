@@ -120,4 +120,11 @@ defmodule MingaAgent.DraftImagesTest do
       assert DraftSnapshot.encode(draft) == {:ok, old}
     end
   end
+
+  test "reserving past the last object id answers :exhausted instead of raising" do
+    near_end = %DraftImages{next_object_id: 0xFFFD}
+    assert {[0xFFFD], used} = DraftImages.reserve(near_end, 1)
+    assert DraftImages.reserve(used, 1) == :exhausted
+    assert DraftImages.reserve(near_end, 2) == :exhausted
+  end
 end

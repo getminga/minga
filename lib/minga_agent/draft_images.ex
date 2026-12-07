@@ -6,7 +6,7 @@ defmodule MingaAgent.DraftImages do
 
   An image is in the message exactly when its marker is in the text. The table only grows until the draft is sent or cleared, so deleting a marker, undoing that delete or putting it back needs no bookkeeping here. A marker whose object is not in the table (from an old register, say) is shown as plain text and dropped on send.
 
-  `object_id` and the display number are separate: object ids are never reused while the editor runs, so an old marker can never point at a newer image, and numbers start again at 1 in each draft.
+  `object_id` and the display number are separate. Object ids are never reused within one conversation's composer, so an old marker from that composer never points at a newer image, and numbers start again at 1 in each draft. Each conversation counts its own ids, so a marker yanked in one conversation and put in another can stand for a different image there; the label it shows is the image that would be sent.
   """
 
   alias MingaAgent.Tool.Output.Reference
@@ -83,12 +83,14 @@ defmodule MingaAgent.DraftImages do
   @spec strip(String.t()) :: String.t()
   def strip(text) when is_binary(text), do: Regex.replace(@marker_pattern, text, "")
 
-  @doc "Takes `count` fresh object ids. Ids are used up even if the attach that took them fails."
-  @spec reserve(t(), pos_integer()) :: {[object_id()], t()}
+  @doc "Takes `count` fresh object ids, or answers `:exhausted` when the conversation has used them all. Ids are used up even if the attach that took them fails."
+  @spec reserve(t(), pos_integer()) :: {[object_id()], t()} | :exhausted
   def reserve(%__MODULE__{next_object_id: next} = images, count)
       when is_integer(count) and count > 0 and next + count - 1 <= @max_object_id do
     {Enum.to_list(next..(next + count - 1)), %{images | next_object_id: next + count}}
   end
+
+  def reserve(%__MODULE__{}, count) when is_integer(count) and count > 0, do: :exhausted
 
   @doc "Returns the numbers the next `count` images would get, without using them up."
   @spec upcoming_numbers(t(), pos_integer()) :: [pos_integer()]

@@ -477,6 +477,28 @@ defmodule MingaEditor.Agent.DraftSave do
 
   def begin_attachment(%__MODULE__{}, _ref, _marker), do: :pending
 
+  @doc """
+  True while a write of this draft is out and its answer will come back: a load, save, recall, queue, attachment, removal or submission, or a send that carries attachments. Work that waits for the draft can wait on these; any other state (ready, blocked, failed to load) will not change by itself.
+  """
+  @spec busy?(t()) :: boolean()
+  def busy?(%__MODULE__{sending: {_, _}, attachments: [_ | _]}), do: true
+
+  def busy?(%__MODULE__{request: request}) when is_tuple(request),
+    do:
+      elem(request, 0) in [
+        :loading,
+        :saving,
+        :recalling,
+        :queueing,
+        :reloading_recall,
+        :attaching,
+        :removing,
+        :submitting,
+        :checking_submission
+      ]
+
+  def busy?(%__MODULE__{}), do: false
+
   @doc "Stages removal of an exact displayed snapshot without removing it before the write succeeds."
   @spec begin_removal(t(), reference(), marker(), DraftAttachment.identity()) ::
           {:ok, revision(), t(), [DraftSnapshot.attachment()]} | :missing | :pending

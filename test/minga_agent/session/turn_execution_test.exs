@@ -1002,6 +1002,28 @@ defmodule MingaAgent.Session.TurnExecutionTest do
   end
 
   describe "recalling one queued input" do
+    test "a queued message with images stays queued, because its images cannot come back into the composer" do
+      content = [
+        ReqLLM.Message.ContentPart.text("look [Image 1]"),
+        ReqLLM.Message.ContentPart.image(<<0x89, "PNG">>, "image/png"),
+        ReqLLM.Message.ContentPart.text(" ")
+      ]
+
+      {:queued, queued} =
+        TurnExecution.admit_prompt(
+          state(:exec, :thinking),
+          :follow_up,
+          content,
+          "look [Image 1] "
+        )
+
+      assert TurnExecution.recall_queued_input(queued, {1, 1}, nil) ==
+               {:error, :queued_images_not_recallable}
+
+      assert TurnExecution.recall_draft(queued, nil) == {:error, :queued_images_not_recallable}
+      assert [_] = queue_texts(queued, :follow_up)
+    end
+
     for kind <- [:steering, :follow_up] do
       test "a pending #{kind} input moves into the draft, before what is already typed, and leaves the queue" do
         kind = unquote(kind)

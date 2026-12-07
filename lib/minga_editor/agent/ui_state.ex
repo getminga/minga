@@ -330,10 +330,13 @@ defmodule MingaEditor.Agent.UIState do
   end
 
   @doc "Takes fresh object ids for images about to be attached. They are used up even if the attach fails."
-  @spec reserve_draft_images(t(), pos_integer()) :: {[MingaAgent.DraftImages.object_id()], t()}
+  @spec reserve_draft_images(t(), pos_integer()) ::
+          {[MingaAgent.DraftImages.object_id()], t()} | :exhausted
   def reserve_draft_images(%__MODULE__{panel: panel} = state, count) do
-    {ids, images} = MingaAgent.DraftImages.reserve(panel.draft_images, count)
-    {ids, %{state | panel: %{panel | draft_images: images}}}
+    case MingaAgent.DraftImages.reserve(panel.draft_images, count) do
+      {ids, images} -> {ids, %{state | panel: %{panel | draft_images: images}}}
+      :exhausted -> :exhausted
+    end
   end
 
   @doc "Adds images the session stored for this draft."
