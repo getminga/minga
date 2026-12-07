@@ -152,7 +152,7 @@ defmodule Minga.Test.Storyboard.QuestionProvider do
       model_resolver_opts:
         ModelSelectionFixture.resolver_opts(display_name: "Offline clarification"),
       credential_opts: [env: %{"OPENAI_API_KEY" => "fixture-openai-key"}],
-      config: %MingaAgent.Config{compaction_threshold: nil, tool_approval: :none},
+      config: %MingaAgent.Config{tool_approval: :none},
       skip_api_key_env: true,
       max_retries: 0,
       llm_client: fn model, messages, _opts -> respond(model, messages, questions) end

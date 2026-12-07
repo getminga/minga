@@ -66,6 +66,38 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     end
   end
 
+  test "the model receives the broken rule instead of an opaque invalid_question error",
+       context do
+    arguments = %{
+      "questions" => [
+        %{
+          "header" => "Output",
+          "prompt" => "Which output?",
+          "options" => [
+            %{"label" => "A", "recommended" => true},
+            %{"label" => "B", "recommended" => true}
+          ]
+        }
+      ]
+    }
+
+    session =
+      start_session(context,
+        questions?: true,
+        tool_calls: [{"ask_user", arguments, "invalid-question"}]
+      )
+
+    assert :ok = Session.send_prompt(session, "Clarify")
+    assert_receive {:transport_request, 2, messages, _}, @timeout
+
+    assert [%{tool_call_id: "invalid-question"} = result] =
+             Enum.filter(messages, &(&1.role == :tool))
+
+    assert Enum.map_join(result.content, "", & &1.text) =~ "at most one recommended option"
+    refute_receive {:agent_event, ^session, {:question_requested, _, _}}, 0
+    assert Session.pending_question(session) == nil
+  end
+
   for {response, event, outcome} <- [
         {
           {:answers, [%{choices: [0], text: ""}, nil]},

@@ -354,6 +354,7 @@ When Minga asks a question, the card above the composer takes keys whenever the 
 | `⌘↩` | Send every answer from anywhere in the card, the macOS alias of `↩` on Submit, as in the composer |
 | `n` | Don't answer: Minga is told you declined and carries on |
 | `esc` | Later: focus goes to the composer; the question stays pending in the modeline and the tasks drawer |
+| `q` | Close the conversation and return to the file; the question stays pending |
 
 In the typed answer, typing edits and the readline keys work as in every prompt; `↩` keeps the answer (and sends it with one question), `esc` returns to the options and keeps the text, and `Tab` / `⇧Tab` still move between questions. `y` is not bound: a question is not a yes or no, so the yes and no keys stay with approvals, except `n`, which declines here as it denies there.
 

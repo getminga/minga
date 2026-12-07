@@ -141,49 +141,65 @@ defmodule MingaAgent.QuestionTest do
   end
 
   test "malformed or oversized questions are refused before display" do
-    for arguments <- [
-          %{},
-          %{"questions" => []},
-          %{"questions" => List.duplicate(item(), 5)},
-          %{"questions" => [item()], "prompt" => "Mixed"},
-          %{"questions" => [item()], "choices" => []},
-          %{"prompt" => "Extra", "extra" => true},
-          %{"questions" => [Map.delete(item(), "header")]},
-          %{"questions" => [item(%{"header" => "line\nbreak"})]},
-          %{"questions" => [item(%{"prompt" => "\0"})]},
-          %{"questions" => [item(%{"multi_select" => "true"})]},
-          %{"questions" => [item(%{"extra" => true})]},
-          %{"questions" => [Map.delete(item(), "options")]},
-          %{"questions" => [item(%{"options" => []})]},
-          %{"questions" => [item(%{"options" => [%{"label" => "Only"}]})]},
-          %{"questions" => [item(%{"options" => [%{"label" => "A", "description" => <<255>>}]})]},
-          %{"questions" => [item(%{"options" => [%{"label" => "A", "recommended" => "yes"}]})]},
-          %{"questions" => [item(%{"options" => [%{"label" => "A\nB"}]})]},
-          %{"questions" => [item(%{"options" => [%{"label" => String.duplicate("á", 129)}]})]},
-          %{
-            "questions" => [
-              item(%{"options" => Enum.map(1..9, &%{"label" => Integer.to_string(&1)})})
-            ]
-          },
-          %{
-            "questions" => [
-              item(%{
-                "options" => [%{"label" => "A"}, %{"label" => "A", "description" => "Different"}]
-              })
-            ]
-          },
-          %{
-            "questions" => [
-              item(%{
-                "options" => [
-                  %{"label" => "A", "recommended" => true},
-                  %{"label" => "B", "recommended" => true}
-                ]
-              })
-            ]
-          }
+    for {arguments, reason} <- [
+          {%{}, "Provide either questions or legacy prompt"},
+          {%{"questions" => []}, "questions must contain 1 to 4 entries"},
+          {%{"questions" => List.duplicate(item(), 5)}, "questions must contain 1 to 4 entries"},
+          {%{"questions" => [item()], "prompt" => "Mixed"}, "not both"},
+          {%{"questions" => [item()], "choices" => []}, "not both"},
+          {%{"prompt" => "Extra", "extra" => true}, "without extra fields"},
+          {%{"questions" => [Map.delete(item(), "header")]},
+           "requires header, prompt and options"},
+          {%{"questions" => [item(%{"header" => "line\nbreak"})]},
+           "header must not contain newlines or tabs"},
+          {%{"questions" => [item(%{"header" => "line\tbreak"})]},
+           "header must not contain newlines or tabs"},
+          {%{"questions" => [item(%{"prompt" => "\0"})]},
+           "prompt must not contain control characters"},
+          {%{"questions" => [item(%{"multi_select" => "true"})]},
+           "multi_select must be a boolean"},
+          {%{"questions" => [item(%{"extra" => true})]}, "Unknown field in question"},
+          {%{"questions" => [Map.delete(item(), "options")]},
+           "requires header, prompt and options"},
+          {%{"questions" => [item(%{"options" => []})]}, "options must contain 2 to 8 entries"},
+          {%{"questions" => [item(%{"options" => [%{"label" => "Only"}]})]},
+           "options must contain 2 to 8 entries"},
+          {with_option(%{"label" => "A", "description" => <<255>>}),
+           "description must be valid UTF-8"},
+          {with_option(%{"label" => "A", "description" => " \t\n"}),
+           "description must not be empty or whitespace-only"},
+          {with_option(%{"label" => "A", "description" => "\0"}),
+           "description must not contain control characters"},
+          {with_option(%{"label" => "A", "recommended" => "yes"}),
+           "recommended must be a boolean"},
+          {with_option(%{"label" => "A\nB"}), "label must not contain newlines or tabs"},
+          {with_option(%{"label" => "A\tB"}), "label must not contain newlines or tabs"},
+          {with_option(%{"label" => String.duplicate("á", 129)}),
+           "label must be at most 256 bytes"},
+          {%{
+             "questions" => [
+               item(%{"options" => Enum.map(1..9, &%{"label" => Integer.to_string(&1)})})
+             ]
+           }, "options must contain 2 to 8 entries"},
+          {with_option(%{"label" => "B"}), "duplicate labels"},
+          {%{
+             "questions" => [
+               item(%{
+                 "options" => [
+                   %{"label" => "A", "recommended" => true},
+                   %{"label" => "B", "recommended" => true}
+                 ]
+               })
+             ]
+           }, "at most one recommended option"},
+          {%{"prompt" => "Legacy", "choices" => ["A", "A"]}, "duplicate labels"},
+          {%{"prompt" => "Legacy", "choices" => ["A\tB"]},
+           "choice label must not contain newlines or tabs"},
+          {%{"prompt" => "Legacy", "choices" => Enum.map(1..9, &Integer.to_string/1)},
+           "choices must contain 0 to 8 entries"}
         ] do
-      assert {:error, :invalid_question} = Question.from_arguments(arguments), inspect(arguments)
+      assert {:error, message} = Question.from_arguments(arguments)
+      assert message =~ reason
     end
   end
 
@@ -228,7 +244,8 @@ defmodule MingaAgent.QuestionTest do
           %{}
         ] do
       assert {:ok, ^arguments} = Spec.validate_arguments(spec, arguments)
-      assert {:error, :invalid_question} = Question.from_arguments(arguments)
+      assert {:error, reason} = Question.from_arguments(arguments)
+      assert is_binary(reason)
     end
 
     for arguments <- [
@@ -242,6 +259,9 @@ defmodule MingaAgent.QuestionTest do
       assert {:error, _reason} = Spec.validate_arguments(spec, arguments)
     end
   end
+
+  defp with_option(option),
+    do: %{"questions" => [item(%{"options" => [option, %{"label" => "B"}]})]}
 
   defp item(overrides \\ %{}),
     do:

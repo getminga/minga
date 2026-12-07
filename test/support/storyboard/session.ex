@@ -1239,9 +1239,8 @@ defmodule Minga.Test.Storyboard.Session do
         agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
 
         case agent.pending_question do
-          %MingaEditor.Agent.PendingQuestion{session: ^session, opened_at: opened_at} ->
-            # These journeys exercise an intentional answer, not the initial 300 ms key guard.
-            System.monotonic_time(:millisecond) - opened_at >= 300
+          %MingaEditor.Agent.PendingQuestion{session: ^session} ->
+            true
 
           _other ->
             false
@@ -1250,6 +1249,24 @@ defmodule Minga.Test.Storyboard.Session do
       max_attempts: 500,
       message: "expected the real Native ask_user invocation to reach the question card"
     )
+
+    # Exercise intentional answers without waiting for the real-time key guard.
+    :sys.replace_state(ctx.editor, fn state ->
+      alias MingaEditor.State.Agent, as: AgentState
+      agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+      %{target: target, question: question} = agent.pending_question
+
+      agent =
+        agent
+        |> AgentState.retire_question(session, target)
+        |> AgentState.project_question(
+          session,
+          {target, question},
+          System.monotonic_time(:millisecond) - 300
+        )
+
+      Workflow.install_agent_state(state, agent)
+    end)
 
     :ok
   end

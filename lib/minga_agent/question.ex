@@ -31,31 +31,27 @@ defmodule MingaAgent.Question do
   defstruct [:prompt, :choices, :steps]
 
   @doc "Validates a legacy question and its optional, ordered choice labels."
-  @spec new(term(), term()) :: {:ok, t()} | {:error, :invalid_question}
+  @spec new(term(), term()) :: {:ok, t()} | {:error, String.t()}
   def new(prompt, choices) do
-    if valid_text?(prompt, @prompt_limit) and valid_choices?(choices) do
+    with :ok <- validate_text(prompt, "prompt", @prompt_limit),
+         :ok <- validate_count(choices, "choices", 0, @choice_count),
+         {:ok, choices} <- collect(choices, &validate_label/1),
+         :ok <- unique_labels(choices) do
       {:ok, %__MODULE__{prompt: prompt, choices: choices}}
-    else
-      {:error, :invalid_question}
     end
   end
 
   @doc "Validates the exact legacy or structured argument shape of an admitted model request."
-  @spec from_arguments(term()) :: {:ok, t()} | {:error, :invalid_question}
-  def from_arguments(%{"questions" => questions} = arguments)
-      when map_size(arguments) == 1 and is_list(questions) and
-             length(questions) in 1..@question_count do
-    case collect(questions, &validate_item/1, :invalid_question) do
-      {:ok, [first | _] = steps} ->
-        {:ok,
-         %__MODULE__{
-           prompt: first.prompt,
-           choices: Enum.map(first.options, & &1.label),
-           steps: steps
-         }}
-
-      {:error, :invalid_question} = error ->
-        error
+  @spec from_arguments(term()) :: {:ok, t()} | {:error, String.t()}
+  def from_arguments(%{"questions" => questions} = arguments) when map_size(arguments) == 1 do
+    with :ok <- validate_count(questions, "questions", 1, @question_count),
+         {:ok, [first | _] = steps} <- collect(questions, &validate_item/1) do
+      {:ok,
+       %__MODULE__{
+         prompt: first.prompt,
+         choices: Enum.map(first.options, & &1.label),
+         steps: steps
+       }}
     end
   end
 
@@ -64,7 +60,14 @@ defmodule MingaAgent.Question do
              (map_size(arguments) == 2 and is_map_key(arguments, "choices")),
       do: new(prompt, Map.get(arguments, "choices", []))
 
-  def from_arguments(_arguments), do: {:error, :invalid_question}
+  def from_arguments(%{"questions" => _} = arguments)
+      when is_map_key(arguments, "prompt") or is_map_key(arguments, "choices"),
+      do: {:error, "Use either questions or legacy prompt and choices, not both"}
+
+  def from_arguments(_arguments),
+    do:
+      {:error,
+       "Provide either questions or legacy prompt with optional choices, without extra fields"}
 
   @doc "Returns the displayed steps and options, with recommended options first."
   @spec items(t()) :: [item()]
@@ -114,8 +117,7 @@ defmodule MingaAgent.Question do
 
     case collect(
            Enum.zip(steps, answers),
-           fn {step, answer} -> resolve_step(step, answer, unanswered?) end,
-           :invalid_answer
+           fn {step, answer} -> resolve_step(step, answer, unanswered?) end
          ) do
       {:ok, resolved} -> {:ok, {:answered, resolved}}
       {:error, :invalid_answer} = error -> error
@@ -124,53 +126,44 @@ defmodule MingaAgent.Question do
 
   def resolve(%__MODULE__{}, _response), do: {:error, :invalid_answer}
 
-  @spec validate_item(term()) :: {:ok, item()} | :error
-  defp validate_item(%{"header" => header, "prompt" => prompt} = item) do
+  @spec validate_item(term()) :: {:ok, item()} | {:error, String.t()}
+  defp validate_item(%{"header" => header, "prompt" => prompt, "options" => options} = item) do
     multi_select = Map.get(item, "multi_select", false)
-    options = Map.get(item, "options", [])
 
-    if valid_line?(header, @header_limit) and valid_text?(prompt, @prompt_limit) and
-         is_boolean(multi_select) and valid_option_count?(options) and
-         map_size(Map.drop(item, ~w(header prompt multi_select options))) == 0 do
-      case collect(options, &validate_option/1, :invalid_question) do
-        {:ok, options} -> ordered_item(header, prompt, multi_select, options)
-        {:error, :invalid_question} -> :error
-      end
-    else
-      :error
+    with :ok <- validate_fields(item, ~w(header prompt multi_select options), "question"),
+         :ok <- validate_text(header, "header", @header_limit, :line),
+         :ok <- validate_text(prompt, "prompt", @prompt_limit),
+         :ok <- validate_boolean(multi_select, "multi_select"),
+         :ok <- validate_count(options, "options", 2, @choice_count),
+         {:ok, options} <- collect(options, &validate_option/1),
+         :ok <- unique_labels(Enum.map(options, & &1.label)) do
+      ordered_item(header, prompt, multi_select, options)
     end
   end
 
-  defp validate_item(_item), do: :error
+  defp validate_item(_item), do: {:error, "Each question requires header, prompt and options"}
 
-  @spec validate_option(term()) :: {:ok, option()} | :error
+  @spec validate_option(term()) :: {:ok, option()} | {:error, String.t()}
   defp validate_option(%{"label" => label} = option) do
     description = Map.get(option, "description", "")
     recommended = Map.get(option, "recommended", false)
 
-    if valid_line?(label, @choice_limit) and valid_optional_text?(description, @prompt_limit) and
-         is_boolean(recommended) and
-         map_size(Map.drop(option, ~w(label description recommended))) == 0 do
+    with :ok <- validate_fields(option, ~w(label description recommended), "option"),
+         :ok <- validate_text(label, "label", @choice_limit, :line),
+         :ok <- validate_description(description),
+         :ok <- validate_boolean(recommended, "recommended") do
       {:ok, %{label: label, description: description, recommended: recommended}}
-    else
-      :error
     end
   end
 
-  defp validate_option(_option), do: :error
+  defp validate_option(_option), do: {:error, "Each option requires a label"}
 
-  @spec valid_option_count?(term()) :: boolean()
-  defp valid_option_count?(options) when is_list(options) and length(options) in 2..@choice_count,
-    do: true
-
-  defp valid_option_count?(_options), do: false
-
-  @spec ordered_item(String.t(), String.t(), boolean(), [option()]) :: {:ok, item()} | :error
+  @spec ordered_item(String.t(), String.t(), boolean(), [option()]) ::
+          {:ok, item()} | {:error, String.t()}
   defp ordered_item(header, prompt, multi_select, options) do
     {recommended, others} = Enum.split_with(options, & &1.recommended)
-    labels = Enum.map(options, & &1.label)
 
-    if (multi_select or length(recommended) <= 1) and Enum.uniq(labels) == labels do
+    if multi_select or length(recommended) <= 1 do
       {:ok,
        %{
          header: header,
@@ -179,11 +172,43 @@ defmodule MingaAgent.Question do
          options: recommended ++ others
        }}
     else
-      :error
+      {:error, "A single-choice question may have at most one recommended option"}
     end
   end
 
-  @spec resolve_step(item(), term(), boolean()) :: {:ok, resolved_answer()} | :error
+  defp validate_count(values, _field, minimum, maximum)
+       when is_list(values) and length(values) >= minimum and length(values) <= maximum,
+       do: :ok
+
+  defp validate_count(_values, field, minimum, maximum),
+    do: {:error, "#{field} must contain #{minimum} to #{maximum} entries"}
+
+  defp validate_fields(value, allowed, field) do
+    if map_size(Map.drop(value, allowed)) == 0,
+      do: :ok,
+      else: {:error, "Unknown field in #{field}"}
+  end
+
+  defp validate_boolean(value, _field) when is_boolean(value), do: :ok
+  defp validate_boolean(_value, field), do: {:error, "#{field} must be a boolean"}
+
+  defp unique_labels(labels) do
+    if Enum.uniq(labels) == labels,
+      do: :ok,
+      else: {:error, "Option labels must be unique; remove duplicate labels"}
+  end
+
+  defp validate_label(label) do
+    with :ok <- validate_text(label, "choice label", @choice_limit, :line), do: {:ok, label}
+  end
+
+  defp validate_description(""), do: :ok
+
+  defp validate_description(description),
+    do: validate_text(description, "description", @prompt_limit)
+
+  @spec resolve_step(item(), term(), boolean()) ::
+          {:ok, resolved_answer()} | {:error, :invalid_answer}
   defp resolve_step(%{header: header}, nil, true),
     do: {:ok, %{header: header, status: :not_answered}}
 
@@ -196,11 +221,11 @@ defmodule MingaAgent.Question do
       labels = Enum.map(Enum.sort(choices), fn index -> Enum.at(options, index).label end)
       {:ok, %{header: step.header, status: :answered, choices: labels, text: text}}
     else
-      :error
+      {:error, :invalid_answer}
     end
   end
 
-  defp resolve_step(_step, _answer, _unanswered?), do: :error
+  defp resolve_step(_step, _answer, _unanswered?), do: {:error, :invalid_answer}
 
   @spec single_selection?([non_neg_integer()], String.t()) :: boolean()
   defp single_selection?([_index], ""), do: true
@@ -213,13 +238,14 @@ defmodule MingaAgent.Question do
       Enum.uniq(indices) == indices
   end
 
-  @spec collect([term()], (term() -> {:ok, term()} | :error), atom()) ::
-          {:ok, [term()]} | {:error, atom()}
-  defp collect(values, validate, reason) do
+  @spec collect([term()], (term() -> {:ok, term()} | {:error, reason})) ::
+          {:ok, [term()]} | {:error, reason}
+        when reason: term()
+  defp collect(values, validate) do
     Enum.reduce_while(values, {:ok, []}, fn value, {:ok, acc} ->
       case validate.(value) do
         {:ok, validated} -> {:cont, {:ok, [validated | acc]}}
-        :error -> {:halt, {:error, reason}}
+        {:error, _reason} = error -> {:halt, error}
       end
     end)
     |> case do
@@ -228,26 +254,36 @@ defmodule MingaAgent.Question do
     end
   end
 
-  @spec valid_choices?(term()) :: boolean()
-  defp valid_choices?(choices) when is_list(choices) and length(choices) <= @choice_count do
-    Enum.all?(choices, &valid_line?(&1, @choice_limit)) and Enum.uniq(choices) == choices
-  end
-
-  defp valid_choices?(_choices), do: false
-
-  @spec valid_line?(term(), pos_integer()) :: boolean()
-  defp valid_line?(text, limit),
-    do: valid_text?(text, limit) and not String.match?(text, ~r/[\t\n\p{Zl}\p{Zp}]/u)
-
   @spec valid_optional_text?(term(), pos_integer()) :: boolean()
   defp valid_optional_text?("", _limit), do: true
   defp valid_optional_text?(text, limit), do: valid_text?(text, limit)
 
   @spec valid_text?(term(), pos_integer()) :: boolean()
-  defp valid_text?(text, limit) when is_binary(text) and byte_size(text) <= limit do
-    String.valid?(text) and String.trim(text) != "" and
-      not String.match?(text, ~r/[\x{0}-\x{8}\x{B}-\x{1F}\x{7F}-\x{9F}]/u)
+  defp valid_text?(text, limit), do: validate_text(text, "answer", limit) == :ok
+
+  defp validate_text(text, field, limit, kind \\ :multiline)
+
+  defp validate_text(text, field, limit, kind) when is_binary(text) do
+    cond do
+      not String.valid?(text) ->
+        {:error, "#{field} must be valid UTF-8"}
+
+      byte_size(text) > limit ->
+        {:error, "#{field} must be at most #{limit} bytes"}
+
+      String.match?(text, ~r/[\x{0}-\x{8}\x{B}-\x{1F}\x{7F}-\x{9F}]/u) ->
+        {:error, "#{field} must not contain control characters"}
+
+      kind == :line and String.match?(text, ~r/[\t\n\p{Zl}\p{Zp}]/u) ->
+        {:error, "#{field} must not contain newlines or tabs"}
+
+      String.trim(text) == "" ->
+        {:error, "#{field} must not be empty or whitespace-only"}
+
+      true ->
+        :ok
+    end
   end
 
-  defp valid_text?(_text, _limit), do: false
+  defp validate_text(_text, field, _limit, _kind), do: {:error, "#{field} must be a string"}
 end
