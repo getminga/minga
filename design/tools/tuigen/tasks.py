@@ -36,7 +36,7 @@ r=2
 for y in range(r,r+5): d.bgrow(y,1,DW-2,SEL)
 d.put(r,1,"▌",AMBER,SEL)
 d.segs(r,3,[("◉ ",AMBER),("Add tests for the usage-limit classifier",TXT,None,"b")])
-d.segs(r,64,[("Needs you",AMBER,None,"b"),(" · wants to write a file",SUB)])
+d.segs(r,64,[("Needs you",AMBER,None,"b"),(" · wants to create a file",SUB)])
 d.put(r,DW-5,"2m",DIM)
 d.segs(r+1,5,[("Create ",SUB),("test/minga_agent/usage_limit_test.exs",BLUE,None,"lk"),("  +86",GREEN)])
 d.segs(r+4,5,[("y",AMBER,None,"b"),(" Approve once     ",TXT),("a",AMBER,None,"b"),(" Always for this session     ",TXT),("t",AMBER,None,"b"),(" This turn     ",TXT),("n",AMBER,None,"b"),(" Deny     ",TXT),("=",SUB,None,"b"),(" Show diff     ",SUB),("↩",SUB,None,"b"),(" Open conversation",SUB)])
@@ -66,7 +66,7 @@ body=term(g.html(),"SPC a a: the tasks drawer","editor above dims while the draw
 annot="""<h4>What renders what</h4>
 <div class="it"><span class="k">Drawer</span> a Lip Gloss layer floating over the dimmed editor (<code>lipgloss.NewLayer</code> + <code>Canvas</code>, already used in go/tui), inset past the line numbers, with a soft drop shadow: dim <code>▌</code> on the right edge, <code>▀</code> under the bottom. <code>RoundedBorder()</code> takes the focus colour only while focused. Body on <code>Surface</code>.</div>
 <div class="it"><span class="k">Header in the border</span> buffer name dim, title bold, state counts right-aligned in the top border. Waiting and Stopped label their shared mark. Key help in the bottom border (<code>help.Model</code> short view). No extra hint line above the modeline.</div>
-<div class="it"><span class="k">Rows</span> glyph, goal, state words, aligned actions, age; at compact widths the selected goal and request fit ahead of secondary activity. The actual task's activity and reported checklist progress belong here, not on a different conversation's modeline.</div>
+<div class="it"><span class="k">Rows</span> <code>bubbles/list</code> with a custom delegate: glyph, goal, state words in the state colour, one action, age. Hairline separators in <code>SurfaceAlt</code>. At compact widths the selected goal and request fit ahead of secondary activity. The actual task's activity and reported checklist progress belong here, not on a different conversation's modeline.</div>
 <div class="it"><span class="k">Selection</span> a full-width <code>Background</code> bar plus a left <code>▌</code> in the row's state colour. The needs-you row expands in place to show the request and its four answers.</div>
 <div class="it"><span class="k">Local references</span> the target design opens the exact offered location inside Minga with a pointer or keyboard action, even without OSC 8. The shipped Tasks output view opens the first matching reference with Enter; exact per-reference actions are planned.</div>
 <div class="it"><span class="k">Working</span> ◐ is a <code>bubbles/spinner</code> with <code>Frames: ◐ ◓ ◑ ◒</code>, 8 fps, static when motion is reduced.</div>

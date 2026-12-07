@@ -67,6 +67,21 @@ defmodule MingaAgent.ToolApprovalTest do
       assert preview.summary == path
       assert "-old" in preview.lines
       assert "+new" in preview.lines
+      refute preview.creates_file?
+    end
+
+    test "a write_file to a path that does not exist yet creates its file" do
+      path =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-approval-preview-#{System.unique_integer([:positive])}.txt"
+        )
+
+      preview = ToolApproval.build_preview("write_file", %{"path" => path, "content" => "new\n"})
+
+      assert preview.kind == :diff
+      assert preview.creates_file?
+      assert "+new" in preview.lines
     end
 
     test "keeps blank-line-only write_file diffs visible" do

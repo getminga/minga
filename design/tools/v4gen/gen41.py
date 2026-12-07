@@ -147,14 +147,14 @@ drawer=f'''
     <div style="background:rgba(26,149,242,0.12);box-shadow:inset 2px 0 0 #1a95f2;padding:2px 0 12px">
       <div style="display:flex;align-items:center;gap:12px;height:30px;padding:0 24px">
         {st("Needs you",14)}<span style="color:#ecebe8;font-weight:600;min-width:400px">Add tests for the usage-limit classifier</span>
-        <span style="color:{A};min-width:300px">Needs you · wants to write a file</span><span style="flex:1"></span><span style="color:#8f8d88;width:44px;text-align:right">2m</span>
+        <span style="color:{A};min-width:300px">Needs you · wants to create a file</span><span style="flex:1"></span><span style="color:#8f8d88;width:44px;text-align:right">2m</span>
       </div>
       <div style="margin-left:50px;color:#c9c7c2;line-height:20px">Create <span style="font-family:{MONO};font-size:12.5px;color:#ecebe8">test/minga_agent/usage_limit_test.exs</span> <span style="color:{D}">+86</span></div>
       <div style="margin:10px 0 0 50px">{act("y","Approve once","#6cb8f5","#ecebe8")}{act("a","Always for this session")}{act("t","This turn")}{act("n","Deny",R)}{act("=","Show diff")}{act("↩","Open conversation")}</div>
     </div>
     {row("Working","Show the plan limit instead of “rate limited”","Editing chrome_state.ex · step 2 of 3","#b98cf0","4m",act("i","Inspect",W,"#8f8d88")+act("↩","Open",W,"#8f8d88"))}
     {row("Waiting","Refactor the picker sources","Waiting · rate limited, retry in 40 s",G,"9m",act("r","Retry now",W,"#8f8d88"))}
-    {row("Stopped","Rename the queue buffer","Stopped",G,"now",act("r","Continue",W,"#8f8d88")+act("o","Output",W,"#8f8d88"))}
+    {row("Stopped","Rename the queue buffer","Stopped",G,"now",act("r","Continue",W,"#8f8d88"))}
     {row("Failed","Run the session test suite","Failed · test run crashed",R,"11m",act("o","Output",W,"#8f8d88")+act("r","Retry",W,"#8f8d88"))}
     {row("Done","Update the agent docs for the Spine","Done · 2 files to review",D,"12m",act("↩","Review",W,"#8f8d88"))}
   </div>

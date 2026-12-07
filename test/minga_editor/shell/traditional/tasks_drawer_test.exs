@@ -513,7 +513,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
         second,
         "write_file",
         %{"path" => "replacement.txt"},
-        Preview.new(:diff, "Create replacement.txt +1", ["+ only the replacement"])
+        Preview.new(:diff, "Create replacement.txt +1", ["+ only the replacement"],
+          creates_file?: true
+        )
       )
 
     send(ctx.editor, {:agent_event, asking, {:approval_pending, approval}})
@@ -1095,7 +1097,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
           second,
           "write_file",
           %{"path" => "second.txt"},
-          Preview.new(:diff, "Create second.txt +1", ["+ only R2"])
+          Preview.new(:diff, "Create second.txt +1", ["+ only R2"], creates_file?: true)
         )
 
       delayed =

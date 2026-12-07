@@ -13,12 +13,14 @@ defmodule MingaEditor.Agent.TasksTest do
 
   defp session, do: spawn(fn -> :ok end)
 
-  defp approval(id) do
+  defp approval(id, creates_file? \\ true) do
     Public.new(
       Target.new("session-#{id}", "request-#{id}", "call-#{id}"),
       "write_file",
       %{"path" => "test/usage_limit_test.exs"},
-      Preview.new(:diff, "Create test/usage_limit_test.exs +86", ["+ defmodule"])
+      Preview.new(:diff, "Create test/usage_limit_test.exs +86", ["+ defmodule"],
+        creates_file?: creates_file?
+      )
     )
   end
 
@@ -192,7 +194,7 @@ defmodule MingaEditor.Agent.TasksTest do
 
     test "an approval is asked before the wait is shown", %{pid: pid, tasks: tasks} do
       asking = Tasks.observe(tasks, pid, {:approval_pending, approval(1)}, 3)
-      assert Entry.words(entry(asking, pid), 3) == "Needs you · wants to write a file"
+      assert Entry.words(entry(asking, pid), 3) == "Needs you · wants to create a file"
     end
   end
 
@@ -224,6 +226,11 @@ defmodule MingaEditor.Agent.TasksTest do
       needs_you = Tasks.observe(tasks, pid, {:approval_pending, approval(1)}, 1)
 
       assert Entry.words(entry(needs_you, pid), 1) ==
+               "Needs you · wants to create a file"
+
+      replacing = Tasks.observe(tasks, pid, {:approval_pending, approval(1, false)}, 1)
+
+      assert Entry.words(entry(replacing, pid), 1) ==
                "Needs you · wants to write a file"
 
       waiting = Tasks.observe(tasks, pid, {:retry_scheduled, 40_000, "HTTP 429"}, 0)

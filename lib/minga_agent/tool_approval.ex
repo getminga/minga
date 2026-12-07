@@ -107,10 +107,12 @@ defmodule MingaAgent.ToolApproval do
 
   defp do_build_preview("write_file", %{"path" => path} = args) when is_binary(path) do
     content = stringify_value(Map.get(args, "content", ""))
-    before = read_existing(path)
+    {before, creates_file?} = read_target(path)
     lines = diff_preview_lines(before, content)
 
-    Preview.new(:diff, path, preview_lines(["file: #{path}" | lines]))
+    Preview.new(:diff, path, preview_lines(["file: #{path}" | lines]),
+      creates_file?: creates_file?
+    )
   end
 
   defp do_build_preview(name, args)
@@ -183,11 +185,13 @@ defmodule MingaAgent.ToolApproval do
 
   defp transcript_safe_preview(%Preview{} = preview), do: preview
 
-  @spec read_existing(String.t()) :: String.t()
-  defp read_existing(path) do
+  # Whether the request creates its file is decided once, from the file as it is when the request is presented.
+  @spec read_target(String.t()) :: {String.t(), boolean()}
+  defp read_target(path) do
     case ToolRouter.read_file(ToolRouter.context(), path) do
-      {:ok, content} -> content
-      _ -> ""
+      {:ok, content} -> {content, false}
+      {:error, :enoent} -> {"", true}
+      _other -> {"", false}
     end
   end
 

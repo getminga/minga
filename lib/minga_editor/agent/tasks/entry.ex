@@ -576,14 +576,19 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @spec request_words(PendingApproval.t()) :: String.t()
   defp request_words(%PendingApproval{approval: %PublicApproval{name: name, preview: preview}}),
-    do: request_verb(preview.kind, name)
+    do: request_verb(preview, name)
 
-  @spec request_verb(MingaAgent.ToolApproval.Preview.kind(), String.t()) :: String.t()
-  defp request_verb(:diff, "edit_file"), do: "wants to edit a file"
-  defp request_verb(:diff, "write_file"), do: "wants to write a file"
-  defp request_verb(:diff, _name), do: "wants to change a file"
-  defp request_verb(:command, _name), do: "wants to run a command"
-  defp request_verb(_kind, name), do: "wants to use #{name}"
+  # A write names whether it creates its file, as the preview found the file when the request was presented.
+  @spec request_verb(MingaAgent.ToolApproval.Preview.t(), String.t()) :: String.t()
+  defp request_verb(%{kind: :diff}, "edit_file"), do: "wants to edit a file"
+
+  defp request_verb(%{kind: :diff, creates_file?: true}, "write_file"),
+    do: "wants to create a file"
+
+  defp request_verb(%{kind: :diff}, "write_file"), do: "wants to write a file"
+  defp request_verb(%{kind: :diff}, _name), do: "wants to change a file"
+  defp request_verb(%{kind: :command}, _name), do: "wants to run a command"
+  defp request_verb(_preview, name), do: "wants to use #{name}"
 
   @doc "What the task is asking, in the request's own words, or nil when it asks nothing: \"Create test/a_test.exs +86\"."
   @spec request(t()) :: String.t() | nil
