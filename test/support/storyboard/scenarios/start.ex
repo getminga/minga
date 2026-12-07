@@ -139,6 +139,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
       ),
       Entry.built("start.project_switcher.empty",
         reach: "SPC p p",
+        # A profile that has never opened a project: no project here, no recent projects, and a project service that knows none.
+        start: [place: :outside, no_projects: true],
         recognize: &Model.empty_picker?(&1, ~r/switch project/i, ~r/^No projects yet/),
         checks: [
           Check.new(
@@ -149,6 +151,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
                 description: "Minga remembers folders you open.",
                 actions: [{"SPC p a", "Add a folder"}, {"SPC f f", "Open a file"}]
               )
+            end
+          ),
+          Check.new(
+            "the list keys move and run, and esc closes the transient picker",
+            fn model ->
+              assert model.ui.picker.hints == [{"j k", "move"}, {"↩", "run"}, {"esc", "close"}]
+              assert_focus(model, :picker)
             end
           )
         ]

@@ -93,7 +93,7 @@ type Picker struct {
 	Items        []PickerItem
 	// Empty is set while the picker offers its source's next steps instead of results: the header says what happened and why, and Items are the next-step rows.
 	Empty *generated.EmptyList
-	// ListKeys is true while the picker has nothing to filter: it takes no text, and j and k move, q closes.
+	// ListKeys is true while the picker has nothing to filter: it takes no text, and j and k move, esc closes (q too).
 	ListKeys bool
 	// Hints name the actions provided by the live BEAM keymap.
 	Hints []generated.KeyHint
