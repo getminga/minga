@@ -522,6 +522,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       }),
       do: preview.summary
 
+  def request(%__MODULE__{question: {_target, question}}) do
+    [%{prompt: prompt} | _] = MingaAgent.Question.items(question)
+    prompt
+  end
+
   def request(%__MODULE__{}), do: nil
 
   # The provider's reason is a status or an error message; the drawer names the common one in words.

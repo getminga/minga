@@ -137,7 +137,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           prompt_presentation: pos_integer() | nil,
           draft_attachment_count: non_neg_integer(),
           draft_attachment_offer: pos_integer() | nil,
-          pending_question: {pos_integer(), String.t()} | nil,
+          pending_question: Minga.RenderModel.UI.QuestionCard.t() | nil,
           stop_target: {String.t(), String.t()} | nil,
           continue_target: {String.t(), String.t()} | nil,
           queue_target: {String.t(), String.t(), pos_integer()} | nil,

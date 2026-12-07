@@ -936,7 +936,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
   @doc "Closes the drawer and opens the task's exact conversation split."
   @spec open_conversation(EditorState.t(), Entry.t()) :: EditorState.t()
-  def open_conversation(%EditorState{} = state, %Entry{pid: pid, task_id: task}) do
+  def open_conversation(%EditorState{} = state, %Entry{pid: pid, task_id: task} = entry) do
     case Conversations.fetch(state, task) do
       {:ok, %{session: session, remote_session: remote}}
       when session == pid or (is_nil(remote) and is_pid(pid) and node(pid) == node()) ->
@@ -944,14 +944,24 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
         |> close()
         |> update(&TraditionalState.blur_drawer/1)
         |> MingaEditor.Commands.Agent.open_session(task)
+        |> focus_question(entry)
 
       :error when is_binary(task) and is_pid(pid) and node(pid) == node() ->
-        state |> close() |> MingaEditor.Commands.Agent.open_session(task)
+        state |> close() |> MingaEditor.Commands.Agent.open_session(task) |> focus_question(entry)
 
       _unavailable ->
         NoticeWorkflow.publish(state, "That task's conversation is unavailable")
     end
   end
+
+  @spec focus_question(EditorState.t(), Entry.t()) :: EditorState.t()
+  defp focus_question(state, %Entry{task_id: task, question: {_, _}}) do
+    if Conversations.focused_id(state) == task,
+      do: MingaEditor.Commands.Agent.scope_unfocus_input(state),
+      else: state
+  end
+
+  defp focus_question(state, _entry), do: state
 
   # ── Helpers ──────────────────────────────────────────────────────────────
 

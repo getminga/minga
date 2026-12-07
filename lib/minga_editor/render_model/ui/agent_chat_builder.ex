@@ -115,7 +115,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       prompt_presentation: submission_generation(ctx.prompt),
       draft_attachment_count: attachment_count(agent_ui.draft_save),
       draft_attachment_offer: DraftSave.attachment_offer(agent_ui.draft_save),
-      pending_question: pending_question(shell_agent.pending_question, session),
+      pending_question:
+        pending_question(
+          shell_agent.pending_question,
+          session,
+          question_focused?(ctx, panel),
+          agent_ui.queue
+        ),
       stop_target: stop_target,
       continue_target: continue_target,
       queue_target: queue_target(shell_agent.queue_target, agent_ui.draft_save, session),
@@ -405,6 +411,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       ctx.intent.frame.focus_owner.surface == :agent
   end
 
+  @spec question_focused?(Context.t(), Panel.t()) :: boolean()
+  defp question_focused?(ctx, panel) do
+    ctx.workspace.keymap_scope == :agent and not panel.input_focused and
+      ctx.intent.frame.focus_owner.responder == :editor_view and
+      ctx.intent.frame.focus_owner.surface == :agent
+  end
+
   # The focused composer's key hints come from the Agent scope, which binds the
   # keys they name; a composer without the keys shows none.
   @spec composer_hints(Context.t(), Panel.t(), boolean(), boolean()) :: [
@@ -461,15 +474,23 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   defp pending_approval(_approval, _session), do: nil
 
-  @spec pending_question(PendingQuestion.t() | nil, pid() | nil) ::
-          {pos_integer(), String.t()} | nil
-  defp pending_question(
-         %PendingQuestion{session: session, offer: offer, question: question},
-         session
-       ),
-       do: {offer, question.prompt}
+  @spec pending_question(
+          PendingQuestion.t() | nil,
+          pid() | nil,
+          boolean(),
+          MingaEditor.Agent.QueueSurface.t()
+        ) ::
+          Minga.RenderModel.UI.QuestionCard.t() | nil
+  defp pending_question(%PendingQuestion{session: session} = pending, session, focused, queue) do
+    card = PendingQuestion.card(pending, focused)
 
-  defp pending_question(_question, _session), do: nil
+    case queue.contents do
+      %{pending: [_ | _]} -> %{card | queue_note: "Queued until you answer Minga's question"}
+      _ -> card
+    end
+  end
+
+  defp pending_question(_question, _session, _focused, _queue), do: nil
 
   @spec bound_turn({pid(), {String.t(), String.t()}} | nil, pid() | nil) ::
           {String.t(), String.t()} | nil

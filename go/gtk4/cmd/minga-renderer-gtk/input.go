@@ -58,6 +58,15 @@ func (s scene) inputTarget() inputTarget {
 		target.offer = s.chrome[generated.OPGuiQuickfixDrawer].QuickfixDrawer.Offer
 		target.minibufferInput = s.minibufferInput()
 	default:
+		if s.questionFocused() {
+			question := s.chrome[generated.OPGuiAgentChat].AgentChat.Question
+			target.offer = question.Offer
+			target.generation = uint64(question.Step)*2 + 1
+			if question.Editing {
+				target.generation++
+			}
+			return target
+		}
 		id := uint16(owner.WindowID)
 		if owner.Surface == 2 && s.chrome[generated.OPGuiAgentChat].AgentChat.InputFocused {
 			id = protocol.AgentPromptWindowID
@@ -283,7 +292,7 @@ func (f *frontend) installInput() {
 			f.moveNativeFocus(gtk.DirTabBackward)
 			return true
 		}
-		if !i.composing && !f.scene.minibufferInput() && mods == 0 && (keyval == gdk.KEY_Return || keyval == gdk.KEY_KP_Enter || keyval == gdk.KEY_space) {
+		if !i.composing && !f.scene.minibufferInput() && !f.scene.questionFocused() && mods == 0 && (keyval == gdk.KEY_Return || keyval == gdk.KEY_KP_Enter || keyval == gdk.KEY_space) {
 			if button, ok := f.window.Focus().(*gtk.Button); ok {
 				if repeated {
 					return true
@@ -383,6 +392,9 @@ func (f *frontend) acceptsText() bool {
 	}
 	if owner.Surface == 2 {
 		chat := f.scene.chrome[generated.OPGuiAgentChat].AgentChat
+		if f.scene.questionFocused() {
+			return chat.Question.Editing
+		}
 		return chat.InputFocused && (chat.PromptVimMode == 1 || chat.PromptVimMode == 6)
 	}
 	if owner.Surface == pickerFocusSurface {
@@ -481,6 +493,13 @@ func (f *frontend) receiveClipboardText(epoch uint64, target actMenuTarget, text
 // Update local preedit presentation without sending text or changing the
 // committed query. The owning surface decides where to display it.
 func (f *frontend) queueFocusedPane() {
+	if f.scene.questionFocused() {
+		if conversation := f.chromeView.conversation; conversation != nil && conversation.question != nil {
+			conversation.question.updateTyped(f.input.preedit)
+			f.showConversation()
+		}
+		return
+	}
 	id := uint16(f.owner().WindowID)
 	if f.owner().Surface == 2 && f.scene.chrome[generated.OPGuiAgentChat].AgentChat.InputFocused {
 		id = protocol.AgentPromptWindowID

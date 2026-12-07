@@ -129,7 +129,8 @@ version = "2.0.0"
 # protocol_version 85 replaces speculative native Space insertion/retraction with an ordered physical gesture and adds atomic committed text input.
 # protocol_version 86 adds terminal bell, desktop, and combined delivery kinds to the identity-bound agent_desktop_notification; native and withdrawal kinds retain their payload.
 # protocol_version 87 (#3431) carries the conversation's context usage in gui_agent_chat section 0x13: a short label and a detail line, both authored by the BEAM.
-protocol_version = 87
+# protocol_version 88 replaces the question picker offer with the inline question card and offer/step-bound actions (#5238).
+protocol_version = 88
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1609,9 +1610,9 @@ value = 0x6A
 name = "agent_composer_submit"
 value = 0x6B
 
-# Opaque u64 offer for the current displayed Agent clarification.
+# Exact displayed question offer(u64), displayed step(u8), action(u8), index(u8).
 [[gui_actions]]
-name = "agent_open_question"
+name = "agent_question_action"
 value = 0x6C
 
 # session_id(string16) + request_id(string16) from the committed Stop control.

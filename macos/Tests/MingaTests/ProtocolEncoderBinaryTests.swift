@@ -31,6 +31,27 @@ private func captureFrame(_ action: (ProtocolEncoder) -> Void) -> Data {
     return raw.subdata(in: 4..<(4 + len))
 }
 
+@Suite("Encoder Binary: Agent Question")
+struct EncoderAgentQuestionTests {
+    @Test("A question click carries the displayed offer, displayed step, action and index",
+          arguments: [(AgentQuestionOffer.Action.choose, UInt8(0)), (.step, 1), (.submit, 2),
+                      (.decline, 3), (.later, 4), (.previousRow, 5), (.nextRow, 6), (.type, 7), (.confirm, 8)])
+    func questionAction(action: AgentQuestionOffer.Action, code: UInt8) {
+        let payload = captureFrame {
+            #expect($0.send(.agentQuestionAction(offer: 0x0102_0304_0506_0708, step: 2, action: action, index: 3)).wasAccepted)
+        }
+        #expect(payload == Data([OP_GUI_ACTION, 0x6C, 1, 2, 3, 4, 5, 6, 7, 8, 2, code, 3]))
+    }
+
+    @Test("A question action without an offer is not sent")
+    func rejectMissingOffer() {
+        let wire = captureWire {
+            #expect(!$0.send(.agentQuestionAction(offer: 0, step: 0, action: .decline, index: 0)).wasAccepted)
+        }
+        #expect(wire.isEmpty)
+    }
+}
+
 @Suite("Encoder Binary: Review")
 struct EncoderTaskReviewTests {
     @Test("Field presses preserve reserved logical lines and the displayed offer")

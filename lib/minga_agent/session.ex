@@ -3978,11 +3978,7 @@ defmodule MingaAgent.Session do
          true <-
            SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle) or
              {:error, :no_question_driver},
-         {:ok, question} <-
-           Question.new(
-             invocation.arguments["prompt"],
-             Map.get(invocation.arguments, "choices", [])
-           ) do
+         {:ok, question} <- Question.from_arguments(invocation.arguments) do
       target = %QuestionTarget{
         session_id: state.session_id,
         request_id: invocation.request_id,
@@ -4070,6 +4066,7 @@ defmodule MingaAgent.Session do
   @spec question_resolution(Question.outcome()) :: :question_answered | :question_cancelled
   defp question_resolution({:answered, _answer}), do: :question_answered
   defp question_resolution(:cancelled), do: :question_cancelled
+  defp question_resolution(:declined), do: :question_cancelled
 
   @spec interrupt_question(state()) :: state()
   defp interrupt_question(state) do

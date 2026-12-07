@@ -766,18 +766,17 @@ func TestComposerControlConsumerOnlyActivatesVisibleLabel(t *testing.T) {
 	}
 }
 
-func TestComposerQuestionAndAttachmentsStayClickableAcrossWidthChanges(t *testing.T) {
+func TestComposerAttachmentsStayClickableAcrossWidthChanges(t *testing.T) {
 	for _, width := range []uint16{35, 36, 51, 52} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			out := make(chan []byte, 64)
 			model := New(width, 20, out)
-			chat := protocol.AgentChat{Visible: true, Status: 2, Prompt: "draft", PromptVisibleRows: 1, QuestionOffer: 257, QuestionPrompt: "A question", DraftAttachmentCount: 2}
+			chat := protocol.AgentChat{Visible: true, Status: 2, Prompt: "draft", PromptVisibleRows: 1, DraftAttachmentCount: 2}
 			model = commitPrompt(t, model, chat, decodedPromptCommand(t, promptRows("draft"), 0, 0, 0, 0, protocol.Selection{}), 818)
 			for _, action := range []struct {
 				labels []string
 				packet []byte
 			}{
-				{[]string{"Answer question", "Question"}, protocol.EncodeGUIAgentOpenQuestion(257)},
 				{[]string{"Attachments (2)", "+2"}, protocol.EncodeGUIExecuteCommand("agent_draft_attachments")},
 			} {
 				p, _ := model.agentPromptPlacement()

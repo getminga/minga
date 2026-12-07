@@ -280,6 +280,7 @@ type conversationView struct {
 	title, model, hints    *gtk.Label
 	scroll                 *gtk.ScrolledWindow
 	list                   *gtk.ListBox
+	question               *questionView
 	notice, lifecycle      *gtk.ListBoxRow
 	rows                   map[int]mountedConversationRow
 	bySlot                 map[*transcriptOccurrence]mountedConversationRow
@@ -340,6 +341,9 @@ func (f *frontend) conversationFocus() focusable {
 		}
 		return nil
 	}
+	if ui := f.chromeView.conversation; ui.question != nil && ui.question.model.Focused && ui.question.clip.Visible() {
+		return ui.question.clip
+	}
 	return f.chromeView.conversation.scroll
 }
 
@@ -348,7 +352,7 @@ func (f *frontend) conversationFocus() focusable {
 func (f *frontend) scrollConversationKey(r rune, mods byte) {
 	ui := f.chromeView.conversation
 	owner := f.owner()
-	if ui == nil || owner.Surface != 2 || owner.Responder != 0 || ui.chat.InputFocused {
+	if ui == nil || owner.Surface != 2 || owner.Responder != 0 || ui.chat.InputFocused || f.scene.questionFocused() {
 		return
 	}
 	adjustment := ui.scroll.VAdjustment()
@@ -386,6 +390,10 @@ func (f *frontend) showConversation() {
 		if ui != nil {
 			f.overlays.Remove(ui.headerClip)
 			f.overlays.Remove(ui.scroll)
+			if ui.question != nil {
+				f.overlays.Remove(ui.question.clip)
+				f.overlays.Remove(ui.question.queueClip)
+			}
 			f.overlays.Remove(ui.footerClip)
 			f.chromeView.conversation = nil
 		}
@@ -403,7 +411,6 @@ func (f *frontend) showConversation() {
 	geometry := conversationBounds(y, h, f.rowHeight, prompt.Geometry.TotalRect, hasPrompt)
 	// The two grid rows preceding the prompt belong to the composer.
 	f.moveConversationWidget(ui.headerClip, x, y, w, geometry.header)
-	f.moveConversationWidget(ui.scroll, x, y+geometry.header, w, geometry.transcript)
 	f.moveConversationWidget(ui.footerClip, x, geometry.footerTop, w, geometry.footer)
 	colors := [5]uint32{
 		f.fixtureColor(byte(generated.ColorRoleYou), 0x6cb8f5),
@@ -420,6 +427,20 @@ func (f *frontend) showConversation() {
 		ui.updateChrome(f, chat, promptToken)
 		ui.chat, ui.promptToken = chat, promptToken
 	}
+	ui.updateQuestion(f, chat.Question)
+	transcriptHeight := geometry.transcript
+	if question := ui.question; question != nil {
+		cardHeight := question.height(w, transcriptHeight)
+		transcriptHeight -= cardHeight
+		f.moveConversationWidget(question.clip, x, y+geometry.header+transcriptHeight, w, cardHeight)
+		queueTop := y + geometry.header + geometry.transcript
+		queueHeight := 0
+		if hasPrompt && chat.Question.QueueNote != "" {
+			queueHeight = clamp(int(prompt.Geometry.TotalRect.Row)*f.rowHeight-queueTop, 0, conversationPromptGap*f.rowHeight)
+		}
+		f.moveConversationWidget(question.queueClip, x, queueTop, w, queueHeight)
+	}
+	f.moveConversationWidget(ui.scroll, x, y+geometry.header, w, transcriptHeight)
 }
 
 const conversationPromptGap = 2
@@ -491,6 +512,15 @@ func (f *frontend) reportConversationFit() {
 	if fit == (protocol.AgentPromptFit{}) {
 		ui.fit = fit
 		return
+	}
+	if ui.question != nil {
+		// Report a fit that leaves room for the pinned question chrome and a
+		// scrollable row, rather than letting a growing composer cover the card.
+		width := int(body.Width) * f.cellWidth
+		minimum, _, _, _ := ui.question.panel.Measure(gtk.OrientationVertical, width)
+		minimum += f.rowHeight // a row of the scrollable body
+		extraRows := max(0, (minimum+f.rowHeight-1)/f.rowHeight-1)
+		fit.MaxRows = max(1, fit.MaxRows-uint16(min(extraRows, int(fit.MaxRows)-1)))
 	}
 	if fit != ui.fit && f.send(protocol.EncodeGUIAgentPromptFit(fit)) {
 		ui.fit = fit
@@ -1129,9 +1159,6 @@ func conversationTurnActions(chat protocol.AgentChat, promptToken uint64) []conv
 	} else if draft {
 		actions = append(actions, conversationAction{"Send", protocol.EncodeGUIAgentComposerSubmit(promptToken, chat.DraftAttachmentOffer)})
 	}
-	if chat.QuestionOffer != 0 {
-		actions = append(actions, conversationAction{"Answer", protocol.EncodeGUIAgentOpenQuestion(chat.QuestionOffer)})
-	}
 	return actions
 }
 
@@ -1180,9 +1207,6 @@ func (ui *conversationView) updateChrome(f *frontend, chat protocol.AgentChat, t
 	}
 	if chat.DraftAttachmentCount != 0 {
 		hints = append(hints, fmt.Sprintf("%d attachments", chat.DraftAttachmentCount))
-	}
-	if chat.QuestionOffer != 0 && chat.QuestionPrompt != "" {
-		hints = append(hints, chat.QuestionPrompt)
 	}
 	ui.hints.SetText(controlText(hints...))
 	ui.updateActions(f, conversationTurnActions(chat, token))

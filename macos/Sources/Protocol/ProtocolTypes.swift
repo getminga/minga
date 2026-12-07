@@ -15,14 +15,70 @@
 
 import Foundation
 
-/// A pending clarification as shown in the committed Agent workspace.
+/// A committed pending clarification card in the Agent workspace.
 public struct AgentQuestionOffer: Sendable, Equatable {
-    public let offer: UInt64
-    public let prompt: String
+    /// One step in a multi-question card.
+    public struct Step: Sendable, Equatable {
+        public let header: String
+        public let answered: Bool
 
-    public init(offer: UInt64, prompt: String) {
+        public init(header: String, answered: Bool) {
+            self.header = header
+            self.answered = answered
+        }
+    }
+
+    /// A displayed option, including recommendation and selection facts.
+    public struct Option: Sendable, Equatable {
+        public let label: String
+        public let description: String
+        public let recommended: Bool
+        public let checked: Bool
+
+        public init(label: String, description: String, recommended: Bool, checked: Bool) {
+            self.label = label
+            self.description = description
+            self.recommended = recommended
+            self.checked = checked
+        }
+    }
+
+    /// A semantic pointer action on the exact displayed question.
+    public enum Action: UInt8, Sendable, Equatable {
+        case choose = 0, step = 1, submit = 2, decline = 3, later = 4
+        case previousRow = 5, nextRow = 6, type = 7, confirm = 8
+    }
+
+    public let offer: UInt64
+    public let focused: Bool
+    public let step: UInt8
+    public let steps: [Step]
+    public let prompt: String
+    public let multiSelect: Bool
+    public let options: [Option]
+    public let highlight: UInt8
+    public let typed: String
+    public let editing: Bool
+    public let cursor: UInt16
+    public let submitLabel: String
+    public let queueNote: String
+
+    public init(offer: UInt64, focused: Bool, step: UInt8, steps: [Step], prompt: String,
+                multiSelect: Bool, options: [Option], highlight: UInt8, typed: String,
+                editing: Bool, cursor: UInt16, submitLabel: String, queueNote: String = "") {
         self.offer = offer
+        self.focused = focused
+        self.step = step
+        self.steps = steps
         self.prompt = prompt
+        self.multiSelect = multiSelect
+        self.options = options
+        self.highlight = highlight
+        self.typed = typed
+        self.editing = editing
+        self.cursor = cursor
+        self.submitLabel = submitLabel
+        self.queueNote = queueNote
     }
 }
 

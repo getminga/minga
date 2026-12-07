@@ -95,6 +95,35 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert is_binary(TasksDrawerEncoder.encode_command(diff))
   end
 
+  test "a pending clarification offers Answer rather than approval or save-wait actions" do
+    {:ok, question} = MingaAgent.Question.new("Which language should I use?", ["Elixir", "Rust"])
+
+    target = %MingaAgent.Question.Target{
+      session_id: "session",
+      request_id: "request",
+      checkpoint_id: "checkpoint",
+      tool_call_id: "call"
+    }
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(self(), 0, title: "Build the API")
+      |> Tasks.observe(self(), {:question_requested, target, question}, 1)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    [row_id] = TasksDrawerBuilder.row_ids(tasks)
+    list = TasksDrawerBuilder.build(tasks, Drawers.select(drawers, row_id), 1, true, nil)
+
+    assert [
+             %{
+               state: :needs_you,
+               actions: [{"↩", "Answer"}, {"x", "Stop"}],
+               detail: ["Which language should I use?"],
+               approval_offer: 0
+             }
+           ] = list.rows
+  end
+
   test "list and Diff retain the distinguishing suffix of a long, representable approval" do
     pid = spawn(fn -> :ok end)
     prefix = String.duplicate("common/", 80)

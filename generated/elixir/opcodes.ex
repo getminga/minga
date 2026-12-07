@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 87
+  def protocol_version, do: 88
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -419,8 +419,8 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_agent_read_retained_output, do: 0x6A
   @spec gui_action_agent_composer_submit() :: non_neg_integer()
   def gui_action_agent_composer_submit, do: 0x6B
-  @spec gui_action_agent_open_question() :: non_neg_integer()
-  def gui_action_agent_open_question, do: 0x6C
+  @spec gui_action_agent_question_action() :: non_neg_integer()
+  def gui_action_agent_question_action, do: 0x6C
   @spec gui_action_agent_stop_turn() :: non_neg_integer()
   def gui_action_agent_stop_turn, do: 0x6D
   @spec gui_action_agent_composer_queue() :: non_neg_integer()

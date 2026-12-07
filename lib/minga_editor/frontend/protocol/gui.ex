@@ -134,7 +134,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_quickfix_drawer_action Opcodes.gui_action_quickfix_drawer_action()
   @gui_action_task_review_action Opcodes.gui_action_task_review_action()
   @gui_action_agent_notification_open Opcodes.gui_action_agent_notification_open()
-  @gui_action_agent_open_question Opcodes.gui_action_agent_open_question()
+  @gui_action_agent_question_action Opcodes.gui_action_agent_question_action()
   @gui_action_agent_stop_turn Opcodes.gui_action_agent_stop_turn()
   @gui_action_agent_continue_turn Opcodes.gui_action_agent_continue_turn()
   @gui_action_agent_queue_action Opcodes.gui_action_agent_queue_action()
@@ -270,7 +270,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:agent_composer_submit, generation :: pos_integer(), offer :: pos_integer() | nil}
           | {:agent_composer_queue, pos_integer(), pos_integer() | nil, :steering | :follow_up,
              MingaAgent.Session.queue_target()}
-          | {:agent_open_question, pos_integer()}
+          | {:agent_question_action, pos_integer(), byte(), byte(), byte()}
           | {:agent_start_remedy, :retry | :set_up_provider}
           | {:tasks_drawer_action,
              {:click, row_id :: String.t(), action :: String.t()}
@@ -793,8 +793,9 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       if(kind == 0, do: :steering, else: :follow_up), {session_id, request_id, sequence}}}
   end
 
-  def decode_gui_action(@gui_action_agent_open_question, <<offer::64>>) when offer > 0,
-    do: {:ok, {:agent_open_question, offer}}
+  def decode_gui_action(@gui_action_agent_question_action, <<offer::64, step, action, index>>)
+      when offer > 0 and step <= 4 and action <= 8 and index <= 8,
+      do: {:ok, {:agent_question_action, offer, step, action, index}}
 
   def decode_gui_action(
         @gui_action_tasks_drawer_action,

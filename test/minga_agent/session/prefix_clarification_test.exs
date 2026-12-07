@@ -1,7 +1,9 @@
 defmodule MingaAgent.Session.PrefixClarificationTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
+  alias MingaAgent.DraftSnapshot
   alias MingaAgent.Session
+  alias MingaAgent.SessionStore
 
   @timeout 5_000
 
@@ -61,6 +63,108 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       await_done(session, "ask_user")
       assert saved_tool_result(context, session, "clarify-1").content == result.content
       assert Session.list_tool_trust(session) == %{}
+    end
+  end
+
+  for {response, event, outcome} <- [
+        {
+          {:answers, [%{choices: [0], text: ""}, nil]},
+          :question_answered,
+          %{
+            "status" => "answered",
+            "answers" => [
+              %{
+                "header" => "Output",
+                "status" => "answered",
+                "choices" => ["Keep"],
+                "text" => ""
+              },
+              %{"header" => "Format", "status" => "not_answered"}
+            ]
+          }
+        },
+        {:cancel, :question_cancelled, %{"status" => "declined"}}
+      ] do
+    test "a structured question #{event} delivers its result before queued composer messages",
+         context do
+      arguments = %{
+        "questions" => [
+          %{
+            "header" => "Output",
+            "prompt" => "Which output?",
+            "options" => [
+              %{"label" => "Replace"},
+              %{"label" => "Keep", "description" => "Preserve the output.", "recommended" => true}
+            ]
+          },
+          %{"header" => "Format", "prompt" => "Which format?"}
+        ]
+      }
+
+      session =
+        start_session(context,
+          questions?: true,
+          tool_calls: [{"ask_user", arguments, "structured-question"}]
+        )
+
+      assert :ok = Session.send_prompt(session, "Clarify first")
+      assert_receive {:transport_request, 1, _, _}, @timeout
+      assert_receive {:agent_event, ^session, {:question_requested, target, _}}, @timeout
+
+      assert {:queued, :steering} = Session.send_prompt(session, "First queued message")
+
+      record = Session.session_id(session)
+      assert {:ok, queue_target} = Session.queue_target(session, record)
+      second = "Second queued message"
+      draft = %DraftSnapshot{text: second, cursor: {0, 0}, attachments: [], paste_blocks: []}
+      opts = [artifact_runtime: context.runtime]
+      assert {:ok, 1} = SessionStore.save_presentation(record, 0, draft, context.store_dir, opts)
+      token = "question-queue-token-001"
+
+      assert {:ok, {2, ^token, :steering, 2}} =
+               Session.submit_queued_draft(
+                 session,
+                 queue_target,
+                 :steering,
+                 {1, token, [], second},
+                 second
+               )
+
+      assert Session.get_queued_messages(session) == {["First queued message", second], []}
+      refute_receive {:transport_request, 2, _, _}, 0
+
+      assert {:error, :invalid_answer} =
+               Session.respond_to_question_as(session, self(), target, {:answers, [nil]})
+
+      assert {^target, _} = Session.pending_question(session)
+      refute_receive {:transport_request, 2, _, _}, 0
+
+      assert :ok =
+               Session.respond_to_question_as(
+                 session,
+                 self(),
+                 target,
+                 unquote(Macro.escape(response))
+               )
+
+      assert_receive {:agent_event, ^session, {unquote(event), ^target}}, @timeout
+      assert_receive {:transport_request, 2, messages, _}, @timeout
+
+      assert [
+               %{role: :tool, tool_call_id: "structured-question"} = result,
+               %{role: :user} = steering
+             ] =
+               Enum.take(messages, -2)
+
+      assert JSON.decode!(Enum.map_join(result.content, "", & &1.text)) ==
+               unquote(Macro.escape(outcome))
+
+      assert Enum.map_join(steering.content, "", & &1.text) ==
+               "First queued message\n\nSecond queued message"
+
+      assert Session.get_queued_messages(session) == {[], []}
+      await_done(session, "ask_user")
+      assert saved_tool_result(context, session, "structured-question").content == result.content
     end
   end
 

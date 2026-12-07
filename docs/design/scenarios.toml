@@ -449,7 +449,7 @@ exits = [
   { key = "SPC a S k", click = "mode pill › Minga › Session › Minga's checklist (macOS: also the menu bar)", to = "minga.checklist" },
   { key = "SPC a x l", click = "mode pill › Minga › Context › Draft attachments (macOS: also the menu bar)", to = "minga.attachments" },
   { key = "SPC a S H", click = "mode pill › Minga › Session › Retained messages (macOS: also the menu bar)", to = "minga.retained_history" },
-  { key = "SPC a a", click = "modeline needs-you segment › the question row in the tasks drawer", to = "minga.question", note = "answered from the needs-you row in the tasks drawer; SPC a Q is retired" },
+  { key = "SPC a a then ↩ on a pending question row", click = "modeline needs-you segment › the question row in the tasks drawer", to = "minga.question", note = "answered from the needs-you row in the tasks drawer; SPC a Q is retired" },
   { key = ":checkhealth", click = "mode pill › Commands › checkhealth", to = "terminal.capabilities" },
 ]
 notes = "Home scenario for the dead-end check. Same boards as edit.working without Minga's segments. Most clicks are empty because the macOS menu bar items and TUI click paths for these commands are not designed yet; the checker lists them."
@@ -1808,8 +1808,9 @@ exits = [
   { key = "TAB or ⇧TAB", click = "a step in the step strip", to = "minga.question", note = "moves between questions; the card stays" },
   { key = "n", click = "Don't answer", to = "minga.conversation", note = "Minga is told you declined and carries on" },
   { key = "esc", click = "the composer", to = "minga.conversation", note = "later: focus goes to the composer; the card stays and the task still needs you" },
+  { key = "q", click = "close split", to = "edit.plain", note = "closes the conversation; the unanswered question still needs you" },
 ]
-notes = "Replaces the generic picker that floated over the file. The card sits in the conversation pane between the transcript and the composer, where today's Answer question strip sits, and takes keys whenever the conversation has focus and the composer does not; it never takes focus from the composer. The needs-you modeline segment opens the tasks drawer, and ↩ on the question row opens the conversation with the card focused (SPC a Q stays retired). Built by #5238. Single-key answers are ignored for 300 ms after the card appears, as in a drawer that opens on its own. The boards assume the ask_user tool grows to one to four questions, each with a short header and two to four options with descriptions and an optional multi-select flag; today it takes one prompt and up to eight plain choices."
+notes = "The inline card replaces the generic picker and sits between the transcript and composer. It takes keys whenever the conversation has focus and the composer does not; it never takes focus from the composer. The needs-you modeline segment opens the tasks drawer, and ↩ on the question row opens the conversation with the card focused (SPC a Q stays retired). Single-key answers are ignored for 300 ms after the card appears. The ask_user tool supports one to four questions with headers, option descriptions, recommended options and multi-select."
 
 [[scenario]]
 id = "minga.model_picker"

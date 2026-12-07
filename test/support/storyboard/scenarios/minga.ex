@@ -8,6 +8,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.Model
+  alias Minga.Test.Storyboard.QuestionProvider
   alias Minga.Test.Storyboard.Scenarios.Edit
   alias Minga.Test.Storyboard.Session
 
@@ -99,6 +100,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   end
 
   defp conversation?(%Model{}, _turn), do: false
+
+  @spec question_focused?(Model.t()) :: boolean()
+  defp question_focused?(%Model{
+         focus: %{surface: :agent},
+         ui: %{agent_chat: %{visible?: true, pending_question: %{focused: true}}}
+       }),
+       do: true
+
+  defp question_focused?(%Model{}), do: false
 
   @spec queue_scene([String.t()], [Check.t()]) :: keyword()
   defp queue_scene(rows, checks) do
@@ -505,10 +515,51 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("retry is on r", &assert_keys_hinted(&1, ["r"]))
         ]
       ),
-      Entry.pending(
-        "minga.question",
-        5238,
-        "the inline question card in the conversation pane"
+      Entry.built("minga.question",
+        start: [conversation: QuestionProvider.conversation(:single)],
+        reach: "esc esc",
+        click_reach: [
+          {:gui_action, {:execute_command, "agent_tasks"}},
+          {:tasks_row, QuestionProvider.prompt(), "↩"}
+        ],
+        recognize: &question_focused?/1,
+        checks: [
+          Check.new("the question, not the composer or a picker, owns the keys", fn model ->
+            refute model.ui.agent_chat.input_focused
+            refute Model.open?(model, :picker)
+            model |> assert_focus(:agent) |> assert_mode(:normal)
+          end),
+          Check.new("the full question and every option description reach the card", fn model ->
+            card = model.ui.agent_chat.pending_question
+            [question] = QuestionProvider.questions(:single)
+            assert card.prompt == question["prompt"]
+
+            expected =
+              for index <- [1, 0, 2],
+                  option = Enum.at(question["options"], index),
+                  do: {option["label"], option["description"]}
+
+            assert Enum.map(card.options, &{&1.label, &1.description}) == expected
+
+            model
+          end),
+          Check.new(
+            "the recommended answer is first and highlighted, not yet answered",
+            fn model ->
+              card = model.ui.agent_chat.pending_question
+              assert card.step == 0
+              assert card.steps == [{"Reset time", false}]
+              assert card.highlight == 0
+
+              assert Enum.map(card.options, &{&1.recommended, &1.checked}) ==
+                       [{true, false}, {false, false}, {false, false}]
+
+              assert card.typed == "" and not card.editing
+              model
+            end
+          ),
+          Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
+        ]
       ),
       Entry.pending(
         "minga.notification",

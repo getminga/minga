@@ -105,6 +105,7 @@ type Model struct {
 	agentHelpScroll    int
 	pickerRemedyScroll pickerRemedyScroll
 	agent              agentPanel
+	questionScroll     questionScroll
 	feedback           feedbackState
 	now                func() time.Time
 	// latency records end-to-end keystroke-to-write samples (ticket #2215).
@@ -459,6 +460,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.navigateTaskReviewMore(msg)
 	case tea.KeyPressMsg:
 		component, _ := m.focusedComponent()
+		// The committed card owns its keys, including text editing. No local
+		// transcript or preview may reinterpret them before the BEAM sees them.
+		if chat, ok := m.agentChat(); ok && component == "agent" && chat.Question != nil && chat.Question.Focused {
+			if packet, encoded := keyPacket(msg, m.latency.Stamp()); encoded {
+				m.send(packet)
+			}
+			m.questionScroll = questionScroll{}
+			break
+		}
 		if component == "agent_queue" || component == "act_menu" {
 			if packet, ok := keyPacket(msg, m.latency.Stamp()); ok {
 				m.send(packet)
@@ -684,6 +694,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.scrollAgentQueue(mouse, delta) {
 				break
 			}
+			if m.scrollQuestion(mouse, delta) {
+				break
+			}
 			if m.scrollSubagentPeek(msg, delta) {
 				break
 			}
@@ -819,7 +832,7 @@ func (m Model) agentTranscriptScrollTarget() bool {
 		return false
 	}
 	chat, ok := m.agentChat()
-	return ok && chat.Visible && !chat.InputFocused
+	return ok && chat.Visible && !chat.InputFocused && (chat.Question == nil || !chat.Question.Focused)
 }
 
 // queueAgentTranscriptScroll queues a local transcript scroll for a nav key when
@@ -1066,6 +1079,9 @@ func (m Model) View() tea.View {
 		return view
 	}
 	if m.agentChatVisible() {
+		if chat, ok := m.agentChat(); ok && chat.Question != nil && chat.Question.Focused {
+			return view // The card paints the committed grapheme cursor in the typed field.
+		}
 		view.Cursor = m.agentPromptCursor()
 	}
 	if view.Cursor == nil {
@@ -1235,6 +1251,12 @@ func (m *Model) applyMutation(command protocol.Command) {
 		}
 		if command.Chrome.Opcode == generated.OPGuiAgentQueue {
 			m.reconcileAgentQueue(command.Chrome.AgentQueue)
+		}
+		if command.Chrome.Opcode == generated.OPGuiAgentChat {
+			next := command.Chrome.AgentChat.Question
+			if next == nil || !m.questionScroll.matches(next, m.questionScroll.width, m.questionScroll.height) {
+				m.questionScroll = questionScroll{}
+			}
 		}
 		if command.Chrome.Opcode == generated.OPGuiSubagentPeek {
 			m.reconcilePeekMetadata(command.Chrome.SubagentPeek)

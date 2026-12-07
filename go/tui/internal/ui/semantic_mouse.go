@@ -294,6 +294,9 @@ func (m Model) semanticMousePacket(msg tea.MouseMsg) ([]byte, bool) {
 	if packet, ok := m.agentComposerControlPacket(msg); ok {
 		return packet, true
 	}
+	if _, box, _, _ := m.questionPlacement(); box.Contains(mouse.X, mouse.Y) {
+		return nil, true // Only the displayed View can activate a question control.
+	}
 	// The launchpad takes over the whole editor body, so its clickable rows are
 	// checked before the spatial footer dispatch (#2689).
 	if packet, ok := m.emptyStateMousePacket(msg); ok {
@@ -582,6 +585,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			agent, composerStamp = m.presentedComposerHandler()
 		}
 	}
+	question, questionStamp := m.presentedQuestionHandler()
 	toolOffer, toolOfferStamp := m.presentedAgentToolOfferHandler(layers)
 	promptReview, promptReviewStamp := m.presentedPromptReviewHandler()
 	queue := m.presentedAgentQueueHandler(layers)
@@ -601,7 +605,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	popupWheel, wheelSurface := m.presentedPopupWheel(layers)
 	taskReview, taskReviewStamp := m.presentedTaskReviewHandler(layers)
 	windowLabel, labelStamp := m.presentedWindowLabelHandler(layers)
-	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && modeline == nil && notice == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
+	if pickerRemedy == nil && sidebar == nil && git == nil && agent == nil && question == nil && toolOffer == nil && promptReview == nil && queue == nil && peek == nil && modeline == nil && notice == nil && tasks == nil && diagnostics == nil && quickfix == nil && actTarget == nil && hover == nil && popupWheel == nil && windowLabel == nil && taskReview == nil && output.layer == nil {
 		return nil, 0
 	}
 	sidebarBox := m.layout.leftPane
@@ -696,6 +700,9 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			if !claim.claimed && peek != nil {
 				peek(click)
 			}
+			if !claim.claimed && question != nil {
+				question(click)
+			}
 			if !claim.claimed && toolOffer != nil {
 				toolOffer(click)
 			}
@@ -707,7 +714,7 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 			}
 		}
 		return nil
-	}, targetStamp ^ pickerRemedyStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ noticeStamp ^ output.stamp() ^ composerStamp
+	}, targetStamp ^ pickerRemedyStamp ^ hoverStamp ^ tasksStamp ^ diagnosticsStamp ^ quickfixStamp ^ sidebarStamp ^ labelStamp ^ toolOfferStamp ^ promptReviewStamp ^ taskReviewStamp ^ noticeStamp ^ output.stamp() ^ composerStamp ^ questionStamp
 }
 
 func (m Model) presentedPopupWheel(layers []*lipgloss.Layer) (func(tea.MouseMsg) []byte, uint16) {

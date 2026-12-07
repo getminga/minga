@@ -23,9 +23,10 @@ defmodule MingaEditor.Input.TextCommit do
   def handle(state, :ordered, text) do
     state = ShellWorkflow.ensure_available(state)
 
-    if FocusOwner.cua_document_input?(state),
-      do: Router.route_paste(state, text),
-      else: replay_keys(state, text)
+    if FocusOwner.cua_document_input?(state) or
+         match?(%{editing: true}, MingaEditor.Agent.QuestionResponse.focused(state)),
+       do: Router.route_paste(state, text),
+       else: replay_keys(state, text)
   end
 
   def handle(state, {:document, window_id, presentation_id}, text) do

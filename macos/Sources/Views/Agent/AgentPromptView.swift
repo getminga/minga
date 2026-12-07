@@ -107,6 +107,13 @@ public struct AgentPromptView: View {
                 .accessibilityLabel("Draft attachments")
                 .accessibilityValue("\(state.draftAttachmentCount)")
             }
+            if let note = state.question?.queueNote, !note.isEmpty {
+                Text(note)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.agentSecondaryFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(note)
+            }
             if !state.composerHints.isEmpty {
                 AgentComposerHints(hints: state.composerHints)
             }
@@ -263,14 +270,20 @@ struct AgentPromptActionButtons: View {
         // Send waits for a live conversation; while the session starts the draft
         // is kept and the "Starting Agent" notice explains why.
         let sendable = hasDraft && !active && state.lifecycle == .conversation
+        let waitingForQuestion = state.question != nil
+        let submitAction: AgentPromptView.Action? = waitingForQuestion
+            ? queue.map { .queue(followUp: false, target: $0) }
+            : (sendable ? .submit : nil)
 
         HStack(spacing: Spacing.md) {
             if let resume {
                 button("Continue", icon: "play.circle.fill", action: .resume(resume))
             } else {
-                button("Send", icon: "arrow.up.circle.fill", action: sendable ? .submit : nil)
+                button("Send", icon: "arrow.up.circle.fill", action: submitAction)
             }
-            button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
+            if !waitingForQuestion {
+                button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
+            }
             button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
             button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
         }
