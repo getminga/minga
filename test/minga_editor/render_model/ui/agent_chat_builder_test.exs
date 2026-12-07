@@ -61,6 +61,33 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
+  test "a stopped turn with no reported model does not claim model discovery" do
+    session = fake_session_pid()
+    panel = synced_panel([]) |> Panel.set_model_name("unknown")
+
+    agent =
+      %AgentState{}
+      |> AgentState.set_status(:stopped)
+      |> AgentState.project_continue_target(session, {"session-A", "stopped-request"})
+
+    model = context(session, panel, agent: agent) |> AgentChatBuilder.build()
+    assert model.status == :stopped
+    assert model.model_name == "Model unknown"
+    assert model.continue_target == {"session-A", "stopped-request"}
+    assert model.stop_target == nil
+
+    for {panel, expected} <- [
+          {Panel.set_model_name(panel, "gpt-6"), "gpt-6"},
+          {Panel.set_credential_readiness(panel, :unconfigured), "No model configured"},
+          {Panel.project_model_problem(panel, "Resolving model…"), "Resolving model…"}
+        ] do
+      assert context(session, panel, agent: agent)
+             |> AgentChatBuilder.build()
+             |> Map.fetch!(:model_name) ==
+               expected
+    end
+  end
+
   describe "model identity" do
     test "a contributed route selection names the route's display name as its provider" do
       selection =
@@ -383,6 +410,24 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
         assert {status, stop_hints(model)} == {status, [{"SPC a s", "stop"}]}
       end
+    end
+
+    test "GTK uses Linux stop keys rather than the Mac alias" do
+      session = fake_session_pid()
+      panel = %{synced_panel([]) | input_focused: true}
+
+      agent =
+        %AgentState{}
+        |> AgentState.set_status(:thinking)
+        |> AgentState.project_stop_target(session, {"session-A", "request-1"})
+
+      capabilities = %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
+
+      model =
+        context(session, panel, agent: agent, backend: :gtk, capabilities: capabilities)
+        |> AgentChatBuilder.build()
+
+      assert stop_hints(model) == [{"SPC a s", "stop"}]
     end
 
     test "shows while the turn waits for an approval" do
@@ -1131,7 +1176,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
   defp context(session, panel, opts \\ []) do
     window = Window.new_agent_chat(1, "fixture-agent", MingaEditor.Viewport.new(24, 80), nil)
 
-    state = TestHelpers.base_state(port_manager: nil)
+    state =
+      TestHelpers.base_state([port_manager: nil] ++ Keyword.take(opts, [:backend, :capabilities]))
 
     agent_ui =
       %UIState{panel: panel}

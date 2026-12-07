@@ -693,6 +693,7 @@ defmodule Minga.Test.Storyboard.Session do
           notices: [{String.t(), :info | :warning | :error}],
           prompt: String.t(),
           turn: :idle | :working | :stopped | :completed,
+          turn_events: [MingaAgent.Event.t()],
           queue: [String.t()],
           draft: String.t(),
           peek?: boolean(),
@@ -832,6 +833,7 @@ defmodule Minga.Test.Storyboard.Session do
         notices: [],
         prompt: nil,
         turn: :idle,
+        turn_events: [],
         queue: [],
         draft: "",
         peek?: false,
@@ -1526,6 +1528,15 @@ defmodule Minga.Test.Storyboard.Session do
       turn when turn in [:working, :stopped, :completed] ->
         :ok = MingaAgent.Session.send_prompt(session, conversation[:prompt] || "Keep going")
         await_working!(ctx)
+        %{stop_target: {_, request}} = MingaAgent.Session.editor_snapshot(session)
+
+        for event <- conversation[:turn_events] do
+          send(session, {:agent_provider_event, request, event})
+        end
+
+        # A call to the Session observes all events just sent by this process
+        # before stopping or queuing; none of these events invokes a provider.
+        _ = MingaAgent.Session.editor_snapshot(session)
 
         for text <- conversation[:queue] do
           {:queued, :follow_up} = MingaAgent.Session.queue_follow_up(session, text)

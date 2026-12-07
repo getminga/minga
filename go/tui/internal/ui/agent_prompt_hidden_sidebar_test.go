@@ -21,7 +21,7 @@ func TestComposerHiddenSidebarMetadataMatchesRenderedInputCoordinates(t *testing
 					out := make(chan []byte, 64)
 					model := New(80, 24, out)
 					draft := strings.Repeat("d", 555) + "\n" + strings.Repeat("t", 556)
-					chat := protocol.AgentChat{Visible: true, Status: status, Prompt: draft, PromptVisibleRows: 8, PromptVimMode: 0, InputFocused: false, StopTarget: composerTestStopTarget()}
+					chat := protocol.AgentChat{Visible: true, Status: status, Prompt: draft, PromptVisibleRows: 8, PromptVimMode: 0, InputFocused: false, StopTarget: composerTestStopTargetFor(status)}
 					rows := promptRows("row-one", "row-two", "row-three", "row-four", "row-five", "row-six", "row-seven", "row-eight")
 					for i := 4; i < len(rows); i++ {
 						rows[i].BufferLine = 1

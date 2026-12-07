@@ -1233,6 +1233,43 @@ func TestCompactSystemMessageKeepsAllWordsBesideOrBelowLabel(t *testing.T) {
 	}
 }
 
+func TestAgentTranscriptStoppedStepAndLeadingNoticeRemainReadableAfterScroll(t *testing.T) {
+	model := residentModel(t, 0)
+	notice := "Saved the retry notes to lib/native/usage_limit/notes.md; open that file to review the plan, window and reset time."
+	step := "Stopped while finding lib/other.ex"
+	model.transcript.apply(protocol.AgentTranscript{
+		Present: true, Mode: 0, Epoch: 1,
+		Messages: []protocol.AgentChatMessage{
+			{ID: 1, Kind: agentKindSystem, Text: notice},
+			{ID: 2, Kind: agentKindTool, Status: 4, State: 4, Step: step, Collapsed: true},
+			{ID: 3, Kind: agentKindSystem, Text: "Stopped"},
+		},
+	})
+	const width, budget = 32, 4
+	plain := func(rows []string) string {
+		return strings.Join(strings.Fields(ansi.Strip(strings.Join(rows, " "))), " ")
+	}
+	tail := plain(model.transcriptRenderer.render(model, model.transcript, budget, width))
+	if !strings.Contains(tail, step) {
+		t.Fatalf("current interrupted step has lost its operation: %q", tail)
+	}
+	model.transcript.scrollBy(-1000)
+	first := plain(model.transcriptRenderer.render(model, model.transcript, budget, width))
+	if !strings.Contains(first, "Saved the retry notes to") {
+		t.Fatalf("leading notice is unreachable: %q", first)
+	}
+}
+
+func TestAgentTranscriptMarkdownRuleKeepsBothInsets(t *testing.T) {
+	model := residentModel(t, 0)
+	const width = 32
+	rows := model.renderAgentMarkdownBlock(protocol.AgentMarkdownBlock{Kind: 5}, width)
+	want := strings.Repeat(" ", agentTranscriptInset.cols()) + strings.Repeat("─", width-2*agentTranscriptInset.cols()) + strings.Repeat(" ", agentTranscriptInset.cols())
+	if got := ansi.Strip(rows[0]); got != want {
+		t.Fatalf("markdown rule crosses the transcript inset: %q, want %q", got, want)
+	}
+}
+
 // An approval is a decision about the whole command: a part that is cut off at the card's edge is a part you approve without reading.
 func TestApprovalCardDrawsEveryLineOfACommand(t *testing.T) {
 	model := residentModel(t, 0)

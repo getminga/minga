@@ -376,6 +376,7 @@ defmodule MingaEditor.StatusBar.Data do
       plan_limit: plan_limit(state),
       needs_you_count: needs_you_count(state, agent_status),
       unreviewed_count: unreviewed_count(state, file_path),
+      minga_queued_count: minga_queued_count(ui, id),
       minga_id: id,
       minga_state: minga_state,
       minga_title: task_title(entry, ui),
@@ -444,6 +445,15 @@ defmodule MingaEditor.StatusBar.Data do
     do: Entry.state(entry) || Minga.Design.Tokens.agent_status_state(status)
 
   defp minga_state(nil, _ui, status), do: Minga.Design.Tokens.agent_status_state(status)
+
+  @spec minga_queued_count(UIState.t() | nil, String.t() | nil) :: non_neg_integer()
+  defp minga_queued_count(
+         %UIState{queue: %QueueSurface{origin: {id, _, id}, contents: %{pending: pending}}},
+         id
+       ),
+       do: length(pending)
+
+  defp minga_queued_count(_ui, _id), do: 0
 
   @spec task_title(Entry.t() | nil, UIState.t() | nil) :: String.t() | nil
   defp task_title(%Entry{title: title}, _ui), do: title
@@ -1007,6 +1017,7 @@ defmodule MingaEditor.StatusBar.Data do
       plan_limit: common.plan_limit,
       needs_you_count: common.needs_you_count,
       unreviewed_count: common.unreviewed_count,
+      minga_queued_count: common.minga_queued_count,
       minga_id: common.minga_id,
       minga_state: common.minga_state,
       minga_title: common.minga_title,

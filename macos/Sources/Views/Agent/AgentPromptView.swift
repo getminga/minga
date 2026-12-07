@@ -141,6 +141,14 @@ public struct AgentPromptView: View {
             if let surface {
                 surface.makeAperture(max(0, maximumHeight - measuredHeight + textHeight))
                     .frame(height: textHeight)
+                    .overlay(alignment: .topLeading) {
+                        if state.prompt.isEmpty {
+                            Text(state.composerResumeTarget == nil ? "Ask Minga" : "Continue, or tell Minga what to do instead")
+                                .font(Typography.font(.body))
+                                .foregroundStyle(theme.agentInputPlaceholder)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .background {
                         GeometryReader { geometry in
                             Color.clear.preference(
@@ -262,11 +270,11 @@ struct AgentPromptActionButtons: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        let active = state.status.hasActiveTurn
+        let active = state.composerTurnActive
         let hasDraft = state.promptPresentation != 0 && !state.prompt.isEmpty
         let queue = active && hasDraft ? state.queueTarget : nil
         let stop = active ? state.stopTarget : nil
-        let resume = !active && state.lifecycle == .conversation ? state.continueTarget : nil
+        let resume = state.composerResumeTarget
         // Send waits for a live conversation; while the session starts the draft
         // is kept and the "Starting Agent" notice explains why.
         let sendable = hasDraft && !active && state.lifecycle == .conversation
@@ -281,9 +289,11 @@ struct AgentPromptActionButtons: View {
             } else {
                 button("Send", icon: "arrow.up.circle.fill", action: submitAction)
             }
-            button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
-            button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
-            button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
+            if resume == nil && state.status.spineState != .stopped {
+                button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
+                button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
+                button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
+            }
         }
     }
 
@@ -309,3 +319,14 @@ struct AgentPromptActionButtons: View {
     }
 }
 
+extension AgentChatState {
+    /// Whether Minga's turn is running, as the composer decides it for both its placeholder and its controls.
+    var composerTurnActive: Bool {
+        status.spineState != .stopped && (status.hasActiveTurn || stopTarget != nil)
+    }
+
+    /// The stopped request Continue resumes. Only offered when no turn is running in a live conversation.
+    var composerResumeTarget: AgentStopTarget? {
+        !composerTurnActive && lifecycle == .conversation ? continueTarget : nil
+    }
+}

@@ -409,6 +409,12 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       send_key_sync(ctx, 13, @cmd)
       await_working(ctx)
       queue(ctx, "later")
+
+      assert %{workspace: %{agent_ui: %{queue: %{contents: %{pending: [queued]}}}}} =
+               await_queue(ctx, ["later"], [])
+
+      source_content = Minga.Buffer.content(ctx.buffer)
+      source_cursor = Minga.Buffer.cursor(ctx.buffer)
       send_keys_async(ctx, unquote(draft))
 
       %{stop_target: interrupted} = Session.editor_snapshot(session)
@@ -447,6 +453,13 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       assert user_messages(session) == ["go"]
       assert Session.get_queued_messages(session) == {[], ["later"]}
       assert prompt(ctx) == unquote(draft)
+
+      assert %{workspace: %{agent_ui: %{queue: %{contents: %{pending: [retained]}}}}} =
+               await_queue(ctx, ["later"], [])
+
+      assert retained.identity == queued.identity
+      assert Minga.Buffer.content(ctx.buffer) == source_content
+      assert Minga.Buffer.cursor(ctx.buffer) == source_cursor
 
       assert :ok = Session.stop_turn(session, resumed)
       assert {:error, :stale_turn} = Session.continue_stopped(session, interrupted)

@@ -89,7 +89,7 @@ func TestConversationActionsKeepExactDraftAndTurn(t *testing.T) {
 	chat.StopTarget = protocol.AgentStopTarget{SessionID: "session", RequestID: "request"}
 	chat.QueueTarget = protocol.AgentQueueTarget{AgentStopTarget: chat.StopTarget, Sequence: 12}
 	actions = conversationTurnActions(chat, 17)
-	if len(actions) != 3 || !bytes.Equal(actions[0].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, true, chat.QueueTarget)) || !bytes.Equal(actions[2].packet, protocol.EncodeGUIAgentStopTurn(chat.StopTarget)) {
+	if len(actions) != 3 || !bytes.Equal(actions[0].packet, protocol.EncodeGUIAgentStopTurn(chat.StopTarget)) || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) || !bytes.Equal(actions[2].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, true, chat.QueueTarget)) {
 		t.Fatalf("active turn controls: %#v", actions)
 	}
 	if stale := conversationTurnActions(chat, 18); len(stale) != 1 || stale[0].label != "Stop" {
@@ -97,8 +97,17 @@ func TestConversationActionsKeepExactDraftAndTurn(t *testing.T) {
 	}
 	chat.Question = &protocol.QuestionCard{}
 	actions = conversationTurnActions(chat, 17)
-	if len(actions) != 4 || actions[0].label != "Send" || actions[1].label != "Steer" || !bytes.Equal(actions[0].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) {
+	if len(actions) != 4 || actions[0].label != "Stop" || actions[1].label != "Send" || actions[2].label != "Steer" || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) {
 		t.Fatalf("question controls: %#v", actions)
+	}
+	chat.Status = 0
+	chat.ContinueTarget = protocol.AgentStopTarget{SessionID: "session", RequestID: "previous"}
+	actions = conversationTurnActions(chat, 17)
+	if len(actions) != 4 || actions[1].label != "Send" || !bytes.Equal(actions[1].packet, protocol.EncodeGUIAgentComposerQueue(17, 91, false, chat.QueueTarget)) {
+		t.Fatalf("stop offer must take precedence over continue: %#v", actions)
+	}
+	if got := conversationPromptPlaceholder(chat); got != "Ask Minga" {
+		t.Fatalf("active placeholder: %q", got)
 	}
 	chat.Prompt = ""
 	if actions = conversationTurnActions(chat, 17); len(actions) != 1 || actions[0].label != "Stop" {
@@ -107,6 +116,17 @@ func TestConversationActionsKeepExactDraftAndTurn(t *testing.T) {
 	chat.Lifecycle = protocol.AgentChatStarting
 	if actions := conversationTurnActions(chat, 17); len(actions) != 0 {
 		t.Fatal("starting conversation exposed live turn controls")
+	}
+	chat.Lifecycle, chat.Status = protocol.AgentChatConversation, 7
+	chat.Prompt = "retained draft"
+	chat.ContinueTarget = chat.StopTarget
+	chat.StopTarget = protocol.AgentStopTarget{}
+	actions = conversationTurnActions(chat, 17)
+	if len(actions) != 1 || actions[0].label != "Continue" || !bytes.Equal(actions[0].packet, protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)) {
+		t.Fatalf("stopped controls: %#v", actions)
+	}
+	if got := conversationPromptPlaceholder(chat); got != "Continue, or tell Minga what to do instead" {
+		t.Fatalf("stopped placeholder: %q", got)
 	}
 }
 
@@ -264,11 +284,11 @@ func TestConversationFooterIdentityIncludesTheExactOffer(t *testing.T) {
 	chat.PromptPresentation = 8
 	chat.Prompt = "new draft"
 	next := conversationTurnActions(chat, 8)
-	if !sameConversationAction(old[2], next[2]) {
+	if len(old) != 1 || !sameConversationAction(old[0], next[0]) {
 		t.Fatal("unrelated draft update invalidated the exact Stop control")
 	}
 	chat.StopTarget.RequestID = "replacement"
-	if sameConversationAction(next[2], conversationTurnActions(chat, 8)[2]) {
+	if sameConversationAction(next[0], conversationTurnActions(chat, 8)[0]) {
 		t.Fatal("replacement turn reused the old Stop control")
 	}
 }

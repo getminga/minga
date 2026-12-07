@@ -27,6 +27,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
           compact_file_name: String.t() | nil,
           result_list_hint: MingaEditor.ResultListWorkflow.discovery() | nil,
           unreviewed_count: non_neg_integer(),
+          minga_queued_count: non_neg_integer(),
           review:
             {Minga.Design.Tokens.state_id() | nil, non_neg_integer(), :review | :source} | nil,
           minga_id: String.t() | nil,
@@ -67,6 +68,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
               compact_file_name: nil,
               result_list_hint: nil,
               unreviewed_count: 0,
+              minga_queued_count: 0,
               review: nil,
               minga_id: nil,
               minga_state: nil,

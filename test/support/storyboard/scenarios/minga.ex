@@ -21,10 +21,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @selected_child "Fact-Check Auditor"
 
-  # The conversation the factory seeds: your message, Minga's answer, and three
-  # finished tool steps, before the turn that is working. A stopped conversation
-  # was stopped while a find ran: Stop leaves that step stopped, the way
-  # `MingaAgent.Session.stop_turn/2` does mid-tool.
+  # The queue scene starts with finished history. The working and stopped
+  # conversation scenes deliver tool events to the actual active request below.
   # A notice longer than any transcript width: its last words say what to do, so
   # every frontend shows it whole, wrapped, never clipped.
   @long_notice "Saved the retry notes to lib/native/usage_limit/notes.md; open that file to review the plan, window and reset time."
@@ -39,25 +37,38 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @review_task [id: "plan-limit", title: "Clarify the plan limit message"]
   @keep_prompt "Keep all 3 changes in 2 files? Kept changes stay marked until your next commit."
 
-  @spec conversation(:working | :stopped, (String.t() -> list()) | nil) :: keyword()
-  defp conversation(turn, edits \\ nil) do
+  @spec conversation(:working) :: keyword()
+  defp conversation(:working) do
     [
-      messages: conversation_messages(turn),
+      messages: finished_steps(),
       notices: [{@long_notice, :info}],
       prompt: "Also show the reset time in the modeline.",
-      turn: turn,
-      queue: ["Then run the session tests and fix what fails."],
-      review_edits: edits
+      turn: :working,
+      queue: ["Then run the session tests and fix what fails."]
     ]
   end
 
-  @spec conversation_messages(:working | :stopped) :: [MingaAgent.Message.t()]
-  defp conversation_messages(:working), do: finished_steps()
+  @spec turn_scene(:working | :stopped) :: keyword()
+  defp turn_scene(turn) do
+    alias MingaAgent.Event.{ToolEnd, ToolStart}
 
-  defp conversation_messages(:stopped),
-    do:
-      finished_steps() ++
-        [{:tool_call, tool_call("t4", "find", %{"pattern" => "lib/other.ex"}, :cancelled)}]
+    [
+      notices: [{@long_notice, :info}],
+      prompt: "Show the plan limit and when it resets instead of \"rate limited\".",
+      draft: "Also show the reset time in the modeline.",
+      open?: true,
+      turn: turn,
+      queue: ["Then run the session tests and fix what fails."],
+      review_edits: &review_edits/1,
+      turn_events: [
+        %ToolStart{tool_call_id: "t1", name: "read_file", args: %{"path" => "lib/native.ex"}},
+        %ToolEnd{tool_call_id: "t1", name: "read_file", outcome: :complete, result: "ok"},
+        %ToolStart{tool_call_id: "t2", name: "edit_file", args: %{"path" => "lib/retry.ex"}},
+        %ToolEnd{tool_call_id: "t2", name: "edit_file", outcome: :complete, result: "ok"},
+        %ToolStart{tool_call_id: "t4", name: "find", args: %{"pattern" => "lib/other.ex"}}
+      ]
+    ]
+  end
 
   @spec finished_steps() :: [MingaAgent.Message.t()]
   defp finished_steps do
@@ -72,8 +83,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
-  @spec tool_call(String.t(), String.t(), map(), MingaAgent.ToolCall.status()) ::
-          MingaAgent.ToolCall.t()
+  @spec tool_call(String.t(), String.t(), map(), :complete | :error) :: MingaAgent.ToolCall.t()
   defp tool_call(id, name, args, status) do
     %MingaAgent.ToolCall{
       id: id,
@@ -85,10 +95,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     }
   end
 
-  @spec tool_result(MingaAgent.ToolCall.status()) :: String.t()
+  @spec tool_result(:complete | :error) :: String.t()
   defp tool_result(:complete), do: "ok"
   defp tool_result(:error), do: "1 failure"
-  defp tool_result(:cancelled), do: "stopped"
 
   @spec conversation?(Model.t(), :working | :stopped) :: boolean()
   # Routing into an idle or not-yet-connected composer also reaches this scene.
@@ -169,8 +178,30 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @spec conversation_checks(:working | :stopped, [{String.t(), String.t()}]) :: [Check.t()]
   defp conversation_checks(turn, hints) do
     [
-      Check.new("the composer has the keyboard, in Insert", fn model ->
-        model |> assert_focus(:agent) |> assert_mode(:insert)
+      Check.new("the composer has the keyboard and a retained draft", fn model ->
+        assert model.ui.agent_chat.prompt == "Also show the reset time in the modeline."
+        assert model.ui.agent_queue.summary =~ "1 queued"
+        assert Enum.any?(Model.modeline_segments(model), &String.contains?(&1.text, "1 queued"))
+        assert model.ui.agent_chat.input_focused
+
+        model
+        |> assert_focus(:agent)
+        |> assert_mode(if(turn == :stopped, do: :normal, else: :insert))
+      end),
+      Check.new("the action names this exact live or stopped request", fn model ->
+        chat = model.ui.agent_chat
+
+        if turn == :stopped do
+          assert {record, request} = chat.continue_target
+          assert is_binary(record) and is_binary(request)
+          refute chat.stop_target
+        else
+          assert {record, request} = chat.stop_target
+          assert is_binary(record) and is_binary(request)
+          refute chat.continue_target
+        end
+
+        model
       end),
       Check.new("the focused conversation does not show a missing-file placeholder", fn model ->
         refute Enum.any?(Model.modeline_segments(model), &(&1.text == "[no file]"))
@@ -205,13 +236,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   defp expected_steps(turn) do
     finished = [
       {:done, "Read lib/native.ex"},
-      {:done, "Edited lib/retry.ex"},
-      {:failed, "Could not run `mix test test/retry_test.exs`"}
+      {:done, "Edited lib/retry.ex"}
     ]
 
     if turn == :stopped,
       do: finished ++ [{:stopped, "Stopped while finding lib/other.ex"}],
-      else: finished
+      else: finished ++ [{:working, "Finding lib/other.ex"}]
   end
 
   # A deliberate stop reads as a stop: the step it interrupted is stopped, the
@@ -807,8 +837,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.conversation",
-        start: [conversation: conversation(:working, &review_edits/1)],
-        reach: "SPC a v",
+        start: [conversation: turn_scene(:working)],
+        reach: "esc i",
         recognize: &conversation?(&1, :working),
         checks:
           conversation_checks(:working, [
@@ -820,14 +850,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           ])
       ),
       Entry.built("minga.conversation.stopped",
-        start: [conversation: conversation(:stopped, &review_edits/1)],
-        reach: "SPC a v",
+        start: [conversation: turn_scene(:stopped)],
+        reach: "esc",
         recognize: &conversation?(&1, :stopped),
         checks:
           conversation_checks(:stopped, [
             {"↩", "continue"},
-            {"⌥↩", "new line"},
-            {"esc", "normal"}
+            {"i", "insert"}
           ])
       ),
       Entry.built(

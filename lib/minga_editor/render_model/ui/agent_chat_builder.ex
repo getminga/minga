@@ -95,6 +95,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     {resident_messages, resident_truncated?, transcript_epoch} = resident_transcript(ctx)
     stop_target = bound_turn(shell_agent.stop_target, session)
     continue_target = bound_turn(shell_agent.continue_target, session)
+    status = chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation)
 
     %AgentChat{
       visible?: true,
@@ -103,8 +104,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       lifecycle: presentation,
       lifecycle_headline: lifecycle_headline(lifecycle),
       draft_note: draft_note(lifecycle, visible_rows, ctx.intent.frame.editing_model),
-      status: chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation),
-      model_name: UIState.model_label(agent_ui),
+      status: status,
+      model_name: model_name(agent_ui, status),
       thinking_level: panel.thinking_level,
       prompt: prompt_text,
       prompt_line_count: length(projection.lines),
@@ -408,6 +409,15 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp chat_status(_shell, _ui, {:failed, _reason, _remedy}, _conversation), do: :needs_you
   defp chat_status(_shell, _ui, _unavailable, _conversation), do: :idle
 
+  # A running or stopped turn may not have reported a model identity. Preserve
+  # known names and explicit resolver problems without claiming discovery.
+  @spec model_name(UIState.t(), atom()) :: String.t()
+  defp model_name(ui, status) when status in [:thinking, :tool_executing, :stopped] do
+    if UIState.model_resolving?(ui), do: "Model unknown", else: UIState.model_label(ui)
+  end
+
+  defp model_name(ui, _status), do: UIState.model_label(ui)
+
   # The composer has the keys only while it is focused and nothing (a picker, an
   # overlay) holds them above it.
   @spec composer_focused?(Context.t(), Panel.t()) :: boolean()
@@ -446,7 +456,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp focused_composer_hints(ctx, stoppable?, continuable?) do
     AgentScope.composer_key_hints(
       composer_focus(ctx.intent.frame.editing_model, ctx.workspace.editing.mode),
-      native_gui: MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
+      native_gui:
+        ctx.intent.frame.backend != :gtk and
+          MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
       busy: busy?(ctx.intent.frame.shell_state),
       enter_sends: ctx.intent.frame.chat_enter_sends,
       ctrl_enter: ctx.intent.frame.ctrl_enter,

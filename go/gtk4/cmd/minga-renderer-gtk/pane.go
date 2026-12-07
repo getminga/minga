@@ -313,6 +313,12 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 		setSource(cr, fg)
 		cr.MoveTo(x, y)
 		showLayout(cr, layout)
+		if w.ID == protocol.AgentPromptWindowID && i == 0 && row.Text == "" {
+			chat := f.scene.chrome[generated.OPGuiAgentChat].AgentChat
+			if chat.Prompt == "" && f.input.preedit == "" {
+				p.showLabel(cr, conversationPromptPlaceholder(chat), f.fixtureColor(byte(generated.ColorRoleTextMuted), fg), x, y, textWidth)
+			}
+		}
 		if showCursor && cursor == index {
 			switch w.CursorShape {
 			case 1:

@@ -73,6 +73,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:plan_limit) => MingaEditor.StatusBar.PlanLimit.t() | nil,
           optional(:needs_you_count) => non_neg_integer(),
           optional(:unreviewed_count) => non_neg_integer(),
+          optional(:minga_queued_count) => non_neg_integer(),
           optional(:review) =>
             {Tokens.state_id() | nil, non_neg_integer(), :review | :source} | nil,
           optional(:minga_id) => String.t() | nil,
@@ -658,7 +659,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     progress = Map.get(ctx.data, :minga_progress)
     step = progress_text(progress)
     {where, where_label} = minga_where(state, ctx.data)
-    words = Enum.reject(["Minga", where, step, custom], &is_nil/1)
+    queued = queued_words(state, Map.get(ctx.data, :minga_queued_count, 0))
+    words = Enum.reject(["Minga", where, step, custom, if(queued, do: "· " <> queued)], &is_nil/1)
 
     segment = %Segment{
       id: :minga,
@@ -709,9 +711,25 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
      "#{count} #{plural(count, "file", "files")} to review in this project"}
   end
 
+  defp minga_where(:stopped, %{review: {:stopped, count, _focus}}) when count > 0 do
+    {"stopped · #{count} to review", "#{count} #{plural(count, "change", "changes")} to review"}
+  end
+
+  defp minga_where(:stopped, %{review: {:stopped, 0, _focus}}), do: {"stopped", nil}
+
+  defp minga_where(:stopped, %{unreviewed_count: count}) when count > 0 do
+    files = "#{count} #{plural(count, "file", "files")} to review"
+    {"stopped · #{files} in project", "#{files} in this project"}
+  end
+
   # Needs-you is spoken once, by its own segment: Minga's shows only its mark, in the needs-you role, and "Minga".
   defp minga_where(:needs_you, _data), do: {nil, nil}
   defp minga_where(state, _data), do: {String.downcase(Tokens.state_word(state)), nil}
+
+  @spec queued_words(Tokens.state_id(), non_neg_integer()) :: String.t() | nil
+  defp queued_words(:stopped, count) when count > 0, do: "#{count} queued, kept"
+  defp queued_words(:working, count) when count > 0, do: "#{count} queued"
+  defp queued_words(_state, _count), do: nil
 
   @spec custom_status_text(String.t() | nil) :: String.t() | nil
   defp custom_status_text(text) when is_binary(text) do
@@ -737,7 +755,16 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     title = Map.get(data, :minga_title)
     task = if title, do: "Task: #{title}"
 
-    [minga_state_label(state), task, Map.get(data, :minga_detail), where, step_label(progress)]
+    queued = queued_words(state, Map.get(data, :minga_queued_count, 0))
+
+    [
+      minga_state_label(state),
+      task,
+      Map.get(data, :minga_detail),
+      where,
+      queued,
+      step_label(progress)
+    ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(", ")
   end
