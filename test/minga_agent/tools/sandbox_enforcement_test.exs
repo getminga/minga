@@ -6,23 +6,26 @@ defmodule MingaAgent.Tools.SandboxEnforcementTest do
   alias MingaAgent.Tools.SandboxBackend.SandboxExec
   alias MingaAgent.Tools.SandboxPolicy
 
-  describe "Resolver.select/0" do
-    test "returns a backend module on the current platform" do
+  describe "Resolver.select/1" do
+    test "names the real backend for the current platform when it is installed" do
       case :os.type() do
         {:unix, :darwin} ->
-          # sandbox-exec is built into macOS
-          assert {:ok, SandboxExec} = Resolver.select()
+          assert {:ok, SandboxExec} = Resolver.select(backend: SandboxExec)
 
         {:unix, :linux} ->
-          # bwrap may or may not be installed
-          case Resolver.select() do
+          case Resolver.select(backend: Bubblewrap) do
             {:ok, Bubblewrap} -> :ok
-            {:error, :backend_unavailable, msg} -> assert is_binary(msg)
+            {:error, :backend_unavailable, msg} -> assert msg =~ "bwrap"
           end
 
         _other ->
           assert {:error, :unsupported_platform, _msg} = Resolver.select()
       end
+    end
+
+    test "refuses a module that is not a sandbox backend" do
+      assert {:error, :unsupported_platform, message} = Resolver.select(backend: String)
+      assert message =~ "not a sandbox backend"
     end
   end
 
@@ -78,15 +81,14 @@ defmodule MingaAgent.Tools.SandboxEnforcementTest do
 
       # The original command should appear inside single quotes at the end
       assert wrapped =~ "gcc -o hello hello.c && ./hello"
-      assert wrapped =~ "-- /bin/sh -c"
+      assert wrapped =~ "'--' '/bin/sh' '-c' 'gcc -o hello hello.c && ./hello'"
     end
 
     test "sandbox-exec wraps without mangling the command" do
       policy = %SandboxPolicy{workspace: "/Users/dev/project"}
       {:ok, wrapped} = SandboxExec.wrap_command(policy, "gcc -o hello hello.c && ./hello")
 
-      assert wrapped =~ "gcc -o hello hello.c && ./hello"
-      assert wrapped =~ "/bin/sh -c"
+      assert wrapped =~ "'/bin/sh' '-c' 'gcc -o hello hello.c && ./hello'"
     end
   end
 end

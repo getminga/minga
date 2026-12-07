@@ -9,10 +9,17 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
       policy = %SandboxPolicy{workspace: "/Users/dev/project"}
       assert {:ok, wrapped} = SandboxExec.wrap_command(policy, "make build")
 
-      assert wrapped =~ "/usr/bin/sandbox-exec"
-      assert wrapped =~ "-p"
-      assert wrapped =~ "/bin/sh -c"
-      assert wrapped =~ "make build"
+      assert wrapped =~ "'/usr/bin/sandbox-exec' '-p'"
+      assert wrapped =~ "'/bin/sh' '-c' 'make build'"
+    end
+
+    test "clears the inherited environment" do
+      policy = %SandboxPolicy{workspace: "/Users/dev/project", env: [{"EXTRA", "1"}]}
+      {:ok, argv} = SandboxExec.wrap_argv(policy, ["/bin/sh", "-c", "env"])
+
+      assert ["/usr/bin/sandbox-exec", "-p", _profile, "/usr/bin/env", "-i" | rest] = argv
+      assert "EXTRA=1" in rest
+      assert Enum.take(rest, -3) == ["/bin/sh", "-c", "env"]
     end
 
     test "denies network by default" do
@@ -85,6 +92,28 @@ defmodule MingaAgent.Tools.SandboxBackend.SandboxExecTest do
 
       assert profile =~ "(allow file-read*"
       assert profile =~ "/usr/local/go"
+    end
+
+    test "allows toolchain paths read-only and protects Git hooks from writes" do
+      policy = %SandboxPolicy{
+        workspace: "/Users/dev/project",
+        toolchain_paths: ["/Users/dev/.asdf"],
+        protected_paths: ["/Users/dev/project/.git/hooks"]
+      }
+
+      profile = SandboxExec.build_profile(policy)
+
+      assert profile =~ ~s|(allow file-read* (subpath "/Users/dev/.asdf"))|
+      assert profile =~ ~s|(deny file-write* (subpath "/Users/dev/project/.git/hooks"))|
+      assert profile =~ ~s|(deny file-write* (subpath "/Users/dev/project/.git/hooks"))|
+    end
+
+    test "a read-only workspace is not writable" do
+      policy = %SandboxPolicy{workspace: "/Users/dev/project", workspace_access: :read_only}
+      profile = SandboxExec.build_profile(policy)
+
+      assert profile =~ ~s|(allow file-read* (subpath "/Users/dev/project"))|
+      refute profile =~ ~s|(allow file-read* file-write* (subpath "/Users/dev/project"))|
     end
 
     test "includes extra read-write binds" do
