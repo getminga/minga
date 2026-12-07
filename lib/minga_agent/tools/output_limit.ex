@@ -75,7 +75,11 @@ defmodule MingaAgent.Tools.OutputLimit do
   defp confined_argv(cmd, args, opts) do
     case Keyword.get(opts, :sandbox) do
       %SandboxPolicy{} = policy ->
-        resolver_opts = if backend = opts[:sandbox_backend], do: [backend: backend], else: []
+        resolver_opts =
+          case opts[:sandbox_backend] do
+            nil -> []
+            backend -> [backend: backend]
+          end
 
         case SandboxResolver.wrap_argv(policy, [cmd | args], resolver_opts) do
           {:ok, argv} -> {:ok, argv}

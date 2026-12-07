@@ -1,0 +1,81 @@
+# Agent command sandbox
+
+When the agent runs a command, that command runs inside an operating-system sandbox. Approval answers "do you want the agent to do this?". The sandbox answers a different question: "even if you said yes, what is this process able to touch?". You need both, because a command you approved can still start a program that reads your SSH keys or posts your files to a server.
+
+This page covers what the sandbox allows by default, what happens when it can't run, and which things it does not control.
+
+## What is confined
+
+Everything the native agent starts on your behalf, and every process those commands start in turn:
+
+- the `shell` tool, in the foreground and as a background job
+- the `find` and `grep` tools
+- the comparison command behind `git_diff`
+- commands run by agents that another agent started
+
+Subagents and background jobs go through the same code path as a foreground command, so they get the same sandbox. Running in a Git worktree does not grant anything extra. A worktree is just a directory, and a command in it gets the same access as a command in the main checkout, plus the one addition described under "Git" below.
+
+## What a command can do by default
+
+<!-- TODO(macOS): confirm this table against the sandbox-exec profile on a Mac before the PR is opened. It is verified on Linux with Bubblewrap. -->
+
+| | Default |
+|---|---|
+| Read | The project directory, the system directories (`/usr`, `/etc` and friends), and the language runtimes on your `PATH` |
+| Write | The project directory and a private temporary directory that disappears when the command ends |
+| Network | None. There is no network at all, so DNS lookups and connections to `localhost` fail too |
+| Environment | Only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TERM` and `SHELL`, plus `PAGER`, `GIT_PAGER` and `TERM` set for readable output |
+
+Everything else in your home directory is invisible to the command: `~/.ssh`, `~/.aws`, `~/.config`, browser profiles, other projects. A command that tries to read one of them sees "No such file or directory".
+
+Credentials in your shell's environment (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, API keys) do not reach the command, because the sandbox starts it with an empty environment and adds back only the variables above. Setting a token in the environment is therefore not a way to give the agent access to a service.
+
+Language runtimes keep working because the sandbox reads your `PATH` and binds the directories on it read-only. Version managers (asdf, mise, rustup, pyenv, rbenv, nvm, volta) are bound as a whole so their shims can find their installs. The one exception inside those trees is `~/.cargo`: only `~/.cargo/bin` is visible, because `~/.cargo/credentials.toml` holds registry tokens.
+
+### Git
+
+A command can run `git status`, `git add` and `git commit` in the project. Two parts of `.git` are read-only to it: `hooks/` and `config`. Both run code the next time Git runs outside the sandbox, so a command that could edit them would be planting something that runs with your full access. The cost is that `git config` and `git remote add` fail inside the sandbox. Run those yourself.
+
+If the project is a linked Git worktree, its objects and refs live in the main repository's `.git` directory. That directory is writable too, so commits from a worktree work. It is the only access the sandbox grants because of where a project lives, and it is listed in the scope the sandbox reports.
+
+## What you see when something is blocked
+
+A command that fails because of the sandbox ends with a line like this:
+
+```
+[exit code: 1]
+[sandbox: this command exited nonzero and its output shows "Read-only file system". It may have tried to read or write outside the project directory, which the sandbox does not allow. A path the sandbox denied was not modified. Anything the command did before that point was kept; nothing was rolled back.]
+```
+
+Read that last sentence literally. If a command created three files and then hit a denial, the three files are still there. Minga doesn't undo them, and it never says it did.
+
+The sandbox reports a denial from the command's own error text, because neither Bubblewrap nor sandbox-exec reports denials separately. So the line says "may have". An ordinary failure that happens to print "Operation not permitted" can look the same. The reverse also happens: a denial whose error text the sandbox doesn't recognize gets no notice and shows only its exit code.
+
+If the sandbox itself can't start, the command is not run at all and you see "Command not run: ..." with the reason.
+
+## When the sandbox is unavailable
+
+Minga runs agent commands only inside the sandbox. There is no setting that turns it off and no approval that bypasses it.
+
+- On **Linux**, install Bubblewrap (`bwrap`) from your distribution (`sudo dnf install bubblewrap`, `sudo apt install bubblewrap`). Some containers and hardened hosts disable the unprivileged user namespaces Bubblewrap needs. In that case the command is refused with Bubblewrap's own error, and the fix is on the host.
+- On **macOS**, the sandbox uses `/usr/bin/sandbox-exec`, which ships with the system.
+- On any other operating system, agent commands are refused.
+
+Setting `:agent_tool_approval` to `:none` only stops Minga from asking you. It does not change what the command can access.
+
+Plan-mode and read-only restrictions, and `PreToolUse` hook vetoes, still apply before a command starts. The sandbox is a second, independent layer behind them.
+
+## What the sandbox does not control
+
+The sandbox confines processes Minga starts for the agent. These sit outside it:
+
+- **Hooks.** Your `PreToolUse` and other hook commands run as you, unconfined, because you wrote them. See [Agent hooks](HOOKS.md).
+- **MCP servers.** A stdio server you configure is a program you chose to run, and it runs with your access. A remote server is a service on someone else's machine, and no local sandbox governs what it does with what you send it. See [MCP servers](MCP.md).
+- **Language servers and extensions.** They start from your configuration, not from a model's command.
+- **Git operations the editor runs itself**, such as `git_commit` from the agent's Git tools. These are fixed Git subcommands, not commands the model writes, but Git still runs the repository's own hooks for a commit.
+- **Network tools that are not commands.** `fetch_url` makes an HTTP request from Minga, not from a sandboxed process.
+- **Files the agent writes through its file tools.** `write_file` and `edit_file` are governed by approval, not by the command sandbox.
+
+## What isn't built yet
+
+A command can't currently ask for more than the default, such as network access or a path outside the project. When it needs one, it fails inside the sandbox and you run it yourself. Per-command widening with its own approval card is tracked in the agent approval work.
