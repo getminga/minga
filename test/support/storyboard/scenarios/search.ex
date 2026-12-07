@@ -14,10 +14,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
     [
       Entry.built("search.buffer.no_results",
         reach: "1 /limit_lable ↩",
-        recognize: &(is_binary(&1.echo) and &1.echo =~ ~r/^No matches for/),
+        recognize: fn model ->
+          model.mode == :normal and not Model.open?(model, :minibuffer) and
+            is_binary(model.echo) and model.echo =~ ~r/^No matches for/
+        end,
         checks: [
           Check.new("the echo line says nothing matched and names the wider search", fn model ->
-            assert_notice(model, "No matches for “limit_lable” in this buffer", [
+            refute Model.open?(model, :minibuffer)
+
+            model
+            |> assert_focus(:editor)
+            |> assert_mode(:normal)
+            |> assert_notice("No matches for “limit_lable” in this buffer", [
               {"SPC s p", "search the project"}
             ])
           end)

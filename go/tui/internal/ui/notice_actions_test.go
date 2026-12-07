@@ -51,6 +51,31 @@ func TestANarrowEchoLineKeepsTheMessageWholeAndTheNextStepsKey(t *testing.T) {
 	}
 }
 
+func TestNoticeRecoveryIsLeadingAnchoredAndSeparateFromFileIdentity(t *testing.T) {
+	for _, width := range []uint16{80, 120} {
+		model := noticeModel(width)
+		payload := model.chrome[generated.OPGuiStatusBar]
+		payload.Status.Left[1].Text = "project_search.ex"
+		payload.Status.Right[0].Drop = 3
+		payload.Status.Message = "No matches for “limit_lable” in this buffer"
+		payload.Status.MessageActions[0] = generated.EmptyListAction{ID: "notice_action:1:search_project", Key: "SPC s p", Label: "search the project"}
+		model.chrome[generated.OPGuiStatusBar] = payload
+		view := model.View()
+		line := ansi.Strip(model.footerLines()[0])
+		if !strings.Contains(line, "project_search.ex  No matches") || !strings.Contains(line, " · SPC s p") {
+			t.Fatalf("width %d: notice must follow the file with a distinct boundary and retain the key: %q", width, line)
+		}
+		if width == 120 && !strings.Contains(line, payload.Status.Message+" · SPC s p search the project") {
+			t.Fatalf("wide notice lost its exact explanation or label: %q", line)
+		}
+		zone := waitForZone(t, model, zoneIDNoticeAction(0))
+		view.OnMouse(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: zone.StartX, Y: zone.StartY}))
+		if hit := model.presentedClick.take(); !hit.claimed || !bytes.Equal(hit.packet, protocol.EncodeGUIExecuteCommand(payload.Status.MessageActions[0].ID)) {
+			t.Fatalf("width %d: notice lost the offered action: %+v", width, hit)
+		}
+	}
+}
+
 func TestClickingANoticeNextStepUsesItsPresentedIdentity(t *testing.T) {
 	model := noticeModel(120)
 	first := model.View()

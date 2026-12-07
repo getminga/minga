@@ -753,17 +753,17 @@ notes = "macOS has a SearchToolbar; the Spine wants the minibuffer form on both 
 id = "search.buffer.no_results"
 journey = "search"
 title = "Buffer search with no match"
-surfaces = ["editor", "search_toolbar"]
+surfaces = ["editor", "modeline", "notifications"]
 states = []
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch4_search_empty.dc.html", tui = "Batch4_search_empty.dc.html" }
 transient = true
 exits = [
-  { key = "SPC s p", click = "mode pill › Search › Search project (macOS: also the menu bar)", to = "search.project" },
-  { key = "esc", click = "search field close", to = "edit.plain" },
+  { key = "SPC s p", click = "notice project-search action", to = "search.project" },
+  { key = "esc", to = "edit.plain", keyboard_only = "ordinary Normal-mode Escape acknowledges the notice; no search prompt remains" },
 ]
-notes = "The minibuffer says no matches and names the next step: search the project with the same query."
+notes = "The closed search prompt leaves a leading-aligned, separated modeline echo notice with the unsuccessful query and project-search recovery. The offered action carries the same query."
 
 [[scenario]]
 id = "search.project"
@@ -2751,7 +2751,7 @@ exits = [
   { key = "esc", click = "move the pointer away", to = "edit.working" },
 ]
 reached_by = "the pointer resting on a modeline segment or state glyph"
-notes = "In the TUI the text goes to the echo area, only when the terminal reports pointer motion."
+notes = "The TUI pointer explanation occupies the existing echo lane, with wider boundaries than chip spacing; it never covers the editor. Compact facts keep the attention count, file identity, change and plan step. If the complete hint cannot fit, the existing modeline inspection is the recovery route. Escape or pointer departure restores the resting row."
 
 [[scenario]]
 id = "minga.act_menu"

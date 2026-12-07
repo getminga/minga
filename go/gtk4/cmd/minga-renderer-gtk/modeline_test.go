@@ -2,8 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
@@ -145,6 +150,49 @@ func modelineChildren(bar *gtk.Box) ([]string, map[string]*gtk.Button) {
 	return texts, buttons
 }
 
+// Resize and hover allocation are asynchronous on Wayland. Advance only
+// after a real frame satisfies the stage's presentation condition.
+func modelineAfterFrame(t *testing.T, app *gtk.Application, f *frontend, stage string, ready func() bool, next func()) {
+	t.Helper()
+	clock, ok := f.window.FrameClock().(*gdk.FrameClock)
+	if !ok {
+		t.Error("presented window has no frame clock")
+		app.Quit()
+		return
+	}
+	queued := false
+	var signal glib.SignalHandle
+	deadline := glib.TimeoutSecondsAdd(10, func() {
+		t.Errorf("timed out waiting for %s presentation (modeline %d px, editor %d px, root %d px)", stage, f.modelineWidth, f.width, f.root.Width())
+		app.Quit()
+	})
+	signal = clock.ConnectAfterPaint(func() {
+		if queued {
+			return
+		}
+		queued = true
+		glib.IdleAdd(func() {
+			queued = false
+			if !ready() {
+				f.window.QueueDraw()
+				return
+			}
+			clock.HandlerDisconnect(signal)
+			glib.SourceRemove(deadline)
+			next()
+		})
+	})
+	f.window.QueueDraw()
+}
+
+// Wayland compositors own the size of a mapped toplevel. Map the same fixture
+// at each requested default size instead of assuming an in-place resize.
+func modelinePresentAt(f *frontend, width int) {
+	f.window.SetVisible(false)
+	f.window.SetDefaultSize(width, 720)
+	f.window.Present()
+}
+
 // This is a controlled semantic fixture, not a BEAM session. It uses the real
 // GTK widget measurement, allocation and activation paths under Xvfb.
 func TestNativeModelineWidgets(t *testing.T) {
@@ -160,44 +208,10 @@ func TestNativeModelineWidgets(t *testing.T) {
 		status := modelineFixture()
 		f.scene.chrome = map[byte]protocol.ChromePayload{generated.OPGuiStatusBar: {Status: status}}
 		f.window.Present()
-		// Resize and hover allocation are asynchronous on Wayland. Advance only after a real frame satisfies the stage's presentation condition.
 		afterFrame := func(stage string, ready func() bool, next func()) {
-			clock, ok := f.window.FrameClock().(*gdk.FrameClock)
-			if !ok {
-				t.Error("presented window has no frame clock")
-				app.Quit()
-				return
-			}
-			queued := false
-			var signal glib.SignalHandle
-			deadline := glib.TimeoutSecondsAdd(10, func() {
-				t.Errorf("timed out waiting for %s presentation (modeline %d px, editor %d px, root %d px)", stage, f.modelineWidth, f.width, f.root.Width())
-				app.Quit()
-			})
-			signal = clock.ConnectAfterPaint(func() {
-				if queued {
-					return
-				}
-				queued = true
-				glib.IdleAdd(func() {
-					queued = false
-					if !ready() {
-						f.window.QueueDraw()
-						return
-					}
-					clock.HandlerDisconnect(signal)
-					glib.SourceRemove(deadline)
-					next()
-				})
-			})
-			f.window.QueueDraw()
+			modelineAfterFrame(t, app, f, stage, ready, next)
 		}
-		// Wayland compositors own the size of a mapped toplevel. Map the same fixture at each requested default size instead of assuming an in-place resize is accepted.
-		presentAt := func(width int) {
-			f.window.SetVisible(false)
-			f.window.SetDefaultSize(width, 720)
-			f.window.Present()
-		}
+		presentAt := func(width int) { modelinePresentAt(f, width) }
 		afterFrame("normal modeline", func() bool {
 			return f.modelineWidth >= 1000 && f.chromeView.modeline != nil && f.chromeView.modeline.Mapped()
 		}, func() {
@@ -405,5 +419,215 @@ func TestNativeModelineWidgets(t *testing.T) {
 	}
 	if !completed {
 		t.Error("native modeline fixture did not complete")
+	}
+}
+
+// A private receipt driver can check computed AT-SPI names, which GTK's Go
+// bindings do not expose. Run it outside the GTK thread so AT-SPI requests
+// are serviced while the stage's allocated widgets are still mapped.
+func modelineAccessibilityReceipt(t *testing.T, stage string, names []string, next func()) {
+	t.Helper()
+	checker := os.Getenv("MINGA_MODELINE_ATSPI_CHECK")
+	if checker == "" {
+		next()
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		output, err := exec.CommandContext(ctx, checker, append([]string{stage}, names...)...).CombinedOutput()
+		glib.IdleAdd(func() {
+			if err != nil || len(bytes.TrimSpace(output)) == 0 {
+				t.Errorf("%s AT-SPI receipt: %v\n%s", stage, err, output)
+			} else {
+				t.Logf("%s AT-SPI receipt:\n%s", stage, output)
+			}
+			next()
+		})
+	}()
+}
+
+func TestModelineNoticeEchoGeometry(t *testing.T) {
+	if !nativeGTKTest(t) {
+		return
+	}
+	plain := modelineFixture()
+	plain.Left = plain.Left[:3]
+	plain.Message = "No references to parse"
+	plain.MessageActions = []generated.EmptyListAction{
+		{ID: "notice_action:71:0", Key: "SPC c d", Label: "go to definition"},
+		{ID: "notice_action:71:1", Key: "SPC a ?", Label: "ask Minga"},
+	}
+	long := plain
+	long.Message = "No matches for “a very long project query that cannot be shown in full” in this buffer"
+	long.MessageActions = []generated.EmptyListAction{
+		{ID: "notice_action:72:0", Key: "SPC s p", Label: "search the entire project for the selected text"},
+		{ID: "notice_action:72:1", Key: "SPC a ?", Label: "ask Minga to explain the missing result"},
+	}
+	dense := modelineFixture()
+	dense.Message = long.Message
+	dense.MessageActions = append(slices.Clone(long.MessageActions), generated.EmptyListAction{ID: "notice_action:72:2", Key: "SPC h m", Label: "inspect modeline"})
+	stages := []struct {
+		name   string
+		width  int
+		status protocol.StatusBar
+		form   string
+	}{
+		{"full notice", 1400, plain, "full"},
+		{"key-only notice", 800, long, "keys"},
+		{"dense notice", 800, dense, "details"},
+		{"narrow notice", 480, dense, "details"},
+	}
+	app := gtk.NewApplication("dev.mingacode.ModelineNoticeTest", gio.ApplicationNonUnique)
+	completed := false
+	app.ConnectActivate(func() {
+		var sent [][]byte
+		f := newFrontend(app, func(packet []byte) bool { sent = append(sent, packet); return true }, app.Quit)
+		f.window.SetTitle("Modeline notice controlled fixture")
+		// Remove the client-decoration shadow so requested widths are exact
+		// content widths on X11 as well as on Wayland.
+		f.window.SetDecorated(false)
+		f.window.SetTitlebar(nil)
+		var run func(int)
+		run = func(index int) {
+			if index == len(stages) {
+				completed = true
+				app.Quit()
+				return
+			}
+			stage := stages[index]
+			f.scene.chrome = map[byte]protocol.ChromePayload{generated.OPGuiStatusBar: {Status: stage.status}}
+			modelinePresentAt(f, stage.width)
+			f.publishChrome()
+			modelineAfterFrame(t, app, f, stage.name, func() bool {
+				bar := f.chromeView.modeline
+				return f.modelineWidth == stage.width && bar != nil && bar.Mapped() && bar.Width() > 0
+			}, func() {
+				bar := f.chromeView.modeline
+				row := bar.FirstChild().(*gtk.Box)
+				var center *gtk.Box
+				for child := row.FirstChild(); child != nil; child = gtk.BaseWidget(child).NextSibling() {
+					if box, ok := child.(*gtk.Box); ok {
+						center = box
+						break
+					}
+				}
+				texts, buttons := modelineChildren(bar)
+				t.Logf("%s at %d px: %q", stage.name, f.modelineWidth, texts)
+				if center == nil {
+					t.Error("echo lane missing")
+					app.Quit()
+					return
+				}
+				// Check native allocations, not the fit algorithm's internal
+				// widths. GtkFixed can lay out a child wider than its viewport.
+				if bar.Width() != stage.width {
+					t.Errorf("modeline allocated %d px in %d px viewport", bar.Width(), stage.width)
+				}
+				var checkAllocation func(*gtk.Box)
+				checkAllocation = func(parent *gtk.Box) {
+					var previousRight float32
+					for child := parent.FirstChild(); child != nil; child = gtk.BaseWidget(child).NextSibling() {
+						w := gtk.BaseWidget(child)
+						bounds, ok := w.ComputeBounds(bar)
+						if !ok || !w.Mapped() || bounds.X() < 0 || bounds.X()+bounds.Width() > float32(stage.width) || bounds.Width() <= 0 {
+							t.Errorf("%T outside %d px modeline: %v", child, stage.width, bounds)
+						}
+						if previousRight > 0 && (bounds.X() < previousRight || parent == center && bounds.X()-previousRight != chromeGap) {
+							t.Errorf("%T overlaps preceding chip or loses notice spacing: %v", child, bounds)
+						}
+						previousRight = bounds.X() + bounds.Width()
+						if box, ok := child.(*gtk.Box); ok {
+							checkAllocation(box)
+						} else if _, natural, _, _ := w.Measure(gtk.OrientationHorizontal, -1); float32(natural) > bounds.Width() {
+							t.Errorf("%T clipped: natural %d px, allocated %.0f px", child, natural, bounds.Width())
+						}
+					}
+				}
+				checkAllocation(row)
+				echoTexts, echoButtons := modelineChildren(center)
+				// The ordinary inter-chip gap remains unchanged, but the
+				// echo lane adds one gap on each boundary when it can fit.
+				left := gtk.BaseWidget(center.PrevSibling())
+				right := gtk.BaseWidget(center.NextSibling())
+				bounds, _ := center.ComputeBounds(bar)
+				leading, _ := left.ComputeBounds(bar)
+				trailing, _ := right.ComputeBounds(bar)
+				startGap := bounds.X() - leading.X() - leading.Width()
+				endGap := trailing.X() - bounds.X() - bounds.Width()
+				t.Logf("center margins=%d/%d, allocated boundary gaps=%.0f/%.0f px", center.MarginStart(), center.MarginEnd(), startGap, endGap)
+				margin := center.MarginStart()
+				if margin != center.MarginEnd() || startGap != float32(chromeGap+margin) || endGap != float32(chromeGap+margin) {
+					t.Error("echo boundaries did not allocate their measured margins")
+				}
+				if (stage.form != "details" || len(echoTexts) > 1) && margin != chromeGap {
+					t.Error("echo boundaries did not retain wider spacing when it fits")
+				}
+				var accessibleNames []string
+				checkButton := func(button *gtk.Button, text, name, command string) {
+					if button == nil {
+						t.Errorf("missing %q button", text)
+						return
+					}
+					if button.TooltipText() != name || !gtk.TestAccessibleHasProperty(button, gtk.AccessiblePropertyLabel) {
+						t.Errorf("%q lacks the authored accessible label %q", text, name)
+					}
+					accessibleNames = append(accessibleNames, name)
+					before := len(sent)
+					button.Emit("clicked")
+					if len(sent) != before+1 || !bytes.Equal(sent[before], protocol.EncodeGUIExecuteCommand(command)) {
+						t.Errorf("%q did not send exact command %q", text, command)
+					}
+				}
+				if stage.form == "details" {
+					checkButton(echoButtons["Actions…"], "Actions…", stage.status.Message+" · Inspect notice actions", "notice_details:"+stage.status.MessageActions[0].ID)
+					if len(echoTexts) == 2 {
+						checkButton(echoButtons[echoTexts[0]], echoTexts[0], stage.status.Message, "notice_details:"+stage.status.MessageActions[0].ID)
+					}
+					if len(echoTexts) == 0 || len(echoTexts) > 2 || echoTexts[len(echoTexts)-1] != "Actions…" || slices.Contains(echoTexts, "·") {
+						t.Errorf("details fallback has partial action list: %q", echoTexts)
+					}
+				} else {
+					if len(echoTexts) != 5 {
+						t.Errorf("notice must show explanation, dot, action, dot, action: %q", echoTexts)
+					} else {
+						messageText := echoTexts[0]
+						checkButton(echoButtons[messageText], messageText, stage.status.Message, "notice_details:"+stage.status.MessageActions[0].ID)
+						if stage.form == "full" && messageText != stage.status.Message || stage.form == "keys" &&
+							(!strings.HasPrefix(messageText, "No") || !strings.HasSuffix(messageText, "buffer") || !strings.Contains(messageText, "…")) {
+							t.Errorf("wrong explanation for %s: %q", stage.form, messageText)
+						}
+						for i, action := range stage.status.MessageActions {
+							at := 2*i + 1
+							want := action.Key
+							if stage.form == "full" {
+								want += " " + action.Label
+							}
+							if echoTexts[at] != "·" || echoTexts[at+1] != want {
+								t.Errorf("notice action %d: got %q, want %q", i, echoTexts[at:at+2], []string{"·", want})
+							}
+							checkButton(echoButtons[want], want, action.Label+" · "+action.Key, action.ID)
+						}
+					}
+				}
+				checkButton(buttons["NORMAL"], "NORMAL", "Normal mode · Commands · SPC", "which_key_open")
+				attention := "◉ Needs you 2"
+				if buttons[attention] == nil {
+					attention = "◉ 2"
+				}
+				checkButton(buttons[attention], attention, "2 tasks need you · SPC a a", "agent_tasks")
+				if more := buttons["More ›"]; more != nil {
+					checkButton(more, "More ›", "Inspect modeline · SPC h m", "inspect_modeline")
+				}
+				modelineAccessibilityReceipt(t, stage.name, accessibleNames, func() { run(index + 1) })
+			})
+		}
+		run(0)
+	})
+	if status := app.Run([]string{"modeline-notice-test"}); status != 0 {
+		t.Errorf("GTK application exited with status %d", status)
+	}
+	if !completed {
+		t.Error("native notice fixture did not complete")
 	}
 }

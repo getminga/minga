@@ -128,24 +128,22 @@ write("Batch4_windows_narrow.dc.html",board("Batch 4: a narrow window",("1280 pt
  "Breakpoints follow measured width, not device. If even compact essentials exceed the row, keep whole chips and use the existing focused hover, without changing the original selection. At 20 columns, the control reads More. The same inline actions and keyboard and pointer routes work on macOS."))
 
 # ===== 2. search empties
-mb=minibuf(f'<span style="color:#6cb8f5">/</span><span style="color:#ecebe8;font-family:ui-monospace,monospace">limit_lable</span><span style="color:#e5707a">no matches in this buffer</span><span style="flex:1"></span>{hint("SPC s p","search the project")}{sp()}{hint("esc","cancel")}')
-left=macwin(editor_area(code(8))+mb+modeline(right=None),w=684,h=300)
+noticebar=f'<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#dcdce2;white-space:nowrap">{mode_pill()}{seg("project_search.ex")}<span style="margin-left:16px">No matches for “limit_lable” in this buffer · <span style="color:#b98cf0;font-family:ui-monospace,monospace">SPC s p</span> search the project</span><span style="flex:1"></span></div>'
+left=macwin(editor_area(code(9))+noticebar,title="project_search.ex",w=684,h=300)
 SROWS=[("Search ignored files too","-- -u"),("Search hidden files too","--hidden"),("Search all files","-- -uu")]
 pbody=pres("No results for “limit_lable” in 1,204 files.","Ignored and hidden files were skipped. Keep typing to change the query.",SROWS)
 pdr=drawer(("*search*","Search Project"),'<span style="color:#6cb8f5">limit_lable</span>',PHELP(),pbody,h=170)
 right=macwin(editor_area(code(3,dim=True))+pdr+modeline(file="*search*",right=None,pos="1:1"),w=684,h=300)
-mac=f'<div style="display:flex;gap:24px">{labeled("/ in a buffer","the minibuffer says it, and offers the wider search",left)}{labeled("SPC s p","an empty drawer that says what was skipped",right)}</div>'
-g1=tgrid(62,TH); tcode(g1,15,dim=False,width=62)
-g1.fill(16,0,62,"#1b1c21"); g1.segs(16,1,[("/",G.BLUE,"#1b1c21"),("limit_lable",G.TXT,"#1b1c21"),("  no matches in this buffer",G.RED,"#1b1c21")])
-g1.fill(17,0,62,"#1b1c21"); g1.segs(17,3,[("SPC s p",G.TXT,"#1b1c21"),(" search the project   ",G.DIM,"#1b1c21"),("esc",G.TXT,"#1b1c21"),(" cancel",G.DIM,"#1b1c21")])
-tml(g1,18,"NORMAL",[(" chrome_state.ex ",G.TXT,"#30313a","b")])
+mac=f'<div style="display:flex;gap:24px">{labeled("/ in a buffer","the closed prompt leaves an echo answer and the wider search",left)}{labeled("SPC s p","an empty drawer that says what was skipped",right)}</div>'
+g1=tgrid(80,TH); tcode(g1,18,dim=False,width=80)
+tml(g1,18,"NORMAL",[("project_search.ex",G.TXT,"#25262c","b"),(" No matches for “lim…able” in this buffer",G.TXT,"#25262c"),("·",G.DIM,"#25262c"),("SPC s p",G.PURPLE,"#25262c","b")])
 g2=tgrid(62,TH); tcode(g2,8,dim=True,width=62)
 d=tbox(g2,0,9,62,[("*search*",G.SUB),("  Search Project  ",G.TXT,"b"),("limit_lable",G.BLUE)],TPHELP)
 tpres(d,"No results for “limit_lable” in 1,204 files.","Ignored and hidden files were skipped.",SROWS,r=1)
 blit(g2,d,9); tml(g2,18,"NORMAL",[(" *search* ",G.TXT,"#30313a","b")])
 write("Batch4_search_empty.dc.html",board("Batch 4: search with nothing found",("Search empty states","say what was searched and what was skipped, then offer the next wider search"),mac,"",tterms((g1,"TUI","/ in a buffer"),(g2,"","SPC s p")),
- [("buffer: SPC s p","search.project (same query)"),("buffer: esc","edit.plain"),("project: ⌃J / ↓ then ↩ (or click)","search.project (rerun with the row's flag: ignored, hidden, or all files)"),("project: typing","search.project (keeps editing the query; flags after -- work as in Doom)"),("project: esc","edit.plain")],
- "The prompt owns every typed key, so the next steps are result rows you move to, never chords: ⌃A and ⌃H edit text in a prompt. Each row shows the ripgrep flag it adds, so the menu teaches the Doom syntax (limit_lable -- -uu)."))
+ [("buffer: SPC s p or click the offered key","search.project (same query)"),("buffer: ordinary editor keys","edit.plain; the prompt is already closed"),("project: ⌃J / ↓ then ↩ (or click)","search.project (rerun with the row's flag: ignored, hidden, or all files)"),("project: typing","search.project (keeps editing the query; flags after -- work as in Doom)"),("project: esc","edit.plain")],
+ "The failed buffer search returns to Normal mode and answers in the existing modeline echo lane, separated from file identity. At wide widths the action reads SPC s p search the project; at narrow widths the complete key or Actions… remains, and clicking the answer shows its full text. Only the live project-search prompt owns typed keys and offers result rows."))
 
 # ===== 3. code empties
 unchecked=("This file is not checked.","No language server checks this file.",[("","Install a language server"),("","Show what ran")])

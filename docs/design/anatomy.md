@@ -270,10 +270,12 @@ Notices live in the echo line, not in floating toasts, on both frontends. A noti
 |---|---|---|---|
 | Leading inset | `sm` | 6 pt, same as the modeline | 1 column |
 | Message to first action | `md` around a `·` | 8 pt each side | 1 column each side |
+| Echo lane to adjacent modeline cluster | `xl` | 16 pt | 2 columns |
 | Action to action | `md` around a `·` | 8 pt each side | 1 column each side |
 | Key to its action word | `xs` | 4 pt | 1 column |
 
 The message uses `body`; keys use `Typography.monospacedSmall` in the accent colour; action words use `body` in the chrome text colour (78% on macOS), because the next step is what the notice is for. Only the `·` separators are muted. A notice with next steps may take up to three quarters of the modeline, so droppable segments give way to it. When space runs out, the steps drop their words first and then the explanation shortens with an ellipsis in the middle, retaining the outcome and its qualifier alongside the complete keys in their original order. Click the explanation to inspect the full notice and its next steps. When even the complete keys cannot fit, `Actions…` opens the same inspection. Reserve this smallest complete recovery control before fitting essential segments, so hidden facts remain accessible through More. If More and Actions… cannot share the row with mode and attention, one More opens the complete modeline with an explicit entry for the exact notice and its next steps.
+The echo lane starts at its leading edge, just after the retained left modeline cluster and its wider boundary gap. It does not center a short notice in spare width. The right cluster stays trailing-aligned; no extra row is reserved. In the TUI, a boundary gap is only needed beside a retained cluster, and a clipped plain notice can use the extra cell of the trailing gap. When the minimum recovery control would otherwise not fit, ordinary chip spacing takes precedence over the wider gap.
 
 ## Hover popover
 
@@ -295,7 +297,8 @@ An unfocused hover with more documentation on macOS includes **Focus `K`** befor
 
 The section order is diagnostic, signature, docs, attribution, as in [surfaces.md](surfaces.md#hover). Headings use `body` semibold, prose `body`, code `Typography.monospacedSmall`, attribution `caption` in the secondary colour. Pointer tooltips in the TUI normally go to the echo line.
 
-On a narrow terminal, optional modeline segments can give way to a full hover hint, but the segment under the pointer stays in place. If the hint cannot fit, the echo area names Inspect modeline or its active key where there is room. The More control and `SPC h m` open the existing focused hover document, with its normal placement, focus, scrolling and hit containment. The document wraps long labels and keys without cutting them. Actionable facts are underlined, and the selected fact is bold across its continuations; Tab selects one fact, Enter or a click runs it. There is no action footer in this document, so even a one-row body remains usable. No separate modeline overlay paints on pointer motion.
+On a narrow terminal, optional modeline segments can give way to a full hover hint. If the complete explanation still does not fit, the compact labels can replace essential labels, but every fact remains visible, and the pointer must still sit on the segment it explains. If the hint cannot fit, the echo area names Inspect modeline or its active key where there is room. The More control and `SPC h m` open the existing focused hover document, with its normal placement, focus, scrolling and hit containment. The document wraps long labels and keys without cutting them. Actionable facts are underlined, and the selected fact is bold across its continuations; Tab selects one fact, Enter or a click runs it. There is no action footer in this document, so even a one-row body remains usable. No separate modeline overlay paints on pointer motion.
+The same wider gap separates a pointer explanation from adjacent facts. The hint uses only the existing echo lane; Escape or moving the pointer away restores the resting row.
 
 The macOS card uses a border without a shadow, so it does not darken the text outside the card. Documentation and footer actions use the popup's text colour; links and actions are underlined.
 
