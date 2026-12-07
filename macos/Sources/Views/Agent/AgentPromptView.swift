@@ -141,6 +141,14 @@ public struct AgentPromptView: View {
             if let surface {
                 surface.makeAperture(max(0, maximumHeight - measuredHeight + textHeight))
                     .frame(height: textHeight)
+                    .overlay(alignment: .topLeading) {
+                        if state.prompt.isEmpty {
+                            Text(state.continueTarget == nil ? "Ask Minga" : "Draft a follow-up")
+                                .font(Typography.font(.body))
+                                .foregroundStyle(theme.agentInputPlaceholder)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .background {
                         GeometryReader { geometry in
                             Color.clear.preference(
@@ -262,7 +270,7 @@ struct AgentPromptActionButtons: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        let active = state.status.hasActiveTurn
+        let active = state.status.spineState != .stopped && (state.status.hasActiveTurn || state.stopTarget != nil)
         let hasDraft = state.promptPresentation != 0 && !state.prompt.isEmpty
         let queue = active && hasDraft ? state.queueTarget : nil
         let stop = active ? state.stopTarget : nil
@@ -281,9 +289,11 @@ struct AgentPromptActionButtons: View {
             } else {
                 button("Send", icon: "arrow.up.circle.fill", action: submitAction)
             }
-            button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
-            button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
-            button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
+            if resume == nil && state.status.spineState != .stopped {
+                button("Steer", icon: "arrow.turn.up.right", action: queue.map { .queue(followUp: false, target: $0) })
+                button("Queue Next", icon: "text.badge.plus", action: queue.map { .queue(followUp: true, target: $0) })
+                button("Stop", icon: "stop.circle.fill", action: stop.map(AgentPromptView.Action.abort))
+            }
         }
     }
 

@@ -602,16 +602,17 @@ struct AgentConversationList: View {
 
     @ViewBuilder
     private func systemMessage(_ text: String, isError: Bool) -> some View {
-        HStack(spacing: Spacing.sm) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
             Image(systemName: isError ? "exclamationmark.triangle" : "info.circle")
                 .font(Typography.font(.caption))
             Text(text)
                 .font(Typography.font(.small))
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
         // A notice is quiet, not faint: "Stopped" and a notice that names the next step are read, so it draws in the theme's muted text role. At 40% of the text colour it drew at about 2:1.
         .foregroundStyle(theme.roleColor(isError ? .failure : .textMuted))
-        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder

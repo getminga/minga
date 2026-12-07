@@ -1131,13 +1131,14 @@ func (ui *conversationView) updateActions(f *frontend, actions []conversationAct
 			ui.footer.Remove(old.button)
 		}
 	}
-	var previous gtk.Widgetter = ui.hints
+	var previous gtk.Widgetter
 	for _, action := range next {
 		if action.button.PrevSibling() != previous {
 			ui.footer.ReorderChildAfter(action.button, previous)
 		}
 		previous = action.button
 	}
+	ui.footer.ReorderChildAfter(ui.hints, previous)
 	ui.actions = next
 }
 
@@ -1145,18 +1146,20 @@ func conversationTurnActions(chat protocol.AgentChat, promptToken uint64) []conv
 	if chat.Lifecycle != protocol.AgentChatConversation {
 		return nil
 	}
-	active := chat.Status == 1 || chat.Status == 2 || chat.Status == 5
+	active := chat.Status != 7 && (chat.Status == 1 || chat.Status == 2 || chat.Status == 5 || chat.StopTarget.SessionID != "")
 	draft := promptToken != 0 && chat.PromptPresentation == promptToken && chat.Prompt != ""
 	var actions []conversationAction
 	if active {
-		if draft {
-			if chat.Question != nil && chat.QueueTarget.Sequence != 0 {
+		if packet := protocol.EncodeGUIAgentStopTurn(chat.StopTarget); len(packet) != 0 {
+			actions = append(actions, conversationAction{"Stop", packet})
+		}
+		if draft && chat.QueueTarget.Sequence != 0 {
+			if chat.Question != nil {
 				actions = append(actions, conversationAction{"Send", protocol.EncodeGUIAgentComposerQueue(promptToken, chat.DraftAttachmentOffer, false, chat.QueueTarget)})
 			}
 			actions = append(actions, conversationAction{"Steer", protocol.EncodeGUIAgentComposerQueue(promptToken, chat.DraftAttachmentOffer, false, chat.QueueTarget)},
 				conversationAction{"Queue", protocol.EncodeGUIAgentComposerQueue(promptToken, chat.DraftAttachmentOffer, true, chat.QueueTarget)})
 		}
-		actions = append(actions, conversationAction{"Stop", protocol.EncodeGUIAgentStopTurn(chat.StopTarget)})
 	} else if packet := protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget); len(packet) != 0 {
 		actions = append(actions, conversationAction{"Continue", packet})
 	} else if draft {
@@ -1172,7 +1175,7 @@ func (ui *conversationView) updateChrome(f *frontend, chat protocol.AgentChat, t
 	}
 	if s, ok := generated.SpineStateForAgentStatus(chat.Status); ok {
 		token := s.Token()
-		title = token.Glyph + " " + title
+		title = token.Glyph + " " + token.Word + " · " + title
 	}
 	ui.title.SetText(title)
 	ui.model.SetText(chat.ModelName)

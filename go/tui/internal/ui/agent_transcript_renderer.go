@@ -444,6 +444,8 @@ func measureAgentMessage(message protocol.AgentChatMessage, width int) (int, age
 	count := agentMessageRowCount(message)
 	if message.FolderRecovery != nil {
 		count += layoutAgentFolderRecovery(message, width).rows() - 1 // replaces the ordinary one-line step
+	} else if (message.Kind == agentKindTool || message.Kind == agentKindStyledTool) && message.SourceLink == nil {
+		count += len(agentToolStepRows(message, width)) - 1
 	}
 	if !agentMessageHasStyledProse(message) {
 		return count, agentProseLayout{}

@@ -302,7 +302,9 @@ func layoutAgentComposerControls(chat protocol.AgentChat, width, maxRows int) ag
 	}
 	layout, used, ok := pack(controls, separator)
 	if !ok {
-		controls[2].label = "Queue"
+		if controls[agentControlQueue].label != "" {
+			controls[agentControlQueue].label = "Queue"
+		}
 		layout, used, ok = pack(controls, gap(spaceXS))
 		layout.compact = true
 	}
@@ -394,22 +396,24 @@ type agentTurnControl struct {
 }
 
 func agentTurnControls(chat protocol.AgentChat) [4]agentTurnControl {
-	active := agentHasActiveTurn(chat.Status)
-	labels := [4]string{"Send", "Steer", "Queue Next", "Stop"}
+	active := chat.Status != 7 && (agentHasActiveTurn(chat.Status) || chat.StopTarget.SessionID != "")
 	continuable := !active && chat.ContinueTarget.SessionID != "" && chat.Lifecycle == protocol.AgentChatConversation
-	if continuable {
-		labels[0] = "Continue"
-	}
 	draft := chat.PromptPresentation != 0 && chat.Prompt != ""
 	queue := active && draft && chat.QueueTarget.Sequence != 0
-	// Send waits for a live conversation: while the session starts, the draft
-	// is kept and the starting notice explains why Send is unavailable.
+	if continuable {
+		return [4]agentTurnControl{{"Continue", true}}
+	}
+	// Keep the working controls in place; after Stop, do not advertise a
+	// second action that could stop (or steer) the already stopped turn.
 	sendable := draft && !active && chat.Lifecycle == protocol.AgentChatConversation
+	if chat.Status == 7 {
+		return [4]agentTurnControl{{"Send", sendable}}
+	}
 	return [4]agentTurnControl{
-		{labels[0], continuable || sendable || (chat.Question != nil && queue)},
-		{labels[1], queue},
-		{labels[2], queue},
-		{labels[3], active && chat.StopTarget.SessionID != ""},
+		{"Send", sendable || (chat.Question != nil && queue)},
+		{"Steer", queue},
+		{"Queue Next", queue},
+		{"Stop", active && chat.StopTarget.SessionID != ""},
 	}
 }
 
@@ -492,7 +496,7 @@ func (m Model) presentedComposerHandler() (func(tea.MouseClickMsg), uint64) {
 		var packet []byte
 		switch part.kind {
 		case agentControlSend:
-			if chat.ContinueTarget.SessionID != "" {
+			if chat.ContinueTarget.SessionID != "" && !agentHasActiveTurn(chat.Status) {
 				packet = protocol.EncodeGUIAgentContinueTurn(chat.ContinueTarget)
 			} else if chat.Question != nil {
 				packet = protocol.EncodeGUIAgentComposerQueue(chat.PromptPresentation, chat.DraftAttachmentOffer, false, chat.QueueTarget)

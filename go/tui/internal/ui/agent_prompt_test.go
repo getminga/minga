@@ -874,6 +874,9 @@ func TestCompactConversationControlsKeepDraftAndDisplayedTargets(t *testing.T) {
 			if !strings.Contains(frame, "Ask Minga") || !strings.Contains(frame, "Continue") {
 				t.Fatalf("stopped composer lost its complete placeholder or action: %q", frame)
 			}
+			if strings.Contains(frame, "Queue Next") || strings.Contains(frame, "Steer") || strings.Contains(frame, " · Stop") {
+				t.Fatalf("stopped composer advertises working actions: %q", frame)
+			}
 			x, y := renderedComposerControl(t, model, "Continue")
 			drainOutboundPackets(out)
 			_, _ = updateFromPublishedView(model, model.View(), tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))

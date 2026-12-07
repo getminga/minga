@@ -342,6 +342,17 @@ func (m Model) renderAgentTranscriptSummary(chat protocol.AgentChat, width int) 
 		}
 		summary += chat.ContextLabel
 	}
+	if chat.Title != "" && chat.ModelName != "" {
+		provider, model := splitAgentModelName(chat.ModelName)
+		if provider != "" {
+			model = provider + " / " + model
+		}
+		if summary != "" {
+			summary = model + " · " + summary
+		} else {
+			summary = model
+		}
+	}
 	return lipgloss.NewStyle().Foreground(p.Muted()).Background(p.AgentPanel()).Width(width).Render(fit(" "+summary, width))
 }
 
@@ -390,6 +401,10 @@ func (m Model) renderAgentHeader(chat protocol.AgentChat, width int) string {
 	muted := lipgloss.NewStyle().Foreground(p.Muted()).Background(headerBG)
 
 	title := icon + label
+	if state, ok := generated.SpineStateForAgentStatus(chat.Status); ok && chat.Title != "" {
+		token := state.Token()
+		title = lipgloss.NewStyle().Foreground(p.Role(token.Role)).Background(headerBG).Render(token.Glyph+" "+token.Word) + label
+	}
 	identity := model
 	if provider != "" && width >= 52 {
 		identity = muted.Render(provider) + muted.Render(" / ") + model
@@ -440,7 +455,7 @@ func (m Model) renderAgentHeader(chat protocol.AgentChat, width int) string {
 	if leftBudget == 0 {
 		prefix = ""
 	} else {
-		prefix = lipgloss.NewStyle().Inline(true).MaxWidth(leftBudget).Render(prefix)
+		prefix = clipWithEllipsis(prefix, leftBudget)
 	}
 	identityBudget := max(leftBudget-lipgloss.Width(prefix), 0)
 	identity = lipgloss.NewStyle().Inline(true).MaxWidth(identityBudget).Render(identity)
@@ -596,7 +611,7 @@ func agentSystemBodyLines(msg protocol.AgentChatMessage, width int) ([]string, b
 	marker, label, _ := agentSystemLabel(msg)
 	lead := gap(agentTranscriptInset) + marker + " " + label + gap(spaceXL)
 	room := width - displayWidth(lead) - agentTranscriptInset.cols()
-	separate := room < 8
+	separate := room < 8 || room < width/2
 	if separate {
 		room = width - agentTranscriptBodyIndent.cols() - agentTranscriptInset.cols()
 	}
@@ -768,9 +783,15 @@ func (m Model) renderAgentToolMessage(msg protocol.AgentChatMessage, width int) 
 	} else if msg.SourceLink != nil {
 		lines = []string{m.renderAgentSourceStep(msg, lead, width)}
 	} else {
-		label := strings.Join(strings.Fields(agentToolStepText(msg)), " ")
-		text := lipgloss.NewStyle().Foreground(p.AgentText()).Background(surface).Render(clipWithEllipsis(label, agentTranscriptTextWidth(width, lead)))
-		lines = []string{lipgloss.NewStyle().Background(surface).Width(width).Render(fitStyled(lead+text, width))}
+		base := lipgloss.NewStyle().Background(surface)
+		body := base.Foreground(p.AgentText())
+		for index, text := range agentToolStepRows(msg, width) {
+			head := lead
+			if index != 0 {
+				head = strings.Repeat(" ", displayWidth(lead))
+			}
+			lines = append(lines, fitAgentTranscriptRow(head+body.Render(text), width, base))
+		}
 	}
 
 	if agentToolOffersRetainedOutput(msg) {
@@ -923,6 +944,14 @@ func agentToolStepText(msg protocol.AgentChatMessage) string {
 		return msg.Step
 	}
 	return nonEmpty(msg.Summary, msg.Name)
+}
+
+// A step is one sentence, not necessarily one screen row. Preserve the
+// interrupted operation's full name when the conversation split is narrow.
+func agentToolStepRows(msg protocol.AgentChatMessage, width int) []string {
+	label := strings.Join(strings.Fields(agentToolStepText(msg)), " ")
+	room := max(width-agentProseRailWidth-agentTranscriptInset.cols(), 1)
+	return agentWrappedText(label, room)
 }
 
 type agentToolPresentation struct {
@@ -1231,6 +1260,8 @@ func agentComposerTitle(chat protocol.AgentChat) string {
 		return "Running..."
 	case 3:
 		return "Error"
+	case 7:
+		return "Stopped"
 	default:
 		return "Prompt"
 	}
