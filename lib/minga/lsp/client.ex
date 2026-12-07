@@ -1146,7 +1146,8 @@ defmodule Minga.LSP.Client do
 
     source = {state.server_config.name, self()}
 
-    # Servers may send a final empty notification for a closed document. It removes findings but must not retain a checked receipt for an unowned URI.
+    # Servers may send a final empty notification for a closed document.
+    # It removes findings but must not retain a checked receipt for an unowned URI.
     if diagnostics == [] and not Map.has_key?(state.open_documents, uri) do
       Diagnostics.clear(state.diagnostics, source, uri)
     else
