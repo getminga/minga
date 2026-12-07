@@ -2931,6 +2931,19 @@ defmodule MingaAgent.Session do
     end
   end
 
+  # Trust for the whole shell tool is bound to the sandbox settings like every other shell grant.
+  defp session_call({:set_tool_trust, "shell", scope}, _from, state) do
+    execution =
+      TurnExecution.put_bound_trust(
+        state.turn_execution,
+        "shell",
+        scope,
+        policy_generation(state)
+      )
+
+    {:reply, :ok, revise_tool_policy(state, execution)}
+  end
+
   defp session_call({:set_tool_trust, name, scope}, _from, state) do
     execution = TurnExecution.put_trust(state.turn_execution, name, scope)
     {:reply, :ok, revise_tool_policy(state, execution)}

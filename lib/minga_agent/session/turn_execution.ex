@@ -124,6 +124,8 @@ defmodule MingaAgent.Session.TurnExecution do
           boundaries: %{String.t() => EditBoundary.t()}
         }
 
+  @shell_access_key_prefix "shell+access:"
+
   defstruct mode: :exec,
             phase: :idle,
             trust_levels: %{},
@@ -1295,10 +1297,14 @@ defmodule MingaAgent.Session.TurnExecution do
     }
   end
 
+  @doc """
+  Adds or replaces one trust decision bound to the sandbox policy generation it was made under, so `expire_trust/2` drops it when the sandbox settings change. A nil generation binds nothing, like `put_trust/3`.
+  """
   @spec put_bound_trust(t(), String.t(), trust_scope(), SandboxPolicy.generation() | nil) :: t()
-  defp put_bound_trust(execution, key, scope, nil), do: put_trust(execution, key, scope)
+  def put_bound_trust(execution, key, scope, nil), do: put_trust(execution, key, scope)
 
-  defp put_bound_trust(execution, key, scope, generation) do
+  def put_bound_trust(%__MODULE__{} = execution, key, scope, generation)
+      when is_binary(key) and is_binary(generation) do
     execution = put_trust(execution, key, scope)
     %{execution | trust_generations: Map.put(execution.trust_generations, key, generation)}
   end
@@ -1324,7 +1330,7 @@ defmodule MingaAgent.Session.TurnExecution do
     rules = session_rules(execution) ++ project_rules
 
     cond do
-      scope = Map.get(trust_levels, event.name) -> scope
+      scope = shell_tool_scope(trust_levels, event.args) -> scope
       ShellRules.covered?(command, access, rules) -> :session
       ShellRules.analyze(command) == :unclassifiable -> exact_scope(trust_levels, event)
       true -> nil
@@ -1333,6 +1339,21 @@ defmodule MingaAgent.Session.TurnExecution do
 
   def trusted_scope(%__MODULE__{trust_levels: trust_levels}, %Event.ToolApproval{} = event, _ctx),
     do: exact_scope(trust_levels, event)
+
+  # Trust for the whole `shell` tool covers only calls that ask for nothing beyond the sandbox's defaults: a call
+  # asking for network, extra write paths or to run unconfined needs a grant that names that access.
+  @spec shell_tool_scope(%{String.t() => trust_scope()}, map()) :: trust_scope() | nil
+  defp shell_tool_scope(trust_levels, args) do
+    if default_shell_access?(args), do: Map.get(trust_levels, "shell")
+  end
+
+  @spec default_shell_access?(map()) :: boolean()
+  defp default_shell_access?(args) do
+    case Access.from_args(args) do
+      {:ok, {access, _reason}} -> Access.default?(access)
+      {:error, _message} -> false
+    end
+  end
 
   @doc "The shell trust rules granted for this session, from `trust_levels`."
   @spec session_rules(t()) :: [Rule.t()]
@@ -1347,6 +1368,11 @@ defmodule MingaAgent.Session.TurnExecution do
 
   @spec exact_scope(%{String.t() => trust_scope()}, Event.ToolApproval.t()) ::
           trust_scope() | nil
+  defp exact_scope(trust_levels, %Event.ToolApproval{name: "shell"} = event),
+    do:
+      Map.get(trust_levels, trust_key("shell", event.args)) ||
+        shell_tool_scope(trust_levels, event.args)
+
   defp exact_scope(trust_levels, event),
     do:
       Map.get(trust_levels, trust_key(event.name, event.args)) ||
@@ -1597,14 +1623,43 @@ defmodule MingaAgent.Session.TurnExecution do
   defp trust_key(name, _args), do: name
 
   @spec shell_trust_key(map()) :: String.t()
+  # Exact-command trust is bound to the access the call asked for: it covers the same command asking for the same
+  # access, never more. A call with the sandbox's defaults keeps the plain `shell:<command>` key; one that asks for
+  # more gets a `shell+access:` key naming the command and the access, so the two can never collide.
   defp shell_trust_key(args) do
     string_args = Map.new(args, fn {key, value} -> {to_string(key), value} end)
 
-    case Map.get(string_args, "command") do
-      command when is_binary(command) -> "shell:#{command}"
-      _other -> hashed_trust_key("shell", args)
+    with command when is_binary(command) <- Map.get(string_args, "command"),
+         {:ok, {access, _reason}} <- Access.from_args(string_args) do
+      if Access.default?(access),
+        do: "shell:" <> command,
+        else: @shell_access_key_prefix <> JSON.encode!([command | access_key_terms(access)])
+    else
+      _malformed -> hashed_trust_key("shell", args)
     end
   end
+
+  @spec access_key_terms(Access.t()) :: [boolean() | [String.t()]]
+  defp access_key_terms(%Access{} = access),
+    do: [access.network, access.write_paths |> Enum.uniq() |> Enum.sort(), access.unconfined]
+
+  @doc """
+  The command and access an exact-command shell key names, for listing it, or `:error` for any other key.
+  """
+  @spec shell_access_key(String.t()) :: {:ok, String.t(), Access.t()} | :error
+  def shell_access_key(@shell_access_key_prefix <> json) do
+    case JSON.decode(json) do
+      {:ok, [command, network, paths, unconfined]}
+      when is_binary(command) and is_boolean(network) and is_list(paths) and
+             is_boolean(unconfined) ->
+        {:ok, command, %Access{network: network, write_paths: paths, unconfined: unconfined}}
+
+      _invalid ->
+        :error
+    end
+  end
+
+  def shell_access_key(_key), do: :error
 
   @spec hashed_trust_key(String.t(), map()) :: String.t()
   defp hashed_trust_key(name, args) do

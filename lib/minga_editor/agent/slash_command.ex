@@ -783,9 +783,15 @@ defmodule MingaEditor.Agent.SlashCommand do
   # A command rule's key is data, so it is listed by what it trusts.
   @spec trust_name(String.t()) :: String.t()
   defp trust_name(key) do
-    case MingaAgent.ShellRules.Rule.from_key(key) do
-      {:ok, rule} -> "commands like #{MingaAgent.ShellRules.Rule.describe(rule)}"
-      :error -> key
+    with :error <- MingaAgent.ShellRules.Rule.from_key(key),
+         :error <- MingaAgent.Session.TurnExecution.shell_access_key(key) do
+      key
+    else
+      {:ok, rule} ->
+        "commands like #{MingaAgent.ShellRules.Rule.describe(rule)}"
+
+      {:ok, command, access} ->
+        "shell:#{command} #{MingaAgent.Tools.SandboxPolicy.Access.describe(access, nil)}"
     end
   end
 

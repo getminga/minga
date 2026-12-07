@@ -383,6 +383,151 @@ defmodule MingaAgent.Session.ShellTrustRulesTest do
     end
   end
 
+  describe "exact-command trust is bound to the access it was granted for" do
+    # The first call is granted for the session, the same call again is covered, and the same command asking for
+    # more must still show a card.
+    defp assert_exact_grant_does_not_widen(context, command, base, escalation) do
+      session =
+        start_session(context,
+          tool_calls: [
+            shell(command, "call-1", base),
+            shell(command, "call-2", base),
+            shell(command, "call-3", escalation)
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "run")
+      first = await_card(session)
+      assert first.target.tool_call_id == "call-1"
+      assert :ok = Session.respond_to_approval(session, first.target, :approve_session)
+
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-2", "shell", :session}},
+                     @timeout
+
+      wider = await_card(session)
+      assert wider.target.tool_call_id == "call-3"
+      assert :ok = Session.respond_to_approval(session, wider.target, :reject)
+      await_done(session, "shell")
+    end
+
+    for {label, setting} <- [
+          {"a per-tool ask", {:agent_tool_permissions, %{"shell" => :ask}}},
+          {"approval :all", {:agent_tool_approval, :all}}
+        ],
+        {kind, escalation} <- [
+          {"to run unconfined", %{"unconfined" => true}},
+          {"for network", %{"network" => true}}
+        ] do
+      @setting setting
+      @escalation escalation
+      test "under #{label}, a grant for `rg foo lib` does not cover it asking #{kind}", context do
+        {option, value} = @setting
+        assert {:ok, _} = Options.set(context.options_name, option, value)
+        assert_exact_grant_does_not_widen(context, "rg foo lib", %{}, @escalation)
+      end
+    end
+
+    test "an unclassifiable command granted with network still asks to run unconfined", context do
+      assert_exact_grant_does_not_widen(context, "echo $X", network(), %{"unconfined" => true})
+    end
+
+    test "an unclassifiable command granted with network still asks with extra write paths",
+         context do
+      assert_exact_grant_does_not_widen(
+        context,
+        "echo $X",
+        network(),
+        Map.put(network(), "write_paths", ["~/elsewhere"])
+      )
+    end
+  end
+
+  describe "trust for the whole shell tool" do
+    setup context do
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_tool_permissions, %{"shell" => :ask})
+
+      :ok
+    end
+
+    test "covers calls with the sandbox's defaults, never one asking for more", context do
+      session =
+        start_session(context,
+          tool_calls: [
+            shell("rg foo lib", "call-1"),
+            shell("rg foo lib", "call-2", network()),
+            shell("rg foo lib", "call-3", %{"unconfined" => true})
+          ]
+        )
+
+      assert :ok = Session.set_tool_trust(session, "shell", :session)
+      assert :ok = Session.send_prompt(session, "run")
+
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-1", "shell", :session}},
+                     @timeout
+
+      for id <- ["call-2", "call-3"] do
+        card = await_card(session)
+        assert card.target.tool_call_id == id
+        assert :ok = Session.respond_to_approval(session, card.target, :reject)
+      end
+    end
+
+    test "is dropped when a sandbox setting changes", context do
+      session =
+        start_session(context,
+          tool_calls: [
+            shell("rg foo lib", "call-1"),
+            shell("printf hold", "call-2", network()),
+            shell("rg foo lib", "call-3")
+          ]
+        )
+
+      assert :ok = Session.set_tool_trust(session, "shell", :session)
+      assert :ok = Session.send_prompt(session, "run")
+
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "call-1", "shell", :session}},
+                     @timeout
+
+      hold = await_card(session)
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_sandbox_allow_all_unix_sockets, true)
+
+      assert :ok = Session.respond_to_approval(session, hold.target, :reject)
+
+      again = await_card(session)
+      assert again.target.tool_call_id == "call-3"
+      refute Map.has_key?(Session.list_tool_trust(session), "shell")
+      assert :ok = Session.respond_to_approval(session, again.target, :reject)
+    end
+  end
+
+  describe "a request for more than the defaults asks whatever the destructive-tools list says" do
+    test "with shell removed from agent_destructive_tools", context do
+      assert {:ok, _} = Options.set(context.options_name, :agent_destructive_tools, [])
+
+      session =
+        start_session(context,
+          tool_calls: [
+            shell("echo plain", "call-1"),
+            shell("echo more", "call-2", network()),
+            shell("echo more", "call-3", %{"write_paths" => ["~/elsewhere"], "reason" => "out"})
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "run")
+
+      for id <- ["call-2", "call-3"] do
+        card = await_card(session)
+        assert card.target.tool_call_id == id
+        assert :ok = Session.respond_to_approval(session, card.target, :reject)
+      end
+
+      await_done(session, "shell")
+    end
+  end
+
   describe "a command the sandbox denied" do
     test "tells the model how to ask, and the card for its rerun says the sandbox blocked it",
          context do
