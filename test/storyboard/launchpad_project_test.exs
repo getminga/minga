@@ -36,6 +36,11 @@ defmodule Minga.Storyboard.LaunchpadProjectTest do
       session = Session.start(entry.start ++ [width: width, height: height])
 
       try do
+        state = EditorCase.editor_state(session.ctx)
+        project_root = Project.root(state.interaction.project_server)
+        assert is_binary(project_root)
+        assert state.conversations["home-local-task"].project_root == project_root
+
         session = Session.press(session, "2")
         buffer = EditorCase.active_window_buffer(session.ctx)
 
@@ -63,7 +68,7 @@ defmodule Minga.Storyboard.LaunchpadProjectTest do
         assert %{content: {:agent_chat, "home-local-task"}} =
                  MingaEditor.Session.State.active_window_struct(state.workspace)
 
-        assert state.conversations["home-local-task"].project_root == session.root
+        assert state.conversations["home-local-task"].project_root == project_root
       after
         Session.stop(session)
       end

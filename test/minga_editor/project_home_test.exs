@@ -287,6 +287,33 @@ defmodule MingaEditor.ProjectHomeTest do
     assert {:ok, %{session: ^session}} = Conversations.fetch(state, state.last_conversation)
   end
 
+  test "opening a task from a symlinked project's home preserves its source project identity",
+       ctx do
+    alias_root = Path.join(Path.dirname(ctx.root), "alias")
+    File.ln_s!(ctx.root, alias_root)
+    {:ok, %{path: project_root}} = Minga.Project.Root.directory(alias_root)
+    refute project_root == alias_root
+
+    {editor, session} = start_task_and_return_home(%{ctx | root: alias_root})
+    send(editor.editor, {:agent_event, session, {:title_changed, "Add tests"}})
+    state = editor_state(editor)
+    assert [%{id: task_id, label: "Add tests"}] = home_task_rows(state)
+
+    assert {:ok, %{session: ^session, project_root: ^project_root}} =
+             Conversations.fetch(state, state.last_conversation)
+
+    send(editor.editor, {:minga_input, {:gui_action, {:empty_state_activate, task_id}}})
+
+    state = editor_state(editor)
+    refute showing_home?(editor)
+
+    assert {:ok, %{session: ^session, project_root: ^project_root}} =
+             Conversations.fetch(state, Conversations.focused_id(state))
+
+    send_keys_sync(editor, "q")
+    assert [%{id: ^task_id, label: "Add tests"}] = home_task_rows(editor_state(editor))
+  end
+
   test "the home's New task opens the New task prompt, and a task started there keeps the home in front",
        ctx do
     editor = open_home(ctx)
