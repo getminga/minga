@@ -190,9 +190,10 @@ defmodule Minga.Storyboard.RenderTest do
         shared_grid_capture? = @id in @built and not is_nil(grid_transcripts_dir())
         scenario_targets = Render.targets(@id)
 
+        # The grid tests record only the standard terminal sizes, so an extra terminal target is exported here.
         targets =
           if shared_grid_capture? do
-            Enum.filter(scenario_targets, &(&1.frontend == :macos))
+            Enum.reject(scenario_targets, &(&1.frontend == :tui and &1 in Render.targets()))
           else
             scenario_targets
           end
