@@ -28,7 +28,7 @@ defmodule MingaEditor.UI.Picker.ExtensionListSourceTest do
     assert content =~ "restart Minga"
     assert content =~ "extension :minga_adversarial, git:"
     assert content =~ "extension :minga_knowledge_graph, git:"
-    assert content =~ "extension :minga_ghost_cursors, git:"
+    refute content =~ "extension :minga_ghost_cursors"
     assert content =~ "extension :minga_git_extended, git:"
     assert content =~ "## Loading extensions"
     assert content =~ "local paths, git repositories, and Hex packages"
