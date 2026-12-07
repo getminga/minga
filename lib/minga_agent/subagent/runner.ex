@@ -13,7 +13,7 @@ defmodule MingaAgent.Subagent.Runner do
   alias MingaAgent.SessionManager
   alias MingaAgent.Subagent.AgentType
   alias MingaAgent.Subagent.Handle
-  alias MingaAgent.Tools.Subagent, as: SubagentTool
+  alias MingaAgent.Subagent.SessionOptions
 
   @max_reminders 3
   @prompt_retry_ms 50
@@ -26,6 +26,7 @@ defmodule MingaAgent.Subagent.Runner do
           id: String.t(),
           agent: AgentType.t(),
           task: String.t(),
+          call: MingaAgent.Tool.Invocation.key() | nil,
           prompt: String.t(),
           session_manager: GenServer.server()
         ]
@@ -41,6 +42,7 @@ defmodule MingaAgent.Subagent.Runner do
            id: String.t(),
            agent: AgentType.t(),
            task: String.t(),
+           call: MingaAgent.Tool.Invocation.key() | nil,
            first_prompt: String.t(),
            manager: GenServer.server(),
            child: pid() | nil,
@@ -86,6 +88,7 @@ defmodule MingaAgent.Subagent.Runner do
       id: Keyword.fetch!(opts, :id),
       agent: Keyword.fetch!(opts, :agent),
       task: Keyword.fetch!(opts, :task),
+      call: Keyword.get(opts, :call),
       first_prompt: Keyword.fetch!(opts, :prompt),
       manager: Keyword.get(opts, :session_manager, SessionManager),
       child: nil,
@@ -212,7 +215,9 @@ defmodule MingaAgent.Subagent.Runner do
            SessionManager.start_background_subagent(state.manager, state.parent, state.task,
              session_opts: session_opts,
              model: Keyword.get(session_opts, :model_name),
-             deliver_prompt: false
+             deliver_prompt: false,
+             call: state.call,
+             child_id: state.id
            ) do
       Process.monitor(handle.pid)
       follow_child(%{state | child: handle.pid, session_id: handle.session_id})
@@ -239,12 +244,13 @@ defmodule MingaAgent.Subagent.Runner do
 
   @spec child_session_opts(state()) :: {:ok, keyword()} | {:error, String.t()}
   defp child_session_opts(state) do
-    case SubagentTool.child_session_opts(
+    case SessionOptions.build(
            parent_session: state.parent,
            provider_opts: [tool_allowlist: AgentType.tool_allowlist(state.agent)]
          ) do
+      # The child is named by its task, not by the instructions its first prompt wraps around it.
       {:ok, opts} ->
-        {:ok, opts}
+        {:ok, Keyword.put(opts, :conversation_title, state.task)}
 
       {:error, {:provider_resolution_failed, reason}} ->
         {:error, "Could not resolve the child agent's provider: #{reason}"}

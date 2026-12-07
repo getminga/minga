@@ -16,7 +16,12 @@ defmodule MingaAgent.Session.ChildLedger do
   @max_retained 128
 
   @typedoc "One task to admit."
-  @type spec :: %{agent: AgentType.t(), task: String.t(), context: String.t()}
+  @type spec :: %{
+          required(:agent) => AgentType.t(),
+          required(:task) => String.t(),
+          required(:context) => String.t(),
+          optional(:call) => MingaAgent.Tool.Invocation.key() | nil
+        }
 
   @typedoc "Why admission was refused."
   @type limit_error :: {:child_limit, :retained, pos_integer()}
@@ -52,7 +57,16 @@ defmodule MingaAgent.Session.ChildLedger do
       {records, ledger} =
         Enum.map_reduce(specs, ledger, fn spec, acc ->
           seq = acc.next_seq
-          record = Record.admit(child_id(seq), spec.agent, spec.task, spec.context, now)
+
+          record =
+            Record.admit(
+              child_id(seq),
+              spec.agent,
+              spec.task,
+              spec.context,
+              Map.get(spec, :call),
+              now
+            )
 
           {record,
            %{acc | records: Map.put(acc.records, record.id, {seq, record}), next_seq: seq + 1}}

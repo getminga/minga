@@ -6,9 +6,11 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
   use ExUnit.Case, async: true
 
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
+  alias Minga.RenderModel.UI.TasksDrawer
   alias Minga.Protocol.Opcodes
   alias MingaAgent.Event.ToolStart
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+  alias MingaAgent.Subagent.Handle
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
   alias MingaEditor.Agent.ConversationWorkflow
   alias MingaEditor.Agent.TaskWorkflow
@@ -138,28 +140,32 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     assert NoticeWorkflow.message(next) =~ "parent conversation in this window"
   end
 
-  test "a delayed Inspect click cannot act on a new child after the old row disappears" do
+  test "an older record's child Inspect names that record, never the new record's child with the same id" do
     state = unplaced_child()
-    vanished = child_row(state, "Audit the previous draft")
+    [old] = child_rows(state)
 
     state =
       state
       |> connect("new-record")
       |> observe_child("Audit the previous draft")
 
-    replacement = child_row(state, "Audit the previous draft")
-    assert replacement != vanished
+    [^old, replacement] = child_rows(state)
     state = TasksDrawerWorkflow.select(state, replacement)
+    tasks = state.agent_connection.tasks
 
-    next = TasksDrawerWorkflow.click(state, vanished, "i")
+    assert TasksDrawerBuilder.inspect_target(tasks, old) == {self(), {"old-record", "child-1"}}
+
+    assert TasksDrawerBuilder.inspect_target(tasks, replacement) ==
+             {self(), {"new-record", "child-1"}}
+
+    next = TasksDrawerWorkflow.click(state, old, "i")
     assert TasksDrawerWorkflow.focused?(next)
-    assert NoticeWorkflow.message(next) == NoticeWorkflow.message(state)
-    assert drawers(next).selected == replacement
+    assert next.workspace.windows == state.workspace.windows
+    assert drawers(next).selected == old
   end
 
-  test "the drawer and click wire preserve a child whose provider call id is too long for a row id" do
-    call = String.duplicate("x", 512)
-    state = unplaced_child(call)
+  test "the drawer and click wire name the exact child of a long brief" do
+    state = unplaced_child(String.duplicate("x", 512))
 
     model =
       TasksDrawerBuilder.build(
@@ -170,7 +176,9 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
         TraditionalState.tasks_cover_title(state.shell_runtime.state)
       )
 
-    [%{depth: 0}, %{depth: 1, id: row, actions: [{"i", "Inspect"}]}] = model.rows
+    [%{depth: 0}, %{depth: 1, id: row, actions: [{"i", "Inspect"}, {"↩", "Open conversation"}]}] =
+      model.rows
+
     size = byte_size(row)
     assert size <= 255
 
@@ -183,10 +191,35 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
                <<0, 0::64, size, row::binary, 1, "i">>
              )
 
-    assert {pid, {"old-record", {"request", "checkpoint", ^call}}} =
-             TasksDrawerBuilder.inspect_target(state.agent_connection.tasks, row)
+    assert TasksDrawerBuilder.inspect_target(state.agent_connection.tasks, row) ==
+             {self(), {"old-record", "child-1"}}
+  end
 
-    assert pid == self()
+  test "↩ on a finished child opens its own conversation, not a review" do
+    state = unplaced_child()
+    [row] = child_rows(state)
+    %{pid: child} = TasksDrawerBuilder.owner_for(state.agent_connection.tasks, row)
+
+    state =
+      [{:status_changed, :thinking}, {:status_changed, :idle}]
+      |> Enum.reduce(state, &TaskWorkflow.observe(&2, child, &1))
+      |> TasksDrawerWorkflow.select(row)
+
+    assert %{state: :done} =
+             TasksDrawer.selected(
+               TasksDrawerBuilder.build(
+                 state.agent_connection.tasks,
+                 drawers(state),
+                 0,
+                 true,
+                 nil
+               )
+             )
+
+    opened = TasksDrawerWorkflow.run(state, :tasks_open)
+
+    refute NoticeWorkflow.message(opened) == "That task has no review in this window"
+    refute Drawers.showing?(drawers(opened), :tasks)
   end
 
   defp unplaced_child(call \\ "Audit the previous draft") do
@@ -210,15 +243,46 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     TaskWorkflow.observe(state, session, {:connection_changed, facts})
   end
 
+  # Follows a child the way a `task` call's child is announced; each record's ledger starts at "child-1".
   defp observe_child(state, title) do
+    call = {"request", "checkpoint", "task"}
+
     event = %ToolStart{
-      name: "subagent",
-      tool_call_id: title,
-      invocation_key: {"request", "checkpoint", title},
-      args: %{"task" => title}
+      name: "task",
+      tool_call_id: "task",
+      invocation_key: call,
+      entry_id: 1,
+      args: %{}
     }
 
-    TaskWorkflow.observe(state, self(), {:tool_started, event})
+    child = spawn_link(fn -> receive do: (:stop -> :ok) end)
+
+    handle =
+      Handle.new(
+        session_id: "session-" <> Integer.to_string(System.unique_integer([:positive])),
+        pid: child,
+        parent_pid: self(),
+        task: title,
+        call: call,
+        child_id: "child-1"
+      )
+
+    state
+    |> TaskWorkflow.observe(self(), {:tool_started, event})
+    |> TaskWorkflow.follow_subagent(handle)
+  end
+
+  defp child_rows(state) do
+    model =
+      TasksDrawerBuilder.build(
+        state.agent_connection.tasks,
+        drawers(state),
+        System.os_time(:millisecond),
+        false,
+        TraditionalState.tasks_cover_title(state.shell_runtime.state)
+      )
+
+    for %{depth: 1, id: id} <- model.rows, do: id
   end
 
   defp child_row(state, title) do

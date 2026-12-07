@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaAgent.Event.ToolStart
+  alias MingaAgent.Subagent.Handle
   alias MingaAgent.Session
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Session.ConnectionTarget
@@ -106,18 +107,32 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       problem: nil
     }
 
+    call = {"request", "batch", "task"}
+
     start = %ToolStart{
-      name: "subagent",
-      tool_call_id: "child",
-      invocation_key: {"request", "batch", "child"},
-      args: %{"task" => "Read the examples"}
+      name: "task",
+      tool_call_id: "task",
+      invocation_key: call,
+      entry_id: 1,
+      args: %{}
     }
+
+    child =
+      Handle.new(
+        session_id: "inspect-child",
+        pid: spawn_link(fn -> receive do: (:stop -> :ok) end),
+        parent_pid: incoming,
+        task: "Read the examples",
+        call: call,
+        child_id: "child-1"
+      )
 
     state =
       state
       |> TaskWorkflow.follow(incoming, title: "Review the draft")
       |> TaskWorkflow.observe(incoming, {:connection_changed, connection})
       |> TaskWorkflow.observe(incoming, {:tool_started, start})
+      |> TaskWorkflow.follow_subagent(child)
       |> TasksDrawerWorkflow.open()
 
     [_parent, child] = TasksDrawerBuilder.row_ids(state.agent_connection.tasks)
@@ -297,7 +312,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
     test "a delayed conversation capture keeps and then reattaches its exact restored child" do
       incoming = start_supervised!({StubServer, messages: [{:user, "Inspect delegated work"}]})
       record = "retained-peek-parent"
-      identity = {record, {"request", "batch", "child"}}
+      identity = {record, "child-1"}
       state = [fixture_conversation(2, incoming, record)] |> base_state(nil)
       viewport = Windows.active_struct(state.workspace.windows).viewport
       source = state.workspace.windows

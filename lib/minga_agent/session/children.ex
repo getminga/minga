@@ -227,6 +227,7 @@ defmodule MingaAgent.Session.Children do
       id: record.id,
       agent: record.agent,
       task: record.task,
+      call: record.call,
       prompt: AgentType.prompt(record.agent, record.context, record.task),
       session_manager: children.manager
     ]

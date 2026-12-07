@@ -85,9 +85,13 @@ defmodule MingaEditor.Agent.TaskWorkflow do
 
   @doc "Follows a session the editor started or attached to, named by its goal when known."
   @spec follow(EditorState.t(), pid(), keyword()) :: EditorState.t()
-  def follow(%EditorState{} = state, session, opts \\ []) when is_pid(session) do
+  def follow(%EditorState{} = state, session, opts \\ []) when is_pid(session),
+    do: follow_at(state, session, task_time(state), opts)
+
+  @spec follow_at(EditorState.t(), pid(), integer(), keyword()) :: EditorState.t()
+  defp follow_at(state, session, now, opts) do
     state
-    |> EditorState.follow_agent_task(session, task_time(state), opts)
+    |> EditorState.follow_agent_task(session, now, opts)
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(
       state.agent_connection.tasks,
       session
@@ -100,7 +104,21 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     opts = [session_id: handle.session_id, title: handle.task]
     opts = if handle.parent_pid, do: [{:parent, handle.parent_pid} | opts], else: opts
     opts = if is_binary(handle.model), do: [{:model, handle.model} | opts], else: opts
-    follow(state, handle.pid, opts)
+
+    # The child's clock starts when the editor learns it started, sampled as such so a fixture clock can place it.
+    now = task_time(state, {:subagent_started, handle})
+    follow_at(state, handle.pid, now, [{:spawn, spawn_facts(handle)} | opts])
+  end
+
+  @spec spawn_facts(Handle.t()) :: Tasks.Entry.spawn()
+  defp spawn_facts(handle) do
+    %{
+      child_id: handle.child_id,
+      call: handle.call,
+      session_id: handle.session_id,
+      brief: handle.task,
+      result: nil
+    }
   end
 
   @doc "Admits a named task and its background conversation without changing presentation."

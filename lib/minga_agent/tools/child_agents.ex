@@ -13,6 +13,7 @@ defmodule MingaAgent.Tools.ChildAgents do
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.Subagent.AgentType
   alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Spec
   alias MingaAgent.Tools.OutputCapture
@@ -80,7 +81,8 @@ defmodule MingaAgent.Tools.ChildAgents do
       context_requirements: [:tool_context],
       build: fn context ->
         session = owning_session(context)
-        fn args -> spawn(session, args) end
+        call = spawning_call(context)
+        fn args -> spawn_children(session, call, args) end
       end
     )
   end
@@ -206,13 +208,14 @@ defmodule MingaAgent.Tools.ChildAgents do
 
   # ── Calls ──────────────────────────────────────────────────────────────────
 
-  @spec spawn(GenServer.server() | nil, map()) :: {:ok, String.t()} | {:error, String.t()}
-  defp spawn(nil, _args), do: {:error, @no_session}
+  @spec spawn_children(GenServer.server() | nil, Invocation.key() | nil, map()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp spawn_children(nil, _call, _args), do: {:error, @no_session}
 
-  defp spawn(session, %{"context" => context, "tasks" => [_ | _] = items})
+  defp spawn_children(session, call, %{"context" => context, "tasks" => [_ | _] = items})
        when is_binary(context) do
     with {:ok, tasks} <- parse_tasks(items) do
-      case Session.spawn_children(session, context, tasks) do
+      case Session.spawn_children(session, context, Enum.map(tasks, &Map.put(&1, :call, call))) do
         {:ok, records} ->
           {:ok, spawned_text(records)}
 
@@ -228,7 +231,8 @@ defmodule MingaAgent.Tools.ChildAgents do
     :exit, _reason -> {:error, @no_session}
   end
 
-  defp spawn(_session, _args), do: {:error, "task needs `context` and a non-empty `tasks` list."}
+  defp spawn_children(_session, _call, _args),
+    do: {:error, "task needs `context` and a non-empty `tasks` list."}
 
   @spec parse_tasks([term()]) ::
           {:ok, [%{agent: AgentType.t(), task: String.t()}]} | {:error, String.t()}
@@ -436,4 +440,11 @@ defmodule MingaAgent.Tools.ChildAgents do
        do: session
 
   defp owning_session(%Context{}), do: nil
+
+  # The `task` call that starts the children, so the editor can group them under its transcript row.
+  @spec spawning_call(Context.t()) :: Invocation.key() | nil
+  defp spawning_call(%Context{session_invocation: {_session, %Invocation{} = invocation}}),
+    do: Invocation.key(invocation)
+
+  defp spawning_call(%Context{}), do: nil
 end

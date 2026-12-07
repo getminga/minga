@@ -26,6 +26,7 @@ defmodule MingaAgent.Session.ChildLedger.Record do
           agent: AgentType.t(),
           task: String.t(),
           context: String.t(),
+          call: MingaAgent.Tool.Invocation.key() | nil,
           status: status(),
           prompt: String.t() | nil,
           runner: pid() | nil,
@@ -44,6 +45,7 @@ defmodule MingaAgent.Session.ChildLedger.Record do
     :task,
     :context,
     :started_at,
+    :call,
     :runner,
     :session_id,
     :model,
@@ -54,11 +56,18 @@ defmodule MingaAgent.Session.ChildLedger.Record do
     notice: :none
   ]
 
-  @doc "Builds a queued child for an admitted task."
-  @spec admit(id(), AgentType.t(), String.t(), String.t(), DateTime.t()) :: t()
-  def admit(id, agent, task, context, %DateTime{} = now)
+  @doc "Builds a queued child for an admitted task. `call` is the `task` tool call that started it, when one did."
+  @spec admit(
+          id(),
+          AgentType.t(),
+          String.t(),
+          String.t(),
+          MingaAgent.Tool.Invocation.key() | nil,
+          DateTime.t()
+        ) :: t()
+  def admit(id, agent, task, context, call, %DateTime{} = now)
       when is_binary(id) and is_binary(task) and is_binary(context) do
-    %__MODULE__{id: id, agent: agent, task: task, context: context, started_at: now}
+    %__MODULE__{id: id, agent: agent, task: task, context: context, call: call, started_at: now}
   end
 
   @doc "Marks a queued child running. The prompt it was queued with is handed to the caller and cleared."
