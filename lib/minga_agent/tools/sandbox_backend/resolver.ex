@@ -88,16 +88,47 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
 
       {:error, reason, message} when reason in [:unsupported_platform, :backend_unavailable] ->
         if fail_if_unavailable?(opts),
-          do:
-            {:error,
-             {reason,
-              message <> " Commands are refused because agent_sandbox_fail_if_unavailable is set."}},
+          do: {:error, {reason, refused(message)}},
           else: unconfined_argv(policy, argv)
 
       {:error, reason, message} ->
         {:error, {reason, message}}
     end
   end
+
+  @doc """
+  The refusal `command` would get when it is spawned, so a caller can give it before asking the user to approve anything.
+
+  `command` is the shell command, or `nil` for a tool that does not run one. Returns `nil` when the command would run: the sandbox is off or works, the user has not asked for refusal, or the command is excluded from the sandbox. This probes the backend, so a process that must not block never calls it.
+  """
+  @spec refusal_before_approval(String.t() | nil, [option()]) :: String.t() | nil
+  def refusal_before_approval(command, opts \\ []) do
+    if enabled?(opts) and fail_if_unavailable?(opts) and not excluded?(command),
+      do: unavailable_refusal(select(opts))
+  end
+
+  @spec unavailable_refusal(select_result()) :: String.t() | nil
+  defp unavailable_refusal({:error, reason, message})
+       when reason in [:unsupported_platform, :backend_unavailable],
+       do: refusal_message({reason, refused(message)})
+
+  defp unavailable_refusal(_selection), do: nil
+
+  @spec excluded?(String.t() | nil) :: boolean()
+  defp excluded?(nil), do: false
+
+  defp excluded?(command) do
+    entries = Minga.Config.get(:agent_sandbox_excluded_commands) || []
+
+    SandboxPolicy.excluded_command?(
+      %SandboxPolicy{workspace: "/", excluded_commands: entries},
+      command
+    )
+  end
+
+  @spec refused(String.t()) :: String.t()
+  defp refused(message),
+    do: message <> " Commands are refused because agent_sandbox_fail_if_unavailable is set."
 
   @doc "Gives back what `wrap/3` or `wrap_argv/3` holds for the calling process. Call it once the command has ended."
   @spec release() :: :ok

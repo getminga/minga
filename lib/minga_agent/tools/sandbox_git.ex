@@ -6,7 +6,7 @@ defmodule MingaAgent.Tools.SandboxGit do
 
   The layout comes from `git rev-parse`, run by Minga outside the sandbox, and not from reading `.git` in the workspace, which a confined command can rewrite. A `.git` file saying `gitdir: /` must never turn into write access to `/`. The answer is cached per workspace until `.git` changes, and rejected when it names `/`, the home directory or any ancestor of the workspace as the common directory, or when a linked worktree's directory does not point back at this workspace. A rejected or missing answer only ever removes access: the protected paths are still derived from what is on disk, because protecting too much is safe.
 
-  For a linked worktree the objects and refs live in the main repository, so committing needs write access there. Only what Git writes is granted: `objects`, `refs`, `logs`, `packed-refs` and this worktree's own `worktrees/<name>` directory.
+  For a linked worktree the objects and refs live in the main repository, so Git needs write access there. As Claude Code does (https://code.claude.com/docs/en/sandboxing), the whole shared common directory is writable except `hooks` and `config`. Minga also keeps the redirect files read-only there, in this worktree's directory and in its siblings'.
 
   Everything here reads the filesystem and runs `git`; it never starts a confined process.
   """
@@ -20,9 +20,6 @@ defmodule MingaAgent.Tools.SandboxGit do
         }
 
   @typep repository :: %{git_dir: String.t(), common_dir: String.t()}
-
-  # What `git commit` writes in a repository it does not live in. `hooks` and `config` stay read-only.
-  @common_writable ~w(objects refs logs packed-refs)
 
   # What Git reads from any Git directory to decide where its configuration comes from.
   @redirects ~w(commondir gitdir config.worktree)
@@ -109,20 +106,14 @@ defmodule MingaAgent.Tools.SandboxGit do
 
   @spec linked_layout(String.t(), String.t(), String.t()) :: layout()
   defp linked_layout(dot_git, common, git_dir) do
-    modules = modules(git_dir)
-
-    writable =
-      for name <- @common_writable,
-          path = Path.join(common, name),
-          File.exists?(path),
-          do: {path, path}
+    # The main repository's submodules and this worktree's own are both inside the writable common directory.
+    shared = modules(common)
+    own = modules(git_dir)
 
     %{
-      pinned: modules.pinned,
-      protected:
-        [dot_git, Path.join(common, "hooks"), Path.join(common, "config")] ++
-          redirects(git_dir) ++ modules.protected,
-      rw_binds: Enum.concat(writable, [{git_dir, git_dir}])
+      pinned: shared.pinned ++ own.pinned,
+      protected: [dot_git | git_dir_protected(common)] ++ shared.protected ++ own.protected,
+      rw_binds: [{common, common}]
     }
   end
 

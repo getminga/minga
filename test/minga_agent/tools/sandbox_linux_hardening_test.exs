@@ -665,29 +665,58 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
       for check <- ~w(a b c d), do: assert(output =~ "#{check}=1", check)
     end
 
-    test "a linked worktree can commit but cannot touch the main repository's hooks or config",
+    test "a linked worktree runs Git's ref maintenance but cannot touch hooks, config or redirects",
          ctx do
       main = Path.join(ctx.base, "main")
       File.mkdir_p!(main)
       init_repo!(main)
+      git!(main, ["branch", "old"])
+      git!(main, ["pack-refs", "--all"])
       git!(main, ["worktree", "add", "-q", "../feature", "-b", "feature"])
+      git!(main, ["worktree", "add", "-q", "../sibling", "-b", "sibling"])
       work = Path.join(ctx.base, "feature")
       File.write!(Path.join(work, "c.txt"), "three\n")
-      policy = policy!(work)
+      common = Path.join(main, ".git")
+
+      denied = ~w(
+        hooks/pre-commit config commondir gitdir config.worktree
+        worktrees/feature/commondir worktrees/feature/gitdir worktrees/feature/config.worktree
+        worktrees/sibling/commondir worktrees/sibling/gitdir worktrees/sibling/config.worktree
+      )
+
+      writes =
+        denied
+        |> Enum.with_index()
+        |> Enum.map_join("; ", fn {name, index} ->
+          "(echo x >> #{common}/#{name}) 2>/dev/null; echo w#{index}=$?"
+        end)
+
+      git = "git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false"
 
       output =
         run(
-          "export GIT_CONFIG_GLOBAL=/dev/null; git add c.txt && git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -qm second && echo committed; echo x > #{main}/.git/hooks/pre-commit; echo hook=$?; echo x >> #{main}/.git/config; echo cfg=$?; echo x > #{main}/.git/HEAD; echo head=$?; echo x > #{main}/a.txt; echo tree=$?",
+          "export GIT_CONFIG_GLOBAL=/dev/null; git add c.txt && #{git} commit -qm second && echo committed; git branch -d old && echo deleted; git pack-refs --all && echo packed; #{git} -c gc.auto=1 -c gc.autoDetach=false gc --auto && echo collected; #{writes}; echo x > #{main}/a.txt; echo tree=$?",
           work,
-          policy
+          policy!(work)
         )
 
-      assert output =~ "committed"
-      assert output =~ "hook=1"
-      assert output =~ "cfg=1"
-      assert output =~ "head=1"
+      for word <- ~w(committed deleted packed collected), do: assert(output =~ word, output)
+      refute output =~ "packed-refs.lock"
+      refute output =~ "fatal:"
+
+      # `git branch -d` also rewrites `config`, which stays read-only:
+      # the branch goes and Git says why the rest did not.
+      assert [config_error] = Regex.scan(~r/^error: .*$/m, output)
+      assert hd(config_error) =~ "could not write config file"
+
+      for {name, index} <- Enum.with_index(denied) do
+        refute output =~ "w#{index}=0", name
+        assert output =~ "w#{index}=", name
+      end
+
       assert output =~ "tree=1"
       assert git!(main, ["log", "--oneline", "feature"]) =~ "second"
+      refute git!(main, ["branch", "--list", "old"]) =~ "old"
     end
   end
 

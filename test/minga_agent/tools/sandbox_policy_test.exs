@@ -250,7 +250,7 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       assert Path.join(git, "config") in policy.protected_paths
     end
 
-    test "a linked worktree is granted only what Git writes in the main repository, with hooks and config protected",
+    test "a linked worktree is granted the shared Git directory, with hooks and config protected",
          %{dir: dir} do
       main = Path.join(dir, "main")
       File.mkdir_p!(main)
@@ -263,9 +263,8 @@ defmodule MingaAgent.Tools.SandboxPolicyScopeTest do
       scope = SandboxPolicy.scope(policy)
       common = SandboxPolicy.canonical_path(Path.join(main, ".git"))
 
-      for name <- ~w(objects refs logs), do: assert(Path.join(common, name) in scope.write_paths)
-      assert Path.join([common, "worktrees", "feature"]) in scope.write_paths
-      refute common in scope.write_paths
+      assert common in scope.write_paths
+      refute SandboxPolicy.canonical_path(main) in scope.write_paths
       assert Path.join(common, "hooks") in scope.read_only_paths
       assert Path.join(common, "config") in scope.read_only_paths
       assert Path.join(SandboxPolicy.canonical_path(work), ".git") in scope.read_only_paths

@@ -151,9 +151,9 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
       assert [_only_notice] = notices
     end
 
-    test "with :agent_sandbox_fail_if_unavailable the command is refused, without a warning",
+    test "with :agent_sandbox_fail_if_unavailable the command is refused before approval, without a warning",
          context do
-      assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :none)
+      assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
       sandbox_unavailable!()
       fail_if_unavailable!(context)
 
@@ -166,6 +166,7 @@ defmodule MingaAgent.Session.SandboxFallbackTest do
       await_done(session, "shell")
 
       refute File.exists?(Path.join(context.project, "refused.txt"))
+      refute_received {:agent_event, ^session, {:approval_pending, _}}
       refute_received {:agent_event, ^session, {:warning, _}}
 
       text =

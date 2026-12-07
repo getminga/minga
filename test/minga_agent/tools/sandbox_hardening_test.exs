@@ -147,25 +147,31 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
       assert protected == Path.join(dir, ".git")
     end
 
-    test "a linked worktree gets only what Git writes in the main repository", %{dir: dir} do
+    test "a linked worktree gets the shared Git directory, less hooks, config and redirects", %{
+      dir: dir
+    } do
       main = Path.join(dir, "main")
       File.mkdir_p!(main)
       git!(main, ["init", "-q", "."])
       git!(main, ["commit", "-q", "--allow-empty", "-m", "first"])
       git!(main, ["worktree", "add", "-q", "../feature", "-b", "feature"])
+      git!(main, ["worktree", "add", "-q", "../sibling", "-b", "sibling"])
       work = Path.join(dir, "feature")
       SandboxGit.forget(work)
       common = Path.join(main, ".git")
 
       layout = SandboxGit.layout(work, nil, [])
-      sources = Enum.map(layout.rw_binds, &elem(&1, 0))
 
-      assert Path.join(common, "objects") in sources
-      assert Path.join(common, "refs") in sources
-      assert Path.join([common, "worktrees", "feature"]) in sources
-      refute common in sources
-      refute Path.join(common, "hooks") in sources
-      refute Path.join(common, "config") in sources
+      assert layout.rw_binds == [{common, common}]
+
+      for name <- ~w(hooks config commondir worktrees/sibling/commondir worktrees/sibling/gitdir) do
+        assert Path.join(common, name) in layout.protected, name
+      end
+
+      {:ok, policy} = SandboxPolicy.for_workspace(work)
+      scope = SandboxPolicy.scope(policy)
+      assert common in scope.write_paths
+      assert Path.join(common, "hooks") in scope.read_only_paths
     end
 
     test "nested repositories and protected names are found, and dependency directories are not searched",
@@ -227,10 +233,8 @@ defmodule MingaAgent.Tools.SandboxHardeningTest do
       File.rm_rf!(work)
       git!(main, ["worktree", "add", "-q", "../work", "-b", "work"])
 
-      assert Path.join(main, ".git/objects") in Enum.map(
-               SandboxGit.layout(work, nil, []).rw_binds,
-               &elem(&1, 0)
-             )
+      common = Path.join(main, ".git")
+      assert SandboxGit.layout(work, nil, []).rw_binds == [{common, common}]
     end
 
     test "running out of time to look for repositories is logged", %{dir: dir} do
