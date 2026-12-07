@@ -1019,8 +1019,10 @@ defmodule Minga.Buffer do
   @doc "Retires the edit cursor of a finished or stopped task in every registered file buffer."
   @spec clear_minga_cursors(Minga.Buffer.Author.id()) :: :ok
   def clear_minga_cursors(task_id) when is_binary(task_id) do
+    generation = System.unique_integer([:positive, :monotonic])
+
     for pid <- Registry.select(Minga.Buffer.Registry, [{{:_, :"$1", :_}, [], [:"$1"]}]) do
-      send(pid, {:minga_cursor_finished, task_id})
+      send(pid, {:minga_cursor_finished, task_id, generation})
     end
 
     :ok

@@ -597,6 +597,15 @@ public struct GUIMingaCursor: Sendable, Equatable {
     public let labelColumn: UInt32
     public let title: String
     public let target: String
+
+    /// Creates a committed cursor fact in the identified visual row.
+    public init(rowID: UInt64, column: UInt32, labelColumn: UInt32, title: String, target: String) {
+        self.rowID = rowID
+        self.column = column
+        self.labelColumn = labelColumn
+        self.title = title
+        self.target = target
+    }
 }
 
 /// Delta omission retains the cursor; an explicit clear removes it.
@@ -604,7 +613,8 @@ public enum GUIMingaCursorUpdate: Sendable, Equatable {
     case set(GUIMingaCursor)
     case clear
 
-    var cursor: GUIMingaCursor? {
+    /// A replacement cursor, or nil when the section explicitly clears it.
+    public var cursor: GUIMingaCursor? {
         if case .set(let cursor) = self { return cursor }
         return nil
     }

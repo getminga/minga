@@ -50,7 +50,7 @@ defmodule Minga.Buffer.State do
             options_server: Minga.Config.Options.default_server(),
             storage: :local,
             local_persistence: %LocalPersistence{},
-            minga_cursor: nil,
+            minga_cursors: [],
             buffer_type: :file,
             save_state: @default_save_state,
             # The process builds the history for its document; an opaque history has no literal default.
@@ -108,7 +108,7 @@ defmodule Minga.Buffer.State do
           options_server: options_server(),
           storage: storage(),
           local_persistence: LocalPersistence.t(),
-          minga_cursor: {Author.id(), Document.position()} | nil,
+          minga_cursors: [{Author.id(), Document.position(), pos_integer()}],
           buffer_type: buffer_type(),
           save_state: SaveState.t(),
           undo_history: UndoHistory.t(),

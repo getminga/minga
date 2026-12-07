@@ -1352,14 +1352,14 @@ final class CoreTextMetalRenderer {
                     let labelX = max(mark.labelX, end + Float(Spacing.sm) * scale)
                     let chipWidth: CGFloat = 44
                     let chipHeight = min(CGFloat(displayCellH), 16)
+                    let ink = themeColors?.roleColorRGB(.minga) ?? wcr.defaultFgRGB
+                    var quad = QuadGPU()
+                    quad.position = SIMD2<Float>(mark.x, mark.y + scale)
+                    quad.size = SIMD2<Float>(min(2 * scale, contentRightPx - mark.x), max(rowPitchPx - 2 * scale, 1))
+                    quad.color = colorFromU24(ink, default: SIMD3<Float>(0.7, 0.5, 0.9))
+                    quad.alpha = 1
+                    textMarkQuads.append(quad)
                     if labelX + Float(chipWidth) * scale <= contentRightPx {
-                        let ink = themeColors?.roleColorRGB(.minga) ?? wcr.defaultFgRGB
-                        var quad = QuadGPU()
-                        quad.position = SIMD2<Float>(mark.x, mark.y + scale)
-                        quad.size = SIMD2<Float>(2 * scale, max(rowPitchPx - 2 * scale, 1))
-                        quad.color = colorFromU24(ink, default: SIMD3<Float>(0.7, 0.5, 0.9))
-                        quad.alpha = 1
-                        textMarkQuads.append(quad)
                         mingaCursors.append(.init(windowID: content.windowId,
                             label: CGRect(x: CGFloat(labelX / scale), y: CGFloat(mark.y / scale) + (CGFloat(displayCellH) - chipHeight) / 2,
                                           width: chipWidth, height: chipHeight), cursor: mark.cursor))

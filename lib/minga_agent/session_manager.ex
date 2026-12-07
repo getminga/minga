@@ -1997,6 +1997,8 @@ defmodule MingaAgent.SessionManager do
   @spec handle_session_restart_down(state(), String.t(), session_entry(), pid(), term()) ::
           {:noreply, state()}
   defp handle_session_restart_down(state, session_id, entry, old_pid, reason) do
+    Minga.Buffer.clear_minga_cursors(session_id)
+
     case next_restart_attempt(entry, old_pid, reason) do
       {:ok, entry, delay_ms} ->
         entry = %{entry | monitor_ref: nil}

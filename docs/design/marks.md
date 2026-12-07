@@ -60,7 +60,7 @@ Each line draws its own segment, so the ribbon stays aligned at any line height.
 
 ## The Minga cursor chip
 
-Show the last edit position of the task working in this buffer with a thin caret in the `minga` theme role and a compact Minga label after it. Put the label in free space, after code and any trailing annotations, never over text. In the terminal the label is reverse video with one cell of horizontal padding; an occupied caret cell keeps its text and uses the Minga underline instead. Off-screen or hidden edit positions have no chip. Click the chip to open the conversation that made the edit; expose that task's name to accessibility. The buffer owns the edit position, not the optional ghost-cursors extension, and the chip retires when the task ends or its changes in this buffer are settled.
+Show the last edit position of the most recent task working in this buffer with a thin caret in the `minga` theme role and a compact Minga label after it. Put the label in free space, after code and any trailing annotations, never over text. Keep the caret when there is no room for the label. In the terminal the label is reverse video with one cell of horizontal padding; an occupied caret cell keeps its text and uses the Minga underline instead. Off-screen or hidden edit positions have no chip. Click the chip to open the conversation that made the edit; expose that task's name to accessibility. The buffer owns the edit position, which follows the text through subsequent edits and retires when that text is removed, the task ends or its changes in this buffer are settled. If another task is still working in the buffer, show its most recent edit instead.
 
 ## The orbit
 

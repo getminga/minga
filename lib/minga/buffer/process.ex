@@ -4518,6 +4518,7 @@ defmodule Minga.Buffer.Process do
                 filetype: filetype,
                 options: reseed_options(state, filetype),
                 decorations: Decorations.new(),
+                minga_cursors: [],
                 local_marks: %{},
                 line_traversals: Map.new(state.line_traversals, fn {ref, _} -> {ref, nil} end),
                 undo_history: UndoHistory.reset(state.undo_history, document)
@@ -5203,7 +5204,7 @@ defmodule Minga.Buffer.Process do
               disk_edit,
               source,
               geometry,
-              disk_check(state, checked)
+              {disk_check(state, checked), admission}
             )
             |> report_minga_write(target, source, admission, receipt)
 
@@ -5244,7 +5245,7 @@ defmodule Minga.Buffer.Process do
           {binary(), disk_operation()},
           BufState.edit_source(),
           FileMutation.geometry(),
-          keyword()
+          {keyword(), Admission.t() | nil}
         ) :: {:ok, state()} | {:error, term(), state()}
   defp write_admitted_minga_edit(
          state,
@@ -5252,7 +5253,7 @@ defmodule Minga.Buffer.Process do
          {_content, :delete},
          _source,
          _geometry,
-         opts
+         {opts, _admission}
        )
        when entry != backing do
     # Unlinking an alias changes the directory entry, not the document owned by this buffer.
@@ -5268,12 +5269,12 @@ defmodule Minga.Buffer.Process do
          {content, operation},
          source,
          geometry,
-         opts
+         {opts, admission}
        ) do
     base = revoke_swap_writes(state)
     staged = stage_minga_edit(base, {content, operation}, source, geometry)
 
-    write_minga_file(staged, base, {entry, content, operation}, source, opts)
+    write_minga_file(staged, base, {entry, content, operation}, source, opts, admission)
   end
 
   @spec disk_check(state(), FileMutation.target() | nil) :: keyword()
@@ -5343,16 +5344,24 @@ defmodule Minga.Buffer.Process do
           state(),
           {String.t(), binary(), disk_operation()},
           BufState.edit_source(),
-          keyword()
+          keyword(),
+          Admission.t() | nil | :review
         ) ::
           {:ok, state()} | {:error, term(), state()}
-  defp write_minga_file(staged, base, {_entry, content, _operation} = edit, source, opts) do
+  defp write_minga_file(
+         staged,
+         base,
+         {_entry, content, _operation} = edit,
+         source,
+         opts,
+         admission \\ :review
+       ) do
     if review_swap?(staged) do
       {next, _saved} = capture_saved_review(staged, content)
 
       with :ok <- write_pending_minga_record(base, next),
            {:ok, disk} <- write_disk(base, edit, opts) do
-        {:ok, settle_minga_write(next, base, {disk, content}, source, :promote)}
+        {:ok, settle_minga_write(next, base, {disk, content}, source, {:promote, admission})}
       else
         {:error, {:pending_checkpoint_failed, _reason} = reason} ->
           {:error, reason, base}
@@ -5363,7 +5372,8 @@ defmodule Minga.Buffer.Process do
     else
       case write_disk(base, edit, opts) do
         {:ok, disk} ->
-          {:ok, settle_minga_write(staged, base, {disk, content}, source, :checkpoint)}
+          {:ok,
+           settle_minga_write(staged, base, {disk, content}, source, {:checkpoint, admission})}
 
         {:error, reason} ->
           {:error, reason, base}
@@ -5414,12 +5424,14 @@ defmodule Minga.Buffer.Process do
           state(),
           {disk_result(), binary()},
           BufState.edit_source(),
-          :promote | :checkpoint
+          {:promote | :checkpoint, Admission.t() | nil | :review}
         ) :: state()
-  defp settle_minga_write(next, base, {disk, content}, source, record) do
+  defp settle_minga_write(next, base, {disk, content}, source, {record, admission}) do
+    generation = if admission != :review, do: EffectAdmission.cursor_generation(admission)
+
     next
     |> mark_disk_saved(disk, content)
-    |> record_installed(base, EditSource.from_undo_source(source))
+    |> record_installed(base, EditSource.from_undo_source(source), generation)
     |> settle_record(record, content)
     |> finish_saved(content)
   end
@@ -5512,7 +5524,6 @@ defmodule Minga.Buffer.Process do
            opts
          ) do
       {:ok, next} ->
-        next = %{next | minga_cursor: staged.minga_cursor}
         broadcast_buffer_saved(next, next.file_path)
         publish_review_changed(next)
         done.(next)
@@ -5911,13 +5922,16 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  def handle_info({:minga_cursor_finished, task_id}, %{minga_cursor: {task_id, _}} = state) do
-    state = %{state | minga_cursor: nil}
-    publish_review_changed(state)
-    {:noreply, state}
-  end
+  def handle_info({:minga_cursor_finished, task_id, generation}, state) do
+    cursors =
+      Enum.reject(state.minga_cursors, fn {id, _, turn} ->
+        id == task_id and turn < generation
+      end)
 
-  def handle_info({:minga_cursor_finished, _task_id}, state), do: {:noreply, state}
+    next = %{state | minga_cursors: cursors}
+    if cursors != state.minga_cursors, do: publish_review_changed(next)
+    {:noreply, next}
+  end
 
   def handle_info(:retry_minga_waits, state),
     do: state |> retry_minga_waits() |> close_unheld_minga_buffer()
@@ -6690,6 +6704,7 @@ defmodule Minga.Buffer.Process do
     state
     |> publish_dirty_takeover()
     |> cancel_auto_save_timer()
+    |> Map.put(:minga_cursors, [])
     |> clear_edits(EditSource.from_undo_source(:recovery))
     |> reconcile_kept()
   end
@@ -7766,6 +7781,7 @@ defmodule Minga.Buffer.Process do
     state
     |> push_undo_full(new_buf, undo_source)
     |> mark_dirty()
+    |> carry_installed_cursors(state)
     |> clear_edits(source)
   end
 
@@ -8309,8 +8325,7 @@ defmodule Minga.Buffer.Process do
 
     staged
     |> restore_swap()
-    |> record_installed(state, EditSource.from_undo_source(restore.source))
-    |> Map.put(:minga_cursor, staged.minga_cursor)
+    |> record_installed(state, EditSource.from_undo_source(restore.source), nil)
   end
 
   # An undo, a redo, a batch, a find and replace or a content replacement installs a whole document. Its consumers
@@ -8320,20 +8335,31 @@ defmodule Minga.Buffer.Process do
   # So a change that leaves every byte as it was and keeps the version is not published at all, and one that moves
   # the version is published as one zero-width edit at the start of the document, which every consumer follows as
   # an edit that changed nothing.
-  @spec record_installed(state(), state(), EditSource.t()) :: state()
-  defp record_installed(state, previous, source) do
-    case DocumentChange.describe(previous.document, state.document, @max_described_bytes) do
-      {:ok, deltas} ->
-        record_described(state, deltas, source)
+  @spec record_installed(state(), state(), EditSource.t(), :new | pos_integer() | nil) :: state()
+  defp record_installed(state, previous, source, generation \\ :new) do
+    {description, {_, _, new_end} = span} =
+      DocumentChange.describe_with_span(previous.document, state.document, @max_described_bytes)
 
-      {:cursor_only, shift} ->
-        state |> clear_edits(source, shift) |> record_large_minga_cursor(previous, source)
+    state =
+      case description do
+        {:ok, deltas} ->
+          record_described(state, deltas, source)
 
-      :unchanged ->
-        record_unchanged(state, previous, source)
+        {:cursor_only, shift} ->
+          state |> clear_edits(source, shift) |> carry_large_cursors(previous, span)
 
-      :too_large ->
-        state |> clear_edits(source) |> record_large_minga_cursor(previous, source)
+        :unchanged ->
+          record_unchanged(state, previous, source)
+
+        :too_large ->
+          state |> clear_edits(source) |> carry_large_cursors(previous, span)
+      end
+
+    # A diff may have widened its regions to whole lines for incremental consumers. The edit cursor belongs at the actual changed endpoint.
+    if generation != nil and description != :unchanged and match?({:minga, _, _}, source) do
+      put_minga_cursor(state, source, Position.from_point(state.document, new_end), generation)
+    else
+      state
     end
   end
 
@@ -8351,6 +8377,7 @@ defmodule Minga.Buffer.Process do
     %{state | decorations: Decorations.new()}
     |> record_installed(previous, EditSource.unknown())
     |> Map.put(:decorations, decorations)
+    |> clear_settled_cursor()
   end
 
   @spec record_unchanged(state(), state(), EditSource.t()) :: state()
@@ -8382,8 +8409,7 @@ defmodule Minga.Buffer.Process do
     |> Enum.reduce(state, fn {delta, sequence}, acc ->
       acc = adjust_decorations(acc, delta)
       defer_buffer_changed(acc, delta, source, sequence)
-      acc = record_minga_cursor(acc, delta, source)
-      acc
+      adjust_minga_cursors(acc, delta)
     end)
   end
 
@@ -8439,6 +8465,7 @@ defmodule Minga.Buffer.Process do
         next = cancel_auto_save_timer(next)
         publish_review_changed(next)
 
+        next = carry_installed_cursors(next, state)
         {:reply, reply, clear_edits(next, EditSource.from_undo_source(restore.source))}
 
       {:error, reason, previous} ->
@@ -9624,6 +9651,9 @@ defmodule Minga.Buffer.Process do
     record_minga_cursor(state, delta, source)
   end
 
+  # A cursor marks the trailing edge of the last edit, not the human's cursor.
+  # Keep the text immediately before that edge anchored through later edits,
+  # and discard the mark when that text is removed.
   @spec record_minga_cursor(state(), EditDelta.t(), EditSource.t()) :: state()
   defp record_minga_cursor(
          state,
@@ -9632,38 +9662,108 @@ defmodule Minga.Buffer.Process do
        ),
        do: state
 
-  defp record_minga_cursor(state, delta, {:minga, id, _step}) do
+  defp record_minga_cursor(state, delta, source) do
+    state
+    |> adjust_minga_cursors(delta)
+    |> put_minga_cursor(source, delta.new_end_position, :new)
+  end
+
+  @spec put_minga_cursor(state(), EditSource.t(), Document.position(), :new | pos_integer() | nil) ::
+          state()
+  defp put_minga_cursor(state, {:minga, id, _step}, position, generation)
+       when generation != nil do
     if UndoHistory.pending_task?(state.undo_history, id) do
-      %{state | minga_cursor: {id, delta.new_end_position}}
+      generation =
+        if generation == :new, do: EffectAdmission.cursor_generation(nil), else: generation
+
+      cursors = List.keydelete(state.minga_cursors, id, 0)
+      %{state | minga_cursors: [{id, position, generation} | cursors]}
     else
       clear_settled_cursor(state)
     end
   end
 
-  defp record_minga_cursor(state, _delta, _source), do: state
+  defp put_minga_cursor(state, _source, _position, _generation), do: state
 
-  @spec record_large_minga_cursor(state(), state(), EditSource.t()) :: state()
-  defp record_large_minga_cursor(state, previous, {:minga, id, _step}) do
-    if UndoHistory.pending_task?(state.undo_history, id) do
-      %{
+  # With no bounded description, only the shared prefix and suffix are known to survive. Do not guess the identity of text within the span.
+  @spec carry_large_cursors(state(), state(), DocumentChange.changed_span()) :: state()
+  defp carry_large_cursors(%{minga_cursors: []} = state, _previous, _span), do: state
+
+  defp carry_large_cursors(state, previous, {first, old_end, new_end}) do
+    adjust_minga_cursors(
+      state,
+      Position.from_point(previous.document, first),
+      Position.from_point(previous.document, old_end),
+      Position.from_point(state.document, new_end)
+    )
+  end
+
+  # A committed snapshot or Review decision deliberately resets other incremental consumers. The live cursor still follows its text.
+  @spec carry_installed_cursors(state(), state()) :: state()
+  defp carry_installed_cursors(%{minga_cursors: []} = state, _previous), do: state
+
+  defp carry_installed_cursors(state, previous) do
+    case DocumentChange.describe_with_span(
+           previous.document,
+           state.document,
+           @max_described_bytes
+         ) do
+      {{:ok, deltas}, _span} ->
+        Enum.reduce(deltas, state, &adjust_minga_cursors(&2, &1))
+
+      {:unchanged, _span} ->
         state
-        | minga_cursor: {id, DocumentChange.end_position(previous.document, state.document)}
-      }
-    else
-      clear_settled_cursor(state)
+
+      {_reset, span} ->
+        carry_large_cursors(state, previous, span)
     end
   end
 
-  defp record_large_minga_cursor(state, _previous, _source), do: state
+  @spec adjust_minga_cursors(state(), EditDelta.t()) :: state()
+  defp adjust_minga_cursors(state, delta),
+    do:
+      adjust_minga_cursors(
+        state,
+        delta.start_position,
+        delta.old_end_position,
+        delta.new_end_position
+      )
+
+  @spec adjust_minga_cursors(
+          state(),
+          Document.position(),
+          Document.position(),
+          Document.position()
+        ) :: state()
+  defp adjust_minga_cursors(%{minga_cursors: []} = state, _start, _old_end, _new_end), do: state
+
+  defp adjust_minga_cursors(state, start, {old_line, old_col} = old_end, {new_line, new_col}) do
+    cursors =
+      Enum.flat_map(state.minga_cursors, fn {id, {line, col} = position, generation} = cursor ->
+        cond do
+          position <= start -> [cursor]
+          position <= old_end -> []
+          line == old_line -> [{id, {new_line, new_col + col - old_col}, generation}]
+          true -> [{id, {line + new_line - old_line, col}, generation}]
+        end
+      end)
+
+    %{state | minga_cursors: cursors}
+  end
 
   @spec clear_settled_cursor(state()) :: state()
-  defp clear_settled_cursor(%{minga_cursor: {id, _}} = state) do
-    if UndoHistory.pending_task?(state.undo_history, id),
-      do: state,
-      else: %{state | minga_cursor: nil}
+  defp clear_settled_cursor(state) do
+    cursors =
+      Enum.filter(state.minga_cursors, fn {id, _, _} ->
+        UndoHistory.pending_task?(state.undo_history, id)
+      end)
+
+    %{state | minga_cursors: cursors}
   end
 
-  defp clear_settled_cursor(state), do: state
+  @spec visible_minga_cursor(state()) :: {Author.id(), Document.position()} | nil
+  defp visible_minga_cursor(%{minga_cursors: [{id, position, _} | _]}), do: {id, position}
+  defp visible_minga_cursor(_state), do: nil
 
   @spec adjust_local_marks(state(), [LocalMarks.change()]) :: state()
   defp adjust_local_marks(state, []), do: state
@@ -9821,7 +9921,7 @@ defmodule Minga.Buffer.Process do
       first_line_byte_offset: Position.point_for(document, {first_line, 0}),
       version: BufState.version(state),
       review_revision: UndoHistory.review_revision(state.undo_history),
-      minga_cursor: state.minga_cursor,
+      minga_cursor: visible_minga_cursor(state),
       options: resolved_buffer_local_options(state),
       decorations: state.decorations,
       change_sequence: ChangeLog.sequence(state.change_log),

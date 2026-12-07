@@ -354,17 +354,19 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 				}
 			}
 		}
+		right := float64(textX + textWidth)
+		labelEnd := p.drawTrailingAnnotations(cr, row, index, p.top+i, layout, x, y, cw, rh, right, fg)
 		if cursor := w.MingaCursor; cursor.Target != "" && cursor.RowID == row.ID {
 			caretX, _ := textCaret(layout, columns, int(cursor.Column), 1, cw)
 			caretX += x
-			lineEnd, _ := textCaret(layout, columns, len(columns)-1, 1, cw)
-			labelX := max(x+float64(cursor.LabelColumn)*cw, x+lineEnd+cw)
+			labelX := max(x+float64(cursor.LabelColumn)*cw, labelEnd+cw)
 			chipWidth := 7 * f.cellWidth
-			right := float64(textX + textWidth)
-			if caretX >= float64(textX) && caretX < right && labelX+float64(chipWidth) <= right {
+			if caretX >= float64(textX) && caretX < right {
 				ink := f.fixtureColor(byte(generated.ColorRoleMinga), fg)
-				fill(cr, ink, caretX, y+1, 2, rh-2)
-				chip = mingaChipPlacement{cursor.Target, cursor.Title, left + int(labelX), top + int(y), chipWidth, f.rowHeight}
+				fill(cr, ink, caretX, y+1, min(2, right-caretX), rh-2)
+				if labelX+float64(chipWidth) <= right {
+					chip = mingaChipPlacement{cursor.Target, cursor.Title, left + int(labelX), top + int(y), chipWidth, f.rowHeight}
+				}
 			}
 		}
 		cr.Restore()
@@ -386,6 +388,70 @@ func (p *pane) draw(view *gtk.DrawingArea, cr *cairo.Context, width, height int)
 	}
 	updateAccessibleEditor(view, name, text.String(), caret, selectedStart, selectedEnd)
 	f.collectPresentations()
+}
+
+// Draw trailing text in presentation order and return the end of the occupied space.
+func (p *pane) drawTrailingAnnotations(cr *cairo.Context, row protocol.WindowRow, index, rank int, layout *pango.Layout, x, y, cw, rh, right float64, fg uint32) float64 {
+	end := x
+	measured := false
+	measureLineEnd := func() {
+		if !measured {
+			lineWidth, _ := layout.PixelSize()
+			end += float64(lineWidth)
+			measured = true
+		}
+	}
+	gutter := p.gutter
+	if gutter.Active && gutter.CursorDiagnostic != "" && row.BufferLine == uint32(p.rows.ShownLine(int(gutter.CursorLine))) &&
+		(row.Kind == protocol.WindowRowNormal || row.Kind == protocol.WindowRowFoldStart || row.Kind == protocol.WindowRowWrapContinuation) {
+		next, ok := p.rows.Get(p.rows.Hidden().IndexOf(rank + 1))
+		if !ok || next.Kind != protocol.WindowRowWrapContinuation || next.BufferLine != row.BufferLine {
+			measureLineEnd()
+			end = p.drawTrailingText(cr, gutter.CursorDiagnostic, end+2*cw, y, rh, right, fg, 0)
+		}
+	}
+	draw := func(kind byte, ink, bg uint32, text string) {
+		if kind == 2 || text == "" {
+			return
+		}
+		measureLineEnd()
+		if ink == 0 {
+			ink = fg
+		}
+		end = p.drawTrailingText(cr, text, end+cw, y, rh, right, ink, bg)
+	}
+	if p.semantics != nil {
+		for _, annotation := range p.semantics.RowAnnotations(uint32(index)) {
+			draw(annotation.Kind, annotation.FG, annotation.BG, annotation.Text)
+		}
+	} else {
+		for _, annotation := range p.window.Annotations {
+			if int(annotation.Row) == rank-p.anchor {
+				draw(annotation.Kind, annotation.FG, annotation.BG, annotation.Text)
+			}
+		}
+	}
+	if p.window.MingaCursor.Target != "" && p.window.MingaCursor.RowID == row.ID {
+		measureLineEnd()
+	}
+	return end
+}
+
+func (p *pane) drawTrailingText(cr *cairo.Context, text string, x, y, rh, right float64, fg, bg uint32) float64 {
+	if x >= right {
+		return x
+	}
+	layout := p.view.CreatePangoLayout(text)
+	layout.SetFontDescription(p.frontend.font)
+	layout.SetSingleParagraphMode(true)
+	width, _ := layout.PixelSize()
+	if bg != 0 {
+		fill(cr, bg, x, y, float64(width), rh)
+	}
+	setSource(cr, fg)
+	cr.MoveTo(x, y)
+	showLayout(cr, layout)
+	return x + float64(width)
 }
 
 // Publish a native button for the chip after GTK finishes painting the pane.
