@@ -76,21 +76,19 @@ defmodule MingaAgent.Tools.SandboxBackend.BubblewrapTest do
     end
 
     test "clears the environment, then sets only allowlisted and explicit variables" do
-      System.put_env("MINGA_BWRAP_TEST_ALLOWED", "yes")
-      on_exit(fn -> System.delete_env("MINGA_BWRAP_TEST_ALLOWED") end)
-
       policy = %SandboxPolicy{
         workspace: "/work/project",
-        env_allowlist: ["MINGA_BWRAP_TEST_ALLOWED", "MINGA_BWRAP_TEST_UNSET"],
+        env_allowlist: ["PATH", "MINGA_BWRAP_TEST_UNSET"],
         env: [{"EXPLICIT", "1"}]
       }
 
       args = args(policy)
 
       assert "--clearenv" in args
-      assert index_of(args, "--setenv", "MINGA_BWRAP_TEST_ALLOWED") != nil
+      assert index_of(args, "--setenv", "PATH") != nil
       assert index_of(args, "--setenv", "EXPLICIT") != nil
       refute "MINGA_BWRAP_TEST_UNSET" in args
+      refute index_of(args, "--setenv", "XDG_DATA_HOME")
     end
 
     test "keeps protected paths read-only over a writable bind, and tolerates a missing one" do

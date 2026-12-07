@@ -184,16 +184,14 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   end
 
   describe "environment and descriptors" do
-    setup do
-      System.put_env("MINGA_SANDBOX_TEST_TOKEN", @secret)
-      on_exit(fn -> System.delete_env("MINGA_SANDBOX_TEST_TOKEN") end)
-    end
+    test "host environment variables outside the allowlist do not reach the command", ctx do
+      # The test profile (config/test.exs) gives this BEAM a private XDG_DATA_HOME, standing in for a host credential.
+      assert System.get_env("XDG_DATA_HOME")
 
-    test "host credentials in the environment do not reach the command", ctx do
-      assert {:ok, output} = run("env; echo \"token=$MINGA_SANDBOX_TEST_TOKEN\"", ctx)
+      assert {:ok, output} = run("env; echo \"xdg=[$XDG_DATA_HOME]\"", ctx)
 
-      refute output =~ @secret
-      assert output =~ "token="
+      refute output =~ "XDG_DATA_HOME="
+      assert output =~ "xdg=[]"
     end
 
     test "only the allowlist and explicit env are visible", ctx do

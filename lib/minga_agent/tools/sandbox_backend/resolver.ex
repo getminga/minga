@@ -76,8 +76,9 @@ defmodule MingaAgent.Tools.SandboxBackend.Resolver do
   defp select_named(Bubblewrap), do: check_available(Bubblewrap, "bwrap (Bubblewrap)")
   defp select_named(SandboxExec), do: check_available(SandboxExec, "sandbox-exec")
 
-  defp select_named(backend) when not is_nil(@test_backend) and backend == @test_backend,
-    do: {:ok, backend}
+  defp select_named(backend)
+       when backend == @test_backend and is_atom(backend) and backend != nil,
+       do: {:ok, backend}
 
   defp select_named(backend),
     do: {:error, :unsupported_platform, "#{inspect(backend)} is not a sandbox backend"}

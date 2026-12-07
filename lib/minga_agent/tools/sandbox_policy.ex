@@ -182,9 +182,11 @@ defmodule MingaAgent.Tools.SandboxPolicy do
     Enum.uniq(Enum.filter(policy.env_allowlist, &System.get_env/1) ++ explicit)
   end
 
-  # PATH directories outside the system roots need to be readable for the command to find its tools. Directories under a known version-manager root bind the manager's runtime tree instead, because shims resolve into it.
+  # PATH directories outside the system roots need to be readable for the command to find its tools. A PATH entry inside the home directory is bound only when it sits under a known version-manager root or is one of the conventional user bin directories; binding any other home subtree on the strength of PATH alone would let a hostile PATH widen the sandbox. A directory under a manager root is covered by binding the root itself, because shims resolve into it.
   @spec toolchain_roots(String.t(), String.t() | nil, String.t()) :: [String.t()]
   defp toolchain_roots(path, home, workspace) do
+    managers = manager_roots(home)
+
     path_dirs =
       path
       |> String.split(":", trim: true)
@@ -192,9 +194,9 @@ defmodule MingaAgent.Tools.SandboxPolicy do
       |> Enum.filter(&File.dir?/1)
       |> Enum.reject(&covered?(&1, @system_roots))
       |> Enum.reject(&covered?(&1, [workspace]))
-      |> Enum.reject(&secret_home_dir?(&1, home))
+      |> Enum.filter(&allowed_path_dir?(&1, home, managers))
 
-    (path_dirs ++ manager_roots(home))
+    (path_dirs ++ managers)
     |> Enum.uniq()
     |> drop_nested()
   end
@@ -203,28 +205,22 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   defp manager_roots(nil), do: []
 
   defp manager_roots(home) do
-    Enum.flat_map(@manager_roots, fn {relative, subpaths} ->
-      root = Path.join(home, relative)
-
-      if File.dir?(root) do
-        case subpaths do
-          :all -> [canonical_path(root)]
-          subs -> Enum.map(subs, &canonical_path(Path.join(root, &1)))
-        end
-      else
-        []
-      end
-    end)
+    @manager_roots
+    |> Enum.map(fn {relative, subpaths} -> {Path.join(home, relative), subpaths} end)
+    |> Enum.filter(fn {root, _subpaths} -> File.dir?(root) end)
+    |> Enum.flat_map(fn {root, subpaths} -> manager_paths(root, subpaths) end)
   end
 
-  # A PATH entry inside the home directory is only bound when it is a known tool location. Anything else (a stray `~/Documents/bin`) would expose its parent's siblings to nobody, but binding unknown home subtrees on the strength of PATH alone would let a hostile PATH widen the sandbox.
-  @spec secret_home_dir?(String.t(), String.t() | nil) :: boolean()
-  defp secret_home_dir?(_dir, nil), do: false
+  @spec manager_paths(String.t(), :all | [String.t()]) :: [String.t()]
+  defp manager_paths(root, :all), do: [canonical_path(root)]
+  defp manager_paths(root, subpaths), do: Enum.map(subpaths, &canonical_path(Path.join(root, &1)))
 
-  defp secret_home_dir?(dir, home) do
-    covered?(dir, [home]) and
-      not Enum.any?(manager_roots(home), &(covered?(dir, [&1]) or dir == &1)) and
-      not Enum.any?(~w(.local/bin bin), &(dir == Path.join(home, &1)))
+  @spec allowed_path_dir?(String.t(), String.t() | nil, [String.t()]) :: boolean()
+  defp allowed_path_dir?(_dir, nil, _managers), do: true
+
+  defp allowed_path_dir?(dir, home, managers) do
+    not covered?(dir, [home]) or covered?(dir, managers) or
+      dir in [Path.join(home, ".local/bin"), Path.join(home, "bin")]
   end
 
   @spec covered?(String.t(), [String.t()]) :: boolean()
