@@ -256,6 +256,19 @@ defmodule MingaAgent.Tools.SandboxPolicy do
   def local_binding?(%__MODULE__{allow_network: true}), do: true
   def local_binding?(%__MODULE__{allow_local_binding: allowed}), do: allowed
 
+  @doc """
+  True when Minga, outside the sandbox, can connect to a port that `command` listens on.
+
+  An excluded command runs unconfined, and with the network allowed the command shares the host's network. Otherwise Linux gives the command a private loopback Minga cannot reach, and macOS lets it listen only with `allow_local_binding`.
+  """
+  @spec host_reaches_listener?(t(), String.t()) :: boolean()
+  def host_reaches_listener?(%__MODULE__{allow_network: true}, _command), do: true
+
+  def host_reaches_listener?(%__MODULE__{} = policy, command) when is_binary(command) do
+    excluded_command?(policy, command) or
+      (policy.platform != :linux and policy.allow_local_binding)
+  end
+
   # Linux refuses Unix sockets with a seccomp filter on `socket(AF_UNIX, ...)`, which cannot look at a path,
   # so there it is all of them or none. macOS names the paths.
   @spec unix_sockets(t()) :: :blocked | :any | {:paths, [String.t()]}

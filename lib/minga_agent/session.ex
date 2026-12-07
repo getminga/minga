@@ -2496,10 +2496,11 @@ defmodule MingaAgent.Session do
     do: {:reply, {:error, :no_job_owner}, state}
 
   defp session_call({:admit_job, spec}, {caller, _tag}, state) do
-    replace_running_service(state, Map.get(spec, :name))
-
     case JobLedger.admit(state.job_ledger, spec, state.job_epoch, DateTime.utc_now()) do
       {:ok, record, ledger} ->
+        # A refused admission leaves a running service of the same name alone; an admitted one replaces it.
+        replace_running_service(state, Map.get(spec, :name))
+
         # The caller's exit cancels the job until a background job starts or a foreground job ends.
         admissions = Map.put(state.job_admissions, Process.monitor(caller), record.id)
 

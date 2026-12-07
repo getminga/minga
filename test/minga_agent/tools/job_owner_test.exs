@@ -214,7 +214,8 @@ defmodule MingaAgent.Tools.JobOwnerTest do
                  record("job-1", command, background?: true, timeout_secs: 30)
                )
 
-      assert :ok = send_when_ready(owner, "job-1", "hello\n")
+      # Input sent before the command starts waits for it.
+      assert :ok = JobOwner.send_input(owner, "job-1", "hello\n")
       assert :ok = JobOwner.send_input(owner, "job-1", "rest\n", true)
 
       assert_receive {:job_settled, "job-1", @epoch, :completed, 0, %{preview: preview}}, 10_000
@@ -430,15 +431,6 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       {:ok, view, _summary} -> if view =~ expected, do: {:ok, view}, else: :waiting
       other -> other
     end
-  end
-
-  defp send_when_ready(owner, id, data) do
-    await(fn ->
-      case JobOwner.send_input(owner, id, data) do
-        {:error, :input_not_ready} -> :waiting
-        other -> {:ok, other}
-      end
-    end)
   end
 
   defp read_pid(path) do

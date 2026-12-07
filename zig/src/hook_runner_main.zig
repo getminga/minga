@@ -313,10 +313,11 @@ fn readControl(
             const len = std.mem.readInt(u32, &header, .big);
             var remaining: usize = len;
             var chunk: [4096]u8 = undefined;
+            // A frame is kept whole or dropped whole, so a command never reads part of one input.
+            const accept = input_open and !close_input_when_written.* and pending.items.len + len <= max_pending_input;
             while (remaining > 0) {
                 const take = @min(remaining, chunk.len);
                 if (!try readExact(posix.STDIN_FILENO, chunk[0..take])) return .cancel;
-                const accept = input_open and !close_input_when_written.* and pending.items.len + take <= max_pending_input;
                 if (accept) try pending.appendSlice(alloc, chunk[0..take]);
                 remaining -= take;
             }

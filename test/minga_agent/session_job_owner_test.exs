@@ -219,6 +219,20 @@ defmodule MingaAgent.SessionJobOwnerTest do
     end
   end
 
+  describe "services at the running limit" do
+    test "a refused replacement leaves the running service alone" do
+      session = start_session()
+      service = Map.merge(spec("block"), %{name: "web", ready: nil})
+
+      {:ok, first, owner} = Session.admit_job(session, service)
+      assert {:running, :none} = JobOwner.start_service(owner, first, @backend)
+      for _i <- 1..7, do: assert({:ok, _record, _owner} = Session.admit_job(session, spec("x")))
+
+      assert {:error, {:job_limit, :session, 8}} = Session.admit_job(session, service)
+      assert {:ok, %Record{status: :running}} = Session.job(session, first.id)
+    end
+  end
+
   describe "status for the frontends" do
     test "subscribers are told which jobs run as they start and end" do
       session = start_subscribed_session(Minga.Test.SessionMockProvider)

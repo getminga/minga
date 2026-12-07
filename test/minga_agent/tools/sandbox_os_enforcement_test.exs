@@ -488,7 +488,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       record = job("input", "read line; echo got:$line", ctx.workspace, true)
       assert :ok = JobOwner.start_background(ctx.owner, record, process_backend: RealBackend)
 
-      assert :ok = send_when_ready(ctx.owner, "input", "hello\n")
+      assert :ok = JobOwner.send_input(ctx.owner, "input", "hello\n")
       assert_receive {:job_settled, "input", 1, :completed, 0, %{preview: preview}}, 20_000
       assert preview =~ "got:hello"
     end
@@ -502,18 +502,6 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
                )
 
       assert found =~ "needle.txt"
-    end
-  end
-
-  # The job hands over its input port once its command starts.
-  defp send_when_ready(owner, id, data, attempts \\ 500) do
-    case JobOwner.send_input(owner, id, data) do
-      {:error, :input_not_ready} when attempts > 0 ->
-        Process.sleep(10)
-        send_when_ready(owner, id, data, attempts - 1)
-
-      other ->
-        other
     end
   end
 end

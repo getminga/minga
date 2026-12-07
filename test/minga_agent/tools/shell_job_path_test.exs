@@ -132,6 +132,19 @@ defmodule MingaAgent.Tools.ShellJobPathTest do
     assert Session.jobs(ctx.session) == []
   end
 
+  test "a port the sandbox hides from Minga is refused before the service starts", ctx do
+    Minga.Test.SandboxEnabled.use!()
+
+    shell =
+      tool_callback(ctx, "shell", JobSessionStub.metadata(ctx.session), nil, SystemProcessBackend)
+
+    assert {:error, message} =
+             shell.(%{"command" => "sleep 30", "name" => "web", "ready" => %{"port" => 4000}})
+
+    assert message =~ "ready.port cannot be observed"
+    assert Session.jobs(ctx.session) == []
+  end
+
   test "a service runs until stopped, reports readiness, and can be read and written while it runs",
        ctx do
     metadata = JobSessionStub.metadata(ctx.session)

@@ -52,7 +52,7 @@ defmodule MingaAgent.Tools.JobOwner do
           {:running, Record.readiness()} | {:settled, Shell.result(), Output.job_verdict()}
 
   @typedoc "Why input could not be sent to a job."
-  @type input_error :: :job_not_found | :no_input | :input_not_ready | :input_closed
+  @type input_error :: :job_not_found | :no_input | :input_closed
 
   @typedoc "Message sent to the Session when a job's task is running."
   @type started_message :: {:job_started, Record.id(), Record.epoch()}
@@ -157,7 +157,7 @@ defmodule MingaAgent.Tools.JobOwner do
            monitor_ref: reference(),
            from: GenServer.from() | nil,
            sink: OutputSink.t(),
-           input: port() | nil,
+           input: port() | {:pending, [{binary(), boolean()}]},
            streaming: :atomics.atomics_ref() | nil,
            timer: reference() | nil,
            readiness: readiness_wait() | nil
@@ -218,12 +218,19 @@ defmodule MingaAgent.Tools.JobOwner do
   end
 
   def handle_call({:input, job_id, data, close?}, _from, state) do
-    reply =
+    {reply, state} =
       case Map.fetch(state.live, job_id) do
-        {:ok, %{record: %Record{input?: false}}} -> {:error, :no_input}
-        {:ok, %{input: nil}} -> {:error, :input_not_ready}
-        {:ok, %{input: port}} -> write_input(port, data, close?)
-        :error -> {:error, :job_not_found}
+        {:ok, %{record: %Record{input?: false}}} ->
+          {{:error, :no_input}, state}
+
+        {:ok, %{input: {:pending, queued}} = entry} ->
+          queue_input(state, entry, queued, data, close?)
+
+        {:ok, %{input: port}} ->
+          {write_input(port, data, close?), state}
+
+        :error ->
+          {{:error, :job_not_found}, state}
       end
 
     {:reply, reply, state}
@@ -283,7 +290,7 @@ defmodule MingaAgent.Tools.JobOwner do
   end
 
   def handle_info({:job_input_ready, job_id, port}, state) do
-    {:noreply, update_live(state, job_id, &%{&1 | input: port})}
+    {:noreply, update_live(state, job_id, &flush_input(&1, port))}
   end
 
   def handle_info({:auto_background, job_id}, state) do
@@ -421,7 +428,7 @@ defmodule MingaAgent.Tools.JobOwner do
       monitor_ref: monitor_ref,
       from: nil,
       sink: OutputSink.new(),
-      input: nil,
+      input: {:pending, []},
       streaming: streaming,
       timer: nil,
       readiness: nil
@@ -487,8 +494,11 @@ defmodule MingaAgent.Tools.JobOwner do
   @spec move_to_background(state(), live_entry()) :: state()
   defp move_to_background(state, %{record: record} = entry) do
     if entry.streaming, do: :atomics.put(entry.streaming, 1, 0)
-    if entry.from, do: GenServer.reply(entry.from, {:backgrounded, record.id})
+
+    # Tell the session first: once the caller has its reply it may exit, and the session cancels a waited-on job
+    # whose caller is gone unless it already knows the job moved to the background.
     send(state.session, {:job_backgrounded, record.id, record.epoch})
+    if entry.from, do: GenServer.reply(entry.from, {:backgrounded, record.id})
 
     put_live(state, %{
       entry
@@ -597,6 +607,29 @@ defmodule MingaAgent.Tools.JobOwner do
     Process.cancel_timer(timer)
     :ok
   end
+
+  # Input sent before the command starts waits here, newest first, until the job hands over its input port.
+  @spec queue_input(state(), live_entry(), [{binary(), boolean()}], binary(), boolean()) ::
+          {:ok | {:error, :input_closed}, state()}
+  defp queue_input(state, entry, queued, data, close?) do
+    if Enum.any?(queued, fn {_data, closed?} -> closed? end) do
+      {{:error, :input_closed}, state}
+    else
+      entry = %{entry | input: {:pending, [{data, close?} | queued]}}
+      {:ok, put_live(state, entry)}
+    end
+  end
+
+  @spec flush_input(live_entry(), port()) :: live_entry()
+  defp flush_input(%{input: {:pending, queued}} = entry, port) do
+    queued
+    |> Enum.reverse()
+    |> Enum.each(fn {data, close?} -> write_input(port, data, close?) end)
+
+    %{entry | input: port}
+  end
+
+  defp flush_input(entry, _port), do: entry
 
   @spec write_input(port(), binary(), boolean()) :: :ok | {:error, :input_closed}
   defp write_input(port, data, close?) do

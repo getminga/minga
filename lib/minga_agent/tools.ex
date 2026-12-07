@@ -63,6 +63,8 @@ defmodule MingaAgent.Tools do
   alias MingaAgent.Tools.LspWorkspaceSymbols
   alias MingaAgent.Tools.OutputCapture
   alias MingaAgent.Tools.ReadFile
+  alias MingaAgent.Tools.SandboxBackend.Resolver, as: SandboxResolver
+  alias MingaAgent.Tools.SandboxPolicy
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemProcessBackend
   alias MingaAgent.Tools.Subagent
   alias Minga.Config
@@ -859,7 +861,8 @@ defmodule MingaAgent.Tools do
               "pattern" => %{"type" => "string", "description" => "Regex matched against output"},
               "port" => %{
                 "type" => "integer",
-                "description" => "TCP port that accepts a connection"
+                "description" =>
+                  "TCP port on 127.0.0.1 that accepts a connection. Refused when the sandbox gives the command its own network; use pattern then."
               }
             }
           }
@@ -907,11 +910,13 @@ defmodule MingaAgent.Tools do
 
             shell_opts = put_pinned_shell_check(shell_opts, context)
 
-            run_shell_job(job_session, spec,
-              shell_opts: shell_opts,
-              on_output: shell_output_callback,
-              context: context
-            )
+            with :ok <- check_port_observable(spec, process_backend) do
+              run_shell_job(job_session, spec,
+                shell_opts: shell_opts,
+                on_output: shell_output_callback,
+                context: context
+              )
+            end
           else
             {:error, reason} when is_binary(reason) -> {:error, reason}
             {:error, reason} -> {:error, inspect(reason)}
@@ -937,6 +942,32 @@ defmodule MingaAgent.Tools do
     do: {:error, "ready applies only to a service: pass name as well."}
 
   defp shell_service(_args), do: {:ok, %{}}
+
+  # The readiness probe connects from Minga, outside the sandbox. A confined command that cannot share the host's
+  # loopback would never look ready, so say so before it starts instead of reporting a false timeout.
+  @spec check_port_observable(map(), module()) :: :ok | {:error, String.t()}
+  defp check_port_observable(
+         %{ready: %{port: port}, command: command, cwd: cwd},
+         SystemProcessBackend
+       )
+       when is_integer(port) do
+    if SandboxResolver.enabled?() and hidden_listener?(cwd, command) do
+      {:error,
+       "ready.port cannot be observed: the sandbox gives this command its own network, so Minga cannot connect to port #{port}. Use ready.pattern on the line the server prints when it is ready instead."}
+    else
+      :ok
+    end
+  end
+
+  defp check_port_observable(_spec, _backend), do: :ok
+
+  @spec hidden_listener?(String.t(), String.t()) :: boolean()
+  defp hidden_listener?(cwd, command) do
+    case SandboxPolicy.for_workspace(cwd) do
+      {:ok, policy} -> not SandboxPolicy.host_reaches_listener?(policy, command)
+      {:error, _invalid} -> false
+    end
+  end
 
   @spec check_service_name(String.t()) :: :ok | {:error, String.t()}
   defp check_service_name(name) do
@@ -1263,7 +1294,9 @@ defmodule MingaAgent.Tools do
       description: """
       Write text to the standard input of a running background job or
       service. Pass close: true to close its input afterwards (end of file).
-      Foreground commands read no input.
+      Foreground commands read no input. Input sent before the command starts
+      is held until it does. Input waits in a 1 MiB buffer while the command
+      is not reading; input that would overflow it is dropped.
       """,
       parameter_schema: %{
         "type" => "object",
@@ -1320,9 +1353,6 @@ defmodule MingaAgent.Tools do
       {:error, :no_input} ->
         {:error,
          "#{job_id} was started in the foreground and reads no input. Start it with background: true or a name to write to it."}
-
-      {:error, :input_not_ready} ->
-        {:error, "#{job_id} is still starting; try again in a moment."}
 
       {:error, :input_closed} ->
         {:error, "#{job_id} no longer reads input."}
