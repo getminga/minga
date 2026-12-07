@@ -148,8 +148,10 @@ func reviewFieldClip(text string, room int, suffix bool) reviewFieldSlice {
 func (m Model) renderTaskReviewNode(window protocol.WindowContent, review taskReviewState, node generated.TaskReviewNode, row protocol.WindowRow, index, content, rank, width, x, y int, selectedFile string) string {
 	p := m.palette()
 	selected := node.Line == review.Selected
+	cursorRank, cursorCol, hasCursor := m.windowCursorRankAndColumn(window)
+	selectedEmptyAction := node.Kind == generated.TaskReviewNodeKindEmptyAction && hasCursor && rank == cursorRank
 	bg := m.editorBackground()
-	if node.Kind == generated.TaskReviewNodeKindFile && node.ID == selectedFile {
+	if selectedEmptyAction || node.Kind == generated.TaskReviewNodeKindFile && node.ID == selectedFile {
 		bg = p.Role(generated.ColorRoleMingaShade)
 	} else if node.Kind == generated.TaskReviewNodeKindDiff {
 		for _, field := range node.Fields {
@@ -193,7 +195,6 @@ func (m Model) renderTaskReviewNode(window protocol.WindowContent, review taskRe
 		current = "current"
 		end -= displayWidth(current) + spaceSM.cols()
 	}
-	cursorRank, cursorCol, hasCursor := m.windowCursorRankAndColumn(window)
 	for i, field := range node.Fields {
 		limit := end
 		if trailing >= 0 && i >= trailing {
@@ -240,7 +241,7 @@ func (m Model) renderTaskReviewNode(window protocol.WindowContent, review taskRe
 			// Preserve the BEAM's baked search/document highlights, but not the
 			// old logical Review cursor band (the file/current tree conveys it).
 			span := spanAt(row.Spans, uint16(sourceCol))
-			if span.BG != 0 && span.BG != p.colors[themeEditorBG] && span.BG != p.colors[byte(generated.ColorRoleMingaShade)] {
+			if !selectedEmptyAction && span.BG != 0 && span.BG != p.colors[themeEditorBG] && span.BG != p.colors[byte(generated.ColorRoleMingaShade)] {
 				cellStyle = cellStyle.Background(lipgloss.Color(fmt.Sprintf("#%06X", span.BG)))
 				if span.FG != 0 {
 					cellStyle = cellStyle.Foreground(lipgloss.Color(fmt.Sprintf("#%06X", span.FG)))
@@ -754,6 +755,7 @@ type taskReviewKeyPresentation struct {
 type taskReviewKeyBinding struct {
 	target        taskReviewTarget
 	single, bulk  bool
+	empty         bool
 	more          taskReviewMore
 	expanded      bool
 	page          int
@@ -775,6 +777,12 @@ func (b *taskReviewKeyBinding) capture(key tea.KeyPressMsg) tea.Msg {
 		return presentedTaskReviewMore{more: b.more, expanded: b.expanded, page: b.page, next: cp == '>'}
 	}
 	if cp == 13 {
+		// Empty recovery follows the BEAM's committed caret, not a locally
+		// captured row. In particular, navigation and Return can arrive before
+		// the next frame; the BEAM resolves both in input order.
+		if b.empty && !key.IsRepeat {
+			return key
+		}
 		field := b.jump
 		if key.IsRepeat || field.target.Offer == 0 || field.action == protocol.TaskReviewSelectedCommand && !b.single {
 			return presentedTaskReviewFieldKey{}
@@ -880,7 +888,7 @@ func (m Model) taskReviewKeyboard(layers []*lipgloss.Layer) *tea.InputBinding {
 	if reviewLayerCovers(layers, paint.moreBox.X, paint.moreBox.Y, paint.moreLayer) {
 		more = taskReviewMore{}
 	}
-	next := taskReviewKeyBinding{target: target, single: single, bulk: bulk, more: more, expanded: paint.moreLayer != nil, page: paint.morePage, canPage: paint.morePages > 1, diff: paint.diff, jump: paint.jump, width: m.width, height: m.height}
+	next := taskReviewKeyBinding{target: target, single: single, bulk: bulk, empty: review.EmptyActions > 0, more: more, expanded: paint.moreLayer != nil, page: paint.morePage, canPage: paint.morePages > 1, diff: paint.diff, jump: paint.jump, width: m.width, height: m.height}
 	if current := m.taskReviewKeys.current; current != nil {
 		old := *current
 		old.binding = nil

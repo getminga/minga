@@ -576,6 +576,61 @@ func TestTaskReviewDisclosureInputUsesExactOffer(t *testing.T) {
 	}
 }
 
+func TestTaskReviewEmptyRecoveryReturnFollowsBEAMCursor(t *testing.T) {
+	out := make(chan []byte, 128)
+	nodes := []generated.TaskReviewNode{
+		reviewNode("show", "", 0, generated.TaskReviewNodeKindEmptyAction, 0,
+			reviewField(generated.TaskReviewFieldRolePrimaryKey, "SPC a a", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Show tasks", protocol.TaskReviewCommand)),
+		reviewNode("new", "", 1, generated.TaskReviewNodeKindEmptyAction, 0,
+			reviewField(generated.TaskReviewFieldRoleKey, "SPC a n", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " New task", protocol.TaskReviewCommand)),
+	}
+	rows := []protocol.WindowRow{
+		{ID: 1, BufferLine: 0, ContentHash: 10, SourceLines: 1, Text: "SPC a a Show tasks"},
+		{ID: 2, BufferLine: 1, ContentHash: 11, SourceLines: 1, Text: "SPC a n New task"},
+	}
+	window := rankWindow(rows, 0, 0)
+	window.CursorVisible, window.CursorRow = true, 0
+	window.Geometry.TotalRect = protocol.Rect{Width: 80, Height: 10}
+	window.Geometry.ContentRect = protocol.Rect{Row: 1, Col: 1, Width: 78, Height: 8}
+	window.Geometry.TextRect = window.Geometry.ContentRect
+	window.Geometry.ViewportCols, window.Geometry.ViewportRows = 78, 8
+	window.AccessibilityGeneration = 57
+	window.ReviewFrame = generated.PaneReviewFrame{Flags: 3}
+	owner := focusOwnerCommand(0, 0)
+	owner.Chrome.FocusOwner.WindowID = uint32(window.ID)
+	model := applyTo(t, New(80, 24, out), beginFrame(1, 0), testThemeCommand(),
+		protocol.Command{Kind: protocol.CommandWindowContent, Window: window}, owner,
+		reviewTestChrome(window.ID, 100, protocol.TaskReviewNoSelection, true, nodes...), commitFrame(1))
+	drainOutboundPackets(out)
+
+	// A move and Return may precede the next paint. They must both reach BEAM
+	// in order, rather than capturing yesterday's action in the frontend.
+	model = reviewKey(t, model, tea.Key{Code: 'j', Text: "j"})
+	model = reviewKey(t, model, tea.Key{Code: tea.KeyEnter})
+	packets := drainOutboundPackets(out)
+	if len(packets) != 2 || !bytes.Equal(packets[0][:6], protocol.EncodeKeyPress('j', 0, 0)[:6]) ||
+		!bytes.Equal(packets[1][:6], protocol.EncodeKeyPress(13, 0, 0)[:6]) {
+		t.Fatalf("empty recovery did not preserve raw move and Return: %x", packets)
+	}
+	window.CursorRow = 1
+	model = applyTo(t, model, beginFrame(2, 1), protocol.Command{Kind: protocol.CommandWindowContent, Window: window}, commitFrame(2))
+	drainOutboundPackets(out)
+	view := model.View()
+	show := findTaskReviewHit(t, model, 0, 0)
+	newTask := findTaskReviewHit(t, model, 1, 0)
+	canvas := lipgloss.NewCanvas(80, 24).Compose(lipgloss.NewLayer(view.Content))
+	showCell, newCell := canvas.CellAt(show.box.X, show.box.Y), canvas.CellAt(newTask.box.X, newTask.box.Y)
+	if showCell == nil || newCell == nil || showCell.Style.Bg == newCell.Style.Bg {
+		t.Fatal("the committed empty recovery selection has no distinct row background")
+	}
+	click := tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: newTask.box.X, Y: newTask.box.Y})
+	view.OnMouse(click)
+	model.Update(click)
+	if packets := drainOutboundPackets(out); len(packets) != 1 || !bytes.Equal(packets[0], protocol.EncodeTaskReviewField(window.ID, reviewTestGeneration, 100, newTask.line, newTask.field)) {
+		t.Fatalf("pointer did not send exact authored recovery field: %x", packets)
+	}
+}
+
 func TestTaskReviewEmptyAndCompletedDrawersStayBesideSource(t *testing.T) {
 	for _, test := range []struct {
 		message, key, label string

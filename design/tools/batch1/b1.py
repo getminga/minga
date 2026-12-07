@@ -296,5 +296,5 @@ for y in range(10):
     for x in range(TW-6): g.c[8+y][3+x]=list(d.c[y][x])
 tmode(g,18,parts=[(" *minga-review* ",G.TXT,"#30313a","b"),("  main +11 ",G.SUB,"#25262c")],right=" 1:1 ")
 write("Batch1_minga_review_empty.dc.html",board("Batch 1: nothing to review",("SPC a r with nothing waiting","an empty state that points to where work comes from"),mac,"",tterm(g,"TUI","same drawer, same words"),
- [("SPC a a (preselected)","minga.tasks.list (or minga.tasks.empty)"),("SPC a n","minga.task.new"),("q / esc","edit.plain")],
+ [("↩ / SPC a a (preselected)","minga.tasks.list (or minga.tasks.empty)"),("j ↩ / SPC a n","minga.task.new"),("q / esc","edit.plain")],
  "No voice line here: Passt. is reserved for the moment a task completes."))

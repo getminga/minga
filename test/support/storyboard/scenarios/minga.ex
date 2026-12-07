@@ -558,12 +558,48 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.review.empty",
-        start: [review_task: @review_task],
+        start: [review_task: @review_task, rendering: :enabled],
         reach: "SPC a r",
         recognize: fn model ->
           match?(%{surface: :editor}, model.focus) and
             review_text_has?(model, "Nothing to review.")
-        end
+        end,
+        checks: [
+          Check.new(
+            "the first recovery action is selected and both commands are authored",
+            fn model ->
+              assert review_text_has?(model, "Nothing to review.")
+
+              assert review_text_has?(
+                       model,
+                       "Minga’s changes appear here when a task finishes or asks you to look."
+                     )
+
+              assert %{nodes: nodes, selected_line: nil} = model.ui.task_review
+              assert [show, new] = Enum.filter(nodes, &(&1.kind == :empty_action))
+
+              assert Enum.any?(
+                       show.fields,
+                       &(&1.text == " Show tasks" and &1.action == {:command, :agent_tasks})
+                     )
+
+              assert Enum.any?(
+                       new.fields,
+                       &(&1.text == " New task" and &1.action == {:command, :agent_new_task})
+                     )
+
+              assert %{cursor: {line, 0}} = model.window
+              assert line == show.line
+              assert new.line == show.line + 1
+
+              assert Enum.any?(nodes, fn node ->
+                       Enum.any?(node.fields, &(&1.action == {:command, :task_review_close}))
+                     end)
+
+              model
+            end
+          )
+        ]
       ),
       Entry.built("minga.review.diff_inline",
         start: review_start(true),

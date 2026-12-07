@@ -191,7 +191,8 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `=` | Toggle the inline diff |
 | `Y` | Keep all, after "Keep all 3 changes? y/n" |
 | `]h` / `[h` | Next / previous change |
-| `↩` | Jump to the change in its file, or reply to Minga once all changes are decided |
+| `↩` | Jump to the change in its file, reply to Minga once all changes are decided, or run the selected empty-state action |
+| `j` / `↓`, `k` / `↑` | In an empty review, move between Show tasks and New task, clamping at either end |
 | `q` | Close |
 | `Esc` | Dismiss the inline diff if it is open, otherwise close the review |
 
