@@ -307,6 +307,52 @@ defmodule MingaAgent.Tools.SandboxMacosHardeningTest do
     end
   end
 
+  describe "a workspace whose path holds regex metacharacters" do
+    # The patterns that protect paths whether or not they exist embed the workspace path, so its metacharacters must
+    # match only themselves: unescaped, `[b]` and `+` would stop the patterns matching the real directory.
+    setup ctx do
+      workspace = Path.join(ctx.base, "a[b]+x(y){1}.q|r$^")
+      File.mkdir_p!(workspace)
+      init_repo!(workspace)
+      %{workspace: workspace, policy: policy!(workspace)}
+    end
+
+    test "ordinary writes work", ctx do
+      output =
+        run(
+          "mkdir -p lib && echo x > lib/a.ex && mv lib/a.ex lib/b.ex && echo rc=$?",
+          ctx.workspace,
+          ctx.policy
+        )
+
+      assert output =~ "rc=0"
+      assert File.read!(Path.join(ctx.workspace, "lib/b.ex")) == "x\n"
+    end
+
+    test "Git's config, hooks and redirect files and Minga's config are still refused", ctx do
+      config = File.read!(Path.join(ctx.workspace, ".git/config"))
+
+      output =
+        run(
+          attempts(
+            config: "echo x >> .git/config",
+            hook: "mkdir -p .git/hooks && echo x > .git/hooks/x",
+            commondir: "echo /x > .git/commondir",
+            minga: "echo x > .minga.exs",
+            nested: "mkdir -p sub/.git && echo x > sub/.git/config"
+          ),
+          ctx.workspace,
+          ctx.policy
+        )
+
+      assert_refused(output, ~w(config hook commondir minga nested))
+      assert File.read!(Path.join(ctx.workspace, ".git/config")) == config
+
+      for path <- ~w(.git/hooks/x .git/commondir .minga.exs sub/.git/config),
+          do: refute(File.exists?(Path.join(ctx.workspace, path)), path)
+    end
+  end
+
   describe "read-denied paths inside the workspace" do
     setup ctx do
       secrets = Path.join(ctx.workspace, "secrets")
