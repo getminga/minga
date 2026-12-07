@@ -2023,13 +2023,10 @@ defmodule Minga.Test.Storyboard.Session do
       Enum.reduce(steps, EditorCase.editor_state(ctx), fn key_step, state ->
         await_file_tree_scan!(ctx, state)
         await_picker_load!(ctx, state)
+        mark = transcript_mark(state)
         state = press_step(session, state, key_step)
-
-        if action_pending?(ctx) do
-          await_action!(ctx)
-        else
-          state
-        end
+        state = if action_pending?(ctx), do: await_action!(ctx), else: state
+        await_sent_messages!(ctx, state, mark)
       end)
 
     await_picker_fetch!(ctx)
@@ -2089,6 +2086,56 @@ defmodule Minga.Test.Storyboard.Session do
     receive do
       {^ref, pending?} -> pending?
     end
+  end
+
+  # A send's answer and its message reach the Editor separately, so for a moment the
+  # composer is empty while the transcript lacks the message. Wait until the Editor
+  # shows as many new messages as the key added to the Session. Some fixtures hold
+  # Session messages the Editor never shows, so only the change is compared.
+  @spec transcript_mark(map()) :: {pid(), non_neg_integer(), non_neg_integer()} | nil
+  defp transcript_mark(state) do
+    with session when is_pid(session) <- MingaEditor.State.Conversations.session(state),
+         {:ok, held} <- session_message_count(session) do
+      {session, held, shown_messages(state)}
+    else
+      _none -> nil
+    end
+  end
+
+  @spec await_sent_messages!(
+          EditorCase.editor_ctx(),
+          map(),
+          {pid(), non_neg_integer(), non_neg_integer()} | nil
+        ) :: map()
+  defp await_sent_messages!(_ctx, state, nil), do: state
+
+  defp await_sent_messages!(ctx, state, {session, held, shown}) do
+    with ^session <- MingaEditor.State.Conversations.session(state),
+         {:ok, now} when now > held <- session_message_count(session) do
+      EditorCase.wait_until(ctx, &(shown_messages(&1) - shown >= now - held),
+        max_attempts: 500,
+        message: "expected the Editor to show the messages the key sent"
+      )
+    else
+      _unchanged -> state
+    end
+  end
+
+  @spec shown_messages(map()) :: non_neg_integer()
+  defp shown_messages(state),
+    do:
+      MingaEditor.Agent.UIState.TranscriptProjection.source_count(
+        state.workspace.agent_ui.panel.transcript
+      )
+
+  @spec session_message_count(pid()) :: {:ok, non_neg_integer()} | :gone
+  defp session_message_count(session) do
+    case MingaAgent.Session.messages(session) do
+      messages when is_list(messages) -> {:ok, length(messages)}
+      _other -> :gone
+    end
+  catch
+    :exit, _reason -> :gone
   end
 
   # A composer send out to the Session, or an image attach being read or stored, finishes
