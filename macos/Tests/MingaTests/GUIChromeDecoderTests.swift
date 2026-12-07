@@ -2566,7 +2566,7 @@ struct GUIAgentChatDecoderTests {
         data.append(contentsOf: buildSectionData(0x0B, question))
         data[1] += 1
         let (command, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, let draft, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _) = command else {
+        guard case .guiAgentChat(_, _, _, _, let draft, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _, _) = command else {
             Issue.record("Expected agent chat")
             return
         }
@@ -2609,7 +2609,7 @@ struct GUIAgentChatDecoderTests {
         data.append(contentsOf: buildSectionData(0x0B, question))
         data[1] += 1
         let (command, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _) = command else {
+        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _, _) = command else {
             Issue.record("Expected agent chat")
             return
         }
