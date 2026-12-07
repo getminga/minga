@@ -1103,6 +1103,8 @@ Total size: 4 + msg_len bytes.
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `PROTOCOL_VERSION` (Zig parser). Bump it whenever the wire contract changes incompatibly.
 
+Version 92 adds offer-scoped hover Copy, Close and Focus action IDs and the focused hover's Copy, Close and Links capability flags.
+
 Version 89 appends the empty File Tree's actionable close hint after its empty list in `gui_file_tree` (0x93).
 
 Version 88 replaces the question picker offer with the inline [question card](GUI_PROTOCOL.md#0x78-gui_agent_chat-sectioned-format) and offer/step-bound question actions.
