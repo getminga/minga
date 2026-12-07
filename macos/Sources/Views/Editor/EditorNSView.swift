@@ -9,6 +9,7 @@
 
 import MingaUI
 import AppKit
+import SwiftUI
 import os
 import Synchronization
 import MetalKit
@@ -4509,13 +4510,9 @@ final class EditorNSView: MTKView {
         for id in mingaCursorButtons.keys where !shown.contains(id) {
             mingaCursorButtons.removeValue(forKey: id)?.removeFromSuperview()
         }
-        let ink = snapshot.themeColors?.roleColorRGB(.minga) ?? 0xCA9EE6
-        let background = snapshot.frameState.defaultBg
-        func color(_ rgb: UInt32) -> NSColor {
-            NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
-                    green: CGFloat((rgb >> 8) & 255) / 255,
-                    blue: CGFloat(rgb & 255) / 255, alpha: 1)
-        }
+        // The chip draws Minga's design token role on the editor surface; before a theme arrives, use the system accent.
+        let ink = snapshot.themeColors.map { NSColor($0.roleColor(.minga)) } ?? .controlAccentColor
+        let label = snapshot.themeColors.map { NSColor($0.roleColor(.surface)) } ?? .textBackgroundColor
         for mark in marks {
             let button: NSButton
             if let existing = mingaCursorButtons[mark.windowID] {
@@ -4532,10 +4529,10 @@ final class EditorNSView: MTKView {
                 mingaCursorButtons[mark.windowID] = button
             }
             button.frame = mark.label
-            button.layer?.backgroundColor = color(ink).cgColor
+            button.layer?.backgroundColor = ink.cgColor
             button.attributedTitle = NSAttributedString(string: "Minga", attributes: [
                 .font: NSFont.systemFont(ofSize: Typography.Step.small.rawValue),
-                .foregroundColor: color(background)
+                .foregroundColor: label
             ])
             button.identifier = NSUserInterfaceItemIdentifier(mark.cursor.target)
             button.toolTip = mark.cursor.title
