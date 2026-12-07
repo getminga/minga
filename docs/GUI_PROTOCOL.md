@@ -847,10 +847,13 @@ Mode values:
 | 8 | delete_confirm | `"Delete 'file.txt'? (y/n)"` | no | (empty) |
 | 9 | reserved | | | |
 | 10 | text_prompt | `"Add project: "` | yes | (empty) |
+| 11 | review_confirm | `"Reject all 3 changes in 2 files from “Clarify the plan limit message”? Your edits stay."` | no | (empty) |
 
 `cursor_pos` is the 0-indexed character position within `input` for the beam cursor. `0xFFFF` means no cursor (prompt-only modes 5-9). `context` is right-aligned supplementary text. `match_score` is 0-255 fuzzy match quality. `candidate_count == 0` naturally represents "input visible, no completions."
 
 Command candidates use their complete candidate text as `id`. The owning command-completion overlay advances `generation` when input changes and when the overlay reopens. Activate a candidate with `semantic_item_activate` surface 4, intent 1, and the observed generation and ID. Do not derive a target from `selected_index`.
+
+Review confirmations draw `prompt` followed by the read-only `input` value, if any, before Yes and No. The string8 prompt contains the scope and consequences; the existing string16 input can carry the full title when it exceeds the label's byte budget. The value is not editable. Affirmative answers require the complete presented question and its generation.
 
 ### 0x80 — gui_window_content (len32 sectioned format)
 
