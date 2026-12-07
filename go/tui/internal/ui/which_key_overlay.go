@@ -576,7 +576,7 @@ func (m Model) whichKeyBottomBorder(which protocol.WhichKey, width int, shape li
 			keys = append(keys, "S-Tab prev")
 		}
 		if len(keys) > 0 {
-			help := surface.Render(" ") + muted.Render(strings.Join(keys, "  ")) + surface.Render(" ")
+			help := surface.Render(" ") + muted.Render(strings.Join(keys, gap(spaceXL))) + surface.Render(" ")
 			if lipgloss.Width(leading)+lipgloss.Width(help)+lipgloss.Width(text) <= width-4 {
 				leading += help
 			}

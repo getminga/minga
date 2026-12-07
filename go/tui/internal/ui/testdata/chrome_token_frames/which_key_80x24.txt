@@ -1,9 +1,9 @@
 ╭ SPC › a Minga · 1 needs you ─────────────────────────────────────────────────╮
-│ Tasks                        Conversation           Changes                  │
-│ a Agent view · 1 needs you   v Conversation split   r Pending reviews · 3    │
-│ n New session                ? Ask about this       u Undo all agent edits   │
-│ s Stop                       e Rewrite selection    p Publish edits…         │
-│                              q Queue ›                                       │
+│ Tasks                   Conversation           Changes                       │
+│ a Tasks · 1 needs you   v Conversation split   r Review task changes · 2     │
+│ n New task              ? Ask about this       y Keep Minga change           │
+│ i Inspect subagent      e Rewrite selection    d Reject Minga change         │
+│ s Stop                  q Queue ›              u Reject all…                 │
 │                                                                              │
 │ More                                                                         │
 │ x Context ›                                                                  │
