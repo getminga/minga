@@ -115,7 +115,8 @@ struct TasksDrawerPresentationTests {
         window.contentView = host
         defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
-        let title = try #require(recorder.frames.first { $0.name == "listRow.title" && $0.text == tasks[0].title })
+        // The selected goal wraps to its own lines, so measure an unselected goal, which keeps one line at the column width.
+        let title = try #require(recorder.frames.first { $0.name == "listRow.title" && $0.text == tasks[1].title })
         #expect(title.frame.width >= min(200, width * 0.23))
         let controls = recorder.frames.filter { $0.name == "listRow.action" }
         #expect(controls.count == tasks.flatMap(\.actions).count)
