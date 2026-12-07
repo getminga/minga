@@ -1171,13 +1171,23 @@ defmodule Minga.Test.Storyboard.Session do
     {_, 0} = System.cmd("git", ["init", "-b", "main"], cd: root)
     {_, 0} = System.cmd("git", ["add", "."], cd: root)
 
-    {email, code} = System.cmd("git", ["config", "user.email"], cd: root)
-    email = if code == 0, do: String.trim(email), else: "storyboard@example.invalid"
-
+    # The fixture repository is disposable, so the developer's global hooks and signing stay out of it.
     {_, 0} =
       System.cmd(
         "git",
-        ["-c", "user.name=Storyboard", "-c", "user.email=#{email}", "commit", "-m", "Fixture"],
+        [
+          "-c",
+          "user.name=Storyboard",
+          "-c",
+          "user.email=storyboard@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "core.hooksPath=/dev/null",
+          "commit",
+          "-m",
+          "Fixture"
+        ],
         cd: root,
         env: [{"GIT_AUTHOR_DATE", commit_date}, {"GIT_COMMITTER_DATE", commit_date}]
       )
