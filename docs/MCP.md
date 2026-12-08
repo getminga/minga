@@ -5,7 +5,7 @@ Minga speaks the Model Context Protocol (MCP) in two directions, and knowing whi
 1. **External harnesses driving Minga (`minga mcp`).** An external tool such as Claude Code, Codex, pi, omp, or Cursor connects to a running Minga instance over a local Unix socket bridged to stdio. You can inspect live editor context, diagnostics, and messages, jump to a location, or run warm multi-turn Minga agent sessions without leaving your editor.
 2. **Minga's own agent calling external MCP tools (`:agent_mcp_servers`).** Minga's built-in agent launches stdio MCP servers you configure so GitHub, Linear, database, or filesystem tools appear alongside Minga's native tools.
 
-If you are looking to launch and click through isolated debug `Minga.app` windows for UI testing and screenshots, that is a separate tool covered in [Driving Minga.app from an agent over MCP](DRIVE-MCP.md).
+If you are looking to launch and click through isolated debug `Minga.app` windows for UI testing and screenshots, that is a separate tool covered in [Driving Minga.app from an agent over MCP](https://github.com/getminga/minga/blob/main/docs/DRIVE-MCP.md).
 
 ## Drive Minga from an external harness
 
