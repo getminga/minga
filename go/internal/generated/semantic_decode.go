@@ -217,14 +217,72 @@ func DecodeRow(data []byte, offset int, windowEnd int) (Row, int, error) {
 		pos = nextPos
 		spans = append(spans, item)
 	}
+	if err := decodeRequireWindow(windowEnd, pos+2, "inline_objects count"); err != nil {
+		return Row{}, offset, err
+	}
+	inlineObjectsCount := int(decodeU16(data, pos))
+	pos += 2
+	if inlineObjectsCount < 0 || inlineObjectsCount > (windowEnd-pos)/13 {
+		return Row{}, offset, fmt.Errorf("inline_objects count exceeds decode window")
+	}
+	inlineObjects := make([]InlineObject, 0, inlineObjectsCount)
+	for i := 0; i < inlineObjectsCount; i++ {
+		item, nextPos, err := DecodeInlineObject(data, pos, windowEnd)
+		if err != nil {
+			return Row{}, offset, err
+		}
+		pos = nextPos
+		inlineObjects = append(inlineObjects, item)
+	}
 	return Row{
-		RowType:     rowType,
-		RowID:       rowID,
-		BufLine:     bufLine,
-		ContentHash: contentHash,
-		SourceLines: sourceLines,
-		Text:        text,
-		Spans:       spans,
+		RowType:       rowType,
+		RowID:         rowID,
+		BufLine:       bufLine,
+		ContentHash:   contentHash,
+		SourceLines:   sourceLines,
+		Text:          text,
+		Spans:         spans,
+		InlineObjects: inlineObjects,
+	}, pos, nil
+}
+
+func DecodeInlineObject(data []byte, offset int, windowEnd int) (InlineObject, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "start_col"); err != nil {
+		return InlineObject{}, offset, err
+	}
+	startCol := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+2, "end_col"); err != nil {
+		return InlineObject{}, offset, err
+	}
+	endCol := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+1, "kind"); err != nil {
+		return InlineObject{}, offset, err
+	}
+	kind := data[pos]
+	pos++
+	if err := decodeRequireWindow(windowEnd, pos+4, "object_id"); err != nil {
+		return InlineObject{}, offset, err
+	}
+	objectID := decodeU32(data, pos)
+	pos += 4
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return InlineObject{}, offset, err
+	}
+	accessibilityLabel, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return InlineObject{}, offset, err
+	}
+	return InlineObject{
+		StartCol:           startCol,
+		EndCol:             endCol,
+		Kind:               kind,
+		ObjectID:           objectID,
+		Label:              label,
+		AccessibilityLabel: accessibilityLabel,
 	}, pos, nil
 }
 

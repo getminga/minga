@@ -4430,8 +4430,8 @@ private func decodeWindowContentRows(data: Data, start: Int, end: Int) throws ->
     guard start + 4 <= end else { throw ProtocolDecodeError.malformed }
     let rowCount = Int(try readU32(data, start))
     var pos = start + 4
-    // The smallest row is its 25-byte fixed header plus a 2-byte span count.
-    guard rowCount <= (end - pos) / 27 else { throw ProtocolDecodeError.malformed }
+    // The smallest row is its 25-byte fixed header plus a 2-byte span count and a 2-byte inline object count.
+    guard rowCount <= (end - pos) / 29 else { throw ProtocolDecodeError.malformed }
     // Resolve the accounting builder once for the section instead of once per reservation.
     let usage = FrameDecodeAccounting.currentUsage
     try usage?.reserve(.rows, rowCount)
@@ -4517,7 +4517,43 @@ private struct WindowRowBytes {
             pos += 13
         }
 
-        return GUIVisualRow(kind: kind, rowId: rowId, bufLine: bufLine, contentHash: contentHash, text: text, spans: spans)
+        guard pos + 2 <= end else { throw ProtocolDecodeError.malformed }
+        let objectCount = Int(u16(pos))
+        pos += 2
+        try usage?.reserve(.arrayEntries, objectCount)
+        var inlineObjects: [GUIInlineObject] = []
+        inlineObjects.reserveCapacity(objectCount)
+
+        for _ in 0..<objectCount {
+            // start_col(2) end_col(2) kind(1) object_id(4) label_len(2)
+            guard pos + 11 <= end else { throw ProtocolDecodeError.malformed }
+            let startCol = u16(pos)
+            let endCol = u16(pos + 2)
+            let kindByte = u8(pos + 4)
+            let objectId = u32(pos + 5)
+            let labelLen = Int(u16(pos + 9))
+            pos += 11
+            guard pos + labelLen <= end else { throw ProtocolDecodeError.malformed }
+            let label = try self.text(at: pos, count: labelLen)
+            pos += labelLen
+            guard pos + 2 <= end else { throw ProtocolDecodeError.malformed }
+            let spokenLen = Int(u16(pos))
+            pos += 2
+            guard pos + spokenLen <= end else { throw ProtocolDecodeError.malformed }
+            let accessibilityLabel = try self.text(at: pos, count: spokenLen)
+            pos += spokenLen
+            // An object kind this frontend does not know is skipped: its label is still in the row text.
+            guard let objectKind = GUIInlineObject.Kind(rawValue: kindByte), startCol < endCol else { continue }
+            inlineObjects.append(GUIInlineObject(
+                startCol: startCol, endCol: endCol, kind: objectKind, objectId: objectId, label: label,
+                accessibilityLabel: accessibilityLabel
+            ))
+        }
+
+        return GUIVisualRow(
+            kind: kind, rowId: rowId, bufLine: bufLine, contentHash: contentHash, text: text, spans: spans,
+            inlineObjects: inlineObjects
+        )
     }
 
     /// Row text, with the result the previous `String(bytes:encoding: .utf8)` decode gave: one leading byte order mark is dropped, and invalid UTF-8 becomes an empty row. The wire bytes are reserved first either way.

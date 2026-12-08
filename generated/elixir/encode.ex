@@ -284,6 +284,22 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:source_lines | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :source_lines)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :text)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:spans | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_span(value, command, [index | [:spans | path]]) end)] end).(Map.fetch!(model, :spans)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:inline_objects | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_inline_object(value, command, [index | [:inline_objects | path]]) end)] end).(Map.fetch!(model, :inline_objects)),
+    ]
+  end
+
+  @spec encode_inline_object(map()) :: iodata()
+  def encode_inline_object(model), do: encode_inline_object(model, :inline_object, [])
+
+  @spec encode_inline_object(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_inline_object(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:start_col | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :start_col)),
+      (fn value -> validate_uint!(command, [:end_col | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :end_col)),
+      (fn value -> validate_uint!(command, [:kind | path], value, 255); <<value::8>> end).(Map.fetch!(model, :kind)),
+      (fn value -> validate_uint!(command, [:object_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :object_id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:accessibility_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :accessibility_label)),
     ]
   end
 

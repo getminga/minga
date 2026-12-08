@@ -309,13 +309,23 @@ type Span struct {
 }
 
 type Row struct {
-	RowType     uint8
-	RowID       uint64
-	BufLine     uint32
-	ContentHash uint32
-	SourceLines uint32
-	Text        string
-	Spans       []Span
+	RowType       uint8
+	RowID         uint64
+	BufLine       uint32
+	ContentHash   uint32
+	SourceLines   uint32
+	Text          string
+	Spans         []Span
+	InlineObjects []InlineObject
+}
+
+type InlineObject struct {
+	StartCol           uint16
+	EndCol             uint16
+	Kind               uint8
+	ObjectID           uint32
+	Label              string
+	AccessibilityLabel string
 }
 
 type SearchMatch struct {

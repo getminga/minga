@@ -239,6 +239,9 @@ type WindowRow struct {
 	SourceLines uint32
 	Text        string
 	Spans       []generated.Span
+	// InlineObjects are drawn over the row text between two display columns, such as the composer's image markers.
+	// The text still holds each object's label, so a frontend that draws only the text shows the label.
+	InlineObjects []generated.InlineObject
 }
 
 // ValidSourceLines reports whether the row's source-line count fits its kind.
@@ -768,13 +771,14 @@ func decodeRow(section []byte, offset int) (WindowRow, int, bool) {
 		return WindowRow{}, offset, false
 	}
 	row := WindowRow{
-		Kind:        genRow.RowType,
-		ID:          genRow.RowID,
-		BufferLine:  genRow.BufLine,
-		ContentHash: genRow.ContentHash,
-		SourceLines: genRow.SourceLines,
-		Text:        genRow.Text,
-		Spans:       genRow.Spans,
+		Kind:          genRow.RowType,
+		ID:            genRow.RowID,
+		BufferLine:    genRow.BufLine,
+		ContentHash:   genRow.ContentHash,
+		SourceLines:   genRow.SourceLines,
+		Text:          genRow.Text,
+		Spans:         genRow.Spans,
+		InlineObjects: genRow.InlineObjects,
 	}
 	if !row.ValidSourceLines() {
 		return WindowRow{}, offset, false

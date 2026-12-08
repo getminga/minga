@@ -36,6 +36,16 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
       attrs:            u8
       font_weight:      u8
       font_id:          u8
+    inline_object_count: u16
+    per inline object:
+      start_col:        u16
+      end_col:          u16
+      kind:             u8       (1=image)
+      object_id:        u32
+      label_len:        u16
+      label:            [label_len] UTF-8
+      accessibility_label_len: u16
+      accessibility_label:     [accessibility_label_len] UTF-8
 
   selection_type:       u8       0=none, 1=char, 2=line, 3=block
   if != 0: start_row(u16), start_col(u16), end_row(u16), end_col(u16)
@@ -74,6 +84,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   alias Minga.RenderModel.Window.Gutter.Authorship
   alias Minga.RenderModel.Window.GutterEntry
   alias Minga.RenderModel.Window.HitRegion
+  alias Minga.RenderModel.Window.InlineObject
   alias Minga.RenderModel.Window.IndentGuides
   alias Minga.RenderModel.Window.PaneGeometry
   alias Minga.RenderModel.Window.Row
@@ -1191,6 +1202,21 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     |> Writer.string32(:row_text, row.text)
     |> Writer.uint16(:span_count, Enum.count(row.spans))
     |> Writer.append(Enum.map(row.spans, &encode_span(&1, command)))
+    |> Writer.uint16(:inline_object_count, Enum.count(row.inline_objects))
+    |> Writer.append(Enum.map(row.inline_objects, &encode_inline_object(&1, command)))
+    |> Writer.finish()
+  end
+
+  @spec encode_inline_object(InlineObject.t(), atom()) :: binary()
+  defp encode_inline_object(%InlineObject{kind: :image} = object, command) do
+    command
+    |> Writer.new()
+    |> Writer.uint16(:inline_object_start_col, object.start_col)
+    |> Writer.uint16(:inline_object_end_col, object.end_col)
+    |> Writer.uint8(:inline_object_kind, 1)
+    |> Writer.uint32(:inline_object_id, object.object_id)
+    |> Writer.string16(:inline_object_label, object.label)
+    |> Writer.string16(:inline_object_accessibility_label, object.accessibility_label)
     |> Writer.finish()
   end
 

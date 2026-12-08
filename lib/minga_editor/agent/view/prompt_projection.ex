@@ -28,7 +28,8 @@ defmodule MingaEditor.Agent.View.PromptProjection do
           start_col: non_neg_integer(),
           end_col: non_neg_integer(),
           object_id: DraftImages.object_id(),
-          label: String.t()
+          label: String.t(),
+          accessibility_label: String.t()
         }
 
   @type visual_row :: %{
@@ -298,10 +299,13 @@ defmodule MingaEditor.Agent.View.PromptProjection do
         ) ::
           map()
   defp compose_marker(piece, object_id, acc, line, images) do
-    {label, object} =
+    {label, object, spoken} =
       case DraftImages.fetch(images, object_id) do
-        {:ok, image} -> {DraftImages.display_label(image), object_id}
-        :error -> {"\u{FFFD}", nil}
+        {:ok, image} ->
+          {DraftImages.display_label(image), object_id, DraftImages.spoken_label(image)}
+
+        :error ->
+          {"\u{FFFD}", nil, nil}
       end
 
     source_width = Unicode.display_width(piece)
@@ -323,7 +327,8 @@ defmodule MingaEditor.Agent.View.PromptProjection do
             start_col: acc.col,
             end_col: acc.col + width,
             object_id: object,
-            label: label
+            label: label,
+            accessibility_label: spoken
           }
           | acc.objects
         ],
