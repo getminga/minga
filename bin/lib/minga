@@ -21,6 +21,37 @@ case "${1:-}" in
 esac
 
 purpose=$(launch_purpose "$@")
+if [ "$purpose" = mcp ]; then
+  mcp_args=()
+  found_mcp=false
+  for arg in "$@"; do
+    if ! $found_mcp && [ "$arg" = mcp ]; then
+      found_mcp=true
+      continue
+    fi
+    mcp_args+=("$arg")
+  done
+
+  mcp_bin="${MINGA_MCP_BIN:-}"
+  if [ -z "$mcp_bin" ]; then
+    mcp_bin="$PROJECT_DIR/priv/minga-mcp"
+    if [ ! -x "$mcp_bin" ]; then
+      if [ "${MINGA_SKIP_NATIVE_LAUNCH_BUILD:-}" != "1" ] && command -v go >/dev/null 2>&1; then
+        mkdir -p "$PROJECT_DIR/priv"
+        (cd "$PROJECT_DIR/go" && go build -o "$mcp_bin" ./mcp/cmd/minga-mcp) >&2
+      else
+        printf 'minga: MCP bridge binary not found at %s. Run `make native.mcp` from the source tree.\n' "$mcp_bin" >&2
+        exit 1
+      fi
+    fi
+  elif [ ! -x "$mcp_bin" ]; then
+    printf 'minga: MINGA_MCP_BIN is not executable: %s\n' "$mcp_bin" >&2
+    exit 1
+  fi
+
+  exec "$mcp_bin" "${mcp_args[@]}"
+fi
+
 platform=$(uname -s)
 if [ "$purpose" = editor ] && [ "$selection" != tui ] && [ "$platform" = Darwin ]; then
   exec "$PROJECT_DIR/bin/lib/minga-mac" "$@"

@@ -75,7 +75,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.put(self.release / "launchers/minga", b"#!/bin/sh\n", True)
         self.put(self.release / "releases/start_erl.data", b"17.1.2 0.1.0\n")
         self.put(self.release / "releases/0.1.0/start.boot")
-        for name in ("minga-renderer-go", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
+        for name in ("minga-renderer-go", "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
             self.put(self.priv / name, header(target), True)
         for name in ("tutor.txt", "tree_sitter/api.h", "tree_sitter/parser.h", "queries/elixir/highlights.scm"):
             self.put(self.priv / name)
@@ -117,6 +117,12 @@ class ReleaseContentsTest(unittest.TestCase):
         (self.priv / "minga-run").unlink()
         rejected = self.run_checker(success=False)
         self.assertIn("minga-run", rejected.stderr)
+        self.run_checker("--source-tree", self.root / "older-source")
+
+    def test_requires_the_mcp_helper_only_when_selected_source_builds_it(self):
+        (self.priv / "minga-mcp").unlink()
+        rejected = self.run_checker(success=False)
+        self.assertIn("minga-mcp", rejected.stderr)
         self.run_checker("--source-tree", self.root / "older-source")
 
     def test_accepts_all_four_actual_native_header_targets(self):
@@ -321,7 +327,7 @@ class ReleaseContentsTest(unittest.TestCase):
             self.put(app / "Contents" / name)
         for name in ("minga", "minga-tui"):
             self.put(app / "Contents/Resources/bin" / name, b"#!/bin/sh\n", True)
-        for name in ("MacOS/Minga", "Resources/bin/minga-ipc"):
+        for name in ("MacOS/Minga", "Resources/bin/minga-ipc", "Resources/bin/minga-mcp"):
             self.put(app / "Contents" / name, header(self.target), True)
         return app
 
@@ -407,7 +413,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.assertEqual(compiled.returncode, 0, compiled.stderr)
         sqlite = self.release / "lib/exqlite-0.27/priv/sqlite3_nif.so"
         for path in [self.release / "erts-17.1.2/bin/beam.smp", self.release / "erts-17.1.2/bin/erlexec",
-                     *(self.priv / name for name in ("minga-renderer-go", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"))]:
+                     *(self.priv / name for name in ("minga-renderer-go", "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"))]:
             shutil.copy2(binary, path)
         if os_name == "linux":
             built = subprocess.run(["cc", "-shared", "-fPIC", str(source), "-o", str(sqlite)],

@@ -163,6 +163,7 @@ jobs:
               "bin/lib/**",
               "bin/minga*",
               "scripts/dev_profile.py",
+              "go/mcp/**",
               "go/gtk4/**",
               "macos/Resources/bin/minga*",
               "test/scripts/release_erts_producer_test.py",
@@ -399,6 +400,10 @@ jobs:
         with:
           version: 0.17.1
           cache-key: elixir-native-support
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
       - *linux-deps-platform
       - *restore-linux-test-deps
       - run: mix deps.get
@@ -406,13 +411,14 @@ jobs:
         env:
           # setup-zig caches the workspace root, but Mix runs zig build inside zig/.
           ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+      - run: mix native.build.go_mcp
       - name: Compile Minga for the test lanes
         run: mix compile --warnings-as-errors
       - name: Archive the test build
         run: |
           tar -cf "$RUNNER_TEMP/elixir-test-build.tar" \
             _build/test/lib/minga \
-            priv/minga-{parser,hook-runner,shell-output-reader,lsp-guard,run} \
+            priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run} \
             zig/zig-out/bin/minga-parser
       - uses: actions/upload-artifact@v4
         with:
@@ -686,8 +692,9 @@ jobs:
 
       - run: mix deps.get
 
-      # Build the production Go renderer binary into priv/.
+      # Build the production Go renderer and MCP bridge binaries into priv/.
       - run: mix native.build.go_tui
+      - run: mix native.build.go_mcp
 
       # Boot the default Go frontend under a real PTY (via MINGA_TTY) and assert its ready protocol packet.
       # This proves startup and sizing, not rendered output; scripts/go_tui_capture.py supplies terminal-output evidence.
