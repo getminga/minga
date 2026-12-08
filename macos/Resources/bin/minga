@@ -166,6 +166,8 @@ minga - BEAM-powered modal text editor
 Usage: minga [options] [file|directory]
        minga --tui [options] [file|directory]
        minga mcp [options]
+       minga mcp setup [harnesses...] [options]
+       minga mcp doctor [options]
 
 Options:
   -h, --help             Show this help message

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/getminga/minga/go/mcp/internal/bridge"
+	"github.com/getminga/minga/go/mcp/internal/setup"
 )
 
 func TestStrictExitsNonzeroWithStructuredCandidates(t *testing.T) {
@@ -108,5 +109,92 @@ func TestHelpVersionAndUnexpectedArgs(t *testing.T) {
 	errOut.Reset()
 	if code := run([]string{"bogus"}, strings.NewReader(""), &out, &errOut); code != 2 {
 		t.Fatalf("unexpected arg exited %d, expected 2", code)
+	}
+}
+
+func TestSetupAndDoctorCLI(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	project := filepath.Join(base, "proj")
+	runtimeDir := filepath.Join(base, "rt")
+	_ = os.MkdirAll(home, 0o755)
+	_ = os.MkdirAll(project, 0o755)
+	_ = os.MkdirAll(runtimeDir, 0o700)
+
+	mingaBin := filepath.Join(base, "minga")
+	if err := os.WriteFile(mingaBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := setup.Deps{
+		LookupPath:  func(string) (string, error) { return "", os.ErrNotExist },
+		UserHomeDir: func() (string, error) { return home, nil },
+		Getwd:       func() (string, error) { return project, nil },
+		Executable:  func() (string, error) { return "/nonexistent/minga-mcp", nil },
+		Getenv:      func(string) string { return "" },
+		Stat:        os.Stat,
+		GOOS:        "linux",
+		EUID:        uint32(os.Geteuid()),
+	}
+
+	// setup --help and doctor --help
+	var out, errOut bytes.Buffer
+	if code := runSetup([]string{"--help"}, &out, &errOut, deps); code != 0 || !strings.Contains(out.String(), "--apply") {
+		t.Fatalf("setup --help failed: code=%d out=%s err=%s", code, out.String(), errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := runDoctor([]string{"--help"}, &out, &errOut, deps); code != 0 || !strings.Contains(out.String(), "--runtime-dir") {
+		t.Fatalf("doctor --help failed: code=%d out=%s err=%s", code, out.String(), errOut.String())
+	}
+
+	// setup json --apply --json (flags AFTER target positional arg!)
+	out.Reset()
+	errOut.Reset()
+	code := runSetup([]string{"json", "--apply", "--json", "--project", project, "--minga-bin", mingaBin}, &out, &errOut, deps)
+	if code != 0 {
+		t.Fatalf("setup json --apply --json exited %d: out=%s err=%s", code, out.String(), errOut.String())
+	}
+	var setupPayload setup.SetupReport
+	if err := json.Unmarshal(out.Bytes(), &setupPayload); err != nil {
+		t.Fatalf("invalid setup JSON: %v\n%s", err, out.String())
+	}
+	if !setupPayload.OK || !setupPayload.Applied || len(setupPayload.Harnesses) != 1 || !setupPayload.Harnesses[0].Registered {
+		t.Fatalf("unexpected setup payload: %+v", setupPayload)
+	}
+
+	// doctor --json sees the newly written .mcp.json and reports config off.
+	out.Reset()
+	errOut.Reset()
+	code = runDoctor([]string{"--json", "--project", project, "--runtime-dir", runtimeDir, "--minga-bin", mingaBin}, &out, &errOut, deps)
+	if code != 0 {
+		t.Fatalf("doctor --json exited %d: out=%s err=%s", code, out.String(), errOut.String())
+	}
+	var docPayload setup.DoctorReport
+	if err := json.Unmarshal(out.Bytes(), &docPayload); err != nil {
+		t.Fatalf("invalid doctor JSON: %v\n%s", err, out.String())
+	}
+	if !docPayload.OK || docPayload.Config.Enabled || docPayload.Config.MCPServer != "off" {
+		t.Fatalf("unexpected doctor config: %+v", docPayload.Config)
+	}
+	foundJSON := false
+	for _, h := range docPayload.Harnesses {
+		if h.ID == "json" {
+			foundJSON = true
+			if !h.Registered {
+				t.Fatalf("expected doctor to see json registered, got %+v", h)
+			}
+		}
+	}
+	if !foundJSON {
+		t.Fatal("doctor missing json harness")
+	}
+
+	// Unknown flag returns 2.
+	out.Reset()
+	errOut.Reset()
+	if code := runSetup([]string{"--bogus"}, &out, &errOut, deps); code != 2 {
+		t.Fatalf("expected exit 2 for unknown flag, got %d", code)
 	}
 }
