@@ -19,21 +19,35 @@ defmodule Minga.Runtime.Supervisor do
   use Supervisor
 
   @typedoc "Options for starting the runtime supervisor."
-  @type start_opt ::
-          {:name, GenServer.name()}
-          | {:backend, MingaEditor.Frontend.Manager.backend()}
-          | {:task_mcp, Minga.CLI.task_mcp_launch() | nil}
+  @type start_opt :: MingaEditor.Supervisor.start_opt()
 
   @spec start_link([start_opt()]) :: Supervisor.on_start()
   def start_link(opts \\ []) do
-    name = Keyword.get(opts, :name, __MODULE__)
-    Supervisor.start_link(__MODULE__, opts, name: name)
+    Supervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
   @impl true
   @spec init(keyword()) :: {:ok, {Supervisor.sup_flags(), [Supervisor.child_spec()]}}
   def init(opts) do
     Minga.Telemetry.StartupTimer.mark(:runtime_init)
+    init_for_mode(Keyword.get(opts, :mode, :interactive), opts)
+  end
+
+  @spec init_for_mode(:interactive | :headless_mcp, keyword()) ::
+          {:ok, {Supervisor.sup_flags(), [Supervisor.child_spec()]}}
+  defp init_for_mode(:headless_mcp, opts) do
+    children = [
+      {MingaEditor.Supervisor,
+       [
+         mode: :headless_mcp,
+         mcp_server: Keyword.get(opts, :mcp_server, :from_config)
+       ]}
+    ]
+
+    Supervisor.init(children, strategy: :one_for_one)
+  end
+
+  defp init_for_mode(:interactive, opts) do
     backend = Keyword.get(opts, :backend, :tui)
 
     children = [
@@ -49,7 +63,12 @@ defmodule Minga.Runtime.Supervisor do
       Minga.Frontend.WaitRequests,
       # Editor.Supervisor groups the tightly-coupled render path with rest_for_one:
       # Parser crash → Port + Renderer restart, Port crash → Renderer + Editor restart.
-      {MingaEditor.Supervisor, [backend: backend, task_mcp: Keyword.get(opts, :task_mcp)]}
+      {MingaEditor.Supervisor,
+       [
+         backend: backend,
+         task_mcp: Keyword.get(opts, :task_mcp),
+         mcp_server: Keyword.get(opts, :mcp_server)
+       ]}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)

@@ -91,5 +91,45 @@ defmodule MingaEditor.Frontend.CapabilitiesTest do
       caps = Capabilities.from_binary(<<>>)
       assert caps == Capabilities.default()
     end
+
+    test "decodes format-3 platform, presentation_boundary, and focus_evidence while preserving backwards compatibility" do
+      # native_gui(1), rgb(2), unicode_15(1), none(0), native(1), proportional(1), semantic_ui(1),
+      # policy(version=1, 64_000, 4_000, 800),
+      # platform=macos(1), presentation_boundary=metal_drawable_completed(2), focus_evidence=native_app_focus(1)
+      binary = <<1, 2, 1, 0, 1, 1, 1, 1, 64_000::32, 4_000::32, 800::32, 1, 2, 1>>
+      caps = Capabilities.from_binary(binary, 3)
+
+      assert caps.platform == :macos
+      assert caps.presentation_boundary == :metal_drawable_completed
+      assert caps.focus_evidence == :native_app_focus
+      assert Capabilities.supports_presented_wait?(caps)
+
+      assert %{"platform" => "macos", "supports_presented_wait" => true} =
+               Capabilities.to_map(caps)
+    end
+  end
+
+  describe "backend enrichment" do
+    test "for_backend/1 and with_backend/2 distinguish macOS, GTK4, TUI, and headless" do
+      macos = Capabilities.for_backend(:gui)
+      assert macos.platform == :macos
+      assert macos.presentation_boundary == :metal_drawable_completed
+      assert Capabilities.supports_presented_wait?(macos)
+
+      gtk = Capabilities.for_backend(:gtk)
+      assert gtk.platform == :gtk4
+      assert gtk.presentation_boundary == :none
+      refute Capabilities.supports_presented_wait?(gtk)
+
+      tui = Capabilities.for_backend(:tui)
+      assert tui.platform == :tui
+      assert tui.presentation_boundary == :none
+      refute Capabilities.supports_presented_wait?(tui)
+
+      headless = Capabilities.for_backend(:headless)
+      assert headless.platform == :headless
+      assert headless.presentation_boundary == :none
+      refute Capabilities.supports_presented_wait?(headless)
+    end
   end
 end

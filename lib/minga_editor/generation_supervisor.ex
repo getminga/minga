@@ -17,6 +17,7 @@ defmodule MingaEditor.GenerationSupervisor do
           | {:scheduler_name, GenServer.name()}
           | {:max_admitted, pos_integer()}
           | {:editor, {module(), keyword()}}
+          | {:mcp_server, Minga.CLI.mcp_server_mode() | :from_config | keyword() | nil}
           | {:task_mcp, Minga.CLI.task_mcp_launch() | nil}
           | {:observer, pid()}
 
@@ -32,11 +33,13 @@ defmodule MingaEditor.GenerationSupervisor do
   @spec start_editor_generation_link(keyword()) :: Supervisor.on_start()
   def start_editor_generation_link(editor_opts) do
     generation_id = make_ref()
+    {mcp_server, editor_opts} = Keyword.pop(editor_opts, :mcp_server)
 
     start_link(
       name: nil,
       task_supervisor_name: {:global, {__MODULE__, generation_id, :tasks}},
       scheduler_name: {:global, {__MODULE__, generation_id, :scheduler}},
+      mcp_server: mcp_server,
       editor: {MingaEditor, editor_opts}
     )
   end
@@ -58,17 +61,22 @@ defmodule MingaEditor.GenerationSupervisor do
 
     owner_opts = Keyword.put(editor_opts, :effect_scheduler, scheduler_name)
 
+    mcp_children = mcp_server_children(opts)
+
     task_children =
       case Keyword.get(opts, :task_mcp) do
         nil -> []
         launch -> [{MingaEditor.TaskMCP, {self(), launch}}]
       end
 
-    children = [
-      Supervisor.child_spec({Task.Supervisor, name: task_name}, id: :effect_task_supervisor),
-      Supervisor.child_spec({MingaEditor.EffectScheduler, scheduler_opts}, id: :effect_scheduler),
-      editor_child_spec(editor_module, owner_opts) | task_children
-    ]
+    children =
+      [
+        Supervisor.child_spec({Task.Supervisor, name: task_name}, id: :effect_task_supervisor),
+        Supervisor.child_spec({MingaEditor.EffectScheduler, scheduler_opts},
+          id: :effect_scheduler
+        ),
+        editor_child_spec(editor_module, owner_opts)
+      ] ++ mcp_children ++ task_children
 
     Supervisor.init(children, strategy: :one_for_all)
   end
@@ -105,5 +113,55 @@ defmodule MingaEditor.GenerationSupervisor do
       {:ok, observer} -> Keyword.put(scheduler_opts, :observer, observer)
       :error -> scheduler_opts
     end
+  end
+
+  @spec mcp_server_children(keyword()) :: [Supervisor.child_spec()]
+  defp mcp_server_children(opts) do
+    unnamed_generation? = Keyword.get(opts, :name, __MODULE__) == nil
+
+    case Keyword.get(opts, :mcp_server) do
+      :from_config ->
+        case Minga.CLI.effective_mcp_server() do
+          mode when mode in [:read_only, :sessions] ->
+            [build_mcp_child(mode, [], unnamed_generation?)]
+
+          _disabled ->
+            []
+        end
+
+      mode when mode in [:read_only, :sessions] ->
+        [build_mcp_child(mode, [], unnamed_generation?)]
+
+      mcp_opts when is_list(mcp_opts) ->
+        case Keyword.get(mcp_opts, :mode, :off) do
+          mode when mode in [:read_only, :sessions] ->
+            [build_mcp_child(mode, mcp_opts, unnamed_generation?)]
+
+          _disabled ->
+            []
+        end
+
+      _disabled ->
+        []
+    end
+  end
+
+  @spec build_mcp_child(MingaEditor.MCP.Identity.mode(), keyword(), boolean()) ::
+          Supervisor.child_spec()
+  defp build_mcp_child(mode, extra_opts, unnamed_generation?) do
+    base_opts =
+      if unnamed_generation? do
+        [name: nil, task_supervisor_name: nil, server_name: nil]
+      else
+        []
+      end
+
+    mcp_opts =
+      base_opts
+      |> Keyword.merge(extra_opts)
+      |> Keyword.put(:mode, mode)
+      |> Keyword.put(:generation, self())
+
+    MingaEditor.MCP.Supervisor.child_spec(mcp_opts)
   end
 end

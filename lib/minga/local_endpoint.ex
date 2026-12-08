@@ -64,6 +64,40 @@ defmodule Minga.LocalEndpoint do
     RuntimeEntry.random_secret(bytes)
   end
 
+  @doc "Returns the current OS effective user ID, cached per VM."
+  @spec current_euid() :: non_neg_integer()
+  def current_euid do
+    case :persistent_term.get({__MODULE__, :euid}, :unset) do
+      euid when is_integer(euid) and euid >= 0 ->
+        euid
+
+      :unset ->
+        euid = resolve_euid()
+        :persistent_term.put({__MODULE__, :euid}, euid)
+        euid
+    end
+  end
+
+  @spec resolve_euid() :: non_neg_integer()
+  defp resolve_euid do
+    with {output, 0} <- System.cmd("id", ["-u"], stderr_to_stdout: true),
+         {euid, ""} when euid >= 0 <- output |> String.trim() |> Integer.parse() do
+      euid
+    else
+      _error -> fallback_euid()
+    end
+  rescue
+    _error -> fallback_euid()
+  end
+
+  @spec fallback_euid() :: non_neg_integer()
+  defp fallback_euid do
+    case File.stat(System.user_home!()) do
+      {:ok, %File.Stat{uid: uid}} when is_integer(uid) and uid >= 0 -> uid
+      _other -> 0
+    end
+  end
+
   @doc "Validates that a parent runtime directory exists, is not a symlink, is owned by `euid`, and has no group/other permissions."
   @spec validate_private_parent(String.t(), non_neg_integer()) :: :ok | {:error, term()}
   def validate_private_parent(path, euid)

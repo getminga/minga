@@ -93,7 +93,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:config_problem) => String.t() | nil,
           optional(:keymap_server) => Minga.Keymap.server(),
           optional(:key_hints?) => boolean(),
-          optional(:commands_key?) => boolean()
+          optional(:commands_key?) => boolean(),
+          optional(:mcp_mode) => :read_only | :sessions | nil
         }
 
   @type render_segment :: ModelineSegment.render_segment()
@@ -438,6 +439,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   defp render_segment(:selection, _ctx, _table), do: []
+  defp render_segment(:mcp, ctx, _table), do: mcp_segment(ctx)
 
   defp render_segment(name, ctx, table) do
     case ModelineSegments.lookup(table, name) do
@@ -1002,6 +1004,36 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   defp indent_segment(_ctx), do: []
+
+  @spec mcp_segment(context()) :: [Segment.t()]
+  defp mcp_segment(ctx) do
+    case Map.get(ctx.data, :mcp_mode) do
+      :read_only ->
+        [
+          optional_segment(
+            ctx,
+            :mcp,
+            "MCP",
+            nil,
+            "MCP server active (read-only) · :mcp-stop to stop"
+          )
+        ]
+
+      :sessions ->
+        [
+          optional_segment(
+            ctx,
+            :mcp,
+            "MCP",
+            nil,
+            "MCP server active (sessions) · :mcp-stop to stop"
+          )
+        ]
+
+      nil ->
+        []
+    end
+  end
 
   @spec count_segment(context(), atom(), atom(), String.t(), atom(), String.t()) :: [Segment.t()]
   defp count_segment(ctx, id, key, letter, target, noun) do

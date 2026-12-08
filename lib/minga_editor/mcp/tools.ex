@@ -1,0 +1,1131 @@
+defmodule MingaEditor.MCP.Tools do
+  @moduledoc """
+  Schema validation, closed-set error mapping, and execution for the BEAM MCP read-only and navigation tools.
+
+  Tools that can serve data from Layer 1 (`read_buffer`, `list_diagnostics`, `get_messages`) bypass `MingaEditor`'s mailbox completely. Only `get_context` and `open_location` serialize through the `MingaEditor` generation owner.
+  """
+
+  alias Minga.Buffer
+  alias Minga.Buffer.Document
+  alias Minga.Buffer.Selection
+  alias Minga.Buffer.Span
+  alias Minga.Core.PositionEncoding
+  alias Minga.Diagnostics
+  alias Minga.Diagnostics.Diagnostic
+  alias Minga.Log.MessagesBuffer
+  alias Minga.LSP.SyncServer
+  alias Minga.Mode.VisualState
+  alias Minga.Project.Root
+  alias MingaEditor.Control.Inspect
+  alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.MCP.Identity
+  alias MingaEditor.State, as: EditorState
+
+  @max_read_lines 200
+  @max_read_bytes 32_768
+  @max_diagnostics_limit 200
+  @default_diagnostics_limit 100
+  @max_messages_limit 200
+  @default_messages_limit 100
+  @max_selection_bytes 4_096
+  @editor_call_timeout 5_000
+  @default_open_timeout_ms 2_000
+
+  @sensitive_exact_names MapSet.new([
+                           "authorized_keys",
+                           "known_hosts"
+                         ])
+
+  @sensitive_prefixes [".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]
+  @sensitive_extensions [".pem", ".key", ".ppk"]
+
+  @error_messages %{
+    invalid_request: "invalid request",
+    unknown_tool: "unknown tool",
+    invalid_arguments: "invalid tool arguments",
+    authentication_failed: "authentication failed",
+    server_stopped: "mcp server stopped",
+    frame_too_large: "request frame too large",
+    response_too_large: "response exceeded maximum frame size",
+    workspace_required: "workspace root is required",
+    path_outside_workspace: "path escapes workspace root",
+    sensitive_path_denied: "sensitive file access denied",
+    buffer_denied: "non-file buffer access denied",
+    not_found: "file or buffer not found",
+    buffer_unavailable: "buffer unavailable",
+    editor_unavailable: "editor unavailable",
+    messages_unavailable: "messages buffer unavailable",
+    line_out_of_range: "line out of range",
+    column_out_of_range: "column out of range",
+    column_not_boundary: "column does not fall on a UTF-16 boundary",
+    unsupported_capability: "frontend does not support presented confirmation",
+    presentation_timeout: "timed out waiting for frontend presentation",
+    navigation_failed: "navigation failed",
+    internal_error: "internal error"
+  }
+
+  @tool_names [
+    "get_context",
+    "read_buffer",
+    "list_diagnostics",
+    "get_messages",
+    "open_location"
+  ]
+
+  @type error_code ::
+          :invalid_request
+          | :unknown_tool
+          | :invalid_arguments
+          | :authentication_failed
+          | :server_stopped
+          | :frame_too_large
+          | :response_too_large
+          | :workspace_required
+          | :path_outside_workspace
+          | :sensitive_path_denied
+          | :buffer_denied
+          | :not_found
+          | :buffer_unavailable
+          | :editor_unavailable
+          | :messages_unavailable
+          | :line_out_of_range
+          | :column_out_of_range
+          | :column_not_boundary
+          | :unsupported_capability
+          | :presentation_timeout
+          | :navigation_failed
+          | :internal_error
+
+  @type tool_ctx :: %{
+          required(:identity) => Identity.t(),
+          required(:editor) => pid(),
+          optional(:diagnostics_server) => GenServer.server(),
+          optional(:messages_buffer) => pid() | nil
+        }
+
+  @doc "Returns the MCP tool descriptors exposed by this server mode."
+  @spec tool_definitions() :: [map()]
+  def tool_definitions do
+    [
+      %{
+        "name" => "get_context",
+        "description" =>
+          "Inspect live Minga editor context including active file, cursor, selection, open tabs/windows, workspace root, mode, and frontend capabilities.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{
+            "continuation" => %{"type" => "string"},
+            "choice_limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 25}
+          }
+        }
+      },
+      %{
+        "name" => "read_buffer",
+        "description" =>
+          "Read bounded lines from an open (including unsaved) buffer or workspace file pinned inside workspace_root.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["path"],
+          "properties" => %{
+            "path" => %{"type" => "string", "minLength" => 1},
+            "start_line" => %{"type" => "integer", "minimum" => 1},
+            "line_count" => %{
+              "type" => "integer",
+              "minimum" => 1,
+              "maximum" => @max_read_lines
+            }
+          }
+        }
+      },
+      %{
+        "name" => "list_diagnostics",
+        "description" =>
+          "List warm LSP diagnostics from ETS without blocking the editor mailbox.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{
+            "path" => %{"type" => "string", "minLength" => 1},
+            "severity" => %{
+              "type" => "string",
+              "enum" => ["error", "warning", "info", "hint"]
+            },
+            "limit" => %{
+              "type" => "integer",
+              "minimum" => 1,
+              "maximum" => @max_diagnostics_limit
+            }
+          }
+        }
+      },
+      %{
+        "name" => "get_messages",
+        "description" =>
+          "Read bounded recent lines from the *Messages* log buffer with optional since_line pagination and substring filter.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{
+            "since_line" => %{"type" => "integer", "minimum" => 0},
+            "limit" => %{
+              "type" => "integer",
+              "minimum" => 1,
+              "maximum" => @max_messages_limit
+            },
+            "filter" => %{"type" => "string"}
+          }
+        }
+      },
+      %{
+        "name" => "open_location",
+        "description" =>
+          "Open a workspace file and jump Minga to a 1-based line and 0-based UTF-16 column.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["path", "line"],
+          "properties" => %{
+            "path" => %{"type" => "string", "minLength" => 1},
+            "line" => %{"type" => "integer", "minimum" => 1},
+            "column" => %{"type" => "integer", "minimum" => 0},
+            "wait_for" => %{"type" => "string", "enum" => ["applied", "presented"]},
+            "require_presented" => %{"type" => "boolean"},
+            "timeout_ms" => %{"type" => "integer", "minimum" => 50, "maximum" => 10_000}
+          }
+        }
+      }
+    ]
+  end
+
+  @doc "Returns the closed-set string error code for an atom error."
+  @spec error_code(error_code() | atom()) :: String.t()
+  def error_code(code) when is_map_key(@error_messages, code), do: Atom.to_string(code)
+  def error_code(_other), do: "internal_error"
+
+  @doc "Returns the closed-set human error message for an atom error without raw inspect terms."
+  @spec error_message(error_code() | atom()) :: String.t()
+  def error_message(code) when is_map_key(@error_messages, code),
+    do: Map.fetch!(@error_messages, code)
+
+  def error_message(_other), do: Map.fetch!(@error_messages, :internal_error)
+
+  @doc "Executes one MCP tool call with strict schema validation and closed-set errors."
+  @spec execute(String.t(), term(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  def execute(tool_name, arguments, ctx)
+      when is_binary(tool_name) and is_map(ctx) do
+    with :ok <- check_tool_name(tool_name),
+         {:ok, normalized} <- validate_arguments(tool_name, arguments) do
+      dispatch_tool(tool_name, normalized, ctx)
+    end
+  end
+
+  def execute(_tool_name, _arguments, _ctx), do: {:error, :invalid_request}
+
+  @doc "Validates tool arguments against the tool's `additionalProperties: false` schema."
+  @spec validate_arguments(String.t(), term()) ::
+          {:ok, map()} | {:error, :unknown_tool | :invalid_arguments}
+  def validate_arguments(tool_name, arguments) when is_binary(tool_name) do
+    case check_tool_name(tool_name) do
+      :ok when is_map(arguments) -> do_validate_arguments(tool_name, arguments)
+      :ok -> {:error, :invalid_arguments}
+      {:error, _} = err -> err
+    end
+  end
+
+  def validate_arguments(_tool_name, _arguments), do: {:error, :invalid_request}
+
+  @spec check_tool_name(String.t()) :: :ok | {:error, :unknown_tool}
+  defp check_tool_name(name) when name in @tool_names, do: :ok
+  defp check_tool_name(_name), do: {:error, :unknown_tool}
+
+  @spec do_validate_arguments(String.t(), map()) :: {:ok, map()} | {:error, :invalid_arguments}
+  defp do_validate_arguments("get_context", args) do
+    with :ok <- allow_only_keys(args, ["continuation", "choice_limit"]),
+         {:ok, continuation} <- optional_non_empty_string(args, "continuation"),
+         {:ok, choice_limit} <- optional_int_range(args, "choice_limit", 1, 25, 25) do
+      {:ok, %{continuation: continuation, choice_limit: choice_limit}}
+    end
+  end
+
+  defp do_validate_arguments("read_buffer", args) do
+    with :ok <- allow_only_keys(args, ["path", "start_line", "line_count"]),
+         {:ok, path} <- required_non_empty_string(args, "path"),
+         {:ok, start_line} <- optional_int_min(args, "start_line", 1, 1),
+         {:ok, line_count} <-
+           optional_int_range(args, "line_count", 1, @max_read_lines, @max_read_lines) do
+      {:ok, %{path: path, start_line: start_line, line_count: line_count}}
+    end
+  end
+
+  defp do_validate_arguments("list_diagnostics", args) do
+    with :ok <- allow_only_keys(args, ["path", "severity", "limit"]),
+         {:ok, path} <- optional_non_empty_string(args, "path"),
+         {:ok, severity} <-
+           optional_enum(args, "severity", %{
+             "error" => :error,
+             "warning" => :warning,
+             "info" => :info,
+             "hint" => :hint
+           }),
+         {:ok, limit} <-
+           optional_int_range(
+             args,
+             "limit",
+             1,
+             @max_diagnostics_limit,
+             @default_diagnostics_limit
+           ) do
+      {:ok, %{path: path, severity: severity, limit: limit}}
+    end
+  end
+
+  defp do_validate_arguments("get_messages", args) do
+    with :ok <- allow_only_keys(args, ["since_line", "limit", "filter"]),
+         {:ok, since_line} <- optional_int_min(args, "since_line", 0, nil),
+         {:ok, limit} <-
+           optional_int_range(args, "limit", 1, @max_messages_limit, @default_messages_limit),
+         {:ok, filter} <- optional_string(args, "filter") do
+      {:ok, %{since_line: since_line, limit: limit, filter: filter}}
+    end
+  end
+
+  defp do_validate_arguments("open_location", args) do
+    with :ok <-
+           allow_only_keys(args, [
+             "path",
+             "line",
+             "column",
+             "wait_for",
+             "require_presented",
+             "timeout_ms"
+           ]),
+         {:ok, path} <- required_non_empty_string(args, "path"),
+         {:ok, line} <- required_int_min(args, "line", 1),
+         {:ok, column} <- optional_int_min(args, "column", 0, 0),
+         {:ok, wait_for} <-
+           optional_enum(
+             args,
+             "wait_for",
+             %{"applied" => :applied, "presented" => :presented},
+             :applied
+           ),
+         {:ok, require_presented} <- optional_boolean(args, "require_presented", false),
+         {:ok, timeout_ms} <-
+           optional_int_range(args, "timeout_ms", 50, 10_000, @default_open_timeout_ms) do
+      {:ok,
+       %{
+         path: path,
+         line: line,
+         column: column,
+         wait_for: wait_for,
+         require_presented: require_presented,
+         timeout_ms: timeout_ms
+       }}
+    end
+  end
+
+  @spec dispatch_tool(String.t(), map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp dispatch_tool("get_context", args, ctx) do
+    GenServer.call(
+      ctx.editor,
+      {:mcp_get_context, ctx.identity.core_instance_id, args.continuation, args.choice_limit},
+      @editor_call_timeout
+    )
+    |> normalize_inspect_error()
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  defp dispatch_tool("read_buffer", args, ctx) do
+    read_buffer_off_mailbox(args, ctx.identity.workspace_root)
+  end
+
+  defp dispatch_tool("list_diagnostics", args, ctx) do
+    list_diagnostics_off_mailbox(
+      args,
+      ctx.identity.workspace_root,
+      Map.get(ctx, :diagnostics_server, Diagnostics)
+    )
+  end
+
+  defp dispatch_tool("get_messages", args, ctx) do
+    messages_pid = Map.get(ctx, :messages_buffer) || MessagesBuffer.pid()
+    get_messages_off_mailbox(args, messages_pid)
+  end
+
+  defp dispatch_tool("open_location", args, ctx) do
+    open_location_on_editor(args, ctx)
+  end
+
+  # ── Editor-Side Context Builder (called inside MingaEditor) ──────────────────
+
+  @doc """
+  Builds the `get_context` response inside the serialized `MingaEditor` process.
+  """
+  @spec build_context(EditorState.t(), String.t(), String.t() | nil, pos_integer()) ::
+          {:ok, map()} | {:error, Inspect.inspect_error()}
+  def build_context(%EditorState{} = state, scope_id, continuation, choice_limit)
+      when is_binary(scope_id) do
+    with {:ok, inspection} <- Inspect.inspect(state, scope_id, continuation, choice_limit) do
+      workspace_root = resolve_workspace_root(state)
+      {active_file, cursor, selection} = active_buffer_context(state)
+
+      {:ok,
+       %{
+         "workspace_root" => workspace_root,
+         "mode" => Atom.to_string(state.workspace.editing.mode),
+         "capabilities" => Capabilities.to_map(state.frontend.capabilities),
+         "active_file" => active_file,
+         "cursor" => cursor,
+         "selection" => selection,
+         "inspection" => inspection
+       }}
+    end
+  end
+
+  @doc """
+  Resolves the editor's workspace root path from tree or project state.
+  """
+  @spec resolve_workspace_root(EditorState.t()) :: String.t() | nil
+  def resolve_workspace_root(%EditorState{} = state) do
+    raw_root =
+      state.workspace.file_tree.project_root ||
+        state.workspace.file_tree.original_root ||
+        project_server_root(state.interaction.project_server) ||
+        Minga.Project.resolve_root()
+
+    canonical_root(raw_root)
+  end
+
+  @spec project_server_root(GenServer.server() | nil) :: String.t() | nil
+  defp project_server_root(nil), do: nil
+
+  defp project_server_root(server) do
+    case Minga.Project.workspace_root(server) do
+      %Root{path: path} when is_binary(path) -> path
+      _other -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec canonical_root(String.t() | nil) :: String.t() | nil
+  defp canonical_root(nil), do: nil
+
+  defp canonical_root(path) when is_binary(path) do
+    case Root.canonical_path(path, allow_missing: false) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> nil
+    end
+  end
+
+  @spec active_buffer_context(EditorState.t()) :: {map() | nil, map() | nil, map() | nil}
+  defp active_buffer_context(%EditorState{workspace: %{buffers: %{active: buf}}} = state)
+       when is_pid(buf) do
+    info = Buffer.listing_info(buf)
+    buf_type = Buffer.buffer_type(buf)
+    {line, byte_col} = Buffer.cursor(buf)
+    version = Buffer.version(buf)
+
+    active_file = %{
+      "name" => info.name,
+      "path" => info.file_path,
+      "filetype" => Atom.to_string(info.filetype),
+      "buffer_type" => Atom.to_string(buf_type),
+      "dirty" => info.dirty,
+      "read_only" => info.read_only,
+      "version" => version
+    }
+
+    cursor = %{
+      "line" => line + 1,
+      "column" => utf16_column_for_line(buf, line, byte_col),
+      "byte_column" => byte_col
+    }
+
+    selection = selection_context(state, buf, line, byte_col)
+    {active_file, cursor, selection}
+  catch
+    :exit, _reason -> {nil, nil, nil}
+  end
+
+  defp active_buffer_context(%EditorState{}), do: {nil, nil, nil}
+
+  @spec utf16_column_for_line(pid(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
+  defp utf16_column_for_line(buf, line, byte_col) do
+    case Buffer.lines(buf, line, 1) do
+      [line_text] ->
+        case PositionEncoding.to_lsp({line, byte_col}, line_text, :utf16) do
+          %{"character" => utf16_col} -> utf16_col
+          _other -> byte_col
+        end
+
+      _other ->
+        byte_col
+    end
+  end
+
+  @spec selection_context(EditorState.t(), pid(), non_neg_integer(), non_neg_integer()) ::
+          map() | nil
+  defp selection_context(
+         %EditorState{
+           workspace: %{
+             editing: %{
+               mode: mode,
+               mode_state: %VisualState{visual_anchor: {a_line, a_col}, visual_type: kind}
+             }
+           }
+         },
+         buf,
+         c_line,
+         c_col
+       )
+       when mode in [:visual, :visual_line] and is_integer(a_line) and is_integer(a_col) do
+    doc = Buffer.snapshot(buf)
+    text = extract_bounded_selection(doc, kind, {a_line, a_col}, {c_line, c_col})
+
+    %{
+      "type" => Atom.to_string(kind),
+      "anchor" => %{"line" => a_line + 1, "column" => a_col},
+      "cursor" => %{"line" => c_line + 1, "column" => c_col},
+      "text" => text
+    }
+  end
+
+  defp selection_context(_state, _buf, _c_line, _c_col), do: nil
+
+  @spec extract_bounded_selection(
+          Document.t(),
+          VisualState.selection_type(),
+          Document.position(),
+          Document.position()
+        ) :: String.t()
+  defp extract_bounded_selection(doc, :line, {anchor_line, _}, {cursor_line, _}) do
+    doc
+    |> Selection.linewise(anchor_line, cursor_line)
+    |> slice_selection_text(doc)
+  end
+
+  defp extract_bounded_selection(doc, :char, anchor, cursor) do
+    doc
+    |> Selection.characterwise(anchor, cursor)
+    |> slice_selection_text(doc)
+  end
+
+  @spec slice_selection_text(Selection.t(), Document.t()) :: String.t()
+  defp slice_selection_text(%Selection{span: %Span{start: s, stop: s}}, _doc), do: ""
+
+  defp slice_selection_text(%Selection{span: %Span{start: first, stop: last}} = selection, doc)
+       when last > first do
+    text = :binary.copy(Selection.contents(doc, selection))
+
+    if byte_size(text) <= @max_selection_bytes do
+      text
+    else
+      truncate_utf8(text, @max_selection_bytes)
+    end
+  end
+
+  defp slice_selection_text(_selection, _doc), do: ""
+
+  # ── Tool 2: read_buffer (Layer 1, off Editor mailbox) ────────────────────────
+
+  @spec read_buffer_off_mailbox(map(), String.t() | nil) :: {:ok, map()} | {:error, error_code()}
+  defp read_buffer_off_mailbox(%{path: path} = args, workspace_root) do
+    with :ok <- reject_special_buffer_request(path),
+         {:ok, canonical_path, canonical_root} <- resolve_pinned_path(path, workspace_root),
+         :ok <- reject_sensitive_filename(path, canonical_path) do
+      read_open_buffer_or_disk(canonical_path, canonical_root, args.start_line, args.line_count)
+    end
+  end
+
+  @spec reject_special_buffer_request(String.t()) :: :ok | {:error, :buffer_denied}
+  defp reject_special_buffer_request(path) do
+    cond do
+      String.starts_with?(path, "*") ->
+        {:error, :buffer_denied}
+
+      String.starts_with?(path, "terminal://") ->
+        {:error, :buffer_denied}
+
+      true ->
+        case Buffer.pid_for_path(path) do
+          {:ok, pid} -> check_buffer_allowed(pid)
+          :not_found -> :ok
+        end
+    end
+  end
+
+  @spec check_buffer_allowed(pid()) :: :ok | {:error, :buffer_denied | :buffer_unavailable}
+  defp check_buffer_allowed(pid) do
+    info = Buffer.listing_info(pid)
+    buf_type = Buffer.buffer_type(pid)
+
+    if buf_type == :file and not denied_buffer_name?(info.name) do
+      :ok
+    else
+      {:error, :buffer_denied}
+    end
+  catch
+    :exit, _reason -> {:error, :buffer_unavailable}
+  end
+
+  @spec denied_buffer_name?(String.t() | nil) :: boolean()
+  defp denied_buffer_name?(name) when is_binary(name) do
+    String.starts_with?(name, "*Agent") or String.starts_with?(name, "*Messages") or
+      String.starts_with?(name, "terminal://")
+  end
+
+  defp denied_buffer_name?(_name), do: false
+
+  @spec read_open_buffer_or_disk(String.t(), String.t(), pos_integer(), pos_integer()) ::
+          {:ok, map()} | {:error, error_code()}
+  defp read_open_buffer_or_disk(canonical_path, canonical_root, start_line, line_count) do
+    case Buffer.pid_for_file(canonical_path) do
+      {:ok, pid} ->
+        read_from_buffer_pid(pid, canonical_path, canonical_root, start_line, line_count)
+
+      :not_found ->
+        read_from_disk(canonical_path, canonical_root, start_line, line_count)
+    end
+  end
+
+  @spec read_from_buffer_pid(pid(), String.t(), String.t(), pos_integer(), pos_integer()) ::
+          {:ok, map()} | {:error, error_code()}
+  defp read_from_buffer_pid(pid, canonical_path, canonical_root, start_line, line_count) do
+    with :ok <- check_buffer_allowed(pid) do
+      info = Buffer.listing_info(pid)
+
+      {content, selected_count, total_lines, version, complete?} =
+        Buffer.content_on_lines_with_version(pid, start_line - 1, line_count, @max_read_bytes)
+
+      {:ok,
+       %{
+         "path" => canonical_path,
+         "relative_path" => Path.relative_to(canonical_path, canonical_root),
+         "source" => "buffer",
+         "dirty" => info.dirty,
+         "version" => version,
+         "start_line" => start_line,
+         "line_count" => selected_count,
+         "total_lines" => total_lines,
+         "complete" => complete?,
+         "content" => content
+       }}
+    end
+  catch
+    :exit, _reason -> {:error, :buffer_unavailable}
+  end
+
+  @spec read_from_disk(String.t(), String.t(), pos_integer(), pos_integer()) ::
+          {:ok, map()} | {:error, error_code()}
+  defp read_from_disk(canonical_path, canonical_root, start_line, line_count) do
+    if File.regular?(canonical_path) do
+      read_bounded_file_lines(canonical_path, canonical_root, start_line, line_count)
+    else
+      {:error, :not_found}
+    end
+  end
+
+  @spec read_bounded_file_lines(String.t(), String.t(), pos_integer(), pos_integer()) ::
+          {:ok, map()} | {:error, error_code()}
+  defp read_bounded_file_lines(canonical_path, canonical_root, start_line, line_count) do
+    stream = File.stream!(canonical_path, :line)
+
+    {total_lines, selected_lines} =
+      stream
+      |> Stream.with_index(1)
+      |> Enum.reduce({0, []}, fn {raw_line, idx}, {total, acc} ->
+        stripped = String.trim_trailing(raw_line, "\n") |> String.trim_trailing("\r")
+
+        new_acc =
+          if idx >= start_line and idx < start_line + line_count do
+            [stripped | acc]
+          else
+            acc
+          end
+
+        {total + 1, new_acc}
+      end)
+
+    ordered = Enum.reverse(selected_lines)
+    {content, kept_count, complete?} = bound_lines_by_bytes(ordered, @max_read_bytes)
+
+    {:ok,
+     %{
+       "path" => canonical_path,
+       "relative_path" => Path.relative_to(canonical_path, canonical_root),
+       "source" => "disk",
+       "dirty" => false,
+       "version" => nil,
+       "start_line" => start_line,
+       "line_count" => kept_count,
+       "total_lines" => max(total_lines, 1),
+       "complete" => complete? and start_line + kept_count - 1 >= total_lines,
+       "content" => content
+     }}
+  rescue
+    File.Error -> {:error, :not_found}
+  end
+
+  @spec bound_lines_by_bytes([String.t()], pos_integer()) ::
+          {String.t(), non_neg_integer(), boolean()}
+  defp bound_lines_by_bytes(lines, max_bytes) do
+    {kept_rev, _bytes, complete?} =
+      Enum.reduce_while(lines, {[], 0, true}, fn line, {acc, used, _complete} ->
+        sep = if acc == [], do: 0, else: 1
+        needed = sep + byte_size(line)
+
+        if used + needed <= max_bytes do
+          {:cont, {[line | acc], used + needed, true}}
+        else
+          {:halt, {acc, used, false}}
+        end
+      end)
+
+    kept = Enum.reverse(kept_rev)
+    content = Enum.join(kept, "\n")
+
+    if kept == [] and lines != [] do
+      first = hd(lines)
+      {truncate_utf8(first, max_bytes), 1, false}
+    else
+      {content, length(kept), complete?}
+    end
+  end
+
+  # ── Tool 3: list_diagnostics (Layer 1, lock-free ETS) ────────────────────────
+
+  @spec list_diagnostics_off_mailbox(map(), String.t() | nil, GenServer.server()) ::
+          {:ok, map()} | {:error, error_code()}
+  defp list_diagnostics_off_mailbox(args, workspace_root, diag_server) do
+    case resolve_diagnostics_scope(args.path, workspace_root) do
+      {:ok, scope_kind, canonical_target, canonical_root} ->
+        diagnostics =
+          fetch_scoped_diagnostics(diag_server, scope_kind, canonical_target)
+          |> filter_by_severity(args.severity)
+
+        total = length(diagnostics)
+        bounded = Enum.take(diagnostics, args.limit)
+
+        {:ok,
+         %{
+           "workspace_root" => canonical_root,
+           "total" => total,
+           "truncated" => total > args.limit,
+           "diagnostics" => Enum.map(bounded, &format_diagnostic/1)
+         }}
+
+      {:error, _reason} = err ->
+        err
+    end
+  end
+
+  @spec resolve_diagnostics_scope(String.t() | nil, String.t() | nil) ::
+          {:ok, :file | :workspace, String.t(), String.t() | nil} | {:error, error_code()}
+  defp resolve_diagnostics_scope(nil, nil), do: {:error, :workspace_required}
+
+  defp resolve_diagnostics_scope(nil, workspace_root) when is_binary(workspace_root) do
+    case Root.canonical_path(workspace_root, allow_missing: false) do
+      {:ok, canonical_root} -> {:ok, :workspace, canonical_root, canonical_root}
+      {:error, _reason} -> {:error, :workspace_required}
+    end
+  end
+
+  defp resolve_diagnostics_scope(path, workspace_root) when is_binary(path) do
+    with {:ok, canonical_path, canonical_root} <- resolve_pinned_path(path, workspace_root) do
+      {:ok, :file, canonical_path, canonical_root}
+    end
+  end
+
+  @spec fetch_scoped_diagnostics(GenServer.server(), :file | :workspace, String.t()) ::
+          [{String.t(), Diagnostic.t()}]
+  defp fetch_scoped_diagnostics(diag_server, :file, canonical_path) do
+    uri = SyncServer.path_to_uri(canonical_path)
+
+    diag_server
+    |> Diagnostics.for_uri(uri)
+    |> Enum.map(fn diag -> {uri, diag} end)
+  end
+
+  defp fetch_scoped_diagnostics(diag_server, :workspace, canonical_root) do
+    prefix_uri =
+      canonical_root
+      |> SyncServer.path_to_uri()
+      |> String.trim_trailing("/")
+      |> Kernel.<>("/")
+
+    Diagnostics.all_for_uri_prefix(diag_server, prefix_uri)
+  end
+
+  @spec filter_by_severity([{String.t(), Diagnostic.t()}], Diagnostic.severity() | nil) ::
+          [{String.t(), Diagnostic.t()}]
+  defp filter_by_severity(items, nil), do: items
+
+  defp filter_by_severity(items, severity) do
+    Enum.filter(items, fn {_uri, %Diagnostic{severity: diag_sev}} -> diag_sev == severity end)
+  end
+
+  @spec format_diagnostic({String.t(), Diagnostic.t()}) :: map()
+  defp format_diagnostic({uri, %Diagnostic{} = diag}) do
+    %{
+      "path" => SyncServer.uri_to_path(uri),
+      "uri" => uri,
+      "severity" => Atom.to_string(diag.severity),
+      "message" => diag.message,
+      "source" => diag.source,
+      "code" => diag.code,
+      "range" => %{
+        "start_line" => diag.range.start_line + 1,
+        "start_column" => diag.range.start_col,
+        "end_line" => diag.range.end_line + 1,
+        "end_column" => diag.range.end_col
+      }
+    }
+  end
+
+  # ── Tool 4: get_messages (Layer 1, off Editor mailbox) ───────────────────────
+
+  @spec get_messages_off_mailbox(map(), pid() | nil) :: {:ok, map()} | {:error, error_code()}
+  defp get_messages_off_mailbox(_args, nil), do: {:error, :messages_unavailable}
+
+  defp get_messages_off_mailbox(args, pid) when is_pid(pid) do
+    total_lines = Buffer.line_count(pid)
+
+    {start_idx, requested_count} =
+      compute_messages_window(total_lines, args.since_line, args.limit, args.filter)
+
+    if requested_count == 0 or start_idx >= total_lines do
+      {:ok,
+       %{
+         "total_lines" => total_lines,
+         "next_since_line" => total_lines,
+         "has_more" => false,
+         "truncated_by_bytes" => false,
+         "lines" => []
+       }}
+    else
+      {content, selected_count, actual_total, _version, complete?} =
+        Buffer.content_on_lines_with_version(pid, start_idx, requested_count, @max_read_bytes)
+
+      raw_lines = split_buffer_lines(content, selected_count)
+      numbered = number_lines(raw_lines, start_idx + 1)
+      filtered = apply_message_filter(numbered, args.filter) |> Enum.take(args.limit)
+
+      last_line =
+        if selected_count > 0 do
+          start_idx + selected_count
+        else
+          min(start_idx, actual_total)
+        end
+
+      {:ok,
+       %{
+         "total_lines" => actual_total,
+         "next_since_line" => last_line,
+         "has_more" => last_line < actual_total or not complete?,
+         "truncated_by_bytes" => not complete?,
+         "lines" => filtered
+       }}
+    end
+  catch
+    :exit, _reason -> {:error, :messages_unavailable}
+  end
+
+  @spec compute_messages_window(
+          non_neg_integer(),
+          non_neg_integer() | nil,
+          pos_integer(),
+          String.t() | nil
+        ) :: {non_neg_integer(), non_neg_integer()}
+  defp compute_messages_window(total_lines, nil, limit, filter) do
+    window = if is_binary(filter) and filter != "", do: @max_messages_limit, else: limit
+    count = min(window, total_lines)
+    start_idx = max(total_lines - count, 0)
+    {start_idx, count}
+  end
+
+  defp compute_messages_window(total_lines, since_line, limit, filter)
+       when is_integer(since_line) do
+    window = if is_binary(filter) and filter != "", do: @max_messages_limit, else: limit
+    start_idx = min(since_line, total_lines)
+    count = min(window, max(total_lines - start_idx, 0))
+    {start_idx, count}
+  end
+
+  @spec split_buffer_lines(String.t(), non_neg_integer()) :: [String.t()]
+  defp split_buffer_lines(_content, 0), do: []
+
+  defp split_buffer_lines(content, selected_count) do
+    content
+    |> String.split("\n", parts: selected_count)
+    |> Enum.take(selected_count)
+  end
+
+  @spec number_lines([String.t()], pos_integer()) :: [map()]
+  defp number_lines(lines, first_line_number) do
+    lines
+    |> Enum.with_index(first_line_number)
+    |> Enum.map(fn {text, line_num} ->
+      %{"line" => line_num, "text" => text}
+    end)
+  end
+
+  @spec apply_message_filter([map()], String.t() | nil) :: [map()]
+  defp apply_message_filter(lines, nil), do: lines
+  defp apply_message_filter(lines, ""), do: lines
+
+  defp apply_message_filter(lines, filter) when is_binary(filter) do
+    needle = String.downcase(filter)
+
+    Enum.filter(lines, fn %{"text" => text} -> String.contains?(String.downcase(text), needle) end)
+  end
+
+  # ── Tool 5: open_location (serialized via MingaEditor + Control.Navigate) ───
+
+  @spec open_location_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp open_location_on_editor(args, ctx) do
+    with {:ok, canonical_path, _canonical_root} <-
+           resolve_pinned_path(args.path, ctx.identity.workspace_root),
+         :ok <- reject_sensitive_filename(args.path, canonical_path),
+         :ok <- ensure_openable_target(canonical_path) do
+      case GenServer.call(
+             ctx.editor,
+             {:mcp_open_location, ctx.identity.core_instance_id, canonical_path, args.line,
+              args.column, args.wait_for, args.require_presented},
+             @editor_call_timeout
+           ) do
+        {:ok, result} ->
+          {:ok, result}
+
+        {:wait_presented, ref, base_result} ->
+          await_presentation(ctx.editor, ref, base_result, args.timeout_ms)
+
+        {:error, reason} ->
+          {:error, normalize_navigation_error(reason)}
+      end
+    end
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec ensure_openable_target(String.t()) :: :ok | {:error, :not_found}
+  defp ensure_openable_target(canonical_path) do
+    if File.regular?(canonical_path) or match?({:ok, _}, Buffer.pid_for_file(canonical_path)) do
+      :ok
+    else
+      {:error, :not_found}
+    end
+  end
+
+  @spec await_presentation(pid(), reference(), map(), pos_integer()) :: {:ok, map()}
+  defp await_presentation(editor, ref, base_result, timeout_ms) do
+    receive do
+      {:mcp_presented, ^ref, observation} ->
+        {:ok, Map.merge(base_result, %{"status" => "presented", "presentation" => observation})}
+    after
+      timeout_ms ->
+        GenServer.cast(editor, {:mcp_cancel_presentation_wait, ref})
+        {:ok, Map.put(base_result, "status", "timeout")}
+    end
+  end
+
+  # ── Path Pinning & Sensitive File Guardrails ─────────────────────────────────
+
+  @spec resolve_pinned_path(String.t(), String.t() | nil) ::
+          {:ok, String.t(), String.t()} | {:error, error_code()}
+  defp resolve_pinned_path(_path, nil), do: {:error, :workspace_required}
+
+  defp resolve_pinned_path(path, workspace_root) when is_binary(workspace_root) do
+    with {:ok, canonical_root} <- Root.canonical_path(workspace_root, allow_missing: false),
+         expanded = expand_within_root(path, canonical_root),
+         {:ok, canonical_path} <- Root.canonical_path(expanded, allow_missing: true) do
+      if path_within_root?(canonical_path, canonical_root) do
+        {:ok, canonical_path, canonical_root}
+      else
+        {:error, :path_outside_workspace}
+      end
+    else
+      {:error, _reason} -> {:error, :workspace_required}
+    end
+  end
+
+  @spec expand_within_root(String.t(), String.t()) :: String.t()
+  defp expand_within_root(path, canonical_root) do
+    if Path.type(path) == :absolute do
+      Path.expand(path)
+    else
+      Path.expand(path, canonical_root)
+    end
+  end
+
+  @spec path_within_root?(String.t(), String.t()) :: boolean()
+  defp path_within_root?(canonical_path, canonical_root) do
+    canonical_path == canonical_root or
+      String.starts_with?(canonical_path, String.trim_trailing(canonical_root, "/") <> "/")
+  end
+
+  @spec reject_sensitive_filename(String.t(), String.t()) ::
+          :ok | {:error, :sensitive_path_denied}
+  defp reject_sensitive_filename(raw_path, canonical_path) do
+    if sensitive_basename?(Path.basename(raw_path)) or
+         sensitive_basename?(Path.basename(canonical_path)) do
+      {:error, :sensitive_path_denied}
+    else
+      :ok
+    end
+  end
+
+  @spec sensitive_basename?(String.t()) :: boolean()
+  defp sensitive_basename?(name) do
+    lower = String.downcase(name)
+
+    MapSet.member?(@sensitive_exact_names, lower) or
+      Enum.any?(@sensitive_prefixes, &String.starts_with?(lower, &1)) or
+      Enum.any?(@sensitive_extensions, &String.ends_with?(lower, &1))
+  end
+
+  # ── Schema Helpers ───────────────────────────────────────────────────────────
+
+  @spec allow_only_keys(map(), [String.t()]) :: :ok | {:error, :invalid_arguments}
+  defp allow_only_keys(args, allowed_keys) do
+    if Enum.all?(Map.keys(args), fn key -> is_binary(key) and key in allowed_keys end) do
+      :ok
+    else
+      {:error, :invalid_arguments}
+    end
+  end
+
+  @spec required_non_empty_string(map(), String.t()) ::
+          {:ok, String.t()} | {:error, :invalid_arguments}
+  defp required_non_empty_string(args, key) do
+    case Map.fetch(args, key) do
+      {:ok, value} when is_binary(value) and value != "" -> {:ok, value}
+      _other -> {:error, :invalid_arguments}
+    end
+  end
+
+  @spec optional_non_empty_string(map(), String.t()) ::
+          {:ok, String.t() | nil} | {:error, :invalid_arguments}
+  defp optional_non_empty_string(args, key) do
+    case Map.fetch(args, key) do
+      :error -> {:ok, nil}
+      {:ok, value} when is_binary(value) and value != "" -> {:ok, value}
+      _other -> {:error, :invalid_arguments}
+    end
+  end
+
+  @spec optional_string(map(), String.t()) ::
+          {:ok, String.t() | nil} | {:error, :invalid_arguments}
+  defp optional_string(args, key) do
+    case Map.fetch(args, key) do
+      :error -> {:ok, nil}
+      {:ok, value} when is_binary(value) -> {:ok, value}
+      _other -> {:error, :invalid_arguments}
+    end
+  end
+
+  @spec required_int_min(map(), String.t(), integer()) ::
+          {:ok, integer()} | {:error, :invalid_arguments}
+  defp required_int_min(args, key, min_val) do
+    case Map.fetch(args, key) do
+      {:ok, value} when is_integer(value) and value >= min_val -> {:ok, value}
+      _other -> {:error, :invalid_arguments}
+    end
+  end
+
+  @spec optional_int_min(map(), String.t(), integer(), integer() | nil) ::
+          {:ok, integer() | nil} | {:error, :invalid_arguments}
+  defp optional_int_min(args, key, min_val, default) do
+    case Map.fetch(args, key) do
+      :error -> {:ok, default}
+      {:ok, value} when is_integer(value) and value >= min_val -> {:ok, value}
+      _other -> {:error, :invalid_arguments}
+    end
+  end
+
+  @spec optional_int_range(map(), String.t(), integer(), integer(), integer()) ::
+          {:ok, integer()} | {:error, :invalid_arguments}
+  defp optional_int_range(args, key, min_val, max_val, default) do
+    case Map.fetch(args, key) do
+      :error ->
+        {:ok, default}
+
+      {:ok, value} when is_integer(value) and value >= min_val and value <= max_val ->
+        {:ok, value}
+
+      _other ->
+        {:error, :invalid_arguments}
+    end
+  end
+
+  @spec optional_enum(map(), String.t(), %{String.t() => atom()}, atom() | nil) ::
+          {:ok, atom() | nil} | {:error, :invalid_arguments}
+  defp optional_enum(args, key, mapping, default \\ nil) do
+    case Map.fetch(args, key) do
+      :error ->
+        {:ok, default}
+
+      {:ok, value} when is_binary(value) ->
+        case Map.fetch(mapping, value) do
+          {:ok, atom} -> {:ok, atom}
+          :error -> {:error, :invalid_arguments}
+        end
+
+      _other ->
+        {:error, :invalid_arguments}
+    end
+  end
+
+  @spec optional_boolean(map(), String.t(), boolean()) ::
+          {:ok, boolean()} | {:error, :invalid_arguments}
+  defp optional_boolean(args, key, default) do
+    case Map.fetch(args, key) do
+      :error -> {:ok, default}
+      {:ok, value} when is_boolean(value) -> {:ok, value}
+      _other -> {:error, :invalid_arguments}
+    end
+  end
+
+  @spec normalize_inspect_error({:ok, map()} | {:error, atom()}) ::
+          {:ok, map()} | {:error, error_code()}
+  defp normalize_inspect_error({:ok, result}), do: {:ok, result}
+  defp normalize_inspect_error({:error, _reason}), do: {:error, :invalid_arguments}
+
+  @spec normalize_navigation_error(atom()) :: error_code()
+  defp normalize_navigation_error(code)
+       when code in [
+              :unsupported_capability,
+              :line_out_of_range,
+              :column_out_of_range,
+              :column_not_boundary,
+              :buffer_unavailable,
+              :not_found
+            ],
+       do: code
+
+  defp normalize_navigation_error(_other), do: :navigation_failed
+
+  @spec truncate_utf8(String.t(), non_neg_integer()) :: String.t()
+  defp truncate_utf8(text, max_bytes) when byte_size(text) <= max_bytes, do: text
+
+  defp truncate_utf8(text, max_bytes) do
+    candidate = binary_part(text, 0, max_bytes)
+
+    if String.valid?(candidate) do
+      candidate
+    else
+      trim_incomplete_utf8(candidate)
+    end
+  end
+
+  @spec trim_incomplete_utf8(binary()) :: String.t()
+  defp trim_incomplete_utf8(<<>>), do: ""
+
+  defp trim_incomplete_utf8(bin) do
+    trimmed = binary_part(bin, 0, byte_size(bin) - 1)
+    if String.valid?(trimmed), do: trimmed, else: trim_incomplete_utf8(trimmed)
+  end
+end

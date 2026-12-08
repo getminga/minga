@@ -748,6 +748,33 @@ defmodule Minga.CLITest do
     end
   end
 
+  describe "--mcp-server" do
+    test "parses =value and space-separated values" do
+      assert {:open, nil, %{mcp_server: :read_only}} =
+               CLI.parse_args(["--mcp-server=read_only"])
+
+      assert {:open, nil, %{mcp_server: :sessions}} =
+               CLI.parse_args(["--mcp-server", "sessions"])
+
+      assert {:open, nil, %{mcp_server: :off}} =
+               CLI.parse_args(["--mcp-server=off"])
+
+      assert {:open, "foo.ex", %{mcp_server: :read_only}} =
+               CLI.parse_args(["--mcp-server", "read_only", "foo.ex"])
+    end
+
+    test "rejects invalid --mcp-server modes" do
+      assert {:error, msg} = CLI.parse_args(["--mcp-server=bogus"])
+      assert msg =~ "--mcp-server"
+    end
+
+    test "effective_mcp_server/2 is always :off in --minimal mode" do
+      assert CLI.effective_mcp_server(true, ["--mcp-server=read_only", "--minimal"]) == :off
+      assert CLI.effective_mcp_server(false, ["--mcp-server=read_only"]) == :read_only
+      assert CLI.effective_mcp_server(false, ["--mcp-server", "sessions"]) == :sessions
+    end
+  end
+
   defp canonical_path(path) do
     path
     |> Path.expand()

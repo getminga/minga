@@ -37,8 +37,10 @@ defmodule MingaEditor.Supervisor do
   @typedoc "Options for starting the editor supervisor."
   @type start_opt ::
           {:name, GenServer.name()}
+          | {:mode, :interactive | :headless_mcp}
           | {:backend, MingaEditor.Frontend.Manager.backend()}
           | {:task_mcp, Minga.CLI.task_mcp_launch() | nil}
+          | {:mcp_server, Minga.CLI.mcp_server_mode() | :from_config | nil}
 
   @spec start_link([start_opt()]) :: Supervisor.on_start()
   def start_link(opts \\ []) do
@@ -50,17 +52,47 @@ defmodule MingaEditor.Supervisor do
   @spec init(keyword()) :: {:ok, {Supervisor.sup_flags(), [Supervisor.child_spec()]}}
   def init(opts) do
     Minga.Telemetry.StartupTimer.mark(:editor_supervisor_init)
-    backend = Keyword.get(opts, :backend, :tui)
+    init_for_mode(Keyword.get(opts, :mode, :interactive), opts)
+  end
 
-    opts = frontend_options(backend, Resolve.renderer_path(backend))
+  @spec init_for_mode(:interactive | :headless_mcp, keyword()) ::
+          {:ok, {Supervisor.sup_flags(), [Supervisor.child_spec()]}}
+  defp init_for_mode(:headless_mcp, opts) do
+    children = [
+      {MingaEditor.GenerationSupervisor,
+       [
+         mcp_server: Keyword.get(opts, :mcp_server, :from_config),
+         editor:
+           {MingaEditor,
+            [
+              backend: :headless,
+              redirect_console: false,
+              swap_dir: Minga.Session.swap_dir(),
+              session_dir: Path.dirname(Minga.Session.session_file())
+            ]}
+       ]}
+    ]
+
+    Supervisor.init(children, strategy: :one_for_one)
+  end
+
+  defp init_for_mode(:interactive, opts) do
+    backend = Keyword.get(opts, :backend, :tui)
+    frontend_opts = frontend_options(backend, Resolve.renderer_path(backend))
 
     children =
       [
         Minga.Parser.Pool,
-        {Manager, opts}
+        {Manager, frontend_opts}
       ]
       |> Enum.concat(renderer_children())
-      |> Enum.concat(generation_children(backend, Keyword.get(opts, :task_mcp)))
+      |> Enum.concat(
+        generation_children(
+          backend,
+          Keyword.get(opts, :task_mcp),
+          Keyword.get(opts, :mcp_server)
+        )
+      )
       |> Enum.concat(native_ipc_children(backend))
 
     Supervisor.init(children, strategy: :rest_for_one)
@@ -83,14 +115,16 @@ defmodule MingaEditor.Supervisor do
 
   @spec generation_children(
           MingaEditor.Frontend.Manager.backend(),
-          Minga.CLI.task_mcp_launch() | nil
+          Minga.CLI.task_mcp_launch() | nil,
+          Minga.CLI.mcp_server_mode() | nil
         ) ::
           [{module(), keyword()}]
-  defp generation_children(backend, task_mcp) do
+  defp generation_children(backend, task_mcp, mcp_server) do
     [
       {MingaEditor.GenerationSupervisor,
        [
          task_mcp: task_mcp,
+         mcp_server: mcp_server,
          editor:
            {MingaEditor,
             [

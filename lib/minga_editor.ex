@@ -52,7 +52,12 @@ defmodule MingaEditor do
   alias MingaEditor.NativeIPC.Server, as: NativeIPCServer
   alias MingaEditor.UI.Picker.MatchEffect
   alias MingaEditor.PresentationTarget
+  alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Protocol, as: FrontendProtocol
+  alias MingaEditor.Control
+  alias MingaEditor.Control.Command, as: ControlCommand
+  alias MingaEditor.Control.Navigate, as: ControlNavigate
+  alias MingaEditor.MCP.Tools, as: MCPTools
   alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Renderer
   alias MingaEditor.SemanticTokenSync
@@ -115,6 +120,7 @@ defmodule MingaEditor do
 
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Mouse, as: MouseState
+  alias MingaEditor.State.Windows
 
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
@@ -594,6 +600,41 @@ defmodule MingaEditor do
     handle_native_navigation(state, identity, command, receipt, receipt_server)
   end
 
+  def handle_call(:mcp_runtime_info, _from, state) do
+    info = %{
+      workspace_root: MCPTools.resolve_workspace_root(state),
+      platform: state.frontend.capabilities.platform,
+      backend: state.frontend.backend
+    }
+
+    {:reply, {:ok, info}, state}
+  end
+
+  def handle_call({:mcp_get_context, scope_id, continuation, choice_limit}, _from, state) do
+    {:reply, MCPTools.build_context(state, scope_id, continuation, choice_limit), state}
+  end
+
+  def handle_call(
+        {:mcp_open_location, scope_id, canonical_path, line, column, wait_for, require_presented},
+        {caller_pid, _tag},
+        state
+      ) do
+    if require_presented and
+         not Capabilities.supports_presented_wait?(state.frontend.capabilities) do
+      {:reply, {:error, :unsupported_capability}, state}
+    else
+      handle_mcp_open_location(
+        state,
+        caller_pid,
+        scope_id,
+        canonical_path,
+        line,
+        column,
+        wait_for
+      )
+    end
+  end
+
   def handle_call(
         {:open_wait, path, editor_mode?, request_id, waiter, wait_tracker},
         _from,
@@ -888,6 +929,151 @@ defmodule MingaEditor do
     end
   end
 
+  @spec handle_mcp_open_location(
+          state(),
+          pid(),
+          String.t(),
+          String.t(),
+          pos_integer(),
+          non_neg_integer(),
+          :applied | :presented
+        ) :: {:reply, term(), state()}
+  defp handle_mcp_open_location(
+         state,
+         caller_pid,
+         scope_id,
+         canonical_path,
+         line,
+         column,
+         wait_for
+       ) do
+    with {:ok, opened_state, buffer_pid, _status} <-
+           BufferRegistry.open_or_activate_path(state, canonical_path, existing_target: :tab),
+         {:ok, command} <-
+           build_mcp_goto_command(opened_state, scope_id, buffer_pid, line, column),
+         {:ok, navigated_state, _apply_result} <-
+           ControlNavigate.apply(opened_state, scope_id, command) do
+      finish_mcp_open_location(
+        navigated_state,
+        caller_pid,
+        canonical_path,
+        buffer_pid,
+        column,
+        wait_for
+      )
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec build_mcp_goto_command(state(), String.t(), pid(), pos_integer(), non_neg_integer()) ::
+          {:ok, ControlCommand.t()} | {:error, atom()}
+  defp build_mcp_goto_command(state, scope_id, buffer_pid, line, column) do
+    tab_bar = Control.tab_bar(state)
+    tab_id = Control.active_tab_id(tab_bar)
+
+    if is_integer(tab_id) do
+      case fetch_pane_for_buffer(state, buffer_pid) do
+        {:ok, pane_id, window} ->
+          {:ok,
+           %ControlCommand{
+             kind: :goto_location,
+             target_token: Control.pane_token(scope_id, tab_id, window),
+             tab_id: tab_id,
+             pane_id: pane_id,
+             buffer_id: Control.buffer_id(scope_id, buffer_pid),
+             buffer_revision: Buffer.version(buffer_pid),
+             line: line,
+             column: column
+           }}
+
+        {:error, _reason} = error ->
+          error
+      end
+    else
+      {:error, :tab_not_found}
+    end
+  catch
+    :exit, _reason -> {:error, :buffer_unavailable}
+  end
+
+  @spec fetch_pane_for_buffer(state(), pid()) ::
+          {:ok, pos_integer(), Window.t()} | {:error, atom()}
+  defp fetch_pane_for_buffer(state, buffer_pid) do
+    case Windows.find_by_buffer(state.workspace.windows, buffer_pid) do
+      {pane_id, %Window{} = window} ->
+        {:ok, pane_id, window}
+
+      nil ->
+        case Windows.fetch(state.workspace.windows, state.workspace.windows.active) do
+          {:ok, %Window{} = window} -> {:ok, window.id, window}
+          :error -> {:error, :pane_not_found}
+        end
+    end
+  end
+
+  @spec finish_mcp_open_location(
+          state(),
+          pid(),
+          String.t(),
+          pid(),
+          non_neg_integer(),
+          :applied | :presented
+        ) :: {:reply, term(), state()}
+  defp finish_mcp_open_location(state, caller_pid, canonical_path, buffer_pid, column, wait_for) do
+    {new_line, byte_col} = Buffer.cursor(buffer_pid)
+    version = Buffer.version(buffer_pid)
+
+    base_result = %{
+      "path" => canonical_path,
+      "line" => new_line + 1,
+      "column" => column,
+      "byte_column" => byte_col,
+      "buffer_version" => version
+    }
+
+    if wait_for == :presented do
+      if Capabilities.supports_presented_wait?(state.frontend.capabilities) do
+        register_and_wait_presented(state, caller_pid, base_result)
+      else
+        {:reply, {:ok, Map.put(base_result, "status", "unsupported")},
+         Renderer.render_or_async(state)}
+      end
+    else
+      {:reply, {:ok, Map.put(base_result, "status", "applied")}, Renderer.render_or_async(state)}
+    end
+  catch
+    :exit, _reason -> {:reply, {:error, :buffer_unavailable}, state}
+  end
+
+  @spec register_and_wait_presented(state(), pid(), map()) :: {:reply, term(), state()}
+  defp register_and_wait_presented(state, caller_pid, base_result) do
+    revision =
+      MingaEditor.State.RenderCorrelation.latest_intent_revision(state.render.render_correlation) +
+        1
+
+    case PresentationTarget.from_editor_state(state) do
+      %PresentationTarget{} = target ->
+        ref = make_ref()
+
+        next_state =
+          EditorState.register_presentation_waiter(
+            state,
+            ref,
+            caller_pid,
+            target.token,
+            target.window_id,
+            revision
+          )
+
+        {:reply, {:wait_presented, ref, base_result}, Renderer.render_or_async(next_state)}
+
+      nil ->
+        {:reply, {:ok, Map.put(base_result, "status", "unsupported")},
+         Renderer.render_or_async(state)}
+    end
+  end
+
   @spec handle_open_wait(
           state(),
           String.t(),
@@ -993,6 +1179,10 @@ defmodule MingaEditor do
     {:noreply, state}
   end
 
+  def handle_cast({:mcp_cancel_presentation_wait, ref}, state) when is_reference(ref) do
+    {:noreply, EditorState.cancel_presentation_waiter(state, ref)}
+  end
+
   @impl true
   @spec handle_info(term(), state()) :: {:noreply, state()}
   # A native clipboard read may outlive the input event that requested it.
@@ -1041,7 +1231,11 @@ defmodule MingaEditor do
     state = Input.CUA.SpaceLeader.clear_held_space(state)
 
     # Query capabilities from the frontend (may have been sent in extended ready).
-    caps = Startup.fetch_capabilities(state.frontend.port_manager)
+    caps =
+      state.frontend.port_manager
+      |> Startup.fetch_capabilities()
+      |> Capabilities.with_backend(state.frontend.backend)
+
     Startup.apply_gui_defaults(caps, state.interaction.options_server)
 
     # The frontend already floored content pixels into rows-that-fit at the
@@ -1385,7 +1579,16 @@ defmodule MingaEditor do
     frontend =
       MingaEditor.State.Frontend.observe_native_presentation(state.frontend, observation)
 
-    {:noreply, %{state | frontend: frontend}}
+    {matched_waiters, state} =
+      EditorState.take_matching_presentation_waiters(%{state | frontend: frontend}, observation)
+
+    obs_map = NativePresentationObservation.to_map(observation)
+
+    for {ref, pid} <- matched_waiters do
+      send(pid, {:mcp_presented, ref, obs_map})
+    end
+
+    {:noreply, state}
   end
 
   def handle_info(
@@ -1681,6 +1884,20 @@ defmodule MingaEditor do
     {:noreply, state |> MessageLog.append_to_store(message, :info) |> schedule_render(16)}
   end
 
+  def handle_info({:mcp_server_started, pid, mode}, state)
+      when is_pid(pid) and mode in [:read_only, :sessions] do
+    monitor = Process.monitor(pid)
+    {:noreply, state |> EditorState.accept_mcp_server(pid, monitor, mode) |> schedule_render(16)}
+  end
+
+  def handle_info({:mcp_server_stopped, pid}, %{session: %{mcp_server: %{pid: pid}}} = state) do
+    {:noreply, state |> EditorState.clear_mcp_server() |> schedule_render(16)}
+  end
+
+  def handle_info({:mcp_server_stopped, _pid}, state) do
+    {:noreply, state}
+  end
+
   def handle_info({:agent_session_start_timeout, token}, state) do
     {:noreply, state |> SessionStart.timeout(token) |> schedule_render(16)}
   end
@@ -1786,6 +2003,13 @@ defmodule MingaEditor do
   def handle_info(:agent_spinner_tick, state) do
     state = MingaEditor.Agent.SessionEventWorkflow.spinner_tick(state)
     {:noreply, state}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, pid, _reason},
+        %{session: %{mcp_server: %{pid: pid, monitor: ref}}} = state
+      ) do
+    {:noreply, state |> EditorState.clear_mcp_server() |> schedule_render(16)}
   end
 
   # Process died. Check buffer monitors and git remote tasks.

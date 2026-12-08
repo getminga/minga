@@ -408,4 +408,19 @@ defmodule Minga.Config.OptionsTest do
              ]
     end
   end
+
+  describe "mcp_server option" do
+    test "defaults to :off and validates enum values", %{server: s} do
+      assert Options.default(:mcp_server) == :off
+      assert Options.get(s, :mcp_server) == :off
+      assert {:ok, :read_only} = Options.set(s, :mcp_server, :read_only)
+      assert {:ok, :sessions} = Options.set(s, :mcp_server, :sessions)
+      assert {:ok, :off} = Options.set(s, :mcp_server, :off)
+      assert {:error, _msg} = Options.set(s, :mcp_server, :invalid_mode)
+    end
+
+    test "default modeline_left_segments includes :mcp" do
+      assert :mcp in Options.default(:modeline_left_segments)
+    end
+  end
 end
