@@ -992,6 +992,44 @@ With `usage: :tokens`, the counts in your `{:usage, usage}` event appear in Ming
 
 ---
 
+## Agent providers
+
+Use a model route when Minga should own the agent loop, tools, approvals, and history. Use an agent provider when an external harness (such as an Agent Client Protocol server like `agy acp`) owns its own loop and tools and translates its events into `MingaAgent.Event` structs.
+
+Register your `MingaAgent.Provider` implementation from `init/1` with `Minga.Extension.Providers.register/2`:
+
+```elixir
+defmodule MyAcpExtension do
+  use Minga.Extension
+
+  @impl true
+  def name, do: :my_acp
+
+  @impl true
+  def description, do: "External ACP agent provider"
+
+  @impl true
+  def version, do: "0.1.0"
+
+  @impl true
+  def init(_config) do
+    {:ok, reporter} =
+      Minga.Extension.Providers.register(
+        id: "my_acp",
+        module: MyAcpExtension.Provider,
+        display_name: "My ACP Agent"
+      )
+
+    :ok = Minga.Extension.Providers.report_status(reporter, {:ready, "signed in"})
+    {:ok, %{reporter: reporter}}
+  end
+end
+```
+
+Registered external providers appear in `/model` under their own section with their display name and last reported readiness. Selecting a ready provider switches the idle session to that provider; selecting an unavailable provider (`{:unavailable, reason, remedy}`) shows the remedy message and leaves the current model unchanged. When your extension stops or is unloaded, Minga removes its provider from `/model` and stops any active provider processes owned by that extension.
+
+---
+
 ## Editor Utilities
 
 ```elixir

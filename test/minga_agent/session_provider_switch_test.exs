@@ -1,0 +1,348 @@
+defmodule MingaAgent.SessionProviderSwitchTest do
+  use ExUnit.Case, async: true
+
+  alias Minga.Extension.CodeLease
+  alias Minga.Extension.ContributionCleanup
+  alias MingaAgent.Event
+  alias MingaAgent.ProviderRegistry
+  alias MingaAgent.Session
+  alias MingaAgent.Session.ConnectionSnapshot
+  alias MingaAgent.Session.ProviderLifecycle
+  alias MingaEditor.Agent.UIState
+  alias MingaEditor.Agent.UIState.Panel
+
+  defmodule StubExternalProvider do
+    @behaviour MingaAgent.Provider
+    use GenServer
+
+    @impl MingaAgent.Provider
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl MingaAgent.Provider
+    def send_prompt(pid, request), do: GenServer.call(pid, {:send_prompt, request})
+
+    @impl MingaAgent.Provider
+    def abort(pid, request_id), do: GenServer.call(pid, {:abort, request_id})
+
+    @impl MingaAgent.Provider
+    def new_session(pid), do: GenServer.call(pid, :new_session)
+
+    @impl MingaAgent.Provider
+    def get_state(pid), do: GenServer.call(pid, :get_state)
+
+    @impl GenServer
+    def init(opts) do
+      subscriber = Keyword.fetch!(opts, :subscriber)
+      {:ok, %{subscriber: subscriber, pending_approval: nil}}
+    end
+
+    @impl GenServer
+    def handle_call({:send_prompt, request}, _from, state) do
+      sub = state.subscriber
+      req_id = request.request_id
+
+      auth_error? =
+        Enum.any?(request.messages, fn
+          %{role: :user, content: content} ->
+            String.contains?(
+              inspect(content, limit: :infinity, printable_limit: :infinity),
+              "AUTH_ERROR"
+            )
+
+          _other ->
+            false
+        end)
+
+      if auth_error? do
+        send(sub, {:agent_provider_event, req_id, %Event.AgentStart{}})
+
+        send(
+          sub,
+          {:agent_provider_event, req_id,
+           %Event.Error{
+             kind: :auth_failed,
+             message: "Antigravity CLI is not signed in. Run: agy",
+             provider: "agy_acp"
+           }}
+        )
+
+        send(sub, {:agent_provider_event, req_id, %Event.AgentEnd{usage: nil}})
+        {:reply, :ok, state}
+      else
+        send(sub, {:agent_provider_event, req_id, %Event.AgentStart{}})
+        send(sub, {:agent_provider_event, req_id, %Event.ThinkingDelta{delta: "planning"}})
+        send(sub, {:agent_provider_event, req_id, %Event.TextDelta{delta: "Working on it. "}})
+
+        send(
+          sub,
+          {:agent_provider_event, req_id,
+           %Event.ToolStart{tool_call_id: "call_1", name: "shell", args: %{"cmd" => "echo hi"}}}
+        )
+
+        send(
+          sub,
+          {:agent_provider_event, req_id,
+           %Event.ToolApproval{
+             tool_call_id: "call_1",
+             name: "shell",
+             args: %{"cmd" => "echo hi"},
+             reply_to: self()
+           }}
+        )
+
+        {:reply, :ok, %{state | pending_approval: {req_id, "call_1"}}}
+      end
+    end
+
+    def handle_call({:abort, _request_id}, _from, state), do: {:reply, :ok, state}
+    def handle_call(:new_session, _from, state), do: {:reply, :ok, state}
+
+    def handle_call(:get_state, _from, state) do
+      {:reply,
+       {:ok,
+        %{
+          model: %{id: "agy-default", name: "Antigravity (ACP)", provider: "agy_acp"},
+          is_streaming: false,
+          token_usage: nil
+        }}, state}
+    end
+
+    @impl GenServer
+    def handle_info(
+          {:tool_approval_response, "call_1", decision},
+          %{pending_approval: {req_id, "call_1"}} = state
+        ) do
+      sub = state.subscriber
+
+      send(
+        sub,
+        {:agent_provider_event, req_id,
+         %Event.ToolEnd{
+           tool_call_id: "call_1",
+           name: "shell",
+           outcome: :complete,
+           result: "decision=#{decision}",
+           is_error: false
+         }}
+      )
+
+      send(sub, {:agent_provider_event, req_id, %Event.TextDelta{delta: "Done."}})
+      send(sub, {:agent_provider_event, req_id, %Event.AgentEnd{usage: nil}})
+      {:noreply, %{state | pending_approval: nil}}
+    end
+
+    def handle_info(_msg, state), do: {:noreply, state}
+  end
+
+  setup do
+    events = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
+    registry = Module.concat(__MODULE__, "Registry#{System.unique_integer([:positive])}")
+
+    start_supervised!({Registry, keys: :duplicate, name: events})
+
+    start_supervised!(%{
+      id: registry,
+      start: {ProviderRegistry, :start_link, [[name: registry, events: events]]}
+    })
+
+    {:ok, reporter} =
+      ProviderRegistry.register_with_reporter(registry,
+        id: "agy_acp",
+        source: :config,
+        module: StubExternalProvider,
+        display_name: "Antigravity (ACP)"
+      )
+
+    :ok = ProviderRegistry.report_status(registry, reporter, {:ready, "user@example.com"})
+
+    {:ok, session} =
+      start_supervised(
+        {Session,
+         id: "switch-test-#{System.unique_integer([:positive])}",
+         provider_registry: registry,
+         events_registry: events,
+         provider_opts: [credential_opts: [env: %{"OPENAI_API_KEY" => "sk-test-switch-back"}]],
+         persist?: false,
+         start_job_owner?: false,
+         hooks_enabled?: false,
+         credentials_configured_fn: fn -> false end,
+         credentials_snapshot_fn: fn ->
+           MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil)
+         end}
+      )
+
+    :ok = Session.subscribe(session)
+
+    {:ok, session: session, registry: registry, reporter: reporter, events: events}
+  end
+
+  test "switches to an external provider, streams events, and round-trips tool approval", %{
+    session: session
+  } do
+    assert :ok = Session.set_provider(session, "agy_acp")
+    provider_pid = active_provider_pid(session)
+    assert is_pid(provider_pid) and Process.alive?(provider_pid)
+
+    assert :ok = Session.send_prompt(session, "Run echo")
+
+    assert_receive {:agent_event, ^session, {:approval_pending, approval}}, 2_000
+    assert approval.name == "shell"
+
+    assert :ok = Session.respond_to_approval(session, approval.target, :approve)
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %Event.ToolEnd{result: "decision=approve"}}},
+                   2_000
+
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}, 2_000
+  end
+
+  test "switches from an external provider back to a native model cleanly", %{
+    session: session,
+    registry: registry
+  } do
+    :ok = MingaAgent.ProviderPacks.Native.register(registry)
+    assert :ok = Session.set_provider(session, "agy_acp")
+    provider_pid = active_provider_pid(session)
+    ref = Process.monitor(provider_pid)
+
+    assert :ok = Session.set_model(session, "openai:gpt-4o")
+    assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}, 2_000
+    assert :sys.get_state(session).provider.id == "native"
+  end
+
+  test "rejects switching to an unavailable provider with its remedy message", %{
+    session: session,
+    registry: registry,
+    reporter: reporter
+  } do
+    :ok =
+      ProviderRegistry.report_status(
+        registry,
+        reporter,
+        {:unavailable, :not_signed_in, "Run: agy to sign in."}
+      )
+
+    assert {:error, "Run: agy to sign in."} = Session.set_provider(session, "agy_acp")
+  end
+
+  test "unloading a provider's source terminates the active external provider process", %{
+    session: session,
+    registry: registry
+  } do
+    assert :ok = Session.set_provider(session, "agy_acp")
+    provider_pid = active_provider_pid(session)
+    ref = Process.monitor(provider_pid)
+
+    assert :ok = ProviderRegistry.unregister_source(registry, :config)
+    assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}, 2_000
+  end
+
+  test "rejects switching to reserved native id via set_provider", %{session: session} do
+    assert {:error, "Use /model to choose a native model."} =
+             Session.set_provider(session, "native")
+  end
+
+  test "list_skills returns empty lists instead of crashing on an external provider", %{
+    session: session
+  } do
+    assert :ok = Session.set_provider(session, "agy_acp")
+    assert {:ok, [], []} = Session.list_skills(session)
+  end
+
+  test "projects external provider display name into UIState.Panel and clears it on unload", %{
+    session: session,
+    registry: registry
+  } do
+    assert :ok = Session.set_provider(session, "agy_acp")
+
+    snapshot = :sys.get_state(session).connection.published
+    assert snapshot.provider_id == "agy_acp"
+    assert snapshot.provider_display_name == "Antigravity (ACP)"
+
+    ui = UIState.new() |> UIState.project_connection(snapshot)
+    assert Panel.configured_model?(ui.panel)
+    assert Panel.model_label(ui.panel) == "Antigravity (ACP)"
+
+    assert :ok = ProviderRegistry.unregister_source(registry, :config)
+
+    unloaded_snapshot = :sys.get_state(session).connection.published
+    assert ConnectionSnapshot.status(unloaded_snapshot) == :unconfigured
+    unloaded_ui = UIState.project_connection(ui, unloaded_snapshot)
+    refute Panel.configured_model?(unloaded_ui.panel)
+  end
+
+  test "unloading an active extension provider mid-approval drains CodeLease and unblocks switching",
+       %{
+         events: events,
+         registry: registry
+       } do
+    source = {:extension, :acp_drain_test}
+
+    {:ok, lease_server} =
+      start_supervised(
+        {CodeLease, name: Module.concat(__MODULE__, "Lease#{System.unique_integer([:positive])}")}
+      )
+
+    :ok = CodeLease.activate_source(source, [StubExternalProvider], server: lease_server)
+
+    {:ok, reporter} =
+      ProviderRegistry.register_with_reporter(registry,
+        id: "acp_drain",
+        source: source,
+        module: StubExternalProvider,
+        display_name: "Drain ACP"
+      )
+
+    :ok = ProviderRegistry.report_status(registry, reporter, {:ready, "signed in"})
+
+    {:ok, session} =
+      start_supervised(
+        {Session,
+         id: "drain-test-#{System.unique_integer([:positive])}",
+         provider_registry: registry,
+         events_registry: events,
+         provider_opts: [credential_opts: [env: %{"OPENAI_API_KEY" => "sk-test-drain"}]],
+         persist?: false,
+         start_job_owner?: false,
+         hooks_enabled?: false,
+         credentials_configured_fn: fn -> false end,
+         credentials_snapshot_fn: fn ->
+           MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil)
+         end}
+      )
+
+    :ok = Session.subscribe(session)
+    assert :ok = Session.set_provider(session, "acp_drain")
+    provider_pid = active_provider_pid(session)
+    ref = Process.monitor(provider_pid)
+
+    assert :ok = Session.send_prompt(session, "Run echo")
+    assert_receive {:agent_event, ^session, {:approval_pending, _approval}}, 2_000
+
+    # Simulate QuiescenceTransition unregistering the provider before CodeLease drains:
+    assert :ok = ProviderRegistry.unregister_source(registry, source)
+    assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}, 2_000
+
+    # Session is unwedged and ready to switch immediately.
+    :ok = MingaAgent.ProviderPacks.Native.register(registry)
+    assert :ok = Session.set_model(session, "openai:gpt-4o")
+    assert :sys.get_state(session).provider.id == "native"
+    _ = ContributionCleanup
+  end
+
+  test "passes through structured auth_failed messages from external providers verbatim", %{
+    session: session
+  } do
+    assert :ok = Session.set_provider(session, "agy_acp")
+    assert :ok = Session.send_prompt(session, "AUTH_ERROR")
+
+    assert_receive {:agent_event, ^session,
+                    {:error, "Antigravity CLI is not signed in. Run: agy"}},
+                   2_000
+  end
+
+  defp active_provider_pid(session) do
+    session |> :sys.get_state() |> Map.fetch!(:provider) |> ProviderLifecycle.pid()
+  end
+end
