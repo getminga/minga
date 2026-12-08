@@ -147,6 +147,8 @@ defmodule Minga.Command.Parser do
           | {:mcp_stop, []}
           | {:mcp_setup, []}
           | {:mcp_doctor, []}
+          | {:remote_messages, []}
+          | {:remote_messages, [String.t()]}
           | {:unknown, String.t()}
 
   @typedoc "Flags for :%s substitution."
@@ -314,6 +316,15 @@ defmodule Minga.Command.Parser do
   defp do_parse("mcp-stop"), do: {:mcp_stop, []}
   defp do_parse("mcp-setup"), do: {:mcp_setup, []}
   defp do_parse("mcp-doctor"), do: {:mcp_doctor, []}
+  defp do_parse("remote-messages"), do: {:remote_messages, []}
+
+  defp do_parse("remote-messages " <> host) do
+    case String.trim(host) do
+      "" -> {:remote_messages, []}
+      trimmed -> {:remote_messages, [trimmed]}
+    end
+  end
+
   defp do_parse("agent-new"), do: {:agent_new_session, []}
   defp do_parse("Minga keep"), do: {:minga_review, :current_line, :keep}
   defp do_parse("Minga reject"), do: {:minga_review, :current_line, :reject}

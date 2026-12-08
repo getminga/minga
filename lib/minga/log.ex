@@ -106,7 +106,8 @@ defmodule Minga.Log do
   @doc "Publishes a user-visible lifecycle message independently of Logger and subsystem filters."
   @spec message(level(), subsystem(), String.t()) :: :ok
   def message(level, subsystem, message) when is_binary(message) do
-    Minga.LoggerHandler.publish(message_event(level, subsystem, message, nil))
+    event = %{message_event(level, subsystem, message, nil) | lifecycle?: true}
+    Minga.LoggerHandler.publish(event)
     write_logger(level, subsystem, message, nil, minga_message_published: true)
   end
 

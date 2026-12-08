@@ -414,6 +414,7 @@ defmodule MingaEditor do
     EventBus.subscribe(:background_subagent_started, events_registry)
     EventBus.subscribe(:node_connected, events_registry)
     EventBus.subscribe(:node_disconnected, events_registry)
+    EventBus.subscribe(:node_upgrade_required, events_registry)
     EventBus.subscribe(:load_user_themes, events_registry)
     EventBus.subscribe(:option_changed, events_registry)
     EventBus.subscribe(:extension_updates_available, events_registry)
@@ -440,7 +441,12 @@ defmodule MingaEditor do
       Process.send_after(self(), :evict_parser_trees, HighlightSync.eviction_check_interval_ms())
     end
 
-    state = state |> Startup.open_startup_file(opts) |> Startup.open_startup_directory(opts)
+    state =
+      state
+      |> Startup.open_startup_file(opts)
+      |> Startup.open_startup_directory(opts)
+      |> MingaEditor.Remote.HostDrift.sync_initial()
+
     :ok = Startup.announce_retired_startup_choices()
 
     StartupTimer.mark(:editor_init_done)

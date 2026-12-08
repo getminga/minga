@@ -446,6 +446,7 @@ defmodule MingaEditor.StatusBar.Data do
         ),
       failed_language_servers: failed_language_servers(state),
       config_problem: config_problem(state),
+      remote_upgrade_required: remote_upgrade_required(state),
       keymap_server: keymap_server(state),
       key_hints?: key_hints?(state),
       mcp_mode: mcp_mode(state)
@@ -566,6 +567,12 @@ defmodule MingaEditor.StatusBar.Data do
     do: failure.message
 
   defp config_problem(_state), do: nil
+
+  @spec remote_upgrade_required(EditorState.t() | map()) :: [String.t()]
+  defp remote_upgrade_required(%{feedback: %MingaEditor.State.Feedback{} = feedback}),
+    do: MingaEditor.State.Feedback.upgrade_required_hosts(feedback)
+
+  defp remote_upgrade_required(_state), do: []
 
   @spec failed_language_servers(EditorState.t() | map()) :: [String.t()]
   defp failed_language_servers(%{lsp: %MingaEditor.State.LSP{status: :error} = lsp}) do
@@ -1093,6 +1100,7 @@ defmodule MingaEditor.StatusBar.Data do
       change_key: common.change_key,
       failed_language_servers: common.failed_language_servers,
       config_problem: common.config_problem,
+      remote_upgrade_required: common.remote_upgrade_required,
       keymap_server: common.keymap_server,
       key_hints?: common.key_hints?,
       commands_key?: common.commands_key?,

@@ -7,9 +7,12 @@ defmodule MingaAgent.RemoteAPI do
   The trust model is deliberately explicit. The Erlang cookie gates trusted node membership and is all-or-nothing: any cookie holder can bypass this broker with raw distribution. The per-session token checked here is defense in depth for Minga's own clients and the seam for a future socket transport; it is not isolation from an untrusted cookie holder.
   """
 
+  alias Minga.Buffer
+  alias Minga.Log.MessagesBuffer
   alias MingaAgent.EventLog
   alias MingaAgent.OAuth.Flow, as: OAuthFlow
   alias MingaAgent.RemoteAPI.AttachResult
+  alias MingaAgent.RemoteAPI.LogSubscriber
   alias MingaAgent.RemoteAPI.SessionInfo
   alias MingaAgent.Session
   alias MingaAgent.Session.{ConnectionTarget, Transcript}
@@ -44,6 +47,14 @@ defmodule MingaAgent.RemoteAPI do
 
   @type exact_session :: {String.t(), pid()}
   @type detach_authority :: pid() | {pid(), binary()} | {:editor_reservation, pid(), reference()}
+  @type messages_snapshot :: %{
+          content: String.t(),
+          total_lines: non_neg_integer(),
+          start_line: non_neg_integer(),
+          line_count: non_neg_integer(),
+          truncated?: boolean(),
+          version: non_neg_integer()
+        }
 
   @doc "Returns the wire-compatibility version of the RemoteAPI contract."
   @spec remote_api_version() :: pos_integer()
@@ -79,6 +90,53 @@ defmodule MingaAgent.RemoteAPI do
   catch
     :exit, reason -> {:error, {:session_manager_unavailable, reason}}
   end
+
+  @doc """
+  Returns a bounded snapshot of this node's singleton `*Messages*` buffer.
+
+  Accepts `:max_lines` (clamped to `MessagesBuffer.max_lines/0`) and `:max_bytes` (clamped to `MessagesBuffer.max_bytes/0`).
+  """
+  @spec messages_snapshot(keyword()) ::
+          {:ok, messages_snapshot()} | {:error, :messages_unavailable}
+  def messages_snapshot(opts \\ []) when is_list(opts) do
+    buffer_pid = Keyword.get_lazy(opts, :buffer_pid, &MessagesBuffer.pid/0)
+
+    max_lines =
+      opts
+      |> Keyword.get(:max_lines, MessagesBuffer.max_lines())
+      |> min(MessagesBuffer.max_lines())
+      |> max(1)
+
+    max_bytes =
+      opts
+      |> Keyword.get(:max_bytes, MessagesBuffer.max_bytes())
+      |> min(MessagesBuffer.max_bytes())
+      |> max(1)
+
+    read_messages_snapshot(buffer_pid, max_lines, max_bytes)
+  end
+
+  @doc """
+  Subscribes `subscriber_pid` to filtered `:log_message` events on this node.
+
+  Filter `:high_signal` (default) delivers `Minga.API.message/1` lifecycle notices plus `:warning` and `:error` entries. Filter `:all` delivers all non-forwarded log entries for live tailing.
+  """
+  @spec subscribe_messages(pid(), keyword()) ::
+          {:ok, LogSubscriber.subscription()} | {:error, term()}
+  def subscribe_messages(subscriber_pid, opts \\ [])
+      when is_pid(subscriber_pid) and is_list(opts) do
+    filter = Keyword.get(opts, :filter, :high_signal)
+
+    if filter in [:high_signal, :all] do
+      LogSubscriber.start(subscriber_pid, filter, opts)
+    else
+      {:error, :invalid_filter}
+    end
+  end
+
+  @doc "Cancels a message subscription created by `subscribe_messages/2`."
+  @spec unsubscribe_messages(LogSubscriber.subscription() | pid()) :: :ok
+  def unsubscribe_messages(subscription), do: LogSubscriber.stop(subscription)
 
   @doc "Starts a new session through the broker."
   @spec start_session(keyword()) :: {:ok, session_info()} | {:error, term()}
@@ -562,5 +620,30 @@ defmodule MingaAgent.RemoteAPI do
     SessionManager.status()
   catch
     :exit, _reason -> %{active_tasks: 0, session_count: 0, draining?: false}
+  end
+
+  @spec read_messages_snapshot(pid() | nil, pos_integer(), pos_integer()) ::
+          {:ok, messages_snapshot()} | {:error, :messages_unavailable}
+  defp read_messages_snapshot(nil, _max_lines, _max_bytes), do: {:error, :messages_unavailable}
+
+  defp read_messages_snapshot(buffer_pid, max_lines, max_bytes) when is_pid(buffer_pid) do
+    total_lines = Buffer.line_count(buffer_pid)
+    start_line = max(0, total_lines - max_lines)
+    count = total_lines - start_line
+
+    {content, line_count, actual_total, version, complete?} =
+      Buffer.content_on_lines_with_version(buffer_pid, start_line, count, max_bytes)
+
+    {:ok,
+     %{
+       content: content,
+       total_lines: actual_total,
+       start_line: start_line,
+       line_count: line_count,
+       truncated?: start_line > 0 or not complete?,
+       version: version
+     }}
+  catch
+    :exit, _reason -> {:error, :messages_unavailable}
   end
 end

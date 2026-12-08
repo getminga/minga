@@ -212,6 +212,53 @@ defmodule MingaEditor.Handlers.Notifications do
     }
   end
 
+  @doc """
+  Shows one dismissible notification per `{host, remote_version, local_version}` pair when a connected remote host runs a different Minga version than local.
+  """
+  @spec remote_version_drift(state(), String.t(), String.t(), String.t()) :: state()
+  def remote_version_drift(%EditorState{} = state, server_name, version, version)
+      when is_binary(server_name) and is_binary(version),
+      do: state
+
+  def remote_version_drift(%EditorState{} = state, server_name, remote_version, local_version)
+      when is_binary(server_name) and is_binary(remote_version) and is_binary(local_version) do
+    title =
+      if Feedback.lagging_version?(remote_version, local_version) do
+        "#{server_name} is behind local Minga"
+      else
+        "#{server_name} version differs"
+      end
+
+    notification =
+      Notification.new(
+        id: Feedback.remote_version_drift_notification_id(server_name),
+        level: :info,
+        title: title,
+        body: "Running #{remote_version} (local is #{local_version}).",
+        source: "Remote",
+        dismissable: true,
+        actions: [
+          %{
+            id: "upgrade_remote",
+            label: "Upgrade #{server_name}",
+            dispatch: {:command, {:remote_upgrade, server_name}}
+          }
+        ]
+      )
+
+    %{
+      state
+      | feedback:
+          Feedback.maybe_notify_remote_version_drift(
+            state.feedback,
+            server_name,
+            remote_version,
+            local_version,
+            notification
+          )
+    }
+  end
+
   @spec read_only_body(String.t(), String.t() | nil) :: String.t()
   defp read_only_body(line, nil), do: line
   # The line ends with the folder's path, which a narrow surface may cut. The key comes first.

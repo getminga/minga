@@ -48,8 +48,10 @@ defmodule MingaEditor.Commands do
   alias MingaEditor.Commands.Marks
   alias MingaEditor.Commands.Movement
   alias MingaEditor.Commands.Operators
+  alias MingaEditor.Commands.RemoteMessages
   alias MingaEditor.Commands.Tool
   alias MingaEditor.Commands.Visual
+  alias MingaEditor.Effects.RemoteUpgrade
   alias MingaEditor.FileTree.Delete, as: FileTreeDelete
   alias MingaEditor.Editing
   alias MingaEditor.LspActions
@@ -582,6 +584,14 @@ defmodule MingaEditor.Commands do
     MingaEditor.Commands.AgentSession.detach_current_remote_session(state)
   end
 
+  def execute(state, {:remote_messages, server_name}) when is_binary(server_name) do
+    RemoteMessages.open(state, server_name)
+  end
+
+  def execute(state, {:remote_upgrade, server_name}) when is_binary(server_name) do
+    RemoteUpgrade.schedule(state, server_name)
+  end
+
   def execute(
         state,
         {:connect_remote_session,
@@ -686,6 +696,10 @@ defmodule MingaEditor.Commands do
 
   def execute(state, {:execute_ex_command, {:rename, new_name}}) do
     LspActions.rename(state, new_name)
+  end
+
+  def execute(state, {:execute_ex_command, {:remote_messages, [server_name]}}) do
+    RemoteMessages.open(state, server_name)
   end
 
   def execute(state, {:execute_ex_command, {name, []} = parsed})
