@@ -57,6 +57,7 @@ defmodule MingaEditor do
   alias MingaEditor.Control
   alias MingaEditor.Control.Command, as: ControlCommand
   alias MingaEditor.Control.Navigate, as: ControlNavigate
+  alias MingaEditor.Control.Sessions, as: ControlSessions
   alias MingaEditor.MCP.Tools, as: MCPTools
   alias MingaEditor.ResultListWorkflow
   alias MingaEditor.Renderer
@@ -612,6 +613,51 @@ defmodule MingaEditor do
 
   def handle_call({:mcp_get_context, scope_id, continuation, choice_limit}, _from, state) do
     {:reply, MCPTools.build_context(state, scope_id, continuation, choice_limit), state}
+  end
+
+  def handle_call({:mcp_start_session, args}, {caller, _}, state) when node(caller) == node() do
+    {reply, next} = ControlSessions.start_session(state, caller, args)
+    {:reply, reply, next |> schedule_render(16)}
+  end
+
+  def handle_call(
+        {:mcp_send_prompt, session_id, prompt, submission_id, wait?},
+        {caller, _},
+        state
+      )
+      when node(caller) == node() do
+    {reply, next} =
+      ControlSessions.send_prompt(state, caller, session_id, prompt, submission_id, wait?)
+
+    {:reply, reply, next}
+  end
+
+  def handle_call({:mcp_read_turn, turn_handle, wait?}, {caller, _}, state)
+      when node(caller) == node() do
+    {reply, next} = ControlSessions.read_turn(state, caller, turn_handle, wait?)
+    {:reply, reply, next}
+  end
+
+  def handle_call({:mcp_cancel_turn, session_id}, {caller, _}, state)
+      when node(caller) == node() do
+    {reply, next} = ControlSessions.cancel_turn(state, caller, session_id)
+    {:reply, reply, next}
+  end
+
+  def handle_call({:mcp_clear_session, session_id}, {caller, _}, state)
+      when node(caller) == node() do
+    {reply, next} = ControlSessions.clear_session(state, caller, session_id)
+    {:reply, reply, next}
+  end
+
+  def handle_call({:mcp_close_session, session_id}, {caller, _}, state)
+      when node(caller) == node() do
+    {reply, next} = ControlSessions.close_session(state, session_id)
+    {:reply, reply, next |> schedule_render(16)}
+  end
+
+  def handle_call({:mcp_list_sessions, owner_filter}, _from, state) do
+    {:reply, ControlSessions.list_sessions(state, owner_filter), state}
   end
 
   def handle_call(
@@ -1181,6 +1227,14 @@ defmodule MingaEditor do
 
   def handle_cast({:mcp_cancel_presentation_wait, ref}, state) when is_reference(ref) do
     {:noreply, EditorState.cancel_presentation_waiter(state, ref)}
+  end
+
+  def handle_cast({:mcp_cancel_turn_waiter, ref}, state) when is_reference(ref) do
+    {:noreply, ControlSessions.cancel_waiter(state, ref)}
+  end
+
+  def handle_cast({:mcp_cancel_start_waiter, ref}, state) when is_reference(ref) do
+    {:noreply, ControlSessions.cancel_start_waiter(state, ref)}
   end
 
   @impl true
@@ -1875,6 +1929,14 @@ defmodule MingaEditor do
   def handle_info({:task_turn_completed, session, handle, request, result}, state),
     do: {:noreply, TaskWorkflow.settle_receipt(state, handle, session, request, result)}
 
+  def handle_info({:mcp_turn_accepted, session, handle, request}, state),
+    do: {:noreply, ControlSessions.on_turn_accepted(state, session, handle, request)}
+
+  def handle_info({:mcp_turn_completed, session, handle, request, result, telemetry}, state),
+    do:
+      {:noreply,
+       ControlSessions.on_turn_completed(state, session, handle, request, result, telemetry)}
+
   def handle_info({:task_conversation_released, id, token}, state),
     do: {:noreply, SessionStart.task_view_released(state, id, token)}
 
@@ -2166,6 +2228,7 @@ defmodule MingaEditor do
          :unrelated <- SubagentPeekSession.response(state, message) |> render_handled(),
          :unrelated <- TurnRequest.response(state, message) |> render_handled(),
          :unrelated <- TaskWorkflow.receipt_down(state, message),
+         :unrelated <- ControlSessions.response(state, message),
          :unrelated <- SessionStart.response(state, message) |> render_handled() do
       SessionFollowUp.response(state, message) |> render_handled()
     end

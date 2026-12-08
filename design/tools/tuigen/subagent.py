@@ -66,7 +66,7 @@ g.segs(r,W-8,[(" 12:1 ",TXT,"#30313a")])
 main=g.html()
 # inset: tasks drawer tree
 t=Grid(112,7,bg=SURF)
-t.box(0,0,7,112,BORDER,SURF,title=[("*minga-tasks*",TXT,"b"),("  Minga Tasks",SUB)])
+t.box(0,0,7,112,BORDER,SURF,title=[("*minga-tasks*",TXT,"b"),("  Agents",SUB)])
 t.segs(1,2,[("◐ ",PURPLED),("Review the marketing site for unfair claims",TXT,None,"b")]); t.put(1,80,"1 of 4 reports in",SUB); t.put(1,106,"8m",DIM)
 rows=[("├─ ","◐",PURPLED,"Fact-Check Auditor","reading compare.html",SUB),("├─ ","◐",PURPLED,"Competitive Fairness Critic","checking 9 claims",SUB),
       ("├─ ","●",GREEN,"Editorial and Jargon Roaster","Done · sent to parent",GREEN),("└─ ","◐",PURPLED,"Driving Technical Change Skeptics","persona 4 of 7",SUB)]
@@ -76,7 +76,7 @@ for i,(br,gl,c,n,s,sc) in enumerate(rows):
     t.segs(rr,2,[(br,BORDER),(gl+" ",c),(n,TXT)]); t.put(rr,48,s,sc); t.put(rr,106,"3m",DIM)
 inset=t.html("tg small")
 body=term(main,"SPC a i: peeking at a subagent","parent conversation on the left, the subagent split focused on the right")
-body=body[:-6]+f'<div style="margin-top:12px;font-size:12px;color:#e6e4df;font-weight:600">The same task in the tasks drawer <span style="font-weight:400;color:#a5a39e">SPC a a, a lipgloss/tree under the task</span></div><div style="margin-top:6px;border-radius:6px;overflow:hidden;display:inline-block">{inset}</div></div>'
+body=body[:-6]+f'<div style="margin-top:12px;font-size:12px;color:#e6e4df;font-weight:600">The same agent in the agents drawer <span style="font-weight:400;color:#a5a39e">SPC a l, a lipgloss/tree under the agent</span></div><div style="margin-top:6px;border-radius:6px;overflow:hidden;display:inline-block">{inset}</div></div>'
 annot="""<h4>What renders what</h4>
 <div class="it"><span class="k">Peek split</span> a <code>lipgloss.RoundedBorder()</code> panel in the focus colour. Breadcrumb in the top border (parent dim, subagent bold with its state glyph); the sibling glyph strip and "3 of 4" right-aligned in the same border, a <code>▔</code> under the one you are on.</div>
 <div class="it"><span class="k">Started row</span> one row per <code>task</code> call ("Started 4 subagents", or "Started" and the task for a single child) with how many have reported; <code>↩</code> or a click opens the first subagent that call started.</div>
@@ -85,5 +85,5 @@ annot="""<h4>What renders what</h4>
 <div class="it"><span class="k">Result</span> the hand-back to the parent on a faint green surface tint, so it reads as the outcome without a rail or a card.</div>
 <div class="it"><span class="k">Composer</span> <code>bubbles/textarea</code> that messages this subagent only; its border turns the focus colour while you type.</div>
 <div class="it"><span class="k">Help</span> in the bottom border only while the split has focus (principle 10). The parent conversation on the left shows no keys.</div>
-<div class="it"><span class="k">Tasks drawer</span> <code>lipgloss/tree</code>: the task, then its subagents with <code>├─</code> <code>└─</code> and their state glyphs.</div>"""
+<div class="it"><span class="k">Agents drawer</span> <code>lipgloss/tree</code>: the agent, then its subagents with <code>├─</code> <code>└─</code> and their state glyphs.</div>"""
 open(OUT_DIR+"/V41SubagentTui.dc.html","w").write(page("TUI: peeking at a subagent",body,annot))

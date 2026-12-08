@@ -540,7 +540,7 @@ struct MingaMenuCommands: Commands {
                 .disabled(!connected)
             Button("Show Warnings") { encoder?.send(.executeCommand(name: "view_warnings")) }
                 .disabled(!connected)
-            Button("Toggle Conversation") { encoder?.send(.togglePanel(panel: 3)) }
+            Button("Toggle Agent") { encoder?.send(.togglePanel(panel: 3)) }
                 .disabled(!connected)
 
             Divider()

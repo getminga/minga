@@ -25,7 +25,7 @@ defmodule MingaEditor.Commands.EditingRejectTest do
     replace(buffer, {2, 5}, 0, "!", EditSource.user())
 
     prompt = open_confirmation(command_state(buffer))
-    assert label(prompt) =~ "Reject all 2 changes from task current?"
+    assert label(prompt) =~ "Reject all 2 changes from agent current?"
     assert label(prompt) =~ "Your edits stay."
 
     state = PromptUI.activate(prompt, generation(prompt), "No")

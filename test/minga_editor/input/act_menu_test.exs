@@ -445,7 +445,7 @@ defmodule MingaEditor.Input.ActMenuTest do
       state = MingaEditor.State.Conversations.remember(state, remembered)
       menu = state |> ActMenuWorkflow.open_file(:caret) |> ActMenuWorkflow.current()
       model = ActMenu.model(menu)
-      row = Enum.find(model.rows, &(&1.label == "Open conversation"))
+      row = Enum.find(model.rows, &(&1.label == "Open agent"))
       assert row.hint == ""
       assert ActMenu.action(menu, model.id, row.id) == {:review, {:conversation, "captured"}}
       refute Enum.any?(model.rows, &(&1.label == "Blame this line"))
@@ -529,7 +529,7 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert popup.open_action == {:open_session, "task", "insert"}
 
     assert MingaEditor.HoverPopup.copy_text(popup) ==
-             "Minga · Task task\nUnreviewed · just now\nChange 1 of 2 in file · 1 line written\nSPC a y keep · SPC a d reject · ]h next · . repeat"
+             "Minga · Agent task\nUnreviewed · just now\nChange 1 of 2 in file · 1 line written\nSPC a y keep · SPC a d reject · ]h next · . repeat"
 
     boundary = send_keys_sync(ctx, "<Esc>0K")
     popup = MingaEditor.Shell.Runtime.state(boundary.shell_runtime).hover_popup
@@ -537,7 +537,7 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert popup.code_source.review_offer == target
 
     assert MingaEditor.HoverPopup.copy_text(popup) ==
-             "Minga · Task task\nUnreviewed · just now\nDeletion offer · Task task\nUnreviewed · Edit time unknown\nChange 2 of 2 in file · 4 bytes removed\nSPC a y keep · SPC a d reject · ]h next · . repeat"
+             "Minga · Agent task\nUnreviewed · just now\nDeletion offer · Agent task\nUnreviewed · Edit time unknown\nChange 2 of 2 in file · 4 bytes removed\nSPC a y keep · SPC a d reject · ]h next · . repeat"
 
     state = send_keys_sync(ctx, "g.")
     menu = ActMenuWorkflow.current(state)
@@ -812,7 +812,7 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert "Keep change" in labels
     assert "Reject change" in labels
     assert "Show diff" in labels
-    assert "Open conversation" in labels
+    assert "Open agent" in labels
   end
 
   defp change(buffer, row, text, task),

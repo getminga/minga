@@ -556,7 +556,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
 
   @doc "The task's title, or the words a task without a goal shows."
   @spec title(t()) :: String.t()
-  def title(%__MODULE__{title: nil}), do: "New task"
+  def title(%__MODULE__{title: nil}), do: "New agent"
   def title(%__MODULE__{title: title}), do: title
 
   @doc """

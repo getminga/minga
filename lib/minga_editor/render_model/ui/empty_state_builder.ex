@@ -241,7 +241,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
         }
       end)
 
-    %Section{id: :tasks, title: "Minga tasks", items: items}
+    %Section{id: :tasks, title: "Minga agents", items: items}
   end
 
   @spec next_section(Launchpad.t(), GenServer.server()) :: Section.t()

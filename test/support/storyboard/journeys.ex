@@ -39,7 +39,7 @@ defmodule Minga.Test.Storyboard.Journeys do
   def all do
     [
       journey("approve a request", "edit.working", [
-        {"SPC a a", "minga.tasks.needs_you"},
+        {"SPC a l", "minga.tasks.needs_you"},
         {"=", "minga.approval.diff"},
         {"y", "minga.tasks.working"},
         {"q (while Minga edits this file)", "edit.working", press: "q"}

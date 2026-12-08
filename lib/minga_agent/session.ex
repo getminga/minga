@@ -457,11 +457,22 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :abort)
   end
 
+  @doc "Aborts the current operation on a session without blocking the caller."
+  @spec request_abort(pid()) :: :gen_server.request_id()
+  def request_abort(session) when is_pid(session) and node(session) == node(),
+    do: :gen_server.send_request(session, :abort)
+
   @doc "Starts a fresh conversation."
   @spec new_session(GenServer.server()) :: :ok | {:error, term()}
   def new_session(session) do
     GenServer.call(session, :new_session)
   end
+
+  @doc "Clears conversation history on an idle MCP-owned session without rotating its ID."
+  @spec request_clear_mcp_session(pid(), String.t()) :: :gen_server.request_id()
+  def request_clear_mcp_session(session, session_id)
+      when is_pid(session) and node(session) == node() and is_binary(session_id),
+      do: :gen_server.send_request(session, {:clear_mcp_session, session_id})
 
   @doc "Retries provider startup immediately, resetting any exhausted restart backoff."
   @spec restart_provider(GenServer.server()) :: :ok | {:error, term()}
@@ -522,6 +533,14 @@ defmodule MingaAgent.Session do
           :gen_server.request_id()
   def request_task_prompt(session, goal, handle, launch) when node(session) == node(),
     do: :gen_server.send_request(session, {:task_prompt, goal, handle, launch})
+
+  @doc "Starts a warm MCP-owned session turn without blocking the editor mailbox."
+  @spec request_mcp_prompt(pid(), String.t(), String.t(), String.t()) ::
+          :gen_server.request_id()
+  def request_mcp_prompt(session, session_id, prompt, handle)
+      when is_pid(session) and node(session) == node() and is_binary(session_id) and
+             is_binary(prompt) and is_binary(handle),
+      do: :gen_server.send_request(session, {:mcp_prompt, session_id, prompt, handle})
 
   @doc "Returns the current session status."
   @spec status(GenServer.server()) :: status()
@@ -2064,9 +2083,11 @@ defmodule MingaAgent.Session do
       background_subagent: state.background_subagent
     })
 
-    # Initial subscribers attach before provider start is queued, so their first
-    # events are this start's acknowledgement and connection, never a reply that
-    # waits behind provider start or SessionStart hooks.
+    # Queue provider start before notifying initial subscribers so immediate calls land behind :start_provider.
+    if credentials_configured? do
+      send(self(), :start_provider)
+    end
+
     state =
       subscribe_initial(
         state,
@@ -2076,11 +2097,6 @@ defmodule MingaAgent.Session do
 
     if is_list(state.model_discovery_opts) do
       ModelDiscovery.register(self(), state.model_selection, state.model_discovery_opts)
-    end
-
-    # Start configured providers asynchronously; unconfigured sessions retain drafts.
-    if credentials_configured? do
-      send(self(), :start_provider)
     end
 
     {:ok, maybe_schedule_idle_gc(state)}
@@ -2258,6 +2274,21 @@ defmodule MingaAgent.Session do
       :preserve,
       {from, {editor, handle, launch}}
     )
+  end
+
+  defp session_call({:mcp_prompt, expected_session_id, prompt, handle}, {editor, _} = from, state)
+       when node(editor) == node() do
+    if state.session_id == expected_session_id do
+      handle_prompt(
+        prompt_input(prompt),
+        :steering,
+        state,
+        :preserve,
+        {from, {:mcp, editor, handle}}
+      )
+    else
+      {:reply, {:error, :session_id_changed}, state}
+    end
   end
 
   defp session_call(
@@ -2544,6 +2575,20 @@ defmodule MingaAgent.Session do
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp session_call({:clear_mcp_session, expected_session_id}, _from, state) do
+    cond do
+      state.session_id != expected_session_id ->
+        {:reply, {:error, :session_id_changed}, state}
+
+      TurnExecution.active?(state.turn_execution) or not is_nil(state.admission) or
+          not is_nil(state.compaction) ->
+        {:reply, {:error, :session_busy}, state}
+
+      true ->
+        clear_mcp_session_history(state)
     end
   end
 
@@ -3649,7 +3694,9 @@ defmodule MingaAgent.Session do
     case commit_effect_snapshot(state, candidate) do
       {:ok, committed} ->
         committed =
-          retire_completed_approval(committed, request_id, tool_call_id, result_message, :saved)
+          committed
+          |> maybe_retain_committed_file_change(state.file_changes, changes)
+          |> retire_completed_approval(request_id, tool_call_id, result_message, :saved)
 
         entries =
           Map.delete(
@@ -5404,6 +5451,67 @@ defmodule MingaAgent.Session do
     |> notify_messages_changed()
   end
 
+  @spec clear_mcp_session_history(state()) :: {:reply, :ok | {:error, atom()}, state()}
+  defp clear_mcp_session_history(state) do
+    case clear_provider_session(state) do
+      :ok ->
+        now = DateTime.utc_now()
+        timestamp = Calendar.strftime(now, "%H:%M:%S UTC")
+
+        state =
+          state
+          |> cancel_save_timer()
+          |> Map.put(:turn_execution, TurnExecution.reset(state.turn_execution))
+          |> Map.put(
+            :transcript,
+            state.transcript
+            |> Transcript.reset([Message.system("Session cleared · #{timestamp}")])
+            |> Transcript.touch(now)
+          )
+          |> Map.put(:continuation, Continuation.reset(state.continuation))
+          |> Map.put(:checklist, Checklist.new())
+          |> Map.put(:checklist_archive, ChecklistArchive.new())
+          |> Map.put(:file_changes, [])
+          |> Map.put(:tool_authority, %{
+            state.tool_authority
+            | revision: make_ref(),
+              invocations: %{}
+          })
+          |> install_job_ledger(JobLedger.new())
+
+        case persist_session_transition(state) do
+          {:ok, persisted} ->
+            next =
+              persisted
+              |> announce_turn_status(persisted.turn_execution)
+              |> publish_checklist()
+              |> broadcast_context_usage(persisted.continuation.messages)
+              |> notify_messages_changed()
+
+            {:reply, :ok, next}
+
+          {:error, _reason} ->
+            {:reply, :ok,
+             state
+             |> announce_turn_status(state.turn_execution)
+             |> publish_checklist()
+             |> broadcast_context_usage(state.continuation.messages)
+             |> notify_messages_changed()}
+        end
+
+      {:error, _reason} ->
+        {:reply, {:error, :session_busy}, state}
+    end
+  end
+
+  @spec clear_provider_session(state()) :: :ok | {:error, term()}
+  defp clear_provider_session(state) do
+    case ProviderLifecycle.pid(state.provider) do
+      pid when is_pid(pid) -> state.provider.module.new_session(pid)
+      nil -> :ok
+    end
+  end
+
   @impl GenServer
   @spec handle_cast(term(), state()) :: {:noreply, state()}
   def handle_cast({:report_oauth_failure, target, ref, reason, caller}, state) do
@@ -6067,6 +6175,9 @@ defmodule MingaAgent.Session do
   defp interrupted_admission(%{task_target: {_, _, _}}, :stopped),
     do: {:error, :task_stopped}
 
+  defp interrupted_admission(%{task_target: {:mcp, _, _}}, :aborted),
+    do: {:error, :task_aborted}
+
   defp interrupted_admission(_admission, _cause),
     do: {:error, "Stopped before the message was sent. Your draft is preserved."}
 
@@ -6225,7 +6336,7 @@ defmodule MingaAgent.Session do
          message
        ) do
     if TaskTurn.observes?(task, id) do
-      TaskTurn.settle(task, status, message)
+      TaskTurn.settle(task, status, message, session_model_label(state))
       %{state | task_turn: nil}
     else
       state
@@ -6233,6 +6344,16 @@ defmodule MingaAgent.Session do
   end
 
   defp settle_task_turn(state, _request, _status, _message), do: state
+
+  @spec session_model_label(state()) :: String.t() | nil
+  defp session_model_label(%{model_selection: %ModelSelection{route: route}}),
+    do: "#{route.model_provider}:#{route.model_id}"
+
+  defp session_model_label(%{provider: %{model_name: model}})
+       when is_binary(model) and model != "" and model != "unknown",
+       do: model
+
+  defp session_model_label(_state), do: nil
 
   @spec fail_completed_turn(state(), TurnExecution.t(), String.t()) :: state()
   defp fail_completed_turn(state, completing, message) do
@@ -7111,6 +7232,7 @@ defmodule MingaAgent.Session do
     log_turn_usage(usage, state)
 
     state
+    |> retain_task_usage(usage)
     |> Map.update!(:transcript, &Transcript.add_usage(&1, usage))
     |> append_msg(Message.usage(usage))
     |> notify_messages_changed()
@@ -8061,6 +8183,7 @@ defmodule MingaAgent.Session do
 
   @spec task_turn_scope?(state(), TaskTurn.target() | nil) :: boolean()
   defp task_turn_scope?(_state, nil), do: true
+  defp task_turn_scope?(_state, {:mcp, _recipient, _handle}), do: true
 
   defp task_turn_scope?(state, {_recipient, _handle, launch}) do
     alias MingaAgent.{ProjectView, WorkingFolder}
@@ -8251,6 +8374,27 @@ defmodule MingaAgent.Session do
   end
 
   defp retain_task_tool_result(state, _event), do: state
+
+  @spec retain_task_touched_file(state(), String.t()) :: state()
+  defp retain_task_touched_file(%{task_turn: %TaskTurn{} = task} = state, path)
+       when is_binary(path),
+       do: %{state | task_turn: TaskTurn.record_touched_file(task, path)}
+
+  defp retain_task_touched_file(state, _path), do: state
+
+  @spec retain_task_usage(state(), Event.token_usage()) :: state()
+  defp retain_task_usage(%{task_turn: %TaskTurn{} = task} = state, usage),
+    do: %{state | task_turn: TaskTurn.add_usage(task, usage)}
+
+  defp retain_task_usage(state, _usage), do: state
+
+  @spec maybe_retain_committed_file_change(state(), [FileChange.t()], [FileChange.t()]) :: state()
+  defp maybe_retain_committed_file_change(state, same, same), do: state
+
+  defp maybe_retain_committed_file_change(state, _previous, [%FileChange{path: path} | _rest]),
+    do: retain_task_touched_file(state, path)
+
+  defp maybe_retain_committed_file_change(state, _previous, _changes), do: state
 
   @spec handle_provider_event(Event.t(), state()) :: state()
   defp handle_provider_event(%Event.AgentStart{}, state) do
@@ -8447,6 +8591,7 @@ defmodule MingaAgent.Session do
   @spec handle_tool_file_changed(Event.ToolFileChanged.t(), String.t(), state()) :: state()
   defp handle_tool_file_changed(event, tool_name, state) do
     state
+    |> retain_task_touched_file(event.path)
     |> broadcast(
       {:file_changed, state.connection.conversation, event.path, event.before_content,
        event.after_content, event.tool_call_id, tool_name}
@@ -14312,6 +14457,7 @@ defmodule MingaAgent.Session do
   @spec turn_start(term()) :: :deferrable | :immediate | :other
   defp turn_start({:composer_send, _kind, _content, _authored}), do: :deferrable
   defp turn_start({:task_prompt, _goal, _handle, _launch}), do: :deferrable
+  defp turn_start({:mcp_prompt, _id, _prompt, _handle}), do: :deferrable
   defp turn_start({:start_attached_task, _record, _goal, _snapshots}), do: :deferrable
   defp turn_start({:admit_attached_task, _record, _revision, _shown}), do: :deferrable
   defp turn_start({:continue_stopped, _target}), do: :deferrable
@@ -14693,7 +14839,8 @@ defmodule MingaAgent.Session do
   defp install_compaction(state, run, {:server, message, tokens, usage}) do
     # The raw history stays before the provider compaction for models that cannot read it.
     message = Compaction.install_native(run.preparation, message, usage, tokens)
-    install_compacted(state, run, state.continuation.messages ++ [message], {:server, message})
+    messages = Enum.reverse([message | Enum.reverse(state.continuation.messages)])
+    install_compacted(state, run, messages, {:server, message})
   end
 
   defp install_compaction(state, run, {:ok, summary, usage, from_hook}) do

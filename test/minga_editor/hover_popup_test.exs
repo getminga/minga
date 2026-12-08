@@ -273,7 +273,7 @@ defmodule MingaEditor.HoverPopupTest do
 
       assert popup.open_action == {:open_session, "sess-123", "tc1"}
       assert HoverPopup.open_action?(popup)
-      assert HoverPopup.open_action_label(popup.open_action) == "Open conversation"
+      assert HoverPopup.open_action_label(popup.open_action) == "Open agent"
 
       # tool_call_id is optional (plain resume).
       no_tc = HoverPopup.with_open_action(Builder.new("x", 1, 1), {:open_session, "s", nil})

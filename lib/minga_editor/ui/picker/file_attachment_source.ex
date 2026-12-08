@@ -132,7 +132,7 @@ defmodule MingaEditor.UI.Picker.FileAttachmentSource do
     [
       %Item{
         id: origin,
-        label: "This new task",
+        label: "This new background agent",
         description: "File snapshot",
         meta: %{source: snapshot}
       }

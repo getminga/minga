@@ -1196,7 +1196,7 @@ func conversationTurnActions(chat protocol.AgentChat, promptToken uint64) []conv
 func (ui *conversationView) updateChrome(f *frontend, chat protocol.AgentChat, token uint64) {
 	title := chat.Title
 	if title == "" {
-		title = "Conversation"
+		title = "Agent"
 	}
 	if s, ok := generated.SpineStateForAgentStatus(chat.Status); ok {
 		token := s.Token()

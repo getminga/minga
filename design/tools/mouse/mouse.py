@@ -82,7 +82,7 @@ def mi(label="",seq="",cmd="",sep=False,sel=False):
     if sep: return '<div style="height:1px;background:rgba(255,255,255,0.12);margin:4px 8px"></div>'
     bg="background:#3a6fd8;color:#fff;border-radius:4px;" if sel else ""
     return f'<div style="height:22px;display:flex;align-items:center;padding:0 10px;margin:0 4px;{bg}"><span>{label}</span><span style="color:{"#dbe6ff" if sel else "#7a7c85"};margin-left:8px;font-family:ui-monospace,monospace;font-size:11px">{seq}</span><span style="flex:1"></span><span style="color:{"#fff" if sel else "#a5a39e"};font-size:12px">{cmd}</span></div>'
-menu=''.join([mi("Tasks","SPC a a"),mi("New Conversation","SPC a n"),mi("New Task…","SPC a t","⌘N"),mi("Conversation","SPC a v",sel=True),mi("Review Changes","SPC a r"),mi("Inspect Task","SPC a i"),mi("Watch Minga","SPC a w"),mi(sep=True),mi("Keep Change","SPC a y"),mi("Reject Change","SPC a d"),mi("Reject All…","SPC a u"),mi(sep=True),mi("Queue","SPC a q","›"),mi("Context","SPC a x","›"),mi("Session","SPC a S","›"),mi(sep=True),mi("Stop","SPC a s","⌘."),mi(sep=True),mi("Settings…","","⌘,"),mi("Quit Minga","SPC q q","⌘Q")])
+menu=''.join([mi("Agents","SPC a l"),mi("New Agent","SPC a n"),mi("New Background Agent…","SPC a t","⌘N"),mi("Agent Split","SPC a v",sel=True),mi("Review Agent Changes","SPC a r"),mi("Inspect Subagent","SPC a i"),mi("Watch Minga","SPC a w"),mi(sep=True),mi("Keep Change","SPC a y"),mi("Reject Change","SPC a d"),mi("Reject All…","SPC a u"),mi(sep=True),mi("Queue","SPC a q","›"),mi("Context","SPC a x","›"),mi("Agent","SPC a S","›"),mi(sep=True),mi("Stop","SPC a s","⌘."),mi(sep=True),mi("Settings…","","⌘,"),mi("Quit Minga","SPC q q","⌘Q")])
 screen=f'''<div style="width:1010px;height:430px;flex:none;border-radius:10px;overflow:hidden;border:1px solid #2e3038;background:#1a1b20;position:relative;font-family:-apple-system,system-ui,sans-serif;font-size:13px;color:#ecebe8">
 <div style="height:26px;display:flex;align-items:center;gap:2px;padding:0 10px;background:rgba(40,41,48,0.96);border-bottom:1px solid rgba(255,255,255,0.08)"><span style="width:18px"></span>{bar}</div>
 <div style="position:absolute;left:28px;top:30px;right:28px;bottom:10px;opacity:0.55">{macwin(editor_area(code(8,dim=True))+modeline(right=None),w=950,h=380)}</div>
@@ -90,7 +90,7 @@ screen=f'''<div style="width:1010px;height:430px;flex:none;border-radius:10px;ov
 mac=f'<div style="display:flex;gap:22px;align-items:flex-start">{screen}{note(["<b style=\'color:#e6e4df\'>The menu bar mirrors SPC.</b> Minga, File, Edit, View, Search, Code, Git, Window and Help follow the leader groups.","Native menus cannot draw a key sequence in the shortcut column, so the leader sequence sits dimmed in the title; a ⌘ shortcut shows where one exists.","Free with it: Help-menu search, VoiceOver, and custom shortcuts in System Settings."])}</div>'
 g=G.Grid(TW,TH); tcode(g,12,dim=True)
 wkg=G.Grid(TW,6,bg=SURF); wkg.box(0,0,6,TW,G.BORDER,SURF,title=[("SPC",G.DIM),(" › ",G.FAINT),("a",G.PURPLE,"b"),("  Agent",G.TXT,"b")],bottom=[("⌫",G.TXT),(" back  ",G.DIM),("esc",G.TXT),(" close",G.DIM)])
-it=[(1,3,"a","Tasks · 1 needs you"),(2,3,"t","New task…"),(3,3,"v","Conversation"),(4,3,"r","Review · 3"),(1,36,"i","Inspect a task"),(2,36,"w","Watch Minga"),(3,36,"s","Stop"),(4,36,"u","Reject all…"),(1,66,"y","Keep change"),(2,66,"d","Reject change"),(3,66,"?","Ask about this"),(4,66,"n","New conversation"),(1,96,"q","Queue ›"),(2,96,"x","Context ›"),(3,96,"S","Session ›")]
+it=[(1,3,"l","Agents · 1 needs you"),(2,3,"t","New background agent…"),(3,3,"v","Agent split"),(4,3,"r","Review · 3"),(1,36,"i","Inspect subagent"),(2,36,"w","Watch Minga"),(3,36,"s","Stop"),(4,36,"u","Reject all…"),(1,66,"y","Keep change"),(2,66,"d","Reject change"),(3,66,"?","Ask about this"),(4,66,"n","New agent"),(1,96,"q","Queue ›"),(2,96,"x","Context ›"),(3,96,"S","Agent ›")]
 wkg.bgrow(3,2,30,"#2c3a4a")
 for r,c,k_,lab in it:
     bg="#2c3a4a" if (r,c)==(3,3) else None
@@ -99,7 +99,7 @@ for y in range(6):
     for x in range(TW): g.c[12+y][x]=list(wkg.c[y][x])
 tml(g,18,[(" chrome_state.ex ",G.TXT,"#30313a","b")]); g.fill(19,0,TW,"#1b1c21"); g.segs(19,1,[("No menu bar in a terminal: the mode pill and which-key are the mouse path.",G.DIM,"#1b1c21")])
 write("Mouse_MenuBar.dc.html",board("Mouse: the menu bar mirrors SPC",("macOS menu bar","Minga menu open, mirroring SPC a"),mac,"",tterm(g,"TUI","no menu bar: mode pill › a Minga is the same list"),
- [("Minga › Conversation","minga.conversation"),("Minga › Review Changes","minga.review.buffer"),("Minga › Quit Minga (⌘Q)","start.quit.confirm when something is at stake"),("TUI: mode pill › a › v","minga.conversation")],
+ [("Minga › Agent Split","minga.conversation"),("Minga › Review Agent Changes","minga.review.buffer"),("Minga › Quit Minga (⌘Q)","start.quit.confirm when something is at stake"),("TUI: mode pill › a › v","minga.conversation")],
  "A second mouse path on macOS for the same 41 gaps, and the native home for ⌘ shortcuts. The menu items and which-key rows come from the same keymap scopes, so they cannot disagree."))
 
 # ===== 3. right-click opens the act menu (Direction A, shared helpers in actbrand/dira.py)

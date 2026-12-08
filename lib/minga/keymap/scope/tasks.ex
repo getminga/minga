@@ -11,7 +11,7 @@ defmodule Minga.Keymap.Scope.Tasks do
   # The drawer is never the workspace scope.
   use Minga.Keymap.Scope.Builder,
     name: :tasks,
-    display_name: "Tasks",
+    display_name: "Agents",
     modal: true
 
   alias Minga.Keymap.Bindings
@@ -49,31 +49,31 @@ defmodule Minga.Keymap.Scope.Tasks do
   @spec help_groups(atom()) :: [Minga.Keymap.Scope.help_group()]
   def help_groups(_focus) do
     [
-      {"Tasks",
+      {"Agents",
        [
          {"j / k", "Move"},
-         {"/", "Filter tasks"},
+         {"/", "Filter agents"},
          {"y", "Approve once"},
          {"a", "Always: for this session, or for this project on a command rule"},
          {"l", "Trust commands like this for the session"},
          {"t", "This turn"},
          {"n", "Deny"},
          {"=", "Show the request's diff"},
-         {"c", "New task"},
+         {"c", "New background agent"},
          {"r", "Retry"},
          {"o", "Output"},
          {"i", "Inspect"},
          {"x", "Stop, after asking"},
-         {"↩", "Open the conversation, or review a done task"},
+         {"↩", "Open the agent, or review a done agent"},
          {"]h / [h", "Next / previous change in a diff"},
          {"q / esc", "Back, then close"}
        ]},
-      {"Task output",
+      {"Agent output",
        [
          {"j / k", "Scroll"},
          {"]] / [[", "Next / previous file:line reference"},
          {"↩", "Open offered file:line"},
-         {"f", "Ask Minga to fix the failed task"}
+         {"f", "Ask Minga to fix the failed agent"}
        ]}
     ]
   end
@@ -81,26 +81,26 @@ defmodule Minga.Keymap.Scope.Tasks do
   @spec trie() :: Bindings.node_t()
   defp trie do
     Bindings.new()
-    |> Bindings.bind(~k(j), :tasks_next, "Next task")
-    |> Bindings.bind(~k(k), :tasks_prev, "Previous task")
-    |> Bindings.bind([{@arrow_down, 0}], :tasks_next, "Next task")
-    |> Bindings.bind([{@arrow_down_mac, 0}], :tasks_next, "Next task")
-    |> Bindings.bind([{@arrow_up, 0}], :tasks_prev, "Previous task")
-    |> Bindings.bind([{@arrow_up_mac, 0}], :tasks_prev, "Previous task")
-    |> Bindings.bind(~k(/), :tasks_filter, "Filter tasks")
+    |> Bindings.bind(~k(j), :tasks_next, "Next agent")
+    |> Bindings.bind(~k(k), :tasks_prev, "Previous agent")
+    |> Bindings.bind([{@arrow_down, 0}], :tasks_next, "Next agent")
+    |> Bindings.bind([{@arrow_down_mac, 0}], :tasks_next, "Next agent")
+    |> Bindings.bind([{@arrow_up, 0}], :tasks_prev, "Previous agent")
+    |> Bindings.bind([{@arrow_up_mac, 0}], :tasks_prev, "Previous agent")
+    |> Bindings.bind(~k(/), :tasks_filter, "Filter agents")
     |> Bindings.bind(~k(y), :tasks_approve, "Approve once")
     |> Bindings.bind(~k(a), :tasks_approve_session, "Always (this session, or this project)")
     |> Bindings.bind(~k(t), :tasks_approve_turn, "This turn")
     |> Bindings.bind(~k(l), :tasks_approve_rule, "Trust commands like this")
     |> Bindings.bind(~k(n), :tasks_deny, "Deny")
     |> Bindings.bind(~k(=), :tasks_show_diff, "Show diff")
-    |> Bindings.bind(~k(c), :tasks_new, "New task")
+    |> Bindings.bind(~k(c), :tasks_new, "New background agent")
     |> Bindings.bind(~k(r), :tasks_retry, "Retry")
     |> Bindings.bind(~k(o), :tasks_output, "Output")
     |> Bindings.bind(~k(i), :tasks_inspect, "Inspect")
     |> Bindings.bind(~k(x), :tasks_stop, "Stop")
     |> Bindings.bind(~k(RET), :tasks_open, "Open")
-    |> Bindings.bind(~k(g .), :tasks_act_menu, "Act on the selected task")
+    |> Bindings.bind(~k(g .), :tasks_act_menu, "Act on the selected agent")
     |> Bindings.bind(~k(] h), :tasks_next_change, "Next change")
     |> Bindings.bind(~k([ h), :tasks_prev_change, "Previous change")
     |> Bindings.bind(~k(q), :tasks_back, "Back or close")

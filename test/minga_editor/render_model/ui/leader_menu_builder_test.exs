@@ -27,7 +27,7 @@ defmodule MingaEditor.RenderModel.UI.LeaderMenuBuilderTest do
 
     assert %{label: "Agent", kind: :group, command: ""} = items["a"]
 
-    assert %{label: "Stop", kind: :command, command: "agent_abort", section: "Tasks"} =
+    assert %{label: "Stop", kind: :command, command: "agent_abort", section: "Agents"} =
              items["a s"]
 
     assert %{command: "save", platform_key: "⌘S"} = items["f s"]

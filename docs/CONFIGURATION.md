@@ -89,9 +89,9 @@ Invalid values show a clear error. Setting `:tab_width` to `-1` tells you it mus
 
 ### Agent desktop notifications
 
-When you switch to another app, you still want to know the moment an agent is stuck waiting on you. Minga sends one alert when a task starts needing you (it asks for a tool approval or asks you a question) while Minga is in the background. That is the only thing that alerts: a finished turn or a failed one waits in the tasks drawer (`SPC a a`) and the modeline until you come back. A task that keeps needing you does not alert again, and nothing alerts while you are looking at Minga.
+When you switch to another app, you still want to know the moment an agent is stuck waiting on you. Minga sends one alert when an agent starts needing you (it asks for a tool approval or asks you a question) while Minga is in the background. That is the only thing that alerts: a finished turn or a failed one waits in the agents drawer (`SPC a l`) and the modeline until you come back. An agent that keeps needing you does not alert again, and nothing alerts while you are looking at Minga.
 
-On macOS the alert is a notification that says "Minga needs you" and nothing more: no project name, command or conversation detail leaves Minga. The first one asks for macOS permission. Clicking it brings Minga forward with the tasks drawer open on that task, ready to answer. The click itself answers nothing, and for the first 300 ms the drawer ignores single-letter keys, so a letter you were typing in another app cannot approve a request.
+On macOS the alert is a notification that says "Minga needs you" and nothing more: no project name, command or agent detail leaves Minga. The first one asks for macOS permission. Clicking it brings Minga forward with the agents drawer open on that agent, ready to answer. The click itself answers nothing, and for the first 300 ms the drawer ignores single-letter keys, so a letter you were typing in another app cannot approve a request.
 
 Answer the task anywhere, in its conversation, in the drawer or from another window, and Minga removes the notification. If you click a notification for a task that was already answered, the drawer opens on that task as it is now; the click answers nothing. An approval answered somewhere else first says "Already answered in Minga" where you tried to answer it. Dismissing a notification does not approve or deny anything. macOS controls whether a notification is temporary or stays until you dismiss it: set this under **System Settings → Notifications → Minga**.
 
@@ -132,7 +132,7 @@ By default it reads, left to right: the mode, needs-you (only when a task needs 
 | Segment | Shows |
 |---------|-------|
 | `:mode` | Current editing mode, such as `NORMAL`, `INSERT`, or `VISUAL` |
-| `:needs_you` | How many of Minga's tasks need you, only when one does. Click or `SPC a a` opens them. It is the only segment that says "needs you": the `:minga` segment then shows just its mark and "Minga", so without `:needs_you` only that mark says it |
+| `:needs_you` | How many agents need you, only when one does. Click or `SPC a l` opens them. It is the only segment that says "needs you": the `:minga` segment then shows just its mark and "Minga", so without `:needs_you` only that mark says it |
 | `:filename` | Buffer name, with a dot when unsaved. Click or `SPC ,` opens the switcher |
 | `:change` | Your position among Minga's changes in this file ("change 1/2"), while the cursor is inside one |
 | `:git` | Git branch and changed-line count ("main +11"). Click runs whatever `SPC g g` runs |

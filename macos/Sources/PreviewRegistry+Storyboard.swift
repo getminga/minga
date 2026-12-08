@@ -25,7 +25,7 @@ enum StoryboardCapture {
     }
 
     private struct NativeTooltip {
-        static let text = "1 task needs you · SPC a a"
+        static let text = "1 agent needs you · SPC a l"
 
         let png: Data
         let frame: CGRect
@@ -460,7 +460,7 @@ enum StoryboardCapture {
                 let text = words.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 observedText.insert(text)
                 // Vision sometimes reads the native middle dot as a hyphen. Require the entire hint either way.
-                guard text == NativeTooltip.text || text == "1 task needs you - SPC a a",
+                guard text == NativeTooltip.text || text == "1 agent needs you - SPC a l",
                       let alpha = try onScreen()[popup.windowID]?.alpha, alpha > 0 else { continue }
                 try requirePointer(target)
                 try await depart()

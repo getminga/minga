@@ -580,13 +580,13 @@ func TestTaskReviewEmptyRecoveryReturnFollowsBEAMCursor(t *testing.T) {
 	out := make(chan []byte, 128)
 	nodes := []generated.TaskReviewNode{
 		reviewNode("show", "", 0, generated.TaskReviewNodeKindEmptyAction, 0,
-			reviewField(generated.TaskReviewFieldRolePrimaryKey, "SPC a a", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Show tasks", protocol.TaskReviewCommand)),
+			reviewField(generated.TaskReviewFieldRolePrimaryKey, "SPC a l", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRolePrimaryAction, " Show agents", protocol.TaskReviewCommand)),
 		reviewNode("new", "", 1, generated.TaskReviewNodeKindEmptyAction, 0,
-			reviewField(generated.TaskReviewFieldRoleKey, "SPC a t", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " New task", protocol.TaskReviewCommand)),
+			reviewField(generated.TaskReviewFieldRoleKey, "SPC a t", protocol.TaskReviewCommand), reviewField(generated.TaskReviewFieldRoleAction, " New background agent", protocol.TaskReviewCommand)),
 	}
 	rows := []protocol.WindowRow{
-		{ID: 1, BufferLine: 0, ContentHash: 10, SourceLines: 1, Text: "SPC a a Show tasks"},
-		{ID: 2, BufferLine: 1, ContentHash: 11, SourceLines: 1, Text: "SPC a t New task"},
+		{ID: 1, BufferLine: 0, ContentHash: 10, SourceLines: 1, Text: "SPC a l Show agents"},
+		{ID: 2, BufferLine: 1, ContentHash: 11, SourceLines: 1, Text: "SPC a t New background agent"},
 	}
 	window := rankWindow(rows, 0, 0)
 	window.CursorVisible, window.CursorRow = true, 0

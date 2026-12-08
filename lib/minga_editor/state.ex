@@ -326,6 +326,14 @@ defmodule MingaEditor.State do
       | agent_connection: AgentConnection.put_task_receipts(state.agent_connection, receipts)
     }
 
+  @doc "Installs updated MCP session registry and receipt state."
+  @spec put_mcp_sessions(t(), MingaEditor.Agent.MCPSessions.t()) :: t()
+  def put_mcp_sessions(%__MODULE__{} = state, mcp_sessions),
+    do: %{
+      state
+      | agent_connection: AgentConnection.put_mcp_sessions(state.agent_connection, mcp_sessions)
+    }
+
   @doc "Applies one session event to the task it belongs to, at wall-clock time `now`."
   @spec observe_agent_task_event(t(), pid(), term(), integer()) :: t()
   def observe_agent_task_event(%__MODULE__{} = state, session, event, now) do

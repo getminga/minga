@@ -606,7 +606,7 @@ defmodule MingaEditor.StatusBar.DataTest do
       assert %SemanticStatusData{
                mode: :insert,
                dirty?: false,
-               file: %StatusFile{name: "New task"},
+               file: %StatusFile{name: "New background agent"},
                cursor: %StatusCursor{line: 0, col: 6}
              } = status
 
@@ -675,7 +675,7 @@ defmodule MingaEditor.StatusBar.DataTest do
                label: label
              } = Enum.find(segments.left, &(&1.id == :minga))
 
-      assert label =~ "Task: inspect source"
+      assert label =~ "Agent: inspect source"
       assert label =~ "wants to run a command"
 
       connection = AgentConnection.resolve_task_approval(connection, session, target)

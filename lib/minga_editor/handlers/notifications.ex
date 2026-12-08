@@ -155,13 +155,13 @@ defmodule MingaEditor.Handlers.Notifications do
       Notification.new(
         id: @conversation_read_only_id,
         level: :warning,
-        title: "This conversation can only be read",
+        title: "This agent view can only be read",
         body: read_only_body(line, new_session_key(state)),
         source: "Agent",
         actions: [
           %{
             id: "new_conversation",
-            label: "New conversation",
+            label: "New agent",
             dispatch: {:command, :agent_new_session}
           }
         ]
@@ -185,7 +185,7 @@ defmodule MingaEditor.Handlers.Notifications do
   @spec read_only_body(String.t(), String.t() | nil) :: String.t()
   defp read_only_body(line, nil), do: line
   # The line ends with the folder's path, which a narrow surface may cut. The key comes first.
-  defp read_only_body(line, key), do: "Key: #{key} starts a new conversation. #{line}"
+  defp read_only_body(line, key), do: "Key: #{key} starts a new agent. #{line}"
 
   @spec new_session_key(state()) :: String.t() | nil
   defp new_session_key(state) do

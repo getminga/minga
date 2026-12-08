@@ -43,9 +43,9 @@ struct TasksDrawerPresentationTests {
     }
 
     private func drawer(focused: Bool, rows: [Wire.TasksDrawer.Row]) -> Wire.TasksDrawer {
-        .init(visible: true, focused: focused, name: "*minga-tasks*", title: "Minga Tasks", note: "",
+        .init(visible: true, focused: focused, name: "*minga-tasks*", title: "Agents", note: "",
               counts: [(.needsYou, 1), (.working, 1), (.waiting, 1), (.failed, 1), (.done, 1)],
-              hints: [.init(key: "j/k", label: "move"), .init(key: "↩", label: "open"), .init(key: "c", label: "new task"),
+              hints: [.init(key: "j/k", label: "move"), .init(key: "↩", label: "open"), .init(key: "c", label: "new agent"),
                       .init(key: "x", label: "stop"), .init(key: "q", label: "close")],
               rows: rows, keyOffer: focused ? 81 : 0)
     }

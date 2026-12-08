@@ -94,13 +94,13 @@ All project commands live under the `SPC p` prefix. These bindings are aligned w
 
 `SPC f f` and `SPC s p` are also project-aware. They scope to the detected project root instead of the working directory.
 
-### Open a project file from a conversation
+### Open a project file from an agent
 
-Every way of opening a file from a conversation, such as `SPC p f`, `SPC f f`, `:e`, the file tree or a changed-file list, opens it in the ordinary project editor, never inside the conversation. With `SPC p f` the picker shows the directory for each result, so you can tell apart files such as `apps/api/config/settings.txt` and `apps/web/config/settings.txt`. If the file is in an ordinary editor split, Minga prefers that pane over a separate single-pane tab and keeps your unsaved changes and the other pane.
+Every way of opening a file from an agent, such as `SPC p f`, `SPC f f`, `:e`, the file tree or a changed-file list, opens it in the ordinary project editor, never inside the agent view. With `SPC p f` the picker shows the directory for each result, so you can tell apart files such as `apps/api/config/settings.txt` and `apps/web/config/settings.txt`. If the file is in an ordinary editor split, Minga prefers that pane over a separate single-pane tab and keeps your unsaved changes and the other pane.
 
-Press `SPC a v` in Normal mode from that file to return to the same conversation and its unsent draft. This does not start a session or send the draft. If the conversation was closed or replaced, Minga tells you it is no longer available rather than opening another one. Press `SPC a v` again to open a conversation.
+Press `SPC a v` in Normal mode from that file to return to the same agent and its unsent draft. This does not start an agent or send the draft. If the agent was closed or replaced, Minga tells you it is no longer available rather than opening another one. Press `SPC a v` again to open an agent.
 
-Previewing or canceling the picker leaves you in the conversation, as does a file that cannot be opened. The picker opens the local file with any changes Minga already wrote. To inspect which changes belong to the task, use [task review](AGENTIC-KEYMAP.md#in-the-task-review).
+Previewing or canceling the picker leaves you in the agent view, as does a file that cannot be opened. The picker opens the local file with any changes Minga already wrote. To inspect which changes belong to the agent, use [agent review](AGENTIC-KEYMAP.md#in-the-agent-review).
 
 This picker only opens files listed for the directory project you started from. To create a file, return to the project editor and use its file finder.
 

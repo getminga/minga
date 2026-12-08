@@ -269,9 +269,9 @@ struct TaskReviewPaneTests {
                       firstByte: UInt32(key.utf8.count), lastByte: UInt32(key.utf8.count + label.utf8.count), text: label)
             ])
         }
-        let show = action(3, key: "SPC a a", label: " Show tasks", primary: true)
-        let create = action(4, key: "SPC a t", label: " New task", primary: false)
-        let why = "Minga’s changes appear here when a task finishes or asks you to look."
+        let show = action(3, key: "SPC a l", label: " Show agents", primary: true)
+        let create = action(4, key: "SPC a t", label: " New background agent", primary: false)
+        let why = "Minga’s changes appear here when an agent finishes or asks you to look."
         let nodes = [
             Node(id: "header", parentID: "", kind: .header, line: 0xFFFFFFF0, flags: 0, fields: [
                 Field(role: .title, state: 0, action: 0, firstByte: 0, lastByte: 14, text: "*minga-review*"),
@@ -296,7 +296,7 @@ struct TaskReviewPaneTests {
         // nonzero offer identity despite having no selected change.
         let review = Wire.TaskReview(windowID: 7, generation: 1, offer: 101,
             selectedLine: nil, closedGroups: [], replaceNodes: true, nodes: nodes)
-        let texts = ["  Nothing to review.", "  " + why, "", "SPC a a Show tasks", "SPC a t New task"]
+        let texts = ["  Nothing to review.", "  " + why, "", "SPC a l Show agents", "SPC a t New background agent"]
         let content = try windowContent(anchor: 0, resident: true, texts: texts, cursorVisible: false)
         let count = UInt32(texts.count)
         func semantics(row: UInt32, revision: UInt32, eligible: Bool = true) -> GUIResidentSemanticsUpdate {
@@ -333,8 +333,8 @@ struct TaskReviewPaneTests {
         func awaitSelection(_ label: String?) async throws {
             func matches() -> Bool {
                 let parts = recorder.frames
-                guard parts.contains(where: { $0.text == " Show tasks" }),
-                      parts.contains(where: { $0.text == " New task" }) else { return false }
+                guard parts.contains(where: { $0.text == " Show agents" }),
+                      parts.contains(where: { $0.text == " New background agent" }) else { return false }
                 let selections = parts.filter { $0.name == "review.emptySelection" }
                 guard let label else { return selections.isEmpty }
                 guard let labelPart = parts.first(where: { $0.text == label }) else { return false }
@@ -348,14 +348,14 @@ struct TaskReviewPaneTests {
             }
             try #require(matches())
         }
-        try await awaitSelection(" Show tasks")
+        try await awaitSelection(" Show agents")
         let parts = recorder.frames
         let paneFrame = try #require(parts.first { $0.name == "review.pane" }).frame
         let header = try #require(parts.first { $0.name == "review.header" }).frame
         #expect(paneFrame.height == 160)
         #expect(header.height == TaskReviewFit.rowPitch)
         let selected = try #require(parts.first { $0.name == "review.emptySelection" })
-        for (node, key, label) in [(show, "SPC a a", " Show tasks"), (create, "SPC a t", " New task")] {
+        for (node, key, label) in [(show, "SPC a l", " Show agents"), (create, "SPC a t", " New background agent")] {
             let keyPart = try #require(parts.first { $0.text == key })
             let labelPart = try #require(parts.first { $0.text == label })
             #expect(keyPart.frame.width > 0 && labelPart.frame.width > 0)
@@ -374,7 +374,7 @@ struct TaskReviewPaneTests {
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiResidentSemantics(data: semantics(row: 4, revision: 2)))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
-        try await awaitSelection(" New task")
+        try await awaitSelection(" New background agent")
         #expect(state.panes.first?.content.renderIdentity == pane.content.renderIdentity)
 
         // Hiding the committed cursor cannot restore the primary action's tint.

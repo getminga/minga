@@ -81,7 +81,7 @@ def modeline(mode="NORMAL", modecol="#6cb8f5", modebg="rgba(26,149,242,0.22)", p
     {seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span><span style="color:#6cb8f5">●</span>')}{sep()}
     {seg(f'{branch}<span>main</span><span style="color:#8f8d88">+11 −3</span>')}{sep()}
     {seg(f'{st("Working",13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">editing chrome_state.ex</span><span style="color:#8f8d88">2/3</span>')}{sep()}
-    {seg(f'{st("Needs you",13)}<span style="color:{A}">Needs you</span><span style="color:#8f8d88;font-family:ui-monospace,monospace;font-size:11px">SPC a a</span>')}{sep()}
+    {seg(f'{st("Needs you",13)}<span style="color:{A}">Needs you</span><span style="color:#8f8d88;font-family:ui-monospace,monospace;font-size:11px">SPC a l</span>')}{sep()}
     {seg(f'<span style="color:{R}">1 error</span><span style="color:#8f8d88">·</span><span style="color:#c9c7c2">1 warning</span>')}'''
     if pending:
         left = f'''<span style="display:flex;align-items:center;padding:0 12px;height:100%;background:{modebg};color:{modecol};font-weight:700;font-size:11px;letter-spacing:0.04em">{mode}</span>{seg(f'<span style="font-family:ui-monospace,monospace;color:#ecebe8">{pending}</span><span style="color:#8f8d88">waiting for a key</span>')}'''
@@ -135,5 +135,5 @@ class Component extends DCLogic {
 </body>
 </html>
 '''
-NAV='''<div style="position:absolute;right:16px;top:40px;display:flex;gap:12px;font-size:11.5px;color:#6cb8f5;opacity:0.8"><a href="V4Edit.dc.html" style="color:#6cb8f5">Editing</a><a href="V4WhichKey.dc.html" style="color:#6cb8f5">SPC a</a><a href="V4Tasks.dc.html" style="color:#6cb8f5">Tasks</a></div>'''
+NAV='''<div style="position:absolute;right:16px;top:40px;display:flex;gap:12px;font-size:11.5px;color:#6cb8f5;opacity:0.8"><a href="V4Edit.dc.html" style="color:#6cb8f5">Editing</a><a href="V4WhichKey.dc.html" style="color:#6cb8f5">SPC a</a><a href="V4Tasks.dc.html" style="color:#6cb8f5">Agents</a></div>'''
 

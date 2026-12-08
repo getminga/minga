@@ -201,7 +201,7 @@ defmodule Minga.Storyboard.SubagentPeekTest do
     refute Model.open?(Session.model(pointer), :agent_chat)
 
     pointer
-    |> Session.press("SPC a a")
+    |> Session.press("SPC a l")
     |> Session.click({:tasks_row, "Editorial and Jargon Roaster", "select"})
     |> Session.click({:tasks_row, "Fact-Check Auditor", "i"})
     |> assert_second_child()

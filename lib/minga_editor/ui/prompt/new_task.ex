@@ -144,7 +144,7 @@ defmodule MingaEditor.UI.Prompt.NewTask do
 
   @doc "The prompt's name, which the modeline shows while the goal owns the keyboard."
   @spec title() :: String.t()
-  def title, do: "New task"
+  def title, do: "New background agent"
 
   @impl true
   @spec on_submit(String.t(), State.t()) :: State.t()
@@ -155,7 +155,7 @@ defmodule MingaEditor.UI.Prompt.NewTask do
   def on_submit(text, state, context) do
     case String.trim(text) do
       "" ->
-        NoticeWorkflow.publish(state, "A task needs a goal: type what Minga should do")
+        NoticeWorkflow.publish(state, "An agent needs a goal: type what Minga should do")
 
       _nonblank ->
         goal = text

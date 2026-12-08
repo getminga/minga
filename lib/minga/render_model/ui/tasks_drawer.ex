@@ -41,7 +41,7 @@ defmodule Minga.RenderModel.UI.TasksDrawer do
   defstruct visible?: false,
             focused?: false,
             name: @buffer_name,
-            title: "Minga Tasks",
+            title: "Agents",
             note: "",
             counts: [],
             rows: [],

@@ -34,7 +34,7 @@ defmodule MingaEditor.UI.Prompt.RejectTask do
     else
       budget = @max_label_bytes - byte_size(label(task, "", scope, unsaved)) - byte_size("…")
       excerpt = String.byte_slice(title, 0, budget) <> "…"
-      [label: label(task, excerpt, scope, unsaved), default: " Task: “#{title}”."]
+      [label: label(task, excerpt, scope, unsaved), default: " Agent: “#{title}”."]
     end
   end
 
@@ -70,9 +70,9 @@ defmodule MingaEditor.UI.Prompt.RejectTask do
 
   @doc "How *Messages* and notices name `task`."
   @spec task_label(UndoHistory.review_scope()) :: String.t()
-  def task_label({:minga, :untasked}), do: "Minga's edits without a task"
-  def task_label({:minga, id}), do: "task #{short_id(id)}"
-  def task_label(:multiple_tasks), do: "the selected tasks"
+  def task_label({:minga, :untasked}), do: "Minga's edits without an agent"
+  def task_label({:minga, id}), do: "agent #{short_id(id)}"
+  def task_label(:multiple_tasks), do: "the selected agents"
 
   @impl true
   @spec on_submit(String.t(), EditorState.t()) :: EditorState.t()
@@ -86,7 +86,7 @@ defmodule MingaEditor.UI.Prompt.RejectTask do
   def on_submit(text, state, _context), do: on_submit(text, state)
 
   @spec task_name(UndoHistory.review_scope(), String.t() | nil) :: String.t()
-  defp task_name({:minga, :untasked}, _title), do: "Minga (no task)"
+  defp task_name({:minga, :untasked}, _title), do: "Minga (no agent)"
   defp task_name(task, nil), do: task_label(task)
 
   defp task_name(_task, title), do: "“#{title}”"

@@ -222,7 +222,7 @@ defmodule Minga.Storyboard.MingaStateTest do
     for {keys, surface} <- [
           {"↩", :tasks_drawer},
           {"j ↩", :minibuffer},
-          {"SPC a a", :tasks_drawer},
+          {"SPC a l", :tasks_drawer},
           {"SPC a t", :minibuffer}
         ] do
       session = Registry.drive("minga.review.empty")
@@ -233,7 +233,7 @@ defmodule Minga.Storyboard.MingaStateTest do
 
         case surface do
           :tasks_drawer -> assert model.ui.tasks_drawer.focused?
-          :minibuffer -> assert model.minibuffer_prompt =~ "New task ›"
+          :minibuffer -> assert model.minibuffer_prompt =~ "New background agent ›"
         end
       after
         Session.stop(session)

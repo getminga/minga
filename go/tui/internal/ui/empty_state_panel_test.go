@@ -33,7 +33,7 @@ func returningUserEmptyState() protocol.EmptyState {
 			},
 			{
 				ID:    emptyStateSectionTasks,
-				Title: "Minga tasks",
+				Title: "Minga agents",
 				Items: []protocol.EmptyStateItem{
 					{Kind: emptyStateKindTask, ID: "task-3", Label: "Add tests for the usage-limit classifier", Detail: "Needs you", State: "needs_you"},
 				},
@@ -67,7 +67,7 @@ func TestRenderEmptyStateShowsProjectHome(t *testing.T) {
 	for _, want := range []string{
 		"minga", "~/code/minga", "main · 11 changed",
 		"Recent in this project", "startup.ex", "lib/minga_editor",
-		"Minga tasks", "◉", "Add tests for the usage-limit classifier", "Needs you",
+		"Minga agents", "◉", "Add tests for the usage-limit classifier", "Needs you",
 		"Next", "SPC SPC", "Find a file", "SPC o p", "File tree",
 	} {
 		if !strings.Contains(view, want) {

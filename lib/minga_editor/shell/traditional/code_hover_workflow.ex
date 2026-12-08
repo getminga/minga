@@ -445,11 +445,11 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   defp writer_lines(_state, nil), do: {[], nil}
 
   @spec task_name(State.t(), Minga.Buffer.UndoHistory.review_scope()) :: String.t()
-  defp task_name(_state, {:minga, :untasked}), do: "no task"
-  defp task_name(_state, :multiple_tasks), do: "multiple tasks"
+  defp task_name(_state, {:minga, :untasked}), do: "no agent"
+  defp task_name(_state, :multiple_tasks), do: "multiple agents"
 
   defp task_name(state, {:minga, id}),
-    do: Tasks.title_for(state.agent_connection.tasks, id) || "Task #{id}"
+    do: Tasks.title_for(state.agent_connection.tasks, id) || "Agent #{id}"
 
   @spec offer_lines(
           State.t(),
@@ -469,7 +469,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
 
       {nil, _kind} ->
         [author, status] =
-          attribution_lines("Minga · Review task: #{task_name(state, scope)}", :unreviewed, nil)
+          attribution_lines("Minga · Review agent: #{task_name(state, scope)}", :unreviewed, nil)
 
         [author, status, detail]
 

@@ -14,6 +14,17 @@ defmodule Minga.RenderModel.AgentLabelTest do
     assert AgentLabel.display_label("   ", true) == "Minga"
     assert AgentLabel.display_label(nil, true) == "Minga"
 
+    for placeholder <- [
+          "New task",
+          "Minga task",
+          "Untitled task",
+          "New agent",
+          "New background agent",
+          "Untitled agent"
+        ] do
+      assert AgentLabel.display_label(placeholder, true) == "Minga"
+    end
+
     long = "Investigate intermittent connection pool exhaustion under load"
     truncated = AgentLabel.display_label(long, true)
     assert String.ends_with?(truncated, "…")

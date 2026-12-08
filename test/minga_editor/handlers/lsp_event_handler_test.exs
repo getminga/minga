@@ -1542,7 +1542,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state = CodeHoverWorkflow.open_cursor(state)
       popup = Runtime.state(state.shell_runtime).hover_popup
       assert {:open_session, "writer", "tool-42"} = popup.open_action
-      assert HoverPopup.copy_text(popup) =~ "Minga · Task writer\nUnreviewed · "
+      assert HoverPopup.copy_text(popup) =~ "Minga · Agent writer\nUnreviewed · "
       assert HoverPopup.copy_text(popup) =~ "Change 1 of 1 in file · 1 line written"
 
       assert {:ok, target, {:minga, "writer"}, 1} =
@@ -1560,7 +1560,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       popup = Runtime.state(state.shell_runtime).hover_popup
       assert {:open_session, "writer", "tool-42"} = popup.open_action
-      assert HoverPopup.copy_text(popup) =~ "Docs first.\n\nMinga · Task writer\nUnreviewed · "
+      assert HoverPopup.copy_text(popup) =~ "Docs first.\n\nMinga · Agent writer\nUnreviewed · "
       assert HoverPopup.copy_text(popup) =~ "Change 1 of 1 in file · 1 line written"
       assert focus_hover_offer(state, popup.offer_id) == state
       assert Minga.Buffer.cursor(buffer) == {0, 0}

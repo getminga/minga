@@ -71,19 +71,33 @@ defmodule MingaEditor.MCP.Connection do
     if revoked?(ctx.revoked_flag) do
       send_error(socket, nil, :server_stopped)
     else
-      case :gen_tcp.recv(socket, 0) do
+      case next_frame(socket) do
         {:ok, payload} ->
           handle_frame(socket, payload, ctx)
 
         {:error, :emsgsize} ->
           send_error(socket, nil, :frame_too_large)
 
-        {:error, :closed} ->
-          :ok
-
         {:error, _reason} ->
           :ok
       end
+    end
+  end
+
+  @spec next_frame(port()) :: {:ok, binary()} | {:error, term()}
+  defp next_frame(socket) do
+    receive do
+      {:tcp, ^socket, payload} ->
+        {:ok, payload}
+
+      {:tcp_closed, ^socket} ->
+        {:error, :closed}
+
+      {:tcp_error, ^socket, reason} ->
+        {:error, reason}
+    after
+      0 ->
+        :gen_tcp.recv(socket, 0)
     end
   end
 
@@ -92,19 +106,26 @@ defmodule MingaEditor.MCP.Connection do
     if revoked?(ctx.revoked_flag) do
       send_error(socket, nil, :server_stopped)
     else
-      case JSON.decode(payload) do
-        {:ok, %{} = frame} ->
-          dispatch_frame(socket, frame, ctx)
-          request_loop(socket, ctx)
-
-        _other ->
-          send_error(socket, nil, :invalid_request)
-          request_loop(socket, ctx)
-      end
+      dispatch_decoded_frame(socket, payload, ctx)
     end
   end
 
-  @spec dispatch_frame(port(), map(), conn_ctx()) :: :ok
+  @spec dispatch_decoded_frame(port(), binary(), conn_ctx()) :: :ok
+  defp dispatch_decoded_frame(socket, payload, ctx) do
+    with {:ok, %{} = frame} <- JSON.decode(payload),
+         :ok <- dispatch_frame(socket, frame, ctx) do
+      request_loop(socket, ctx)
+    else
+      :closed ->
+        :ok
+
+      _other ->
+        send_error(socket, nil, :invalid_request)
+        request_loop(socket, ctx)
+    end
+  end
+
+  @spec dispatch_frame(port(), map(), conn_ctx()) :: :ok | :closed
   defp dispatch_frame(socket, %{"version" => @protocol_version, "type" => "ping"} = frame, _ctx) do
     case extract_optional_id(frame, ["version", "type", "id"]) do
       {:ok, id} ->
@@ -123,7 +144,7 @@ defmodule MingaEditor.MCP.Connection do
   defp dispatch_frame(
          socket,
          %{"version" => @protocol_version, "type" => "list_tools"} = frame,
-         _ctx
+         ctx
        ) do
     case extract_optional_id(frame, ["version", "type", "id"]) do
       {:ok, id} ->
@@ -132,7 +153,7 @@ defmodule MingaEditor.MCP.Connection do
           "id" => id,
           "type" => "tools_list",
           "ok" => true,
-          "tools" => Tools.tool_definitions()
+          "tools" => Tools.tool_definitions(ctx.identity.mode)
         })
 
       {:error, code} ->
@@ -168,13 +189,13 @@ defmodule MingaEditor.MCP.Connection do
           String.t(),
           term(),
           Tools.tool_ctx()
-        ) :: :ok
+        ) :: :ok | :closed
   defp execute_and_reply(socket, id, tool, arguments, ctx) do
-    case Tools.execute(tool, arguments, ctx) do
-      {:ok, result} ->
+    case run_tool_watching_socket(socket, fn -> Tools.execute(tool, arguments, ctx) end) do
+      {:ok, {:ok, result}} ->
         send_bounded_tool_result(socket, id, tool, result)
 
-      {:error, code} ->
+      {:ok, {:error, code}} ->
         send_json(socket, %{
           "version" => @protocol_version,
           "id" => id,
@@ -184,6 +205,53 @@ defmodule MingaEditor.MCP.Connection do
           "code" => Tools.error_code(code),
           "message" => Tools.error_message(code)
         })
+
+      :closed ->
+        :closed
+    end
+  end
+
+  @spec run_tool_watching_socket(port(), (-> {:ok, map()} | {:error, Tools.error_code()})) ::
+          {:ok, {:ok, map()} | {:error, Tools.error_code()}} | :closed
+  defp run_tool_watching_socket(socket, fun) do
+    case :inet.setopts(socket, active: :once) do
+      :ok -> await_watched_tool(socket, fun)
+      {:error, _reason} -> :closed
+    end
+  end
+
+  @spec await_watched_tool(port(), (-> {:ok, map()} | {:error, Tools.error_code()})) ::
+          {:ok, {:ok, map()} | {:error, Tools.error_code()}} | :closed
+  defp await_watched_tool(socket, fun) do
+    parent = self()
+    tag = make_ref()
+    {pid, mon} = Process.spawn(fn -> send(parent, {tag, fun.()}) end, [:monitor])
+
+    receive do
+      {^tag, outcome} ->
+        Process.demonitor(mon, [:flush])
+        _ = :inet.setopts(socket, active: false)
+        {:ok, outcome}
+
+      {:DOWN, ^mon, :process, ^pid, _reason} ->
+        _ = :inet.setopts(socket, active: false)
+        {:ok, {:error, :internal_error}}
+
+      {:tcp_closed, ^socket} ->
+        Process.exit(pid, :kill)
+        Process.demonitor(mon, [:flush])
+        :closed
+
+      {:tcp_error, ^socket, :emsgsize} ->
+        Process.exit(pid, :kill)
+        Process.demonitor(mon, [:flush])
+        send_error(socket, nil, :frame_too_large)
+        :closed
+
+      {:tcp_error, ^socket, _reason} ->
+        Process.exit(pid, :kill)
+        Process.demonitor(mon, [:flush])
+        :closed
     end
   end
 
@@ -225,7 +293,7 @@ defmodule MingaEditor.MCP.Connection do
       "mode" => Atom.to_string(identity.mode),
       "platform" => Atom.to_string(identity.platform),
       "workspace_root" => identity.workspace_root,
-      "tools" => Tools.tool_definitions()
+      "tools" => Tools.tool_definitions(identity.mode)
     })
   end
 

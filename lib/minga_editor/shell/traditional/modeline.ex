@@ -128,7 +128,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   @drop_warnings 6
 
   # The designed key of each clickable segment; the click runs whatever that key runs.
-  @needs_you_keys ~k(a a)
+  @needs_you_keys ~k(a l)
   @file_keys ~k(,)
   @minga_keys ~k(a v)
   @diagnostics_keys ~k(c x)
@@ -515,8 +515,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   @spec needs_you_label(pos_integer()) :: String.t()
-  defp needs_you_label(1), do: "1 task needs you"
-  defp needs_you_label(count), do: "#{count} tasks need you"
+  defp needs_you_label(1), do: "1 agent needs you"
+  defp needs_you_label(count), do: "#{count} agents need you"
 
   @spec file_segment(context()) :: [Segment.t()]
   defp file_segment(ctx) do
@@ -769,7 +769,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         ) :: String.t()
   defp minga_label(state, where, progress, data) do
     title = Map.get(data, :minga_title)
-    task = if title, do: "Task: #{title}"
+    task = if title, do: "Agent: #{title}"
 
     queued = queued_words(state, Map.get(data, :minga_queued_count, 0))
 

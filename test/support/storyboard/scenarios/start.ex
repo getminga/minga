@@ -81,7 +81,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             "the next actions with their keys, the first one a file search",
             &assert_actions(&1, [
               {"SPC SPC", "Find a file"},
-              {"SPC a t", "New task"},
+              {"SPC a t", "New background agent"},
               {"SPC o p", "File tree"},
               {"SPC p p", "Switch project"}
             ])

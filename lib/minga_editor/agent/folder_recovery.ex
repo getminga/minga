@@ -15,7 +15,7 @@ defmodule MingaEditor.Agent.FolderRecovery do
   alias MingaEditor.UI.Picker.{FolderRecoverySource, Item}
   alias MingaEditor.UI.Prompt.FolderRecovery, as: FolderPrompt
 
-  @label "New conversation in folder…"
+  @label "New agent in folder…"
   @stale "That tool step changed. Choose the action again."
 
   @enforce_keys [:offer, :message_id]

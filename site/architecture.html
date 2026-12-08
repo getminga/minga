@@ -196,7 +196,7 @@
           <p>Suppose Minga is updating the retry rule in <code>retry.ex</code> while you change its timeout. You should not have to choose between the retry rule and the timeout you just typed.</p>
           <ol>
             <li><strong>Minga reads the buffer.</strong> It sees your unsaved timeout. The read identifies that exact version of the text.</li>
-            <li><strong>You approve the edit.</strong> Since the buffer has unsaved changes, Tasks says it is waiting for you to save <code>retry.ex</code>. Minga does not save it for you.</li>
+            <li><strong>You approve the edit.</strong> Since the buffer has unsaved changes, Agents says it is waiting for you to save <code>retry.ex</code>. Minga does not save it for you.</li>
             <li><strong>You save the file.</strong> Minga checks that the retry edit still fits before writing it. If you changed that line in the meantime and the edit no longer fits, Minga leaves your text alone and must read the file again.</li>
             <li><strong>You review what Minga wrote.</strong> Git, your tests and file watchers see the change as soon as the write succeeds. Keep leaves the file alone. Reject removes Minga's change without undoing your timeout edit.</li>
           </ol>
@@ -206,7 +206,7 @@
             <li><strong>A batch is not a transaction across files.</strong> A rename writes one file at a time. A watcher can see the first write before the last one finishes.</li>
             <li><strong>Quit does not remove an agent's finished edits.</strong> Those changes are already in the files. A forced quit gives up your unsaved edits, not Minga's written work.</li>
           </ul>
-          <p>Read <a href="/docs/buffer-aware-agents.html">Buffer-Aware Agents</a> for the write and recovery rules, or <a href="/docs/agentic-keymap.html#in-the-task-review">the task review keys</a> to keep or reject changes. When there is nothing to review, Return runs the selected action: Show tasks or New task.</p>
+          <p>Read <a href="/docs/buffer-aware-agents.html">Buffer-Aware Agents</a> for the write and recovery rules, or <a href="/docs/agentic-keymap.html#in-the-agent-review">the agent review keys</a> to keep or reject changes. When there is nothing to review, Return runs the selected action: Show agents or New background agent.</p>
         </section>
 
         <section class="essay-section" id="adrs">

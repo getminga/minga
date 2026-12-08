@@ -120,7 +120,7 @@ defmodule MingaEditor.Commands.TutorTest do
       assert content =~ "LEADER KEY"
       assert content =~ "SPC f f"
       assert content =~ "AGENT PANEL"
-      assert content =~ "SPC a a"
+      assert content =~ "SPC a l"
     end
   end
 

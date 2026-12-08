@@ -170,7 +170,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     state = %{state | workspace: workspace}
     next = TasksDrawerWorkflow.click(state, "", "f", {model.key_offer, false})
 
-    assert NoticeWorkflow.message(next) =~ "Cannot open this task's conversation"
+    assert NoticeWorkflow.message(next) =~ "Cannot open this agent's view to draft a fix"
     assert TasksDrawerWorkflow.focused?(next)
     assert output_model(next).view == :output
     refute Conversations.focused_id(next)
@@ -279,7 +279,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
     model =
       TasksDrawerBuilder.build(selected.agent_connection.tasks, drawers(selected), 0, true, nil)
 
-    assert [%{id: ^row, actions: [{action, "Open conversation"}], approval_offer: 0}] = model.rows
+    assert [%{id: ^row, actions: [{action, "Open agent"}], approval_offer: 0}] = model.rows
 
     opened = TasksDrawerWorkflow.click(selected, row, action)
 
@@ -304,7 +304,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
 
     assert TasksDrawerWorkflow.focused?(next)
     assert next.workspace.windows == state.workspace.windows
-    assert NoticeWorkflow.message(next) =~ "parent conversation in this window"
+    assert NoticeWorkflow.message(next) =~ "parent agent in this window"
   end
 
   test "an older record's child Inspect names that record, never the new record's child with the same id" do
@@ -343,7 +343,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
         TraditionalState.tasks_cover_title(state.shell_runtime.state)
       )
 
-    [%{depth: 0}, %{depth: 1, id: row, actions: [{"i", "Inspect"}, {"↩", "Open conversation"}]}] =
+    [%{depth: 0}, %{depth: 1, id: row, actions: [{"i", "Inspect"}, {"↩", "Open agent"}]}] =
       model.rows
 
     size = byte_size(row)
@@ -385,7 +385,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
 
     opened = TasksDrawerWorkflow.run(state, :tasks_open)
 
-    refute NoticeWorkflow.message(opened) == "That task has no review in this window"
+    refute NoticeWorkflow.message(opened) == "That agent has no review in this window"
     refute Drawers.showing?(drawers(opened), :tasks)
   end
 
@@ -472,7 +472,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
 
     assert Conversations.focused_id(state) == id
 
-    assert NoticeWorkflow.message(state) == "That task's review is not connected"
+    assert NoticeWorkflow.message(state) == "That agent's review is not connected"
   end
 
   for query <- ["", "Done"] do
@@ -533,5 +533,21 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerOpenTest do
       assert Conversations.focused_id(opened) == new_id
       refute TasksDrawerWorkflow.focused?(opened)
     end
+  end
+
+  test "the Agents drawer Act menu uses This agent and Open agent" do
+    {state, _id} = state_with_task([{:status_changed, :thinking}, {:status_changed, :idle}])
+    [row] = TasksDrawerBuilder.row_ids(state.agent_connection.tasks)
+
+    opened =
+      state
+      |> TasksDrawerWorkflow.select(row)
+      |> TasksDrawerWorkflow.open_act_menu(row, 0)
+
+    menu = MingaEditor.Shell.Traditional.ActMenuWorkflow.current(opened)
+    model = MingaEditor.Shell.Traditional.ActMenu.model(menu)
+
+    assert [%{label: "Open agent", section: "This agent"}] = model.lead
+    assert Enum.all?(model.rows, &(&1.section == "This agent"))
   end
 end
