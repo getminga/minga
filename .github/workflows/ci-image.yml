@@ -1,0 +1,32 @@
+name: CI image
+
+# Publishes the container the GTK4 smoke job runs in. It only runs when the Dockerfile changes, so ordinary CI never rebuilds it.
+on:
+  push:
+    paths:
+      - .github/docker/gtk4-ci/**
+      - .github/workflows/ci-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  gtk4-ci:
+    name: Build and push GTK4 CI image
+    runs-on: ubuntu-24.04
+    env:
+      IMAGE: ghcr.io/getminga/minga-ci-gtk4
+      # Keep in step with the image tag in ci.yml.
+      IMAGE_VERSION: v1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build
+        run: docker build -t "$IMAGE:$IMAGE_VERSION" .github/docker/gtk4-ci
+      - name: Push
+        run: docker push "$IMAGE:$IMAGE_VERSION"
