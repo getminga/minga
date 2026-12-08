@@ -115,7 +115,9 @@ defmodule Minga.Test.Storyboard.Registry do
   # scenario before anyone looks at it.
   @spec await_recognized(Session.t(), Entry.t()) :: Session.t()
   defp await_recognized(%Session{ctx: ctx} = session, %Entry{} = entry) do
-    turn = entry.start |> Keyword.get(:conversation, []) |> Keyword.get(:turn)
+    conversation = Keyword.get(entry.start, :conversation, [])
+    # A reach that sends a message starts a turn of its own.
+    turn = Keyword.get(conversation, :turn_after_reach) || Keyword.get(conversation, :turn)
 
     Minga.Test.EditorCase.wait_until(
       ctx,

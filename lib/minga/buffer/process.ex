@@ -1123,6 +1123,19 @@ defmodule Minga.Buffer.Process do
   @spec set_local_mark(GenServer.server(), String.t()) :: :ok
   def set_local_mark(server, name), do: GenServer.call(server, {:set_local_mark, name})
 
+  @doc "Sets a local named mark at a position, clamped to the document."
+  @spec set_local_mark_at(GenServer.server(), String.t(), Document.position()) :: :ok
+  def set_local_mark_at(server, name, position),
+    do: GenServer.call(server, {:set_local_mark_at, name, position})
+
+  @doc "Returns a local mark's current position, or :unset."
+  @spec local_mark(GenServer.server(), String.t()) :: {:ok, Document.position()} | :unset
+  def local_mark(server, name), do: GenServer.call(server, {:local_mark, name})
+
+  @doc "Forgets a local mark."
+  @spec delete_local_mark(GenServer.server(), String.t()) :: :ok
+  def delete_local_mark(server, name), do: GenServer.call(server, {:delete_local_mark, name})
+
   @doc "Moves atomically to a local mark, reporting both ends of the jump."
   @spec jump_to_local_mark(GenServer.server(), String.t(), :line | :exact) ::
           {:ok, Document.position(), Document.position()} | :unset
@@ -3471,6 +3484,21 @@ defmodule Minga.Buffer.Process do
     marks = Map.put(state.local_marks, name, Document.cursor(state.document))
     {:reply, :ok, %{state | local_marks: marks}}
   end
+
+  def handle_call({:set_local_mark_at, name, position}, _from, state) do
+    placed = state.document |> Cursor.place(position) |> Document.cursor()
+    {:reply, :ok, %{state | local_marks: Map.put(state.local_marks, name, placed)}}
+  end
+
+  def handle_call({:local_mark, name}, _from, state) do
+    case Map.fetch(state.local_marks, name) do
+      {:ok, position} -> {:reply, {:ok, position}, state}
+      :error -> {:reply, :unset, state}
+    end
+  end
+
+  def handle_call({:delete_local_mark, name}, _from, state),
+    do: {:reply, :ok, %{state | local_marks: Map.delete(state.local_marks, name)}}
 
   def handle_call({:jump_to_local_mark, name, kind}, _from, state) do
     case Map.get(state.local_marks, name) do

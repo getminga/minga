@@ -379,6 +379,9 @@ defmodule MingaEditor.Commands.Agent do
 
       :read_files ->
         resolve_off_editor(state, :steering, text, :current)
+
+      {:refused, message} ->
+        refuse_images(state, message)
     end
   end
 
@@ -674,6 +677,9 @@ defmodule MingaEditor.Commands.Agent do
       :read_files ->
         resolve_off_editor(state, kind, text, target)
 
+      {:refused, message} ->
+        refuse_images(state, message)
+
       {:blocked, message} ->
         NoticeWorkflow.publish(state, message)
     end
@@ -689,6 +695,9 @@ defmodule MingaEditor.Commands.Agent do
 
       :read_files ->
         resolve_off_editor(state, :follow_up, text, :current)
+
+      {:refused, message} ->
+        refuse_images(state, message)
     end
   end
 
@@ -1117,13 +1126,53 @@ defmodule MingaEditor.Commands.Agent do
   # Plain text needs nothing resolved. Text that names files must be read, which
   # can block, so a worker does it (`:read_files`) instead of the Editor (#4260).
   @spec resolve_prompt_for_session(state(), String.t(), String.t()) ::
-          {:ok, String.t()} | :read_files
+          {:refused, String.t()}
+          | {:ok, String.t()}
+          | :read_files
   defp resolve_prompt_for_session(state, text, _model) do
+    case image_refusal(state.workspace.agent_ui, text) do
+      nil -> resolve_mentions_for_session(state, text)
+      message -> {:refused, message}
+    end
+  end
+
+  @spec resolve_mentions_for_session(state(), String.t()) :: {:ok, String.t()} | :read_files
+  defp resolve_mentions_for_session(state, text) do
     cond do
       remote_session?(state) -> {:ok, text}
       FileMention.extract_mentions(text) == [] -> {:ok, text}
       true -> :read_files
     end
+  end
+
+  # The model check runs at send, not at attach, so images can be attached first
+  # and a model that takes them chosen afterwards. The draft stays as it is.
+  @spec image_refusal(UIState.t(), String.t()) :: String.t() | nil
+  defp image_refusal(%UIState{panel: panel} = ui, text) do
+    case length(MingaAgent.DraftImages.live_ids(panel.draft_images, text)) do
+      0 ->
+        nil
+
+      count ->
+        if images_accepted?(ui),
+          do: nil,
+          else:
+            "Not sent: this model doesn't accept images (#{count} attached) · SPC a m to change model"
+    end
+  end
+
+  @spec images_accepted?(UIState.t()) :: boolean()
+  defp images_accepted?(%UIState{
+         connection: %{model_selection: %MingaAgent.ModelSelection{} = selection}
+       }),
+       do: MingaAgent.ModelSelection.images?(selection)
+
+  defp images_accepted?(%UIState{}), do: false
+
+  @spec refuse_images(state(), String.t()) :: state()
+  defp refuse_images(state, message) do
+    Minga.Log.message(:warning, :agent, message)
+    NoticeWorkflow.publish(state, message)
   end
 
   @spec remote_session?(state()) :: boolean()
@@ -1462,10 +1511,13 @@ defmodule MingaEditor.Commands.Agent do
     update_agent_ui(state, &PromptBuffer.insert_char(&1, char))
   end
 
-  @doc "Inserts pasted text into the agent prompt. Collapses multi-line pastes into a compact indicator."
+  @doc "Inserts pasted text into the agent prompt. A paste of image file paths attaches the images as markers; a multi-line paste collapses into a compact indicator."
   @spec input_paste(state(), String.t()) :: state()
   def input_paste(state, text) do
-    update_agent_ui(state, &PromptBuffer.insert_paste(&1, text))
+    case MingaEditor.Agent.ImageAttach.paste(state, text) do
+      {:ok, state} -> state
+      :not_images -> update_agent_ui(state, &PromptBuffer.insert_paste(&1, text))
+    end
   end
 
   @doc "Toggles expand/collapse on the paste block at the cursor."

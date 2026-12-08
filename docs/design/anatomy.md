@@ -231,6 +231,19 @@ The prompt label uses `body` semibold; the query uses `body`. Picker results are
 
 When the selected picker row reports an error, the terminal wraps its explanation above the ordinary key hints, leaving room for the selected row and its section headers. If the explanation is taller than the available space, the footer pages it with `⇧↑` and `⇧↓` or the clickable previous and next controls. Paging changes only the reading position, not the selected model or item fit. A current-value mark keeps its column across the whole offered list, including when the marked row scrolls out of view.
 
+## Inline attachment
+
+An image in a composer draft, drawn where it was pasted as its icon and number: `󰋩 [Image 1]`. In the text it is one character, so motions, operators, undo and Visual selections take it whole ([surfaces.md](surfaces.md#conversation-and-composer)). The board is `Composer_Image`. It is measured in cells, because the BEAM lays it out in the composer's text.
+
+| Part | Token | macOS | TUI |
+|---|---|---|---|
+| Icon to label | one cell | one cell | 1 column |
+| Label | `[Image N]` | the cells of the label | the columns of the label |
+| Tint | the fold capsule's | the capsule's background behind the icon and label | the capsule's background on every cell |
+| Wrapping | never split | the whole marker moves to the next row | the whole marker moves to the next row |
+
+The icon and label use the fold capsule's colours (`Theme.fold_summary_colors`), so an image reads as an object in the sentence and not as typed text. A cursor on the marker or a selection that touches it colours all of its cells. A marker whose image is unknown, from an old register, is drawn as `�` and is left out when the message is sent. On macOS the marker is drawn with the composer's ordinary spans for now; the rounded capsule, the whole-object block cursor, hover × and click-to-open come with #5297 and #5298.
+
 ## Empty state
 
 Every empty state and every notice with actions, as listed in [surfaces.md](surfaces.md#empty-states-and-notices-with-actions).

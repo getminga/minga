@@ -55,6 +55,10 @@ defmodule MingaEditor.Agent.UIState.Panel do
           transcript: TranscriptProjection.t(),
           mention_completion: MingaEditor.Agent.MentionCompletion.t() | nil,
           pasted_blocks: [paste_block()],
+          draft_images: MingaAgent.DraftImages.t(),
+          image_attaches: %{reference() => MingaEditor.Agent.ImageAttach.pending()},
+          # Newest first; `UIState.take_held_image_attaches/1` answers them oldest first.
+          held_image_attaches: [MingaEditor.Agent.ImageAttach.held()],
           credentials_configured: boolean(),
           credential_readiness: Credentials.readiness()
         }
@@ -81,6 +85,9 @@ defmodule MingaEditor.Agent.UIState.Panel do
             transcript: TranscriptProjection.new(),
             mention_completion: nil,
             pasted_blocks: [],
+            draft_images: %MingaAgent.DraftImages{},
+            image_attaches: %{},
+            held_image_attaches: [],
             credentials_configured: false,
             credential_readiness: :unconfigured
 

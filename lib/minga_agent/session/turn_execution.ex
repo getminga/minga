@@ -26,6 +26,9 @@ defmodule MingaAgent.Session.TurnExecution do
   @typedoc "Tool trust lifetime."
   @type trust_scope :: :session | :turn
 
+  @typedoc "Why a queued message cannot move back into the composer."
+  @type recall_refusal :: :queue_content_not_recallable | :queued_images_not_recallable
+
   @typedoc "Prompt content admitted to steering and follow-up queues."
   @type content :: String.t() | [ReqLLM.Message.ContentPart.t()]
 
@@ -569,6 +572,7 @@ defmodule MingaAgent.Session.TurnExecution do
           | :prompt_queue_full
           | :invalid_queue_text
           | :queue_content_not_recallable
+          | :queued_images_not_recallable
 
   @doc "Changes a single pending entry at the displayed revision without moving other inputs."
   @spec change_queued_input(t(), pos_integer(), pos_integer(), queued_edit()) ::
@@ -919,7 +923,7 @@ defmodule MingaAgent.Session.TurnExecution do
   end
 
   @spec recall_inputs([queued_input()], [iodata()], [[DraftSnapshot.attachment()]]) ::
-          {:ok, iodata(), [DraftSnapshot.attachment()]} | {:error, :queue_content_not_recallable}
+          {:ok, iodata(), [DraftSnapshot.attachment()]} | {:error, recall_refusal()}
   defp recall_inputs([], text, attachments),
     do:
       {:ok, text |> Enum.reverse() |> Enum.intersperse("\n\n"),
@@ -933,14 +937,24 @@ defmodule MingaAgent.Session.TurnExecution do
   end
 
   @spec recall_editable_text(queued_source(), content(), [DraftSnapshot.attachment()]) ::
-          {:ok, iodata()} | {:error, :queue_content_not_recallable}
-  defp recall_editable_text(source, _content, _attachments) when is_binary(source),
-    do: {:ok, source}
+          {:ok, iodata()} | {:error, recall_refusal()}
+  # A queued message with images keeps them only in its content; its source has their
+  # labels. Moving it into the composer would leave the labels without the images, so it
+  # stays queued, where it still sends with them.
+  defp recall_editable_text(source, content, _attachments) when is_binary(source) do
+    if carries_image?(content), do: {:error, :queued_images_not_recallable}, else: {:ok, source}
+  end
 
   defp recall_editable_text(true, text, []), do: {:ok, text}
 
   defp recall_editable_text(nil, content, attachments),
     do: recall_editable_text(content, attachments)
+
+  @spec carries_image?(content()) :: boolean()
+  defp carries_image?(parts) when is_list(parts),
+    do: Enum.any?(parts, &match?(%ReqLLM.Message.ContentPart{type: :image}, &1))
+
+  defp carries_image?(_text), do: false
 
   @spec recall_editable_text(content(), [DraftSnapshot.attachment()]) ::
           {:ok, iodata()} | {:error, :queue_content_not_recallable}
@@ -961,8 +975,8 @@ defmodule MingaAgent.Session.TurnExecution do
 
   defp recall_editable_text(_content, _attachments), do: {:error, :queue_content_not_recallable}
 
-  @spec recalled_text({:ok, [binary()]} | {:error, :queue_content_not_recallable}) ::
-          {:ok, iodata()} | {:error, :queue_content_not_recallable}
+  @spec recalled_text({:ok, [binary()]} | {:error, recall_refusal()}) ::
+          {:ok, iodata()} | {:error, recall_refusal()}
   defp recalled_text({:ok, reversed}), do: {:ok, Enum.reverse(reversed)}
   defp recalled_text({:error, _reason} = error), do: error
 

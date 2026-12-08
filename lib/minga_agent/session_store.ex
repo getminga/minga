@@ -17,6 +17,7 @@ defmodule MingaAgent.SessionStore do
   alias MingaAgent.ArtifactStores
   alias MingaAgent.Checklist
   alias MingaAgent.DraftAttachment
+  alias MingaAgent.DraftImages
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.ModelSelection
   alias MingaAgent.ArtifactStorage.FaultInjector
@@ -687,6 +688,174 @@ defmodule MingaAgent.SessionStore do
       with_record_workflow(path, fn ->
         attach_text_at_revision(path, id, expected, draft, snapshot, opts)
       end)
+    end
+  end
+
+  @typedoc "An image read for a composer draft and waiting to be stored: its object id, display number, name and bytes."
+  @type image_capture :: %{
+          required(:object_id) => DraftImages.object_id(),
+          required(:number) => pos_integer(),
+          required(:name) => String.t(),
+          required(:media_type) => String.t(),
+          required(:bytes) => binary()
+        }
+
+  @doc """
+  Copies attached images into the record's artifact store and commits them with the exact composer revision.
+
+  Either every image is stored and saved with the draft, or none is: a failure releases what was already copied.
+  """
+  @spec attach_images(
+          String.t(),
+          draft_revision(),
+          DraftSnapshot.t(),
+          [image_capture(), ...],
+          String.t() | nil,
+          keyword()
+        ) ::
+          {:ok, draft_revision(), {:images, [{DraftImages.object_id(), DraftImages.Image.t()}]}}
+          | {:error, term()}
+  def attach_images(id, expected, %DraftSnapshot{} = draft, [_ | _] = images, config_dir, opts) do
+    path = session_record_path(id, config_dir)
+
+    with :ok <- validate_presentation_id(id),
+         :ok <- validate_artifact_opts(opts) do
+      with_record_workflow(path, fn ->
+        attach_images_at_revision(path, id, expected, draft, images, opts)
+      end)
+    end
+  end
+
+  @spec attach_images_at_revision(
+          String.t(),
+          String.t(),
+          draft_revision(),
+          DraftSnapshot.t(),
+          [image_capture()],
+          keyword()
+        ) ::
+          {:ok, draft_revision(), {:images, [{DraftImages.object_id(), DraftImages.Image.t()}]}}
+          | {:error, term()}
+  defp attach_images_at_revision(path, id, expected, draft, images, opts) do
+    with {:ok, record, %{presentation: current} = facts} <- read_record_for_write(path, id, opts),
+         {^expected, _draft} <- current,
+         {:ok, store} <- ensure_artifact_store(id, opts) do
+      {result, pins} =
+        case capture_images(store, images, [], []) do
+          {:ok, added, pins} ->
+            {save_images(path, id, {record, facts}, expected, draft, added, opts), pins}
+
+          {:error, reason, pins} ->
+            {{:error, reason}, pins}
+        end
+
+      # As for text snapshots, only the delivery pins are released here.
+      Enum.each(pins, &ArtifactStore.release(store, &1))
+      result
+    else
+      {:error, _reason} = error -> error
+      {revision, _draft} -> {:error, {:stale_draft_revision, revision}}
+    end
+  end
+
+  @spec save_images(
+          String.t(),
+          String.t(),
+          {map(), writable_record_facts()},
+          draft_revision(),
+          DraftSnapshot.t(),
+          [{DraftImages.object_id(), DraftImages.Image.t()}],
+          keyword()
+        ) ::
+          {:ok, draft_revision(), {:images, [{DraftImages.object_id(), DraftImages.Image.t()}]}}
+          | {:error, term()}
+  defp save_images(path, id, read, expected, draft, added, opts) do
+    table =
+      Enum.reduce(added, draft.images, fn {object_id, image}, table ->
+        DraftImages.put(table, object_id, image)
+      end)
+
+    with {:ok, encoded} <- encode_draft(%{draft | images: table}),
+         {:ok, revision} <-
+           save_presentation_revision(path, id, read, expected, encoded, opts, :attach_draft) do
+      {:ok, revision, {:images, added}}
+    end
+  end
+
+  @spec capture_images(
+          GenServer.server(),
+          [image_capture()],
+          [{DraftImages.object_id(), DraftImages.Image.t()}],
+          [tuple()]
+        ) ::
+          {:ok, [{DraftImages.object_id(), DraftImages.Image.t()}], [tuple()]}
+          | {:error, term(), [tuple()]}
+  defp capture_images(_store, [], added, pins), do: {:ok, Enum.reverse(added), pins}
+
+  defp capture_images(store, [image | rest], added, pins) do
+    case DraftAttachment.capture_bytes(store, image.bytes, image.media_type) do
+      {:ok, reference, pin} ->
+        entry = {image.object_id, DraftImages.Image.new(image.number, reference, image.name)}
+        capture_images(store, rest, [entry | added], [pin | pins])
+
+      {:error, reason} ->
+        {:error, reason, pins}
+    end
+  end
+
+  @doc """
+  Reads the stored bytes of the draft images whose markers are in `text`, from the saved composer draft.
+
+  Answers the table of those images and their bytes. A marker with no saved image is left out, as the composer shows it as plain text.
+  """
+  @spec resolve_draft_images(String.t(), String.t(), String.t() | nil, keyword()) ::
+          {:ok, DraftImages.t(), %{DraftImages.object_id() => binary()}} | {:error, term()}
+  def resolve_draft_images(id, text, config_dir, opts) when is_binary(text) do
+    path = session_record_path(id, config_dir)
+
+    with :ok <- validate_presentation_id(id),
+         :ok <- validate_artifact_opts(opts) do
+      with_record_workflow(path, fn -> resolve_saved_images(path, id, text, opts) end)
+    end
+  end
+
+  @spec resolve_saved_images(Path.t(), String.t(), String.t(), keyword()) ::
+          {:ok, DraftImages.t(), %{DraftImages.object_id() => binary()}} | {:error, term()}
+  defp resolve_saved_images(path, id, text, opts) do
+    with {:ok, _revision, draft} <- read_committed_presentation(path, id, opts) do
+      images = DraftImages.live(presentation_images(draft), text)
+      read_image_bytes(id, images, opts)
+    end
+  end
+
+  @spec presentation_images(DraftSnapshot.t() | nil) :: DraftImages.t()
+  defp presentation_images(%DraftSnapshot{images: images}), do: images
+  defp presentation_images(nil), do: DraftImages.new()
+
+  @spec read_image_bytes(String.t(), DraftImages.t(), keyword()) ::
+          {:ok, DraftImages.t(), %{DraftImages.object_id() => binary()}} | {:error, term()}
+  defp read_image_bytes(id, images, opts) do
+    if DraftImages.empty?(images) do
+      {:ok, images, %{}}
+    else
+      with {:ok, store} <- ensure_artifact_store(id, opts),
+           {:ok, bytes} <- read_each_image(store, Map.to_list(images.images), %{}) do
+        {:ok, images, bytes}
+      end
+    end
+  end
+
+  @spec read_each_image(
+          GenServer.server(),
+          [{DraftImages.object_id(), DraftImages.Image.t()}],
+          %{DraftImages.object_id() => binary()}
+        ) :: {:ok, %{DraftImages.object_id() => binary()}} | {:error, term()}
+  defp read_each_image(_store, [], bytes), do: {:ok, bytes}
+
+  defp read_each_image(store, [{object_id, image} | rest], bytes) do
+    case DraftAttachment.read_bytes(store, image.reference) do
+      {:ok, data} -> read_each_image(store, rest, Map.put(bytes, object_id, data))
+      {:error, _reason} = error -> error
     end
   end
 

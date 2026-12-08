@@ -315,10 +315,76 @@ defmodule MingaEditor.Agent.UIState do
     %{state | panel: Panel.follow_prompt_cursor(%{panel | history_index: -1})}
   end
 
-  @doc "Resets prompt history selection and collapsed-paste metadata."
+  @doc "Resets prompt history selection, collapsed-paste metadata and the draft's images, as a send or clear does."
   @spec reset_prompt_metadata(t()) :: t()
   def reset_prompt_metadata(%__MODULE__{panel: panel} = state) do
-    %{state | panel: %{panel | history_index: -1, pasted_blocks: []}}
+    %{
+      state
+      | panel: %{
+          panel
+          | history_index: -1,
+            pasted_blocks: [],
+            draft_images: MingaAgent.DraftImages.reset(panel.draft_images)
+        }
+    }
+  end
+
+  @doc "Takes fresh object ids for images about to be attached. They are used up even if the attach fails."
+  @spec reserve_draft_images(t(), pos_integer()) ::
+          {[MingaAgent.DraftImages.object_id()], t()} | :exhausted
+  def reserve_draft_images(%__MODULE__{panel: panel} = state, count) do
+    case MingaAgent.DraftImages.reserve(panel.draft_images, count) do
+      {ids, images} -> {ids, %{state | panel: %{panel | draft_images: images}}}
+      :exhausted -> :exhausted
+    end
+  end
+
+  @doc "Adds images the session stored for this draft."
+  @spec put_draft_images(t(), [
+          {MingaAgent.DraftImages.object_id(), MingaAgent.DraftImages.Image.t()}
+        ]) ::
+          t()
+  def put_draft_images(%__MODULE__{panel: panel} = state, added) do
+    images =
+      Enum.reduce(added, panel.draft_images, fn {object_id, image}, images ->
+        MingaAgent.DraftImages.put(images, object_id, image)
+      end)
+
+    %{state | panel: %{panel | draft_images: images}}
+  end
+
+  @doc "Remembers an image attach waiting for the session to store its copies."
+  @spec track_image_attach(t(), reference(), MingaEditor.Agent.ImageAttach.pending()) :: t()
+  def track_image_attach(%__MODULE__{panel: panel} = state, ref, pending) when is_reference(ref),
+    do: %{state | panel: %{panel | image_attaches: Map.put(panel.image_attaches, ref, pending)}}
+
+  @doc "Holds an image attach that arrived while the draft was being written."
+  @spec hold_image_attach(t(), MingaEditor.Agent.ImageAttach.held()) :: t()
+  def hold_image_attach(%__MODULE__{panel: panel} = state, held),
+    do: %{state | panel: %{panel | held_image_attaches: [held | panel.held_image_attaches]}}
+
+  @doc "Takes every held image attach, oldest first."
+  @spec take_held_image_attaches(t()) :: {[MingaEditor.Agent.ImageAttach.held()], t()}
+  def take_held_image_attaches(%__MODULE__{panel: panel} = state),
+    do:
+      {Enum.reverse(panel.held_image_attaches),
+       %{state | panel: %{panel | held_image_attaches: []}}}
+
+  @doc "Takes the image attach a session answer belongs to, if any."
+  @spec take_image_attach(t(), reference()) ::
+          {MingaEditor.Agent.ImageAttach.pending() | nil, t()}
+  def take_image_attach(%__MODULE__{panel: panel} = state, ref) do
+    {pending, attaches} = Map.pop(panel.image_attaches, ref)
+    {pending, %{state | panel: %{panel | image_attaches: attaches}}}
+  end
+
+  @doc "Installs the images of a restored draft, keeping this composer's object ids counting forward."
+  @spec restore_draft_images(t(), MingaAgent.DraftImages.t()) :: t()
+  def restore_draft_images(%__MODULE__{panel: panel} = state, %MingaAgent.DraftImages{} = saved) do
+    %{
+      state
+      | panel: %{panel | draft_images: MingaAgent.DraftImages.merge(panel.draft_images, saved)}
+    }
   end
 
   @doc "Clears collapsed-paste metadata after complete prompt replacement."

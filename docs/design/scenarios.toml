@@ -1527,6 +1527,158 @@ exits = [
 notes = "With the conversation focused, the title bar and modeline do not show a missing-file placeholder or a source filetype and position. The working fixture retains an Insert-mode draft and a queued follow-up beside its source. The conversation header and modeline name its state; the Minga segment opens or closes this exact conversation. The composer sits at the bottom of the split, with normal insets on both sides, and the transcript takes the remaining height. Compact terminal captures keep turn labels readable and fit whole key hints in the existing composer frame; Help explains the remaining keys."
 
 [[scenario]]
+id = "minga.composer.image.draft"
+journey = "minga"
+title = "A draft with two attached images, Insert mode"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+reached_by = "pasting image files, or their paths, into the composer"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "↩", click = "Send", to = "minga.composer.image.sent" },
+  { key = "esc", click = "image marker", to = "minga.composer.image.cursor", note = "In Normal mode the cursor moves onto a marker with h and l; a click puts the cursor on the marker it lands on." },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "Two image files were pasted into the sentence, so each became a marker that shows its icon and number, such as 󰋩 [Image 1], on the fold capsule's tint. The model accepts images, so the draft can be sent."
+
+[[scenario]]
+id = "minga.composer.image.cursor"
+journey = "minga"
+title = "The Normal-mode cursor on an image marker"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "x", click = "", to = "minga.composer.image.renumbered", keyboard_only = "Removing a marker by mouse is the hover × in #5298.", note = "x takes the marker whole, so Image 2 is left and the next image is Image 3." },
+  { key = "v", click = "drag across the marker", to = "minga.composer.image.visual" },
+  { key = "esc SPC a v", click = "close split", to = "edit.plain", note = "Normal mode: one esc leaves the composer." },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "The marker is one character, so h and l step over it in one move and the cursor sits at the start of its label. The whole-object block cursor on macOS is #5297."
+
+[[scenario]]
+id = "minga.composer.image.visual"
+journey = "minga"
+title = "A Visual selection that takes a marker whole"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "d", click = "", to = "minga.composer.image.renumbered", keyboard_only = "An operator on a selection is a key." },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "A selection that touches any part of a marker selects all of it, because the marker is one character; d removes the text and the image, and u brings both back."
+
+[[scenario]]
+id = "minga.composer.image.renumbered"
+journey = "minga"
+title = "Image 1 removed, then another image pasted"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+reached_by = "pasting another image into a draft after Image 1 was removed"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "↩", click = "Send", to = "minga.composer.image.sent" },
+  { key = "esc SPC a v", click = "close split", to = "edit.plain", note = "Normal mode: one esc leaves the composer." },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "Numbers are never reused while drafting: after Image 1 is removed the draft keeps Image 2, and the next image is Image 3. Sending or clearing the draft starts again at 1."
+
+[[scenario]]
+id = "minga.composer.image.paste_path"
+journey = "minga"
+title = "A pasted image path becomes a marker"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["tui"]
+platform_only_reason = "macOS attaches dropped files directly (#5297); a pasted path is how a terminal hands over a drop."
+reached_by = "the terminal pastes the path of an image file dropped on it"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "↩", click = "Send", to = "minga.composer.image.sent" },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "What a terminal pastes when a file is dropped on it: a quoted path. It becomes a marker instead of text. Plain, quoted, backslash-escaped and file:// paths all count, and several at once when every one is an image; a paste with any other path stays text."
+
+[[scenario]]
+id = "minga.composer.image.rejected.too_large"
+journey = "minga"
+title = "An image over 5 MB is not attached"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+reached_by = "pasting the path of an image over 5 MB"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "↩", click = "Send", to = "minga.composer.image.sent" },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "The notice names the file and both sizes: Not attached: shot.png is 7.2 MB, the limit is 5 MB. Nothing is inserted, and *Messages* records the full path as a warning."
+
+[[scenario]]
+id = "minga.composer.image.rejected.unsupported"
+journey = "minga"
+title = "An image type Minga cannot send is not attached"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+reached_by = "pasting the path of a BMP, HEIC, SVG or other unsendable image"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "↩", click = "Send", to = "minga.composer.image.sent" },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "A BMP, HEIC or SVG path is an attach attempt, so it is refused with a reason rather than pasted as text: Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image. A path to a file that is not an image stays ordinary pasted text."
+
+[[scenario]]
+id = "minga.composer.image.rejected.no_vision"
+journey = "minga"
+title = "Sending images to a model without image input is refused"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+reached_by = "↩ with images in the draft while the model takes no images"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "esc esc SPC a m", click = "", to = "minga.model_picker", keyboard_only = "The notice names the key; the model picker is where a model that takes images is chosen." },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "The check runs at send, so the draft, its markers and its images stay as they were. The notice names the fix: Not sent: this model doesn't accept images (1 attached) · SPC a m to change model. The model catalogue has no per-model image count, so a count limit is not checked."
+
+[[scenario]]
+id = "minga.composer.image.sent"
+journey = "minga"
+title = "The sent message shows image labels in the transcript"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
+exits = [
+  { key = "esc esc SPC a v", click = "close split", to = "edit.working", note = "Minga is working on the message." },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.working" },
+]
+notes = "A new draft numbers its images from 1 again. The transcript shows the marker labels as text, never paths, and the model received each image right after its label. Drawing the images in the transcript is #5299."
+
+[[scenario]]
 id = "minga.conversation.mention"
 journey = "minga"
 title = "Typing @ in the composer offers the files you likely mean"

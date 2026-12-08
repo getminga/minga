@@ -695,6 +695,8 @@ In Normal mode:
 | `esc` | Leave the composer for the conversation, where `q` closes the view |
 | `SPC a q f` | Queue the message for after the agent's turn |
 
+To attach an image, paste its file path (or drop the file on a terminal window, which pastes the path). It becomes a numbered marker such as `[Image 1]`, and the model sees the image at that point in the message. In Normal mode a marker is one character: `h` and `l` step over it, `x`, `d`, `c` and Visual remove it whole, `u` brings it back with its image, and `y` then `p` moves it. PNG, JPEG, GIF and WebP files up to 5 MB attach; anything else is refused with a notice, and `*Messages*` records every attempt.
+
 If you would rather `↩` start a new line while you type, add `set :chat_enter_sends, false` to your [configuration](CONFIGURATION.md). Then `↩` in Insert mode starts a new line, `⌥↩` queues, and you send with `↩` in Normal mode or `⌘↩`, which steer while the agent is working.
 
 Shift with an arrow key keeps its Vim meaning here and does not start a selection. To select, press `esc`, then `v`, and use Vim motions. With desktop shortcuts, `↩` sends, `⇧↩`, `⌥↩` and `⌃J` start a new line, Up and Down recall earlier messages, and `⌘.` stops Minga while it works (macOS). To edit one waiting message, open [the queue](#in-the-queue) and press `↩` on its row.

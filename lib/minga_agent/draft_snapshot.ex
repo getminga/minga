@@ -1,6 +1,7 @@
 defmodule MingaAgent.DraftSnapshot do
   @moduledoc "An immutable, bounded composer snapshot. It is never part of the model conversation."
 
+  alias MingaAgent.DraftImages
   alias MingaAgent.Tool.Output.Reference
 
   @version 1
@@ -17,11 +18,12 @@ defmodule MingaAgent.DraftSnapshot do
           text: String.t(),
           cursor: position(),
           paste_blocks: [paste_block()],
-          attachments: [attachment()]
+          attachments: [attachment()],
+          images: DraftImages.t()
         }
 
   @enforce_keys [:text, :cursor, :paste_blocks, :attachments]
-  defstruct @enforce_keys
+  defstruct [:text, :cursor, :paste_blocks, :attachments, images: %DraftImages{}]
 
   @doc "Validates a snapshot and encodes its versioned storage representation."
   @spec encode(t()) :: {:ok, map()} | {:error, :invalid_draft_snapshot | :draft_too_large}
@@ -37,6 +39,7 @@ defmodule MingaAgent.DraftSnapshot do
           Enum.map(snapshot.paste_blocks, fn {text, expanded?} -> [text, expanded?] end),
         "attachments" => Enum.map(snapshot.attachments, &encode_attachment/1)
       }
+      |> encode_images(snapshot.images)
       |> checked_encoding()
     end
   rescue
@@ -54,24 +57,28 @@ defmodule MingaAgent.DraftSnapshot do
   def decode(%{"version" => version}) when version != @version,
     do: {:error, {:unknown_draft_version, version}}
 
-  def decode(%{
-        "version" => @version,
-        "text" => text,
-        "cursor" => [line, byte_col],
-        "paste_blocks" => paste_blocks,
-        "attachments" => attachments
-      })
+  def decode(
+        %{
+          "version" => @version,
+          "text" => text,
+          "cursor" => [line, byte_col],
+          "paste_blocks" => paste_blocks,
+          "attachments" => attachments
+        } = encoded
+      )
       when is_binary(text) and is_list(paste_blocks) and is_list(attachments) do
     with :ok <- validate_inline_size(text, paste_blocks, attachments),
          {:ok, cursor} <- decode_cursor(text, line, byte_col),
          {:ok, blocks} <- decode_list(paste_blocks, &decode_paste_block/1),
-         {:ok, attachments} <- decode_list(attachments, &decode_attachment/1) do
+         {:ok, attachments} <- decode_list(attachments, &decode_attachment/1),
+         {:ok, images} <- decode_images(Map.get(encoded, "images")) do
       {:ok,
        %__MODULE__{
          text: text,
          cursor: cursor,
          paste_blocks: blocks,
-         attachments: attachments
+         attachments: attachments,
+         images: images
        }}
     end
   end
@@ -80,8 +87,12 @@ defmodule MingaAgent.DraftSnapshot do
 
   @doc "Returns immutable captured bytes that must stay pinned with this record."
   @spec references(t()) :: [Reference.t()]
-  def references(%__MODULE__{attachments: attachments}) do
-    for {_kind, _source, _label, _revision, {:snapshot, reference}} <- attachments, do: reference
+  def references(%__MODULE__{attachments: attachments, images: images}) do
+    attached =
+      for {_kind, _source, _label, _revision, {:snapshot, reference}} <- attachments,
+          do: reference
+
+    attached ++ DraftImages.references(images)
   end
 
   @doc "Encodes the canonical captured attachment fields for another owner in the same saved record."
@@ -317,4 +328,93 @@ defmodule MingaAgent.DraftSnapshot do
   end
 
   defp decode_content(_), do: {:error, :invalid_draft_snapshot}
+  # Snapshots saved before image markers have no "images" key; they decode with an empty table.
+  @spec encode_images(map(), DraftImages.t()) :: map()
+  defp encode_images(encoded, %DraftImages{next_object_id: 1, next_number: 1} = images) do
+    if DraftImages.empty?(images), do: encoded, else: put_images(encoded, images)
+  end
+
+  defp encode_images(encoded, %DraftImages{} = images), do: put_images(encoded, images)
+
+  @spec put_images(map(), DraftImages.t()) :: map()
+  defp put_images(encoded, images) do
+    entries =
+      images.images
+      |> Enum.sort()
+      |> Enum.map(fn {object_id, image} ->
+        %{
+          "object_id" => object_id,
+          "number" => image.number,
+          "name" => image.name,
+          "content" => encode_content({:snapshot, image.reference})
+        }
+      end)
+
+    Map.put(encoded, "images", %{
+      "next_object_id" => images.next_object_id,
+      "next_number" => images.next_number,
+      "entries" => entries
+    })
+  end
+
+  @spec decode_images(term()) :: {:ok, DraftImages.t()} | {:error, term()}
+  defp decode_images(nil), do: {:ok, DraftImages.new()}
+
+  defp decode_images(%{
+         "next_object_id" => next_object_id,
+         "next_number" => next_number,
+         "entries" => entries
+       })
+       when is_integer(next_object_id) and next_object_id >= 1 and is_integer(next_number) and
+              next_number >= 1 and is_list(entries) do
+    if Enum.count_until(entries, @max_entries + 1) > @max_entries do
+      {:error, :draft_too_large}
+    else
+      decode_entries(entries, %DraftImages{
+        next_object_id: next_object_id,
+        next_number: next_number
+      })
+    end
+  end
+
+  defp decode_images(_invalid), do: {:error, :invalid_draft_snapshot}
+
+  @spec decode_entries([term()], DraftImages.t()) :: {:ok, DraftImages.t()} | {:error, term()}
+  defp decode_entries([], images), do: {:ok, images}
+
+  defp decode_entries([entry | rest], images) do
+    case decode_image(entry) do
+      {:ok, object_id, image} -> decode_entries(rest, DraftImages.put(images, object_id, image))
+      {:error, _} = error -> error
+    end
+  end
+
+  @spec decode_image(term()) ::
+          {:ok, DraftImages.object_id(), DraftImages.Image.t()} | {:error, term()}
+  defp decode_image(%{
+         "object_id" => object_id,
+         "number" => number,
+         "name" => name,
+         "content" => content
+       })
+       when is_integer(object_id) and object_id in 1..0xFFFD and is_integer(number) and
+              number >= 1 do
+    if valid_field?(name),
+      do: decode_image_content(object_id, number, name, content),
+      else: {:error, :invalid_draft_snapshot}
+  end
+
+  defp decode_image(_invalid), do: {:error, :invalid_draft_snapshot}
+
+  @spec decode_image_content(DraftImages.object_id(), pos_integer(), String.t(), term()) ::
+          {:ok, DraftImages.object_id(), DraftImages.Image.t()} | {:error, term()}
+  defp decode_image_content(object_id, number, name, content) do
+    case decode_content(content) do
+      {:ok, {:snapshot, reference}} ->
+        {:ok, object_id, DraftImages.Image.new(number, reference, name)}
+
+      _invalid ->
+        {:error, :invalid_draft_snapshot}
+    end
+  end
 end

@@ -112,6 +112,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:conversation` starts a real Agent session before the first key. It takes `messages:`, `notices:`, `prompt:`, `turn:` (`:idle`, `:working`, `:stopped` or `:completed`), and `queue:` (follow-up messages queued while Minga works). Its held fixture provider finishes only when explicitly released. By default the fixture returns to the file before the first key, so `SPC a v` opens the seeded conversation. Set `open?: true` when the scenario begins inside that conversation.
 
+  A conversation's `draft:` may be a list of typed text and pasted image files (`t:draft_piece/0`); each paste settles into a marker or a refusal before the next piece. `images?:` gives the session and the composer a resolved model with (`true`) or without (`false`) image input. `turn_after_reach: :working` is for a reach that sends a message, which starts a turn the fixture did not seed.
+
   Supply `questions: [question_arguments, ...]` within `:conversation` to have a real Native turn invoke `ask_user` through offline inference. Use `open?: true` so the card remains in the conversation.
 
   `:agent_provider_module` chooses a fixture provider without opening a conversation first, for flows that start their own task.
@@ -695,6 +697,14 @@ defmodule Minga.Test.Storyboard.Session do
   @type review_edit ::
           {Minga.Buffer.Document.position(), non_neg_integer(), binary(), EditSource.t()}
 
+  @typedoc """
+  One piece of a composer draft built in order: text typed as keys, or an image file whose path is pasted the way a terminal pastes a dropped file.
+
+  `{:image, name}` is a small PNG that attaches. `{:image, name, :too_large}` is 7.2 MB and `{:image, name, :unsupported}` is a BMP; both are refused.
+  """
+  @type draft_piece ::
+          String.t() | {:image, String.t()} | {:image, String.t(), :too_large | :unsupported}
+
   @typedoc "The `:conversation` start option."
   @type conversation :: [
           messages: [MingaAgent.Message.t()],
@@ -703,7 +713,9 @@ defmodule Minga.Test.Storyboard.Session do
           turn: :idle | :working | :stopped | :completed,
           turn_events: [MingaAgent.Event.t()],
           queue: [String.t()],
-          draft: String.t(),
+          draft: String.t() | [draft_piece()],
+          images?: boolean() | nil,
+          turn_after_reach: :working | nil,
           peek?: boolean(),
           verified_source?: boolean(),
           tasks_approval?: boolean(),
@@ -848,6 +860,8 @@ defmodule Minga.Test.Storyboard.Session do
         turn_events: [],
         queue: [],
         draft: "",
+        images?: nil,
+        turn_after_reach: nil,
         peek?: false,
         verified_source?: false,
         tasks_approval?: false,
@@ -872,6 +886,9 @@ defmodule Minga.Test.Storyboard.Session do
     await_highlights!(ctx, parser)
     EditorCase.send_keys_sync(ctx, "<SPC>av")
     session = await_conversation_session!(ctx)
+
+    if is_boolean(conversation[:images?]),
+      do: set_image_input!(ctx, session, conversation[:images?])
 
     if conversation[:messages] != [] do
       :ok = MingaAgent.Session.seed_messages(session, conversation[:messages])
@@ -924,13 +941,110 @@ defmodule Minga.Test.Storyboard.Session do
     peek_parent
   end
 
-  @spec seed_conversation_draft(EditorCase.editor_ctx(), String.t(), boolean()) :: :ok
+  @spec seed_conversation_draft(EditorCase.editor_ctx(), String.t() | [draft_piece()], boolean()) ::
+          :ok
   defp seed_conversation_draft(_ctx, "", _paste_draft?), do: :ok
+
+  defp seed_conversation_draft(ctx, pieces, paste_draft?) when is_list(pieces) do
+    dir = image_fixture_dir()
+    Enum.each(pieces, &seed_draft_piece(ctx, dir, &1, paste_draft?))
+  end
+
   defp seed_conversation_draft(ctx, draft, true), do: send_paste(ctx, draft)
 
   defp seed_conversation_draft(ctx, draft, false) do
     EditorCase.send_keys_sync(ctx, draft)
     :ok
+  end
+
+  # The fixture's model is unresolved; this gives the session and the composer the same
+  # resolved model, with or without image input.
+  @spec set_image_input!(EditorCase.editor_ctx(), pid(), boolean()) :: :ok
+  defp set_image_input!(%{editor: editor}, session, images?) do
+    selection =
+      MingaAgent.Test.ModelSelectionFixture.selection(
+        capabilities: %{tools: true, images: images?, streaming: true}
+      )
+
+    :sys.replace_state(session, &%{&1 | model_selection: selection})
+
+    :sys.replace_state(editor, fn state ->
+      ui = state.workspace.agent_ui
+      ui = %{ui | connection: %{ui.connection | model_selection: selection}}
+      MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
+    end)
+
+    :ok
+  end
+
+  @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, 0::32, "IHDR", 1::32, 1::32, 8, 6, 0, 0, 0>>
+
+  # Image paths appear only in *Messages*; the composer shows the file's short name or its
+  # marker, so a private directory per session keeps every render the same.
+  @spec image_fixture_dir() :: Path.t()
+  defp image_fixture_dir do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "minga-storyboard-images-#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)
+    dir
+  end
+
+  @spec seed_draft_piece(EditorCase.editor_ctx(), Path.t(), draft_piece(), boolean()) :: :ok
+  defp seed_draft_piece(ctx, _dir, text, paste_draft?) when is_binary(text),
+    do: seed_conversation_draft(ctx, text, paste_draft?)
+
+  defp seed_draft_piece(ctx, dir, {:image, name}, _paste_draft?) do
+    path = Path.join(dir, name)
+    File.write!(path, @png)
+    before = composer_marker_count(ctx)
+    :ok = send_paste(ctx, path)
+
+    EditorCase.wait_until(ctx, fn _state -> composer_marker_count(ctx) == before + 1 end,
+      max_attempts: 500,
+      message: "expected the pasted image #{name} to become a marker"
+    )
+
+    :ok
+  end
+
+  defp seed_draft_piece(ctx, dir, {:image, name, refusal}, _paste_draft?) do
+    path = Path.join(dir, name)
+    write_refused_image(path, refusal)
+    :ok = send_paste(ctx, path)
+
+    EditorCase.wait_until(
+      ctx,
+      fn _state -> EditorCase.minibuffer(ctx) =~ "Not attached: #{name}" end,
+      max_attempts: 500,
+      message: "expected the pasted image #{name} to be refused"
+    )
+
+    :ok
+  end
+
+  # A sparse file: the size check reads the file's length, never its bytes.
+  @spec write_refused_image(Path.t(), :too_large | :unsupported) :: :ok
+  defp write_refused_image(path, :too_large) do
+    {:ok, file} = :file.open(path, [:write, :raw, :binary])
+    :ok = :file.write(file, @png)
+    {:ok, _} = :file.position(file, 7_549_747)
+    :ok = :file.truncate(file)
+    :ok = :file.close(file)
+  end
+
+  defp write_refused_image(path, :unsupported),
+    do: File.write!(path, "BM" <> :binary.copy(<<0>>, 52))
+
+  @spec composer_marker_count(EditorCase.editor_ctx()) :: non_neg_integer()
+  defp composer_marker_count(ctx) do
+    ui = EditorCase.editor_state(ctx).workspace.agent_ui
+    text = MingaEditor.Agent.PromptBuffer.input_text(ui)
+    length(MingaAgent.DraftImages.live_ids(ui.panel.draft_images, text))
   end
 
   @spec seed_conversation_review(
@@ -1909,13 +2023,10 @@ defmodule Minga.Test.Storyboard.Session do
       Enum.reduce(steps, EditorCase.editor_state(ctx), fn key_step, state ->
         await_file_tree_scan!(ctx, state)
         await_picker_load!(ctx, state)
+        mark = transcript_mark(state)
         state = press_step(session, state, key_step)
-
-        if action_pending?(ctx) do
-          await_action!(ctx)
-        else
-          state
-        end
+        state = if action_pending?(ctx), do: await_action!(ctx), else: state
+        await_sent_messages!(ctx, state, mark)
       end)
 
     await_picker_fetch!(ctx)
@@ -1965,7 +2076,8 @@ defmodule Minga.Test.Storyboard.Session do
           EffectScheduler.active?(scheduler, ActMenuReviewDiff) or
           EffectScheduler.active?(scheduler, RejectWorkflow) or
           EffectScheduler.active?(scheduler, MatchEffect) or
-          EffectScheduler.active?(scheduler, QueueWorkflow)
+          EffectScheduler.active?(scheduler, QueueWorkflow) or
+          composer_busy?(state.workspace.agent_ui)
 
       send(owner, {ref, pending?})
       state
@@ -1974,6 +2086,64 @@ defmodule Minga.Test.Storyboard.Session do
     receive do
       {^ref, pending?} -> pending?
     end
+  end
+
+  # A send's answer and its message reach the Editor separately, so for a moment the
+  # composer is empty while the transcript lacks the message. Wait until the Editor
+  # shows as many new messages as the key added to the Session. Some fixtures hold
+  # Session messages the Editor never shows, so only the change is compared.
+  @spec transcript_mark(map()) :: {pid(), non_neg_integer(), non_neg_integer()} | nil
+  defp transcript_mark(state) do
+    with session when is_pid(session) <- MingaEditor.State.Conversations.session(state),
+         {:ok, held} <- session_message_count(session) do
+      {session, held, shown_messages(state)}
+    else
+      _none -> nil
+    end
+  end
+
+  @spec await_sent_messages!(
+          EditorCase.editor_ctx(),
+          map(),
+          {pid(), non_neg_integer(), non_neg_integer()} | nil
+        ) :: map()
+  defp await_sent_messages!(_ctx, state, nil), do: state
+
+  defp await_sent_messages!(ctx, state, {session, held, shown}) do
+    with ^session <- MingaEditor.State.Conversations.session(state),
+         {:ok, now} when now > held <- session_message_count(session) do
+      EditorCase.wait_until(ctx, &(shown_messages(&1) - shown >= now - held),
+        max_attempts: 500,
+        message: "expected the Editor to show the messages the key sent"
+      )
+    else
+      _unchanged -> state
+    end
+  end
+
+  @spec shown_messages(map()) :: non_neg_integer()
+  defp shown_messages(state),
+    do:
+      MingaEditor.Agent.UIState.TranscriptProjection.source_count(
+        state.workspace.agent_ui.panel.transcript
+      )
+
+  @spec session_message_count(pid()) :: {:ok, non_neg_integer()} | :gone
+  defp session_message_count(session) do
+    case MingaAgent.Session.messages(session) do
+      messages when is_list(messages) -> {:ok, length(messages)}
+      _other -> :gone
+    end
+  catch
+    :exit, _reason -> :gone
+  end
+
+  # A composer send out to the Session, or an image attach being read or stored, finishes
+  # after the key; the frame the key leads to is the one after it.
+  @spec composer_busy?(MingaEditor.Agent.UIState.t()) :: boolean()
+  defp composer_busy?(%{draft_save: draft_save, panel: panel}) do
+    match?(%{sending: {_, _}}, draft_save) or map_size(panel.image_attaches) > 0 or
+      panel.held_image_attaches != []
   end
 
   @spec await_drawer_task_turn!(EditorCase.editor_ctx(), String.t()) :: map()

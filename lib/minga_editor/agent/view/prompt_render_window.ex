@@ -45,13 +45,16 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   @type projection :: PromptProjection.t()
   @type token_status :: :valid | :invalid
   @type token_range :: %{
-          start_col: non_neg_integer(),
-          end_col: non_neg_integer(),
-          status: token_status()
+          required(:start_col) => non_neg_integer(),
+          required(:end_col) => non_neg_integer(),
+          required(:status) => token_status(),
+          optional(:fg) => non_neg_integer(),
+          optional(:bg) => non_neg_integer()
         }
   @type token_context :: %{
-          project_files: MapSet.t(String.t()),
-          project_root: String.t() | nil
+          required(:project_files) => MapSet.t(String.t()),
+          required(:project_root) => String.t() | nil,
+          optional(:object_colors) => Theme.fold_summary_colors()
         }
 
   @doc "Reserved window_id for the agent prompt RenderWindow."
@@ -176,7 +179,12 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
 
     # The typed text sits on the editor background, the one background inside the prompt's border (#4681).
     {visual_rows, diagnostic_ranges} =
-      build_visual_rows(visible, at, ctx.theme.editor.bg, token_context)
+      build_visual_rows(
+        visible,
+        at,
+        ctx.theme.editor.bg,
+        Map.put(token_context, :object_colors, Theme.fold_summary_colors(ctx.theme))
+      )
 
     # Cursor position relative to the visible window
     display_cursor_row = cursor_visual - scroll
@@ -308,7 +316,14 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
         ranges =
           if first.pill?,
             do: [],
-            else: token_ranges(first.offset_map.source_text, first.logical_line, ctx)
+            else:
+              first.offset_map.source_text
+              |> token_ranges(first.logical_line, ctx)
+              |> Enum.map(&composed_range(&1, first.objects))
+              |> Enum.reject(&overlaps_object?(&1, first.objects))
+
+        # An image marker draws as its label in the inline-object tint, the fold capsule's.
+        ranges = ranges ++ object_ranges(first.objects, ctx)
 
         Enum.map_reduce(group, acc, fn visual_row, {display_row, diagnostics} ->
           {row, row_diagnostics} =
@@ -355,6 +370,42 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
     }
 
     {row, diagnostic_ranges}
+  end
+
+  # Token ranges are found in the source line; a marker before them is drawn wider
+  # than the one column it takes there.
+  @spec composed_range(token_range(), [PromptProjection.inline_object()]) :: token_range()
+  defp composed_range(range, []), do: range
+
+  defp composed_range(range, objects) do
+    shift = fn col ->
+      objects
+      |> Enum.filter(&(&1.source_col < col))
+      |> Enum.reduce(col, fn object, shifted ->
+        shifted + object.end_col - object.start_col - 1
+      end)
+    end
+
+    %{range | start_col: shift.(range.start_col), end_col: shift.(range.end_col)}
+  end
+
+  @spec overlaps_object?(token_range(), [PromptProjection.inline_object()]) :: boolean()
+  defp overlaps_object?(range, objects),
+    do: Enum.any?(objects, &(range.start_col < &1.end_col and &1.start_col < range.end_col))
+
+  @spec object_ranges([PromptProjection.inline_object()], token_context()) :: [token_range()]
+  defp object_ranges([], _ctx), do: []
+
+  defp object_ranges(objects, %{object_colors: colors}) do
+    Enum.map(objects, fn object ->
+      %{
+        start_col: object.start_col,
+        end_col: object.end_col,
+        status: :valid,
+        fg: rgb_to_int(colors.capsule_fg),
+        bg: rgb_to_int(colors.capsule_bg)
+      }
+    end)
   end
 
   @spec token_context(keyword()) :: token_context()
@@ -505,7 +556,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   end
 
   defp build_styled_spans(
-         [%{start_col: start_col, end_col: end_col} | rest],
+         [%{start_col: start_col, end_col: end_col} = range | rest],
          cursor,
          text_width,
          fg_color,
@@ -514,7 +565,16 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
          acc
        ) do
     acc = maybe_add_span(acc, cursor, start_col, fg_color, bg_color)
-    acc = maybe_add_span(acc, start_col, end_col, accent_color, bg_color)
+
+    acc =
+      maybe_add_span(
+        acc,
+        start_col,
+        end_col,
+        Map.get(range, :fg, accent_color),
+        Map.get(range, :bg, bg_color)
+      )
+
     build_styled_spans(rest, end_col, text_width, fg_color, bg_color, accent_color, acc)
   end
 

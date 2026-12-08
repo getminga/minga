@@ -515,6 +515,18 @@ defmodule Minga.Buffer do
   @spec set_local_mark(t(), String.t()) :: :ok
   defdelegate set_local_mark(server, name), to: BufferProcess
 
+  @doc "Sets a buffer-local named mark at a position. Like every local mark, it follows later edits."
+  @spec set_local_mark_at(t(), String.t(), position()) :: :ok
+  defdelegate set_local_mark_at(server, name, position), to: BufferProcess
+
+  @doc "Returns where a local mark is now, or :unset."
+  @spec local_mark(t(), String.t()) :: {:ok, position()} | :unset
+  defdelegate local_mark(server, name), to: BufferProcess
+
+  @doc "Forgets a local mark."
+  @spec delete_local_mark(t(), String.t()) :: :ok
+  defdelegate delete_local_mark(server, name), to: BufferProcess
+
   @doc "Jumps to a local mark, returning the previous and actual cursor positions, or :unset."
   @spec jump_to_local_mark(t(), String.t(), :line | :exact) ::
           {:ok, position(), position()} | :unset
