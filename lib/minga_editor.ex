@@ -125,7 +125,6 @@ defmodule MingaEditor do
 
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
-  alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
 
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
 
@@ -526,23 +525,6 @@ defmodule MingaEditor do
 
   @impl true
   @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
-  def handle_call({:task_mcp_submit, launch, goal, submission_id, deadline}, {caller, _}, state)
-      when node(caller) == node() do
-    {reply, next} = TaskWorkflow.submit(state, launch, goal, submission_id, deadline)
-
-    next =
-      if next === state do
-        state
-      else
-        next |> TasksDrawerWorkflow.keep_presented_selection(state) |> schedule_render(16)
-      end
-
-    {:reply, reply, next}
-  end
-
-  def handle_call({:task_mcp_read, handle}, {caller, _}, state) when node(caller) == node(),
-    do: {:reply, TaskWorkflow.read(state, handle), state}
-
   def handle_call(
         {:stage_remote_attachment, request,
          {server, id, session,
@@ -1939,12 +1921,6 @@ defmodule MingaEditor do
 
   def handle_info({:task_conversation_released, id, token}, state),
     do: {:noreply, SessionStart.task_view_released(state, id, token)}
-
-  def handle_info({:task_mcp_ready, descriptor}, state) do
-    message = "Task MCP descriptor: #{descriptor}"
-    Log.info_recorded(:agent, message)
-    {:noreply, state |> MessageLog.append_to_store(message, :info) |> schedule_render(16)}
-  end
 
   def handle_info({:mcp_server_started, pid, mode}, state)
       when is_pid(pid) and mode in [:read_only, :sessions] do
