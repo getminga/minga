@@ -19,7 +19,7 @@ func tasksDrawerModel(t *testing.T, focused uint8) Model {
 	model := New(100, 24, nil)
 	model.chrome = map[byte]protocol.ChromePayload{
 		generated.OPGuiTasksDrawer: {TasksDrawer: generated.GuiTasksDrawerFields{
-			Visible: 1, Focused: focused, Name: "*minga-tasks*", Title: "Minga Tasks",
+			Visible: 1, Focused: focused, Name: "*minga-tasks*", Title: "Agents",
 			KeyOffer: 51,
 			Counts:   []generated.TasksDrawerCount{{State: 2, Count: 1}, {State: 1, Count: 2}},
 			Hints:    []generated.TasksDrawerHint{{Key: "/", Label: "Filter"}, {Key: "esc", Label: "Clear filter"}, {Key: "j/k", Label: "move"}, {Key: "q", Label: "close"}},
@@ -53,7 +53,7 @@ func TestTasksDrawerIsARealSplitWithItsHeaderRowsAndHints(t *testing.T) {
 	}
 	lines := model.renderTasksDrawer(model.chrome[generated.OPGuiTasksDrawer].TasksDrawer, 100, 9)
 	text := ansi.Strip(strings.Join(lines, "\n"))
-	for _, want := range []string{"*minga-tasks*", "Minga Tasks", "◉ 1", "◐ 2", "◉", "Add tests for the classifier",
+	for _, want := range []string{"*minga-tasks*", "Agents", "◉ 1", "◐ 2", "◉", "Add tests for the classifier",
 		"Needs you · wants to change a file", "Create test/usage_limit_test.exs +86", "y Approve once", "n Deny",
 		"└─", "Fact-check", "j/k move", "q close", "╭", "╰"} {
 		if !strings.Contains(text, want) {
@@ -372,7 +372,7 @@ func TestHiddenTasksDrawerReservesNothing(t *testing.T) {
 func TestTasksDrawerShowsADiffFromItsOffsetAndAsksItsQuestion(t *testing.T) {
 	model := New(100, 24, nil)
 	drawer := generated.GuiTasksDrawerFields{
-		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks",
+		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Agents",
 		View: tasks.DiffView, ViewTitle: "Add tests · Create a_test.exs +2", ViewOffset: 1,
 		ViewLines: []generated.TasksDrawerLine{{Text: "@@ -0,0 +1,2 @@"}, {Text: "+ defmodule ATest do"}, {Text: "+ end"}},
 		Prompt:    "Stop “Plan limit”? y stop · n keep it running",
@@ -395,7 +395,7 @@ func TestTasksDrawerKeepsTheSelectedRowOnScreen(t *testing.T) {
 		rows = append(rows, generated.TasksDrawerRow{ID: title, State: 1, Title: title, Words: "Working"})
 	}
 	rows[6].Flags = tasks.Selected
-	drawer := generated.GuiTasksDrawerFields{Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks", Rows: rows}
+	drawer := generated.GuiTasksDrawerFields{Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Agents", Rows: rows}
 	text := ansi.Strip(strings.Join(model.renderTasksDrawer(drawer, 100, 6), "\n"))
 	if !strings.Contains(text, "seven") || strings.Contains(text, " one ") {
 		t.Fatalf("the selected last row must be visible in a short drawer:\n%s", text)
@@ -419,15 +419,15 @@ func TestEmptyTasksDrawerSaysWhatHappenedAndItsStepsRunTheirCommands(t *testing.
 	model := New(100, 24, nil)
 	model.chrome = map[byte]protocol.ChromePayload{
 		generated.OPGuiTasksDrawer: {TasksDrawer: generated.GuiTasksDrawerFields{
-			Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks",
+			Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Agents",
 			Hints:    []generated.TasksDrawerHint{{Key: "↩", Label: "run"}, {Key: "q", Label: "close"}},
 			HasEmpty: 1,
 			Empty: generated.EmptyList{
 				Title: "No one's at the table yet.",
-				Why:   "Give Minga a task. Each one gets its own conversation, review and place in the modeline.",
+				Why:   "Start an agent. Each one gets its own review and place in the modeline.",
 				Actions: []generated.EmptyListAction{
-					{ID: "agent_new_task", Key: "c", Label: "New task"},
-					{ID: "agent_session_history", Key: "SPC a S h", Label: "Resume an earlier session"},
+					{ID: "agent_new_task", Key: "c", Label: "New background agent"},
+					{ID: "agent_session_history", Key: "SPC a S h", Label: "Resume an earlier agent"},
 				},
 			},
 		}},
@@ -439,7 +439,7 @@ func TestEmptyTasksDrawerSaysWhatHappenedAndItsStepsRunTheirCommands(t *testing.
 	shown := model.View()
 
 	text := ansi.Strip(strings.Join(model.renderTasksDrawer(model.chrome[generated.OPGuiTasksDrawer].TasksDrawer, 100, 9), "\n"))
-	for _, want := range []string{"No one's at the table yet.", "Give Minga a task.", "c", "New task", "SPC a S h", "Resume an earlier session"} {
+	for _, want := range []string{"No one's at the table yet.", "Start an agent.", "c", "New background agent", "SPC a S h", "Resume an earlier agent"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("empty drawer is missing %q:\n%s", want, text)
 		}
@@ -503,7 +503,7 @@ func TestNarrowTasksDrawerRowsCutWithEllipsisAndKeepTheirGaps(t *testing.T) {
 func TestNarrowTasksDrawerViewHeadingKeepsItsTrailingInset(t *testing.T) {
 	model := New(100, 24, nil)
 	drawer := generated.GuiTasksDrawerFields{
-		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Minga Tasks", View: tasks.DiffView,
+		Visible: 1, Focused: 1, Name: "*minga-tasks*", Title: "Agents", View: tasks.DiffView,
 		ViewTitle: "Add tests for the usage-limit classifier · Create test/minga_agent/usage_limit_test.exs +86",
 		ViewLines: []generated.TasksDrawerLine{{Text: "+ defmodule ATest do"}},
 	}

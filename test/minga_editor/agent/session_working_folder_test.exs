@@ -232,10 +232,10 @@ defmodule MingaEditor.Agent.SessionWorkingFolderTest do
       )
 
     assert is_binary(key)
-    assert notification.title == "This conversation can only be read"
-    assert notification.body == "Key: #{key} starts a new conversation. #{line}"
+    assert notification.title == "This agent view can only be read"
+    assert notification.body == "Key: #{key} starts a new agent. #{line}"
 
-    assert [%{id: "new_conversation", label: "New conversation", dispatch: action}] =
+    assert [%{id: "new_conversation", label: "New agent", dispatch: action}] =
              notification.actions
 
     # The click runs the command the key runs.

@@ -251,7 +251,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
                        label: label
                      } = facts.minga
 
-              assert label =~ "Task: Update the usage limit"
+              assert label =~ "Agent: Update the usage limit"
               assert label =~ "step 2 of 3"
 
               model

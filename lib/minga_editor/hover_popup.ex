@@ -321,7 +321,7 @@ defmodule MingaEditor.HoverPopup do
   @doc "Returns the verb label for the popup's direct action, without its key."
   @spec open_action_label(open_action() | nil) :: String.t() | nil
   def open_action_label(nil), do: nil
-  def open_action_label({:open_session, _session_id, _tool_call_id}), do: "Open conversation"
+  def open_action_label({:open_session, _session_id, _tool_call_id}), do: "Open agent"
   def open_action_label({:goto_location, _uri, _line, _col, _encoding}), do: "Open location"
   def open_action_label(action) when is_atom(action), do: "Open"
 

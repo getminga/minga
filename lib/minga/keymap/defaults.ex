@@ -3,7 +3,7 @@ defmodule Minga.Keymap.Defaults do
   Doom Emacs-style default leader keybindings for Minga.
 
   All bindings are rooted at the **SPC** (space) leader key in Normal mode.
-  Group prefix nodes carry Title Case labels ("Files", "Session"); which-key
+  Group prefix nodes carry Title Case labels ("Files", "Agent"); which-key
   renders them as groups with a trailing `›`. `docs/design/keys.md` is the
   authority for where each key lives.
 
@@ -144,19 +144,19 @@ defmodule Minga.Keymap.Defaults do
     {~k(o s), :sidebar_picker, "Sidebars"},
 
     # ── Agent (SPC a): everyday keys at the top, the rest in three groups ────
-    {~k(a a), :agent_tasks, "Tasks"},
+    {~k(a l), :agent_tasks, "Agents"},
     {~k(a i), :agent_inspect_subagent, "Inspect subagent"},
-    {~k(a n), :agent_new_session, "New conversation"},
-    {~k(a t), :agent_new_task, "New task"},
+    {~k(a n), :agent_new_session, "New agent"},
+    {~k(a t), :agent_new_task, "New background agent"},
     {~k(a ]), :agent_next_conversation, "Next"},
     {~k(a [), :agent_prev_conversation, "Previous"},
     {~k(a s), :agent_abort, "Stop"},
     {~k(a u), :undo_agent_session, "Reject all…"},
     {~k(a d), :reject_minga_change, "Reject Minga change"},
     {~k(a y), :keep_minga_change, "Keep Minga change"},
-    {~k(a v), :toggle_agent_split, "Conversation split"},
+    {~k(a v), :toggle_agent_split, "Agent split"},
     {~k(a ?), :inline_ask, "Ask about this"},
-    {~k(a r), :task_review, "Review task changes"},
+    {~k(a r), :task_review, "Review agent changes"},
     {~k(a e), :inline_edit, "Rewrite selection"},
     {~k(a W), :code_why, "Why this line"},
     {~k(a A), :code_autobiography, "Code autobiography"},
@@ -171,16 +171,16 @@ defmodule Minga.Keymap.Defaults do
     {~k(a x d), :agent_attach_diagnostics, "Attach diagnostics"},
     {~k(a x l), :agent_draft_attachments, "List attachments"},
 
-    # SPC a S: Session
-    {~k(a S f), :agent_folder_recovery, "New conversation in folder…"},
-    {~k(a S h), :agent_session_history, "Resume a session"},
-    {~k(a S R), :agent_session_rename, "Rename session"},
+    # SPC a S: Agent
+    {~k(a S f), :agent_folder_recovery, "New agent in folder…"},
+    {~k(a S h), :agent_session_history, "Resume an agent"},
+    {~k(a S R), :agent_session_rename, "Rename agent"},
     {~k(a S m), :agent_pick_model, "Pick model"},
     {~k(a S t), :agent_pick_thinking, "Pick thinking level"},
     {~k(a S l), :agent_start_session_picker, "Pick where it runs"},
     {~k(a S H), :agent_retained_history, "Read retained messages"},
     {~k(a S k), :agent_checklist, "Inspect checklist"},
-    {~k(a S s), :agent_stop_session, "Stop session"},
+    {~k(a S s), :agent_stop_session, "Stop agent"},
 
     # ── Pinned files (SPC 1..4; ⌘1 to ⌘4 on macOS are menu aliases) ──────────
     {~k(1), :pinned_goto_1, "Pinned 1"},
@@ -215,7 +215,7 @@ defmodule Minga.Keymap.Defaults do
     {~k(a), "Agent"},
     {~k(a q), "Queue"},
     {~k(a x), "Context"},
-    {~k(a S), "Session"},
+    {~k(a S), "Agent"},
     {~k(t), "Toggles"},
     {~k(m), "Filetype"}
   ]
@@ -231,8 +231,8 @@ defmodule Minga.Keymap.Defaults do
       {"Often", ["SPC", ",", "/", ":"]}
     ],
     "a" => [
-      {"Tasks", ~w(a t i s)},
-      {"Conversation", ~w(n v ? e q)},
+      {"Agents", ~w(l t i s)},
+      {"Agent", ~w(n v ? e q)},
       {"Changes", ~w(r y d u)},
       {"More", ~w(x S W A)}
     ]

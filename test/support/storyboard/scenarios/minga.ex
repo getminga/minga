@@ -585,25 +585,25 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             "the editor keeps the keyboard while which-key is open",
             &assert_focus(&1, :editor)
           ),
-          Check.new("tasks is shown", &assert_keys_shown(&1, ["a"])),
-          Check.new("conversation, review and inspect fit on one panel", fn model ->
+          Check.new("agents is shown", &assert_keys_shown(&1, ["l"])),
+          Check.new("agent split, review and inspect fit on one panel", fn model ->
             model
             |> assert_keys_shown(["v", "r", "i", "W", "A"])
             |> assert_leaf("i", "Inspect subagent")
           end),
-          Check.new("Queue ›, Context › and Session › are groups", fn model ->
+          Check.new("Queue ›, Context › and Agent › are groups", fn model ->
             model
             |> assert_group("q", "Queue")
             |> assert_group("x", "Context")
-            |> assert_group("S", "Session")
+            |> assert_group("S", "Agent")
           end),
           Check.new(
-            "Tasks shows a live needs-you count",
-            &assert_count(&1, "a", "1 needs you", :needs_you)
+            "Agents shows a live needs-you count",
+            &assert_count(&1, "l", "1 needs you", :needs_you)
           ),
           Check.new(
             "entries read in the designed sections",
-            &assert_sections(&1, ["Tasks", "Conversation", "Changes", "More"])
+            &assert_sections(&1, ["Agents", "Agent", "Changes", "More"])
           ),
           Check.new(
             "the modeline says Minga needs you, in the needs-you role",
@@ -613,21 +613,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.child_selected",
         start: [conversation: @peek_conversation],
-        reach: "esc esc SPC a a j j",
+        reach: "esc esc SPC a l j j",
         click_reach: [
           {:gui_action, {:execute_command, "agent_tasks"}},
           {:tasks_row, @selected_child, "select"}
         ],
         recognize: &child_selected?/1,
         checks: [
-          Check.new("the second child offers Inspect and its own conversation", fn model ->
+          Check.new("the second child offers Inspect and its own agent view", fn model ->
             drawer = model.ui.tasks_drawer
             assert drawer.focused?
 
             assert %{
                      depth: 1,
                      title: @selected_child,
-                     actions: [{"i", "Inspect"}, {"↩", "Open conversation"}]
+                     actions: [{"i", "Inspect"}, {"↩", "Open agent"}]
                    } = Minga.RenderModel.UI.TasksDrawer.selected(drawer)
 
             assert Enum.any?(drawer.rows, &(&1.title == "Editorial and Jargon Roaster"))
@@ -637,7 +637,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.needs_you",
         start: [tasks: Enum.drop(@asking_tasks, -1), conversation: @activity_conversation],
-        reach: "SPC a a",
+        reach: "SPC a l",
         recognize: &(tasks_selected?(&1, :needs_you) and not tasks_waiting_for_save?(&1)),
         checks: [
           Check.new(
@@ -667,7 +667,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.filter_prompt",
         start: [tasks: @asking_tasks],
-        reach: "1 SPC a a /audit",
+        reach: "1 SPC a l /audit",
         click_reach: [
           {:gui_action, {:execute_command, "agent_tasks"}},
           {:gui_action, {:tasks_drawer_action, {:click, "", "/"}, {0, false}}}
@@ -675,7 +675,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: &filter_prompt?/1,
         checks: [
           Check.new("text belongs to the filter prompt", fn model ->
-            assert model.minibuffer_prompt =~ "Filter tasks"
+            assert model.minibuffer_prompt =~ "Filter agents"
             assert model.ui.tasks_drawer.visible?
             refute model.ui.tasks_drawer.focused?
             model
@@ -684,7 +684,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.filter_child",
         start: [tasks: @asking_tasks],
-        reach: "1 SPC a a /Fact-check ↩ j",
+        reach: "1 SPC a l /Fact-check ↩ j",
         recognize: &filtered_tasks?/1,
         checks: [
           Check.new("the matching child remains under its parent", fn model ->
@@ -700,13 +700,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.filter_empty",
         start: [tasks: @asking_tasks],
-        reach: "1 SPC a a /yatn ↩",
+        reach: "1 SPC a l /yatn ↩",
         recognize: &filter_empty?/1,
         checks: [
-          Check.new("no matching tasks explains how to clear the query", fn model ->
+          Check.new("no matching agents explains how to clear the query", fn model ->
             assert %{
                      rows: [],
-                     empty: %{title: "No matching tasks.", why: "Esc clears the filter."}
+                     empty: %{title: "No matching agents.", why: "Esc clears the filter."}
                    } =
                      model.ui.tasks_drawer
 
@@ -716,16 +716,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.waiting_for_save",
         start: [tasks: [{"Record refunds in the ledger", :waiting_for_save}]],
-        reach: "1 SPC a a",
+        reach: "1 SPC a l",
         recognize: &tasks_waiting_for_save?/1,
         checks: [
           Check.new("the drawer has the keyboard", &assert_tasks_drawer/1),
-          Check.new("the task needs you and says which file to save", fn model ->
+          Check.new("the agent needs you and says which file to save", fn model ->
             selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
 
             assert %{state: :needs_you, words: words, actions: actions} = selected
             assert words =~ "Waiting for you to save lib/ledger.ex"
-            assert actions == [{"↩", "Open conversation"}, {"x", "Stop"}]
+            assert actions == [{"↩", "Open agent"}, {"x", "Stop"}]
             model
           end),
           Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
@@ -750,7 +750,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.list",
         start: [tasks: @settled_tasks],
-        reach: "1 SPC a a",
+        reach: "1 SPC a l",
         recognize: &tasks_list?/1,
         checks: [
           Check.new(
@@ -771,7 +771,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.tasks.working",
         start: [tasks: @settled_tasks, conversation: @activity_conversation],
-        reach: "SPC a a y",
+        reach: "SPC a l y",
         recognize: &tasks_selected?(&1, :working),
         checks: [
           Check.new("the drawer keeps the keyboard", &assert_tasks_drawer/1),
@@ -797,15 +797,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.tasks.empty",
         # An opened conversation that was never prompted is not a task, so the drawer is still empty.
         start: [tasks: [{"An opened conversation", :opened}]],
-        reach: "1 SPC a a",
+        reach: "1 SPC a l",
         recognize: &tasks_empty?/1,
         checks: [
           Check.new("the drawer has the keyboard", &assert_tasks_drawer/1),
           Check.new(
-            "it says no one's at the table yet and offers New task first",
+            "it says no one's at the table yet and offers New background agent first",
             &assert_empty_state(&1,
               title: "No one's at the table yet.",
-              actions: [{"c", "New task"}, {"SPC a S h", "Resume an earlier session"}]
+              actions: [{"c", "New background agent"}, {"SPC a S h", "Resume an earlier agent"}]
             )
           )
         ]
@@ -815,7 +815,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         reach: @new_task_reach,
         recognize: &new_task_with_context?/1,
         checks: [
-          Check.new("the prompt says New task ›", &assert(&1.minibuffer_prompt =~ "New task ›")),
+          Check.new(
+            "the prompt says New background agent ›",
+            &assert(&1.minibuffer_prompt =~ "New background agent ›")
+          ),
           Check.new("the captured selection is one chip with its exact text", fn model ->
             assert model.ui.minibuffer.context == ~s(@project_search.ex selection "nor")
 
@@ -840,7 +843,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.task.new.empty",
         start: @new_task_start,
-        reach: "1 SPC a a c f i x",
+        reach: "1 SPC a l c f i x",
         recognize: &new_task_without_context?/1,
         checks: [
           Check.new("the goal says no context is attached", fn model ->
@@ -864,7 +867,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.approval.diff",
         start: [tasks: [{"Add tests for the usage-limit classifier", :needs_you}]],
-        reach: "1 SPC a a =",
+        reach: "1 SPC a l =",
         recognize: &tasks_view?(&1, :diff),
         checks: [
           Check.new(
@@ -899,7 +902,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.task.output",
         start: [tasks: [{"Run the session test suite", :failed_output}]],
-        reach: "1 SPC a a o",
+        reach: "1 SPC a l o",
         recognize: &tasks_view?(&1, :output),
         checks: [
           Check.new(
@@ -1051,22 +1054,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
               assert review_text_has?(
                        model,
-                       "Minga’s changes appear here when a task finishes or asks you to look."
+                       "Minga’s changes appear here when an agent finishes or asks you to look."
                      )
 
               assert %{nodes: nodes, selected_line: nil} = model.ui.task_review
               assert [show, new] = Enum.filter(nodes, &(&1.kind == :empty_action))
-              assert Enum.any?(show.fields, &(&1.text == "SPC a a"))
+              assert Enum.any?(show.fields, &(&1.text == "SPC a l"))
               assert Enum.any?(new.fields, &(&1.text == "SPC a t"))
 
               assert Enum.any?(
                        show.fields,
-                       &(&1.text == " Show tasks" and &1.action == {:command, :agent_tasks})
+                       &(&1.text == " Show agents" and &1.action == {:command, :agent_tasks})
                      )
 
               assert Enum.any?(
                        new.fields,
-                       &(&1.text == " New task" and &1.action == {:command, :agent_new_task})
+                       &(&1.text == " New background agent" and
+                           &1.action == {:command, :agent_new_task})
                      )
 
               assert %{cursor: {line, 0}} = model.window
@@ -1163,7 +1167,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         recognize: fn
           %Model{focus: %{surface: :agent}, conversation: %{blocks: blocks}} ->
             {:folder_recovery, "File listing stopped. This conversation has no working folder.",
-             "New conversation in folder…", "SPC a S f"} in blocks
+             "New agent in folder…", "SPC a S f"} in blocks
 
           %Model{} ->
             false
@@ -1172,7 +1176,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("a collapsed tool lists the cause and next action together", fn model ->
             assert {:folder_recovery,
                     "File listing stopped. This conversation has no working folder.",
-                    "New conversation in folder…", "SPC a S f"} in model.conversation.blocks
+                    "New agent in folder…", "SPC a S f"} in model.conversation.blocks
 
             assert_mode(model, :normal)
           end)
@@ -1366,7 +1370,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert %{
                        actions?: true,
                        actions_key: "g.",
-                       open_label: "Open conversation",
+                       open_label: "Open agent",
                        open_key: "↩"
                      } =
                        model.ui.hover_popup
@@ -1424,7 +1428,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                        model.ui.act_menu
 
               assert [
-                       %{label: "Open conversation", key: "o", hint: "", id: ^action},
+                       %{label: "Open agent", key: "o", hint: "", id: ^action},
                        %{label: "Copy file:line link"}
                      ] = rows
 
@@ -1734,10 +1738,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   def tasks_view?(%Model{}, _view), do: false
 
-  @doc "True when the New task › prompt is open."
+  @doc "True when the New background agent › prompt is open."
   @spec new_task_prompt?(Model.t()) :: boolean()
   def new_task_prompt?(%Model{minibuffer_prompt: prompt}) when is_binary(prompt),
-    do: String.contains?(prompt, "New task")
+    do: String.contains?(prompt, "New background agent")
 
   def new_task_prompt?(%Model{}), do: false
 
@@ -1757,7 +1761,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @spec assert_new_task_focus(Model.t()) :: Model.t()
   defp assert_new_task_focus(model) do
     assert_focus(model, :prompt)
-    assert %{mode: :insert, file: %{name: "New task"}} = model.ui.status_bar.data
+    assert %{mode: :insert, file: %{name: "New background agent"}} = model.ui.status_bar.data
     refute Enum.any?(Model.modeline_segments(model), &(&1.id == :filetype))
     model
   end
@@ -1774,7 +1778,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
   @spec filter_prompt?(Model.t()) :: boolean()
   defp filter_prompt?(%Model{minibuffer_prompt: prompt}) when is_binary(prompt),
-    do: String.starts_with?(prompt, "Filter tasks")
+    do: String.starts_with?(prompt, "Filter agents")
 
   defp filter_prompt?(_model), do: false
 

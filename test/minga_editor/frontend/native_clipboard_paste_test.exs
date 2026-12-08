@@ -400,10 +400,10 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert Buffer.content(target) == "x"
   end
 
-  test "native paste cannot edit the document while Tasks has focus", %{clipboard: clipboard} do
+  test "native paste cannot edit the document while Agents has focus", %{clipboard: clipboard} do
     stub(Minga.Clipboard.Mock, :read, fn -> "α\nβ" end)
     ctx = start_editor("document", clipboard_server: clipboard)
-    send_keys_sync(ctx, " aa")
+    send_keys_sync(ctx, " al")
     assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
 
     ref = barrier(ctx, 214, fn -> paste(ctx) end)
@@ -436,12 +436,12 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     end
   end
 
-  test "native Select All and paste in Tasks leave the underlying file alone", %{
+  test "native Select All and paste in Agents leave the underlying file alone", %{
     clipboard: clipboard
   } do
     stub(Minga.Clipboard.Mock, :read, fn -> "α\nβ" end)
     ctx = start_editor("first\nsecond", clipboard_server: clipboard)
-    send_keys_sync(ctx, "l aa")
+    send_keys_sync(ctx, "l al")
     assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
     cursor = buffer_cursor(ctx)
 

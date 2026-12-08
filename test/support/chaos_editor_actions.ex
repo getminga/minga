@@ -198,11 +198,11 @@ defmodule Minga.Chaos.EditorActions do
   @spec toggle_file_tree(map()) :: map()
   def toggle_file_tree(ctx), do: send_leader_and_collect(ctx, [?o, ?p])
 
-  # ── Agent view (SPC a a) ───────────────────────────────────────────────────
+  # ── Agent view (SPC a l) ───────────────────────────────────────────────────
 
-  @doc "Toggle agentic view (SPC a a)."
+  @doc "Toggle agentic view (SPC a l)."
   @spec toggle_agent_view(map()) :: map()
-  def toggle_agent_view(ctx), do: send_leader_and_collect(ctx, [?a, ?a])
+  def toggle_agent_view(ctx), do: send_leader_and_collect(ctx, [?a, ?l])
 
   # ── Cross-mode actions ─────────────────────────────────────────────────────
 

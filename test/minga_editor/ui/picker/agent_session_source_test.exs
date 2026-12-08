@@ -117,12 +117,12 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
     assert :ok = SessionStore.set_archived("archived-target", true, dir, [])
 
     recent = AgentSessionSource.candidates(picker_context(dir, false))
-    assert [%Item{label: "Recent task"}, %Item{label: "Browse archived sessions"}] = recent
+    assert [%Item{label: "Recent task"}, %Item{label: "Browse archived agents"}] = recent
 
     archived = AgentSessionSource.candidates(picker_context(dir, true))
 
     assert [
-             %Item{label: "Back to recent sessions"},
+             %Item{label: "Back to recent agents"},
              %Item{id: {"archived-target", {:disk, nil}}, label: "[Archived] Archived task"}
            ] = archived
 

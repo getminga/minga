@@ -157,7 +157,7 @@ func renderStoryboardTranscript(t *testing.T, transcript storyboardTranscript) (
 
 func dwellOnStoryboardModeline(t *testing.T, model Model) Model {
 	t.Helper()
-	const hint = "1 task needs you · SPC a a"
+	const hint = "1 agent needs you · SPC a l"
 	view := model.View()
 	resting := view.Content
 	restingFooter := ansi.Strip(model.footerLines()[0])

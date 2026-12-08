@@ -324,7 +324,7 @@ defmodule Minga.Keymap.Scope.Agent do
     |> Bindings.bind(~k(TAB), :agent_switch_focus, "Focus Review")
     # Search keys are intentionally left unbound here for the input stack.
     # Session
-    |> Bindings.bind(~k(s), :agent_session_switcher, "Session switcher")
+    |> Bindings.bind(~k(s), :agent_session_switcher, "Switch agent")
     # Help
     |> Bindings.bind(~k(?), :agent_toggle_help, "Toggle help overlay")
     # Return to editor
@@ -504,21 +504,21 @@ defmodule Minga.Keymap.Scope.Agent do
          {"y", "Copy code block at cursor"},
          {"Y", "Copy full message at cursor"}
        ]},
-      {"Session",
+      {"Agent",
        [
          {"Ctrl-c", "Normal mode (also stops Minga while it works)"},
-         {"s", "Session switcher"},
-         {"SPC a n", "New conversation"},
+         {"s", "Switch agent"},
+         {"SPC a n", "New agent"},
          {"SPC a q q", "Inspect queued inputs"},
          {"SPC a q f", "Queue follow-up from input"},
-         {"SPC a S l", "Pick local/remote session"},
-         {"SPC a S s", "Stop agent session"},
+         {"SPC a S l", "Pick local or remote agent"},
+         {"SPC a S s", "Stop agent"},
          {"SPC a S m", "Pick agent model"},
          {"SPC a S t", "Pick thinking level"},
-         {"SPC a S k / /tasks", "Inspect the conversation checklist"},
+         {"SPC a S k / /tasks", "Inspect checklist"},
          {"SPC f o", "Open remote file"}
        ]},
-      {"Review", [{"Tab", "Open the task's review"}]},
+      {"Review", [{"Tab", "Open the agent's review"}]},
       {"View",
        [
          {"q / Esc", "Return to editor"},

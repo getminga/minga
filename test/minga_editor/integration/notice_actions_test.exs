@@ -353,7 +353,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       popup = editor_state(session.ctx).shell_runtime.state.hover_popup
       text = MingaEditor.HoverPopup.copy_text(popup)
       assert text =~ "Notice and next steps: No matches for “limit_lable” in this buffer"
-      assert text =~ "1 task needs you"
+      assert text =~ "1 agent needs you"
       assert text =~ "distinct_directory_with_a_very_long_identity"
       assert text =~ "Config"
 

@@ -140,7 +140,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     send_keys_sync(ctx, "q")
     assert TaskReviewWorkflow.focused(editor_state(ctx))
     send_keys_sync(ctx, "j<CR>")
-    assert minibuffer(ctx) =~ "New task ›"
+    assert minibuffer(ctx) =~ "New background agent ›"
     send_keys_sync(ctx, "<Esc>")
     assert TaskReviewWorkflow.focused(editor_state(ctx))
 
@@ -159,15 +159,15 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
         assert TasksDrawerWorkflow.focused?(state)
         send_keys_sync(ctx, "q")
       else
-        assert minibuffer(ctx) =~ "New task ›"
+        assert minibuffer(ctx) =~ "New background agent ›"
         send_keys_sync(ctx, "<Esc>")
       end
     end
 
-    send_keys_sync(ctx, "<SPC>aa")
+    send_keys_sync(ctx, "<SPC>al")
     assert TasksDrawerWorkflow.focused?(editor_state(ctx))
     send_keys_sync(ctx, "q<SPC>at")
-    assert minibuffer(ctx) =~ "New task ›"
+    assert minibuffer(ctx) =~ "New background agent ›"
     send_keys_sync(ctx, "<Esc>q")
     assert active_window_buffer(ctx) == ctx.buffer
     assert Buffer.content(ctx.buffer) == @original
@@ -195,7 +195,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     state = editor_state(ctx)
     assert {_, {^review, _, _}} = TaskReviewWorkflow.focused(state)
-    refute minibuffer(ctx) =~ "New task ›"
+    refute minibuffer(ctx) =~ "New background agent ›"
     refute TasksDrawerWorkflow.focused?(state)
     send_keys_sync(ctx, "<CR>")
     assert active_window_buffer(ctx) == ctx.buffer

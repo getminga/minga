@@ -250,10 +250,11 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   end
 
   defp prompt_choices(:new_task) do
-    {:neutral, [{"New task", "↩", "Start", "↩", "", false, {:prompt, "Start"}}],
+    {:neutral, [{"New background agent", "↩", "Start", "↩", "", false, {:prompt, "Start"}}],
      [
-       {"New task", "@", "Add or inspect context", "@", "", false, {:prompt, "Context"}},
-       {"New task", "c", "Cancel", "esc", "", false, {:prompt, "Cancel"}}
+       {"New background agent", "@", "Add or inspect context", "@", "", false,
+        {:prompt, "Context"}},
+       {"New background agent", "c", "Cancel", "esc", "", false, {:prompt, "Cancel"}}
      ]}
   end
 
@@ -907,7 +908,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         {:minga, task} when is_binary(task) ->
           # The global chord toggles the remembered split and focuses input;
           # this action unconditionally opens the captured task at its transcript.
-          [{section, "o", "Open conversation", "", "", false, {:review, {:conversation, task}}}]
+          [{section, "o", "Open agent", "", "", false, {:review, {:conversation, task}}}]
 
         _multiple ->
           []

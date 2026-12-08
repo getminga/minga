@@ -327,13 +327,19 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
     choose_attachment(ctx, &match?(%ProjectFileCandidate{path: "other.txt"}, &1.id))
     await_picker_fetch(ctx)
-    assert_private_picker_projection(ctx, [selection_tail, file_bytes], "This new task")
+
+    assert_private_picker_projection(
+      ctx,
+      [selection_tail, file_bytes],
+      "This new background agent"
+    )
+
     # The real destination still carries exactly the captured bytes, even after the file changes.
     assert [{_, _, %{meta: %{source: {:file, ^path, _, ^file_bytes}}}}] =
              modal_picker!(ctx).picker_ui.activation_offer.items
 
     File.write!(path, "changed after capture")
-    choose_attachment(ctx, &(&1.label == "This new task"))
+    choose_attachment(ctx, &(&1.label == "This new background agent"))
 
     uri = SyncServer.path_to_uri(Path.join(dir, "journey.txt"))
 
@@ -352,7 +358,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert_private_picker_projection(
       ctx,
       [selection_tail, file_bytes, diagnostic_text],
-      "This new task"
+      "This new background agent"
     )
 
     assert [{_, _, %{meta: %{source: {:diagnostics, _, _, captured_diagnostics}}}}] =
@@ -365,7 +371,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
         %{diagnostic | message: "changed after capture"}
       ])
 
-    choose_attachment(ctx, &(&1.label == "This new task"))
+    choose_attachment(ctx, &(&1.label == "This new background agent"))
 
     assert {:prompt, %{prompt_ui: %{context: %{offers: offers}}}} =
              editor_state(ctx).shell_runtime.state.modal
@@ -611,7 +617,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     handle = announce_background_session(ctx)
     refute match?(%{visible?: true}, agent_chat(ctx))
 
-    send_keys_sync(ctx, "<SPC>aa<CR>")
+    send_keys_sync(ctx, "<SPC>al<CR>")
     assert Conversations.focused_id(editor_state(ctx)) == handle.session_id
 
     assert %{visible?: true, lifecycle: :conversation, prompt: ""} =

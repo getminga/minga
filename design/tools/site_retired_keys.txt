@@ -4,6 +4,7 @@
 # Source: docs/design/keys.md. Remove an entry only when the design gives the key a new meaning the site needs to teach.
 SPC a P	*	Publish retired; approved edits go to the project and are reviewed with SPC a r
 SPC a p	*	Publish retired; approved edits go to the project and are reviewed with SPC a r
+SPC a a	*	the agents drawer moved to SPC a l
 SPC g k	*	keep moved to SPC a y
 SPC g r	*	reject moved to SPC a d
 SPC g s	status	git status is SPC g g; SPC g s is reserved for stage hunk

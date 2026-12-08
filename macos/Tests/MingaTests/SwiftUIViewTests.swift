@@ -785,7 +785,7 @@ struct StatusBarViewViewTests {
     private var boardLeft: [Wire.StatusBarSegment] {
         [
             segment(0, "NORMAL", kind: "mode", label: "Normal mode"),
-            segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", state: .needsYou, key: "SPC a a", label: "1 task needs you"),
+            segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", state: .needsYou, key: "SPC a l", label: "1 agent needs you"),
             segment(2, "chrome_state.ex ●", kind: "filename", command: "buffer_list", key: "SPC ,", label: "chrome_state.ex, unsaved"),
             segment(3, "change 1/2", kind: "change", label: "Minga's change 1 of 2"),
             segment(4, "main +11", kind: "git", drop: 4, label: "Branch main, 11 changed lines"),
@@ -957,7 +957,7 @@ struct StatusBarViewViewTests {
     @Test("Measured compact modeline keeps every editing fact and the exact command; overflow keeps whole chips")
     @MainActor func richModelineFits() {
         var left = boardLeft
-        left[1] = segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a a", label: "1 task needs you")
+        left[1] = segment(1, "Needs you", kind: "needs_you", command: "agent_tasks", compact: "1", state: .needsYou, key: "SPC a l", label: "1 agent needs you")
         left[2] = segment(2, "project_search_timeout_and_retry_policy.ex  search ●", kind: "filename", command: "buffer_list", compact: "project…icy.ex  search ●", key: "SPC ,", label: "project_search_timeout_and_retry_policy.ex  search, unsaved")
         left.append(segment(8, "config: defaults", kind: "problem", command: "open_config"))
         let state = statusBarState(leftSegments: left, rightSegments: boardRight)
@@ -1050,9 +1050,9 @@ struct StatusBarViewViewTests {
         }
 
         let labels = body.findAll(ViewType.Button.self).compactMap { try? $0.accessibilityLabel().string() }
-        #expect(labels.contains("1 task needs you"))
+        #expect(labels.contains("1 agent needs you"))
         let hints = body.findAll(ViewType.Button.self).compactMap { try? $0.accessibilityHint().string() }
-        #expect(hints.contains("Press SPC a a"))
+        #expect(hints.contains("Press SPC a l"))
     }
 
     @Test("A segment without a command is not a button")
@@ -1071,8 +1071,8 @@ struct StatusBarViewViewTests {
         let state = StatusBarState()
         state.announce = { said.append($0) }
         let mode = segment(0, "NORMAL", kind: "mode")
-        let one = segment(1, "Needs you", kind: "needs_you", state: .needsYou, label: "1 task needs you")
-        let two = segment(1, "Needs you 2", kind: "needs_you", state: .needsYou, label: "2 tasks need you")
+        let one = segment(1, "Needs you", kind: "needs_you", state: .needsYou, label: "1 agent needs you")
+        let two = segment(1, "Needs you 2", kind: "needs_you", state: .needsYou, label: "2 agents need you")
 
         func send(_ left: [Wire.StatusBarSegment]) {
             state.update(from: statusBarUpdate(leftSegments: left))
@@ -1083,8 +1083,8 @@ struct StatusBarViewViewTests {
         send([mode, two])
         send([mode])
         send([mode, one])
-        #expect(said == ["1 task needs you", "1 task needs you"])
-        #expect(StatusBarState.needsYouAnnouncement(previous: "1 task needs you", current: "2 tasks need you") == nil)
+        #expect(said == ["1 agent needs you", "1 agent needs you"])
+        #expect(StatusBarState.needsYouAnnouncement(previous: "1 agent needs you", current: "2 agents need you") == nil)
     }
 
     @Test("Private-use glyph detection covers Nerd Font symbols")

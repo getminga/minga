@@ -26,7 +26,7 @@ left=f'''<div style="flex:1;min-width:0;display:flex;flex-direction:column;backg
   </div>
   <div style="margin:0 22px 12px;border:1px dashed rgba(255,255,255,0.16);border-radius:8px;padding:10px 12px 10px">
     <div style="font-size:11px;color:#8f8d88;margin-bottom:6px">Board note: the Started row opens the first subagent its <span class="mono" style="color:#b98cf0">task</span> call started; in the peek, <span class="mono" style="color:#6cb8f5">]]</span> and <span class="mono" style="color:#6cb8f5">[[</span> step through that call's 4 subagents, here to the third</div>
-    <div style="font-size:11px;color:#8f8d88;margin-bottom:6px">Board note: <span class="mono" style="color:#b98cf0">SPC a a</span> shows the same task as a tree in the tasks drawer</div>
+    <div style="font-size:11px;color:#8f8d88;margin-bottom:6px">Board note: <span class="mono" style="color:#b98cf0">SPC a l</span> shows the same agent as a tree in the agents drawer</div>
     <div class="mono" style="font-size:12px;line-height:17px;color:#c9c7c2">
       <div style="display:flex;align-items:center;gap:8px">{W}<span style="color:#ecebe8;font-weight:600;font-family:-apple-system,sans-serif">Review the marketing site for unfair claims</span><span style="flex:1"></span><span style="color:#a5a39e">1 of 4 reports in</span><span style="color:#7a7c85;width:30px;text-align:right">8m</span></div>
       <div style="display:flex;align-items:center;gap:8px"><span style="color:#62656f">├─</span>{W}<span style="width:270px">Fact-Check Auditor</span><span style="color:#a5a39e">reading compare.html</span><span style="flex:1"></span><span style="color:#7a7c85;width:30px;text-align:right">3m</span></div>

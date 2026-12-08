@@ -26,7 +26,7 @@ g.segs(8,x0,[("● ",GREEN),("Read native.ex and found where 429s are classified
 g.segs(9,x0,[("● ",GREEN),("Edited ",SUB),("retry.ex",SUB,None,"lk"),(" so a usage limit is not retried  ",SUB),("+12",GREEN),(" −3",RED)])
 g.segs(10,x0,[("◆ ",RED),("Test run failed · retry_test.exs:31",RED),("   ",RED),("o",TXT,None,"b"),(" output",DIM)])
 g.segs(11,x0,[("○ ",DIM),("File listing stopped. This conversation has no working folder.",SUB)])
-g.segs(12,x0+2,[("New conversation in folder…",BLUE,None,"lk"),("  SPC a S f",DIM)])
+g.segs(12,x0+2,[("New agent in folder…",BLUE,None,"lk"),("  SPC a S f",DIM)])
 # queue panel
 g.box(13,CX,3,W-CX,BORDER,SURF2,title=[("*minga-queue*",SUB),("  2 queued",DIM)],right=[("dd",TXT),(" remove  ",DIM),("p",TXT),(" paste",DIM)])
 g.put(14,CX+2,"1  Then run the session tests and fix what fails.   2  Update the docs.",SUB)

@@ -80,7 +80,7 @@ func TestNewTaskPromptKeepsContextGoalAndExactStartReachable(t *testing.T) {
 	for _, width := range []uint16{32, 33, 39, 40, 45, 80, 120} {
 		model := New(width, 24, nil)
 		model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
-		mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 71, Prompt: "New task › ", Input: "Explain", CursorPos: 7, Context: `@a.ex selection "UNSAVED"`, Items: []protocol.MinibufferCandidate{
+		mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 71, Prompt: "New background agent › ", Input: "Explain", CursorPos: 7, Context: `@a.ex selection "UNSAVED"`, Items: []protocol.MinibufferCandidate{
 			{ID: "Start", Label: "Start", Annotation: "↩"},
 			{ID: "Cancel", Label: "Cancel", Annotation: "esc"},
 			{ID: "Context", Label: "@ Add context"},
@@ -100,7 +100,7 @@ func TestNewTaskPromptKeepsContextGoalAndExactStartReachable(t *testing.T) {
 		}
 		y := model.layout.footer.Y
 		// The question and goal come first, then the attached chips, then the keys in the bottom border.
-		if !strings.Contains(lines[y], "New task") || !strings.Contains(lines[y+1], "› Explain") ||
+		if !strings.Contains(lines[y], "New background agent") || !strings.Contains(lines[y+1], "› Explain") ||
 			!strings.Contains(lines[y+2], `@a.ex selection "UNSAVED"`) {
 			t.Fatalf("%d columns: goal and chips are out of order:\n%s", width, strings.Join(lines[y:], "\n"))
 		}
@@ -147,7 +147,7 @@ func TestNewTaskPromptKeepsContextGoalAndExactStartReachable(t *testing.T) {
 
 func TestNewTaskGoalOwnsTheOnlyCaret(t *testing.T) {
 	model := New(80, 24, nil)
-	mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 72, Prompt: "New task › ", Input: "fix", CursorPos: 3, Context: "No context attached", Items: []protocol.MinibufferCandidate{
+	mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 72, Prompt: "New background agent › ", Input: "fix", CursorPos: 3, Context: "No context attached", Items: []protocol.MinibufferCandidate{
 		{ID: "Start", Label: "Start", Annotation: "↩"},
 		{ID: "Cancel", Label: "Cancel", Annotation: "esc"},
 		{ID: "Context", Label: "@ Add context"},
@@ -169,13 +169,13 @@ func TestNewTaskGoalOwnsTheOnlyCaret(t *testing.T) {
 func TestNewTaskShortGridKeepsOneRowPrompt(t *testing.T) {
 	model := New(80, 5, nil)
 	model.chrome[generated.OPGuiFocusOwner] = protocol.ChromePayload{FocusOwner: generated.GuiFocusOwnerFields{Surface: 7}}
-	mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 73, Prompt: "New task › ", Input: "fix", CursorPos: 3, Items: []protocol.MinibufferCandidate{
+	mini := protocol.Minibuffer{Visible: true, Mode: 10, Generation: 73, Prompt: "New background agent › ", Input: "fix", CursorPos: 3, Items: []protocol.MinibufferCandidate{
 		{ID: "Start", Label: "Start", Annotation: "↩"},
 		{ID: "Cancel", Label: "Cancel", Annotation: "esc"},
 		{ID: "Context", Label: "@ Add context"},
 	}}
 	rendered := renderPromptChoiceFixture(&model, mini)
-	if model.layout.footer.Height != 2 || !strings.Contains(rendered, "New task › fix") || !strings.Contains(rendered, "[Start") {
+	if model.layout.footer.Height != 2 || !strings.Contains(rendered, "New background agent › fix") || !strings.Contains(rendered, "[Start") {
 		t.Fatalf("a 5-row grid must keep the one-row New task prompt:\n%s", rendered)
 	}
 }

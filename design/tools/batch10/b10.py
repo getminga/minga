@@ -146,7 +146,7 @@ def gen_hosts_drawer():
 def gen_hosts_empty():
     es = es_body(
         "No remote hosts configured.",
-        "Connect a Linux or macOS machine over SSH to run Minga tasks on its hardware.",
+        "Connect a Linux or macOS machine over SSH to run Minga agents on its hardware.",
         [("s", "Setup a remote host…"), ("h", "Read remote setup guide")],
     )
     hints = " &nbsp; ".join([hint("s", "setup host"), hint("q", "close")])
@@ -173,7 +173,7 @@ def gen_hosts_empty():
           bottom=[("s", G.TXT), (" setup  ", G.DIM), ("q", G.TXT), (" close", G.DIM)],
           bottom_right=[("SPC a h", G.FAINT)])
     d.segs(2, 4, [("No remote hosts configured.", G.TXT, None, "b")])
-    d.segs(3, 4, [("Connect a Linux or macOS machine over SSH to run Minga tasks on its hardware.", G.SUB)])
+    d.segs(3, 4, [("Connect a Linux or macOS machine over SSH to run Minga agents on its hardware.", G.SUB)])
     d.bgrow(5, 4, 42, "#2c3e57")
     d.segs(5, 5, [("s", "#12304a", G.BLUE, "b"), ("   Setup a remote host…", G.TXT, "#2c3e57")])
     d.segs(6, 5, [("h", G.PURPLE, None, "b"), ("   Read remote setup guide", G.SUB)])
@@ -255,7 +255,7 @@ def gen_hosts_tasks():
 
     counts = f'<span style="color:{P};font-size:11.5px">◐ 1 working</span><span style="color:{DN};font-size:11.5px">● 1 done</span>'
     hints = " &nbsp; ".join([hint("j/k", "move"), hint("i", "inspect"), hint("x", "stop"), hint("q", "close")])
-    drw = drawer(("*minga-tasks*", "Minga Tasks"), counts, hints, t1 + t2, h=188, focus=True)
+    drw = drawer(("*minga-tasks*", "Agents"), counts, hints, t1 + t2, h=188, focus=True)
 
     ml = modeline_hosts(
         minga=f'{B.st("Working", 13)}<span style="color:#b98cf0">Minga</span><span style="color:#c9c7c2">working on basement</span><span style="color:#8f8d88">2/3</span>',
@@ -268,10 +268,10 @@ def gen_hosts_tasks():
     tcode(g, 19, minga="pending", dim=True)
     d = G.Grid(118, 12, bg=G.SURF)
     d.box(0, 0, 12, 118, G.FOCUS, G.SURF,
-          title=[("*minga-tasks*", G.SUB), ("  Minga Tasks", G.TXT, "b")],
+          title=[("*minga-tasks*", G.SUB), ("  Agents", G.TXT, "b")],
           right=[("◐ 1 working", G.PURPLE), ("  ", G.SUB), ("● 1 done", G.GREEN)],
           bottom=[("j/k", G.TXT), (" move  ", G.DIM), ("i", G.TXT), (" inspect  ", G.DIM), ("x", G.TXT), (" stop  ", G.DIM), ("q", G.TXT), (" close", G.DIM)],
-          bottom_right=[("SPC a a", G.FAINT)])
+          bottom_right=[("SPC a l", G.FAINT)])
     d.segs(2, 3, [("● ", G.GREEN), ("Add tests for the usage-limit classifier        ", G.TXT), ("Done · 2 files to review", G.GREEN)])
     d.put(2, 112, "4m", G.DIM)
     d.put(3, 3, "─" * 112, "#2c2d34")

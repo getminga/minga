@@ -77,7 +77,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     rejected = AgentSessionSource.on_select(item, state)
     assert Conversations.focused_id(rejected) == outgoing_id
     assert prompt_text(rejected.workspace.agent_ui) == "restart draft"
-    assert rejected.shell_runtime.state.notice.message == "Session changed. Reopen Sessions."
+    assert rejected.shell_runtime.state.notice.message == "Agent changed. Reopen Agents."
 
     selected = AgentSessionSource.on_select(live_picker_choice(rejected, target), rejected)
     assert Conversations.focused_id(selected) == target

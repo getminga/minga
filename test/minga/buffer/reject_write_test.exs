@@ -121,6 +121,39 @@ defmodule Minga.Buffer.RejectWriteTest do
                "Cannot reject Minga task task in file.txt: Minga task later rewrote its text at line 2. " <>
                  "Reject Minga task later first."
     end
+
+    test "a multi-agent overlap names the selected Minga agents in *Messages*", ctx do
+      :ok = Events.subscribe(:log_message, ctx.events)
+      buffer = start_buffer(ctx)
+      assert {:ok, _receipt} = mutate(buffer, ctx.path, {:edit, [{"one", "ONE"}]})
+
+      assert {:ok, _receipt} =
+               mutate(
+                 buffer,
+                 ctx.path,
+                 {:edit, [{"two\nthree", "TWO\nTHREE"}]},
+                 EditSource.minga("second", "s2")
+               )
+
+      assert {:ok, _receipt} =
+               mutate(
+                 buffer,
+                 ctx.path,
+                 {:edit, [{"THREE", "3"}]},
+                 EditSource.minga("later", "s3")
+               )
+
+      {:ok, target, :multiple_tasks, 2} =
+        Buffer.prepare_review(buffer, {:lines, {0, 1}, :current})
+
+      assert {:blocked, {:overlaps, _later}} = Buffer.decide_review(buffer, target, :reject)
+
+      assert_received {:minga_event, :log_message, %{text: text}}
+
+      assert text ==
+               "Cannot reject the selected Minga agents in file.txt: Minga task later rewrote its text at line 3. " <>
+                 "Reject Minga task later first."
+    end
   end
 
   describe "files Minga created or deleted" do

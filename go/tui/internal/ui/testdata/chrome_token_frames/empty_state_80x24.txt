@@ -6,7 +6,7 @@
 ▌  1   startup.ex  lib/minga_editor
    2   render_content.go  go/tui/internal/ui
 
-   Minga tasks
+   Minga agents
    ◉ Add tests for the usage-limit classifier  Needs you
 
    Next

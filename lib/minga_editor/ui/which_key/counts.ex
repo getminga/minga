@@ -1,6 +1,6 @@
 defmodule MingaEditor.UI.WhichKey.Counts do
   @moduledoc """
-  Live counts for which-key entries ("Tasks · 1 needs you", "Review · 3", "Code › · 1 error").
+  Live counts for which-key entries ("Agents · 1 needs you", "Review agent changes · 3", "Code › · 1 error").
 
   Counts come from the same facts the modeline shows, so the two never disagree, and the builder recomputes them on every frame, so a count changes while the panel is open. A count is keyed by what the entry does, never by its key or label: `{:command, command}` for a command row and `{:group, prefix}` for a group, where `prefix` is the formatted sequence after the leader (`"a"` for `SPC a`).
 

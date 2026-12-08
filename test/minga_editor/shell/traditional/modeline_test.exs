@@ -323,11 +323,11 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       refute :needs_you in ids(@base_data)
 
       one = segment(@full_data, :needs_you)
-      assert %Segment{text: "Needs you", state: :needs_you, label: "1 task needs you"} = one
+      assert %Segment{text: "Needs you", state: :needs_you, label: "1 agent needs you"} = one
       assert one.fg == Theme.state_color(@theme, :needs_you)
 
       two = segment(%{@full_data | needs_you_count: 2}, :needs_you)
-      assert %Segment{text: "Needs you 2", label: "2 tasks need you"} = two
+      assert %Segment{text: "Needs you 2", label: "2 agents need you"} = two
     end
   end
 
@@ -422,7 +422,7 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       expected = [
         # The mode pill is the mouse's front door: a click opens which-key, as SPC and a pause do.
         mode: {"SPC", :which_key_open},
-        needs_you: {"SPC a a", :agent_tasks},
+        needs_you: {"SPC a l", :agent_tasks},
         filename: {"SPC ,", :buffer_list},
         minga: {"SPC a v", :toggle_agent_split},
         errors: {"SPC c x", :diagnostics_list},

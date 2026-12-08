@@ -58,7 +58,7 @@ These are what the layout audit measures.
 3. **One baseline per row.** Text in a row shares a baseline; glyphs are centred on the line.
 4. **Right-hand meta is right-aligned** with the panel's trailing inset, and keeps at least `xl` from the label before it. When space runs out, the label truncates with `…` before the meta drops.
 5. **Nothing clips.** Text either fits, truncates with `…` at a word boundary, or wraps where the part allows wrapping. A clipped glyph or half a key is a failure.
-6. **The same part measures the same everywhere.** A list row in the tasks drawer and a list row in the diagnostics drawer have identical insets, gaps and pitch.
+6. **The same part measures the same everywhere.** A list row in the agents drawer and a list row in the diagnostics drawer have identical insets, gaps and pitch.
 
 ## Title bar
 
@@ -123,9 +123,9 @@ One row of a list buffer: tasks, review, diagnostics, the switcher, quickfix.
 
 The title uses `body`; state words and age use `small` in the secondary colour. A needs-you row that expands shows its request and its actions on sub-lines aligned with the title, with the actions laid out like drawer hints (`xs` inside a hint, `xl` between hints).
 
-In Tasks, keep the selected row readable when the drawer loses focus. The fill changes from the active selection to a muted one, but the state words, age and action key use the same readable text colour as the title. The mark and the selection edge keep the state colour.
+In Agents, keep the selected row readable when the drawer loses focus. The fill changes from the active selection to a muted one, but the state words, age and action key use the same readable text colour as the title. The mark and the selection edge keep the state colour.
 
-Tasks counts label Waiting and Stopped because those marks are intentionally identical. The selected goal and the full approval request take precedence over secondary activity and age. Fit whole state words and retry numbers with their units before ellipsizing secondary text; wrap the selected goal or use a word-safe ellipsis with the full goal available from the row's actions or accessible name.
+Agents counts label Waiting and Stopped because those marks are intentionally identical. The selected goal and the full approval request take precedence over secondary activity and age. Fit whole state words and retry numbers with their units before ellipsizing secondary text; wrap the selected goal or use a word-safe ellipsis with the full goal available from the row's actions or accessible name.
 
 ## Conversation queue
 
@@ -259,7 +259,7 @@ Every empty state and every notice with actions, as listed in [surfaces.md](surf
 | Action key column | fixed | widest key plus `lg` | widest key plus 1 column |
 
 The title uses `emphasis` semibold; the why line uses `body` in the secondary colour; action keys use `Typography.monospacedSmall` in the accent colour; labels use `body`. The first action is preselected with a list-row selection.
-In the macOS Tasks drawer, the selected action uses the panel foreground for both key and label on a softer selection fill to keep both readable.
+In the macOS Agents drawer, the selected action uses the panel foreground for both key and label on a softer selection fill to keep both readable.
 
 ## Fold summary
 
@@ -306,7 +306,7 @@ The echo lane starts at its leading edge, just after the retained left modeline 
 | Footer | `caption` | actions right-aligned, `lg` apart | in the bottom border, 3 columns apart |
 | Label to its key | `xs` | 4 pt | 1 column |
 
-The footer row lists the hover's actions, for example "Open conversation `↩`" and "Actions `g.`". Each action is a verb label followed by its key, the way menus show their shortcuts on the right. The label is what you click: it uses the accent colour, and on macOS it takes a hover highlight and the pointing-hand cursor. The key is a plain glyph, never a boxed keycap, in `caption` monospace and the secondary colour on macOS, dimmed in the TUI; an action that no key runs shows only its label ("Open location"). A click on the label runs the same action as its key on both frontends. In the TUI an action that does not fit the bottom border is left out whole.
+The footer row lists the hover's actions, for example "Open agent `↩`" and "Actions `g.`". Each action is a verb label followed by its key, the way menus show their shortcuts on the right. The label is what you click: it uses the accent colour, and on macOS it takes a hover highlight and the pointing-hand cursor. The key is a plain glyph, never a boxed keycap, in `caption` monospace and the secondary colour on macOS, dimmed in the TUI; an action that no key runs shows only its label ("Open location"). A click on the label runs the same action as its key on both frontends. In the TUI an action that does not fit the bottom border is left out whole.
 
 An unfocused hover with more documentation on macOS includes **Focus `K`** before **Actions `g.`**. The control disappears after it reveals the full documentation. It does not change the hit targets inside the documentation.
 

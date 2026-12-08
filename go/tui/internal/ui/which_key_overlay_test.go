@@ -32,21 +32,21 @@ func whichKeyFixture() protocol.WhichKey {
 		CountTone: protocol.WhichKeyCountNeedsYou,
 		Hints:     []generated.WhichKeyHint{{Key: "⌫", Label: "back"}, {Key: "esc", Label: "close"}},
 		Entries: []generated.WhichKeyEntry{
-			needsYou(entry("Tasks", "a", "Tasks", 0, "· 1 needs you")),
-			entry("Tasks", "t", "New task", 0, ""),
-			entry("Tasks", "i", "Inspect subagent", 0, ""),
-			entry("Tasks", "s", "Stop", 0, ""),
-			entry("Conversation", "n", "New conversation", 0, ""),
-			entry("Conversation", "v", "Conversation split", 0, ""),
-			entry("Conversation", "?", "Ask about this", 0, ""),
-			entry("Conversation", "e", "Rewrite selection", 0, ""),
-			entry("Conversation", "q", "Queue ›", whichKeyKindGroup, ""),
-			entry("Changes", "r", "Review task changes", 0, "· 2"),
+			needsYou(entry("Agents", "l", "Agents", 0, "· 1 needs you")),
+			entry("Agents", "t", "New background agent", 0, ""),
+			entry("Agents", "i", "Inspect subagent", 0, ""),
+			entry("Agents", "s", "Stop", 0, ""),
+			entry("Agent", "n", "New agent", 0, ""),
+			entry("Agent", "v", "Agent split", 0, ""),
+			entry("Agent", "?", "Ask about this", 0, ""),
+			entry("Agent", "e", "Rewrite selection", 0, ""),
+			entry("Agent", "q", "Queue ›", whichKeyKindGroup, ""),
+			entry("Changes", "r", "Review agent changes", 0, "· 2"),
 			entry("Changes", "y", "Keep Minga change", 0, ""),
 			entry("Changes", "d", "Reject Minga change", 0, ""),
 			entry("Changes", "u", "Reject all…", 0, ""),
 			entry("More", "x", "Context ›", whichKeyKindGroup, ""),
-			entry("More", "S", "Session ›", whichKeyKindGroup, ""),
+			entry("More", "S", "Agent ›", whichKeyKindGroup, ""),
 			entry("More", "W", "Why this line", 0, ""),
 			entry("More", "A", "Code autobiography", 0, ""),
 		},
@@ -92,7 +92,7 @@ func TestWhichKeyBordersCarryTheBreadcrumbAndHints(t *testing.T) {
 		t.Fatalf("top border should carry the breadcrumb and the group count: %q", top)
 	}
 	// One leading edge: the breadcrumb starts in the column where section names start.
-	if crumb, section := strings.Index(lines[0], "SPC"), strings.Index(lines[1], "Tasks"); len([]rune(lines[0][:crumb])) != len([]rune(lines[1][:section])) {
+	if crumb, section := strings.Index(lines[0], "SPC"), strings.Index(lines[1], "Agents"); len([]rune(lines[0][:crumb])) != len([]rune(lines[1][:section])) {
 		t.Fatalf("breadcrumb and section names should share a leading edge: %q / %q", lines[0], lines[1])
 	}
 	if bottom := lines[len(lines)-1]; !strings.HasSuffix(bottom, " ⌫ back  esc close ─╯") {
@@ -104,20 +104,20 @@ func TestWhichKeySectionsFormColumnsFilledTopToBottom(t *testing.T) {
 	model := whichKeyModel(150, 38)
 	lines := strings.Split(ansi.Strip(model.renderFloatingWhichKey(whichKeyFixture())), "\n")
 	heading := lines[1]
-	for _, name := range []string{"Tasks", "Conversation", "Changes", "More"} {
+	for _, name := range []string{"Agents", "Agent", "Changes", "More"} {
 		if !strings.Contains(heading, name) {
 			t.Fatalf("heading row should name every section: %q", heading)
 		}
 	}
 	// Column-major: the first entry row reads across the sections' first entries.
 	first := lines[2]
-	for _, want := range []string{"a Tasks · 1 needs you", "n New conversation", "r Review task changes · 2", "x Context ›"} {
+	for _, want := range []string{"l Agents · 1 needs you", "n New agent", "r Review agent changes · 2", "x Context ›"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("first row should start each section: want %q in %q", want, first)
 		}
 	}
-	if !strings.Contains(lines[3], "t New task") {
-		t.Fatalf("Tasks should continue down its column: %q", lines[3])
+	if !strings.Contains(lines[3], "t New background agent") {
+		t.Fatalf("Agents should continue down its column: %q", lines[3])
 	}
 	// The column gap is the panel token, with no rule between columns.
 	if strings.Count(first, "│") != 2 {
@@ -228,10 +228,10 @@ func TestWhichKeyGroupsUseTheGroupColourRoleAndKeysOneColour(t *testing.T) {
 	model := whichKeyModel(120, 24)
 	model.activePalette = paletteFromTheme(protocol.Theme{Colors: map[byte]uint32{byte(generated.ColorRoleGroup): 0xCA9EE6}})
 	columns := whichKeyColumnsFor(whichKeySections(whichKeyFixture().Entries), 4)
-	group := generated.WhichKeyEntry{Kind: whichKeyKindGroup, Key: "S", Label: "Session ›"}
+	group := generated.WhichKeyEntry{Kind: whichKeyKindGroup, Key: "S", Label: "Agent ›"}
 	leaf := generated.WhichKeyEntry{Key: "s", Label: "+ looks like a group but is a command"}
 	// #CA9EE6 is 202;158;230.
-	if cell := model.renderWhichKeyEntry(group, columns[0]); !strings.Contains(cell, "38;2;202;158;230mSession ›") {
+	if cell := model.renderWhichKeyEntry(group, columns[0]); !strings.Contains(cell, "38;2;202;158;230mAgent ›") {
 		t.Fatalf("group label should draw in the group colour role: %q", cell)
 	}
 	if cell := model.renderWhichKeyEntry(leaf, columns[0]); strings.Contains(cell, "202;158;230") {
@@ -264,7 +264,7 @@ func TestWhichKeyCountsDrawInTheRoleTheirToneNames(t *testing.T) {
 		{protocol.WhichKeyCountMuted, "148;156;187"},
 	}
 	for _, c := range cases {
-		entry := generated.WhichKeyEntry{Key: "a", Label: "Tasks", Count: "· 1", CountTone: c.tone}
+		entry := generated.WhichKeyEntry{Key: "l", Label: "Agents", Count: "· 1", CountTone: c.tone}
 		if cell := model.renderWhichKeyEntry(entry, columns[0]); !strings.Contains(cell, "38;2;"+c.rgb+"m· 1") {
 			t.Fatalf("tone %d should draw the count in %s: %q", c.tone, c.rgb, cell)
 		}

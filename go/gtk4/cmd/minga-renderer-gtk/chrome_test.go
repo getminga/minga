@@ -43,7 +43,7 @@ func TestHomeRevealsSelectedRowBelowCompactViewport(t *testing.T) {
 		for i := range items {
 			items[i] = protocol.EmptyStateItem{ID: fmt.Sprintf("task-%d", i), Label: fmt.Sprintf("Task %d", i)}
 		}
-		home := protocol.EmptyState{Visible: true, Title: "Home", FocusedID: items[0].ID, Sections: []protocol.EmptyStateSection{{Title: "Tasks", Items: items}}}
+		home := protocol.EmptyState{Visible: true, Title: "Home", FocusedID: items[0].ID, Sections: []protocol.EmptyStateSection{{Title: "Minga agents", Items: items}}}
 		f.showHome(home)
 		window.Present()
 		changed := false

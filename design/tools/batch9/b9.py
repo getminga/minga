@@ -30,9 +30,9 @@ Q = [
                ("Both, clock first", "“Resets 14:30 · 40 min”. The most precise, but the segment is wider and drops sooner in a narrow window.")]),
     dict(head="Where", multi=True,
          text="Where else should the limit show, besides the modeline? Choose any.",
-         opts=[("Tasks drawer row", "“Waiting · plan limit, resets 14:30” on the waiting task’s row, where you already look for why a task stopped.", True),
-               ("Desktop notification", "Only while Minga is in the background and a task was waiting on the limit, so you hear about it without watching the window.", True),
-               ("Conversation", "A one-line notice under the last step, with Retry once the limit resets."),
+         opts=[("Agents drawer row", "“Waiting · plan limit, resets 14:30” on the waiting agent’s row, where you already look for why an agent stopped.", True),
+               ("Desktop notification", "Only while Minga is in the background and an agent was waiting on the limit, so you hear about it without watching the window.", True),
+               ("Agent view", "A one-line notice under the last step, with Retry once the limit resets."),
                ("Echo area", "One line when the limit is first hit, then it clears.")]),
     dict(head="Retry", multi=False,
          text="Should Minga retry on its own once the limit resets?",
@@ -181,7 +181,7 @@ KEYS = [("1–9", "Choose that option. With one question, choosing sends. With s
         ("Tab  ⇧Tab", "Next / previous question, then Submit (several questions only)."),
         ("⌘↩", "Send every answer from anywhere in the card (macOS; ↩ on Submit in the terminal)."),
         ("n", "Don’t answer. Minga is told you declined and carries on."),
-        ("esc", "Later: focus goes to the composer; the question stays in Needs you and Tasks.")]
+        ("esc", "Later: focus goes to the composer; the question stays in Needs you and Agents.")]
 FIELD_KEYS = [("typing", "Edits the answer; the readline keys work as in every prompt."),
               ("↩", "Keep the answer (and send it, with one question)."),
               ("esc", "Back to the options; the text is kept."),
@@ -395,10 +395,10 @@ LONG_ANSWER = ("Clock time, but say “tomorrow 09:00” when the reset falls af
 QL = dict(head="Where", multi=True,
           text="Where else should the limit show, besides the modeline? Choose any.",
           opts=[("Keep the modeline segment short and move the full reset details into its tooltip", "The segment says “Plan limit”; hovering it or SPC h m shows the plan, the reset time and the window."),
-                ("Tasks drawer row", "“Waiting · plan limit, resets 14:30” on the waiting task’s row."),
-                ("Desktop notification", "Only while Minga is in the background and a task was waiting on the limit.")])
+                ("Agents drawer row", "“Waiting · plan limit, resets 14:30” on the waiting agent’s row."),
+                ("Desktop notification", "Only while Minga is in the background and an agent was waiting on the limit.")])
 QO = dict(head="Reset time", multi=False,
-          text="The provider’s 429 response for a plan limit carries three facts that can disagree: a reset timestamp, a retry-after window in seconds, and the plan’s name. Today the modeline only says rate limited, which hides all three. Before I change the segment, the retry code and the tasks drawer row, I need to know which fact you trust when they disagree, and whether the plan’s name belongs in the modeline at all or only in the tooltip and the drawer.",
+          text="The provider’s 429 response for a plan limit carries three facts that can disagree: a reset timestamp, a retry-after window in seconds, and the plan’s name. Today the modeline only says rate limited, which hides all three. Before I change the segment, the retry code and the agents drawer row, I need to know which fact you trust when they disagree, and whether the plan’s name belongs in the modeline at all or only in the tooltip and the drawer.",
           opts=[("Trust the reset timestamp", "Show the clock time from the provider’s reset field in your time zone. If retry-after disagrees by more than five minutes, log it and keep the timestamp."),
                 ("Trust retry-after", "Count down from the retry-after window, which is what the retry code already waits on, so the modeline and the actual retry can never drift apart."),
                 ("Show whichever is later", "Compare both and show the later reset, so Minga never promises a time that turns out too early; the tooltip names which source won and why."),

@@ -5702,7 +5702,7 @@ defmodule Minga.Buffer.Process do
     rejected =
       case UndoHistory.review_target_tasks(target) do
         [task] -> task_label(task)
-        _several -> "the selected Minga tasks"
+        _several -> "the selected Minga agents"
       end
 
     later = task_label(minga_group_task(key))

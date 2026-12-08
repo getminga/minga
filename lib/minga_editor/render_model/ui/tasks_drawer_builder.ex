@@ -21,14 +21,14 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   alias MingaAgent.ToolApproval.Preview
 
   # A request's decisions come from the card the Session offered; these follow them.
-  @request_actions [{"=", "Show diff"}, {"↩", "Open conversation"}]
+  @request_actions [{"=", "Show diff"}, {"↩", "Open agent"}]
 
-  @save_wait_actions [{"↩", "Open conversation"}, {"x", "Stop"}]
+  @save_wait_actions [{"↩", "Open agent"}, {"x", "Stop"}]
 
-  # A child agent's row inspects it beside its parent's conversation, or opens its own conversation.
-  @child_actions [{"i", "Inspect"}, {"↩", "Open conversation"}]
+  # A child agent's row inspects it beside its parent's view, or opens its own view.
+  @child_actions [{"i", "Inspect"}, {"↩", "Open agent"}]
 
-  # Each state offers its one relevant action (docs/design/surfaces.md, "Tasks").
+  # Each state offers its one relevant action (docs/design/surfaces.md, "Agents").
   @state_actions %{
     working: [{"i", "Inspect"}, {"↩", "Open"}],
     waiting: [{"r", "Retry now"}],
@@ -41,7 +41,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     {"/", "Filter"},
     {"j/k", "move"},
     {"↩", "open"},
-    {"c", "new task"},
+    {"c", "new agent"},
     {"x", "stop"},
     {"q", "close"}
   ]
@@ -54,12 +54,12 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     {"esc", "back"}
   ]
 
-  # The empty state (docs/design/surfaces.md, "Tasks"; board Batch1_minga_tasks_empty): what happened, why, next steps.
+  # The empty state (docs/design/surfaces.md, "Agents"; board Batch1_minga_tasks_empty): what happened, why, next steps.
   @empty_title "No one's at the table yet."
-  @empty_why "Give Minga a task. Each one gets its own conversation, review and place in the modeline."
+  @empty_why "Start an agent. Each one gets its own review and place in the modeline."
   @empty_steps [
-    {:agent_new_task, "New task", "c"},
-    {:agent_session_history, "Resume an earlier session"}
+    {:agent_new_task, "New background agent", "c"},
+    {:agent_session_history, "Resume an earlier agent"}
   ]
   @empty_hints [{"j/k", "move"}, {"↩", "run"}, {"q", "close"}]
 
@@ -363,7 +363,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       title: fit(start.title),
       words: fit(Starting.words(start)),
       age: if(start.started_at, do: age(now - start.started_at), else: ""),
-      actions: if(is_binary(start.id), do: [{"↩", "Open conversation"}], else: []),
+      actions: if(is_binary(start.id), do: [{"↩", "Open agent"}], else: []),
       selected?: selected?
     }
   end
@@ -414,7 +414,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
         # What a shell command needs beyond the sandbox's defaults is part of what is approved here.
         if request_fits?(entry),
           do: [request | access_lines(entry)],
-          else: ["Open the task to inspect its request."]
+          else: ["Open the agent to inspect its request."]
     end
   end
 
@@ -439,7 +439,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp actions(:needs_you, %Entry{approval: %PendingApproval{approval: approval}} = entry, true) do
     if request_fits?(entry),
       do: Enum.map(approval.offer.actions, &{&1.key, &1.label}) ++ @request_actions,
-      else: [{"↩", "Open conversation"}]
+      else: [{"↩", "Open agent"}]
   end
 
   defp actions(:needs_you, %Entry{approval: %PendingApproval{}}, false), do: []
@@ -467,7 +467,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   @spec hints(Drawers.view(), EmptyList.t() | nil, String.t()) :: [TasksDrawer.hint()]
   defp hints(:list, %EmptyList{}, query) when query != "",
-    do: @filter_hints ++ [{"c", "new task"}, {"q", "close"}]
+    do: @filter_hints ++ [{"c", "new agent"}, {"q", "close"}]
 
   defp hints(:list, _empty, query) when query != "",
     do: @filter_hints ++ Enum.drop(@list_hints, 1)
@@ -481,7 +481,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp list_empty([], %Drawers{task_filter: ""} = drawers), do: empty_list(drawers.empty_selected)
 
   defp list_empty([], %Drawers{}),
-    do: %EmptyList{title: "No matching tasks.", why: "Esc clears the filter."}
+    do: %EmptyList{title: "No matching agents.", why: "Esc clears the filter."}
 
   defp list_empty(_nodes, _drawers), do: nil
 
@@ -703,7 +703,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   @spec more_lines(non_neg_integer()) :: [String.t()]
   defp more_lines(0), do: []
-  defp more_lines(count), do: ["… #{count} more lines, in the conversation"]
+  defp more_lines(count), do: ["… #{count} more lines, in the agent view"]
 
   @spec note(String.t() | nil, String.t()) :: String.t()
   defp note(nil, ""), do: ""

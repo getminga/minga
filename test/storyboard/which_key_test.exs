@@ -71,7 +71,7 @@ defmodule Minga.Storyboard.WhichKeyTest do
 
     session = Registry.drive("minga.whichkey", root: root)
     model = Session.model(session)
-    model |> assert_count("a", "1 needs you", :needs_you) |> assert_count("r", "· 2", :muted)
+    model |> assert_count("l", "1 needs you", :needs_you) |> assert_count("r", "· 2", :muted)
 
     for key <- ["q", "x", "S"] do
       assert %{count: ""} = Enum.find(model.which_key.entries, &(&1.key == key))
