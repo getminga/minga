@@ -330,6 +330,14 @@ for_filetype <span class="tok-atom">:go</span>, format_on_save: <span class="tok
       </div>
     </section>
 
+    <section class="section" id="distributed-workers">
+      <div class="container beat-copy">
+        <h2>One editor across your laptop and a Linux box.</h2>
+        <p>Run <code>minga --headless</code> on a machine that stays on and attach from your laptop with <code>minga attach</code>, so long agent work keeps running when you close the lid.</p>
+        <p data-status="planned" data-since="v0.1.0">Pair your MacBook with a faster Linux host over Tailscale or LAN as one distributed editor: heavy Elixir, Go, Zig, and subagent worktree tasks offload to Linux when it is online, macOS work stays local, and tasks fall back to your laptop when offline, without opening an isolated remote window. <a href="/why-minga#one-editor-two-machines">Compare with remote-window editors</a>, <a href="/architecture#distributed-beam">see the BEAM architecture</a>, or <a href="/getting-started#remote-worker">preview the one-command setup</a>.</p>
+      </div>
+    </section>
+
     <section class="section section-closing" id="start">
       <div class="container closing-copy">
         <h2>Start with a project you already have.</h2>

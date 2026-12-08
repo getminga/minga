@@ -92,6 +92,53 @@
           </ul>
         </section>
 
+        <section class="essay-section" id="one-editor-two-machines">
+          <h2>One editor across your laptop and a Linux box</h2>
+          <p>Suppose you write code on a MacBook, and a faster Linux machine sits on your desk or in a closet on Tailscale or your local network. Remote-window editors such as VS Code Remote-SSH or Cursor Remote-SSH solve that by opening a second, isolated window tied to the Linux host. Your macOS work lives in one window, your Linux work lives in another, and when the SSH tunnel drops or you leave the network, the remote window stops working.</p>
+          <p>Minga runs on the BEAM (the Erlang virtual machine), where processes already communicate by sending messages whether they live on one machine or two. In today's build, you can run <code>minga --headless</code> on a remote host over a private network such as Tailscale or a local LAN and connect with <code>minga attach ssh://devbox/work/app</code>, so long agent turns survive when you close your laptop (<a href="/docs/remote_agents.html">Remote Agents</a>).</p>
+
+          <div class="planned-block" data-status="planned" data-since="v0.1.0">
+            <h3>Where automatic remote workers take this</h3>
+            <p>Instead of forcing you into a separate remote window, your MacBook stays your single native editor while a headless Linux host joins as a compute worker. When the Linux machine is online, Minga sends heavy Elixir, Go, and Zig builds, test suites, and subagent worktree tasks to it automatically so your laptop stays cool and quiet. Tasks that need macOS, such as Xcode builds or macOS UI checks, and quick edits to uncommitted files in your open buffers stay local on the laptop. When you leave the network and the Linux host is offline, new subagent tasks fall back to your laptop automatically instead of leaving you staring at a disconnected window.</p>
+
+            <div class="table-wrap">
+              <table class="table-stack table-decide">
+                <thead>
+                  <tr>
+                    <th>What happens</th>
+                    <th>Isolated remote-window editors</th>
+                    <th>Minga distributed BEAM nodes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Where the editor runs</td>
+                    <td data-label="Isolated remote-window editors">Opens a separate window bound to the remote host.</td>
+                    <td data-label="Minga distributed BEAM nodes">Stays one native macOS window on your laptop; the Linux host joins as a worker node.</td>
+                  </tr>
+                  <tr>
+                    <td>macOS work and heavy Linux builds</td>
+                    <td data-label="Isolated remote-window editors">Live in two windows with separate state and extensions.</td>
+                    <td data-label="Minga distributed BEAM nodes">Keeps macOS tasks and unsaved buffer edits local while offloading Elixir, Go, Zig, and subagent worktrees to Linux when online.</td>
+                  </tr>
+                  <tr>
+                    <td>When the remote host goes offline</td>
+                    <td data-label="Isolated remote-window editors">The remote window disconnects and waits for the network.</td>
+                    <td data-label="Minga distributed BEAM nodes">New subagent tasks fall back to your laptop automatically; detached remote sessions keep durable state until you reconnect.</td>
+                  </tr>
+                  <tr>
+                    <td>Setup, upgrades, and host logs</td>
+                    <td data-label="Isolated remote-window editors">Manages an SSH server extension per remote window.</td>
+                    <td data-label="Minga distributed BEAM nodes">One-command setup (<code>minga remote setup</code>), drain-and-restart upgrades, host status in <code>*minga-hosts*</code> (<kbd>SPC a h</kbd>), and high-signal remote notices in <code>*Messages*</code>.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <p class="section-foot-link"><a href="/architecture#distributed-beam">See how Erlang distribution connects the two machines</a>, or <a href="/getting-started#remote-worker">walk through the remote worker setup</a>.</p>
+          </div>
+        </section>
+
         <section class="essay-section" id="quiet-by-default">
           <h2>Quiet by default</h2>
           <p>An IDE gives every panel to everyone: a file tree, a tab strip, a chat, a terminal, a problems list. You close the ones you do not need, and they come back.</p>
@@ -124,6 +171,11 @@
                   <td>Agents that keep working after you close the laptop</td>
                   <td data-label="Minga today">Yes. Run <code>minga --headless</code> on a server and connect with <code>minga attach ssh://devbox/work/app</code>.</td>
                   <td data-label="Otherwise">tmux on a remote machine does this too.</td>
+                </tr>
+                <tr>
+                  <td>Offloading heavy Linux builds and subagents from a Mac laptop</td>
+                  <td data-label="Minga today"><span data-status="planned" data-since="v0.1.0">Pair a MacBook with a headless Linux host over Tailscale or LAN so Elixir, Go, Zig, and subagent tasks offload when online, macOS work stays local, and offline tasks fall back to the laptop.</span></td>
+                  <td data-label="Otherwise">VS Code, Cursor, and Zed open an isolated Remote-SSH window per host.</td>
                 </tr>
                 <tr>
                   <td>Claude Code or Codex themselves</td>
