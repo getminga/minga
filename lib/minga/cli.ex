@@ -1335,13 +1335,25 @@ defmodule Minga.CLI do
     end
   end
 
+  @doc "Locates the `minga-mcp` executable in priv, bundled Resources/bin, or PATH."
   @spec find_mcp_bridge_executable() :: {:ok, String.t()} | :error
-  defp find_mcp_bridge_executable do
-    priv_candidate = Path.join(Application.app_dir(:minga, "priv"), "minga-mcp")
+  def find_mcp_bridge_executable do
+    priv_dir = Application.app_dir(:minga, "priv")
+    priv_candidate = Path.join(priv_dir, "minga-mcp")
+
+    # When running inside Minga.app release (`.../Contents/Resources/release/lib/minga-<ver>/priv`),
+    # `Contents/Resources/bin/minga-mcp` also exists as a sibling to `minga`.
+    bundle_bin_candidate =
+      priv_dir
+      |> Path.join("../../../../bin/minga-mcp")
+      |> Path.expand()
 
     cond do
       File.regular?(priv_candidate) ->
         {:ok, priv_candidate}
+
+      File.regular?(bundle_bin_candidate) ->
+        {:ok, bundle_bin_candidate}
 
       exe = System.find_executable("minga-mcp") ->
         {:ok, exe}
@@ -1358,6 +1370,8 @@ defmodule Minga.CLI do
 
     Usage: minga [options] [filename]
            minga mcp [options]
+           minga mcp setup [harnesses...] [options]
+           minga mcp doctor [options]
            minga attach ssh://[user@]host[:port]/path
            minga sessions ssh://[user@]host[:port]
            minga detach

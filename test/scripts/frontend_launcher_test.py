@@ -127,7 +127,10 @@ print(json.dumps({"bin": sys.argv[0], "args": sys.argv[1:], "cwd": os.getcwd()})
         shutil.copy2(REPO / "macos/Resources/bin/minga", mac_bin / "minga")
         self.put(mac_bin / "minga-mcp", mcp_recorder, executable=True)
         for command in (*self.commands, mac_bin / "minga"):
-            for args in (("mcp",), ("mcp", "--strict", "--project", FILE), ("mcp", "--help")):
+            for args in (("mcp",), ("mcp", "--strict", "--project", FILE), ("mcp", "--help"),
+                         ("mcp", "setup", "--apply", "--json", "claude"),
+                         ("mcp", "setup", "--scope", "project", "--help"),
+                         ("mcp", "doctor", "--json", "--project", FILE)):
                 result = self.run_launcher(command, *args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 payload = json.loads(result.stdout)
