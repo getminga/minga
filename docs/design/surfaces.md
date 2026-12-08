@@ -153,7 +153,7 @@ Mockups and storyboards draw at the app's real default metrics, so they never pr
 
 Two ways to review, for two situations.
 
-**In the file**, while you are working. The twist marks each change. `]h` moves between changes, `vah` selects one, `SPC a y` keeps and `SPC a d` rejects at the cursor or across a selection, `.` repeats, and `:'<,'>Minga keep` works on ranges. The modeline shows "change 1/2" while the cursor is inside a change. Clicking the twist head, `g.`, or a right-click opens the act menu: Keep, Reject, Show Diff, Open Conversation. If an unreviewed change still has an error, keeping it asks for confirmation.
+**In the file**, while you are working. The twist marks each change. `]h` moves between changes, `vah` selects one, `SPC a y` keeps and `SPC a d` rejects at the cursor or across a selection, `.` repeats, and `:'<,'>Minga keep` works on ranges. The modeline shows "change 1/2" while the cursor is inside a change. Clicking the twist head, `g.`, or a right-click opens the act menu: Keep, Reject, Show Diff, Open Agent. If an unreviewed change still has an error, keeping it asks for confirmation.
 
 **In `*minga-review*`**, when Minga is done and you want to go through everything. `SPC a r` opens it in a sidebar beside the file, the same place whether or not there is anything to review, so it never moves when work arrives or the last change is decided:
 

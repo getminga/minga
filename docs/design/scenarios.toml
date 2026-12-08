@@ -1866,13 +1866,13 @@ notes = "Follows the shared empty-state anatomy with 's Setup a remote host…' 
 [[scenario]]
 id = "minga.hosts.remote_tasks"
 journey = "minga"
-title = "Tasks drawer with remote host attribution, mixed subagents, and optional update notice"
+title = "Agents drawer with remote host attribution, mixed subagents, and optional update notice"
 surfaces = ["editor", "drawer:tasks", "modeline"]
 states = ["working", "done"]
 frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch10_minga_hosts_tasks.dc.html", tui = "Batch10_minga_hosts_tasks.dc.html" }
-reached_by = "SPC a a while a task is routed to a remote host"
+reached_by = "SPC a l while an agent is routed to a remote host"
 transient = true
 exits = [
   { key = "SPC a h", click = "Open Hosts (SPC a h)", to = "minga.hosts.list" },
@@ -1880,7 +1880,7 @@ exits = [
   { key = "q", click = "drawer close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
 ]
-notes = "Local tasks carry no host suffix. Remote tasks and subagents append muted host attribution ('· on basement', '· basement'). Optional version drift uses one dismissible notification, leaving the resting modeline quiet."
+notes = "Local agents carry no host suffix. Remote agents and subagents append muted host attribution ('· on basement', '· basement'). Optional version drift uses one dismissible notification, leaving the resting modeline quiet."
 
 [[scenario]]
 id = "minga.tasks.working"
@@ -2206,7 +2206,7 @@ exits = [
   { key = "esc", click = "the composer", to = "minga.conversation", note = "later: focus goes to the composer; the card stays and the task still needs you" },
   { key = "q", click = "close split", to = "edit.plain", note = "closes the conversation; the unanswered question still needs you" },
 ]
-notes = "The inline card replaces the generic picker and sits between the transcript and composer. It takes keys whenever the conversation has focus and the composer does not; it never takes focus from the composer. The needs-you modeline segment opens the tasks drawer, and ↩ on the question row opens the conversation with the card focused (SPC a Q stays retired). Single-key answers are ignored for 300 ms after the card appears. The ask_user tool supports one to four questions with headers, option descriptions, recommended options and multi-select."
+notes = "The inline card replaces the generic picker and sits between the transcript and composer. It takes keys whenever the conversation has focus and the composer does not; it never takes focus from the composer. The needs-you modeline segment opens the agents drawer, and ↩ on the question row opens the conversation with the card focused (SPC a Q stays retired). Single-key answers are ignored for 300 ms after the card appears. The ask_user tool supports one to four questions with headers, option descriptions, recommended options and multi-select."
 
 [[scenario]]
 id = "minga.model_picker"
@@ -2734,7 +2734,7 @@ exits = [
   { key = "esc", click = "", to = "terminal.drawer", back = true },
   { key = "SPC o t", click = "mode pill › Open › Terminal (macOS: also the menu bar)", to = "terminal.drawer" },
 ]
-notes = "One drawer at a time: the tasks drawer replaces the terminal drawer (header: \"terminal 1 hidden · q returns\"), and closing it returns to the terminal drawer with its shell still running (Doom popup behaviour). Splits show two things at once."
+notes = "One drawer at a time: the agents drawer replaces the terminal drawer (header: \"terminal 1 hidden · q returns\"), and closing it returns to the terminal drawer with its shell still running (Doom popup behaviour). Splits show two things at once."
 
 [[scenario]]
 id = "windows.focus_lost"
