@@ -490,9 +490,11 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         ) ::
           State.t()
   def attach_images(state, owner, images, attempt) do
-    if MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
-      do: report(state, {:images_not_attached, files(images), :not_ready}),
-      else: update_origin(state, owner, &capture_images(state, &1, owner, images, attempt))
+    # A conversation closed while its files were read still answers the drop and records each file.
+    if Conversations.fetch(state, owner) == :error or
+         MingaEditor.Agent.SessionFollowUp.attached_task_pending?(state, owner),
+       do: report(state, {:images_not_attached, files(images), :not_ready, attempt.drop}),
+       else: update_origin(state, owner, &capture_images(state, &1, owner, images, attempt))
   end
 
   @spec files([MingaAgent.ImageInput.image()]) :: [%{path: String.t()}]
@@ -520,12 +522,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         request_images(state, reserved, owner, images, attempt, object_ids)
 
       :exhausted ->
-        {{:images_not_attached, files(images), :exhausted}, ui}
+        {{:images_not_attached, files(images), :exhausted, attempt.drop}, ui}
     end
   end
 
-  defp capture_images(_state, ui, _owner, images, _attempt),
-    do: {{:images_not_attached, files(images), :not_ready}, ui}
+  defp capture_images(_state, ui, _owner, images, attempt),
+    do: {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
 
   @spec request_images(
           State.t(),
@@ -584,16 +586,16 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       :pending ->
         if DraftSave.busy?(save),
           do: {:unchanged, UIState.hold_image_attach(ui, ImageAttach.held(attempt, images))},
-          else: {{:images_not_attached, files, :not_ready}, ui}
+          else: {{:images_not_attached, files, :not_ready, attempt.drop}, ui}
 
       {:error, :private_input} ->
-        {{:images_not_attached, files, :private}, ui}
+        {{:images_not_attached, files, :private, attempt.drop}, ui}
 
       _not_ready ->
-        {{:images_not_attached, files, :not_ready}, ui}
+        {{:images_not_attached, files, :not_ready, attempt.drop}, ui}
     end
   catch
-    :exit, _reason -> {{:images_not_attached, files(images), :not_ready}, ui}
+    :exit, _reason -> {{:images_not_attached, files(images), :not_ready, attempt.drop}, ui}
   end
 
   @doc "Removes only the identified captured revision from the still-bound composer."
@@ -2508,10 +2510,10 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     state
   end
 
-  defp report_inactive(state, {:images_attached, _files} = outcome, _label),
+  defp report_inactive(state, {:images_attached, _files, _drop} = outcome, _label),
     do: report(state, outcome)
 
-  defp report_inactive(state, {:images_not_attached, _files, _reason} = outcome, _label),
+  defp report_inactive(state, {:images_not_attached, _files, _reason, _drop} = outcome, _label),
     do: report(state, outcome)
 
   defp report_inactive(state, :attached, label) do
@@ -2619,14 +2621,11 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       |> NoticeWorkflow.publish("Snapshot removed from the draft.")
       |> MingaEditor.schedule_render(16)
 
-  defp report(state, {:images_attached, files}),
-    do:
-      state
-      |> NoticeWorkflow.publish(ImageAttach.record_attached(files))
-      |> MingaEditor.schedule_render(16)
+  defp report(state, {:images_attached, _files, _drop} = outcome),
+    do: state |> ImageAttach.report(outcome) |> MingaEditor.schedule_render(16)
 
-  defp report(state, {:images_not_attached, files, reason}),
-    do: NoticeWorkflow.publish(state, ImageAttach.record_not_attached(files, reason))
+  defp report(state, {:images_not_attached, _files, _reason, _drop} = outcome),
+    do: ImageAttach.report(state, outcome)
 
   defp report(state, :attached),
     do:

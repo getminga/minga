@@ -50,6 +50,21 @@ struct NativeFileLocationAction: Sendable, Equatable {
     let path: String
 }
 
+/// The BEAM's answer to one drop_files action (gui_drop_result, 0xB7).
+struct DropResult: Sendable, Equatable {
+    enum Outcome: UInt8, Sendable {
+        case attached = 0
+        /// Nothing was attached or opened.
+        case refused = 1
+        case opened = 2
+    }
+
+    let dropID: UInt32
+    let outcome: Outcome
+    /// The sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice.
+    let announcement: String
+}
+
 // `StatusBarUpdate` and its nested types moved to StatusBarUpdate.swift in the
 // MingaProtocol framework. The decoder still constructs it below.
 
@@ -98,6 +113,8 @@ enum RenderCommand: Sendable {
     case agentDesktopNotification(AgentDesktopNotification)
     case guiRequest(NativeFileDialogRequest)
     case guiFileLocationAction(NativeFileLocationAction)
+    /// The BEAM's answer to a drop_files action.
+    case guiDropResult(DropResult)
     case setFont(family: String, size: UInt16, ligatures: Bool, weight: UInt8)
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
@@ -555,6 +572,19 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             throw ProtocolDecodeError.malformed
         }
         return (.guiFileLocationAction(.init(kind: kind, path: path)), 3 + payloadLength)
+
+    case .guiDropResult:
+        // gui_drop_result: len(u32) + drop_id(u32) outcome(u8) announcement(string16).
+        var header = try ByteCursor(data, range: rest..<data.endIndex)
+        let payloadLength = Int(try header.readUInt32())
+        var payload = try header.readSubcursor(count: payloadLength)
+        let dropID = try payload.readUInt32()
+        guard let outcome = DropResult.Outcome(rawValue: try payload.readUInt8()) else {
+            throw ProtocolDecodeError.malformed
+        }
+        let announcement = try payload.readString(count: Int(try payload.readUInt16()))
+        guard payload.isAtEnd else { throw ProtocolDecodeError.malformed }
+        return (.guiDropResult(.init(dropID: dropID, outcome: outcome, announcement: announcement)), 5 + payloadLength)
 
     case .beginFrame:
         // begin_frame (#2739): <opcode, frame_seq:u32, base_frame_seq:u32, generation:u32>.
@@ -4494,8 +4524,8 @@ private func decodeWindowContentRows(data: Data, start: Int, end: Int) throws ->
     guard start + 4 <= end else { throw ProtocolDecodeError.malformed }
     let rowCount = Int(try readU32(data, start))
     var pos = start + 4
-    // The smallest row is its 25-byte fixed header plus a 2-byte span count.
-    guard rowCount <= (end - pos) / 27 else { throw ProtocolDecodeError.malformed }
+    // The smallest row is its 25-byte fixed header plus a 2-byte span count and a 2-byte inline object count.
+    guard rowCount <= (end - pos) / 29 else { throw ProtocolDecodeError.malformed }
     // Resolve the accounting builder once for the section instead of once per reservation.
     let usage = FrameDecodeAccounting.currentUsage
     try usage?.reserve(.rows, rowCount)
@@ -4581,7 +4611,43 @@ private struct WindowRowBytes {
             pos += 13
         }
 
-        return GUIVisualRow(kind: kind, rowId: rowId, bufLine: bufLine, contentHash: contentHash, text: text, spans: spans)
+        guard pos + 2 <= end else { throw ProtocolDecodeError.malformed }
+        let objectCount = Int(u16(pos))
+        pos += 2
+        try usage?.reserve(.arrayEntries, objectCount)
+        var inlineObjects: [GUIInlineObject] = []
+        inlineObjects.reserveCapacity(objectCount)
+
+        for _ in 0..<objectCount {
+            // start_col(2) end_col(2) kind(1) object_id(4) label_len(2)
+            guard pos + 11 <= end else { throw ProtocolDecodeError.malformed }
+            let startCol = u16(pos)
+            let endCol = u16(pos + 2)
+            let kindByte = u8(pos + 4)
+            let objectId = u32(pos + 5)
+            let labelLen = Int(u16(pos + 9))
+            pos += 11
+            guard pos + labelLen <= end else { throw ProtocolDecodeError.malformed }
+            let label = try self.text(at: pos, count: labelLen)
+            pos += labelLen
+            guard pos + 2 <= end else { throw ProtocolDecodeError.malformed }
+            let spokenLen = Int(u16(pos))
+            pos += 2
+            guard pos + spokenLen <= end else { throw ProtocolDecodeError.malformed }
+            let accessibilityLabel = try self.text(at: pos, count: spokenLen)
+            pos += spokenLen
+            // An object kind this frontend does not know is skipped: its label is still in the row text.
+            guard let objectKind = GUIInlineObject.Kind(rawValue: kindByte), startCol < endCol else { continue }
+            inlineObjects.append(GUIInlineObject(
+                startCol: startCol, endCol: endCol, kind: objectKind, objectId: objectId, label: label,
+                accessibilityLabel: accessibilityLabel
+            ))
+        }
+
+        return GUIVisualRow(
+            kind: kind, rowId: rowId, bufLine: bufLine, contentHash: contentHash, text: text, spans: spans,
+            inlineObjects: inlineObjects
+        )
     }
 
     /// Row text, with the result the previous `String(bytes:encoding: .utf8)` decode gave: one leading byte order mark is dropped, and invalid UTF-8 becomes an empty row. The wire bytes are reserved first either way.

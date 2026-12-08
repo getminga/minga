@@ -29,6 +29,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Agent/AgentChatState.swift#AgentChatState": "protocol presentation owner",
         "Sources/Views/Agent/AgentHelpState.swift#AgentHelpState": "protocol presentation owner",
         "Sources/Views/Agent/AgentQueueState.swift#AgentQueueState": "protocol presentation owner",
+        "Sources/Views/Agent/ConversationDropState.swift#ConversationDropState": "local drag presentation owner",
         "Sources/Views/Agent/SubagentPeekView.swift#SubagentPeekState": "protocol presentation owner",
 
         "Sources/Views/EditorChrome/DiagnosticsDrawerState.swift#DiagnosticsDrawerState": "protocol presentation owner",

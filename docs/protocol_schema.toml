@@ -139,7 +139,8 @@ version = "2.0.0"
 # protocol_version 95 (#5234) appends access lines, rule text and the card's actions to approval_tool_call messages, and adds the approve_rule_session and approve_rule_project approval decisions.
 # protocol_version 96 (#5294) appends an id and tag to each gui_agent_chat prompt completion candidate and a note after them, caps the list at 8 rows, and adds semantic_item_activate surface 7 for clicking one.
 # protocol_version 97 (#5320) appends label(string16) to pane_minga_cursor, adds window section 0x12 (minga_cursors) for parallel agent edit cursors, and adds gui_gutter section 0x0D (authorship_labels) for twist goal labels.
-protocol_version = 97
+# protocol_version 98 (#5297) appends inline_objects to every row (the composer's image markers, drawn as capsules over their columns), adds the drop_files (0x84) and inline_object_action (0x85) gui_actions, and adds gui_drop_result (0xB7), the BEAM's answer to a drop.
+protocol_version = 98
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1289,6 +1290,18 @@ direction = "beam_to_frontend"
 consumers = ["swift", "go"]
 framing = "len32"
 
+# The BEAM's answer to one drop_files action, sent once its files are attached, refused or opened.
+# drop_id(u32) echoes the action; outcome(u8): 0 attached, 1 refused (nothing attached or opened), 2 opened in an editor pane;
+# announcement(string16) is the sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_drop_result"
+value = 0xB7
+direction = "beam_to_frontend"
+consumers = ["swift"]
+skip = { go = "A terminal receives dropped files as a paste and never sends drop_files" }
+framing = "len32"
+
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
 name = "toggle_panel"
@@ -1744,6 +1757,20 @@ value = 0x7E
 name = "agent_folder_recovery"
 value = 0x7F
 
+# Files dropped on the frontend. drop_id(u32), which gui_drop_result echoes, then target(u8): 0 a text position, followed by window_id(u16), presentation_id(u64),
+# row_index(u32), row_id(u64) and utf16_offset(u32), as editor_text_event names one; 1 the agent transcript, which
+# attaches at the composer's cursor. Then path_count(u16) and each path(string16). The BEAM decides what the drop means.
+[[gui_actions]]
+name = "drop_files"
+value = 0x84
+
+# An action on an inline object a frontend drew: object_id(u32) + action(u8): 0 open, 1 remove, 2 show the act menu,
+# 3 move. A move follows with the landing text position: window_id(u16), presentation_id(u64), row_index(u32),
+# row_id(u64) and utf16_offset(u32).
+[[gui_actions]]
+name = "inline_object_action"
+value = 0x85
+
 # window_id(u16) + document_generation(u64) + decision_offer(u64) + kind(u8).
 # Field press (0) follows with logical_line(u32) and field_index(u16).
 # Keep (1), Reject (2), and Keep All (3) refer to the exact displayed decision.
@@ -2155,6 +2182,20 @@ fields = [
   { name = "source_lines", type = "u32" },
   { name = "text", type = "string32" },
   { name = "spans", type = "counted_array", count_type = "u16", element = "span" },
+  { name = "inline_objects", type = "counted_array", count_type = "u16", element = "inline_object" },
+]
+
+# An object drawn in place of a row's text between two display columns, such as a composer image marker. kind 1 is an image.
+# object_id names the object in the BEAM's draft; frontends send it back in inline_object_action.
+[[structures]]
+name = "inline_object"
+fields = [
+  { name = "start_col", type = "u16" },
+  { name = "end_col", type = "u16" },
+  { name = "kind", type = "u8" },
+  { name = "object_id", type = "u32" },
+  { name = "label", type = "string16" },
+  { name = "accessibility_label", type = "string16" },
 ]
 
 [[structures]]

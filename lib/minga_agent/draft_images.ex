@@ -139,6 +139,21 @@ defmodule MingaAgent.DraftImages do
   @spec display_label(Image.t()) :: String.t()
   def display_label(%Image{} = image), do: @icon <> " " <> label(image)
 
+  @doc "Returns what a screen reader says for a marker, such as `Image 2, shot.png, PNG, 412 kilobytes`."
+  @spec spoken_label(Image.t()) :: String.t()
+  def spoken_label(%Image{} = image) do
+    format = MingaAgent.ImageInput.format_name(image.media_type)
+    "Image #{image.number}, #{image.name}, #{format}, #{spoken_size(image.byte_size)}"
+  end
+
+  @spec spoken_size(non_neg_integer()) :: String.t()
+  defp spoken_size(bytes) do
+    bytes
+    |> MingaAgent.ImageInput.format_size()
+    |> String.replace_suffix(" MB", " megabytes")
+    |> String.replace_suffix(" KB", " kilobytes")
+  end
+
   @doc "Returns the object ids whose markers are in the text, in order, each once. Unknown markers are skipped."
   @spec live_ids(t(), String.t()) :: [object_id()]
   def live_ids(%__MODULE__{} = images, text) do

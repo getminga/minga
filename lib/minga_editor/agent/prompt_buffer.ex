@@ -298,7 +298,7 @@ defmodule MingaEditor.Agent.PromptBuffer do
     if is_pid(state.panel.prompt_buffer),
       do: Buffer.replace_content(state.panel.prompt_buffer, "")
 
-    UIState.reset_prompt_metadata(state)
+    reset_prompt_metadata(state)
   end
 
   @doc "Records the current prompt in history and clears the buffer."
@@ -309,6 +309,13 @@ defmodule MingaEditor.Agent.PromptBuffer do
     if is_pid(state.panel.prompt_buffer),
       do: Buffer.replace_content(state.panel.prompt_buffer, "")
 
+    reset_prompt_metadata(state)
+  end
+
+  # A send or clear ends the draft, so the copies of its images opened for viewing go with it.
+  @spec reset_prompt_metadata(UIState.t()) :: UIState.t()
+  defp reset_prompt_metadata(state) do
+    :ok = MingaEditor.Agent.ImageOpen.discard(state.panel.draft_images)
     UIState.reset_prompt_metadata(state)
   end
 

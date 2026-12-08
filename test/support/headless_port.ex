@@ -1603,7 +1603,8 @@ defmodule Minga.Test.HeadlessPort do
          window_cache,
          acc
        ) do
-    {spans, rest} = decode_spans(rest, span_count, [])
+    {spans, <<object_count::16, rest::binary>>} = decode_spans(rest, span_count, [])
+    {inline_objects, rest} = decode_inline_objects(rest, object_count, [])
 
     row = %{
       row_type: decode_row_type(row_type),
@@ -1612,10 +1613,31 @@ defmodule Minga.Test.HeadlessPort do
       content_hash: content_hash,
       source_lines: source_lines,
       text: text,
-      spans: spans
+      spans: spans,
+      inline_objects: inline_objects
     }
 
     decode_delta_rows(rest, remaining - 1, window_cache, [row | acc])
+  end
+
+  defp decode_inline_objects(rest, 0, acc), do: {Enum.reverse(acc), rest}
+
+  defp decode_inline_objects(
+         <<start_col::16, end_col::16, kind::8, object_id::32, label_len::16,
+           label::binary-size(label_len), spoken_len::16, _spoken::binary-size(spoken_len),
+           rest::binary>>,
+         remaining,
+         acc
+       ) do
+    object = %{
+      start_col: start_col,
+      end_col: end_col,
+      kind: kind,
+      object_id: object_id,
+      label: label
+    }
+
+    decode_inline_objects(rest, remaining - 1, [object | acc])
   end
 
   defp decode_spans(rest, 0, acc), do: {Enum.reverse(acc), rest}

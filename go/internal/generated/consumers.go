@@ -78,4 +78,5 @@ var GoSkippedOpcodes = map[byte]string{
 	OPGuiConfigState:          "Native settings state is not used by the TUI",
 	OPGuiMenuBar:              "The terminal has no menu bar; the mode pill and which-key are its mouse path",
 	OPGuiFileLocationAction:   "Finder and Terminal.app actions are specific to native macOS",
+	OPGuiDropResult:           "A terminal receives dropped files as a paste and never sends drop_files",
 }

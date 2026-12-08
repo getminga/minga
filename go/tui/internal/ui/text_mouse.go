@@ -10,6 +10,8 @@ import (
 
 type editorTextDrag struct {
 	windowID uint16
+	// object is the composer image a left press landed on; nonzero means the drag carries that object, not a selection.
+	object uint32
 }
 
 type editorTextTarget struct {
@@ -44,9 +46,27 @@ func (m Model) handleEditorTextMouse(msg tea.MouseMsg) (Model, []byte, bool) {
 		return m, nil, false
 	}
 
+	if m.textDrag != nil && m.textDrag.object != 0 {
+		if isEditorTextDragContinuation(msg) {
+			return m.handleInlineObjectDrag(msg)
+		}
+		m.textDrag = nil // A new press means the object's release never arrived.
+	}
 	capturedWindowID := uint16(0)
 	if m.textDrag != nil {
 		capturedWindowID = m.textDrag.windowID
+	}
+	if click, press := msg.(tea.MouseClickMsg); press && capturedWindowID == 0 && m.agentChatVisible() && !m.editorTextOccluded(mouse.X, mouse.Y) {
+		if object, ok := m.agentPromptObjectAt(mouse.X, mouse.Y); ok {
+			switch click.Button {
+			case tea.MouseLeft:
+				// Open on release over the same object; a release elsewhere in the composer moves it there.
+				m.textDrag = &editorTextDrag{windowID: protocol.AgentPromptWindowID, object: object}
+				return m, nil, true
+			case tea.MouseRight:
+				return m, protocol.EncodeGUIInlineObjectAction(object, protocol.InlineObjectActMenu), true
+			}
+		}
 	}
 	target, ok := m.editorTextTargetAt(mouse.X, mouse.Y, capturedWindowID)
 	if _, press := msg.(tea.MouseClickMsg); press && !ok {
@@ -257,4 +277,23 @@ func utf16Units(text string) int {
 		units += utf16.RuneLen(r)
 	}
 	return units
+}
+
+// handleInlineObjectDrag finishes a left press on a composer image: a release over the same object opens it, a release on
+// other composer text moves the object to that text position, and a release anywhere else drops the gesture.
+func (m Model) handleInlineObjectDrag(msg tea.MouseMsg) (Model, []byte, bool) {
+	if _, release := msg.(tea.MouseReleaseMsg); !release {
+		return m, nil, true
+	}
+	object := m.textDrag.object
+	m.textDrag = nil
+	mouse := msg.Mouse()
+	if landed, ok := m.agentPromptObjectAt(mouse.X, mouse.Y); ok && landed == object {
+		return m, protocol.EncodeGUIInlineObjectAction(object, protocol.InlineObjectOpen), true
+	}
+	target, ok := m.agentPromptTextTargetAt(mouse.X, mouse.Y, false)
+	if !ok || m.editorTextOccluded(mouse.X, mouse.Y) {
+		return m, nil, true
+	}
+	return m, protocol.EncodeGUIInlineObjectMove(object, target.windowID, target.presentationID, target.rowIndex, target.rowID, target.utf16Offset), true
 }

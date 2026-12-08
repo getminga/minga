@@ -29,7 +29,8 @@ func residentTestEncodeRow(row protocol.WindowRow) []byte {
 	body = binary.BigEndian.AppendUint32(body, row.SourceLines)
 	body = binary.BigEndian.AppendUint32(body, uint32(len(row.Text)))
 	body = append(body, row.Text...)
-	return binary.BigEndian.AppendUint16(body, 0)
+	body = binary.BigEndian.AppendUint16(body, 0) // spans
+	return binary.BigEndian.AppendUint16(body, 0) // inline objects
 }
 
 func residentTestRowsDelta(t *testing.T, windowID uint16, contentEpoch, baseCount, resultCount, start, deleteCount uint32, inserted []protocol.WindowRow) protocol.Command {

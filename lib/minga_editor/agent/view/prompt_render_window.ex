@@ -27,6 +27,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   alias Minga.RenderModel.Window.GutterMetrics
   alias Minga.RenderModel.Window.HitRegion
   alias Minga.RenderModel.Window.IndentGuides
+  alias Minga.RenderModel.Window.InlineObject
   alias Minga.RenderModel.Window.PaneGeometry
   alias Minga.RenderModel.Window.Row
   alias Minga.RenderModel.Window.Selection
@@ -358,6 +359,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
 
     spans = styled_spans(text_width, fg_color, bg_color, accent_color, valid_ranges)
     diagnostic_ranges = diagnostic_ranges(display_row, invalid_ranges)
+    inline_objects = row_inline_objects(vl.objects, row_start, row_end)
 
     row = %Row{
       row_id: Row.stable_id(:normal, logical_idx, vl.visual_index),
@@ -366,10 +368,32 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
       visual_index: vl.visual_index,
       text: display_text,
       spans: spans,
-      content_hash: Row.compute_hash(display_text, spans)
+      inline_objects: inline_objects,
+      content_hash: Row.compute_hash(display_text, spans, inline_objects)
     }
 
     {row, diagnostic_ranges}
+  end
+
+  # A visual row carries its logical line's objects in line columns. A marker never wraps,
+  # so each object lies wholly inside one row, whose columns start at 0.
+  @spec row_inline_objects(
+          [PromptProjection.inline_object()],
+          non_neg_integer(),
+          non_neg_integer()
+        ) ::
+          [InlineObject.t()]
+  defp row_inline_objects(objects, row_start, row_end) do
+    for object <- objects, object.start_col >= row_start, object.end_col <= row_end do
+      %InlineObject{
+        start_col: object.start_col - row_start,
+        end_col: object.end_col - row_start,
+        kind: :image,
+        object_id: object.object_id,
+        label: object.label,
+        accessibility_label: object.accessibility_label
+      }
+    end
   end
 
   # Token ranges are found in the source line; a marker before them is drawn wider

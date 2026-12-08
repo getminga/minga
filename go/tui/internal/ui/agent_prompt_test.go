@@ -45,6 +45,17 @@ func decodedPromptCommand(t *testing.T, rows []protocol.WindowRow, cursorRow, cu
 			encodedRows = binary.BigEndian.AppendUint16(encodedRows, span.EndCol)
 			encodedRows = append(encodedRows, byte(span.FG>>16), byte(span.FG>>8), byte(span.FG), byte(span.BG>>16), byte(span.BG>>8), byte(span.BG), span.Attrs, span.FontWeight, span.FontID)
 		}
+		encodedRows = binary.BigEndian.AppendUint16(encodedRows, uint16(len(row.InlineObjects)))
+		for _, object := range row.InlineObjects {
+			encodedRows = binary.BigEndian.AppendUint16(encodedRows, object.StartCol)
+			encodedRows = binary.BigEndian.AppendUint16(encodedRows, object.EndCol)
+			encodedRows = append(encodedRows, object.Kind)
+			encodedRows = binary.BigEndian.AppendUint32(encodedRows, object.ObjectID)
+			for _, text := range []string{object.Label, object.AccessibilityLabel} {
+				encodedRows = binary.BigEndian.AppendUint16(encodedRows, uint16(len(text)))
+				encodedRows = append(encodedRows, text...)
+			}
+		}
 	}
 	scroll := binary.BigEndian.AppendUint16(nil, protocol.AgentPromptWindowID)
 	scroll = append(scroll, 0)

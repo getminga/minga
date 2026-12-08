@@ -165,6 +165,32 @@ public struct GUIHighlightSpan: Sendable, Equatable {
 
 // MARK: - Visual row
 
+/// An object a row draws in place of its text between two display columns.
+///
+/// The row text still holds the object's label (`󰋩 [Image 1]` for an image), so wrapping and cursor columns are the BEAM's; the GUI draws a capsule over `startCol..<endCol`. `objectId` names the object in the BEAM's draft and goes back in `inline_object_action`.
+public struct GUIInlineObject: Sendable, Equatable {
+    public enum Kind: UInt8, Sendable, Equatable {
+        case image = 1
+    }
+
+    public let startCol: UInt16
+    public let endCol: UInt16
+    public let kind: Kind
+    public let objectId: UInt32
+    public let label: String
+    /// What VoiceOver reads for the object, written by the BEAM: "Image 2, shot.png, PNG, 412 kilobytes".
+    public let accessibilityLabel: String
+
+    public init(startCol: UInt16, endCol: UInt16, kind: Kind, objectId: UInt32, label: String, accessibilityLabel: String = "") {
+        self.startCol = startCol
+        self.endCol = endCol
+        self.kind = kind
+        self.objectId = objectId
+        self.label = label
+        self.accessibilityLabel = accessibilityLabel
+    }
+}
+
 /// A single visual row as the GUI should render it.
 ///
 /// The BEAM has already resolved word wrap, folding, virtual text splicing,
@@ -203,14 +229,20 @@ public struct GUIVisualRow: Sendable, Equatable {
     public let contentHash: UInt32
     public let text: String
     public let spans: [GUIHighlightSpan]
+    /// Objects drawn over the row's text between two display columns, such as the composer's image markers.
+    public let inlineObjects: [GUIInlineObject]
 
-    public init(kind: Kind, rowId: UInt64, bufLine: UInt32, contentHash: UInt32, text: String, spans: [GUIHighlightSpan]) {
+    public init(
+        kind: Kind, rowId: UInt64, bufLine: UInt32, contentHash: UInt32, text: String, spans: [GUIHighlightSpan],
+        inlineObjects: [GUIInlineObject] = []
+    ) {
         self.kind = kind
         self.rowId = rowId
         self.bufLine = bufLine
         self.contentHash = contentHash
         self.text = text
         self.spans = spans
+        self.inlineObjects = inlineObjects
     }
 
     /// The wire row type, without a fold header's count.
@@ -255,7 +287,8 @@ public struct GUIVisualRow: Sendable, Equatable {
     /// The same row with a different buffer line, used to project a resident row onto its current line.
     public func placed(atBufferLine line: UInt32) -> GUIVisualRow {
         guard line != bufLine else { return self }
-        return GUIVisualRow(kind: kind, rowId: rowId, bufLine: line, contentHash: contentHash, text: text, spans: spans)
+        return GUIVisualRow(kind: kind, rowId: rowId, bufLine: line, contentHash: contentHash, text: text, spans: spans,
+                            inlineObjects: inlineObjects)
     }
 }
 

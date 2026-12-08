@@ -584,20 +584,26 @@ func (m Model) agentComposerControlPacket(msg tea.MouseMsg) ([]byte, bool) {
 }
 
 func (m Model) agentPromptTextTargetAt(screenX, screenY int, captured bool) (editorTextTarget, bool) {
+	target, _, _, ok := m.agentPromptCellAt(screenX, screenY, captured)
+	return target, ok
+}
+
+// agentPromptCellAt resolves a screen cell to the composer text target, the committed row under it and its display column.
+func (m Model) agentPromptCellAt(screenX, screenY int, captured bool) (editorTextTarget, protocol.WindowRow, int, bool) {
 	p, ok := m.agentPromptPlacement()
 	window, exists := m.frames.Windows[protocol.AgentPromptWindowID]
 	generation := m.textPresentations[protocol.AgentPromptWindowID]
 	if !ok || !exists || generation == 0 || p.rows <= 0 {
-		return editorTextTarget{}, false
+		return editorTextTarget{}, protocol.WindowRow{}, 0, false
 	}
 	x, y := m.layout.body.Translate(screenX, screenY)
 	if !captured && (x < p.col || x >= p.col+p.width || y < p.row || y >= p.row+p.rows) {
-		return editorTextTarget{}, false
+		return editorTextTarget{}, protocol.WindowRow{}, 0, false
 	}
 	localRow := clampInt(y-p.row, 0, p.rows-1)
 	row, source, exists := m.windowVisibleRow(window, m.presentationSourceStart(window, p.rows)+localRow)
 	if !exists || row.ID == 0 {
-		return editorTextTarget{}, false
+		return editorTextTarget{}, protocol.WindowRow{}, 0, false
 	}
 	column := clampInt(x-p.col, 0, p.width-1)
 	return editorTextTarget{
@@ -605,5 +611,20 @@ func (m Model) agentPromptTextTargetAt(screenX, screenY int, captured bool) (edi
 		rowIndex: uint32(source), rowID: row.ID,
 		utf16Offset: uint32(composedUTF16OffsetAtCell(row.Text, 0, column)),
 		scrollY:     edgeDirection(y, p.row, p.row+p.rows),
-	}, true
+	}, row, column, true
+}
+
+// agentPromptObjectAt returns the image object the composer drew under a screen cell. The terminal draws only the object's
+// label text, but the BEAM names the label's columns, so a click on them acts on the object rather than placing the caret.
+func (m Model) agentPromptObjectAt(screenX, screenY int) (uint32, bool) {
+	_, row, column, ok := m.agentPromptCellAt(screenX, screenY, false)
+	if !ok {
+		return 0, false
+	}
+	for _, object := range row.InlineObjects {
+		if object.Kind == protocol.InlineObjectKindImage && column >= int(object.StartCol) && column < int(object.EndCol) {
+			return object.ObjectID, true
+		}
+	}
+	return 0, false
 }

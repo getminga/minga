@@ -71,6 +71,17 @@ struct WindowContentBuilder {
         var spans: [SpanBuilder] = []
         /// Wire bytes sent instead of `text`, for rows whose bytes are not valid UTF-8.
         var rawText: [UInt8]? = nil
+        var inlineObjects: [InlineObjectBuilder] = []
+    }
+
+    /// One wire inline object: `start_col(u16) end_col(u16) kind(u8) object_id(u32) label(string16) accessibility_label(string16)`.
+    struct InlineObjectBuilder {
+        var startCol: UInt16 = 0
+        var endCol: UInt16 = 0
+        var kind: UInt8 = 1  // image
+        var objectId: UInt32 = 0
+        var label: String = ""
+        var accessibilityLabel: String = ""
     }
 
     struct SpanBuilder {
@@ -117,6 +128,7 @@ struct WindowContentBuilder {
                 rowsPayload.append(span.fontWeight)
                 rowsPayload.append(span.fontId)
             }
+            Self.appendInlineObjects(&rowsPayload, row.inlineObjects)
         }
 
         var selPayload = Data()
@@ -283,6 +295,21 @@ struct WindowContentBuilder {
         appendU16(&data, height)
     }
 
+    /// Appends a row's `inline_object_count(u16)` and its objects.
+    static func appendInlineObjects(_ data: inout Data, _ objects: [InlineObjectBuilder]) {
+        appendU16(&data, UInt16(objects.count))
+        for object in objects {
+            appendU16(&data, object.startCol)
+            appendU16(&data, object.endCol)
+            data.append(object.kind)
+            appendU32(&data, object.objectId)
+            for text in [object.label, object.accessibilityLabel] {
+                appendU16(&data, UInt16(text.utf8.count))
+                data.append(contentsOf: text.utf8)
+            }
+        }
+    }
+
     private static func appendU16(_ data: inout Data, _ value: UInt16) {
         data.append(UInt8(value >> 8))
         data.append(UInt8(value & 0xFF))
@@ -385,7 +412,8 @@ struct WindowContentDecoderTests {
             let text = Data("new".utf8)
             deltaAppendU32(&rows, UInt32(text.count))
             rows.append(text)
-            deltaAppendU16(&rows, 0)
+            deltaAppendU16(&rows, 0) // spans
+            deltaAppendU16(&rows, 0) // inline objects
             sections.append(deltaSection(0x02, rows))
         }
 

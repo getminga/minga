@@ -57,6 +57,17 @@ func highlightSpanJSON(_ span: GUIHighlightSpan) -> [String: Any] {
     return result
 }
 
+func inlineObjectJSON(_ object: GUIInlineObject) -> [String: Any] {
+    [
+        "start_col": Int(object.startCol),
+        "end_col": Int(object.endCol),
+        "kind": Int(object.kind.rawValue),
+        "object_id": Int(object.objectId),
+        "label": object.label,
+        "accessibility_label": object.accessibilityLabel,
+    ]
+}
+
 func visualRowJSON(_ row: GUIVisualRow) -> [String: Any] {
     let spans: [[String: Any]] = row.spans.map { span in
         highlightSpanJSON(span)
@@ -69,6 +80,7 @@ func visualRowJSON(_ row: GUIVisualRow) -> [String: Any] {
     result["source_lines"] = row.sourceLineCount
     result["text"] = row.text
     result["spans"] = spans
+    result["inline_objects"] = row.inlineObjects.map(inlineObjectJSON)
     return result
 }
 
@@ -83,7 +95,10 @@ func windowRowsDeltaResult(type: String, delta: GUIWindowRowsDelta) -> [String: 
         case .reference(let rowId, let contentHash):
             return ["entry_type": "ref", "row_id": jsonUInt64(rowId), "content_hash": Int(contentHash)]
         case .full(let row):
-            return ["entry_type": "full", "row_id": jsonUInt64(row.rowId), "content_hash": Int(row.contentHash), "text": row.text]
+            return [
+                "entry_type": "full", "row_id": jsonUInt64(row.rowId), "content_hash": Int(row.contentHash), "text": row.text,
+                "inline_objects": row.inlineObjects.map(inlineObjectJSON),
+            ]
         }
     }
 

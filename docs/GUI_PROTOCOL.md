@@ -81,6 +81,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xB4 | gui_output_drawer | Messages or Warnings with matching retained rows and an exact source action. |
 | 0xB5 | gui_quickfix_drawer | The shared quickfix list in the `*quickfix*` drawer: its rows, highlight and current entry. |
 | 0xB6 | gui_task_review | The Review pane's structured task, file tree, actions and stable logical row mappings. |
+| 0xB7 | gui_drop_result | The BEAM's answer to one `drop_files` action: what happened to the drop and the sentence a screen reader speaks. |
 
 ### 0xA3 — gui_extension_runtime
 
@@ -659,6 +660,10 @@ Each node carries an opaque stable ID, optional parent ID (both `string16`), kin
 
 The `task_review_action` GUI action (`0x80`) carries `window_id(u16) + generation(u64) + offer(u64) + kind(u8)`. Kind 0 presses a displayed field (`line(u32) + field_index(u16)`, zero-based). Kinds 1, 2, 3 and 5 invoke the focused Review's Keep, Reject, Keep All and Diff keys on the exact offer, with no trailing fields. Keyboard Diff (5) follows the keyboard command path, not the pointer double-click policy. Kind 4 supplies a positive measured column and body-row count (`u16` each) with offer zero. The editor rejects obsolete document identity or decision offers before any focus or data mutation. A fit report applies only to the mounted Review pane; it excludes stationary chrome and does not set scroll position.
 
+### 0xB7 `gui_drop_result`
+
+The BEAM answers each `drop_files` gui_action (`0x84`) with one `gui_drop_result` once it has attached, refused or opened the dropped files. The command is `len32` framed. Its payload is `drop_id(u32) + outcome(u8) + announcement(string16)`. `drop_id` echoes the action's, so a frontend can match the answer to the drop it sent. Outcome `0` means the files were attached to the composer, `1` that the drop was refused and nothing was attached or opened, and `2` that the files were opened in an editor pane. `announcement` is the sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice; the frontend posts it as written and decides nothing from it. Only the macOS frontend consumes this opcode: a terminal receives dropped files as a paste and never sends `drop_files`.
+
 ### 0xAC: gui_tasks_drawer
 
 `*minga-tasks*` lists every task Minga is working on, so one place can show and answer all of them. The BEAM decides every word, the order (needs-you first), the selection, each row's actions and the drawer's views; frontends lay it out by the "Drawer" and "List row" anatomy in `docs/design/anatomy.md` and draw the state marks from the design tokens.
@@ -904,7 +909,7 @@ content past the viewport's left edge becomes visible. The gutter stays fixed.
 content_epoch: BEAM-authored version for retained frontend resources owned by this window. A frontend must discard retained row state for a window when the epoch changes or when `full_refresh` is set.
 
 Per visual row:
-  row_type(1) + row_id(8) + buf_line(4) + content_hash(4) + source_lines(4) + text_len(4) + text(text_len) + span_count(2) + spans...
+  row_type(1) + row_id(8) + buf_line(4) + content_hash(4) + source_lines(4) + text_len(4) + text(text_len) + span_count(2) + spans... + inline_object_count(2) + inline objects...
 
 Row types:
   0 = normal, 1 = fold_start, 2 = virtual_line, 3 = block_decoration, 4 = wrap_continuation
@@ -915,12 +920,17 @@ source_lines (protocol_version 64): the number of buffer lines a row stands for.
   fold_start in an unwrapped resident store (header flag 0x04, protocol_version 66) = exactly 1. Every hidden line keeps its own row, and section 0x0D hides it.
   A decoder rejects a row whose count does not fit its row type and store mode.
 
-content_hash covers what a row reference (`row_id + content_hash`) leaves out and the row id does not fix: the text, the spans, and a fold_start row's source_lines. A row id never changes its row type, so two rows with the same row_id and content_hash are the same row.
+content_hash covers what a row reference (`row_id + content_hash`) leaves out and the row id does not fix: the text, the spans, the inline objects, and a fold_start row's source_lines. A row id never changes its row type, so two rows with the same row_id and content_hash are the same row.
 
 Per highlight span:
   start_col(2) + end_col(2) + fg(3) + bg(3) + attrs(1) + font_weight(1) + font_id(1)
 
 Attrs bits: 0=bold, 1=italic, 2=underline, 3=strikethrough, 4=curl_underline
+
+Per inline object (protocol_version 98):
+  start_col(2) + end_col(2) + kind(1) + object_id(4) + label_len(2) + label(label_len) + accessibility_label_len(2) + accessibility_label(accessibility_label_len)
+
+An inline object is something a row draws in place of its text between two display columns, `start_col` inclusive and `end_col` exclusive, in the same column coordinates as spans. Kind 1 is an image: the agent composer sends one for each image marker in the draft. The row text still holds the object's label (`󰋩 [Image 1]`), so wrapping, cursor columns and a frontend that draws only text are unchanged; `label` repeats that text, and `accessibility_label` is the sentence a screen reader speaks for the object, such as "Image 2, shot.png, PNG, 412 kilobytes". `object_id` names the object in the BEAM's draft, and a frontend sends it back in `inline_object_action` (`0x85`). The macOS frontend draws a capsule over the object's columns; the terminal keeps drawing the label text with its span tint and maps clicks on those columns to the object. A frontend skips an object whose kind it does not know, keeps its label as ordinary text, and still decodes the rest of the row. Rows outside the composer carry an empty list.
 
 Span columns are in display column coordinates (CJK/fullwidth = 2 columns).
 Colors are pre-resolved 24-bit RGB from the BEAM's theme/highlight resolver.
@@ -1477,6 +1487,8 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x7E | hover_focus | offer_id(8) | Focus the exact compact code hover the frontend presented (protocol version 76) |
 | 0x7F | agent_folder_recovery | message_id(4) + folder_recovery_offer(16) | Choose a folder from the exact blocked step. Both fields must be nonzero (protocol version 79). |
 | 0x81 | agent_open_transcript_source | message_id(4) + source_offer(16) | Open the exact verified local file offered by the displayed completed step; both fields must be nonzero (protocol version 83). |
+| 0x84 | drop_files | drop_id(4) + target(1) + target fields + path_count(2) + paths(string16 each) | Files dropped on the frontend. `drop_id` is the frontend's own number for the drop, which `gui_drop_result` (`0xB7`) echoes. Target `0` is a text position, followed by window_id(2) + presentation_id(8) + row_index(4) + row_id(8) + utf16_offset(4), as `editor_text_event` names one; target `1` is the agent transcript, with no further fields, and attaches at the composer's cursor. The BEAM decides what the drop means: images attach to the composer, other files open or are refused, and it answers with `gui_drop_result` (protocol version 98). |
+| 0x85 | inline_object_action | object_id(4) + action(1) [ + window_id(2) + presentation_id(8) + row_index(4) + row_id(8) + utf16_offset(4) ] | Act on an inline object a row drew, named by its `object_id`. Action `0` opens the object, `1` removes it, `2` shows its Act menu and `3` moves it to the text position that follows, named as `editor_text_event` names one; only a move carries the position. The terminal sends `0` for a left click on an object's columns in the composer, `2` for a right click, and `3` when a left press on an object is released on other composer text. The BEAM ignores an object id its draft no longer has (protocol version 98). |
 
 Native Cmd+V and the Edit menu send `execute_command("paste_system_clipboard")` instead of sampling the general pasteboard in the frontend. The editor resolves the focused paste through its ordered system clipboard owner; later durable input, text-presentation lifecycle events and input barriers follow it in order. Native field editors keep their own Paste selector, and terminal and IME text still use their payload-bearing paste events.
 

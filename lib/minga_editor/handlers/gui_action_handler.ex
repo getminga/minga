@@ -568,6 +568,12 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:drop_files, drop_id, target, paths}),
+    do: drop_files(state, drop_id, target, paths)
+
+  defp dispatch_action(state, {:inline_object_action, object_id, action}),
+    do: MingaEditor.Agent.InlineObjects.run(state, object_id, action)
+
   defp dispatch_action(state, {:agent_tool_toggle, message_id}) do
     session = MingaEditor.State.Conversations.session(state)
 
@@ -1374,6 +1380,71 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   # ── File tree helpers ──────────────────────────────────────────────
+
+  # The frontend says where files landed and the BEAM decides what the drop means: on the
+  # conversation it attaches images to the composer, anywhere else it opens the files.
+  @spec drop_files(
+          state(),
+          non_neg_integer(),
+          ProtocolGUI.drop_target(),
+          [String.t(), ...]
+        ) :: state()
+  defp drop_files(state, drop_id, :transcript, paths),
+    do: MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, :cursor)
+
+  defp drop_files(state, drop_id, {:text, %{window_id: 65_534} = position}, paths) do
+    at =
+      case MingaEditor.Agent.PromptInput.composer_position(state, position) do
+        {:ok, _buffer, at} -> at
+        :error -> :cursor
+      end
+
+    MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
+  end
+
+  # The answer says what actually opened, so VoiceOver never reports a file the notice says failed.
+  defp drop_files(state, drop_id, {:text, _position}, paths) do
+    {state, opened, failed} =
+      Enum.reduce(paths, {state, [], []}, fn path, {state, opened, failed} ->
+        case open_dropped_path(state, path) do
+          {:ok, state} -> {state, [path | opened], failed}
+          :error -> {state, opened, [path | failed]}
+        end
+      end)
+
+    {outcome, announcement} = dropped_paths_answer(Enum.reverse(opened), Enum.reverse(failed))
+
+    state =
+      if failed == [],
+        do: state,
+        else: MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+
+    :ok = MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, outcome, announcement)
+    state
+  end
+
+  @spec open_dropped_path(state(), String.t()) :: {:ok, state()} | :error
+  defp open_dropped_path(state, path) do
+    if File.dir?(path) do
+      {:ok, open_dropped_directory(state, path)}
+    else
+      case BufferRegistry.open_file_by_path_result(state, path) do
+        {:ok, state} -> {:ok, state}
+        {:error, _reason} -> :error
+      end
+    end
+  end
+
+  @spec dropped_paths_answer([String.t()], [String.t()]) :: {:opened | :refused, String.t()}
+  defp dropped_paths_answer([], [path]), do: {:refused, "Could not open #{path}"}
+  defp dropped_paths_answer([], failed), do: {:refused, "Could not open #{length(failed)} files"}
+  defp dropped_paths_answer([path], []), do: {:opened, "Opened #{Path.basename(path)}"}
+  defp dropped_paths_answer(opened, []), do: {:opened, "Opened #{length(opened)} files"}
+
+  defp dropped_paths_answer(opened, failed),
+    do:
+      {:opened,
+       "Opened #{length(opened)} files · could not open #{Enum.map_join(failed, ", ", &Path.basename/1)}"}
 
   @spec open_dropped_directory(state(), String.t()) :: state()
   defp open_dropped_directory(state, dir_path) do

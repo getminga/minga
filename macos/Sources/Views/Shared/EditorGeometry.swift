@@ -82,7 +82,7 @@ public struct ConversationPaneGeometry: Equatable, Sendable {
     /// Project a committed conversation or peek rect into native pane bounds.
     /// The split reserves a column, but Metal paints only its first device pixel.
     /// The last pane also owns the native remainder after the fitted grid.
-    func frame(
+    public func frame(
         for rect: GUICellRect, viewport: CGSize, displayScale: CGFloat
     ) -> CGRect {
         let endColumn = Int(rect.col) + Int(rect.width)

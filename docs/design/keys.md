@@ -349,6 +349,8 @@ The composer is a buffer with Vim editing that opens in Insert when `SPC a v` op
 | `⌃U`, `⌃W` and the other readline keys in Insert | Edit the line, as in every prompt | shipped (#4055) |
 | Paste of image file paths (`⌘V`, or a drop on a terminal) | Attach each image as a numbered marker, `󰋩 [Image 1]`, at the cursor; in Normal mode after it | new (#5296) |
 | `h` `l` `x` `d` `c` `y` `v` `u` `p` on a marker | Move over, delete, change, yank, select, undo and put the image as one character | new (#5296) |
+| Drop of image files on the conversation (macOS) | Attach each image at the drop point, or at the composer's cursor when dropped on the transcript | new (#5297) |
+| Click on a marker; click its × (macOS); right-click; drag | Open the image in the default image app; remove it; Act menu with Open image and Remove image; move it in the composer | new (#5297) |
 | ⌥↑ | (dequeue moves into the queue buffer) | retired (#4055) |
 | `⌃D` / `⌃U` while typing | (`⌃U` deletes to line start; scroll from Normal mode) | retired (#4055) |
 | `⌃L` / `⌃S` / `⌃Q` | (clear, save and close live on `SPC a n`, `SPC f s` and `SPC a v` or `q`) | retired (#4055) |

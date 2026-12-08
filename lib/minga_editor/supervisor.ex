@@ -98,6 +98,8 @@ defmodule MingaEditor.Supervisor do
 
   defp init_for_mode(:interactive, opts) do
     backend = Keyword.get(opts, :backend, :tui)
+    # Copies of composer images opened for viewing belong to drafts that ended with the last run.
+    :ok = MingaEditor.Agent.ImageOpen.clear()
     frontend_opts = frontend_options(backend, Resolve.renderer_path(backend))
 
     children =

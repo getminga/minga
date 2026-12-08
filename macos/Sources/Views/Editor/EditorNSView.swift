@@ -248,8 +248,8 @@ final class EditorNSView: MTKView {
         if encoder.send(action) == .accepted { lastPromptFit = action }
     }
 
-    /// Border overlay shown during file drag-and-drop hover.
-    private var dropHighlightLayer: CAShapeLayer?
+    /// File drops, inline object capsules and their pointer state (#5297); the logic is in `EditorNSView+InlineObjects.swift`.
+    var inlineObjectState = EditorInlineObjectState()
 
     /// Status bar state from the BEAM. Used by the space leader key-chord logic to decide whether SPC is typed text or a leader key.
     var statusBarState: StatusBarState?
@@ -722,7 +722,7 @@ final class EditorNSView: MTKView {
         dividerDragState = .none
         setDividerCursorState(.none)
         setLinkCursorActive(false)
-        hideDropHighlight()
+        resetInlineObjectInteraction()
     }
 
     /// Enables input only after replacement transport construction succeeds.
@@ -784,6 +784,8 @@ final class EditorNSView: MTKView {
         let connectionID = dispatcher.connectionID
         let presentationAvailabilityEpoch = presentationAvailabilityEpoch
         let textAttempt = dispatcher.textPresentationLeases.beginAttempt(committedSnapshot)
+        let inlineObjectOpacity = inlineObjectOpacities(
+            snapshot: committedSnapshot, composerShown: promptPlacement != nil, reduceMotion: !scrollAnimateEnabled)
         let submissionOutcome = coreTextRenderer.render(
             snapshot: committedSnapshot,
             fontManager: fontManager,
@@ -807,6 +809,8 @@ final class EditorNSView: MTKView {
             presentationWindowId: localScrollPresentation?.windowId,
             foldMotion: foldMotion,
             foldCapsuleHoverPoint: hoveredFoldCapsule.map { CGPoint(x: $0.midX, y: $0.midY) },
+            inlineObjectHover: inlineObjectState.hover,
+            inlineObjectOpacity: inlineObjectOpacity,
             promptPlacement: promptPlacement,
             presentationInputSeq: presentationInputSeq,
             latencyRecorder: dispatcher.latency,
@@ -842,6 +846,10 @@ final class EditorNSView: MTKView {
         }
         // A fold in motion draws its next step on the next vsync, until it reaches its final state.
         if foldTransition != nil, submissionOutcome == .submitted {
+            needsDisplay = true
+        }
+        // A capsule fading in draws its next step on the next vsync.
+        if inlineObjectState.fade.isAnimating, submissionOutcome == .submitted {
             needsDisplay = true
         }
         os_signpost(.event, log: renderLog, name: "DrawComplete")
@@ -931,6 +939,7 @@ final class EditorNSView: MTKView {
         publishAccessibilityPresentationChanges()
         // A capsule the presented frame no longer draws there (opened at once, edited away) is no longer hovered.
         if let hovered = hoveredFoldCapsule, !geometry.foldCapsules.contains(hovered) { setFoldCapsuleHover(nil) }
+        reconcileInlineObjects(with: geometry)
         Task { @MainActor [weak self] in
             await Task.yield()
             guard let self else { return }
@@ -1116,7 +1125,7 @@ final class EditorNSView: MTKView {
         installWindowObserversIfNeeded(for: window)
         focusPolicy.attach(to: window)
 
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(Self.draggedFileTypes)
 
         window.acceptsMouseMovedEvents = true
         updateTrackingArea()
@@ -2198,6 +2207,8 @@ final class EditorNSView: MTKView {
         consumeLeftGestureTail = false
         leftMousePressActive = true
         focusPolicy.pointerReturnedToEditor()
+        // A capsule's click, remove button and drag are the object's, never a text click (#5297).
+        if beginInlineObjectPress(event) { return }
 
         let point = convert(event.locationInWindow, from: nil)
         let label = fileLabel(at: point)
@@ -2275,6 +2286,10 @@ final class EditorNSView: MTKView {
             leftMousePressActive = false
             return
         }
+        if endInlineObjectPress(event) {
+            leftMousePressActive = false
+            return
+        }
         guard !inLiveResize else { return }
         leftMousePressActive = false
         if isDraggingScrollIndicator {
@@ -2325,6 +2340,10 @@ final class EditorNSView: MTKView {
             return
         }
         if fileLabel(at: point) != nil {
+            consumeRightGestureTail = true
+            return
+        }
+        if inlineObjectSecondaryPress(at: point) {
             consumeRightGestureTail = true
             return
         }
@@ -2406,6 +2425,7 @@ final class EditorNSView: MTKView {
     override func mouseDragged(with event: NSEvent) {
         guard !consumeLeftGestureTail, !controlClickIsSecondary else { return }
         guard !inLiveResize else { return }
+        if continueInlineObjectPress(event) { return }
         if isDraggingScrollIndicator {
             let point = convert(event.locationInWindow, from: nil)
             updateThumbDragPresentation(atY: point.y)
@@ -2447,12 +2467,15 @@ final class EditorNSView: MTKView {
         }
         let divider = dividerHitState(at: point)
         let capsule = divider == .none ? editorPresentation?.geometry?.foldCapsuleHit(at: point) : nil
-        let pointerOnChrome = divider != .none || capsule != nil
+        let objectHover = divider == .none && capsule == nil ? inlineObjectHover(at: point) : nil
+        let pointerOnChrome = divider != .none || capsule != nil || objectHover != nil
         if pointerOnChrome { clearCommandHoverOnLeave() }
         // Pop the hand before the divider pushes its cursor; push it only after the divider popped.
         if capsule == nil { setFoldCapsuleHover(nil) }
+        if objectHover == nil { setInlineObjectHover(nil) }
         setDividerCursorState(divider)
         if capsule != nil { setFoldCapsuleHover(capsule) }
+        if objectHover != nil { setInlineObjectHover(objectHover) }
         updateGutterHover(at: point)
         if pointerOnChrome {
             clearMotionHistory()
@@ -2487,6 +2510,7 @@ final class EditorNSView: MTKView {
         }
         clearGutterHover()
         setFoldCapsuleHover(nil)
+        setInlineObjectHover(nil)
         if trackpadGesture == nil, scrollHorizontalWindowId == nil { resetSmoothScrollState() }
         super.mouseExited(with: event)
     }
@@ -5041,6 +5065,9 @@ extension EditorNSView {
             accessibilityPaneCache[projection.identity] = element
             return element
         }
+        for element in paneElements {
+            element.setInlineObjectChildren(inlineObjectAccessibilityElements(windowID: element.identity.windowID, parent: element))
+        }
         updateAccessibilityFocusedElement(paneElements)
         return paneElements
     }
@@ -5167,60 +5194,3 @@ extension EditorNSView {
     }
 }
 
-// MARK: - Drag and drop
-
-extension EditorNSView {
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard sender.draggingPasteboard.canReadObject(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) else {
-            return []
-        }
-        showDropHighlight()
-        return .copy
-    }
-
-    override func draggingExited(_ sender: NSDraggingInfo?) {
-        hideDropHighlight()
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        hideDropHighlight()
-
-        guard let urls = sender.draggingPasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL], !urls.isEmpty else {
-            return false
-        }
-
-        for url in urls {
-            encoder.send(.openFile(path: url.path))
-        }
-
-        focusPolicy.fileDropDidComplete()
-        return true
-    }
-
-    private func showDropHighlight() {
-        guard dropHighlightLayer == nil, let metalLayer = layer else { return }
-        let highlight = CAShapeLayer()
-        highlight.path = CGPath(
-            roundedRect: bounds.insetBy(dx: 2, dy: 2),
-            cornerWidth: 6,
-            cornerHeight: 6,
-            transform: nil
-        )
-        highlight.strokeColor = NSColor.controlAccentColor.cgColor
-        highlight.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
-        highlight.lineWidth = 3
-        metalLayer.addSublayer(highlight)
-        dropHighlightLayer = highlight
-    }
-
-    private func hideDropHighlight() {
-        dropHighlightLayer?.removeFromSuperlayer()
-        dropHighlightLayer = nil
-    }
-}

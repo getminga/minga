@@ -8,8 +8,13 @@ import (
 	"github.com/getminga/minga/go/internal/generated"
 )
 
-// encodeTestRow writes one full row in the protocol 64 layout.
+// encodeTestRow writes one full row in the protocol 97 layout, without inline objects.
 func encodeTestRow(kind byte, id uint64, line, hash, sourceLines uint32, text string, spans []generated.Span) []byte {
+	return encodeTestRowWithObjects(kind, id, line, hash, sourceLines, text, spans, nil)
+}
+
+// encodeTestRowWithObjects writes one full row, ending with its inline object count and objects.
+func encodeTestRowWithObjects(kind byte, id uint64, line, hash, sourceLines uint32, text string, spans []generated.Span, objects []generated.InlineObject) []byte {
 	out := []byte{kind}
 	out = binary.BigEndian.AppendUint64(out, id)
 	out = binary.BigEndian.AppendUint32(out, line)
@@ -24,6 +29,17 @@ func encodeTestRow(kind byte, id uint64, line, hash, sourceLines uint32, text st
 		out = append(out, byte(span.FG>>16), byte(span.FG>>8), byte(span.FG))
 		out = append(out, byte(span.BG>>16), byte(span.BG>>8), byte(span.BG))
 		out = append(out, span.Attrs, span.FontWeight, span.FontID)
+	}
+	out = binary.BigEndian.AppendUint16(out, uint16(len(objects)))
+	for _, object := range objects {
+		out = binary.BigEndian.AppendUint16(out, object.StartCol)
+		out = binary.BigEndian.AppendUint16(out, object.EndCol)
+		out = append(out, object.Kind)
+		out = binary.BigEndian.AppendUint32(out, object.ObjectID)
+		for _, text := range []string{object.Label, object.AccessibilityLabel} {
+			out = binary.BigEndian.AppendUint16(out, uint16(len(text)))
+			out = append(out, text...)
+		}
 	}
 	return out
 }
@@ -48,7 +64,7 @@ func TestDecodeRowRoundTripsEveryKindWithItsCount(t *testing.T) {
 		{WindowRowWrapContinuation, 0},
 	} {
 		encoded := encodeTestRow(tc.kind, 9, 3, 77, tc.count, "text", spans)
-		want := WindowRow{Kind: tc.kind, ID: 9, BufferLine: 3, ContentHash: 77, SourceLines: tc.count, Text: "text", Spans: spans}
+		want := WindowRow{Kind: tc.kind, ID: 9, BufferLine: 3, ContentHash: 77, SourceLines: tc.count, Text: "text", Spans: spans, InlineObjects: []generated.InlineObject{}}
 		// Trailing bytes must not be consumed.
 		row, next, ok := decodeRow(append(encoded, 0xEE), 0)
 		if !ok || next != len(encoded) || !reflect.DeepEqual(row, want) {

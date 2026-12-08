@@ -1364,3 +1364,91 @@ struct EncoderAgentToolApprovalTests {
         #expect(encoder.waitForPendingWritesForTesting())
     }
 }
+
+// MARK: - File drops and inline objects (#5297)
+
+private let composerPosition = EditorTextTarget(
+    windowID: 65534, presentationID: 0x0102_0304_0506_0708, rowIndex: 3, rowID: 0x1122_3344_5566_7788, utf16Offset: 9)
+
+/// Checks the 26-byte text position at `offset`.
+private func expectPosition(_ payload: Data, at offset: Int, _ position: EditorTextTarget) {
+    #expect(readU16(payload, offset) == position.windowID)
+    #expect(readU64(payload, offset + 2) == position.presentationID)
+    #expect(readU32(payload, offset + 10) == position.rowIndex)
+    #expect(readU64(payload, offset + 14) == position.rowID)
+    #expect(readU32(payload, offset + 22) == position.utf16Offset)
+}
+
+@Suite("Encoder Binary: Drop Files")
+struct EncoderDropFilesTests {
+    @Test("a drop on text carries its id, target 0, the text position and every path")
+    func textTarget() {
+        let payload = captureFrame {
+            _ = $0.send(.dropFiles(dropID: 0xA1B2_C3D4, target: .text(composerPosition), paths: ["/tmp/shot.png", "/tmp/b c.jpg"]))
+        }
+        #expect(payload[0] == OP_GUI_ACTION)
+        #expect(payload[1] == GUI_ACTION_DROP_FILES)
+        #expect(readU32(payload, 2) == 0xA1B2_C3D4)
+        #expect(payload[6] == 0)
+        expectPosition(payload, at: 7, composerPosition)
+        #expect(readU16(payload, 33) == 2)
+        let (first, next) = readString16(payload, 35)
+        let (second, end) = readString16(payload, next)
+        #expect(first == "/tmp/shot.png")
+        #expect(second == "/tmp/b c.jpg")
+        #expect(end == payload.count)
+    }
+
+    @Test("a drop on the transcript carries target 1 and no position")
+    func transcriptTarget() {
+        let payload = captureFrame {
+            _ = $0.send(.dropFiles(dropID: 7, target: .agentTranscript, paths: ["/tmp/shot.png"]))
+        }
+        #expect(payload[1] == GUI_ACTION_DROP_FILES)
+        #expect(readU32(payload, 2) == 7)
+        #expect(payload[6] == 1)
+        #expect(readU16(payload, 7) == 1)
+        let (path, end) = readString16(payload, 9)
+        #expect(path == "/tmp/shot.png")
+        #expect(end == payload.count)
+    }
+
+    @Test("a drop with no paths or no window is not sent")
+    func rejects() {
+        let noWindow = EditorTextTarget(windowID: 0, presentationID: 1, rowIndex: 0, rowID: 1, utf16Offset: 0)
+        _ = captureWire {
+            #expect(!$0.send(.dropFiles(dropID: 1, target: .agentTranscript, paths: [])).wasAccepted)
+            #expect(!$0.send(.dropFiles(dropID: 2, target: .text(noWindow), paths: ["/tmp/a.png"])).wasAccepted)
+        }
+    }
+}
+
+@Suite("Encoder Binary: Inline Object Action")
+struct EncoderInlineObjectActionTests {
+    @Test("open, remove and act menu carry the object id and their action code", arguments: [
+        (InlineObjectIntent.open, UInt8(0)), (.remove, 1), (.actMenu, 2),
+    ])
+    func simpleActions(intent: InlineObjectIntent, code: UInt8) {
+        let payload = captureFrame { _ = $0.send(.inlineObjectAction(objectID: 0x0A0B_0C0D, intent: intent)) }
+        #expect(payload == Data([OP_GUI_ACTION, GUI_ACTION_INLINE_OBJECT_ACTION, 0x0A, 0x0B, 0x0C, 0x0D, code]))
+    }
+
+    @Test("move carries the landing text position")
+    func move() {
+        let payload = captureFrame { _ = $0.send(.inlineObjectAction(objectID: 5, intent: .move(composerPosition))) }
+        #expect(payload.count == 7 + 26)
+        #expect(payload[1] == GUI_ACTION_INLINE_OBJECT_ACTION)
+        #expect(readU32(payload, 2) == 5)
+        #expect(payload[6] == 3)
+        expectPosition(payload, at: 7, composerPosition)
+    }
+
+    @Test("an action without an object, or a move without a window, is not sent")
+    func rejects() {
+        let noWindow = EditorTextTarget(windowID: 0, presentationID: 1, rowIndex: 0, rowID: 1, utf16Offset: 0)
+        _ = captureWire {
+            #expect(!$0.send(.inlineObjectAction(objectID: 0, intent: .open)).wasAccepted)
+            #expect(!$0.send(.inlineObjectAction(objectID: 1, intent: .move(noWindow))).wasAccepted)
+        }
+    }
+}

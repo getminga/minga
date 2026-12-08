@@ -1573,7 +1573,7 @@ frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
 exits = [
-  { key = "x", click = "", to = "minga.composer.image.renumbered", keyboard_only = "Removing a marker by mouse is the hover × in #5298.", note = "x takes the marker whole, so Image 2 is left and the next image is Image 3." },
+  { key = "x", click = "× on the marker (macOS)", to = "minga.composer.image.renumbered", note = "x or the hover × takes the marker whole, so Image 2 is left and the next image is Image 3." },
   { key = "v", click = "drag across the marker", to = "minga.composer.image.visual" },
   { key = "esc SPC a v", click = "close split", to = "edit.plain", note = "Normal mode: one esc leaves the composer." },
   { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
@@ -1630,6 +1630,73 @@ exits = [
   { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
 ]
 notes = "What a terminal pastes when a file is dropped on it: a quoted path. It becomes a marker instead of text. Plain, quoted, backslash-escaped and file:// paths all count, and several at once when every one is an image; a paste with any other path stays text."
+
+[[scenario]]
+id = "minga.composer.image.drag.transcript"
+journey = "minga"
+title = "Dragging an image over the transcript"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos"]
+platform_only_reason = "A drag of files over the window is native to macOS; a terminal pastes a dropped file's path instead (minga.composer.image.paste_path)."
+reached_by = "dragging an image file from Finder or a screenshot thumbnail over the conversation's transcript"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html" }
+exits = [
+  { key = "", click = "release the drag", to = "minga.composer.image.draft", note = "A drag is a pointer gesture, so no key acts during it." },
+  { key = "esc", click = "drag out of the window", to = "minga.conversation", back = true, note = "esc cancels the drag in AppKit; nothing attaches." },
+]
+notes = "The outline wraps only the conversation and the caption reads Drop to attach shot.png. The images will land at the composer's cursor, which shows a static caret in the focus role. Releasing sends one drop_files with the transcript as its target, and focus stays where it was."
+
+[[scenario]]
+id = "minga.composer.image.drag.composer"
+journey = "minga"
+title = "Dragging two images over the composer, with the landing caret"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos"]
+platform_only_reason = "A drag of files over the window is native to macOS; a terminal pastes a dropped file's path instead (minga.composer.image.paste_path)."
+reached_by = "dragging image files over the composer's text"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html" }
+exits = [
+  { key = "", click = "release the drag", to = "minga.composer.image.draft", note = "A drag is a pointer gesture, so no key acts during it." },
+  { key = "esc", click = "drag out of the window", to = "minga.conversation", back = true, note = "esc cancels the drag in AppKit; nothing attaches." },
+]
+notes = "The caret follows the pointer and snaps to the nearest character boundary, or to the nearer edge of an image marker. The caption reads Drop to attach 2 images. Releasing sends one drop_files at that text position; the core's landing position is the one that counts."
+
+[[scenario]]
+id = "minga.composer.image.drag.refused"
+journey = "minga"
+title = "Dragging a file that cannot be attached"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos"]
+platform_only_reason = "A drag of files over the window is native to macOS; a terminal pastes a dropped file's path instead (minga.composer.image.paste_path)."
+reached_by = "dragging a non-image file over the conversation"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html" }
+exits = [
+  { key = "esc", click = "release the drag or drag out of the window", to = "minga.conversation", back = true, note = "Releasing does nothing because nothing in the drag attaches." },
+]
+notes = "The outline and caption turn to the error role: Can't attach notes.txt · PNG, JPEG, GIF or WebP only. The pointer shows no-drop and there is no caret. The frontend judges types from the names only; the core checks the files after release, and a refusal there flashes the outline once."
+
+[[scenario]]
+id = "minga.composer.image.drag.mixed"
+journey = "minga"
+title = "Dragging images and a file that cannot be attached"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos"]
+platform_only_reason = "A drag of files over the window is native to macOS; a terminal pastes a dropped file's path instead (minga.composer.image.paste_path)."
+reached_by = "dragging image files together with a non-image file over the conversation"
+status = "designed"
+boards = { macos = "Composer_Image.dc.html" }
+exits = [
+  { key = "", click = "release the drag", to = "minga.composer.image.draft", note = "A drag is a pointer gesture, so no key acts during it." },
+  { key = "esc", click = "drag out of the window", to = "minga.conversation", back = true, note = "esc cancels the drag in AppKit; nothing attaches." },
+]
+notes = "The caption reads Attach 2 · skip 1. On release the images attach and the core's notice names the skipped file."
 
 [[scenario]]
 id = "minga.composer.image.rejected.too_large"

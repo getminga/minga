@@ -121,7 +121,8 @@ defmodule MingaEditor.Frontend.Protocol.RecordedFrame do
          count,
          acc
        ) do
-    <<_spans::binary-size(^spans * 13), rest::binary>> = rest
+    <<_spans::binary-size(^spans * 13), objects::16, rest::binary>> = rest
+    rest = skip_inline_objects(rest, objects)
 
     row = %{
       "row_id" => Integer.to_string(id),
@@ -132,6 +133,17 @@ defmodule MingaEditor.Frontend.Protocol.RecordedFrame do
 
     rows(rest, count - 1, [row | acc])
   end
+
+  # The oracle compares row identity and text only, so it walks past each inline object without keeping it.
+  @spec skip_inline_objects(binary(), non_neg_integer()) :: binary()
+  defp skip_inline_objects(rest, 0), do: rest
+
+  defp skip_inline_objects(
+         <<_cols::32, _kind, _id::32, label::16, _label::binary-size(label), spoken::16,
+           _spoken::binary-size(spoken), rest::binary>>,
+         count
+       ),
+       do: skip_inline_objects(rest, count - 1)
 
   defp geometry(
          <<id::16, total::binary-size(8), content::binary-size(8), text::binary-size(8),
