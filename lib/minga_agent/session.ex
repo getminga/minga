@@ -91,6 +91,12 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Session.QueuedInputSummary
   alias MingaAgent.Session.TurnExecution
   require ProviderLifecycle
+
+  defguardp is_registered_external_provider(provider)
+            when is_struct(provider, ProviderLifecycle) and
+                   provider.module != MingaAgent.Providers.Native and
+                   provider.id not in ["native", "test", "explicit"]
+
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
   alias MingaAgent.SubagentContext
@@ -215,6 +221,8 @@ defmodule MingaAgent.Session do
           event_log_server: GenServer.server(),
           event_log_failure: event_log_failure() | nil,
           provider: ProviderLifecycle.t(),
+          provider_registry: GenServer.server(),
+          native_provider_opts: keyword(),
           prefix_preview_timeout: timeout(),
           prefix_count_wait: timeout(),
           credentials_configured_fn: credentials_configured_fn() | nil,
@@ -6508,8 +6516,8 @@ defmodule MingaAgent.Session do
            | {:reported, String.t()}
            | {:interrupted, String.t()}
            | {:rejected, String.t()}}
-  defp apply_provider_outcome(%{provider: %{module: module}} = state, nil)
-       when module != MingaAgent.Providers.Native do
+  defp apply_provider_outcome(%{provider: provider} = state, nil)
+       when is_registered_external_provider(provider) do
     continuation = Continuation.interrupt_request(state.continuation)
     state = %{state | continuation: continuation} |> reconcile_interrupted_checkpoint()
 
@@ -10230,7 +10238,8 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp set_model_workflow(state, intent, caller) do
+  defp set_model_workflow(%{provider: provider} = state, intent, caller)
+       when is_registered_external_provider(provider) do
     case model_change_allowed(state) do
       :ok ->
         resolve_and_apply_model_choice(state, intent, caller)
@@ -10238,6 +10247,10 @@ defmodule MingaAgent.Session do
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
+  end
+
+  defp set_model_workflow(state, _intent, _caller) do
+    {:reply, {:error, "Model switching requires the Native provider."}, state}
   end
 
   @spec resolve_and_apply_model_choice(state(), ModelResolver.intent(), pid()) ::
@@ -10381,24 +10394,7 @@ defmodule MingaAgent.Session do
 
         with {:ok, admission} <- route_admission(staged, selection),
              {:ok, started} <- start_loaded_provider(staged) do
-          case commit_model_selection(started, state, selection, admission) do
-            {:ok, committed} ->
-              stop_detached_or_running_provider(previous_provider)
-              remember_model_defaults(committed)
-
-              committed =
-                committed
-                |> finish_provider_attachment()
-                |> append_system_message("Switched agent provider to native.", :info)
-                |> publish_connection()
-
-              broadcast(committed, :messages_changed)
-              {:reply, :ok, committed}
-
-            {:error, reason} ->
-              stop_provider_lifecycle(started)
-              {:reply, {:error, reason}, state}
-          end
+          start_and_commit_native_model(state, started, previous_provider, selection, admission)
         else
           {:error, reason} ->
             {:reply, {:error, reason}, state}
@@ -10409,6 +10405,34 @@ defmodule MingaAgent.Session do
     end
   catch
     :exit, _reason -> {:reply, {:error, "Agent provider registry is unavailable."}, state}
+  end
+
+  @spec start_and_commit_native_model(
+          state(),
+          state(),
+          ProviderLifecycle.t(),
+          ModelSelection.t(),
+          route_admission()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp start_and_commit_native_model(state, started, previous_provider, selection, admission) do
+    case commit_model_selection(started, state, selection, admission) do
+      {:ok, committed} ->
+        stop_detached_or_running_provider(previous_provider)
+        remember_model_defaults(committed)
+
+        committed =
+          committed
+          |> finish_provider_attachment()
+          |> append_system_message("Switched agent provider to native.", :info)
+          |> publish_connection()
+
+        broadcast(committed, :messages_changed)
+        {:reply, :ok, committed}
+
+      {:error, reason} ->
+        stop_provider_lifecycle(started)
+        {:reply, {:error, reason}, state}
+    end
   end
 
   @spec try_external_provider_set_model(state(), ModelResolver.intent(), term()) ::
@@ -10549,7 +10573,7 @@ defmodule MingaAgent.Session do
     with :ok <- model_change_allowed(state),
          {:ok, %ModelSelection{route: %{request_provider: :apple}} = selection} <-
            ModelResolver.resolve(intent, opts) do
-      if state.provider.module != MingaAgent.Providers.Native do
+      if is_registered_external_provider(state.provider) do
         switch_to_native_model(state, selection)
       else
         apply_model_choice(state, selection)
@@ -12534,10 +12558,8 @@ defmodule MingaAgent.Session do
               message != "",
        do: message
 
-  defp humanize_error(%Event.Error{kind: kind, message: message}, %{
-         provider: %ProviderLifecycle{module: mod}
-       })
-       when mod != MingaAgent.Providers.Native and
+  defp humanize_error(%Event.Error{kind: kind, message: message}, %{provider: provider})
+       when is_registered_external_provider(provider) and
               kind not in [:unknown, :context_transition_required] and is_binary(message) and
               message != "" do
     if raw_struct_dump?(message) do

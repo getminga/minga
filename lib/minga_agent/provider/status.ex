@@ -22,17 +22,25 @@ defmodule MingaAgent.Provider.Status do
 
   @doc "Builds a validated provider status from a provider-reported availability."
   @spec new(term()) :: {:ok, t()} | {:error, :invalid_status}
-  def new(%__MODULE__{availability: availability}), do: new(availability)
-  def new(:unknown), do: {:ok, unknown()}
+  def new(input) do
+    case input do
+      %__MODULE__{availability: availability} ->
+        new(availability)
 
-  def new({:ready, label} = availability) when is_binary(label) and label != "",
-    do: {:ok, %__MODULE__{availability: availability}}
+      :unknown ->
+        {:ok, unknown()}
 
-  def new({:unavailable, reason, remedy} = availability)
-      when is_atom(reason) and is_binary(remedy) and remedy != "",
-      do: {:ok, %__MODULE__{availability: availability}}
+      {:ready, label} when is_binary(label) and label != "" ->
+        {:ok, %__MODULE__{availability: {:ready, label}}}
 
-  def new(_availability), do: {:error, :invalid_status}
+      {:unavailable, reason, remedy}
+      when is_atom(reason) and is_binary(remedy) and remedy != "" ->
+        {:ok, %__MODULE__{availability: {:unavailable, reason, remedy}}}
+
+      _other ->
+        {:error, :invalid_status}
+    end
+  end
 
   @doc "Returns true when the provider has reported it is ready to serve sessions."
   @spec ready?(t()) :: boolean()
