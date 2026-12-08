@@ -10,6 +10,7 @@ defmodule Minga.Distribution.ConnectionManager do
   alias Minga.Distribution.Config
   alias Minga.Distribution.Events.NodeConnectedEvent
   alias Minga.Distribution.Events.NodeDisconnectedEvent
+  alias Minga.Distribution.Events.NodeUpgradeRequiredEvent
 
   @type public_connection_status :: :connected | :disconnected | :upgrade_required
   @type connected_node :: {String.t(), node(), public_connection_status()}
@@ -454,6 +455,16 @@ defmodule Minga.Distribution.ConnectionManager do
       Minga.Log.warning(
         :distribution,
         "Remote node #{server_name} (#{server.node}) requires an upgrade: #{inspect(reason)}"
+      )
+
+      Minga.Events.broadcast(
+        :node_upgrade_required,
+        %NodeUpgradeRequiredEvent{
+          server_name: server_name,
+          node: server.node,
+          reason: reason
+        },
+        state.events_registry
       )
     end
 

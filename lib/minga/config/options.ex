@@ -160,6 +160,7 @@ defmodule Minga.Config.Options do
           | :max_file_size
           | :mcp_server
           | :update_check
+          | :remote_auto_upgrade
 
   @typedoc "Line number display style."
   @type line_number_style :: :hybrid | :absolute | :relative | :none
@@ -293,7 +294,8 @@ defmodule Minga.Config.Options do
        :background_agent,
        :plan_limit,
        :merge_conflict,
-       :mcp
+       :mcp,
+       :remote_hosts
      ], "Modeline segments shown on the left, in render order."},
     {:modeline_right_segments, :atom_list, [:filetype, :position],
      "Modeline segments shown on the right, in render order."},
@@ -506,7 +508,9 @@ defmodule Minga.Config.Options do
     {:mcp_server, {:enum, [:off, :read_only, :sessions]}, :off,
      "Opt-in BEAM MCP server mode (:off, :read_only, or :sessions). Always disabled in --minimal."},
     {:update_check, :boolean, true,
-     "Whether installed Minga builds check periodically in the background for a newer release."}
+     "Whether installed Minga builds check periodically in the background for a newer release."},
+    {:remote_auto_upgrade, {:enum, [:prompt, :when_idle, :off]}, :prompt,
+     "How to handle version drift on connected remote hosts (:prompt, :when_idle, or :off)."}
   ]
   @valid_names Enum.map(@option_specs, &elem(&1, 0))
 

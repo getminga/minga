@@ -1,13 +1,16 @@
 defmodule MingaEditor.UI.Picker.RemoteServerSource do
-  @moduledoc "Picker source for choosing where to start a new agent session."
+  @moduledoc "Picker source for choosing a local or remote host for agent sessions and remote message inspection."
 
   @behaviour MingaEditor.UI.Picker.Source
 
   alias Minga.Distribution.ConnectionManager
   alias MingaEditor.Commands.Agent
   alias MingaEditor.Commands.AgentSession
+  alias MingaEditor.Commands.RemoteMessages
+  alias MingaEditor.Effects.RemoteUpgrade
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Item.Status
 
   @impl true
   @spec title() :: String.t()
@@ -15,19 +18,33 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(_ctx) do
-    local = %Item{id: :local, label: "Local", description: "Start on this machine"}
+  def candidates(%Context{} = ctx) do
+    picker_ctx = picker_context(ctx)
+    intent = Map.get(picker_ctx, :intent, :agent)
+    nodes = picker_nodes(picker_ctx)
 
-    remote =
-      Minga.Telemetry.span([:minga, :agent, :connected_remote_servers], %{}, fn ->
-        ConnectionManager.connected_nodes()
-      end)
-      |> Enum.filter(fn {_name, _node, status} -> status == :connected end)
-      |> Enum.map(fn {name, node, _status} ->
-        %Item{id: {:remote, name}, label: name, description: Atom.to_string(node)}
-      end)
+    case intent do
+      :messages ->
+        nodes
+        |> Enum.filter(fn {_name, _node, status} -> status == :connected end)
+        |> Enum.map(fn {name, node, status} ->
+          remote_item({:remote_messages, name}, name, node, status, ctx)
+        end)
 
-    [local | remote]
+      _other ->
+        local = %Item{id: :local, label: "Local", description: "Start on this machine"}
+
+        remote =
+          nodes
+          |> Enum.filter(fn {_name, _node, status} ->
+            status in [:connected, :upgrade_required]
+          end)
+          |> Enum.map(fn {name, node, status} ->
+            remote_item({:remote, name}, name, node, status, ctx)
+          end)
+
+        [local | remote]
+    end
   end
 
   @impl true
@@ -37,4 +54,94 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   def on_select(%Item{id: {:remote, server_name}}, state) do
     AgentSession.start_remote_session(state, server_name)
   end
+
+  def on_select(%Item{id: {:remote_messages, server_name}}, state) do
+    RemoteMessages.open(state, server_name)
+  end
+
+  @impl true
+  @spec actions(Item.t()) :: [{String.t(), atom()}]
+  def actions(%Item{id: :local}), do: [{"Start agent session", :start_agent}]
+
+  def actions(%Item{id: {:remote, _server_name}, meta: %{status: :upgrade_required}}) do
+    [{"Upgrade remote host", :upgrade}]
+  end
+
+  def actions(%Item{id: {:remote, _server_name}}) do
+    [
+      {"Start agent session", :start_agent},
+      {"Inspect remote messages", :messages},
+      {"Upgrade remote host", :upgrade}
+    ]
+  end
+
+  def actions(%Item{id: {:remote_messages, _server_name}}) do
+    [{"Inspect remote messages", :messages}]
+  end
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(:start_agent, %Item{id: :local}, state), do: Agent.new_agent_session(state)
+
+  def on_action(:start_agent, %Item{id: {:remote, server_name}}, state) do
+    AgentSession.start_remote_session(state, server_name)
+  end
+
+  def on_action(:messages, %Item{id: {_tag, server_name}}, state)
+      when is_binary(server_name) do
+    RemoteMessages.open(state, server_name)
+  end
+
+  def on_action(:upgrade, %Item{id: {_tag, server_name}}, state)
+      when is_binary(server_name) do
+    RemoteUpgrade.schedule(state, server_name)
+  end
+
+  def on_action(_action, _item, state), do: state
+
+  @spec picker_context(Context.t()) :: map()
+  defp picker_context(%Context{picker_ui: %{context: context}}) when is_map(context), do: context
+  defp picker_context(%Context{}), do: %{}
+
+  @spec picker_nodes(map()) :: [ConnectionManager.connected_node()]
+  defp picker_nodes(%{nodes: nodes}) when is_list(nodes), do: nodes
+
+  defp picker_nodes(_picker_ctx) do
+    Minga.Telemetry.span([:minga, :agent, :connected_remote_servers], %{}, fn ->
+      ConnectionManager.connected_nodes()
+    end)
+  end
+
+  @spec remote_item(term(), String.t(), node(), atom(), Context.t()) :: Item.t()
+  defp remote_item(id, name, node, status, ctx) do
+    %Item{
+      id: id,
+      label: name,
+      description: Atom.to_string(node),
+      status: remote_status(name, status, ctx),
+      meta: %{status: status}
+    }
+  end
+
+  @spec remote_status(String.t(), atom(), Context.t()) :: Status.t() | nil
+  defp remote_status(_name, :upgrade_required, _ctx) do
+    Status.new(:error, "upgrade required")
+  end
+
+  defp remote_status(name, :connected, %Context{} = ctx) do
+    cond do
+      Map.has_key?(ctx.remote_upgrade_required, name) ->
+        Status.new(:error, "upgrade required")
+
+      match?(%{lagging?: true}, Map.get(ctx.remote_versions, name)) ->
+        Status.new(:warn, "update available")
+
+      true ->
+        nil
+    end
+  end
+
+  defp remote_status(_name, _status, _ctx), do: nil
 end

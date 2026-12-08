@@ -1,0 +1,126 @@
+defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
+
+  alias MingaEditor.Commands.RemoteMessages
+  alias MingaEditor.State.Feedback
+  alias MingaEditor.State.Remote
+  alias MingaEditor.UI.Picker.Context
+  alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Item.Status
+  alias MingaEditor.UI.Picker.RemoteServerSource
+
+  defp picker_context(state, picker_ctx) do
+    Context.from_editor_state(state, picker_ctx)
+  end
+
+  test "candidates surface update available and upgrade required chips for lagging and incompatible hosts" do
+    ctx = start_editor("hello")
+    state = :sys.get_state(ctx.editor)
+
+    feedback =
+      state.feedback
+      |> Feedback.report_remote_version("dev-gpu", "0.1.0", "0.2.0", 0)
+      |> Feedback.report_remote_upgrade_required("old-box", :version_mismatch)
+
+    state = %{state | feedback: feedback}
+
+    nodes = [
+      {"healthy", :healthy@lan, :connected},
+      {"dev-gpu", :dev_gpu@lan, :connected},
+      {"old-box", :old_box@lan, :upgrade_required},
+      {"offline", :offline@lan, :disconnected}
+    ]
+
+    context = picker_context(state, %{nodes: nodes})
+    items = RemoteServerSource.candidates(context)
+
+    assert Enum.map(items, & &1.id) == [
+             :local,
+             {:remote, "healthy"},
+             {:remote, "dev-gpu"},
+             {:remote, "old-box"}
+           ]
+
+    healthy_item = Enum.find(items, &(&1.id == {:remote, "healthy"}))
+    assert healthy_item.status == nil
+
+    lagging_item = Enum.find(items, &(&1.id == {:remote, "dev-gpu"}))
+    assert lagging_item.status == Status.new(:warn, "update available")
+
+    incompatible_item = Enum.find(items, &(&1.id == {:remote, "old-box"}))
+    assert incompatible_item.status == Status.new(:error, "upgrade required")
+  end
+
+  test "messages intent lists only connected remote hosts without Local" do
+    ctx = start_editor("hello")
+    state = :sys.get_state(ctx.editor)
+
+    nodes = [
+      {"dev-gpu", :dev_gpu@lan, :connected},
+      {"old-box", :old_box@lan, :upgrade_required},
+      {"offline", :offline@lan, :disconnected}
+    ]
+
+    context = picker_context(state, %{intent: :messages, nodes: nodes})
+    items = RemoteServerSource.candidates(context)
+
+    assert [%Item{id: {:remote_messages, "dev-gpu"}, label: "dev-gpu"}] = items
+  end
+
+  test "actions expose agent start, message inspection, and upgrade by host status" do
+    assert RemoteServerSource.actions(%Item{id: :local, label: "Local"}) == [
+             {"Start agent session", :start_agent}
+           ]
+
+    assert RemoteServerSource.actions(%Item{
+             id: {:remote, "dev-gpu"},
+             label: "dev-gpu",
+             meta: %{status: :connected}
+           }) == [
+             {"Start agent session", :start_agent},
+             {"Inspect remote messages", :messages},
+             {"Upgrade remote host", :upgrade}
+           ]
+
+    assert RemoteServerSource.actions(%Item{
+             id: {:remote, "old-box"},
+             label: "old-box",
+             meta: %{status: :upgrade_required}
+           }) == [
+             {"Upgrade remote host", :upgrade}
+           ]
+  end
+
+  test "on_action(:upgrade, ...) schedules upgrade and avoids duplicate concurrent runs" do
+    ctx = start_editor("hello")
+    state = :sys.get_state(ctx.editor)
+
+    item = %Item{id: {:remote, "dev-gpu"}, label: "dev-gpu", meta: %{status: :connected}}
+    # Disable scheduler so schedule marks in-flight or degrades cleanly without network.
+    no_sched = %{state | effect_scheduler: nil}
+    after_no_sched = RemoteServerSource.on_action(:upgrade, item, no_sched)
+    refute MapSet.member?(after_no_sched.feedback.remote_upgrades_in_flight, "dev-gpu")
+
+    # With active EffectScheduler, :upgrade marks host in flight and notifies user.
+    upgrading = RemoteServerSource.on_action(:upgrade, item, state)
+    assert MapSet.member?(upgrading.feedback.remote_upgrades_in_flight, "dev-gpu")
+    assert upgrading.shell_runtime.state.notice.message == "Upgrading remote host dev-gpu..."
+
+    # Second trigger warns without double-scheduling.
+    dup = RemoteServerSource.on_action(:upgrade, item, upgrading)
+    assert dup.shell_runtime.state.notice.message == "Upgrade already in progress for dev-gpu"
+  end
+
+  test "open_on_node and RemoteServerSource :messages action target remote messages command" do
+    ctx = start_editor("hello")
+    state = :sys.get_state(ctx.editor)
+
+    opened =
+      RemoteMessages.open(state, "missing",
+        node_for_server_fun: fn "missing" -> {:error, :not_found} end
+      )
+
+    assert opened.shell_runtime.state.notice.message == "Unknown remote server missing"
+    assert Remote.messages_buffer(opened.remote, "missing") == nil
+  end
+end

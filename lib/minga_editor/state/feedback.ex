@@ -8,6 +8,7 @@ defmodule MingaEditor.State.Feedback do
   """
 
   alias Minga.Config.LoadFailure
+  alias Minga.UpdateCheck
   alias MingaEditor.State.LSP
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
@@ -16,18 +17,35 @@ defmodule MingaEditor.State.Feedback do
   alias MingaEditor.UI.NotificationCenter
 
   @type config_problem :: {LoadFailure.t(), notification_id :: String.t()} | nil
+  @type remote_version_pair :: {String.t(), String.t(), String.t()}
+  @type remote_version_info :: %{
+          version: String.t(),
+          local_version: String.t(),
+          active_tasks: non_neg_integer(),
+          lagging?: boolean()
+        }
 
   @type t :: %__MODULE__{
           notifications: NotificationCenter.t(),
           operation_feedback: OperationFeedback.t(),
           config_problem: config_problem(),
-          lsp_notices: %{LSP.server_instance() => String.t()}
+          lsp_notices: %{LSP.server_instance() => String.t()},
+          remote_versions: %{String.t() => remote_version_info()},
+          notified_remote_versions: MapSet.t(remote_version_pair()),
+          remote_upgrade_required: %{String.t() => term()},
+          remote_upgrades_in_flight: MapSet.t(String.t()),
+          triggered_auto_upgrades: MapSet.t(remote_version_pair())
         }
 
   defstruct notifications: NotificationCenter.new(),
             operation_feedback: OperationFeedback.new(),
             config_problem: nil,
-            lsp_notices: %{}
+            lsp_notices: %{},
+            remote_versions: %{},
+            notified_remote_versions: MapSet.new(),
+            remote_upgrade_required: %{},
+            remote_upgrades_in_flight: MapSet.new(),
+            triggered_auto_upgrades: MapSet.new()
 
   @doc """
   Records the latest global config failure and replaces its previous recovery notice.
@@ -127,5 +145,189 @@ defmodule MingaEditor.State.Feedback do
       feedback,
       OperationFeedback.finish(feedback.operation_feedback, id, status, message)
     )
+  end
+
+  @doc "Records an API-incompatible remote host so the modeline surfaces a persistent problem."
+  @spec report_remote_upgrade_required(t(), String.t(), term()) :: t()
+  def report_remote_upgrade_required(%__MODULE__{} = feedback, server_name, reason)
+      when is_binary(server_name) do
+    %{
+      feedback
+      | remote_upgrade_required: Map.put(feedback.remote_upgrade_required, server_name, reason),
+        remote_versions: Map.delete(feedback.remote_versions, server_name)
+    }
+  end
+
+  @doc "Clears the API-incompatible problem indicator for a remote host."
+  @spec clear_remote_upgrade_required(t(), String.t()) :: t()
+  def clear_remote_upgrade_required(%__MODULE__{} = feedback, server_name)
+      when is_binary(server_name) do
+    %{
+      feedback
+      | remote_upgrade_required: Map.delete(feedback.remote_upgrade_required, server_name)
+    }
+  end
+
+  @doc "Returns sorted names of connected remote hosts currently requiring an API upgrade."
+  @spec upgrade_required_hosts(t()) :: [String.t()]
+  def upgrade_required_hosts(%__MODULE__{remote_upgrade_required: required}) do
+    required |> Map.keys() |> Enum.sort()
+  end
+
+  @doc "Updates known remote Minga version state for a connected host and clears any prior incompatibility."
+  @spec report_remote_version(t(), String.t(), String.t(), String.t(), non_neg_integer()) :: t()
+  def report_remote_version(
+        %__MODULE__{} = feedback,
+        server_name,
+        remote_version,
+        local_version,
+        active_tasks \\ 0
+      )
+      when is_binary(server_name) and is_binary(remote_version) and is_binary(local_version) and
+             is_integer(active_tasks) and active_tasks >= 0 do
+    feedback = clear_remote_upgrade_required(feedback, server_name)
+
+    if remote_version == local_version do
+      feedback
+      |> dismiss_notification(remote_version_drift_notification_id(server_name))
+      |> Map.put(:remote_versions, Map.delete(feedback.remote_versions, server_name))
+    else
+      info = %{
+        version: remote_version,
+        local_version: local_version,
+        active_tasks: active_tasks,
+        lagging?: lagging_version?(remote_version, local_version)
+      }
+
+      %{feedback | remote_versions: Map.put(feedback.remote_versions, server_name, info)}
+    end
+  end
+
+  @doc "Clears transient live version info when a host disconnects while preserving notification deduplication."
+  @spec clear_remote_host_connection(t(), String.t()) :: t()
+  def clear_remote_host_connection(%__MODULE__{} = feedback, server_name)
+      when is_binary(server_name) do
+    %{feedback | remote_versions: Map.delete(feedback.remote_versions, server_name)}
+  end
+
+  @doc "Upserts a version-drift notification at most once per `{host, remote_version, local_version}` pair."
+  @spec maybe_notify_remote_version_drift(
+          t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          Notification.t()
+        ) :: t()
+  def maybe_notify_remote_version_drift(
+        %__MODULE__{} = feedback,
+        _server_name,
+        version,
+        version,
+        _notification
+      ),
+      do: feedback
+
+  def maybe_notify_remote_version_drift(
+        %__MODULE__{} = feedback,
+        server_name,
+        remote_version,
+        local_version,
+        %Notification{} = notification
+      )
+      when is_binary(server_name) and is_binary(remote_version) and is_binary(local_version) do
+    pair = {server_name, remote_version, local_version}
+
+    if MapSet.member?(feedback.notified_remote_versions, pair) do
+      feedback
+    else
+      %{
+        feedback
+        | notified_remote_versions: MapSet.put(feedback.notified_remote_versions, pair)
+      }
+      |> upsert_notification(notification)
+    end
+  end
+
+  @doc "Returns true when an upgrade is already in flight for `server_name`."
+  @spec remote_upgrade_in_flight?(t(), String.t()) :: boolean()
+  def remote_upgrade_in_flight?(%__MODULE__{} = feedback, server_name)
+      when is_binary(server_name) do
+    MapSet.member?(feedback.remote_upgrades_in_flight, server_name)
+  end
+
+  @doc "Marks a remote upgrade as in flight for `server_name`."
+  @spec mark_remote_upgrade_in_flight(t(), String.t()) :: t()
+  def mark_remote_upgrade_in_flight(%__MODULE__{} = feedback, server_name)
+      when is_binary(server_name) do
+    %{
+      feedback
+      | remote_upgrades_in_flight: MapSet.put(feedback.remote_upgrades_in_flight, server_name)
+    }
+  end
+
+  @doc "Marks a manual or automatic remote upgrade as in flight, rejecting duplicate concurrent triggers."
+  @spec begin_remote_upgrade(t(), String.t()) :: {:ok, t()} | :already_in_flight
+  def begin_remote_upgrade(%__MODULE__{} = feedback, server_name) when is_binary(server_name) do
+    if remote_upgrade_in_flight?(feedback, server_name) do
+      :already_in_flight
+    else
+      {:ok, mark_remote_upgrade_in_flight(feedback, server_name)}
+    end
+  end
+
+  @doc "Clears the in-flight upgrade guard for a remote host."
+  @spec finish_remote_upgrade(t(), String.t()) :: t()
+  def finish_remote_upgrade(%__MODULE__{} = feedback, server_name) when is_binary(server_name) do
+    %{
+      feedback
+      | remote_upgrades_in_flight: MapSet.delete(feedback.remote_upgrades_in_flight, server_name)
+    }
+  end
+
+  @doc """
+  Attempts to reserve an automatic `:when_idle` upgrade for a lagging host with zero active tasks.
+
+  Guards against both concurrent in-flight upgrades for `server_name` and duplicate triggers for the same `{server_name, remote_version, local_version}` pair.
+  """
+  @spec try_auto_upgrade(t(), String.t(), String.t(), String.t(), non_neg_integer()) ::
+          {:trigger, t()} | :skip
+  def try_auto_upgrade(
+        %__MODULE__{} = feedback,
+        server_name,
+        remote_version,
+        local_version,
+        0
+      )
+      when is_binary(server_name) and is_binary(remote_version) and is_binary(local_version) do
+    pair = {server_name, remote_version, local_version}
+
+    if lagging_version?(remote_version, local_version) and
+         not MapSet.member?(feedback.remote_upgrades_in_flight, server_name) and
+         not MapSet.member?(feedback.triggered_auto_upgrades, pair) do
+      {:trigger,
+       %{
+         feedback
+         | remote_upgrades_in_flight: MapSet.put(feedback.remote_upgrades_in_flight, server_name),
+           triggered_auto_upgrades: MapSet.put(feedback.triggered_auto_upgrades, pair)
+       }}
+    else
+      :skip
+    end
+  end
+
+  def try_auto_upgrade(%__MODULE__{}, _server_name, _remote_version, _local_version, _active),
+    do: :skip
+
+  @doc "Returns the notification id used for a remote host's version-drift notice."
+  @spec remote_version_drift_notification_id(String.t()) :: String.t()
+  def remote_version_drift_notification_id(server_name) when is_binary(server_name) do
+    "remote:version_drift:#{server_name}"
+  end
+
+  @doc "Returns true when `remote_version` is strictly older than `local_version`."
+  @spec lagging_version?(String.t(), String.t()) :: boolean()
+  def lagging_version?(remote_version, local_version)
+      when is_binary(remote_version) and is_binary(local_version) do
+    UpdateCheck.compare_versions(remote_version, local_version) == {:ok, :lt}
   end
 end

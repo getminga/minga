@@ -30,7 +30,8 @@ defmodule Minga.Config.ModelineSegments do
     :percent,
     :merge_conflict,
     :selection,
-    :mcp
+    :mcp,
+    :remote_hosts
   ]
 
   @type table :: atom()
