@@ -9,6 +9,7 @@ defmodule MingaEditor.Handlers.Notifications do
   alias Minga.Events.LspStatusEvent
   alias Minga.Keymap
   alias Minga.Keymap.{Bindings, Defaults}
+  alias Minga.UpdateCheck
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
   alias MingaEditor.UI.Notification
@@ -179,6 +180,35 @@ defmodule MingaEditor.Handlers.Notifications do
             state.feedback,
             @conversation_read_only_id
           )
+    }
+  end
+
+  @doc """
+  Shows one dismissible notification and logs one `*Messages*` entry when a newer Minga release is available.
+  """
+  @spec release_update_available(state(), UpdateCheck.update_info()) :: state()
+  def release_update_available(%EditorState{} = state, %{
+        current_version: current_version,
+        latest_version: latest_version,
+        upgrade_command: upgrade_command
+      }) do
+    Minga.API.message(
+      "Minga #{latest_version} is available (current: #{current_version}). Upgrade with: #{upgrade_command}"
+    )
+
+    notification =
+      Notification.new(
+        id: "minga:update_available",
+        level: :info,
+        title: "Minga #{latest_version} available",
+        body: "Run: #{upgrade_command}",
+        source: "Update",
+        dismissable: true
+      )
+
+    %{
+      state
+      | feedback: Feedback.upsert_notification(state.feedback, notification)
     }
   end
 

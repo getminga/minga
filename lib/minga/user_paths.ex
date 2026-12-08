@@ -21,6 +21,13 @@ defmodule Minga.UserPaths do
     Path.join(root, "minga")
   end
 
+  @doc "Returns the state directory."
+  @spec state_dir() :: String.t()
+  def state_dir do
+    root = absolute_env("XDG_STATE_HOME") || Path.expand("~/.local/state")
+    Path.join(root, "minga")
+  end
+
   @spec absolute_env(String.t()) :: String.t() | nil
   defp absolute_env(name) do
     case System.get_env(name) do

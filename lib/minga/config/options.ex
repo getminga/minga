@@ -159,6 +159,7 @@ defmodule Minga.Config.Options do
           | :agent_transcript_resident_max_bytes
           | :max_file_size
           | :mcp_server
+          | :update_check
 
   @typedoc "Line number display style."
   @type line_number_style :: :hybrid | :absolute | :relative | :none
@@ -503,7 +504,9 @@ defmodule Minga.Config.Options do
     {:max_file_size, :pos_integer, 10_485_760,
      "Maximum file size in bytes Minga will open. Files larger than this show a text-only \"file too large\" surface instead of loading a buffer; the size is checked with a pre-read stat, so the gap buffer and tree-sitter parser never touch the content. Default 10 MB."},
     {:mcp_server, {:enum, [:off, :read_only, :sessions]}, :off,
-     "Opt-in BEAM MCP server mode (:off, :read_only, or :sessions). Always disabled in --minimal."}
+     "Opt-in BEAM MCP server mode (:off, :read_only, or :sessions). Always disabled in --minimal."},
+    {:update_check, :boolean, true,
+     "Whether installed Minga builds check periodically in the background for a newer release."}
   ]
   @valid_names Enum.map(@option_specs, &elem(&1, 0))
 

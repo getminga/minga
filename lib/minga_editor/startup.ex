@@ -51,6 +51,7 @@ defmodule MingaEditor.Startup do
 
     :ok = MingaEditor.LaunchWarmup.start()
     state = MingaEditor.Agent.CatalogStartup.preload(state)
+    state = MingaEditor.Effects.UpdateCheck.schedule(state)
 
     %{
       state
