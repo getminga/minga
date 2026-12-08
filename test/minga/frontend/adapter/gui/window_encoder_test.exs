@@ -18,6 +18,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
   alias Minga.RenderModel.Window.GutterMetrics
   alias Minga.RenderModel.Window.HitRegion
   alias Minga.RenderModel.Window.IndentGuides
+  alias Minga.RenderModel.Window.InlineObject
   alias Minga.RenderModel.Window.PaneGeometry
   alias Minga.RenderModel.Window.Row
   alias Minga.RenderModel.Window.RowDelta
@@ -513,6 +514,125 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
       spans: [],
       content_hash: Row.compute_hash(text, [])
     }
+  end
+
+  describe "inline objects (protocol version 97)" do
+    defp image_object(object_id, start_col, end_col) do
+      %InlineObject{
+        start_col: start_col,
+        end_col: end_col,
+        kind: :image,
+        object_id: object_id,
+        label: "󰋩 [Image #{object_id}]",
+        accessibility_label: "Image #{object_id}, shot.png, PNG, 412 kilobytes"
+      }
+    end
+
+    defp composer_row(text, objects) do
+      %Row{
+        row_id: Row.stable_id(:normal, 0),
+        row_type: :normal,
+        buf_line: 0,
+        text: text,
+        spans: [%Span{start_col: 0, end_col: 4, fg: 0x51AFEF, bg: 0x282C34, attrs: 0}],
+        inline_objects: objects,
+        content_hash: Row.compute_hash(text, [], objects)
+      }
+    end
+
+    test "a row carries its inline objects after its spans" do
+      text = "see 󰋩 [Image 1] and 󰋩 [Image 2]"
+      row = composer_row(text, [image_object(1, 4, 15), image_object(2, 20, 31)])
+
+      [decoded] =
+        window(rows: [row])
+        |> WindowEncoder.encode_window_content()
+        |> GUIWindowDecoder.decode()
+        |> Map.fetch!(:rows)
+
+      assert decoded.text == text
+      assert [%{start_col: 0, end_col: 4}] = decoded.spans
+
+      assert decoded.inline_objects == [
+               %{
+                 start_col: 4,
+                 end_col: 15,
+                 kind: :image,
+                 object_id: 1,
+                 label: "󰋩 [Image 1]",
+                 accessibility_label: "Image 1, shot.png, PNG, 412 kilobytes"
+               },
+               %{
+                 start_col: 20,
+                 end_col: 31,
+                 kind: :image,
+                 object_id: 2,
+                 label: "󰋩 [Image 2]",
+                 accessibility_label: "Image 2, shot.png, PNG, 412 kilobytes"
+               }
+             ]
+    end
+
+    test "a row without inline objects ends with a zero count" do
+      [decoded] =
+        window(rows: [plain_row(:normal, 0, "plain")])
+        |> WindowEncoder.encode_window_content()
+        |> GUIWindowDecoder.decode()
+        |> Map.fetch!(:rows)
+
+      assert decoded.inline_objects == []
+    end
+
+    test "a full row in a rows delta carries its inline objects" do
+      port = start_supervised!({HeadlessPort, width: 80, height: 24})
+
+      before = composer_row("see 󰋩 [Image 1]", [image_object(1, 4, 15)])
+      content = window(row_store_mode: {:resident, 1}, rows: [before])
+
+      assert :accepted =
+               HeadlessPort.send_commands(port, [WindowEncoder.encode_window_content(content)])
+
+      changed = composer_row("󰋩 [Image 2] see", [image_object(2, 0, 11)])
+      content = %{content | rows: [changed]}
+      {:ok, delta} = RowDelta.new(1, 1, [RowSplice.new(0, 1, [changed])])
+
+      {packet, false} =
+        WindowEncoder.encode_rows_delta(content, delta, %{before.row_id => before.content_hash})
+
+      assert :accepted = HeadlessPort.send_commands(port, [packet])
+
+      assert %{
+               rows: [
+                 %{
+                   text: "󰋩 [Image 2] see",
+                   inline_objects: [%{object_id: 2, start_col: 0, end_col: 11}]
+                 }
+               ]
+             } =
+               HeadlessPort.window(port, 1)
+    end
+
+    test "the content hash changes when a row's inline objects change" do
+      text = "see 󰋩 [Image 1]"
+      plain = Row.compute_hash(text, [])
+
+      with_object = Row.compute_hash(text, [], [image_object(1, 4, 15)])
+      moved = Row.compute_hash(text, [], [image_object(1, 5, 15)])
+      other_id = Row.compute_hash(text, [], [image_object(2, 4, 15)])
+
+      relabelled =
+        Row.compute_hash(text, [], [%{image_object(1, 4, 15) | accessibility_label: "Image 1"}])
+
+      assert Row.compute_hash(text, [], []) == plain
+
+      assert Enum.uniq([plain, with_object, moved, other_id, relabelled]) == [
+               plain,
+               with_object,
+               moved,
+               other_id,
+               relabelled
+             ]
+    end
   end
 
   describe "source-line counts (protocol version 64)" do

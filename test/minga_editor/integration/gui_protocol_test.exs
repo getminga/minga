@@ -2116,6 +2116,64 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert decoded["diagnostic_count"] == 1
     end
 
+    test "round-trips a row's inline objects on 0x80 and a rows delta", %{harness: harness} do
+      alias Minga.RenderModel.Window
+      alias Minga.RenderModel.Window.{InlineObject, Row, RowDelta}
+
+      text = "see 󰋩 [Image 7] now"
+
+      objects = [
+        %InlineObject{
+          start_col: 4,
+          end_col: 15,
+          kind: :image,
+          object_id: 7,
+          label: "󰋩 [Image 7]",
+          accessibility_label: "Image 7, shot.png, PNG, 412 kilobytes"
+        }
+      ]
+
+      row = %Row{
+        row_id: Row.stable_id(:normal, 0),
+        row_type: :normal,
+        buf_line: 0,
+        text: text,
+        spans: [],
+        inline_objects: objects,
+        content_hash: Row.compute_hash(text, [], objects)
+      }
+
+      window = %Window{
+        window_id: 7,
+        content_kind: :buffer,
+        rect: {0, 0, 80, 20},
+        cursor_row: 0,
+        cursor_col: 0,
+        cursor_shape: :beam,
+        rows: [row]
+      }
+
+      decoded =
+        round_trip(harness, WindowEncoder.encode_window_content(window), "gui_window_content")
+
+      assert [%{"text" => ^text, "inline_objects" => [object]}] = decoded["rows"]
+
+      assert object == %{
+               "start_col" => 4,
+               "end_col" => 15,
+               "kind" => 1,
+               "object_id" => 7,
+               "label" => "󰋩 [Image 7]",
+               "accessibility_label" => "Image 7, shot.png, PNG, 412 kilobytes"
+             }
+
+      {cmd, _} = WindowEncoder.encode_rows_delta(window, RowDelta.from_snapshots([], [row]), %{})
+      decoded = round_trip(harness, cmd, "gui_window_rows_delta")
+
+      assert [%{"insert_entries" => [%{"entry_type" => "full", "inline_objects" => [^object]}]}] =
+               decoded["row_splices"]
+    end
+
     test "round-trips the sequential resident row-store header", %{harness: harness} do
       alias Minga.RenderModel.Window
       alias Minga.RenderModel.Window.Row
@@ -2365,7 +2423,7 @@ defmodule Minga.Integration.GUIProtocolTest do
       end
 
     assert <<1::8, _row_type::8, _row_id::64, _buf_line::32, _content_hash::32, _source_lines::32,
-             text_length::32, row_text::binary-size(text_length), 0::16>> = row_entry
+             text_length::32, row_text::binary-size(text_length), 0::16, 0::16>> = row_entry
 
     assert text_length == byte_size(text)
     assert text_length > 65_535
