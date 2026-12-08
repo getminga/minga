@@ -248,6 +248,12 @@ enum StoryboardCapture {
             }
         }
 
+        if let drag = storyboardDrag(transcript.scenario) {
+            guard view.showStoryboardDrag(drag.files, overComposer: drag.overComposer) else {
+                throw Failure.notPresented("\(transcript.scenario): the conversation is not on screen to drag over")
+            }
+        }
+
         let (png, nativeTooltip): (Data, NativeTooltip?) = if tooltip {
             try await captureNativeTooltip(window: window, host: host, parts: recorder.frames)
         } else {
@@ -262,6 +268,19 @@ enum StoryboardCapture {
         try FileManager.default.createDirectory(at: base.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (nativeTooltip?.png ?? png).write(to: base.appendingPathExtension("png"), options: .atomic)
         try export.write(to: base.appendingPathExtension("json"), options: .atomic)
+    }
+
+    /// The file drags the macOS-only drag scenarios show (#5297). A drag is frontend-local, so the BEAM transcript is the
+    /// draft beneath it and the harness adds the drag through the editor view's own drop hit test.
+    private static func storyboardDrag(_ scenario: String) -> (files: [DroppedFileCandidate], overComposer: Bool)? {
+        func file(_ name: String) -> DroppedFileCandidate { DroppedFileCandidate(url: URL(fileURLWithPath: "/tmp/\(name)")) }
+        switch scenario {
+        case "minga.composer.image.drag.transcript": return ([file("shot.png")], false)
+        case "minga.composer.image.drag.composer": return ([file("shot.png"), file("diagram.png")], true)
+        case "minga.composer.image.drag.refused": return ([file("notes.txt")], false)
+        case "minga.composer.image.drag.mixed": return ([file("shot.png"), file("diagram.png"), file("notes.txt")], false)
+        default: return nil
+        }
     }
 
     private static func presentTooltipWindow(_ window: NSWindow) async throws {
