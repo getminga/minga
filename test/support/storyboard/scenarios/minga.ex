@@ -560,7 +560,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
             end
           )
         ]
-      )
+      ),
+      # A drag over the conversation is drawn by the macOS frontend alone, over the draft's frame.
+      Entry.frontend("minga.composer.image.drag.transcript", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.image.drag.composer", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.image.drag.refused", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.image.drag.mixed", "minga.composer.image.draft")
     ]
   end
 
