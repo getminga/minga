@@ -90,13 +90,13 @@ public struct ExternalToolsSettingsView: View {
             if let errorMessage = toolsState.errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color(nsColor: .systemOrange))
             }
 
             if let statusMessage = toolsState.statusMessage {
                 Label(statusMessage, systemImage: "checkmark.circle.fill")
                     .font(.caption)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Color(nsColor: .systemGreen))
             }
 
             if toolsState.isLoading && toolsState.report == nil {
@@ -172,7 +172,7 @@ public struct ExternalToolsSettingsView: View {
             if let rowError = toolsState.harnessErrors[harness.id] {
                 Text(rowError)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(nsColor: .systemRed))
             }
         }
         .padding(.vertical, 2)
@@ -181,11 +181,11 @@ public struct ExternalToolsSettingsView: View {
     @ViewBuilder
     private func statusBadge(harness: MCPHarnessReport, isRegistered: Bool) -> some View {
         if isRegistered {
-            badge("Connected", color: .green)
+            badge("Connected", color: Color(nsColor: .systemGreen))
         } else if harness.kind == "cli" && !harness.cliAvailable {
-            badge("CLI not found", color: .orange)
+            badge("CLI not found", color: Color(nsColor: .systemOrange))
         } else if harness.detected {
-            badge("Ready", color: .blue)
+            badge("Ready", color: Color.accentColor)
         } else {
             badge("Not detected", color: .secondary)
         }
@@ -256,7 +256,7 @@ public struct ExternalToolsSettingsView: View {
     private var statusColor: Color {
         switch state.mcpServerMode {
         case .off: return .secondary
-        case .readOnly, .sessions: return .green
+        case .readOnly, .sessions: return Color(nsColor: .systemGreen)
         }
     }
 
