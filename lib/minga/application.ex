@@ -336,8 +336,7 @@ defmodule Minga.Application do
           {Minga.Runtime.Supervisor, backend: backend, task_mcp: task_mcp, mcp_server: mcp_server}
         ]
 
-      not minimal? and (cli_boot?() or headless_mcp_boot?()) and
-          CLI.effective_mcp_server(minimal?, CLI.argv()) in [:read_only, :sessions] ->
+      not minimal? and (cli_boot?() or headless_mcp_boot?()) ->
         [{Minga.Runtime.Supervisor, mode: :headless_mcp, mcp_server: :from_config}]
 
       true ->

@@ -18,6 +18,8 @@ defmodule MingaEditor.GenerationSupervisor do
           | {:max_admitted, pos_integer()}
           | {:editor, {module(), keyword()}}
           | {:mcp_server, Minga.CLI.mcp_server_mode() | :from_config | keyword() | nil}
+          | {:options_server, GenServer.server()}
+          | {:minimal, boolean()}
           | {:task_mcp, Minga.CLI.task_mcp_launch() | nil}
           | {:observer, pid()}
 
@@ -118,33 +120,58 @@ defmodule MingaEditor.GenerationSupervisor do
   @spec mcp_server_children(keyword()) :: [Supervisor.child_spec()]
   defp mcp_server_children(opts) do
     unnamed_generation? = Keyword.get(opts, :name, __MODULE__) == nil
+    options_server = Keyword.get(opts, :options_server, Minga.Config.Options.default_server())
 
-    case Keyword.get(opts, :mcp_server) do
-      :from_config ->
-        case Minga.CLI.effective_mcp_server() do
-          mode when mode in [:read_only, :sessions] ->
-            [build_mcp_child(mode, [], unnamed_generation?)]
-
-          _disabled ->
-            []
-        end
-
-      mode when mode in [:read_only, :sessions] ->
-        [build_mcp_child(mode, [], unnamed_generation?)]
-
-      mcp_opts when is_list(mcp_opts) ->
-        case Keyword.get(mcp_opts, :mode, :off) do
-          mode when mode in [:read_only, :sessions] ->
-            [build_mcp_child(mode, mcp_opts, unnamed_generation?)]
-
-          _disabled ->
-            []
-        end
-
-      _disabled ->
-        []
+    if Keyword.get(opts, :minimal, false) do
+      []
+    else
+      do_mcp_server_children(Keyword.get(opts, :mcp_server), options_server, unnamed_generation?)
     end
   end
+
+  @spec do_mcp_server_children(term(), GenServer.server(), boolean()) :: [Supervisor.child_spec()]
+  defp do_mcp_server_children(:from_config, options_server, unnamed_generation?) do
+    :from_config
+    |> resolve_mcp_mode(options_server)
+    |> build_optional_mcp_child([], unnamed_generation?)
+  end
+
+  defp do_mcp_server_children(mode, _options_server, unnamed_generation?)
+       when mode in [:read_only, :sessions] do
+    [build_mcp_child(mode, [], unnamed_generation?)]
+  end
+
+  defp do_mcp_server_children(mcp_opts, options_server, unnamed_generation?)
+       when is_list(mcp_opts) do
+    if Keyword.get(mcp_opts, :minimal, false) do
+      []
+    else
+      mcp_opts
+      |> Keyword.get(:mode, :off)
+      |> resolve_mcp_mode(options_server)
+      |> build_optional_mcp_child(mcp_opts, unnamed_generation?)
+    end
+  end
+
+  defp do_mcp_server_children(_disabled, _options_server, _unnamed_generation?), do: []
+
+  @spec resolve_mcp_mode(term(), GenServer.server()) :: Minga.CLI.mcp_server_mode()
+  defp resolve_mcp_mode(:from_config, options_server),
+    do: Minga.CLI.effective_mcp_server(options_server)
+
+  defp resolve_mcp_mode(mode, _options_server) when mode in [:read_only, :sessions, :off],
+    do: mode
+
+  defp resolve_mcp_mode(_other, _options_server), do: :off
+
+  @spec build_optional_mcp_child(Minga.CLI.mcp_server_mode(), keyword(), boolean()) ::
+          [Supervisor.child_spec()]
+  defp build_optional_mcp_child(mode, extra_opts, unnamed_generation?)
+       when mode in [:read_only, :sessions] do
+    [build_mcp_child(mode, extra_opts, unnamed_generation?)]
+  end
+
+  defp build_optional_mcp_child(:off, _extra_opts, _unnamed_generation?), do: []
 
   @spec build_mcp_child(MingaEditor.MCP.Identity.mode(), keyword(), boolean()) ::
           Supervisor.child_spec()

@@ -1,11 +1,13 @@
 defmodule MingaEditor.MCP.ServerTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import Bitwise, only: [&&&: 2]
 
   alias Minga.Buffer
+  alias Minga.Config.Options
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
+  alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
   alias MingaEditor.Commands.MCP, as: MCPCommands
   alias MingaEditor.GenerationSupervisor
   alias MingaEditor.MCP.Connection
@@ -68,19 +70,30 @@ defmodule MingaEditor.MCP.ServerTest do
         )
       )
 
+    events_registry = :"mcp_events_#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      Supervisor.child_spec(
+        {Registry, keys: :duplicate, name: events_registry},
+        id: :mcp_test_events_registry
+      )
+    )
+
     %{
       base: base,
       workspace: workspace,
       outside: outside,
       runtime_dir: runtime_dir,
       diag_server: diag_server,
-      msg_buf: msg_buf
+      msg_buf: msg_buf,
+      events_registry: events_registry
     }
   end
 
   defp start_mcp_generation!(ctx, opts \\ []) do
     backend = Keyword.get(opts, :backend, :headless)
     mode = Keyword.get(opts, :mode, :read_only)
+    runtime_dir = Keyword.get(opts, :runtime_dir, ctx.runtime_dir)
     editor_name = {:global, {__MODULE__, make_ref(), :editor}}
 
     sup_opts = [
@@ -89,7 +102,7 @@ defmodule MingaEditor.MCP.ServerTest do
       scheduler_name: {:global, {__MODULE__, make_ref(), :scheduler}},
       mcp_server: [
         mode: mode,
-        runtime_dir: ctx.runtime_dir,
+        runtime_dir: runtime_dir,
         diagnostics_server: ctx.diag_server,
         messages_buffer: ctx.msg_buf
       ],
@@ -101,6 +114,7 @@ defmodule MingaEditor.MCP.ServerTest do
            redirect_console: false,
            rendering: :disabled,
            port_manager: nil,
+           events_registry: ctx.events_registry,
            suppress_tool_prompts: true,
            project_root: ctx.workspace
          ]}
@@ -495,7 +509,7 @@ defmodule MingaEditor.MCP.ServerTest do
                    call_tool(sock, "rb-sec", "read_buffer", %{"path" => secret})
         end
 
-        # 4. list_diagnostics reads ETS lock-free off Editor mailbox
+        # 4. list_diagnostics reads ETS lock-free off Editor mailbox (file-scoped and workspace-scoped)
         assert %{"ok" => true, "result" => diag_res} =
                  call_tool(sock, "diag-all", "list_diagnostics", %{
                    "path" => "hello.ex",
@@ -507,6 +521,46 @@ defmodule MingaEditor.MCP.ServerTest do
         assert diag["severity"] == "error"
         assert diag["message"] == "undefined function unsaved/0"
         assert diag["range"]["start_line"] == 2
+
+        # Workspace-scoped list_diagnostics (omitting "path") flattens {uri, diags} and excludes outside files
+        other_path = Path.join(ctx.workspace, "emoji.txt")
+        outside_path = Path.join(ctx.outside, "secret.txt")
+
+        Diagnostics.publish(
+          ctx.diag_server,
+          :elixir_ls,
+          Minga.LSP.SyncServer.path_to_uri(other_path),
+          [
+            %Diagnostic{
+              range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 4},
+              severity: :info,
+              message: "emoji info"
+            }
+          ]
+        )
+
+        Diagnostics.publish(
+          ctx.diag_server,
+          :elixir_ls,
+          Minga.LSP.SyncServer.path_to_uri(outside_path),
+          [
+            %Diagnostic{
+              range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 4},
+              severity: :error,
+              message: "outside error"
+            }
+          ]
+        )
+
+        assert %{"ok" => true, "result" => ws_diag_res} =
+                 call_tool(sock, "diag-ws", "list_diagnostics", %{})
+
+        assert ws_diag_res["total"] == 3
+        ws_messages = Enum.map(ws_diag_res["diagnostics"], & &1["message"])
+        assert "undefined function unsaved/0" in ws_messages
+        assert "unused module attribute" in ws_messages
+        assert "emoji info" in ws_messages
+        refute "outside error" in ws_messages
 
         # 5. get_messages reads *Messages* directly off Editor mailbox with since_line & filter
         assert %{"ok" => true, "result" => tail_res} =
@@ -548,7 +602,23 @@ defmodule MingaEditor.MCP.ServerTest do
           )
         )
 
+      term_path = Path.join(ctx.workspace, "term_backing.txt")
+      File.write!(term_path, "not a terminal")
+
+      term_buf =
+        start_supervised!(
+          Supervisor.child_spec(
+            {Buffer,
+             file_path: term_path,
+             content: "shell session output",
+             buffer_type: :terminal,
+             buffer_name: "terminal://workspace"},
+            id: :mcp_test_terminal_buffer
+          )
+        )
+
       assert Buffer.buffer_type(agent_buf) == :nofile
+      assert Buffer.buffer_type(term_buf) == :terminal
 
       {sock, %{"type" => "hello_ok", "ok" => true}} =
         connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
@@ -556,7 +626,147 @@ defmodule MingaEditor.MCP.ServerTest do
       assert %{"ok" => false, "code" => "buffer_denied"} =
                call_tool(sock, "rb-agent", "read_buffer", %{"path" => "*Agent*"})
 
+      assert %{"ok" => false, "code" => "buffer_denied"} =
+               call_tool(sock, "rb-term", "read_buffer", %{"path" => "term_backing.txt"})
+
       :gen_tcp.close(sock)
+    end
+
+    test "read_buffer safely truncates multi-byte UTF-8 at 32 KiB on both open buffer and disk",
+         ctx do
+      %{info: info} = start_mcp_generation!(ctx)
+
+      # Put a 4-byte emoji spanning byte 32,768 (32,767 ASCII bytes + 4-byte emoji = 32,771 bytes on line 1)
+      line1 = String.duplicate("a", 32_767) <> "😀"
+      utf8_content = line1 <> "\nline two"
+
+      buf_path = Path.join(ctx.workspace, "huge_open.txt")
+      disk_path = Path.join(ctx.workspace, "huge_disk.txt")
+      File.write!(buf_path, "small\n")
+      File.write!(disk_path, utf8_content)
+
+      huge_buf =
+        start_supervised!(
+          Supervisor.child_spec({Buffer, file_path: buf_path}, id: :mcp_test_huge_buffer)
+        )
+
+      Buffer.replace_content(huge_buf, utf8_content, :user)
+
+      {sock, %{"type" => "hello_ok", "ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      # Open buffer truncation must back up to valid UTF-8 and report line_count: 1 (not 2)
+      assert %{"ok" => true, "result" => open_res} =
+               call_tool(sock, "rb-huge-open", "read_buffer", %{"path" => "huge_open.txt"})
+
+      assert open_res["source"] == "buffer"
+      assert open_res["complete"] == false
+      assert open_res["line_count"] == 1
+      assert String.valid?(open_res["content"])
+      assert byte_size(open_res["content"]) == 32_767
+
+      # Disk file truncation must also preserve valid UTF-8 and accurate line_count: 1
+      assert %{"ok" => true, "result" => disk_res} =
+               call_tool(sock, "rb-huge-disk", "read_buffer", %{"path" => "huge_disk.txt"})
+
+      assert disk_res["source"] == "disk"
+      assert disk_res["complete"] == false
+      assert disk_res["line_count"] == 1
+      assert String.valid?(disk_res["content"])
+      assert byte_size(disk_res["content"]) == 32_767
+
+      :gen_tcp.close(sock)
+    end
+
+    test "get_messages multi-page since_line pagination handles filter limits and 32 KiB byte cap without skipping",
+         ctx do
+      %{info: info} = start_mcp_generation!(ctx)
+
+      {sock, %{"type" => "hello_ok", "ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      # 1. Filtered pagination: 6 matches (5, 10, 15, 20, 25, 30) paged 2 at a time
+      assert %{"ok" => true, "result" => f1} =
+               call_tool(sock, "mf-1", "get_messages", %{
+                 "since_line" => 0,
+                 "limit" => 2,
+                 "filter" => "ERR_TAG"
+               })
+
+      assert Enum.map(f1["lines"], & &1["line"]) == [5, 10]
+      assert f1["next_since_line"] == 10
+      assert f1["has_more"] == true
+
+      assert %{"ok" => true, "result" => f2} =
+               call_tool(sock, "mf-2", "get_messages", %{
+                 "since_line" => f1["next_since_line"],
+                 "limit" => 2,
+                 "filter" => "ERR_TAG"
+               })
+
+      assert Enum.map(f2["lines"], & &1["line"]) == [15, 20]
+      assert f2["next_since_line"] == 20
+      assert f2["has_more"] == true
+
+      assert %{"ok" => true, "result" => f3} =
+               call_tool(sock, "mf-3", "get_messages", %{
+                 "since_line" => f2["next_since_line"],
+                 "limit" => 2,
+                 "filter" => "ERR_TAG"
+               })
+
+      assert Enum.map(f3["lines"], & &1["line"]) == [25, 30]
+      assert f3["next_since_line"] == 30
+      assert f3["has_more"] == false
+
+      :gen_tcp.close(sock)
+
+      # 2. Byte-capped pagination on a dedicated large *Messages* buffer (12 lines * 4,000 bytes = 48 KB)
+      large_lines =
+        Enum.map_join(1..12, "\n", fn i ->
+          prefix = "L#{String.pad_leading(Integer.to_string(i), 2, "0")}:"
+          prefix <> String.duplicate("x", 3_990)
+        end)
+
+      big_msg_buf =
+        start_supervised!(
+          Supervisor.child_spec(
+            {Buffer, content: large_lines, buffer_type: :nofile, buffer_name: "*Messages*"},
+            id: :mcp_test_big_messages_buffer
+          )
+        )
+
+      %{info: info2} =
+        start_mcp_generation!(%{ctx | msg_buf: big_msg_buf})
+
+      {sock2, %{"type" => "hello_ok", "ok" => true}} =
+        connect_and_hello(
+          info2.socket_path,
+          info2.identity.core_instance_id,
+          info2.identity.token
+        )
+
+      assert %{"ok" => true, "result" => b1} =
+               call_tool(sock2, "mb-1", "get_messages", %{"since_line" => 0, "limit" => 20})
+
+      assert b1["truncated_by_bytes"] == true
+      assert b1["has_more"] == true
+      first_page_nums = Enum.map(b1["lines"], & &1["line"])
+      assert first_page_nums == Enum.to_list(1..b1["next_since_line"])
+      assert b1["next_since_line"] < 12
+
+      assert %{"ok" => true, "result" => b2} =
+               call_tool(sock2, "mb-2", "get_messages", %{
+                 "since_line" => b1["next_since_line"],
+                 "limit" => 20
+               })
+
+      assert b2["has_more"] == false
+      assert b2["next_since_line"] == 12
+      second_page_nums = Enum.map(b2["lines"], & &1["line"])
+      assert first_page_nums ++ second_page_nums == Enum.to_list(1..12)
+
+      :gen_tcp.close(sock2)
     end
 
     test "get_context and open_location handle navigation, UTF-16 columns, and presented degradation",
@@ -658,6 +868,151 @@ defmodule MingaEditor.MCP.ServerTest do
       assert pres_res["presentation"]["native_focus"] == true
 
       :gen_tcp.close(sock)
+    end
+  end
+
+  describe "sun_path length guard, headless_mcp supervision, config-driven activation, and --minimal" do
+    test "long runtime_dir (> 90 bytes) keeps descriptor in runtime_dir and socket <= 103 bytes",
+         ctx do
+      long_runtime_dir =
+        Path.join(ctx.base, String.duplicate("very_long_dev_profile_segment_", 4))
+
+      assert byte_size(long_runtime_dir) > 90
+
+      %{info: info} =
+        start_mcp_generation!(ctx, runtime_dir: long_runtime_dir)
+
+      assert info.status == :active
+      assert String.starts_with?(info.descriptor_path, long_runtime_dir)
+      assert byte_size(info.socket_path) <= 103
+      assert File.exists?(info.descriptor_path)
+      assert File.exists?(info.socket_path)
+      assert (File.stat!(info.socket_path).mode &&& 0o777) == 0o600
+      assert (File.stat!(Path.dirname(info.socket_path)).mode &&& 0o777) == 0o700
+
+      descriptor = info.descriptor_path |> File.read!() |> JSON.decode!()
+      assert descriptor["socket"] == info.socket_path
+
+      {sock, %{"type" => "hello_ok", "ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      send_frame(sock, %{"version" => 1, "id" => "long-ping", "type" => "ping"})
+      assert %{"type" => "pong", "id" => "long-ping", "ok" => true} = recv_frame(sock)
+      :gen_tcp.close(sock)
+      File.rm(info.socket_path)
+    end
+
+    test "Runtime.Supervisor :headless_mcp respects config :mcp_server, disables rendering, and obeys minimal",
+         ctx do
+      # 1. Default (:off) in config starts no editor/MCP children under :headless_mcp
+      opts_off =
+        start_supervised!(
+          Supervisor.child_spec(
+            {Options, name: :"mcp_opts_off_#{System.unique_integer([:positive])}"},
+            id: :mcp_opts_off
+          )
+        )
+
+      rt_off =
+        start_supervised!(
+          Supervisor.child_spec(
+            {RuntimeSupervisor,
+             name: nil, mode: :headless_mcp, mcp_server: :from_config, options_server: opts_off},
+            id: :mcp_rt_off
+          )
+        )
+
+      assert Supervisor.which_children(rt_off) == []
+
+      # 2. Config set :mcp_server, :read_only starts headless editor (no Frontend.Manager) + MCP.Server
+      opts_on =
+        start_supervised!(
+          Supervisor.child_spec(
+            {Options, name: :"mcp_opts_on_#{System.unique_integer([:positive])}"},
+            id: :mcp_opts_on
+          )
+        )
+
+      assert {:ok, :read_only} = Options.set(opts_on, :mcp_server, :read_only)
+
+      rt_on =
+        start_supervised!(
+          Supervisor.child_spec(
+            {RuntimeSupervisor,
+             name: nil,
+             editor_supervisor_name: nil,
+             generation_name: nil,
+             mode: :headless_mcp,
+             options_server: opts_on,
+             project_root: ctx.workspace,
+             mcp_server: [mode: :from_config, runtime_dir: ctx.runtime_dir]},
+            id: :mcp_rt_on
+          )
+        )
+
+      editor_sup = child_pid!(rt_on, MingaEditor.Supervisor)
+      generation = child_pid!(editor_sup, MingaEditor.GenerationSupervisor)
+      {:ok, editor} = GenerationSupervisor.editor_owner(generation)
+      mcp_sup = child_pid!(generation, MingaEditor.MCP.Supervisor)
+      mcp_server = child_pid!(mcp_sup, MingaEditor.MCP.Server)
+      info = Server.info(mcp_server)
+
+      assert info.status == :active
+      assert info.identity.mode == :read_only
+      assert :sys.get_state(editor).frontend.rendering == :disabled
+      assert :sys.get_state(editor).frontend.port_manager == nil
+
+      # Verify open_location (triggers Renderer.render_or_async) does NOT crash with :noproc
+      {sock, %{"type" => "hello_ok", "ok" => true}} =
+        connect_and_hello(info.socket_path, info.identity.core_instance_id, info.identity.token)
+
+      assert %{"ok" => true, "result" => %{"status" => "applied"}} =
+               call_tool(sock, "hl-open", "open_location", %{"path" => "hello.ex", "line" => 2})
+
+      :gen_tcp.close(sock)
+
+      # 3. minimal: true forces MCP off even when config :mcp_server is :read_only
+      rt_min =
+        start_supervised!(
+          Supervisor.child_spec(
+            {RuntimeSupervisor,
+             name: nil,
+             mode: :headless_mcp,
+             minimal: true,
+             options_server: opts_on,
+             mcp_server: [mode: :from_config, runtime_dir: ctx.runtime_dir]},
+            id: :mcp_rt_min
+          )
+        )
+
+      assert Supervisor.which_children(rt_min) == []
+
+      gen_min =
+        start_supervised!(
+          Supervisor.child_spec(
+            {GenerationSupervisor,
+             name: nil,
+             task_supervisor_name: {:global, {__MODULE__, make_ref(), :tasks}},
+             scheduler_name: {:global, {__MODULE__, make_ref(), :scheduler}},
+             minimal: true,
+             options_server: opts_on,
+             mcp_server: :from_config,
+             editor:
+               {MingaEditor,
+                [
+                  name: {:global, {__MODULE__, make_ref(), :editor}},
+                  backend: :headless,
+                  redirect_console: false,
+                  rendering: :disabled,
+                  port_manager: nil,
+                  events_registry: ctx.events_registry,
+                  suppress_tool_prompts: true
+                ]}},
+            id: :mcp_gen_min
+          )
+        )
+
+      refute List.keyfind(Supervisor.which_children(gen_min), MingaEditor.MCP.Supervisor, 0)
     end
   end
 

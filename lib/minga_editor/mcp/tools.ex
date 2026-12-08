@@ -598,8 +598,11 @@ defmodule MingaEditor.MCP.Tools do
     with :ok <- check_buffer_allowed(pid) do
       info = Buffer.listing_info(pid)
 
-      {content, selected_count, total_lines, version, complete?} =
+      {raw_content, selected_count, total_lines, version, complete?} =
         Buffer.content_on_lines_with_version(pid, start_line - 1, line_count, @max_read_bytes)
+
+      {content, returned_lines, complete?} =
+        sanitize_bounded_read(raw_content, selected_count, complete?)
 
       {:ok,
        %{
@@ -609,7 +612,7 @@ defmodule MingaEditor.MCP.Tools do
          "dirty" => info.dirty,
          "version" => version,
          "start_line" => start_line,
-         "line_count" => selected_count,
+         "line_count" => returned_lines,
          "total_lines" => total_lines,
          "complete" => complete?,
          "content" => content
@@ -618,6 +621,25 @@ defmodule MingaEditor.MCP.Tools do
   catch
     :exit, _reason -> {:error, :buffer_unavailable}
   end
+
+  @spec sanitize_bounded_read(binary(), non_neg_integer(), boolean()) ::
+          {String.t(), non_neg_integer(), boolean()}
+  defp sanitize_bounded_read(raw_content, selected_count, true) do
+    {ensure_valid_utf8_prefix(raw_content), selected_count, true}
+  end
+
+  defp sanitize_bounded_read(raw_content, _selected_count, false) do
+    content =
+      raw_content
+      |> ensure_valid_utf8_prefix()
+      |> String.trim_trailing("\n")
+
+    {content, count_lines_in_text(content), false}
+  end
+
+  @spec count_lines_in_text(String.t()) :: non_neg_integer()
+  defp count_lines_in_text(""), do: 0
+  defp count_lines_in_text(text), do: Enum.count(:binary.matches(text, "\n")) + 1
 
   @spec read_from_disk(String.t(), String.t(), pos_integer(), pos_integer()) ::
           {:ok, map()} | {:error, error_code()}
@@ -757,7 +779,9 @@ defmodule MingaEditor.MCP.Tools do
       |> String.trim_trailing("/")
       |> Kernel.<>("/")
 
-    Diagnostics.all_for_uri_prefix(diag_server, prefix_uri)
+    diag_server
+    |> Diagnostics.all_for_uri_prefix(prefix_uri)
+    |> Enum.flat_map(fn {uri, diags} -> Enum.map(diags, &{uri, &1}) end)
   end
 
   @spec filter_by_severity([{String.t(), Diagnostic.t()}], Diagnostic.severity() | nil) ::
@@ -807,31 +831,97 @@ defmodule MingaEditor.MCP.Tools do
          "lines" => []
        }}
     else
-      {content, selected_count, actual_total, _version, complete?} =
+      {raw_content, selected_count, actual_total, _version, complete?} =
         Buffer.content_on_lines_with_version(pid, start_idx, requested_count, @max_read_bytes)
 
-      raw_lines = split_buffer_lines(content, selected_count)
+      raw_lines = extract_complete_message_lines(raw_content, selected_count, complete?)
+      scanned_count = Enum.count(raw_lines)
       numbered = number_lines(raw_lines, start_idx + 1)
-      filtered = apply_message_filter(numbered, args.filter) |> Enum.take(args.limit)
+      matched = apply_message_filter(numbered, args.filter)
+      taken = Enum.take(matched, args.limit)
+      more_in_window? = match?([_ | _], Enum.drop(matched, args.limit))
+      scanned_end = start_idx + scanned_count
 
-      last_line =
-        if selected_count > 0 do
-          start_idx + selected_count
-        else
-          min(start_idx, actual_total)
-        end
+      {next_since_line, has_more} =
+        compute_messages_cursor(
+          taken,
+          more_in_window?,
+          start_idx,
+          scanned_count,
+          scanned_end,
+          actual_total,
+          complete?
+        )
 
       {:ok,
        %{
          "total_lines" => actual_total,
-         "next_since_line" => last_line,
-         "has_more" => last_line < actual_total or not complete?,
+         "next_since_line" => next_since_line,
+         "has_more" => has_more,
          "truncated_by_bytes" => not complete?,
-         "lines" => filtered
+         "lines" => taken
        }}
     end
   catch
     :exit, _reason -> {:error, :messages_unavailable}
+  end
+
+  @spec extract_complete_message_lines(binary(), non_neg_integer(), boolean()) :: [String.t()]
+  defp extract_complete_message_lines(raw_content, selected_count, true) do
+    raw_content
+    |> ensure_valid_utf8_prefix()
+    |> split_buffer_lines(selected_count)
+  end
+
+  defp extract_complete_message_lines(raw_content, _selected_count, false) do
+    valid = ensure_valid_utf8_prefix(raw_content)
+
+    case String.split(valid, "\n") do
+      [] -> []
+      [single_long_line] -> [single_long_line]
+      parts -> Enum.slice(parts, 0, Enum.count(parts) - 1)
+    end
+  end
+
+  @spec compute_messages_cursor(
+          [map()],
+          boolean(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          boolean()
+        ) :: {non_neg_integer(), boolean()}
+  defp compute_messages_cursor(
+         taken,
+         true,
+         start_idx,
+         _scanned_count,
+         _scanned_end,
+         _actual_total,
+         _complete?
+       ) do
+    last_returned = Enum.reduce(taken, start_idx, fn %{"line" => n}, _acc -> n end)
+    {last_returned, true}
+  end
+
+  defp compute_messages_cursor(
+         _taken,
+         false,
+         start_idx,
+         scanned_count,
+         scanned_end,
+         actual_total,
+         complete?
+       ) do
+    next_since_line =
+      if scanned_count > 0 do
+        scanned_end
+      else
+        min(start_idx, actual_total)
+      end
+
+    {next_since_line, scanned_end < actual_total or not complete?}
   end
 
   @spec compute_messages_window(
@@ -1112,20 +1202,34 @@ defmodule MingaEditor.MCP.Tools do
   defp truncate_utf8(text, max_bytes) when byte_size(text) <= max_bytes, do: text
 
   defp truncate_utf8(text, max_bytes) do
-    candidate = binary_part(text, 0, max_bytes)
+    text
+    |> binary_part(0, max_bytes)
+    |> ensure_valid_utf8_prefix()
+  end
 
-    if String.valid?(candidate) do
-      candidate
+  @spec ensure_valid_utf8_prefix(binary()) :: String.t()
+  defp ensure_valid_utf8_prefix(bin) do
+    if String.valid?(bin) do
+      bin
     else
-      trim_incomplete_utf8(candidate)
+      trim_trailing_utf8_bytes(bin, 3)
     end
   end
 
-  @spec trim_incomplete_utf8(binary()) :: String.t()
-  defp trim_incomplete_utf8(<<>>), do: ""
+  @spec trim_trailing_utf8_bytes(binary(), non_neg_integer()) :: String.t()
+  defp trim_trailing_utf8_bytes(<<>>, _remaining), do: ""
 
-  defp trim_incomplete_utf8(bin) do
+  defp trim_trailing_utf8_bytes(bin, 0) do
+    String.replace_invalid(bin)
+  end
+
+  defp trim_trailing_utf8_bytes(bin, remaining) do
     trimmed = binary_part(bin, 0, byte_size(bin) - 1)
-    if String.valid?(trimmed), do: trimmed, else: trim_incomplete_utf8(trimmed)
+
+    if String.valid?(trimmed) do
+      trimmed
+    else
+      trim_trailing_utf8_bytes(trimmed, remaining - 1)
+    end
   end
 end

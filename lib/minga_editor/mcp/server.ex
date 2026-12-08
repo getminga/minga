@@ -12,6 +12,8 @@ defmodule MingaEditor.MCP.Server do
   alias MingaEditor.MCP.Connection
   alias MingaEditor.MCP.Identity
 
+  @max_socket_path_bytes 103
+
   @enforce_keys [:generation, :mode]
   defstruct generation: nil,
             mcp_supervisor: nil,
@@ -221,26 +223,27 @@ defmodule MingaEditor.MCP.Server do
   @spec open_authenticated_endpoint(t(), map()) :: {:ok, t()} | {:error, term(), t()}
   defp open_authenticated_endpoint(state, runtime_info) do
     euid = LocalEndpoint.current_euid()
-    runtime_dir = resolve_runtime_dir(state.runtime_dir, euid)
+    descriptor_dir = resolve_runtime_dir(state.runtime_dir, euid)
     core_instance_id = LocalEndpoint.random_secret(16)
-    socket_path = Path.join(runtime_dir, "#{core_instance_id}.sock")
-    descriptor_path = Path.join(runtime_dir, "#{core_instance_id}.json")
+    descriptor_path = Path.join(descriptor_dir, "#{core_instance_id}.json")
 
-    identity =
-      Identity.new(
-        core_instance_id: core_instance_id,
-        mode: state.mode,
-        workspace_root: runtime_info.workspace_root,
-        platform: runtime_info.platform,
-        euid: euid,
-        socket_path: socket_path,
-        descriptor_path: descriptor_path
-      )
-
-    with :ok <- ensure_runtime_dir(runtime_dir, euid),
+    with {:ok, socket_dir, socket_path} <-
+           resolve_socket_location(descriptor_dir, core_instance_id, euid),
+         identity =
+           Identity.new(
+             core_instance_id: core_instance_id,
+             mode: state.mode,
+             workspace_root: runtime_info.workspace_root,
+             platform: runtime_info.platform,
+             euid: euid,
+             socket_path: socket_path,
+             descriptor_path: descriptor_path
+           ),
+         :ok <- ensure_runtime_dir(descriptor_dir, euid),
+         :ok <- ensure_socket_dir(socket_dir, descriptor_dir, euid),
          {:ok, endpoint} <-
            LocalEndpoint.open(
-             runtime_dir: runtime_dir,
+             runtime_dir: socket_dir,
              euid: euid,
              socket_path: socket_path,
              descriptor_path: descriptor_path,
@@ -281,6 +284,51 @@ defmodule MingaEditor.MCP.Server do
         {:error, reason, state}
     end
   end
+
+  @spec resolve_socket_location(String.t(), String.t(), non_neg_integer()) ::
+          {:ok, String.t(), String.t()} | {:error, :socket_path_too_long}
+  defp resolve_socket_location(descriptor_dir, core_instance_id, euid) do
+    filename = "#{core_instance_id}.sock"
+    primary = Path.join(descriptor_dir, filename)
+
+    if byte_size(primary) <= @max_socket_path_bytes do
+      {:ok, descriptor_dir, primary}
+    else
+      fallback_dirs = [
+        xdg_mcp_dir(),
+        Path.join(System.tmp_dir!(), "minga-mcp-#{euid}"),
+        Path.join(Path.join("/", "tmp"), "minga-mcp-#{euid}")
+      ]
+
+      case Enum.find_value(fallback_dirs, &fit_socket_path(&1, filename)) do
+        {:ok, dir, path} -> {:ok, dir, path}
+        nil -> {:error, :socket_path_too_long}
+      end
+    end
+  end
+
+  @spec fit_socket_path(String.t() | nil, String.t()) ::
+          {:ok, String.t(), String.t()} | nil
+  defp fit_socket_path(nil, _filename), do: nil
+
+  defp fit_socket_path(dir, filename) do
+    path = Path.join(dir, filename)
+    if byte_size(path) <= @max_socket_path_bytes, do: {:ok, dir, path}, else: nil
+  end
+
+  @spec xdg_mcp_dir() :: String.t() | nil
+  defp xdg_mcp_dir do
+    case non_empty_env("XDG_RUNTIME_DIR") do
+      xdg when is_binary(xdg) -> Path.join(xdg, "minga/mcp")
+      nil -> nil
+    end
+  end
+
+  @spec ensure_socket_dir(String.t(), String.t(), non_neg_integer()) :: :ok | {:error, term()}
+  defp ensure_socket_dir(socket_dir, socket_dir, _euid), do: :ok
+
+  defp ensure_socket_dir(socket_dir, _descriptor_dir, euid),
+    do: ensure_runtime_dir(socket_dir, euid)
 
   @spec ensure_runtime_dir(String.t(), non_neg_integer()) :: :ok | {:error, term()}
   defp ensure_runtime_dir(runtime_dir, euid) do
