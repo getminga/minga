@@ -434,7 +434,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `minga-mcp - stdio MCP bridge and setup tool for Minga
 
 Usage: minga mcp [options]
-       minga mcp setup [claude|codex|pi|omp|cursor|json ...] [options]
+       minga mcp setup [claude|codex|antigravity|pi|omp|cursor|json ...] [options]
        minga mcp doctor [options]
        minga-mcp [options]
 
@@ -452,7 +452,7 @@ Bridge options:
 func printSetupUsage(w io.Writer) {
 	fmt.Fprint(w, `minga-mcp setup - register Minga's MCP server in external harnesses
 
-Usage: minga mcp setup [claude|codex|pi|omp|cursor|json ...] [options]
+Usage: minga mcp setup [claude|codex|antigravity|pi|omp|cursor|json ...] [options]
 
 Options:
   --scope <user|project>  Registration scope (default: user; project for json)

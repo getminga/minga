@@ -86,6 +86,54 @@ defmodule MingaEditor.GenerationSupervisor do
     end
   end
 
+  @doc """
+  Starts, restarts, or stops the generation-owned BEAM MCP server for `mode` without restarting `:editor_owner`.
+  """
+  @spec reconfigure_mcp_server(Supervisor.supervisor(), Minga.CLI.mcp_server_mode(), keyword()) ::
+          :ok | {:error, term()}
+  def reconfigure_mcp_server(generation \\ __MODULE__, mode, extra_opts \\ [])
+      when mode in [:off, :read_only, :sessions] and is_list(extra_opts) do
+    case GenServer.whereis(generation) do
+      nil ->
+        {:error, :not_running}
+
+      gen_pid when is_pid(gen_pid) ->
+        stop_mcp_child(gen_pid)
+        start_mcp_child_for_mode(gen_pid, mode, extra_opts)
+    end
+  end
+
+  @spec stop_mcp_child(pid()) :: :ok
+  defp stop_mcp_child(gen_pid) do
+    case Supervisor.terminate_child(gen_pid, MingaEditor.MCP.Supervisor) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
+    end
+
+    case Supervisor.delete_child(gen_pid, MingaEditor.MCP.Supervisor) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
+    end
+
+    :ok
+  end
+
+  @spec start_mcp_child_for_mode(pid(), Minga.CLI.mcp_server_mode(), keyword()) ::
+          :ok | {:error, term()}
+  defp start_mcp_child_for_mode(_gen_pid, :off, _extra_opts), do: :ok
+
+  defp start_mcp_child_for_mode(gen_pid, mode, extra_opts) when mode in [:read_only, :sessions] do
+    unnamed_generation? =
+      Process.info(gen_pid, :registered_name) != {:registered_name, __MODULE__}
+
+    spec = build_mcp_child(mode, extra_opts, unnamed_generation?, gen_pid)
+
+    case Supervisor.start_child(gen_pid, spec) do
+      {:ok, _pid} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   @spec editor_child_spec(module(), keyword()) :: Supervisor.child_spec()
   defp editor_child_spec(MingaEditor, owner_opts) do
     %{
@@ -166,9 +214,9 @@ defmodule MingaEditor.GenerationSupervisor do
 
   defp build_optional_mcp_child(:off, _extra_opts, _unnamed_generation?), do: []
 
-  @spec build_mcp_child(MingaEditor.MCP.Identity.mode(), keyword(), boolean()) ::
+  @spec build_mcp_child(MingaEditor.MCP.Identity.mode(), keyword(), boolean(), pid()) ::
           Supervisor.child_spec()
-  defp build_mcp_child(mode, extra_opts, unnamed_generation?) do
+  defp build_mcp_child(mode, extra_opts, unnamed_generation?, generation_pid \\ self()) do
     base_opts =
       if unnamed_generation? do
         [name: nil, task_supervisor_name: nil, server_name: nil]
@@ -180,7 +228,7 @@ defmodule MingaEditor.GenerationSupervisor do
       base_opts
       |> Keyword.merge(extra_opts)
       |> Keyword.put(:mode, mode)
-      |> Keyword.put(:generation, self())
+      |> Keyword.put(:generation, generation_pid)
 
     MingaEditor.MCP.Supervisor.child_spec(mcp_opts)
   end

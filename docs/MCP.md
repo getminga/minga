@@ -2,7 +2,7 @@
 
 Minga speaks the Model Context Protocol (MCP) in two directions, and knowing which one you want saves setup time.
 
-1. **External harnesses driving Minga (`minga mcp`).** An external tool such as Claude Code, Codex, pi, omp, or Cursor connects to a running Minga instance over a local Unix socket bridged to stdio. You can inspect live editor context, diagnostics, and messages, jump to a location, or run warm multi-turn Minga agent sessions without leaving your editor.
+1. **External harnesses driving Minga (`minga mcp`).** An external tool such as Claude Code, Codex, Antigravity (`agy`), pi, omp, or Cursor connects to a running Minga instance over a local Unix socket bridged to stdio. You can inspect live editor context, diagnostics, and messages, jump to a location, or run warm multi-turn Minga agent sessions without leaving your editor.
 2. **Minga's own agent calling external MCP tools (`:agent_mcp_servers`).** Minga's built-in agent launches stdio MCP servers you configure so GitHub, Linear, database, or filesystem tools appear alongside Minga's native tools.
 
 If you are looking to launch and click through isolated debug `Minga.app` windows for UI testing and screenshots, that is a separate tool covered in [Driving Minga.app from an agent over MCP](https://github.com/getminga/minga/blob/main/docs/DRIVE-MCP.md).
@@ -38,10 +38,10 @@ When the server is active, the status bar displays an `MCP` indicator. You can r
 
 Minga ships a built-in setup helper and diagnostic command so you do not have to hand-write JSON configs for every client:
 
-- **From inside Minga:** run `:mcp-setup` to open an interactive picker for Claude Code, Codex, pi, omp, Cursor, or `.mcp.json`, or `:mcp-doctor` to check your local setup. On macOS, you can also use **Connect External Tools (MCP)…** from the application menu.
+- **From inside Minga:** run `:mcp-setup` to open an interactive picker for Claude Code, Codex, Antigravity, pi, omp, Cursor, or `.mcp.json`, or `:mcp-doctor` to check your local setup. On macOS, **Connect External Tools (MCP)…** in the application menu opens the **External Tools** Settings tab, where you can toggle `:mcp_server` live and connect each harness directly.
 - **From a terminal:** run `minga mcp setup` to preview detected harnesses, `minga mcp setup --apply` to register Minga automatically, or `minga mcp doctor` to verify the `minga-mcp` bridge binary, runtime directory, and running instances.
 
-If you prefer to register the bridge manually, configure your harness to run `minga mcp` over stdio. For example, in a project `.mcp.json` (used by Claude Code, omp, and Cursor):
+If you prefer to register the bridge manually, configure your harness to run `minga mcp` over stdio. For example, in a project `.mcp.json` (used by Claude Code, omp, and Cursor) or `~/.gemini/config/mcp_config.json` and `<workspace>/.agents/mcp_config.json` (used by Antigravity App, Antigravity IDE, and `agy`):
 
 ```json
 {
@@ -54,11 +54,12 @@ If you prefer to register the bridge manually, configure your harness to run `mi
 }
 ```
 
-Or with Claude Code or Codex CLIs directly:
+Or with Claude Code, Codex, or Antigravity CLIs directly:
 
 ```sh
 claude mcp add minga -- minga mcp
 codex mcp add minga -- minga mcp
+agy mcp add minga -- minga mcp
 ```
 
 `minga mcp` discovers active Minga instances owned by your OS user in the private runtime directory. When one instance matches the current working directory (or only one instance is running), the bridge attaches automatically. When multiple instances are running, use `list_instances` and `select_instance` to choose the target.

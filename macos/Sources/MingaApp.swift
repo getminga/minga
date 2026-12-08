@@ -105,10 +105,7 @@ struct MingaApp: App {
         .restorationBehavior(appDelegate.appState.usesDevelopmentProfile ? .disabled : .automatic)
         .defaultSize(width: defaultWindowWidth, height: defaultWindowHeight)
         .commands {
-            MingaMenuCommands(
-                appState: appDelegate.appState,
-                onConnectExternalTools: { appDelegate.connectExternalTools() }
-            )
+            MingaMenuCommands(appState: appDelegate.appState)
             LeaderMenuCommands(appState: appDelegate.appState)
         }
 
@@ -449,8 +446,8 @@ private enum InactiveLaunchWindowProbe {
 /// BEAM via the protocol encoder. Items that are purely macOS-native
 /// (Minimize, Zoom, Full Screen, Quit) use standard AppKit behavior.
 struct MingaMenuCommands: Commands {
+    @Environment(\.openSettings) private var openSettings
     let appState: AppState
-    let onConnectExternalTools: @MainActor () -> Void
 
     private var encoder: OutboundActionEncoding? { appState.encoder }
     private var connected: Bool { encoder != nil }
@@ -459,7 +456,8 @@ struct MingaMenuCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .appSettings) {
             Button("Connect External Tools (MCP)…") {
-                onConnectExternalTools()
+                appState.gui.settingsState.selectedTab = .externalTools
+                openSettings()
             }
         }
 
@@ -639,7 +637,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     fileprivate private(set) var pendingFileURLs: [URL] = []
     private var acceptsOpenRequests = false
     private let frameResourcePolicy = FrameResourcePolicy.default
-    private var mcpExternalToolsCoordinator: MCPExternalToolsCoordinator?
 
     override init() {
         let environment = ProcessInfo.processInfo.environment
@@ -1078,15 +1075,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .dropResult(let result):
             editorNSView?.dropDidFinish(result)
         }
-    }
-
-    func connectExternalTools() {
-        let coordinator = mcpExternalToolsCoordinator ?? MCPExternalToolsCoordinator(
-            windowProvider: { [weak self] in self?.editorNSView?.window },
-            focusPolicyProvider: { [weak self] in self?.editorNSView?.focusPolicy }
-        )
-        mcpExternalToolsCoordinator = coordinator
-        coordinator.presentSetup()
     }
 
     func finishSingletonEditorWindowProbe() {

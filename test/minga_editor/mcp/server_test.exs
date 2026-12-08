@@ -1043,6 +1043,35 @@ defmodule MingaEditor.MCP.ServerTest do
       assert Tools.error_code(:unknown_atom_that_does_not_exist) == "internal_error"
       refute Tools.error_message(:unknown_atom_that_does_not_exist) =~ "unknown_atom"
     end
+
+    test "GenerationSupervisor.reconfigure_mcp_server/3 transitions mode without restarting editor_owner",
+         ctx do
+      %{generation: gen, editor: editor, mcp_sup: old_sup, info: old_info} =
+        start_mcp_generation!(ctx, mode: :read_only)
+
+      assert old_info.mode == :read_only
+
+      assert :ok =
+               GenerationSupervisor.reconfigure_mcp_server(gen, :sessions,
+                 runtime_dir: ctx.runtime_dir,
+                 diagnostics_server: ctx.diag_server,
+                 messages_buffer: ctx.msg_buf
+               )
+
+      assert {:ok, ^editor} = GenerationSupervisor.editor_owner(gen)
+      new_sup = child_pid!(gen, MingaEditor.MCP.Supervisor)
+      assert new_sup != old_sup
+      new_server = child_pid!(new_sup, MingaEditor.MCP.Server)
+      new_info = Server.info(new_server)
+      assert new_info.mode == :sessions
+      assert new_info.identity.core_instance_id != old_info.identity.core_instance_id
+      refute File.exists?(old_info.descriptor_path)
+
+      assert :ok = GenerationSupervisor.reconfigure_mcp_server(gen, :off)
+      assert {:ok, ^editor} = GenerationSupervisor.editor_owner(gen)
+      assert List.keyfind(Supervisor.which_children(gen), MingaEditor.MCP.Supervisor, 0) == nil
+      refute File.exists?(new_info.descriptor_path)
+    end
   end
 
   defp wait_for_waiter(editor, attempts \\ 200)

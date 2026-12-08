@@ -516,3 +516,120 @@ func TestDoctorInspectsConfigInstancesAndHarnesses(t *testing.T) {
 		t.Fatalf("expected omp detected and unregistered, got %+v", byID["omp"])
 	}
 }
+
+func TestAntigravitySetupUserAndProjectScopes(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+
+	agyDir := filepath.Join(home, ".gemini", "antigravity")
+	if err := os.MkdirAll(agyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	userConfig := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+	if err := os.MkdirAll(filepath.Dir(userConfig), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Antigravity may create an empty 0-byte mcp_config.json file on disk.
+	if err := os.WriteFile(userConfig, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mingaBin := makeExecutable(t, filepath.Join(home, "bin", "minga"))
+	deps := baseTestDeps(home, project)
+	dryRun, err := RunSetup(SetupOptions{
+		Targets:    []string{"antigravity"},
+		Scope:      "user",
+		Apply:      false,
+		ProjectDir: project,
+		MingaBin:   mingaBin,
+	}, deps)
+	if err != nil {
+		t.Fatalf("dryRun error: %v", err)
+	}
+	if len(dryRun.Harnesses) != 1 || !dryRun.Harnesses[0].Detected || dryRun.Harnesses[0].Registered {
+		t.Fatalf("unexpected dryRun harness: %+v", dryRun.Harnesses)
+	}
+	if dryRun.Harnesses[0].Target != userConfig {
+		t.Fatalf("unexpected user target: %s", dryRun.Harnesses[0].Target)
+	}
+
+	applied, err := RunSetup(SetupOptions{
+		Targets:    []string{"antigravity"},
+		Scope:      "user",
+		Apply:      true,
+		ProjectDir: project,
+		MingaBin:   mingaBin,
+	}, deps)
+	if err != nil {
+		t.Fatalf("apply user error: %v", err)
+	}
+	if !applied.OK || applied.Harnesses[0].Status != "configured" || !applied.Harnesses[0].Registered {
+		t.Fatalf("expected antigravity configured, got %+v", applied.Harnesses[0])
+	}
+
+	// Project scope targets <project>/.agents/mcp_config.json.
+	appliedProj, err := RunSetup(SetupOptions{
+		Targets:    []string{"antigravity"},
+		Scope:      "project",
+		Apply:      true,
+		ProjectDir: project,
+		MingaBin:   mingaBin,
+	}, deps)
+	if err != nil {
+		t.Fatalf("apply project error: %v", err)
+	}
+	projConfig := filepath.Join(project, ".agents", "mcp_config.json")
+	if appliedProj.Harnesses[0].Target != projConfig || !appliedProj.Harnesses[0].Registered {
+		t.Fatalf("unexpected project apply result: %+v", appliedProj.Harnesses[0])
+	}
+	if !checkJSONRegistered(userConfig) || !checkJSONRegistered(projConfig) {
+		t.Fatal("expected minga registered in both user and project Antigravity configs")
+	}
+}
+
+func TestApplyJSONMergeEmptyAndInvalidFiles(t *testing.T) {
+	dir := t.TempDir()
+	emptyPath := filepath.Join(dir, "empty.json")
+	if err := os.WriteFile(emptyPath, []byte("   \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyJSONMerge(emptyPath, "/usr/local/bin/minga", 0o700); err != nil {
+		t.Fatalf("expected empty JSON file to merge cleanly, got: %v", err)
+	}
+	if !checkJSONRegistered(emptyPath) {
+		t.Fatal("expected minga registered in previously empty file")
+	}
+
+	badPath := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(badPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyJSONMerge(badPath, "/usr/local/bin/minga", 0o700); err == nil {
+		t.Fatal("expected malformed non-empty JSON file to fail")
+	}
+}
+
+func TestLookupPathWithFallbackFindsUserToolDirs(t *testing.T) {
+	home := t.TempDir()
+	localBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeClaude := filepath.Join(localBin, "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	found, err := lookupPathWithFallback(
+		"claude",
+		func(string) (string, error) { return "", errors.New("not found") },
+		func() (string, error) { return home, nil },
+		os.Stat,
+	)
+	if err != nil {
+		t.Fatalf("expected fallback lookup to succeed, got: %v", err)
+	}
+	if found != fakeClaude {
+		t.Fatalf("expected %s, got %s", fakeClaude, found)
+	}
+}

@@ -1,7 +1,7 @@
 defmodule MingaEditor.UI.Picker.Sources.McpSetup do
   @moduledoc """
   Async picker source for `:mcp-setup`, letting users connect external MCP harnesses
-  (Claude Code, Codex, pi, omp, Cursor, or `.mcp.json`) via `minga-mcp setup`.
+  (Claude Code, Codex, Antigravity, pi, omp, Cursor, or `.mcp.json`) via `minga-mcp setup`.
   """
 
   @behaviour MingaEditor.UI.Picker.Source

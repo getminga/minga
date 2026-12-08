@@ -94,7 +94,7 @@
 
         <section class="essay-section" id="with-your-harness">
           <h2>Keep your harness. Give it an editor.</h2>
-          <p>You do not have to give up Claude Code, Codex, pi, omp, or Cursor to use Minga. Those harnesses are good at driving models and shell loops, but they run outside your editor. They read what is on disk rather than the unsaved edits in your open buffer, they cannot see where your cursor or selection sits, they miss the warm diagnostics your language server already computed, and one-shot CLI runs cold-start each time and lose prompt-cache prefix reuse across turns.</p>
+          <p>You do not have to give up Claude Code, Codex, Antigravity, pi, omp, or Cursor to use Minga. Those harnesses are good at driving models and shell loops, but they run outside your editor. They read what is on disk rather than the unsaved edits in your open buffer, they cannot see where your cursor or selection sits, they miss the warm diagnostics your language server already computed, and one-shot CLI runs cold-start each time and lose prompt-cache prefix reuse across turns.</p>
           <p>Turn on Minga's local BEAM MCP server with <code>set :mcp_server, :read_only</code> (or <code>:sessions</code>) in <code>~/.config/minga/config.exs</code>, or pass <code>--mcp-server=read_only</code> at launch, and your existing harness connects to the editor you already have open. It exposes two tiers:</p>
           <ul>
             <li><strong>Read-only editor grounding (<code>:read_only</code>).</strong> Your harness gets <code>get_context</code> (active file, cursor, selection, open tabs and windows, workspace root, mode, and capabilities), workspace-pinned <code>read_buffer</code> (which reads unsaved dirty buffers while denying <code>.env*</code>, <code>*.pem</code>, <code>*.key</code>, <code>*.ppk</code>, SSH keys, and non-file buffers such as <code>*Agent*</code> or terminal buffers), lock-free warm <code>list_diagnostics</code> from your language server, <code>*Messages*</code> runtime logs via <code>get_messages</code>, and <code>open_location</code> to jump Minga straight to the file and line your harness is discussing.</li>
@@ -191,7 +191,7 @@
                 </tr>
                 <tr>
                   <td>Claude Code or Codex themselves</td>
-                  <td data-label="Minga today">Minga does not host the vendors' command-line agents inside its own UI, because it runs its own built-in agent. Instead, you can keep Claude Code, Codex, pi, omp, or Cursor running alongside Minga and connect them to your live buffers, diagnostics, and warm sessions with <code>minga mcp setup</code>.</td>
+                  <td data-label="Minga today">Minga does not host the vendors' command-line agents inside its own UI, because it runs its own built-in agent. Instead, you can keep Claude Code, Codex, Antigravity, pi, omp, or Cursor running alongside Minga and connect them to your live buffers, diagnostics, and warm sessions with <code>minga mcp setup</code>.</td>
                   <td data-label="Otherwise">Use Zed's Agent Client Protocol to host them inside one editor, or keep them in your terminal and pair them with Minga over MCP.</td>
                 </tr>
                 <tr>

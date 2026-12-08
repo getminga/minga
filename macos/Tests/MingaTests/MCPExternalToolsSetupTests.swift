@@ -1,10 +1,13 @@
 import Foundation
+import MingaProtocol
+import MingaUI
 import Testing
 
 @Suite("MCP external tools setup")
 struct MCPExternalToolsSetupTests {
-    @Test("decodes minga-mcp setup --json payload and selects detected user harnesses")
-    func decodesSetupReportAndSelectsHarnesses() throws {
+    @Test("decodes minga-mcp setup --json payload including Antigravity and filters by scope")
+    @MainActor
+    func decodesSetupReportAndFiltersHarnesses() async throws {
         let json = """
         {
           "ok": true,
@@ -27,7 +30,7 @@ struct MCPExternalToolsSetupTests {
               "kind": "cli",
               "detected": true,
               "cli_available": true,
-              "cli_path": "/usr/local/bin/claude",
+              "cli_path": "/opt/homebrew/bin/claude",
               "scopes": ["user", "project"],
               "selected_scope": "user",
               "target": "/Users/alice/.claude.json",
@@ -37,14 +40,27 @@ struct MCPExternalToolsSetupTests {
               "status": "planned"
             },
             {
+              "id": "antigravity",
+              "name": "Antigravity",
+              "kind": "json",
+              "detected": true,
+              "cli_available": false,
+              "scopes": ["user", "project"],
+              "selected_scope": "user",
+              "target": "/Users/alice/.gemini/config/mcp_config.json",
+              "registered": false,
+              "status": "planned"
+            },
+            {
               "id": "codex",
               "name": "Codex",
               "kind": "cli",
-              "detected": false,
+              "detected": true,
               "cli_available": false,
               "scopes": ["user"],
               "selected_scope": "user",
               "target": "/Users/alice/.codex/config.toml",
+              "command": "codex mcp add minga -- /Applications/Minga.app/Contents/Resources/bin/minga mcp",
               "registered": false,
               "status": "planned"
             },
@@ -64,69 +80,49 @@ struct MCPExternalToolsSetupTests {
         }
         """
 
-        let report = try JSONDecoder().decode(MCPSetupReport.self, from: Data(json.utf8))
-        #expect(report.ok)
-        #expect(!report.config.enabled)
-        #expect(report.config.mcpServer == "off")
-        #expect(report.harnesses.count == 3)
+        let runner = MCPSetupCommandRunner { _, _ in
+            (0, Data(json.utf8), Data())
+        }
+        let state = ExternalToolsSettingsState(
+            runner: runner,
+            resolveExecutable: { URL(fileURLWithPath: "/tmp/minga-mcp") }
+        )
 
-        let selectable = MCPExternalToolsCoordinator.selectableHarnesses(from: report)
-        #expect(selectable.map(\.id) == ["claude"])
+        await state.refresh()
+
+        #expect(state.errorMessage == nil)
+        #expect(state.displayedHarnesses.map(\.id) == ["claude", "antigravity", "codex"])
+        #expect(state.connectableDetectedIDs == ["claude", "antigravity"])
     }
 
-    @Test("formats apply results with mcp_server :off guidance when disabled")
-    func formatsResultMessageWithDisabledNotice() throws {
-        let json = """
-        {
-          "ok": false,
-          "applied": true,
-          "scope": "user",
-          "project_dir": "/tmp/project",
-          "minga_bin": "/Applications/Minga.app/Contents/Resources/bin/minga",
-          "config": {
-            "path": "/Users/alice/.config/minga/config.exs",
-            "exists": false,
-            "mcp_server": "off",
-            "configured": false,
-            "enabled": false,
-            "source": "default"
-          },
-          "harnesses": [
-            {
-              "id": "claude",
-              "name": "Claude Code",
-              "kind": "cli",
-              "detected": true,
-              "cli_available": true,
-              "scopes": ["user", "project"],
-              "selected_scope": "user",
-              "target": "/Users/alice/.claude.json",
-              "registered": true,
-              "status": "configured"
-            },
-            {
-              "id": "codex",
-              "name": "Codex",
-              "kind": "cli",
-              "detected": true,
-              "cli_available": false,
-              "scopes": ["user"],
-              "selected_scope": "user",
-              "target": "/Users/alice/.codex/config.toml",
-              "registered": false,
-              "status": "failed",
-              "error": "codex CLI not found on PATH"
-            }
-          ]
-        }
-        """
+    @Test("merges login shell PATH and standard macOS developer directories")
+    func mergesLoginShellAndStandardToolDirs() {
+        let merged = ShellEnvironmentPathResolver.mergedPATH(
+            currentPATH: "/usr/bin:/bin",
+            loginShellPATH: "/Users/alice/.asdf/shims:/usr/bin",
+            homeDirectory: "/Users/alice"
+        )
+        let components = merged.split(separator: ":").map(String.init)
+        #expect(components.first == "/Users/alice/.asdf/shims")
+        #expect(components.contains("/opt/homebrew/bin"))
+        #expect(components.contains("/Users/alice/.local/bin"))
+        #expect(components.filter { $0 == "/usr/bin" }.count == 1)
+    }
 
-        let report = try JSONDecoder().decode(MCPSetupReport.self, from: Data(json.utf8))
-        let formatted = MCPExternalToolsCoordinator.formatResultMessage(report: report)
-        #expect(formatted.title == "External Tools Partially Connected")
-        #expect(formatted.body.contains("Claude Code"))
-        #expect(formatted.body.contains("codex CLI not found on PATH"))
-        #expect(formatted.body.contains("set :mcp_server, :read_only"))
+    @Test("abbreviates home directory in displayed config paths")
+    func abbreviatesHomePath() {
+        #expect(
+            MCPBridgeLocator.abbreviateHome(
+                "/Users/alice/.gemini/config/mcp_config.json",
+                homeDirectory: "/Users/alice"
+            ) == "~/.gemini/config/mcp_config.json"
+        )
+        #expect(
+            MCPBridgeLocator.abbreviateHome(
+                "/tmp/project/.mcp.json",
+                homeDirectory: "/Users/alice"
+            ) == "/tmp/project/.mcp.json"
+        )
     }
 
     @Test("locates bundled minga-mcp before PATH fallback")
@@ -169,5 +165,18 @@ struct MCPExternalToolsSetupTests {
                 targets: ["bogus"]
             )
         }
+    }
+
+    @Test("SettingsState applies mcp_server option updates from ConfigState")
+    @MainActor
+    func appliesMCPServerSetting() {
+        let state = SettingsState()
+        let configState = Wire.ConfigState(
+            options: ["mcp_server": .atom("sessions")],
+            themePreviews: [],
+            keybindings: []
+        )
+        state.apply(configState: configState)
+        #expect(state.mcpServerMode == .sessions)
     }
 }

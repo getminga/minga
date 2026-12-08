@@ -196,10 +196,10 @@
           <p>External CLI harnesses spawn one MCP stdio process per session. Booting a full BEAM VM for each client would add seconds of startup lag and waste memory, so Minga splits the job in two: a lightweight Go stdio bridge (<code>minga-mcp</code>) handles client startup in milliseconds, while the long-lived BEAM editor owns the socket, permissions, and state.</p>
 
           <figure class="away-figure">
-            <div class="away-row" role="img" aria-label="An external harness such as Claude Code, Codex, or Cursor speaks MCP over stdio to minga-mcp, which connects over an authenticated, inode-pinned AF_UNIX socket to MingaEditor.MCP.Supervisor inside Minga.">
+            <div class="away-row" role="img" aria-label="An external harness such as Claude Code, Codex, Antigravity, or Cursor speaks MCP over stdio to minga-mcp, which connects over an authenticated, inode-pinned AF_UNIX socket to MingaEditor.MCP.Supervisor inside Minga.">
               <div class="away-box">
                 <span class="away-where">External harness · minga-mcp</span>
-                <span class="away-what">Claude Code, Codex, pi, omp, or Cursor over stdio</span>
+                <span class="away-what">Claude Code, Codex, Antigravity, pi, omp, or Cursor over stdio</span>
               </div>
               <div class="away-link">AF_UNIX · 0o600 socket · inode-pinned</div>
               <div class="away-box away-remote">

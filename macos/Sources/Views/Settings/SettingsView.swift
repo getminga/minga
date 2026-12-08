@@ -19,24 +19,34 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        TabView {
+        @Bindable var bindableState = state
+        TabView(selection: $bindableState.selectedTab) {
             AppearanceSettingsView(state: state, onOpenFontPanel: state.openFontPanel)
                 .tabItem {
                     Label("Appearance", systemImage: "paintpalette")
                 }
+                .tag(SettingsTab.appearance)
 
             EditorSettingsView(state: state)
                 .tabItem {
                     Label("Editor", systemImage: "chevron.left.forwardslash.chevron.right")
                 }
+                .tag(SettingsTab.editor)
 
             KeybindingsSettingsView(state: state, sendAction: keybindingsAction)
                 .tabItem {
                     Label("Keybindings", systemImage: "keyboard")
                 }
+                .tag(SettingsTab.keybindings)
+
+            ExternalToolsSettingsView(state: state)
+                .tabItem {
+                    Label("External Tools", systemImage: "cable.connector")
+                }
+                .tag(SettingsTab.externalTools)
         }
         .tabViewStyle(.automatic)
-        .frame(minWidth: 520, minHeight: 360)
+        .frame(minWidth: 560, minHeight: 440)
         .background(WindowIdentifierSetter(identifier: "MingaSettingsWindow"))
         .onAppear {
             state.query(using: settingsStateAction)
