@@ -237,7 +237,8 @@ defmodule Minga.Test.GUIWindowDecoder do
          remaining,
          acc
        ) do
-    {spans, rest} = decode_spans(rest, span_count, [])
+    {spans, <<object_count::16, rest::binary>>} = decode_spans(rest, span_count, [])
+    {inline_objects, rest} = decode_inline_objects(rest, object_count, [])
 
     row = %{
       row_type: decode_row_type(row_type),
@@ -246,7 +247,8 @@ defmodule Minga.Test.GUIWindowDecoder do
       content_hash: content_hash,
       source_lines: source_lines,
       text: text,
-      spans: spans
+      spans: spans,
+      inline_objects: inline_objects
     }
 
     decode_rows(rest, remaining - 1, [row | acc])
@@ -280,6 +282,32 @@ defmodule Minga.Test.GUIWindowDecoder do
 
     decode_spans(rest, remaining - 1, [span | acc])
   end
+
+  # ── Inline objects ───────────────────────────────────────────────────────
+
+  defp decode_inline_objects(rest, 0, acc), do: {Enum.reverse(acc), rest}
+
+  defp decode_inline_objects(
+         <<start_col::16, end_col::16, kind::8, object_id::32, label_len::16,
+           label::binary-size(label_len), spoken_len::16, spoken::binary-size(spoken_len),
+           rest::binary>>,
+         remaining,
+         acc
+       ) do
+    object = %{
+      start_col: start_col,
+      end_col: end_col,
+      kind: decode_inline_object_kind(kind),
+      object_id: object_id,
+      label: label,
+      accessibility_label: spoken
+    }
+
+    decode_inline_objects(rest, remaining - 1, [object | acc])
+  end
+
+  defp decode_inline_object_kind(1), do: :image
+  defp decode_inline_object_kind(other), do: {:unknown, other}
 
   # ── Selection ────────────────────────────────────────────────────────────
 

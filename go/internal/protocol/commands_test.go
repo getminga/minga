@@ -212,6 +212,7 @@ func TestDecodeWindowContentRows(t *testing.T) {
 		1,
 		2,
 		0,
+		0, 0,
 	}
 	rowsPayload := append([]byte{0, 0, 0, 1}, row...)
 	headerPayload := []byte{0, 7, 0x02, 0, 3, 0, 4, 1, 0, 0, 0, 0, 0, 11}

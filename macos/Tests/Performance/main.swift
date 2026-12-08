@@ -89,7 +89,8 @@ private func encodeRowsDelta(_ row: GUIVisualRow) -> Data {
     let text = Data(row.text.utf8)
     appendU32(UInt32(text.count), to: &rowBody)
     rowBody.append(text)
-    appendU16(0, to: &rowBody)
+    appendU16(0, to: &rowBody) // spans
+    appendU16(0, to: &rowBody) // inline objects
 
     var splices = Data()
     appendU32(UInt32(fixtureRows), to: &splices)

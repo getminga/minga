@@ -207,7 +207,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_diagnostics_drawer: 0xB3,
       gui_output_drawer: 0xB4,
       gui_quickfix_drawer: 0xB5,
-      gui_task_review: 0xB6
+      gui_task_review: 0xB6,
+      gui_drop_result: 0xB7
     )
   end
 
@@ -228,6 +229,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       git_open_file: 0x1E,
       space_leader_gesture: 0x82,
       text_commit: 0x83,
+      drop_files: 0x84,
+      inline_object_action: 0x85,
       find_pasteboard_search: 0x24,
       file_tree_edit_confirm: 0x2D,
       file_tree_edit_cancel: 0x2E,

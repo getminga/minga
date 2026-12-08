@@ -114,7 +114,7 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
 
       # Encode a full window to get a valid binary, then extract span bytes.
       # The row wire format is: row_type(1) + row_id(8) + buf_line(4) + content_hash(4) +
-      # source_lines(4) + text_len(4) + text(N) + span_count(2) + spans.
+      # source_lines(4) + text_len(4) + text(N) + span_count(2) + spans + inline_object_count(2) + objects.
       # For "hello" (5 bytes): 1 + 8 + 4 + 4 + 4 + 4 + 5 + 2 = 32 bytes before spans.
       window = minimal_render_window(rows: [row])
       binary = WindowEncoder.encode_window_content(window)
@@ -129,7 +129,9 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
       text_len = byte_size(text)
       prefix_size = 1 + 8 + 4 + 4 + 4 + 4 + text_len + 2
 
+      # The row ends with inline_object_count(2), zero here.
       <<_row_prefix::binary-size(^prefix_size), span_binary::binary>> = row_binary
+      span_binary = binary_part(span_binary, 0, byte_size(span_binary) - 2)
       actual_span_size = byte_size(span_binary)
 
       assert actual_span_size == schema_span_size,
@@ -168,7 +170,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
 
       <<_prefix::binary-size(^prefix_size), span_binary::binary>> = rows_payload
 
-      assert <<0x01, 0x02, 0x03, 0x04, 0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33, 0x07, 3, 2>> =
+      # The span is followed by the row's inline_object_count(2), zero here.
+      assert <<0x01, 0x02, 0x03, 0x04, 0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33, 0x07, 3, 2, 0::16>> =
                span_binary
     end
   end
