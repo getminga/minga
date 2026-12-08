@@ -14,10 +14,27 @@ defmodule Minga.Test.RemoteAgentRuntime do
       Keyword.get(opts, :db_dir, Path.join(System.tmp_dir!(), "minga-remote-agent-runtime"))
 
     File.mkdir_p!(db_dir)
+    {:ok, events} = Registry.start_link(keys: :duplicate, name: Minga.Events.default_registry())
+    {:ok, buffer_registry} = Registry.start_link(keys: :unique, name: Minga.Buffer.Registry)
     {:ok, options} = Minga.Config.Options.start_link([])
+    {:ok, cleanup} = Minga.Extension.ContributionCleanup.start_link([])
+    {:ok, provider_registry} = MingaAgent.ProviderRegistry.start_link([])
+    {:ok, native_pack} = MingaAgent.ProviderPacks.Native.start_link([])
     {:ok, supervisor} = MingaAgent.Supervisor.start_link([])
     {:ok, manager} = MingaAgent.SessionManager.start_link([])
     {:ok, event_log} = MingaAgent.EventLog.start_link(db_dir: db_dir)
-    {:ok, %{options: options, supervisor: supervisor, manager: manager, event_log: event_log}}
+
+    {:ok,
+     %{
+       events: events,
+       buffer_registry: buffer_registry,
+       options: options,
+       cleanup: cleanup,
+       provider_registry: provider_registry,
+       native_pack: native_pack,
+       supervisor: supervisor,
+       manager: manager,
+       event_log: event_log
+     }}
   end
 end
