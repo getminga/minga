@@ -83,17 +83,22 @@ defmodule MingaEditor.Agent.MCPSessions do
               session_id: session_id(),
               turn_handle: turn_handle(),
               waiter_ref: reference(),
-              waiter_pid: pid(),
-              waiter_monitor: reference()
+              waiter_pid: pid() | nil,
+              waiter_monitor: reference() | nil
             }
           | %{
               kind: :clear,
               request_id: :gen_server.request_id(),
               session_id: session_id(),
               waiter_ref: reference(),
-              waiter_pid: pid(),
-              waiter_monitor: reference()
+              waiter_pid: pid() | nil,
+              waiter_monitor: reference() | nil
             }
+
+  @type monitor_target ::
+          {:turn_waiter, reference()}
+          | {:start_waiter, reference()}
+          | {:pending_request, reference()}
 
   @type t :: %__MODULE__{
           sessions: %{session_id() => session_entry()},
@@ -103,7 +108,8 @@ defmodule MingaEditor.Agent.MCPSessions do
           settled_turns: :queue.queue(turn_handle()) | nil,
           turn_waiters: %{reference() => turn_waiter()},
           start_waiters: %{reference() => start_waiter()},
-          pending_requests: %{reference() => pending_request()}
+          pending_requests: %{reference() => pending_request()},
+          by_monitor: %{reference() => monitor_target()}
         }
 
   defstruct sessions: %{},
@@ -113,7 +119,8 @@ defmodule MingaEditor.Agent.MCPSessions do
             settled_turns: nil,
             turn_waiters: %{},
             start_waiters: %{},
-            pending_requests: %{}
+            pending_requests: %{},
+            by_monitor: %{}
 
   @doc "Maximum concurrent MCP-owned sessions permitted per editor generation."
   @spec max_sessions() :: pos_integer()
@@ -166,7 +173,8 @@ defmodule MingaEditor.Agent.MCPSessions do
     %{
       mcp
       | sessions: Map.put(mcp.sessions, session_id, entry),
-        start_waiters: Map.put(mcp.start_waiters, waiter.ref, waiter)
+        start_waiters: Map.put(mcp.start_waiters, waiter.ref, waiter),
+        by_monitor: Map.put(mcp.by_monitor, waiter.monitor, {:start_waiter, waiter.ref})
     }
   end
 
@@ -185,13 +193,15 @@ defmodule MingaEditor.Agent.MCPSessions do
             thinking: thinking || entry.thinking
         }
 
-        {waiter, start_waiters} = pop_start_waiter_for_session(mcp.start_waiters, session_id)
+        {waiter, start_waiters, by_monitor} =
+          pop_start_waiter_for_session(mcp.start_waiters, mcp.by_monitor, session_id)
 
         next = %{
           mcp
           | sessions: Map.put(mcp.sessions, session_id, updated),
             by_pid: Map.put(mcp.by_pid, pid, session_id),
-            start_waiters: start_waiters
+            start_waiters: start_waiters,
+            by_monitor: by_monitor
         }
 
         {next, waiter, updated}
@@ -228,8 +238,16 @@ defmodule MingaEditor.Agent.MCPSessions do
   @doc "Marks a starting session failed and pops its start waiter if present."
   @spec fail_start(t(), session_id()) :: {t(), start_waiter() | nil}
   def fail_start(%__MODULE__{} = mcp, session_id) do
-    {waiter, start_waiters} = pop_start_waiter_for_session(mcp.start_waiters, session_id)
-    next = %{mcp | sessions: Map.delete(mcp.sessions, session_id), start_waiters: start_waiters}
+    {waiter, start_waiters, by_monitor} =
+      pop_start_waiter_for_session(mcp.start_waiters, mcp.by_monitor, session_id)
+
+    next = %{
+      mcp
+      | sessions: Map.delete(mcp.sessions, session_id),
+        start_waiters: start_waiters,
+        by_monitor: by_monitor
+    }
+
     {next, waiter}
   end
 
@@ -237,7 +255,8 @@ defmodule MingaEditor.Agent.MCPSessions do
   @spec pop_start_waiter(t(), reference()) :: {start_waiter() | nil, t()}
   def pop_start_waiter(%__MODULE__{} = mcp, ref) do
     {waiter, start_waiters} = Map.pop(mcp.start_waiters, ref)
-    {waiter, %{mcp | start_waiters: start_waiters}}
+    by_monitor = delete_waiter_monitor(mcp.by_monitor, waiter)
+    {waiter, %{mcp | start_waiters: start_waiters, by_monitor: by_monitor}}
   end
 
   @doc "Fetches an MCP session entry by ID."
@@ -368,7 +387,12 @@ defmodule MingaEditor.Agent.MCPSessions do
     if map_size(waiters) >= @max_waiters do
       {:error, :waiter_capacity}
     else
-      {:ok, %{mcp | turn_waiters: Map.put(mcp.turn_waiters, waiter.ref, waiter)}}
+      {:ok,
+       %{
+         mcp
+         | turn_waiters: Map.put(mcp.turn_waiters, waiter.ref, waiter),
+           by_monitor: Map.put(mcp.by_monitor, waiter.monitor, {:turn_waiter, waiter.ref})
+       }}
     end
   end
 
@@ -376,7 +400,8 @@ defmodule MingaEditor.Agent.MCPSessions do
   @spec pop_turn_waiter(t(), reference()) :: {turn_waiter() | nil, t()}
   def pop_turn_waiter(%__MODULE__{} = mcp, ref) do
     {waiter, turn_waiters} = Map.pop(mcp.turn_waiters, ref)
-    {waiter, %{mcp | turn_waiters: turn_waiters}}
+    by_monitor = delete_waiter_monitor(mcp.by_monitor, waiter)
+    {waiter, %{mcp | turn_waiters: turn_waiters, by_monitor: by_monitor}}
   end
 
   @doc "Removes and returns all turn waiters watching `turn_handle`."
@@ -385,19 +410,49 @@ defmodule MingaEditor.Agent.MCPSessions do
     {matching, kept} =
       Enum.split_with(waiters, fn {_ref, waiter} -> waiter.turn_handle == turn_handle end)
 
-    {Enum.map(matching, &elem(&1, 1)), %{mcp | turn_waiters: Map.new(kept)}}
+    matched = Enum.map(matching, &elem(&1, 1))
+    by_monitor = Map.drop(mcp.by_monitor, Enum.map(matched, & &1.monitor))
+    {matched, %{mcp | turn_waiters: Map.new(kept), by_monitor: by_monitor}}
+  end
+
+  @doc "Returns true when a `cancel_turn` request is currently in flight for `turn_handle`."
+  @spec cancelling?(t(), turn_handle()) :: boolean()
+  def cancelling?(%__MODULE__{pending_requests: pending}, turn_handle) do
+    Enum.any?(pending, fn {_key, req} ->
+      req.kind == :cancel and req.turn_handle == turn_handle
+    end)
   end
 
   @doc "Tracks an in-flight async `Session` GenServer request."
   @spec put_pending_request(t(), reference(), pending_request()) :: t()
   def put_pending_request(%__MODULE__{} = mcp, key, request) do
-    %{mcp | pending_requests: Map.put(mcp.pending_requests, key, request)}
+    by_monitor =
+      case Map.get(request, :waiter_monitor) do
+        monitor when is_reference(monitor) ->
+          Map.put(mcp.by_monitor, monitor, {:pending_request, key})
+
+        _other ->
+          mcp.by_monitor
+      end
+
+    %{mcp | pending_requests: Map.put(mcp.pending_requests, key, request), by_monitor: by_monitor}
   end
 
   @doc "Removes a tracked async request."
   @spec delete_pending_request(t(), reference()) :: t()
   def delete_pending_request(%__MODULE__{} = mcp, key) do
-    %{mcp | pending_requests: Map.delete(mcp.pending_requests, key)}
+    {removed, pending} = Map.pop(mcp.pending_requests, key)
+
+    by_monitor =
+      case removed do
+        %{waiter_monitor: monitor} when is_reference(monitor) ->
+          Map.delete(mcp.by_monitor, monitor)
+
+        _other ->
+          mcp.by_monitor
+      end
+
+    %{mcp | pending_requests: pending, by_monitor: by_monitor}
   end
 
   @doc "Removes an MCP session (e.g. on close or stop) and settles its active turn if any."
@@ -410,7 +465,17 @@ defmodule MingaEditor.Agent.MCPSessions do
 
       {entry, sessions} ->
         by_pid = if entry.pid, do: Map.delete(mcp.by_pid, entry.pid), else: mcp.by_pid
-        mcp = %{mcp | sessions: sessions, by_pid: by_pid}
+
+        {_waiter, start_waiters, by_monitor} =
+          pop_start_waiter_for_session(mcp.start_waiters, mcp.by_monitor, session_id)
+
+        mcp = %{
+          mcp
+          | sessions: sessions,
+            by_pid: by_pid,
+            start_waiters: start_waiters,
+            by_monitor: by_monitor
+        }
 
         {mcp, settled_turn, waiters} =
           if entry.active_turn do
@@ -423,18 +488,42 @@ defmodule MingaEditor.Agent.MCPSessions do
     end
   end
 
-  @doc "Cleans up waiters or sessions when a monitored process goes down."
+  @doc "Cleans up waiters or pending caller monitors when a monitored process goes down."
   @spec handle_monitor_down(t(), reference(), pid()) ::
-          {:turn_waiter, t()} | {:start_waiter, t()} | :unrelated
-  def handle_monitor_down(%__MODULE__{} = mcp, ref, pid) do
-    cond do
-      match?(%{pid: ^pid, monitor: ^ref}, Map.get(mcp.turn_waiters, ref)) ->
-        {:turn_waiter, %{mcp | turn_waiters: Map.delete(mcp.turn_waiters, ref)}}
+          {:turn_waiter, t()} | {:start_waiter, t()} | {:pending_waiter, t()} | :unrelated
+  def handle_monitor_down(%__MODULE__{} = mcp, monitor_ref, pid) do
+    case Map.pop(mcp.by_monitor, monitor_ref) do
+      {{:turn_waiter, waiter_ref}, by_monitor} ->
+        case Map.pop(mcp.turn_waiters, waiter_ref) do
+          {%{pid: ^pid}, turn_waiters} ->
+            {:turn_waiter, %{mcp | turn_waiters: turn_waiters, by_monitor: by_monitor}}
 
-      match?(%{pid: ^pid, monitor: ^ref}, Map.get(mcp.start_waiters, ref)) ->
-        {:start_waiter, %{mcp | start_waiters: Map.delete(mcp.start_waiters, ref)}}
+          _other ->
+            :unrelated
+        end
 
-      true ->
+      {{:start_waiter, waiter_ref}, by_monitor} ->
+        case Map.pop(mcp.start_waiters, waiter_ref) do
+          {%{pid: ^pid}, start_waiters} ->
+            {:start_waiter, %{mcp | start_waiters: start_waiters, by_monitor: by_monitor}}
+
+          _other ->
+            :unrelated
+        end
+
+      {{:pending_request, req_key}, by_monitor} ->
+        pending =
+          case Map.fetch(mcp.pending_requests, req_key) do
+            {:ok, %{waiter_pid: ^pid} = req} ->
+              Map.put(mcp.pending_requests, req_key, %{req | waiter_pid: nil, waiter_monitor: nil})
+
+            _other ->
+              mcp.pending_requests
+          end
+
+        {:pending_waiter, %{mcp | pending_requests: pending, by_monitor: by_monitor}}
+
+      {nil, _by_monitor} ->
         :unrelated
     end
   end
@@ -645,14 +734,29 @@ defmodule MingaEditor.Agent.MCPSessions do
     end
   end
 
-  @spec pop_start_waiter_for_session(%{reference() => start_waiter()}, session_id()) ::
-          {start_waiter() | nil, %{reference() => start_waiter()}}
-  defp pop_start_waiter_for_session(waiters, session_id) do
+  @spec pop_start_waiter_for_session(
+          %{reference() => start_waiter()},
+          %{reference() => monitor_target()},
+          session_id()
+        ) ::
+          {start_waiter() | nil, %{reference() => start_waiter()},
+           %{reference() => monitor_target()}}
+  defp pop_start_waiter_for_session(waiters, by_monitor, session_id) do
     case Enum.find(waiters, fn {_ref, waiter} -> waiter.session_id == session_id end) do
-      {ref, waiter} -> {waiter, Map.delete(waiters, ref)}
-      nil -> {nil, waiters}
+      {ref, waiter} ->
+        {waiter, Map.delete(waiters, ref), Map.delete(by_monitor, waiter.monitor)}
+
+      nil ->
+        {nil, waiters, by_monitor}
     end
   end
+
+  @spec delete_waiter_monitor(%{reference() => monitor_target()}, %{monitor: reference()} | nil) ::
+          %{reference() => monitor_target()}
+  defp delete_waiter_monitor(by_monitor, %{monitor: monitor}) when is_reference(monitor),
+    do: Map.delete(by_monitor, monitor)
+
+  defp delete_waiter_monitor(by_monitor, _waiter), do: by_monitor
 
   @spec submission_digest(session_id(), String.t()) :: binary()
   defp submission_digest(session_id, prompt) do

@@ -10,6 +10,8 @@ defmodule MingaEditor.MCP.SessionsTest do
   alias MingaAgent.SessionManager
   alias MingaAgent.Tool.Output
   alias MingaAgent.TurnUsage
+  alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.Test.NativeProviderFixture
   alias MingaEditor.Agent.MCPSessions
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.TaskWorkflow
@@ -862,6 +864,237 @@ defmodule MingaEditor.MCP.SessionsTest do
 
       :gen_tcp.close(sock)
     end
+
+    test "cleans up turn waiter and monitor index when a waiting socket closes mid-turn", ctx do
+      script = [
+        {:event, %Event.AgentStart{}},
+        {:event, %Event.TextDelta{delta: "Working..."}},
+        :wait_for_continue,
+        {:event, %Event.AgentEnd{}}
+      ]
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: ScriptedProvider,
+          agent_provider_opts: ScriptedProvider.scripts([script])
+        )
+
+      {sock1, %{"ok" => true}} = connect_and_hello(info)
+      {sock2, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock1, "w-start", "start_session", %{})
+
+      assert %{"ok" => true, "result" => %{"turn_handle" => turn_handle}} =
+               call_tool(sock1, "w-prompt", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Long wait",
+                 "submission_id" => uuid(50),
+                 "wait_ms" => 0
+               })
+
+      assert_receive {:scripted_provider_prompt, _provider, "Long wait"}, @wait_timeout
+
+      # Block sock2 inside read_turn(wait_ms: 5_000), confirm waiter registered, then close sock2.
+      send_frame(sock2, %{
+        "version" => 1,
+        "id" => "w-read",
+        "type" => "tool_call",
+        "tool" => "read_turn",
+        "arguments" => %{"turn_handle" => turn_handle, "wait_ms" => 5_000}
+      })
+
+      wait_until_waiters(editor, 1)
+      assert map_size(:sys.get_state(editor).agent_connection.mcp_sessions.by_monitor) == 1
+
+      :gen_tcp.close(sock2)
+      wait_until_exact_waiters(editor, 0)
+      assert :sys.get_state(editor).agent_connection.mcp_sessions.by_monitor == %{}
+
+      assert %{"ok" => true, "result" => %{"cancelled" => true, "state" => "cancelled"}} =
+               call_tool(sock1, "w-cancel", "cancel_turn", %{"session_id" => session_id})
+
+      :gen_tcp.close(sock1)
+    end
+  end
+
+  describe "async prefix admission and cancelling while starting" do
+    test "completes async prefix admission without crashing MingaEditor on {:sent, target}",
+         ctx do
+      uncounted_rule = "A rule nobody has counted yet"
+      File.write!(Path.join(ctx.workspace, "AGENTS.md"), "Initial rule.\n")
+      owner = self()
+
+      counter = fn texts, candidates, _tools, _reserve ->
+        held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
+        if held?, do: send(owner, {:counting, self()})
+
+        counts =
+          for candidate <- candidates do
+            candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+          end
+
+        receive do
+          :count -> {:ok, %{counts: counts, context: 4_096}}
+          {:fail, reason} -> {:error, reason}
+        after
+          if(held?, do: :infinity, else: 0) -> {:ok, %{counts: counts, context: 4_096}}
+        end
+      end
+
+      llm_client = fn _model, _messages, _opts ->
+        NativeProviderFixture.build_stream_response([
+          ReqLLM.StreamChunk.text("Admitted response.")
+        ])
+      end
+
+      Options.set(ctx.options, :agent_model, "apple:system")
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            mcp_enabled?: false,
+            apple_counter: counter,
+            llm_client: llm_client,
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            model_resolver_opts:
+              ModelSelectionFixture.resolver_opts()
+              |> Keyword.delete(:credential_snapshot)
+              |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+          ]
+        )
+
+      {sock, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock, "adm-start", "start_session", %{"model" => "apple:system"})
+
+      # Dirty AGENTS.md so the next prompt hits {:pending, token} async admission.
+      File.write!(
+        Path.join(ctx.workspace, "AGENTS.md"),
+        "#{uncounted_rule}, #{System.unique_integer([:positive])}.\n"
+      )
+
+      send_frame(sock, %{
+        "version" => 1,
+        "id" => "adm-prompt",
+        "type" => "tool_call",
+        "tool" => "send_prompt",
+        "arguments" => %{
+          "session_id" => session_id,
+          "prompt" => "Hello async admission",
+          "submission_id" => uuid(60),
+          "wait_ms" => 5_000
+        }
+      })
+
+      assert_receive {:counting, counter_pid}, @wait_timeout
+      send(counter_pid, :count)
+
+      assert %{"ok" => true, "id" => "adm-prompt", "result" => receipt} = recv_frame(sock)
+      assert receipt["state"] == "done"
+      assert receipt["result"] == "Admitted response."
+      assert Process.alive?(editor)
+
+      :gen_tcp.close(sock)
+    end
+
+    test "cancelling a turn while :starting in async admission settles turn as :cancelled", ctx do
+      uncounted_rule = "A rule held for cancel"
+      File.write!(Path.join(ctx.workspace, "AGENTS.md"), "Initial rule.\n")
+      owner = self()
+
+      counter = fn texts, candidates, _tools, _reserve ->
+        held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
+        if held?, do: send(owner, {:counting, self()})
+
+        counts =
+          for candidate <- candidates do
+            candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+          end
+
+        receive do
+          :count -> {:ok, %{counts: counts, context: 4_096}}
+        after
+          if(held?, do: :infinity, else: 0) -> {:ok, %{counts: counts, context: 4_096}}
+        end
+      end
+
+      silent_llm = fn _model, _messages, _opts ->
+        NativeProviderFixture.build_stream_response([ReqLLM.StreamChunk.text("Unused")])
+      end
+
+      Options.set(ctx.options, :agent_model, "apple:system")
+
+      %{editor: editor, info: info} =
+        start_mcp_generation!(ctx,
+          mode: :sessions,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            mcp_enabled?: false,
+            apple_counter: counter,
+            llm_client: silent_llm,
+            credential_opts: [credentials_reader: fn _path -> {:ok, %{}} end, env: %{}],
+            model_resolver_opts:
+              ModelSelectionFixture.resolver_opts()
+              |> Keyword.delete(:credential_snapshot)
+              |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+          ]
+        )
+
+      {sock1, %{"ok" => true}} = connect_and_hello(info)
+      {sock2, %{"ok" => true}} = connect_and_hello(info)
+
+      assert %{"ok" => true, "result" => %{"session_id" => session_id}} =
+               call_tool(sock1, "cs-start", "start_session", %{"model" => "apple:system"})
+
+      File.write!(
+        Path.join(ctx.workspace, "AGENTS.md"),
+        "#{uncounted_rule}, #{System.unique_integer([:positive])}.\n"
+      )
+
+      assert %{"ok" => true, "result" => starting_receipt} =
+               call_tool(sock1, "cs-prompt", "send_prompt", %{
+                 "session_id" => session_id,
+                 "prompt" => "Cancel while admitting",
+                 "submission_id" => uuid(61),
+                 "wait_ms" => 0
+               })
+
+      assert_receive {:counting, _counter_pid}, @wait_timeout
+      assert starting_receipt["state"] == "starting"
+      turn_handle = starting_receipt["turn_handle"]
+
+      send_frame(sock1, %{
+        "version" => 1,
+        "id" => "cs-read",
+        "type" => "tool_call",
+        "tool" => "read_turn",
+        "arguments" => %{"turn_handle" => turn_handle, "wait_ms" => 5_000}
+      })
+
+      wait_until_waiters(editor, 1)
+
+      assert %{"ok" => true, "result" => %{"cancelled" => true, "state" => "cancelled"}} =
+               call_tool(sock2, "cs-cancel", "cancel_turn", %{"session_id" => session_id})
+
+      assert %{"ok" => true, "id" => "cs-read", "result" => cancelled_receipt} = recv_frame(sock1)
+      assert cancelled_receipt["state"] == "cancelled"
+
+      assert %{"ok" => true, "result" => reread} =
+               call_tool(sock1, "cs-reread", "read_turn", %{
+                 "turn_handle" => turn_handle,
+                 "wait_ms" => 0
+               })
+
+      assert reread["state"] == "cancelled"
+
+      :gen_tcp.close(sock1)
+      :gen_tcp.close(sock2)
+    end
   end
 
   defp wait_until_waiters(editor, count, attempts \\ 200)
@@ -876,6 +1109,24 @@ defmodule MingaEditor.MCP.SessionsTest do
       receive do
       after
         5 -> wait_until_waiters(editor, count, attempts - 1)
+      end
+    end
+  end
+
+  defp wait_until_exact_waiters(editor, count, attempts \\ 200)
+
+  defp wait_until_exact_waiters(_editor, count, 0),
+    do: flunk("Timed out waiting for exact #{count} waiters")
+
+  defp wait_until_exact_waiters(editor, count, attempts) do
+    state = :sys.get_state(editor)
+
+    if MCPSessions.waiter_count(state.agent_connection.mcp_sessions) == count do
+      :ok
+    else
+      receive do
+      after
+        5 -> wait_until_exact_waiters(editor, count, attempts - 1)
       end
     end
   end

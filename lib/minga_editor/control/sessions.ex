@@ -7,9 +7,7 @@ defmodule MingaEditor.Control.Sessions do
 
   alias MingaAgent.ModelSelection
   alias MingaAgent.Session
-  alias MingaAgent.ModelSelection
   alias MingaAgent.Session.ConnectionSnapshot
-  alias MingaAgent.ModelSelection
   alias MingaAgent.Session.TaskTurn
   alias MingaEditor.Agent.MCPSessions
   alias MingaEditor.Agent.Tasks
@@ -470,6 +468,9 @@ defmodule MingaEditor.Control.Sessions do
       {:start_waiter, next_mcp} ->
         {:handled, EditorState.put_mcp_sessions(state, next_mcp)}
 
+      {:pending_waiter, next_mcp} ->
+        {:handled, EditorState.put_mcp_sessions(state, next_mcp)}
+
       :unrelated ->
         handle_session_or_request_down(state, mcp, ref, pid, reason)
     end
@@ -750,19 +751,11 @@ defmodule MingaEditor.Control.Sessions do
       {:reply, :ok} ->
         state
 
+      {:reply, {:sent, _queue_target}} ->
+        state
+
       {:reply, {:error, reason}} ->
-        Minga.Log.warning(:agent, "[MCP.Sessions] prompt refused: #{inspect(reason)}")
-        now_ms = System.monotonic_time(:millisecond)
-        message = prompt_failure_message(reason)
-
-        {mcp, settled, waiters} =
-          MCPSessions.settle_turn_status(mcp, turn_handle, :failed, message, now_ms)
-
-        if settled do
-          notify_turn_waiters(waiters, settled, state.agent_connection.tasks, now_ms)
-        end
-
-        EditorState.put_mcp_sessions(state, mcp)
+        settle_prompt_error(state, mcp, turn_handle, reason)
 
       {:error, _exit_reason} ->
         now_ms = System.monotonic_time(:millisecond)
@@ -790,7 +783,7 @@ defmodule MingaEditor.Control.Sessions do
          %{kind: :cancel, session_id: session_id, turn_handle: turn_handle} = req,
          reply
        ) do
-    Process.demonitor(req.waiter_monitor, [:flush])
+    if is_reference(req.waiter_monitor), do: Process.demonitor(req.waiter_monitor, [:flush])
     mcp = MCPSessions.delete_pending_request(state.agent_connection.mcp_sessions, key)
     now_ms = System.monotonic_time(:millisecond)
 
@@ -803,17 +796,12 @@ defmodule MingaEditor.Control.Sessions do
           notify_turn_waiters(waiters, settled, state.agent_connection.tasks, now_ms)
         end
 
-        send(
-          req.waiter_pid,
-          {:mcp_cancel_ready, req.waiter_ref,
-           {:ok,
-            %{
-              "session_id" => session_id,
-              "cancelled" => true,
-              "turn_handle" => turn_handle,
-              "state" => "cancelled"
-            }}}
-        )
+        notify_cancel_caller(req.waiter_pid, req.waiter_ref, %{
+          "session_id" => session_id,
+          "cancelled" => true,
+          "turn_handle" => turn_handle,
+          "state" => "cancelled"
+        })
 
         EditorState.put_mcp_sessions(state, mcp)
 
@@ -828,17 +816,12 @@ defmodule MingaEditor.Control.Sessions do
           notify_turn_waiters(waiters, settled, state.agent_connection.tasks, now_ms)
         end
 
-        send(
-          req.waiter_pid,
-          {:mcp_cancel_ready, req.waiter_ref,
-           {:ok,
-            %{
-              "session_id" => session_id,
-              "cancelled" => true,
-              "turn_handle" => turn_handle,
-              "state" => "cancelled"
-            }}}
-        )
+        notify_cancel_caller(req.waiter_pid, req.waiter_ref, %{
+          "session_id" => session_id,
+          "cancelled" => true,
+          "turn_handle" => turn_handle,
+          "state" => "cancelled"
+        })
 
         EditorState.put_mcp_sessions(state, mcp)
     end
@@ -850,7 +833,7 @@ defmodule MingaEditor.Control.Sessions do
          %{kind: :clear, session_id: session_id} = req,
          reply
        ) do
-    Process.demonitor(req.waiter_monitor, [:flush])
+    if is_reference(req.waiter_monitor), do: Process.demonitor(req.waiter_monitor, [:flush])
     mcp = MCPSessions.delete_pending_request(state.agent_connection.mcp_sessions, key)
 
     outcome =
@@ -861,7 +844,32 @@ defmodule MingaEditor.Control.Sessions do
         {:error, _reason} -> {:error, :session_unavailable}
       end
 
-    send(req.waiter_pid, {:mcp_clear_ready, req.waiter_ref, outcome})
+    if is_pid(req.waiter_pid),
+      do: send(req.waiter_pid, {:mcp_clear_ready, req.waiter_ref, outcome})
+
+    EditorState.put_mcp_sessions(state, mcp)
+  end
+
+  @spec settle_prompt_error(EditorState.t(), MCPSessions.t(), String.t(), term()) ::
+          EditorState.t()
+  defp settle_prompt_error(state, mcp, turn_handle, reason) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    {status, message} =
+      if reason in [:task_aborted, :task_stopped] or MCPSessions.cancelling?(mcp, turn_handle) do
+        {:cancelled, "Turn cancelled."}
+      else
+        Minga.Log.warning(:agent, "[MCP.Sessions] prompt refused: #{inspect(reason)}")
+        {:failed, prompt_failure_message(reason)}
+      end
+
+    {mcp, settled, waiters} =
+      MCPSessions.settle_turn_status(mcp, turn_handle, status, message, now_ms)
+
+    if settled do
+      notify_turn_waiters(waiters, settled, state.agent_connection.tasks, now_ms)
+    end
+
     EditorState.put_mcp_sessions(state, mcp)
   end
 
@@ -882,51 +890,44 @@ defmodule MingaEditor.Control.Sessions do
           notify_turn_waiters(waiters, settled, state.agent_connection.tasks, now_ms)
         end
 
-        send(
-          req.waiter_pid,
-          {:mcp_cancel_ready, req.waiter_ref,
-           {:ok,
-            %{
-              "session_id" => req.session_id,
-              "cancelled" => true,
-              "turn_handle" => req.turn_handle,
-              "state" => "cancelled"
-            }}}
-        )
+        notify_cancel_caller(req.waiter_pid, req.waiter_ref, %{
+          "session_id" => req.session_id,
+          "cancelled" => true,
+          "turn_handle" => req.turn_handle,
+          "state" => "cancelled"
+        })
 
         EditorState.put_mcp_sessions(state, mcp)
 
       {:ok, %{state: terminal_state}} ->
-        send(
-          req.waiter_pid,
-          {:mcp_cancel_ready, req.waiter_ref,
-           {:ok,
-            %{
-              "session_id" => req.session_id,
-              "cancelled" => false,
-              "turn_handle" => req.turn_handle,
-              "state" => Atom.to_string(terminal_state)
-            }}}
-        )
+        notify_cancel_caller(req.waiter_pid, req.waiter_ref, %{
+          "session_id" => req.session_id,
+          "cancelled" => false,
+          "turn_handle" => req.turn_handle,
+          "state" => Atom.to_string(terminal_state)
+        })
 
         EditorState.put_mcp_sessions(state, mcp)
 
       :error ->
-        send(
-          req.waiter_pid,
-          {:mcp_cancel_ready, req.waiter_ref,
-           {:ok,
-            %{
-              "session_id" => req.session_id,
-              "cancelled" => false,
-              "turn_handle" => req.turn_handle,
-              "state" => "cancelled"
-            }}}
-        )
+        notify_cancel_caller(req.waiter_pid, req.waiter_ref, %{
+          "session_id" => req.session_id,
+          "cancelled" => false,
+          "turn_handle" => req.turn_handle,
+          "state" => "cancelled"
+        })
 
         EditorState.put_mcp_sessions(state, mcp)
     end
   end
+
+  @spec notify_cancel_caller(pid() | nil, reference(), map()) :: :ok
+  defp notify_cancel_caller(pid, ref, payload) when is_pid(pid) do
+    send(pid, {:mcp_cancel_ready, ref, {:ok, payload}})
+    :ok
+  end
+
+  defp notify_cancel_caller(_pid, _ref, _payload), do: :ok
 
   @spec fetch_owned_session(EditorState.t(), MCPSessions.t(), String.t()) ::
           {:ok, MCPSessions.session_entry()} | {:error, :not_found | :not_mcp_session}

@@ -6175,6 +6175,9 @@ defmodule MingaAgent.Session do
   defp interrupted_admission(%{task_target: {_, _, _}}, :stopped),
     do: {:error, :task_stopped}
 
+  defp interrupted_admission(%{task_target: {:mcp, _, _}}, :aborted),
+    do: {:error, :task_aborted}
+
   defp interrupted_admission(_admission, _cause),
     do: {:error, "Stopped before the message was sent. Your draft is preserved."}
 
