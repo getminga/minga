@@ -13,15 +13,9 @@ defmodule MingaEditor.State.Conversations do
   @doc "Registers a conversation; an existing entry keeps its presentation and draft."
   @spec open(EditorState.t(), Conversation.t()) :: EditorState.t()
   def open(%EditorState{conversations: conversations} = state, %Conversation{id: id} = entry) do
-    entry = Conversation.set_opened_order(entry, next_order(Map.values(conversations), 0))
+    entry = Conversation.set_opened_order(entry, map_size(conversations))
     %{state | conversations: Map.put_new(conversations, id, entry)}
   end
-
-  @spec next_order([Conversation.t()], non_neg_integer()) :: non_neg_integer()
-  defp next_order([], next), do: next
-
-  defp next_order([entry | rest], next),
-    do: next_order(rest, max(next, entry.opened_order + 1))
 
   @spec fetch(EditorState.t(), Conversation.id()) :: {:ok, Conversation.t()} | :error
   def fetch(%EditorState{conversations: conversations}, id), do: Map.fetch(conversations, id)
