@@ -19,9 +19,7 @@ defmodule MingaEditor.Commands.MCP do
 
   command(:mcp_stop, "Stop the active BEAM MCP server", requires_buffer: false)
 
-  command(:mcp_setup, "Connect external MCP harnesses (Claude Code, Codex, pi, omp, Cursor)",
-    requires_buffer: false
-  )
+  command(:mcp_setup, "Connect external MCP harnesses", requires_buffer: false)
 
   command(:mcp_doctor, "Inspect MCP config, live instances, and external harness registrations",
     requires_buffer: false

@@ -17,7 +17,7 @@ import (
 )
 
 // Known harness identifiers in display order.
-var AllHarnessIDs = []string{"claude", "codex", "pi", "omp", "cursor", "json"}
+var AllHarnessIDs = []string{"claude", "codex", "antigravity", "pi", "omp", "cursor", "json"}
 
 // Deps abstracts OS/environment calls for deterministic unit testing.
 type Deps struct {
@@ -35,7 +35,9 @@ type Deps struct {
 // DefaultDeps returns production OS dependencies.
 func DefaultDeps() Deps {
 	return Deps{
-		LookupPath:  exec.LookPath,
+		LookupPath: func(file string) (string, error) {
+			return lookupPathWithFallback(file, exec.LookPath, os.UserHomeDir, os.Stat)
+		},
 		UserHomeDir: os.UserHomeDir,
 		Getwd:       os.Getwd,
 		Executable:  os.Executable,
@@ -670,6 +672,38 @@ func inspectHarness(id string, scope string, projectDir string, home string, min
 			Snippet:          mingaMCPSnippet(displayBin),
 		}
 
+	case "antigravity":
+		cliPath, _ := deps.LookupPath("agy")
+		userDir := ""
+		userPath := ""
+		if home != "" {
+			userDir = filepath.Join(home, ".gemini", "antigravity")
+			userPath = filepath.Join(home, ".gemini", "config", "mcp_config.json")
+		}
+		projectPath := filepath.Join(projectDir, ".agents", "mcp_config.json")
+		appInstalled := deps.GOOS == "darwin" && pathExists("/Applications/Antigravity.app", deps.Stat)
+		detected := cliPath != "" || appInstalled || (userDir != "" && pathExists(userDir, deps.Stat)) || (userPath != "" && pathExists(userPath, deps.Stat)) || pathExists(projectPath, deps.Stat)
+		regScopes := checkRegisteredScopes(map[string]string{"user": userPath, "project": projectPath}, checkJSONRegistered)
+		target := userPath
+		if scope == "project" {
+			target = projectPath
+		}
+		return HarnessReport{
+			ID:               "antigravity",
+			Name:             "Antigravity",
+			Kind:             "json",
+			Detected:         detected,
+			CLIAvailable:     cliPath != "",
+			CLIPath:          cliPath,
+			Scopes:           []string{"user", "project"},
+			SelectedScope:    scope,
+			Target:           target,
+			Registered:       len(regScopes) > 0,
+			RegisteredScopes: regScopes,
+			Status:           "planned",
+			Snippet:          mingaMCPSnippet(displayBin),
+		}
+
 	case "cursor":
 		cliPath, _ := deps.LookupPath("cursor")
 		userDir := ""
@@ -758,7 +792,7 @@ func applyHarnessRegistration(id string, scope string, projectDir string, home s
 		}
 		return nil
 
-	case "omp", "cursor", "json":
+	case "antigravity", "omp", "cursor", "json":
 		if rep.Target == "" {
 			return fmt.Errorf("cannot resolve target path for %s", id)
 		}
@@ -809,13 +843,14 @@ func ApplyJSONMerge(path string, mingaBin string, dirMode os.FileMode) error {
 			return fmt.Errorf("could not read %s: %w", targetPath, readErr)
 		}
 		if len(bytes.TrimSpace(raw)) == 0 {
-			return fmt.Errorf("malformed JSON in %s: file is empty", targetPath)
-		}
-		if unmarshalErr := json.Unmarshal(raw, &root); unmarshalErr != nil {
-			return fmt.Errorf("malformed JSON in %s: %w", targetPath, unmarshalErr)
-		}
-		if root == nil {
-			return fmt.Errorf("malformed JSON in %s: expected a JSON object", targetPath)
+			root = map[string]any{}
+		} else {
+			if unmarshalErr := json.Unmarshal(raw, &root); unmarshalErr != nil {
+				return fmt.Errorf("malformed JSON in %s: %w", targetPath, unmarshalErr)
+			}
+			if root == nil {
+				return fmt.Errorf("malformed JSON in %s: expected a JSON object", targetPath)
+			}
 		}
 	case os.IsNotExist(err):
 		if mkErr := os.MkdirAll(filepath.Dir(targetPath), dirMode); mkErr != nil {
@@ -1027,4 +1062,51 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func lookupPathWithFallback(
+	file string,
+	lookPath func(string) (string, error),
+	userHomeDir func() (string, error),
+	statFn func(string) (os.FileInfo, error),
+) (string, error) {
+	if resolved, err := lookPath(file); err == nil && resolved != "" {
+		return resolved, nil
+	}
+
+	if file == "" || strings.ContainsRune(file, filepath.Separator) {
+		return "", exec.ErrNotFound
+	}
+
+	candidates := []string{
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+	}
+
+	if home, err := userHomeDir(); err == nil && home != "" {
+		userDirs := []string{
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, ".asdf", "shims"),
+			filepath.Join(home, ".mise", "shims"),
+			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, ".yarn", "bin"),
+			filepath.Join(home, "bin"),
+			filepath.Join(home, "go", "bin"),
+		}
+		candidates = append(candidates, userDirs...)
+	}
+
+	for _, dir := range candidates {
+		candidate := filepath.Join(dir, file)
+		info, err := statFn(candidate)
+		if err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return candidate, nil
+		}
+	}
+
+	return "", exec.ErrNotFound
 }

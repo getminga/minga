@@ -234,7 +234,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
     :line_numbers,
     :wrap,
     :cursorline,
-    :cursor_blink
+    :cursor_blink,
+    :mcp_server
   ]
 
   # ── Types ──

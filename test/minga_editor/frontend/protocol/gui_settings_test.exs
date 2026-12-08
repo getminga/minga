@@ -134,5 +134,17 @@ defmodule MingaEditor.Frontend.Protocol.GUISettingsTest do
       assert Active.scope_declarations(keymaps) == Map.new(scopes, &{&1.name(), &1})
       assert ProtocolGUI.config_state(options, keymaps) == before
     end
+
+    test "includes :mcp_server as a GUI settings option" do
+      {:ok, options} = Options.start_link(name: nil)
+      assert ProtocolGUI.settings_option?(:mcp_server)
+
+      state = ProtocolGUI.config_state(options, :missing_keymap_server)
+      assert state.options.mcp_server == :off
+
+      assert {:ok, :sessions} = Options.set(options, :mcp_server, :sessions)
+      updated = ProtocolGUI.config_state(options, :missing_keymap_server)
+      assert updated.options.mcp_server == :sessions
+    end
   end
 end

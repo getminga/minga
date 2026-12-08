@@ -3,6 +3,42 @@ import Observation
 import SwiftUI
 import MingaProtocol
 
+/// Native settings tabs exposed by the Settings window.
+public enum SettingsTab: Hashable, Sendable {
+    case appearance
+    case editor
+    case keybindings
+    case externalTools
+}
+
+/// Minga BEAM MCP server modes configurable from Settings.
+public enum SettingsMCPServerMode: String, CaseIterable, Identifiable, Sendable {
+    case off = "off"
+    case readOnly = "read_only"
+    case sessions = "sessions"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .off: return "Off"
+        case .readOnly: return "Read-only"
+        case .sessions: return "Sessions"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .off:
+            return "External tools cannot connect until the MCP server is enabled."
+        case .readOnly:
+            return "External harnesses can inspect open buffers, cursor location, diagnostics, and messages."
+        case .sessions:
+            return "External harnesses can inspect editor state and run warm multi-turn Minga agent sessions."
+        }
+    }
+}
+
 /// Line number styles exposed by the native settings panel.
 public enum SettingsLineNumberStyle: String, CaseIterable, Identifiable, Sendable {
     case none
@@ -32,6 +68,7 @@ public final class SettingsState {
 
     public init() {}
 
+    public var selectedTab: SettingsTab = .appearance
     public var isLoading: Bool = true
     public var currentThemeName: String = "doom_one"
     public var fontFamily: String = "Menlo"
@@ -43,8 +80,11 @@ public final class SettingsState {
     public var wordWrap: Bool = false
     public var cursorBlink: Bool = true
     public var cursorline: Bool = true
+    public var mcpServerMode: SettingsMCPServerMode = .off
     public var themePreviews: [Wire.ThemePreview] = []
     public var keybindings: [Wire.KeybindingEntry] = []
+
+    public let externalToolsState = ExternalToolsSettingsState()
 
     public var sendAction: ViewActionHandler<Action>?
     public var onCursorBlinkChanged: ((Bool) -> Void)?
@@ -123,6 +163,8 @@ public final class SettingsState {
             if changed { onCursorBlinkChanged?(enabled) }
         case ("cursorline", .bool(let enabled)):
             cursorline = enabled
+        case ("mcp_server", .atom(let mode)):
+            mcpServerMode = SettingsMCPServerMode(rawValue: mode) ?? .off
         default:
             break
         }

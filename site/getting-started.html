@@ -366,8 +366,8 @@ set <span class="tok-atom">:editing_model</span>, <span class="tok-atom">:cua</s
         </section>
 
         <section class="essay-section" id="connect-harness">
-          <h2>Optional: connect Claude Code, Codex, or Cursor</h2>
-          <p>If you already use Claude Code, Codex, pi, omp, or Cursor, you can keep your harness and pair it with Minga's local BEAM MCP server. Your harness gains read-only access to unsaved buffers, cursor and selection context, warm language server diagnostics, and <code>*Messages*</code> logs, or warm multi-turn sessions when you enable <code>:sessions</code>.</p>
+          <h2>Optional: connect Claude Code, Codex, Antigravity, or Cursor</h2>
+          <p>If you already use Claude Code, Codex, Antigravity, pi, omp, or Cursor, you can keep your harness and pair it with Minga's local BEAM MCP server. Your harness gains read-only access to unsaved buffers, cursor and selection context, warm language server diagnostics, and <code>*Messages*</code> logs, or warm multi-turn sessions when you enable <code>:sessions</code>.</p>
 
           <ol class="step-list">
             <li class="step-item">
@@ -400,7 +400,7 @@ set <span class="tok-atom">:mcp_server</span>, <span class="tok-atom">:read_only
                   <pre><code id="gs-mcp-setup">minga mcp setup
 minga mcp setup claude --apply</code></pre>
                 </div>
-                <p>Replace <code>claude</code> with <code>codex</code>, <code>pi</code>, <code>omp</code>, <code>cursor</code>, or <code>json</code>. On macOS, you can also choose <strong>Minga → Connect External Tools (MCP)…</strong> from the menu bar, or run <code>:mcp-setup</code> inside Minga.</p>
+                <p>Replace <code>claude</code> with <code>codex</code>, <code>antigravity</code>, <code>pi</code>, <code>omp</code>, <code>cursor</code>, or <code>json</code>. On macOS, you can also open <strong>Minga → Connect External Tools (MCP)…</strong> to toggle the server and connect harnesses in Settings, or run <code>:mcp-setup</code> inside Minga.</p>
               </div>
             </li>
             <li class="step-item">
