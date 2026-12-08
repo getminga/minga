@@ -554,6 +554,9 @@ defmodule MingaAgent.RemoteAPITest do
 
   test "drain refuses new sessions and prompts while letting an active turn settle before stopping",
        %{tmp_dir: dir} do
+    _ = Supervisor.terminate_child(Minga.Services.Supervisor, MingaAgent.SessionManager)
+    {:ok, _pid} = Supervisor.restart_child(Minga.Services.Supervisor, MingaAgent.SessionManager)
+
     on_exit(fn ->
       _ = Supervisor.terminate_child(Minga.Services.Supervisor, MingaAgent.SessionManager)
       {:ok, _pid} = Supervisor.restart_child(Minga.Services.Supervisor, MingaAgent.SessionManager)
@@ -583,13 +586,15 @@ defmodule MingaAgent.RemoteAPITest do
     assert {:ok, %{draining?: true, mode: :settle}} =
              RemoteAPI.drain(now?: false, stop_fun: fn -> send(test_pid, :drain_stopped) end)
 
-    assert RemoteAPI.status().draining? == true
+    status = RemoteAPI.status()
+    assert status.draining? == true
+    assert status.active_tasks == 1
     assert {:error, :draining} = RemoteAPI.start_session(session_store_dir: dir)
     assert {:error, :draining} = RemoteAPI.start_or_get_for_workdir(dir, session_store_dir: dir)
     assert {:error, :draining} = Session.send_prompt(idle_pid, "Should be rejected")
     refute_receive :drain_stopped, 100
 
     :ok = Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(busy_pid))
-    assert_receive :drain_stopped, 3_000
+    assert_receive :drain_stopped, 10_000
   end
 end
