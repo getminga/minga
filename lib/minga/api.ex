@@ -144,7 +144,8 @@ defmodule Minga.API do
   def message(text, _editor \\ @default_editor) when is_binary(text) do
     Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{
       text: text,
-      level: :info
+      level: :info,
+      lifecycle?: true
     })
   end
 

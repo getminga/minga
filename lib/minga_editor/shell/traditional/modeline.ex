@@ -91,6 +91,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:change_key) => String.t(),
           optional(:failed_language_servers) => [String.t()],
           optional(:config_problem) => String.t() | nil,
+          optional(:remote_upgrade_required) => [String.t()],
           optional(:keymap_server) => Minga.Keymap.server(),
           optional(:key_hints?) => boolean(),
           optional(:commands_key?) => boolean(),
@@ -440,6 +441,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   defp render_segment(:selection, _ctx, _table), do: []
   defp render_segment(:mcp, ctx, _table), do: mcp_segment(ctx)
+  defp render_segment(:remote_hosts, ctx, _table), do: remote_hosts_segment(ctx)
 
   defp render_segment(name, ctx, table) do
     case ModelineSegments.lookup(table, name) do
@@ -1032,6 +1034,22 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
       nil ->
         []
+    end
+  end
+
+  @spec remote_hosts_segment(context()) :: [Segment.t()]
+  defp remote_hosts_segment(ctx) do
+    case Map.get(ctx.data, :remote_upgrade_required, []) do
+      [] ->
+        []
+
+      hosts ->
+        Enum.map(hosts, fn host ->
+          %{
+            problem_segment(ctx, "#{host}: upgrade required", :agent_start_session_picker)
+            | state: :failed
+          }
+        end)
     end
   end
 
