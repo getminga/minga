@@ -165,10 +165,6 @@ public struct GUIHighlightSpan: Sendable, Equatable {
 
 // MARK: - Visual row
 
-/// A single visual row as the GUI should render it.
-///
-/// The BEAM has already resolved word wrap, folding, virtual text splicing,
-/// and conceal ranges. The `text` field is the final composed UTF-8 string.
 /// An object a row draws in place of its text between two display columns.
 ///
 /// The row text still holds the object's label (`󰋩 [Image 1]` for an image), so wrapping and cursor columns are the BEAM's; the GUI draws a capsule over `startCol..<endCol`. `objectId` names the object in the BEAM's draft and goes back in `inline_object_action`.
@@ -195,6 +191,10 @@ public struct GUIInlineObject: Sendable, Equatable {
     }
 }
 
+/// A single visual row as the GUI should render it.
+///
+/// The BEAM has already resolved word wrap, folding, virtual text splicing,
+/// and conceal ranges. The `text` field is the final composed UTF-8 string.
 public struct GUIVisualRow: Sendable, Equatable {
     /// What a row shows. Only a fold header's source-line count varies, so only it is stored; every other kind implies its count.
     public enum Kind: Sendable, Equatable {
@@ -287,7 +287,8 @@ public struct GUIVisualRow: Sendable, Equatable {
     /// The same row with a different buffer line, used to project a resident row onto its current line.
     public func placed(atBufferLine line: UInt32) -> GUIVisualRow {
         guard line != bufLine else { return self }
-        return GUIVisualRow(kind: kind, rowId: rowId, bufLine: line, contentHash: contentHash, text: text, spans: spans)
+        return GUIVisualRow(kind: kind, rowId: rowId, bufLine: line, contentHash: contentHash, text: text, spans: spans,
+                            inlineObjects: inlineObjects)
     }
 }
 

@@ -50,6 +50,21 @@ struct NativeFileLocationAction: Sendable, Equatable {
     let path: String
 }
 
+/// The BEAM's answer to one drop_files action (gui_drop_result, 0xB7).
+struct DropResult: Sendable, Equatable {
+    enum Outcome: UInt8, Sendable {
+        case attached = 0
+        /// Nothing was attached or opened.
+        case refused = 1
+        case opened = 2
+    }
+
+    let dropID: UInt32
+    let outcome: Outcome
+    /// The sentence a screen reader speaks, such as "Attached 2 images" or the refusal notice.
+    let announcement: String
+}
+
 // `StatusBarUpdate` and its nested types moved to StatusBarUpdate.swift in the
 // MingaProtocol framework. The decoder still constructs it below.
 
@@ -98,6 +113,8 @@ enum RenderCommand: Sendable {
     case agentDesktopNotification(AgentDesktopNotification)
     case guiRequest(NativeFileDialogRequest)
     case guiFileLocationAction(NativeFileLocationAction)
+    /// The BEAM's answer to a drop_files action.
+    case guiDropResult(DropResult)
     case setFont(family: String, size: UInt16, ligatures: Bool, weight: UInt8)
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
@@ -555,6 +572,19 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             throw ProtocolDecodeError.malformed
         }
         return (.guiFileLocationAction(.init(kind: kind, path: path)), 3 + payloadLength)
+
+    case .guiDropResult:
+        // gui_drop_result: len(u32) + drop_id(u32) outcome(u8) announcement(string16).
+        var header = try ByteCursor(data, range: rest..<data.endIndex)
+        let payloadLength = Int(try header.readUInt32())
+        var payload = try header.readSubcursor(count: payloadLength)
+        let dropID = try payload.readUInt32()
+        guard let outcome = DropResult.Outcome(rawValue: try payload.readUInt8()) else {
+            throw ProtocolDecodeError.malformed
+        }
+        let announcement = try payload.readString(count: Int(try payload.readUInt16()))
+        guard payload.isAtEnd else { throw ProtocolDecodeError.malformed }
+        return (.guiDropResult(.init(dropID: dropID, outcome: outcome, announcement: announcement)), 5 + payloadLength)
 
     case .beginFrame:
         // begin_frame (#2739): <opcode, frame_seq:u32, base_frame_seq:u32, generation:u32>.

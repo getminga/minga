@@ -173,9 +173,115 @@ final class WindowContentRenderer {
             lineLayoutCache[key] = cached
             return cached.line
         }
-        let line = CTLineCreateWithAttributedString(buildAttributedString(text: row.text, spans: row.spans))
+        let attributed = buildAttributedString(text: row.text, spans: row.spans)
+        let line = CTLineCreateWithAttributedString(
+            row.inlineObjects.isEmpty ? attributed : Self.concealingInlineObjects(in: attributed, row: row))
         lineLayoutCache[key] = CachedLayout(contentHash: hash, line: line, lastUsedFrame: frameCounter)
         return line
+    }
+
+    /// The row's text with each inline object's label drawn clear. The label keeps its place, so wrapping, cursor columns and pointer
+    /// mapping stay the BEAM's; the renderer draws the object's capsule, icon and label over those cells instead (#5297).
+    nonisolated static func concealingInlineObjects(in attributed: NSAttributedString, row: GUIVisualRow) -> NSAttributedString {
+        let concealed = NSMutableAttributedString(attributedString: attributed)
+        let columns = GUIDisplayColumnMap(row.text)
+        for object in row.inlineObjects {
+            guard let range = columns.utf16Range(intersecting: Int(object.startCol)..<Int(object.endCol)),
+                  range.upperBound <= concealed.length, !range.isEmpty else { continue }
+            concealed.addAttribute(.foregroundColor, value: NSColor.clear,
+                                   range: NSRange(location: range.lowerBound, length: range.count))
+        }
+        return concealed
+    }
+
+    /// The styles an inline object's icon slot draws in, each its own atlas slot so two capsules in one frame never share one.
+    enum InlineObjectIcon: UInt64 {
+        /// The photo icon at rest, hovered or selected.
+        case photo = 0
+        /// The photo icon on a capsule the block cursor fills.
+        case photoOnCursor = 1
+        /// The remove button shown while the pointer is on the capsule.
+        case remove = 2
+        /// The remove button with the pointer on it: a circle behind the ×.
+        case removeArmed = 3
+    }
+
+    /// Rasterizes an inline object's icon slot, `width` pixels wide and one line tall: an SF Symbol centred in `ink`, and for an armed
+    /// remove button a circle in `backdrop` behind it.
+    func renderInlineObjectIcon(
+        _ icon: InlineObjectIcon, ink: UInt32, backdrop: UInt32, width: Int, windowId: UInt16,
+        atlas: LineTextureAtlas, metrics: inout FrameMetrics
+    ) -> AtlasEntry? {
+        guard width > 0, linePixelHeight > 0 else { return nil }
+        let key = AtlasKey(namespace: .inlineObjectIcon, windowId: windowId, row: icon.rawValue, subIndex: 0)
+        var hash = Hasher()
+        hash.combine(ink)
+        hash.combine(backdrop)
+        hash.combine(width)
+        hash.combine(linePixelHeight)
+        guard let lookup = atlas.lookupOrReserve(key: key, contentHash: hash.finalize()) else { return nil }
+        switch lookup {
+        case .hit(let entry):
+            metrics.otherTexturesReused += 1
+            return entry
+        case .reserved(let reservation):
+            let fontPixels = CTFontGetSize(fontManager.primary.ctFont) * scale
+            let height = CGFloat(linePixelHeight)
+            let inkColor = nsColor(from: ink)
+            let backdropColor = nsColor(from: backdrop)
+            let image = NSImage(size: NSSize(width: CGFloat(width), height: height), flipped: false) { bounds in
+                let removing = icon == .remove || icon == .removeArmed
+                if icon == .removeArmed {
+                    let diameter = min(bounds.width, height * 0.75)
+                    backdropColor.setFill()
+                    NSBezierPath(ovalIn: NSRect(x: bounds.midX - diameter / 2, y: bounds.midY - diameter / 2,
+                                                width: diameter, height: diameter)).fill()
+                }
+                let configuration = NSImage.SymbolConfiguration(
+                    pointSize: fontPixels * (removing ? 0.5 : 0.72), weight: removing ? .bold : .regular
+                ).applying(NSImage.SymbolConfiguration(paletteColors: [inkColor]))
+                guard let symbol = NSImage(systemSymbolName: removing ? "xmark" : "photo", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(configuration) else { return false }
+                let size = symbol.size
+                symbol.draw(in: NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                                       width: size.width, height: size.height))
+                return true
+            }
+            let result: RasterizeResult
+            do {
+                result = try rasterizer.rasterizeGutterTwist(image, width: width, height: linePixelHeight)
+            } catch let failure as NativePresentationFailure {
+                nativePresentationFailure = nativePresentationFailure ?? failure
+                return nil
+            } catch {
+                nativePresentationFailure = nativePresentationFailure ?? NativePresentationFailure(
+                    phase: .raster, dimension: .rasterContext, reason: .unavailable)
+                return nil
+            }
+            guard let entry = atlas.commitUpload(reservation: reservation, pointer: result.pointer,
+                                                 pixelWidth: width, bytesPerRow: result.bytesPerRow) else {
+                nativePresentationFailure = nativePresentationFailure ?? atlas.nativePresentationFailure
+                return nil
+            }
+            metrics.otherTexturesRasterized += 1
+            metrics.recordMiss(reservation.reason)
+            return entry
+        }
+    }
+
+    /// Rasterizes an inline object's label, such as "Image 1", in the editor font: one slot per object and ink.
+    func renderInlineObjectLabel(
+        _ text: String, fg: UInt32, objectId: UInt32, onCursor: Bool, windowId: UInt16,
+        atlas: LineTextureAtlas, metrics: inout FrameMetrics
+    ) -> AtlasEntry? {
+        var hash = Hasher()
+        hash.combine(text)
+        hash.combine(fg)
+        return renderSimpleText(
+            text, fg: fg,
+            key: AtlasKey(namespace: .inlineObjectLabel, windowId: windowId, row: UInt64(objectId), subIndex: onCursor ? 1 : 0),
+            contentHash: hash.finalize(), atlas: atlas, metrics: &metrics
+        )
     }
 
     /// Rasterization and pointer mapping consume the same shaped line.

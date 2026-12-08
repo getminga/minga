@@ -170,7 +170,16 @@ public enum ResidentRenderPreparation {
         hasher.combine(endColumn)
         hasher.combine(startUTF16)
         hasher.combine(text.utf16.count)
+        // An inline object draws only when the slice holds all of it; its columns move with the slice.
+        let objects = row.inlineObjects.compactMap { object -> GUIInlineObject? in
+            let start = Int(object.startCol) - startColumn
+            let end = Int(object.endCol) - startColumn
+            guard start >= 0, Int(object.endCol) <= endColumn else { return nil }
+            return GUIInlineObject(startCol: UInt16(start), endCol: UInt16(end), kind: object.kind, objectId: object.objectId,
+                                   label: object.label, accessibilityLabel: object.accessibilityLabel)
+        }
         return GUIVisualRow(kind: row.kind, rowId: row.rowId, bufLine: row.bufLine,
-                            contentHash: UInt32(truncatingIfNeeded: hasher.finalize()), text: text, spans: spans)
+                            contentHash: UInt32(truncatingIfNeeded: hasher.finalize()), text: text, spans: spans,
+                            inlineObjects: objects)
     }
 }

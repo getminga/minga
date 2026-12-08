@@ -278,6 +278,7 @@ struct WindowRowDecodeTests {
             data.append(contentsOf: [span.fgR, span.fgG, span.fgB, span.bgR, span.bgG, span.bgB])
             data.append(contentsOf: [span.attrs, span.fontWeight, span.fontId])
         }
+        append(&data, UInt64(0), bytes: 2) // No inline objects.
     }
 
     private func append(_ data: inout Data, _ value: UInt16, bytes: Int) {
@@ -322,6 +323,7 @@ private struct RowDecodeExpectedTrace {
         for _ in 0..<spanCount {
             reserve(.arrayEntries, 1)
         }
+        reserve(.arrayEntries, 0) // The row's inline objects; these fixtures have none.
     }
 }
 

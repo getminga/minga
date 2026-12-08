@@ -71,6 +71,8 @@ enum ApplicationCommitEffect: Equatable {
     case agentChatVisibilityChanged(Bool)
     case agentDesktopNotification(AgentDesktopNotification)
     case nativeFileLocationAction(NativeFileLocationAction)
+    /// The BEAM's answer to a drop: the editor announces it and flashes a refusal it did not foresee.
+    case dropResult(DropResult)
     /// How many tasks need you changed; the app shows it on the Dock badge while it is in the background.
     case needsYouCountChanged(Int)
 }
@@ -511,7 +513,7 @@ final class CommandDispatcher {
                 applyLocal(command)
             }
 
-        case .applicationQuitResponse, .agentDesktopNotification, .guiFileLocationAction:
+        case .applicationQuitResponse, .agentDesktopNotification, .guiFileLocationAction, .guiDropResult:
             applyLocal(command)
 
         case .guiRequest(let request):
@@ -1182,6 +1184,9 @@ final class CommandDispatcher {
 
         case .guiFileLocationAction(let action):
             effects.append(.application(.nativeFileLocationAction(action)))
+
+        case .guiDropResult(let result):
+            effects.append(.application(.dropResult(result)))
 
         case .guiRequest:
             break

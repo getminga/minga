@@ -69,6 +69,16 @@ struct WindowContentBuilder {
         var spans: [SpanBuilder] = []
         /// Wire bytes sent instead of `text`, for rows whose bytes are not valid UTF-8.
         var rawText: [UInt8]? = nil
+        var inlineObjects: [InlineObjectBuilder] = []
+    }
+
+    struct InlineObjectBuilder {
+        var startCol: UInt16
+        var endCol: UInt16
+        var kind: UInt8 = 1
+        var objectId: UInt32
+        var label: String
+        var accessibilityLabel: String
     }
 
     struct SpanBuilder {
@@ -114,6 +124,17 @@ struct WindowContentBuilder {
                 rowsPayload.append(span.attrs)
                 rowsPayload.append(span.fontWeight)
                 rowsPayload.append(span.fontId)
+            }
+            appendU16(&rowsPayload, UInt16(row.inlineObjects.count))
+            for object in row.inlineObjects {
+                appendU16(&rowsPayload, object.startCol)
+                appendU16(&rowsPayload, object.endCol)
+                rowsPayload.append(object.kind)
+                appendU32(&rowsPayload, object.objectId)
+                for text in [object.label, object.accessibilityLabel] {
+                    appendU16(&rowsPayload, UInt16(text.utf8.count))
+                    rowsPayload.append(contentsOf: Array(text.utf8))
+                }
             }
         }
 
@@ -911,6 +932,28 @@ struct WindowContentDecoderTests {
         #expect(content.rows[1].text == "world")
         #expect(content.rows[1].rowId == 0x1000_0001_0000_0000)
         #expect(content.rows[1].bufLine == 1)
+    }
+
+    @Test("a row's inline objects decode with their columns, id and labels; an unknown kind is skipped")
+    func decodeInlineObjects() throws {
+        var builder = WindowContentBuilder()
+        let label = "\u{F02E9} [Image 1]"
+        builder.rows = [
+            .init(rowId: 1, text: "see \(label) here", inlineObjects: [
+                .init(startCol: 4, endCol: 15, objectId: 42, label: label, accessibilityLabel: "Image 1, shot.png"),
+                .init(startCol: 16, endCol: 18, kind: 9, objectId: 43, label: "??", accessibilityLabel: "future"),
+            ]),
+        ]
+
+        let (cmd, consumed) = try decodeCommand(data: builder.build(), offset: 0)
+        guard case .guiWindowContent(let content) = cmd else {
+            Issue.record("Expected .guiWindowContent"); return
+        }
+
+        #expect(consumed == builder.build().count)
+        #expect(content.rows[0].inlineObjects == [
+            GUIInlineObject(startCol: 4, endCol: 15, kind: .image, objectId: 42, label: label, accessibilityLabel: "Image 1, shot.png"),
+        ])
     }
 
     @Test("Decode all row types")

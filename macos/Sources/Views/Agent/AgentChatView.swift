@@ -51,17 +51,21 @@ public struct AgentChatView: View {
 
     public init(
         state: AgentChatState, queueState: AgentQueueState? = nil, peekState: SubagentPeekState? = nil,
+        dropState: ConversationDropState? = nil,
         isInsertMode: Bool, sendAction: ViewActionHandler<Action>?
     ) {
         self.state = state
         self.queueState = queueState
         self.peekState = peekState
+        self.dropState = dropState
         self.isInsertMode = isInsertMode
         self.sendAction = sendAction
     }
     public let state: AgentChatState
     private let queueState: AgentQueueState?
     private let peekState: SubagentPeekState?
+    /// Drag feedback over the conversation, drawn on top of it.
+    private let dropState: ConversationDropState?
     @Environment(\.themeColors) private var theme
 
     public let isInsertMode: Bool
@@ -131,6 +135,11 @@ public struct AgentChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { Color.clear.anatomyPart("conversation.pane").accessibilityHidden(true).allowsHitTesting(false) }
+        .overlay {
+            if let dropState {
+                ConversationDropOverlay(state: dropState, composerHeight: composerHeight)
+            }
+        }
         .backgroundPreferenceValue(AgentPromptApertureKey.self) { aperture in
             GeometryReader { geometry in
                 Path { path in

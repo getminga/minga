@@ -66,6 +66,7 @@ public final class GUIState {
         agentQueueState: agentQueueState,
         agentHelpState: agentHelpState,
         subagentPeekState: subagentPeekState,
+        conversationDropState: conversationDropState,
         emptyStateState: emptyStateState, extensionPanelState: extensionPanelState
     )
 
@@ -186,6 +187,9 @@ public final class GUIState {
 
     /// Agent queued inputs, published independently of the transcript and composer.
     public let agentQueueState = AgentQueueState()
+
+    /// Frontend-local drag feedback over the agent conversation; the editor view writes it during a drag.
+    public let conversationDropState = ConversationDropState()
 
     /// Independent Agent Help state (0xAB).
     public let agentHelpState = AgentHelpState()
@@ -326,6 +330,7 @@ public final class EditorHostInput {
     public let agentQueueState: AgentQueueState
     public let agentHelpState: AgentHelpState
     public let subagentPeekState: SubagentPeekState
+    public let conversationDropState: ConversationDropState
     public let emptyStateState: EmptyStateState
     public let extensionPanelState: ExtensionPanelState
 
@@ -338,7 +343,7 @@ public final class EditorHostInput {
         taskReviewPaneState: TaskReviewPaneState,
         statusBarState: StatusBarState, agentChatState: AgentChatState,
         agentQueueState: AgentQueueState, agentHelpState: AgentHelpState,
-        subagentPeekState: SubagentPeekState,
+        subagentPeekState: SubagentPeekState, conversationDropState: ConversationDropState,
         emptyStateState: EmptyStateState, extensionPanelState: ExtensionPanelState
     ) {
         self.theme = theme
@@ -349,6 +354,7 @@ public final class EditorHostInput {
         self.agentQueueState = agentQueueState
         self.agentHelpState = agentHelpState
         self.subagentPeekState = subagentPeekState
+        self.conversationDropState = conversationDropState
         self.emptyStateState = emptyStateState
         self.extensionPanelState = extensionPanelState
     }
