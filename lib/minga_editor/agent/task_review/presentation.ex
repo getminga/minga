@@ -7,6 +7,7 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   alias Minga.Core.Unicode
   alias Minga.Design.Tokens
   alias Minga.Editing.Fold.Range, as: FoldRange
+  alias Minga.RenderModel.AgentLabel
   alias MingaEditor.Agent.TaskReview
   alias MingaEditor.UI.Theme
 
@@ -105,12 +106,23 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     paths = inventory(review, pending_files)
     outcomes = decisions(review.decisions)
 
+    header_fields =
+      if review.multiple_agents? do
+        [
+          {"*minga-review*", :title},
+          {" · " <> AgentLabel.short(title(review, paths)), :title},
+          {" · SPC a r", :meta}
+        ]
+      else
+        [{"*minga-review*", :title}, {" · SPC a r", :meta}]
+      end
+
     chrome_rows = [
       tag(
         {:header},
         nil,
         :header,
-        {[{"*minga-review*", :title}, {" · SPC a r", :meta}], false, :header}
+        {header_fields, false, :header}
       )
       | shortcuts(review)
     ]

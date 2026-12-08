@@ -557,6 +557,9 @@ struct ConformanceTranscriptTests {
             #expect(String(got?.rowID ?? 0) == want["row_id"] as? String)
             #expect(Int(got?.column ?? 0) == want["column"] as? Int)
             #expect(Int(got?.labelColumn ?? 0) == want["label_column"] as? Int)
+            if let wantLabel = want["label"] as? String {
+                #expect((got?.label ?? "") == wantLabel)
+            }
             #expect((got?.title ?? "") == want["title"] as? String)
             #expect((got?.target ?? "") == want["target"] as? String)
         }

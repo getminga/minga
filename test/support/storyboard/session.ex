@@ -321,6 +321,14 @@ defmodule Minga.Test.Storyboard.Session do
     session = seed_review_task(session, Keyword.get(opts, :review_task))
     session = seed_home_fixture(session, opts[:home_fixture])
     install_minga_status(ctx, file, Keyword.get(opts, :minga))
+
+    session =
+      Enum.reduce(
+        Keyword.get(opts, :extra_review_tasks, []),
+        session,
+        &seed_extra_review_task(&2, &1)
+      )
+
     session = seed_modeline_context(session, Keyword.get(opts, :modeline_context))
 
     session
@@ -1300,6 +1308,27 @@ defmodule Minga.Test.Storyboard.Session do
     else
       session
     end
+  end
+
+  @spec seed_extra_review_task(t(), keyword()) :: t()
+  defp seed_extra_review_task(%__MODULE__{ctx: ctx} = session, options) do
+    task = Keyword.fetch!(options, :id)
+    title = Keyword.fetch!(options, :title)
+    pid = start_fixture_session()
+    connection = fixture_connection(pid, task)
+    :sys.replace_state(pid, &Map.put(&1, :connection, connection))
+
+    :sys.replace_state(ctx.editor, fn state ->
+      ui = UIState.project_connection(state.workspace.agent_ui, connection)
+
+      state
+      |> Conversations.open(Conversation.new(task, ui) |> Conversation.attach(pid))
+      |> TaskWorkflow.follow(pid, session_id: task, title: title)
+      |> TaskWorkflow.observe(pid, {:connection_changed, connection})
+      |> TaskWorkflow.observe(pid, {:status_changed, :thinking})
+    end)
+
+    session
   end
 
   @spec fixture_connection(pid(), String.t()) :: ConnectionSnapshot.t()
@@ -2457,7 +2486,8 @@ defmodule Minga.Test.Storyboard.Session do
         lines: presented.total_lines,
         shown: presented.visible |> Enum.map(& &1.line) |> Enum.dedup(),
         last_line_shown?: presented.last_row_visible?,
-        minga_cursor: Map.get(window, :minga_cursor)
+        minga_cursor: Map.get(window, :minga_cursor),
+        minga_cursors: Map.get(window, :minga_cursors, [])
       }
     else
       _no_committed_buffer_window -> nil

@@ -34,7 +34,9 @@ defmodule Minga.Buffer.RenderSnapshot do
     {:extra_ranges, []},
     {:cursor_text, nil},
     {:review_revision, nil},
-    {:minga_cursor, nil} | @enforce_keys
+    {:minga_cursor, nil},
+    {:minga_cursors, []},
+    {:pending_task_ids, []} | @enforce_keys
   ]
 
   @typedoc """
@@ -65,6 +67,8 @@ defmodule Minga.Buffer.RenderSnapshot do
           version: non_neg_integer(),
           review_revision: pos_integer() | nil,
           minga_cursor: {Minga.Buffer.Author.id(), Minga.Buffer.Document.position()} | nil,
+          minga_cursors: [{Minga.Buffer.Author.id(), Minga.Buffer.Document.position()}],
+          pending_task_ids: [Minga.Buffer.Author.id()],
           options: %{atom() => term()},
           decorations: Minga.Core.Decorations.t(),
           change_sequence: non_neg_integer(),

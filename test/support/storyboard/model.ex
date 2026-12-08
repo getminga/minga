@@ -85,7 +85,8 @@ defmodule Minga.Test.Storyboard.Model do
           lines: pos_integer(),
           shown: [non_neg_integer()],
           last_line_shown?: boolean(),
-          minga_cursor: Minga.RenderModel.Window.minga_cursor() | nil
+          minga_cursor: Minga.RenderModel.Window.minga_cursor() | nil,
+          minga_cursors: [Minga.RenderModel.Window.minga_cursor()]
         }
 
   @type t :: %__MODULE__{

@@ -27,6 +27,16 @@ defmodule Minga.RenderModel.Window.Gutter.AuthorshipTest do
              Enum.sort([text, other_text, kept, shared])
 
     ordered = [kept, shared, text, text, same_unit, other_text, gap]
-    assert Authorship.update(nil, gutter) == {:snapshot, 1, ordered}
+    assert Authorship.update(nil, gutter) == {:snapshot, 1, ordered, %{}}
+
+    labeled = Authorship.with_unit_labels(gutter, %{3 => "Fix auth"}, 2)
+
+    assert Authorship.update(gutter, labeled) ==
+             {:patch, 1, 2, [], [], {:replace, %{3 => "Fix auth"}}}
+
+    assert Authorship.update(labeled, labeled) == {:retain, 2}
+
+    cleared = Authorship.with_unit_labels(labeled, %{}, 3)
+    assert Authorship.update(labeled, cleared) == {:patch, 2, 3, [], [], {:replace, %{}}}
   end
 end

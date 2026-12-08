@@ -1,6 +1,7 @@
 defmodule MingaEditor.RenderPipeline.FrameIntent do
   @moduledoc "Explicit allowlisted top-level Editor-to-Renderer frame boundary."
 
+  alias Minga.Config.Options
   alias Minga.RenderModel.UI.OutputDrawer
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.TranscriptSourceTarget
@@ -56,6 +57,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
                 home_tasks: [],
                 conversation_title: nil,
                 minga_tasks: %{},
+                task_titles: %{},
                 transcript_source_scope: nil,
                 tasks_drawer: nil,
                 diagnostics_drawer: nil,
@@ -105,6 +107,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           ctrl_enter: boolean(),
           conversation_title: String.t() | nil,
           minga_tasks: %{String.t() => String.t()},
+          task_titles: %{String.t() => String.t()},
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
           diagnostics_drawer: Minga.RenderModel.UI.DiagnosticsDrawer.t() | nil,
@@ -148,22 +151,21 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       terminal_viewport: state.frontend.terminal_viewport,
       last_input_seq: state.frontend.last_input_seq,
       force_keyframe?: false,
-      line_spacing:
-        Minga.Config.Options.get(state.interaction.options_server, :line_spacing) || 1.0,
-      cursor_animate: Minga.Config.Options.get(state.interaction.options_server, :cursor_animate),
+      line_spacing: Options.get(state.interaction.options_server, :line_spacing) || 1.0,
+      cursor_animate: Options.get(state.interaction.options_server, :cursor_animate),
       gui_config_state: state.appearance.gui_config_state,
       presentation_target: MingaEditor.PresentationTarget.from_editor_state(state),
       home_tasks: home_tasks(state),
       conversation_title: conversation_title(state),
       minga_tasks: minga_tasks(state),
+      task_titles: task_titles(state),
       transcript_source_scope: TranscriptSourceTarget.scope(state),
       tasks_drawer: tasks_drawer,
       diagnostics_drawer: diagnostics_drawer(state, focus_owner.surface == :diagnostics),
       quickfix_drawer: quickfix_drawer(state, focus_owner.surface == :quickfix),
       output_drawer: output_drawer(state),
       quit_prompt: state.session.pending_quit,
-      chat_enter_sends:
-        Minga.Config.Options.get(state.interaction.options_server, :chat_enter_sends) != false,
+      chat_enter_sends: Options.get(state.interaction.options_server, :chat_enter_sends) != false,
       ctrl_enter: ctrl_enter?(state.frontend)
     }
   end
@@ -195,6 +197,16 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     for {_pid, %Entry{task_id: id} = entry} <- state.agent_connection.tasks.entries,
         is_binary(id),
         Entry.state(entry) in [:working, :waiting, :needs_you],
+        into: %{},
+        do: {id, Entry.title(entry)}
+  end
+
+  @spec task_titles(EditorState.t()) :: %{String.t() => String.t()}
+  defp task_titles(state) do
+    alias MingaEditor.Agent.Tasks.Entry
+
+    for {_pid, %Entry{task_id: id} = entry} <- state.agent_connection.tasks.entries,
+        is_binary(id),
         into: %{},
         do: {id, Entry.title(entry)}
   end

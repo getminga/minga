@@ -168,6 +168,8 @@ type WindowContent struct {
 	ReviewFrameSet           bool
 	MingaCursor              generated.PaneMingaCursor
 	MingaCursorSet           bool
+	MingaCursors             []generated.PaneMingaCursor
+	MingaCursorsSet          bool
 	Cursorline               Cursorline
 	Selection                Selection
 	SearchMatches            []SearchMatch
@@ -477,13 +479,35 @@ func decodeWindowContent(payload []byte) (Command, error) {
 		case 0x11:
 			cursor, used, err := generated.DecodePaneMingaCursor(section, 0, len(section))
 			clear := cursor == (generated.PaneMingaCursor{})
-			if window.MingaCursorSet || err != nil || used != len(section) ||
-				(!clear && (cursor.RowID == 0 || cursor.LabelColumn <= cursor.Column || cursor.Title == "" || cursor.Target == "")) {
+			if window.MingaCursorSet || err != nil || used != len(section) || (!clear && !validMingaCursor(cursor)) {
 				return Command{}, fmt.Errorf("malformed semantic window Minga cursor")
 			}
 			window.MingaCursor = cursor
 			window.MingaCursorSet = true
+		case 0x12:
+			cursors, used, err := generated.DecodeGuiWindowContentMingaCursors(section, 0, len(section))
+			if window.MingaCursorsSet || err != nil || used != len(section) {
+				return Command{}, fmt.Errorf("malformed semantic window Minga cursors")
+			}
+			for _, cursor := range cursors {
+				if !validMingaCursor(cursor) {
+					return Command{}, fmt.Errorf("malformed semantic window Minga cursors")
+				}
+			}
+			window.MingaCursors = cursors
+			window.MingaCursorsSet = true
 		}
+	}
+
+	if window.MingaCursorsSet && (!window.MingaCursorSet || window.MingaCursor == (generated.PaneMingaCursor{})) {
+		return Command{}, fmt.Errorf("malformed semantic window Minga cursors")
+	}
+	if window.MingaCursorSet && window.MingaCursor != (generated.PaneMingaCursor{}) {
+		combined := make([]generated.PaneMingaCursor, 0, 1+len(window.MingaCursors))
+		combined = append(combined, window.MingaCursor)
+		combined = append(combined, window.MingaCursors...)
+		window.MingaCursors = combined
+		window.MingaCursorsSet = true
 	}
 
 	if !sawHeader {
@@ -507,6 +531,22 @@ func decodeWindowContent(payload []byte) (Command, error) {
 		return Command{}, fmt.Errorf("trailing semantic window bytes")
 	}
 	return Command{Kind: kind, Size: offset, Window: window}, nil
+}
+
+func validMingaCursor(cursor generated.PaneMingaCursor) bool {
+	return cursor.RowID != 0 && cursor.LabelColumn > cursor.Column &&
+		cursor.Title != "" && cursor.Target != "" && cursor.Label != ""
+}
+
+// ActiveMingaCursors returns all active Minga cursors for the window, preserving backward compatibility with tests that set MingaCursor directly.
+func (w WindowContent) ActiveMingaCursors() []generated.PaneMingaCursor {
+	if len(w.MingaCursors) > 0 {
+		return w.MingaCursors
+	}
+	if w.MingaCursor != (generated.PaneMingaCursor{}) {
+		return []generated.PaneMingaCursor{w.MingaCursor}
+	}
+	return nil
 }
 
 func validateScrollPresentation(window *WindowContent) {

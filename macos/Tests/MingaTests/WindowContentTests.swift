@@ -37,6 +37,8 @@ struct WindowContentBuilder {
     var hiddenRowsFirst = false
     var fileIdentityPayload: Data?
     var reviewSourcePayload: Data?
+    var mingaCursorPayload: Data?
+    var mingaCursorsPayload: Data?
 
     static func fileIdentityPayload(flags: UInt8, basename: String, directory: String, qualifier: String) -> Data {
         var data = Data([flags])
@@ -202,6 +204,12 @@ struct WindowContentBuilder {
         }
         if let reviewSourcePayload {
             sections.append(buildSection(0x0F, reviewSourcePayload))
+        }
+        if let mingaCursorPayload {
+            sections.append(buildSection(0x11, mingaCursorPayload))
+        }
+        if let mingaCursorsPayload {
+            sections.append(buildSection(0x12, mingaCursorsPayload))
         }
 
         var data = Data()
@@ -908,6 +916,71 @@ struct WindowContentDecoderTests {
         #expect(content.rows[0].text == "hello")
         #expect(content.rows[0].rowId == 0x1000_0000_0000_0001)
         #expect(content.rows[0].bufLine == 0)
+    }
+
+    @Test("Decode multiple Minga cursors with goal labels across 0x11 and 0x12")
+    func decodeMultipleMingaCursors() throws {
+        func encodeCursor(rowID: UInt64, column: UInt32, labelColumn: UInt32, title: String, target: String, label: String) -> Data {
+            var data = Data()
+            func putU64(_ value: UInt64) {
+                for shift in stride(from: 56, through: 0, by: -8) {
+                    data.append(UInt8((value >> shift) & 0xFF))
+                }
+            }
+            func putU32(_ value: UInt32) {
+                for shift in stride(from: 24, through: 0, by: -8) {
+                    data.append(UInt8((value >> shift) & 0xFF))
+                }
+            }
+            func putStr16(_ text: String) {
+                let bytes = Array(text.utf8)
+                data.append(UInt8((bytes.count >> 8) & 0xFF))
+                data.append(UInt8(bytes.count & 0xFF))
+                data.append(contentsOf: bytes)
+            }
+            putU64(rowID)
+            putU32(column)
+            putU32(labelColumn)
+            putStr16(title)
+            putStr16(target)
+            putStr16(label)
+            return data
+        }
+        var builder = WindowContentBuilder(windowId: 7)
+        builder.rows = [
+            .init(rowType: 0, rowId: 0x1001, bufLine: 0, text: "alpha"),
+            .init(rowType: 0, rowId: 0x1002, bufLine: 1, text: "beta"),
+        ]
+        builder.mingaCursorPayload = encodeCursor(
+            rowID: 0x1001, column: 2, labelColumn: 6,
+            title: "Fix auth lookup", target: "open_minga_cursor:7:<0.1.0>:auth", label: "Fix auth lookup"
+        )
+        var extra = Data([0, 1])
+        extra.append(encodeCursor(
+            rowID: 0x1002, column: 1, labelColumn: 5,
+            title: "Add retry", target: "open_minga_cursor:7:<0.1.0>:retry", label: "Add retry"
+        ))
+        builder.mingaCursorsPayload = extra
+
+        let (cmd, _) = try decodeCommand(data: builder.build(), offset: 0)
+        guard case .guiWindowContent(let content) = cmd else {
+            Issue.record("Expected .guiWindowContent"); return
+        }
+        #expect(content.mingaCursors.count == 2)
+        #expect(content.mingaCursor?.label == "Fix auth lookup")
+        #expect(content.mingaCursors[1].label == "Add retry")
+        #expect(content.mingaCursors[1].target == "open_minga_cursor:7:<0.1.0>:retry")
+
+        // Explicit 0x11 clear clears all cursors via delta.
+        let cleared = try #require(content.applyingRowsDelta(GUIWindowRowsDelta(
+            windowId: 7, contentEpoch: 0, cursorVisible: true, cursorRow: 0, cursorCol: 0,
+            cursorShape: .block, scrollLeft: 0, rows: [], selection: nil, searchMatches: [],
+            diagnosticUnderlines: [], documentHighlights: [], lineAnnotations: [],
+            paneGeometry: nil, cursorline: nil, mingaCursorUpdate: .clear
+        )))
+        #expect(cleared.mingaCursor == nil)
+        #expect(cleared.mingaCursors.isEmpty)
+    }
         #expect(content.rows[1].text == "world")
         #expect(content.rows[1].rowId == 0x1000_0001_0000_0000)
         #expect(content.rows[1].bufLine == 1)

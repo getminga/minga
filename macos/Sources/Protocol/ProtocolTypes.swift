@@ -1822,8 +1822,14 @@ public enum Wire {
 
         public let revision: UInt64
         fileprivate let index: [IndexedRegion]
+        public let unitLabels: [UInt64: String]
 
         public var isEmpty: Bool { index.isEmpty }
+
+        public func unitLabel(for unit: UInt64) -> String? {
+            guard unit != 0 else { return nil }
+            return unitLabels[unit]
+        }
 
         /// Returns the committed strand on a source line, not the visual row index.
         public func region(at line: UInt32, pin: Bool, continuation: Bool) -> (region: AuthoredGutterRegion, head: Bool, shared: Bool)? {
@@ -1869,26 +1875,38 @@ public enum Wire {
     }
 
     public enum GutterAuthorshipUpdate: Sendable {
-        case snapshot(revision: UInt64, regions: [AuthoredGutterRegion])
+        public enum LabelsUpdate: Sendable, Equatable {
+            case retain
+            case replace([UInt64: String])
+        }
+
+        case snapshot(revision: UInt64, regions: [AuthoredGutterRegion], unitLabels: [UInt64: String] = [:])
         case retain(revision: UInt64)
-        case patch(base: UInt64, revision: UInt64, added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion])
+        case patch(base: UInt64, revision: UInt64, added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion], labelsUpdate: LabelsUpdate = .retain)
 
         func resolved(reusing previous: GutterAuthorship?, sourceLineCount: UInt32?) -> GutterAuthorship? {
             switch self {
-            case .snapshot(let revision, let added):
-                return replacing(revision: revision, previous: [], added: added, removed: [], sourceLineCount: sourceLineCount)
+            case .snapshot(let revision, let added, let unitLabels):
+                return replacing(revision: revision, previous: [], added: added, removed: [], unitLabels: unitLabels, sourceLineCount: sourceLineCount)
             case .retain(let revision):
                 guard let previous, previous.revision == revision,
                       Self.fits(previous.index.last?.maxLast, sourceLineCount) else { return nil }
                 return previous
-            case .patch(let base, let revision, let added, let removed):
+            case .patch(let base, let revision, let added, let removed, let labelsUpdate):
                 guard let previous, previous.revision == base else { return nil }
+                let nextLabels: [UInt64: String]
+                switch labelsUpdate {
+                case .retain:
+                    nextLabels = previous.unitLabels
+                case .replace(let labels):
+                    nextLabels = labels
+                }
                 if added.isEmpty && removed.isEmpty {
                     guard Self.fits(previous.index.last?.maxLast, sourceLineCount) else { return nil }
-                    return GutterAuthorship(revision: revision, index: previous.index)
+                    return GutterAuthorship(revision: revision, index: previous.index, unitLabels: nextLabels)
                 }
                 return replacing(revision: revision, previous: previous.index, added: added,
-                                 removed: removed, sourceLineCount: sourceLineCount)
+                                 removed: removed, unitLabels: nextLabels, sourceLineCount: sourceLineCount)
             }
         }
 
@@ -1899,7 +1917,8 @@ public enum Wire {
 
         private func replacing(
             revision: UInt64, previous: [GutterAuthorship.IndexedRegion],
-            added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion], sourceLineCount: UInt32?
+            added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion],
+            unitLabels: [UInt64: String], sourceLineCount: UInt32?
         ) -> GutterAuthorship? {
             guard removed.count <= previous.count else { return nil }
             var removals = Set(removed)
@@ -1925,7 +1944,7 @@ public enum Wire {
             for region in additions[next...] {
                 guard append(region) else { return nil }
             }
-            return GutterAuthorship(revision: revision, index: index)
+            return GutterAuthorship(revision: revision, index: index, unitLabels: unitLabels)
         }
     }
 
@@ -2080,7 +2099,7 @@ public enum Wire {
                 cursorLine: gutter.cursorLine, lineNumberStyle: gutter.lineNumberStyle,
                 lineNumberWidth: gutter.lineNumberWidth, signColWidth: gutter.signColWidth,
                 entryUpdate: .replace(gutter.entries),
-                authorshipUpdate: gutter.authorship.map { .snapshot(revision: $0.revision, regions: $0.index.map(\.region)) },
+                authorshipUpdate: gutter.authorship.map { .snapshot(revision: $0.revision, regions: $0.index.map(\.region), unitLabels: $0.unitLabels) },
                 cursorDiagnostic: gutter.cursorDiagnostic,
                 diagnosticOverviewUpdate: gutter.diagnosticOverview.map { .replace($0) },
                 reviewMarks: gutter.reviewMarks

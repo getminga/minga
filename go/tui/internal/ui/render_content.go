@@ -357,6 +357,7 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 						*gutterHits = append(*gutterHits, gutterActHit{
 							x: x + cell, y: y + rowIndex, glyph: gutterTwistVariant(twist.ink).Token().Glyph,
 							window: window.ID, revision: gutter.Authorship.Revision, head: twist.head, authored: true,
+							label: gutter.Authorship.UnitLabel(twist.head.Unit),
 						})
 					}
 				}
@@ -382,8 +383,11 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 		if semantics := m.residentSemanticsFor(window); semantics != nil {
 			key.semantic = residentRowDigest(semantics, uint32(sourceRowIndex))
 		}
-		if hasRow && row.ID == window.MingaCursor.RowID && window.MingaCursor.Target != "" {
-			cacheable = false
+		for _, cursor := range window.ActiveMingaCursors() {
+			if hasRow && row.ID == cursor.RowID && cursor.Target != "" {
+				cacheable = false
+				break
+			}
 		}
 		if m.foldMotion.animates(window.ID) && sourceRowIndex == m.foldMotion.header() {
 			// A fading header keeps its row's identity while its colours change every frame.
@@ -428,13 +432,15 @@ func (m Model) renderWindowRowsWithHits(window protocol.WindowContent, x, y int,
 
 		var content string
 		if hasRow {
-			var chipCol int
-			content, chipCol = m.renderRowWithMingaCursor(window, row, sourceRowIndex, contentRowIndex, contentWidth, cursorline, cursorlineBG, hover, diagnostic)
-			if gutterHits != nil && chipCol >= 0 {
-				*gutterHits = append(*gutterHits, gutterActHit{
-					x: x + gutterWidth + chipCol, y: y + rowIndex, glyph: mingaCursorLabel,
-					command: window.MingaCursor.Target,
-				})
+			var chips []mingaChipHit
+			content, chips = m.renderRowWithMingaCursor(window, row, sourceRowIndex, contentRowIndex, contentWidth, cursorline, cursorlineBG, hover, diagnostic)
+			if gutterHits != nil {
+				for _, chip := range chips {
+					*gutterHits = append(*gutterHits, gutterActHit{
+						x: x + gutterWidth + chip.col, y: y + rowIndex, glyph: chip.glyph,
+						command: chip.target,
+					})
+				}
 			}
 		} else {
 			content = m.renderTildeRow(contentWidth, cursorline, cursorlineBG)
@@ -846,7 +852,34 @@ func (m Model) renderRowAt(window protocol.WindowContent, row protocol.WindowRow
 
 const mingaCursorLabel = " Minga "
 
-func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row protocol.WindowRow, sourceRowIndex int, contentRowIndex int, width int, cursorline bool, cursorlineBG uint32, hover []protocol.DocumentHighlight, diagnostic string) (string, int) {
+type mingaChipHit struct {
+	col    int
+	glyph  string
+	target string
+}
+
+func rowMingaCursors(window protocol.WindowContent, rowID uint64, scrollLeft, scrollRight int) []generated.PaneMingaCursor {
+	var out []generated.PaneMingaCursor
+	for _, cursor := range window.ActiveMingaCursors() {
+		if cursor.Target != "" && cursor.RowID == rowID && int(cursor.Column) >= scrollLeft && int(cursor.Column) < scrollRight {
+			out = append(out, cursor)
+		}
+	}
+	if len(out) > 1 {
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Column != out[j].Column {
+				return out[i].Column < out[j].Column
+			}
+			if out[i].LabelColumn != out[j].LabelColumn {
+				return out[i].LabelColumn < out[j].LabelColumn
+			}
+			return out[i].Target < out[j].Target
+		})
+	}
+	return out
+}
+
+func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row protocol.WindowRow, sourceRowIndex int, contentRowIndex int, width int, cursorline bool, cursorlineBG uint32, hover []protocol.DocumentHighlight, diagnostic string) (string, []mingaChipHit) {
 	base := m.editorStyle().Width(width)
 	if cursorline && cursorlineBG != 0 {
 		base = base.Background(lipgloss.Color(fmt.Sprintf("#%06X", cursorlineBG)))
@@ -855,8 +888,7 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 	var builder strings.Builder
 	scrollLeft := m.presentationScrollEffectiveLeft(window)
 	scrollRight := scrollLeft + width
-	chip := window.MingaCursor
-	showChip := chip.Target != "" && chip.RowID == row.ID && int(chip.Column) >= scrollLeft && int(chip.Column) < scrollRight
+	rowCursors := rowMingaCursors(window, row.ID, scrollLeft, scrollRight)
 	chipInk := m.palette().Role(generated.ColorRoleMinga)
 	col := 0
 	graphemes := uniseg.NewGraphemes(row.Text)
@@ -882,10 +914,13 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 		}
 		style = m.applyWindowOverlaysAt(style, window, sourceRowIndex, contentRowIndex, col)
 		style, text = m.applyIndentGuide(window, style, sourceRowIndex, contentRowIndex, col, text)
-		if showChip && int(chip.Column) >= col && int(chip.Column) < end {
-			// A terminal cannot draw a sub-cell caret on an occupied cell; keep
-			// its text and mark the exact grapheme in the Minga ink instead.
-			style = style.Underline(true).UnderlineColor(chipInk)
+		for _, cursor := range rowCursors {
+			if int(cursor.Column) >= col && int(cursor.Column) < end {
+				// A terminal cannot draw a sub-cell caret on an occupied cell; keep
+				// its text and mark the exact grapheme in the Minga ink instead.
+				style = style.Underline(true).UnderlineColor(chipInk)
+				break
+			}
 		}
 		if col < scrollLeft || end > scrollRight {
 			// The terminal cannot draw part of a wide grapheme. Keep its
@@ -915,12 +950,14 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 			builder.WriteString(m.styleForEditorSpan(span).Render(" "))
 		}
 	}
-	if showChip && int(chip.Column) >= col {
-		caret := int(chip.Column) - scrollLeft
-		gap := caret - xansi.StringWidth(builder.String())
-		if gap >= 0 {
-			builder.WriteString(strings.Repeat(" ", gap))
-			builder.WriteString(base.Width(0).Foreground(chipInk).Render("│"))
+	for _, cursor := range rowCursors {
+		if int(cursor.Column) >= col {
+			caret := int(cursor.Column) - scrollLeft
+			gapCols := caret - xansi.StringWidth(builder.String())
+			if gapCols >= 0 {
+				builder.WriteString(strings.Repeat(" ", gapCols))
+				builder.WriteString(base.Width(0).Foreground(chipInk).Render("│"))
+			}
 		}
 	}
 	if col < scrollRight {
@@ -932,17 +969,39 @@ func (m Model) renderRowWithMingaCursor(window protocol.WindowContent, row proto
 			builder.WriteString(annotation)
 		}
 	}
-	labelCol := -1
-	if showChip {
+	var chips []mingaChipHit
+	_, padCols := padding(spaceHairline, spaceSM)
+	minChipWidth := len(mingaCursorLabel)
+	for i, cursor := range rowCursors {
 		used := xansi.StringWidth(builder.String())
-		start := max(int(chip.LabelColumn)-scrollLeft, used)
-		if start+len(mingaCursorLabel) <= width {
-			builder.WriteString(strings.Repeat(" ", start-used))
-			builder.WriteString(lipgloss.NewStyle().Foreground(m.editorBackground()).Background(chipInk).Padding(padding(spaceHairline, spaceSM)).Render("Minga"))
-			labelCol = start
+		minStart := used
+		if i > 0 {
+			minStart = used + spaceSM.cols()
 		}
+		start := max(int(cursor.LabelColumn)-scrollLeft, minStart)
+		if width-start < minChipWidth {
+			continue
+		}
+		label := cursor.Label
+		if label == "" {
+			label = "Minga"
+		}
+		availText := width - start - padCols - padCols
+		if displayWidth(label) > availText {
+			label = xansi.TruncateWc(label, availText, "…")
+		}
+		if label == "" {
+			continue
+		}
+		builder.WriteString(strings.Repeat(" ", start-used))
+		builder.WriteString(lipgloss.NewStyle().Foreground(m.editorBackground()).Background(chipInk).Padding(padding(spaceHairline, spaceSM)).Render(label))
+		chips = append(chips, mingaChipHit{
+			col:    start,
+			glyph:  gap(spaceSM) + label + gap(spaceSM),
+			target: cursor.Target,
+		})
 	}
-	return base.Render(fitStyled(builder.String(), width)), labelCol
+	return base.Render(fitStyled(builder.String(), width)), chips
 }
 
 func (m Model) reviewEdgeCursor(window protocol.WindowContent, sourceRowIndex, contentRowIndex, edge int) bool {

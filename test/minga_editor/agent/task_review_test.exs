@@ -346,6 +346,27 @@ defmodule MingaEditor.Agent.TaskReviewTest do
     refute text =~ "Rejected"
   end
 
+  test "review header stays quiet for one agent and names the goal when multiple agents have reviewable changes" do
+    buffer = changed_buffer("updated")
+    files = [offer(buffer, "a.ex")]
+
+    quiet = TaskReview.new("task", "Fix auth lookup") |> TaskReview.refresh(files, [])
+    quiet_header = Presentation.node_at(Presentation.build(quiet), 0xFFFFFFF0)
+    assert Enum.map(quiet_header.fields, & &1.text) == ["*minga-review*", " · SPC a r"]
+
+    parallel =
+      quiet
+      |> TaskReview.with_multiple_agents(true)
+
+    parallel_header = Presentation.node_at(Presentation.build(parallel), 0xFFFFFFF0)
+
+    assert Enum.map(parallel_header.fields, & &1.text) == [
+             "*minga-review*",
+             " · Fix auth lookup",
+             " · SPC a r"
+           ]
+  end
+
   defp changed_buffer(text) do
     buffer = start_supervised!({Buffer, content: "original"}, id: make_ref())
     assert :ok = Buffer.apply_edit(buffer, 0, 0, 0, 7, text, EditSource.minga("task", text))

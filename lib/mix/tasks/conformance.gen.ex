@@ -237,6 +237,7 @@ defmodule Mix.Tasks.Conformance.Gen do
       row_id: first.row_id,
       column: 6,
       label_column: 7,
+      label: "Minga",
       title: "Refine lookup",
       target: "open_minga_cursor:1:<0.1.0>:first"
     }
@@ -265,6 +266,7 @@ defmodule Mix.Tasks.Conformance.Gen do
             "row_id" => "0",
             "column" => 0,
             "label_column" => 0,
+            "label" => "",
             "title" => "",
             "target" => ""
           }

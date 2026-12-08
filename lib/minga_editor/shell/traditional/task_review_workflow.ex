@@ -9,6 +9,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias Minga.Core.Plural
   alias Minga.Events.{BufferChangedEvent, BufferEvent}
   alias Minga.Session.ReviewIndex
+  alias Minga.RenderModel.AgentLabel
   alias Minga.RenderModel.Window, as: RenderWindow
   alias Minga.RenderModel.UI.StatusBar.Segment
   alias MingaAgent.Session.ConnectionTarget
@@ -223,8 +224,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     task = UIState.task_id(state.workspace.agent_ui)
 
     case source do
-      {:minga, ^task, _} -> refresh_for_source(state, :all)
-      _other -> refresh_for_source(state, buffer)
+      {:minga, ^task, _} ->
+        refresh_for_source(state, :all)
+
+      {:minga, _other_task, _} ->
+        if presentation(state) != nil,
+          do: refresh_for_source(state, :all),
+          else: refresh_for_source(state, buffer)
+
+      _other ->
+        refresh_for_source(state, buffer)
     end
   end
 
@@ -330,6 +339,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   @spec pending_source?(TaskReview.t(), refresh_source()) :: boolean()
   defp pending_source?(_review, :all), do: true
+
+  defp pending_source?(%TaskReview{multiple_agents?: true}, %BufferEvent{}), do: true
 
   defp pending_source?(review, %BufferEvent{buffer: buffer, path: path}) do
     pending_source?(review, buffer) or List.keymember?(review.decisions, path, 0)
@@ -563,7 +574,13 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     case mounted_review(workspace) do
       {review, {_, review_window, _, _, _}, _, _, _} ->
         {footer, keys} = ReviewPresentation.footer(review)
-        labels = %{review_window => {@buffer_name <> "  Review", footer, keys}}
+
+        frame_title =
+          if review.multiple_agents?,
+            do: @buffer_name <> " · " <> AgentLabel.short(review.title) <> "  Review",
+            else: @buffer_name <> "  Review"
+
+        labels = %{review_window => {frame_title, footer, keys}}
 
         with false <- empty_review?(review),
              {_, _, {id, buffer}} <- mounted_source(workspace),
@@ -1746,19 +1763,22 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     files = Enum.reduce(Map.keys(path_buffers) ++ buffers, MapSet.new(), &MapSet.put(&2, &1))
 
     observed =
-      Enum.reduce(files, {[], unavailable}, fn buffer, acc ->
+      Enum.reduce(files, {[], unavailable, MapSet.new()}, fn buffer, acc ->
         observe_file(acc, buffer, path_buffers[buffer], review)
       end)
 
-    {offers, unavailable} = listed_offers(effect, files, observed)
-    TaskReview.refresh(review, offers, unavailable)
+    {offers, unavailable, pending_tasks} = listed_offers(effect, files, observed)
+
+    review
+    |> TaskReview.refresh(offers, unavailable)
+    |> TaskReview.with_multiple_agents(MapSet.size(pending_tasks) >= 2)
   end
 
   # Files the project's review index lists that neither the task's timeline nor an open buffer brought in, such as
   # files Minga changed before a restart that nobody has opened since. Opening one restores its marks from the
   # session store. A file with nothing of this task's in it is closed again, since the index covers every task.
   # The session's start runs the index when the session store is on (`MingaEditor.Session.Recovery`).
-  @typep inventory :: {[TaskReview.file_offer()], [Path.t()]}
+  @typep inventory :: {[TaskReview.file_offer()], [Path.t()], MapSet.t(String.t())}
 
   @spec listed_offers(t(), MapSet.t(Buffer.t()), inventory()) :: inventory()
   defp listed_offers(%__MODULE__{project_root: root} = effect, seen, observed)
@@ -1773,24 +1793,25 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   defp listed_offers(_effect, _seen, observed), do: observed
 
   @spec listed_offer(inventory(), Path.t(), t()) :: inventory()
-  defp listed_offer(observed, path, effect) do
+  defp listed_offer({offers, unavailable, pending_tasks} = observed, path, effect) do
     started? = Buffer.pid_for_file(path) == :not_found
 
     case find_file_buffer(path, effect.file_options) do
       {:ok, buffer} ->
+        pending_tasks = record_buffer_pending_tasks(pending_tasks, buffer)
+
         case observe_buffer(buffer, nil, effect.review) do
           {:ok, {_, _, {[], nil, {0, 0, _}}}} ->
             close_listed(buffer, started?)
-            observed
+            {offers, unavailable, pending_tasks}
 
           {:ok, offer} ->
             send(effect.editor, {:task_review_source_opened, effect.tab, buffer})
-            {offers, unavailable} = observed
-            {[offer | offers], unavailable}
+            {[offer | offers], unavailable, pending_tasks}
 
           _unavailable ->
             close_listed(buffer, started?)
-            observed
+            {offers, unavailable, pending_tasks}
         end
 
       {:error, _reason} ->
@@ -2033,12 +2054,23 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     do: {:task_review, review.task, tab(state), connection_target(state)}
 
   @spec observe_file(inventory(), Buffer.t(), Path.t() | nil, TaskReview.t()) :: inventory()
-  defp observe_file({offers, unavailable} = observed, buffer, path, review) do
+  defp observe_file({offers, unavailable, pending_tasks}, buffer, path, review) do
+    pending_tasks = record_buffer_pending_tasks(pending_tasks, buffer)
+
     case observe_buffer(buffer, path, review) do
-      {:ok, offer} -> {[offer | offers], unavailable}
-      {:unavailable, path} -> {offers, [path | unavailable]}
-      :skip -> observed
+      {:ok, offer} -> {[offer | offers], unavailable, pending_tasks}
+      {:unavailable, path} -> {offers, [path | unavailable], pending_tasks}
+      :skip -> {offers, unavailable, pending_tasks}
     end
+  end
+
+  @spec record_buffer_pending_tasks(MapSet.t(String.t()), Buffer.t()) :: MapSet.t(String.t())
+  defp record_buffer_pending_tasks(pending_tasks, buffer) do
+    buffer
+    |> Buffer.pending_task_ids()
+    |> Enum.reduce(pending_tasks, &MapSet.put(&2, &1))
+  catch
+    :exit, _reason -> pending_tasks
   end
 
   @spec observe_buffer(Buffer.t(), Path.t() | nil, TaskReview.t()) ::

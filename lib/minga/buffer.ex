@@ -1215,6 +1215,10 @@ defmodule Minga.Buffer do
         ]
   defdelegate minga_changes(server, task_id), to: BufferProcess
 
+  @doc "Returns distinct task IDs with pending unreviewed changes in this buffer."
+  @spec pending_task_ids(t()) :: [Minga.Buffer.Author.id()]
+  defdelegate pending_task_ids(server), to: BufferProcess
+
   @doc "Reads the task's positioned pending units and the exact offer to decide them together."
   @spec task_review_entries(t(), Minga.Buffer.Author.id()) :: BufferProcess.task_review_offer()
   defdelegate task_review_entries(server, task_id), to: BufferProcess
