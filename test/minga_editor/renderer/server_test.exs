@@ -2597,6 +2597,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     %WindowIntent{
       accessibility_generation: 1,
       content: {:empty, :semantic},
+      fills_editor: false,
       viewport: MingaEditor.Viewport.new(24, 80),
       cursor: {0, 0},
       fold_map: %MingaEditor.FoldMap{folds: []},
