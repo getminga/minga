@@ -159,6 +159,7 @@ defmodule Minga.MacOSLauncherTest do
       ["sessions", "ssh://devbox"],
       ["detach"],
       ["kill-session", "ssh://devbox/work/app"],
+      ["remote", "status"],
       ["login", "--manual"]
     ]
 

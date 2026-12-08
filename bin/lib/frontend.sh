@@ -25,7 +25,7 @@ launch_purpose() {
   done
   case "$first_command" in
     mcp) printf '%s\n' mcp ;;
-    sessions|detach|kill-session|login) printf '%s\n' cli ;;
+    sessions|detach|kill-session|login|remote) printf '%s\n' cli ;;
     attach) printf '%s\n' attach ;;
     *) printf '%s\n' editor ;;
   esac

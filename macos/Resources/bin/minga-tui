@@ -203,7 +203,7 @@ for arg in "$@"; do
 done
 
 case "$first_command" in
-  sessions|detach|kill-session|login)
+  sessions|detach|kill-session|login|remote)
     start_editor=0
     ;;
 esac

@@ -1,11 +1,88 @@
 defmodule Minga.Remote.CLI do
-  @moduledoc "CLI handlers for remote agent session subcommands."
+  @moduledoc "CLI handlers for remote agent session and remote daemon management subcommands."
 
   alias Minga.Remote.Bootstrap
   alias Minga.Remote.ControlEndpoint
+  alias Minga.Remote.ReleaseResolver
   alias Minga.Remote.SessionURL
 
   @type attach_result :: Bootstrap.attach_result()
+
+  @type remote_action ::
+          {:setup, String.t(), keyword()}
+          | {:status, String.t() | nil, keyword()}
+          | {:upgrade, String.t(), keyword()}
+          | {:restart, String.t(), keyword()}
+          | {:stop, String.t(), keyword()}
+          | {:logs, String.t(), keyword()}
+
+  @doc "Executes a `minga remote <subcommand>` action."
+  @spec remote(remote_action()) :: :ok | {:error, String.t()}
+  def remote({:setup, target, opts}) do
+    case bootstrap().setup(target, opts) do
+      {:ok, info} ->
+        IO.puts(
+          "Configured #{info.server_name} (#{info.node}, version #{info.version}, remote_api_version #{info.remote_api_version})"
+        )
+
+        :ok
+
+      {:error, reason} ->
+        {:error, format_error(reason)}
+    end
+  end
+
+  def remote({:status, host, opts}) do
+    case bootstrap().status(host, opts) do
+      {:ok, rows} -> print_host_statuses(rows)
+      {:error, reason} -> {:error, format_error(reason)}
+    end
+  end
+
+  def remote({:upgrade, target, opts}) do
+    case bootstrap().upgrade(target, opts) do
+      {:ok, info} ->
+        drain_note = if info.drained?, do: "drained and ", else: ""
+
+        IO.puts(
+          "Upgraded #{info.server_name} (#{drain_note}started #{info.node} on version #{info.version}, remote_api_version #{info.remote_api_version})"
+        )
+
+        :ok
+
+      {:error, reason} ->
+        {:error, format_error(reason)}
+    end
+  end
+
+  def remote({:restart, target, opts}) do
+    case bootstrap().restart(target, opts) do
+      :ok ->
+        IO.puts("Restarted remote daemon on #{target}")
+        :ok
+
+      {:error, reason} ->
+        {:error, format_error(reason)}
+    end
+  end
+
+  def remote({:stop, target, opts}) do
+    case bootstrap().stop(target, opts) do
+      :ok ->
+        IO.puts("Stopped remote daemon on #{target}")
+        :ok
+
+      {:error, reason} ->
+        {:error, format_error(reason)}
+    end
+  end
+
+  def remote({:logs, target, opts}) do
+    case bootstrap().logs(target, opts) do
+      :ok -> :ok
+      {:error, reason} -> {:error, format_error(reason)}
+    end
+  end
 
   @doc "Bootstraps a remote session and stores it for editor startup attach."
   @spec attach(String.t()) :: {:ok, attach_result()} | {:error, String.t()}
@@ -165,7 +242,6 @@ defmodule Minga.Remote.CLI do
 
   defp print_sessions(rows) do
     Enum.each(rows, &print_session/1)
-
     :ok
   end
 
@@ -178,8 +254,91 @@ defmodule Minga.Remote.CLI do
     IO.puts("#{row.session_id}\t#{row.status}\t#{row.workdir || "-"}\t#{row.recent || ""}")
   end
 
+  @spec print_host_statuses([Bootstrap.host_status()]) :: :ok
+  defp print_host_statuses([]) do
+    IO.puts("No remote hosts configured. Run: minga remote setup <ssh-target>")
+    :ok
+  end
+
+  defp print_host_statuses(rows) do
+    Enum.each(rows, &print_host_status/1)
+    :ok
+  end
+
+  @spec print_host_status(Bootstrap.host_status()) :: :ok
+  defp print_host_status(%{status: :connected} = row) do
+    draining = if Map.get(row, :draining?, false), do: ", draining", else: ""
+    uptime = format_uptime(Map.get(row, :uptime_seconds, 0))
+    local_api = MingaAgent.RemoteAPI.remote_api_version()
+
+    IO.puts(
+      "#{row.name}\tconnected#{draining}\tnode=#{row.node}\tversion=#{row.remote_version} (local=#{row.local_version})\tapi=compatible(v#{row.remote_api_version}/v#{local_api})\tactive_tasks=#{row.active_tasks}\tuptime=#{uptime}"
+    )
+  end
+
+  defp print_host_status(%{status: :upgrade_required} = row) do
+    IO.puts(
+      "#{row.name}\tupgrade_required\tnode=#{row.node}\tlocal=#{row.local_version}\tapi=incompatible (#{format_upgrade_reason(Map.get(row, :reason))})"
+    )
+  end
+
+  defp print_host_status(%{status: :disconnected} = row) do
+    IO.puts("#{row.name}\tdisconnected\tnode=#{row.node}\tlocal=#{row.local_version}")
+  end
+
+  @spec format_upgrade_reason(term()) :: String.t()
+  defp format_upgrade_reason({:version_mismatch, remote_v, local_v}),
+    do: "remote v#{remote_v}, local v#{local_v}"
+
+  defp format_upgrade_reason(:missing_remote_api_version), do: "remote missing remote_api_version"
+  defp format_upgrade_reason(other), do: inspect(other)
+
+  @spec format_uptime(non_neg_integer()) :: String.t()
+  defp format_uptime(seconds) when is_integer(seconds) and seconds >= 0 do
+    days = div(seconds, 86_400)
+    hours = div(rem(seconds, 86_400), 3_600)
+    minutes = div(rem(seconds, 3_600), 60)
+    secs = rem(seconds, 60)
+
+    [
+      if(days > 0, do: "#{days}d"),
+      if(hours > 0, do: "#{hours}h"),
+      if(minutes > 0, do: "#{minutes}m"),
+      "#{secs}s"
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
   @spec format_error(term()) :: String.t()
-  defp format_error(:invalid_url), do: "expected ssh://[user@]host[:port]/path"
+  defp format_error(:invalid_url), do: "expected ssh://[user@]host[:port][/path]"
   defp format_error(:missing_path), do: "remote session URL requires a server-side path"
+
+  defp format_error({:unsupported_platform, platform}),
+    do: ReleaseResolver.format_unsupported_platform(platform)
+
+  defp format_error(:no_private_ip_detected),
+    do:
+      "could not detect a private network IP (Tailscale or LAN) on the remote host; pass --ip <address>"
+
+  defp format_error(:wildcard_ip_forbidden),
+    do:
+      "refusing wildcard address 0.0.0.0 or ::; Erlang distribution must bind to a private network IP"
+
+  defp format_error({:host_not_configured, host}),
+    do: "remote host #{host} is not configured in servers.exs; run: minga remote setup #{host}"
+
+  defp format_error({:ssh_command_failed, status, output}),
+    do: "SSH command failed (exit #{status}): #{output}"
+
+  defp format_error({:ssh_bootstrap_failed, status, output}),
+    do: "remote bootstrap failed (exit #{status}): #{output}"
+
+  defp format_error({:sha256_mismatch, %{expected: expected, actual: actual}}),
+    do: "SHA256 verification failed: expected #{expected}, got #{actual}"
+
+  defp format_error({:drain_timeout, node}),
+    do: "timed out waiting for #{node} to drain active work"
+
   defp format_error(reason), do: inspect(reason)
 end

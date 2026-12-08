@@ -126,6 +126,82 @@ defmodule Minga.Distribution.ConnectionManagerTest do
     send(connect_pid, :finish_connect)
   end
 
+  test "remote_api_version mismatch disconnects and surfaces :upgrade_required" do
+    registry = start_events_registry()
+    Events.subscribe(:node_connected, registry)
+    test_pid = self()
+
+    node = :"old_remote@127.0.0.1"
+    servers = [%{name: "legacy", node: node, cookie: :abcdefghijklmnopqrstuvwxyz123456}]
+
+    {:ok, pid} =
+      start_supervised(
+        {ConnectionManager,
+         name: nil,
+         servers: servers,
+         events_registry: registry,
+         connect_on_init: false,
+         connect_fun: fn _node -> true end,
+         disconnect_fun: fn n ->
+           send(test_pid, {:disconnected_incompatible, n})
+           true
+         end,
+         version_check_fun: fn _node -> {:upgrade_required, {:version_mismatch, 0, 1}} end,
+         monitor_fun: fn _node, _flag -> true end,
+         set_cookie_fun: fn _node, _cookie -> true end}
+      )
+
+    send(pid, :connect_all)
+
+    assert_receive {:disconnected_incompatible, ^node}, 1_000
+    :sys.get_state(pid)
+
+    assert GenServer.call(pid, :connected_nodes) == [{"legacy", node, :upgrade_required}]
+    assert GenServer.call(pid, {:node_for_server, "legacy"}) == {:error, :upgrade_required}
+    assert GenServer.call(pid, {:connected?, "legacy"}) == false
+    refute_receive {:minga_event, :node_connected, %NodeConnectedEvent{}}, 50
+  end
+
+  test "version_check error disconnects node and keeps server disconnected" do
+    registry = start_events_registry()
+    Events.subscribe(:node_connected, registry)
+    test_pid = self()
+
+    node = :"broken_remote@127.0.0.1"
+    servers = [%{name: "broken", node: node, cookie: :abcdefghijklmnopqrstuvwxyz123456}]
+
+    {:ok, pid} =
+      start_supervised(
+        {ConnectionManager,
+         name: nil,
+         servers: servers,
+         events_registry: registry,
+         connect_on_init: false,
+         connect_fun: fn _node -> true end,
+         disconnect_fun: fn n ->
+           send(test_pid, {:disconnected_error, n})
+           true
+         end,
+         version_check_fun: fn _node -> {:error, :rpc_timeout} end,
+         monitor_fun: fn _node, _flag -> true end,
+         set_cookie_fun: fn _node, _cookie -> true end}
+      )
+
+    send(pid, :connect_all)
+
+    assert_receive {:disconnected_error, ^node}, 1_000
+    :sys.get_state(pid)
+
+    assert GenServer.call(pid, :connected_nodes) == [{"broken", node, :disconnected}]
+    assert GenServer.call(pid, {:node_for_server, "broken"}) == {:error, :disconnected}
+    assert GenServer.call(pid, {:connected?, "broken"}) == false
+    refute_receive {:minga_event, :node_connected, %NodeConnectedEvent{}}, 50
+  end
+
+  test "check_remote_api_version returns :ok for local node" do
+    assert :ok = ConnectionManager.check_remote_api_version(Node.self())
+  end
+
   @spec start_connection_manager([Config.server_entry()], Minga.Events.registry()) :: {:ok, pid()}
   defp start_connection_manager(servers, registry) do
     start_supervised(

@@ -27,6 +27,17 @@ defmodule MingaAgent.SessionManager do
 
   # ── Types ──────────────────────────────────────────────────────────────────
 
+  @typedoc "Drain lifecycle mode."
+  @type drain_mode :: :settle | :now
+
+  @typedoc "Internal drain state when shutting down for an upgrade."
+  @type drain_state :: %{
+          strategy: drain_mode(),
+          pending: MapSet.t(String.t()),
+          stop_fun: (-> term()),
+          stopped?: boolean()
+        }
+
   @typedoc "Internal state of the SessionManager."
   @type state :: %{
           sessions: %{String.t() => session_entry()},
@@ -38,7 +49,8 @@ defmodule MingaAgent.SessionManager do
           next_id: pos_integer(),
           session_supervisor: GenServer.server(),
           artifact_runtime: ArtifactRuntime.t() | nil,
-          startup_task_supervisor: GenServer.server()
+          startup_task_supervisor: GenServer.server(),
+          drain: drain_state() | nil
         }
   @type identity_reservation :: {String.t(), reference()}
   @typep identity_reservation_entry :: %{
@@ -365,6 +377,43 @@ defmodule MingaAgent.SessionManager do
     end
   end
 
+  @doc "Returns true when the manager is draining for an upgrade or shutdown."
+  @spec draining?(GenServer.server()) :: boolean()
+  def draining?(manager \\ __MODULE__) do
+    GenServer.call(manager, :draining?)
+  end
+
+  @doc "Returns active task count, total session count, and drain status."
+  @spec status(GenServer.server()) :: %{
+          active_tasks: non_neg_integer(),
+          session_count: non_neg_integer(),
+          draining?: boolean()
+        }
+  def status(manager \\ __MODULE__) do
+    {registrations, timeout, draining?} = GenServer.call(manager, :drain_status)
+
+    %{
+      active_tasks: count_active_tasks(registrations, timeout),
+      session_count: length(registrations),
+      draining?: draining?
+    }
+  end
+
+  @doc """
+  Enters drain mode so new sessions and turns are refused while active work settles, then stops the VM.
+
+  Pass `now?: true` to pause active multi-round turns at the next tool boundary.
+  """
+  @spec drain(keyword()) :: {:ok, %{draining?: boolean(), mode: drain_mode()}} | {:error, term()}
+  def drain(opts \\ []) when is_list(opts), do: drain(__MODULE__, opts)
+
+  @doc "Enters drain mode on the given manager."
+  @spec drain(GenServer.server(), keyword()) ::
+          {:ok, %{draining?: boolean(), mode: drain_mode()}} | {:error, term()}
+  def drain(manager, opts) when is_list(opts) do
+    GenServer.call(manager, {:drain, opts})
+  end
+
   # ── GenServer callbacks ────────────────────────────────────────────────────
 
   @impl GenServer
@@ -382,7 +431,8 @@ defmodule MingaAgent.SessionManager do
        session_supervisor: Keyword.get(opts, :session_supervisor, MingaAgent.Supervisor),
        artifact_runtime: Keyword.get(opts, :artifact_runtime),
        startup_task_supervisor:
-         Keyword.get(opts, :startup_task_supervisor, Minga.Eval.TaskSupervisor)
+         Keyword.get(opts, :startup_task_supervisor, Minga.Eval.TaskSupervisor),
+       drain: nil
      }}
   end
 
@@ -563,6 +613,24 @@ defmodule MingaAgent.SessionManager do
     {:reply, result, state}
   end
 
+  def handle_call(:draining?, _from, state) do
+    {:reply, not is_nil(state.drain), state}
+  end
+
+  def handle_call(:drain_status, _from, state) do
+    registrations =
+      state.sessions
+      |> Enum.filter(fn {_session_id, entry} -> active_session_entry?(entry) end)
+      |> Enum.map(fn {session_id, %{pid: pid}} -> {session_id, pid} end)
+
+    {:reply, {registrations, state.metadata_listing_timeout, not is_nil(state.drain)}, state}
+  end
+
+  def handle_call({:drain, opts}, _from, state) do
+    {reply, new_state} = begin_drain(state, opts)
+    {:reply, reply, new_state}
+  end
+
   @impl GenServer
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
     handle_process_down(state, ref, pid, reason)
@@ -640,6 +708,15 @@ defmodule MingaAgent.SessionManager do
       _ ->
         {:noreply, state}
     end
+  end
+
+  def handle_info({:session_drain_state, session_id, false}, %{drain: %{} = drain} = state) do
+    drain = %{drain | pending: MapSet.delete(drain.pending, session_id)}
+    {:noreply, maybe_complete_drain(%{state | drain: drain})}
+  end
+
+  def handle_info(:check_drain_complete, state) do
+    {:noreply, maybe_complete_drain(state)}
   end
 
   def handle_info(_msg, state) do
@@ -733,7 +810,7 @@ defmodule MingaAgent.SessionManager do
   defp handle_session_process_down(state, session_id, entry, ref, pid, reason) do
     entry = reset_startup_delivery_after_down(entry, ref)
 
-    if should_restart_session?(reason) do
+    if is_nil(state.drain) and should_restart_session?(reason) do
       handle_session_restart_down(state, session_id, entry, pid, reason)
     else
       Minga.Log.info(
@@ -817,6 +894,16 @@ defmodule MingaAgent.SessionManager do
 
   @spec start_background_subagent_session(state(), pid() | nil, String.t(), keyword(), keyword()) ::
           {:reply, {:ok, Handle.t()} | {:error, term()}, state()}
+  defp start_background_subagent_session(
+         %{drain: %{}} = state,
+         _parent_session_pid,
+         _task,
+         _opts,
+         _session_opts
+       ) do
+    {:reply, {:error, :draining}, state}
+  end
+
   defp start_background_subagent_session(state, parent_session_pid, task, opts, session_opts) do
     session_opts =
       session_opts
@@ -893,6 +980,9 @@ defmodule MingaAgent.SessionManager do
 
       {:ok, %{stop_pending?: true}} ->
         {:error, :restart_pending}
+
+      :error when is_map(state.drain) ->
+        {:error, :draining}
 
       :error ->
         do_start_managed_session(state, Keyword.put(opts, :session_id, session_id), session_id)
@@ -1492,7 +1582,8 @@ defmodule MingaAgent.SessionManager do
 
     sessions = Map.delete(state.sessions, session_id)
     background_subagents = Map.delete(state.background_subagents, session_id)
-    %{state | sessions: sessions, background_subagents: background_subagents}
+    state = %{state | sessions: sessions, background_subagents: background_subagents}
+    drop_drain_pending(state, session_id)
   end
 
   @spec release_task_conversation(keyword()) :: :ok
@@ -2125,4 +2216,97 @@ defmodule MingaAgent.SessionManager do
 
   defp listing_result({{:exit, _reason}, {session_id, pid}}),
     do: SessionListing.unavailable(session_id, pid, :unreachable)
+
+  @spec count_active_tasks([{String.t(), pid()}], timeout()) :: non_neg_integer()
+  defp count_active_tasks([], _timeout), do: 0
+
+  defp count_active_tasks(registrations, timeout) do
+    registrations
+    |> Task.async_stream(
+      fn {_session_id, pid} -> Session.active?(pid) end,
+      ordered: false,
+      timeout: timeout,
+      max_concurrency: length(registrations),
+      on_timeout: :kill_task
+    )
+    |> Enum.count(fn
+      {:ok, true} -> true
+      _other -> false
+    end)
+  end
+
+  @spec begin_drain(state(), keyword()) ::
+          {{:ok, %{draining?: boolean(), mode: drain_mode()}}, state()}
+  defp begin_drain(%{drain: %{} = existing} = state, opts) do
+    requested_mode = if Keyword.get(opts, :now?, false), do: :now, else: :settle
+    strategy = if existing.strategy == :now or requested_mode == :now, do: :now, else: :settle
+    drain = %{existing | strategy: strategy}
+    notify_sessions_drain(state.sessions, strategy)
+    send(self(), :check_drain_complete)
+    {{:ok, %{draining?: true, mode: strategy}}, %{state | drain: drain}}
+  end
+
+  defp begin_drain(state, opts) do
+    strategy = if Keyword.get(opts, :now?, false), do: :now, else: :settle
+    stop_fun = Keyword.get(opts, :stop_fun, fn -> System.stop(0) end)
+
+    live_sessions =
+      state.sessions
+      |> Enum.filter(fn {_id, entry} ->
+        active_session_entry?(entry) and is_pid(entry.pid) and not entry.stop_pending?
+      end)
+
+    pending = live_sessions |> Enum.map(fn {id, _entry} -> id end) |> MapSet.new()
+
+    drain = %{
+      strategy: strategy,
+      pending: pending,
+      stop_fun: stop_fun,
+      stopped?: false
+    }
+
+    notify_sessions_drain(Map.new(live_sessions), strategy)
+    send(self(), :check_drain_complete)
+    {{:ok, %{draining?: true, mode: strategy}}, %{state | drain: drain}}
+  end
+
+  @spec notify_sessions_drain(%{String.t() => session_entry()}, drain_mode()) :: :ok
+  defp notify_sessions_drain(sessions, mode) do
+    manager = self()
+
+    Enum.each(sessions, fn {_id, %{pid: pid}} ->
+      if is_pid(pid), do: send(pid, {:session_drain, mode, manager})
+    end)
+  end
+
+  @spec drop_drain_pending(state(), String.t()) :: state()
+  defp drop_drain_pending(%{drain: nil} = state, _session_id), do: state
+
+  defp drop_drain_pending(%{drain: %{} = drain} = state, session_id) do
+    drain = %{drain | pending: MapSet.delete(drain.pending, session_id)}
+    maybe_complete_drain(%{state | drain: drain})
+  end
+
+  @spec maybe_complete_drain(state()) :: state()
+  defp maybe_complete_drain(%{drain: %{stopped?: false, pending: pending} = drain} = state) do
+    if MapSet.size(pending) == 0 do
+      Minga.Log.info(:agent, "[SessionManager] Drain settled; stopping daemon")
+      stop_fun = drain.stop_fun
+      Task.start(fn -> finish_drain_stop(stop_fun) end)
+      %{state | drain: %{drain | stopped?: true}}
+    else
+      state
+    end
+  end
+
+  defp maybe_complete_drain(state), do: state
+
+  @spec finish_drain_stop((-> term())) :: term()
+  defp finish_drain_stop(stop_fun) do
+    if Process.whereis(MingaAgent.EventLog) do
+      _ = MingaAgent.EventLog.await_idle(MingaAgent.EventLog, 2_000)
+    end
+
+    stop_fun.()
+  end
 end

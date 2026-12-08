@@ -259,6 +259,8 @@ defmodule MingaAgent.Session do
           overflow_recovery: nil | :pending | :retried | :exhausted,
           session_store_dir: String.t() | nil,
           session_manager: pid() | nil,
+          drain_mode: :settle | :now | nil,
+          drain_reply_to: pid() | nil,
           created_at: DateTime.t(),
           credentials_configured: boolean(),
           job_owner: pid() | nil,
@@ -1143,6 +1145,12 @@ defmodule MingaAgent.Session do
   @spec metadata(GenServer.server()) :: SessionMetadata.t()
   def metadata(session) do
     GenServer.call(session, :metadata)
+  end
+
+  @doc "Returns true when this session currently has an active turn."
+  @spec active?(GenServer.server()) :: boolean()
+  def active?(session) do
+    GenServer.call(session, :active?)
   end
 
   @doc "The local folder this conversation can currently work in; read-only restored history has none."
@@ -2063,6 +2071,8 @@ defmodule MingaAgent.Session do
       overflow_recovery: nil,
       session_store_dir: Keyword.get(opts, :session_store_dir),
       session_manager: Keyword.get(opts, :session_manager),
+      drain_mode: nil,
+      drain_reply_to: nil,
       created_at: now,
       credentials_configured: credentials_configured?,
       job_owner: nil,
@@ -2594,6 +2604,10 @@ defmodule MingaAgent.Session do
 
   defp session_call(:session_id, _from, state) do
     {:reply, state.session_id, state}
+  end
+
+  defp session_call(:active?, _from, state) do
+    {:reply, TurnExecution.active?(state.turn_execution), state}
   end
 
   defp session_call({:admit_job, _spec}, _from, %{job_owner: nil} = state),
@@ -5949,6 +5963,11 @@ defmodule MingaAgent.Session do
     handle_reclaim_timeout(state, timer_ref)
   end
 
+  def handle_info({:session_drain, mode, reply_to}, state)
+      when mode in [:settle, :now] and is_pid(reply_to) do
+    {:noreply, enter_drain_mode(state, mode, reply_to)}
+  end
+
   def handle_info(:save_session, %{persistence: %Persistence{timer: {token, _timer_ref}}} = state) do
     handle_info({:save_session, token}, state)
   end
@@ -6205,6 +6224,10 @@ defmodule MingaAgent.Session do
   defp continue_target(_state), do: nil
 
   @spec resume_stopped_request(state(), {String.t(), String.t()}) :: {:reply, term(), state()}
+  defp resume_stopped_request(%{drain_mode: mode} = state, _target) when mode != nil do
+    {:reply, {:error, :draining}, state}
+  end
+
   defp resume_stopped_request(state, target) do
     case continue_target(state) do
       ^target -> continue_turn(state)
@@ -6287,7 +6310,7 @@ defmodule MingaAgent.Session do
 
             state
             |> broadcast_context_usage(state.continuation.messages)
-            |> hold_for_round_compaction(completing, source_request)
+            |> continue_or_drain_yielded_turn(completing, source_request)
 
           {:accepted, :ok} ->
             lift_usage_limit(state)
@@ -6321,6 +6344,15 @@ defmodule MingaAgent.Session do
       {:error, :invalid_phase} ->
         state
     end
+  end
+
+  @spec continue_or_drain_yielded_turn(state(), TurnExecution.t(), map() | nil) :: state()
+  defp continue_or_drain_yielded_turn(%{drain_mode: nil} = state, completing, source_request) do
+    hold_for_round_compaction(state, completing, source_request)
+  end
+
+  defp continue_or_drain_yielded_turn(state, completing, source_request) do
+    pause_for_drain(state, completing, source_request)
   end
 
   @spec settle_active_task_turn(state(), :failed | :stopped, String.t()) :: state()
@@ -6810,6 +6842,18 @@ defmodule MingaAgent.Session do
   end
 
   @spec finish_provider_turn(state(), TurnExecution.t()) :: state()
+  defp finish_provider_turn(%{drain_mode: mode} = state, completing) when mode != nil do
+    {:ok, execution} = TurnExecution.hold_completion(completing)
+
+    state =
+      state
+      |> notify_hooks(:complete, completion_notification(state))
+      |> dispatch_stop()
+      |> announce_turn_status(execution)
+
+    %{state | turn_execution: execution}
+  end
+
   defp finish_provider_turn(state, completing) do
     case TurnExecution.finish_completion(completing) do
       {:idle, execution} ->
@@ -6923,7 +6967,9 @@ defmodule MingaAgent.Session do
 
     state =
       if TurnExecution.active?(state.turn_execution) and not TurnExecution.active?(execution) do
-        retire_edit_cursors(state)
+        state
+        |> retire_edit_cursors()
+        |> maybe_notify_drain_settled()
       else
         state
       end
@@ -7482,6 +7528,11 @@ defmodule MingaAgent.Session do
   defp handle_prompt(content, kind, state, draft_revision \\ :preserve, reply_to \\ nil)
 
   @typep prompt_reply :: GenServer.from() | {GenServer.from(), TaskTurn.target()} | nil
+
+  defp handle_prompt(_content, _kind, %{drain_mode: mode} = state, _draft, _to)
+       when mode != nil do
+    {:reply, {:error, :draining}, state}
+  end
 
   defp handle_prompt(_content, _kind, %{credential_readiness: :checking} = state, _draft, _to) do
     {:reply, {:error, :credentials_pending}, state}
@@ -12837,7 +12888,8 @@ defmodule MingaAgent.Session do
         |> broadcast_context_usage(messages)
 
       if round_compaction_due?(committed, source, messages) or
-           round_switch_due?(committed, source),
+           round_switch_due?(committed, source) or
+           round_drain_due?(committed, source),
          do: {:reply, {:yield, messages}, committed},
          else: {:reply, {:ok, dispatch, messages}, committed}
     else
@@ -15147,6 +15199,73 @@ defmodule MingaAgent.Session do
            function_exported?(state.provider.module, :continue, 2)
 
   defp round_switch_due?(_state, _source), do: false
+
+  @spec round_drain_due?(state(), Dispatch.source()) :: boolean()
+  defp round_drain_due?(%{drain_mode: :now}, {:checkpoint, _id}), do: true
+  defp round_drain_due?(_state, _source), do: false
+
+  @spec enter_drain_mode(state(), :settle | :now, pid()) :: state()
+  defp enter_drain_mode(state, requested_mode, reply_to) do
+    mode = merge_drain_mode(state.drain_mode, requested_mode)
+    state = %{state | drain_mode: mode, drain_reply_to: reply_to}
+
+    state =
+      if mode == :now and
+           TurnExecution.phase(state.turn_execution) in [
+             :approval_waiting,
+             :question_waiting,
+             :admitting
+           ] do
+        abort_turn(state, :stopped)
+      else
+        state
+      end
+
+    if TurnExecution.active?(state.turn_execution) do
+      send(reply_to, {:session_drain_state, state.session_id, true})
+      state
+    else
+      maybe_notify_drain_settled(state)
+    end
+  end
+
+  @spec merge_drain_mode(:settle | :now | nil, :settle | :now) :: :settle | :now
+  defp merge_drain_mode(:now, _requested), do: :now
+  defp merge_drain_mode(_current, requested), do: requested
+
+  @spec pause_for_drain(state(), TurnExecution.t(), Request.t() | nil) :: state()
+  defp pause_for_drain(state, completing, source_request) do
+    {:ok, held} = TurnExecution.hold_completion(completing)
+
+    state
+    |> settle_task_turn(source_request, :stopped, "Session paused for daemon upgrade.")
+    |> append_system_message("Session paused at tool-round boundary for daemon upgrade.", :info)
+    |> notify_messages_changed()
+    |> announce_turn_status(held)
+    |> Map.put(:turn_execution, held)
+  end
+
+  @spec maybe_notify_drain_settled(state()) :: state()
+  defp maybe_notify_drain_settled(%{drain_mode: mode, drain_reply_to: reply_to} = state)
+       when mode != nil and is_pid(reply_to) do
+    state = flush_persistence_for_drain(state)
+    send(reply_to, {:session_drain_state, state.session_id, false})
+    state
+  end
+
+  defp maybe_notify_drain_settled(state), do: state
+
+  @spec flush_persistence_for_drain(state()) :: state()
+  defp flush_persistence_for_drain(state) do
+    if Persistence.enabled?(state.persistence) and Persistence.dirty?(state.persistence) do
+      case persist_session_transition(state) do
+        {:ok, committed} -> committed
+        {:error, _reason} -> state
+      end
+    else
+      state
+    end
+  end
 
   # A round compaction that failed or had nothing to cut is tried again on the same history only
   # once the rounds since have added at least the kept span, so there is new history to summarize.

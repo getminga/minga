@@ -19,8 +19,22 @@ defmodule MingaAgent.RemoteAPI do
   alias MingaAgent.ArtifactStore.Fetched
   alias MingaAgent.Tool.Output.{Range, Reference}
 
+  @remote_api_version 1
+
   @typedoc "Remote attachment role."
   @type role :: :driver | :viewer
+
+  @typedoc "Remote daemon status returned by the broker."
+  @type status_info :: %{
+          version: String.t(),
+          remote_api_version: pos_integer(),
+          node: node(),
+          active_tasks: non_neg_integer(),
+          session_count: non_neg_integer(),
+          draining?: boolean(),
+          uptime_ms: non_neg_integer(),
+          uptime_seconds: non_neg_integer()
+        }
 
   @typedoc "Public session record returned by the broker."
   @type session_info :: SessionInfo.t()
@@ -30,6 +44,41 @@ defmodule MingaAgent.RemoteAPI do
 
   @type exact_session :: {String.t(), pid()}
   @type detach_authority :: pid() | {pid(), binary()} | {:editor_reservation, pid(), reference()}
+
+  @doc "Returns the wire-compatibility version of the RemoteAPI contract."
+  @spec remote_api_version() :: pos_integer()
+  def remote_api_version, do: @remote_api_version
+
+  @doc "Returns runtime health, version, active task count, and uptime for this daemon."
+  @spec status() :: status_info()
+  def status do
+    {uptime_ms, _since_last} = :erlang.statistics(:wall_clock)
+    manager_status = safe_manager_status()
+
+    %{
+      version: Minga.version(),
+      remote_api_version: @remote_api_version,
+      node: Node.self(),
+      active_tasks: manager_status.active_tasks,
+      session_count: manager_status.session_count,
+      draining?: manager_status.draining?,
+      uptime_ms: uptime_ms,
+      uptime_seconds: div(uptime_ms, 1_000)
+    }
+  end
+
+  @doc """
+  Enters drain mode so new sessions and turns are refused while active turns settle, then stops the daemon.
+
+  Pass `now?: true` to pause active multi-round turns at the next tool boundary.
+  """
+  @spec drain(keyword()) ::
+          {:ok, %{draining?: boolean(), mode: SessionManager.drain_mode()}} | {:error, term()}
+  def drain(opts \\ []) when is_list(opts) do
+    SessionManager.drain(opts)
+  catch
+    :exit, reason -> {:error, {:session_manager_unavailable, reason}}
+  end
 
   @doc "Starts a new session through the broker."
   @spec start_session(keyword()) :: {:ok, session_info()} | {:error, term()}
@@ -502,5 +551,16 @@ defmodule MingaAgent.RemoteAPI do
   @spec session_info(String.t(), pid(), String.t()) :: session_info()
   defp session_info(session_id, pid, token) do
     SessionInfo.new(session_id, pid, token, Session.metadata(pid))
+  end
+
+  @spec safe_manager_status() :: %{
+          active_tasks: non_neg_integer(),
+          session_count: non_neg_integer(),
+          draining?: boolean()
+        }
+  defp safe_manager_status do
+    SessionManager.status()
+  catch
+    :exit, _reason -> %{active_tasks: 0, session_count: 0, draining?: false}
   end
 end
