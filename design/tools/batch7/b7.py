@@ -225,7 +225,7 @@ tmenuA(gb,4,14,40,"failure",[("◆ ",G.RED),("mix test",G.TXT,"b"),(" · exit 2"
 tmline(gb,TH-2,"NORMAL",[(" *terminal 1* ",G.TXT,"#30313a","b"),(" ◆ exit 2 ",G.RED,"#3a2328")]," zsh ")
 write("Batch7_act_targets.dc.html",board("Batch 7: the act menu on other targets",("One menu, many targets","the same shape on a diagnostic, a file, a task and a command; right-click opens it too"),mac,"",tterms((gt,"TUI","right-click on a tree row"),(gb,"","g. on a command block")),
  [("diagnostic: f","edit.plain (fix applied)"),("diagnostic: m","minga.task.new (with the diagnostic attached)"),("file row: ↩","edit.plain"),("file row: v","windows.split"),("file row: r","edit.prompt (rename)"),("file row: D","edit.prompt (confirm delete)"),("task row: ↩","minga.conversation"),("task row: o","minga.task.output"),("task row: x","edit.prompt (confirm stop)"),("command block: f","minga.task.new"),("command block: Q","search.quickfix"),("any: esc","the surface it came from")],
- "The specific actions come first and the likely one is preselected: Fix on a diagnostic with one fix, Open on a file, Open conversation on a task, Ask Minga to fix on a failed command. Destructive actions (Delete, Stop, Reject) are last and ask to confirm."))
+ "The specific actions come first and the likely one is preselected: Fix on a diagnostic with one fix, Open on a file, Open agent on an agent row, Ask Minga to fix on a failed command. Destructive actions (Delete, Stop, Reject) are last and ask to confirm."))
 
 # ===== 5. act menu on a selection
 S_CODE=[(229,f'{kw("defp")} chrome_state(ws) {kw("do")}',"you"),(230,'  %{status: workspace_agent_status(ws), limit: usage_limit(ws)}',"you"),(231,kw("end"),""),(232,"",""),

@@ -812,7 +812,7 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert "Keep change" in labels
     assert "Reject change" in labels
     assert "Show diff" in labels
-    assert "Open conversation" in labels
+    assert "Open agent" in labels
   end
 
   defp change(buffer, row, text, task),

@@ -6,7 +6,14 @@ defmodule Minga.RenderModel.AgentLabel do
   """
 
   @max_graphemes 24
-  @placeholder_titles MapSet.new(["new task", "minga task", "untitled task"])
+  @placeholder_titles MapSet.new([
+                        "new task",
+                        "minga task",
+                        "untitled task",
+                        "new agent",
+                        "new background agent",
+                        "untitled agent"
+                      ])
 
   @doc "Returns the display label for an agent cursor chip or twist menu."
   @spec display_label(String.t() | nil, boolean()) :: String.t()
