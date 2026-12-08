@@ -56,6 +56,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Overlays/ResyncState.swift#ResyncState": "protocol presentation owner",
         "Sources/Views/Overlays/SignatureHelpState.swift#SignatureHelpState": "protocol presentation owner",
         "Sources/Views/Overlays/WhichKeyState.swift#WhichKeyState": "protocol presentation owner",
+        "Sources/Views/Settings/ExternalToolsSettingsState.swift#ExternalToolsSettingsState": "settings external tools observable state",
         "Sources/Views/Settings/SettingsState.swift#SettingsState": "settings observable state",
         "Sources/Views/Shared/EditTimelineState.swift#EditTimelineState": "protocol presentation owner",
         "Sources/Views/Shared/FocusOwnerState.swift#FocusOwnerState": "policy-owned keyboard focus mirror",

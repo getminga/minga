@@ -124,7 +124,7 @@ public struct ExternalToolsSettingsView: View {
 
         return VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(alignment: .center, spacing: Spacing.md) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Spacing.hairline) {
                     HStack(spacing: Spacing.sm) {
                         Text(harness.name)
                             .fontWeight(.medium)
@@ -175,7 +175,7 @@ public struct ExternalToolsSettingsView: View {
                     .foregroundStyle(Color(nsColor: .systemRed))
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, Spacing.hairline)
     }
 
     @ViewBuilder
@@ -194,8 +194,8 @@ public struct ExternalToolsSettingsView: View {
     private func badge(_ title: String, color: Color) -> some View {
         Text(title)
             .font(.caption2.weight(.medium))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, Spacing.sm)
+            .padding(.vertical, Spacing.hairline)
             .background(color.opacity(0.14), in: Capsule())
             .foregroundStyle(color)
     }
@@ -220,7 +220,7 @@ public struct ExternalToolsSettingsView: View {
                         .textSelection(.enabled)
                         .padding(Spacing.sm)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Radius.md))
 
                     Divider()
 
@@ -245,7 +245,7 @@ public struct ExternalToolsSettingsView: View {
                         }
                         .frame(maxHeight: 140)
                         .padding(Spacing.sm)
-                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Radius.md))
                     }
                 }
                 .padding(.top, Spacing.xs)
