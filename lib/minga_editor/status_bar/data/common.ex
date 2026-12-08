@@ -47,7 +47,8 @@ defmodule MingaEditor.StatusBar.Data.Common do
           config_problem: String.t() | nil,
           keymap_server: Minga.Keymap.server(),
           key_hints?: boolean(),
-          commands_key?: boolean()
+          commands_key?: boolean(),
+          mcp_mode: :read_only | :sessions | nil
         }
 
   @enforce_keys [
@@ -89,6 +90,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
               config_problem: nil,
               keymap_server: Minga.Keymap.default_server(),
               key_hints?: true,
-              commands_key?: true
+              commands_key?: true,
+              mcp_mode: nil
             ] ++ @enforce_keys
 end

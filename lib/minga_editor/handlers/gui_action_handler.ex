@@ -596,9 +596,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          {window, ""} <- Integer.parse(window_text),
          %Window{content: {:buffer, buffer}} <- Map.get(state.workspace.windows.map, window),
          ^owner <- List.to_string(:erlang.pid_to_list(buffer)),
-         %{minga_cursor: {^id, _}} <- Minga.Buffer.render_snapshot(buffer, 0, 0),
+         %{minga_cursors: cursors} <- Minga.Buffer.render_snapshot(buffer, 0, 0),
          {:ok, _entry} <- MingaEditor.State.Conversations.fetch(state, id) do
-      AgentCommands.open_session(state, id)
+      if Enum.any?(cursors, &match?({^id, _}, &1)),
+        do: AgentCommands.open_session(state, id),
+        else: state
     else
       _stale -> state
     end

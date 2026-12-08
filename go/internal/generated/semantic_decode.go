@@ -567,12 +567,17 @@ func DecodePaneMingaCursor(data []byte, offset int, windowEnd int) (PaneMingaCur
 	if err != nil {
 		return PaneMingaCursor{}, offset, err
 	}
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return PaneMingaCursor{}, offset, err
+	}
 	return PaneMingaCursor{
 		RowID:       rowID,
 		Column:      column,
 		LabelColumn: labelColumn,
 		Title:       title,
 		Target:      target,
+		Label:       label,
 	}, pos, nil
 }
 
@@ -743,6 +748,23 @@ func DecodeGutterAuthoredRegion(data []byte, offset int, windowEnd int) (GutterA
 		FirstLine:   firstLine,
 		FirstColumn: firstColumn,
 		LastLine:    lastLine,
+	}, pos, nil
+}
+
+func DecodeGutterAuthoredLabel(data []byte, offset int, windowEnd int) (GutterAuthoredLabel, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+8, "unit"); err != nil {
+		return GutterAuthoredLabel{}, offset, err
+	}
+	unit := decodeU64(data, pos)
+	pos += 8
+	label, pos, err := decodeString16Window(data, pos, windowEnd)
+	if err != nil {
+		return GutterAuthoredLabel{}, offset, err
+	}
+	return GutterAuthoredLabel{
+		Unit:  unit,
+		Label: label,
 	}, pos, nil
 }
 
@@ -2397,6 +2419,25 @@ func DecodeGuiGutterReviewMarks(data []byte, offset int, windowEnd int) ([]Gutte
 	return items, pos, nil
 }
 
+func DecodeGuiGutterAuthorshipLabels(data []byte, offset int, windowEnd int) ([]GutterAuthoredLabel, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "authorship_labels count"); err != nil {
+		return nil, offset, err
+	}
+	count := int(decodeU16(data, pos))
+	pos += 2
+	items := make([]GutterAuthoredLabel, 0, min(count, len(data)-pos))
+	for i := 0; i < count; i++ {
+		item, nextPos, err := DecodeGutterAuthoredLabel(data, pos, windowEnd)
+		if err != nil {
+			return nil, offset, err
+		}
+		pos = nextPos
+		items = append(items, item)
+	}
+	return items, pos, nil
+}
+
 // Section decoders for gui_picker
 
 func DecodeGuiPickerHeader(data []byte, offset int, windowEnd int) (GuiPickerHeader, int, error) {
@@ -3577,6 +3618,25 @@ func DecodeGuiWindowContentMingaCursor(data []byte, offset int, windowEnd int) (
 	}, pos, nil
 }
 
+func DecodeGuiWindowContentMingaCursors(data []byte, offset int, windowEnd int) ([]PaneMingaCursor, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "minga_cursors count"); err != nil {
+		return nil, offset, err
+	}
+	count := int(decodeU16(data, pos))
+	pos += 2
+	items := make([]PaneMingaCursor, 0, min(count, len(data)-pos))
+	for i := 0; i < count; i++ {
+		item, nextPos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+		if err != nil {
+			return nil, offset, err
+		}
+		pos = nextPos
+		items = append(items, item)
+	}
+	return items, pos, nil
+}
+
 // Section decoders for gui_window_rows_delta
 
 func DecodeGuiWindowRowsDeltaHeader(data []byte, offset int, windowEnd int) (GuiWindowRowsDeltaHeader, int, error) {
@@ -3759,6 +3819,25 @@ func DecodeGuiWindowRowsDeltaMingaCursor(data []byte, offset int, windowEnd int)
 	}, pos, nil
 }
 
+func DecodeGuiWindowRowsDeltaMingaCursors(data []byte, offset int, windowEnd int) ([]PaneMingaCursor, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "minga_cursors count"); err != nil {
+		return nil, offset, err
+	}
+	count := int(decodeU16(data, pos))
+	pos += 2
+	items := make([]PaneMingaCursor, 0, min(count, len(data)-pos))
+	for i := 0; i < count; i++ {
+		item, nextPos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+		if err != nil {
+			return nil, offset, err
+		}
+		pos = nextPos
+		items = append(items, item)
+	}
+	return items, pos, nil
+}
+
 // Section decoders for gui_window_viewport_delta
 
 func DecodeGuiWindowViewportDeltaHeader(data []byte, offset int, windowEnd int) (GuiWindowViewportDeltaHeader, int, error) {
@@ -3939,6 +4018,25 @@ func DecodeGuiWindowViewportDeltaMingaCursor(data []byte, offset int, windowEnd 
 	return GuiWindowViewportDeltaMingaCursor{
 		Cursor: cursor,
 	}, pos, nil
+}
+
+func DecodeGuiWindowViewportDeltaMingaCursors(data []byte, offset int, windowEnd int) ([]PaneMingaCursor, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "minga_cursors count"); err != nil {
+		return nil, offset, err
+	}
+	count := int(decodeU16(data, pos))
+	pos += 2
+	items := make([]PaneMingaCursor, 0, min(count, len(data)-pos))
+	for i := 0; i < count; i++ {
+		item, nextPos, err := DecodePaneMingaCursor(data, pos, windowEnd)
+		if err != nil {
+			return nil, offset, err
+		}
+		pos = nextPos
+		items = append(items, item)
+	}
+	return items, pos, nil
 }
 
 // Command field decoder for gui_theme

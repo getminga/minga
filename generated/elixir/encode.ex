@@ -430,6 +430,7 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:label_column | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :label_column)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:title | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :title)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:target | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :target)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
     ]
   end
 
@@ -512,6 +513,17 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:first_line | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :first_line)),
       (fn value -> validate_uint!(command, [:first_column | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :first_column)),
       (fn value -> validate_uint!(command, [:last_line | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :last_line)),
+    ]
+  end
+
+  @spec encode_gutter_authored_label(map()) :: iodata()
+  def encode_gutter_authored_label(model), do: encode_gutter_authored_label(model, :gutter_authored_label, [])
+
+  @spec encode_gutter_authored_label(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gutter_authored_label(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:unit | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :unit)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
     ]
   end
 
@@ -1192,6 +1204,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_gui_window_content_minga_cursors([term()]) :: iodata()
+  def encode_gui_window_content_minga_cursors(items) when is_list(items), do: encode_gui_window_content_minga_cursors(items, :gui_window_content, [:minga_cursors])
+
+  @spec encode_gui_window_content_minga_cursors([term()], atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_window_content_minga_cursors(items, command, path) when is_list(items) do
+    count = Enum.count(items)
+    validate_uint!(command, path, count, 65535)
+    [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_pane_minga_cursor(value, command, [index | path]) end)]
+  end
+
   @spec encode_gui_status_bar_identity(map()) :: iodata()
   def encode_gui_status_bar_identity(model), do: encode_gui_status_bar_identity(model, :gui_status_bar, [:identity])
 
@@ -1504,6 +1526,16 @@ defmodule Minga.Protocol.Encode do
     [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_gutter_review_mark(value, command, [index | path]) end)]
   end
 
+  @spec encode_gui_gutter_authorship_labels([term()]) :: iodata()
+  def encode_gui_gutter_authorship_labels(items) when is_list(items), do: encode_gui_gutter_authorship_labels(items, :gui_gutter, [:authorship_labels])
+
+  @spec encode_gui_gutter_authorship_labels([term()], atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_gutter_authorship_labels(items, command, path) when is_list(items) do
+    count = Enum.count(items)
+    validate_uint!(command, path, count, 65535)
+    [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_gutter_authored_label(value, command, [index | path]) end)]
+  end
+
   @spec encode_gui_window_viewport_delta_header(map()) :: iodata()
   def encode_gui_window_viewport_delta_header(model), do: encode_gui_window_viewport_delta_header(model, :gui_window_viewport_delta, [:header])
 
@@ -1594,6 +1626,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_gui_window_viewport_delta_minga_cursors([term()]) :: iodata()
+  def encode_gui_window_viewport_delta_minga_cursors(items) when is_list(items), do: encode_gui_window_viewport_delta_minga_cursors(items, :gui_window_viewport_delta, [:minga_cursors])
+
+  @spec encode_gui_window_viewport_delta_minga_cursors([term()], atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_window_viewport_delta_minga_cursors(items, command, path) when is_list(items) do
+    count = Enum.count(items)
+    validate_uint!(command, path, count, 65535)
+    [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_pane_minga_cursor(value, command, [index | path]) end)]
+  end
+
   @spec encode_gui_window_rows_delta_header(map()) :: iodata()
   def encode_gui_window_rows_delta_header(model), do: encode_gui_window_rows_delta_header(model, :gui_window_rows_delta, [:header])
 
@@ -1682,6 +1724,16 @@ defmodule Minga.Protocol.Encode do
     [
       encode_pane_minga_cursor(Map.fetch!(model, :cursor), command, [:cursor | path]),
     ]
+  end
+
+  @spec encode_gui_window_rows_delta_minga_cursors([term()]) :: iodata()
+  def encode_gui_window_rows_delta_minga_cursors(items) when is_list(items), do: encode_gui_window_rows_delta_minga_cursors(items, :gui_window_rows_delta, [:minga_cursors])
+
+  @spec encode_gui_window_rows_delta_minga_cursors([term()], atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_window_rows_delta_minga_cursors(items, command, path) when is_list(items) do
+    count = Enum.count(items)
+    validate_uint!(command, path, count, 65535)
+    [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_pane_minga_cursor(value, command, [index | path]) end)]
   end
 
   @spec encode_gui_surface_layout_placements([term()]) :: iodata()

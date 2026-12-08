@@ -125,10 +125,11 @@ final class EditorNSView: MTKView {
     private var lastMoveModifiers: UInt8 = 0
     private var lastPointerPoint: NSPoint?
 
-    /// Gutter hover state used for fold chevron visibility and range highlight.
+    /// Gutter hover state used for fold chevron visibility, range highlight, and twist owner tooltip.
     private var isMouseInGutter: Bool = false
     private var gutterHoverWindowId: UInt16?
     private var gutterHoverRowIndex: Int?
+    private var ribbonHoverToolTip: String?
 
     /// Current resize cursor pushed for split divider hover or drag.
     private var dividerCursorState: DividerCursorState = .none
@@ -289,7 +290,7 @@ final class EditorNSView: MTKView {
     /// Stable virtual accessibility elements keyed by core, pane, and buffer lifetime.
     private var accessibilityPaneCache: [EditorAccessibilityIdentity: EditorPaneAccessibilityElement] = [:]
     private var accessibilityFileLabelCache: [EditorAccessibilityIdentity: EditorFileLabelAccessibilityElement] = [:]
-    private var mingaCursorButtons: [UInt16: NSButton] = [:]
+    private var mingaCursorButtons: [String: NSButton] = [:]
     private let accessibilityElementsSnapshot = AccessibilityElementsSnapshot()
     private var accessibilityProjections: [EditorAccessibilityProjection] = []
     private var accessibilityProjectionKey: AccessibilityProjectionKey?
@@ -4243,6 +4244,11 @@ final class EditorNSView: MTKView {
     }
 
     private func updateGutterHover(at point: NSPoint) {
+        let ribbonTip = editorPresentation?.geometry?.ribbonHeadLabel(at: point)
+        if ribbonTip != ribbonHoverToolTip {
+            ribbonHoverToolTip = ribbonTip
+            toolTip = ribbonTip
+        }
         let hit = resolvedGutterHit(at: point)
         let nextInGutter = hit != nil
         let nextWindowId = hit?.gutter.windowId
@@ -4267,6 +4273,10 @@ final class EditorNSView: MTKView {
     }
 
     private func clearGutterHover() {
+        if ribbonHoverToolTip != nil {
+            ribbonHoverToolTip = nil
+            toolTip = nil
+        }
         guard isMouseInGutter || gutterHoverWindowId != nil || gutterHoverRowIndex != nil else { return }
         isMouseInGutter = false
         gutterHoverWindowId = nil
@@ -4551,17 +4561,25 @@ final class EditorNSView: MTKView {
         setLinkCursorActive(false)
     }
 
+    private func mingaCursorKey(for mark: PresentedEditorGeometry.MingaCursor) -> String {
+        "\(mark.windowID):\(mark.cursor.target)"
+    }
+
     private func updateMingaCursorButtons(_ marks: [PresentedEditorGeometry.MingaCursor], snapshot: CommittedEditorSnapshot) {
-        let shown = Set(marks.map(\.windowID))
+        let shown = Set(marks.map(mingaCursorKey(for:)))
         for id in mingaCursorButtons.keys where !shown.contains(id) {
             mingaCursorButtons.removeValue(forKey: id)?.removeFromSuperview()
         }
         // The chip draws Minga's design token role on the editor surface; before a theme arrives, use the system accent.
         let ink = snapshot.themeColors.map { NSColor($0.roleColor(.minga)) } ?? .controlAccentColor
         let label = snapshot.themeColors.map { NSColor($0.roleColor(.surface)) } ?? .textBackgroundColor
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.alignment = .center
         for mark in marks {
+            let key = mingaCursorKey(for: mark)
             let button: NSButton
-            if let existing = mingaCursorButtons[mark.windowID] {
+            if let existing = mingaCursorButtons[key] {
                 button = existing
             } else {
                 button = NSButton(frame: mark.label)
@@ -4569,16 +4587,19 @@ final class EditorNSView: MTKView {
                 button.refusesFirstResponder = true
                 button.wantsLayer = true
                 button.layer?.cornerRadius = Radius.sm
+                button.lineBreakMode = .byTruncatingTail
                 button.target = self
                 button.action = #selector(openMingaCursor(_:))
                 addSubview(button)
-                mingaCursorButtons[mark.windowID] = button
+                mingaCursorButtons[key] = button
             }
             button.frame = mark.label
             button.layer?.backgroundColor = ink.cgColor
-            button.attributedTitle = NSAttributedString(string: "Minga", attributes: [
+            let chipText = mark.cursor.label.isEmpty ? "Minga" : mark.cursor.label
+            button.attributedTitle = NSAttributedString(string: chipText, attributes: [
                 .font: NSFont.systemFont(ofSize: Typography.Step.small.rawValue),
-                .foregroundColor: label
+                .foregroundColor: label,
+                .paragraphStyle: paragraph
             ])
             button.identifier = NSUserInterfaceItemIdentifier(mark.cursor.target)
             button.toolTip = mark.cursor.title

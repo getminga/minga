@@ -36,37 +36,114 @@ defmodule MingaEditor.Supervisor do
 
   @typedoc "Options for starting the editor supervisor."
   @type start_opt ::
-          {:name, GenServer.name()}
+          {:name, GenServer.name() | nil}
+          | {:editor_supervisor_name, GenServer.name() | nil}
+          | {:generation_name, GenServer.name() | nil}
+          | {:options_server, GenServer.server()}
+          | {:project_root, String.t() | nil}
+          | {:minimal, boolean()}
+          | {:mode, :interactive | :headless_mcp}
           | {:backend, MingaEditor.Frontend.Manager.backend()}
           | {:task_mcp, Minga.CLI.task_mcp_launch() | nil}
+          | {:mcp_server, Minga.CLI.mcp_server_mode() | :from_config | keyword() | nil}
 
   @spec start_link([start_opt()]) :: Supervisor.on_start()
   def start_link(opts \\ []) do
-    name = Keyword.get(opts, :name, __MODULE__)
-    Supervisor.start_link(__MODULE__, opts, name: name)
+    case Keyword.get(opts, :name, __MODULE__) do
+      nil -> Supervisor.start_link(__MODULE__, opts)
+      name -> Supervisor.start_link(__MODULE__, opts, name: name)
+    end
   end
 
   @impl true
   @spec init(keyword()) :: {:ok, {Supervisor.sup_flags(), [Supervisor.child_spec()]}}
   def init(opts) do
     Minga.Telemetry.StartupTimer.mark(:editor_supervisor_init)
+    init_for_mode(Keyword.get(opts, :mode, :interactive), opts)
+  end
+
+  @spec init_for_mode(:interactive | :headless_mcp, keyword()) ::
+          {:ok, {Supervisor.sup_flags(), [Supervisor.child_spec()]}}
+  defp init_for_mode(:headless_mcp, opts) do
+    gen_name = Keyword.get(opts, :generation_name, MingaEditor.GenerationSupervisor)
+    generation_id = make_ref()
+
+    base_editor_opts = [
+      backend: :headless,
+      rendering: :disabled,
+      port_manager: nil,
+      redirect_console: false,
+      suppress_tool_prompts: true,
+      swap_dir: Minga.Session.swap_dir(),
+      session_dir: Path.dirname(Minga.Session.session_file())
+    ]
+
+    editor_opts =
+      base_editor_opts
+      |> maybe_put_opt(opts, :options_server)
+      |> maybe_put_opt(opts, :project_root)
+      |> maybe_put_unnamed_editor_name(gen_name)
+
+    gen_opts =
+      [
+        name: gen_name,
+        mcp_server: Keyword.get(opts, :mcp_server, :from_config),
+        editor: {MingaEditor, editor_opts}
+      ]
+      |> maybe_put_opt(opts, :options_server)
+      |> maybe_put_opt(opts, :minimal)
+      |> maybe_put_unnamed_gen_names(gen_name, generation_id)
+
+    Supervisor.init([{MingaEditor.GenerationSupervisor, gen_opts}], strategy: :one_for_one)
+  end
+
+  defp init_for_mode(:interactive, opts) do
     backend = Keyword.get(opts, :backend, :tui)
     # Copies of composer images opened for viewing belong to drafts that ended with the last run.
     :ok = MingaEditor.Agent.ImageOpen.clear()
-
-    opts = frontend_options(backend, Resolve.renderer_path(backend))
+    frontend_opts = frontend_options(backend, Resolve.renderer_path(backend))
 
     children =
       [
         Minga.Parser.Pool,
-        {Manager, opts}
+        {Manager, frontend_opts}
       ]
       |> Enum.concat(renderer_children())
-      |> Enum.concat(generation_children(backend, Keyword.get(opts, :task_mcp)))
+      |> Enum.concat(
+        generation_children(
+          backend,
+          Keyword.get(opts, :task_mcp),
+          Keyword.get(opts, :mcp_server)
+        )
+      )
       |> Enum.concat(native_ipc_children(backend))
 
     Supervisor.init(children, strategy: :rest_for_one)
   end
+
+  @spec maybe_put_opt(keyword(), keyword(), atom()) :: keyword()
+  defp maybe_put_opt(target, source, key) do
+    case Keyword.fetch(source, key) do
+      {:ok, value} -> Keyword.put(target, key, value)
+      :error -> target
+    end
+  end
+
+  @spec maybe_put_unnamed_editor_name(keyword(), GenServer.name() | nil) :: keyword()
+  defp maybe_put_unnamed_editor_name(editor_opts, nil) do
+    Keyword.put(editor_opts, :name, {:global, {__MODULE__, make_ref(), :editor}})
+  end
+
+  defp maybe_put_unnamed_editor_name(editor_opts, _name), do: editor_opts
+
+  @spec maybe_put_unnamed_gen_names(keyword(), GenServer.name() | nil, reference()) :: keyword()
+  defp maybe_put_unnamed_gen_names(gen_opts, nil, generation_id) do
+    gen_opts
+    |> Keyword.put(:task_supervisor_name, {:global, {__MODULE__, generation_id, :tasks}})
+    |> Keyword.put(:scheduler_name, {:global, {__MODULE__, generation_id, :scheduler}})
+  end
+
+  defp maybe_put_unnamed_gen_names(gen_opts, _name, _generation_id), do: gen_opts
 
   @spec frontend_options(Manager.backend(), String.t()) :: [Manager.start_opt()]
   defp frontend_options(:gtk, path) do
@@ -85,14 +162,16 @@ defmodule MingaEditor.Supervisor do
 
   @spec generation_children(
           MingaEditor.Frontend.Manager.backend(),
-          Minga.CLI.task_mcp_launch() | nil
+          Minga.CLI.task_mcp_launch() | nil,
+          Minga.CLI.mcp_server_mode() | nil
         ) ::
           [{module(), keyword()}]
-  defp generation_children(backend, task_mcp) do
+  defp generation_children(backend, task_mcp, mcp_server) do
     [
       {MingaEditor.GenerationSupervisor,
        [
          task_mcp: task_mcp,
+         mcp_server: mcp_server,
          editor:
            {MingaEditor,
             [

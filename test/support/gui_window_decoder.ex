@@ -36,7 +36,8 @@ defmodule Minga.Test.GUIWindowDecoder do
       cursorline: nil,
       scroll_presentation: nil,
       hidden_ranges: [],
-      minga_cursor: nil
+      minga_cursor: nil,
+      minga_cursors: []
     }
 
     {result, <<>>} = decode_sections(rest, section_count, result)
@@ -120,19 +121,62 @@ defmodule Minga.Test.GUIWindowDecoder do
     %{result | hidden_ranges: decode_hidden_ranges(rest, count)}
   end
 
-  defp decode_section(0x11, payload, result),
-    do: %{result | minga_cursor: decode_minga_cursor(payload)}
+  defp decode_section(0x11, payload, result) do
+    cursor = decode_minga_cursor(payload)
+    cursors = if cursor, do: [cursor | result.minga_cursors], else: []
+    %{result | minga_cursor: cursor, minga_cursors: cursors}
+  end
+
+  defp decode_section(0x12, payload, result) do
+    extra = decode_minga_cursors(payload)
+    %{result | minga_cursors: result.minga_cursors ++ extra}
+  end
 
   defp decode_section(_unknown, _payload, result), do: result
   @doc "Decodes the exact semantic edit cursor replacement or clear."
   @spec decode_minga_cursor(binary()) :: map() | nil
-  def decode_minga_cursor(<<0::160>>), do: nil
+  def decode_minga_cursor(<<0::176>>), do: nil
 
   def decode_minga_cursor(
         <<row_id::64, column::32, label_column::32, title_len::16, title::binary-size(title_len),
-          target_len::16, target::binary-size(target_len)>>
+          target_len::16, target::binary-size(target_len), label_len::16,
+          label::binary-size(label_len)>>
       ) do
-    %{row_id: row_id, column: column, label_column: label_column, title: title, target: target}
+    %{
+      row_id: row_id,
+      column: column,
+      label_column: label_column,
+      title: title,
+      target: target,
+      label: label
+    }
+  end
+
+  @doc "Decodes the extra semantic edit cursors section (0x12)."
+  @spec decode_minga_cursors(binary()) :: [map()]
+  def decode_minga_cursors(<<count::16, rest::binary>>),
+    do: decode_minga_cursor_list(rest, count, [])
+
+  defp decode_minga_cursor_list(<<>>, 0, acc), do: Enum.reverse(acc)
+
+  defp decode_minga_cursor_list(
+         <<row_id::64, column::32, label_column::32, title_len::16, title::binary-size(title_len),
+           target_len::16, target::binary-size(target_len), label_len::16,
+           label::binary-size(label_len), rest::binary>>,
+         remaining,
+         acc
+       )
+       when remaining > 0 do
+    cursor = %{
+      row_id: row_id,
+      column: column,
+      label_column: label_column,
+      title: title,
+      target: target,
+      label: label
+    }
+
+    decode_minga_cursor_list(rest, remaining - 1, [cursor | acc])
   end
 
   @doc "Decodes the ranges of a hidden-rows section (0x0D) after its count; the payload must hold exactly them."

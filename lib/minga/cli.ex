@@ -32,6 +32,9 @@ defmodule Minga.CLI do
           | {:login, flags()}
           | {:error, String.t()}
 
+  @typedoc "Opt-in BEAM MCP server mode."
+  @type mcp_server_mode :: :off | :read_only | :sessions
+
   @typedoc "CLI flags that override config options."
   @type flags :: %{
           no_context: boolean(),
@@ -45,7 +48,8 @@ defmodule Minga.CLI do
           short_name: boolean(),
           cookie_file: String.t() | nil,
           gateway_port: pos_integer() | nil,
-          gateway_host: String.t() | nil
+          gateway_host: String.t() | nil,
+          mcp_server: mcp_server_mode() | nil
         }
 
   @default_flags %{
@@ -60,7 +64,8 @@ defmodule Minga.CLI do
     short_name: false,
     cookie_file: nil,
     gateway_port: nil,
-    gateway_host: nil
+    gateway_host: nil,
+    mcp_server: nil
   }
 
   @default_gateway_port 4820
@@ -260,9 +265,12 @@ defmodule Minga.CLI do
               "--sname",
               "--cookie-file",
               "--host",
-              "--port"
+              "--port",
+              "--mcp-server"
             ],
        do: first_command_token(rest)
+
+  defp first_command_token(["--mcp-server=" <> _value | rest]), do: first_command_token(rest)
 
   defp first_command_token([flag | rest])
        when flag in ["--editor", "--no-context", "--headless", "--minimal", "--safe", "-Q"],
@@ -372,6 +380,79 @@ defmodule Minga.CLI do
   def startup_flags do
     stored = Application.get_env(:minga, :cli_startup_flags, %{})
     Map.merge(@default_flags, stored)
+  end
+
+  @doc "Returns the effective MCP server mode (`:off`, `:read_only`, or `:sessions`). Always `:off` in `--minimal` mode."
+  @spec effective_mcp_server() :: mcp_server_mode()
+  @spec effective_mcp_server(Minga.Config.Options.server()) :: mcp_server_mode()
+  def effective_mcp_server(options_server \\ Minga.Config.Options.default_server()) do
+    flags = startup_flags()
+
+    minimal? =
+      flags.minimal or Application.get_env(:minga, :minimal_mode, false) or minimal_args?(argv())
+
+    resolve_effective_mcp_server(minimal?, flags.mcp_server, argv(), options_server)
+  end
+
+  @doc "Evaluates the effective MCP server mode for explicit `minimal?` and `args` values."
+  @spec effective_mcp_server(boolean(), [String.t()], Minga.Config.Options.server()) ::
+          mcp_server_mode()
+  def effective_mcp_server(
+        minimal?,
+        args,
+        options_server \\ Minga.Config.Options.default_server()
+      )
+      when is_boolean(minimal?) and is_list(args) do
+    flags = startup_flags()
+
+    resolve_effective_mcp_server(
+      minimal? or minimal_args?(args),
+      flags.mcp_server,
+      args,
+      options_server
+    )
+  end
+
+  @spec resolve_effective_mcp_server(
+          boolean(),
+          mcp_server_mode() | nil,
+          [String.t()],
+          Minga.Config.Options.server()
+        ) :: mcp_server_mode()
+  defp resolve_effective_mcp_server(true, _flag_mode, _args, _options_server), do: :off
+
+  defp resolve_effective_mcp_server(false, flag_mode, _args, _options_server)
+       when flag_mode in [:off, :read_only, :sessions],
+       do: flag_mode
+
+  defp resolve_effective_mcp_server(false, nil, args, options_server) do
+    case argv_mcp_server(args) do
+      mode when mode in [:off, :read_only, :sessions] -> mode
+      nil -> configured_mcp_server_option(options_server)
+    end
+  end
+
+  @spec argv_mcp_server([String.t()]) :: mcp_server_mode() | nil
+  defp argv_mcp_server(args) do
+    case parse_args(args) do
+      {:open, _target, %{mcp_server: mode}} -> mode
+      {:attach, _url, %{mcp_server: mode}} -> mode
+      _other -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  @spec configured_mcp_server_option(Minga.Config.Options.server()) :: mcp_server_mode()
+  defp configured_mcp_server_option(options_server) do
+    case Minga.Config.Options.get(options_server, :mcp_server) do
+      mode when mode in [:off, :read_only, :sessions] -> mode
+      _other -> :off
+    end
+  rescue
+    ArgumentError -> :off
+  catch
+    :exit, _reason -> :off
   end
 
   @doc """
@@ -659,6 +740,22 @@ defmodule Minga.CLI do
     parse_args(rest, file, %{flags | minimal: true})
   end
 
+  defp parse_args(["--mcp-server=" <> value | rest], file, flags) do
+    parse_mcp_server_flag(value, rest, file, flags)
+  end
+
+  defp parse_args(["--mcp-server", <<"--", _::binary>> | _], _file, _flags) do
+    {:error, "--mcp-server requires one of: off, read_only, sessions\n\n#{usage()}"}
+  end
+
+  defp parse_args(["--mcp-server", value | rest], file, flags) when is_binary(value) do
+    parse_mcp_server_flag(value, rest, file, flags)
+  end
+
+  defp parse_args(["--mcp-server"], _file, _flags) do
+    {:error, "--mcp-server requires one of: off, read_only, sessions\n\n#{usage()}"}
+  end
+
   defp parse_args(["--safe" | rest], file, flags) do
     parse_args(rest, file, %{flags | safe_mode: true})
   end
@@ -680,6 +777,21 @@ defmodule Minga.CLI do
 
   defp parse_remote_subcommand([flag | _rest], _action),
     do: {:error, "unexpected argument for remote subcommand: #{flag}\n\n#{usage()}"}
+
+  @spec parse_mcp_server_flag(String.t(), [String.t()], String.t() | nil, flags()) :: parsed()
+  defp parse_mcp_server_flag("off", rest, file, flags),
+    do: parse_args(rest, file, %{flags | mcp_server: :off})
+
+  defp parse_mcp_server_flag("read_only", rest, file, flags),
+    do: parse_args(rest, file, %{flags | mcp_server: :read_only})
+
+  defp parse_mcp_server_flag("sessions", rest, file, flags),
+    do: parse_args(rest, file, %{flags | mcp_server: :sessions})
+
+  defp parse_mcp_server_flag(value, _rest, _file, _flags) do
+    {:error,
+     "invalid --mcp-server mode #{inspect(value)}: expected off, read_only, or sessions\n\n#{usage()}"}
+  end
 
   # ── Launch helpers ──────────────────────────────────────────────────────────
 
@@ -1221,6 +1333,7 @@ defmodule Minga.CLI do
       --minimal              Minimal mode: editor-only, no services/agent (for GIT_EDITOR use)
       -Q, --safe             Safe mode: skip user config, user modules, after hooks, and extensions
       --headless             Start services and agent runtime without a GUI frontend
+      --mcp-server <mode>    Enable BEAM MCP server (off, read_only, sessions)
       --name <name@host>     Distributed Erlang long node name
       --sname <name>         Distributed Erlang short node name
       --cookie-file <path>   Read distributed Erlang cookie from a 0600 file

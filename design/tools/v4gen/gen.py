@@ -66,7 +66,7 @@ def code_lines(n=None, cursor_msg=True):
     return "\n".join(out)
 
 def titlebar(title="chrome_state.ex", path="lib/minga_editor/session"):
-    return f'''<div style="height:30px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;background:#222329;border-bottom:1px solid rgba(255,255,255,0.06);position:relative">
+    return f'''<div style="height:30px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;background:#222329;position:relative">
   <div style="display:flex;gap:8px"><span style="width:12px;height:12px;border-radius:6px;background:#ff5f57"></span><span style="width:12px;height:12px;border-radius:6px;background:#febc2e"></span><span style="width:12px;height:12px;border-radius:6px;background:#28c840"></span></div>
   <span style="font-family:'Instrument Serif',serif;font-style:italic;font-size:15px;color:#8f8d88">minga</span>
   <div style="position:absolute;left:0;right:0;text-align:center;pointer-events:none;font-size:12.5px"><span style="font-weight:600">{title}</span>  <span style="color:#8f8d88">{path}</span></div>
@@ -84,7 +84,7 @@ def modeline(mode="NORMAL", modecol="#6cb8f5", modebg="rgba(26,149,242,0.22)", p
     {seg(f'<span style="color:{R}">1 error</span><span style="color:#8f8d88">·</span><span style="color:#c9c7c2">1 warning</span>')}'''
     if pending:
         left = f'''<span style="display:flex;align-items:center;padding:0 12px;height:100%;background:{modebg};color:{modecol};font-weight:700;font-size:11px;letter-spacing:0.04em">{mode}</span>{seg(f'<span style="font-family:ui-monospace,monospace;color:#ecebe8">{pending}</span><span style="color:#8f8d88">waiting for a key</span>')}'''
-    return f'''<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e">
+    return f'''<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">
   {left}
   <span style="flex:1"></span>
   {seg('<span>Elixir</span>')}{sep()}{seg('<span style="font-family:ui-monospace,monospace;font-size:11.5px">240:31</span>')}{seg('<span style="color:#8f8d88">72%</span>','padding-right:14px')}

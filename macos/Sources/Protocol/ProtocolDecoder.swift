@@ -2181,6 +2181,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         var authorshipHeader: (kind: UInt8, base: UInt64, revision: UInt64)?
         var addedRegions: [Wire.AuthoredGutterRegion] = []
         var removedRegions: [Wire.AuthoredGutterRegion] = []
+        var authorshipLabels: [UInt64: String]?
         var overviewHeader: (revision: UInt64, retain: Bool)?
         var overviewMarks: [Wire.DiagnosticOverviewMark] = []
         var sawOverviewMarks = false
@@ -2307,6 +2308,25 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                     markPos += 9
                 }
 
+            case 0x0D:
+                guard let authorshipHeader, authorshipHeader.kind != 1, authorshipLabels == nil else {
+                    throw ProtocolDecodeError.malformed
+                }
+                let (decoded, next) = try GeneratedProtocol.decodeGuiGutterAuthorshipLabels(data, gsStart, gsEnd)
+                guard next == gsEnd else { throw ProtocolDecodeError.malformed }
+                var labels: [UInt64: String] = [:]
+                labels.reserveCapacity(decoded.count)
+                var expectedBytes = 2
+                for entry in decoded {
+                    guard entry.unit != 0, !entry.label.isEmpty,
+                          labels.updateValue(entry.label, forKey: entry.unit) == nil else {
+                        throw ProtocolDecodeError.malformed
+                    }
+                    expectedBytes += 10 + entry.label.utf8.count
+                }
+                guard gsLen == expectedBytes else { throw ProtocolDecodeError.malformed }
+                authorshipLabels = labels
+
             default: break
             }
 
@@ -2341,9 +2361,9 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         if let header = authorshipHeader {
             guard sawWindow, sawConfig else { throw ProtocolDecodeError.malformed }
             switch header.kind {
-            case 0: authorship = .snapshot(revision: header.revision, regions: addedRegions)
+            case 0: authorship = .snapshot(revision: header.revision, regions: addedRegions, unitLabels: authorshipLabels ?? [:])
             case 1: authorship = .retain(revision: header.revision)
-            case 2: authorship = .patch(base: header.base, revision: header.revision, added: addedRegions, removed: removedRegions)
+            case 2: authorship = .patch(base: header.base, revision: header.revision, added: addedRegions, removed: removedRegions, labelsUpdate: authorshipLabels.map { .replace($0) } ?? .retain)
             default: throw ProtocolDecodeError.malformed
             }
         }
@@ -2405,6 +2425,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         var wcFileIdentity: GUIFileIdentityUpdate?
         var wcReviewSource: GUIReviewSourceUpdate?
         var wcMingaCursor: GUIMingaCursorUpdate?
+        var wcExtraMingaCursors: [GUIMingaCursor]?
 
         for _ in 0..<wcSectionCount {
             guard wcPayloadEnd >= wcPos + 5 else { throw ProtocolDecodeError.malformed }
@@ -2456,6 +2477,10 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
                 guard wcMingaCursor == nil else { throw ProtocolDecodeError.malformed }
                 wcMingaCursor = try decodeMingaCursor(data, start: wcSStart, end: wcSStart + wcSLen)
 
+            case 0x12:
+                guard wcExtraMingaCursors == nil else { throw ProtocolDecodeError.malformed }
+                wcExtraMingaCursors = try decodeExtraMingaCursors(data, start: wcSStart, end: wcSStart + wcSLen, allowsRowSplices: nil)
+
             default: break
             }
 
@@ -2465,6 +2490,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         // Only an unwrapped resident store hides rows. The section may precede the header, so the flags are checked after the loop.
         if wcHiddenRows != nil, wcFlags & 0x0C != 0x04 { throw ProtocolDecodeError.malformed }
 
+        let resolvedMingaCursor = try resolveMingaCursorsUpdate(primary: wcMingaCursor, extra: wcExtraMingaCursors)
         let scrollPresentation = try validatedScrollPresentation(wcOverlays.scrollPresentation, windowId: wcWindowId, contentEpoch: wcContentEpoch)
 
         let content = try GUIWindowContent(
@@ -2493,7 +2519,8 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
             hiddenRows: wcHiddenRows ?? .empty,
             fileIdentity: wcFileIdentity?.identity,
             reviewSource: wcReviewSource?.source,
-            mingaCursor: wcMingaCursor?.cursor,
+            mingaCursor: resolvedMingaCursor?.cursor,
+            mingaCursors: resolvedMingaCursor?.cursors,
             residentLimit: FrameDecodeAccounting.residentLimit
         )
         return (.guiWindowContent(data: content), 1 + 4 + wcPayloadLen)
@@ -4181,6 +4208,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
     var fileIdentity: GUIFileIdentityUpdate?
     var reviewSource: GUIReviewSourceUpdate?
     var mingaCursor: GUIMingaCursorUpdate?
+    var extraMingaCursors: [GUIMingaCursor]?
 
     for _ in 0..<sectionCount {
         let section = try readSection32(data, at: pos, containingEnd: data.endIndex)
@@ -4244,6 +4272,10 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
             guard mingaCursor == nil else { throw ProtocolDecodeError.malformed }
             mingaCursor = try decodeMingaCursor(data, start: sectionStart, end: sectionEnd)
 
+        case 0x12:
+            guard extraMingaCursors == nil else { throw ProtocolDecodeError.malformed }
+            extraMingaCursors = try decodeExtraMingaCursors(data, start: sectionStart, end: sectionEnd, allowsRowSplices: allowsRowSplices)
+
         default:
             break
         }
@@ -4252,6 +4284,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
     }
 
     guard sawHeader, sawRows != sawRowSplices else { throw ProtocolDecodeError.malformed }
+    let resolvedMingaCursor = try resolveMingaCursorsUpdate(primary: mingaCursor, extra: extraMingaCursors)
     let scrollPresentation = try validatedScrollPresentation(overlays.scrollPresentation, windowId: windowId, contentEpoch: contentEpoch)
 
     let delta: GUIWindowRowsDelta
@@ -4271,7 +4304,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
             accessibilityCursor: overlays.accessibilityCursor,
             accessibilitySelectionRanges: overlays.accessibilitySelectionRanges,
             hiddenRows: hiddenRows,
-            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: mingaCursor
+            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: resolvedMingaCursor
         )
     } else {
         delta = GUIWindowRowsDelta(
@@ -4288,7 +4321,7 @@ private func decodeWindowRowsDelta(data: Data, offset: Int,
             accessibilityCursor: overlays.accessibilityCursor,
             accessibilitySelectionRanges: overlays.accessibilitySelectionRanges,
             hiddenRows: hiddenRows,
-            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: mingaCursor
+            fileIdentityUpdate: fileIdentity, reviewSourceUpdate: reviewSource, mingaCursorUpdate: resolvedMingaCursor
         )
     }
 
@@ -4325,16 +4358,47 @@ private func decodeReviewSource(_ value: GeneratedProtocol.PaneReviewSource, nex
 
 private func decodeMingaCursor(_ data: Data, start: Int, end: Int) throws -> GUIMingaCursorUpdate {
     let (value, next) = try GeneratedProtocol.decodePaneMingaCursor(data, start, end)
-    guard next == end, end - start == 20 + value.title.utf8.count + value.target.utf8.count else {
+    guard next == end,
+          end - start == 22 + value.title.utf8.count + value.target.utf8.count + value.label.utf8.count else {
         throw ProtocolDecodeError.malformed
     }
-    if value.rowID == 0, value.column == 0, value.labelColumn == 0, value.title.isEmpty, value.target.isEmpty {
+    if value.rowID == 0, value.column == 0, value.labelColumn == 0, value.title.isEmpty, value.target.isEmpty, value.label.isEmpty {
         return .clear
     }
-    guard value.rowID != 0, value.labelColumn > value.column, !value.title.isEmpty, !value.target.isEmpty else {
+    guard value.rowID != 0, value.labelColumn > value.column, !value.title.isEmpty, !value.target.isEmpty, !value.label.isEmpty else {
         throw ProtocolDecodeError.malformed
     }
-    return .set(GUIMingaCursor(rowID: value.rowID, column: value.column, labelColumn: value.labelColumn, title: value.title, target: value.target))
+    return .set(GUIMingaCursor(rowID: value.rowID, column: value.column, labelColumn: value.labelColumn, label: value.label, title: value.title, target: value.target))
+}
+
+private func decodeExtraMingaCursors(_ data: Data, start: Int, end: Int, allowsRowSplices: Bool?) throws -> [GUIMingaCursor] {
+    let (values, next): ([GeneratedProtocol.PaneMingaCursor], Int) = switch allowsRowSplices {
+    case nil:
+        try GeneratedProtocol.decodeGuiWindowContentMingaCursors(data, start, end)
+    case true?:
+        try GeneratedProtocol.decodeGuiWindowRowsDeltaMingaCursors(data, start, end)
+    case false?:
+        try GeneratedProtocol.decodeGuiWindowViewportDeltaMingaCursors(data, start, end)
+    }
+    guard next == end else { throw ProtocolDecodeError.malformed }
+    var expectedBytes = 2
+    var cursors: [GUIMingaCursor] = []
+    cursors.reserveCapacity(values.count)
+    for value in values {
+        guard value.rowID != 0, value.labelColumn > value.column, !value.title.isEmpty, !value.target.isEmpty, !value.label.isEmpty else {
+            throw ProtocolDecodeError.malformed
+        }
+        expectedBytes += 22 + value.title.utf8.count + value.target.utf8.count + value.label.utf8.count
+        cursors.append(GUIMingaCursor(rowID: value.rowID, column: value.column, labelColumn: value.labelColumn, label: value.label, title: value.title, target: value.target))
+    }
+    guard end - start == expectedBytes else { throw ProtocolDecodeError.malformed }
+    return cursors
+}
+
+private func resolveMingaCursorsUpdate(primary: GUIMingaCursorUpdate?, extra: [GUIMingaCursor]?) throws -> GUIMingaCursorUpdate? {
+    guard let extra else { return primary }
+    guard case .set(let first) = primary else { throw ProtocolDecodeError.malformed }
+    return extra.isEmpty ? .set(first) : .setMany([first] + extra)
 }
 
 /// Checks a decoded section `0x0D`: the section must hold exactly its ranges, and the list must satisfy the rules `HiddenRowRanges` checks. The bounds that need the final store are checked by the frame transaction.

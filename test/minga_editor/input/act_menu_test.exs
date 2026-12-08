@@ -773,6 +773,48 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert open |> ModalWorkflow.close() |> ActMenuWorkflow.current() == nil
   end
 
+  test "twist handle act menu stays quiet for one agent and names the owning agent goal when multiple agents have edits" do
+    state = TestHelpers.base_state(content: "alpha\nbeta\ngamma\n")
+    buffer = state.workspace.buffers.active
+
+    s1 = spawn(fn -> Process.sleep(:infinity) end)
+
+    tasks =
+      MingaEditor.Agent.Tasks.new()
+      |> MingaEditor.Agent.Tasks.follow(s1, 1, session_id: "t1", title: "Fix auth lookup")
+
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+    change(buffer, 0, "ALPHA", "t1")
+    :ok = Buffer.move_to(buffer, {0, 0})
+
+    single_model =
+      state |> ActMenuWorkflow.open_file(:caret) |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert single_model.title == "○ Minga’s change · 1 line · unreviewed"
+
+    s2 = spawn(fn -> Process.sleep(:infinity) end)
+
+    tasks =
+      tasks
+      |> MingaEditor.Agent.Tasks.follow(s2, 2, session_id: "t2", title: "Add retry")
+      |> MingaEditor.Agent.Tasks.observe(s2, {:status_changed, :thinking}, 3)
+
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+    change(buffer, 2, "GAMMA", "t2")
+    :ok = Buffer.move_to(buffer, {0, 0})
+
+    multi_model =
+      state |> ActMenuWorkflow.open_file(:caret) |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert multi_model.title == "○ Minga · Fix auth lookup · 1 line · unreviewed"
+    labels = Enum.map(multi_model.lead ++ multi_model.rows, & &1.label)
+    assert "Keep change" in labels
+    assert "Reject change" in labels
+    assert "Show diff" in labels
+    assert "Open conversation" in labels
+  end
+
   defp change(buffer, row, text, task),
     do: replace(buffer, {row, 0}, byte_size(text), text, task)
 

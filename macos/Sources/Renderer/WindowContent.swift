@@ -628,28 +628,43 @@ public struct GUIMingaCursor: Sendable, Equatable {
     public let rowID: UInt64
     public let column: UInt32
     public let labelColumn: UInt32
+    public let label: String
     public let title: String
     public let target: String
 
     /// Creates a committed cursor fact in the identified visual row.
-    public init(rowID: UInt64, column: UInt32, labelColumn: UInt32, title: String, target: String) {
+    public init(rowID: UInt64, column: UInt32, labelColumn: UInt32, label: String = "Minga", title: String, target: String) {
         self.rowID = rowID
         self.column = column
         self.labelColumn = labelColumn
+        self.label = label
         self.title = title
         self.target = target
     }
 }
 
-/// Delta omission retains the cursor; an explicit clear removes it.
+/// Delta omission retains the cursor list; an explicit clear removes all cursors.
 public enum GUIMingaCursorUpdate: Sendable, Equatable {
     case set(GUIMingaCursor)
+    case setMany([GUIMingaCursor])
     case clear
 
-    /// A replacement cursor, or nil when the section explicitly clears it.
+    /// A primary replacement cursor, or nil when the section explicitly clears it.
     public var cursor: GUIMingaCursor? {
-        if case .set(let cursor) = self { return cursor }
-        return nil
+        switch self {
+        case .set(let cursor): return cursor
+        case .setMany(let cursors): return cursors.first
+        case .clear: return nil
+        }
+    }
+
+    /// Complete replacement cursor list, or empty when cleared.
+    public var cursors: [GUIMingaCursor] {
+        switch self {
+        case .set(let cursor): return [cursor]
+        case .setMany(let cursors): return cursors
+        case .clear: return []
+        }
     }
 }
 
@@ -1325,6 +1340,7 @@ public final class GUIWindowContent: Sendable {
     public let fileIdentity: GUIFileIdentity?
     public let reviewSource: GUIReviewSource?
     public let mingaCursor: GUIMingaCursor?
+    public let mingaCursors: [GUIMingaCursor]
 
     /// User-facing buffer identity for the pane's accessibility text area.
     public let accessibilityLabel: String
@@ -1357,7 +1373,10 @@ public final class GUIWindowContent: Sendable {
          fileIdentity: GUIFileIdentity? = nil,
          reviewSource: GUIReviewSource? = nil,
          mingaCursor: GUIMingaCursor? = nil,
+         mingaCursors: [GUIMingaCursor]? = nil,
          residentLimit: FrameResourceWeight = FrameResourcePolicy.default.resident.weightPerWindow) throws {
+        let resolvedCursors = mingaCursors ?? mingaCursor.map { [$0] } ?? []
+        let resolvedPrimaryCursor = resolvedCursors.first
         let rowWeight = try ResidentRowStore.weight(of: rows)
         let completeWeight = try Self.resourceWeight(
             rowWeight: rowWeight, selection: selection, searchMatches: searchMatches,
@@ -1366,7 +1385,7 @@ public final class GUIWindowContent: Sendable {
             paneGeometry: paneGeometry, accessibilityLabel: accessibilityLabel,
             fileIdentity: fileIdentity,
             reviewSource: reviewSource,
-            mingaCursor: mingaCursor,
+            mingaCursors: resolvedCursors,
             accessibilitySelectionRanges: accessibilitySelectionRanges
         )
         try Self.validate(completeWeight, limit: residentLimit)
@@ -1398,7 +1417,8 @@ public final class GUIWindowContent: Sendable {
         self.residentAnchorRank = Self.residentAnchor(in: store, hiddenRows: hiddenRows, presentation: scrollPresentation)
         self.fileIdentity = fileIdentity
         self.reviewSource = reviewSource
-        self.mingaCursor = mingaCursor
+        self.mingaCursor = resolvedPrimaryCursor
+        self.mingaCursors = resolvedCursors
         self.accessibilityLabel = accessibilityLabel
         self.accessibilityGeneration = accessibilityGeneration
         self.accessibilityCursor = accessibilityCursor
@@ -1421,6 +1441,7 @@ public final class GUIWindowContent: Sendable {
          fileIdentity: GUIFileIdentity?,
          reviewSource: GUIReviewSource?,
          mingaCursor: GUIMingaCursor?,
+         mingaCursors: [GUIMingaCursor],
          rowsUpdate: RowsUpdate,
          resourceWeight: FrameResourceWeight) {
         self.renderIdentity = renderIdentity
@@ -1449,6 +1470,7 @@ public final class GUIWindowContent: Sendable {
         self.fileIdentity = fileIdentity
         self.reviewSource = reviewSource
         self.mingaCursor = mingaCursor
+        self.mingaCursors = mingaCursors
         self.accessibilityGeneration = accessibilityGeneration
         self.accessibilityCursor = accessibilityCursor
         self.accessibilitySelectionRanges = accessibilitySelectionRanges
@@ -1475,6 +1497,7 @@ public final class GUIWindowContent: Sendable {
             fileIdentity: fileIdentity,
             reviewSource: reviewSource,
             mingaCursor: mingaCursor,
+            mingaCursors: mingaCursors,
             rowsUpdate: rowsUpdate,
             resourceWeight: resourceWeight
         )
@@ -1498,6 +1521,7 @@ public final class GUIWindowContent: Sendable {
             fileIdentity: fileIdentity,
             reviewSource: reviewSource,
             mingaCursor: mingaCursor,
+            mingaCursors: mingaCursors,
             rowsUpdate: rowsUpdate,
             resourceWeight: resourceWeight
         )
@@ -1551,6 +1575,7 @@ public final class GUIWindowContent: Sendable {
             fileIdentity: fileIdentity,
             reviewSource: reviewSource,
             mingaCursor: mingaCursor,
+            mingaCursors: mingaCursors,
             rowsUpdate: rowsUpdate,
             resourceWeight: nextWeight
         )
@@ -1771,7 +1796,8 @@ public final class GUIWindowContent: Sendable {
         let nextPaneGeometry = delta.paneGeometry ?? paneGeometry
         let nextFileIdentity = if let update = delta.fileIdentityUpdate { update.identity } else { fileIdentity }
         let nextReviewSource = if let update = delta.reviewSourceUpdate { update.source } else { reviewSource }
-        let nextMingaCursor = if let update = delta.mingaCursorUpdate { update.cursor } else { mingaCursor }
+        let nextMingaCursors = if let update = delta.mingaCursorUpdate { update.cursors } else { mingaCursors }
+        let nextMingaCursor = nextMingaCursors.first
         let resultingWeight = try Self.resourceWeight(
             rowWeight: store.resourceWeight, selection: delta.selection,
             searchMatches: delta.searchMatches,
@@ -1781,7 +1807,7 @@ public final class GUIWindowContent: Sendable {
             accessibilityLabel: delta.accessibilityLabel,
             fileIdentity: nextFileIdentity,
             reviewSource: nextReviewSource,
-            mingaCursor: nextMingaCursor,
+            mingaCursors: nextMingaCursors,
             accessibilitySelectionRanges: delta.accessibilitySelectionRanges
         )
         try Self.validate(resultingWeight, limit: residentLimit)
@@ -1813,6 +1839,7 @@ public final class GUIWindowContent: Sendable {
             fileIdentity: nextFileIdentity,
             reviewSource: nextReviewSource,
             mingaCursor: nextMingaCursor,
+            mingaCursors: nextMingaCursors,
             rowsUpdate: delta.rowSplices == nil ? .snapshot : .splices,
             resourceWeight: resultingWeight
         )
@@ -1827,7 +1854,7 @@ public final class GUIWindowContent: Sendable {
         accessibilityLabel: String,
         fileIdentity: GUIFileIdentity?,
         reviewSource: GUIReviewSource?,
-        mingaCursor: GUIMingaCursor?,
+        mingaCursors: [GUIMingaCursor],
         accessibilitySelectionRanges: [GUIAccessibilityRange]
     ) throws -> FrameResourceWeight {
         let overlayCount = try [
@@ -1846,7 +1873,12 @@ public final class GUIWindowContent: Sendable {
         guard !labelOverflow else { throw FrameResourceError.arithmeticOverflow }
         let (paneLabelBytes, sourceOverflow) = labelBytes.addingReportingOverflow(reviewSource?.path.utf8.count ?? 0)
         guard !sourceOverflow else { throw FrameResourceError.arithmeticOverflow }
-        let cursorBytes = (mingaCursor?.title.utf8.count ?? 0) + (mingaCursor?.target.utf8.count ?? 0)
+        let cursorBytes = try mingaCursors.reduce(into: 0) { total, cursor in
+            let bytes = cursor.title.utf8.count + cursor.target.utf8.count + cursor.label.utf8.count
+            let (next, overflow) = total.addingReportingOverflow(bytes)
+            guard !overflow else { throw FrameResourceError.arithmeticOverflow }
+            total = next
+        }
         let (paneBytes, cursorOverflow) = paneLabelBytes.addingReportingOverflow(cursorBytes)
         guard !cursorOverflow else { throw FrameResourceError.arithmeticOverflow }
         let annotationBytes = try lineAnnotations.reduce(into: paneBytes) { total, annotation in

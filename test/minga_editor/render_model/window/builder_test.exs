@@ -2214,4 +2214,132 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
     |> ResidentStore.entries()
     |> Enum.map(& &1.id)
   end
+
+  describe "parallel agent goal labels" do
+    test "single agent keeps quiet Minga cursor label and empty gutter unit_labels" do
+      state = gui_state(rows: 10, content: "alpha\nbeta\ngamma")
+      buffer = state.workspace.buffers.active
+
+      session = spawn(fn -> Process.sleep(:infinity) end)
+
+      tasks =
+        MingaEditor.Agent.Tasks.new()
+        |> MingaEditor.Agent.Tasks.follow(session, 1, session_id: "t1", title: "Fix auth lookup")
+        |> MingaEditor.Agent.Tasks.observe(session, {:status_changed, :thinking}, 2)
+
+      state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+      {content, version} = Buffer.content_with_version(buffer)
+      rev = Minga.Buffer.FileMutation.revision(content, version, {:buffer, "buffer"})
+
+      assert {:ok, _} =
+               Buffer.conditional_mutate(
+                 buffer,
+                 rev,
+                 {:edit, [{"alpha", "ALPHA"}]},
+                 {:buffer, "buffer"},
+                 Minga.Buffer.EditSource.minga("t1", "ALPHA")
+               )
+
+      {[built], _, _} = build_content(state)
+      win = built.window_model
+
+      assert [%{label: "Minga", title: "Fix auth lookup"}] = win.minga_cursors
+      assert win.gutter.authorship.unit_labels == %{}
+    end
+
+    test "two agents in the same buffer label cursor chips, authorship units, and route clicks to each conversation" do
+      state = gui_state(rows: 10, content: "alpha\nbeta\ngamma")
+      buffer = state.workspace.buffers.active
+
+      s1 = spawn(fn -> Process.sleep(:infinity) end)
+      s2 = spawn(fn -> Process.sleep(:infinity) end)
+
+      tasks =
+        MingaEditor.Agent.Tasks.new()
+        |> MingaEditor.Agent.Tasks.follow(s1, 1, session_id: "t1", title: "Fix auth lookup")
+        |> MingaEditor.Agent.Tasks.observe(s1, {:status_changed, :thinking}, 2)
+        |> MingaEditor.Agent.Tasks.follow(s2, 3,
+          session_id: "t2",
+          title: "Add retry to HTTP client"
+        )
+        |> MingaEditor.Agent.Tasks.observe(s2, {:status_changed, :thinking}, 4)
+
+      state =
+        state
+        |> MingaEditor.State.Conversations.open(%MingaEditor.State.Conversation{
+          id: "t1",
+          session: s1,
+          ui: %MingaEditor.Agent.UIState{}
+        })
+        |> MingaEditor.State.Conversations.open(%MingaEditor.State.Conversation{
+          id: "t2",
+          session: s2,
+          ui: %MingaEditor.Agent.UIState{}
+        })
+
+      state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+
+      {c1, v1} = Buffer.content_with_version(buffer)
+      rev1 = Minga.Buffer.FileMutation.revision(c1, v1, {:buffer, "buffer"})
+
+      assert {:ok, _} =
+               Buffer.conditional_mutate(
+                 buffer,
+                 rev1,
+                 {:edit, [{"alpha", "ALPHA"}]},
+                 {:buffer, "buffer"},
+                 Minga.Buffer.EditSource.minga("t1", "ALPHA")
+               )
+
+      {c2, v2} = Buffer.content_with_version(buffer)
+      rev2 = Minga.Buffer.FileMutation.revision(c2, v2, {:buffer, "buffer"})
+
+      assert {:ok, _} =
+               Buffer.conditional_mutate(
+                 buffer,
+                 rev2,
+                 {:edit, [{"gamma", "GAMMA"}]},
+                 {:buffer, "buffer"},
+                 Minga.Buffer.EditSource.minga("t2", "GAMMA")
+               )
+
+      {[built], _, _} = build_content(state)
+      win = built.window_model
+
+      labels = Enum.map(win.minga_cursors, & &1.label)
+      assert Enum.sort(labels) == ["Add retry to HTTP client", "Fix auth lookup"]
+
+      unit_labels = Map.values(win.gutter.authorship.unit_labels)
+      assert Enum.sort(unit_labels) == ["Add retry to HTTP client", "Fix auth lookup"]
+
+      encoded = Minga.Frontend.Adapter.GUI.WindowEncoder.encode_window_content(win)
+      decoded = Minga.Test.GUIWindowDecoder.decode(encoded)
+
+      assert Enum.sort(Enum.map(decoded.minga_cursors, & &1.label)) == [
+               "Add retry to HTTP client",
+               "Fix auth lookup"
+             ]
+
+      first_cursor = Enum.find(win.minga_cursors, &(&1.label == "Fix auth lookup"))
+
+      dispatched =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          state,
+          {:execute_command, first_cursor.target}
+        )
+
+      assert MingaEditor.State.Conversations.focused_id(dispatched) == "t1"
+
+      second_cursor = Enum.find(win.minga_cursors, &(&1.label == "Add retry to HTTP client"))
+
+      dispatched2 =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          state,
+          {:execute_command, second_cursor.target}
+        )
+
+      assert MingaEditor.State.Conversations.focused_id(dispatched2) == "t2"
+    end
+  end
 end

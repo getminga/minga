@@ -101,3 +101,37 @@ func TestNativeMingaCursorChip(t *testing.T) {
 		t.Fatal("chip was not displayed then cleared")
 	}
 }
+
+func TestTwistHoverTooltipIncludesGoalLabelWhenMultiAgent(t *testing.T) {
+	head := protocol.AuthoredGutterRegion{Role: protocol.AuthoredGutterPending, Unit: 42, FirstLine: 0, LastLine: 0}
+	single := protocol.Gutter{
+		AuthorshipUpdate: &protocol.GutterAuthorshipUpdate{
+			Kind:     protocol.GutterAuthorshipSnapshot,
+			Revision: 11,
+			Added:    []protocol.AuthoredGutterRegion{head},
+		},
+	}
+	single.Authorship, _ = single.ResolveAuthorship(protocol.Gutter{})
+	painted := presentedPane{token: 11, rowHeight: 20, textY: 20, textEnd: 60, rows: []paintedRow{
+		{twist: paintedTwist{cell: foldCell{40, 48}, head: head}},
+	}}
+	p := pane{gutter: single, shown: painted}
+	if got := p.twistHoverTooltipAt(44, 30); got != "Actions for this change · g. at the change" {
+		t.Fatalf("single-agent tooltip = %q", got)
+	}
+
+	multi := protocol.Gutter{
+		AuthorshipUpdate: &protocol.GutterAuthorshipUpdate{
+			Kind:      protocol.GutterAuthorshipSnapshot,
+			Revision:  12,
+			Added:     []protocol.AuthoredGutterRegion{head},
+			Labels:    []generated.GutterAuthoredLabel{{Unit: 42, Label: "Fix auth lookup"}},
+			LabelsSet: true,
+		},
+	}
+	multi.Authorship, _ = multi.ResolveAuthorship(protocol.Gutter{})
+	p.gutter = multi
+	if got := p.twistHoverTooltipAt(44, 30); got != "Fix auth lookup · Keep, Reject, Show Diff, Open · g. at the change" {
+		t.Fatalf("multi-agent tooltip = %q", got)
+	}
+}

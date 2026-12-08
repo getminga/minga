@@ -28,7 +28,8 @@ defmodule MingaEditor.Agent.TaskReview do
           all: [{pid(), BufferProcess.review_target()}],
           selected: key() | nil,
           inline_diff: {key(), [diff_line()]} | nil,
-          celebrate?: boolean()
+          celebrate?: boolean(),
+          multiple_agents?: boolean()
         }
 
   @enforce_keys [:task, :title]
@@ -43,7 +44,8 @@ defmodule MingaEditor.Agent.TaskReview do
     decisions: [],
     unavailable: [],
     all: [],
-    celebrate?: false
+    celebrate?: false,
+    multiple_agents?: false
   ]
 
   @spec new(String.t(), String.t()) :: t()
@@ -52,6 +54,11 @@ defmodule MingaEditor.Agent.TaskReview do
   @spec describe(t(), String.t(), Path.t() | nil, status()) :: t()
   def describe(%__MODULE__{} = review, title, root, status),
     do: %{review | title: title, root: root, status: status}
+
+  @doc "Records whether multiple agents currently have reviewable changes."
+  @spec with_multiple_agents(t(), boolean()) :: t()
+  def with_multiple_agents(%__MODULE__{} = review, multiple?) when is_boolean(multiple?),
+    do: %{review | multiple_agents?: multiple?}
 
   @doc "Updates from one set of file observations. A missing history blocks completion, even when there are no offers."
   @spec refresh(t(), [file_offer()], [String.t()]) :: t()

@@ -740,12 +740,6 @@ public struct ContentView<EditorSurface: View>: View {
                     .accessibilityHidden(true)
             }
         }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(theme.roleColor(.border))
-                .frame(height: Spacing.pixel)
-                .allowsHitTesting(false)
-        }
         .background {
             if let frameProbe {
                 MenuFrameProbe(state: gui.menuBarState, probe: frameProbe)

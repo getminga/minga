@@ -80,10 +80,12 @@ defmodule MingaEditor.Layout.GUI do
     # Window content is laid out only in the rows left above dedicated chrome.
 
     {window_layouts, horizontal_separators} =
-      if MingaEditor.State.Windows.split?(windows) do
-        Layout.compute_window_layouts_with_separators(windows.tree, editor_area)
-      else
-        {%{windows.active => Layout.subdivide_window(editor_area)}, []}
+      case MingaEditor.State.Windows.visible_tree(windows) do
+        {:split, _, _, _, _} = tree ->
+          Layout.compute_window_layouts_with_separators(tree, editor_area)
+
+        _single ->
+          {%{windows.active => Layout.subdivide_window(editor_area)}, []}
       end
 
     window_layouts = reserve_file_labels(window_layouts, windows.map)

@@ -17,6 +17,7 @@ defmodule MingaEditor.Startup do
   alias Minga.Log
   alias Minga.Config
   alias MingaEditor.Commands
+  alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.FileTree.Feature, as: FileTreeFeature
   alias MingaEditor.Shell.Runtime, as: ShellRuntime
   alias MingaEditor.Sidebar.BuiltinSurfaces
@@ -203,7 +204,8 @@ defmodule MingaEditor.Startup do
           backend: backend,
           rendering: rendering,
           port_manager: port_manager,
-          terminal_viewport: MingaEditor.Viewport.new(height, width)
+          terminal_viewport: MingaEditor.Viewport.new(height, width),
+          capabilities: Capabilities.for_backend(backend)
         ),
       render: RenderState.new(),
       parser: ParserState.new(parser_manager),

@@ -88,6 +88,7 @@ defmodule Minga.Application do
   use Application
 
   alias MingaAgent.SessionStore
+  alias Minga.CLI
   alias Minga.Config
   alias Minga.Telemetry.DevHandler
   alias Minga.Telemetry.StartupTimer
@@ -325,13 +326,29 @@ defmodule Minga.Application do
 
   @spec editor_children(boolean()) :: [{module(), keyword()}]
   defp editor_children(minimal?) do
-    if start_editor?() do
-      backend = Application.get_env(:minga, :backend, :tui)
-      task_mcp = Minga.CLI.task_mcp_launch(backend, minimal?)
-      [{Minga.Runtime.Supervisor, backend: backend, task_mcp: task_mcp}]
-    else
-      []
+    cond do
+      start_editor?() ->
+        backend = Application.get_env(:minga, :backend, :tui)
+        task_mcp = CLI.task_mcp_launch(backend, minimal?)
+        mcp_server = if minimal?, do: :off, else: :from_config
+
+        [
+          {Minga.Runtime.Supervisor, backend: backend, task_mcp: task_mcp, mcp_server: mcp_server}
+        ]
+
+      not minimal? and (cli_boot?() or headless_mcp_boot?()) ->
+        [{Minga.Runtime.Supervisor, mode: :headless_mcp, mcp_server: :from_config}]
+
+      true ->
+        []
     end
+  end
+
+  @spec headless_mcp_boot?() :: boolean()
+  defp headless_mcp_boot? do
+    CLI.headless_args?(CLI.argv())
+  rescue
+    _ -> false
   end
 
   @spec startup_workspace_directory() :: String.t() | nil

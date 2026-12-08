@@ -1828,6 +1828,39 @@ struct GUIGutterDecoderTests {
         }
     }
 
+    @Test("Authorship labels (0x0D) resolve, retain across frames, and clear on empty replacement")
+    func decodeResidentGutterAuthorshipLabels() throws {
+        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
+        let retain = Data([1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5])
+        let patch = Data([2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 6])
+        let pending = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6])
+        var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
+        appendString16(&labels, "Fix auth lookup")
+        let clearLabels = Data([0, 0])
+        func decode(_ sections: [(UInt8, Data)], retainOverrides: Bool) throws -> Wire.WindowGutterUpdate {
+            var data = residentGutterData(epoch: 7, lineCount: 100, retain: retainOverrides, overrides: retainOverrides ? nil : [])
+            data[1] += UInt8(sections.count)
+            for (id, section) in sections {
+                data.append(contentsOf: buildSectionData(id, section))
+            }
+            let command = try decodeCommand(data: data, offset: 0).0
+            guard case .guiGutter(let update) = command else { throw ProtocolDecodeError.malformed }
+            return update
+        }
+
+        let startUpdate = try decode([(0x06, snapshot), (0x07, pending), (0x0D, labels)], retainOverrides: false)
+        let start = try #require(startUpdate.resolved(reusing: nil))
+        #expect(start.authorship?.unitLabel(for: 41) == "Fix auth lookup")
+
+        let retainedUpdate = try decode([(0x06, retain)], retainOverrides: true)
+        let retained = try #require(retainedUpdate.resolved(reusing: start))
+        #expect(retained.authorship?.unitLabel(for: 41) == "Fix auth lookup")
+
+        let clearedUpdate = try decode([(0x06, patch), (0x0D, clearLabels)], retainOverrides: true)
+        let cleared = try #require(clearedUpdate.resolved(reusing: retained))
+        #expect(cleared.authorship?.unitLabel(for: 41) == nil)
+    }
+
     @Test("Resident gutter replacement requires explicit complete override section")
     func residentReplacementRequiresOverridesSection() {
         #expect(throws: ProtocolDecodeError.self) {

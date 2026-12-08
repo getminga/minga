@@ -36,7 +36,7 @@ def home_ml(file="*home*",minga=None,needs=False,right=None):
     ny=f'<span style="display:flex;align-items:center;gap:6px;padding:0 10px;color:#f2b544">{B.st("Needs you",12)}1 needs you</span>' if needs else ""
     m=seg(minga) if minga else ""
     position=seg('<span style="font-family:ui-monospace,monospace;font-size:11.5px">1:1</span>',"padding-right:14px") if file!="*home*" else ""
-    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e">{mode_pill("NORMAL")}{ny}{seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span>')}{seg('<span style="color:#8f8d88">main</span><span style="color:#8f8d88">+11</span>') if right!="nogit" else ""}{m}<span style="flex:1"></span>{position}</div>'''
+    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">{mode_pill("NORMAL")}{ny}{seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span>')}{seg('<span style="color:#8f8d88">main</span><span style="color:#8f8d88">+11</span>') if right!="nogit" else ""}{m}<span style="flex:1"></span>{position}</div>'''
 WORKING=seg_state("Working","Minga editing retry.ex 2/3","#b98cf0")
 
 # shell snippet shown beside the TUI frame

@@ -278,6 +278,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :shell_state,
                :sidebar_registry,
                :status_bar_data,
+               :task_titles,
                :tasks_drawer,
                :terminal_viewport,
                :theme,
@@ -325,7 +326,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     end
 
     window_intent_fields =
-      ~w(accessibility_generation authoritative_scroll_seq content content_fit cursor fold_map fold_ranges horizontal_pan_ack popup_meta scroll_detach_cursor scroll_echo_anchor scroll_velocity viewport)a
+      ~w(accessibility_generation authoritative_scroll_seq content content_fit cursor fills_editor fold_map fold_ranges horizontal_pan_ack popup_meta scroll_detach_cursor scroll_echo_anchor scroll_velocity viewport)a
 
     render_window_fields =
       [:id, :render_cache, :source_authorship | window_intent_fields] |> Enum.sort()

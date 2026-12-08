@@ -50,7 +50,7 @@ def modeline(mode="NORMAL", file="chrome_state.ex", minga=None, right="Elixir", 
     branch='<span style="color:#8f8d88">main</span><span style="color:#8f8d88">+11</span>'
     m=seg(minga) if minga else ""
     f = seg(f'<span style="color:#ecebe8;font-weight:600">{file}</span>') if file else ""
-    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e">
+    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">
 {mode_pill(mode)}{f}{seg(branch)}{m}<span style="flex:1"></span>{seg(right) if right else ""}{seg(f'<span style="font-family:ui-monospace,monospace;font-size:11.5px">{pos}</span>',"padding-right:14px")}</div>'''
 def k(key,label,col="#b98cf0"): return f'<span style="display:inline-flex;align-items:baseline;gap:6px;margin-right:18px"><span style="font-family:ui-monospace,\'SF Mono\',Menlo,monospace;font-weight:700;color:{col}">{key}</span><span style="color:#c9c7c2">{label}</span></span>'
 def hint(key,label): return f'<span style="font-family:ui-monospace,monospace;color:#c9c7c2">{key}</span> <span style="color:#7a7c85">{label}</span>'

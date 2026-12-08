@@ -274,6 +274,7 @@ struct PresentedEditorGeometry: Sendable {
         let unit: UInt64
         let sourceLine: UInt32
         let byteColumn: UInt32
+        let ownerLabel: String?
     }
 
     struct RibbonMark: Sendable {
@@ -377,6 +378,15 @@ struct PresentedEditorGeometry: Sendable {
             screenRow: UInt16(clamping: Int(point.y / cellSize.height)),
             screenColumn: UInt16(clamping: Int(point.x / cellSize.width))
         ))
+    }
+
+    func ribbonHeadLabel(at point: CGPoint) -> String? {
+        guard let mark = ribbonMarks.last(where: { $0.rect.contains(point) }),
+              let head = mark.head,
+              let ownerLabel = head.ownerLabel, !ownerLabel.isEmpty else {
+            return nil
+        }
+        return "\(ownerLabel) · Keep, Reject, Show Diff, Open"
     }
 }
 

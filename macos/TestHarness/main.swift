@@ -574,7 +574,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "hidden_rows": hiddenRowsJSON(data.hiddenRows)
         ]
         if let cursor = data.mingaCursor {
-            result["minga_cursor"] = ["row_id": String(cursor.rowID), "column": Int(cursor.column), "label_column": Int(cursor.labelColumn), "title": cursor.title, "target": cursor.target]
+            result["minga_cursor"] = ["row_id": String(cursor.rowID), "column": Int(cursor.column), "label_column": Int(cursor.labelColumn), "label": cursor.label, "title": cursor.title, "target": cursor.target]
         }
         if let sel = data.selection {
             result["selection"] = ["type": Int(sel.type.rawValue),

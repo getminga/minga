@@ -62,6 +62,23 @@ defmodule Minga.Storyboard.RegistryTest do
     end)
   end
 
+  @tag scenario: "edit.working.parallel"
+  test "parallel edit chips show each agent goal and activate their exact conversations" do
+    Explorer.with_session(fn -> Registry.drive("edit.working.parallel") end, fn session ->
+      cursors = Session.model(session).window.minga_cursors
+
+      assert Enum.sort(Enum.map(cursors, & &1.label)) == [
+               "Add retry handling",
+               "Update the usage limit"
+             ]
+
+      retry = Enum.find(cursors, &(&1.label == "Add retry handling"))
+      opened = Session.click(session, {:gui_action, {:execute_command, retry.target}})
+      state = Minga.Test.EditorCase.editor_state(opened.ctx)
+      assert MingaEditor.State.Conversations.focused_id(state) == "retry"
+    end)
+  end
+
   @tag scenario: "errors.config_error"
   test "recovery exits are exercised unless they need the real loader or server" do
     config = Registry.fetch!("errors.config_error") |> Explorer.edges()

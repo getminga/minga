@@ -158,6 +158,7 @@ defmodule Minga.Config.Options do
           | :resident_store_max_bytes
           | :agent_transcript_resident_max_bytes
           | :max_file_size
+          | :mcp_server
 
   @typedoc "Line number display style."
   @type line_number_style :: :hybrid | :absolute | :relative | :none
@@ -290,7 +291,8 @@ defmodule Minga.Config.Options do
        :parser,
        :background_agent,
        :plan_limit,
-       :merge_conflict
+       :merge_conflict,
+       :mcp
      ], "Modeline segments shown on the left, in render order."},
     {:modeline_right_segments, :atom_list, [:filetype, :position],
      "Modeline segments shown on the right, in render order."},
@@ -499,7 +501,9 @@ defmodule Minga.Config.Options do
     {:agent_transcript_resident_max_bytes, :pos_integer, 8_388_608,
      "Maximum encoded byte size of the resident agent-chat transcript (gui_agent_transcript 0x86). The semantic model builder selects a contiguous newest suffix above this cap, preserving every retained message whole and marking the stream truncated when older messages are omitted. A p95 code-heavy session is ~1-2 MB, well under the 8 MB default. Set higher only if very long sessions truncate."},
     {:max_file_size, :pos_integer, 10_485_760,
-     "Maximum file size in bytes Minga will open. Files larger than this show a text-only \"file too large\" surface instead of loading a buffer; the size is checked with a pre-read stat, so the gap buffer and tree-sitter parser never touch the content. Default 10 MB."}
+     "Maximum file size in bytes Minga will open. Files larger than this show a text-only \"file too large\" surface instead of loading a buffer; the size is checked with a pre-read stat, so the gap buffer and tree-sitter parser never touch the content. Default 10 MB."},
+    {:mcp_server, {:enum, [:off, :read_only, :sessions]}, :off,
+     "Opt-in BEAM MCP server mode (:off, :read_only, or :sessions). Always disabled in --minimal."}
   ]
   @valid_names Enum.map(@option_specs, &elem(&1, 0))
 

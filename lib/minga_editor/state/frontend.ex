@@ -30,6 +30,9 @@ defmodule MingaEditor.State.Frontend do
   """
   @type foreground_status :: :foreground | :background | :unknown
 
+  @type presentation_waiter ::
+          {reference(), pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
+
   @type t :: %__MODULE__{
           backend: backend(),
           rendering: rendering_policy(),
@@ -41,6 +44,7 @@ defmodule MingaEditor.State.Frontend do
           terminal_report: TerminalReport.t() | nil,
           resource_pressure: ResourcePressure.t(),
           native_presentation: NativePresentationObservation.t() | nil,
+          presentation_waiters: [presentation_waiter()],
           last_input_seq: non_neg_integer(),
           composer_input_offer: pos_integer() | nil,
           composer_send_now?: boolean(),
@@ -58,6 +62,7 @@ defmodule MingaEditor.State.Frontend do
             terminal_report: nil,
             resource_pressure: ResourcePressure.new(),
             native_presentation: nil,
+            presentation_waiters: [],
             last_input_seq: 0,
             composer_input_offer: nil,
             composer_send_now?: false,
@@ -67,8 +72,10 @@ defmodule MingaEditor.State.Frontend do
   @doc "Builds frontend state from editor startup options."
   @spec new(keyword()) :: t()
   def new(opts \\ []) do
+    backend = Keyword.get(opts, :backend, :headless)
+
     %__MODULE__{
-      backend: Keyword.get(opts, :backend, :headless),
+      backend: backend,
       rendering: Keyword.get(opts, :rendering, :enabled),
       port_manager: Keyword.get(opts, :port_manager),
       terminal_viewport: Keyword.get(opts, :terminal_viewport, Viewport.new(24, 80)),
@@ -103,8 +110,16 @@ defmodule MingaEditor.State.Frontend do
   @doc "Records whether the frontend reported that it is in the foreground or in the background."
   @spec report_foreground(t(), :foreground | :background) :: t()
   def report_foreground(%__MODULE__{} = frontend, status)
-      when status in [:foreground, :background],
-      do: %{frontend | foreground: status}
+      when status in [:foreground, :background] do
+    capabilities =
+      if frontend.capabilities.platform == :tui and frontend.capabilities.focus_evidence == :none do
+        %{frontend.capabilities | focus_evidence: :terminal_focus_reporting}
+      else
+        frontend.capabilities
+      end
+
+    %{frontend | foreground: status, capabilities: capabilities}
+  end
 
   @doc "Returns whether the frontend is in the foreground, in the background, or has not said."
   @spec foreground(t()) :: foreground_status()
@@ -176,6 +191,53 @@ defmodule MingaEditor.State.Frontend do
         %NativePresentationObservation{} = observation
       ),
       do: %{frontend | native_presentation: observation}
+
+  @doc "Registers a bounded presentation waiter for an in-flight navigation target."
+  @spec register_presentation_waiter(
+          t(),
+          reference(),
+          pid(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: t()
+  def register_presentation_waiter(
+        %__MODULE__{presentation_waiters: waiters} = frontend,
+        ref,
+        pid,
+        token,
+        window_id,
+        revision
+      )
+      when is_reference(ref) and is_pid(pid) do
+    updated = Enum.take([{ref, pid, token, window_id, revision} | waiters], 64)
+    %{frontend | presentation_waiters: updated}
+  end
+
+  @doc "Partitions presentation waiters satisfied by `observation` from still-pending waiters."
+  @spec take_matching_presentation_waiters(t(), NativePresentationObservation.t()) ::
+          {[{reference(), pid()}], t()}
+  def take_matching_presentation_waiters(
+        %__MODULE__{presentation_waiters: waiters} = frontend,
+        %NativePresentationObservation{} = obs
+      ) do
+    {matched, remaining} =
+      Enum.split_with(waiters, fn {_ref, _pid, token, window_id, revision} ->
+        obs.target_token == token and obs.window_id == window_id and
+          obs.application_revision >= revision
+      end)
+
+    results = Enum.map(matched, fn {ref, pid, _token, _window_id, _revision} -> {ref, pid} end)
+    {results, %{frontend | presentation_waiters: remaining}}
+  end
+
+  @doc "Removes a presentation waiter when its caller cancels or times out."
+  @spec cancel_presentation_waiter(t(), reference()) :: t()
+  def cancel_presentation_waiter(%__MODULE__{presentation_waiters: waiters} = frontend, ref)
+      when is_reference(ref) do
+    remaining = Enum.reject(waiters, fn {waiter_ref, _, _, _, _} -> waiter_ref == ref end)
+    %{frontend | presentation_waiters: remaining}
+  end
 
   @doc "Begins one native file-dialog request and retains its BEAM-owned origin."
   @spec begin_file_dialog(t(), :open | {:save_as, pid()}) ::

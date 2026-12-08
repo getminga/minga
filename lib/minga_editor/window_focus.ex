@@ -207,10 +207,27 @@ defmodule MingaEditor.WindowFocus do
         ) ::
           state()
   defp apply_workspace_focus(state, target_id, outgoing_cursor) do
-    install_focused_workspace(
-      state,
-      SessionState.focus_window(state.workspace, target_id, outgoing_cursor)
-    )
+    departing = state.workspace.windows.active
+    workspace = SessionState.focus_window(state.workspace, target_id, outgoing_cursor)
+
+    state
+    |> install_focused_workspace(workspace)
+    |> end_full_window(departing)
+  end
+
+  # A pane fills the editor until focus leaves it; the panes it hid then need their sizes again.
+  @spec end_full_window(state(), Window.id()) :: state()
+  defp end_full_window(state, departed) do
+    case Windows.fetch(state.workspace.windows, departed) do
+      {:ok, %Window{fills_editor: true}} ->
+        windows = Windows.tile(state.workspace.windows, departed)
+
+        %{state | workspace: SessionState.set_windows(state.workspace, windows)}
+        |> MingaEditor.Layout.fit_windows()
+
+      _tiled ->
+        state
+    end
   end
 
   @spec install_focused_workspace(state(), SessionState.t()) :: state()

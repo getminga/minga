@@ -144,6 +144,7 @@ defmodule Minga.Command.Parser do
           | {:task_review, []}
           | {:quickfix_do, String.t()}
           | {:rename, String.t()}
+          | {:mcp_stop, []}
           | {:unknown, String.t()}
 
   @typedoc "Flags for :%s substitution."
@@ -308,6 +309,7 @@ defmodule Minga.Command.Parser do
   defp do_parse("safe-mode?"), do: {:safe_mode_status, []}
   defp do_parse("safe-mode"), do: {:safe_mode_status, []}
   defp do_parse("agent-stop"), do: {:agent_abort, []}
+  defp do_parse("mcp-stop"), do: {:mcp_stop, []}
   defp do_parse("agent-new"), do: {:agent_new_session, []}
   defp do_parse("Minga keep"), do: {:minga_review, :current_line, :keep}
   defp do_parse("Minga reject"), do: {:minga_review, :current_line, :reject}

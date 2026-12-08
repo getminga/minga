@@ -383,6 +383,9 @@ func (f *frontend) publishScene(candidate *frame.Candidate) {
 			p.endDrag()
 			f.fixed.Remove(p.view)
 			f.fixed.Remove(p.chip)
+			for _, extra := range p.extraChips {
+				f.fixed.Remove(extra.button)
+			}
 			delete(f.panes, id)
 		}
 	}

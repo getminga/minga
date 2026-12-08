@@ -74,7 +74,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 
 ## Leader `SPC a` (Agent)
 
-A dozen everyday keys at the top; the rest live in three groups.
+Up to sixteen everyday keys at the top; the rest live in three groups.
 
 ```
 SPC a  Agent
@@ -91,6 +91,7 @@ SPC a  Agent
 |---|---|---|
 | `SPC a a` | Tasks drawer | shipped (138, was "Toggle agent split") |
 | `SPC a n` | New conversation: start a new, empty agent session with the composer focused | shipped (#5293); was New task (143), and before that "New local agent session" |
+| `SPC a ]` / `SPC a [` | Next or previous conversation, in the order they were opened | new |
 | `SPC a t` | New task (the minibuffer prompt, also from a Visual selection) | shipped (#5293); was `SPC a n` (143) |
 | `SPC a s` | Stop; ⌘. on macOS | kept (141) |
 | `SPC a u` | Reject all of a task's changes, after "y/n" | kept key (166), now confirms |

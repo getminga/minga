@@ -2041,6 +2041,7 @@ defmodule Minga.Integration.GUIProtocolTest do
           row_id: Row.stable_id(:normal, 0),
           column: 10,
           label_column: 11,
+          label: "Minga",
           title: "Refine lookup",
           target: "open_minga_cursor:7:<0.1.0>:task"
         },
@@ -2093,6 +2094,7 @@ defmodule Minga.Integration.GUIProtocolTest do
                "row_id" => Integer.to_string(Row.stable_id(:normal, 0)),
                "column" => 10,
                "label_column" => 11,
+               "label" => "Minga",
                "title" => "Refine lookup",
                "target" => "open_minga_cursor:7:<0.1.0>:task"
              }
