@@ -115,6 +115,26 @@ class FrontendLauncherTest(unittest.TestCase):
                          ("sessions", "ssh://example.test")):
                 self.check_launch(command, "+gui", *args, backend="tui", forwarded=list(args))
 
+    def test_mcp_subcommand_execs_minga_mcp_without_booting_beam(self):
+        mcp_recorder = """#!/usr/bin/env python3
+import json, os, sys
+print(json.dumps({"bin": sys.argv[0], "args": sys.argv[1:], "cwd": os.getcwd()}))
+"""
+        self.put(self.source / "priv/minga-mcp", mcp_recorder, executable=True)
+        self.put(self.release / f"lib/minga-{VERSION}/priv/minga-mcp", mcp_recorder, executable=True)
+        mac_bin = self.home / "AppTest/Minga.app/Contents/Resources/bin"
+        mac_bin.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / "macos/Resources/bin/minga", mac_bin / "minga")
+        self.put(mac_bin / "minga-mcp", mcp_recorder, executable=True)
+        for command in (*self.commands, mac_bin / "minga"):
+            for args in (("mcp",), ("mcp", "--strict", "--project", FILE), ("mcp", "--help")):
+                result = self.run_launcher(command, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                payload = json.loads(result.stdout)
+                self.assertTrue(payload["bin"].endswith("minga-mcp"), payload)
+                self.assertEqual(payload["args"], list(args[1:]))
+                self.assertEqual(Path(payload["cwd"]).resolve(), self.home.resolve())
+
     def test_mac_default_delegates_to_native_launcher_not_mix_tui(self):
         self.platform("Darwin")
         bundled = self.home / "Applications/Minga.app/Contents/Resources/bin/minga"

@@ -1,5 +1,5 @@
 .PHONY: help clean done lint lint.full lint.format lint.credo lint.credo.changed lint.compile lint.dialyzer lint.dialyzer.incremental lint.ex-dna lint.reach lint.fix test test.llm \
-       native.support native.tui native.go-tui native.gtk xcodegen-install xcodegen-generate \
+       native.support native.tui native.go-tui native.mcp native.gtk xcodegen-install xcodegen-generate \
        release release-tui release-mac install install-tui install-mac uninstall
 
 .DEFAULT_GOAL := help
@@ -24,6 +24,7 @@ help:
 	@printf "  \033[1mmake native.support\033[0m Build parser and native helper binaries for tests and source runs\n"
 	@printf "  \033[1mmake native.tui\033[0m     Build the TUI binaries (Go renderer, parser)\n"
 	@printf "  \033[1mmake native.go-tui\033[0m  Build only the Go TUI renderer\n"
+	@printf "  \033[1mmake native.mcp\033[0m     Build the Go MCP stdio bridge (minga-mcp)\n"
 	@printf "  \033[1mmake native.gtk\033[0m     Build and install the Linux GTK4 renderer in priv\n"
 	@printf "  \033[1mmake xcodegen-install\033[0m Install the pinned XcodeGen locally\n"
 	@printf "  \033[1mmake xcodegen-generate\033[0m Regenerate the macOS Xcode project\n\n"
@@ -122,6 +123,9 @@ native.tui:
 
 native.go-tui:
 	mix native.build.go_tui
+
+native.mcp:
+	mix native.build.go_mcp
 
 native.gtk:
 	@test "$(OS)" = Linux || { echo "make native.gtk is only available on Linux." >&2; exit 1; }

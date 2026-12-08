@@ -75,6 +75,8 @@ defmodule Minga.CLITest do
       assert CLI.terminal_command?(["kill-session", "ssh://devbox/work/app"])
       assert CLI.terminal_command?(["login"])
       assert CLI.terminal_command?(["login", "--manual"])
+      assert CLI.terminal_command?(["mcp"])
+      assert CLI.terminal_command?(["mcp", "--strict", "--project", "/tmp/proj"])
       assert CLI.terminal_command?(["sessions"])
       assert CLI.terminal_command?(["kill-session"])
       assert CLI.terminal_command?(["detach", "unexpected"])
@@ -100,8 +102,21 @@ defmodule Minga.CLITest do
       assert CLI.terminal_command_args?(["login", "--manual"])
       assert CLI.terminal_command_args?(["sessions", "ssh://devbox"])
       assert CLI.terminal_command_args?(["login"])
+      assert CLI.terminal_command_args?(["mcp", "--strict"])
       refute CLI.terminal_command_args?(["attach", "ssh://devbox/work/app"])
       refute CLI.terminal_command_args?(["README.md"])
+    end
+
+    test "mcp subcommand parses forwarding flags and appears in help output" do
+      assert {:mcp, []} = CLI.parse_args(["mcp"])
+
+      assert {:mcp, ["--strict", "--project", "/tmp/p"]} =
+               CLI.parse_args(["mcp", "--strict", "--project", "/tmp/p"])
+
+      assert :ok = CLI.prepare_startup(["mcp", "--strict"], {:terminal, File.cwd!()})
+
+      assert {:error, message} = CLI.parse_args(["--help"])
+      assert message =~ "minga mcp [options]"
     end
 
     test "file argument with extra non-flag args takes the last file" do

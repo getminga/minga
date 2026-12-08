@@ -181,6 +181,8 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
         raise ValueError("Unexpected source in packaged extensions")
     required_native = [erts / "bin/beam.smp"]
     helpers = ["minga-renderer-go", "minga-parser", "minga-hook-runner", "minga-shell-output-reader"]
+    if (source_tree / "go/mcp/cmd/minga-mcp/main.go").is_file():
+        helpers.append("minga-mcp")
     if (source_tree / "zig/src/lsp_guard.c").is_file():
         helpers.append("minga-lsp-guard")
     if (source_tree / "zig/src/run_main.zig").is_file():
@@ -206,6 +208,10 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
             raise ValueError("GUI package must support the declared macOS 15.0 minimum")
         for name in ("minga", "minga-tui", "minga-ipc"):
             require_file(app / "Contents/Resources/bin" / name, executable=True)
+        if (source_tree / "go/mcp/cmd/minga-mcp/main.go").is_file():
+            mcp_bin = app / "Contents/Resources/bin/minga-mcp"
+            require_file(mcp_bin, executable=True)
+            required_native.append(mcp_bin)
         for name in ("Info.plist", "Resources/default.metallib", "Resources/Assets.car"):
             require_file(app / "Contents" / name)
         if not list((app / "Contents/Resources/Fonts").rglob("*.ttf")):

@@ -30,6 +30,7 @@ defmodule Minga.CLI do
           | {:detach, flags()}
           | {:kill_session, url :: String.t(), flags()}
           | {:login, flags()}
+          | {:mcp, [String.t()]}
           | {:error, String.t()}
 
   @typedoc "Opt-in BEAM MCP server mode."
@@ -133,6 +134,9 @@ defmodule Minga.CLI do
           {:error, message} -> abort_startup(message)
         end
 
+      {:mcp, mcp_args} ->
+        run_mcp_bridge(mcp_args)
+
       {:error, message} ->
         IO.puts(:stderr, message)
         System.stop(1)
@@ -193,6 +197,7 @@ defmodule Minga.CLI do
       {:detach, flags} -> store_startup_flags(flags, nil)
       {:kill_session, _url, flags} -> store_startup_flags(flags, nil)
       {:login, flags} -> store_startup_flags(flags, nil)
+      {:mcp, _mcp_args} -> :ok
       {:error, _message} -> :ok
     end
   end
@@ -279,6 +284,7 @@ defmodule Minga.CLI do
   defp first_command_token([token | _rest]), do: token
 
   @spec terminal_command_token?(String.t() | nil) :: boolean()
+  defp terminal_command_token?("mcp"), do: true
   defp terminal_command_token?("sessions"), do: true
   defp terminal_command_token?("detach"), do: true
   defp terminal_command_token?("kill-session"), do: true
@@ -600,6 +606,10 @@ defmodule Minga.CLI do
 
   defp parse_args(["login" | _rest], _file, _flags) do
     {:error, "login currently requires --manual outside the editor\n\n#{usage()}"}
+  end
+
+  defp parse_args(["mcp" | rest], nil, _flags) do
+    {:mcp, rest}
   end
 
   defp parse_args(["--help" | _], _file, _flags), do: {:error, usage()}
@@ -1311,12 +1321,43 @@ defmodule Minga.CLI do
     :ok
   end
 
+  @spec run_mcp_bridge([String.t()]) :: :ok
+  defp run_mcp_bridge(mcp_args) do
+    case find_mcp_bridge_executable() do
+      {:ok, executable} ->
+        {output, status} = System.cmd(executable, mcp_args, into: IO.stream(:stdio, :line))
+        if is_binary(output) and output != "", do: IO.write(output)
+        System.stop(status)
+        :ok
+
+      :error ->
+        abort_startup("minga-mcp binary not found; run `make native.mcp` or reinstall Minga")
+    end
+  end
+
+  @spec find_mcp_bridge_executable() :: {:ok, String.t()} | :error
+  defp find_mcp_bridge_executable do
+    priv_candidate = Path.join(Application.app_dir(:minga, "priv"), "minga-mcp")
+
+    cond do
+      File.regular?(priv_candidate) ->
+        {:ok, priv_candidate}
+
+      exe = System.find_executable("minga-mcp") ->
+        {:ok, exe}
+
+      true ->
+        :error
+    end
+  end
+
   @spec usage() :: String.t()
   defp usage do
     """
     minga #{Minga.version()} -- BEAM-powered modal text editor
 
     Usage: minga [options] [filename]
+           minga mcp [options]
            minga attach ssh://[user@]host[:port]/path
            minga sessions ssh://[user@]host[:port]
            minga detach

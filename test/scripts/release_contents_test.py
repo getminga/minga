@@ -75,7 +75,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.put(self.release / "launchers/minga", b"#!/bin/sh\n", True)
         self.put(self.release / "releases/start_erl.data", b"17.1.2 0.1.0\n")
         self.put(self.release / "releases/0.1.0/start.boot")
-        for name in ("minga-renderer-go", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
+        for name in ("minga-renderer-go", "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
             self.put(self.priv / name, header(target), True)
         for name in ("tutor.txt", "tree_sitter/api.h", "tree_sitter/parser.h", "queries/elixir/highlights.scm"):
             self.put(self.priv / name)
@@ -119,6 +119,12 @@ class ReleaseContentsTest(unittest.TestCase):
         self.assertIn("minga-run", rejected.stderr)
         self.run_checker("--source-tree", self.root / "older-source")
 
+    def test_requires_the_mcp_helper_only_when_selected_source_builds_it(self):
+        (self.priv / "minga-mcp").unlink()
+        rejected = self.run_checker(success=False)
+        self.assertIn("minga-mcp", rejected.stderr)
+        self.run_checker("--source-tree", self.root / "older-source")
+
     def test_accepts_all_four_actual_native_header_targets(self):
         for target in ("linux_x86_64", "linux_aarch64", "macos_x86_64", "macos_aarch64"):
             with self.subTest(target=target):
@@ -143,7 +149,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.target = "macos_aarch64"
         self.fixture(self.target)
         universal = fat_header(("macos_x86_64", "macos_aarch64"))
-        for name in ("minga-renderer-go", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
+        for name in ("minga-renderer-go", "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"):
             self.put(self.priv / name, universal, True)
         self.run_checker()
 
@@ -166,7 +172,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.target = "macos_aarch64"
         self.fixture(self.target)
         paths = [self.release / "erts-17.1.2/bin/beam.smp",
-                 self.priv / "minga-renderer-go", self.priv / "minga-parser",
+                 self.priv / "minga-renderer-go", self.priv / "minga-mcp", self.priv / "minga-parser",
                  self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader",
                  self.priv / "minga-lsp-guard", self.priv / "minga-run",
                  self.release / "lib/crypto-5.8/priv/lib/crypto.so"]
@@ -243,7 +249,7 @@ class ReleaseContentsTest(unittest.TestCase):
                         self.run_checker(success=False)
 
     def test_missing_required_resources_and_executables_fail(self):
-        paths = [self.priv / "minga-parser", self.priv / "minga-renderer-go", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run", self.priv / "tutor.txt", self.priv / "tree_sitter/api.h", self.priv / "queries/elixir/highlights.scm", self.release / "releases/0.1.0/start.boot", self.release / "bin/minga"]
+        paths = [self.priv / "minga-parser", self.priv / "minga-renderer-go", self.priv / "minga-mcp", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run", self.priv / "tutor.txt", self.priv / "tree_sitter/api.h", self.priv / "queries/elixir/highlights.scm", self.release / "releases/0.1.0/start.boot", self.release / "bin/minga"]
         for path in paths:
             with self.subTest(path=path):
                 contents = path.read_bytes()
@@ -254,7 +260,7 @@ class ReleaseContentsTest(unittest.TestCase):
                 path.chmod(mode)
 
     def test_wrong_native_component_is_not_proved_by_filename(self):
-        for path in (self.release / "erts-17.1.2/bin/beam.smp", self.priv / "minga-renderer-go", self.priv / "minga-parser", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run"):
+        for path in (self.release / "erts-17.1.2/bin/beam.smp", self.priv / "minga-renderer-go", self.priv / "minga-mcp", self.priv / "minga-parser", self.priv / "minga-hook-runner", self.priv / "minga-shell-output-reader", self.priv / "minga-lsp-guard", self.priv / "minga-run"):
             with self.subTest(path=path):
                 self.put(path, header("linux_aarch64"), True)
                 self.run_checker(success=False)
@@ -321,7 +327,7 @@ class ReleaseContentsTest(unittest.TestCase):
             self.put(app / "Contents" / name)
         for name in ("minga", "minga-tui"):
             self.put(app / "Contents/Resources/bin" / name, b"#!/bin/sh\n", True)
-        for name in ("MacOS/Minga", "Resources/bin/minga-ipc"):
+        for name in ("MacOS/Minga", "Resources/bin/minga-ipc", "Resources/bin/minga-mcp"):
             self.put(app / "Contents" / name, header(self.target), True)
         return app
 
@@ -407,7 +413,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.assertEqual(compiled.returncode, 0, compiled.stderr)
         sqlite = self.release / "lib/exqlite-0.27/priv/sqlite3_nif.so"
         for path in [self.release / "erts-17.1.2/bin/beam.smp", self.release / "erts-17.1.2/bin/erlexec",
-                     *(self.priv / name for name in ("minga-renderer-go", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"))]:
+                     *(self.priv / name for name in ("minga-renderer-go", "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader", "minga-lsp-guard", "minga-run"))]:
             shutil.copy2(binary, path)
         if os_name == "linux":
             built = subprocess.run(["cc", "-shared", "-fPIC", str(source), "-o", str(sqlite)],
