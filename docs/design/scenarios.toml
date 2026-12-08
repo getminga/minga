@@ -1573,7 +1573,7 @@ frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
 exits = [
-  { key = "x", click = "", to = "minga.composer.image.renumbered", keyboard_only = "Removing a marker by mouse is the hover × in #5298.", note = "x takes the marker whole, so Image 2 is left and the next image is Image 3." },
+  { key = "x", click = "× on the marker (macOS)", to = "minga.composer.image.renumbered", note = "x or the hover × takes the marker whole, so Image 2 is left and the next image is Image 3." },
   { key = "v", click = "drag across the marker", to = "minga.composer.image.visual" },
   { key = "esc SPC a v", click = "close split", to = "edit.plain", note = "Normal mode: one esc leaves the composer." },
   { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
