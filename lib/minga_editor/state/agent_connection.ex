@@ -15,6 +15,7 @@ defmodule MingaEditor.State.AgentConnection do
 
   alias MingaAgent.InferenceRoute.StatusChangedEvent
   alias MingaEditor.Agent.Arrival
+  alias MingaEditor.Agent.MCPSessions
   alias MingaEditor.Agent.SessionFollowUp
   alias MingaEditor.Agent.SessionStart
   alias MingaEditor.Agent.TaskReceipts
@@ -44,6 +45,7 @@ defmodule MingaEditor.State.AgentConnection do
           route_usage: RouteUsage.t(),
           task_clock: task_clock() | nil,
           task_receipts: TaskReceipts.t(),
+          mcp_sessions: MCPSessions.t(),
           tasks: Tasks.t()
         }
 
@@ -62,11 +64,17 @@ defmodule MingaEditor.State.AgentConnection do
             route_usage: %RouteUsage{},
             task_clock: nil,
             task_receipts: %TaskReceipts{},
+            mcp_sessions: %MCPSessions{},
             tasks: %Tasks{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
     do: %{connection | task_receipts: receipts}
+
+  @doc "Installs updated MCP session registry and receipt state."
+  @spec put_mcp_sessions(t(), MCPSessions.t()) :: t()
+  def put_mcp_sessions(%__MODULE__{} = connection, %MCPSessions{} = mcp_sessions),
+    do: %{connection | mcp_sessions: mcp_sessions}
 
   @doc "The production local arrival budget in milliseconds."
   @spec default_arrival_budget_ms() :: non_neg_integer()

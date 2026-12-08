@@ -123,7 +123,7 @@ defmodule MingaEditor.MCP.Connection do
   defp dispatch_frame(
          socket,
          %{"version" => @protocol_version, "type" => "list_tools"} = frame,
-         _ctx
+         ctx
        ) do
     case extract_optional_id(frame, ["version", "type", "id"]) do
       {:ok, id} ->
@@ -132,7 +132,7 @@ defmodule MingaEditor.MCP.Connection do
           "id" => id,
           "type" => "tools_list",
           "ok" => true,
-          "tools" => Tools.tool_definitions()
+          "tools" => Tools.tool_definitions(ctx.identity.mode)
         })
 
       {:error, code} ->
@@ -225,7 +225,7 @@ defmodule MingaEditor.MCP.Connection do
       "mode" => Atom.to_string(identity.mode),
       "platform" => Atom.to_string(identity.platform),
       "workspace_root" => identity.workspace_root,
-      "tools" => Tools.tool_definitions()
+      "tools" => Tools.tool_definitions(identity.mode)
     })
   end
 

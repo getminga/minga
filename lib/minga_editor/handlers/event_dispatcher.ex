@@ -344,6 +344,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     state
     |> SubagentPeekSession.session_stopped(pid)
     |> MingaEditor.Agent.TaskWorkflow.stopped(pid)
+    |> MingaEditor.Control.Sessions.on_session_stopped(id, pid, reason)
     |> MingaEditor.Agent.Arrival.retire(pid)
     |> end_conversation(id, pid, reason)
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
