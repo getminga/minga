@@ -315,7 +315,14 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         %Subagent.Handle{} = handle,
         _msg
       ) do
-    case subscribe_to_session(state, handle.pid) do
+    subscribe_opts =
+      if node(handle.pid) != node() do
+        [session_id: handle.session_id, token: handle.token, questions?: true]
+      else
+        [questions?: true]
+      end
+
+    case subscribe_to_session(state, handle.pid, subscribe_opts) do
       :ok ->
         conversation =
           handle.session_id
@@ -640,19 +647,43 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   # token deltas are batched before reaching the Editor mailbox. Falls back to a
   # direct Editor subscription if the coalescer is not running (e.g. headless
   # boot races); correctness is unaffected, only mailbox pressure.
-  @spec subscribe_to_session(EditorState.t(), pid()) :: :ok | {:error, term()}
-  defp subscribe_to_session(state, pid) do
-    subscribe_through_ingest(state.agent_connection.agent_ingest, pid)
+  @spec subscribe_to_session(EditorState.t(), pid(), keyword()) :: :ok | {:error, term()}
+  defp subscribe_to_session(state, pid, opts \\ [questions?: true]) do
+    subscribe_through_ingest(state.agent_connection.agent_ingest, pid, opts)
   catch
     :exit, reason -> {:error, reason}
   end
 
-  @spec subscribe_through_ingest(pid() | nil, pid()) :: :ok | {:error, term()}
-  defp subscribe_through_ingest(ingest, pid) when is_pid(ingest) do
-    MingaEditor.Agent.Ingest.subscribe_session(ingest, pid, questions?: true)
+  @spec subscribe_through_ingest(pid() | nil, pid(), keyword()) :: :ok | {:error, term()}
+  defp subscribe_through_ingest(ingest, pid, opts) when is_pid(ingest) do
+    MingaEditor.Agent.Ingest.subscribe_session(ingest, pid, opts)
   end
 
-  defp subscribe_through_ingest(_ingest, pid) do
+  defp subscribe_through_ingest(_ingest, pid, opts) when node(pid) != node() do
+    session_id = Keyword.get(opts, :session_id)
+    token = Keyword.get(opts, :token)
+
+    if is_binary(session_id) and is_binary(token) do
+      case :erpc.call(
+             node(pid),
+             MingaAgent.RemoteAPI,
+             :attach,
+             [session_id, token, self(), [role: :viewer]],
+             5_000
+           ) do
+        {:ok, _attach_result} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :missing_remote_credentials}
+    end
+  rescue
+    error in ErlangError -> {:error, error.original}
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  defp subscribe_through_ingest(_ingest, pid, _opts) do
     # minga:allow-blocking — Editor, only when Ingest is down during a session restart
     AgentSession.subscribe(pid, self(), questions?: true)
   end
@@ -733,6 +764,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     state =
       state
       |> MingaEditor.Shell.Workflow.ensure_available()
+      |> MingaEditor.Agent.SubagentPeekSession.node_disconnected(node)
       |> MingaEditor.Agent.TaskWorkflow.node_disconnected(node)
 
     {remote, retired} = Remote.disconnect_attaches(state.remote, server_name)

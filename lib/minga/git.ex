@@ -112,6 +112,29 @@ defmodule Minga.Git do
       else: []
   end
 
+  @doc "Creates a new Git worktree at `worktree_path` from `git_root`."
+  @spec add_worktree(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def add_worktree(git_root, worktree_path, opts \\ [])
+      when is_binary(git_root) and is_binary(worktree_path) and is_list(opts) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :add_worktree, 3),
+      do: backend.add_worktree(git_root, worktree_path, opts),
+      else: {:error, "git backend #{inspect(backend)} does not support add_worktree/3"}
+  end
+
+  @doc "Removes a Git worktree at `worktree_path` registered under `git_root`."
+  @spec remove_worktree(String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}
+  def remove_worktree(git_root, worktree_path, opts \\ [])
+      when is_binary(git_root) and is_binary(worktree_path) and is_list(opts) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :remove_worktree, 3),
+      do: backend.remove_worktree(git_root, worktree_path, opts),
+      else: {:error, "git backend #{inspect(backend)} does not support remove_worktree/3"}
+  end
+
   @doc """
   Reads the HEAD version of a file from git.
 

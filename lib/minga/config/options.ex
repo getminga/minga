@@ -161,6 +161,7 @@ defmodule Minga.Config.Options do
           | :mcp_server
           | :update_check
           | :remote_auto_upgrade
+          | :remote_repo_roots
 
   @typedoc "Line number display style."
   @type line_number_style :: :hybrid | :absolute | :relative | :none
@@ -510,7 +511,9 @@ defmodule Minga.Config.Options do
     {:update_check, :boolean, true,
      "Whether installed Minga builds check periodically in the background for a newer release."},
     {:remote_auto_upgrade, {:enum, [:prompt, :when_idle, :off]}, :prompt,
-     "How to handle version drift on connected remote hosts (:prompt, :when_idle, or :off)."}
+     "How to handle version drift on connected remote hosts (:prompt, :when_idle, or :off)."},
+    {:remote_repo_roots, :string_list, [],
+     "Repository roots or workspace directories advertised by this host when acting as a remote Minga worker."}
   ]
   @valid_names Enum.map(@option_specs, &elem(&1, 0))
 

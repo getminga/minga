@@ -9,8 +9,13 @@ defmodule MingaAgent.Subagent.SessionOptions do
   alias MingaAgent.Session
   alias MingaAgent.SubagentContext
 
-  @typedoc "Options: the parent session, and provider options to add to the child's."
-  @type opts :: [parent_session: GenServer.server() | nil, provider_opts: keyword()]
+  @typedoc "Options: the parent session or context, explicit project root override, and provider options to add to the child's."
+  @type opts :: [
+          parent_session: GenServer.server() | nil,
+          parent_context: SubagentContext.t() | nil,
+          project_root: String.t() | nil,
+          provider_opts: keyword()
+        ]
 
   @typep resolved_provider :: %{
            module: module(),
@@ -22,8 +27,8 @@ defmodule MingaAgent.Subagent.SessionOptions do
   @doc "Returns the child's session options, or why its provider could not be resolved."
   @spec build(opts()) :: {:ok, keyword()} | {:error, {:provider_resolution_failed, String.t()}}
   def build(opts) do
-    parent = parent_context(Keyword.get(opts, :parent_session))
-    root = parent.project_root || Minga.Project.resolve_root()
+    parent = resolve_parent_context(opts)
+    root = Keyword.get(opts, :project_root) || parent.project_root || Minga.Project.resolve_root()
 
     case resolve_provider(parent) do
       {:ok, provider} ->
@@ -46,6 +51,14 @@ defmodule MingaAgent.Subagent.SessionOptions do
 
       {:error, reason} ->
         {:error, {:provider_resolution_failed, reason}}
+    end
+  end
+
+  @spec resolve_parent_context(opts()) :: SubagentContext.t()
+  defp resolve_parent_context(opts) do
+    case Keyword.get(opts, :parent_context) do
+      %SubagentContext{} = context -> context
+      nil -> parent_context(Keyword.get(opts, :parent_session))
     end
   end
 

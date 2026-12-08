@@ -1002,6 +1002,13 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           do: MingaEditor.Commands.Agent.stop_displayed_turn(state, target),
           else: stopped(state, Session.stop_turn(pid, target))
 
+      %Entry{parent: parent, spawn: %{child_id: child_id}}
+      when is_pid(parent) and node(parent) == node() and is_binary(child_id) ->
+        case Session.stop_child(parent, child_id) do
+          :ok -> NoticeWorkflow.publish(state, "Stopping #{child_id}...")
+          {:error, _other} -> NoticeWorkflow.publish(state, "That agent is no longer running")
+        end
+
       %Entry{} ->
         NoticeWorkflow.publish(state, "Stop a remote agent from its own view")
 

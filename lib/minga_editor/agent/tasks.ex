@@ -60,6 +60,8 @@ defmodule MingaEditor.Agent.Tasks do
       |> maybe(Keyword.get(opts, :title), &Entry.name/2)
       |> maybe(Keyword.get(opts, :parent), &Entry.adopt/2)
       |> maybe(Keyword.get(opts, :model), &Entry.put_model/2)
+      |> maybe(Keyword.get(opts, :host), &Entry.put_host/2)
+      |> maybe(Keyword.get(opts, :remote_token), &Entry.put_remote_token/2)
       |> maybe(spawn_in(tasks, opts), &Entry.put_spawn/2)
 
     put(tasks, entry)
@@ -198,10 +200,25 @@ defmodule MingaEditor.Agent.Tasks do
   def forget(%__MODULE__{entries: entries} = tasks, pid),
     do: %{tasks | entries: Map.delete(entries, pid)}
 
-  @doc "Stops following every session on a node that disconnected; its sessions report nothing more."
+  @doc "Stops following every top-level session on a node that disconnected, while keeping remote subagents of surviving parents visibly marked disconnected."
   @spec forget_node(t(), node()) :: t()
-  def forget_node(%__MODULE__{entries: entries} = tasks, node) when is_atom(node),
-    do: %{tasks | entries: Map.reject(entries, fn {pid, _entry} -> node(pid) == node end)}
+  def forget_node(%__MODULE__{entries: entries} = tasks, node) when is_atom(node) do
+    updated =
+      Enum.reduce(entries, %{}, fn {pid, entry}, acc ->
+        cond do
+          node(pid) != node ->
+            Map.put(acc, pid, entry)
+
+          is_pid(entry.parent) and node(entry.parent) != node ->
+            Map.put(acc, pid, Entry.disconnect_remote(entry))
+
+          true ->
+            acc
+        end
+      end)
+
+    %{tasks | entries: updated}
+  end
 
   @doc "Clears a task's approval once its session accepted an answer, or said none is pending."
   @spec resolve_approval(t(), pid(), MingaAgent.ToolApproval.Target.t()) :: t()

@@ -105,6 +105,8 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     opts = [session_id: handle.session_id, title: handle.task]
     opts = if handle.parent_pid, do: [{:parent, handle.parent_pid} | opts], else: opts
     opts = if is_binary(handle.model), do: [{:model, handle.model} | opts], else: opts
+    opts = if is_binary(handle.host), do: [{:host, handle.host} | opts], else: opts
+    opts = if is_binary(handle.token), do: [{:remote_token, handle.token} | opts], else: opts
 
     # The child's clock starts when the editor learns it started, sampled as such so a fixture clock can place it.
     now = task_time(state, {:subagent_started, handle})

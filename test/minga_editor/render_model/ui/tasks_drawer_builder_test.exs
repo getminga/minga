@@ -495,4 +495,82 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     for index <- 1..5, do: assert("tail #{index}" in output.view_lines)
     assert is_binary(TasksDrawerEncoder.encode_command(output))
   end
+
+  test "remote host attribution matches Batch10 rules for remote tasks, mixed subagent trees, and local-only trees" do
+    parent = spawn(fn -> :ok end)
+    remote_child = spawn(fn -> :ok end)
+    local_child = spawn(fn -> :ok end)
+    standalone_remote = spawn(fn -> :ok end)
+    standalone_local = spawn(fn -> :ok end)
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(parent, 0, title: "Refactor router", session_id: "parent-1")
+      |> Tasks.observe(parent, {:status_changed, :thinking}, 1)
+      |> Tasks.follow(remote_child, 2,
+        parent: parent,
+        session_id: "remote-1",
+        title: "Run Linux tests",
+        model: "claude-sonnet-4-6",
+        host: "basement",
+        spawn: %{
+          child_id: "agent-1",
+          call: {"r", "1", "t"},
+          session_id: "remote-1",
+          brief: "Run",
+          result: nil
+        }
+      )
+      |> Tasks.observe(remote_child, {:status_changed, :thinking}, 3)
+      |> Tasks.follow(local_child, 4,
+        parent: parent,
+        session_id: "local-1",
+        title: "Edit local config",
+        model: "claude-sonnet-4-6",
+        spawn: %{
+          child_id: "agent-2",
+          call: {"r", "1", "t"},
+          session_id: "local-1",
+          brief: "Edit",
+          result: nil
+        }
+      )
+      |> Tasks.observe(local_child, {:status_changed, :thinking}, 5)
+      |> Tasks.follow(standalone_remote, 6,
+        session_id: "remote-top",
+        title: "Remote top task",
+        host: "basement"
+      )
+      |> Tasks.observe(standalone_remote, {:status_changed, :thinking}, 7)
+      |> Tasks.follow(standalone_local, 8,
+        session_id: "local-top",
+        title: "Local top task"
+      )
+      |> Tasks.observe(standalone_local, {:status_changed, :thinking}, 9)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    model = TasksDrawerBuilder.build(tasks, drawers, 10, true, nil)
+
+    by_title = Map.new(model.rows, &{&1.title, &1.words})
+
+    # Local parent in a mixed tree stays free of host tag.
+    refute String.contains?(by_title["Refactor router"], "local")
+    refute String.contains?(by_title["Refactor router"], "basement")
+
+    # Remote subagent appends "· basement"; local sibling in mixed tree appends "· local".
+    assert String.ends_with?(by_title["Run Linux tests"], "claude-sonnet-4-6 · basement")
+    assert String.ends_with?(by_title["Edit local config"], "claude-sonnet-4-6 · local")
+
+    # Top-level remote task appends "· on basement"; local-only top task has zero host tag.
+    assert String.ends_with?(by_title["Remote top task"], "on basement")
+    refute String.contains?(by_title["Local top task"], "local")
+    refute String.contains?(by_title["Local top task"], "on ")
+
+    # Filtering by host name returns matching remote rows.
+    filtered_drawers = Drawers.filter_tasks(drawers, "basement", nil)
+    filtered = TasksDrawerBuilder.build(tasks, filtered_drawers, 10, true, nil)
+    filtered_titles = Enum.map(filtered.rows, & &1.title)
+    assert "Run Linux tests" in filtered_titles
+    assert "Remote top task" in filtered_titles
+  end
 end

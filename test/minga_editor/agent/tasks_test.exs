@@ -323,6 +323,18 @@ defmodule MingaEditor.Agent.TasksTest do
 
       assert tasks |> Tasks.forget_node(node()) |> Tasks.empty?()
     end
+
+    test "Entry.disconnect_remote marks a remote child failed with host attribution" do
+      entry =
+        1
+        |> then(&Entry.new(session(), &1, 0))
+        |> Entry.put_host("basement")
+        |> Entry.observe({:status_changed, :thinking}, 1)
+
+      disconnected = Entry.disconnect_remote(entry)
+      assert Entry.state(disconnected) == :failed
+      assert Entry.words(disconnected, 2) == "Failed · Disconnected from basement"
+    end
   end
 
   describe "the task tree" do

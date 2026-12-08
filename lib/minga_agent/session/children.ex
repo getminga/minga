@@ -56,6 +56,11 @@ defmodule MingaAgent.Session.Children do
     %{children | ledger: ChildLedger.attach(children.ledger, id, runner, session_id, model)}
   end
 
+  def event(%__MODULE__{} = children, id, runner, {:started, session_id, model, meta}, _now)
+      when is_binary(session_id) and is_map(meta) do
+    %{children | ledger: ChildLedger.attach(children.ledger, id, runner, session_id, model, meta)}
+  end
+
   def event(%__MODULE__{} = children, id, runner, {:settled, outcome, text}, now) do
     ledger = ChildLedger.settle(children.ledger, id, runner, outcome, text, now)
 
@@ -228,6 +233,9 @@ defmodule MingaAgent.Session.Children do
       agent: record.agent,
       task: record.task,
       call: record.call,
+      host: record.host,
+      platform: record.platform,
+      worktree: record.worktree,
       prompt: AgentType.prompt(record.agent, record.context, record.task),
       session_manager: children.manager
     ]

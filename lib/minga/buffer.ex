@@ -1278,6 +1278,34 @@ defmodule Minga.Buffer do
     {saved, Enum.reverse(warnings)}
   end
 
+  @doc "Returns the file paths of all open buffers with unsaved modifications."
+  @spec dirty_file_paths() :: [String.t()]
+  def dirty_file_paths do
+    case Process.whereis(Minga.Buffer.Registry) do
+      nil ->
+        []
+
+      _pid ->
+        Minga.Buffer.Registry
+        |> Registry.select([{{:_, :"$1", :_}, [], [:"$1"]}])
+        |> Enum.flat_map(&dirty_path_for_pid/1)
+    end
+  end
+
+  @spec dirty_path_for_pid(pid()) :: [String.t()]
+  defp dirty_path_for_pid(pid) do
+    if BufferProcess.dirty?(pid) do
+      case BufferProcess.file_path(pid) do
+        path when is_binary(path) and path != "" -> [path]
+        _ -> []
+      end
+    else
+      []
+    end
+  catch
+    :exit, _ -> []
+  end
+
   @spec save_if_dirty(pid(), non_neg_integer(), [String.t()]) ::
           {non_neg_integer(), [String.t()]}
   defp save_if_dirty(pid, count, warns) do

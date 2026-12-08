@@ -60,6 +60,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           title: String.t() | nil,
           parent: pid() | nil,
           model: String.t() | nil,
+          host: String.t() | nil,
+          remote_token: String.t() | nil,
           status: status(),
           approval: PendingApproval.t() | nil,
           question: {term(), term()} | nil,
@@ -81,6 +83,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           task_calls: %{MingaAgent.Tool.Invocation.key() => pos_integer()}
         }
 
+  @derive {Inspect, except: [:remote_token]}
   @enforce_keys [:pid, :seq, :started_at, :changed_at]
   defstruct [
     :pid,
@@ -91,6 +94,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     title: nil,
     parent: nil,
     model: nil,
+    host: nil,
+    remote_token: nil,
     status: :idle,
     approval: nil,
     question: nil,
@@ -182,6 +187,34 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   @doc "Records the model a background subagent runs on, so its row can name it."
   @spec put_model(t(), String.t()) :: t()
   def put_model(%__MODULE__{} = entry, model) when is_binary(model), do: %{entry | model: model}
+
+  @doc "Records the remote host name for a remote task or subagent."
+  @spec put_host(t(), String.t()) :: t()
+  def put_host(%__MODULE__{} = entry, host) when is_binary(host), do: %{entry | host: host}
+
+  @doc "Records the broker session token for reading a remote subagent transcript."
+  @spec put_remote_token(t(), String.t()) :: t()
+  def put_remote_token(%__MODULE__{} = entry, token) when is_binary(token),
+    do: %{entry | remote_token: token}
+
+  @doc "Marks a remote subagent disconnected when its host drops mid-task."
+  @spec disconnect_remote(t()) :: t()
+  def disconnect_remote(%__MODULE__{} = entry) do
+    reason =
+      if is_binary(entry.host),
+        do: "Disconnected from #{entry.host}",
+        else: "Remote host disconnected"
+
+    %{
+      entry
+      | status: :error,
+        failure: reason,
+        stop_target: nil,
+        approval: nil,
+        question: nil,
+        waiting: nil
+    }
+  end
 
   @doc """
   Applies one session event at wall-clock time `now`.
