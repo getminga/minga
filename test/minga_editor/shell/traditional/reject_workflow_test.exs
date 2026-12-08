@@ -116,7 +116,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert File.read!(first_path) == "a\n"
       assert File.read!(second_path) == "b\n"
       assert File.read!(third_path) == "C\n"
-      assert NoticeWorkflow.message(state) == "Rejected task task in 2 files"
+      assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
     end
 
     test "a named task's full title and scope match the rejected bytes, not another followed task",
@@ -208,7 +208,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert mini.prompt =~ "…”? Your edits stay."
       assert byte_size(mini.prompt) <= 255
       assert String.valid?(mini.prompt)
-      assert mini.input == " Task: “#{String.trim(title)}”."
+      assert mini.input == " Agent: “#{String.trim(title)}”."
 
       assert <<0x7F, 1, 11, 0xFFFF::16, _::binary>> =
                Minga.Frontend.Adapter.GUI.MinibufferEncoder.encode_command(mini)
@@ -369,7 +369,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       prompt = open_offer(state_with([first, second]))
 
       assert label(prompt) ==
-               "Save 1 file, then reject 2 changes in 2 files from task task? Your edits stay."
+               "Save 1 file, then reject 2 changes in 2 files from agent task? Your edits stay."
 
       user_edit(second, {0, 0}, "new ")
       confirm_task(prompt)
@@ -389,7 +389,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       prompt = open_offer(state_with([first, second]))
 
       assert label(prompt) ==
-               "Save 2 files, then reject 2 changes in 2 files from task task? Your edits stay."
+               "Save 2 files, then reject 2 changes in 2 files from agent task? Your edits stay."
 
       assert File.read!(first_path) == "A\n"
       assert File.read!(second_path) == "B\n"
@@ -406,7 +406,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert File.read!(second_path) == "2 b\n"
       refute Buffer.dirty?(first)
       refute Buffer.dirty?(second)
-      assert NoticeWorkflow.message(state) == "Rejected task task in 2 files"
+      assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
     end
 
     test "a file that fails is named in *Messages*, the rest stay rejected, and pressing it again finishes",
@@ -426,7 +426,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert NoticeWorkflow.message(state) == "Nothing rejected. See *Messages*."
 
       assert messages(state) =~
-               "Did not reject task task in first.txt (kept until the other files are rejected; " <>
+               "Did not reject agent task in first.txt (kept until the other files are rejected; " <>
                  "run SPC a u here again), second.txt (was not saved: the file changed on disk)."
 
       # Once the outside change is taken in, pressing it again finishes the task.
@@ -435,7 +435,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       state = state |> open_offer() |> confirm_task()
       assert File.read!(first_path) == "a\n"
       assert File.read!(second_path) == "changed outside\n"
-      assert NoticeWorkflow.message(state) == "Rejected task task in 2 files"
+      assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
     end
   end
 
@@ -555,4 +555,17 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
   defp messages(state),
     do: state.render.message_store.rows |> :gb_trees.values() |> Enum.map_join("\n", & &1.text)
+
+  describe "RejectTask vocabulary" do
+    test "task_label/1 and presentation/4 use agent terminology" do
+      alias MingaEditor.UI.Prompt.RejectTask
+
+      assert RejectTask.task_label({:minga, :untasked}) == "Minga's edits without an agent"
+      assert RejectTask.task_label({:minga, "agent-123"}) == "agent agent-123"
+      assert RejectTask.task_label(:multiple_tasks) == "the selected agents"
+
+      assert [label: "Reject all 1 change from Minga (no agent)? Your edits stay."] =
+               RejectTask.presentation({:minga, :untasked}, nil, %{changes: 1, files: 0}, 0)
+    end
+  end
 end

@@ -478,7 +478,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
 
       case Enum.find(model.rows, &(&1.id == id)) do
         %{approval_offer: ^offer} = row -> open_row_offer(state, row, entry(state, id))
-        _stale -> NoticeWorkflow.publish(state, "The task changed. Open the act menu again.")
+        _stale -> NoticeWorkflow.publish(state, "The agent changed. Open the act menu again.")
       end
     else
       state
@@ -498,7 +498,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
          }
        }) do
     {lead, trust} = ActMenuWorkflow.approval_choices(approval_offer, :task_approval)
-    choices = [{"This task", "=", "Show diff", "=", "", false, {:task, "="}} | trust]
+    choices = [{"This agent", "=", "Show diff", "=", "", false, {:task, "="}} | trust]
 
     menu =
       ActMenu.new(request, :minga, nil, {:task, row.id, {pid, target, offer}}, lead, choices)
@@ -509,10 +509,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   defp open_row_offer(state, row, _entry) do
     choices =
       Enum.map(row.actions, fn {key, label} ->
-        {"This task", key, label, key, "", key == "x", {:task, key}}
+        {"This agent", key, label, key, "", key == "x", {:task, key}}
       end)
 
-    lead = [{"This task", "↩", "Open task", "↩", "", false, {:task, "↩"}}]
+    lead = [{"This agent", "↩", "Open agent", "↩", "", false, {:task, "↩"}}]
     role = if row.state == :failed, do: :failure, else: :neutral
     offer = ActMenu.new(row.title, role, nil, {:task, row.id, nil}, lead, choices)
     ActMenuWorkflow.replace(state, offer)
@@ -823,7 +823,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
       |> DraftWorkflow.edited(ui.panel.prompt_buffer)
       |> MingaEditor.Commands.Agent.scope_focus_input()
     else
-      NoticeWorkflow.publish(state, "Cannot open this task's conversation to draft a fix")
+      NoticeWorkflow.publish(state, "Cannot open this agent's view to draft a fix")
     end
   end
 
@@ -908,7 +908,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
         retry_entry(state, entry)
 
       %Entry{} ->
-        NoticeWorkflow.publish(state, "Retry a remote task from its own conversation")
+        NoticeWorkflow.publish(state, "Retry a remote agent from its own view")
 
       nil ->
         state
@@ -931,18 +931,21 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
             continued(state, Session.continue(pid))
 
           _other ->
-            NoticeWorkflow.publish(state, "Only a waiting, failed or stopped task can be retried")
+            NoticeWorkflow.publish(
+              state,
+              "Only a waiting, failed or stopped agent can be retried"
+            )
         end
     end
   catch
-    :exit, _reason -> NoticeWorkflow.publish(state, "That task's session is not running")
+    :exit, _reason -> NoticeWorkflow.publish(state, "That agent's session is not running")
   end
 
   @spec continued(EditorState.t(), :ok | {:error, term()}) :: EditorState.t()
   defp continued(state, :ok), do: state
 
   defp continued(state, {:error, reason}),
-    do: NoticeWorkflow.publish(state, "Could not retry the task: #{ErrorWords.describe(reason)}")
+    do: NoticeWorkflow.publish(state, "Could not retry the agent: #{ErrorWords.describe(reason)}")
 
   @spec ask_stop(EditorState.t(), String.t() | nil) :: EditorState.t()
   defp ask_stop(state, row) do
@@ -967,7 +970,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
         NoticeWorkflow.publish(state, "#{String.capitalize(label)} already ended")
     end
   catch
-    :exit, _reason -> NoticeWorkflow.publish(state, "That task's session is not running")
+    :exit, _reason -> NoticeWorkflow.publish(state, "That agent's session is not running")
   end
 
   @spec ask_stop_task(EditorState.t(), String.t() | nil) :: EditorState.t()
@@ -977,7 +980,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
         confirm_stop(state, {row, target})
 
       %Entry{} ->
-        NoticeWorkflow.publish(state, "This task is not running")
+        NoticeWorkflow.publish(state, "This agent is not running")
 
       nil ->
         state
@@ -1000,13 +1003,13 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           else: stopped(state, Session.stop_turn(pid, target))
 
       %Entry{} ->
-        NoticeWorkflow.publish(state, "Stop a remote task from its own conversation")
+        NoticeWorkflow.publish(state, "Stop a remote agent from its own view")
 
       nil ->
         state
     end
   catch
-    :exit, _reason -> NoticeWorkflow.publish(state, "That task's session is not running")
+    :exit, _reason -> NoticeWorkflow.publish(state, "That agent's session is not running")
   end
 
   # The session keeps queued input across a stop and sends it after the next turn.
@@ -1015,7 +1018,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     do: NoticeWorkflow.publish(state, "Stopped. Queued messages stay queued.")
 
   defp stopped(state, {:error, :stale_turn}),
-    do: NoticeWorkflow.publish(state, "That task is no longer running")
+    do: NoticeWorkflow.publish(state, "That agent is no longer running")
 
   @spec open_row(EditorState.t(), String.t() | nil) :: EditorState.t()
   defp open_row(state, "failed-conversation:" <> id = row) do
@@ -1107,7 +1110,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     do:
       NoticeWorkflow.publish(
         state,
-        "Cannot open this subagent's parent conversation in this window"
+        "Cannot open this subagent's parent agent in this window"
       )
 
   @doc "Opens the exact task's conversation workspace and reviews its changes."
@@ -1121,10 +1124,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           TaskReviewWorkflow.open(focused)
 
         _unavailable ->
-          NoticeWorkflow.publish(focused, "That task's review is not connected")
+          NoticeWorkflow.publish(focused, "That agent's review is not connected")
       end
     else
-      NoticeWorkflow.publish(state, "That task has no review in this window")
+      NoticeWorkflow.publish(state, "That agent has no review in this window")
     end
   end
 
@@ -1144,7 +1147,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
         state |> close() |> MingaEditor.Commands.Agent.open_session(task) |> focus_question(entry)
 
       _unavailable ->
-        NoticeWorkflow.publish(state, "That task's conversation is unavailable")
+        NoticeWorkflow.publish(state, "That agent's view is unavailable")
     end
   end
 

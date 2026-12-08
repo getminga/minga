@@ -125,7 +125,7 @@ exits = [
   { key = "SPC o p", click = "File tree", to = "files.tree" },
   { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
 ]
-notes = "*home*: a local project with recorded file visits, a changed file on main, and an associated working task; project name and path, branch and change count, Recent in this project (1 to 9), this project's Minga tasks with state glyphs, next actions as an action list. The modeline names Home without filetype or source coordinates. A resting view: q does nothing. SPC p h returns here from anywhere."
+notes = "*home*: a local project with recorded file visits, a changed file on main, and an associated working agent; project name and path, branch and change count, Recent in this project (1 to 9), this project's Minga agents with state glyphs, next actions as an action list. The modeline names Home without filetype or source coordinates. A resting view: q does nothing. SPC p h returns here from anywhere."
 
 [[scenario]]
 id = "start.open_dir.restored"
@@ -1478,7 +1478,7 @@ exits = [
   { key = "q", click = "drawer close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click (drawer close); esc is the keyboard twin" },
 ]
-notes = "ADR-0012 decisions 4 and 13. The row says Needs you · Waiting for you to save lib/ledger.ex and the modeline says Needs you, as for an approval, but there is nothing to answer here: the task continues on its own when the file saves (auto-save or :w), so its actions are Open conversation and Stop. The same words are the edit's partial result in the conversation."
+notes = "ADR-0012 decisions 4 and 13. The row says Needs you · Waiting for you to save lib/ledger.ex and the modeline says Needs you, as for an approval, but there is nothing to answer here: the agent continues on its own when the file saves (auto-save or :w), so its actions are Open agent and Stop. The same words are the edit's partial result in the agent view."
 
 [[scenario]]
 id = "minga.review.buffer"
@@ -3092,7 +3092,7 @@ boards = { macos = "Batch7_hover_minga_and_chrome.dc.html", tui = "Batch7_hover_
 transient = true
 exits = [
   { key = "g.", click = "Actions", to = "minga.act_menu" },
-  { key = "↩", click = "Open conversation", to = "minga.conversation" },
+  { key = "↩", click = "Open agent", to = "minga.conversation" },
   { key = "esc", click = "move the pointer away", to = "minga.review.in_file" },
 ]
 notes = "The short attribution card fits its authored text and actions rather than taking the maximum documentation width."
@@ -3129,7 +3129,7 @@ transient = true
 exits = [
   { key = "y", click = "Keep", to = "edit.plain", note = "the last pending change is decided" },
   { key = "=", click = "Show diff", to = "minga.review.diff_inline" },
-  { key = "o", click = "Open conversation", to = "minga.conversation" },
+  { key = "o", click = "Open agent", to = "minga.conversation" },
   { key = "n", click = "Reject", to = "edit.plain", note = "the last pending change is decided; Reject is never preselected" },
   { key = "l", click = "Copy file:line link", to = "minga.review.in_file" },
   { key = "a", click = "Ask Minga about this", to = "minga.inline_ask" },
@@ -3152,7 +3152,7 @@ exits = [
   { key = "↩", click = "a row", to = "minga.conversation", note = "runs the highlighted action" },
   { key = "esc", click = "click outside", to = "minga.review.in_file" },
 ]
-notes = "Filter by op to retain Open conversation and Copy file:line link. Open conversation acts on the captured task; the remembered-conversation chord toggles a split instead, so it is not advertised."
+notes = "Filter by op to retain Open agent and Copy file:line link. Open agent acts on the captured agent; the remembered-agent chord toggles a split instead, so it is not advertised."
 
 
 [[scenario]]
