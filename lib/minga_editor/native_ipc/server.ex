@@ -4,10 +4,10 @@ defmodule MingaEditor.NativeIPC.Server do
   """
 
   use GenServer
-  import Bitwise
 
+  alias Minga.LocalEndpoint
+  alias MingaEditor.NativeIPC.Connection
   alias MingaEditor.NativeIPC.Endpoint
-  alias Minga.RuntimeEntry
   alias MingaEditor.NativeIPC.Identity
   alias MingaEditor.NativeIPC.OperationLedger
   alias MingaEditor.NativeIPC.OperationNativeResult
@@ -182,9 +182,9 @@ defmodule MingaEditor.NativeIPC.Server do
 
     with {:ok, base} <- identity_base(opts),
          {:ok, runtime_parent} <- runtime_parent(opts),
-         :ok <- validate_private_parent(runtime_parent, base.euid),
+         :ok <- LocalEndpoint.validate_private_parent(runtime_parent, base.euid),
          {:ok, runtime_dir} <- runtime_dir(opts, runtime_parent),
-         :ok <- prepare_runtime_dir(runtime_dir, base.euid),
+         :ok <- LocalEndpoint.prepare_runtime_dir(runtime_dir, base.euid),
          {:ok, endpoint} <- Endpoint.open(runtime_dir: runtime_dir, identity_base: base) do
       finalize_endpoint(endpoint, task_supervisor, connection_opts)
     else
@@ -373,11 +373,11 @@ defmodule MingaEditor.NativeIPC.Server do
       {:ok,
        %{
          app_instance_id: app_instance_id,
-         core_instance_id: random_secret(16),
+         core_instance_id: LocalEndpoint.random_secret(16),
          app_pid: app_pid,
          euid: euid,
          launch_nonce: blank_to_nil(launch_nonce),
-         token: random_secret(32)
+         token: LocalEndpoint.random_secret(32)
        }}
     end
   end
@@ -451,73 +451,16 @@ defmodule MingaEditor.NativeIPC.Server do
     end
   end
 
-  @spec validate_private_parent(String.t(), non_neg_integer()) :: :ok | {:error, term()}
-  defp validate_private_parent(path, euid) do
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :directory, uid: ^euid, mode: mode}}
-      when (mode &&& 0o077) == 0 ->
-        :ok
-
-      {:ok, %File.Stat{} = stat} ->
-        {:error, {:insecure_runtime_parent, path, stat.type, stat.uid, stat.mode &&& 0o777}}
-
-      {:error, reason} ->
-        {:error, {:runtime_parent, path, reason}}
-    end
-  end
-
-  @spec prepare_runtime_dir(String.t(), non_neg_integer()) :: :ok | {:error, term()}
-  defp prepare_runtime_dir(path, euid) do
-    case File.lstat(path) do
-      {:ok, _stat} -> RuntimeEntry.validate_private(path, :directory, euid, 0o700)
-      {:error, :enoent} -> create_runtime_dir(path, euid)
-      {:error, reason} -> {:error, {:runtime_directory, reason}}
-    end
-  end
-
-  @spec create_runtime_dir(String.t(), non_neg_integer()) :: :ok | {:error, term()}
-  defp create_runtime_dir(path, euid) do
-    with :ok <- File.mkdir(path),
-         :ok <- File.chmod(path, 0o700),
-         :ok <- RuntimeEntry.validate_private(path, :directory, euid, 0o700) do
-      :ok
-    else
-      {:error, :eexist} -> RuntimeEntry.validate_private(path, :directory, euid, 0o700)
-      {:error, reason} -> {:error, {:runtime_directory, reason}}
-    end
-  end
-
-  @spec accept_loop(port(), atom(), Identity.t(), keyword()) :: no_return()
-  defp accept_loop(listener, task_supervisor, identity, opts) do
-    case :gen_tcp.accept(listener) do
-      {:ok, socket} ->
-        {:ok, pid} =
-          Task.Supervisor.start_child(task_supervisor, fn ->
-            receive do
-              {:serve, ^socket} ->
-                MingaEditor.NativeIPC.Connection.serve(socket, identity, opts)
-            end
-          end)
-
-        :ok = :gen_tcp.controlling_process(socket, pid)
-        send(pid, {:serve, socket})
-        accept_loop(listener, task_supervisor, identity, opts)
-
-      {:error, :closed} ->
-        exit(:normal)
-
-      {:error, reason} ->
-        exit({:accept_failed, reason})
-    end
-  end
-
   defp finalize_endpoint(%Endpoint{} = endpoint, task_supervisor, connection_opts) do
     connection_opts = Keyword.put(connection_opts, :receipt_server, self())
+    identity = endpoint.identity
 
     acceptor =
-      spawn_link(fn ->
-        accept_loop(endpoint.listener, task_supervisor, endpoint.identity, connection_opts)
-      end)
+      LocalEndpoint.start_acceptor(
+        endpoint.local_endpoint,
+        task_supervisor,
+        fn socket -> Connection.serve(socket, identity, connection_opts) end
+      )
 
     schedule_operation_sweep()
     {:ok, State.new(endpoint, acceptor)}
@@ -526,10 +469,6 @@ defmodule MingaEditor.NativeIPC.Server do
       Endpoint.close(endpoint)
       :erlang.raise(kind, reason, __STACKTRACE__)
   end
-
-  @spec random_secret(pos_integer()) :: String.t()
-  defp random_secret(bytes),
-    do: bytes |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
 
   @spec blank_to_nil(term()) :: String.t() | nil
   defp blank_to_nil(value) when is_binary(value) and value != "", do: value

@@ -194,7 +194,7 @@ defmodule MingaEditor.NativeIPC.Connection do
           socket,
           request_id,
           1,
-          "file open failed: #{inspect(reason)}"
+          "file open failed: #{error_code(reason)}"
         )
     end
   end
@@ -213,7 +213,7 @@ defmodule MingaEditor.NativeIPC.Connection do
         send_json(socket, %{version: @version, type: "completed", exit_code: 0})
 
       {:error, reason} ->
-        send_json(socket, completed("open", 1, "file open failed: #{inspect(reason)}"))
+        send_json(socket, completed("open", 1, "file open failed: #{error_code(reason)}"))
     end
   end
 
@@ -379,18 +379,18 @@ defmodule MingaEditor.NativeIPC.Connection do
           :rejected,
           nil,
           nil,
-          inspect(reason)
+          error_code(reason)
         )
     end
   catch
-    :exit, reason ->
+    :exit, _reason ->
       Server.finish_operation(
         receipt_server,
         receipt.operation_id,
         :indeterminate,
         nil,
         nil,
-        Exception.format_exit(reason)
+        "editor_unavailable"
       )
   end
 
@@ -416,18 +416,18 @@ defmodule MingaEditor.NativeIPC.Connection do
           :indeterminate,
           nil,
           nil,
-          inspect(reason)
+          error_code(reason)
         )
     end
   catch
-    :exit, reason ->
+    :exit, _reason ->
       Server.finish_operation(
         receipt_server,
         receipt.operation_id,
         :indeterminate,
         nil,
         nil,
-        Exception.format_exit(reason)
+        "editor_unavailable"
       )
   end
 
@@ -745,22 +745,83 @@ defmodule MingaEditor.NativeIPC.Connection do
     }
   end
 
+  @closed_error_messages %{
+    authentication_failed: "authentication failed",
+    launch_nonce_mismatch: "launch nonce mismatch",
+    unsupported_command: "unsupported command",
+    invalid_json: "invalid JSON payload",
+    invalid_json_object: "expected JSON object",
+    transport_failed: "transport failed",
+    invalid_inspect_request: "invalid inspect request",
+    invalid_navigation_request: "invalid navigation request",
+    invalid_choice_kind: "invalid choice kind",
+    invalid_continuation: "invalid continuation",
+    stale_continuation: "stale continuation",
+    inspection_changed: "inspection changed",
+    app_replaced: "app_replaced",
+    core_replaced: "core_replaced",
+    tab_not_found: "tab_not_found",
+    pane_not_found: "pane_not_found",
+    target_replaced: "target_replaced",
+    buffer_unavailable: "buffer_unavailable",
+    buffer_replaced: "buffer_replaced",
+    stale_revision: "stale_revision",
+    line_out_of_range: "line_out_of_range",
+    column_out_of_range: "column_out_of_range",
+    column_not_boundary: "column_not_boundary",
+    picker_not_open: "picker_not_open",
+    picker_replaced: "picker_replaced",
+    choice_not_found: "choice_not_found",
+    operation_capacity: "operation capacity exceeded",
+    receipt_store_unavailable: "receipt store unavailable",
+    editor_unavailable: "editor unavailable",
+    wait_tracker_unavailable: "wait tracker unavailable",
+    invalid_path: "invalid path",
+    path_must_be_absolute: "path must be absolute",
+    unsupported_native_ipc_target: "unsupported_native_ipc_target",
+    native_ipc_target_error: "native IPC target error",
+    target_is_directory: "target is a directory",
+    invalid_operation_id: "invalid operation id",
+    invalid_cancel_identity: "invalid cancel identity",
+    invalid_wait_control: "invalid wait control",
+    request_failed: "IPC request failed"
+  }
+
   @spec send_error(port(), term()) :: :ok
   defp send_error(socket, reason) do
+    code = normalize_error_code(reason)
+
     send_json(socket, %{
       version: @version,
       type: "error",
-      code: error_code(reason),
-      stale_target: stale_target_error?(reason),
-      message: error_message(reason)
+      code: Atom.to_string(code),
+      stale_target: stale_target_error?(code),
+      message: error_message(code)
     })
   end
 
+  @doc "Maps an internal failure term to a closed-set wire error code string."
   @spec error_code(term()) :: String.t()
-  defp error_code(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp error_code(_reason), do: "request_failed"
+  def error_code(reason), do: reason |> normalize_error_code() |> Atom.to_string()
 
-  @spec stale_target_error?(term()) :: boolean()
+  @doc "Maps a closed-set error code or internal failure term to a safe static wire error message."
+  @spec error_message(term()) :: String.t()
+  def error_message(reason) do
+    Map.fetch!(@closed_error_messages, normalize_error_code(reason))
+  end
+
+  @spec normalize_error_code(term()) :: atom()
+  defp normalize_error_code(reason) when is_map_key(@closed_error_messages, reason), do: reason
+  defp normalize_error_code({:transport, _reason}), do: :transport_failed
+  defp normalize_error_code({:editor_unavailable, _reason}), do: :editor_unavailable
+
+  defp normalize_error_code({:unsupported_native_ipc_target, _type}),
+    do: :unsupported_native_ipc_target
+
+  defp normalize_error_code({:native_ipc_target, _reason}), do: :native_ipc_target_error
+  defp normalize_error_code(_reason), do: :request_failed
+
+  @spec stale_target_error?(atom()) :: boolean()
   defp stale_target_error?(reason)
        when reason in [:app_replaced, :core_replaced, :stale_continuation],
        do: true
@@ -785,12 +846,6 @@ defmodule MingaEditor.NativeIPC.Connection do
       result: Atom.to_string(reason)
     })
   end
-
-  @spec error_message(term()) :: String.t()
-  defp error_message(:authentication_failed), do: "authentication failed"
-  defp error_message(:launch_nonce_mismatch), do: "launch nonce mismatch"
-  defp error_message(:unsupported_command), do: "unsupported command"
-  defp error_message(reason), do: "IPC request failed: #{inspect(reason)}"
 
   @spec send_json(port(), map()) :: :ok
   defp send_json(socket, value) do
