@@ -29,7 +29,8 @@ defmodule Minga.Config.ModelineSegments do
     :position,
     :percent,
     :merge_conflict,
-    :selection
+    :selection,
+    :mcp
   ]
 
   @type table :: atom()

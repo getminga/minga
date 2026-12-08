@@ -348,6 +348,46 @@ defmodule Minga.Diagnostics do
   end
 
   @doc """
+  Returns all committed `{uri, diagnostics}` pairs whose URI falls under `uri_prefix` (or all URIs when `uri_prefix` is `nil`), read lock-free from ETS.
+  """
+  @spec all_for_uri_prefix(GenServer.server(), uri() | nil) :: [{uri(), [Diagnostic.t()]}]
+  def all_for_uri_prefix(server \\ __MODULE__, uri_prefix)
+      when is_binary(uri_prefix) or is_nil(uri_prefix) do
+    table = table_name(server)
+
+    case :persistent_term.get({__MODULE__, table}, nil) do
+      {_uri_index, published, _lines} ->
+        published
+        |> collect_matching_prefix(uri_prefix)
+        |> Enum.sort_by(&elem(&1, 0))
+
+      nil ->
+        []
+    end
+  rescue
+    ArgumentError -> []
+  end
+
+  @spec collect_matching_prefix(:ets.table(), uri() | nil) :: [{uri(), [Diagnostic.t()]}]
+  defp collect_matching_prefix(published, nil) do
+    :ets.foldl(
+      fn {uri, _rev, diags, _counts, _signs, _sources}, acc -> [{uri, diags} | acc] end,
+      [],
+      published
+    )
+  end
+
+  defp collect_matching_prefix(published, uri_prefix) do
+    :ets.foldl(
+      fn {uri, _rev, diags, _counts, _signs, _sources}, acc ->
+        if uri_under_prefix?(uri, uri_prefix), do: [{uri, diags} | acc], else: acc
+      end,
+      [],
+      published
+    )
+  end
+
+  @doc """
   Returns all diagnostics on a specific line for a URI, from all sources.
 
   Useful for showing diagnostic messages in the minibuffer when the cursor
