@@ -92,6 +92,18 @@
           </ul>
         </section>
 
+        <section class="essay-section" id="with-your-harness">
+          <h2>Keep your harness. Give it an editor.</h2>
+          <p>You do not have to give up Claude Code, Codex, pi, omp, or Cursor to use Minga. Those harnesses are good at driving models and shell loops, but they run outside your editor. They read what is on disk rather than the unsaved edits in your open buffer, they cannot see where your cursor or selection sits, they miss the warm diagnostics your language server already computed, and one-shot CLI runs cold-start each time and lose prompt-cache prefix reuse across turns.</p>
+          <p>Turn on Minga's local BEAM MCP server with <code>set :mcp_server, :read_only</code> (or <code>:sessions</code>) in <code>~/.config/minga/config.exs</code>, or pass <code>--mcp-server=read_only</code> at launch, and your existing harness connects to the editor you already have open. It exposes two tiers:</p>
+          <ul>
+            <li><strong>Read-only editor grounding (<code>:read_only</code>).</strong> Your harness gets <code>get_context</code> (active file, cursor, selection, open tabs and windows, workspace root, mode, and capabilities), workspace-pinned <code>read_buffer</code> (which reads unsaved dirty buffers while denying <code>.env*</code>, <code>*.pem</code>, <code>*.key</code>, <code>*.ppk</code>, SSH keys, and non-file buffers such as <code>*Agent*</code> or terminal buffers), lock-free warm <code>list_diagnostics</code> from your language server, <code>*Messages*</code> runtime logs via <code>get_messages</code>, and <code>open_location</code> to jump Minga straight to the file and line your harness is discussing.</li>
+            <li><strong>Warm multi-turn sessions (<code>:sessions</code>).</strong> Adds <code>start_session</code>, <code>send_prompt</code>, <code>read_turn</code>, <code>cancel_turn</code>, <code>clear_session</code>, <code>close_session</code>, and <code>list_sessions</code> so an external harness can drive warm <code>MingaAgent.Session</code> runs across turns with prompt-cache prefix reuse and token and cache telemetry. You watch and review every edit live in Minga's Agents drawer (<kbd>SPC a l</kbd>) and gutter marks without hijacking your focus or touching your interactive UI sessions.</li>
+          </ul>
+          <p>The server is off by default and binds zero TCP ports. It listens only on a private <code>AF_UNIX</code> socket inside a <code>0o700</code> per-user runtime directory with <code>0o600</code> socket and descriptor files and inode pinning. Clients connect through the lightweight <code>minga-mcp</code> Go stdio bridge, which starts in milliseconds with no BEAM boot per client. While active, the modeline shows an <code>MCP</code> indicator, and <code>:mcp-stop</code> revokes the token and unlinks the socket immediately.</p>
+          <p class="section-foot-link"><a href="/getting-started#connect-harness">Connect your harness in one step</a>, or <a href="/architecture#beam-mcp">see how the BEAM MCP server and Go stdio bridge split the work</a>.</p>
+        </section>
+
         <section class="essay-section" id="one-editor-two-machines">
           <h2>One editor across your laptop and a Linux box</h2>
           <p>Suppose you write code on a MacBook, and a faster Linux machine sits on your desk or in a closet on Tailscale or your local network. Remote-window editors such as VS Code Remote-SSH or Cursor Remote-SSH solve that by opening a second, isolated window tied to the Linux host. Your macOS work lives in one window, your Linux work lives in another, and when the SSH tunnel drops or you leave the network, the remote window stops working.</p>
@@ -179,8 +191,8 @@
                 </tr>
                 <tr>
                   <td>Claude Code or Codex themselves</td>
-                  <td data-label="Minga today">No. Minga runs its own agent with your Anthropic, OpenAI, Google, OpenRouter, Groq, Mistral or DeepSeek key, or a ChatGPT sign-in. It does not run the vendors' command-line agents.</td>
-                  <td data-label="Otherwise">Stay in the terminal, or use Zed, which runs both through the Agent Client Protocol, its open protocol for hosting outside agents in the editor.</td>
+                  <td data-label="Minga today">Minga does not host the vendors' command-line agents inside its own UI, because it runs its own built-in agent. Instead, you can keep Claude Code, Codex, pi, omp, or Cursor running alongside Minga and connect them to your live buffers, diagnostics, and warm sessions with <code>minga mcp setup</code>.</td>
+                  <td data-label="Otherwise">Use Zed's Agent Client Protocol to host them inside one editor, or keep them in your terminal and pair them with Minga over MCP.</td>
                 </tr>
                 <tr>
                   <td>Windows, or a desktop app on Linux</td>
@@ -262,11 +274,11 @@
             </li>
             <li class="spec-row">
               <span class="spec-key spec-key-strong">Changes</span>
-              <span class="spec-detail">The agent is Minga's own, not the vendor's. It can read your unsaved changes. Its approved writes go into the same project you use from the editor and terminal.</span>
+              <span class="spec-detail">You can keep Claude Code or Codex and connect them to Minga with <code>minga mcp setup</code> so they read your unsaved buffers, cursor, warm diagnostics, and multi-turn sessions. Minga's own built-in agent is also available inside the editor, and approved writes go into the same project you use from the editor and terminal.</span>
             </li>
             <li class="spec-row">
               <span class="spec-key spec-key-strong">Stay if</span>
-              <span class="spec-detail">You want Claude Code or Codex themselves, with each vendor feature the day it ships. Also stay if a pull request already gives you the only view of the work you need.</span>
+              <span class="spec-detail">You want Claude Code or Codex inside a single integrated terminal pane without running an editor beside them, or a pull request already gives you the only view of the work you need.</span>
             </li>
           </ul>
         </section>
