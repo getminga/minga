@@ -258,4 +258,131 @@ defmodule Minga.Remote.SetupUpgradeTest do
       assert off_row.status == :disconnected
     end
   end
+
+  describe "SSH command quoting" do
+    test "Bootstrap.stop/2 and Bootstrap.logs/2 pass one shell-escaped sh -c remote command to ssh",
+         %{tmp_dir: dir} do
+      config_path = Path.join(dir, "servers.exs")
+      cookie = String.duplicate("h", 32) |> String.to_atom()
+      :ok = Config.upsert(config_path, %{name: "devbox", node: :"m@10.0.0.4", cookie: cookie})
+
+      test_pid = self()
+
+      cmd_fun = fn bin, args, opts ->
+        send(test_pid, {:cmd_call, bin, args, opts})
+        {"", 0}
+      end
+
+      assert :ok = Bootstrap.stop("devbox", config_path: config_path, cmd_fun: cmd_fun)
+
+      assert_received {:cmd_call, "ssh", stop_args, [stderr_to_stdout: true]}
+      assert ["--", "devbox", stop_cmd] = stop_args
+      assert String.starts_with?(stop_cmd, "sh -c '")
+      assert stop_cmd =~ "\n"
+      assert stop_cmd =~ "systemctl --user stop minga-headless.service"
+
+      assert :ok =
+               Bootstrap.logs("devbox",
+                 config_path: config_path,
+                 follow?: true,
+                 lines: 50,
+                 cmd_fun: cmd_fun
+               )
+
+      assert_received {:cmd_call, "ssh", logs_args, stream_opts}
+      assert Keyword.get(stream_opts, :stderr_to_stdout) == true
+      assert ["--", "devbox", logs_cmd] = logs_args
+      assert String.starts_with?(logs_cmd, "sh -c '")
+      assert logs_cmd =~ "-n 50"
+      assert logs_cmd =~ "journalctl --user -u minga-headless.service"
+    end
+
+    test "Bootstrap.setup/2 with local archive wraps sh -c remote command intact across local sh -c and stdin redirect",
+         %{tmp_dir: dir} do
+      config_path = Path.join(dir, "servers.exs")
+      archive_path = Path.join(dir, "minga_linux_x86_64.tar.gz")
+      bin_dir = Path.join(dir, "fake-bin")
+      captured_argv = Path.join(dir, "ssh_argv.txt")
+      captured_stdin = Path.join(dir, "ssh_stdin.bin")
+      File.mkdir_p!(bin_dir)
+
+      :ok =
+        :erl_tar.create(
+          String.to_charlist(archive_path),
+          [{~c"minga/releases/start_erl.data", "16.0 0.1.0-dev.9999\n"}],
+          [:compressed]
+        )
+
+      fake_ssh = Path.join(bin_dir, "ssh")
+
+      File.write!(fake_ssh, """
+      #!/bin/sh
+      printf '%s\\0' "$@" > #{inspect(captured_argv)}
+      cat > #{inspect(captured_stdin)}
+      """)
+
+      File.chmod!(fake_ssh, 0o755)
+
+      probe_output =
+        [
+          "os=linux",
+          "arch=x86_64",
+          "libc=glibc",
+          "private_ip=100.64.0.44",
+          "home=/home/alice",
+          "config_dir=/home/alice/.config",
+          "data_dir=/home/alice/.local/share",
+          "state_dir=/home/alice/.local/state"
+        ]
+        |> Enum.join("\n")
+
+      handshake =
+        JSON.encode!(%{
+          node: "minga_server@100.64.0.44",
+          cookie: String.duplicate("i", 32),
+          version: "0.1.0-dev.9999",
+          remote_api_version: 1
+        })
+
+      test_pid = self()
+
+      cmd_fun = fn
+        "ssh", args, _opts ->
+          send(test_pid, {:probe_ssh, args})
+          {probe_output, 0}
+
+        "sh", ["-c", cmd] = args, opts ->
+          send(test_pid, {:stream_sh, args})
+
+          # Execute the generated `exec ssh ... < <archive>` against our fake `ssh` shim to prove
+          # local `sh -c` delivers one intact `sh -c '...'` remote command and streams archive bytes.
+          patched_env = [{"PATH", "#{bin_dir}:#{System.get_env("PATH")}"}]
+          {_, 0} = System.cmd("sh", ["-c", cmd], Keyword.put(opts, :env, patched_env))
+          {handshake, 0}
+      end
+
+      assert {:ok, %{version: "0.1.0-dev.9999", node: :"minga_server@100.64.0.44"}} =
+               Bootstrap.setup("alice@100.64.0.44",
+                 archive: archive_path,
+                 config_path: config_path,
+                 cmd_fun: cmd_fun,
+                 set_cookie_fun: fn _n, _c -> true end,
+                 connect_fun: fn _n -> true end,
+                 monitor_fun: fn _n, _f -> true end
+               )
+
+      assert_received {:probe_ssh, ["-l", "alice", "--", "100.64.0.44", probe_cmd]}
+      assert String.starts_with?(probe_cmd, "sh -c '")
+
+      assert_received {:stream_sh, ["-c", stream_cmd]}
+      assert stream_cmd =~ "exec ssh "
+      assert stream_cmd =~ archive_path
+
+      argv = captured_argv |> File.read!() |> String.split(<<0>>, trim: true)
+      assert ["-l", "alice", "--", "100.64.0.44", remote_cmd] = argv
+      assert String.starts_with?(remote_cmd, "sh -c '")
+      assert remote_cmd =~ "set -eu"
+      assert File.read!(captured_stdin) == File.read!(archive_path)
+    end
+  end
 end

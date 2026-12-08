@@ -379,6 +379,7 @@ defmodule Minga.Distribution.ConnectionManager do
         {:upgrade_required, reason}
 
       {:error, reason} ->
+        disconnect_fun.(node)
         {:error, reason}
     end
   end

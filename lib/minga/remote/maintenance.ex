@@ -153,10 +153,7 @@ defmodule Minga.Remote.Maintenance do
     pruned_sessions = SessionStore.prune(retention_days, session_store_dir, prune_opts)
 
     pruned_releases =
-      case ServerReleases.prune(server_dir,
-             keep_versions: [current_version],
-             prune_stale_tmp?: true
-           ) do
+      case ServerReleases.prune(server_dir, keep_versions: [current_version]) do
         {:ok, removed} -> removed
         {:error, _reason} -> []
       end

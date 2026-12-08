@@ -210,7 +210,7 @@ defmodule Minga.Remote.Bootstrap do
 
     with {:ok, target} <- Target.resolve(target_input, config_path) do
       script = Script.logs_script(opts)
-      args = Target.ssh_args(target) ++ ["sh", "-c", script]
+      args = append_remote_cmd(Target.ssh_args(target), script)
 
       case stream_fun.(args, opts) do
         0 -> :ok
@@ -441,26 +441,47 @@ defmodule Minga.Remote.Bootstrap do
 
   @spec exec_ssh(Target.t(), String.t(), String.t() | nil, keyword()) :: {String.t(), integer()}
   defp exec_ssh(target, script, stdin_file, opts) do
-    ssh_fun = Keyword.get(opts, :ssh_fun, &default_ssh_exec/3)
-    ssh_fun.(Target.ssh_args(target), script, stdin_file)
+    ssh_args = Target.ssh_args(target)
+
+    case Keyword.get(opts, :ssh_fun) do
+      nil ->
+        cmd_fun = Keyword.get(opts, :cmd_fun, &System.cmd/3)
+        default_ssh_exec(ssh_args, script, stdin_file, cmd_fun)
+
+      ssh_fun ->
+        ssh_fun.(ssh_args, script, stdin_file)
+    end
   end
 
-  @spec default_ssh_exec([String.t()], String.t(), String.t() | nil) :: {String.t(), integer()}
-  defp default_ssh_exec(ssh_args, script, nil) do
-    System.cmd("ssh", ssh_args ++ ["sh", "-c", script], stderr_to_stdout: true)
+  @spec default_ssh_exec(
+          [String.t()],
+          String.t(),
+          String.t() | nil,
+          (String.t(), [String.t()], keyword() -> {Collectable.t(), non_neg_integer()})
+        ) :: {String.t(), integer()}
+  defp default_ssh_exec(ssh_args, script, nil, cmd_fun) do
+    cmd_fun.("ssh", append_remote_cmd(ssh_args, script), stderr_to_stdout: true)
   end
 
-  defp default_ssh_exec(ssh_args, script, stdin_file) when is_binary(stdin_file) do
-    # Stream the local archive bytes over stdin into `sh -c <script>` with escaped ssh arguments.
-    escaped_args = Enum.map_join(ssh_args ++ ["sh", "-c", script], " ", &shell_escape/1)
+  defp default_ssh_exec(ssh_args, script, stdin_file, cmd_fun) when is_binary(stdin_file) do
+    # OpenSSH joins remote argv with spaces before passing it to $SHELL -c, so send one escaped `sh -c '...'` command.
+    escaped_args = Enum.map_join(append_remote_cmd(ssh_args, script), " ", &shell_escape/1)
     cmd = "exec ssh #{escaped_args} < #{shell_escape(stdin_file)}"
-    System.cmd("sh", ["-c", cmd], stderr_to_stdout: true)
+    cmd_fun.("sh", ["-c", cmd], stderr_to_stdout: true)
+  end
+
+  @spec append_remote_cmd([String.t()], String.t()) :: [String.t()]
+  defp append_remote_cmd(ssh_args, script) do
+    remote_cmd = "sh -c " <> shell_escape(script)
+    Enum.reverse([remote_cmd | Enum.reverse(ssh_args)])
   end
 
   @spec default_stream_ssh([String.t()], keyword()) :: integer()
-  defp default_stream_ssh(args, _opts) do
+  defp default_stream_ssh(args, opts) do
+    cmd_fun = Keyword.get(opts, :cmd_fun, &System.cmd/3)
+
     {_stream, status} =
-      System.cmd("ssh", args, into: IO.stream(:stdio, :line), stderr_to_stdout: true)
+      cmd_fun.("ssh", args, into: IO.stream(:stdio, :line), stderr_to_stdout: true)
 
     status
   end
