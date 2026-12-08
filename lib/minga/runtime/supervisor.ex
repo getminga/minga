@@ -72,7 +72,6 @@ defmodule Minga.Runtime.Supervisor do
       {MingaEditor.Supervisor,
        [
          backend: backend,
-         task_mcp: Keyword.get(opts, :task_mcp),
          mcp_server: Keyword.get(opts, :mcp_server)
        ]}
     ]

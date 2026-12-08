@@ -329,11 +329,10 @@ defmodule Minga.Application do
     cond do
       start_editor?() ->
         backend = Application.get_env(:minga, :backend, :tui)
-        task_mcp = CLI.task_mcp_launch(backend, minimal?)
         mcp_server = if minimal?, do: :off, else: :from_config
 
         [
-          {Minga.Runtime.Supervisor, backend: backend, task_mcp: task_mcp, mcp_server: mcp_server}
+          {Minga.Runtime.Supervisor, backend: backend, mcp_server: mcp_server}
         ]
 
       not minimal? and (cli_boot?() or headless_mcp_boot?()) ->

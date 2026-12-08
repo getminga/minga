@@ -81,7 +81,7 @@ All frontends communicate with the BEAM over the same binary protocol on stdin/s
 
 The "needs you" alert uses an out-of-band instruction with a kind and an opaque alert identity. The Editor decides when to alert: a task started needing you while the frontend reports that Minga is in the background. It withdraws the alert when the task stops needing you. The macOS app uses its bundle identity to post or remove the matching notification, and a click sends the identity back so the Editor opens the tasks drawer on that task. The terminal frontend rings its bell when the user asked for it. No conversation content crosses this notification boundary.
 
-An opted-in source launch can start a [local task handoff socket](MCP.md#hand-a-task-to-a-running-source-build) in its Editor generation. The socket admits goals to that Editor and reads its in-memory receipts. The Session reports completion for the exact provider request before starting queued work; tools and approvals go through the same owners as tasks started in the editor. The socket does not publish a network endpoint or expose the editor command interface.
+An opted-in Minga instance (macOS, GTK4, TUI, or `--headless`, except `--minimal`) can start the unified [BEAM MCP server](MCP.md#drive-minga-from-an-external-harness) (`MingaEditor.MCP.Supervisor` over `MingaEditor.MCP.Tasks` and `MingaEditor.MCP.Server`) inside `MingaEditor.GenerationSupervisor` immediately after `:editor_owner`. Depending on `:mcp_server` (`:read_only` or `:sessions`), external harnesses connect through the `minga mcp` stdio bridge over an authenticated `0o600` Unix socket in a `0o700` per-user directory, rotating `core_instance_id` and bearer token whenever the Editor generation restarts.
 
 This isn't a workaround for a limitation. It's the whole point.
 
@@ -334,6 +334,7 @@ graph TD
     GEN --> TASKS["EffectTaskSupervisor"]
     GEN --> EFFECTS["EffectScheduler"]
     GEN --> ED["Editor"]
+    GEN -. "optional (:mcp_server)" .-> MCPSUP["MCP.Supervisor<br/><i>one_for_all (Tasks + Server)</i>"]
 
     ED -. "typed effect requests" .-> EFFECTS
     EFFECTS -. "monitored async_nolink workers" .-> TASKS
@@ -351,6 +352,7 @@ graph TD
     style TASKS fill:#1a5276,stroke:#154360,color:#fff
     style EFFECTS fill:#1a5276,stroke:#154360,color:#fff
     style ED fill:#b7950b,stroke:#9a7d0a,color:#fff
+    style MCPSUP fill:#1a5276,stroke:#154360,color:#fff
     style WD fill:#b7950b,stroke:#9a7d0a,color:#fff
     style FW fill:#b7950b,stroke:#9a7d0a,color:#fff
     style FE fill:#1e8449,stroke:#196f3d,color:#fff
