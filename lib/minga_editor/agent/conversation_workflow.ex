@@ -31,14 +31,39 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       nil ->
         # The semantic transcript and composer have one presentation. Swap only
         # that pane when another conversation is chosen; never rebuild the source tree.
+        filled? = visible_fills_editor?(state)
         state = close_visible(state, :replace)
         state = state |> LayoutPreset.apply(:agent_right, id) |> Layout.fit_windows()
+        state = if filled?, do: fill_editor(state, id), else: state
         {state, Windows.find_conversation(state.workspace.windows, id), :mounted}
 
       found ->
         {state, found, :found}
     end
   end
+
+  @doc "Gives the conversation's pane the whole editor area, hiding the other panes while it has focus."
+  @spec fill_editor(EditorState.t(), Conversation.id()) :: EditorState.t()
+  def fill_editor(%EditorState{workspace: %{windows: windows}} = state, id) do
+    case Windows.find_conversation(windows, id) do
+      {window_id, _window} ->
+        windows = Windows.fill_editor(windows, window_id)
+
+        %{state | workspace: SessionState.set_windows(state.workspace, windows)}
+        |> Layout.fit_windows()
+
+      nil ->
+        state
+    end
+  end
+
+  @spec visible_fills_editor?(EditorState.t()) :: boolean()
+  defp visible_fills_editor?(%EditorState{last_conversation: id, workspace: %{windows: windows}})
+       when is_binary(id) do
+    match?({_, %Window{fills_editor: true}}, Windows.find_conversation(windows, id))
+  end
+
+  defp visible_fills_editor?(_state), do: false
 
   # A conversation launched from a pane with no file takes that pane's place, once focus has left it.
   @spec fill_window(EditorState.t(), Window.id(), :mounted | :found) :: EditorState.t()

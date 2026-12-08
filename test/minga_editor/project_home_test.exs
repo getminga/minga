@@ -455,12 +455,66 @@ defmodule MingaEditor.ProjectHomeTest do
       assert showing_home?(editor)
       assert [{:empty, _window}] = panes(editor_state(editor))
 
+      # With no file in front SPC a v is SPC a n, so it starts another conversation.
       send_keys_sync(editor, "<Space>av")
-      assert [{^id, _window}] = panes(editor_state(editor))
+      next = Conversations.focused_id(editor_state(editor))
+      assert next != id
+      assert [{^next, _window}] = panes(editor_state(editor))
       send_gui_action(editor, {:execute_command, "agent_close"})
 
       assert showing_home?(editor)
       assert [{:empty, _window}] = panes(editor_state(editor))
+    end
+
+    test "with a file in front, SPC a n hides the file's pane and q shows it again", ctx do
+      editor = open_home(ctx)
+      send_keys_sync(editor, "<Space>an")
+      send_keys_sync(editor, "<Esc><Esc>q")
+      path = Path.join(ctx.root, "front.ex")
+      File.write!(path, "front\n")
+      send_keys_sync(editor, ":e #{path}<CR>")
+      file_window = editor_state(editor).workspace.windows.active
+
+      send_keys_sync(editor, "<Space>an")
+      state = editor_state(editor)
+      conversation = state.workspace.windows.active
+      assert Map.keys(MingaEditor.Layout.get(state).window_layouts) == [conversation]
+
+      send_keys_sync(editor, "<Esc><Esc>q")
+      state = editor_state(editor)
+      assert state.workspace.windows.active == file_window
+      assert Map.keys(MingaEditor.Layout.get(state).window_layouts) == [file_window]
+      assert [{{:buffer, _pid}, _window}] = panes(state)
+    end
+
+    test "once focus returns to the file, SPC a v shows the conversation beside it", ctx do
+      editor = open_home(ctx)
+      path = Path.join(ctx.root, "beside.ex")
+      File.write!(path, "beside\n")
+      send_keys_sync(editor, ":e #{path}<CR>")
+      send_keys_sync(editor, "<Space>an")
+      send_keys_sync(editor, "<Esc><Esc><Space>wh")
+      assert map_size(MingaEditor.Layout.get(editor_state(editor)).window_layouts) == 2
+
+      send_keys_sync(editor, "<Space>av")
+      state = editor_state(editor)
+      assert is_binary(Conversations.focused_id(state))
+      assert map_size(MingaEditor.Layout.get(state).window_layouts) == 2
+    end
+
+    test "SPC a [ and SPC a ] move between conversations", ctx do
+      editor = open_home(ctx)
+      send_keys_sync(editor, "<Space>an")
+      first = Conversations.focused_id(editor_state(editor))
+      send_keys_sync(editor, "<Esc><Esc><Space>an")
+      second = Conversations.focused_id(editor_state(editor))
+
+      send_keys_sync(editor, "<Esc><Esc><Space>a[")
+      assert Conversations.focused_id(editor_state(editor)) == first
+
+      send_keys_sync(editor, "<Esc><Esc><Space>a]")
+      assert Conversations.focused_id(editor_state(editor)) == second
+      assert [{^second, _window}] = panes(editor_state(editor))
     end
 
     test "with a popup focused, SPC a n replaces the whole-window conversation with a new one",

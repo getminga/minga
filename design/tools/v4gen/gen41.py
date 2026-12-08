@@ -29,7 +29,7 @@ def mline(level=0, mode="NORMAL", file="chrome_state.ex", dirty=True, change=Tru
     if pending:
         parts.append(seg(f'<span style="font-family:{MONO};color:#ecebe8">{pending}</span><span style="color:#8f8d88">waiting for a key</span>'))
         right=seg('<span>Elixir</span>')+sep()+seg(f'<span style="font-family:{MONO};font-size:11.5px">235:3</span>','padding-right:14px')
-        return f'<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e">{"".join(parts)}<span style="flex:1"></span>{right}</div>'
+        return f'<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">{"".join(parts)}<span style="flex:1"></span>{right}</div>'
     parts.append(needs())
     f=f'<span style="color:#ecebe8;font-weight:600">{file}</span>'+(f'<span style="color:#6cb8f5">●</span>' if dirty else '')
     parts.append(seg(f)); parts.append(sep())
@@ -46,7 +46,7 @@ def mline(level=0, mode="NORMAL", file="chrome_state.ex", dirty=True, change=Tru
     right=''
     if level==0:
         right=seg('<span>Elixir</span>')+sep()+seg(f'<span style="font-family:{MONO};font-size:11.5px">235:3</span>','padding-right:14px')
-    return f'<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e;overflow:hidden">{"".join(parts)}<span style="flex:1"></span>{right}</div>'
+    return f'<div style="height:28px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e;overflow:hidden">{"".join(parts)}<span style="flex:1"></span>{right}</div>'
 
 NOTE='border:1px dashed rgba(255,255,255,0.22);border-radius:10px;background:rgba(20,21,26,0.92)'
 
@@ -96,7 +96,7 @@ panel=f'''
   </div>
   <div style="display:flex;gap:40px">
     {col("Tasks",[("a","Tasks",W,f'<span style="color:{A}">· 1 needs you</span>'),("t","New task",W,""),("i","Inspect subagent",W,""),("s","Stop",W,dim("⌘."))])}
-    {col("Conversation",[("n","New conversation",W,""),("v","Conversation split",W,""),("?","Ask about this",W,""),("e","Rewrite selection",W,""),("q","Queue",W,"",True)])}
+    {col("Conversation",[("n","New conversation",W,""),("]","Next",W,""),("[","Previous",W,""),("v","Conversation split",W,""),("?","Ask about this",W,""),("e","Rewrite selection",W,""),("q","Queue",W,"",True)])}
     {col("Changes",[("r","Review task changes",W,dim("· 2")),("y","Keep Minga change",W,""),("d","Reject Minga change",W,""),("u","Reject all…",W,"")])}
     {col("More",[("x","Context",W,"",True),("S","Session",W,"",True),("W","Why this line",W,""),("A","Code autobiography",W,"")])}
   </div>

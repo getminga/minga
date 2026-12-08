@@ -34,6 +34,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
     :id,
     :accessibility_generation,
     :content,
+    :fills_editor,
     :viewport,
     :cursor,
     :fold_map,
@@ -50,6 +51,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
   @type t :: %__MODULE__{
           id: id(),
           accessibility_generation: pos_integer(),
+          fills_editor: boolean(),
           content: Content.t(),
           viewport: Viewport.t(),
           content_fit: {pos_integer(), pos_integer()} | nil,
@@ -80,6 +82,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
       id: id,
       accessibility_generation: carrier.accessibility_generation,
       content: carrier.content,
+      fills_editor: carrier.fills_editor,
       viewport: carrier.viewport,
       content_fit: carrier.content_fit,
       cursor: carrier.cursor,

@@ -142,8 +142,9 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 | `SPC a a` | Open the [tasks drawer](#in-the-tasks-drawer), or close it when it has the keyboard |
 | `SPC a v` | Open the conversation beside your file, or close the focused conversation. With no file in front, such as on the project home, the conversation fills the window, and closing it returns to the home. From a source jump, reopen the same conversation and its unsent draft |
 | `SPC a i` | Inspect the subagents of the conversation's latest `task` call beside it |
-| `SPC a n` | New conversation: a new, empty agent session with the composer focused. Like `SPC a v`, it fills the window when no file is in front |
+| `SPC a n` | New conversation: a new, empty agent session with the composer focused. It always fills the window; a file behind it shows again when you close it. With no file in front, `SPC a v` does the same |
 | `SPC a t` | New task: start beside what you are doing, with any Visual selection captured as context |
+| `SPC a ]` / `SPC a [` | Next or previous conversation, in the order they were opened. With none on screen, either brings back the last one |
 | `SPC a S f` | Choose a folder-blocked tool step and open a new conversation with the original request as an unsent draft |
 | `SPC a s` | Stop the agent's current turn; queued messages stay queued. It works from any buffer: with a file in front it stops the conversation shown last (the one the modeline speaks for), or the only one working. With several working and none shown last it stops nothing and says so. On macOS, `⌘.` does the same from a file too |
 | `SPC a ?` | Ask about the current line or the selection, inline |

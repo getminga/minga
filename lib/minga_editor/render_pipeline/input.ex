@@ -336,7 +336,7 @@ defmodule MingaEditor.RenderPipeline.Input do
       input.workspace.file_tree,
       frame.terminal_viewport.rows,
       frame.terminal_viewport.cols,
-      input.windows.tree,
+      Windows.visible_tree(input.windows),
       frame.notifications,
       frame.quit_prompt,
       frame.shell.chrome_fingerprint(input)

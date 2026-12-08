@@ -157,7 +157,7 @@ defmodule Minga.Keymap.DefaultsTest do
       end
     end
 
-    test "SPC a keeps about a dozen everyday keys and three groups" do
+    test "SPC a keeps its everyday keys to sixteen and three groups" do
       {:prefix, a_node} = Bindings.lookup(Defaults.leader_trie(), {?a, 0})
       children = Bindings.children(a_node)
 
@@ -167,7 +167,7 @@ defmodule Minga.Keymap.DefaultsTest do
       assert Enum.sort(groups) ==
                Enum.sort([{{?q, 0}, "Queue"}, {{?x, 0}, "Context"}, {{?S, 0}, "Session"}])
 
-      assert length(commands) in 10..14
+      assert length(commands) in 10..16
     end
 
     test "groups carry Title Case labels and never a leading +" do

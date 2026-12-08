@@ -386,7 +386,12 @@ defmodule MingaEditor.Mouse.HitTest do
 
     if MingaEditor.Session.State.split?(state.workspace) do
       with {:ok, id, _rect} <-
-             WindowTree.window_at(state.workspace.windows.tree, layout.editor_area, row, col) do
+             WindowTree.window_at(
+               MingaEditor.State.Windows.visible_tree(state.workspace.windows),
+               layout.editor_area,
+               row,
+               col
+             ) do
         context_from_window(state, layout, id, row, col)
       end
     else

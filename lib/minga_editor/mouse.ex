@@ -1828,7 +1828,7 @@ defmodule MingaEditor.Mouse do
   defp maybe_start_separator_drag(state, row, col) do
     screen = Layout.get(state).editor_area
 
-    case WindowTree.separator_at(state.workspace.windows.tree, screen, row, col) do
+    case WindowTree.separator_at(Windows.visible_tree(state.workspace.windows), screen, row, col) do
       {:ok, target} ->
         update_mouse(state, &MouseState.start_resize(&1, target))
 
@@ -1855,7 +1855,12 @@ defmodule MingaEditor.Mouse do
     screen = Layout.get(state).editor_area
 
     with {:ok, new_tree} <-
-           WindowTree.reset_split_at_coordinate(state.workspace.windows.tree, screen, row, col) do
+           WindowTree.reset_split_at_coordinate(
+             Windows.visible_tree(state.workspace.windows),
+             screen,
+             row,
+             col
+           ) do
       windows = Windows.set_tree(state.workspace.windows, new_tree)
 
       state =
@@ -2011,7 +2016,7 @@ defmodule MingaEditor.Mouse do
   defp maybe_focus_window_at(state, row, col) do
     screen = Layout.get(state).editor_area
 
-    case WindowTree.window_at(state.workspace.windows.tree, screen, row, col) do
+    case WindowTree.window_at(Windows.visible_tree(state.workspace.windows), screen, row, col) do
       {:ok, id, _rect} -> MingaEditor.WindowFocus.focus(state, id)
       :error -> state
     end

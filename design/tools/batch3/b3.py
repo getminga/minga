@@ -39,7 +39,7 @@ PROMPT='<span style="color:#6cb8f5">~/code/minga</span> <span style="color:#b98c
 def tmodeline(mode,name,cwd,state,right="zsh 4182"):
     pill={"TERM":("#7fbf7a","rgba(127,191,122,0.2)"),"NORMAL":("#6cb8f5","rgba(26,149,242,0.22)")}[mode]
     p=f'<span style="display:flex;align-items:center;padding:0 10px;margin:0 4px 0 6px;height:18px;border-radius:9px;background:{pill[1]};color:{pill[0]};font-weight:700;font-size:10.5px;letter-spacing:0.04em">{mode}</span>'
-    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;border-top:1px solid rgba(255,255,255,0.07);font-size:12px;color:#a5a39e">{p}{seg(f'<span style="color:#ecebe8;font-weight:600">{name}</span>')}{seg(cwd)}{seg(state) if state else ""}<span style="flex:1"></span>{seg(f'<span style="font-family:ui-monospace,monospace;font-size:11.5px">{right}</span>',"padding-right:14px")}</div>'''
+    return f'''<div style="height:26px;flex:none;display:flex;align-items:center;background:#25262c;font-size:12px;color:#a5a39e">{p}{seg(f'<span style="color:#ecebe8;font-weight:600">{name}</span>')}{seg(cwd)}{seg(state) if state else ""}<span style="flex:1"></span>{seg(f'<span style="font-family:ui-monospace,monospace;font-size:11.5px">{right}</span>',"padding-right:14px")}</div>'''
 
 # ===== 1. errors.crash_reconnect
 dimcode=f'<div style="flex:1;min-height:0;opacity:0.55">{editor_area(code(10))}</div>'
