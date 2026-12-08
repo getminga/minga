@@ -8,6 +8,7 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
   alias Minga.Extension.Registry, as: ExtensionRegistry
   alias Minga.Extension.Supervisor, as: ExtensionSupervisor
   alias Minga.Test.EffectProbe
+  alias Minga.Test.HandledObserver
   alias MingaEditor.Effect.Policy
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.Sidebar
@@ -715,28 +716,9 @@ defmodule MingaEditor.Extension.SourceFinalizerEditorTest do
     _barrier = :sys.get_state(ctx.editor)
   end
 
+  # Waits on the scheduler's handled messages until the request's outcome is pending.
   @spec await_pending_outcome(pid(), reference()) :: MingaEditor.Effect.Outcome.t()
   defp await_pending_outcome(scheduler, request_id) do
-    deadline = System.monotonic_time(:millisecond) + 5_000
-    do_await_pending_outcome(scheduler, request_id, deadline)
-  end
-
-  @spec do_await_pending_outcome(pid(), reference(), integer()) ::
-          MingaEditor.Effect.Outcome.t()
-  defp do_await_pending_outcome(scheduler, request_id, deadline) do
-    case :sys.get_state(scheduler).pending do
-      %{^request_id => outcome} ->
-        outcome
-
-      _pending ->
-        if System.monotonic_time(:millisecond) < deadline do
-          receive do
-          after
-            1 -> do_await_pending_outcome(scheduler, request_id, deadline)
-          end
-        else
-          flunk("effect candidate did not become pending")
-        end
-    end
+    HandledObserver.await(scheduler, fn state -> Map.get(state.pending, request_id) end)
   end
 end

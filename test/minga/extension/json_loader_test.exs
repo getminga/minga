@@ -323,10 +323,8 @@ defmodule Minga.Extension.JsonLoaderTest do
 
   defp force_json_commit_failure(context, :generation_failed) do
     admission = Process.whereis(context.admission)
-    monitor = Process.monitor(admission)
-    Process.exit(admission, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^admission, :killed}, 1_000
-    _restarted = await_json_admission_restart(context.admission, admission, 1_000)
+    :ok = Minga.Test.HandledObserver.kill_and_await_restart(admission)
+    refute Process.whereis(context.admission) in [nil, admission]
     :ok
   end
 
@@ -345,22 +343,6 @@ defmodule Minga.Extension.JsonLoaderTest do
 
   defp assert_explicit_json_commit_failure(message, :generation_failed),
     do: assert(message =~ "generation_failed")
-
-  defp await_json_admission_restart(name, old_pid, remaining) when remaining > 0 do
-    case Process.whereis(name) do
-      pid when is_pid(pid) and pid != old_pid ->
-        pid
-
-      _other ->
-        receive do
-        after
-          10 -> await_json_admission_restart(name, old_pid, remaining - 10)
-        end
-    end
-  end
-
-  defp await_json_admission_restart(name, _old_pid, 0),
-    do: flunk("#{inspect(name)} did not restart")
 
   defp unique_json_name(prefix),
     do: String.to_atom("json_#{prefix}_#{System.unique_integer([:positive])}")

@@ -16,6 +16,7 @@ defmodule MingaEditor.PickerAsyncStaleTest do
 
   alias Minga.Project
   alias Minga.Project.Root
+  alias Minga.Test.HandledObserver
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effects.TodoSearch
   alias MingaEditor.EffectScheduler
@@ -157,55 +158,22 @@ defmodule MingaEditor.PickerAsyncStaleTest do
              TodoSearch.apply(state, outcome)
   end
 
+  # Waits on the Editor's handled messages until the picker for `source` is ready.
   @spec await_ready_picker(pid(), module()) :: MingaEditor.State.ModalOverlay.Picker.t()
   defp await_ready_picker(editor, source) do
-    deadline = System.monotonic_time(:millisecond) + @sync_timeout
-    do_await_ready_picker(editor, source, deadline)
+    HandledObserver.await(editor, fn state ->
+      case MingaEditor.Shell.Runtime.state(state.shell_runtime).modal do
+        {:picker, %{picker_ui: %{source: ^source, load_status: :ready}} = payload} -> payload
+        _modal -> nil
+      end
+    end)
   end
 
-  @spec do_await_ready_picker(pid(), module(), integer()) ::
-          MingaEditor.State.ModalOverlay.Picker.t()
-  defp do_await_ready_picker(editor, source, deadline) do
-    state = :sys.get_state(editor)
-
-    case MingaEditor.Shell.Runtime.state(state.shell_runtime).modal do
-      {:picker, %{picker_ui: %{source: ^source, load_status: :ready}} = payload} ->
-        payload
-
-      _modal ->
-        if System.monotonic_time(:millisecond) < deadline do
-          receive do
-          after
-            1 -> do_await_ready_picker(editor, source, deadline)
-          end
-        else
-          flunk(
-            "picker did not reach ready state: modal=#{inspect(state.shell_runtime.state.modal)} stats=#{inspect(EffectScheduler.stats(state.effect_scheduler))}"
-          )
-        end
-    end
-  end
-
+  # Waits on the scheduler's handled messages until no `handler` effect is active.
   @spec await_scheduler_finalized(pid(), module()) :: :ok
   defp await_scheduler_finalized(scheduler, handler) do
-    deadline = System.monotonic_time(:millisecond) + @sync_timeout
-    do_await_scheduler_finalized(scheduler, handler, deadline)
-  end
-
-  @spec do_await_scheduler_finalized(pid(), module(), integer()) :: :ok
-  defp do_await_scheduler_finalized(scheduler, handler, deadline) do
-    if EffectScheduler.active?(scheduler, handler) do
-      if System.monotonic_time(:millisecond) < deadline do
-        receive do
-        after
-          1 -> do_await_scheduler_finalized(scheduler, handler, deadline)
-        end
-      else
-        flunk("effect did not finalize")
-      end
-    else
-      :ok
-    end
+    HandledObserver.await(scheduler, &(not EffectScheduler.Engine.active?(&1, handler)))
+    :ok
   end
 
   test "rejects a live-revision result captured before workspace rerooting",

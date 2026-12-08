@@ -19,6 +19,14 @@ defmodule MingaEditor.UI.Picker.OptionScopeSourceTest do
 
   @ctx %{option_name: :wrap, new_value: true}
 
+  # Global-scope writes go through `Minga.Config`, which routes to the server in the caller's
+  # `:minga_config_options` process key, so each test writes a private Options server.
+  setup do
+    options = start_supervised!({Options, name: nil})
+    Process.put(:minga_config_options, options)
+    %{options: options}
+  end
+
   defp picker_context(ctx) do
     %Context{
       buffers: %Buffers{},
@@ -63,9 +71,9 @@ defmodule MingaEditor.UI.Picker.OptionScopeSourceTest do
   end
 
   describe "on_select/2 — global scope" do
-    test "sets option on the global Options agent" do
+    test "sets option on the global Options agent", %{options: options} do
       {:ok, buf} = BufferProcess.start_link(content: "hello")
-      original = Options.get(:wrap)
+      original = Options.get(options, :wrap)
       ctx = %{option_name: :wrap, new_value: !original}
 
       state = state_with_buffer(buf)
@@ -76,10 +84,8 @@ defmodule MingaEditor.UI.Picker.OptionScopeSourceTest do
           state
         )
 
-      assert Options.get(:wrap) == !original
+      assert Options.get(options, :wrap) == !original
       assert result.shell_runtime.state.notice.message =~ "all buffers"
-
-      Options.set(:wrap, original)
     end
   end
 
@@ -114,9 +120,9 @@ defmodule MingaEditor.UI.Picker.OptionScopeSourceTest do
       assert result.shell_runtime.state.notice.message =~ "this buffer"
     end
 
-    test "applies global-scoped option when modal is already :none" do
+    test "applies global-scoped option when modal is already :none", %{options: options} do
       {:ok, buf} = BufferProcess.start_link(content: "hello")
-      original = Options.get(:wrap)
+      original = Options.get(options, :wrap)
       ctx = %{option_name: :wrap, new_value: !original}
 
       state = state_with_buffer(buf)
@@ -127,10 +133,8 @@ defmodule MingaEditor.UI.Picker.OptionScopeSourceTest do
           state
         )
 
-      assert Options.get(:wrap) == !original
+      assert Options.get(options, :wrap) == !original
       assert result.shell_runtime.state.notice.message =~ "all buffers"
-
-      Options.set(:wrap, original)
     end
   end
 

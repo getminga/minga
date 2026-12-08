@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionManagerTest do
 
   import ExUnit.CaptureLog
 
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Providers.RecordingProvider
   alias MingaAgent.Session
   alias MingaAgent.Session.SubscriberLifecycle
@@ -1520,33 +1521,19 @@ defmodule MingaAgent.SessionManagerTest do
     :sys.install(manager, {hook, nil})
   end
 
-  @spec wait_until_restarted_session(GenServer.server(), String.t(), pid(), non_neg_integer()) ::
-          pid()
-  defp wait_until_restarted_session(manager, session_id, old_pid, attempts \\ 100)
+  # Waits on the manager's handled messages until it holds a live, monitored replacement.
+  @spec wait_until_restarted_session(GenServer.server(), String.t(), pid()) :: pid()
+  defp wait_until_restarted_session(manager, session_id, old_pid) do
+    HandledObserver.await(manager, fn state ->
+      case Map.fetch(state.sessions, session_id) do
+        {:ok, %{monitor_ref: ref, pid: pid, stop_pending?: false}}
+        when is_reference(ref) and pid != old_pid ->
+          pid
 
-  defp wait_until_restarted_session(_manager, session_id, old_pid, 0) do
-    flunk("session #{session_id} did not restart after #{inspect(old_pid)} crashed")
-  end
-
-  defp wait_until_restarted_session(manager, session_id, old_pid, attempts) do
-    :sys.get_state(manager)
-
-    case SessionManager.get_session(manager, session_id) do
-      {:ok, ^old_pid} ->
-        receive do
-        after
-          10 -> wait_until_restarted_session(manager, session_id, old_pid, attempts - 1)
-        end
-
-      {:ok, pid} ->
-        pid
-
-      {:error, :not_found} ->
-        receive do
-        after
-          10 -> wait_until_restarted_session(manager, session_id, old_pid, attempts - 1)
-        end
-    end
+        _other ->
+          nil
+      end
+    end)
   end
 
   defp active_request_id(manager, session_id) do

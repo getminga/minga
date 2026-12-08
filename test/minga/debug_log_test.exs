@@ -5,6 +5,7 @@ defmodule Minga.DebugLogTest do
   alias Minga.DebugLog
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
+  alias Minga.Test.HandledObserver
   require Logger
 
   setup do
@@ -175,13 +176,17 @@ defmodule Minga.DebugLogTest do
   end
 
   test "short flush_after writes buffered entries on the real debounce timer", %{dir: dir} do
+    registry = unique_registry_name()
+    start_supervised!({Registry, keys: :duplicate, name: registry})
     path = Path.join(dir, "debug.log")
-    pid = start_debug_log(path, flush_after: 5)
+    pid = start_debug_log(path, flush_after: 5, registry: registry)
+    HandledObserver.observe(pid)
     text = unique_text("debug-log-timer-flush")
 
-    Events.broadcast(:log_message, %LogMessageEvent{text: text, level: :info})
+    Events.broadcast(:log_message, %LogMessageEvent{text: text, level: :info}, registry)
 
-    assert eventually_file_contains?(path, text)
+    assert_receive {:handled, ^pid, {:flush, _token}, %DebugLog{buffer: []}}
+    assert File.read!(path) =~ text
 
     stop_debug_log(pid)
   end
@@ -199,22 +204,41 @@ defmodule Minga.DebugLogTest do
 
       first = unique_text("debug-log-registry-before-restart")
       Events.broadcast(:log_message, %LogMessageEvent{text: first, level: :info}, registry)
-      assert eventually_file_contains?(path, first)
+      flush(pid)
+      assert File.read!(path) =~ first
+
+      HandledObserver.observe(pid)
+
+      # Registry partitions are named; once they are down the registry can start again.
+      partition_monitors =
+        for {_id, child, _type, _modules} <- Supervisor.which_children(registry_pid),
+            do: Process.monitor(child)
 
       Process.exit(registry_pid, :kill)
       assert_receive {:EXIT, ^registry_pid, :killed}
-      :sys.get_state(pid)
+      for ref <- partition_monitors, do: assert_receive({:DOWN, ^ref, :process, _pid, _reason})
 
-      assert eventually_file_contains?(path, "[debug-log] events registry down")
-      assert eventually_file_contains?(path, "[debug-log] events registry retry failed")
+      assert_receive {:handled, ^pid, {:DOWN, _ref, :process, ^registry_pid, _reason}, _state}
 
-      {:ok, _replacement_pid} = restart_registry(registry)
-      assert eventually_subscribed?(registry, pid)
-      assert eventually_file_contains?(path, "[debug-log] events registry re-subscribed")
+      assert File.read!(path) =~ "[debug-log] events registry down"
+
+      assert_receive {:handled, ^pid, {:retry_registry_subscription, _token},
+                      %DebugLog{registry_retry_reported: true}}
+
+      assert File.read!(path) =~ "[debug-log] events registry retry failed"
+
+      {:ok, replacement_pid} = Registry.start_link(keys: :duplicate, name: registry)
+
+      assert_receive {:handled, ^pid, {:retry_registry_subscription, _token},
+                      %DebugLog{registry_pid: ^replacement_pid}}
+
+      assert pid in Events.subscribers(:log_message, registry)
+      assert File.read!(path) =~ "[debug-log] events registry re-subscribed"
 
       second = unique_text("debug-log-registry-after-restart")
       Events.broadcast(:log_message, %LogMessageEvent{text: second, level: :info}, registry)
-      assert eventually_file_contains?(path, second)
+      flush(pid)
+      assert File.read!(path) =~ second
 
       stop_debug_log(pid)
     after
@@ -246,71 +270,6 @@ defmodule Minga.DebugLogTest do
 
   defp flush(pid) do
     assert :ok = DebugLog.flush(pid)
-  end
-
-  defp eventually_file_contains?(path, text, retries \\ 50)
-
-  defp eventually_file_contains?(_path, _text, 0), do: false
-
-  defp eventually_file_contains?(path, text, retries) when retries > 0 do
-    case File.read(path) do
-      {:ok, content} ->
-        if String.contains?(content, text) do
-          true
-        else
-          receive do
-          after
-            10 -> eventually_file_contains?(path, text, retries - 1)
-          end
-        end
-
-      _ ->
-        receive do
-        after
-          10 -> eventually_file_contains?(path, text, retries - 1)
-        end
-    end
-  end
-
-  defp eventually_subscribed?(registry, pid, retries \\ 50)
-
-  defp eventually_subscribed?(_registry, _pid, 0), do: false
-
-  defp eventually_subscribed?(registry, pid, retries) when retries > 0 do
-    if Enum.any?(Events.subscribers(:log_message, registry), &(&1 == pid)) do
-      true
-    else
-      receive do
-      after
-        10 -> eventually_subscribed?(registry, pid, retries - 1)
-      end
-    end
-  end
-
-  defp restart_registry(registry, retries \\ 50)
-
-  defp restart_registry(registry, 0), do: flunk("registry #{inspect(registry)} did not restart")
-
-  defp restart_registry(registry, retries) when retries > 0 do
-    case Registry.start_link(keys: :duplicate, name: registry) do
-      {:ok, pid} ->
-        {:ok, pid}
-
-      {:error, {:already_started, _pid}} ->
-        receive do
-        after
-          10 -> restart_registry(registry, retries - 1)
-        end
-
-      {:error, {:shutdown, {:failed_to_start_child, _child, {:already_started, _pid}}}} ->
-        receive do
-        after
-          10 -> restart_registry(registry, retries - 1)
-        end
-
-      {:error, reason} ->
-        flunk("registry #{inspect(registry)} failed to restart: #{inspect(reason)}")
-    end
   end
 
   defp unique_registry_name do

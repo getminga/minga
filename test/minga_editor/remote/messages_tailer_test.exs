@@ -5,6 +5,7 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
   alias Minga.Distribution.Events.{NodeConnectedEvent, NodeDisconnectedEvent}
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
+  alias Minga.Test.HandledObserver
   alias MingaAgent.RemoteAPI
   alias MingaEditor.Commands.RemoteMessages
   alias MingaEditor.State.Remote
@@ -13,24 +14,6 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
     name = :"remote_tailer_reg_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: name})
     name
-  end
-
-  defp wait_for_content_match(buffer_pid, expected, attempts \\ 40)
-  defp wait_for_content_match(_buffer_pid, _expected, 0), do: :timeout
-
-  defp wait_for_content_match(buffer_pid, expected, attempts) do
-    content = Buffer.content(buffer_pid)
-
-    if String.contains?(content, expected) do
-      {:ok, content}
-    else
-      :ok = :sys.get_state(buffer_pid) |> then(fn _ -> :ok end)
-
-      receive do
-      after
-        5 -> wait_for_content_match(buffer_pid, expected, attempts - 1)
-      end
-    end
   end
 
   test "opens read-only [host] *Messages* populated from snapshot, tails live events, and unsubscribes on close" do
@@ -44,7 +27,7 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
     end
 
     subscribe_fun = fn remote_node, subscriber_pid, opts ->
-      send(test_pid, {:subscribed, remote_node, opts[:filter]})
+      send(test_pid, {:subscribed, remote_node, opts[:filter], subscriber_pid})
 
       RemoteAPI.subscribe_messages(subscriber_pid,
         filter: opts[:filter],
@@ -65,7 +48,7 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
         unsubscribe_fun: unsubscribe_fun
       )
 
-    assert_receive {:subscribed, :dev@lan, :all}
+    assert_receive {:subscribed, :dev@lan, :all, tailer}
 
     buf_pid = Remote.messages_buffer(updated.remote, "dev-gpu")
     assert is_pid(buf_pid)
@@ -73,18 +56,21 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
     assert Buffer.read_only?(buf_pid)
     assert Buffer.buffer_name(buf_pid) == "[dev-gpu] *Messages*"
 
-    assert {:ok, initial_content} = wait_for_content_match(buf_pid, "[10:00:00] Remote boot")
-    assert initial_content =~ "[10:00:00] Remote boot"
+    await_loaded(tailer)
+    assert Buffer.content(buf_pid) =~ "[10:00:00] Remote boot"
 
     # Tail live remote logs of all levels.
+    hook = HandledObserver.observe(tailer)
+
     Events.broadcast(
       :log_message,
       %LogMessageEvent{text: "[debug] live trace line", level: :debug, subsystem: :lsp},
       remote_registry
     )
 
-    assert {:ok, tailed_content} = wait_for_content_match(buf_pid, "[debug] live trace line")
-    assert tailed_content =~ "[debug] live trace line"
+    assert_receive {:handled, ^tailer, {:remote_log_message, _ref, %LogMessageEvent{}}, _state}
+    HandledObserver.unobserve(tailer, hook)
+    assert Buffer.content(buf_pid) =~ "[debug] live trace line"
 
     # Re-opening reuses the same buffer without creating a second subscription.
     refocused =
@@ -96,7 +82,7 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
       )
 
     assert refocused.workspace.buffers.active == buf_pid
-    refute_receive {:subscribed, :dev@lan, :all}
+    refute_receive {:subscribed, :dev@lan, :all, _tailer}
 
     # Closing the buffer retires the remote mapping and cleans up the remote subscription.
     retired = %{refocused | remote: Remote.retire_buffer(refocused.remote, buf_pid)}
@@ -119,7 +105,7 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
     end
 
     subscribe_fun = fn remote_node, subscriber_pid, opts ->
-      send(test_pid, {:subscribed, remote_node})
+      send(test_pid, {:subscribed, remote_node, subscriber_pid})
 
       RemoteAPI.subscribe_messages(subscriber_pid,
         filter: opts[:filter],
@@ -140,9 +126,11 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
         unsubscribe_fun: unsubscribe_fun
       )
 
-    assert_receive {:subscribed, :dev@lan}
+    assert_receive {:subscribed, :dev@lan, tailer}
     buf_pid = Remote.messages_buffer(updated.remote, "dev-gpu")
-    assert {:ok, _} = wait_for_content_match(buf_pid, "[10:00:00] Ready")
+    await_loaded(tailer)
+    assert Buffer.content(buf_pid) =~ "[10:00:00] Ready"
+    HandledObserver.observe(tailer)
 
     Events.broadcast(
       :node_disconnected,
@@ -155,10 +143,8 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
       ctx.events_registry
     )
 
-    assert {:ok, paused_content} =
-             wait_for_content_match(buf_pid, "[dev-gpu] Disconnected; live tail paused.")
-
-    assert paused_content =~ "Disconnected"
+    assert_receive {:handled, ^tailer, {:minga_event, :node_disconnected, _event}, _state}
+    assert Buffer.content(buf_pid) =~ "[dev-gpu] Disconnected; live tail paused."
 
     Events.broadcast(
       :node_connected,
@@ -170,11 +156,11 @@ defmodule MingaEditor.Remote.MessagesTailerTest do
       ctx.events_registry
     )
 
-    assert_receive {:subscribed, :dev2@lan}
-
-    assert {:ok, resumed_content} =
-             wait_for_content_match(buf_pid, "[dev-gpu] Reconnected; resuming live tail.")
-
-    assert resumed_content =~ "Reconnected"
+    assert_receive {:subscribed, :dev2@lan, ^tailer}
+    assert_receive {:handled, ^tailer, {:resubscribe_result, :dev2@lan, {:ok, _sub}}, _state}
+    assert Buffer.content(buf_pid) =~ "[dev-gpu] Reconnected; resuming live tail."
   end
+
+  # The tailer writes the snapshot into the buffer before it marks itself loaded.
+  defp await_loaded(tailer), do: HandledObserver.await(tailer, & &1.loaded?)
 end

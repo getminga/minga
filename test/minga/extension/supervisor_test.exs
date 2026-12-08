@@ -18,6 +18,7 @@ defmodule Minga.Extension.SupervisorTest do
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap.Active, as: KeymapActive
   alias Minga.Test.ExtensionFixture
+  alias Minga.Test.HandledObserver
 
   setup do
     reg_name = :"ext_reg_#{System.unique_integer([:positive])}"
@@ -1300,11 +1301,15 @@ defmodule Minga.Extension.SupervisorTest do
 
       Agent.stop(pid, :normal)
 
-      stopped_entry =
-        wait_until(fn ->
-          {:ok, current} = ExtRegistry.get(ctx.registry, :temporary_normal_exit)
-          if current.status == :stopped and current.pid == nil, do: current, else: nil
-        end)
+      # The Instance projects the stopped entry before it settles in :stopped.
+      HandledObserver.await(
+        instance(ctx, :temporary_normal_exit),
+        &match?(%{phase: :stopped}, &1)
+      )
+
+      {:ok, stopped_entry} = ExtRegistry.get(ctx.registry, :temporary_normal_exit)
+      assert stopped_entry.status == :stopped
+      assert stopped_entry.pid == nil
 
       assert stopped_entry.module == Minga.TestExtensions.TemporaryNormalExit
       assert Code.ensure_loaded?(Minga.TestExtensions.TemporaryNormalExit)
@@ -1363,23 +1368,11 @@ defmodule Minga.Extension.SupervisorTest do
     InstanceRegistry.via(registry, :runtime, name)
   end
 
-  @spec wait_until((-> term()), non_neg_integer()) :: term()
-  defp wait_until(fun, attempts \\ 100)
-
-  defp wait_until(fun, attempts) when attempts > 0 do
-    case fun.() do
-      nil ->
-        receive do
-        after
-          10 -> wait_until(fun, attempts - 1)
-        end
-
-      result ->
-        result
-    end
+  @spec instance(map(), atom()) :: GenServer.server()
+  defp instance(ctx, name) do
+    registry = InstanceRegistry.registry_for_root(ctx.supervisor)
+    InstanceRegistry.via(registry, :instance, name)
   end
-
-  defp wait_until(fun, 0), do: flunk("condition was not met, last result: #{inspect(fun.())}")
 
   @spec start_runtime_authorities(map()) :: map()
   defp start_runtime_authorities(ctx) do

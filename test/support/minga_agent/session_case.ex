@@ -178,27 +178,6 @@ defmodule Minga.Test.SessionCase do
     end)
   end
 
-  @spec wait_until_subscriber_role(
-          GenServer.server(),
-          pid(),
-          MingaAgent.Session.attachment_role() | nil,
-          non_neg_integer()
-        ) :: :ok
-  def wait_until_subscriber_role(session, pid, expected_role, attempts \\ 20)
-
-  def wait_until_subscriber_role(session, pid, expected_role, attempts) when attempts > 0 do
-    case MingaAgent.Session.subscriber_role(session, pid) do
-      ^expected_role ->
-        :ok
-
-      _other ->
-        :sys.get_state(session)
-        wait_until_subscriber_role(session, pid, expected_role, attempts - 1)
-    end
-  end
-
-  def wait_until_subscriber_role(_session, _pid, _expected_role, 0), do: :ok
-
   @spec native_session_credentials(keyword()) :: keyword()
   defp native_session_credentials(opts) do
     case Keyword.get(opts, :provider) do

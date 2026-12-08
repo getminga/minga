@@ -971,10 +971,8 @@ defmodule Minga.Extension.CompileCacheTest do
 
   defp force_commit_failure(context, :generation_failed) do
     admission = Process.whereis(context.admission)
-    monitor = Process.monitor(admission)
-    Process.exit(admission, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^admission, :killed}, 1_000
-    _restarted = await_admission_restart(context.admission, admission, 1_000)
+    :ok = Minga.Test.HandledObserver.kill_and_await_restart(admission)
+    refute Process.whereis(context.admission) in [nil, admission]
     :ok
   end
 
@@ -993,22 +991,6 @@ defmodule Minga.Extension.CompileCacheTest do
 
   defp assert_explicit_commit_failure(message, :generation_failed),
     do: assert(message =~ "generation_failed")
-
-  defp await_admission_restart(name, old_pid, remaining) when remaining > 0 do
-    case Process.whereis(name) do
-      pid when is_pid(pid) and pid != old_pid ->
-        pid
-
-      _other ->
-        receive do
-        after
-          10 -> await_admission_restart(name, old_pid, remaining - 10)
-        end
-    end
-  end
-
-  defp await_admission_restart(name, _old_pid, 0),
-    do: flunk("#{inspect(name)} did not restart")
 
   defp await_os_pid_dead(pid, remaining) when remaining > 0 do
     case System.cmd("kill", ["-0", pid], stderr_to_stdout: true) do

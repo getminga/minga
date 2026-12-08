@@ -81,10 +81,12 @@ defmodule Minga.Extension.CodeLeaseTest do
 
     assert Enum.count(CodeLease.active_leases(module: module, server: ctx.code_lease)) == 5
 
-    ref = Process.monitor(owner)
+    drained = make_ref()
+    source = {:extension, :owner_released}
+    :ok = CodeLease.notify_when_drained(source, self(), drained, server: ctx.code_lease)
     Process.exit(owner, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^owner, :killed}, @event_timeout
-    assert_eventually_no_leases(module, ctx.code_lease, 20)
+    assert_receive {CodeLease, :drained, ^source, ^drained}, @event_timeout
+    assert CodeLease.active_leases(module: module, server: ctx.code_lease) == []
   end
 
   test "registered command callback holds a lease while executing", ctx do
@@ -140,8 +142,11 @@ defmodule Minga.Extension.CodeLeaseTest do
 
     state = %{test_pid: self()}
     task = Task.async(fn -> command.execute.(state) end)
+    # The invoker admits the callback lease synchronously before it enters the callback.
     assert_receive {:callback_entered, callback_pid}, 5_000
-    assert_eventually_lease_count(running_entry.module, ctx.code_lease, 1, 20)
+
+    assert [_lease] =
+             CodeLease.active_leases(module: running_entry.module, server: ctx.code_lease)
 
     stop_task =
       Task.async(fn ->
@@ -169,7 +174,8 @@ defmodule Minga.Extension.CodeLeaseTest do
     {:ok, stopped_entry} = ExtRegistry.get(ext_ctx.registry, :leased_command)
     assert stopped_entry.status == :stopped
     assert stopped_entry.module == running_entry.module
-    assert_eventually_no_leases(running_entry.module, ctx.code_lease, 20)
+    # The invoker releases its lease synchronously before the callback result returns.
+    assert CodeLease.active_leases(module: running_entry.module, server: ctx.code_lease) == []
   end
 
   test "extension stop retains admitted code while callback module is leased", ctx do
@@ -271,47 +277,6 @@ defmodule Minga.Extension.CodeLeaseTest do
       keymap: keymap_name,
       artifact_admission: artifact_admission
     }
-  end
-
-  @spec assert_eventually_lease_count(
-          module(),
-          GenServer.server(),
-          non_neg_integer(),
-          non_neg_integer()
-        ) ::
-          :ok
-  defp assert_eventually_lease_count(module, code_lease, expected, attempts_left) do
-    leases = CodeLease.active_leases(module: module, server: code_lease)
-
-    if Enum.count(leases) == expected do
-      :ok
-    else
-      if attempts_left > 0 do
-        receive do
-        after
-          10 -> assert_eventually_lease_count(module, code_lease, expected, attempts_left - 1)
-        end
-      else
-        flunk("expected #{expected} lease(s), got #{inspect(leases)}")
-      end
-    end
-  end
-
-  @spec assert_eventually_no_leases(module(), GenServer.server(), non_neg_integer()) :: :ok
-  defp assert_eventually_no_leases(module, code_lease, attempts_left) do
-    case CodeLease.active_leases(module: module, server: code_lease) do
-      [] ->
-        :ok
-
-      _leases when attempts_left > 0 ->
-        receive do
-        after
-          10 -> assert_eventually_no_leases(module, code_lease, attempts_left - 1)
-        end
-
-      leases ->
-        flunk("expected leases to be released, got #{inspect(leases)}")
-    end
   end
 
   @spec make_extension(String.t(), String.t()) :: {String.t(), (-> :ok)}

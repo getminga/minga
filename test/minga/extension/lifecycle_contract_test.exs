@@ -15,6 +15,7 @@ defmodule Minga.Extension.LifecycleContractTest do
   alias Minga.Extension.RuntimeSupervisor
   alias Minga.Extension.Supervisor, as: ExtSupervisor
   alias Minga.Keymap.Active, as: KeymapActive
+  alias Minga.Test.HandledObserver
 
   defmodule Runtime do
     use Minga.Extension
@@ -659,11 +660,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     second = Task.async(fn -> start_extension(ctx, name, entry) end)
 
     assert {:starting, %{waiters: [_, _]}} =
-             eventually(fn ->
-               case Instance.phase(instance(ctx, name)) do
-                 {:starting, %{waiters: [_, _]}} = phase -> phase
-                 _phase -> nil
-               end
+             await_phase(ctx, name, fn
+               {:starting, %{waiters: [_, _]}} = phase -> phase
+               _phase -> nil
              end)
 
     send(workflow, :continue_init)
@@ -682,11 +681,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     second = Task.async(fn -> start_extension(ctx, name, entry) end)
 
     assert {:starting, %{waiters: [_, _]}} =
-             eventually(fn ->
-               case Instance.phase(instance(ctx, name)) do
-                 {:starting, %{waiters: [_, _]}} = phase -> phase
-                 _phase -> nil
-               end
+             await_phase(ctx, name, fn
+               {:starting, %{waiters: [_, _]}} = phase -> phase
+               _phase -> nil
              end)
 
     send(workflow, :continue_init)
@@ -880,9 +877,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert_receive {:init_entered, workflow}, 5_000
     stop_task = Task.async(fn -> stop_extension(ctx, name, opts) end)
 
-    assert eventually(fn ->
-             match?({:starting, %{stop_waiters: [_]}}, Instance.phase(instance(ctx, name)))
-           end)
+    assert await_phase(ctx, name, &match?({:starting, %{stop_waiters: [_]}}, &1))
 
     send(workflow, :continue_init)
 
@@ -904,9 +899,7 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert_receive {:init_entered, workflow}, 5_000
     stop_task = Task.async(fn -> stop_extension(ctx, name, opts) end)
 
-    assert eventually(fn ->
-             match?({:starting, %{stop_waiters: [_]}}, Instance.phase(instance(ctx, name)))
-           end)
+    assert await_phase(ctx, name, &match?({:starting, %{stop_waiters: [_]}}, &1))
 
     send(workflow, :continue_init)
 
@@ -1351,11 +1344,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     authority = instance(ctx, name)
 
     assert {:starting, %{runtime: %{pid: ^runtime}, worker: %Worker{pid: start_worker}}} =
-             eventually(fn ->
-               case Instance.phase(authority) do
-                 {:starting, %{runtime: %{pid: ^runtime}, worker: %Worker{}}} = phase -> phase
-                 _phase -> nil
-               end
+             await_phase(ctx, name, fn
+               {:starting, %{runtime: %{pid: ^runtime}, worker: %Worker{}}} = phase -> phase
+               _phase -> nil
              end)
 
     worker_ref = Process.monitor(start_worker)
@@ -1363,11 +1354,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     stop = Task.async(fn -> stop_extension(ctx, name, opts) end)
 
     assert {:starting, %{waiters: [_, _] = waiters, stop_waiters: [_] = stop_waiters}} =
-             eventually(fn ->
-               case Instance.phase(authority) do
-                 {:starting, %{waiters: [_, _], stop_waiters: [_]}} = phase -> phase
-                 _phase -> nil
-               end
+             await_phase(ctx, name, fn
+               {:starting, %{waiters: [_, _], stop_waiters: [_]}} = phase -> phase
+               _phase -> nil
              end)
 
     assert [_, _] = waiters
@@ -1378,11 +1367,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert_receive {:DOWN, ^runtime_ref, :process, ^runtime, :killed}
 
     assert {:stopping, _context} =
-             eventually(fn ->
-               case Instance.phase(authority) do
-                 {:stopping, _context} = phase -> phase
-                 _phase -> nil
-               end
+             await_phase(ctx, name, fn
+               {:stopping, _context} = phase -> phase
+               _phase -> nil
              end)
 
     assert_receive {:DOWN, ^worker_ref, :process, ^start_worker, :killed}
@@ -1430,11 +1417,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     authority = instance_pid(ctx, name)
 
     worker_id =
-      eventually(fn ->
-        case :sys.get_state(authority) do
-          %{phase: {:starting, %{runtime: %{pid: ^runtime}, worker: %Worker{id: id}}}} -> id
-          _state -> nil
-        end
+      HandledObserver.await(authority, fn
+        %{phase: {:starting, %{runtime: %{pid: ^runtime}, worker: %Worker{id: id}}}} -> id
+        _state -> nil
       end)
 
     send(authority, {Worker, :timeout, worker_id, :start})
@@ -1484,11 +1469,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     supervisor_ref = Process.monitor(old_runtime_supervisor)
 
     worker_id =
-      eventually(fn ->
-        case :sys.get_state(old_instance) do
-          %{phase: {:starting, %{worker: %Worker{id: id}}}} -> id
-          _state -> nil
-        end
+      HandledObserver.await(old_instance, fn
+        %{phase: {:starting, %{worker: %Worker{id: id}}}} -> id
+        _state -> nil
       end)
 
     send(old_instance, {Worker, :timeout, worker_id, :start})
@@ -1496,18 +1479,16 @@ defmodule Minga.Extension.LifecycleContractTest do
 
     assert {:error, {:transition_timeout, :start, ^timeout_ms}} = Task.await(start_task, 1_000)
     assert_receive {:DOWN, ^supervisor_ref, :process, ^old_runtime_supervisor, :killed}
-    new_instance = await_new_instance(ctx, name, old_instance)
+    _new_instance = await_new_instance(ctx, name, old_instance)
 
-    assert eventually(fn ->
-             RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
-           end)
-
-    assert eventually(fn ->
-             case Instance.phase(new_instance) do
-               {:load_error, %{reason: {:transition_timeout, :start, ^timeout_ms}}} -> :ready
+    # The replacement Instance recovers the failed start through cleanup before it settles.
+    assert {:load_error, %{reason: {:transition_timeout, :start, ^timeout_ms}}} =
+             await_phase(ctx, name, fn
+               {:load_error, _failure} = phase -> phase
                _phase -> nil
-             end
-           end)
+             end)
+
+    assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
 
     assert {:ok, retry_entry} = ExtRegistry.get(ctx.registry, name)
     retry_task = Task.async(fn -> start_extension(ctx, name, retry_entry) end)
@@ -1550,11 +1531,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert_receive {:infinite_shutdown_ready, ^runtime}
 
     worker_id =
-      eventually(fn ->
-        case :sys.get_state(old_instance) do
-          %{phase: {:stopping, %{worker: %Worker{id: id, kind: :terminate}}}} -> id
-          _state -> nil
-        end
+      HandledObserver.await(old_instance, fn
+        %{phase: {:stopping, %{worker: %Worker{id: id, kind: :terminate}}}} -> id
+        _state -> nil
       end)
 
     # Exercise the correlated deadline after termination starts, not a scheduler-dependent wall-clock race.
@@ -1567,13 +1546,14 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert_receive {:DOWN, ^supervisor_ref, :process, ^old_runtime_supervisor, :killed}
     _new_instance = await_new_instance(ctx, name, old_instance)
 
-    assert {:ok, replacement} =
-             eventually(fn ->
-               case start_extension(ctx, name, entry) do
-                 {:ok, _pid} = started -> started
-                 {:error, _reason} -> nil
-               end
+    # The replacement Instance finishes recovering the failed stop before it accepts a start.
+    assert {:load_error, _failure} =
+             await_phase(ctx, name, fn
+               {:load_error, _failure} = phase -> phase
+               _phase -> nil
              end)
+
+    assert {:ok, replacement} = start_extension(ctx, name, entry)
 
     assert_receive {:runtime_child_started, ^replacement}
     refute replacement == runtime
@@ -1749,13 +1729,13 @@ defmodule Minga.Extension.LifecycleContractTest do
     Process.exit(old_runtime_supervisor, :kill)
     new_instance = await_new_instance(ctx, name, old_instance)
 
-    assert {:ok, replacement} =
-             eventually(fn ->
-               case Instance.start(new_instance) do
-                 {:ok, _pid} = started -> started
-                 {:error, _reason} -> nil
-               end
-             end)
+    # The replacement Instance cleans up after the runtime it lost before it accepts a start.
+    await_phase(ctx, name, fn
+      {:stopping, _context} -> false
+      _settled -> true
+    end)
+
+    assert {:ok, replacement} = Instance.start(new_instance)
 
     refute replacement == runtime
     refute runtime_supervisor_pid(ctx, name) == old_runtime_supervisor
@@ -1843,11 +1823,9 @@ defmodule Minga.Extension.LifecycleContractTest do
     GenServer.stop(runtime, :abnormal)
 
     assert {:crashed, %{reason: :abnormal}} =
-             eventually(fn ->
-               case Instance.phase(instance(ctx, name)) do
-                 {:crashed, %{reason: :abnormal}} = phase -> phase
-                 _phase -> nil
-               end
+             await_phase(ctx, name, fn
+               {:crashed, %{reason: :abnormal}} = phase -> phase
+               _phase -> nil
              end)
 
     assert {:ok, projection} = ExtRegistry.get(ctx.registry, name)
@@ -2014,63 +1992,51 @@ defmodule Minga.Extension.LifecycleContractTest do
     InstanceRegistry.whereis(InstanceRegistry.registry_for_root(ctx.roots), :runtime, name)
   end
 
+  # Waits until the Instance has handled the runtime's replacement and is running it.
   @spec await_runtime_replacement(map(), atom(), pid()) :: pid()
   defp await_runtime_replacement(ctx, name, old_pid) do
-    eventually(fn ->
-      case RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) do
-        {:ok, pid} when pid != old_pid -> pid
-        _other -> nil
-      end
+    await_phase(ctx, name, fn
+      {:running, %{pid: pid}} when pid != old_pid -> pid
+      _phase -> nil
     end)
   end
 
+  # Waits until a replacement Instance registers, through the registry's registration notice.
   @spec await_new_instance(map(), atom(), pid()) :: GenServer.server()
   defp await_new_instance(ctx, name, old_pid) do
-    eventually(fn ->
-      case instance_pid(ctx, name) do
-        pid when is_pid(pid) and pid != old_pid -> instance(ctx, name)
-        _other -> nil
-      end
-    end)
+    registry = instance_registry(ctx)
+    watch = InstanceRegistry.watch(registry, :instance, name)
+
+    case instance_pid(ctx, name) do
+      pid when is_pid(pid) and pid != old_pid ->
+        :ok
+
+      _old_or_none ->
+        assert_receive {InstanceRegistry, :registered, :instance, ^name, pid}
+                       when pid != old_pid
+    end
+
+    :ok = InstanceRegistry.unwatch(registry, watch)
+    instance(ctx, name)
   end
 
   @spec assert_eventually_phase(map(), atom(), atom()) :: :ok
   defp assert_eventually_phase(ctx, name, tag) do
-    _ =
-      eventually(fn ->
-        case Instance.phase(instance(ctx, name)) do
-          {^tag, _context} -> :ok
-          ^tag -> :ok
-          _phase -> nil
-        end
-      end)
+    await_phase(ctx, name, fn
+      {^tag, _context} -> true
+      ^tag -> true
+      _phase -> false
+    end)
 
     :ok
   end
 
-  @spec eventually((-> result), non_neg_integer()) :: result when result: var
-  defp eventually(fun, attempts \\ 100)
-
-  defp eventually(fun, attempts) when attempts > 0 do
-    case fun.() do
-      nil ->
-        receive do
-        after
-          10 -> eventually(fun, attempts - 1)
-        end
-
-      false ->
-        receive do
-        after
-          10 -> eventually(fun, attempts - 1)
-        end
-
-      result ->
-        result
-    end
+  # Returns `fun`'s first truthy result for the Instance phase, waiting on each handled message.
+  @spec await_phase(map(), atom(), (Instance.State.phase() -> result)) :: result
+        when result: term()
+  defp await_phase(ctx, name, fun) do
+    HandledObserver.await(instance(ctx, name), fn %{phase: phase} -> fun.(phase) end)
   end
-
-  defp eventually(fun, 0), do: flunk("condition not met: #{inspect(fun.())}")
 
   @spec unique_name(atom()) :: atom()
   defp unique_name(prefix), do: :"#{prefix}_#{System.unique_integer([:positive])}"

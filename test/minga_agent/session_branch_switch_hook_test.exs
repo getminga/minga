@@ -5,6 +5,7 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
   use Minga.Test.SessionCase, async: false
 
   alias Minga.Config.Options
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Compaction.BranchSummary
   alias MingaAgent.Session.Outcome
   alias ReqLLM.Context
@@ -103,20 +104,10 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
   defp turn_index(session, prompt),
     do: Enum.find_index(Session.messages(session), &match?({:user, ^prompt}, &1))
 
-  defp await_settled(session, attempts \\ 200) do
-    case :sys.get_state(session) do
-      %{compaction: nil} ->
-        :ok
-
-      _running when attempts > 0 ->
-        receive do
-        after
-          10 -> await_settled(session, attempts - 1)
-        end
-
-      _running ->
-        flunk("the branch move did not settle")
-    end
+  # Waits on the Session's handled messages until the branch move has finished.
+  defp await_settled(session) do
+    HandledObserver.await(session, &match?(%{compaction: nil}, &1))
+    :ok
   end
 
   defp continuation_messages(session), do: :sys.get_state(session).continuation.messages

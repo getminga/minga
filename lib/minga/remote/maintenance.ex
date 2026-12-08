@@ -22,8 +22,10 @@ defmodule Minga.Remote.Maintenance do
           artifact_runtime: MingaAgent.ArtifactStores.Runtime.t() | nil,
           retention_days_fun: (-> pos_integer()),
           current_version: String.t(),
+          active_session_ids_fun: (-> [String.t()]),
           timer_ref: reference() | nil,
-          in_flight_ref: reference() | nil
+          in_flight_ref: reference() | nil,
+          idle_waiters: [GenServer.from()]
         }
 
   @doc "Starts the headless maintenance GenServer."
@@ -42,6 +44,12 @@ defmodule Minga.Remote.Maintenance do
     GenServer.cast(server, :sweep_now)
   end
 
+  @doc "Returns once no sweep is running on `server`, immediately if it is already idle."
+  @spec await_idle(GenServer.server(), timeout()) :: :ok
+  def await_idle(server \\ __MODULE__, timeout \\ :infinity) do
+    GenServer.call(server, :await_idle, timeout)
+  end
+
   @impl GenServer
   @spec init(keyword()) :: {:ok, state()}
   def init(opts) do
@@ -57,8 +65,10 @@ defmodule Minga.Remote.Maintenance do
       retention_days_fun:
         Keyword.get(opts, :retention_days_fun, fn -> Config.get(:agent_session_retention_days) end),
       current_version: Keyword.get(opts, :current_version, Minga.version()),
+      active_session_ids_fun: Keyword.get(opts, :active_session_ids_fun, &active_session_ids/0),
       timer_ref: nil,
-      in_flight_ref: nil
+      in_flight_ref: nil,
+      idle_waiters: []
     }
 
     state =
@@ -70,6 +80,13 @@ defmodule Minga.Remote.Maintenance do
       end
 
     {:ok, state}
+  end
+
+  @impl GenServer
+  def handle_call(:await_idle, _from, %{in_flight_ref: nil} = state), do: {:reply, :ok, state}
+
+  def handle_call(:await_idle, from, state) do
+    {:noreply, %{state | idle_waiters: [from | state.idle_waiters]}}
   end
 
   @impl GenServer
@@ -87,7 +104,7 @@ defmodule Minga.Remote.Maintenance do
   def handle_info({ref, result}, %{in_flight_ref: ref} = state) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
     log_sweep_result(result)
-    {:noreply, %{state | in_flight_ref: nil}}
+    {:noreply, finish_sweep(state)}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{in_flight_ref: ref} = state)
@@ -99,7 +116,7 @@ defmodule Minga.Remote.Maintenance do
       )
     end
 
-    {:noreply, %{state | in_flight_ref: nil}}
+    {:noreply, finish_sweep(state)}
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
@@ -110,6 +127,12 @@ defmodule Minga.Remote.Maintenance do
   end
 
   defp schedule_next_sweep(state), do: state
+
+  @spec finish_sweep(state()) :: state()
+  defp finish_sweep(state) do
+    Enum.each(state.idle_waiters, &GenServer.reply(&1, :ok))
+    %{state | in_flight_ref: nil, idle_waiters: []}
+  end
 
   @spec start_sweep(state()) :: state()
   defp start_sweep(%{in_flight_ref: ref} = state) when is_reference(ref), do: state
@@ -122,7 +145,8 @@ defmodule Minga.Remote.Maintenance do
           state.session_store_dir,
           state.artifact_runtime,
           state.server_dir,
-          state.current_version
+          state.current_version,
+          state.active_session_ids_fun
         )
       end)
 
@@ -134,17 +158,19 @@ defmodule Minga.Remote.Maintenance do
           String.t() | nil,
           MingaAgent.ArtifactStores.Runtime.t() | nil,
           String.t(),
-          String.t()
+          String.t(),
+          (-> [String.t()])
         ) :: %{pruned_sessions: non_neg_integer(), pruned_releases: [String.t()]}
   defp run_sweep(
          retention_days_fun,
          session_store_dir,
          artifact_runtime,
          server_dir,
-         current_version
+         current_version,
+         active_session_ids_fun
        ) do
     retention_days = retention_days_fun.()
-    skip_ids = active_session_ids()
+    skip_ids = active_session_ids_fun.()
 
     prune_opts =
       [skip_ids: skip_ids]
