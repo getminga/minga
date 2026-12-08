@@ -365,12 +365,67 @@ set <span class="tok-atom">:editing_model</span>, <span class="tok-atom">:cua</s
           <p class="section-foot-link">Every key in today's build: <a href="/docs/agentic-keymap.html">Key reference</a></p>
         </section>
 
+        <section class="essay-section planned-block" id="remote-worker" data-status="planned" data-since="v0.1.0">
+          <h2>Optional: add a remote Linux worker</h2>
+          <p>You do not need a remote machine to use Minga. Once local editing works, you can pair a faster Linux host on Tailscale or your local network with your MacBook so heavy Elixir, Go, Zig, and subagent worktree tasks run there when online and fall back to your laptop when offline. <a href="/docs/remote_agents.html">Remote Agents</a> covers the full daemon setup, private-network trust rules, and the manual systemd and launchd installation that works in today's build.</p>
+          <p><strong>You need</strong> SSH access to a Linux (or macOS) host reachable on a private network such as Tailscale or a local LAN.</p>
+
+          <ol class="step-list">
+            <li class="step-item">
+              <span class="step-badge">01</span>
+              <div>
+                <h3>Bootstrap the remote worker over SSH</h3>
+                <p>Run the setup command from your laptop against your SSH host (replace <code>devbox</code> with your host or <code>user@host</code>):</p>
+                <div class="code-card is-frappe">
+                  <div class="code-header">
+                    <span>Terminal</span>
+                    <button type="button" class="copy-btn" data-copy-target="gs-remote-setup">Copy</button>
+                  </div>
+                  <pre><code id="gs-remote-setup">minga remote setup devbox</code></pre>
+                </div>
+                <p>Minga probes the remote OS and architecture, installs the matching release tarball into <code>~/.local/share/minga/server/&lt;version&gt;</code> (verifying its SHA256 digest, or streaming from your laptop if the host has no outbound download), generates a mode-<code>0600</code> cookie, binds Erlang distribution and EPMD to the host's private Tailscale or LAN IP rather than <code>0.0.0.0</code>, enables Linux user linger, starts the service, and registers the host in <code>~/.config/minga/servers.exs</code>.</p>
+              </div>
+            </li>
+            <li class="step-item">
+              <span class="step-badge">02</span>
+              <div>
+                <h3>Check status and connect</h3>
+                <p>Verify the remote version, compatibility, and active task count, then attach or stay in your local editor:</p>
+                <div class="code-card is-frappe">
+                  <div class="code-header">
+                    <span>Terminal</span>
+                    <button type="button" class="copy-btn" data-copy-target="gs-remote-status">Copy</button>
+                  </div>
+                  <pre><code id="gs-remote-status">minga remote status devbox
+minga attach ssh://devbox/work/app</code></pre>
+                </div>
+                <p><code>minga attach</code> opens a session anchored on the remote host (this attach flow works in today's build once the daemon is running). From a local editor session, Linux-capable subagent worktrees offload to the connected worker automatically, and <kbd>SPC a h</kbd> opens <code>*minga-hosts*</code> to inspect connected hosts.</p>
+              </div>
+            </li>
+            <li class="step-item">
+              <span class="step-badge">03</span>
+              <div>
+                <h3>Upgrade without killing active work</h3>
+                <p>When you update Minga locally, upgrade the remote worker cleanly:</p>
+                <div class="code-card is-frappe">
+                  <div class="code-header">
+                    <span>Terminal</span>
+                    <button type="button" class="copy-btn" data-copy-target="gs-remote-upgrade">Copy</button>
+                  </div>
+                  <pre><code id="gs-remote-upgrade">minga remote upgrade devbox</code></pre>
+                </div>
+                <p>The daemon stages the new release in a fresh versioned directory, enters drain mode so new tasks wait while active turns finish their current tool round, and restarts on the new version. Use <code>minga remote logs devbox</code>, <code>minga remote restart devbox</code>, and <code>minga remote stop devbox</code> to tail logs or manage the service.</p>
+              </div>
+            </li>
+          </ol>
+        </section>
+
         <section class="essay-section" id="next">
           <h2>Where next</h2>
           <ul>
             <li><a href="/learn/"><strong>Learn.</strong></a> Hands-on lessons that pick up where this page ends.</li>
             <li><a href="/extending"><strong>Extending.</strong></a> Change how Minga behaves with one line of config, and write a package when you need more.</li>
-            <li><a href="/docs/remote_agents.html"><strong>Remote agents.</strong></a> Keep agents running on another machine and attach to them from your laptop.</li>
+            <li><a href="/docs/remote_agents.html"><strong>Remote agents.</strong></a> Keep agents running on another machine, configure private-network distribution, and attach from your laptop.</li>
           </ul>
         </section>
 

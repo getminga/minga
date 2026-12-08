@@ -5085,14 +5085,34 @@ html.labs-pending:not(.labs-failed) .el-lab:not(.lab-failed) .builder-controls {
   border: 1px dashed var(--accent-border);
 }
 
-.planned-block > ol {
+.planned-block > h3 {
+  margin: 1.5rem 0 0.55rem;
+}
+
+.planned-block > h3:first-of-type {
+  margin-top: 0.75rem;
+}
+
+.planned-block > ol:not(.step-list),
+.planned-block > ul:not(.spec-ledger):not(.step-list) {
   margin: 0.75rem 0 1.25rem;
   padding-left: 1.25rem;
   color: var(--text-secondary);
 }
 
-.planned-block > ol > li {
+.planned-block > ol:not(.step-list) > li,
+.planned-block > ul:not(.spec-ledger):not(.step-list) > li {
   margin-bottom: 0.55rem;
+}
+
+.planned-block > .away-figure {
+  margin: 1.25rem 0 1.35rem;
+}
+
+@media (max-width: 680px) {
+  .planned-block {
+    padding: 1.15rem 1rem 1rem;
+  }
 }
 
 /* Responsive breakpoints for new interactive story islands */
