@@ -2071,7 +2071,9 @@ defmodule MingaEditor.Renderer.ServerTest do
       end)
 
     assert Enum.map(rows, & &1.text) == expected_text
-    assert {:patch, _, _, added, removed} = Authorship.update(previous, frame.gutter.authorship)
+
+    assert {:patch, _, _, added, removed, _labels_update} =
+             Authorship.update(previous, frame.gutter.authorship)
 
     applied =
       previous

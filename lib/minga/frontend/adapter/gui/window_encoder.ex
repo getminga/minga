@@ -122,6 +122,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   @section_wc_review_source 0x0F
   @section_wc_review_frame 0x10
   @section_wc_minga_cursor 0x11
+  @section_wc_minga_cursors 0x12
 
   @section_gutter_window 0x01
   @section_gutter_config 0x02
@@ -135,6 +136,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   @section_gutter_diagnostic_overview 0x0A
   @section_gutter_diagnostic_overview_marks 0x0B
   @section_gutter_review_marks 0x0C
+  @section_gutter_authorship_labels 0x0D
   # A mark is line(4) + severity(1); a chunk holds as many as fit after its u16 count.
   @overview_marks_per_chunk div(65_535 - 2, 5)
   @authored_regions_per_section div(65_535 - 2, 21)
@@ -800,28 +802,58 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     file_identity_sections(window, update, command) ++
       review_source_sections(window.review_source, update, command) ++
       review_frame_sections(window.review_frame, update, command) ++
-      minga_cursor_sections(window.minga_cursor, update, command)
+      minga_cursor_sections(effective_minga_cursors(window), update, command)
   end
 
-  @spec minga_cursor_sections(RenderWindow.minga_cursor() | nil, file_identity_update(), atom()) ::
+  @spec effective_minga_cursors(RenderWindow.t()) :: [RenderWindow.minga_cursor()]
+  defp effective_minga_cursors(%RenderWindow{minga_cursors: [_ | _] = cursors}), do: cursors
+  defp effective_minga_cursors(%RenderWindow{minga_cursor: %{} = cursor}), do: [cursor]
+  defp effective_minga_cursors(%RenderWindow{}), do: []
+
+  @spec minga_cursor_sections([RenderWindow.minga_cursor()], file_identity_update(), atom()) ::
           [binary()]
-  defp minga_cursor_sections(nil, :if_present, _command), do: []
+  defp minga_cursor_sections([], :if_present, _command), do: []
 
-  defp minga_cursor_sections(nil, :replace, command),
-    do: [encode_section(command, @section_wc_minga_cursor, <<0::64, 0::32, 0::32, 0::16, 0::16>>)]
+  defp minga_cursor_sections([], :replace, command),
+    do: [
+      encode_section(
+        command,
+        @section_wc_minga_cursor,
+        <<0::64, 0::32, 0::32, 0::16, 0::16, 0::16>>
+      )
+    ]
 
-  defp minga_cursor_sections(cursor, _update, command) do
-    payload =
-      command
-      |> Writer.new()
-      |> Writer.uint64(:minga_cursor_row, cursor.row_id)
-      |> Writer.uint32(:minga_cursor_column, cursor.column)
-      |> Writer.uint32(:minga_cursor_label_column, cursor.label_column)
-      |> Writer.string16(:minga_cursor_title, cursor.title)
-      |> Writer.string16(:minga_cursor_target, cursor.target)
-      |> Writer.finish()
+  defp minga_cursor_sections([primary | extra], _update, command) do
+    primary_section =
+      encode_section(command, @section_wc_minga_cursor, encode_minga_cursor(primary, command))
 
-    [encode_section(command, @section_wc_minga_cursor, payload)]
+    case extra do
+      [] ->
+        [primary_section]
+
+      _ ->
+        extra_payload =
+          command
+          |> Writer.new()
+          |> Writer.uint16(:minga_cursor_count, length(extra))
+          |> Writer.append(Enum.map(extra, &encode_minga_cursor(&1, command)))
+          |> Writer.finish()
+
+        [primary_section, encode_section(command, @section_wc_minga_cursors, extra_payload)]
+    end
+  end
+
+  @spec encode_minga_cursor(RenderWindow.minga_cursor(), atom()) :: binary()
+  defp encode_minga_cursor(cursor, command) do
+    command
+    |> Writer.new()
+    |> Writer.uint64(:minga_cursor_row, cursor.row_id)
+    |> Writer.uint32(:minga_cursor_column, cursor.column)
+    |> Writer.uint32(:minga_cursor_label_column, cursor.label_column)
+    |> Writer.string16(:minga_cursor_title, cursor.title)
+    |> Writer.string16(:minga_cursor_target, cursor.target)
+    |> Writer.string16(:minga_cursor_label, Map.get(cursor, :label, "Minga"))
+    |> Writer.finish()
   end
 
   @spec review_source_sections(RenderWindow.review_source() | nil, file_identity_update(), atom()) ::
@@ -1575,21 +1607,53 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   @spec authorship_sections(Authorship.update()) :: [binary()]
   defp authorship_sections(:absent), do: []
 
-  defp authorship_sections({:snapshot, revision, regions}) do
+  defp authorship_sections({:snapshot, revision, regions, unit_labels}) do
     [
       authorship_header(0, 0, revision)
-      | authored_region_sections(@section_gutter_authorship_added, regions)
+      | authored_region_sections(@section_gutter_authorship_added, regions) ++
+          authored_label_sections(unit_labels, false)
     ]
   end
 
   defp authorship_sections({:retain, revision}), do: [authorship_header(1, revision, revision)]
 
-  defp authorship_sections({:patch, base, revision, added, removed}) do
+  defp authorship_sections({:patch, base, revision, added, removed, labels_update}) do
+    labels =
+      case labels_update do
+        :retain -> []
+        {:replace, unit_labels} -> authored_label_sections(unit_labels, true)
+      end
+
     [
       authorship_header(2, base, revision)
       | authored_region_sections(@section_gutter_authorship_added, added) ++
-          authored_region_sections(@section_gutter_authorship_removed, removed)
+          authored_region_sections(@section_gutter_authorship_removed, removed) ++ labels
     ]
+  end
+
+  @spec authored_label_sections(Authorship.unit_labels(), boolean()) :: [binary()]
+  defp authored_label_sections(unit_labels, false) when map_size(unit_labels) == 0, do: []
+
+  defp authored_label_sections(unit_labels, _emit_empty?) do
+    entries =
+      unit_labels
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(fn {unit, label} ->
+        :gui_gutter
+        |> Writer.new()
+        |> Writer.uint64(:authored_label_unit, unit)
+        |> Writer.string16(:authored_label_text, label)
+        |> Writer.finish()
+      end)
+
+    payload =
+      :gui_gutter
+      |> Writer.new()
+      |> Writer.uint16(:authored_label_count, length(entries))
+      |> Writer.append(entries)
+      |> Writer.finish()
+
+    [encode_gutter_section(@section_gutter_authorship_labels, payload)]
   end
 
   @spec authorship_header(0..2, non_neg_integer(), pos_integer()) :: binary()

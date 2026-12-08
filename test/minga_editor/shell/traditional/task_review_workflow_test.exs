@@ -1428,4 +1428,55 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
       {:error, :not_pending} -> state
     end
   end
+
+  test "review header tracks whether multiple agents have pending changes in the workspace", %{
+    state: state,
+    buffer: buffer
+  } do
+    tasks =
+      MingaEditor.Agent.Tasks.new()
+      |> MingaEditor.Agent.Tasks.follow(self(), 1, session_id: @task, title: "Fix auth lookup")
+
+    state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+    change(buffer, @first, "one")
+    {single_state, _single_review, _, _} = open_review(state)
+
+    assert Enum.any?(TaskReviewWorkflow.frame_labels(single_state.workspace), fn {_win,
+                                                                                  {title, _, _}} ->
+             title == "*minga-review*  Review"
+           end)
+
+    single_ui = MingaEditor.RenderModel.UI.TaskReviewBuilder.build(single_state.workspace)
+    single_header = hd(single_ui.nodes)
+    assert Enum.map(single_header.fields, & &1.text) == ["*minga-review*", " · SPC a r"]
+
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(
+               buffer,
+               Buffer.version(buffer),
+               {2, 0},
+               5,
+               "THREE",
+               Minga.Buffer.EditSource.minga("other-task", "THREE")
+             )
+
+    multi_state =
+      single_state
+      |> TaskReviewWorkflow.source_changed(source_event(buffer))
+      |> settle()
+
+    assert Enum.any?(TaskReviewWorkflow.frame_labels(multi_state.workspace), fn {_win,
+                                                                                 {title, _, _}} ->
+             title == "*minga-review* · Fix auth lookup  Review"
+           end)
+
+    multi_ui = MingaEditor.RenderModel.UI.TaskReviewBuilder.build(multi_state.workspace)
+    multi_header = hd(multi_ui.nodes)
+
+    assert Enum.map(multi_header.fields, & &1.text) == [
+             "*minga-review*",
+             " · Fix auth lookup",
+             " · SPC a r"
+           ]
+  end
 end

@@ -11,11 +11,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias Minga.LSP.SyncServer
   alias Minga.Project.FileTree
   alias Minga.Mode.VisualState
+  alias Minga.RenderModel.AgentLabel
   alias Minga.RenderModel.UI.ActMenu, as: Model
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.PromptInput
+  alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Commands.AgentSubStates
@@ -717,14 +719,15 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp open_review(
          state,
          anchor,
-         file,
+         {_, buffer, _, _} = file,
          {:ok, target, scope, count, {extent, selection_extent, reversal}},
          continuation
        ) do
     # The target already owns the whole history decision. At a twist, its
     # several underlying units are one visible action and one receipt.
     count = if continuation == :notice, do: 1, else: count
-    {subject, changes} = review_subject(count)
+    owner_label = review_owner_label(state, buffer, scope)
+    {subject, changes} = review_subject(count, owner_label)
     selection? = not is_nil(selection_extent)
     section = if selection?, do: "This selection", else: "This change"
     title = review_title(subject, extent, selection_extent, count)
@@ -775,9 +778,42 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
-  @spec review_subject(pos_integer()) :: {String.t(), String.t()}
-  defp review_subject(1), do: {"Minga’s change", "change"}
-  defp review_subject(count), do: {"#{count} Minga changes", "#{count} changes"}
+  @spec review_owner_label(State.t(), pid(), UndoHistory.review_scope()) :: String.t() | nil
+  defp review_owner_label(state, buffer, {:minga, task_id}) when is_binary(task_id) do
+    if multiple_agents_in_buffer?(buffer) do
+      label =
+        state.agent_connection.tasks
+        |> Tasks.title_for(task_id)
+        |> AgentLabel.short()
+
+      if label == "Minga", do: nil, else: label
+    end
+  end
+
+  defp review_owner_label(_state, _buffer, _scope), do: nil
+
+  @spec multiple_agents_in_buffer?(pid()) :: boolean()
+  defp multiple_agents_in_buffer?(buffer) do
+    %{minga_cursors: cursors, pending_task_ids: pending_ids} =
+      Buffer.render_snapshot(buffer, 0, 0)
+
+    distinct =
+      Enum.reduce(cursors, MapSet.new(pending_ids), fn {id, _pos}, acc ->
+        MapSet.put(acc, id)
+      end)
+
+    MapSet.size(distinct) >= 2
+  catch
+    :exit, _gone -> false
+  end
+
+  @spec review_subject(pos_integer(), String.t() | nil) :: {String.t(), String.t()}
+  defp review_subject(1, nil), do: {"Minga’s change", "change"}
+  defp review_subject(count, nil), do: {"#{count} Minga changes", "#{count} changes"}
+  defp review_subject(1, label), do: {"Minga · #{label}", "change"}
+
+  defp review_subject(count, label),
+    do: {"Minga · #{label} · #{count} changes", "#{count} changes"}
 
   @spec review_size(ReviewRibbon.extent()) :: String.t()
   defp review_size({:lines, 1}), do: " · 1 line"

@@ -398,6 +398,16 @@ func MergeWindowDelta(window, delta protocol.WindowContent) protocol.WindowConte
 	if delta.MingaCursorSet {
 		window.MingaCursor = delta.MingaCursor
 		window.MingaCursorSet = true
+		if delta.MingaCursor == (generated.PaneMingaCursor{}) {
+			window.MingaCursors = nil
+			window.MingaCursorsSet = false
+		} else if len(delta.MingaCursors) > 0 {
+			window.MingaCursors = delta.MingaCursors
+			window.MingaCursorsSet = true
+		} else {
+			window.MingaCursors = []generated.PaneMingaCursor{delta.MingaCursor}
+			window.MingaCursorsSet = true
+		}
 	}
 	rowsChanged := delta.Rows != nil || delta.RowSplicesSet
 	if !rowsChanged {

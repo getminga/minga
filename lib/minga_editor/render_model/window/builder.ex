@@ -41,6 +41,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
   alias MingaEditor.Renderer.Composition
   alias MingaEditor.Renderer.Context
   alias MingaEditor.Renderer.RenderWindow, as: RendererWindow
+  alias Minga.RenderModel.AgentLabel
   alias Minga.RenderModel.Window, as: RenderWindow
   alias Minga.RenderModel.Window.ContentDigest
   alias MingaEditor.RenderModel.Window.BuildResult
@@ -449,13 +450,16 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         }
       )
 
+    minga_cursors = minga_cursors(state, scroll, resident_build_state, resident_entries)
+
     render_window = %RenderWindow{
       window_id: win_id,
       text_presentation_id: text_presentation.presentation_id,
       content_kind: content_kind,
       accessibility_label: accessibility_label(snapshot),
       file_identity: file_identity(state, buffer, scroll, win_id),
-      minga_cursor: minga_cursor(state, scroll, resident_build_state, resident_entries),
+      minga_cursor: List.first(minga_cursors),
+      minga_cursors: minga_cursors,
       review_source:
         TaskReviewWorkflow.source_header(state.workspace.review_source, win_id, buffer, snapshot),
       review_frame:
@@ -477,20 +481,21 @@ defmodule MingaEditor.RenderModel.Window.Builder do
       annotations: annotations,
       gutter:
         build_gutter(
+          state,
           scroll,
           ctx,
           content_kind,
           resident_entries,
           row_store_mode,
           state.frame_seq,
-          authorship_entries,
-          review_marks(
-            state.workspace.review_projection,
-            scroll,
-            ctx,
-            row_store_mode,
-            {resident_entries, retain_ctx}
-          )
+          {authorship_entries,
+           review_marks(
+             state.workspace.review_projection,
+             scroll,
+             ctx,
+             row_store_mode,
+             {resident_entries, retain_ctx}
+           )}
         ),
       cursorline:
         build_cursorline(content_row, display_cursor_row, is_active, cursor_on_screen?, ctx),
@@ -794,34 +799,52 @@ defmodule MingaEditor.RenderModel.Window.Builder do
 
   defp resident_cursor(nil, _wrapped?, _position, _display_col), do: nil
 
-  @spec minga_cursor(state(), WindowScroll.t(), ResidentBuild.t() | nil, [visual_row_entry()]) ::
-          RenderWindow.minga_cursor() | nil
-  defp minga_cursor(
+  @spec minga_cursors(state(), WindowScroll.t(), ResidentBuild.t() | nil, [visual_row_entry()]) ::
+          [RenderWindow.minga_cursor()]
+  defp minga_cursors(
          state,
-         %{snapshot: %{minga_cursor: {id, {line, byte}}, line_count: count}} = scroll,
+         %{snapshot: %{line_count: count} = snapshot} = scroll,
          resident,
          rows
-       )
-       when line < count do
-    with {:ok, title} <- Map.fetch(state.intent.frame.minga_tasks, id),
-         {%VisualRow{row: %Row{row_type: type} = row} = entry, col} <-
-           minga_cursor_row(resident, rows, line, byte, wrapped_coordinates?(scroll)),
-         :ok <- minga_cursor_source(entry, type, line, byte) do
+       ) do
+    cursors = snapshot_minga_cursors(snapshot)
+    multi_agent? = multi_agent_buffer?(snapshot, cursors)
+
+    for {id, {line, byte}} <- cursors,
+        line < count,
+        {:ok, title} <- [Map.fetch(state.intent.frame.minga_tasks, id)],
+        {%VisualRow{row: %Row{row_type: type} = row} = entry, col} <-
+          [minga_cursor_row(resident, rows, line, byte, wrapped_coordinates?(scroll))],
+        :ok <- [minga_cursor_source(entry, type, line, byte)] do
       {:buffer, buffer} = scroll.window.content
 
       %{
         row_id: row.row_id,
         column: col,
         label_column: max(entry.row_width, col) + 1,
+        label: AgentLabel.display_label(title, multi_agent?),
         title: title,
         target: "open_minga_cursor:#{scroll.window.id}:#{:erlang.pid_to_list(buffer)}:#{id}"
       }
-    else
-      _absent -> nil
     end
   end
 
-  defp minga_cursor(_state, _scroll, _resident, _rows), do: nil
+  @spec snapshot_minga_cursors(map()) :: [{String.t(), {non_neg_integer(), non_neg_integer()}}]
+  defp snapshot_minga_cursors(%{minga_cursors: [_ | _] = cursors}), do: cursors
+  defp snapshot_minga_cursors(%{minga_cursor: {_, _} = cursor}), do: [cursor]
+  defp snapshot_minga_cursors(_snapshot), do: []
+
+  @spec multi_agent_buffer?(map(), [{String.t(), term()}]) :: boolean()
+  defp multi_agent_buffer?(snapshot, cursors) do
+    pending_ids = Map.get(snapshot, :pending_task_ids, [])
+
+    distinct =
+      Enum.reduce(cursors, MapSet.new(pending_ids), fn {id, _pos}, acc ->
+        MapSet.put(acc, id)
+      end)
+
+    MapSet.size(distinct) >= 2
+  end
 
   @spec minga_cursor_row(
           ResidentBuild.t() | nil,
@@ -3817,24 +3840,24 @@ defmodule MingaEditor.RenderModel.Window.Builder do
   # ── Gutter ─────────────────────────────────────────────────────────────
 
   @spec build_gutter(
+          state(),
           WindowScroll.t(),
           Context.t(),
           RenderWindow.content_kind(),
           [visual_row_entry()],
           :windowed | {:resident, non_neg_integer()},
           non_neg_integer() | nil,
-          [visual_row_entry()],
-          %{optional(Row.row_id()) => :added | :removed}
+          {[visual_row_entry()], %{optional(Row.row_id()) => :added | :removed}}
         ) :: Gutter.t() | nil
   defp build_gutter(
+         state,
          %WindowScroll{} = scroll,
          %Context{} = ctx,
          content_kind,
          visual_entries,
          row_store_mode,
          frame_seq,
-         authorship_entries,
-         review_marks
+         {authorship_entries, review_marks}
        )
        when content_kind in [:buffer, :agent_chat] do
     %WindowScroll{
@@ -3873,19 +3896,26 @@ defmodule MingaEditor.RenderModel.Window.Builder do
       entries: build_gutter_entries(scroll, ctx, line_count, visual_entries, row_store_mode),
       review_marks: review_marks,
       authorship:
-        gutter_authorship(scroll, content_kind, authorship_entries, row_store_mode, frame_seq)
+        gutter_authorship(
+          state,
+          scroll,
+          content_kind,
+          authorship_entries,
+          row_store_mode,
+          frame_seq
+        )
     }
   end
 
   defp build_gutter(
+         _state,
          _scroll,
          _ctx,
          _content_kind,
          _visual_entries,
          _mode,
          _frame_seq,
-         _authorship_entries,
-         _review_marks
+         _authorship_and_marks
        ),
        do: nil
 
@@ -3984,6 +4014,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
   defp diagnostic_overview(_diagnostics, _content_kind), do: nil
 
   @spec gutter_authorship(
+          state(),
           WindowScroll.t(),
           RenderWindow.content_kind(),
           [visual_row_entry()],
@@ -3992,12 +4023,14 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         ) ::
           Authorship.t() | nil
   defp gutter_authorship(
+         state,
          %WindowScroll{
            window: %{
              render_cache: %{review_lease: {_, version, _} = lease} = cache,
              source_authorship: %SourceAuthorship{lease: lease, sequence: sequence} = source
            },
-           snapshot: %{version: version, change_sequence: sequence, line_count: line_count}
+           snapshot:
+             %{version: version, change_sequence: sequence, line_count: line_count} = snapshot
          },
          :buffer,
          visual_entries,
@@ -4007,44 +4040,73 @@ defmodule MingaEditor.RenderModel.Window.Builder do
     ranges = authorship_ranges(row_store_mode, visual_entries, line_count)
     coverage = if match?({:resident, _}, row_store_mode), do: :resident, else: :windowed
 
-    case {cache.gutter_authorship, cache.pending_review_damage, coverage} do
-      {%Authorship{lease: ^lease, ranges: ^ranges, coverage: ^coverage} = authorship, damage, _}
-      when damage != :reset_required ->
-        authorship
+    authorship =
+      case {cache.gutter_authorship, cache.pending_review_damage, coverage} do
+        {%Authorship{lease: ^lease, ranges: ^ranges, coverage: ^coverage} = existing, damage, _}
+        when damage != :reset_required ->
+          existing
 
-      {%Authorship{lease: base, coverage: :resident} = previous, {:since, base, semantic},
-       :resident} ->
-        deltas = cache.pending_edit_deltas
-        damage = ReviewDamage.merge_ranges(semantic, ReviewDamage.topology_ranges(deltas))
+        {%Authorship{lease: base, coverage: :resident} = previous, {:since, base, semantic},
+         :resident} ->
+          deltas = cache.pending_edit_deltas
+          damage = ReviewDamage.merge_ranges(semantic, ReviewDamage.topology_ranges(deltas))
 
-        Authorship.patch(
-          previous,
-          {gutter_revision(frame_seq), lease, ranges},
-          damage,
-          source.index,
-          deltas
-        )
+          Authorship.patch(
+            previous,
+            {gutter_revision(frame_seq), lease, ranges},
+            damage,
+            source.index,
+            deltas
+          )
 
-      {%Authorship{lease: ^lease, coverage: :windowed} = previous, damage, :windowed}
-      when damage != :reset_required ->
-        reuse_windowed_authorship(previous, source, ranges, frame_seq)
+        {%Authorship{lease: ^lease, coverage: :windowed} = previous, damage, :windowed}
+        when damage != :reset_required ->
+          reuse_windowed_authorship(previous, source, ranges, frame_seq)
 
-      {_, _, :windowed} ->
-        {covered, regions} = gutter_repairs(source, ranges)
-        Authorship.new(gutter_revision(frame_seq), lease, covered, regions, :windowed)
+        {_, _, :windowed} ->
+          {covered, regions} = gutter_repairs(source, ranges)
+          Authorship.new(gutter_revision(frame_seq), lease, covered, regions, :windowed)
 
-      _reset ->
-        Authorship.from_index(
-          gutter_revision(frame_seq),
-          lease,
-          ranges,
-          source.index,
-          coverage
-        )
+        _reset ->
+          Authorship.from_index(
+            gutter_revision(frame_seq),
+            lease,
+            ranges,
+            source.index,
+            coverage
+          )
+      end
+
+    unit_labels = authorship_unit_labels(state, snapshot, source, authorship)
+    Authorship.with_unit_labels(authorship, unit_labels, gutter_revision(frame_seq))
+  end
+
+  defp gutter_authorship(_state, _scroll, _content_kind, _visual_entries, _mode, _frame_seq),
+    do: nil
+
+  @spec authorship_unit_labels(state(), map(), SourceAuthorship.t(), Authorship.t()) ::
+          Authorship.unit_labels()
+  defp authorship_unit_labels(state, snapshot, source, authorship) do
+    if multi_agent_buffer?(snapshot, snapshot_minga_cursors(snapshot)) do
+      task_titles = state.intent.frame.task_titles
+
+      for region <- Authorship.regions(authorship),
+          unit = authored_region_unit(region),
+          unit != nil,
+          task_id = Map.get(source.unit_tasks, unit),
+          is_binary(task_id),
+          into: %{} do
+        {unit, AgentLabel.short(Map.get(task_titles, task_id))}
+      end
+    else
+      %{}
     end
   end
 
-  defp gutter_authorship(_scroll, _content_kind, _visual_entries, _mode, _frame_seq), do: nil
+  @spec authored_region_unit(Authorship.region()) :: pos_integer() | nil
+  defp authored_region_unit({:text, unit, _anchor, _last}), do: unit
+  defp authored_region_unit({:gap, unit, _anchor}), do: unit
+  defp authored_region_unit(_strand), do: nil
 
   # Like the text presentation, an authored projection belongs to one renderer submission.
   @spec gutter_revision(non_neg_integer() | nil) :: pos_integer()

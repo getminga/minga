@@ -7,7 +7,10 @@ defmodule Minga.RenderModel.Window.Gutter.Authorship do
   alias Minga.RenderModel.Window.Gutter.AuthorshipIndex
 
   @enforce_keys [:revision, :lease, :ranges, :coverage, :index]
-  defstruct @enforce_keys ++ [change: nil]
+  defstruct @enforce_keys ++ [change: nil, unit_labels: %{}]
+
+  @type unit_labels :: %{pos_integer() => String.t()}
+  @type labels_update :: :retain | {:replace, unit_labels()}
 
   @type t :: %__MODULE__{
           revision: pos_integer(),
@@ -15,15 +18,16 @@ defmodule Minga.RenderModel.Window.Gutter.Authorship do
           ranges: [RendererConsume.line_range()],
           coverage: :resident | :windowed,
           index: AuthorshipIndex.t(),
-          change: {pos_integer(), [region()], [region()]} | nil
+          change: {pos_integer(), [region()], [region()]} | nil,
+          unit_labels: unit_labels()
         }
 
   @type region :: RendererConsume.review_region()
   @type update ::
           :absent
-          | {:snapshot, pos_integer(), [region()]}
+          | {:snapshot, pos_integer(), [region()], unit_labels()}
           | {:retain, pos_integer()}
-          | {:patch, pos_integer(), pos_integer(), [region()], [region()]}
+          | {:patch, pos_integer(), pos_integer(), [region()], [region()], labels_update()}
 
   @doc "Seeds a gutter projection from one exact buffer observation."
   @spec new(
@@ -121,21 +125,48 @@ defmodule Minga.RenderModel.Window.Gutter.Authorship do
   @spec regions(t()) :: [region()]
   def regions(%__MODULE__{index: index}), do: AuthorshipIndex.all(index)
 
+  @doc "Attaches BEAM-computed per-unit twist goal labels, bumping the revision when labels change without a region diff."
+  @spec with_unit_labels(t(), unit_labels(), pos_integer()) :: t()
+  def with_unit_labels(%__MODULE__{unit_labels: labels} = authorship, labels, _revision),
+    do: authorship
+
+  def with_unit_labels(%__MODULE__{revision: revision} = authorship, unit_labels, revision),
+    do: %{authorship | unit_labels: unit_labels}
+
+  def with_unit_labels(%__MODULE__{revision: prev_revision} = authorship, unit_labels, revision) do
+    %{
+      authorship
+      | revision: revision,
+        change: {prev_revision, [], []},
+        unit_labels: unit_labels
+    }
+  end
+
   @doc "Builds the exact change to apply against the previous committed authored gutter."
   @spec update(t() | nil, t() | nil) :: update()
   def update(_previous, nil), do: :absent
 
-  def update(nil, %__MODULE__{revision: revision} = current),
-    do: {:snapshot, revision, regions(current)}
-
-  def update(%__MODULE__{revision: revision}, %__MODULE__{revision: revision}),
-    do: {:retain, revision}
+  def update(nil, %__MODULE__{revision: revision, unit_labels: unit_labels} = current),
+    do: {:snapshot, revision, regions(current), unit_labels}
 
   def update(
-        %__MODULE__{revision: base, lease: {buffer, _, _}},
-        %__MODULE__{revision: revision, lease: {buffer, _, _}, change: {base, added, removed}}
+        %__MODULE__{revision: revision, unit_labels: unit_labels},
+        %__MODULE__{revision: revision, unit_labels: unit_labels}
       ),
-      do: {:patch, base, revision, added, removed}
+      do: {:retain, revision}
+
+  def update(
+        %__MODULE__{revision: base, lease: {buffer, _, _}, unit_labels: prev_labels},
+        %__MODULE__{
+          revision: revision,
+          lease: {buffer, _, _},
+          change: {base, added, removed},
+          unit_labels: curr_labels
+        }
+      ) do
+    labels_update = if prev_labels == curr_labels, do: :retain, else: {:replace, curr_labels}
+    {:patch, base, revision, added, removed, labels_update}
+  end
 
   def update(%__MODULE__{}, %__MODULE__{} = current), do: update(nil, current)
 end

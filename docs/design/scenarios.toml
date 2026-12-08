@@ -306,6 +306,25 @@ exits = [
 notes = "Same resting view as edit.plain with Minga's twist, edit cursor chip and modeline segments. The chip is anchored at the most recent real Minga edit and opens that task's conversation. The change position is shown only inside a real pending source change, and progress only after the exact remembered task reports a plan. More inspects the full facts at compact widths."
 
 [[scenario]]
+id = "edit.working.parallel"
+journey = "edit"
+title = "Two agents working in the same file"
+surfaces = ["title_bar", "editor", "gutter", "modeline"]
+states = ["working", "needs_you"]
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "V41Edit.dc.html", tui = "V41TuiEdit.dc.html" }
+home = true
+reached_by = "two or more agents are active or have pending edits in the same buffer"
+exits = [
+  { key = "SPC a v", click = "Minga cursor chip", to = "minga.conversation" },
+  { key = "SPC a r", click = "mode pill › Agent › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
+  { key = "]h", click = "twist head", to = "minga.review.in_file" },
+  { key = "g.", click = "right-click a Minga twist head", to = "minga.act_menu" },
+]
+notes = "When two or more agents are active or have pending edits in the same buffer, each agent's cursor chip displays its short goal label in the minga colour role instead of repeating Minga, and hovering or clicking a twist head identifies the owning agent's goal."
+
+[[scenario]]
 id = "edit.modeline.essential"
 journey = "edit"
 title = "Working with a full modeline and a duplicate filename"

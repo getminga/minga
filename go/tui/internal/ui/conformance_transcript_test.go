@@ -116,6 +116,7 @@ type conformanceExpect struct {
 		RowID       string `json:"row_id"`
 		Column      uint32 `json:"column"`
 		LabelColumn uint32 `json:"label_column"`
+		Label       string `json:"label"`
 		Title       string `json:"title"`
 		Target      string `json:"target"`
 	} `json:"minga_cursor"`
@@ -691,7 +692,8 @@ func assertConformanceFrame(t *testing.T, model *Model, i int, step conformanceS
 	if want := expect.MingaCursor; want != nil {
 		got := window.MingaCursor
 		if strconv.FormatUint(got.RowID, 10) != want.RowID || got.Column != want.Column ||
-			got.LabelColumn != want.LabelColumn || got.Title != want.Title || got.Target != want.Target {
+			got.LabelColumn != want.LabelColumn || got.Title != want.Title || got.Target != want.Target ||
+			(want.Label != "" && got.Label != want.Label) {
 			t.Fatalf("step %d (%s): Minga cursor = %+v, want %+v", i, step.Note, got, *want)
 		}
 	}

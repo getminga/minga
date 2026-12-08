@@ -1555,8 +1555,19 @@ defmodule Minga.Test.HeadlessPort do
   defp decode_delta_section(0x09, <<row::16, r::8, g::8, b::8>>, result, _row_cache),
     do: Map.put(result, :cursorline, %{row: row, bg_rgb: r <<< 16 ||| g <<< 8 ||| b})
 
-  defp decode_delta_section(0x11, payload, result, _row_cache),
-    do: Map.put(result, :minga_cursor, GUIWindowDecoder.decode_minga_cursor(payload))
+  defp decode_delta_section(0x11, payload, result, _row_cache) do
+    cursor = GUIWindowDecoder.decode_minga_cursor(payload)
+    cursors = if cursor, do: [cursor | Map.get(result, :minga_cursors, [])], else: []
+
+    result
+    |> Map.put(:minga_cursor, cursor)
+    |> Map.put(:minga_cursors, cursors)
+  end
+
+  defp decode_delta_section(0x12, payload, result, _row_cache) do
+    extra = GUIWindowDecoder.decode_minga_cursors(payload)
+    Map.put(result, :minga_cursors, Map.get(result, :minga_cursors, []) ++ extra)
+  end
 
   defp decode_delta_section(_section_id, _payload, result, _row_cache), do: result
 

@@ -112,6 +112,7 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 	hoverWidth := 0
 	hoverFallbackWidth := 0
 	hoverCue := false
+	twistCue := ""
 	if message == "" {
 		if index, cue := m.modelineHoverCue(status); cue != "" {
 			hovered = index
@@ -121,6 +122,9 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 			if status.ModelineInspectionKey != "" {
 				hoverFallbackWidth = ansi.StringWidth(status.ModelineInspectionKey) + 2*echoGap
 			}
+		} else if m.twistHover.valid && m.twistHover.text != "" && !m.pickerVisible() && !m.whichKeyVisible() && m.actMenu().Visible == 0 {
+			twistCue = sanitizeTerminalText(m.twistHover.text)
+			message = surface.Foreground(m.palette().ChromeText()).Render(twistCue)
 		}
 	}
 	// showcmd: echo the pending key sequence as a dim segment at the head of the right cluster so every keypress is acknowledged instantly (issue #2666).
@@ -190,6 +194,12 @@ func (m Model) renderStatusSegments(status protocol.StatusBar) string {
 			}
 			if ansi.StringWidth(cue) <= room {
 				message = surface.Foreground(m.palette().ChromeText()).Render(cue)
+			}
+		} else if twistCue != "" {
+			if room > 0 {
+				message = surface.Foreground(m.palette().ChromeText()).Render(ansi.TruncateWc(twistCue, room, "…"))
+			} else {
+				message = ""
 			}
 		} else {
 			message = m.fitStatusNotice(status, room)

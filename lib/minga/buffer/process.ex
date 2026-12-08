@@ -2117,6 +2117,12 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:minga_changes, task_id})
   end
 
+  @doc "Returns distinct task IDs with pending unreviewed changes in this buffer."
+  @spec pending_task_ids(GenServer.server()) :: [Author.id()]
+  def pending_task_ids(server) do
+    GenServer.call(server, :pending_task_ids)
+  end
+
   @doc "Reads individual and aggregate review offers with positions from one buffer observation."
   @spec task_review_entries(GenServer.server(), Author.id()) :: task_review_offer()
   def task_review_entries(server, task_id) when is_binary(task_id) do
@@ -3657,6 +3663,11 @@ defmodule Minga.Buffer.Process do
 
     version = BufState.version(state)
 
+    unit_tasks =
+      if observation == :retain,
+        do: :retain,
+        else: UndoHistory.review_unit_tasks(state.undo_history)
+
     result = %RendererConsume{
       version: version,
       line_count: Document.line_count(state.document),
@@ -3665,7 +3676,8 @@ defmodule Minga.Buffer.Process do
       snapshot: renderer_changed_snapshot(state, changes, prior_affected_ranges),
       review_lease: lease,
       review_damage: review_damage,
-      review_observation: observation
+      review_observation: observation,
+      review_unit_tasks: unit_tasks
     }
 
     {:reply, result, state}
@@ -4277,6 +4289,10 @@ defmodule Minga.Buffer.Process do
       end
 
     {:reply, changes, state}
+  end
+
+  def handle_call(:pending_task_ids, _from, state) do
+    {:reply, UndoHistory.pending_task_ids(state.undo_history), state}
   end
 
   def handle_call({:task_review_entries, task_id}, _from, state) do
@@ -9793,6 +9809,10 @@ defmodule Minga.Buffer.Process do
   defp visible_minga_cursor(%{minga_cursors: [{id, position, _} | _]}), do: {id, position}
   defp visible_minga_cursor(_state), do: nil
 
+  @spec visible_minga_cursors(state()) :: [{Author.id(), Document.position()}]
+  defp visible_minga_cursors(%{minga_cursors: cursors}),
+    do: for({id, position, _} <- cursors, do: {id, position})
+
   @spec adjust_local_marks(state(), [LocalMarks.change()]) :: state()
   defp adjust_local_marks(state, []), do: state
 
@@ -9950,6 +9970,8 @@ defmodule Minga.Buffer.Process do
       version: BufState.version(state),
       review_revision: UndoHistory.review_revision(state.undo_history),
       minga_cursor: visible_minga_cursor(state),
+      minga_cursors: visible_minga_cursors(state),
+      pending_task_ids: UndoHistory.pending_task_ids(state.undo_history),
       options: resolved_buffer_local_options(state),
       decorations: state.decorations,
       change_sequence: ChangeLog.sequence(state.change_log),

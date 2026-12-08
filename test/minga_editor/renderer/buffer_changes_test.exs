@@ -278,6 +278,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :shell_state,
                :sidebar_registry,
                :status_bar_data,
+               :task_titles,
                :tasks_drawer,
                :terminal_viewport,
                :theme,

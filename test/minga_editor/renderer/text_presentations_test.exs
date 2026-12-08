@@ -258,7 +258,7 @@ defmodule MingaEditor.Renderer.TextPresentationsTest do
     next = {self(), 2, {6, 0}}
     gutter = Authorship.new(10, first, [{0, 0}], [{:text, 1, {0, 0}, 0}], :resident)
     changed = Authorship.patch(gutter, {11, next, [{0, 0}]}, [], gutter.index, [])
-    assert Authorship.update(gutter, changed) == {:patch, 10, 11, [], []}
+    assert Authorship.update(gutter, changed) == {:patch, 10, 11, [], [], :retain}
 
     frame = fn authorship ->
       cache = WindowCache.put_gutter_authorship(%WindowCache{}, authorship)

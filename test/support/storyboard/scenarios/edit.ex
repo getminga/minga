@@ -133,6 +133,61 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
           )
         ]
       ),
+      Entry.built("edit.working.parallel",
+        start: [
+          rendering: :enabled,
+          minga: {:thinking, :in_file},
+          tasks: [{"Add tests for the usage-limit classifier", :needs_you}],
+          review_task: [id: "limits", title: "Update the usage limit"],
+          extra_review_tasks: [[id: "retry", title: "Add retry handling"]],
+          review_edits: [
+            Session.fixture_edit(
+              @search,
+              376,
+              ~S'"#{label} exited with code #{status}"',
+              ~S'"#{label} failed with exit code #{status}"',
+              EditSource.minga("limits", "exit-status")
+            ),
+            Session.fixture_edit(
+              @search,
+              380,
+              ~S'"#{label} timed out"' <> "}",
+              ~S'"#{label} timed out after #{div(@search_timeout_ms, 1000)} s"' <> "}",
+              EditSource.minga("retry", "guard")
+            )
+          ],
+          modeline_context: [
+            companion:
+              {"lib/ledger/search/companion.ex", "defmodule Ledger.Search.Companion do\nend\n"},
+            todos: [
+              %TodoItem{id: "1", description: "Inspect retry handling", status: :done},
+              %TodoItem{
+                id: "2",
+                description: "Update search error messages",
+                status: :in_progress
+              },
+              %TodoItem{id: "3", description: "Run the tests", status: :pending}
+            ]
+          ]
+        ],
+        reach: "esc 3 7 7 G 0 2 7 l z z",
+        recognize: &parallel_working?/1,
+        checks: [
+          Check.new(
+            "the editor keeps the keyboard while parallel agents work",
+            &assert_focus(&1, :editor)
+          ),
+          Check.new("each cursor chip shows its owning agent short goal label", fn model ->
+            labels =
+              model.window.minga_cursors
+              |> Enum.map(& &1.label)
+              |> Enum.sort()
+
+            assert labels == ["Add retry handling", "Update the usage limit"]
+            model
+          end)
+        ]
+      ),
       Entry.built("edit.working",
         start: [
           rendering: :enabled,
@@ -409,6 +464,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
         _other -> false
       end)
   end
+
+  @spec parallel_working?(Model.t()) :: boolean()
+  defp parallel_working?(%Model{window: %{minga_cursors: [_first, _second | _]}} = model),
+    do: working?(model)
+
+  defp parallel_working?(%Model{}), do: false
 
   @spec working?(Model.t()) :: boolean()
   defp working?(%Model{} = model) do

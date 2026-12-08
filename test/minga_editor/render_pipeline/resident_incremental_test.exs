@@ -1099,7 +1099,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       kept = [{:kept, {40, 0}, 40}, {:kept, {220, 0}, 220}]
       assert Authorship.regions(latest.gutter.authorship) == kept
 
-      assert {:patch, _, _, ^kept, ^before} =
+      assert {:patch, _, _, ^kept, ^before, :retain} =
                Authorship.update(initial.gutter.authorship, latest.gutter.authorship)
 
       refute Enum.any?(calls.messages, &match?({:render_review_regions, _, _}, &1))
@@ -1124,7 +1124,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
 
       refute Enum.any?(calls.messages, &match?({:render_review_regions, _, _}, &1))
 
-      assert {:patch, _, _, added, [{:text, ^near, {40, 0}, 40}]} =
+      assert {:patch, _, _, added, [{:text, ^near, {40, 0}, 40}], :retain} =
                Authorship.update(initial.gutter.authorship, latest.gutter.authorship)
 
       assert MapSet.new(added) == MapSet.new([{:you, {40, 0}, 40}, {:text, near, {40, 1}, 40}])
@@ -1151,7 +1151,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       current = [{:you, {10, 0}, 10}, {:kept, {41, 0}, 41}, {:text, far, {221, 0}, 221}]
       assert Authorship.regions(latest.gutter.authorship) == current
 
-      assert {:patch, _, _, added, ^before} =
+      assert {:patch, _, _, added, ^before, :retain} =
                Authorship.update(initial.gutter.authorship, latest.gutter.authorship)
 
       assert MapSet.new(added) == MapSet.new(current)

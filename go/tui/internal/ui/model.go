@@ -153,6 +153,7 @@ type Model struct {
 	resyncPending bool
 	// A hover names a fact from the flushed view, not a slot in the next model.
 	modelineHover modelineHover
+	twistHover    twistHover
 	// lastFrameOutcome is set by the production transaction gate itself. Corpus
 	// tests observe it after submission; they never infer or pre-populate status.
 	lastFrameOutcome renderframe.Outcome
@@ -418,6 +419,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.modelineHover = modelineHover{}
+		m.twistHover = twistHover{}
 		m.modelineHitRevision++
 		// Resize is a structural change: every cached line was composed at the
 		// old width, so drop the cache and take the full composition path
@@ -461,6 +463,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		if msg.Code == tea.KeyEsc && msg.Mod == 0 {
 			m.modelineHover = modelineHover{}
+			m.twistHover = twistHover{}
 		}
 		component, _ := m.focusedComponent()
 		// The committed card owns its keys, including text editing. No local
@@ -572,8 +575,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if _, motion := msg.(tea.MouseMotionMsg); motion && msg.Mouse().Button == tea.MouseNone {
 			m.modelineHover = modelineHover{}
-			if !m.presentedClick.publicationChanged() && m.presentedClick.modelineHover.revision == m.modelineHitRevision {
-				m.modelineHover = m.presentedClick.modelineHover
+			m.twistHover = twistHover{}
+			if !m.presentedClick.publicationChanged() {
+				if m.presentedClick.modelineHover.revision == m.modelineHitRevision {
+					m.modelineHover = m.presentedClick.modelineHover
+				}
+				m.twistHover = m.presentedClick.twistHover
 			}
 		}
 		if m.textDrag != nil && isEditorTextDragContinuation(msg) {
@@ -1007,8 +1014,10 @@ func (m Model) View() tea.View {
 	frame, layers, gutterHits := m.composeFrameCovering(content, menu, coversFrame, paintedOutput.layer)
 	// A new layer may cover a previously exposed pointer. Use the very
 	// layers that will own the click, including the picker's mode exception.
-	if m.modelineHover.valid && paintedLayersContain(layers, m.modelineHover.point.X, m.modelineHover.point.Y) {
+	if (m.modelineHover.valid && paintedLayersContain(layers, m.modelineHover.point.X, m.modelineHover.point.Y)) ||
+		(m.twistHover.valid && paintedLayersContain(layers, m.twistHover.point.X, m.twistHover.point.Y)) {
 		m.modelineHover = modelineHover{}
+		m.twistHover = twistHover{}
 		return m.View()
 	}
 	out := m.cursorStyleSequence() + frame + m.latencyHUDSequence()

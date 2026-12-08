@@ -783,16 +783,19 @@ type AuthoredGutterRegion struct {
 
 // GutterAuthorship is the committed, immutable authored-region snapshot.
 type GutterAuthorship struct {
-	Revision uint64
-	regions  []indexedGutterRegion
+	Revision   uint64
+	regions    []indexedGutterRegion
+	UnitLabels map[uint64]string
 }
 
 type GutterAuthorshipUpdate struct {
-	Kind     byte
-	Base     uint64
-	Revision uint64
-	Added    []AuthoredGutterRegion
-	Removed  []AuthoredGutterRegion
+	Kind      byte
+	Base      uint64
+	Revision  uint64
+	Added     []AuthoredGutterRegion
+	Removed   []AuthoredGutterRegion
+	Labels    []generated.GutterAuthoredLabel
+	LabelsSet bool
 }
 
 // ResidentGutterEntries carries the document-sized gutter contract. Every

@@ -419,7 +419,11 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
 
   defp gutter_section_ids do
     pending = {:text, 41, {1, 2}, 2}
-    snapshot = Authorship.new(5, {self(), 1, {5, 0}}, [{0, 9}], [pending], :resident)
+
+    snapshot =
+      5
+      |> Authorship.new({self(), 1, {5, 0}}, [{0, 9}], [pending], :resident)
+      |> Authorship.with_unit_labels(%{41 => "Fix lookup"}, 5)
 
     gutter = %Gutter{
       window_id: 1,
@@ -835,9 +839,28 @@ defmodule MingaEditor.Frontend.ProtocolSchemaValidationTest do
         row_id: Row.stable_id(:normal, 1),
         column: 5,
         label_column: 7,
+        label: "Minga",
         title: "limits",
         target: "task-limits"
       },
+      minga_cursors: [
+        %{
+          row_id: Row.stable_id(:normal, 1),
+          column: 5,
+          label_column: 7,
+          label: "Minga",
+          title: "limits",
+          target: "task-limits"
+        },
+        %{
+          row_id: Row.stable_id(:normal, 1),
+          column: 8,
+          label_column: 10,
+          label: "Fix retry",
+          title: "Fix retry",
+          target: "task-retry"
+        }
+      ],
       accessibility_label: "test.ex [RO]",
       accessibility_generation: 73,
       accessibility_cursor: {2, 5},

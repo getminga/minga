@@ -1709,6 +1709,22 @@ defmodule Minga.Buffer.UndoHistory do
   def pending_task?(%__MODULE__{groups_by_task: groups}, id) when is_binary(id),
     do: Map.has_key?(groups, {:minga, id})
 
+  @doc "Returns distinct task IDs with pending unreviewed changes in this buffer."
+  @spec pending_task_ids(t()) :: [Author.id()]
+  def pending_task_ids(%__MODULE__{groups_by_task: groups}) do
+    for {:minga, id} <- Map.keys(groups), is_binary(id), do: id
+  end
+
+  @doc "Returns a map from pending review unit IDs to their owning task IDs."
+  @spec review_unit_tasks(t()) :: %{Provenance.group_id() => Author.id()}
+  def review_unit_tasks(%__MODULE__{pending_groups: pending}) do
+    for {unit, key} <- pending,
+        {:minga, id} <- [task_of(key)],
+        is_binary(id),
+        into: %{},
+        do: {unit, id}
+  end
+
   @spec task_of_group(t(), Provenance.group_id()) :: task() | nil
   defp task_of_group(history, group) do
     case Provenance.group_key(history.provenance, group) do

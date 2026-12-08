@@ -544,6 +544,7 @@ type presentedMouseClick struct {
 	completionWheel bool
 	modelinePress   *modelineHit
 	modelineHover   modelineHover
+	twistHover      twistHover
 }
 
 func (c *presentedMouseClick) take() presentedMouseClick {
@@ -613,8 +614,15 @@ func (m Model) presentedMouseHandler(layers []*lipgloss.Layer, menu actMenuPrese
 	sidebarBox := m.layout.leftPane
 	uncoveredSidebar := sidebarBox.Width > 0 && !m.pickerVisible() && !m.whichKeyVisible()
 	return func(msg tea.MouseMsg) tea.Cmd {
-		if _, motion := msg.(tea.MouseMotionMsg); motion && modeline != nil {
-			modeline(msg)
+		if _, motion := msg.(tea.MouseMotionMsg); motion {
+			if modeline != nil {
+				modeline(msg)
+			}
+			if !paintedLayersContain(layers, msg.Mouse().X, msg.Mouse().Y) {
+				if text := presentedTwistHoverText(gutter, msg.Mouse().X, msg.Mouse().Y); text != "" {
+					claim.twistHover = twistHover{text: text, point: msg.Mouse(), valid: true}
+				}
+			}
 		}
 		if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && pickerRemedy != nil {
 			if action, hit := pickerRemedy(click); hit {
@@ -758,7 +766,26 @@ type gutterActHit struct {
 	head     protocol.AuthoredGutterRegion
 	foldLine uint32
 	authored bool
+	label    string
 	command  string // An exact presented Minga cursor conversation target.
+}
+
+type twistHover struct {
+	text  string
+	point tea.Mouse
+	valid bool
+}
+
+func presentedTwistHoverText(gutter []gutterActHit, x, y int) string {
+	for _, hit := range gutter {
+		if hit.head.Unit == 0 || hit.label == "" || hit.y != y {
+			continue
+		}
+		if x >= hit.x && x < hit.x+displayWidth(hit.glyph) {
+			return hit.label + " · Keep, Reject, Show Diff, Open"
+		}
+	}
+	return ""
 }
 
 type actMenuTargetKind uint8

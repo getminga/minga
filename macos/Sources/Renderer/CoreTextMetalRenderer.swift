@@ -1038,7 +1038,7 @@ final class CoreTextMetalRenderer {
                 )
                 var visibleRowEnds: [Int: Float] = [:]
                 var textRows: [PresentedTextLayout.Row] = []
-                var mingaMark: (cursor: GUIMingaCursor, row: Int, x: Float, y: Float, labelX: Float)?
+                var mingaMarks: [(cursor: GUIMingaCursor, row: Int, x: Float, y: Float, labelX: Float)] = []
                 var hoverIndex = hoverStart
                 for (sourceRowIndex, command) in preparedRows.commands.enumerated() {
                     let displayRow = command.displayRow
@@ -1151,13 +1151,14 @@ final class CoreTextMetalRenderer {
                     )
                     textRows.append(textRow)
                     guard drawn else { continue }
-                    if !renderingPrompt, committedRow != nil,
-                       let chip = content.mingaCursor, chip.rowID == command.row.rowId {
-                        let caretX = rowOriginX + Float(chip.column) * cellW * scale
-                        let labelX = rowOriginX + Float(chip.labelColumn) * cellW * scale
-                        if caretX >= contentColOffset, caretX < contentRightPx,
-                           yPos >= contentTopPx, yPos + rowPitchPx <= rowBottomPx {
-                            mingaMark = (chip, presentationRow, caretX, yPos, labelX)
+                    if !renderingPrompt, committedRow != nil {
+                        for chip in content.mingaCursors where chip.rowID == command.row.rowId {
+                            let caretX = rowOriginX + Float(chip.column) * cellW * scale
+                            let labelX = rowOriginX + Float(chip.labelColumn) * cellW * scale
+                            if caretX >= contentColOffset, caretX < contentRightPx,
+                               yPos >= contentTopPx, yPos + rowPitchPx <= rowBottomPx {
+                                mingaMarks.append((chip, presentationRow, caretX, yPos, labelX))
+                            }
                         }
                     }
                     if let committedRow {
@@ -1346,11 +1347,28 @@ final class CoreTextMetalRenderer {
                     }
                 }
 
-                if let mark = mingaMark {
+                var rowChipEnds: [Int: Float] = [:]
+                let orderedMarks = mingaMarks.sorted {
+                    if $0.row != $1.row { return $0.row < $1.row }
+                    if $0.x != $1.x { return $0.x < $1.x }
+                    return $0.labelX < $1.labelX
+                }
+                for mark in orderedMarks {
                     let end = max(visibleRowEnds[mark.row] ?? mark.x,
-                                  diagnosticEnd?.row == mark.row ? diagnosticEnd?.x ?? 0 : 0)
+                                  diagnosticEnd?.row == mark.row ? diagnosticEnd?.x ?? 0 : 0,
+                                  rowChipEnds[mark.row] ?? 0)
                     let labelX = max(mark.labelX, end + Float(Spacing.sm) * scale)
-                    let chipWidth: CGFloat = 44
+                    let chipLabel = mark.cursor.label.isEmpty ? "Minga" : mark.cursor.label
+                    let minChipWidth: CGFloat = 44
+                    let desiredWidth: CGFloat
+                    if chipLabel == "Minga" {
+                        desiredWidth = minChipWidth
+                    } else {
+                        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: Typography.Step.small.rawValue)]
+                        let line = CTLineCreateWithAttributedString(NSAttributedString(string: chipLabel, attributes: attrs))
+                        let measured = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+                        desiredWidth = max(minChipWidth, measured + Spacing.md * 2)
+                    }
                     let chipHeight = min(CGFloat(displayCellH), 16)
                     let ink = themeColors?.roleColorRGB(.minga) ?? wcr.defaultFgRGB
                     var quad = QuadGPU()
@@ -1359,10 +1377,13 @@ final class CoreTextMetalRenderer {
                     quad.color = colorFromU24(ink, default: SIMD3<Float>(0.7, 0.5, 0.9))
                     quad.alpha = 1
                     textMarkQuads.append(quad)
-                    if labelX + Float(chipWidth) * scale <= contentRightPx {
+                    let availableWidth = CGFloat((contentRightPx - labelX) / scale)
+                    if availableWidth >= minChipWidth {
+                        let chipWidth = min(desiredWidth, availableWidth)
                         mingaCursors.append(.init(windowID: content.windowId,
                             label: CGRect(x: CGFloat(labelX / scale), y: CGFloat(mark.y / scale) + (CGFloat(displayCellH) - chipHeight) / 2,
                                           width: chipWidth, height: chipHeight), cursor: mark.cursor))
+                        rowChipEnds[mark.row] = labelX + Float(chipWidth) * scale
                     }
                 }
 
@@ -2562,7 +2583,8 @@ final class CoreTextMetalRenderer {
                             mark.region.role == .pending || mark.region.role == .deletion {
                             .init(windowID: gutter.windowId, gutterRevision: authorship.revision,
                                   kind: mark.region.role == .pending ? .pending : .deletion,
-                                  unit: mark.region.unit, sourceLine: mark.region.firstLine, byteColumn: mark.region.firstColumn)
+                                  unit: mark.region.unit, sourceLine: mark.region.firstLine, byteColumn: mark.region.firstColumn,
+                                  ownerLabel: authorship.unitLabel(for: mark.region.unit))
                         } else {
                             nil
                         }

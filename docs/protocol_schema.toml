@@ -138,7 +138,8 @@ version = "2.0.0"
 # protocol_version 94 (#5227) appends a file line number (u32, 0 for none) to tasks_drawer_line, so the Tasks approval diff shows each added and removed line's number.
 # protocol_version 95 (#5234) appends access lines, rule text and the card's actions to approval_tool_call messages, and adds the approve_rule_session and approve_rule_project approval decisions.
 # protocol_version 96 (#5294) appends an id and tag to each gui_agent_chat prompt completion candidate and a note after them, caps the list at 8 rows, and adds semantic_item_activate surface 7 for clicking one.
-protocol_version = 96
+# protocol_version 97 (#5320) appends label(string16) to pane_minga_cursor, adds window section 0x12 (minga_cursors) for parallel agent edit cursors, and adds gui_gutter section 0x0D (authorship_labels) for twist goal labels.
+protocol_version = 97
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -2245,6 +2246,7 @@ fields = [
   { name = "label_column", type = "u32" },
   { name = "title", type = "string16" },
   { name = "target", type = "string16" },
+  { name = "label", type = "string16" },
 ]
 
 [[structures]]
@@ -2305,6 +2307,13 @@ fields = [
   { name = "first_line", type = "u32" },
   { name = "first_column", type = "u32" },
   { name = "last_line", type = "u32" },
+]
+
+[[structures]]
+name = "gutter_authored_label"
+fields = [
+  { name = "unit", type = "u64" },
+  { name = "label", type = "string16" },
 ]
 
 [[structures]]
@@ -2856,6 +2865,14 @@ id = 0x11
 name = "minga_cursor"
 fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
 
+[[sections]]
+opcode = "gui_window_content"
+id = 0x12
+name = "minga_cursors"
+layout = "counted_array"
+count_type = "u16"
+element = "pane_minga_cursor"
+
 # gui_status_bar (0x76) sections
 
 [[sections]]
@@ -3130,6 +3147,14 @@ layout = "counted_array"
 count_type = "u16"
 element = "gutter_review_mark"
 
+[[sections]]
+opcode = "gui_gutter"
+id = 0x0D
+name = "authorship_labels"
+layout = "counted_array"
+count_type = "u16"
+element = "gutter_authored_label"
+
 # gui_window_viewport_delta (0xA1) sections
 
 [[sections]]
@@ -3199,6 +3224,14 @@ opcode = "gui_window_viewport_delta"
 id = 0x11
 name = "minga_cursor"
 fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
+
+[[sections]]
+opcode = "gui_window_viewport_delta"
+id = 0x12
+name = "minga_cursors"
+layout = "counted_array"
+count_type = "u16"
+element = "pane_minga_cursor"
 
 # gui_window_rows_delta (0xA2) sections
 
@@ -3282,6 +3315,14 @@ opcode = "gui_window_rows_delta"
 id = 0x11
 name = "minga_cursor"
 fields = [{ name = "cursor", type = "struct", element = "pane_minga_cursor" }]
+
+[[sections]]
+opcode = "gui_window_rows_delta"
+id = 0x12
+name = "minga_cursors"
+layout = "counted_array"
+count_type = "u16"
+element = "pane_minga_cursor"
 
 # gui_surface_layout (0xA4) sections
 

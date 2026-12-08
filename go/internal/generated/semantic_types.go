@@ -386,6 +386,7 @@ type PaneMingaCursor struct {
 	LabelColumn uint32
 	Title       string
 	Target      string
+	Label       string
 }
 
 type HitRegion struct {
@@ -426,6 +427,11 @@ type GutterAuthoredRegion struct {
 	FirstLine   uint32
 	FirstColumn uint32
 	LastLine    uint32
+}
+
+type GutterAuthoredLabel struct {
+	Unit  uint64
+	Label string
 }
 
 type ActMenuRow struct {
