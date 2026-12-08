@@ -4,6 +4,7 @@ defmodule Minga.Frontend.NativeIPCTest do
 
   import Bitwise
 
+  alias MingaEditor.NativeIPC.Connection
   alias MingaEditor.NativeIPC.Endpoint
   alias MingaEditor.NativeIPC.Identity
   alias MingaEditor.NativeIPC.Server
@@ -764,6 +765,66 @@ defmodule Minga.Frontend.NativeIPCTest do
 
     assert persisted.phase == :applied
     assert Server.operation_counts(server).waiters == 0
+  end
+
+  test "error responses return closed-set codes and never interpolate raw internal terms", ctx do
+    assert Connection.error_code(:authentication_failed) == "authentication_failed"
+    assert Connection.error_code({:transport, :econnreset}) == "transport_failed"
+
+    assert Connection.error_code({:editor_unavailable, {:timeout, :gen_server}}) ==
+             "editor_unavailable"
+
+    assert Connection.error_code({:unsupported_native_ipc_target, :fifo}) ==
+             "unsupported_native_ipc_target"
+
+    assert Connection.error_code({:native_ipc_target, :eacces}) == "native_ipc_target_error"
+    assert Connection.error_code(:arbitrary_internal_atom) == "request_failed"
+    assert Connection.error_code({:internal_leak, "secret_detail"}) == "request_failed"
+
+    refute Connection.error_message({:internal_leak, "secret_detail"}) =~ "secret_detail"
+    refute Connection.error_message({:internal_leak, "secret_detail"}) =~ "internal_leak"
+    refute Connection.error_message({:transport, :econnreset}) =~ "econnreset"
+    assert Connection.error_message({:internal_leak, "secret_detail"}) == "IPC request failed"
+
+    # Verify over a real AF_UNIX connection when inspect_request returns a raw internal error tuple.
+    suffix = System.unique_integer([:positive])
+    leaked_parent = Path.join(ctx.runtime_parent, "leak-check-#{suffix}")
+    File.mkdir!(leaked_parent)
+    File.chmod!(leaked_parent, 0o700)
+
+    {IPCSupervisor,
+     name: nil,
+     server_name: nil,
+     task_supervisor_name: Module.concat(__MODULE__, "LeakTasks#{suffix}"),
+     runtime_parent: leaked_parent,
+     app_instance_id: "app-instance-leak-123456",
+     app_pid: ctx.app_pid,
+     euid: File.stat!(leaked_parent).uid,
+     inspect_request: fn _identity, _cont, _limit, _editor ->
+       {:error, {:secret_internal_tuple, "sensitive-token-xyz"}}
+     end,
+     kill_checker: fn _pid -> true end}
+    |> Supervisor.child_spec(id: :leak_ipc)
+    |> start_supervised!()
+
+    descriptor =
+      leaked_parent
+      |> Path.join("com.minga.editor/current.json")
+      |> File.read!()
+      |> JSON.decode!()
+
+    socket = connect(descriptor)
+    send_json(socket, hello(descriptor))
+    send_json(socket, %{"version" => 1, "type" => "inspect"})
+
+    assert %{
+             "type" => "error",
+             "code" => "request_failed",
+             "stale_target" => false,
+             "message" => "IPC request failed"
+           } = recv_json(socket)
+
+    :gen_tcp.close(socket)
   end
 
   defp endpoint_base(ctx) do

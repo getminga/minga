@@ -110,7 +110,6 @@ lib/minga_editor/native_ipc/connection.ex	4469c4885427d0727a94e4f0401072ad4fc62e
 lib/minga_editor/native_ipc/connection.ex	acb3403763faa4223253a36ec06c2acbec9abff7376b7fa6b104aec9ca5656f2	"secure_equal?(token, identity.token)"
 lib/minga_editor/native_ipc/connection.ex	d427f492b3fad05525049c67aedfd9f14319b0756ae6431c5192616110f98257	"secure_equal?(core_instance_id, identity.core_instance_id)"
 lib/minga_editor/native_ipc/connection.ex	d57e93b7b115fe1ac14d419e67fd87e28ff637791bec6d944ae317307824d92a	"app_alive?(identity.app_pid, opts)"
-lib/minga_editor/native_ipc/navigation.ex	57e7d052fdd4780b2adef3d760747919555a507e7f870d49a1531f0401d07281	"command.target_token == pane_token(identity, tab.id, window)"
 lib/minga_editor/target.ex	abfdf0f5e6dc4b0c549bd4f9fef5247f46bd09cba78ef421e461d6ad40c693ba	"input == state.workspace.editing.mode_state.input"
 lib/minga_editor/ui/picker/agent_draft_attachment_source.ex	4118ab0b197637d20066af4939d7278a65cf18a60065139a88c7e2fdadd875c1	"current_snapshot?(state, origin, identity)"
 mix/release_erts.ex	a29e223bee97475a338093dffde5994a44ebd4b94f90d3abfa9325a074e834f6	"byte_size(bytes) <= 1_048_576"

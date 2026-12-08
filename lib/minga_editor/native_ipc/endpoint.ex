@@ -1,53 +1,58 @@
 defmodule MingaEditor.NativeIPC.Endpoint do
-  @moduledoc false
+  @moduledoc "Publishes and tears down one NativeIPC `AF_UNIX` endpoint generation via `Minga.LocalEndpoint`."
 
-  alias Minga.RuntimeEntry
+  alias Minga.LocalEndpoint
   alias MingaEditor.NativeIPC.Identity
 
   @max_frame 65_536
   @listen_backlog 64
   @descriptor_version 1
 
-  @enforce_keys [:listener, :identity, :descriptor_path]
-  defstruct [:listener, :identity, :descriptor_path]
+  @enforce_keys [:listener, :identity, :descriptor_path, :local_endpoint]
+  defstruct [:listener, :identity, :descriptor_path, :local_endpoint]
 
   @type t :: %__MODULE__{
           listener: port(),
           identity: Identity.t(),
-          descriptor_path: String.t()
+          descriptor_path: String.t(),
+          local_endpoint: LocalEndpoint.t()
         }
 
+  @doc "Opens a private NativeIPC endpoint and atomically publishes its descriptor."
   @spec open(keyword()) :: {:ok, t()} | {:error, term()}
-  def open(opts) do
+  def open(opts) when is_list(opts) do
     runtime_dir = Keyword.fetch!(opts, :runtime_dir)
     base = Keyword.fetch!(opts, :identity_base)
-    socket_path = random_socket_path(runtime_dir)
 
-    with {:ok, listener} <- RuntimeEntry.listen(socket_path, @max_frame, @listen_backlog) do
-      endpoint = %__MODULE__{
-        listener: listener,
-        identity: build_identity(base, socket_path),
-        descriptor_path: Path.join(runtime_dir, "current.json")
-      }
+    descriptor_fun = fn socket_path ->
+      base
+      |> build_identity(socket_path)
+      |> Identity.descriptor(@descriptor_version)
+    end
 
-      with :ok <- File.chmod(socket_path, 0o600),
-           :ok <- RuntimeEntry.validate_private(socket_path, :other, base.euid, 0o600),
-           :ok <- publish_descriptor(endpoint.descriptor_path, endpoint.identity, base.euid) do
-        {:ok, endpoint}
-      else
-        {:error, _reason} = error ->
-          close(endpoint)
-          error
-      end
+    with {:ok, %LocalEndpoint{} = local_endpoint} <-
+           LocalEndpoint.open(
+             runtime_dir: runtime_dir,
+             euid: base.euid,
+             descriptor: descriptor_fun,
+             generation: {"core_instance_id", base.core_instance_id},
+             max_frame: @max_frame,
+             backlog: @listen_backlog
+           ) do
+      {:ok,
+       %__MODULE__{
+         listener: local_endpoint.listener,
+         identity: build_identity(base, local_endpoint.socket_path),
+         descriptor_path: local_endpoint.descriptor_path,
+         local_endpoint: local_endpoint
+       }}
     end
   end
 
+  @doc "Idempotently closes the endpoint and removes its descriptor if still owned by this generation."
   @spec close(t()) :: :ok
-  def close(%__MODULE__{} = endpoint) do
-    remove_descriptor_if_current(endpoint.descriptor_path, endpoint.identity.core_instance_id)
-    _ = :gen_tcp.close(endpoint.listener)
-    _ = File.rm(endpoint.identity.socket_path)
-    :ok
+  def close(%__MODULE__{local_endpoint: %LocalEndpoint{} = local_endpoint}) do
+    LocalEndpoint.close(local_endpoint)
   end
 
   @spec build_identity(map(), String.t()) :: Identity.t()
@@ -62,60 +67,4 @@ defmodule MingaEditor.NativeIPC.Endpoint do
       token: base.token
     )
   end
-
-  @spec publish_descriptor(String.t(), Identity.t(), non_neg_integer()) :: :ok | {:error, term()}
-  defp publish_descriptor(path, identity, euid) do
-    temp = path <> ".tmp-#{RuntimeEntry.random_secret(8)}"
-
-    case RuntimeEntry.stage_descriptor(
-           temp,
-           Identity.descriptor(identity, @descriptor_version),
-           euid
-         ) do
-      :ok -> publish_current_descriptor(path, temp, identity, euid)
-      {:error, _reason} = error -> remove_temp_descriptor(temp, error)
-    end
-  end
-
-  @spec publish_current_descriptor(String.t(), String.t(), Identity.t(), non_neg_integer()) ::
-          :ok | {:error, term()}
-  defp publish_current_descriptor(path, temp, identity, euid) do
-    case File.rename(temp, path) do
-      :ok -> validate_published_descriptor(path, identity, euid)
-      {:error, _reason} = error -> remove_temp_descriptor(temp, error)
-    end
-  end
-
-  @spec validate_published_descriptor(String.t(), Identity.t(), non_neg_integer()) ::
-          :ok | {:error, term()}
-  defp validate_published_descriptor(path, identity, euid) do
-    case RuntimeEntry.validate_private(path, :regular, euid, 0o600) do
-      :ok ->
-        :ok
-
-      {:error, _reason} = error ->
-        remove_descriptor_if_current(path, identity.core_instance_id)
-        error
-    end
-  end
-
-  @spec remove_temp_descriptor(String.t(), {:error, term()}) :: {:error, term()}
-  defp remove_temp_descriptor(temp, error) do
-    _ = File.rm(temp)
-    error
-  end
-
-  @spec remove_descriptor_if_current(String.t(), String.t()) :: :ok
-  defp remove_descriptor_if_current(path, core_instance_id) do
-    with {:ok, contents} <- File.read(path),
-         {:ok, %{"core_instance_id" => ^core_instance_id}} <- JSON.decode(contents) do
-      _ = File.rm(path)
-    end
-
-    :ok
-  end
-
-  @spec random_socket_path(String.t()) :: String.t()
-  defp random_socket_path(runtime_dir),
-    do: Path.join(runtime_dir, "control-#{RuntimeEntry.random_secret(12)}.sock")
 end

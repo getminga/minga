@@ -3,14 +3,14 @@ defmodule MingaEditor.TaskMCP do
 
   use GenServer
 
-  alias Minga.RuntimeEntry
+  alias Minga.LocalEndpoint
   alias MingaAgent.WorkingFolder
   alias MingaEditor.GenerationSupervisor
 
   @max_frame 131_072
   @timeout 2_000
 
-  @type state :: %{listener: port(), descriptor: String.t(), socket: String.t()}
+  @type state :: %{endpoint: LocalEndpoint.t(), acceptor: pid(), task_supervisor: pid()}
   @type identity :: %{checkout: String.t(), generation: String.t(), token: String.t()}
 
   @spec start_link({pid(), Minga.CLI.task_mcp_launch()}) :: GenServer.on_start()
@@ -31,11 +31,19 @@ defmodule MingaEditor.TaskMCP do
           {:noreply, state()} | {:stop, :normal, nil}
   def handle_continue({generation, launch}, nil) do
     with {:ok, editor} <- GenerationSupervisor.editor_owner(generation),
-         {:ok, state, identity} <- open(launch) do
+         {:ok, endpoint, identity} <- open(launch),
+         {:ok, task_supervisor} <- Task.Supervisor.start_link() do
       Process.monitor(editor)
-      spawn_link(fn -> accept(state.listener, editor, launch.selection, identity) end)
-      send(editor, {:task_mcp_ready, state.descriptor})
-      {:noreply, state}
+
+      acceptor =
+        LocalEndpoint.start_acceptor(
+          endpoint,
+          task_supervisor,
+          fn client -> serve(client, editor, launch.selection, identity) end
+        )
+
+      send(editor, {:task_mcp_ready, endpoint.descriptor_path})
+      {:noreply, %{endpoint: endpoint, acceptor: acceptor, task_supervisor: task_supervisor}}
     else
       {:error, _reason} ->
         Minga.Log.warning(:agent, "Task MCP could not open its private launch socket.")
@@ -58,56 +66,38 @@ defmodule MingaEditor.TaskMCP do
   def terminate(_reason, nil), do: :ok
 
   def terminate(_reason, state) do
-    :gen_tcp.close(state.listener)
-    File.rm(state.descriptor)
-    File.rm(state.socket)
+    LocalEndpoint.close(state.endpoint)
     :ok
   end
 
-  @spec open(Minga.CLI.task_mcp_launch()) :: {:ok, state(), identity()} | {:error, term()}
+  @spec open(Minga.CLI.task_mcp_launch()) ::
+          {:ok, LocalEndpoint.t(), identity()} | {:error, term()}
   defp open(launch) do
-    generation = RuntimeEntry.random_secret(16)
+    generation = LocalEndpoint.random_secret(16)
     socket = Path.join(launch.runtime, generation <> ".sock")
     descriptor = Path.join(launch.runtime, generation <> ".json")
-    temp = descriptor <> ".tmp"
 
     identity = %{
       checkout: launch.root,
       generation: generation,
-      token: RuntimeEntry.random_secret(32)
+      token: LocalEndpoint.random_secret(32)
     }
 
     contents = Map.merge(identity, %{version: 1, socket: socket})
 
-    with :ok <- RuntimeEntry.validate_private(launch.runtime, :directory, launch.uid, 0o700),
-         {:ok, listener} <- RuntimeEntry.listen(socket, @max_frame, 16) do
-      state = %{listener: listener, descriptor: descriptor, socket: socket}
-
-      with :ok <- :inet.setopts(listener, send_timeout: @timeout, send_timeout_close: true),
-           :ok <- File.chmod(socket, 0o600),
-           :ok <- RuntimeEntry.validate_private(socket, :other, launch.uid, 0o600),
-           :ok <- RuntimeEntry.stage_descriptor(temp, contents, launch.uid),
-           :ok <- File.rename(temp, descriptor) do
-        {:ok, state, identity}
-      else
-        {:error, _reason} = error ->
-          terminate(:open_failed, state)
-          File.rm(temp)
-          error
-      end
-    end
-  end
-
-  @spec accept(port(), pid(), WorkingFolder.launch_selection(), identity()) :: :ok
-  defp accept(listener, editor, selection, identity) do
-    case :gen_tcp.accept(listener) do
-      {:ok, client} ->
-        serve(client, editor, selection, identity)
-        :gen_tcp.close(client)
-        accept(listener, editor, selection, identity)
-
-      {:error, _closed} ->
-        :ok
+    with {:ok, endpoint} <-
+           LocalEndpoint.open(
+             runtime_dir: launch.runtime,
+             euid: launch.uid,
+             socket_path: socket,
+             descriptor_path: descriptor,
+             descriptor: contents,
+             generation: {"generation", generation},
+             max_frame: @max_frame,
+             backlog: 16,
+             socket_opts: [send_timeout: @timeout, send_timeout_close: true]
+           ) do
+      {:ok, endpoint, identity}
     end
   end
 
