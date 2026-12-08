@@ -54,7 +54,7 @@ jobs:
           ALWAYS = [".github/workflows/ci.yml", ".github/workflows/elixir-suite.yml", ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock"]
 
           GTK = ALWAYS + [
-              "go/gtk4/**", "go/internal/**", "go/go.*", "bin/**", "Makefile", "zig/**",
+              ".github/docker/gtk4-ci/**", "go/gtk4/**", "go/internal/**", "go/go.*", "bin/**", "Makefile", "zig/**",
               "lib/**", "mix/**", "generated/**", "config/**", "sdk/lib/declarations/**",
               "scripts/dev_profile.py", "scripts/smoke-gtk4-source",
           ]
@@ -703,6 +703,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.gtk == 'true'
     runs-on: ubuntu-24.04
+    # GTK, X11 and AT-SPI packages come preinstalled; the image is built by ci-image.yml.
+    container:
+      image: ghcr.io/getminga/minga-ci-gtk4:v1
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     # Cold GTK bindings and dev dependencies build outside the smoke's own deadline.
     timeout-minutes: 30
     env:
@@ -722,10 +728,6 @@ jobs:
         with:
           version: 0.17.1
           cache-key: elixir-native-support
-      - name: Install GTK and X11 smoke tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libgirepository1.0-dev xvfb xauth xdotool fonts-dejavu-core at-spi2-core python3-pyatspi dbus-daemon
       - *linux-deps-platform
       - name: Restore compiled Linux dev dependencies
         id: linux-dev-deps
