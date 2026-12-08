@@ -316,5 +316,61 @@ defmodule MingaSdkTest do
 
       assert_raise RuntimeError, ~r/compile-time only/, fn -> TestRouteExtension.init([]) end
     end
+
+    test "agent provider extension and events compile against the standalone SDK" do
+      defmodule TestExternalProvider do
+        @behaviour MingaAgent.Provider
+
+        @impl true
+        def start_link(_opts), do: {:ok, self()}
+
+        @impl true
+        def send_prompt(_pid, _request), do: :ok
+
+        @impl true
+        def abort(_pid, _request_id), do: :ok
+
+        @impl true
+        def new_session(_pid), do: :ok
+
+        @impl true
+        def get_state(_pid),
+          do: {:ok, %{model: nil, is_streaming: false, token_usage: nil}}
+
+        @impl true
+        def working_folder(_pid), do: {:folder, "/tmp"}
+      end
+
+      defmodule TestProviderExtension do
+        use Minga.Extension
+
+        @impl true
+        def name, do: :test_provider_ext
+
+        @impl true
+        def description, do: "Test provider extension"
+
+        @impl true
+        def version, do: "0.1.0"
+
+        @impl true
+        def init(_config) do
+          {:ok, reporter} =
+            Minga.Extension.Providers.register(
+              id: "test_provider",
+              module: TestExternalProvider,
+              display_name: "Test Provider"
+            )
+
+          :ok = Minga.Extension.Providers.report_status(reporter, {:ready, "signed in"})
+          {:ok, %{reporter: reporter}}
+        end
+      end
+
+      assert %MingaAgent.Event.TextDelta{delta: "hi"}
+      assert %MingaAgent.Event.Error{kind: :auth_failed, message: "Run login"}
+      assert %MingaAgent.TurnUsage{input: 10, output: 5}
+      assert_raise RuntimeError, ~r/compile-time only/, fn -> TestProviderExtension.init([]) end
+    end
   end
 end

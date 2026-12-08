@@ -82,6 +82,14 @@ defmodule MingaSdk.MixProject do
           Minga.Extension.ModelRoutes,
           ~r/^MingaAgent\.InferenceRoute/
         ],
+        "Agent providers": [
+          Minga.Extension.Providers,
+          MingaAgent.Provider,
+          ~r/^MingaAgent\.Provider\./,
+          MingaAgent.Event,
+          MingaAgent.TurnUsage,
+          MingaAgent.WorkingFolder
+        ],
         Editor: [~r/^MingaEditor\.Extension/],
         Agent: [Minga.Extension.AgentAPI, Minga.Extension.AI]
       ]

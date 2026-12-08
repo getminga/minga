@@ -9,9 +9,9 @@ defmodule Minga.Extension.Providers do
       def init(_config) do
         {:ok, reporter} =
           Minga.Extension.Providers.register(
-            id: "agy_acp",
-            module: MingaAgyAcp.Provider,
-            display_name: "Antigravity (ACP)"
+            id: "antigravity",
+            module: MingaAntigravity.Provider,
+            display_name: "Antigravity"
           )
 
         {:ok, %{reporter: reporter}}

@@ -16,7 +16,9 @@ defmodule Minga.Extension.SdkContractTest do
     Minga.Language =>
       "The SDK exposes register/3 for grammar-owning extensions; language lookup and the %Minga.Language{} pack structs stay in the host.",
     Minga.Language.TreeSitter =>
-      "The SDK exposes only the register option type; grammar compilation and parser loading stay in the host."
+      "The SDK exposes only the register option type; grammar compilation and parser loading stay in the host.",
+    MingaAgent.WorkingFolder =>
+      "The SDK exposes at/1 for provider working_folder/1; host persistence and launch pinning stay in the host."
   }
 
   # Runtime functions that extensions must not call or never need, by reason.
@@ -142,7 +144,19 @@ defmodule Minga.Extension.SdkContractTest do
       {:reset_label, 3} => :render_read
     },
     MingaAgent.InferenceRoute.SetupAction => %{{:new, 1} => :host_construction},
-    MingaAgent.InferenceRoute.Usage => %{{:validate, 1} => :host_construction}
+    MingaAgent.InferenceRoute.Usage => %{{:validate, 1} => :host_construction},
+    MingaAgent.Provider.Reporter => %{{:issue, 1} => :host_construction},
+    MingaAgent.Provider.Status => %{
+      {:new, 1} => :host_construction,
+      {:unknown, 0} => :host_construction,
+      {:ready?, 1} => :render_read,
+      {:label, 1} => :render_read,
+      {:remedy, 1} => :render_read
+    },
+    MingaAgent.Event.Error => %{
+      {:context_transition_message, 0} => :host_construction,
+      {:usage_limit, 3} => :host_construction
+    }
   }
 
   test "every SDK stub function exists in the running engine" do
@@ -314,6 +328,20 @@ defmodule Minga.Extension.SdkContractTest do
 
     assert type_source("lib/minga/language/tree_sitter.ex", :register_opt) ==
              type_source("sdk/lib/minga/language/tree_sitter.ex", :register_opt)
+  end
+
+  test "runtime and SDK agent provider contracts cannot drift" do
+    assert callback_signatures("lib/minga_agent/provider.ex") ==
+             callback_signatures("sdk/lib/minga_agent/provider.ex")
+
+    for file <- ~w(provider/reporter.ex provider/status.ex turn_usage.ex) do
+      assert struct_fields("lib/minga_agent/#{file}") ==
+               struct_fields("sdk/lib/minga_agent/#{file}"),
+             "#{file} fields drifted"
+    end
+
+    assert error_kinds("lib/minga_agent/event.ex", :kind) ==
+             error_kinds("sdk/lib/minga_agent/event.ex", :kind)
   end
 
   @spec spec_source(String.t(), atom()) :: String.t()
