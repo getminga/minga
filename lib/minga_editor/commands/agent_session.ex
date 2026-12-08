@@ -68,7 +68,7 @@ defmodule MingaEditor.Commands.AgentSession do
         Keyword.get(opts, :follow_up)
       )
 
-    entry = Conversation.new(id, UIState.toggle(UIState.new(state.interaction.options_server)))
+    entry = Conversation.new(id, initial_background_ui(state, opts))
 
     state =
       state
@@ -76,6 +76,33 @@ defmodule MingaEditor.Commands.AgentSession do
       |> start_on_model(id, Keyword.get(opts, :model))
 
     {state, id, request}
+  end
+
+  @spec initial_background_ui(state(), keyword()) :: UIState.t()
+  defp initial_background_ui(state, opts) do
+    ui = UIState.toggle(UIState.new(state.interaction.options_server))
+
+    ui =
+      case Keyword.get(opts, :model_name) do
+        model_name when is_binary(model_name) and model_name != "" ->
+          panel =
+            ui.panel
+            |> Panel.set_model_name(model_name)
+            |> Panel.set_provider_name(MingaAgent.Config.extract_provider_prefix(model_name))
+
+          UIState.replace_panel(ui, panel)
+
+        _other ->
+          ui
+      end
+
+    case Keyword.get(opts, :thinking_level) do
+      thinking when is_binary(thinking) and thinking != "" ->
+        UIState.set_thinking_level(ui, thinking)
+
+      _other ->
+        ui
+    end
   end
 
   @spec start_pinned_conversation(state(), String.t(), StartRequest.t(), keyword()) :: state()
@@ -290,7 +317,7 @@ defmodule MingaEditor.Commands.AgentSession do
     view = project_view_from_root(WorkingFolder.root(folder), request)
 
     if task_launch_allowed?(state, id, request.follow_up, view) do
-      panel = Panel.ensure_configured_model(ui.panel, state.interaction.options_server)
+      panel = resolve_start_panel(ui.panel, state.interaction.options_server, request.follow_up)
       state = update_workspace_ui(state, id, &UIState.replace_panel(&1, panel))
 
       opts =
@@ -328,6 +355,17 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp manage_task_conversation(opts, _state, _id, _view), do: opts
 
+  @spec resolve_start_panel(Panel.t(), Minga.Config.Options.server(), SessionStart.follow_up()) ::
+          Panel.t()
+  defp resolve_start_panel(panel, _options_server, {:mcp_session, _label, explicit_model})
+       when is_binary(explicit_model) and explicit_model != "" do
+    panel
+  end
+
+  defp resolve_start_panel(panel, options_server, _follow_up) do
+    Panel.ensure_configured_model(panel, options_server)
+  end
+
   @spec put_conversation_title(keyword(), SessionStart.follow_up()) :: keyword()
   defp put_conversation_title(opts, {:prompt, goal, _task}),
     do: Keyword.put(opts, :conversation_title, goal)
@@ -337,6 +375,9 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp put_conversation_title(opts, {:task_prompt, goal, _task, _handle, _launch}),
     do: Keyword.put(opts, :conversation_title, goal)
+
+  defp put_conversation_title(opts, {:mcp_session, label, _model}) when is_binary(label),
+    do: Keyword.put(opts, :conversation_title, label)
 
   defp put_conversation_title(opts, _follow_up), do: opts
 

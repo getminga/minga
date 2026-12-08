@@ -16,6 +16,7 @@ defmodule MingaEditor.MCP.Tools do
   alias Minga.LSP.SyncServer
   alias Minga.Mode.VisualState
   alias Minga.Project.Root
+  alias MingaAgent.SessionManager
   alias MingaEditor.Control.Inspect
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.MCP.Identity
@@ -30,6 +31,9 @@ defmodule MingaEditor.MCP.Tools do
   @max_selection_bytes 4_096
   @editor_call_timeout 5_000
   @default_open_timeout_ms 2_000
+  @start_session_timeout_ms 15_000
+  @max_wait_ms 30_000
+  @uuid_pattern ~r/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i
 
   @sensitive_exact_names MapSet.new([
                            "authorized_keys",
@@ -61,16 +65,38 @@ defmodule MingaEditor.MCP.Tools do
     unsupported_capability: "frontend does not support presented confirmation",
     presentation_timeout: "timed out waiting for frontend presentation",
     navigation_failed: "navigation failed",
+    capability_disabled: "session tools require mcp_server mode :sessions",
+    not_mcp_session: "session is not owned by the MCP server",
+    session_busy: "session already has an active turn",
+    session_capacity: "maximum number of active MCP sessions reached",
+    session_start_failed: "failed to start agent session",
+    session_start_timeout: "timed out waiting for agent session to start",
+    session_unavailable: "agent session is unavailable",
+    submission_conflict: "submission_id already used with different session or prompt",
+    unknown_or_expired: "turn handle is unknown or expired",
+    waiter_capacity: "maximum number of concurrent turn waiters reached",
     internal_error: "internal error"
   }
 
-  @tool_names [
+  @read_only_tool_names [
     "get_context",
     "read_buffer",
     "list_diagnostics",
     "get_messages",
     "open_location"
   ]
+
+  @session_tool_names [
+    "start_session",
+    "send_prompt",
+    "read_turn",
+    "cancel_turn",
+    "clear_session",
+    "close_session",
+    "list_sessions"
+  ]
+
+  @tool_names @read_only_tool_names ++ @session_tool_names
 
   @type error_code ::
           :invalid_request
@@ -94,6 +120,16 @@ defmodule MingaEditor.MCP.Tools do
           | :unsupported_capability
           | :presentation_timeout
           | :navigation_failed
+          | :capability_disabled
+          | :not_mcp_session
+          | :session_busy
+          | :session_capacity
+          | :session_start_failed
+          | :session_start_timeout
+          | :session_unavailable
+          | :submission_conflict
+          | :unknown_or_expired
+          | :waiter_capacity
           | :internal_error
 
   @type tool_ctx :: %{
@@ -104,8 +140,16 @@ defmodule MingaEditor.MCP.Tools do
         }
 
   @doc "Returns the MCP tool descriptors exposed by this server mode."
-  @spec tool_definitions() :: [map()]
-  def tool_definitions do
+  @spec tool_definitions(Identity.mode()) :: [map()]
+  def tool_definitions(mode \\ :read_only)
+
+  def tool_definitions(:read_only), do: read_only_tool_definitions()
+
+  def tool_definitions(:sessions),
+    do: read_only_tool_definitions() ++ session_tool_definitions()
+
+  @spec read_only_tool_definitions() :: [map()]
+  defp read_only_tool_definitions do
     [
       %{
         "name" => "get_context",
@@ -199,6 +243,109 @@ defmodule MingaEditor.MCP.Tools do
     ]
   end
 
+  @spec session_tool_definitions() :: [map()]
+  defp session_tool_definitions do
+    [
+      %{
+        "name" => "start_session",
+        "description" =>
+          "Start a warm MingaAgent.Session in the background, registered in Minga's tasks drawer without changing editor focus or opening splits.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{
+            "model" => %{"type" => "string", "minLength" => 1},
+            "thinking" => %{"type" => "string", "minLength" => 1},
+            "label" => %{"type" => "string", "minLength" => 1}
+          }
+        }
+      },
+      %{
+        "name" => "send_prompt",
+        "description" =>
+          "Send a prompt to an idle MCP-owned session with UUID submission_id idempotency and optional bounded wait_ms.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["session_id", "prompt", "submission_id"],
+          "properties" => %{
+            "session_id" => %{"type" => "string", "minLength" => 1},
+            "prompt" => %{"type" => "string", "minLength" => 1},
+            "submission_id" => %{
+              "type" => "string",
+              "format" => "uuid",
+              "minLength" => 36,
+              "maxLength" => 36
+            },
+            "wait_ms" => %{"type" => "integer", "minimum" => 0, "maximum" => @max_wait_ms}
+          }
+        }
+      },
+      %{
+        "name" => "read_turn",
+        "description" =>
+          "Read or await the structured receipt for a turn handle with optional bounded wait_ms.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["turn_handle"],
+          "properties" => %{
+            "turn_handle" => %{"type" => "string", "minLength" => 1},
+            "wait_ms" => %{"type" => "integer", "minimum" => 0, "maximum" => @max_wait_ms}
+          }
+        }
+      },
+      %{
+        "name" => "cancel_turn",
+        "description" => "Cancel the active turn on an MCP-owned session.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["session_id"],
+          "properties" => %{
+            "session_id" => %{"type" => "string", "minLength" => 1}
+          }
+        }
+      },
+      %{
+        "name" => "clear_session",
+        "description" =>
+          "Clear conversation history on an idle MCP-owned session while keeping the warm process alive.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["session_id"],
+          "properties" => %{
+            "session_id" => %{"type" => "string", "minLength" => 1}
+          }
+        }
+      },
+      %{
+        "name" => "close_session",
+        "description" => "Close and stop an MCP-owned session.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["session_id"],
+          "properties" => %{
+            "session_id" => %{"type" => "string", "minLength" => 1}
+          }
+        }
+      },
+      %{
+        "name" => "list_sessions",
+        "description" => "List active agent sessions known to Minga.",
+        "inputSchema" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "properties" => %{
+            "owner" => %{"type" => "string", "enum" => ["mcp", "all"]}
+          }
+        }
+      }
+    ]
+  end
+
   @doc "Returns the closed-set string error code for an atom error."
   @spec error_code(error_code() | atom()) :: String.t()
   def error_code(code) when is_map_key(@error_messages, code), do: Atom.to_string(code)
@@ -216,6 +363,7 @@ defmodule MingaEditor.MCP.Tools do
   def execute(tool_name, arguments, ctx)
       when is_binary(tool_name) and is_map(ctx) do
     with :ok <- check_tool_name(tool_name),
+         :ok <- check_tool_mode(tool_name, ctx.identity.mode),
          {:ok, normalized} <- validate_arguments(tool_name, arguments) do
       dispatch_tool(tool_name, normalized, ctx)
     end
@@ -239,6 +387,12 @@ defmodule MingaEditor.MCP.Tools do
   @spec check_tool_name(String.t()) :: :ok | {:error, :unknown_tool}
   defp check_tool_name(name) when name in @tool_names, do: :ok
   defp check_tool_name(_name), do: {:error, :unknown_tool}
+
+  @spec check_tool_mode(String.t(), Identity.mode()) :: :ok | {:error, :capability_disabled}
+  defp check_tool_mode(name, :read_only) when name in @session_tool_names,
+    do: {:error, :capability_disabled}
+
+  defp check_tool_mode(_name, _mode), do: :ok
 
   @spec do_validate_arguments(String.t(), map()) :: {:ok, map()} | {:error, :invalid_arguments}
   defp do_validate_arguments("get_context", args) do
@@ -326,6 +480,68 @@ defmodule MingaEditor.MCP.Tools do
     end
   end
 
+  defp do_validate_arguments("start_session", args) do
+    with :ok <- allow_only_keys(args, ["model", "thinking", "label"]),
+         {:ok, model} <- optional_non_empty_string(args, "model"),
+         {:ok, thinking} <- optional_non_empty_string(args, "thinking"),
+         {:ok, label} <- optional_non_empty_string(args, "label") do
+      {:ok, %{model: model, thinking: thinking, label: label}}
+    end
+  end
+
+  defp do_validate_arguments("send_prompt", args) do
+    with :ok <- allow_only_keys(args, ["session_id", "prompt", "submission_id", "wait_ms"]),
+         {:ok, session_id} <- required_non_empty_string(args, "session_id"),
+         {:ok, prompt} <- required_non_blank_string(args, "prompt"),
+         {:ok, submission_id} <- required_uuid_string(args, "submission_id"),
+         {:ok, wait_ms} <- optional_int_range(args, "wait_ms", 0, @max_wait_ms, 0) do
+      {:ok,
+       %{
+         session_id: session_id,
+         prompt: prompt,
+         submission_id: submission_id,
+         wait_ms: wait_ms
+       }}
+    end
+  end
+
+  defp do_validate_arguments("read_turn", args) do
+    with :ok <- allow_only_keys(args, ["turn_handle", "wait_ms"]),
+         {:ok, turn_handle} <- required_non_empty_string(args, "turn_handle"),
+         {:ok, wait_ms} <- optional_int_range(args, "wait_ms", 0, @max_wait_ms, 0) do
+      {:ok, %{turn_handle: turn_handle, wait_ms: wait_ms}}
+    end
+  end
+
+  defp do_validate_arguments("cancel_turn", args) do
+    with :ok <- allow_only_keys(args, ["session_id"]),
+         {:ok, session_id} <- required_non_empty_string(args, "session_id") do
+      {:ok, %{session_id: session_id}}
+    end
+  end
+
+  defp do_validate_arguments("clear_session", args) do
+    with :ok <- allow_only_keys(args, ["session_id"]),
+         {:ok, session_id} <- required_non_empty_string(args, "session_id") do
+      {:ok, %{session_id: session_id}}
+    end
+  end
+
+  defp do_validate_arguments("close_session", args) do
+    with :ok <- allow_only_keys(args, ["session_id"]),
+         {:ok, session_id} <- required_non_empty_string(args, "session_id") do
+      {:ok, %{session_id: session_id}}
+    end
+  end
+
+  defp do_validate_arguments("list_sessions", args) do
+    with :ok <- allow_only_keys(args, ["owner"]),
+         {:ok, owner} <-
+           optional_enum(args, "owner", %{"mcp" => :mcp, "all" => :all}, :mcp) do
+      {:ok, %{owner: owner}}
+    end
+  end
+
   @spec dispatch_tool(String.t(), map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
   defp dispatch_tool("get_context", args, ctx) do
     GenServer.call(
@@ -357,6 +573,34 @@ defmodule MingaEditor.MCP.Tools do
 
   defp dispatch_tool("open_location", args, ctx) do
     open_location_on_editor(args, ctx)
+  end
+
+  defp dispatch_tool("start_session", args, ctx) do
+    start_session_on_editor(args, ctx)
+  end
+
+  defp dispatch_tool("send_prompt", args, ctx) do
+    send_prompt_on_editor(args, ctx)
+  end
+
+  defp dispatch_tool("read_turn", args, ctx) do
+    read_turn_on_editor(args, ctx)
+  end
+
+  defp dispatch_tool("cancel_turn", args, ctx) do
+    cancel_turn_on_editor(args, ctx)
+  end
+
+  defp dispatch_tool("clear_session", args, ctx) do
+    clear_session_on_editor(args, ctx)
+  end
+
+  defp dispatch_tool("close_session", args, ctx) do
+    close_session_on_editor(args, ctx)
+  end
+
+  defp dispatch_tool("list_sessions", args, ctx) do
+    list_sessions_on_editor(args, ctx)
   end
 
   # ── Editor-Side Context Builder (called inside MingaEditor) ──────────────────
@@ -1022,6 +1266,225 @@ defmodule MingaEditor.MCP.Tools do
     end
   end
 
+  # ── Tools 6..12: Warm Multi-Turn Agent Sessions (mode: :sessions) ───────────
+
+  @spec start_session_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp start_session_on_editor(args, ctx) do
+    case GenServer.call(ctx.editor, {:mcp_start_session, args}, @editor_call_timeout) do
+      {:wait, ref, _session_id} ->
+        await_session_start(ctx.editor, ref, @start_session_timeout_ms)
+
+      {:error, code} ->
+        {:error, code}
+    end
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec await_session_start(pid(), reference(), pos_integer()) ::
+          {:ok, map()} | {:error, error_code()}
+  defp await_session_start(editor, ref, timeout_ms) do
+    receive do
+      {:mcp_session_ready, ^ref, {:ok, info}} ->
+        {:ok, info}
+
+      {:mcp_session_ready, ^ref, {:error, code}} ->
+        {:error, code}
+    after
+      timeout_ms ->
+        GenServer.cast(editor, {:mcp_cancel_start_waiter, ref})
+
+        receive do
+          {:mcp_session_ready, ^ref, {:ok, info}} -> {:ok, info}
+          {:mcp_session_ready, ^ref, {:error, code}} -> {:error, code}
+        after
+          0 -> {:error, :session_start_timeout}
+        end
+    end
+  end
+
+  @spec send_prompt_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp send_prompt_on_editor(args, ctx) do
+    wait? = args.wait_ms > 0
+
+    case GenServer.call(
+           ctx.editor,
+           {:mcp_send_prompt, args.session_id, args.prompt, args.submission_id, wait?},
+           @editor_call_timeout
+         ) do
+      {:ok, receipt} ->
+        {:ok, receipt}
+
+      {:wait, ref, initial_receipt} ->
+        await_turn_ready(ctx.editor, ref, initial_receipt["turn_handle"], args.wait_ms)
+
+      {:error, :not_found} ->
+        classify_not_found(args.session_id)
+
+      {:error, code} ->
+        {:error, code}
+    end
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec read_turn_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp read_turn_on_editor(args, ctx) do
+    wait? = args.wait_ms > 0
+
+    case GenServer.call(
+           ctx.editor,
+           {:mcp_read_turn, args.turn_handle, wait?},
+           @editor_call_timeout
+         ) do
+      {:ok, receipt} ->
+        {:ok, receipt}
+
+      {:wait, ref, initial_receipt} ->
+        await_turn_ready(ctx.editor, ref, initial_receipt["turn_handle"], args.wait_ms)
+
+      {:error, code} ->
+        {:error, code}
+    end
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec await_turn_ready(pid(), reference(), String.t(), pos_integer()) ::
+          {:ok, map()} | {:error, error_code()}
+  defp await_turn_ready(editor, ref, turn_handle, wait_ms) do
+    receive do
+      {:mcp_turn_ready, ^ref, receipt} ->
+        {:ok, receipt}
+    after
+      wait_ms ->
+        GenServer.cast(editor, {:mcp_cancel_turn_waiter, ref})
+
+        receive do
+          {:mcp_turn_ready, ^ref, receipt} ->
+            {:ok, receipt}
+        after
+          0 ->
+            read_latest_turn_receipt(editor, turn_handle)
+        end
+    end
+  end
+
+  @spec read_latest_turn_receipt(pid(), String.t()) :: {:ok, map()} | {:error, error_code()}
+  defp read_latest_turn_receipt(editor, turn_handle) do
+    GenServer.call(editor, {:mcp_read_turn, turn_handle, false}, @editor_call_timeout)
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec cancel_turn_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp cancel_turn_on_editor(args, ctx) do
+    case GenServer.call(ctx.editor, {:mcp_cancel_turn, args.session_id}, @editor_call_timeout) do
+      {:ok, result} ->
+        {:ok, result}
+
+      {:wait, ref} ->
+        await_cancel_ready(ref, @editor_call_timeout)
+
+      {:error, :not_found} ->
+        classify_not_found(args.session_id)
+
+      {:error, code} ->
+        {:error, code}
+    end
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec await_cancel_ready(reference(), pos_integer()) :: {:ok, map()} | {:error, error_code()}
+  defp await_cancel_ready(ref, timeout_ms) do
+    receive do
+      {:mcp_cancel_ready, ^ref, {:ok, result}} -> {:ok, result}
+      {:mcp_cancel_ready, ^ref, {:error, code}} -> {:error, code}
+    after
+      timeout_ms -> {:error, :session_unavailable}
+    end
+  end
+
+  @spec clear_session_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp clear_session_on_editor(args, ctx) do
+    case GenServer.call(ctx.editor, {:mcp_clear_session, args.session_id}, @editor_call_timeout) do
+      {:wait, ref} ->
+        await_clear_ready(ref, @editor_call_timeout)
+
+      {:error, :not_found} ->
+        classify_not_found(args.session_id)
+
+      {:error, code} ->
+        {:error, code}
+    end
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec await_clear_ready(reference(), pos_integer()) :: {:ok, map()} | {:error, error_code()}
+  defp await_clear_ready(ref, timeout_ms) do
+    receive do
+      {:mcp_clear_ready, ^ref, {:ok, result}} -> {:ok, result}
+      {:mcp_clear_ready, ^ref, {:error, code}} -> {:error, code}
+    after
+      timeout_ms -> {:error, :session_unavailable}
+    end
+  end
+
+  @spec close_session_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp close_session_on_editor(args, ctx) do
+    case GenServer.call(ctx.editor, {:mcp_close_session, args.session_id}, @editor_call_timeout) do
+      {:ok, session_pid, manager} ->
+        stop_closed_session_pid(session_pid, manager)
+        {:ok, %{"session_id" => args.session_id, "closed" => true}}
+
+      {:error, :not_found} ->
+        classify_not_found(args.session_id)
+
+      {:error, code} ->
+        {:error, code}
+    end
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec stop_closed_session_pid(pid() | nil, GenServer.server()) :: :ok
+  defp stop_closed_session_pid(nil, _manager), do: :ok
+
+  defp stop_closed_session_pid(pid, manager) when is_pid(pid) do
+    if Process.alive?(pid) do
+      SessionManager.stop_session_by_pid(manager, pid)
+    end
+
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @spec list_sessions_on_editor(map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp list_sessions_on_editor(args, ctx) do
+    GenServer.call(ctx.editor, {:mcp_list_sessions, args.owner}, @editor_call_timeout)
+  catch
+    :exit, _reason -> {:error, :editor_unavailable}
+  end
+
+  @spec classify_not_found(String.t()) :: {:error, :not_found | :not_mcp_session}
+  defp classify_not_found(session_id) do
+    case Process.whereis(SessionManager) do
+      pid when is_pid(pid) ->
+        case SessionManager.get_session(pid, session_id) do
+          {:ok, _session} -> {:error, :not_mcp_session}
+          _other -> {:error, :not_found}
+        end
+
+      nil ->
+        {:error, :not_found}
+    end
+  catch
+    :exit, _reason -> {:error, :not_found}
+  end
+
   # ── Path Pinning & Sensitive File Guardrails ─────────────────────────────────
 
   @spec resolve_pinned_path(String.t(), String.t() | nil) ::
@@ -1094,6 +1557,34 @@ defmodule MingaEditor.MCP.Tools do
     case Map.fetch(args, key) do
       {:ok, value} when is_binary(value) and value != "" -> {:ok, value}
       _other -> {:error, :invalid_arguments}
+    end
+  end
+
+  @spec required_non_blank_string(map(), String.t()) ::
+          {:ok, String.t()} | {:error, :invalid_arguments}
+  defp required_non_blank_string(args, key) do
+    case Map.fetch(args, key) do
+      {:ok, value} when is_binary(value) ->
+        if String.valid?(value) and String.trim(value) != "",
+          do: {:ok, value},
+          else: {:error, :invalid_arguments}
+
+      _other ->
+        {:error, :invalid_arguments}
+    end
+  end
+
+  @spec required_uuid_string(map(), String.t()) ::
+          {:ok, String.t()} | {:error, :invalid_arguments}
+  defp required_uuid_string(args, key) do
+    case Map.fetch(args, key) do
+      {:ok, value} when is_binary(value) and byte_size(value) == 36 ->
+        if Regex.match?(@uuid_pattern, value),
+          do: {:ok, String.downcase(value, :ascii)},
+          else: {:error, :invalid_arguments}
+
+      _other ->
+        {:error, :invalid_arguments}
     end
   end
 

@@ -24,6 +24,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
           | {:attached_task, String.t(), reference(),
              [MingaAgent.DraftAttachment.text_snapshot()]}
           | {:task_prompt, String.t(), reference(), String.t(), WorkingFolder.launch_selection()}
+          | {:mcp_session, String.t() | nil, String.t() | nil}
 
   @typedoc "An explicit copy of a legacy saved record, leaving the current conversation intact."
   @type import_request :: {:import, String.t()}
@@ -61,6 +62,8 @@ defmodule MingaEditor.Agent.SessionFollowUp do
         ) ::
           EditorState.t()
   def run(state, _workspace_id, _session, nil), do: state
+
+  def run(state, _workspace_id, _session, {:mcp_session, _label, _model}), do: state
 
   def run(state, workspace_id, session, {:seed, messages} = work)
       when is_pid(session) and node(session) == node(),

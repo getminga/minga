@@ -47,6 +47,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     |> EditorState.observe_agent_task_event(session, event, task_time(state, event))
     |> alert(before, session)
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
+    |> MingaEditor.Control.Sessions.on_task_observed(before, session, event)
   end
 
   @doc "Hydrates the followed task from the Session's accepted ordered capture, without replaying attention events."
