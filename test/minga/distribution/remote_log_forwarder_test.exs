@@ -129,18 +129,25 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
 
       Events.subscribe(:log_message, local_registry)
 
-      subscribe_fun = fn remote_node, subscriber_pid, opts ->
-        send(test_pid, {:subscribed, remote_node, opts[:filter]})
+      # The forwarder's Task reports {:subscribe_result, ...} only after this returns, too late for the test's barrier.
+      # So the fake sends the result itself, before telling the test.
+      # It returns an error so the Task's own result is a no-op; a second {:ok, _} would unsubscribe the relay.
+      subscribe_fun = fn remote_node, forwarder_pid, opts ->
+        {:ok, sub} =
+          RemoteAPI.subscribe_messages(forwarder_pid,
+            filter: opts[:filter],
+            events_registry: remote_registry
+          )
 
-        RemoteAPI.subscribe_messages(subscriber_pid,
-          filter: opts[:filter],
-          events_registry: remote_registry
-        )
+        send(forwarder_pid, {:subscribe_result, "dev-gpu", remote_node, {:ok, sub}})
+        send(test_pid, {:subscribed, remote_node, opts[:filter], sub})
+        {:error, :reported_out_of_band}
       end
 
+      # Keeps the relay running, so the final refute proves the forwarder stopped forwarding.
       unsubscribe_fun = fn remote_node, sub ->
-        send(test_pid, {:unsubscribed, remote_node, sub.ref})
-        RemoteAPI.unsubscribe_messages(sub)
+        send(test_pid, {:unsubscribed, remote_node, sub})
+        :ok
       end
 
       forwarder =
@@ -164,9 +171,10 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
         local_registry
       )
 
-      assert_receive {:subscribed, :dev_gpu@lan, :high_signal}
+      assert_receive {:subscribed, :dev_gpu@lan, :high_signal, %{pid: relay} = sub}
+      on_exit(fn -> RemoteAPI.unsubscribe_messages(sub) end)
 
-      # Synchronize once forwarder installs the subscription by broadcasting a remote event after a barrier call.
+      # The subscribe result reached the forwarder before {:subscribed, ...} reached us, so it now knows the ref.
       _ = :sys.get_state(forwarder)
 
       Events.broadcast(
@@ -187,26 +195,25 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
         remote_registry
       )
 
-      assert_receive {:minga_event, :log_message,
-                      %LogMessageEvent{
-                        text: "[dev-gpu] [warning] GPU memory low",
-                        level: :warning,
-                        origin_node: :dev_gpu@lan
-                      }}
+      flush_relay_and_forwarder(relay, forwarder)
 
-      assert_receive {:minga_event, :log_message,
-                      %LogMessageEvent{
-                        text: "[dev-gpu] Build finished",
-                        level: :info,
-                        lifecycle?: true,
-                        origin_node: :dev_gpu@lan
-                      }}
+      assert_received {:minga_event, :log_message,
+                       %LogMessageEvent{
+                         text: "[dev-gpu] [warning] GPU memory low",
+                         level: :warning,
+                         origin_node: :dev_gpu@lan
+                       }}
 
-      refute_receive {:minga_event, :log_message,
-                      %LogMessageEvent{
-                        origin_node: :dev_gpu@lan,
-                        text: "[dev-gpu] [info] ignored local chatter"
-                      }}
+      assert_received {:minga_event, :log_message,
+                       %LogMessageEvent{
+                         text: "[dev-gpu] Build finished",
+                         level: :info,
+                         lifecycle?: true,
+                         origin_node: :dev_gpu@lan
+                       }}
+
+      refute_received {:minga_event, :log_message,
+                       %LogMessageEvent{text: "[dev-gpu] [info] ignored local chatter"}}
 
       Events.broadcast(
         :node_disconnected,
@@ -219,9 +226,9 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
         local_registry
       )
 
-      assert_receive {:unsubscribed, :dev_gpu@lan, _ref}
-
-      _ = :sys.get_state(forwarder)
+      # The forwarder drops the ref in the handler that starts the unsubscribe Task, so it is already gone.
+      assert_receive {:unsubscribed, :dev_gpu@lan, %{ref: ref}}
+      assert ref == sub.ref
 
       Events.broadcast(
         :log_message,
@@ -229,29 +236,27 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
         remote_registry
       )
 
-      refute_receive {:minga_event, :log_message,
-                      %LogMessageEvent{
-                        origin_node: :dev_gpu@lan,
-                        text: "[dev-gpu] [error] after disconnect"
-                      }}
+      flush_relay_and_forwarder(relay, forwarder)
+
+      refute_received {:minga_event, :log_message,
+                       %LogMessageEvent{text: "[dev-gpu] [error] after disconnect"}}
     end
 
     test "ignores node_connected for the local node to prevent self-subscription loops" do
       local_registry = start_events_registry()
       test_pid = self()
 
-      forwarder =
-        start_supervised!(
-          {RemoteLogForwarder,
-           name: nil,
-           events_registry: local_registry,
-           sync_on_init: false,
-           connected_nodes_fun: fn -> [] end,
-           subscribe_remote_fun: fn remote_node, _pid, _opts ->
-             send(test_pid, {:unexpected_subscribe, remote_node})
-             {:error, :unexpected}
-           end}
-        )
+      start_supervised!(
+        {RemoteLogForwarder,
+         name: nil,
+         events_registry: local_registry,
+         sync_on_init: false,
+         connected_nodes_fun: fn -> [] end,
+         subscribe_remote_fun: fn remote_node, _pid, _opts ->
+           send(test_pid, {:subscribe_called, remote_node})
+           {:error, :unavailable}
+         end}
+      )
 
       Events.broadcast(
         :node_connected,
@@ -259,9 +264,27 @@ defmodule Minga.Distribution.RemoteLogForwarderTest do
         local_registry
       )
 
-      _ = :sys.get_state(forwarder)
-      refute_receive {:unexpected_subscribe, _}
+      # Positive control: a later remote node proves the forwarder handled both events and subscribes to others.
+      Events.broadcast(
+        :node_connected,
+        %NodeConnectedEvent{
+          server_name: "other",
+          node: :other@host,
+          connected_at: DateTime.utc_now()
+        },
+        local_registry
+      )
+
+      assert_receive {:subscribe_called, :other@host}
+      refute_receive {:subscribe_called, _}
     end
+  end
+
+  # Broadcasts are plain sends, so once the relay and then the forwarder drain, forwarded events are in our mailbox.
+  defp flush_relay_and_forwarder(relay, forwarder) do
+    _ = :sys.get_state(relay)
+    _ = :sys.get_state(forwarder)
+    :ok
   end
 
   describe "RemoteAPI.messages_snapshot/1" do
